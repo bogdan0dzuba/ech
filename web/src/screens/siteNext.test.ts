@@ -86,9 +86,15 @@ describe("тариф и визиты", () => {
   it("говорит, до какого дня тариф, и предупреждает заранее", () => {
     expect(siteTariff(null)).toBeNull();
     expect(siteTariff(plan)).toEqual({ title: "Старт", until: "до 31.12.2026", warn: false });
+    expect(siteTariff({ ...plan, awaits_first_article: true })).toEqual({ title: "Старт", until: "срок начнется с первой статьи", warn: false });
     expect(siteTariff({ ...plan, days_left: 1, renew: true })?.until).toBe("до 31.12.2026, осталось 1 дн.");
     expect(siteTariff({ ...plan, days_left: 0, renew: true })).toEqual({ title: "Старт", until: "закончился 31.12.2026", warn: true });
     expect(siteTariff({ ...plan, started_on: "2099-01-01", ends_on: "2099-03-31" })?.until).toBe("с 01.01.2099 до 31.03.2099");
+  });
+
+  it("тариф назначает и сотрудник с разделом «Тарифы и автопубликация»", () => {
+    expect(siteStep(row("no_package"), project, me("admin", ["clients", "service_packages"])).action?.to).toBe("/admin/clients/p1");
+    expect(siteStep(row("renew_package"), project, me("admin", ["clients", "service_packages"])).action).toBeUndefined();
   });
 
   it("без раздела «Финансы» продлить нельзя: кнопки нет, сказано, где это решают", () => {

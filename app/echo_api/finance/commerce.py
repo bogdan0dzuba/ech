@@ -78,6 +78,10 @@ def row(pkg: ServicePackage | None, internal: bool, status: str | None, periods,
     if pkg is None:
         out["finance_status"] = "no_tariff"
         return out
+    out["awaits_first_article"] = pkg.awaits_first_article
+    if pkg.awaits_first_article and until is not None:  # срок не идет: дат конца и следующего платежа еще нет
+        out.update(finance_status="paid", paid_until=None, days_paid_left=None)
+        return out
     nxt = (until + timedelta(days=1)) if until else pkg.started_on  # не раньше начала пакета
     out["next_payment_on"] = nxt.isoformat() if nxt <= last else None
     if until is not None and until >= on:
@@ -92,7 +96,7 @@ def row(pkg: ServicePackage | None, internal: bool, status: str | None, periods,
 def live_contract(pkg, status, internal, site_off_at, on: date) -> bool:
     """Условия включения в сумму договоров одинаковы в общей сводке и по компаниям."""
     return (pkg is not None and pkg.kind == "paid" and not internal and status not in STOPPED
-            and site_off_at is None and pkg.started_on <= on <= sp.last_day(pkg))
+            and site_off_at is None and not pkg.awaits_first_article and pkg.started_on <= on <= sp.last_day(pkg))
 
 
 def _organization_counts(db: Session, covered_ids: set) -> dict:
@@ -109,6 +113,7 @@ def changed_contracts(db, ids, on):
     start = on.replace(day=1)
     since = datetime.combine(start, time.min, tzinfo=pay.MSK)
     prior = select(ServicePackage).where(ServicePackage.client_id.in_(ids), ServicePackage.closed_at >= since,
+                                         ServicePackage.awaits_first_article.is_(False),
                                          ServicePackage.started_on <= on)
     return {pkg.client_id for pkg in db.scalars(prior) if sp.last_day(pkg) >= start}
 
@@ -236,7 +241,7 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
         if cid in unissued or pkg is None or pkg.kind != "paid" or internal or status in CLOSED:
             continue
         paused = status == "suspended" or site_off_at is not None
-        if client_ids is None and pkg.started_on <= on:
+        if client_ids is None and pkg.started_on <= on and not pkg.awaits_first_article:
             pauses = project_pauses(history, client, pkg.started_on, on)
             if pkg.price_minor is None:
                 missing_estimate += 1

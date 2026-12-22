@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import uuid
+from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
@@ -245,8 +246,8 @@ def _alembic(url, *args):
     return subprocess.run([*cmd, *args], cwd=APP_DIR, env=env, capture_output=True, text=True)
 
 
-@pytest.fixture
-def schema_0076():
+@contextmanager
+def schema_at(revision):
     if not os.getenv("DATABASE_URL") or os.getenv("ECHO_TESTS_ALLOW_TRUNCATE") != "1":
         pytest.skip("нужны DATABASE_URL тестовой базы и ECHO_TESTS_ALLOW_TRUNCATE=1")
     base = make_url(os.environ["DATABASE_URL"])
@@ -260,7 +261,7 @@ def schema_0076():
         pytest.skip("нет права CREATE DATABASE")
     url = base.set(database=name)
     try:
-        r = _alembic(url, "upgrade", "0076")
+        r = _alembic(url, "upgrade", revision)
         assert r.returncode == 0, r.stderr[-800:]
         eng = create_engine(url)
         yield url, eng
@@ -269,6 +270,12 @@ def schema_0076():
         with admin.connect() as c:
             c.execute(text('DROP DATABASE IF EXISTS "%s" WITH (FORCE)' % name))
         admin.dispose()
+
+
+@pytest.fixture
+def schema_0076():
+    with schema_at("0076") as got:
+        yield got
 
 
 def test_migration_0077_moves_only_numbers_that_acted(schema_0076):

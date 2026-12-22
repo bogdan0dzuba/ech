@@ -505,7 +505,7 @@ def part_articles(ctx: Ctx) -> dict:
             "contribution": article_review.contribution(ctx, _change),
             "yandex": _articles_yandex(ctx)}
     pkg = pkgs.open_package(ctx.db, ctx.client_id)
-    if pkg is not None:
+    if pkg is not None and not pkg.awaits_first_article:  # до первой статьи срок не идет, считать нечего
         totals = pkgs.view(ctx.db, pkg, at=ctx.end)["totals"]
         body["package"] = {"plan_title": pkg.plan_title, "articles_per_month": pkg.articles_per_month,
                            "started_on": pkg.started_on.isoformat(), "obligation": totals["obligation"],

@@ -14,6 +14,8 @@ from echo_api.finance.models import ClientPayment
 from echo_api.finance.org_models import OrganizationLink
 from echo_api.models import Membership, PlatformAuditLog, ServicePackage, Site
 
+pytestmark = pytest.mark.usefixtures("dated_tariffs")
+
 H = {"Origin": ORIGIN}
 URL = "/api/admin/finance/organizations"
 

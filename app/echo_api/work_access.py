@@ -1,15 +1,17 @@
-"""Право на работу по одному проекту. Не выдает членство и не меняет ни тариф, ни платежи."""
+"""Право на работу по одному проекту. Не выдает членство. Меняет только начало срока, когда вышла первая статья
+(start_waiting)."""
 import logging
 import os
-from datetime import date, timedelta
+from collections import Counter
+from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from echo_api import domain_moves, service_hold
+from echo_api import access, domain_moves, service_hold
 from echo_api import service_package as sp
-from echo_api.finance.finance_db import covers_service, has_payment_history, paid_on_day, paid_until
-from echo_api.models import Client, ServicePackage
+from echo_api.finance.finance_db import covers_service, has_payment_history, paid_on_day, start_payments
+from echo_api.models import Client, Publication, ServicePackage
 
 log = logging.getLogger(__name__)
 
@@ -33,17 +35,38 @@ def payment_covers_day(db: Session, pkg: ServicePackage, on: date, *, lock: bool
     return covers_service(db, pkg, through, on, lock=lock)
 
 
-def unpaid_from(db: Session, client_id) -> date | None:
-    """С какого дня срок открытого платного пакета не закрыт оплатами; None: закрыт целиком или такого пакета нет.
-    Аннулирование сравнивает день до и после: пакет само не меняет, снять его или внести верную оплату решает
-    человек."""
-    pkg = sp.open_package(db, client_id)
-    if pkg is None or pkg.kind != "paid":
-        return None
-    until = paid_until(db, pkg, sp.today())
-    if until is None:
-        return pkg.started_on
-    return None if until >= sp.last_day(pkg) else until + timedelta(days=1)
+def start_term(db: Session, pkg: ServicePackage) -> bool:
+    """Начать срок тарифа, если первая статья на сайте уже вышла: первый день срока это день ее выхода по Москве.
+    Оплаты вносят до этого дня, поэтому их периоды переносятся вместе со сроком. Вызывающий держит строки клиента и
+    пакета."""
+    first = db.scalar(select(func.min(Publication.published_at)).where(
+        Publication.client_id == pkg.client_id, Publication.channel == "site"))
+    if first is None:
+        return False
+    day, since = first.astimezone(sp.MSK).date(), pkg.start_day
+    pkg.awaits_first_article, pkg.started_on = False, day
+    db.flush()
+    moved = start_payments(db, pkg.client_id, day, since)
+    sp.record(db, pkg.client_id, "start", None, pkg, "вышла первая статья")
+    access.audit(db, None, "package.start", pkg.client_id, package=str(pkg.id), started_on=day.isoformat(),
+                 payments=moved)
+    return True
+
+
+def start_waiting(db: Session) -> Counter:
+    """Проход echo-notify: начать сроки, у которых вышла первая статья. День берется из публикации, поэтому задержка
+    прохода срок не меняет. Каждый клиент отдельной транзакцией, сбой одного остальных не останавливает."""
+    counts: Counter[str] = Counter()
+    for client_id in db.scalars(select(ServicePackage.client_id).where(
+            ServicePackage.closed_at.is_(None), ServicePackage.awaits_first_article.is_(True))).all():
+        try:
+            counts["started"] += sp.lock_package(db, client_id)[1]
+            db.commit()
+        except Exception as e:  # noqa: BLE001 - только тип, без данных клиента; следующий проход повторит
+            db.rollback()
+            log.warning("start_waiting project=%s error=%s", client_id, type(e).__name__)
+            counts["error"] += 1
+    return +counts
 
 
 def paid_projects(on: date):
@@ -154,8 +177,6 @@ def preview(db: Session, on: date) -> dict:
 
 def _report(db: Session, on: date, *, limit: int | None = None, offset: int = 0) -> list[dict]:
     """Один снимок. Сводка по всем проектам, затем при запросе две независимые страницы по номеру."""
-    from collections import Counter
-
     from sqlalchemy import false, func
 
     from echo_api.models import AccessGrant

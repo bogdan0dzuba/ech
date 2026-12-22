@@ -38,7 +38,7 @@ describe("Обслуживание сайта", () => {
     ["site_changed", "Адрес сайта изменился. Проверьте адрес, затем выключите и снова включите автопубликацию."],
     ["package_changed", "Тариф уже изменен другим сотрудником. Обновите карточку."],
     ["assignment_changed", "Тариф уже изменен другим сотрудником. Обновите карточку."],
-    ["package_unchanged", "Этот тариф уже назначен с указанной датой."],
+    ["package_unchanged", "Этот тариф уже назначен."],
     ["bad_start", "Проверьте дату начала тарифа."],
     ["plan_not_found", "Тариф не найден. Обновите список."],
     ["plan_inactive", "Тариф в архиве. Выберите действующий тариф."],
@@ -62,6 +62,18 @@ describe("Обслуживание сайта", () => {
     await userEvent.click(button);
     expect(api.setServiceActivation).toHaveBeenCalledWith("c1", { site_id: "s2", site_url: "https://two.example", package_id: "k1", enabled: true });
     expect(await screen.findByText("Автопубликация включена.")).toBeTruthy();
+  });
+
+  it("до первой статьи дату не спрашивает и условных дат не показывает", async () => {
+    const waiting = { ...tariff, starts_with_article: true, package: { ...tariff.package!, awaits_first_article: true } };
+    const api = panel({ getServicePackage: vi.fn().mockResolvedValue(waiting) });
+    expect(await screen.findAllByText(/Срок начнется в день выхода первой статьи/)).toHaveLength(2);
+    expect(screen.queryByLabelText("Дата начала")).toBeNull();
+    expect(screen.queryByText(/01\.12\.2026|остаток оплаченных статей/)).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("Тариф"), "p1");
+    await userEvent.click(screen.getByRole("button", { name: "Назначить тариф" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, заменить тариф" }));
+    expect(api.setServicePackage).toHaveBeenCalledWith("c1", expect.objectContaining({ plan_id: "p1", started_on: expect.stringMatching(/^\d{4}-\d\d-\d\d$/) }));
   });
 
   it("без оплаты не включает публикацию", async () => {

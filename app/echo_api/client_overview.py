@@ -111,7 +111,8 @@ def plans(db: Session, client_ids) -> dict[uuid.UUID, dict]:
         last = sp.last_day(p)
         out[p.client_id] = {"title": p.plan_title, "articles_per_month": p.articles_per_month,
                             "term_months": p.term_months, "started_on": p.started_on.isoformat(), "kind": p.kind,
-                            "ends_on": last.isoformat(), "days_left": (last - on).days + 1}
+                            "ends_on": last.isoformat(), "days_left": (last - on).days + 1,
+                            "awaits_first_article": p.awaits_first_article}
     return out
 
 

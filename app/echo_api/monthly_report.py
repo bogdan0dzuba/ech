@@ -205,6 +205,8 @@ def _package(ctx: wr.Ctx) -> ServicePackage | None:
     for pkg in ctx.db.scalars(select(ServicePackage).where(
             ServicePackage.client_id == ctx.client_id, ServicePackage.started_on <= ctx.end)
             .order_by(ServicePackage.started_on.desc(), ServicePackage.created_at.desc())):
+        if pkg.awaits_first_article:  # срок не начался: в отчете за месяц тарифа еще не было
+            continue
         if pkg.closed_at is None or wr._msk(pkg.closed_at) >= ctx.week:
             return pkg
     return None

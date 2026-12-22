@@ -1,6 +1,6 @@
 // Логика экрана «Оплаты клиентов» (Issue #93): разбор суммы в копейки без дробных чисел, форматы, тексты.
 // Без React и сети. Решает всегда сервер: здесь только удобство и честные подписи («нет данных», а не ноль).
-import { ApiRequestError, type ClientPayment, type ClientStatus, type FinCommerce, type FinCommerceSummary, type PaymentState, type PaymentTariff } from "../api/types";
+import { ApiRequestError, type ClientPayment, type ClientStatus, type FinCommerce, type FinClientCard, type FinCommerceSummary, type PaymentState } from "../api/types";
 import { aiKeyErrorText } from "./aiKeysModel";
 
 export const STATUS_LABEL: Record<ClientStatus, string> = {
@@ -53,12 +53,25 @@ export function plusMonthsMinusDay(from: string, months: number): string | null 
   return d.toISOString().slice(0, 10);
 }
 
+/** Первый день новой оплаты. Пока тариф ждет первой статьи, сервер следующий платеж не называет: берем день после
+ * последнего внесенного периода, иначе вторая оплата легла бы поверх первой. */
+export function nextPeriodFrom(c: Pick<FinClientCard, "today" | "commerce" | "payments">): string {
+  if (c.commerce?.next_payment_on) return c.commerce.next_payment_on;
+  if (!c.commerce?.awaits_first_article) return c.today;
+  const last = c.payments.filter((p) => !p.voided_at).map((p) => p.period_to).sort().pop();
+  return last && last >= c.today ? new Date(Date.parse(last) + 86_400_000).toISOString().slice(0, 10) : c.today;
+}
+
 /** Действующие оплаты, чей период пересекается с введенным: показать до отправки и спросить подтверждение. */
 export function overlapping(payments: ClientPayment[], from: string, to: string): ClientPayment[] {
   return payments.filter((p) => !p.voided_at && p.period_from <= to && p.period_to >= from);
 }
 
-export function stateText(s: PaymentState): { label: string; tone?: "ok" | "warn" | "crit" } {
+const WAITS = { label: "Оплачен, срок начнется с первой статьи", tone: "ok" } as const;
+const waits = (c: FinCommerce | null | undefined) => c?.awaits_first_article === true && c.finance_status === "paid";
+
+export function stateText(s: PaymentState, c?: FinCommerce | null): { label: string; tone?: "ok" | "warn" | "crit" } {
+  if (waits(c)) return WAITS;
   switch (s.state) {
     case "paid":
       return { label: `Оплачен до ${fmtDay(s.period_to)}`, tone: "ok" };
@@ -159,6 +172,7 @@ function financeLabel(c: FinCommerce): { label: string; tone?: "ok" | "warn" | "
     case "awaiting_payment":
       return { label: "Ожидается оплата", tone: "warn", next };
     case "paid":
+      if (waits(c)) return WAITS;
       return { label: `Оплачено до ${fmtDay(c.paid_until)}`, tone: "ok", next };
     case "expiring":
       return { label: `Заканчивается ${fmtDay(c.paid_until)}`, tone: "warn", next };
@@ -184,39 +198,4 @@ export function commerceSummaryText(s: FinCommerceSummary | null): string | null
   if (s.price_missing) parts.push(`цена не задана: ${s.price_missing}`);
   if (s.internal) parts.push(`внутренних проектов вне расчета: ${s.internal}`);
   return `${parts.join(", ")}. Поступления учитываются отдельно по выпискам.`;
-}
-
-const TARIFF_WHY: Record<string, string> = {
-  choose: "в справочнике не один действующий тариф",
-  period: "период оплаты не равен сроку тарифа",
-  amount: "сумма не равна цене тарифа за весь срок",
-  statement: "в выписке другая сумма",
-  past: "оплаченный период уже закончился",
-  invite: "у клиента свои условия из приглашения",
-};
-
-/** Что сказать о тарифе после записи оплаты. null: действующий тариф оплачен или тариф не нужен. */
-export function paymentTariffText(t: PaymentTariff): { ok: boolean; text: string } | null {
-  if (t.code === "assigned") return { ok: true, text: `Оплата записана, тариф «${t.title ?? ""}» назначен.` };
-  if (["has_package", "internal"].includes(t.code)) return null;
-  if (t.code === "stopped") {
-    return { ok: false, text: "Оплата записана, а тариф не назначен: клиент приостановлен или закрыт. Проверьте, тому ли клиенту внесена оплата. Если работы продолжаются, возобновите обслуживание и назначьте тариф." };
-  }
-  if (t.code === "move_cancelled") {
-    return { ok: false, text: "Оплата записана, а тариф не назначен: перенос на этот сайт отменен. Проверьте, тому ли проекту внесена оплата." };
-  }
-  if (t.code === "unissued") {
-    return { ok: false, text: "Оплата записана, а тариф не назначен: доступ к новому сайту еще не выдан. Для выдачи нужен платный тариф, назначьте его в карточке клиента." };
-  }
-  if (t.code === "check_package") {
-    return { ok: false, text: "Оплата записана, но срок нынешнего тарифа с ней не сходится: тариф пробный, бесплатный или закончился, либо даты тарифа и оплаты разные. Проверьте тариф." };
-  }
-  const why = Object.prototype.hasOwnProperty.call(TARIFF_WHY, t.code) ? `: ${TARIFF_WHY[t.code]}` : "";
-  return { ok: false, text: `Оплата записана, а тариф не назначен${why}. Назначьте его в карточке клиента.` };
-}
-
-/** Что сказать о тарифе после аннулирования оплаты. null: платного тарифа нет или его срок закрыт другими оплатами. */
-export function voidTariffText(t: PaymentTariff | undefined): { ok: boolean; text: string } | null {
-  if (t?.code !== "check_package") return null;
-  return { ok: false, text: "Оплата аннулирована, срок тарифа теперь закрыт оплатами не целиком, а подготовка статей может продолжаться. Внесите верную оплату и сверьте даты тарифа или снимите тариф." };
 }

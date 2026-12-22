@@ -45,6 +45,13 @@ describe("Тариф и статьи в «Настройках»", () => {
     expect(await screen.findByText(/Как выбрать кухню/)).toBeTruthy();
   });
 
+  it("до первой статьи дат и месяцев нет", async () => {
+    show({ getPackage: vi.fn().mockResolvedValue({ ...withPackage, package: { ...withPackage.package!, awaits_first_article: true } }) });
+    expect((await screen.findByText(/Рост: 3 в месяц/)).textContent).toContain("Срок начнется в день выхода первой статьи на сайте.");
+    expect(screen.queryByText(/01\.10\.2026/)).toBeNull();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
   it("показывает условия, итог, месяцы, перенос и причину; ожидание слияния не названо вышедшим", async () => {
     show();
     expect((await screen.findByText(/Рост: 3 в месяц, 3 мес\./)).textContent).toMatch(/3 мес\. Начало работы/); // одна точка

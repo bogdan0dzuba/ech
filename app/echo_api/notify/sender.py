@@ -442,6 +442,16 @@ def main() -> int:
     from echo_api import monthly_report, weekly_report
     from echo_api.database import session_factory
 
+    # срок тарифа начинается с первой статьи на сайте: до отчетов, чтобы они видели настоящий срок
+    started: Counter[str] = Counter()
+    try:
+        from echo_api import work_access
+
+        with session_factory()() as db:
+            started.update({"tariff_" + k: v for k, v in work_access.start_waiting(db).items()})
+    except Exception as e:  # noqa: BLE001 - только тип, без текста; следующий проход повторит
+        print("начало срока тарифов: ошибка %s" % type(e).__name__, file=sys.stderr)
+        started["tariff_error"] += 1
     # Недельный отчет (Issue #719, docs/WEEKLY-REPORT.md, раздел 8): сборка первым шагом, до проверки бота и вне замка
     # сводок. Ненастроенный бот останавливает только отправку, сбой сборки (safe_run) сводки не останавливает.
     try:
@@ -461,6 +471,7 @@ def main() -> int:
         counts, rc = Counter(), 1
     counts.update({"report_" + k: v for k, v in report.items()})
     counts.update({"month_" + k: v for k, v in month.items()})
+    counts.update(started)
     # застой в ходе работы клиентов (поручение 18.12, направление 6, решение 1257): раз в час, оповещение команде;
     # считается и при сбое сводок (их сбой не должен глушить застой, приемка PR 964, Н3), свой сбой не меняет код выхода
     try:

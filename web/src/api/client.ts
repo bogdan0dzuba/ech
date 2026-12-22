@@ -188,7 +188,6 @@ import {
   type DeletionState,
   type DeletionStatus,
   type ClientPayment,
-  type PaymentTariff,
   type ClientStatus,
   type FinClientCard,
   type FinClientList,
@@ -403,7 +402,7 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
       id: str(r.id), group,
       next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null, date: str(next.date) || null },
       package: str(plan.title) && str(plan.ends_on) && days !== null
-        ? { title: str(plan.title), kind: plan.kind === "trial" || plan.kind === "free" ? plan.kind : "paid", started_on: str(plan.started_on), ends_on: str(plan.ends_on), days_left: days, renew: plan.renew === true }
+        ? { title: str(plan.title), kind: plan.kind === "trial" || plan.kind === "free" ? plan.kind : "paid", started_on: str(plan.started_on), ends_on: str(plan.ends_on), days_left: days, renew: plan.renew === true, ...(plan.awaits_first_article === true ? { awaits_first_article: true } : {}) }
         : null,
       visits: seen !== null && str(visits.week_start) ? { week_start: str(visits.week_start), count: seen, before: num(visits.before), pct: num(visits.pct) } : null,
       services: { yandex: state("yandex"), google: state("google"), site: state("site"), telegram: state("telegram"), vk: state("vk") },
@@ -1140,6 +1139,7 @@ function normalizeAdminClient(x: unknown): AdminClient {
           ...(typeof plan.started_on === "string" ? { started_on: plan.started_on } : {}),
           ...(typeof plan.ends_on === "string" ? { ends_on: plan.ends_on } : {}),
           ...(typeof plan.days_left === "number" && Number.isInteger(plan.days_left) ? { days_left: plan.days_left } : {}),
+          ...(plan.awaits_first_article === true ? { awaits_first_article: true } : {}),
         }
       : null,
     internal: o.internal === true,
@@ -1394,6 +1394,7 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
     next_payment_on: strOrNull(o.next_payment_on),
     last_paid_on: strOrNull(o.last_paid_on),
     paid_beyond_term_until: strOrNull(o.paid_beyond_term_until),
+    ...(o.awaits_first_article === true ? { awaits_first_article: true } : {}),
   };
 }
 
@@ -1493,22 +1494,8 @@ export function normalizeFinClientCard(raw: unknown): FinClientCard {
     ...normalizeFinClientBase(r),
     payments: r.payments.map(normalizeClientPayment),
     candidates: Array.isArray(r.candidates) ? r.candidates.map(normalizeFinTx) : [],
-    only_plan: normalizeOnlyPlan(r.only_plan),
     today: str(r.today),
   };
-}
-
-function normalizeOnlyPlan(raw: unknown): FinClientCard["only_plan"] {
-  const o = asObj(raw ?? {});
-  if (typeof o.title !== "string" || typeof o.term_months !== "number" || o.term_months < 1) return null;
-  return { title: o.title, term_months: o.term_months, price_minor: typeof o.price_minor === "number" ? o.price_minor : null };
-}
-
-/** Ответ на ввод и аннулирование оплаты: сама запись и что стало с тарифом. */
-export function normalizePaymentWithTariff(raw: unknown): ClientPayment & { tariff?: PaymentTariff } {
-  const t = asObj(asObj(raw).tariff ?? {});
-  const row = normalizeClientPayment(raw);
-  return typeof t.code === "string" ? { ...row, tariff: { code: t.code, title: strOrNull(t.title) } } : row;
 }
 
 export function normalizeReconciliation(raw: unknown): Reconciliation {
@@ -3132,6 +3119,7 @@ function packageInfo(raw: unknown): PackageInfo | null {
     ...(typeof r.closed_at === "string" ? { closed_at: r.closed_at } : {}),
     ...(typeof r.ends_on === "string" ? { ends_on: r.ends_on } : {}),
     ...(r.kind === "paid" || r.kind === "trial" || r.kind === "free" ? { kind: r.kind } : {}),
+    ...(r.awaits_first_article === true ? { awaits_first_article: true } : {}),
     ...("price_minor" in r ? { price_minor: nonNegOrNull(r.price_minor) } : {}),
     ...("note" in r ? { note: strOrNull(r.note) } : {}),
   };
@@ -3150,6 +3138,7 @@ function packageEvents(raw: unknown): PackageEvent[] {
         detail: {
           ...(typeof d.title === "string" ? { title: d.title } : {}),
           ...(d.kind === "paid" || d.kind === "trial" || d.kind === "free" ? { kind: d.kind } : {}),
+          ...(d.awaits_first_article === true ? { awaits_first_article: true } : {}),
           ...(typeof d.started_on === "string" ? { started_on: d.started_on } : {}),
           ...(typeof d.ends_on === "string" ? { ends_on: d.ends_on } : {}),
           ...("price_minor" in d ? { price_minor: nonNegOrNull(d.price_minor) } : {}),
@@ -3210,6 +3199,7 @@ export function normalizePackageView(raw: unknown): PackageView {
     reasons: (Array.isArray(r.reasons) ? r.reasons : []).filter((x): x is PackageReason => PACKAGE_REASONS.includes(x as PackageReason)),
     previous: (Array.isArray(r.previous) ? r.previous : []).map(packageInfo).filter((x): x is PackageInfo => x !== null),
     plans: normalizePlans(r.plans),
+    ...(r.starts_with_article === true ? { starts_with_article: true } : {}),
     ...(r.pending_activation !== undefined ? { pending_activation: normalizePendingActivation(r.pending_activation) } : {}),
     ...(r.client && typeof r.client === "object" && !Array.isArray(r.client)
       ? { client: { internal: asObj(r.client).internal === true, status: strOrNull(asObj(r.client).status), status_changed_at: strOrNull(asObj(r.client).status_changed_at) } }
@@ -4398,9 +4388,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/status`, { status });
     },
     addClientPayment: async (clientId: string, input: PaymentInput) =>
-      normalizePaymentWithTariff(await must<unknown>("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/payments`, input)),
+      normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/payments`, input)),
     voidClientPayment: async (paymentId: string, reason: string) =>
-      normalizePaymentWithTariff(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/void`, { reason })),
+      normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/void`, { reason })),
     linkClientPayment: async (paymentId: string, transactionId: string) =>
       normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/link`, { transaction_id: transactionId })),
     getReconciliation: async () => normalizeReconciliation(await must<unknown>("GET", "/api/admin/finance/reconciliation")),

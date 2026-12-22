@@ -103,7 +103,7 @@ def _accrual(client, pkg, periods, start, end, changed, history):
         return None, None, "paused"
     if client.internal:
         return 0, 0, "internal"
-    if not pkg or pkg.started_on > end or sp.last_day(pkg) < start:
+    if not pkg or pkg.awaits_first_article or pkg.started_on > end or sp.last_day(pkg) < start:
         return None, None, "no_package"
     if pkg.kind != "paid":
         return 0, 0, "free"

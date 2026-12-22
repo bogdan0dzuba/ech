@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api.finance.models import ClientPayment, FinTransaction
-from echo_api.models import AppUser, Client, Membership, Site
+from echo_api.models import AppUser, Client, Membership, ServicePackage, Site
 
 MSK = ZoneInfo("Europe/Moscow")
 STATUSES = ("trial", "active", "suspended", "closed")
@@ -88,9 +88,48 @@ def state_of(periods, on: date) -> dict:
     return {**out, "state": "upcoming", "period_from": start.isoformat(), "period_to": end.isoformat()}
 
 
+def counted_from(start: date, periods, since: date) -> list[tuple[date, date]]:
+    """Оплаченные периоды, отсчитанные от дня start вместо первого оплаченного дня: целые месяцы остаются целыми
+    месяцами, остаток днями. Промежутки между оплатами убираются: до первой статьи дни не шли, пропустить их клиент не
+    мог. Пересечения остаются (две части оплаты одного месяца не дают двух месяцев). Закончившиеся до дня since
+    (дата, записанная в тарифе) относятся к прежнему договору и не двигаются, как и в commerce.covered_until."""
+    spans = []  # непрерывные отрезки текущего договора: первый и последний день, новый первый день
+    for first, last in merged([p for p in periods if p[1] >= since]):
+        spans.append((first, last, start))
+        start = _shifted(first, last, first, start)[1] + ONE_DAY
+
+    def move(a: date, b: date) -> tuple[date, date]:
+        first, to = next((f, t) for f, last, t in spans if f <= a <= last)
+        return _shifted(a, b, first, to)
+
+    return [move(a, b) if b >= since else (a, b) for a, b in periods]
+
+
+def _shifted(a: date, b: date, first: date, to: date) -> tuple[date, date]:
+    """Период a-b, если отсчет вести от дня to вместо first."""
+    def shift(day: date) -> date:
+        n = 0
+        while add_months(first, n + 1) <= day:
+            n += 1
+        return min(add_months(to, n) + (day - add_months(first, n)), add_months(to, n + 1))
+
+    # в коротком месяце последние дни сливаются: период не короче одного дня
+    return shift(a), max(shift(a), shift(b + ONE_DAY) - ONE_DAY)
+
+
+def waiting_packages(db: Session, client_ids=None) -> list[ServicePackage]:
+    """Тарифы, срок которых начнет первая статья."""
+    query = select(ServicePackage).where(ServicePackage.closed_at.is_(None),
+                                         ServicePackage.awaits_first_article.is_(True))
+    if client_ids is not None:
+        query = query.where(ServicePackage.client_id.in_(client_ids))
+    return list(db.scalars(query))
+
+
 def live_periods(db: Session, client_ids=None, *,
                  paid_by: date | None = None) -> dict[uuid.UUID, list[tuple[date, date]]]:
-    """Действующие периоды. Для проверки покрытия на дату исключаем будущие отметки оплаты."""
+    """Действующие периоды. Для проверки покрытия на дату исключаем будущие отметки оплаты. Пока тариф ждет первой
+    статьи, оплаченные дни не идут: периоды отсчитаны от его условного начала."""
     query = select(ClientPayment.client_id, ClientPayment.period_from, ClientPayment.period_to).where(
         ClientPayment.voided_at.is_(None))
     if paid_by is not None:
@@ -100,6 +139,9 @@ def live_periods(db: Session, client_ids=None, *,
     out: dict[uuid.UUID, list[tuple[date, date]]] = {}
     for cid, start, end in db.execute(query):
         out.setdefault(cid, []).append((start, end))
+    for pkg in waiting_packages(db, client_ids):
+        if pkg.client_id in out:
+            out[pkg.client_id] = counted_from(pkg.started_on, out[pkg.client_id], pkg.start_day)
     return out
 
 

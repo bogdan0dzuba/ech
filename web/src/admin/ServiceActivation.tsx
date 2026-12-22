@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
+import { AWAITS_ARTICLE, awaitsText } from "../screens/packageText";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText, isReauth } from "./aiKeysModel";
 import { todayMsk } from "./ServicePackage";
@@ -18,7 +19,7 @@ const SERVICE_ERRORS: Record<string, string> = {
   site_changed: "Адрес сайта изменился. Проверьте адрес, затем выключите и снова включите автопубликацию.",
   package_changed: "Тариф уже изменен другим сотрудником. Обновите карточку.",
   assignment_changed: "Тариф уже изменен другим сотрудником. Обновите карточку.",
-  package_unchanged: "Этот тариф уже назначен с указанной датой.",
+  package_unchanged: "Этот тариф уже назначен.",
   bad_start_replace: "При замене выберите дату от начала текущего пакета до сегодняшнего дня.",
   carry_too_large: "Остаток слишком велик для переноса. Обратитесь к владельцу.",
   bad_start: "Проверьте дату начала тарифа.",
@@ -98,16 +99,20 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
       <div className="stack">
         <h3>Тариф</h3>
         {pkg ? (
-          <p className="small">{pkg.title} · {pkg.kind === "paid" ? "Платный" : pkg.kind === "trial" ? "Пробный" : "Бесплатный"}. С {fmtDate(pkg.started_on)}{pkg.ends_on ? ` по ${fmtDate(pkg.ends_on)}` : ""}.</p>
+          <p className="small">{pkg.title} · {pkg.kind === "paid" ? "Платный" : pkg.kind === "trial" ? "Пробный" : "Бесплатный"}. {pkg.awaits_first_article ? awaitsText(pkg.started_on) : `С ${fmtDate(pkg.started_on)}${pkg.ends_on ? ` по ${fmtDate(pkg.ends_on)}` : ""}.`}</p>
         ) : <p className="small muted">Тариф не назначен.</p>}
         <label htmlFor="service-plan">Тариф</label>
         <select id="service-plan" value={planId} disabled={busy} onChange={(e) => { setPlanId(e.target.value); setConfirm(false); }}>
           <option value="">Выберите тариф</option>
           {plans.map((p) => <option key={p.id} value={p.id}>{p.title} · {p.articles_per_month} статей в месяц · {p.term_months} мес.</option>)}
         </select>
-        <label htmlFor="service-start">Дата начала</label>
-        <input id="service-start" type="date" value={start} disabled={busy} onChange={(e) => { setStart(e.target.value); setConfirm(false); }} />
-        {pkg && <p className="small muted">При замене остаток оплаченных статей сохранится.</p>}
+        {tariff.starts_with_article ? <p className="small muted">{AWAITS_ARTICLE}</p> : (
+          <>
+            <label htmlFor="service-start">Дата начала</label>
+            <input id="service-start" type="date" value={start} disabled={busy} onChange={(e) => { setStart(e.target.value); setConfirm(false); }} />
+          </>
+        )}
+        {pkg && !pkg.awaits_first_article && <p className="small muted">При замене остаток оплаченных статей сохранится.</p>}
         {confirm && <Banner kind="warn">Текущий пакет будет заменен. Подтвердите замену.</Banner>}
         <div className="row">
           <button className="btn primary sm" disabled={busy || !selectedPlan || !start} onClick={assign}>{confirm ? "Да, заменить тариф" : "Назначить тариф"}</button>

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import blog, blog_dns, domain_info, site_diagnostics, site_probe
 from echo_api.models import SiteProbe
+from echo_api.yandex_api import host_of
 
 PROBE_INTERVAL = 30  # секунд: один запуск на клиента и один на домен (проба делает до ~48 запросов к сайту)
 # Окно «проба идет»: верхняя граница пробы (HTTP до site_probe.TOTAL_TIMEOUT 25 с, DNS не больше
@@ -227,15 +228,49 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
     return Claim("run", slot=claimed) if view is None else Claim("cached", view=view)
 
 
-def store(db: Session, client_id, claimed_at: datetime, view: dict) -> None:
+def store(db: Session, client_id, claimed_at: datetime, view: dict | None) -> None:
     """Записать результат, только если слот все еще наш (позже занявший слот не затирается). Интервал лимита
-    считается от конца пробы, а не от ее начала."""
+    считается от конца пробы, а не от ее начала. view None: проба не удалась, прежний результат остается."""
+    result = {} if view is None else {"result": view, "result_at": func.now()}
     db.execute(
         update(SiteProbe)
         .where(SiteProbe.client_id == client_id, SiteProbe.probed_at == claimed_at)
-        .values(result=view, result_at=func.now(), probed_at=func.now(), running=False)
+        .values(probed_at=func.now(), running=False, **result)
     )
     db.commit()
+
+
+def refresh(db: Session, client_id, host: str, url: str, prober: Prober) -> str:
+    """Проверить сайт сейчас в общих пределах. Занято, рано или сайт не ответил: остается то, что было, без ошибки
+    (найденные раньше коды доказывают связь аккаунта с сайтом, чужая неудача их не стирает).
+    Возвращает busy (общий потолок проб), limited (рано или проба идет), cached или run."""
+    if not try_acquire():
+        return "busy"
+    try:
+        slot = claim(db, client_id, host, url)
+        if slot.kind != "run" or slot.slot is None:
+            return slot.kind
+        try:
+            view = view_of(prober(url), url)
+        except Exception:  # noqa: BLE001 - проба не роняет вызвавшего: нет данных
+            view = view_of({"status": "unavailable", "reason": "Внутренняя ошибка пробы"}, url)
+        before = last(db, client_id)
+        db.rollback()
+        keep = view["status"] != "ok" and before is not None and before.get("status") == "ok" and (
+            host_of(before.get("url")) == host_of(url))
+        store(db, client_id, slot.slot, None if keep else view)
+        return "run"
+    finally:
+        release()
+
+
+def running(db: Session, host: str) -> bool:
+    """Проба этого домена идет прямо сейчас, у любого клиента."""
+    found = db.scalar(select(SiteProbe.client_id).where(
+        SiteProbe.host == host, SiteProbe.running.is_(True),
+        SiteProbe.probed_at > func.now() - text("interval '%d seconds'" % RUNNING_WINDOW)).limit(1))
+    db.rollback()
+    return found is not None
 
 
 def last(db: Session, client_id) -> dict | None:

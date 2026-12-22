@@ -78,7 +78,7 @@ describe("Настройка сайта: переход из «Моих сайт
     show(active({ needs: [need("check_account", { link: true })] }), {}, me(), path);
     await screen.findByText("Проверьте, что доступ дал клиент");
     const card = document.getElementById("site-setup")!;
-    expect(document.activeElement === card).toBe(led);
+    await waitFor(() => expect(document.activeElement === card).toBe(led)); // фокус ставит эффект после отрисовки
   });
 });
 
@@ -229,12 +229,71 @@ describe("Настройка сайта: что нужно от человека
   it("выбор счетчика сохраняется в сайт, остальные поля сайта прежние", async () => {
     const saveSite = vi.fn().mockResolvedValue({});
     const counters = [{ id: "111111", name: "Магазин", site: "shop.example" }, { id: "222222", name: "", site: "" }];
-    show(active({ needs: [need("choose_counter", { counters })] }), { saveSite });
+    const { me: read } = show(active({ needs: [need("choose_counter", { counters })] }), { saveSite });
     const go = (await screen.findByRole("button", { name: "Использовать этот счетчик" })) as HTMLButtonElement;
     expect(go.disabled).toBe(true);
     await userEvent.click(screen.getByRole("radio", { name: /222222/ }));
     await userEvent.click(go);
     expect(saveSite).toHaveBeenCalledWith({ url: "https://shop.example", engine: "tilda", metrika_counter_id: "222222", webmaster_host_id: "h1" });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2)); // соседние карточки узнают новый номер
+  });
+
+  const pair = (...ids: string[]) => active({ needs: [need("choose_counter", { counters: ids.map((id) => ({ id, name: "", site: "" })) })] });
+  const use = () => screen.queryByRole("button", { name: "Использовать этот счетчик" }) as HTMLButtonElement | null;
+
+  it("список счетчиков сменился: исчезнувший номер не отправляется, оставшийся выбор не слетает", async () => {
+    const saveSite = vi.fn().mockResolvedValue({});
+    const getSiteSetup = vi.fn().mockResolvedValue(pair("111", "222"));
+    show(null, { saveSite, getSiteSetup });
+    const next = async (...ids: string[]) => {
+      getSiteSetup.mockResolvedValue(pair(...ids));
+      act(() => setupChanged("invite"));
+      await waitFor(() => expect(screen.getAllByRole("radio").map((r) => (r as HTMLInputElement).value)).toEqual(ids));
+    };
+    await userEvent.click(await screen.findByRole("radio", { name: /111/ }));
+    await next("111", "333");
+    expect((screen.getByRole("radio", { name: /111/ }) as HTMLInputElement).checked).toBe(true);
+    expect(use()!.disabled).toBe(false);
+    await next("333", "444");
+    expect(use()!.disabled).toBe(true);
+    await userEvent.click(use()!);
+    await next("111", "444"); // номер вернулся: прежняя отметка сама не всплывает
+    expect(use()!.disabled).toBe(true);
+    expect(saveSite).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("radio", { name: /444/ }));
+    await userEvent.click(use()!);
+    expect(saveSite).toHaveBeenCalledTimes(1);
+    expect(saveSite.mock.calls[0][0].metrika_counter_id).toBe("444");
+  });
+
+  it.each(["Обновить", "сеть"])("счетчик сохранен, карточка не прочиталась: повторяем только чтение (%s)", async (how) => {
+    const saveSite = vi.fn().mockResolvedValue({});
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(pair("111", "222")).mockRejectedValue(new ApiRequestError("network", 0));
+    show(null, { saveSite, getSiteSetup });
+    await userEvent.click(await screen.findByRole("radio", { name: /111/ }));
+    await userEvent.click(use()!);
+    expect(await screen.findByText(/Счетчик № 111 выбран и сохранен/)).toBeTruthy();
+    expect(use()).toBeNull();
+    expect(document.querySelector(".banner.crit")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Обновить" }));
+    expect(await screen.findByText(/Счетчик № 111 выбран и сохранен/)).toBeTruthy(); // сети еще нет
+    getSiteSetup.mockResolvedValue(active());
+    if (how === "сеть") act(() => void window.dispatchEvent(new Event("online")));
+    else await userEvent.click(screen.getByRole("button", { name: "Обновить" }));
+    expect(await screen.findByText(/Сейчас от вас ничего не нужно/)).toBeTruthy();
+    expect(screen.queryByText(/выбран и сохранен/)).toBeNull();
+    expect(saveSite).toHaveBeenCalledTimes(1);
+  });
+
+  it("сама запись счетчика не прошла: ошибка видна, выбор на месте, нажать можно снова", async () => {
+    const saveSite = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue({});
+    show(pair("111", "222"), { saveSite });
+    await userEvent.click(await screen.findByRole("radio", { name: /111/ }));
+    await userEvent.click(use()!);
+    await waitFor(() => expect(document.querySelector(".banner.crit")).toBeTruthy());
+    expect(screen.queryByText(/выбран и сохранен/)).toBeNull();
+    await userEvent.click(use()!);
+    expect(saveSite).toHaveBeenCalledTimes(2);
   });
 
   it("плагин: ссылка на архив, шаги и одна главная кнопка; остальные причины строками", async () => {

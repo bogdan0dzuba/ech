@@ -20,6 +20,7 @@ from echo_api import (
     google_oauth,
     projects,
     service_hold,
+    site_check,
     site_setup,
 )
 from echo_api import yandex_oauth as y
@@ -137,6 +138,7 @@ def _status(db, cur, domain):
         if provider == "google":
             out["google_gap"] = access_providers.google_gap(conn)
             out["google_gap_skipped"] = bool(out["google_gap"]) and step["status"] == "skipped"
+            out["google_notes"] = access_providers.google_notes(conn, site, site_check.last(db, cur.client.id))
             # клиент вошел, а сайта в его аккаунте нет; «missing» без шага значит, что его еще не спрашивали
             asked = provider in last["steps"] and step["status"] == "missing"
             out["google_missing"] = asked and state == "missing" and reason is None
@@ -357,13 +359,15 @@ def _save(db, data, provider, found):
         raise access_providers.AccessError("disconnected")
     site = db.scalar(select(Site).where(Site.client_id == cid).with_for_update()
                      .execution_options(populate_existing=True))
-    return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"],
-                                 data["doubt"])
+    # доступ потерян и дан заново по другой ссылке: сомнение относилось к нему же
+    doubt = data["doubt"] or (provider == "google" and conn is not None and bool(conn.delegated_domain)
+                              and invites.doubted(db, cid, provider))
+    return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"], doubt)
 
 
-def callback(request, db, provider, gateway, api, collector, deps, resume=None):
+def callback(request, db, provider, gateway, api, collector, deps, resume=None, prober=None):
     """Возврат из сервиса по ссылке. Сеансы кабинета этого браузера не читаются и не меняются.
-    resume(client_id): продолжить настройку сайта после Яндекса."""
+    resume(client_id): продолжить настройку сайта после Яндекса. prober: проверка сайта перед выбором ресурса GA4."""
     response = RedirectResponse("/access-link", status_code=303, headers={"Referrer-Policy": "no-referrer"})
     query = request.query_params
     data = invites.claim(db, query.get("state", ""), provider, request.cookies.get(_cookie(provider), ""))
@@ -377,6 +381,8 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None):
         if "error" in query or not code:
             raise access_providers.AccessError("denied")
         found = access_providers.fetch(provider, code, gateway, api, data["counter"])
+        if prober is not None:
+            found = access_providers.look_at_site(db, data["client_id"], found, prober)
         result, reason = _save(db, data, provider, found) or ("failed", None)
     except access_providers.AccessError as e:
         reason = e.reason

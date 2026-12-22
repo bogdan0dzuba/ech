@@ -27,6 +27,13 @@ describe("результаты статьи: подписи", () => {
 });
 
 describe("обновления поиска из справочника", () => {
+  it("анонс без запуска в список не попадает, начало это запуск, а не анонс", () => {
+    const by = new Map(updates.map((u) => [u.id, u]));
+    expect(by.has("google-2027-01-core") && by.get("google-2027-01-core")!.from < "2027-01-01").toBe(false);
+    expect(by.has("yandex-2024-03-22-core-announcement-1")).toBe(false);
+    expect(by.get("google-2026-12-core")?.from).toBe("2026-12-02");
+  });
+
   it("список собран из справочника: Google и Яндекс, даты ISO, конец не раньше начала", () => {
     expect(updates.length).toBeGreaterThan(10);
     for (const u of updates) {

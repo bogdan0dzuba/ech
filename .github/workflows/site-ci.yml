@@ -6,6 +6,8 @@ on:
   pull_request:
     paths:
       - 'site/**'
+      # текстовые страницы проверяет обязательная «Проверка приложения» (ci.yml, задание site-pages)
+      - '!site/pages/**'
       - 'content/echo-ai/updates/**'
       - '.github/workflows/site-ci.yml'
       - '.nvmrc'

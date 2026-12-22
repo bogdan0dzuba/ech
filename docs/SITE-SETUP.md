@@ -73,7 +73,7 @@ Google. Счетчик GA4 не создается и не ставится (р�
 |---|---|---|
 | `GET /api/site/setup` | участники и режим «поддержка» (без кода подтверждения) | состояние карточки; `{site: null}`, если сайта нет |
 | `POST /api/site/setup` `{version, actions}` | владелец проекта | 202; 403 `owner_only` (проект передали, пока запрос ждал); 409 `consent_outdated`, `no_site`, `service_hold`; 422 `bad_action` |
-| `POST /api/site/setup/check` | владелец | 202; 409 `not_active`; 429 `rate_limited` (не чаще раза в 30 секунд) |
+| `POST /api/site/setup/check` | владелец | 202; 200 без прохода, если настройка уже закончена (в ответе «Готово»); 409 `not_active`: не запущена, остановлена или вышли 30 дней; 429 `rate_limited` (не чаще раза в 30 секунд) |
 | `DELETE /api/site/setup` | владелец | остановка и отзыв согласия |
 | `POST /api/site/setup/ops/{id}/undo` | владелец | 202; 404 `not_found`; 409 `not_undoable`, `site_changed`, `wrong_state`, `not_last`, `busy`, `service_hold`; 503 `busy` (служба останавливается, повторить позже) |
 | `GET /api/public/echo-ai-connect.zip` | без входа | плагин, одинаковый для всех, данных клиентов в нем нет |

@@ -571,7 +571,7 @@ class ReleasePathTests(unittest.TestCase):
         yes = ["site/index.html", "content/echo-ai/a/b.md", "web/src/App.tsx", "web/package.json",
                "app/echo_api/main.py", "app/migrations/versions/x.py", "app/alembic.ini", "app/requirements.lock"]
         no = ["web/e2e/a.spec.ts", "web/src/a.test.tsx", "web/a.test.ts", "web/src/x/y.test.ts", "docs/x.md",
-              "app/tests/test_x.py", "content/lida/a.md", "ops/x", "app/requirements.lock.bak", "sitex/a"]
+              "app/tests/test_x.py", "content/lida/a.md", "ops/x", "app/requirements.lock.bak", "sitex/a", "site/pages/oferta.md"]
         for p in yes:
             self.assertTrue(g.is_release_path(p), p)
         for p in no:
@@ -900,6 +900,13 @@ class WorkflowTests(unittest.TestCase):
         """site-blog-sync.yml: своя очередь (не deploy-production), разбор статей только в задании без секретов."""
         wf = yaml.safe_load((DEPLOY.parent / "site-blog-sync.yml").read_text(encoding="utf-8"))
         self.assertEqual(wf["concurrency"]["group"], "site-live")
+        # быстрый путь (REVIEW-TIERS §1в): правка текстовой страницы в main сразу запускает синхронизацию
+        push = wf.get("on", wf.get(True))["push"]
+        self.assertEqual(push, {"branches": ["main"], "paths": ["site/pages/**"]})
+        src = [s for s in wf["jobs"]["fetch"]["steps"] if (s.get("with") or {}).get("path") == "pages-src"]
+        self.assertEqual(src[0]["with"]["ref"], "main")
+        self.assertEqual([s["env"].get("PAGES_SRC") for s in wf["jobs"]["fetch"]["steps"] if "fetch.sh" in s.get("run", "")],
+                         ["pages-src/site/pages"])
         self.assertFalse(wf["concurrency"]["cancel-in-progress"])
         jobs = wf["jobs"]
         self.assertEqual(jobs["fetch"]["environment"], "production")
@@ -912,6 +919,23 @@ class WorkflowTests(unittest.TestCase):
         run = [s["run"] for s in jobs["build"]["steps"] if "build.sh" in s.get("run", "")]
         self.assertEqual(len(run), 1)
         self.assertIn('"$CODE"', run[0])
+
+    def test_pages_catchup_after_deploy(self):
+        """Правка текстовой страницы, вышедшая во время выката, и откат: задание без секретов сверяет сайт с main."""
+        j = self.jobs["pages-catchup"]
+        self.assertEqual(j["needs"], ["deploy", "rollback"])
+        # без !cancelled() неявный success() пропустил бы сверку при сбое blog-fetch, автооткате и ручном откате
+        self.assertEqual(j["if"], "${{ !cancelled() && (needs.deploy.outputs.switched == 'true' || needs.deploy.result == 'failure' "
+                                  "|| needs.rollback.result == 'success' || needs.rollback.result == 'failure') }}")
+        self.assertIn("bash scripts/site-live/pages-catchup.sh site/pages", [s.get("run") for s in j["steps"]])
+        self.assertEqual([s["env"].get("PAGES_SRC") for s in self.jobs["blog-fetch"]["steps"] if "fetch.sh" in s.get("run", "")],
+                         ["pages-src/site/pages"])
+        self.assertNotIn("environment", j)
+        self.assertNotIn("secrets.", yaml.safe_dump(j, allow_unicode=True))
+        self.assertEqual(j["permissions"], {"contents": "read", "actions": "write"})
+        src = [s for s in self.jobs["blog-fetch"]["steps"] if (s.get("with") or {}).get("path") == "pages-src"]
+        self.assertEqual(src[0]["with"]["ref"], "main")
+        self.assertTrue(src[0]["continue-on-error"])
 
     def test_web_build_retests_only_on_manual_deploy(self):
         web = step(self.jobs, "build", lambda s: s.get("working-directory") == "web")

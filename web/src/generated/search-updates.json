@@ -264,14 +264,6 @@
   "importance": "major"
  },
  {
-  "id": "yandex-2024-03-22-core-announcement-1",
-  "platform": "yandex",
-  "title": "Яндекс обновил классификатор качества контента в Проксиме",
-  "from": "2024-03-22",
-  "to": "2024-03-22",
-  "importance": "major"
- },
- {
   "id": "yandex-2024-04-16-ai_search-announcement-1",
   "platform": "yandex",
   "title": "Яндекс запустил Нейро",
@@ -704,14 +696,6 @@
   "importance": "minor"
  },
  {
-  "id": "google-2026-12-core",
-  "platform": "google",
-  "title": "Google анонсировал декабрьское обновление ранжирования",
-  "from": "2026-11-24",
-  "to": "2026-11-24",
-  "importance": "major"
- },
- {
   "id": "google-2026-12-ai-reports",
   "platform": "google",
   "title": "Google уточнил работу с отчетами о генеративном ИИ",
@@ -726,6 +710,14 @@
   "from": "2026-12-02",
   "to": "2026-12-02",
   "importance": "minor"
+ },
+ {
+  "id": "google-2026-12-core",
+  "platform": "google",
+  "title": "Декабрьское обновление основного алгоритма Google",
+  "from": "2026-12-02",
+  "to": "2026-12-18",
+  "importance": "major"
  },
  {
   "id": "yandex-2026-12-sitemap",

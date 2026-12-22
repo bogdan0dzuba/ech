@@ -67,6 +67,7 @@ jobs:
             echo "d=\$(mktemp -d) && cp /home/echo-deploy/echo-ops.tar \$d/ && cd \$d && echo \"${{ steps.pack.outputs.hash }}  echo-ops.tar\" | sha256sum -c - && tar -xf echo-ops.tar && bash ops/launch-setup.sh"
             echo '```'
             echo "Сначала можно добавить --dry-run в конец: покажет план без изменений."
+            echo "Прежний сервер потерян: та же команда с --restore в конце, после выката --restore-finish (docs/BACKUP.md, «Полная потеря сервера»). Смена TOKEN_ENC_KEY: --rotate-token-key."
             echo "### Обновление root-частей после запуска кабинета (echo-ctl, таймеры бота, Caddyfile): КОРОТКАЯ команда, ее можно набрать руками"
             echo "Проверка: первые 24 знака sha256 архива сверяются до запуска (весь хэш выше). Без вопросов, без ключей. Сначала можно добавить --dry-run."
             echo '```'

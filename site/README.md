@@ -32,6 +32,10 @@ status: published       # draft не публикуется
 Сборка падает на: нет полей, title не 50-60 символов, description длиннее 160, буква «ё», `#` в теле, дубль slug. Сырой HTML в тексте экранируется. Попадают в `/blog/<slug>/`, `sitemap.xml`, `llms.txt`, JSON-LD BlogPosting.
 Статья с будущей датой выйдет только со сборкой после этой даты (дата по Москве). Автоматической пересборки по расписанию пока нет: ее добавляет тред «Выкаты» вместе с deploy.yml, иначе ставьте дату не позже дня выката.
 
+## Текстовые страницы: страница это файл
+Страница из одного текста лежит в `site/pages/<имя>.md` и открывается по адресу `/<имя>/` (сейчас `oferta.md`). Такому PR нужна одна короткая приемка: docs/REVIEW-TIERS.md, раздел 1в; выкладка: docs/SITE-REPO-ISOLATION.md, раздел 3а.
+Поля и запреты проверяет `lib/text-pages.mjs`: образец полей смотреть в `pages/oferta.md`. Нельзя HTML, картинки, заголовок первого уровня, адреса `soglasie` и `politika-konfidencialnosti`. Поле `footer: yes` ставит ссылку в подвал всех страниц.
+
 ## Разметка
 JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, ContactPage), Open Graph, canonical, title и description, `robots.txt`, `sitemap.xml`, `llms.txt`.
 

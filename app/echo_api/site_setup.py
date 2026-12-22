@@ -1283,9 +1283,13 @@ def stop(db: Session, client_id, *, user_id) -> None:
     db.commit()
 
 
-def check_now(db: Session, client_id) -> None:
-    """«Проверить сейчас»: проход вне очереди, не чаще CHECK_INTERVAL."""
+def check_now(db: Session, client_id) -> bool:
+    """«Проверить сейчас»: проход вне очереди, не чаще CHECK_INTERVAL. False: настройка уже закончена (обход успел, пока
+    кнопка была на экране), проверять нечего, и это не отказ."""
     setup = setup_of(db, client_id, lock=True)
+    if setup is not None and setup.status == "done":
+        db.rollback()
+        return False
     if setup is None or setup.status != "active":
         db.rollback()
         raise Refused("not_active")
@@ -1295,6 +1299,7 @@ def check_now(db: Session, client_id) -> None:
         raise Refused("rate_limited", 429, CHECK_INTERVAL)
     setup.checks, setup.next_at = 0, moment
     db.commit()
+    return True
 
 
 def nudge(db: Session, client_id, *, counter_changed: bool = False, account_changed: bool = False,

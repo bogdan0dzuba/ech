@@ -5,10 +5,10 @@ import pytest
 from notify_support import make_client
 from sqlalchemy import select, text
 
-from echo_api import backup_check, connections, crypto
+from echo_api import backup_check, connections, crypto, mfa
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
-from echo_api.models import AuditReport, Connection, now
+from echo_api.models import AuditReport, Connection, UserTotp, now
 
 SECRET_ACCESS, SECRET_REFRESH = "y0_access_SECRET_VALUE", "1:refresh_SECRET_VALUE"
 
@@ -143,3 +143,17 @@ def test_login_password_is_checked(db, monkeypatch, capsys):
     monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
     code, out = run_main(monkeypatch, capsys)
     assert code == 1 and "password: проверено 1, нечитаемых 1" in out
+
+
+@pytest.mark.parametrize("field", ["secret_enc", "pending_enc"])
+def test_totp_secret_is_checked(db, field, monkeypatch, capsys):
+    """Аудит A3-06: копия, где нечитаемы только секреты второго фактора админов, раньше проходила с кодом 0."""
+    _client, user = make_client(db)
+    stamp = "confirmed_at" if field == "secret_enc" else "pending_at"
+    db.add(UserTotp(user_id=user.id, **{field: mfa._seal(user.id, "JBSWY3DPEHPK3PXP"), stamp: now()}))
+    db.commit()
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 0 and "totp: проверено 1, нечитаемых 0" in out, out
+    monkeypatch.setenv("TOKEN_ENC_KEY", crypto.generate_key())
+    code, out = run_main(monkeypatch, capsys)
+    assert code == 1 and "totp: проверено 1, нечитаемых 1" in out, out

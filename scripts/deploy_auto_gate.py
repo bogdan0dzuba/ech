@@ -47,6 +47,8 @@ MANUAL_RE = re.compile(r"^(app/migrations/|app/requirements\.lock$|app/alembic\.
 # релиза не менялся ни один из этих путей, выкатывать нечего); ! исключает.
 RELEASE_PATHS = [
     "site/**",
+    # текстовые страницы выкладывает site-blog-sync.yml без выката продукта (docs/REVIEW-TIERS.md, раздел 1в)
+    "!site/pages/**",
     "content/echo-ai/**",
     "web/**",
     "!web/e2e/**",

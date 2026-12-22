@@ -3,6 +3,7 @@
 # Команды:
 #   run                 копия базы echo и каталогов /var/lib/echo/clients и /var/lib/echo/admin (выписки, если есть), шифрование age, отправка в Beget S3,
 #                       МАНИФЕСТ комплекта последним объектом (решение 97), ротация
+#   sets                метки завершенных комплектов в хранилище, от новых к старым (только чтение; нужно, чтобы выбрать комплект для restore-set)
 #   verify-remote       проверка, что свежий ЗАВЕРШЕННЫЙ комплект (манифест, база и файлы одного запуска) лежит в хранилище и читается (расшифровать без приватного ключа нельзя)
 #   selftest KEYFILE    полный круг на пробной базе: копия, шифрование, отправка, скачивание, расшифровка, восстановление, сверка
 #   gate                условие миграций: восстановление проверено для текущего ключа и владелец подтвердил, что сохранил ключ
@@ -33,6 +34,10 @@ CURL=/usr/bin/curl
 LIVE_DB="echo"
 DRILL_DB=echo_drill
 VERIFY_KEY=$SECRET_DIR/backup-verify.key
+RESTORE_MARK=$SECRET_DIR/restore-pending   # идет восстановление после потери сервера (launch-setup.sh --restore)
+PRUNE_KEEP=7       # столько последних завершенных комплектов в хранилище не удаляется ни при каком возрасте (аудит A5-05)
+PRUNE_GAP_D=8      # время не с чем сверить, а между соседними комплектами разрыв больше стольких суток: прореживание пропускается (воскресные идут через 7 суток и разброс таймера)
+CLOCK_SKEW_S=600   # допустимое расхождение часов сервера с хранилищем, как запас «из будущего» в fetch_set
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 die() { log "ОШИБКА: $*"; exit 1; }
@@ -168,16 +173,63 @@ restore_into() {  # зашифрованный файл + ключ -> новая
   fi
 }
 
+epoch_of() {  # метка комплекта ГГГГММДДTЧЧММССZ -> секунды; не дата: код 1
+  [[ "$1" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || return 1
+  date -u -d "${1:0:4}-${1:4:2}-${1:6:2} ${1:9:2}:${1:11:2}:${1:13:2}" +%s 2>/dev/null
+}
+
+CLOCK=unknown      # ok: часы сервера сверены с хранилищем в этом запуске; unknown: сверить не с чем
+storage_clock() {  # время хранилища в секундах из заголовка Date (ответ без ключей, код HTTP не важен); пусто, если не получено
+  local h
+  [[ -n "${C[BACKUP_S3_ENDPOINT]:-}" ]] || return 0
+  h=$("$CURL" -sS -m 20 -I "${C[BACKUP_S3_ENDPOINT]}/" 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd][Aa][Tt][Ee]: *//p' | tail -n 1 || true)
+  [[ "$h" =~ ^[A-Z][a-z]{2},\ [0-9]{2}\ [A-Z][a-z]{2}\ [0-9]{4}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\ GMT$ ]] || return 0
+  date -u -d "$h" +%s 2>/dev/null || true
+}
+clock_guard() {  # сдвинутые часы дают комплекту чужую метку, а прореживание по возрасту приняло бы все копии за старые (аудит A5-05)
+  local there here d
+  there=$(storage_clock); here=$(date -u +%s)
+  if [[ -z "$there" ]]; then log "ПРЕДУПРЕЖДЕНИЕ: время хранилища не получено, часы сервера сверить не с чем"; return 0; fi
+  d=$(( here - there )); (( d >= 0 )) || d=$(( -d ))
+  (( d <= CLOCK_SKEW_S )) || die "часы сервера расходятся с хранилищем на $d с (сервер $(date -u -d "@$here" +%FT%TZ), хранилище $(date -u -d "@$there" +%FT%TZ)): копия не сделана, ничего не удалено; исправьте время (timedatectl) и повторите"
+  CLOCK=ok
+}
+
+list_sets() {  # метки завершенных комплектов хранилища от новых к старым, по одной в строке; код 1: список не получен (это не «комплектов нет»)
+  local out rc=0 st
+  out=$(rclone lsf --files-only "$REMOTE/sets" 2>/dev/null) || rc=$?
+  (( rc == 0 || rc == 3 )) || return 1   # код 3 у rclone: каталога нет, то есть копий еще не было
+  while IFS= read -r st; do
+    epoch_of "$st" >/dev/null && printf '%s\n' "$st"
+  done < <(sed -n 's/^set-\([0-9]\{8\}T[0-9]\{6\}Z\)\.manifest$/\1/p' <<< "$out" | sort -r)
+  return 0
+}
+
 prune_remote() {  # комплект удаляется целиком одним правилом по дате метки; манифест идет первым, и части удаляются только если манифест удален (иначе остался бы манифест без частей)
-  local now name d stamp_of age_d dow kind
+  # PRUNE_KEEP последних комплектов не удаляются никогда, метки из будущего не удаляются и в это число не входят (аудит A5-05).
+  local now name d stamp_of age_d dow kind sets st ep prev=0 n=0 future=0 gap=0
   local -A kept=()
   now=$(date -u +%s)
+  sets=$(list_sets) || { log "ПРЕДУПРЕЖДЕНИЕ: список комплектов хранилища не получен, прореживание пропущено"; return 0; }
+  while IFS= read -r st; do
+    [[ -n "$st" ]] || continue
+    ep=$(epoch_of "$st")
+    if (( ep > now + CLOCK_SKEW_S )); then future=$((future + 1)); kept[$st]=1; continue; fi
+    # разрыв ищется по всему списку: иначе после семи запусков с чужими часами он ушел бы из последних и прежние копии удалились
+    (( prev == 0 || prev - ep <= PRUNE_GAP_D * 86400 )) || gap=1
+    prev=$ep; n=$((n + 1)); (( n > PRUNE_KEEP )) || kept[$st]=1
+  done <<< "$sets"
+  (( n > 0 )) || { log "ПРЕДУПРЕЖДЕНИЕ: в хранилище нет завершенных комплектов с прошедшей меткой, прореживание пропущено"; return 0; }
+  (( future == 0 )) || log "ПРЕДУПРЕЖДЕНИЕ: комплектов с меткой из будущего: $future, они не удаляются (список: echo-backup sets)"
+  if [[ "$CLOCK" != ok ]] && (( future > 0 || gap )); then
+    log "ПРЕДУПРЕЖДЕНИЕ: часы не сверены, а метки комплектов идут с разрывом больше $PRUNE_GAP_D суток или из будущего: прореживание пропущено"; return 0
+  fi
   for kind in sets db files; do
     while read -r name; do
       [[ "$name" =~ ^(set|db|files)-(([0-9]{8})T[0-9]{6}Z)\.(manifest|dump\.age|tar\.age)$ ]] || continue   # чужие и битые имена не трогаем и не ломают запуск
       d=${BASH_REMATCH[3]}; stamp_of=${BASH_REMATCH[2]}
       date -u -d "$d" +%s >/dev/null 2>&1 || continue
-      [[ -z "${kept[$stamp_of]:-}" ]] || continue   # манифест этого комплекта не удален: его части остаются
+      [[ -z "${kept[$stamp_of]:-}" ]] || continue   # из последних, из будущего или манифест не удален: части остаются
       age_d=$(( (now - $(date -u -d "$d" +%s)) / 86400 )); dow=$(date -u -d "$d" +%u)
       if (( age_d > 56 )) || { (( age_d > 14 )) && (( dow != 7 )); }; then
         if rclone deletefile "$REMOTE/$kind/$name" 2>/dev/null; then
@@ -313,6 +365,12 @@ cmd=${1:-}
 case "$cmd" in
   run)
     [[ $# -eq 1 ]] || die "лишние аргументы"
+    # Незаконченное восстановление: копия пустой базы стала бы последней в хранилище (аудит A5-04). После переключения баз launch-setup.sh пишет switched=1.
+    if [[ -e "$RESTORE_MARK" || -L "$RESTORE_MARK" ]] && ! grep -qx 'switched=1' "$RESTORE_MARK" 2>/dev/null; then
+      die "идет восстановление сервера из копии ($RESTORE_MARK): новая копия не делается, пока восстановленная база не стала боевой (launch-setup.sh --restore-finish)"
+    fi
+    sweep_stale
+    clock_guard   # до ловушки run_exit: при неверных часах не прореживаются и локальные копии
     ts=$(stamp)
     db="$DIR/db-$ts.dump.age"; fl="$DIR/files-$ts.tar.age"; mf="$DIR/set-$ts.manifest"; stage=""; run_ok=0
     # Выход из run при любом исходе (аудит A5-06): открытый дамп и промежуточный каталог с секретом убираются; недописанные файлы этого запуска
@@ -326,7 +384,6 @@ case "$cmd" in
     }
     trap run_exit EXIT
     trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
-    sweep_stale
     # Комплект = база + файлы + манифест одного запуска (общая метка $ts). Ревизия схемы и время снимков пишутся в манифест: база и файлы
     # снимаются последовательно, а не в один момент, и манифест это честно фиксирует.
     schema=$(schema_rev); db_at=$(date -u +%s)
@@ -371,6 +428,14 @@ case "$cmd" in
     printf '%s db=%s files=%s db_sha256=%s set=%s manifest_sha256=%s\n' "$(date -u +%s)" "$(basename "$db")" "$(basename "$fl")" "$(sha_of "$db")" "$ts" "$(sha_of "$mf")" > "$DIR/last-ok.tmp"
     mv -T "$DIR/last-ok.tmp" "$DIR/last-ok"; run_ok=1
     log "копия готова: комплект $ts, $(basename "$db") ($(stat -c %s "$db") байт), $(basename "$fl"), манифест, схема $schema" ;;
+  sets)
+    [[ $# -eq 1 ]] || die "лишние аргументы"
+    all=$(list_sets) || die "список комплектов хранилища не получен"
+    now=$(date -u +%s)
+    while IFS= read -r st; do
+      [[ -n "$st" ]] || continue
+      if (( $(epoch_of "$st") > now + CLOCK_SKEW_S )); then printf '%s из будущего\n' "$st"; else printf '%s\n' "$st"; fi
+    done <<< "$all" ;;
   verify-remote)
     [[ $# -eq 1 ]] || die "лишние аргументы"
     tmp=$(mktemp -d "$DIR/.verify.XXXXXX"); trap 'rm -rf -- "$tmp"' EXIT   # рядом с копиями: части комплекта скачиваются целиком
@@ -633,5 +698,5 @@ SQL
     ok=1
     table_digest "$rdb"
     log "комплект ${MF[set]} восстановлен: база $rdb (схема ${MF[schema]}), файлы $fdir; база снята $(date -u -d "@${MF[db_at]}" +%FT%TZ), файлы $(date -u -d "@${MF[files_at]}" +%FT%TZ)$([[ "${MF[tar_code]}" == 0 ]] || printf ', файлы менялись при копировании')" ;;
-  *) die "команды: run | verify-remote | protect-check | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME | restore-set СЕТ KEYFILE DBNAME FILESDIR | drill-init | drill-off | drill-restore | drill-finish ЭТАП КОД" ;;
+  *) die "команды: run | sets | verify-remote | protect-check | gate | confirm-key | selftest KEYFILE | restore FILE KEYFILE DBNAME | restore-set СЕТ KEYFILE DBNAME FILESDIR | drill-init | drill-off | drill-restore | drill-finish ЭТАП КОД" ;;
 esac

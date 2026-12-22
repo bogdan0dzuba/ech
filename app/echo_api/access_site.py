@@ -141,7 +141,7 @@ def _dns(db, client_id, data) -> dict | None:
         return None
     found, extra = blog.view(row, site), {}
     if row.verified_at is None:
-        kinds = ("cname",) if found["primary_records"] == "cname" else ("a", "txt")
+        kinds = ["cname"] if found["primary_records"] == "cname" else ["a", "txt"]
     else:  # владение подтверждено и второй раз не спрашивается, но без рабочего адреса блог не откроется
         if row.dns_status == "ok":
             return {"status": "done", "host": row.host}
@@ -149,7 +149,7 @@ def _dns(db, client_id, data) -> dict | None:
         if not problems:
             return {"status": "wait", "host": row.host}  # резолверы не ответили или чинить нам
         extra = {"fix": [DNS_FIX[p] for p in problems]}
-        kinds = ("cname" if row.verify_method == "cname" else "a",) if set(problems) & set(DNS_RECORD) else ()
+        kinds = ["cname" if row.verify_method == "cname" else "a"] if set(problems) & set(DNS_RECORD) else []
     tail = "." + blog.site_domain(site.url)
     records = [found["records"][k] for k in kinds]
     return {"status": "pending", "host": row.host, "checked": row.dns_checked_at is not None, **extra,

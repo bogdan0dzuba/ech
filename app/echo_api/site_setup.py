@@ -101,8 +101,7 @@ DATA_DAYS = 7  # за сколько дней смотрим визиты
 RENEWED = "access_renewed"  # в after операции: после нее доступ к Яндексу дали заново, прежний отказ не помеха
 REFUSALS = 2  # отказов записи в плагин за сутки: дальше просим человека, а не повторяем
 # причины install_code, которые говорят о самом счетчике: его работающего кода на сайте сейчас не видно
-COUNTER_REASONS = ("other_site", "site_unknown", "inactive", "unread", "truncated", "not_determined", "hidden",
-                   "in_template")
+COUNTER_REASONS = ("other_site", "site_unknown", "inactive", "unread", "truncated", "not_determined", "hidden")
 DOMAINS_MAX = 1000  # адресов в отчете общего счетчика; больше бывает только от подделанных визитов
 HIDDEN_AFTER = 3  # проходов подряд код поставлен, а на главной его нет: просим проверить кэш
 JOURNAL_LIMIT = 30
@@ -785,8 +784,8 @@ class Pass:
 
     def _empty_tag(self) -> dict:
         """На главной есть yandex-verification без кода: вместо второго тега просим заполнить или убрать этот."""
-        view = self.view if isinstance(self.view, dict) else {}
-        return {"empty_tag": True} if view.get("yandex_tag_empty") else {}
+        empty = isinstance(self.view, dict) and self.view.get("yandex_tag_empty")
+        return {"empty_tag": True} if empty else {}
 
     def _maybe_preview(self) -> bool:
         """Визиты мог дать предпросмотр нашего запроса (Vercel, Netlify, ветка на компьютере владельца): счетчик в нем
@@ -858,8 +857,8 @@ class Pass:
             # счетчик может стоять в тег-менеджере, а метатега на странице нет (None: страница прочитана не вся)
             if "yandex_verification" in missing and self._found("verification").get("yandex") is False:
                 next(n for n in self.needs if n["code"] == "install_code").update({"tag": True, **self._empty_tag()})
-        # код теперь ставится другим путем (сайт перенесли на Тильду или WordPress): прежний запрос в репозиторий никто не
-        # ждет, а его позднее принятие дало бы второй счетчик
+        # код теперь ставится другим путем (сайт перенесли на Тильду или WordPress): прежний запрос в репозиторий
+        # никто не ждет, а его позднее принятие дало бы второй счетчик
         if open_repo and channel != "repo":
             self.install_repo({}, leave=True)
 
@@ -984,8 +983,7 @@ class Pass:
                 # ставить нечего, а закрыть ненужный запрос не вышло: «готово» с ним не пишем, просим человека
                 self.need("close_repo_pr", number=int(op.resource), url=_pull_url(name, int(op.resource)))
             elif missing and e.code not in ("unavailable", "rate_limited"):
-                # в файле лежит только метатег, а счетчик на сайте уже работает: его отметку не снимаем
-                self.need("install_code", reason=e.code, **({} if "metrika_id" in missing else {"counter_ok": True}))
+                self.need("install_code", reason=e.code)
         finally:
             repo.close()
 
@@ -1005,7 +1003,8 @@ class Pass:
         if op is not None and op.status == "done":
             pull = repo.pull(op.id.hex)
             state = "closed" if pull is None else pull.state
-            if (state == "closed" and op.error == "outdated") or (state == "open" and (leave or self._outdated(op, missing))):
+            needless = state == "open" and (leave or self._outdated(op, missing))
+            if (state == "closed" and op.error == "outdated") or needless:
                 op, state = self._withdraw(repo, op, pull if state == "open" else None, leave)
             if state == "closed" and op.status == "done":
                 with self.factory() as db:
@@ -1769,7 +1768,7 @@ def view(db: Session, client_id) -> dict:
     # просим проверить или поставить счетчик: прежняя отметка о коде уже ничего не доказывает
     was_seen = setup is not None and setup.code_seen_at is not None
     doubt = (*COUNTER_REASONS, "metrika_silent") if was_seen else COUNTER_REASONS
-    asked = any(n["code"] == "install_code" and n.get("reason") in doubt and not n.get("counter_ok") for n in needs)
+    asked = any(n["code"] == "install_code" and n.get("reason") in doubt for n in needs)
     # «данные идут» это последняя проверка, а не «когда-то были»: ноль, сбой и потеря доступа отметку прячут
     flowing = bool(setup is not None and setup.data_seen_at and (
         setup.status == "done" or setup.checked_at is None or setup.data_seen_at >= setup.checked_at))

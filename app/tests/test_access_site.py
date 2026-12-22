@@ -369,8 +369,8 @@ def test_confirmed_domain_without_a_working_record_is_not_connected(web, owner, 
     assert len(dns.asked) > before  # повторная проверка осталась
 
 
-@pytest.mark.parametrize("status, problems", [("problem", '["cname_target_missing"]'), ("problem", '["target_caa_blocks"]'),
-                                              (None, None)])
+@pytest.mark.parametrize("status, problems", [
+    ("problem", '["cname_target_missing"]'), ("problem", '["target_caa_blocks"]'), (None, None)])
 def test_confirmed_domain_that_waits_for_us_asks_nothing(web, owner, phone, db, dns, status, problems):  # noqa: F811
     engine(db, owner, "tilda")
     token = issue(web, owner, WP_HOST)

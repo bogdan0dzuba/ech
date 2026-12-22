@@ -32,6 +32,8 @@ export function BlogPlaceQuestion({ connected = false }: { connected?: boolean }
   const ex = placeExamples(site?.url);
   // у адреса платформы своего домена нет: поддомен не предлагаем (№1206)
   const platform = site ? platformOf(site.url) : null;
+  // статьи выходят (или их канал уже подключен) по этому ответу: одно нажатие «Убрать ответ» остановило бы публикацию (№1206)
+  const inUse = connected || Boolean(site?.tilda_connected || site?.repo_kept);
 
   // Ответ сменился в другом месте экрана («Подключить блог», GitHub): форма показывает сохраненное, а не прежнее.
   useEffect(() => {
@@ -96,7 +98,7 @@ export function BlogPlaceQuestion({ connected = false }: { connected?: boolean }
             >
               Изменить
             </button>
-            {!connected && (
+            {!inUse && (
               <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void store(null)}>
                 Убрать ответ
               </button>

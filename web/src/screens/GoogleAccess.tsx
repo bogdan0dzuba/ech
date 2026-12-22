@@ -151,7 +151,7 @@ export function GoogleCard() {
           </p>
         </>
       )}
-      {g?.status === "action_required" && <Banner kind="warn">{g.delegated ? accessLostText("Google", owner) : googleReasonText(g.reason, reach, me.google_available === true || me.membership_role !== "owner")}</Banner>}
+      {g?.status === "action_required" && <Banner kind="warn">{g.delegated ? accessLostText("Google", owner, !owner || me.google_available !== false) : googleReasonText(g.reason, reach, me.google_available === true || me.membership_role !== "owner")}</Banner>}
       {partial && <Banner kind="info">{partial}</Banner>}
       {active && g?.status === "connected" && (!reach.gsc || !reach.ga4) && <p className="small muted">{googleNotOfferedText(reach.gsc ? "ga4" : "gsc")}</p>}
       {unconfirmed && g?.status !== "connected" && g?.status !== "action_required" && (
@@ -704,7 +704,7 @@ export function GoogleStep({
       <GoogleMore />
       <GooglePolicyLink />
 
-      {g?.status === "action_required" && <Banner kind="warn">{byLink ? accessLostText("Google", owner) : googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}
+      {g?.status === "action_required" && <Banner kind="warn">{byLink ? accessLostText("Google", owner, !owner || me.google_available !== false) : googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}
       {needConnect && canConnect && (
         <div className="row">
           <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(true)}>

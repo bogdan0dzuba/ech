@@ -85,7 +85,7 @@ def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue)
     setup_state(db, owner, needs=[])
     token = issue(web, owner, WP_HOST)
     assert seen(phone, token)["site"]["wordpress"] == {
-        "status": "pending", "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload",
+        "status": "pending", "again": False, "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload",
         "settings_url": "https://client.example/wp-admin/options-general.php?page=echo-ai-connect"}
     assert status(web, owner)["wordpress"] == "pending"
     assert allow(phone, state_of(press(phone, token))) == "ok"
@@ -200,7 +200,11 @@ def test_lost_access_is_offered_again(web, owner, phone, wp, db):  # noqa: F811
     assert not phone.cookies.get(wa.LINK_COOKIE, path=wa.COOKIE_PATH)
     change(db, text("UPDATE wp_credential SET status = 'needs_action'"))
     assert status(web, owner)["wordpress"] == "lost"
-    assert seen(phone, token)["site"]["wordpress"]["status"] == "pending"
+    shown = seen(phone, token)["site"]["wordpress"]
+    assert (shown["status"], shown["again"]) == ("pending", True)  # ставить плагин заново не просим (№1206)
+    unlimit(db)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    assert seen(phone, token)["site"]["wordpress"]["again"] is False
 
 
 def test_answer_of_another_site_or_refusal(web, owner, phone, wp, db):  # noqa: F811
@@ -421,7 +425,7 @@ def test_blog_record_is_shown_and_checked(web, owner, phone, db, dns):  # noqa: 
     phone.post("/access-link/site/check", headers=H, json={"token": token})
     assert record()["checked"] is True and dns.asked
     change(db, text("UPDATE client_blog SET verified_at = now(), dns_status = 'ok', dns_problems = '[]'"))
-    assert record() == {"status": "done", "host": "blog.client.example"}
+    assert record() == {"status": "done", "host": "blog.client.example", "name": "blog.client.example"}
     change(db, update(Site).where(Site.client_id == cid(owner)).values(
         blog_place="path", blog_url="https://client.example/blog"))
     assert record() is None  # статьи выходят в разделе сайта, запись не нужна
@@ -471,7 +475,8 @@ def test_confirmed_domain_that_waits_for_us_asks_nothing(web, owner, phone, db, 
     db.execute(text("UPDATE client_blog SET verified_at = now(), dns_status = :s, dns_problems = CAST(:p AS jsonb)"),
                {"s": status, "p": problems})
     db.commit()
-    assert seen(phone, token)["site"]["dns"] == {"status": "wait", "host": "blog.client.example"}
+    wait = {"status": "wait", "host": "blog.client.example", "name": "blog.client.example"}
+    assert seen(phone, token)["site"]["dns"] == wait
     phone.post("/access-link/site/check", headers=H, json={"token": token})
     assert dns.asked
 

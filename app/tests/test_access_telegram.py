@@ -65,6 +65,17 @@ def test_client_connects_channel_and_allows_posts_without_sign_in(web, db, staff
         assert log.actor_user_id is None and log.detail["by_link"] is True
 
 
+def test_page_promises_posts_only_while_the_client_allows_them(web, db, staff, link):  # noqa: F811
+    """№1206: сотрудник выключил анонсы, страница клиента их больше не обещает."""
+    post_code(web, code(link))
+    assert confirm(link).json()["autopost"] is True
+    for enabled in (False, True):
+        db.execute(update(ChannelAutopost).values(enabled=enabled))
+        db.commit()
+        shown = seen(browser(), link)["telegram"]
+        assert (shown["status"], shown["autopost"]) == ("connected", enabled)
+
+
 def test_working_channel_is_not_replaced_by_link(web, db, staff, link):  # noqa: F811
     post_code(web, code(link))
     found_at = seen(browser(), link)["telegram"]["found_at"]

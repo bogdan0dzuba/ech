@@ -37,7 +37,8 @@ def page_state(db: Session, client_id) -> dict:
     """Для страницы клиента. off: бот не настроен или работа по проекту остановлена, блок не показываем."""
     data = tg.view(db, tg.get(db, client_id))
     if data["status"] == "active":
-        return {"status": "connected", "channel": data["channel"], "channel_title": data["channel_title"]}
+        return {"status": "connected", "channel": data["channel"], "channel_title": data["channel_title"],
+                "autopost": data["autopost"]}  # выключены в кабинете: страница анонсов не обещает
     if data["bot"] is None or service_hold.is_held(db, client_id):
         return {"status": "off"}
     pending = data["pending"] or {}

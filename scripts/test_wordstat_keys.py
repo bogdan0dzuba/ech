@@ -277,6 +277,19 @@ class WriterTests(unittest.TestCase):
         self.assertIn("собрать базу компаний.", text)
         self.assertNotIn("старая", text)
 
+    def test_segment_page_gets_no_queries_of_other_industries(self):
+        rows = [("top", "продвижение сайта магазина", 80), ("top", "продвижение сайта юристов", 90), ("top", "продвижение сайта", 900),
+                ("top", "продвижение сайта частной клиники", 20)]
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = Path(tmp)
+            (cdir / "wordstat").mkdir()
+            (cdir / "wordstat/2026-12-22.tsv").write_text("".join("%s\t%s\t%d\n" % r for r in rows), encoding="utf-8")
+            topic = "\t".join(("k", "продвижение сайта клиники") + self.TOPIC[2:])
+            (cdir / "plan.tsv").write_text(topic + "\t\tклиники\n", encoding="utf-8")
+            self.assertEqual(ga.load_plan(cdir)[0][0].keys, ["продвижение сайта частной клиники", "продвижение сайта"])
+            (cdir / "plan.tsv").write_text(topic + "\n", encoding="utf-8")
+            self.assertEqual(len(ga.load_plan(cdir)[0][0].keys), 4)
+
     def test_plan_itself_carries_keys_for_hourly_author(self):
         """author_cycle.py берет темы из load_plan и строит задание сам."""
         with tempfile.TemporaryDirectory() as tmp:

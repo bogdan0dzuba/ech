@@ -153,7 +153,8 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
         if not query:
             skip(card, "пустой запрос", "topic_set")
             continue
-        found = sorted(set(pii.kinds(query, names=False) + pii.kinds(asset, names=False)))
+        found = sorted(set(pii.kinds(query, names=False) + pii.kinds(asset, names=False)
+                           + pii.kinds(field(card.get("segment")), names=False)))
         if found:  # plan.tsv уходит за пределы России, как облачный бриф (решение 87): без ПДн в теме
             skip(card, "в запросе или активе похоже на ПДн (%s): исправьте набор тем" % ", ".join(found), "topic_set")
             continue
@@ -173,8 +174,10 @@ def rows_of(db: Session, client_id, plan_topics: list) -> tuple[list, list]:
             slug = "%s-%d" % (base, n)
         used.add(slug)
         closest = (_plain(near.get("url")) or _plain(near.get("slug")) or "нет") if near else "нет"
+        segment = field(card.get("segment"))
         rows.append({"key": card["key"], "slug": slug, "primary_query": query, "intent": card["intent"], "asset": asset,
-                     "decision": "новая", "closest": closest, "demand": demand_text(card.get("demand"))})
+                     "decision": "новая", "closest": closest, "demand": demand_text(card.get("demand")),
+                     **({"segment": segment} if segment else {})})
     return rows, skipped
 
 
@@ -232,8 +235,9 @@ def site_pages(db: Session, client_id) -> list:
 
 def plan_tsv(rows: list, ymyl: dict) -> str:
     head = "# " + "\t".join(PLAN_COLS)
+    # отрасль идет десятой колонкой после пустой date: генератор прежней версии читает строку как раньше
     body = ["\t".join([r["slug"], r["primary_query"], r["intent"], r["asset"], r["decision"], r["closest"], r["demand"],
-                       ymyl[r["key"]]]) for r in rows]
+                       ymyl[r["key"]], *(["", r["segment"]] if r.get("segment") else [])]) for r in rows]
     return "\n".join([head, *body]) + "\n"
 
 

@@ -297,8 +297,9 @@ def import_delivered_topic_set(db: Session, client_id, body, *, merge_sha: str) 
     if clean["source"] != "model":
         raise StrategyError("not_model", 422, field="source")
     for i, topic in enumerate(clean["topics"]):
-        if pii.kinds(topic["query"], names=False) or pii.kinds(topic["asset"], names=False):
-            raise StrategyError("pii", 422, index=i, field="query")
+        for fields, name in ((("query", "asset"), "query"), (("segment",), "segment")):
+            if any(pii.kinds(topic.get(k) or "", names=False) for k in fields):
+                raise StrategyError("pii", 422, index=i, field=name)
     site = _site_required(db, client_id)
     _lock(db, site)
     if not work_access.allows(db, client_id, "topics"):

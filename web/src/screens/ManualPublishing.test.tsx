@@ -53,6 +53,13 @@ describe("ручная публикация статьи", () => {
     expect(screen.getByRole("button", { name: "Вернуть автоматике" })).toBeTruthy();
   });
 
+  it("анонс, который уходит сам, вручную взять нельзя", async () => {
+    show("owner", { getManualState: vi.fn().mockResolvedValue(st([row({ channel: "vk", can_take: false })])) });
+    expect(await screen.findByText("Анонс выйдет сам после статьи на сайте.")).toBeTruthy();
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(screen.queryByText(/Статья выйдет на сайт/)).toBeNull();
+  });
+
   it("текст выдается сервером, копируется и показывается в поле; отметка уходит с адресом", async () => {
     const manual = row({ mode: "manual", ready: true, can_take: false, can_release: true });
     const getManualState = vi.fn().mockResolvedValue(st([manual]));

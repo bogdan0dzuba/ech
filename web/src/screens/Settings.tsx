@@ -278,7 +278,8 @@ function VkRow() {
   const api = useApi();
   const me = useMe();
   const q = useAsync(() => api.getVkAccess(), [api, me.client.id]);
-  const value = q.status === "loading" ? "" : q.status === "error" ? "Нет данных"
+  if (q.status === "loading" || (q.status === "ready" && q.data.status === "none" && !q.data.available)) return null; // еще не открыто всем
+  const value = q.status === "error" ? "Нет данных"
     : q.data.status === "active" ? q.data.group ?? "Подключено"
     : q.data.status === "needs_action" ? <Badge tone="warn">Нужно действие</Badge> : "Не подключено";
   const head = <><span className="set-name">Сообщество ВКонтакте</span><span className="set-value">{value}</span></>;

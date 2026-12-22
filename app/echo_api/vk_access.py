@@ -26,11 +26,15 @@ from echo_api.models import AuditLog, Site, VkChannelAccess, now
 from echo_api.publishing import crosspost
 from echo_api.publishing.content import lock_clients
 from echo_api.publishing.vk_channel import ACCESS, API_ROOT, API_VERSION
+from echo_api.support import ADMIN_ROLES
 
 PROVIDER = "vk"
 CHANNEL = "vk"
 # версия текста согласия из сборки кабинета (web/src/vkChannel.ts): меняется вместе с текстом, пишется в журнал
 CONSENT_VERSION = "2026-12-22.1"
+# Живой проверки на тестовом сообществе еще не было (docs/VK.md): подключать могут только сотрудники Echo AI в своих
+# проектах. После проверки True отдельным PR вместе с записью в STATUS.md (CONTENT-QUALITY 14.1).
+OPEN = False
 CHECK_INTERVAL = 10
 TIMEOUT = 8.0
 MAX_PARALLEL = 4
@@ -39,6 +43,11 @@ _KEY = re.compile(r"[A-Za-z0-9._-]{40,512}")
 WALL = 8192  # бит права «Стена» в маске ключа
 # отказы, после которых без действия владельца публиковать нельзя (needs_action); остальное временный сбой
 PERMANENT = frozenset({"key_invalid", "not_community_key", "no_wall_right"})
+
+
+def available(user) -> bool:
+    """Может ли этот человек подключить сообщество сейчас."""
+    return OPEN or user.platform_role in ADMIN_ROLES
 
 
 class ConnectError(Exception):
@@ -370,9 +379,10 @@ def rewrap_all(db: Session) -> tuple[int, int]:
     return done, unreadable
 
 
-def view(db: Session, row: VkChannelAccess | None) -> dict:
+def view(db: Session, row: VkChannelAccess | None, user) -> dict:
     """Для кабинета: ключа в ответе нет никогда."""
-    out = {"status": "none", "reason": row.reason if row is not None else None, "consent_version": CONSENT_VERSION}
+    out = {"status": "none", "reason": row.reason if row is not None else None, "consent_version": CONSENT_VERSION,
+           "available": available(user)}
     if row is not None and row.status != "revoked":
         out.update(status=row.status, group=row.group_name, group_url="https://vk.com/club%d" % row.group_id,
                    checked_at=row.checked_at.isoformat() if row.checked_at else None,

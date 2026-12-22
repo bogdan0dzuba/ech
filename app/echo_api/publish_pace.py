@@ -27,6 +27,12 @@ def pace(db: Session, client_id, on: date) -> int | None:
     return 1 if cap <= ONE_A_DAY_UP_TO else 2
 
 
+def channel_limit(client: Client, site_cap: int) -> int:
+    """Действующий предел канала с автоматическими анонсами: не реже сайта, иначе анонсы не успевают за статьями и
+    устаревают (решение 1286). 0 останавливает канал."""
+    return max(client.channel_daily_limit, site_cap) if client.channel_daily_limit > 0 else 0
+
+
 def site_limit(db: Session, client: Client, at: datetime | date) -> int:
     """Действующий предел публикаций на сайт за сутки: min(site_daily_limit, темп). Сутки по Москве."""
     on = at.astimezone(MSK).date() if isinstance(at, datetime) else at

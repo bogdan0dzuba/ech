@@ -1447,7 +1447,7 @@ export function normalizeVk(raw: unknown): VkAccess {
   return {
     status: r.status, reason: strOrNull(r.reason), group: strOrNull(r.group),
     group_url: typeof r.group_url === "string" && r.group_url.startsWith("https://vk.com/") ? r.group_url : null,
-    checked_at: strOrNull(r.checked_at), autopost: r.autopost === true,
+    checked_at: strOrNull(r.checked_at), autopost: r.autopost === true, available: r.available === true,
     consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
     problem: strOrNull(r.problem),
   };

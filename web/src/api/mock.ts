@@ -1451,7 +1451,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   });
   const vkStates = new Map<string, import("./types").VkAccess>();
   const vkEmpty = (): import("./types").VkAccess => ({
-    status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, consent_version: VK_CONSENT_VERSION, problem: null,
+    status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null,
   });
   const telegramKey = () => activeProject() ?? "default";
   const handedOver = new Set<string>();

@@ -5,7 +5,7 @@ import { activeProject } from "../api/project";
 import type { VkAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
-import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
+import { Badge, Banner, fmtDate } from "../ui/kit";
 import { VK_CONSENT_TEXT, VK_CONSENT_VERSION, vkError, vkReason } from "../vkChannel";
 
 /** Сообщество ВКонтакте клиента: ключ сообщества вставляют один раз. Ключ живет только в поле ввода до отправки. */
@@ -108,6 +108,8 @@ export function VkAccess() {
 
   const live = data?.status === "active" || data?.status === "needs_action";
   const outdated = data !== null && data.consent_version !== VK_CONSENT_VERSION;
+  // пока подключение не открыто всем, карточки нет, и до ответа сервера она не мелькает
+  if (!data ? loading : data.status === "none" && !data.available) return null;
   return (
     <section className="card stack tg-card" id="vk" ref={root} aria-labelledby="vk-h">
       <div className="panel-title">
@@ -116,7 +118,6 @@ export function VkAccess() {
           {data.status === "active" ? "Подключено" : data.status === "needs_action" ? "Нужно действие" : "Не подключено"}
         </Badge>}
       </div>
-      {loading && <LoadingBlock rows={1} label="Загружаем сообщество ВКонтакте" />}
       {error && <Banner kind="crit">{error}</Banner>}
       {notice && <Banner kind="info">{notice}</Banner>}
       {!loading && !data && <div className="row"><button className="btn" onClick={() => void load()}>Повторить</button></div>}

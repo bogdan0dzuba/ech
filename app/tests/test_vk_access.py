@@ -18,11 +18,22 @@ from sqlalchemy import select, text, update
 from test_announce import BODY, DESC
 from test_publisher import MERGE, FakeChannel, FakeClock, Platform, approve, pub, publisher, seal_baseline, sha
 
-from echo_api import crypto, deletion_revoke, rewrap, vk_access
+from echo_api import crypto, deletion_revoke, projects, rewrap, vk_access
 from echo_api.backup_check import check as backup_check
 from echo_api.main import app
-from echo_api.models import AuditLog, ChannelAutopost, Client, Site, VkChannelAccess, now
+from echo_api.models import (
+    AuditLog,
+    ChannelAutopost,
+    Client,
+    DeletionRequest,
+    Publication,
+    PublisherGuard,
+    Site,
+    VkChannelAccess,
+    now,
+)
 from echo_api.publishing import content as c
+from echo_api.publishing import crosspost
 from echo_api.publishing.live import LiveSource
 
 H = {"Origin": ORIGIN}
@@ -72,6 +83,7 @@ def fake():
 @pytest.fixture
 def web(web, monkeypatch):
     monkeypatch.setattr(vk_access, "CHECK_INTERVAL", 0)
+    monkeypatch.setattr(vk_access, "OPEN", True)
     return web
 
 
@@ -200,7 +212,7 @@ def test_switch_disconnect_and_rights(web, db, gw, fake):
     r = row(db)
     assert (r.status, r.token_enc, r.group_id, r.group_name) == ("revoked", None, None, None)
     assert autopost(db).enabled is False and web.get(URL).json() == {
-        "status": "none", "reason": "client", "consent_version": vk_access.CONSENT_VERSION}
+        "status": "none", "reason": "client", "consent_version": vk_access.CONSENT_VERSION, "available": True}
     with TestClient(app) as anon:
         assert anon.get(URL).status_code == 401
 
@@ -272,6 +284,35 @@ def test_no_site_and_former_owner_get_nothing(web, db, fake):
     assert row(db).status == "revoked" and autopost(db) is None
 
 
+def test_switch_rechecks_owner_under_lock(web, db, fake, monkeypatch):
+    """Проект передали, пока переключатель ждал: включить анонсы прежний владелец уже не может."""
+    enter(web, db)
+    put(web)
+    web.put(URL + "/autopost", json={"enabled": False}, headers=H)
+    real = vk_access.svc.lock_owner
+
+    def handed_over(db_, user_id, client_id):
+        db_.execute(text("UPDATE membership SET role = 'member'"))
+        return real(db_, user_id, client_id)
+
+    monkeypatch.setattr(vk_access.svc, "lock_owner", handed_over)
+    r = web.put(URL + "/autopost", json={"enabled": True}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "owner_only"}) and autopost(db).enabled is False
+
+
+def test_before_live_check_only_staff_can_connect(web, db, fake, monkeypatch):
+    monkeypatch.setattr(vk_access, "OPEN", False)
+    enter(web, db)
+    assert web.get(URL).json()["available"] is False
+    r = put(web)
+    assert (r.status_code, r.json(), fake.calls) == (403, {"error": "not_open"}, [])
+    db.execute(text("UPDATE app_user SET platform_role = 'admin'"))
+    db.commit()
+    assert web.get(URL).json()["available"] is True
+    web.headers[projects.HEADER] = str(db.scalar(select(Client.id)))
+    assert put(web).json()["status"] == "active"
+
+
 def test_two_clients_at_once_get_one_community(web, db, gw, fake):
     enter(web, db)
     other = web_user(gw, "4004", "kirill")
@@ -313,7 +354,8 @@ def ready(web, db, fake):
             slug=slug, title="Как выбрать кухню: таблица размеров", html="<p>%s</p>" % slug, merge_sha=MERGE,
             content_sha256=sha(slug), meta_description=DESC, body_md=BODY, **over), now=clock())
         db.commit()
-        approve(db, cid, r.article_id)
+        if r.status == "created":
+            approve(db, cid, r.article_id)
         return r.article_id
 
     def run(times=4, **step):
@@ -394,13 +436,14 @@ def test_unreadable_key_does_not_stop_site(web, db, fake, ready):
 
 
 READY = "Готовый анонс про кухню.\n\nЧитать: {{article_url}}"
+READY_VARIANT = c.ImportedVariant("vk", READY, sha("vk"))
 
 
 @pytest.mark.parametrize("shown", [False, True])
 def test_ready_announcement_from_repo_goes_by_same_permission(web, db, fake, ready, shown):
     """Одно правило: разрешение есть, готовый анонс уходит сам; текст уже выдан человеку: решает человек."""
     cid, article, run = ready
-    aid = article(variants=(c.ImportedVariant("vk", READY, sha("vk")),))
+    aid = article(variants=(READY_VARIANT,))
     p = pub(db, aid, "vk")
     assert p.mode == "manual"
     if shown:
@@ -418,7 +461,7 @@ def test_ready_announcement_from_repo_goes_by_same_permission(web, db, fake, rea
 def test_ready_announcement_returns_to_person_when_switched_off(web, db, fake, ready):
     cid, article, run = ready
     fake.errors = {"wall.post": 214}
-    aid = article(variants=(c.ImportedVariant("vk", READY, sha("vk")),))
+    aid = article(variants=(READY_VARIANT,))
     run()
     assert (pub(db, aid, "vk").mode, len(fake.posts())) == ("auto", 1)
     web.put(URL + "/autopost", json={"enabled": False}, headers=H)
@@ -426,6 +469,72 @@ def test_ready_announcement_returns_to_person_when_switched_off(web, db, fake, r
     run(hours=2)
     p = pub(db, aid, "vk")
     assert (p.mode, p.status, len(fake.posts())) == ("manual", "pending", 1)
+
+
+@pytest.mark.parametrize("flag", ["maybe_posted", "restore_check"])
+def test_ready_announcement_that_may_be_posted_is_not_given_to_person(web, db, fake, ready, flag):
+    cid, article, run = ready
+    fake.errors = {"wall.post": 214}
+    aid = article(variants=(READY_VARIANT,))
+    run()
+    db.execute(update(Publication).where(Publication.channel == "vk").values(**{flag: True}))
+    db.commit()
+    web.put(URL + "/autopost", json={"enabled": False}, headers=H)
+    crosspost.expire(db, now() + timedelta(days=30))
+    db.commit()
+    assert pub(db, aid, "vk").mode == "auto"
+
+
+def test_ready_announcement_too_late_for_server_returns_to_person(web, db, fake, ready):
+    """Ключ не работал дольше недели: сам анонс уже не уйдет, человек может скопировать текст."""
+    cid, article, run = ready
+    fake.errors = {"wall.post": 5}
+    aid = article(variants=(READY_VARIANT,))
+    run()
+    assert pub(db, aid, "vk").mode == "auto"
+    run(times=9, days=1)
+    fake.errors = {}
+    put(web)
+    run(times=2)
+    p = pub(db, aid, "vk")
+    assert (p.mode, p.status, len(fake.posts())) == ("manual", "pending", 1)
+    assert c.manual_material(db, cid, p.id, secret=SECRET).body.startswith("Готовый анонс про кухню.")
+
+
+def test_text_given_to_person_is_never_followed_by_server_post(web, db, fake, ready):
+    """Человек получил текст, потом вариант убрали из репозитория и вернули: сервер второй записи не делает."""
+    cid, article, run = ready
+    aid = article(variants=(READY_VARIANT,))
+    pid = pub(db, aid, "vk").id
+    c.audit(db, cid, "manual_text_shown", role="client", object_id=pid, now=now())
+    db.commit()
+    run()
+    for variants in ((), (READY_VARIANT,), (c.ImportedVariant("vk", READY + " ", sha("vk2")),), ()):
+        article(variants=variants)
+        run(times=2)
+        p = pub(db, aid, "vk")
+        assert (p.id, p.mode, p.status, fake.posts()) == (pid, "manual", "pending", [])
+
+
+def test_ready_announcement_lost_in_restore_goes_to_human(web, db, fake, ready):
+    """База из копии: готовый анонс мог уже уйти, решает человек."""
+    cid, article, run = ready
+    web.put(URL + "/autopost", json={"enabled": False}, headers=H)
+    aid = article(variants=(READY_VARIANT,))
+    db.execute(update(ChannelAutopost).values(enabled=True))
+    db.commit()
+    site = pub(db, aid, "site")
+    at = now()
+    db.execute(update(Publication).where(Publication.id == site.id).values(
+        status="published", url="https://kuhni.ru/kak-vybrat/", published_at=at, attempt_started_at=at))
+    db.execute(update(PublisherGuard).values(released_at=at + timedelta(minutes=1)))
+    if db.get(PublisherGuard, 1) is None:
+        db.add(PublisherGuard(id=1, released_at=at + timedelta(minutes=1)))
+    db.commit()
+    assert crosspost.prepare(db, cid, aid, "vk", now()) == "approved"
+    db.commit()
+    p = pub(db, aid, "vk")
+    assert (p.mode, p.restore_check) == ("auto", True)
 
 
 def test_mark_problem_ignores_replaced_key(web, db, fake):
@@ -456,3 +565,14 @@ def test_deletion_backup_check_and_rewrap(web, db, fake, monkeypatch):
     assert "vk" in deletion_revoke.live_access(db, cid)
     assert deletion_revoke._vk(db, cid) == "erased_client_must_revoke"
     assert deletion_revoke._vk(db, cid) == "none" and "vk" not in deletion_revoke.live_access(db, cid)
+
+
+def test_revoke_all_includes_community(web, db, fake):
+    enter(web, db)
+    put(web)
+    cid = row(db).client_id
+    req = DeletionRequest(client_id=cid, client_ref=str(cid), status="approved")
+    db.add(req)
+    db.commit()
+    assert deletion_revoke.revoke_all(db, req.id)["vk"] == "erased_client_must_revoke"
+    assert (row(db).status, row(db).token_enc, row(db).group_id) == ("revoked", None, None)

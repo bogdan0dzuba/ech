@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,7 +16,7 @@ const me: Me = {
   admin_sections: [], connections: [], site: null,
 };
 const KEY = "vk1.a." + "K".repeat(60);
-const empty: Access = { status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, consent_version: VK_CONSENT_VERSION, problem: null };
+const empty: Access = { status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null };
 const connected: Access = { ...empty, status: "active", group: "Кухни", group_url: "https://vk.com/club1", autopost: true };
 
 function Ready() {
@@ -79,6 +79,18 @@ describe("Сообщество ВКонтакте", () => {
     await user.click(button("Отмена"));
     await user.click(button("Подключить ВКонтакте"));
     expect(field().value).toBe("");
+  });
+
+  it("пока подключение не открыто, карточки нет; подключенное сообщество видно", async () => {
+    const getVkAccess = vi.fn().mockResolvedValue({ ...empty, available: false });
+    const api = { me: vi.fn().mockResolvedValue(me), getVkAccess };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+    await waitFor(() => expect(getVkAccess).toHaveBeenCalled());
+    await getVkAccess.mock.results[0].value;
+    expect(screen.queryByText("Сообщество ВКонтакте")).toBeNull();
+    await show(me, get({ ...connected, available: false }));
+    expect(button("Отключить")).toBeTruthy();
+    expect(normalizeVk({ status: "none" }).available).toBe(false);
   });
 
   it("другая версия текста согласия на сервере: подключить нельзя", async () => {

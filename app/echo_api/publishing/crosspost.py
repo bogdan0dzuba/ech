@@ -91,15 +91,20 @@ def _drop_waiting(db: Session, client_id, channel: str, now: datetime) -> None:
     """Собранные сервером анонсы, которые не начали отправлять: строка и вариант удаляются. Готовые анонсы каналов, где
     возможна ручная публикация (content.MANUAL_CHANNELS), возвращаются человеку."""
     if channel in MANUAL_CHANNELS:
-        db.execute(update(Publication).where(
-            Publication.client_id == client_id, Publication.channel == channel, Publication.mode == "auto",
-            Publication.status == "pending", Publication.maybe_posted.is_(False), Publication.restore_check.is_(False),
-            Publication.variant_id.in_(select(ArticleVariant.id).where(
-                ArticleVariant.client_id == client_id, ArticleVariant.channel == channel,
-                ArticleVariant.origin == "import"))).values(mode="manual", target="", not_before=None, updated_at=now))
+        _to_person(db, select(ArticleVariant.id).where(
+            ArticleVariant.client_id == client_id, ArticleVariant.channel == channel,
+            ArticleVariant.origin == "import"), now)
     drop_auto(db, client_id, db.scalars(select(ArticleVariant).where(
         ArticleVariant.client_id == client_id, ArticleVariant.channel == channel,
         ArticleVariant.origin == "auto")).all(), now)
+
+
+def _to_person(db: Session, variant_ids, now: datetime) -> None:
+    """Готовые анонсы, которые сервер взял себе и не начал отправлять, снова ждут человека («Скопировать текст»)."""
+    db.execute(update(Publication).where(
+        Publication.variant_id.in_(variant_ids), Publication.mode == "auto", Publication.status == "pending",
+        Publication.maybe_posted.is_(False), Publication.restore_check.is_(False))
+        .values(mode="manual", target="", not_before=None, updated_at=now))
 
 
 def drop_auto(db: Session, client_id, variants, now: datetime) -> None:
@@ -116,17 +121,21 @@ def drop_auto(db: Session, client_id, variants, now: datetime) -> None:
 
 def expire(db: Session, now: datetime) -> int:
     """Собранные анонсы статей, вышедших раньше WINDOW, которые так и не начали отправлять (канал чинили, стояла пауза,
-    держал суточный предел), удаляются. Анонс, возвращенный в очередь человеком, остается. Коммит делает вызывающий."""
+    держал суточный предел), удаляются, а готовые из репозитория в каналах с ручной публикацией возвращаются человеку.
+    Анонс, возвращенный в очередь человеком, остается. Коммит делает вызывающий."""
     site_pub = aliased(Publication)
     old = (select(ArticleVariant).join(Publication, Publication.variant_id == ArticleVariant.id)
            .join(site_pub, and_(site_pub.article_id == ArticleVariant.article_id, site_pub.channel == "site"))
-           .where(ArticleVariant.origin == "auto", ArticleVariant.approved_by.is_(None), Publication.status == "pending",
+           .where(or_(ArticleVariant.origin == "auto", ArticleVariant.channel.in_(MANUAL_CHANNELS)),
+                  ArticleVariant.approved_by.is_(None), Publication.mode == "auto", Publication.status == "pending",
                   Publication.maybe_posted.is_(False), Publication.restore_check.is_(False),
                   site_pub.published_at < now - WINDOW).limit(BATCH))
     clients = {v.client_id for v in db.scalars(old)}
     lock_clients(db, clients)
     for client_id in clients:
-        drop_auto(db, client_id, db.scalars(old.where(ArticleVariant.client_id == client_id)).all(), now)
+        late = db.scalars(old.where(ArticleVariant.client_id == client_id)).all()
+        _to_person(db, [v.id for v in late if v.origin == "import"], now)
+        drop_auto(db, client_id, [v for v in late if v.origin == "auto"], now)
     return len(clients)
 
 

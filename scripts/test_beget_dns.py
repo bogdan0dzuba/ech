@@ -145,12 +145,34 @@ class Wildcard(unittest.TestCase):
     def test_parent_with_anything_but_beget_defaults_stops(self):
         for extra in ({"MX": ["mx1.beget.com", "mail.example.com"]}, {"MX": ["beget.com.example.org"]},
                       {"MX": ["mx.notbeget.com"]}, {"TXT": ["google-site-verification=abc"]},
+                      {"TXT": ["v=spf1"]}, {"TXT": ["v=spf1 -all"]}, {"TXT": ["v=spf1 ~all"]}, {"TXT": [""]}, {"MX": [""]},
                       {"TXT": ["v=spf1 redirect=beget.com", "token=1"]}, {"TXT": ["v=spf1 include:example.com ~all"]},
                       {"CNAME": ["x.beget.com"]}, {"NS": ["ns1.beget.com"]}, {"CAA": ['0 issue "letsencrypt.org"']}):
             f = Fake({"b.echo-ai.tech": {"A": [IP], **extra}})
             rc, out = self._out(f, "--action", "apply", "--names", "*.b")
             self.assertEqual(rc, 1, extra)
             self.assertEqual(f.changes(), [], extra)
+
+    def test_beget_ru_defaults_and_plan_shows_values(self):
+        f = Fake({"b.echo-ai.tech": {"A": [IP], "MX": ["mx1.beget.ru"], "TXT": ["v=spf1 include:beget.ru ~all"]}})
+        rc, out = self._out(f, "--action", "plan", "--names", "*.b")
+        self.assertEqual(rc, 0)
+        self.assertIn("mx1.beget.ru", out)
+        self.assertNotIn("apply остановится", out)
+
+    def test_changed_mx_or_txt_value_after_write_is_reported(self):
+        before = {"A": [IP], "MX": ["mx1.beget.com"], "TXT": ["v=spf1 redirect=beget.com"]}
+        for typ, value in (("MX", "mx2.beget.com"), ("TXT", "v=spf1 redirect=beget.ru")):
+            class Swap(Fake):  # запись `*.b` прошла, но значение у родителя подменилось
+                def __call__(self, method, data=None):
+                    out = super().__call__(method, data)
+                    if method == "dns/changeRecords":
+                        self.subs["b.echo-ai.tech"] = {**before, typ: [value]}
+                    return out
+            rc, out = self._out(Swap({"b.echo-ai.tech": dict(before)}), "--action", "apply", "--names", "*.b")
+            self.assertEqual(rc, 1, typ)
+            self.assertIn("родитель изменился", out)
+            self.assertIn(before[typ][0], out)  # прежнее значение названо для ручного восстановления
 
     def test_value_reads_beget_field_names(self):
         st = b.norm_records({"records": {"MX": [{"exchange": "mx1.beget.com", "preference": 10}],

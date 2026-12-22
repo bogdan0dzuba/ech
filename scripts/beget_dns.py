@@ -269,7 +269,8 @@ def plan_one(zone, name, ip):
         pf = f"{parent_of(name)}.{zone}"
         pst = get_state(pf)
         plan["parent"] = f"{pf}: " + ("нет, apply создаст узел" if pst is None else
-                                      f"есть, {describe_state(pst)}" + ("; apply остановится (конфликт родителя)" if parent_conflict(pst) else ""))
+                                      f"есть, {describe_state(pst)}" + (f" ({describe_values(pst)})" if pst["other"] else "")
+                                      + ("; apply остановится (конфликт родителя)" if parent_conflict(pst) else ""))
     return plan
 
 
@@ -303,7 +304,7 @@ def beget_default(typ, value):
     if typ == "MX":
         return v.rstrip(".").endswith(BEGET_HOSTS)
     if typ == "TXT":
-        return re.fullmatch(r"v=spf1( (redirect=|include:)([a-z0-9-]+\.)*beget\.(com|ru))?( [~-]all)?", v) is not None
+        return re.fullmatch(r"v=spf1 (redirect=|include:)([a-z0-9-]+\.)*beget\.(com|ru)( [~-]all)?", v) is not None
     return False
 
 
@@ -366,8 +367,9 @@ def apply_one(zone, name, ip, p):
         st, readerr = None, scrub(str(e))
     if wild:
         after = get_state(f"{parent_of(name)}.{zone}")
-        if after is None or (after["A"], after["other"]) != (before["A"], before["other"]):
-            raise DnsError(f"{parent_of(name)}.{zone}: после записи {fqdn} родитель изменился: было {describe_state(before)}, "
+        same = lambda st: (st["A"], st["other"], st.get("values", {}))  # noqa: E731 - MX и TXT сверяются по значениям
+        if after is None or same(after) != same(before):
+            raise DnsError(f"{parent_of(name)}.{zone}: после записи {fqdn} родитель изменился: было {describe_state(before)} ({describe_values(before)}), "
                            f"стало {'нет записей' if after is None else describe_state(after)}. Нужно восстановить вручную")
     if not st or st["A"] != [ip]:
         if wild:  # Beget мог принять запись, но не отдать ее по имени с `*`: решает check по DNS, а не чтение API

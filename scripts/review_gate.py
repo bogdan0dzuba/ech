@@ -119,6 +119,8 @@ SCREEN_SENSITIVE = frozenset({
     "teamoverview", "teamcontent", "mysites",
     # отправка недельного отчета в чат клиента из списка сайтов (решение 1323)
     "sitereport",
+    # согласование всех ждущих статей разом (решение 1329)
+    "approveall",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).

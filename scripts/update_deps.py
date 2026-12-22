@@ -33,7 +33,8 @@ PY_LOCKS = (LOCK, TYPES, "app/requirements-tilda.lock", ARTICLES)
 PIN = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?==([^\s;\\]+)", re.M)
 STABLE = re.compile(r"^\d+(\.\d+)*(\.post(\d+))?$")
 # строки requirements*.lock: все остальное (адрес, --index-url, git) увело бы установку мимо PyPI
-LOCK_LINE = re.compile(r"^(\s*(#.*)?|[A-Za-z0-9_.-]+(\[[^\]]*\])?==[^\s;\\]+( ;[^\\]*)? \\|\s+--hash=sha256:[0-9a-f]{64}( \\)?)$")
+LOCK_LINE = re.compile(r"^(\s*(#.*)?|[A-Za-z0-9_.-]+(\[[^\]]*\])?==[^\s;\\]+( ;((?!--)[^\\])*)? \\|\s+--hash=sha256:[0-9a-f]{64}( \\)?)$")
+HASH = re.compile(r"sha256:(\S+)")
 HOST = "https://registry.npmjs.org/"
 
 
@@ -61,7 +62,7 @@ def released(eco, name):
     """{версия: время выхода} без отозванных выпусков."""
     if eco == "npm":
         doc = fetch(HOST + urllib.parse.quote(name, safe="@"))
-        return {v: when(doc["time"][v]) for v, d in doc["versions"].items() if "deprecated" not in d}
+        return {v: when(doc["time"][v]) for v, d in doc["versions"].items() if not d.get("deprecated")}
     doc = fetch(f"https://pypi.org/pypi/{name}/json")
     return {v: min(when(f["upload_time_iso_8601"]) for f in files)
             for v, files in doc["releases"].items() if files and not all(f["yanked"] for f in files)}
@@ -86,6 +87,12 @@ def npm_lock(text):
     return out
 
 
+def direct(path):
+    """Пути прямых зависимостей из корневой записи lock-файла."""
+    root = json.loads(path.read_text(encoding="utf-8"))["packages"].get("", {})
+    return ["node_modules/" + n for n in sorted({**root.get("dependencies", {}), **root.get("devDependencies", {})})]
+
+
 def npm_source(name, version, resolved, integrity):
     """Пакет ставится из реестра npm, и хеш в lock-файле тот же, что назвал реестр."""
     if resolved != f"{HOST}{name}/-/{name.rpartition('/')[2]}-{version}.tgz":
@@ -94,18 +101,26 @@ def npm_source(name, version, resolved, integrity):
     return [] if integrity and integrity == dist.get("integrity") else [f"npm {name} {version}: хеш не тот, что в реестре"]
 
 
-def py_source(path, old, new):
-    """В lock-файле только закрепленные версии с хешами, и хеши новых записей известны PyPI."""
+def py_source(path, old, new, cutoff, now=()):
+    """В lock-файле только закрепленные версии с хешами; новые хеши известны PyPI, и сами файлы не моложе срока."""
     bad = [f"{path}: посторонняя строка «{line}»" for line in new.splitlines() if not LOCK_LINE.match(line)]
     if len(PIN.findall(new)) != len(blocks(new)):
         bad.append(f"{path}: есть версия без хеша")
+    if len(PIN.findall(new)) != len(pins(new)):
+        bad.append(f"{path}: пакет записан дважды")
     before = blocks(old)
     for name, block in blocks(new).items():
-        if block != before.get(name):
-            version = PIN.match(block).group(2)
-            files = fetch(f"https://pypi.org/pypi/{name}/json")["releases"].get(version, [])
-            if not set(re.findall(r"sha256:(\S+)", block)) <= {f["digests"]["sha256"] for f in files}:
-                bad.append(f"pypi {name} {version}: хеш не тот, что в реестре ({path})")
+        version = PIN.match(block).group(2)
+        fresh = set(HASH.findall(block)) - set(HASH.findall(before.get(name, "")))
+        if not fresh:
+            continue
+        files = {f["digests"]["sha256"]: when(f["upload_time_iso_8601"])
+                 for f in fetch(f"https://pypi.org/pypi/{name}/json")["releases"].get(version, [])}
+        if fresh - set(files):
+            bad.append(f"pypi {name} {version}: хеш не тот, что в реестре ({path})")
+        # файл могли добавить в давно вышедший выпуск
+        if name not in now and any(files[h] > cutoff for h in fresh & set(files)):
+            bad.append(f"pypi {name} {version}: файл в выпуске моложе {DAYS} дней ({path})")
     return bad
 
 
@@ -124,9 +139,9 @@ def problems(eco, before, after, times, cutoff, now=()):
             bad.append(f"{eco} {name} {version}: вышла {at:%d.%m.%Y}, моложе {DAYS} дней")
     for name in sorted({n for n, _ in after - before} & {n for n, _ in before}):
         had, has = ({v for n, v in side if n == name} for side in (before, after))
-        top = max(had, key=key)
-        if key(max(has, key=key)) < key(top):
-            bad.append(f"{eco} {name}: версия понизилась, {top} -> {max(has, key=key)}")
+        gone, came = had - has, has - had
+        if gone and key(max(came, key=key)) < key(max(gone, key=key)):
+            bad.append(f"{eco} {name}: версия понизилась, {max(gone, key=key)} -> {max(came, key=key)}")
     return bad
 
 
@@ -200,7 +215,7 @@ def update_python(cutoff, now, only=()):
 
 def blocks(text):
     """{имя: запись целиком вместе с хешами}."""
-    return {m.group(1).lower(): m.group() for m in re.finditer(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?==\S+(?: ;[^\\\n]*)?(?: \\\n +--hash=\S+)+", text, re.M)}
+    return {m.group(1).lower().replace("_", "-"): m.group() for m in re.finditer(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?==\S+(?: ;[^\\\n]*)?(?: \\\n +--hash=\S+)+", text, re.M)}
 
 
 def sync_articles(articles, lock):
@@ -258,6 +273,8 @@ def report(cutoff):
 def check(cutoff, now):
     bad, changes = [], []
     for d in NPM_DIRS:
+        if (ROOT / d / "npm-shrinkwrap.json").exists():
+            bad.append(f"{d}/npm-shrinkwrap.json: npm ci взял бы версии из него, а не из package-lock.json")
         path = f"{d}/package-lock.json"
         old, new = npm_lock(base(path)), npm_lock((ROOT / path).read_text(encoding="utf-8"))
         a, b = {(n, v) for n, v, *_ in old.values()}, {(n, v) for n, v, *_ in new.values()}
@@ -265,6 +282,9 @@ def check(cutoff, now):
         bad += problems("npm", a, b, lambda n: released("npm", n), cutoff, now)
         for entry in sorted({e[:4] for e in new.values()} - {e[:4] for e in old.values()}):
             bad += npm_source(*entry)
+        # прямой пакет могли подменить старой копией, которая уже была в глубине дерева
+        bad += [f"npm {p[13:]}: прямая зависимость понизилась, {old[p][1]} -> {new[p][1]} ({path})" for p in direct(ROOT / path)
+                if p in old and p in new and key(new[p][1]) < key(old[p][1])]
         scripts = {n for n, *_, s in old.values() if s}
         bad += [f"npm {n} {v}: появился скрипт установки, прочитать и назвать в PR (--now {n})" for n, v, *_, s in new.values()
                 if s and n not in scripts and n not in now]
@@ -273,7 +293,7 @@ def check(cutoff, now):
         old, new = base(path), (ROOT / path).read_text(encoding="utf-8")
         a, b = set(pins(old).items()), set(pins(new).items())
         warm("pypi", {n for n, _ in b - a})
-        bad += py_source(path, old, new)
+        bad += py_source(path, old, new, cutoff, now)
         bad += problems("pypi", a, b, lambda n: released("pypi", n), cutoff, now)
         changes += [(path, a, b)]
     for path, a, b in changes:

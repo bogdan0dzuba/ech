@@ -1,0 +1,1276 @@
+# Известные ошибки mypy (scripts/mypy_baseline.py). Строки руками не добавлять: новую ошибку исправить.
+# Убрать исправленное: python3 -I scripts/mypy_baseline.py --update
+echo_api/access.py: [arg-type] Argument 1 to "list" has incompatible type "tuple[object, ...]"; expected "Iterable[str]"
+echo_api/access.py: [return-value] Incompatible return value type (got "set[str | None]", expected "set[str]")
+echo_api/access_site.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/access_site.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/access_site.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/access_site.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/access_site.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/access_site.py: [misc] "None" object is not iterable
+echo_api/access_site.py: [union-attr] Item "None" of "Site | None" has no attribute "blog_place"
+echo_api/access_site.py: [union-attr] Item "None" of "Site | None" has no attribute "url"
+echo_api/access_site.py: [union-attr] Item "None" of "Site | None" has no attribute "url"
+echo_api/access_telegram.py: [arg-type] Argument 1 to "_guard" has incompatible type "dict[Any, Any] | None"; expected "dict[Any, Any]"
+echo_api/access_telegram.py: [arg-type] Argument 1 to "_guard" has incompatible type "dict[Any, Any] | None"; expected "dict[Any, Any]"
+echo_api/access_telegram.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/access_telegram.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/access_telegram.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/access_telegram.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/account_switch.py: [arg-type] Argument 3 to "_arrange" has incompatible type "list[str | None]"; expected "list[str]"
+echo_api/account_switch.py: [arg-type] Argument 3 to "_put" has incompatible type "str | None"; expected "str"
+echo_api/account_switch.py: [arg-type] Argument 3 to "_view" has incompatible type "str | None"; expected "str"
+echo_api/account_switch.py: [assignment] Incompatible types in assignment (expression has type "list[str | None]", variable has type "list[str]")
+echo_api/admin_audit_routes.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "UUID | None"; expected "UUID"
+echo_api/admin_invite_mail.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/admin_leads_routes.py: [call-arg] Missing named argument "reason" for "EraseIn"
+echo_api/admin_routes.py: [attr-defined] "Callable[[Admin, Session], Admin]" has no attribute "role_guard"
+echo_api/admin_routes.py: [attr-defined] "object" has no attribute "isoformat"
+echo_api/admin_site_links_routes.py: [assignment] Incompatible types in assignment (expression has type "list[Any]", variable has type "tuple[()]")
+echo_api/admin_strategy_routes.py: [arg-type] Argument 2 to "export" has incompatible type "Client | None"; expected "Client"
+echo_api/admin_strategy_routes.py: [arg-type] Argument 2 to "export" has incompatible type "Client | None"; expected "Client"
+echo_api/admin_strategy_routes.py: [arg-type] Argument 2 to "preview" has incompatible type "Client | None"; expected "Client"
+echo_api/admin_strategy_routes.py: [arg-type] Argument 2 to "preview" has incompatible type "Client | None"; expected "Client"
+echo_api/admin_strategy_routes.py: [union-attr] Item "None" of "Client | None" has no attribute "slug"
+echo_api/admin_strategy_routes.py: [union-attr] Item "None" of "Client | None" has no attribute "slug"
+echo_api/ai_answer.py: [index] Invalid index type "tuple[str, Any]" for "dict[str, list[tuple[int, int]]]"; expected type "str"
+echo_api/ai_answer.py: [index] Invalid index type "tuple[str, Any]" for "dict[str, list[tuple[int, int]]]"; expected type "str"
+echo_api/ai_answer.py: [misc] List comprehension has incompatible type List[tuple[str, Any | None]]; expected List[tuple[str, str]]
+echo_api/ai_answer.py: [var-annotated] Need type annotation for "comp_domains" (hint: "comp_domains: dict[<type>, <type>] = ...")
+echo_api/ai_answer.py: [var-annotated] Need type annotation for "comp_regs" (hint: "comp_regs: dict[<type>, <type>] = ...")
+echo_api/ai_answer.py: [var-annotated] Need type annotation for "empty"
+echo_api/ai_answer.py: [var-annotated] Need type annotation for "links" (hint: "links: list[<type>] = ...")
+echo_api/ai_answer.py: [var-annotated] Need type annotation for "parts" (hint: "parts: list[<type>] = ...")
+echo_api/ai_answer.py: [var-annotated] Need type annotation for "via" (hint: "via: dict[<type>, <type>] = ...")
+echo_api/ai_bots.py: [arg-type] Argument 1 to "fresh" of "Ranges" has incompatible type "str | None"; expected "str"
+echo_api/ai_bots_store.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/ai_bots_store.py: [operator] Unsupported operand types for + ("object" and "int")
+echo_api/ai_bots_store.py: [operator] Unsupported operand types for + ("object" and "int")
+echo_api/ai_insights.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
+echo_api/ai_insights.py: [index] Value of type "object" is not indexable
+echo_api/ai_insights.py: [var-annotated] Need type annotation for "class_answers"
+echo_api/ai_insights.py: [var-annotated] Need type annotation for "out" (hint: "out: dict[<type>, <type>] = ...")
+echo_api/ai_keys.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/ai_keys.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/ai_panel.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
+echo_api/ai_panel_service.py: [assignment] Incompatible types in assignment (expression has type "QuestionDraft", variable has type "AiPanelQuestion")
+echo_api/ai_panel_service.py: [attr-defined] "AiPanelQuestion" has no attribute "key"
+echo_api/ai_panel_service.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/ai_probe_limits.py: [arg-type] Argument 1 to "int" has incompatible type "int | None"; expected "str | Buffer | SupportsInt | SupportsIndex"
+echo_api/ai_probe_limits.py: [index] Unsupported target for indexed assignment ("object")
+echo_api/ai_probe_limits.py: [operator] Unsupported operand types for + ("str" and "None")
+echo_api/ai_probe_runner.py: [union-attr] Item "None" of "AiPanel | None" has no attribute "locale"
+echo_api/ai_probe_runner.py: [union-attr] Item "None" of "AiPanel | None" has no attribute "region"
+echo_api/ai_probe_store.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/ai_probe_store.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/ai_probe_store.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/ai_probe_store.py: [operator] Unsupported operand types for - ("int" and "None")
+echo_api/ai_probe_store.py: [operator] Unsupported operand types for - ("int" and "str")
+echo_api/ai_probe_store.py: [operator] Unsupported operand types for < ("int" and "None")
+echo_api/ai_probe_store.py: [union-attr] Item "None" of "AiPanel | None" has no attribute "version"
+echo_api/ai_probe_store.py: [union-attr] Item "None" of "AiPanel | None" has no attribute "version"
+echo_api/ai_results.py: [arg-type] Argument "key" to "max" has incompatible type "Callable[[AiProbeRun], datetime | None]"; expected "Callable[[AiProbeRun], SupportsDunderLT[Any] | SupportsDunderGT[Any]]"
+echo_api/ai_results.py: [return-value] Incompatible return value type (got "datetime | None", expected "SupportsDunderLT[Any] | SupportsDunderGT[Any]")
+echo_api/ai_results.py: [union-attr] Item "None" of "list[Any] | int | str | None" has no attribute "append"
+echo_api/ai_results.py: [union-attr] Item "None" of "list[Any] | int | str | None" has no attribute "append"
+echo_api/ai_results.py: [union-attr] Item "int" of "list[Any] | int | str | None" has no attribute "append"
+echo_api/ai_results.py: [union-attr] Item "int" of "list[Any] | int | str | None" has no attribute "append"
+echo_api/ai_results.py: [union-attr] Item "str" of "list[Any] | int | str | None" has no attribute "append"
+echo_api/ai_results.py: [union-attr] Item "str" of "list[Any] | int | str | None" has no attribute "append"
+echo_api/ai_results.py: [var-annotated] Need type annotation for "out"
+echo_api/analytics_markers.py: [arg-type] Argument 1 to "_msk_day" has incompatible type "datetime | None"; expected "datetime"
+echo_api/analytics_markers.py: [arg-type] Argument 1 to "_msk_day" has incompatible type "datetime | None"; expected "datetime"
+echo_api/analytics_scope.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/analytics_scope.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/analytics_scope.py: [arg-type] Argument 4 to "_baseline" has incompatible type "str | None"; expected "str"
+echo_api/analytics_scope.py: [assignment] Incompatible types in assignment (expression has type "tuple[str, ...]", variable has type "tuple[str, str] | tuple[str]")
+echo_api/analytics_scope.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "None", "dict[str, Any]", "Any", "Any", "Any", "dict[Any, Any]"
+echo_api/analytics_scope.py: [misc] Generator has incompatible item type "int"; expected "bool"
+echo_api/analytics_scope.py: [operator] Unsupported operand types for * ("None" and "int")
+echo_api/analytics_scope.py: [var-annotated] Need type annotation for "rows_of" (hint: "rows_of: dict[<type>, <type>] = ...")
+echo_api/analytics_scope.py: [var-annotated] Need type annotation for "sums" (hint: "sums: dict[<type>, <type>] = ...")
+echo_api/api_routes.py: [arg-type] Argument 3 to "counter_holder" has incompatible type "Any | None"; expected "dict[Any, Any]"
+echo_api/api_routes.py: [arg-type] Argument 3 to "store" has incompatible type "datetime | None"; expected "datetime"
+echo_api/api_routes.py: [arg-type] Argument 5 to "journal_brief_put" has incompatible type "str | None"; expected "str"
+echo_api/api_routes.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "str")
+echo_api/api_routes.py: [assignment] Incompatible types in assignment (expression has type "SupportSession", variable has type "None")
+echo_api/api_routes.py: [assignment] Incompatible types in assignment (expression has type "dict[str, Any]", variable has type "BriefBody")
+echo_api/api_routes.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/api_routes.py: [index] Unsupported target for indexed assignment ("BriefBody")
+echo_api/api_routes.py: [index] Unsupported target for indexed assignment ("BriefBody")
+echo_api/article_card.py: [arg-type] Argument 1 to "_published_day" has incompatible type "datetime | Any | None"; expected "datetime"
+echo_api/article_card.py: [operator] Unsupported operand types for > ("date" and "None")
+echo_api/article_card.py: [union-attr] Item "None" of "Publication | None" has no attribute "id"
+echo_api/article_card.py: [union-attr] Item "None" of "Publication | None" has no attribute "published_at"
+echo_api/article_card.py: [union-attr] Item "None" of "Publication | None" has no attribute "url"
+echo_api/article_contribution.py: [assignment] Incompatible types in assignment (expression has type "Any | None", target has type "int")
+echo_api/article_contribution.py: [assignment] Incompatible types in assignment (expression has type "None", target has type "int")
+echo_api/article_contribution.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "dict[Any, Any]", "dict[Any, Any]"
+echo_api/article_contribution.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "None", "dict[str, str | Any]", "str", "int | None", "dict[str, int]", "dict[str, int | None]", "dict[str, Any]", "bool"
+echo_api/article_contribution.py: [misc] Value expression in dictionary comprehension has incompatible type "None"; expected type "int"
+echo_api/article_contribution.py: [union-attr] Item "None" of "date | None" has no attribute "isoformat"
+echo_api/article_contribution.py: [var-annotated] Need type annotation for "body"
+echo_api/article_contribution.py: [var-annotated] Need type annotation for "counts"
+echo_api/article_contribution.py: [var-annotated] Need type annotation for "counts"
+echo_api/article_contribution.py: [var-annotated] Need type annotation for "keys" (hint: "keys: dict[<type>, <type>] = ...")
+echo_api/article_contribution.py: [var-annotated] Need type annotation for "out" (hint: "out: dict[<type>, <type>] = ...")
+echo_api/article_contribution.py: [var-annotated] Need type annotation for "out" (hint: "out: dict[<type>, <type>] = ...")
+echo_api/article_contribution.py: [var-annotated] Need type annotation for "stats" (hint: "stats: dict[<type>, <type>] = ...")
+echo_api/article_contribution.py: [var-annotated] Need type annotation for "tokens" (hint: "tokens: dict[<type>, <type>] = ...")
+echo_api/article_contribution_routes.py: [arg-type] Argument 3 to "_page_sums" has incompatible type "date | str"; expected "date"
+echo_api/article_contribution_routes.py: [arg-type] Argument 3 to "view" has incompatible type "date | str"; expected "date"
+echo_api/article_contribution_routes.py: [arg-type] Argument 4 to "_page_sums" has incompatible type "date | str"; expected "date"
+echo_api/article_contribution_routes.py: [arg-type] Argument 4 to "view" has incompatible type "date | str"; expected "date"
+echo_api/article_contribution_routes.py: [str-unpack] Unpacking a string is disallowed
+echo_api/article_contribution_routes.py: [union-attr] Item "str" of "date | str" has no attribute "isoformat"
+echo_api/article_contribution_routes.py: [union-attr] Item "str" of "date | str" has no attribute "isoformat"
+echo_api/article_contribution_routes.py: [union-attr] Item "str" of "date | str" has no attribute "isoformat"
+echo_api/article_days.py: [arg-type] Argument "google_search" to "update" of "MutableMapping" has incompatible type "dict[str, Any | None]"; expected "dict[str, str] | list[Any] | str | None"
+echo_api/article_days.py: [assignment] Incompatible types in assignment (expression has type "Any | None", target has type "int")
+echo_api/article_days.py: [assignment] Incompatible types in assignment (expression has type "Any | None", target has type "int")
+echo_api/article_days.py: [assignment] Incompatible types in assignment (expression has type "None", target has type "int")
+echo_api/article_days.py: [assignment] Incompatible types in assignment (expression has type "int", target has type "dict[str, None] | str | None")
+echo_api/article_days.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/article_days.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/article_days.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "None", "dict[str, str]", "Any", "bool", "int", "dict[str, int]", "dict[str, int]", "dict[str, Any]", "int"
+echo_api/article_days.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "str", "int"
+echo_api/article_days.py: [var-annotated] Need type annotation for "body"
+echo_api/article_days.py: [var-annotated] Need type annotation for "counts"
+echo_api/article_days.py: [var-annotated] Need type annotation for "tokens" (hint: "tokens: dict[<type>, <type>] = ...")
+echo_api/article_opportunities.py: [attr-defined] "Collection[Collection[str]]" has no attribute "update"
+echo_api/article_opportunities.py: [misc] Generator has incompatible item type "float | int"; expected "bool"
+echo_api/article_opportunities.py: [misc] Generator has incompatible item type "int | Any"; expected "bool"
+echo_api/article_opportunities.py: [misc] Generator has incompatible item type "int | Any"; expected "bool"
+echo_api/article_opportunities.py: [operator] Unsupported operand types for * ("int" and "None")
+echo_api/article_opportunities.py: [operator] Unsupported operand types for <= ("float" and "None")
+echo_api/article_opportunities.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/article_opportunities.py: [operator] Unsupported operand types for > ("float" and "None")
+echo_api/article_opportunities.py: [operator] Unsupported operand types for > ("float" and "None")
+echo_api/article_opportunities.py: [operator] Unsupported operand types for > ("int" and "None")
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Goals | None" has no attribute "entries"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Goals | None" has no attribute "goal_visits"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Goals | None" has no attribute "goal_visits"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Reading | None" has no attribute "full_read"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Reading | None" has no attribute "views"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Reading | None" has no attribute "views"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Window | None" has no attribute "first"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Window | None" has no attribute "last"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Window | None" has no attribute "last"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Window | None" has no attribute "segments"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Window | None" has no attribute "segments"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Window | None" has no attribute "segments"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Window | None" has no attribute "segments"
+echo_api/article_opportunities.py: [union-attr] Item "None" of "Window | None" has no attribute "segments"
+echo_api/article_opportunities.py: [var-annotated] Need type annotation for "ctr_hits" (hint: "ctr_hits: list[<type>] = ...")
+echo_api/article_opportunities.py: [var-annotated] Need type annotation for "ctr_misses" (hint: "ctr_misses: list[<type>] = ...")
+echo_api/article_reading.py: [assignment] Incompatible types in assignment (expression has type "int", target has type "str | None")
+echo_api/article_reading.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "dict[str, Any]", "list[dict[str, Any]]", "int", "int", "Any | Literal[0]", "Any | Literal[0]", "Any | Literal[0]", "Any | Literal[0] | None", "dict[Any, Any]"
+echo_api/article_reading.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "None", "int"
+echo_api/article_reading.py: [operator] Unsupported operand types for > ("date" and "None")
+echo_api/article_reading.py: [union-attr] Item "None" of "date | None" has no attribute "isoformat"
+echo_api/article_reading.py: [var-annotated] Need type annotation for "body"
+echo_api/article_reading.py: [var-annotated] Need type annotation for "box" (hint: "box: dict[<type>, <type>] = ...")
+echo_api/article_reading.py: [var-annotated] Need type annotation for "count"
+echo_api/article_reading.py: [var-annotated] Need type annotation for "counts"
+echo_api/article_reading.py: [var-annotated] Need type annotation for "counts"
+echo_api/article_reading.py: [var-annotated] Need type annotation for "first_reads" (hint: "first_reads: list[<type>] = ...")
+echo_api/article_reading.py: [var-annotated] Need type annotation for "keys" (hint: "keys: dict[<type>, <type>] = ...")
+echo_api/article_reading.py: [var-annotated] Need type annotation for "out"
+echo_api/article_reading.py: [var-annotated] Need type annotation for "out" (hint: "out: dict[<type>, <type>] = ...")
+echo_api/article_reading.py: [var-annotated] Need type annotation for "retries" (hint: "retries: list[<type>] = ...")
+echo_api/article_results.py: [arg-type] Argument 1 to "_published_day" has incompatible type "datetime | None"; expected "datetime"
+echo_api/article_results.py: [assignment] Incompatible types in assignment (expression has type "bytes", target has type "str")
+echo_api/article_results.py: [assignment] Incompatible types in assignment (expression has type "bytes", target has type "str")
+echo_api/article_results.py: [dict-item] Dict entry 0 has incompatible type "str": "int | None"; expected "str": "str | None"
+echo_api/article_results.py: [dict-item] Dict entry 1 has incompatible type "str": "int | None"; expected "str": "str | None"
+echo_api/article_results.py: [dict-item] Dict entry 3 has incompatible type "str": "float | None"; expected "str": "str | None"
+echo_api/article_results.py: [misc] Generator has incompatible item type "float | int"; expected "bool"
+echo_api/article_results.py: [misc] Generator has incompatible item type "int"; expected "bool"
+echo_api/article_results.py: [operator] Unsupported operand types for * ("int" and "None")
+echo_api/article_results.py: [return-value] Incompatible return value type (got "tuple[Counter[Any], Counter[Any]]", expected "Counter[Any]")
+echo_api/article_results.py: [return-value] Incompatible return value type (got "tuple[Counter[Any], Counter[Any]]", expected "Counter[Any]")
+echo_api/article_results.py: [return-value] Incompatible return value type (got "tuple[Counter[Any], Counter[Any]]", expected "Counter[Any]")
+echo_api/article_results.py: [union-attr] Item "None" of "Site | None" has no attribute "webmaster_host_id"
+echo_api/article_results.py: [union-attr] Item "None" of "YandexQaDay | None" has no attribute "clicks"
+echo_api/article_results.py: [union-attr] Item "None" of "YandexQaDay | None" has no attribute "clicks"
+echo_api/article_results.py: [union-attr] Item "None" of "YandexQaDay | None" has no attribute "impressions"
+echo_api/article_results.py: [union-attr] Item "None" of "YandexQaDay | None" has no attribute "impressions"
+echo_api/article_results.py: [var-annotated] Need type annotation for "by_key" (hint: "by_key: dict[<type>, <type>] = ...")
+echo_api/article_results.py: [var-annotated] Need type annotation for "counts"
+echo_api/article_results.py: [var-annotated] Need type annotation for "counts"
+echo_api/article_results.py: [var-annotated] Need type annotation for "counts"
+echo_api/article_results.py: [var-annotated] Need type annotation for "counts"
+echo_api/article_results.py: [var-annotated] Need type annotation for "detail"
+echo_api/article_review.py: [arg-type] Argument 1 to "_aware" has incompatible type "datetime | None"; expected "datetime"
+echo_api/article_review.py: [arg-type] Argument 1 to "fromisoformat" of "date" has incompatible type "dict[Any, Any] | str | None"; expected "str"
+echo_api/article_review.py: [arg-type] Argument 1 to "sum" has incompatible type "list[int | None]"; expected "Iterable[bool]"
+echo_api/article_review.py: [assignment] Incompatible types in assignment (expression has type "str | None", target has type "str")
+echo_api/article_review.py: [attr-defined] "object" has no attribute "get"
+echo_api/article_review.py: [call-arg] Too many arguments for "Window"
+echo_api/article_review.py: [call-arg] Too many arguments for "Window"
+echo_api/article_review.py: [index] Unsupported target for indexed assignment ("dict[Any, Any] | str | None")
+echo_api/article_review.py: [index] Unsupported target for indexed assignment ("object")
+echo_api/article_review.py: [union-attr] Item "None" of "Site | None" has no attribute "metrika_counter_id"
+echo_api/article_review.py: [var-annotated] Need type annotation for "by_slug" (hint: "by_slug: dict[<type>, <type>] = ...")
+echo_api/article_review.py: [var-annotated] Need type annotation for "groups" (hint: "groups: dict[<type>, <type>] = ...")
+echo_api/article_review.py: [var-annotated] Need type annotation for "out"
+echo_api/article_review.py: [var-annotated] Need type annotation for "shown" (hint: "shown: dict[<type>, <type>] = ...")
+echo_api/articles_routes.py: [union-attr] Item "None" of "Publication | None" has no attribute "published_at"
+echo_api/articles_routes.py: [union-attr] Item "None" of "str | None" has no attribute "lower"
+echo_api/audit_ai.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "None"; expected "dict[str, bool]"
+echo_api/audit_ai.py: [operator] Unsupported operand types for / ("None" and "int")
+echo_api/audit_ai.py: [operator] Unsupported operand types for / ("str" and "int")
+echo_api/audit_cabinet_routes.py: [attr-defined] "AuditReport" has no attribute "key"
+echo_api/audit_leads.py: [arg-type] Argument 1 to "decrypt" has incompatible type "bytes | None"; expected "bytes"
+echo_api/audit_leads.py: [arg-type] Argument 1 to "decrypt" has incompatible type "bytes | None"; expected "bytes"
+echo_api/audit_leads.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/audit_leads.py: [index] Invalid index type "str | None" for "dict[str, int]"; expected type "str"
+echo_api/audit_leads.py: [operator] Unsupported operand types for + ("None" and "timedelta")
+echo_api/audit_leads.py: [operator] Unsupported operand types for <= ("timedelta" and "datetime")
+echo_api/audit_leads.py: [union-attr] Item "None" of "datetime | None" has no attribute "isoformat"
+echo_api/audit_leads.py: [union-attr] Item "None" of "datetime | None" has no attribute "timestamp"
+echo_api/audit_pdf.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+echo_api/audit_pdf.py: [import-untyped] Library stubs not installed for "reportlab.lib"
+echo_api/audit_pdf.py: [import-untyped] Library stubs not installed for "reportlab.lib.pagesizes"
+echo_api/audit_pdf.py: [import-untyped] Library stubs not installed for "reportlab.lib.styles"
+echo_api/audit_pdf.py: [import-untyped] Library stubs not installed for "reportlab.lib.units"
+echo_api/audit_pdf.py: [import-untyped] Library stubs not installed for "reportlab.pdfbase"
+echo_api/audit_pdf.py: [import-untyped] Library stubs not installed for "reportlab.pdfbase.ttfonts"
+echo_api/audit_pdf.py: [import-untyped] Library stubs not installed for "reportlab.platypus"
+echo_api/audit_pdf.py: [index] Invalid index type "str | None" for "dict[str, str | None]"; expected type "str"
+echo_api/audit_service.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "tuple[str, str, str, tuple[tuple[int, int]]]"; expected "tuple[str, str, str, tuple[tuple[int, int], tuple[int, int]]]"
+echo_api/audit_service.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "tuple[str, str, str, tuple[tuple[int, int]]]"; expected "tuple[str, str, str, tuple[tuple[int, int], tuple[int, int]]]"
+echo_api/audit_service.py: [arg-type] Argument 1 to "decrypt" has incompatible type "bytes | None"; expected "bytes"
+echo_api/audit_service.py: [arg-type] Argument 1 to "decrypt" has incompatible type "bytes | None"; expected "bytes"
+echo_api/audit_service.py: [arg-type] Argument 1 to "needs_rewrap" has incompatible type "bytes | None"; expected "bytes"
+echo_api/audit_service.py: [attr-defined] "AuditReport" has no attribute "key"
+echo_api/audit_service.py: [attr-defined] "AuditReport" has no attribute "key"
+echo_api/audit_service.py: [attr-defined] "AuditReport" has no attribute "key"
+echo_api/audit_service.py: [attr-defined] "AuditReport" has no attribute "key"
+echo_api/audit_service.py: [attr-defined] "AuditReport" has no attribute "key"
+echo_api/audit_service.py: [attr-defined] "Callable[[str], dict[Any, Any]]" has no attribute "crawl"
+echo_api/audit_service.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/audit_service.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/audit_service.py: [return-value] Incompatible return value type (got "int | None", expected "int")
+echo_api/auth_routes.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/auth_service.py: [arg-type] Argument 1 to "_name_from_email" has incompatible type "str | None"; expected "str"
+echo_api/auth_service.py: [arg-type] Argument 2 to "_ensure_super_admin" has incompatible type "AppUser | None"; expected "AppUser"
+echo_api/auth_service.py: [arg-type] Argument 2 to "_record_consents" has incompatible type "AppUser | None"; expected "AppUser"
+echo_api/auth_service.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/auth_service.py: [return-value] Incompatible return value type (got "AppUser | None", expected "AppUser")
+echo_api/auth_service.py: [union-attr] Item "None" of "AppUser | None" has no attribute "disabled_at"
+echo_api/auth_service.py: [union-attr] Item "None" of "AppUser | None" has no attribute "display_name"
+echo_api/auth_service.py: [union-attr] Item "None" of "AppUser | None" has no attribute "last_login_at"
+echo_api/auth_service.py: [union-attr] Item "None" of "AppUser | None" has no attribute "yandex_email"
+echo_api/auth_service.py: [union-attr] Item "None" of "AppUser | None" has no attribute "yandex_email_at"
+echo_api/auth_service.py: [union-attr] Item "None" of "AppUser | None" has no attribute "yandex_login"
+echo_api/author_admission.py: [arg-type] Argument 1 to "scalar" of "Session" has incompatible type "Select[dict[Any, Any]]"; expected "TypedReturnsRows[Never]"
+echo_api/author_admission.py: [arg-type] Argument 2 to "where" of "Select" has incompatible type "bool | Any"; expected "ColumnElement[bool] | _HasClauseElement[bool] | SQLCoreOperations[bool] | ExpressionElementRole[bool] | TypedColumnsClauseRole[bool] | Callable[[], ColumnElement[bool]] | LambdaElement"
+echo_api/author_admission.py: [arg-type] Argument 3 to "_articles" has incompatible type "ArticlesRequest | TopicsRequest"; expected "ArticlesRequest"
+echo_api/author_admission.py: [arg-type] Argument 3 to "_topics" has incompatible type "ArticlesRequest | TopicsRequest"; expected "TopicsRequest"
+echo_api/author_admission.py: [index] Value of type "Any | None" is not indexable
+echo_api/author_admission.py: [index] Value of type "Any | None" is not indexable
+echo_api/author_admission.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/blog.py: [assignment] Incompatible types in assignment (expression has type "ClientBlog | None", variable has type "ClientBlog")
+echo_api/blog.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/blog.py: [union-attr] Item "None" of "Client | None" has no attribute "id"
+echo_api/blog.py: [union-attr] Item "None" of "Client | None" has no attribute "slug"
+echo_api/blog.py: [union-attr] Item "None" of "Site | None" has no attribute "url"
+echo_api/client_analysis.py: [operator] No overload variant of "__sub__" of "datetime" matches argument type "None"
+echo_api/client_analysis.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "finished_at"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "finished_at"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "finished_at"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "finished_at"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "finished_at"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "result"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "result"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "running"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "running"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "site_url"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "started_at"
+echo_api/client_analysis.py: [union-attr] Item "None" of "SitePlan | None" has no attribute "started_at"
+echo_api/client_analysis.py: [union-attr] Item "None" of "dict[Any, Any] | Any | None" has no attribute "get"
+echo_api/client_analysis.py: [var-annotated] Need type annotation for "seen"
+echo_api/client_contacts.py: [arg-type] Argument 1 to "set" has incompatible type "Sequence[UUID | None]"; expected "Iterable[UUID]"
+echo_api/client_delete.py: [assignment] Incompatible types in assignment (expression has type "Path", variable has type "str")
+echo_api/client_delete.py: [assignment] Incompatible types in assignment (expression has type "datetime | None", variable has type "datetime | timedelta")
+echo_api/client_delete.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/client_delete.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/client_delete.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/client_delete.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/client_delete.py: [operator] Unsupported operand types for + ("None" and "timedelta")
+echo_api/client_delete.py: [operator] Unsupported operand types for < ("int" and "None")
+echo_api/client_delete.py: [operator] Unsupported operand types for > ("timedelta" and "datetime")
+echo_api/client_delete.py: [return-value] Incompatible return value type (got "tuple[datetime | timedelta, datetime]", expected "tuple[datetime, datetime]")
+echo_api/client_invite_mail.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/client_invite_mail.py: [union-attr] Item "None" of "date | None" has no attribute "strftime"
+echo_api/client_invites.py: [arg-type] Argument 2 to "_set_contact" has incompatible type "Client | None"; expected "Client"
+echo_api/client_invites.py: [arg-type] Argument 2 to "_set_contact" has incompatible type "Client | None"; expected "Client"
+echo_api/client_invites.py: [assignment] Incompatible types in assignment (expression has type "int | None", target has type "str")
+echo_api/client_invites.py: [assignment] Incompatible types in assignment (expression has type "int", target has type "str")
+echo_api/client_invites.py: [assignment] Incompatible types in assignment (expression has type "str", target has type "bool | None")
+echo_api/client_invites.py: [assignment] Incompatible types in assignment (expression has type "str", target has type "bool | None")
+echo_api/client_invites.py: [assignment] Incompatible types in assignment (expression has type "str", target has type "bool | None")
+echo_api/client_invites.py: [operator] Unsupported operand types for - ("None" and "int")
+echo_api/client_invites.py: [operator] Unsupported operand types for < ("datetime" and "None")
+echo_api/client_invites.py: [union-attr] Item "None" of "Client | None" has no attribute "name"
+echo_api/client_overview.py: [arg-type] Argument 2 to "_derive" has incompatible type "Sequence[Row[UUID, str, str, datetime, str | None, str]]"; expected "list[tuple[Any, ...]]"
+echo_api/client_overview.py: [return-value] Incompatible return value type (got "Sequence[Row[UUID, str, str, datetime, str | None, str]]", expected "list[tuple[Any, ...]]")
+echo_api/client_progress.py: [index] Unsupported target for indexed assignment ("object")
+echo_api/client_progress.py: [index] Unsupported target for indexed assignment ("object")
+echo_api/client_progress.py: [index] Unsupported target for indexed assignment ("object")
+echo_api/client_progress.py: [index] Value of type "object" is not indexable
+echo_api/client_progress.py: [index] Value of type "object" is not indexable
+echo_api/client_progress.py: [index] Value of type "object" is not indexable
+echo_api/client_progress.py: [operator] Unsupported operand type for unary + ("object")
+echo_api/client_progress.py: [operator] Unsupported operand types for + ("object" and "int")
+echo_api/client_progress.py: [operator] Unsupported operand types for + ("object" and "int")
+echo_api/client_progress.py: [operator] Unsupported operand types for < ("int" and "None")
+echo_api/client_stage.py: [index] Invalid index type "object" for "dict[str, str]"; expected type "str"
+echo_api/client_stage.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "get"
+echo_api/client_stall.py: [arg-type] Argument 2 to "build" has incompatible type "Client | None"; expected "Client"
+echo_api/clients_routes.py: [arg-type] Argument 1 to "contacts" has incompatible type "Client | None"; expected "Client"
+echo_api/clients_routes.py: [arg-type] Argument 2 to "set_contacts" has incompatible type "Client | None"; expected "Client"
+echo_api/clients_routes.py: [union-attr] Item "None" of "Client | None" has no attribute "id"
+echo_api/clients_routes.py: [union-attr] Item "None" of "Client | None" has no attribute "status"
+echo_api/collect_budget.py: [has-type] Cannot determine type of "clock"
+echo_api/collect_budget.py: [has-type] Cannot determine type of "end"
+echo_api/company_draft.py: [arg-type] Argument 1 to "int" has incompatible type "Any | None"; expected "str | Buffer | SupportsInt | SupportsIndex"
+echo_api/company_draft.py: [arg-type] Argument 1 to "int" has incompatible type "Any | None"; expected "str | Buffer | SupportsInt | SupportsIndex"
+echo_api/company_draft.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "set[Any]")
+echo_api/company_draft.py: [index] Value of type "Collection[str]" is not indexable
+echo_api/company_draft.py: [var-annotated] Need type annotation for "by_key" (hint: "by_key: dict[<type>, <type>] = ...")
+echo_api/company_draft.py: [var-annotated] Need type annotation for "out"
+echo_api/company_draft.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
+echo_api/company_draft.py: [var-annotated] Need type annotation for "seen_groups" (hint: "seen_groups: dict[<type>, <type>] = ...")
+echo_api/company_draft.py: [var-annotated] Need type annotation for "texts" (hint: "texts: dict[<type>, <type>] = ...")
+echo_api/company_extract.py: [var-annotated] Need type annotation for "candidates" (hint: "candidates: list[<type>] = ...")
+echo_api/company_extract.py: [var-annotated] Need type annotation for "current"
+echo_api/company_extract.py: [var-annotated] Need type annotation for "labels" (hint: "labels: list[<type>] = ...")
+echo_api/company_extract.py: [var-annotated] Need type annotation for "selected" (hint: "selected: dict[<type>, <type>] = ...")
+echo_api/company_profile_service.py: [assignment] Incompatible types in assignment (expression has type "str | None", variable has type "str")
+echo_api/company_profile_service.py: [union-attr] Item "None" of "CompanyProfileRun | None" has no attribute "finished_at"
+echo_api/company_profile_service.py: [union-attr] Item "None" of "CompanyProfileRun | None" has no attribute "reason"
+echo_api/company_profile_service.py: [union-attr] Item "None" of "CompanyProfileRun | None" has no attribute "started_at"
+echo_api/company_profile_service.py: [var-annotated] Need type annotation for "sources" (hint: "sources: dict[<type>, <type>] = ...")
+echo_api/connections.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/connections.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/connections.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/content_admission.py: [arg-type] Argument 2 to "prepare" has incompatible type "Client | None"; expected "Client"
+echo_api/deletion_alerts.py: [arg-type] Argument 1 to "current_kind" has incompatible type "Req"; expected "DeletionRequest"
+echo_api/deletion_alerts.py: [arg-type] Argument 1 to "number" has incompatible type "Req"; expected "DeletionRequest"
+echo_api/deletion_alerts.py: [arg-type] Argument 2 to "due_now" has incompatible type "Req"; expected "DeletionRequest"
+echo_api/deletion_alerts.py: [arg-type] Argument 2 to "text_for" has incompatible type "Req"; expected "DeletionRequest"
+echo_api/deletion_revoke.py: [arg-type] Argument 1 to "dict" has incompatible type "dict[Any, Any] | Any | None"; expected "SupportsKeysAndGetItem[Any, Any]"
+echo_api/deletion_revoke.py: [union-attr] Item "None" of "DeletionRequest | None" has no attribute "revoke_state"
+echo_api/deletion_revoke.py: [union-attr] Item "None" of "DeletionRequest | None" has no attribute "revoke_state"
+echo_api/deletion_revoke.py: [union-attr] Item "None" of "DeletionRequest | None" has no attribute "revoked_at"
+echo_api/deletion_routes.py: [arg-type] Argument 2 to "_decided_reply" has incompatible type "DeletionRequest | None"; expected "DeletionRequest"
+echo_api/deletion_routes.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/domain_moves.py: [var-annotated] Need type annotation for "states" (hint: "states: dict[<type>, <type>] = ...")
+echo_api/echo_results.py: [arg-type] Argument 1 to "_day" has incompatible type "datetime | None"; expected "datetime"
+echo_api/echo_results.py: [arg-type] Argument 1 to "_day" has incompatible type "datetime | None"; expected "datetime"
+echo_api/echo_results.py: [arg-type] Argument 1 to "_day" has incompatible type "datetime | None"; expected "datetime"
+echo_api/echo_results.py: [arg-type] Argument 1 to "_day" has incompatible type "datetime | None"; expected "datetime"
+echo_api/echo_results.py: [arg-type] Argument 1 to "_day" has incompatible type "datetime | None"; expected "datetime"
+echo_api/echo_results.py: [arg-type] Argument 1 to "_day" has incompatible type "datetime | None"; expected "datetime"
+echo_api/echo_results.py: [assignment] Incompatible types in assignment (expression has type "int", target has type "str | None")
+echo_api/echo_results.py: [assignment] Incompatible types in assignment (expression has type "int", target has type "str | None")
+echo_api/echo_results.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "int"
+echo_api/echo_results.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "int", "int"
+echo_api/echo_results.py: [union-attr] Item "None" of "Site | None" has no attribute "gsc_site_url"
+echo_api/echo_results.py: [var-annotated] Need type annotation for "out" (hint: "out: dict[<type>, <type>] = ...")
+echo_api/email_auth.py: [arg-type] Argument 1 to "RateLimited" has incompatible type "float"; expected "int"
+echo_api/email_auth.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/email_auth.py: [union-attr] Item "IPv4Address" of "IPv4Address | IPv6Address" has no attribute "ipv4_mapped"
+echo_api/email_auth.py: [union-attr] Item "IPv4Address" of "IPv4Address | IPv6Address" has no attribute "ipv4_mapped"
+echo_api/email_routes.py: [arg-type] Argument 1 to "_limited" has incompatible type "echo_api.passwords.RateLimited"; expected "echo_api.email_auth.RateLimited"
+echo_api/email_routes.py: [arg-type] Argument 2 to "sign_in_password" has incompatible type "AppUser | None"; expected "AppUser"
+echo_api/email_routes.py: [assignment] Incompatible types in assignment (expression has type "int", target has type "str")
+echo_api/email_routes.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/finance/business.py: [operator] Unsupported operand types for * ("None" and "int")
+echo_api/finance/business.py: [var-annotated] Need type annotation for "daily" (hint: "daily: dict[<type>, <type>] = ...")
+echo_api/finance/commerce.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, int | Any | None]", target has type "str | int | None")
+echo_api/finance/commerce.py: [operator] Unsupported operand types for <= ("date" and "None")
+echo_api/finance/commerce.py: [operator] Unsupported operand types for > ("date" and "None")
+echo_api/finance/commerce.py: [type-var] Value of type variable "SupportsRichComparisonT" of "min" cannot be "date | None"
+echo_api/finance/cost_routes.py: [arg-type] Argument 1 to "scalar" of "Session" has incompatible type "Select[SiteCost]"; expected "TypedReturnsRows[Never]"
+echo_api/finance/cost_routes.py: [arg-type] Argument 1 to "where" of "Select" has incompatible type "bool"; expected "ColumnElement[bool] | _HasClauseElement[bool] | SQLCoreOperations[bool] | ExpressionElementRole[bool] | TypedColumnsClauseRole[bool] | Callable[[], ColumnElement[bool]] | LambdaElement"
+echo_api/finance/cost_routes.py: [arg-type] Argument 2 to "_new_cost" has incompatible type "CostIn | CostMatch"; expected "CostIn"
+echo_api/finance/cost_routes.py: [arg-type] Argument 2 to "matches" has incompatible type "FinTransaction | None"; expected "FinTransaction"
+echo_api/finance/cost_routes.py: [union-attr] Item "CostIn" of "CostIn | CostMatch" has no attribute "existing_cost_id"
+echo_api/finance/cost_routes.py: [union-attr] Item "CostMatch" of "CostIn | CostMatch" has no attribute "confirm_similar"
+echo_api/finance/costs.py: [var-annotated] Need type annotation for "direct"
+echo_api/finance/costs.py: [var-annotated] Need type annotation for "models"
+echo_api/finance/credit_routes.py: [union-attr] Item "None" of "LeadCredit | None" has no attribute "id"
+echo_api/finance/credit_routes.py: [union-attr] Item "None" of "SalesEvent | None" has no attribute "linked_at"
+echo_api/finance/credit_routes.py: [union-attr] Item "None" of "SalesEvent | None" has no attribute "linked_at"
+echo_api/finance/credit_routes.py: [union-attr] Item "None" of "SalesEvent | None" has no attribute "linked_at"
+echo_api/finance/credit_routes.py: [union-attr] Item "None" of "datetime | None" has no attribute "astimezone"
+echo_api/finance/credit_routes.py: [union-attr] Item "None" of "datetime | None" has no attribute "astimezone"
+echo_api/finance/credit_routes.py: [var-annotated] Need type annotation for "payments" (hint: "payments: dict[<type>, <type>] = ...")
+echo_api/finance/finance_db.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/finance/ledger_routes.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "ColumnElement[bool]"; expected "BinaryExpression[bool]"
+echo_api/finance/ledger_routes.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "ColumnElement[bool]"; expected "BinaryExpression[bool]"
+echo_api/finance/ledger_routes.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "ColumnElement[bool]"; expected "BinaryExpression[bool]"
+echo_api/finance/ledger_routes.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "ColumnElement[bool]"; expected "BinaryExpression[bool]"
+echo_api/finance/ledger_routes.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "ColumnElement[bool]"; expected "BinaryExpression[bool]"
+echo_api/finance/ledger_routes.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "ColumnElement[bool]"; expected "BinaryExpression[bool]"
+echo_api/finance/ledger_routes.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "ColumnElement[bool]"; expected "BinaryExpression[bool]"
+echo_api/finance/ledger_routes.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "ColumnElement[bool]"; expected "BinaryExpression[bool]"
+echo_api/finance/ledger_routes.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "ColumnElement[bool]"; expected "BinaryExpression[bool]"
+echo_api/finance/ledger_routes.py: [operator] Unsupported operand types for < ("int" and "None")
+echo_api/finance/org_routes.py: [operator] Unsupported operand types for + ("None" and "int")
+echo_api/finance/org_routes.py: [operator] Unsupported operand types for + ("None" and "int")
+echo_api/finance/org_routes.py: [operator] Unsupported operand types for + ("None" and "int")
+echo_api/finance/org_routes.py: [operator] Unsupported operand types for + ("str" and "int")
+echo_api/finance/org_routes.py: [operator] Unsupported operand types for + ("str" and "int")
+echo_api/finance/org_routes.py: [operator] Unsupported operand types for + ("str" and "int")
+echo_api/finance/org_routes.py: [operator] Unsupported operand types for + ("str" and "int")
+echo_api/finance/payment_routes.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "UUID | None"; expected "UUID"
+echo_api/finance/payment_routes.py: [dict-item] Unpacked dict entry 0 has incompatible type "dict[Any, Any] | None"; expected "SupportsKeysAndGetItem[Any, Any]"
+echo_api/finance/payments.py: [var-annotated] Need type annotation for "starts" (hint: "starts: list[<type>] = ...")
+echo_api/finance/reports.py: [arg-type] Argument 1 to "sum" has incompatible type "list[int | None]"; expected "Iterable[bool]"
+echo_api/finance/reports.py: [arg-type] Argument 3 to "Statement" has incompatible type "date | None"; expected "date"
+echo_api/finance/reports.py: [arg-type] Argument 4 to "Statement" has incompatible type "date | None"; expected "date"
+echo_api/finance/reports.py: [assignment] Incompatible types in assignment (expression has type "int | None", variable has type "dict[Any, Any] | dict[str | Any, str | Any | None]")
+echo_api/finance/reports.py: [assignment] Incompatible types in assignment (expression has type "int | None", variable has type "dict[Any, Any]")
+echo_api/finance/reports.py: [union-attr] Item "None" of "date | None" has no attribute "isoformat"
+echo_api/finance_routes.py: [arg-type] Argument 1 to "_date" has incompatible type "str | None"; expected "str"
+echo_api/finance_routes.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/finance_routes.py: [operator] Unsupported operand types for < ("date" and "None")
+echo_api/finance_routes.py: [operator] Unsupported operand types for > ("date" and "None")
+echo_api/first_collect.py: [call-arg] Too many arguments for "collect_client"
+echo_api/first_collect.py: [misc] "collect_one" gets multiple values for keyword argument "budget"
+echo_api/first_collect.py: [misc] Expected iterable as variadic argument
+echo_api/first_collect.py: [misc] Expected iterable as variadic argument
+echo_api/first_collect.py: [var-annotated] Need type annotation for "counts"
+echo_api/first_collect.py: [var-annotated] Need type annotation for "counts"
+echo_api/first_collect.py: [var-annotated] Need type annotation for "inner"
+echo_api/fresh_numbers.py: [arg-type] Argument 4 to "_latest_settled" has incompatible type "str | None"; expected "str"
+echo_api/fresh_numbers.py: [arg-type] Argument 4 to "_rows" has incompatible type "str | None"; expected "str"
+echo_api/fresh_numbers.py: [assignment] Incompatible types in assignment (expression has type "Any | Literal[0]", target has type "None")
+echo_api/fresh_numbers.py: [index] Value of type "object" is not indexable
+echo_api/fresh_numbers.py: [var-annotated] Need type annotation for "counts"
+echo_api/fresh_numbers.py: [var-annotated] Need type annotation for "counts"
+echo_api/fresh_numbers.py: [var-annotated] Need type annotation for "tokens" (hint: "tokens: dict[<type>, <type>] = ...")
+echo_api/generation_input.py: [assignment] Incompatible types in assignment (expression has type "dict[str, Any]", target has type "int | list[str] | str | None")
+echo_api/generation_input.py: [assignment] Incompatible types in assignment (expression has type "dict[str, str]", target has type "int | list[str] | str | None")
+echo_api/generation_input.py: [assignment] Incompatible types in assignment (expression has type "dict[str, str]", target has type "int | list[str] | str | None")
+echo_api/generation_input.py: [misc] List comprehension has incompatible type List[dict[str, Any]]; expected List[str]
+echo_api/gh_guard.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+echo_api/github_app.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+echo_api/github_app.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+echo_api/github_app.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+echo_api/github_app.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+echo_api/github_app.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+echo_api/github_oidc.py: [arg-type] Argument 1 to "_b64url" has incompatible type "Any | None"; expected "str"
+echo_api/github_oidc.py: [arg-type] Argument 1 to "fullmatch" of "Pattern" has incompatible type "Any | None"; expected "str"
+echo_api/github_oidc.py: [return-value] Incompatible return value type (got "dict[Any | None, RSAPublicKey]", expected "dict[str, RSAPublicKey]")
+echo_api/google_api.py: [arg-type] Argument 2 to "gsc_position" has incompatible type "float"; expected "int"
+echo_api/google_api.py: [assignment] Incompatible types in assignment (expression has type "float | None", target has type "float")
+echo_api/google_metrics.py: [assignment] Incompatible types in assignment (expression has type "bytes", target has type "str | None")
+echo_api/google_metrics.py: [assignment] Incompatible types in assignment (expression has type "bytes", target has type "str | None")
+echo_api/google_metrics.py: [index] Invalid index type "object" for "dict[str, str]"; expected type "str"
+echo_api/google_metrics.py: [return-value] Incompatible return value type (got "str | None", expected "str")
+echo_api/google_metrics.py: [return-value] Incompatible return value type (got "str | None", expected "str")
+echo_api/google_metrics.py: [var-annotated] Need type annotation for "counts"
+echo_api/google_metrics.py: [var-annotated] Need type annotation for "counts"
+echo_api/google_oauth.py: [var-annotated] Need type annotation for "_warned" (hint: "_warned: set[<type>] = ...")
+echo_api/google_routes.py: [arg-type] Argument 3 to "ga4_holder" has incompatible type "Any | None"; expected "dict[Any, Any]"
+echo_api/google_routes.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "str")
+echo_api/index_gate.py: [operator] Unsupported operand types for * ("None" and "int")
+echo_api/index_gate.py: [union-attr] Item "None" of "IndexGate | None" has no attribute "alert_pending"
+echo_api/index_gate.py: [union-attr] Item "None" of "IndexGate | None" has no attribute "closed_since"
+echo_api/index_gate.py: [union-attr] Item "None" of "IndexGate | None" has no attribute "evaluated_at"
+echo_api/index_gate.py: [union-attr] Item "None" of "IndexGate | None" has no attribute "no_data"
+echo_api/index_gate.py: [union-attr] Item "None" of "IndexGate | None" has no attribute "reason"
+echo_api/index_gate.py: [union-attr] Item "None" of "IndexGate | None" has no attribute "state"
+echo_api/index_gate.py: [var-annotated] Need type annotation for "counts"
+echo_api/indexnow.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "int | None"; expected "int"
+echo_api/indexnow_service.py: [var-annotated] Need type annotation for "live" (hint: "live: list[<type>] = ...")
+echo_api/insights.py: [arg-type] Argument 1 to "_aware" has incompatible type "datetime | None"; expected "datetime"
+echo_api/insights.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
+echo_api/insights.py: [arg-type] Argument 4 to "context" has incompatible type "date | None"; expected "date"
+echo_api/insights.py: [arg-type] Argument 5 to "indexing_change" has incompatible type "date | None"; expected "date"
+echo_api/insights.py: [misc] Generator has incompatible item type "int"; expected "bool"
+echo_api/insights.py: [operator] Unsupported operand types for > ("int" and "None")
+echo_api/insights.py: [type-var] Value of type variable "SupportsRichComparisonT" of "min" cannot be "Any | None"
+echo_api/lead_goals.py: [assignment] Incompatible types in assignment (expression has type "list[int] | None", variable has type "list[int]")
+echo_api/lead_goals_routes.py: [arg-type] Argument 5 to "_counter_goals" has incompatible type "int | None"; expected "int"
+echo_api/metric_days.py: [arg-type] Argument 1 to "_aware" has incompatible type "datetime | None"; expected "datetime"
+echo_api/metric_days.py: [arg-type] Argument 1 to "_aware" has incompatible type "datetime | None"; expected "datetime"
+echo_api/metric_days.py: [arg-type] Argument 1 to "_aware" has incompatible type "datetime | None"; expected "datetime"
+echo_api/metric_days.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/metric_days.py: [arg-type] Argument 2 to "zero_gaps" has incompatible type "object"; expected "dict[Any, Any]"
+echo_api/metric_days.py: [arg-type] Argument 2 to "zero_gaps" has incompatible type "object"; expected "dict[Any, Any]"
+echo_api/metric_days.py: [arg-type] Argument 4 to "_baseline" has incompatible type "str | None"; expected "str"
+echo_api/metric_days.py: [arg-type] Argument 4 to "_day_rows" has incompatible type "str | None"; expected "str"
+echo_api/metric_days.py: [arg-type] Argument 4 to "_day_rows" has incompatible type "str | None"; expected "str"
+echo_api/metric_days.py: [arg-type] Argument 4 to "_day_rows" has incompatible type "str | None"; expected "str"
+echo_api/metric_days.py: [assignment] Incompatible types in assignment (expression has type "None", target has type "dict[str, Any]")
+echo_api/metric_days.py: [assignment] Incompatible types in assignment (expression has type "None", target has type "dict[str, Any]")
+echo_api/metric_days.py: [assignment] Incompatible types in assignment (expression has type "object", variable has type "dict[Any, Any]")
+echo_api/metric_days.py: [dict-item] Dict entry 2 has incompatible type "str": "dict[Any, Any | None]"; expected "str": "str | None"
+echo_api/metric_days.py: [index] Invalid index type "object" for "dict[str, str]"; expected type "str"
+echo_api/metric_days.py: [index] Value of type "object" is not indexable
+echo_api/metric_days.py: [union-attr] Item "None" of "Any | None" has no attribute "origin"
+echo_api/metric_days.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "items"
+echo_api/metric_days.py: [var-annotated] Need type annotation for "by_origin" (hint: "by_origin: dict[<type>, <type>] = ...")
+echo_api/metric_days.py: [var-annotated] Need type annotation for "counts"
+echo_api/metric_days.py: [var-annotated] Need type annotation for "counts"
+echo_api/metric_days.py: [var-annotated] Need type annotation for "out"
+echo_api/metric_days.py: [var-annotated] Need type annotation for "out" (hint: "out: dict[<type>, <type>] = ...")
+echo_api/metric_days.py: [var-annotated] Need type annotation for "out" (hint: "out: dict[<type>, <type>] = ...")
+echo_api/metric_days.py: [var-annotated] Need type annotation for "tokens" (hint: "tokens: dict[<type>, <type>] = ...")
+echo_api/metric_history.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/metric_history.py: [arg-type] Argument 4 to "_compare" has incompatible type "str | None"; expected "str"
+echo_api/metric_history.py: [assignment] Incompatible types in assignment (expression has type "bool", target has type "dict[Any, Any] | None")
+echo_api/metric_history.py: [assignment] Incompatible types in assignment (expression has type "int", target has type "dict[Any, Any] | None")
+echo_api/metric_history.py: [assignment] Incompatible types in assignment (expression has type "str", target has type "dict[Any, Any] | None")
+echo_api/metric_history.py: [assignment] Incompatible types in assignment (expression has type "str", target has type "dict[Any, Any] | None")
+echo_api/metrika_collect.py: [arg-type] Argument 3 to "_ever_counted" has incompatible type "str | None"; expected "str"
+echo_api/metrika_collect.py: [arg-type] Argument 3 to "_fail" has incompatible type "str | None"; expected "str"
+echo_api/metrika_collect.py: [arg-type] Argument 3 to "_fail" has incompatible type "str | None"; expected "str"
+echo_api/metrika_collect.py: [arg-type] Argument 3 to "_fail" has incompatible type "str | None"; expected "str"
+echo_api/metrika_collect.py: [arg-type] Argument 3 to "_fail" has incompatible type "str | None"; expected "str"
+echo_api/metrika_collect.py: [arg-type] Argument 3 to "_fail" has incompatible type "str | None"; expected "str"
+echo_api/metrika_collect.py: [arg-type] Argument 3 to "_fail" has incompatible type "str | None"; expected "str"
+echo_api/metrika_collect.py: [arg-type] Argument 3 to "_fail" has incompatible type "str | None"; expected "str"
+echo_api/metrika_collect.py: [arg-type] Argument 3 to "_fail" has incompatible type "str | None"; expected "str"
+echo_api/metrika_collect.py: [arg-type] Argument 4 to "record" has incompatible type "str | None"; expected "str"
+echo_api/metrika_collect.py: [var-annotated] Need type annotation for "counts"
+echo_api/metrika_probe.py: [arg-type] Argument 1 to "_stat_fields" has incompatible type "Step | dict[str, str] | None"; expected "Step"
+echo_api/metrika_probe.py: [arg-type] Argument 1 to "int" has incompatible type "Any | None"; expected "str | Buffer | SupportsInt | SupportsIndex"
+echo_api/metrika_probe.py: [arg-type] Argument 1 to "int" has incompatible type "int | None"; expected "str | Buffer | SupportsInt | SupportsIndex"
+echo_api/metrika_probe.py: [operator] Unsupported left operand type for <= ("None")
+echo_api/metrika_probe.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/metrika_probe.py: [union-attr] Item "None" of "Step | dict[str, str] | None" has no attribute "content"
+echo_api/metrika_probe.py: [union-attr] Item "None" of "Step | dict[str, str] | None" has no attribute "dims"
+echo_api/metrika_probe.py: [union-attr] Item "None" of "Step | dict[str, str] | None" has no attribute "filters"
+echo_api/metrika_probe.py: [union-attr] Item "None" of "Step | dict[str, str] | None" has no attribute "filters"
+echo_api/metrika_probe.py: [union-attr] Item "None" of "Step | dict[str, str] | None" has no attribute "goal"
+echo_api/metrika_probe.py: [union-attr] Item "None" of "Step | dict[str, str] | None" has no attribute "metrics"
+echo_api/metrika_probe.py: [union-attr] Item "None" of "Step | dict[str, str] | None" has no attribute "needs"
+echo_api/metrika_probe.py: [union-attr] Item "None" of "Step | dict[str, str] | None" has no attribute "needs"
+echo_api/metrika_probe.py: [union-attr] Item "dict[str, str]" of "Step | dict[str, str] | None" has no attribute "content"
+echo_api/metrika_probe.py: [union-attr] Item "dict[str, str]" of "Step | dict[str, str] | None" has no attribute "dims"
+echo_api/metrika_probe.py: [union-attr] Item "dict[str, str]" of "Step | dict[str, str] | None" has no attribute "filters"
+echo_api/metrika_probe.py: [union-attr] Item "dict[str, str]" of "Step | dict[str, str] | None" has no attribute "filters"
+echo_api/metrika_probe.py: [union-attr] Item "dict[str, str]" of "Step | dict[str, str] | None" has no attribute "goal"
+echo_api/metrika_probe.py: [union-attr] Item "dict[str, str]" of "Step | dict[str, str] | None" has no attribute "metrics"
+echo_api/metrika_probe.py: [union-attr] Item "dict[str, str]" of "Step | dict[str, str] | None" has no attribute "needs"
+echo_api/metrika_probe.py: [union-attr] Item "dict[str, str]" of "Step | dict[str, str] | None" has no attribute "needs"
+echo_api/mfa.py: [arg-type] Argument 1 to "_check_lock" has incompatible type "UserTotp | None"; expected "UserTotp"
+echo_api/mfa.py: [arg-type] Argument 1 to "_check_lock" has incompatible type "UserTotp | None"; expected "UserTotp"
+echo_api/mfa.py: [arg-type] Argument 1 to "_ok" has incompatible type "UserTotp | None"; expected "UserTotp"
+echo_api/mfa.py: [arg-type] Argument 2 to "_open" has incompatible type "bytes | Any | None"; expected "bytes"
+echo_api/mfa.py: [arg-type] Argument 2 to "_open" has incompatible type "bytes | Any | None"; expected "bytes"
+echo_api/mfa.py: [arg-type] Argument 3 to "_fail" has incompatible type "UserTotp | None"; expected "UserTotp"
+echo_api/mfa.py: [arg-type] Argument 3 to "_fail" has incompatible type "UserTotp | None"; expected "UserTotp"
+echo_api/mfa.py: [arg-type] Argument 3 to "_fail" has incompatible type "UserTotp | None"; expected "UserTotp"
+echo_api/mfa.py: [arg-type] Argument 3 to "_fail" has incompatible type "UserTotp | None"; expected "UserTotp"
+echo_api/mfa.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "confirmed_at"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "confirmed_at"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "last_step"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "last_step"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "last_step"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "recovery"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "recovery"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "recovery"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "recovery"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "recovery"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "recovery"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "recovery"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "recovery"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "secret_enc"
+echo_api/mfa.py: [union-attr] Item "None" of "UserTotp | None" has no attribute "secret_enc"
+echo_api/mfa.py: [union-attr] Item "None" of "datetime | Any | None" has no attribute "isoformat"
+echo_api/monthly_report.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
+echo_api/monthly_report.py: [arg-type] Argument 1 to "scalar" of "Session" has incompatible type "Select[int]"; expected "TypedReturnsRows[Never]"
+echo_api/monthly_report.py: [arg-type] Argument 1 to "scalar" of "Session" has incompatible type "Select[int]"; expected "TypedReturnsRows[Never]"
+echo_api/monthly_report.py: [arg-type] Argument 1 to "where" of "Select" has incompatible type "*tuple[Any, bool, ColumnElement[bool]]"; expected "ColumnElement[bool] | _HasClauseElement[bool] | SQLCoreOperations[bool] | ExpressionElementRole[bool] | TypedColumnsClauseRole[bool] | Callable[[], ColumnElement[bool]] | LambdaElement"
+echo_api/monthly_report.py: [arg-type] Argument 1 to "where" of "Select" has incompatible type "*tuple[Any, bool, ColumnElement[bool]]"; expected "ColumnElement[bool] | _HasClauseElement[bool] | SQLCoreOperations[bool] | ExpressionElementRole[bool] | TypedColumnsClauseRole[bool] | Callable[[], ColumnElement[bool]] | LambdaElement"
+echo_api/monthly_report.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/monthly_report.py: [operator] Unsupported operand types for / ("str" and "int")
+echo_api/monthly_report.py: [operator] Unsupported operand types for < ("int" and "None")
+echo_api/monthly_report.py: [operator] Unsupported operand types for > ("int" and "None")
+echo_api/monthly_report.py: [var-annotated] Need type annotation for "counts"
+echo_api/notify/digest.py: [arg-type] Argument 1 to "_local" has incompatible type "datetime | None"; expected "datetime"
+echo_api/notify/link.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/notify/link.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/notify/link.py: [return-value] Incompatible return value type (got "int | None", expected "int")
+echo_api/notify/report.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
+echo_api/notify/report.py: [assignment] Incompatible types in assignment (expression has type "list[str]", variable has type "str")
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "chat_id"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "chat_id"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "client_id"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "created_at"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "id"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "id"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "id"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "id"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "id"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "id"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "not_before"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "slot_at"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "status"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "status"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "status"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "status"
+echo_api/notify/sender.py: [attr-defined] "type" has no attribute "status"
+echo_api/notify/webhook.py: [arg-type] Argument 4 to "where" of "DMLWhereBase" has incompatible type "bool | ColumnElement[bool]"; expected "ColumnElement[bool] | _HasClauseElement[bool] | SQLCoreOperations[bool] | ExpressionElementRole[bool] | TypedColumnsClauseRole[bool] | Callable[[], ColumnElement[bool]] | LambdaElement"
+echo_api/numbers_summary.py: [arg-type] Argument 1 to "_blog_prefix" has incompatible type "Site | None"; expected "Site"
+echo_api/numbers_summary.py: [attr-defined] "object" has no attribute "__iter__"; maybe "__dir__" or "__str__"? (not iterable)
+echo_api/numbers_summary.py: [attr-defined] "object" has no attribute "append"
+echo_api/numbers_summary.py: [union-attr] Item "None" of "SiteMetric | None" has no attribute "period_from"
+echo_api/numbers_summary.py: [union-attr] Item "None" of "SiteMetric | None" has no attribute "period_from"
+echo_api/numbers_summary.py: [union-attr] Item "None" of "SiteMetric | None" has no attribute "period_to"
+echo_api/numbers_summary.py: [union-attr] Item "None" of "SiteMetric | None" has no attribute "period_to"
+echo_api/numbers_summary.py: [var-annotated] Need type annotation for "totals"
+echo_api/own_sites.py: [return-value] Incompatible return value type (got "frozenset[Any] | None", expected "frozenset[Any]")
+echo_api/own_sites.py: [var-annotated] Need type annotation for "_cache"
+echo_api/package_routes.py: [operator] No overload variant of "__sub__" of "date" matches argument type "None"
+echo_api/package_routes.py: [union-attr] Item "None" of "ServicePackage | None" has no attribute "id"
+echo_api/package_routes.py: [union-attr] Item "None" of "ServicePackage | None" has no attribute "kind"
+echo_api/package_routes.py: [union-attr] Item "None" of "ServicePackage | None" has no attribute "plan_id"
+echo_api/package_routes.py: [union-attr] Item "None" of "ServicePackage | None" has no attribute "started_on"
+echo_api/pagespeed_collect.py: [arg-type] Argument "days" to "timedelta" has incompatible type "object"; expected "float"
+echo_api/pagespeed_collect.py: [assignment] Incompatible types in assignment (expression has type "float | None", target has type "None")
+echo_api/pagespeed_collect.py: [assignment] Incompatible types in assignment (expression has type "int | None", target has type "None")
+echo_api/pagespeed_collect.py: [assignment] Incompatible types in assignment (expression has type "int | None", target has type "None")
+echo_api/pagespeed_collect.py: [assignment] Incompatible types in assignment (expression has type "str | None", target has type "str")
+echo_api/pagespeed_collect.py: [index] Invalid index type "int | str | Any | None" for "dict[str, int]"; expected type "str"
+echo_api/pagespeed_collect.py: [index] Invalid index type "str | None" for "dict[str, str]"; expected type "str"
+echo_api/pagespeed_collect.py: [operator] Unsupported operand type for unary - ("int | str | Any")
+echo_api/pagespeed_collect.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+echo_api/pagespeed_collect.py: [var-annotated] Need type annotation for "counts"
+echo_api/pagespeed_collect.py: [var-annotated] Need type annotation for "counts"
+echo_api/pagespeed_collect.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
+echo_api/passwords.py: [arg-type] Argument 3 to "Argon2id" has incompatible type "**dict[str, int]"; expected "bytes | None"
+echo_api/passwords.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/project_handoff_routes.py: [union-attr] Item "None" of "AppUser | None" has no attribute "id"
+echo_api/projects.py: [assignment] Incompatible types in assignment (expression has type "bool", target has type "str | None")
+echo_api/projects.py: [operator] Unsupported operand types for + ("None" and "int")
+echo_api/proposals.py: [union-attr] Item "None" of "datetime | None" has no attribute "isoformat"
+echo_api/proposals.py: [union-attr] Item "None" of "datetime | None" has no attribute "isoformat"
+echo_api/proposals.py: [union-attr] Item "None" of "datetime | None" has no attribute "isoformat"
+echo_api/publish_connection.py: [assignment] Incompatible types in assignment (expression has type "WpCredential | None", variable has type "RepoAccess | None")
+echo_api/publishers/tilda.py: [union-attr] Item "None" of "Match[str] | None" has no attribute "group"
+echo_api/publishers/tilda_browser.py: [import-not-found] Cannot find implementation or library stub for module named "playwright.sync_api"
+echo_api/publishing/__main__.py: [var-annotated] Need type annotation for "counts"
+echo_api/publishing/announce.py: [misc] Generator has incompatible item type "int"; expected "bool"
+echo_api/publishing/announce.py: [var-annotated] Need type annotation for "blocks" (hint: "blocks: list[<type>] = ...")
+echo_api/publishing/content.py: [arg-type] Argument after ** must be a mapping, not "object"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/content.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/publishing/crosspost.py: [arg-type] Argument 1 to "compose" has incompatible type "Article | None"; expected "Article"
+echo_api/publishing/crosspost.py: [arg-type] Argument 1 to "scalar" of "Session" has incompatible type "Select[int]"; expected "TypedReturnsRows[Never]"
+echo_api/publishing/crosspost.py: [arg-type] Argument 2 to "_maybe_lost" has incompatible type "Article | None"; expected "Article"
+echo_api/publishing/crosspost.py: [arg-type] Argument 2 to "_maybe_lost" has incompatible type "Article | None"; expected "Article"
+echo_api/publishing/crosspost.py: [arg-type] Argument 2 to "compose" has incompatible type "str | None"; expected "str"
+echo_api/publishing/crosspost.py: [arg-type] Argument 2 to "where" of "Select" has incompatible type "bool"; expected "ColumnElement[bool] | _HasClauseElement[bool] | SQLCoreOperations[bool] | ExpressionElementRole[bool] | TypedColumnsClauseRole[bool] | Callable[[], ColumnElement[bool]] | LambdaElement"
+echo_api/publishing/crosspost.py: [attr-defined] "type[Base]" has no attribute "client_id"
+echo_api/publishing/crosspost.py: [attr-defined] "type[Base]" has no attribute "status"
+echo_api/publishing/crosspost.py: [return-value] Incompatible return value type (got "Publication | None", expected "Publication")
+echo_api/publishing/crosspost.py: [union-attr] Item "None" of "ArticleVariant | None" has no attribute "approved_by"
+echo_api/publishing/crosspost.py: [union-attr] Item "None" of "ArticleVariant | None" has no attribute "approved_sha256"
+echo_api/publishing/crosspost.py: [union-attr] Item "None" of "ArticleVariant | None" has no attribute "id"
+echo_api/publishing/crosspost.py: [union-attr] Item "None" of "ArticleVariant | None" has no attribute "updated_at"
+echo_api/publishing/crosspost.py: [union-attr] Item "None" of "ChannelAutopost | None" has no attribute "since"
+echo_api/publishing/github_repo.py: [assignment] Incompatible types in assignment (expression has type "Any | None", target has type "str")
+echo_api/publishing/github_repo.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "None")
+echo_api/publishing/github_repo.py: [assignment] Incompatible types in assignment (expression has type "frozenset[Any]", variable has type "None")
+echo_api/publishing/github_repo.py: [misc] List comprehension has incompatible type List[Any | None]; expected List[str]
+echo_api/publishing/github_repo.py: [var-annotated] Need type annotation for "repo" (hint: "repo: dict[<type>, <type>] = ...")
+echo_api/publishing/importer.py: [operator] Unsupported left operand type for < ("None")
+echo_api/publishing/importer.py: [operator] Unsupported operand types for < ("tuple[int, int]" and "None")
+echo_api/publishing/importer.py: [operator] Unsupported operand types for < ("tuple[int, int]" and "None")
+echo_api/publishing/importer.py: [operator] Unsupported operand types for > ("tuple[int, int]" and "None")
+echo_api/publishing/importer.py: [var-annotated] Need type annotation for "freed" (hint: "freed: list[<type>] = ...")
+echo_api/publishing/live.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
+echo_api/publishing/live.py: [arg-type] Argument 1 to "same_site" has incompatible type "str | None"; expected "str"
+echo_api/publishing/live.py: [assignment] Incompatible types in assignment (expression has type "str | None", variable has type "str")
+echo_api/publishing/live_page.py: [var-annotated] Need type annotation for "chunks" (hint: "chunks: list[<type>] = ...")
+echo_api/publishing/live_page.py: [var-annotated] Need type annotation for "h1" (hint: "h1: list[<type>] = ...")
+echo_api/publishing/live_page.py: [var-annotated] Need type annotation for "opened" (hint: "opened: dict[<type>, <type>] = ...")
+echo_api/publishing/live_page.py: [var-annotated] Need type annotation for "paragraphs" (hint: "paragraphs: list[<type>] = ...")
+echo_api/publishing/live_page.py: [var-annotated] Need type annotation for "parts" (hint: "parts: list[<type>] = ...")
+echo_api/publishing/mdrender.py: [attr-defined] "RendererProtocol" has no attribute "rules"
+echo_api/publishing/mdrender.py: [method-assign] Cannot assign to a method
+echo_api/publishing/mdrender.py: [union-attr] Item "None" of "Any | None" has no attribute "set"
+echo_api/publishing/mdrender.py: [union-attr] Item "float" of "str | int | float" has no attribute "startswith"
+echo_api/publishing/mdrender.py: [union-attr] Item "int" of "str | int | float" has no attribute "startswith"
+echo_api/publishing/media.py: [assignment] Incompatible types in assignment (expression has type "Image", variable has type "ImageFile")
+echo_api/publishing/publisher.py: [assignment] Incompatible types in assignment (expression has type "Callable[[], bool]", variable has type "None")
+echo_api/publishing/publisher.py: [misc] List comprehension has incompatible type List[tuple[Base, ...]]; expected List[tuple[Article, Publication]]
+echo_api/publishing/publisher.py: [return-value] Incompatible return value type (got "int | None", expected "int")
+echo_api/publishing/publisher.py: [return-value] Incompatible return value type (got "int | None", expected "int")
+echo_api/publishing/publisher.py: [union-attr] Item "None" of "RepoAccess | None" has no attribute "auto_merge_at"
+echo_api/publishing/repo_detect.py: [assignment] Incompatible types in assignment (expression has type "tuple[str | Any, str, int | None]", variable has type "tuple[str, str | Any, int] | None")
+echo_api/publishing/repo_detect.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/publishing/repo_detect.py: [operator] Unsupported operand types for > ("int" and "None")
+echo_api/publishing/repo_detect.py: [union-attr] Item "None" of "Match[str] | None" has no attribute "group"
+echo_api/publishing/repo_detect.py: [var-annotated] Need type annotation for "filters" (hint: "filters: dict[<type>, <type>] = ...")
+echo_api/publishing/repo_format.py: [method-assign] Cannot assign to a method
+echo_api/publishing/restore_guard.py: [arg-type] Argument 2 to "_enter" has incompatible type "PublisherGuard | None"; expected "PublisherGuard"
+echo_api/publishing/restore_guard.py: [arg-type] Argument 2 to "_enter" has incompatible type "PublisherGuard | None"; expected "PublisherGuard"
+echo_api/publishing/restore_guard.py: [union-attr] Item "None" of "PublisherGuard | None" has no attribute "db_identity"
+echo_api/publishing/restore_guard.py: [union-attr] Item "None" of "PublisherGuard | None" has no attribute "last_run_at"
+echo_api/publishing/restore_guard.py: [union-attr] Item "None" of "PublisherGuard | None" has no attribute "last_run_at"
+echo_api/publishing_routes.py: [arg-type] Argument 1 to "channel_limit" has incompatible type "Client | None"; expected "Client"
+echo_api/publishing_routes.py: [arg-type] Argument 2 to "site_limit" has incompatible type "Client | None"; expected "Client"
+echo_api/publishing_routes.py: [union-attr] Item "None" of "Client | None" has no attribute "publishing_paused_at"
+echo_api/publishing_routes.py: [union-attr] Item "None" of "Client | None" has no attribute "publishing_paused_at"
+echo_api/publishing_routes.py: [union-attr] Item "None" of "Client | None" has no attribute "publishing_paused_reason"
+echo_api/publishing_routes.py: [union-attr] Item "None" of "Client | None" has no attribute "publishing_paused_role"
+echo_api/query_norm.py: [import-untyped] Skipping analyzing "snowballstemmer": module is installed, but missing library stubs or py.typed marker
+echo_api/repo_access.py: [arg-type] Argument 1 to "_aad_field" has incompatible type "str | None"; expected "str"
+echo_api/repo_access.py: [arg-type] Argument 1 to "_aad_field" has incompatible type "str | None"; expected "str"
+echo_api/repo_access.py: [arg-type] Argument 1 to "decrypt" has incompatible type "bytes | None"; expected "bytes"
+echo_api/repo_access.py: [arg-type] Argument 1 to "needs_rewrap" has incompatible type "bytes | None"; expected "bytes"
+echo_api/repo_access.py: [arg-type] Argument 1 to "token_for" has incompatible type "RepoAccess | None"; expected "RepoAccess"
+echo_api/repo_access.py: [arg-type] Argument 2 to "Loaded" has incompatible type "str | Any | None"; expected "str"
+echo_api/repo_access.py: [arg-type] Argument 2 to "_directory" has incompatible type "str | None"; expected "str"
+echo_api/repo_access.py: [arg-type] Argument 2 to "check" of "Checker" has incompatible type "str | None"; expected "str"
+echo_api/repo_access.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/repo_access.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/repo_access.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "None", "datetime | None", "str | None", "datetime"
+echo_api/repo_access.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "str", "datetime"
+echo_api/repo_access.py: [union-attr] Item "None" of "Any | dict[Any, Any] | None" has no attribute "get"
+echo_api/repo_access.py: [union-attr] Item "None" of "RepoAccess | None" has no attribute "format"
+echo_api/repo_access.py: [union-attr] Item "None" of "RepoAccess | None" has no attribute "installation_id"
+echo_api/repo_access.py: [union-attr] Item "None" of "RepoAccess | None" has no attribute "method"
+echo_api/repo_access.py: [union-attr] Item "None" of "RepoAccess | None" has no attribute "repo"
+echo_api/repo_access.py: [union-attr] Item "None" of "Site | None" has no attribute "url"
+echo_api/sales.py: [operator] Unsupported operand types for + ("None" and "timedelta")
+echo_api/sales.py: [operator] Unsupported operand types for <= ("timedelta" and "datetime")
+echo_api/service_activation.py: [arg-type] Argument 4 to "save" has incompatible type "Site | None"; expected "Site"
+echo_api/service_activation.py: [return-value] Incompatible return value type (got "ServiceActivation | None", expected "ServiceActivation")
+echo_api/service_activation.py: [union-attr] Item "None" of "ServicePackage | None" has no attribute "id"
+echo_api/service_activation.py: [union-attr] Item "None" of "ServicePackage | None" has no attribute "id"
+echo_api/service_activation.py: [union-attr] Item "None" of "ServicePackage | None" has no attribute "id"
+echo_api/service_activation.py: [union-attr] Item "None" of "ServicePackage | None" has no attribute "started_on"
+echo_api/service_activation.py: [union-attr] Item "None" of "ServicePackage | None" has no attribute "started_on"
+echo_api/service_activation.py: [var-annotated] Need type annotation for "moved" (hint: "moved: dict[<type>, <type>] = ...")
+echo_api/service_activation_routes.py: [attr-defined] "Callable[[Admin, Session], Admin]" has no attribute "role_guard"
+echo_api/service_package.py: [operator] Unsupported operand types for < ("int" and "None")
+echo_api/service_package.py: [operator] Unsupported operand types for < ("int" and "object")
+echo_api/service_package.py: [operator] Unsupported operand types for <= ("date" and "None")
+echo_api/service_package.py: [operator] Unsupported operand types for <= ("date" and "None")
+echo_api/service_package.py: [operator] Unsupported operand types for <= ("date" and "None")
+echo_api/service_package.py: [operator] Unsupported operand types for >= ("date" and "None")
+echo_api/service_package.py: [operator] Unsupported operand types for >= ("int" and "None")
+echo_api/service_package.py: [union-attr] Item "None" of "Client | None" has no attribute "internal"
+echo_api/service_package.py: [union-attr] Item "None" of "Client | None" has no attribute "status"
+echo_api/service_package.py: [union-attr] Item "None" of "Client | None" has no attribute "status_changed_at"
+echo_api/service_package.py: [union-attr] Item "None" of "ServicePackage | None" has no attribute "articles_per_month"
+echo_api/service_package.py: [union-attr] Item "None" of "datetime | None" has no attribute "isoformat"
+echo_api/service_package.py: [union-attr] Item "None" of "datetime | None" has no attribute "isoformat"
+echo_api/service_package.py: [var-annotated] Need type annotation for "by_article" (hint: "by_article: dict[<type>, <type>] = ...")
+echo_api/site_baseline.py: [arg-type] Argument "days" to "timedelta" has incompatible type "object"; expected "float"
+echo_api/site_baseline.py: [arg-type] Argument "days" to "timedelta" has incompatible type "object"; expected "float"
+echo_api/site_baseline.py: [arg-type] Argument "period_from" to "add_item" has incompatible type "object"; expected "datetime | None"
+echo_api/site_baseline.py: [arg-type] Argument "period_to" to "add_item" has incompatible type "object"; expected "datetime | None"
+echo_api/site_baseline.py: [arg-type] Argument 1 to "_mark" has incompatible type "Site | None"; expected "Site"
+echo_api/site_baseline.py: [arg-type] Argument 1 to "fullmatch" of "Pattern" has incompatible type "str | None"; expected "str"
+echo_api/site_baseline.py: [arg-type] Argument 1 to "norm_subject" has incompatible type "str | None"; expected "str"
+echo_api/site_baseline.py: [arg-type] Argument 1 to "norm_subject" has incompatible type "str | None"; expected "str"
+echo_api/site_baseline.py: [arg-type] Argument 2 to "_clean" has incompatible type "dict[Any, Any] | None"; expected "dict[Any, Any]"
+echo_api/site_baseline.py: [arg-type] Argument 2 to "goals_for_capture" has incompatible type "dict[Any, Any] | Any | None"; expected "dict[Any, Any]"
+echo_api/site_baseline.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/site_baseline.py: [attr-defined] "object" has no attribute "__iter__"; maybe "__dir__" or "__str__"? (not iterable)
+echo_api/site_baseline.py: [operator] No overload variant of "__sub__" of "datetime" matches argument type "None"
+echo_api/site_baseline.py: [operator] Unsupported operand types for - ("None" and "int")
+echo_api/site_baseline.py: [operator] Unsupported operand types for < ("int" and "None")
+echo_api/site_baseline.py: [union-attr] Item "None" of "Site | None" has no attribute "url"
+echo_api/site_baseline.py: [union-attr] Item "None" of "Site | None" has no attribute "url"
+echo_api/site_baseline.py: [union-attr] Item "None" of "SiteMetric | None" has no attribute "data"
+echo_api/site_baseline.py: [union-attr] Item "None" of "SiteMetric | None" has no attribute "fetched_at"
+echo_api/site_baseline.py: [union-attr] Item "None" of "SiteMetric | None" has no attribute "fetched_at"
+echo_api/site_baseline.py: [union-attr] Item "None" of "SiteMetric | None" has no attribute "period_from"
+echo_api/site_baseline.py: [union-attr] Item "None" of "SiteMetric | None" has no attribute "period_to"
+echo_api/site_baseline.py: [union-attr] Item "None" of "SiteMetric | None" has no attribute "subject"
+echo_api/site_check.py: [union-attr] Item "None" of "Row[dict[Any, Any] | None, datetime | None] | None" has no attribute "result_at"
+echo_api/site_check.py: [union-attr] Item "None" of "Row[dict[Any, Any] | None, datetime | None] | None" has no attribute "result_at"
+echo_api/site_connections.py: [var-annotated] Need type annotation for "rows"
+echo_api/site_edit.py: [arg-type] Argument 1 to "_ownership" has incompatible type "Publication | None"; expected "Publication"
+echo_api/site_edit.py: [arg-type] Argument 1 to "_ownership" has incompatible type "Publication | None"; expected "Publication"
+echo_api/site_edit.py: [arg-type] Argument 1 to "_ownership" has incompatible type "Publication | None"; expected "Publication"
+echo_api/site_edit.py: [arg-type] Argument 1 to "int" has incompatible type "str | None"; expected "str | Buffer | SupportsInt | SupportsIndex"
+echo_api/site_edit.py: [arg-type] Argument 1 to "int" has incompatible type "str | None"; expected "str | Buffer | SupportsInt | SupportsIndex"
+echo_api/site_edit.py: [arg-type] Argument 1 to "int" has incompatible type "str | None"; expected "str | Buffer | SupportsInt | SupportsIndex"
+echo_api/site_edit.py: [arg-type] Argument 1 to "same_site" has incompatible type "str | None"; expected "str"
+echo_api/site_edit.py: [arg-type] Argument 2 to "_same_url" has incompatible type "str | None"; expected "str"
+echo_api/site_edit.py: [arg-type] Argument 2 to "edit_view" has incompatible type "list[Any] | dict[str, int] | str | bool | None"; expected "bool"
+echo_api/site_edit.py: [arg-type] Argument 3 to "_access_row" has incompatible type "Site | None"; expected "Site"
+echo_api/site_edit.py: [arg-type] Argument 3 to "_claim_apply" has incompatible type "Site | None"; expected "Site"
+echo_api/site_edit.py: [arg-type] Argument 3 to "_eligible_pub" has incompatible type "Site | None"; expected "Site"
+echo_api/site_edit.py: [assignment] Incompatible types in assignment (expression has type "int | None", target has type "int")
+echo_api/site_edit.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/site_edit.py: [call-overload] No overload variant of "__setitem__" of "list" matches argument types "str", "int | None"
+echo_api/site_edit.py: [index] Unsupported target for indexed assignment ("list[Any] | dict[str, int] | str | bool | None")
+echo_api/site_edit.py: [index] Value of type "str | None" is not indexable
+echo_api/site_edit.py: [operator] Unsupported operand types for + ("None" and "int")
+echo_api/site_edit.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/site_edit.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/site_edit.py: [operator] Unsupported operand types for <= ("int" and "None")
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [union-attr] Item "None" of "Site | None" has no attribute "id"
+echo_api/site_edit.py: [var-annotated] Need type annotation for "out"
+echo_api/site_health.py: [arg-type] Argument 1 to "_aware" has incompatible type "datetime | None"; expected "datetime"
+echo_api/site_health.py: [arg-type] Argument 1 to "_lead_numbers" has incompatible type "Site | None"; expected "Site"
+echo_api/site_health.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/site_health.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [arg-type] Argument 3 to "_source" has incompatible type "object"; expected "str"
+echo_api/site_health.py: [attr-defined] "object" has no attribute "__iter__"; maybe "__dir__" or "__str__"? (not iterable)
+echo_api/site_health.py: [attr-defined] "object" has no attribute "__iter__"; maybe "__dir__" or "__str__"? (not iterable)
+echo_api/site_health.py: [attr-defined] "object" has no attribute "__iter__"; maybe "__dir__" or "__str__"? (not iterable)
+echo_api/site_health.py: [dict-item] Dict entry 2 has incompatible type "str": "int | None"; expected "str": "str | None"
+echo_api/site_health.py: [operator] No overload variant of "__add__" of "list" matches argument type "str"
+echo_api/site_health.py: [operator] Unsupported left operand type for + ("None")
+echo_api/site_health.py: [operator] Unsupported left operand type for + ("dict[str, Any]")
+echo_api/site_health.py: [var-annotated] Need type annotation for "base"
+echo_api/site_health.py: [var-annotated] Need type annotation for "out"
+echo_api/site_health.py: [var-annotated] Need type annotation for "texts" (hint: "texts: dict[<type>, <type>] = ...")
+echo_api/site_index.py: [misc] Generator has incompatible item type "int"; expected "bool"
+echo_api/site_index.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
+echo_api/site_index.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
+echo_api/site_index.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
+echo_api/site_index.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
+echo_api/site_index.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
+echo_api/site_index.py: [var-annotated] Need type annotation for "cut" (hint: "cut: set[<type>] = ...")
+echo_api/site_off.py: [return-value] Incompatible return value type (got "Client | None", expected "Client")
+echo_api/site_pages.py: [arg-type] Argument 1 to "_aware" has incompatible type "datetime | None"; expected "datetime"
+echo_api/site_pages.py: [arg-type] Argument 1 to "_blog_prefix" has incompatible type "Site | None"; expected "Site"
+echo_api/site_pages.py: [arg-type] Argument 1 to "_blog_prefix" has incompatible type "Site | None"; expected "Site"
+echo_api/site_pages.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/site_pages.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "list[int]")
+echo_api/site_pages.py: [assignment] Incompatible types in assignment (expression has type "list[int] | list[int | None] | Any | None", variable has type "list[int]")
+echo_api/site_pages.py: [call-overload] No overload variant of "__setitem__" of "list" matches argument types "int", "None"
+echo_api/site_pages.py: [call-overload] No overload variant of "get" of "dict" matches argument types "None", "int"
+echo_api/site_pages.py: [index] Invalid index type "None" for "dict[str, tuple[str, str | None, date]]"; expected type "str"
+echo_api/site_pages.py: [index] Value of type "str | None" is not indexable
+echo_api/site_pages.py: [operator] Unsupported operand types for + ("None" and "int")
+echo_api/site_pages.py: [operator] Unsupported operand types for + ("str" and "int")
+echo_api/site_pages.py: [operator] Unsupported right operand type for in ("str | None")
+echo_api/site_pages.py: [return-value] Incompatible return value type (got "str", expected "tuple[Any, ...]")
+echo_api/site_pages.py: [return-value] Incompatible return value type (got "str", expected "tuple[Any, ...]")
+echo_api/site_pages.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
+echo_api/site_pages.py: [union-attr] Item "None" of "Match[str] | None" has no attribute "groups"
+echo_api/site_pages.py: [union-attr] Item "None" of "Site | None" has no attribute "blog_url"
+echo_api/site_pages.py: [union-attr] Item "None" of "Site | None" has no attribute "url"
+echo_api/site_pages.py: [union-attr] Item "None" of "date | None" has no attribute "isoformat"
+echo_api/site_pages.py: [union-attr] Item "None" of "date | None" has no attribute "isoformat"
+echo_api/site_pages.py: [union-attr] Item "None" of "str | None" has no attribute "strip"
+echo_api/site_pages.py: [var-annotated] Need type annotation for "out" (hint: "out: dict[<type>, <type>] = ...")
+echo_api/site_pages.py: [var-annotated] Need type annotation for "pages" (hint: "pages: dict[<type>, <type>] = ...")
+echo_api/site_plan_service.py: [arg-type] Argument 3 to "start" has incompatible type "Site | None"; expected "Site"
+echo_api/site_plan_service.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/site_probe.py: [misc] Assignment to variable "error" outside except: block
+echo_api/site_report.py: [dict-item] Dict entry 0 has incompatible type "str": "str"; expected "str": "bool | list[Any] | None"
+echo_api/site_report.py: [dict-item] Dict entry 1 has incompatible type "str": "str"; expected "str": "bool | list[Any] | None"
+echo_api/site_report.py: [import-untyped] Library stubs not installed for "reportlab.lib"
+echo_api/site_report.py: [import-untyped] Library stubs not installed for "reportlab.lib.pagesizes"
+echo_api/site_report.py: [import-untyped] Library stubs not installed for "reportlab.lib.styles"
+echo_api/site_report.py: [import-untyped] Library stubs not installed for "reportlab.lib.units"
+echo_api/site_report.py: [import-untyped] Library stubs not installed for "reportlab.platypus"
+echo_api/site_report.py: [union-attr] Item "None" of "bool | list[Any] | None" has no attribute "append"
+echo_api/site_report.py: [union-attr] Item "bool" of "bool | list[Any] | None" has no attribute "append"
+echo_api/site_report.py: [var-annotated] Need type annotation for "out"
+echo_api/site_setup.py: [arg-type] Argument 1 to "_switch_off" has incompatible type "SiteSetup | None"; expected "SiteSetup"
+echo_api/site_setup.py: [arg-type] Argument 1 to "host_matches" has incompatible type "Site | None"; expected "Site"
+echo_api/site_setup.py: [arg-type] Argument 1 to "host_matches" has incompatible type "Site | None"; expected "Site"
+echo_api/site_setup.py: [arg-type] Argument 1 to "host_matches" has incompatible type "Site | None"; expected "Site"
+echo_api/site_setup.py: [arg-type] Argument 1 to "host_matches" has incompatible type "Site | None"; expected "Site"
+echo_api/site_setup.py: [arg-type] Argument 1 to "int" has incompatible type "str | None"; expected "str | Buffer | SupportsInt | SupportsIndex"
+echo_api/site_setup.py: [arg-type] Argument 1 to "values_of" has incompatible type "Site | None"; expected "Site"
+echo_api/site_setup.py: [arg-type] Argument 2 to "allow_call" has incompatible type "Site | None"; expected "Site"
+echo_api/site_setup.py: [arg-type] Argument 3 to "_needs_now" has incompatible type "SiteSetup | None"; expected "SiteSetup"
+echo_api/site_setup.py: [arg-type] Argument 3 to "_unproven" has incompatible type "Site | None"; expected "Site"
+echo_api/site_setup.py: [arg-type] Argument 3 to "store" has incompatible type "datetime | None"; expected "datetime"
+echo_api/site_setup.py: [assignment] Incompatible types in assignment (expression has type "Connection", variable has type "None")
+echo_api/site_setup.py: [assignment] Incompatible types in assignment (expression has type "bytes", variable has type "None")
+echo_api/site_setup.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any] | None", variable has type "None")
+echo_api/site_setup.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any] | None", variable has type "dict[Any, Any]")
+echo_api/site_setup.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "None")
+echo_api/site_setup.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "None")
+echo_api/site_setup.py: [assignment] Incompatible types in assignment (expression has type "str | Any | None", variable has type "None")
+echo_api/site_setup.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "None")
+echo_api/site_setup.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "None")
+echo_api/site_setup.py: [assignment] Incompatible types in assignment (expression has type "str", variable has type "None")
+echo_api/site_setup.py: [attr-defined] "None" has no attribute "created_by"
+echo_api/site_setup.py: [attr-defined] "None" has no attribute "metrika_counters"
+echo_api/site_setup.py: [attr-defined] "None" has no attribute "metrika_create_counter"
+echo_api/site_setup.py: [attr-defined] "None" has no attribute "metrika_totals"
+echo_api/site_setup.py: [attr-defined] "None" has no attribute "scopes"
+echo_api/site_setup.py: [attr-defined] "None" has no attribute "webmaster_add_host"
+echo_api/site_setup.py: [attr-defined] "None" has no attribute "webmaster_hosts"
+echo_api/site_setup.py: [attr-defined] "None" has no attribute "webmaster_start_verification"
+echo_api/site_setup.py: [attr-defined] "None" has no attribute "webmaster_verification"
+echo_api/site_setup.py: [attr-defined] "None" has no attribute "webmaster_verification"
+echo_api/site_setup.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/site_setup.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/site_setup.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/site_setup.py: [operator] Unsupported operand types for >= ("datetime" and "None")
+echo_api/site_setup.py: [operator] Unsupported operand types for >= ("datetime" and "None")
+echo_api/site_setup.py: [operator] Unsupported operand types for >= ("datetime" and "None")
+echo_api/site_setup.py: [return-value] Incompatible return value type (got "Sequence[UUID]", expected "list[Any]")
+echo_api/site_setup.py: [union-attr] Item "None" of "Connection | None" has no attribute "status"
+echo_api/site_setup.py: [union-attr] Item "None" of "Site | None" has no attribute "url"
+echo_api/site_setup.py: [union-attr] Item "None" of "Site | None" has no attribute "webmaster_host_id"
+echo_api/site_setup.py: [union-attr] Item "None" of "Site | None" has no attribute "webmaster_host_id"
+echo_api/site_setup.py: [union-attr] Item "None" of "Site | None" has no attribute "wm_state"
+echo_api/site_setup.py: [union-attr] Item "None" of "Site | None" has no attribute "wm_uin"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "checked_at"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "code_seen_at"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "consent_actions"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "consent_at"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "consent_at"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "consent_source"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "consent_version"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "data_seen_at"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "data_seen_at"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "deadline_at"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "lease_until"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "next_at"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "status"
+echo_api/site_setup.py: [union-attr] Item "None" of "SiteSetup | None" has no attribute "status"
+echo_api/site_setup.py: [var-annotated] Need type annotation for "missing" (hint: "missing: dict[<type>, <type>] = ...")
+echo_api/site_setup.py: [var-annotated] Need type annotation for "ok" (hint: "ok: dict[<type>, <type>] = ...")
+echo_api/sites_overview.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+echo_api/sites_overview.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+echo_api/sites_overview.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/sites_overview.py: [union-attr] Item "None" of "date | None" has no attribute "isoformat"
+echo_api/sites_overview.py: [var-annotated] Need type annotation for "out" (hint: "out: dict[<type>, <type>] = ...")
+echo_api/strategy.py: [index] Value of type "dict[Any, Any] | None" is not indexable
+echo_api/strategy.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
+echo_api/strategy.py: [union-attr] Item "None" of "Any | None" has no attribute "get"
+echo_api/strategy.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "get"
+echo_api/strategy.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "get"
+echo_api/strategy.py: [var-annotated] Need type annotation for "clusters" (hint: "clusters: dict[<type>, <type>] = ...")
+echo_api/strategy.py: [var-annotated] Need type annotation for "kept" (hint: "kept: list[<type>] = ...")
+echo_api/strategy.py: [var-annotated] Need type annotation for "out" (hint: "out: list[<type>] = ...")
+echo_api/strategy.py: [var-annotated] Need type annotation for "plan"
+echo_api/strategy.py: [var-annotated] Need type annotation for "seen" (hint: "seen: dict[<type>, <type>] = ...")
+echo_api/strategy.py: [var-annotated] Need type annotation for "topics_out" (hint: "topics_out: list[<type>] = ...")
+echo_api/strategy_next.py: [arg-type] Argument 3 to "writable" has incompatible type "StrategyTopicSet | None"; expected "StrategyTopicSet"
+echo_api/strategy_next.py: [arg-type] Argument 4 to "_outdated" has incompatible type "StrategyTopicSet | None"; expected "StrategyTopicSet"
+echo_api/strategy_next.py: [var-annotated] Need type annotation for "known"
+echo_api/strategy_plan.py: [arg-type] Argument 2 to "_match" has incompatible type "Sequence[Row[UUID, str, str, datetime | None, datetime | None]]"; expected "list[Any]"
+echo_api/strategy_plan.py: [union-attr] Item "None" of "Any | None" has no attribute "id"
+echo_api/strategy_plan.py: [union-attr] Item "None" of "Match[str] | None" has no attribute "group"
+echo_api/strategy_plan.py: [union-attr] Item "None" of "Row[UUID, str, str | None, datetime | None] | None" has no attribute "published_at"
+echo_api/strategy_plan.py: [union-attr] Item "None" of "Row[UUID, str, str | None, datetime | None] | None" has no attribute "published_at"
+echo_api/strategy_service.py: [arg-type] Argument "swap_approved" to "view" has incompatible type "int | list[Any] | str | None"; expected "bool"
+echo_api/strategy_service.py: [arg-type] Argument 2 to "prepare" has incompatible type "Client | None"; expected "Client"
+echo_api/strategy_service.py: [arg-type] Argument 3 to "_stale" has incompatible type "Site | None"; expected "Site"
+echo_api/strategy_service.py: [arg-type] Argument 3 to "_vetoes" has incompatible type "Site | None"; expected "Site"
+echo_api/strategy_service.py: [arg-type] Argument 3 to "topic_set_of" has incompatible type "Site | None"; expected "Site"
+echo_api/strategy_service.py: [arg-type] Argument 3 to "writable" has incompatible type "StrategyTopicSet | None"; expected "StrategyTopicSet"
+echo_api/strategy_service.py: [arg-type] Argument 4 to "accept" has incompatible type "frozenset[Any] | None"; expected "frozenset[Any]"
+echo_api/strategy_service.py: [arg-type] Argument 5 to "view" has incompatible type "Any | str"; expected "bool"
+echo_api/strategy_service.py: [arg-type] Argument 7 to "view" has incompatible type "Any | str"; expected "dict[Any, Any] | None"
+echo_api/strategy_service.py: [arg-type] Argument 8 to "view" has incompatible type "int | list[Any] | str | None"; expected "list[Any]"
+echo_api/strategy_service.py: [assignment] Incompatible types in assignment (expression has type "StrategyTopicPin", variable has type "StrategyTopicVeto")
+echo_api/strategy_service.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any] | None", target has type "int | list[Any] | str | None")
+echo_api/strategy_service.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", target has type "list[Any] | None")
+echo_api/strategy_service.py: [assignment] Incompatible types in assignment (expression has type "dict[str, str | dict[Any, Any] | list[Any] | int | Any]", target has type "int | list[Any] | str | None")
+echo_api/strategy_service.py: [assignment] Incompatible types in assignment (expression has type "int", target has type "list[Any] | None")
+echo_api/strategy_service.py: [attr-defined] "StrategyTopicVeto" has no attribute "replaces_key"
+echo_api/strategy_service.py: [attr-defined] "StrategyTopicVeto" has no attribute "replaces_query"
+echo_api/strategy_service.py: [call-overload] No overload variant of "__getitem__" of "list" matches argument type "str"
+echo_api/strategy_service.py: [call-overload] No overload variant of "__getitem__" of "list" matches argument type "str"
+echo_api/strategy_service.py: [call-overload] No overload variant of "__setitem__" of "list" matches argument types "str", "bool"
+echo_api/strategy_service.py: [call-overload] No overload variant of "__setitem__" of "list" matches argument types "str", "dict[Any, Any] | None"
+echo_api/strategy_service.py: [call-overload] No overload variant of "__setitem__" of "list" matches argument types "str", "dict[Any, Any]"
+echo_api/strategy_service.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+echo_api/strategy_service.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+echo_api/strategy_service.py: [index] Unsupported target for indexed assignment ("int | list[Any] | str | None")
+echo_api/strategy_service.py: [index] Unsupported target for indexed assignment ("int | list[Any] | str | None")
+echo_api/strategy_service.py: [index] Unsupported target for indexed assignment ("int | list[Any] | str | None")
+echo_api/strategy_service.py: [index] Value of type "int | list[Any] | str | None" is not indexable
+echo_api/strategy_service.py: [index] Value of type "int | list[Any] | str | None" is not indexable
+echo_api/strategy_service.py: [union-attr] Item "None" of "dict[Any, Any] | None" has no attribute "update"
+echo_api/strategy_service.py: [union-attr] Item "None" of "list[Any] | None" has no attribute "append"
+echo_api/strategy_service.py: [var-annotated] Need type annotation for "out"
+echo_api/strategy_service.py: [var-annotated] Need type annotation for "out"
+echo_api/strategy_steps.py: [arg-type] Argument 2 to "prepare" has incompatible type "Client | None"; expected "Client"
+echo_api/strategy_steps.py: [var-annotated] Need type annotation for "topics" (hint: "topics: list[<type>] = ...")
+echo_api/team_routes.py: [arg-type] Argument 3 to "complete" has incompatible type "str | None"; expected "str"
+echo_api/team_routes.py: [assignment] Incompatible types in assignment (expression has type "list[Any]", variable has type "ScalarResult[Any]")
+echo_api/team_routes.py: [assignment] Incompatible types in assignment (expression has type "list[AppUser]", variable has type "ScalarResult[AppUser]")
+echo_api/team_routes.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/team_routes.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/team_routes.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/telegram_publisher.py: [arg-type] Argument 2 to "finish" of "PublicationStore" has incompatible type "str | None"; expected "str"
+echo_api/telegram_publisher.py: [assignment] Incompatible types in assignment (expression has type "HTTPConnection", variable has type "HTTPSConnection")
+echo_api/telegram_publisher.py: [assignment] Incompatible types in assignment (expression has type "dict[str, str]", target has type "str")
+echo_api/telegram_publisher.py: [assignment] Incompatible types in assignment (expression has type "list[Any]", target has type "str")
+echo_api/telegram_publisher.py: [assignment] Incompatible types in assignment (expression has type "list[Any]", target has type "str")
+echo_api/telegram_publisher.py: [dict-item] Dict entry 1 has incompatible type "str": "float"; expected "str": "str | None"
+echo_api/tg_channel.py: [arg-type] Argument 2 to "Loaded" has incompatible type "str | None"; expected "str"
+echo_api/tg_channel.py: [arg-type] Argument 2 to "_keep_active" has incompatible type "TgChannel | None"; expected "TgChannel"
+echo_api/tg_channel.py: [arg-type] Argument 2 to "_keep_active" has incompatible type "TgChannel | None"; expected "TgChannel"
+echo_api/tg_channel.py: [arg-type] Argument 2 to "check" of "Checker" has incompatible type "str | None"; expected "str"
+echo_api/tg_channel.py: [arg-type] Argument 4 to "grant" has incompatible type "str | None"; expected "str"
+echo_api/tg_channel.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/tg_channel.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/tg_channel.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "None", "str | None", "str | None", "datetime"
+echo_api/tg_channel.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "str", "datetime"
+echo_api/tg_channel.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "str", "datetime", "datetime", "dict[str, None]"
+echo_api/tg_channel.py: [operator] Unsupported operand types for >= ("datetime" and "None")
+echo_api/tg_channel.py: [return-value] Incompatible return value type (got "TgChannel | None", expected "TgChannel")
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "bot_username"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "chat_id"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "chat_id"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "chat_title"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "chat_username"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "checked_at"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "code_expires_at"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "code_expires_at"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "code_expires_at"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "code_sha256"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "code_sha256"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "created_at"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "created_by"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "found_at"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "found_chat_id"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "found_title"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "found_username"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "reason"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "revoked_at"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "status"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "status"
+echo_api/tg_channel.py: [union-attr] Item "None" of "TgChannel | None" has no attribute "updated_at"
+echo_api/token_health.py: [arg-type] Argument "used" to "mark_needs_action" has incompatible type "bytes | None"; expected "bytes"
+echo_api/token_health.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "Callable[[Any, Any, Any], bool]"; expected "Callable[[Any, float, float | None], bool]"
+echo_api/token_health.py: [arg-type] Argument 1 to "append" of "list" has incompatible type "Callable[[Any, Any, Any], bool]"; expected "Callable[[Any, float, float | None], bool]"
+echo_api/token_health.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+echo_api/token_health.py: [assignment] Incompatible types in assignment (expression has type "ColumnElement[int]", variable has type "int")
+echo_api/token_health.py: [assignment] Incompatible types in assignment (expression has type "InstrumentedAttribute[int]", variable has type "int")
+echo_api/token_health.py: [index] Value of type "Row[str, str | None] | None" is not indexable
+echo_api/token_health.py: [misc] Cannot infer type of lambda
+echo_api/token_health.py: [misc] Cannot infer type of lambda
+echo_api/token_health.py: [var-annotated] Need type annotation for "counts"
+echo_api/token_health.py: [var-annotated] Need type annotation for "items" (hint: "items: list[<type>] = ...")
+echo_api/totp.py: [import-untyped] Library stubs not installed for "reportlab.graphics.barcode"
+echo_api/traffic_sources.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/traffic_sources.py: [arg-type] Argument 3 to "rows_by_day" has incompatible type "str | None"; expected "str"
+echo_api/traffic_sources.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", target has type "list[str] | int | str | None")
+echo_api/traffic_sources.py: [assignment] Incompatible types in assignment (expression has type "dict[str, Any]", target has type "list[str] | int | str | None")
+echo_api/traffic_sources.py: [assignment] Incompatible types in assignment (expression has type "dict[str, str | Any]", target has type "list[str] | int | str | None")
+echo_api/traffic_sources.py: [assignment] Incompatible types in assignment (expression has type "list[str | Any]", variable has type "tuple[Any, ColumnElement[bool], ColumnElement[bool]]")
+echo_api/traffic_sources.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "tuple[Any, ColumnElement[bool], ColumnElement[bool]]", "list[Never]", "Any", "str"
+echo_api/traffic_sources.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+echo_api/traffic_sources.py: [index] Invalid index type "str" for "str"; expected type "SupportsIndex | slice[SupportsIndex | None, SupportsIndex | None, SupportsIndex | None]"
+echo_api/traffic_sources.py: [index] Unsupported target for indexed assignment ("str | Any")
+echo_api/traffic_sources.py: [misc] List comprehension has incompatible type List[dict[Any, Any]]; expected List[str]
+echo_api/traffic_sources.py: [misc] List comprehension has incompatible type List[dict[Any, Any]]; expected List[str]
+echo_api/traffic_sources.py: [union-attr] Item "None" of "list[str] | int | str | None" has no attribute "__iter__" (not iterable)
+echo_api/traffic_sources.py: [union-attr] Item "None" of "list[str] | int | str | None" has no attribute "__iter__" (not iterable)
+echo_api/traffic_sources.py: [union-attr] Item "int" of "list[str] | int | str | None" has no attribute "__iter__" (not iterable)
+echo_api/traffic_sources.py: [union-attr] Item "int" of "list[str] | int | str | None" has no attribute "__iter__" (not iterable)
+echo_api/traffic_sources.py: [var-annotated] Need type annotation for "base_visits"
+echo_api/traffic_sources.py: [var-annotated] Need type annotation for "by_day"
+echo_api/traffic_sources.py: [var-annotated] Need type annotation for "days"
+echo_api/traffic_sources.py: [var-annotated] Need type annotation for "left"
+echo_api/traffic_sources.py: [var-annotated] Need type annotation for "rest_visits"
+echo_api/traffic_sources.py: [var-annotated] Need type annotation for "sums"
+echo_api/vk_access.py: [arg-type] Argument 1 to "_field" has incompatible type "int | None"; expected "int"
+echo_api/vk_access.py: [arg-type] Argument 1 to "_field" has incompatible type "int | None"; expected "int"
+echo_api/vk_access.py: [arg-type] Argument 1 to "_field" has incompatible type "int | None"; expected "int"
+echo_api/vk_access.py: [arg-type] Argument 1 to "decrypt" has incompatible type "bytes | None"; expected "bytes"
+echo_api/vk_access.py: [arg-type] Argument 1 to "decrypt" has incompatible type "bytes | None"; expected "bytes"
+echo_api/vk_access.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "Any | None"; expected "int"
+echo_api/vk_access.py: [arg-type] Argument 1 to "needs_rewrap" has incompatible type "bytes | None"; expected "bytes"
+echo_api/vk_access.py: [arg-type] Argument 1 to "target" has incompatible type "int | None"; expected "int"
+echo_api/vk_access.py: [arg-type] Argument 1 to "target" has incompatible type "int | None"; expected "int"
+echo_api/vk_access.py: [arg-type] Argument 1 to "where" of "DMLWhereBase" has incompatible type "bool | Any"; expected "ColumnElement[bool] | _HasClauseElement[bool] | SQLCoreOperations[bool] | ExpressionElementRole[bool] | TypedColumnsClauseRole[bool] | Callable[[], ColumnElement[bool]] | LambdaElement"
+echo_api/vk_access.py: [arg-type] Argument 2 to "Loaded" has incompatible type "int | None"; expected "int"
+echo_api/vk_access.py: [arg-type] Argument 2 to "_verdict" has incompatible type "bytes | None"; expected "bytes"
+echo_api/vk_access.py: [arg-type] Argument 2 to "_verdict" has incompatible type "bytes | None"; expected "bytes"
+echo_api/vk_access.py: [arg-type] Argument 3 to "_release_stale" has incompatible type "int | None"; expected "int"
+echo_api/vk_access.py: [arg-type] Argument 4 to "_check_holder" has incompatible type "int | None"; expected "int"
+echo_api/vk_access.py: [arg-type] Argument 4 to "_verdict" has incompatible type "int | None"; expected "int"
+echo_api/vk_access.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/vk_access.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/vk_access.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "None", "str | Any | None", "str | Any | None", "datetime"
+echo_api/vk_access.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "str", "datetime"
+echo_api/vk_access.py: [return-value] Incompatible return value type (got "VkChannelAccess | None", expected "VkChannelAccess")
+echo_api/vk_access.py: [str-format] Incompatible types in string interpolation (expression has type "None", placeholder has type "int | float | SupportsInt")
+echo_api/vk_access.py: [union-attr] Item "None" of "Report | None" has no attribute "group_name"
+echo_api/vk_access.py: [union-attr] Item "None" of "Report | None" has no attribute "screen_name"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "checked_at"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "created_at"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "created_by"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "group_id"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "group_id"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "group_name"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "id"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "reason"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "revoked_at"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "screen_name"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "status"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "status"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "token_enc"
+echo_api/vk_access.py: [union-attr] Item "None" of "VkChannelAccess | None" has no attribute "updated_at"
+echo_api/webmaster.py: [arg-type] Argument 1 to "instructions" has incompatible type "str | None"; expected "str"
+echo_api/webmaster.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/webmaster.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/webmaster_collect.py: [arg-type] Argument 1 to "read" has incompatible type "str | None"; expected "str"
+echo_api/webmaster_collect.py: [attr-defined] "Halt" has no attribute "partial"
+echo_api/webmaster_collect.py: [var-annotated] Need type annotation for "counts"
+echo_api/webmaster_collect.py: [var-annotated] Need type annotation for "mine" (hint: "mine: dict[<type>, <type>] = ...")
+echo_api/webmaster_collect.py: [var-annotated] Need type annotation for "out"
+echo_api/webmaster_probe.py: [attr-defined] "Exception" has no attribute "partial"
+echo_api/webmaster_probe.py: [attr-defined] "Halt" has no attribute "partial"
+echo_api/webmaster_probe.py: [attr-defined] "Halt" has no attribute "partial"
+echo_api/webmaster_probe.py: [attr-defined] "Halt" has no attribute "partial"
+echo_api/webmaster_probe.py: [attr-defined] "Halt" has no attribute "partial"
+echo_api/webmaster_queries.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+echo_api/webmaster_queries.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+echo_api/webmaster_queries.py: [arg-type] Argument 1 to "get" of "dict" has incompatible type "str | None"; expected "str"
+echo_api/webmaster_queries.py: [var-annotated] Need type annotation for "out"
+echo_api/webmaster_sitemap.py: [arg-type] Argument 1 to "reset" has incompatible type "WmSync | None"; expected "WmSync"
+echo_api/webmaster_sitemap.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/webmaster_sitemap.py: [return-value] Incompatible return value type (got "WmSync | None", expected "WmSync")
+echo_api/webmaster_sitemap.py: [union-attr] Item "None" of "WmSync | None" has no attribute "host_id"
+echo_api/webmaster_sitemap.py: [union-attr] Item "None" of "WmSync | None" has no attribute "host_id"
+echo_api/weekly_report.py: [arg-type] Argument 1 to "norm_subject" has incompatible type "str | None"; expected "str"
+echo_api/weekly_report.py: [arg-type] Argument 1 to "norm_subject" has incompatible type "str | None"; expected "str"
+echo_api/weekly_report.py: [arg-type] Argument 1 to "norm_subject" has incompatible type "str | None"; expected "str"
+echo_api/weekly_report.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/weekly_report.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/weekly_report.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/weekly_report.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/weekly_report.py: [arg-type] Argument 2 to "subject_of" has incompatible type "Site | None"; expected "Site"
+echo_api/weekly_report.py: [arg-type] Argument 3 to "rows_by_day" has incompatible type "str | None"; expected "str"
+echo_api/weekly_report.py: [assignment] Incompatible types in assignment (expression has type "bool", target has type "Collection[Collection[str]]")
+echo_api/weekly_report.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", target has type "list[Any] | str | None")
+echo_api/weekly_report.py: [assignment] Incompatible types in assignment (expression has type "dict[Any, Any]", variable has type "None")
+echo_api/weekly_report.py: [assignment] Incompatible types in assignment (expression has type "dict[str, Sequence[Collection[Any]]]", target has type "list[Any]")
+echo_api/weekly_report.py: [assignment] Incompatible types in assignment (expression has type "dict[str, Sequence[str]]", target has type "list[Any]")
+echo_api/weekly_report.py: [assignment] Incompatible types in assignment (expression has type "int | None", target has type "int")
+echo_api/weekly_report.py: [assignment] Incompatible types in assignment (expression has type "str | None", target has type "Collection[Collection[str]]")
+echo_api/weekly_report.py: [dict-item] Dict entry 1 has incompatible type "str": "dict[Any, Any]"; expected "str": "str | None"
+echo_api/weekly_report.py: [index] Value of type "Collection[Any]" is not indexable
+echo_api/weekly_report.py: [return-value] Incompatible return value type (got "None", expected "dict[Any, Any]")
+echo_api/weekly_report.py: [return-value] Incompatible return value type (got "Sequence[Row[UUID, datetime | None]]", expected "list[Any]")
+echo_api/weekly_report.py: [union-attr] Item "None" of "list[Any] | date | None" has no attribute "append"
+echo_api/weekly_report.py: [union-attr] Item "None" of "list[Any] | date | None" has no attribute "append"
+echo_api/weekly_report.py: [union-attr] Item "None" of "list[Any] | date | None" has no attribute "append"
+echo_api/weekly_report.py: [union-attr] Item "None" of "list[Any] | date | None" has no attribute "append"
+echo_api/weekly_report.py: [union-attr] Item "None" of "type[BaseException] | None" has no attribute "__name__"
+echo_api/weekly_report.py: [union-attr] Item "date" of "list[Any] | date | None" has no attribute "append"
+echo_api/weekly_report.py: [union-attr] Item "date" of "list[Any] | date | None" has no attribute "append"
+echo_api/weekly_report.py: [union-attr] Item "date" of "list[Any] | date | None" has no attribute "append"
+echo_api/weekly_report.py: [union-attr] Item "date" of "list[Any] | date | None" has no attribute "append"
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "_summaries" (hint: "_summaries: dict[<type>, <type>] = ...")
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "counts"
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "counts"
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "errors" (hint: "errors: list[<type>] = ...")
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "g_errors" (hint: "g_errors: list[<type>] = ...")
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "g_incomplete" (hint: "g_incomplete: list[<type>] = ...")
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "g_no_numbers" (hint: "g_no_numbers: list[<type>] = ...")
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "have" (hint: "have: dict[<type>, <type>] = ...")
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "incomplete" (hint: "incomplete: list[<type>] = ...")
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "info"
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "no_numbers" (hint: "no_numbers: list[<type>] = ...")
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "out"
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "out"
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "signal_failed" (hint: "signal_failed: list[<type>] = ...")
+echo_api/weekly_report.py: [var-annotated] Need type annotation for "signal_rows" (hint: "signal_rows: list[<type>] = ...")
+echo_api/weekly_signals.py: [arg-type] Argument 1 to "norm_subject" has incompatible type "str | None"; expected "str"
+echo_api/weekly_signals.py: [arg-type] Argument 1 to "norm_subject" has incompatible type "str | None"; expected "str"
+echo_api/weekly_signals.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "list[Any]")
+echo_api/weekly_signals.py: [assignment] Incompatible types in assignment (expression has type "None", variable has type "list[tuple[Any, str]]")
+echo_api/weekly_signals.py: [assignment] Incompatible types in assignment (expression has type "int", target has type "str")
+echo_api/weekly_signals.py: [var-annotated] Need type annotation for "acc" (hint: "acc: dict[<type>, <type>] = ...")
+echo_api/weekly_signals.py: [var-annotated] Need type annotation for "best" (hint: "best: dict[<type>, <type>] = ...")
+echo_api/weekly_signals.py: [var-annotated] Need type annotation for "covered" (hint: "covered: dict[<type>, <type>] = ...")
+echo_api/weekly_signals.py: [var-annotated] Need type annotation for "groups" (hint: "groups: dict[<type>, <type>] = ...")
+echo_api/weekly_signals.py: [var-annotated] Need type annotation for "hidden"
+echo_api/weekly_signals.py: [var-annotated] Need type annotation for "reasons" (hint: "reasons: list[<type>] = ...")
+echo_api/weekly_signals.py: [var-annotated] Need type annotation for "records"
+echo_api/weekly_signals.py: [var-annotated] Need type annotation for "seen" (hint: "seen: dict[<type>, <type>] = ...")
+echo_api/wm_details.py: [assignment] Incompatible types in assignment (expression has type "ReturningInsert[int]", variable has type "Insert")
+echo_api/wm_details.py: [var-annotated] Need type annotation for "best" (hint: "best: dict[<type>, <type>] = ...")
+echo_api/wm_details.py: [var-annotated] Need type annotation for "count"
+echo_api/work_access.py: [operator] Unsupported operand types for < ("int" and "None")
+echo_api/work_access.py: [type-var] Value of type variable "SupportsRichComparisonT" of "max" cannot be "int | None"
+echo_api/work_access.py: [var-annotated] Need type annotation for "reasons"
+echo_api/wp_credentials.py: [arg-type] Argument 1 to "WordPressCredentials" has incompatible type "str | None"; expected "str"
+echo_api/wp_credentials.py: [arg-type] Argument 1 to "_aad_field" has incompatible type "str | None"; expected "str"
+echo_api/wp_credentials.py: [arg-type] Argument 1 to "_aad_field" has incompatible type "str | None"; expected "str"
+echo_api/wp_credentials.py: [arg-type] Argument 1 to "decrypt" has incompatible type "bytes | None"; expected "bytes"
+echo_api/wp_credentials.py: [arg-type] Argument 1 to "needs_rewrap" has incompatible type "bytes | None"; expected "bytes"
+echo_api/wp_credentials.py: [arg-type] Argument 1 to "same_site" has incompatible type "str | None"; expected "str"
+echo_api/wp_credentials.py: [arg-type] Argument 1 to "same_site" has incompatible type "str | None"; expected "str"
+echo_api/wp_credentials.py: [arg-type] Argument 2 to "WordPressCredentials" has incompatible type "str | None"; expected "str"
+echo_api/wp_credentials.py: [arg-type] Argument 2 to "_aad_field" has incompatible type "str | None"; expected "str"
+echo_api/wp_credentials.py: [arg-type] Argument 2 to "_aad_field" has incompatible type "str | None"; expected "str"
+echo_api/wp_credentials.py: [arg-type] Argument 3 to "record_check" has incompatible type "bytes | None"; expected "bytes"
+echo_api/wp_credentials.py: [assignment] Incompatible types in assignment (expression has type "str", target has type "datetime")
+echo_api/wp_credentials.py: [attr-defined] "Result[*tuple[Any, ...]]" has no attribute "rowcount"
+echo_api/wp_credentials.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "None", "bool"
+echo_api/wp_credentials.py: [call-overload] No overload variant of "update" of "MutableMapping" matches argument types "str", "str"
+echo_api/wp_routes.py: [call-arg] Too many arguments for "authorize_url"
+echo_api/wp_routes.py: [misc] Expected iterable as variadic argument
+echo_api/wp_routes.py: [var-annotated] Need type annotation for "used" (hint: "used: list[<type>] = ...")

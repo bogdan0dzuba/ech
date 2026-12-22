@@ -1,0 +1,1 @@
+mypy==2.5.0  # проверка типов в CI (scripts/mypy_baseline.py, задание backend-types); на сервер не ставится

@@ -105,6 +105,9 @@ alembic upgrade head && pytest -q -n 4 --dist loadfile
   отдельным заданием `backend: проверка workflow` (`backend-check`) параллельно частям, с тем же условием запуска.
   Итог `backend` зеленый, только если и части, и это задание `success`; при только документах оба пропущены. На части 1
   остаются ruff и полный цикл миграций.
+- Типы Python (#1352, Т2): отдельное задание `backend: типы` (`backend-types`) с тем же условием запуска ставит
+  `requirements.lock` и `requirements-types.lock` и запускает `scripts/mypy_baseline.py` (падает только на новых ошибках,
+  mypy сам около 20 с локально). Идет параллельно частям; итог `backend` требует его `success`.
 - Откат и смена числа частей: число стоит в трех местах (матрица `part`, `ECHO_TEST_SHARD` и аргумент
   `check_test_shards.py` в задании `backend`), менять вместе; scripts/test_ci_paths.py (MatrixTests) сверяет все три.
 

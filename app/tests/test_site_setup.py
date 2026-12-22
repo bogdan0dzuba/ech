@@ -1045,6 +1045,30 @@ def test_code_mark_is_dropped_only_when_the_page_was_read(db, world, seen_now, k
     assert ss.view(db, cid)["steps"]["code"] is kept
 
 
+@pytest.mark.parametrize("engine", ["tilda", "wordpress", "unknown"])
+def test_inactive_script_is_not_installed_and_not_duplicated(db, world, engine):
+    """Отчет #1206: text/plain без визитов не подтверждает установку, но и второй счетчик не ставится."""
+    call = 'ym(555001,"init",{})'
+    cid, uid = with_counter(db, world, engine=engine)
+    if engine == "wordpress":
+        wp_access(db, cid, uid, world)
+        world.plugin = dict(EMPTY)
+    world.engine, page = engine, ["<script>%s</script>" % call]
+    real_scan(world, page)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["code"] is True
+    page[0] = '<script type="text/plain">%s</script>' % call  # выключили или отложили до согласия
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert view["steps"]["code"] is False
+    assert [n.get("reason") for n in view["needs"] if n["code"] == "install_code"] == ["inactive"]
+    assert world.plugin_writes == 0 and ops(db, cid, "install_wordpress") == []
+    world.visits = {555001: 3}  # после согласия визиты идут: установка подтверждена, просьбы нет
+    go(db, cid, world)
+    assert "install_code" not in codes(db, cid) and ss.view(db, cid)["steps"]["code"] is True
+
+
 def test_code_is_not_installed_twice(db, world):
     """Счетчик уже на главной или визиты уже идут (код внутри тег-менеджера): второй раз не ставим."""
     cid, uid = with_counter(db, world)

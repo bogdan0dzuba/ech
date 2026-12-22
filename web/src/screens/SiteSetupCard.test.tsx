@@ -275,6 +275,16 @@ describe("Настройка сайта: что нужно от человека
     expect(await screen.findByText(": без доступа к Яндексу мы их не получаем")).toBeTruthy();
   });
 
+  it("вставка есть, но не выполняется: просим проверить, а не вставлять второй код", async () => {
+    show(active({ needs: [need("install_code", { reason: "inactive" })], values }));
+    expect(await screen.findByText("Проверьте, включается ли счетчик")).toBeTruthy();
+    expect(screen.getByText(/Второй раз код не вставляйте/)).toBeTruthy();
+    expect(screen.queryByText("Вставить код самому")).toBeNull();
+    const waits = active({ needs: [need("webmaster_other_code"), need("install_code", { reason: "inactive" })], values });
+    expect(snippet(waits)).toBe(values.verification_tag);
+    expect(developerTask(waits)).not.toContain(values.counter_code);
+  });
+
   it("настройка закончилась, пока кнопка была на экране: «Готово» без «не запущена»", async () => {
     const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockResolvedValue(active(closed));
     show(null, { getSiteSetup, checkSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("not_active", 409)) });

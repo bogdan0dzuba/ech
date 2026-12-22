@@ -391,6 +391,8 @@ export type ProbeEngine = "wordpress" | "tilda" | "bitrix" | "static" | "unknown
 export interface ProbeCounters {
   status: "found" | "not_in_html" | "not_determined" | "no_data";
   ids: string[];
+  /** Номера из ids, которые браузер при открытии страницы не выполняет: установка не подтверждена. */
+  inactive?: string[];
 }
 export interface SiteProbe {
   url: string;

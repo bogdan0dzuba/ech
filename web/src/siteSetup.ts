@@ -128,6 +128,10 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
     case "add_webmaster":
       return { title: "Добавьте сайт в Яндекс Вебмастер", text: "Подтвержденного сайта в вашем аккаунте нет. Добавьте его по инструкции, мы увидим это сами.", act: { kind: "to", label: "Открыть инструкцию", to: guideUrl(GUIDE.webmasterVerify) } };
     case "install_code":
+      if (n.reason === "inactive") {
+        const tag = !s.steps.webmaster && s.values.verification_tag ? ` Для Вебмастера проверьте еще строку в head: ${s.values.verification_tag}` : "";
+        return { title: "Проверьте, включается ли счетчик", text: `Номер счетчика есть в коде сайта, но при открытии страницы скрипт с ним не выполняется: так бывает, когда счетчик включают после согласия посетителя или его первого действия на странице, а также когда он отключен. Второй раз код не вставляйте. Включается позже: данные мы увидим сами после посещения сайта с принятыми cookie. Отключен: включите эту вставку.${tag}`, act: CHECK };
+      }
       if (s.channel === "repo" && offered(INSTALL_REPO) && !agreed(INSTALL_REPO))
         return { title: "Поставьте счетчик на сайт", text: "Мы можем предложить изменение в репозитории сайта: на сайт оно попадет, только когда вы его примете. Или вставьте код сами.", act: { kind: "start", label: "Отправить запрос в репозиторий", add: INSTALL_REPO }, code: true };
       return { title: "Поставьте счетчик на сайт", text: [n.reason && REPO_REASON[n.reason], "Это работа того, кто ведет сайт. Есть вход в сайт: вставьте готовый код сами. Нет: отправьте задание. Установку мы заметим сами."].filter(Boolean).join(" "), act: CHECK, code: true };
@@ -196,9 +200,14 @@ export function pluginSteps(connected: boolean): string[] {
   ];
 }
 
+/** Ставить ли еще счетчик. Нет: он работает или вставка уже есть, но не выполняется сразу: второй код даст дубль. */
+function counterMissing(s: SiteSetup): boolean {
+  return !s.steps.code && !s.needs.some((n) => n.code === "install_code" && n.reason === "inactive");
+}
+
 /** Весь код одним куском: вставляется один раз. null: вставлять пока нечего. */
 export function snippet(s: SiteSetup): string | null {
-  const parts = [s.steps.webmaster ? null : s.values.verification_tag, s.steps.code ? null : s.values.counter_code].filter((x): x is string => Boolean(x));
+  const parts = [s.steps.webmaster ? null : s.values.verification_tag, counterMissing(s) ? s.values.counter_code : null].filter((x): x is string => Boolean(x));
   return parts.length ? parts.join("\n") : null;
 }
 
@@ -206,7 +215,7 @@ export function snippet(s: SiteSetup): string | null {
 export function developerTask(s: SiteSetup): string | null {
   const code = snippet(s);
   if (!code) return null;
-  const metrika = !s.steps.code && Boolean(s.values.counter_code);
+  const metrika = counterMissing(s) && Boolean(s.values.counter_code);
   const tag = !s.steps.webmaster && Boolean(s.values.verification_tag);
   return [
     `Задание: поставить код на сайт ${s.site}`,

@@ -32,11 +32,12 @@ import {
   REMOTE_OK,
   safeSampleUrl,
 } from "../repoAccess";
-import { isOwner } from "../roles";
+import { isOwner, isTeam } from "../roles";
 import { repoAiTask } from "../setupTasks";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { GithubAppConnect, RepoChooser } from "./GithubAppConnect";
+import { PageEditAsk } from "./PageEditConsent";
 import { StepHead } from "./SetupSteps";
 
 type Load = { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; data: Access };
@@ -439,6 +440,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
             </div>
           )}
 
+          {owner && !isTeam(me) && data.status === "active" && !confirm && <PageEditAsk />}
           {has && (
             <div className="stack" data-auto-merge>
               <b className="small">Автоматическое слияние</b>

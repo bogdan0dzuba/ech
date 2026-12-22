@@ -147,6 +147,11 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/clients/{client_id}/repo-access", "GET"),
               ("/api/admin/clients/{client_id}/repo-access/format", "PUT"),
               ("/api/admin/clients/{client_id}/repo-access/format/suggest", "POST"),  # этап 4а (Issue #754)
+              # правка вышедших страниц сотрудником (docs/PAGE-EDIT.md, раздел 4а): раздел «clients»
+              ("/api/admin/clients/{client_id}/page-edit", "GET"),
+              *(("/api/admin/clients/{client_id}/page-edit" + p, "POST") for p in (
+                  "/read", "/proposals", "/links", "/links/proposals", "/links/auto", "/links/approve",
+                  "/{edit_id}/approve", "/{edit_id}/reject", "/{edit_id}/rollback", "/{edit_id}/check")),
               # подключение Тильды у клиента (Issue #807): раздел «clients»
               ("/api/admin/clients/{client_id}/tilda", "GET"), ("/api/admin/clients/{client_id}/tilda", "PUT"),
               ("/api/admin/clients/{client_id}/tilda", "DELETE"),

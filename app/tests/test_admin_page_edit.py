@@ -85,6 +85,19 @@ def test_queue_of_links_survives_the_new_consent(links, monkeypatch):  # noqa: F
     assert states(links) == {"verified": 3}
 
 
+def test_consent_after_a_dead_version_starts_anew(st):
+    """Согласие шло по недействующему тексту: новое разрешение его не оживляет, дата сдвигается."""
+    edit = propose(st)
+    st.gh.mergeable_state = "blocked"
+    approve(st, edit)
+    before = st.db.scalar(select(PageEditSetting.changed_at))
+    accepted(st, "2026-12-22.1")
+    allow(st)
+    assert st.db.scalar(select(PageEditSetting.changed_at)) > before
+    st.gh.mergeable_state = "clean"
+    assert again(st, edit).status == "open"
+
+
 def test_unknown_version_allows_nobody(st):
     accepted(st, "2026-12-22.1")
     v = pe.view(st.db, st.cid)

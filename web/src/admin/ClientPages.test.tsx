@@ -48,6 +48,16 @@ describe("Правка страниц в карточке клиента", () =>
     expect(screen.queryByRole("link")).toBeNull();
   });
 
+  it("право сотрудника берется только из явного ответа сервера", async () => {
+    let body: unknown = demoPageEdit();
+    const api = createHttpApi("https://api.example", (async () => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } })) as unknown as typeof fetch);
+    expect((await api.getPageEdit()).staff).toBe(true);
+    for (const staff of [false, undefined, "true"]) {
+      body = { ...demoPageEdit(), staff };
+      expect((await api.getPageEdit()).staff).toBe(false);
+    }
+  });
+
   it("запросы идут в админку по id клиента", async () => {
     const calls: string[] = [];
     const fake = vi.fn(async (url: string, init?: RequestInit) => { calls.push(`${init?.method} ${new URL(url).pathname}`); return new Response(JSON.stringify(demoPageEdit()), { status: 200, headers: { "Content-Type": "application/json" } }); });

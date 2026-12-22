@@ -378,6 +378,7 @@ export function connectErrorText(code: string | null): string | null {
 export function sourceErrorText(code: string): string {
   if (code === "token_rejected") return "Яндекс отклонил доступ. Подключите Яндекс заново в настройках.";
   if (code === "unavailable") return "Яндекс не ответил. Повторите поиск через минуту.";
+  if (code === "too_many") return "На этом аккаунте Яндекса очень много счетчиков или сайтов, проверить удалось не все, а среди проверенных подходящего нет. Попросите клиента открыть доступ аккаунту, где их меньше.";
   return `Не удалось получить данные (код: ${code.slice(0, 40)}).`;
 }
 

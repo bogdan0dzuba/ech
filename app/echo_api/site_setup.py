@@ -513,6 +513,8 @@ class Pass:
         if len(free) > 1 and in_code and not resource_match.counter_fits(in_code[0], self.url):
             in_code = []  # на сайте работает счетчик другого адреса, а в аккаунте есть и свой: решает человек
         one = free[0] if len(free) == 1 else in_code[0] if len(in_code) == 1 else None
+        if one is not None and full and str(one["id"]) not in running:  # второй подходящий мог остаться за пределом
+            return self.need("choose_counter", reason="list_full", counters=_choices([one]))
         if one is not None:
             return self.attach(one["id"])
         if free:

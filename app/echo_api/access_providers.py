@@ -110,6 +110,10 @@ _KEYS = {"metrika_counter_id": "id", "webmaster_host_id": "host_id", "gsc_site_u
          "ga4_property_id": "property_id"}
 
 
+_FIELDS = {"metrika": "metrika_counter_id", "webmaster": "webmaster_host_id", "gsc": "gsc_site_url",
+           "ga4": "ga4_property_id"}  # часть ответа discover: поле сайта
+
+
 def _cut(name, items):
     """Список дошел до предела чтения: чего в нем нет, то могло остаться за пределом."""
     return len(items) >= (YANDEX_MAX_ITEMS if name in ("metrika_counter_id", "webmaster_host_id") else GOOGLE_MAX_ITEMS)
@@ -434,8 +438,8 @@ def restrict_discovery(conn, site_url, **parts):
             if "in_other_project" in item:
                 item["in_other_project"] = None
             visible.append(item)
-        gap = _gap("ga4_property_id", part["items"]) if kind == "ga4" else None
+        gap = _gap(_FIELDS[kind], part["items"])
         part["items"] = visible
         if not visible and part["status"] == "ok":
-            # часть ресурсов не прочитана: «ресурсов нет» было бы неправдой
+            # список обрезан или часть ресурсов не прочитана: «ресурсов нет» было бы неправдой
             part.update({"status": "error", "error": gap} if gap else {"status": "none"})

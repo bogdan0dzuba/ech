@@ -718,9 +718,10 @@ def test_property_on_the_fourth_page_can_be_chosen(genv, web, db, gw, ggw, gapi)
     connect(web)
     db.execute(update(Site).values(ga4_property_id=None))
     db.commit()
-    api, _ = paged([[web_stream("https://example.ru")]], [summary(n) for n in (1, 2, 3, 4)])
+    api, asked = paged([[web_stream("https://example.ru")]], [summary(n) for n in (1, 2, 3, 4)])
     app.dependency_overrides[get_google_api] = lambda: api
     assert web.put("/api/site/google", headers={"Origin": ORIGIN}, json={"ga4_property_id": "4"}).status_code == 200
+    assert all("pageSize=200" in u for u in asked if u.startswith(ga.GA_ACCOUNTS))
 
 
 @pytest.mark.parametrize("slow", [False, True])

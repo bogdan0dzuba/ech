@@ -42,6 +42,7 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
     startAccountEmail: vi.fn().mockResolvedValue({ resend_after: 60, expires_in: 900 }),
     verifyAccountEmail: vi.fn().mockResolvedValue({ merged: false }),
     getDeletionRequest: vi.fn().mockResolvedValue({ request: null, response_working_days: 10, backup_retention_days: 56 }),
+    getVkAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: "", problem: null }),
     getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getPublishing: vi.fn().mockResolvedValue({ site: null, paused: null, limits: { site_per_day: 2, channel_per_day: 1 }, channels: [] }),
     ...over,

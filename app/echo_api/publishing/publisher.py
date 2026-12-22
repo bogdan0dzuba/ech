@@ -1114,6 +1114,8 @@ class Publisher:
                         report.add("service_permission_missing")
                         continue
                 limit = site_cap if pub.channel == "site" else client.channel_daily_limit
+                if pub.channel in crosspost.CHANNELS:
+                    limit = publish_pace.channel_limit(client, site_cap)
                 if pub.channel not in used:
                     used[pub.channel] = self._used(db, client_id, pub.channel, now)
                 # своя прошлая попытка, которая могла дойти, место не занимает: повтор после сверки дает не больше 1 поста

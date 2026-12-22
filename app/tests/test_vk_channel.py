@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from echo_api.publishing import marker
-from echo_api.publishing.base import NotSent, Outgoing, ReconcileError, Rejected, Unknown
+from echo_api.publishing.base import NotSent, NotSentFree, Outgoing, ReconcileError, Rejected, Unknown
 from echo_api.publishing.vk_channel import API_URL, VkChannel
 
 SECRET = b"x" * 32
@@ -72,9 +72,12 @@ def test_post_is_exact_and_guid_stable():
 
 
 @pytest.mark.parametrize(("payload", "status", "error"), [
-    ({"error": {"error_code": 5, "error_msg": "test-token"}}, 200, Rejected),
-    ({"error": {"error_code": 15}}, 200, Rejected),
+    ({"error": {"error_code": 5, "error_msg": "test-token"}}, 200, NotSentFree),
+    ({"error": {"error_code": 15}}, 200, NotSentFree),
+    ({"error": {"error_code": 214}}, 200, NotSent),
     ({"error": {"error_code": 6}}, 200, NotSent),
+    ({"error": {"error_code": 1}}, 200, Unknown),
+    ({"error": {"error_code": 9}}, 200, Unknown),
     ({"error": {"error_code": 10}}, 200, Unknown),
     ({"response": {"post_id": True}}, 200, Unknown),
     ({"response": {"post_id": 0}}, 200, Unknown),
@@ -220,7 +223,7 @@ def test_client_ignores_environment_and_redirects():
         vk.close()
 
 
-@pytest.mark.parametrize("code", [7, 100, 200, 214, 219, 220, 222, 224])
+@pytest.mark.parametrize("code", [100, 200, 219, 220, 222, 224])
 def test_refusal_codes_are_rejected(code):
     vk = channel(lambda _: httpx.Response(200, json={"error": {"error_code": code}}))
     try:
@@ -258,3 +261,22 @@ def test_whole_call_deadline_is_unknown():
     finally:
         release.set()
         vk.close()
+
+
+@pytest.mark.parametrize("bad", ["[club1|Имя]", "[https://a.example|Имя]", "*id1 (Имя)", "@club1 (Имя)", "@durov"])
+def test_mentions_never_get_out(bad):
+    vk = channel(lambda _: pytest.fail("запрос ушел"))
+    with pytest.raises(Rejected, match="упоминание"):
+        vk.publish(outgoing(body="Анонс %s %s" % (bad, link())))
+
+
+def test_call_fits_adapter_contract_and_access_refusal_stops_the_run():
+    from echo_api.publishing.vk_channel import CALL_DEADLINE
+
+    assert CALL_DEADLINE <= 120
+    got = []
+    vk = channel(lambda _: httpx.Response(200, json={"error": {"error_code": 15}}), on_access_problem=got.append)
+    assert vk.ready() == ""
+    with pytest.raises(NotSentFree):
+        vk.publish(outgoing())
+    assert got == ["no_wall_right"] and vk.ready() == "vk_access"

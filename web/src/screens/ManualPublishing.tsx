@@ -92,7 +92,8 @@ function Row({ articleId, row, paused, owner, reload }: { articleId: string; row
         <Badge tone={row.mode === "manual" ? "accent" : undefined}>{row.mode === "manual" ? "Публикуете вы" : "Автоматически"}</Badge>
       </div>
       {error && <Banner kind="crit">{error}</Banner>}
-      {row.mode === "auto" && (
+      {row.mode === "auto" && !site && <p className="small muted">Анонс выйдет сам после статьи на сайте.</p>}
+      {row.mode === "auto" && site && (
         <>
           <p className="small muted">Статья выйдет на сайт автоматически, когда публикация для вашего сайта подключена. Если подключения нет, опубликуйте ее вручную: мы дадим готовый текст.</p>
           {owner && !confirm && (

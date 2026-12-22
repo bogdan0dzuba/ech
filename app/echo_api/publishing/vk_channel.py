@@ -1,12 +1,10 @@
-"""Изолированный адаптер ВКонтакте для согласованного анонса (Refs #1129, #107).
+"""Адаптер ВКонтакте: анонс на стене сообщества клиента (Refs #1131, #1129, #107; docs/VK.md).
 
 Из текста уходят только парные `**` (как у канала Telegram), слова не меняются и не обрезаются.
 
 Схема VKCOM 5.199: https://github.com/VKCOM/vk-api-schema/blob/master/wall/methods.json
-wall.post указывает user token, отрицательный owner_id для сообщества и from_group.
-Право wall для пользовательского ключа может требовать выдачи через поддержку VK.
-Наличие права у конкретного приложения и публикация на живом сообществе не проверены.
-До проверки канал не подключается к LiveSource. Сверка unknown остается за человеком.
+Ключ сообщества с правом «Стена» (vk_access.py), отрицательный owner_id и from_group: запись от имени сообщества.
+На живом сообществе не проверено. Сверка unknown остается за человеком: ключ сообщества стену не читает.
 """
 import re
 import threading
@@ -17,14 +15,21 @@ import httpx
 from echo_api.telegram_publisher import _BIDI  # один перечень символов смены направления на все каналы
 
 from . import marker
-from .base import NotSent, Outgoing, Published, ReconcileError, Rejected, Unknown
+from .base import NotSent, NotSentFree, Outgoing, Published, ReconcileError, Rejected, Unknown
 
-API_URL = "https://api.vk.com/method/wall.post"
+API_ROOT = "https://api.vk.com/method/"
+API_URL = API_ROOT + "wall.post"
 API_VERSION = "5.199"
 MAX_TEXT = 1500  # предел Echo AI, docs/CONTENT-QUALITY.md, 14.1
 CALL_DEADLINE = 90.0  # весь вызов: контракт ChannelAdapter дает не больше 2 минут, timeout httpx считает каждое чтение
-# коды из error списка wall.post и общие отказы доступа и параметров: записи нет
-REFUSED = (5, 7, 15, 100, 200, 214, 219, 220, 222, 224)
+# отказ по доступу, а не по тексту: подключение ждет владельца, анонс остается в очереди. Те же причины у vk_access
+ACCESS = {5: "key_invalid", 7: "no_wall_right", 15: "no_wall_right", 27: "key_invalid", 28: "not_community_key",
+          1051: "not_community_key"}
+# отказ по тексту и параметрам из error списка wall.post: записи нет
+REFUSED = (100, 200, 219, 220, 222, 224)
+LIMIT = 214  # «запись сейчас запрещена»: чаще всего суточный предел стены, повтор через час
+# упоминания ВКонтакте превращает в ссылки на чужие страницы: [club1|Имя], *id1 (Имя), @club1 (Имя), @имя
+_MENTION = re.compile(r"\[[^\[\]|\n]+\|[^\]\n]*\]|[*@](?:id|club|public|event)\d|(?<![\w.])@[A-Za-z]")
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 _KEY = re.compile(r"echo-(?:%s-%s|[0-9]{1,18}-[0-9]{1,18})-vk" % (_UUID, _UUID))
 _BEFORE = r"(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])"
@@ -47,22 +52,23 @@ def _plain(text: str) -> str:
 
 
 class VkChannel:
-    """Один вызов wall.post на попытку. Клиент и доступ передает будущая сборка канала."""
+    """Один вызов wall.post на попытку. on_access_problem(причина): отказ по доступу, подключение ждет владельца."""
 
     platform = "vk"
     channel = "vk"
     auto_reconcile = False
     supports_media = False
 
-    def __init__(self, group_id: int, user_token: str, marker_secret: bytes, *, transport=None,
-                 deadline: float = CALL_DEADLINE):
+    def __init__(self, group_id: int, token: str, marker_secret: bytes, *, transport=None,
+                 deadline: float = CALL_DEADLINE, on_access_problem=None):
         if type(group_id) is not int or not 0 < group_id < 2**63:
             raise ValueError("vk: неверный id сообщества")
-        if not isinstance(user_token, str) or not user_token or any(c.isspace() for c in user_token):
-            raise ValueError("vk: требуется пользовательский ключ")
+        if not isinstance(token, str) or not token or any(c.isspace() for c in token):
+            raise ValueError("vk: требуется ключ сообщества")
         marker.token(marker_secret, "echo-check-vk")
         self._group = group_id
-        self._token = user_token
+        self._token = token
+        self._on_problem, self._blocked = on_access_problem, False
         self._secret = marker_secret
         self._deadline = deadline
         self._client = httpx.Client(transport=transport, timeout=30, follow_redirects=False, trust_env=False)
@@ -71,7 +77,17 @@ class VkChannel:
         return "vk:%d" % self._group
 
     def ready(self) -> str:
-        return ""
+        # отказ по доступу в этом запуске: следующая строка получила бы тот же отказ
+        return "vk_access" if self._blocked else ""
+
+    def _report_problem(self, code: int) -> None:
+        self._blocked = True
+        if self._on_problem is None:
+            return
+        try:
+            self._on_problem(ACCESS[code])
+        except Exception:  # noqa: BLE001 - отметка доступа не должна подменять исход публикации
+            pass
 
     def _send(self, data: dict) -> httpx.Response:
         """POST со сроком на весь вызов. Отдельный поток нужен потому, что сервер, отдающий ответ по байту, не нарушает
@@ -107,6 +123,8 @@ class VkChannel:
         if not 1 <= length <= MAX_TEXT or text.count(link) != 1 \
                 or len(re.findall(_BEFORE + re.escape(link) + _AFTER, text)) != 1:
             raise Rejected("vk: неверная длина или ссылка статьи")
+        if _MENTION.search(text):
+            raise Rejected("vk: упоминание страницы в тексте")
         # guid стабилен между попытками и не раскрывает идентификаторы. VK описывает защиту
         # в пределах часа; после unknown автоматического повтора нет даже с тем же guid.
         data = {"access_token": self._token, "v": API_VERSION, "owner_id": str(-self._group),
@@ -125,8 +143,13 @@ class VkChannel:
             code = error.get("error_code") if isinstance(error, dict) else None
             # VK возвращает 6 при превышении частоты. Остальные неизвестные коды
             # могут означать сбой выполнения, поэтому требуют сверки человеком.
+            if type(code) is int and code in ACCESS:
+                self._report_problem(code)
+                raise NotSentFree("vk: отказ в доступе (%d)" % code)
             if type(code) is int and code in REFUSED:
                 raise Rejected("vk: отказ API (%d)" % code)
+            if type(code) is int and code == LIMIT:
+                raise NotSent("vk: стена временно не принимает записи", retry_after=3600)
             if type(code) is int and code == 6:
                 raise NotSent("vk: превышена частота запросов")
             raise Unknown("vk: ошибка API")

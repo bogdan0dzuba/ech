@@ -11,7 +11,7 @@ from test_articles_api import MERGE, URL, actions, sha
 from test_crosspost import CHAT, World, article
 from test_publisher import T0, consent, pub, variant
 
-from echo_api.models import Article, ArticleVariant, Publication, Site, TgChannel, now
+from echo_api.models import Article, ArticleVariant, Publication, Site, TgChannel, VkChannelAccess, now
 from echo_api.publishing import content, crosspost, restore_guard
 
 
@@ -222,3 +222,32 @@ def test_broken_channel_is_named_and_decline_still_works(sample, db):
     [a] = shown(web, aid)
     assert (a["state"], a["waits_channel"]) == ("planned", True)
     assert decline(web, aid).json()["announcements"][0]["waits_channel"] is False
+
+
+def test_vk_is_shown_and_declined_separately(sample, db):
+    """ВКонтакте по тому же правилу: готовый анонс ждет в ручном режиме и уйдет сам, снятие не трогает Telegram."""
+    web, client, aid = sample
+    consent(db, client.id, "vk:1", channel="vk", now=now() - timedelta(days=1))
+    row(db, client, aid, channel="vk")
+    db.add(VkChannelAccess(client_id=client.id, status="needs_action", group_id=1, token_enc=b"x"))
+    db.commit()
+    before = {a["channel"]: a for a in shown(web, aid)}
+    assert {c: (a["state"], a["waits_channel"]) for c, a in before.items()} == {
+        "tg": ("planned", False), "vk": ("planned", True)}
+    after = {a["channel"]: a["state"] for a in decline(web, aid, "vk").json()["announcements"]}
+    assert after == {"tg": "planned", "vk": "declined"}
+    row(db, client, aid, channel="vk")  # тот же файл импортирован еще раз
+    assert {a["channel"]: a["state"] for a in shown(web, aid)}["vk"] == "declined"
+    assert db.scalar(select(Publication.id).where(Publication.channel == "vk")) is None
+
+
+def test_vk_ready_text_of_an_old_article_is_left_to_a_person(sample, db):
+    web, client, aid = sample
+    user = consent(db, client.id, "vk:1", channel="vk", now=now() - timedelta(days=30))
+    row(db, client, aid, channel="vk")
+    db.execute(update(ArticleVariant).values(approved_sha256=ArticleVariant.content_sha256, approved_at=T0,
+                                             approved_by=user))
+    db.execute(update(Publication).where(Publication.article_id == aid, Publication.channel == "site").values(
+        status="published", url="https://kuhni.ru/kitchen/", published_at=now() - timedelta(days=8)))
+    db.commit()
+    assert "vk" not in {a["channel"] for a in shown(web, aid)}

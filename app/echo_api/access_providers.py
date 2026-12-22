@@ -237,7 +237,7 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
         if alive:
             if provider != "google":
                 raise AccessError("other_account")
-            # дозапрос: прежний выбор в аккаунте виден (`_tops_up`), меняем только негодный сайт Search Console и только на верный
+            # дозапрос: прежний выбор в аккаунте виден (`_tops_up`), меняем лишь негодный сайт Search Console на верный
             if name != "gsc_site_url" or _choice(name, fits, found, ()) is None:
                 continue
         setattr(site, name, None)

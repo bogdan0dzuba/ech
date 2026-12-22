@@ -111,6 +111,7 @@ test('дата проверки на странице площадки бере�
   const dir = copyFixtures();
   const r = rec(dir, 'google', 'google-2026-11-core');
   put(dir, { ...r, published_at: TODAY });
+  put(dir, { ...r, id: 'google-2026-11-older', end_date: null, checked_at: r.event_date });
   const checked = loadUpdates(dir, { today: TODAY }).records.filter((x) => x.platform === 'google').map((x) => x.checked_at).sort().pop();
   assert.ok(checked < TODAY);
   assert.ok(read(build(dir), 'obnovleniya/google/index.html').includes(`данные проверены <time datetime="${checked}"`));

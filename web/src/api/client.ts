@@ -2878,6 +2878,9 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       ...(n.empty_tag === true ? { empty_tag: true } : {}),
       ...(Array.isArray(n.adds) ? { adds: strings(n.adds).filter((a) => a === "counter" || a === "tag") } : {}),
       ...(typeof n.drops === "string" && /^\d+$/.test(n.drops) ? { drops: n.drops } : {}),
+      ...(typeof n.number === "number" ? { number: n.number } : {}),
+      ...(n.lost === true ? { lost: true } : {}),
+      ...(n.outdated === true ? { outdated: true } : {}),
     })),
     values: {
       counter_id: strOrNull(values.counter_id),
@@ -2885,6 +2888,7 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       verification_code: strOrNull(values.verification_code),
       verification_tag: strOrNull(values.verification_tag),
     },
+    ...(typeof r.blog_counter === "string" && /^\d+$/.test(r.blog_counter) ? { blog_counter: r.blog_counter } : {}),
     checked_at: strOrNull(r.checked_at),
     next_at: strOrNull(r.next_at),
     deadline_at: strOrNull(r.deadline_at),
@@ -4082,7 +4086,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteSetup: async () => normalizeSiteSetup(await must<unknown>("GET", "/api/site/setup")),
     startSiteSetup: async (version: string, actions: string[]) =>
       normalizeSiteSetup(await must<unknown>("POST", "/api/site/setup", { version, actions })),
-    checkSiteSetup: async () => normalizeSiteSetup(await must<unknown>("POST", "/api/site/setup/check")),
+    checkSiteSetup: async (closed?: number) => normalizeSiteSetup(await must<unknown>("POST", "/api/site/setup/check", closed === undefined ? undefined : { closed })),
     stopSiteSetup: async () => normalizeSiteSetup(await must<unknown>("DELETE", "/api/site/setup")),
     undoSiteSetup: async (id: string) => normalizeSiteSetup(await must<unknown>("POST", `/api/site/setup/ops/${encodeURIComponent(id)}/undo`)),
     getSiteEdit: async () => normalizeSiteEdit(await must<unknown>("GET", "/api/site/edit")),

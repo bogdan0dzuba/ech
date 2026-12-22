@@ -375,6 +375,18 @@ def test_page_waits_while_the_setup_finds_out_itself(web, owner, phone, db, monk
         assert seen(phone, token)["site"]["checking"] is want
 
 
+@pytest.mark.parametrize("need", site_setup.STAFF_NEEDS)
+def test_what_the_staff_sorts_out_is_not_shown_to_the_client(db, world, monkeypatch, need):  # noqa: F811
+    """Раунд 9: из-за работы сотрудника страница клиента не теряет «готовим код» и «настройка идет»."""
+    client, user = with_counter(db, world, engine="tilda")
+    begin(db, client, user)
+    real, channel = site_setup.view, "tilda"
+    monkeypatch.setattr(site_setup, "view", lambda *a: {**real(*a), "needs": [{"code": need}], "channel": channel})
+    assert access_site.page_state(db, client)["code"] == {"status": "preparing"}
+    channel = "wordpress"
+    assert access_site.page_state(db, client)["checking"] is True
+
+
 def test_plugin_step_is_shown_when_access_is_given(web, owner, phone, wp, db, queue):  # noqa: F811
     """Доступ для статей есть, а счетчик ждет плагина: «Подключено» неправда, шаг администратора виден там же."""
     setup_state(db, owner, needs=[])

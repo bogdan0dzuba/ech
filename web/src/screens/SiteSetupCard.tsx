@@ -6,7 +6,7 @@ import { beginConnect } from "../auth/login";
 import { useMe, useSession, useTeam } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { isOwner } from "../roles";
-import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, pluginValues, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
+import { badge, blogLag, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, pluginValues, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
@@ -183,7 +183,7 @@ export function SiteSetupCard() {
   const start = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add)), "Начали: работаем дальше сами").then((ok) => ok && setupChanged("setup"));
   // Согласие и доступ одним нажатием: настройка запущена и продолжится сама, когда Яндекс вернет доступ.
   const connectAndStart = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add))).then((ok) => ok && (setupChanged("setup"), yandex()));
-  const check = () => void act(() => api.checkSiteSetup());
+  const check = (closed?: number) => void act(() => api.checkSiteSetup(closed));
   // Сбой чтения после записи не ошибка записи: undefined значит «свежего ответа нет», карточка остается прежней.
   const reread = () => api.getSiteSetup().catch(() => undefined);
   const choose = (id: string) =>
@@ -242,6 +242,7 @@ export function SiteSetupCard() {
       ) : data.status === "expired" ? (
         <div className="stack">
           <p>За 30 дней настройка не завершилась, и мы перестали проверять сайт. Нажмите «Продолжить», когда будете готовы.</p>
+          {data.blog_counter && <p>{blogLag(data)}</p>}
           {consentStale(data) && <Consent title="Список действий изменился. Нажимая «Продолжить», вы разрешаете нам:" list={common(data)} />}
           <div className="row">
             <button type="button" className="btn primary" disabled={lock} onClick={() => start(consentStale(data) ? common(data).map((a) => a.code) : [])}>
@@ -321,6 +322,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
         </>
       ) : (
         <>
+          {data.blog_counter && <p>{blogLag(data)}</p>}
           <Consent title="Нажимая «Настроить сайт», вы разрешаете нам:" list={list} />
           {separate && owner && (
             <label className="row small" style={{ alignItems: "flex-start", flexWrap: "nowrap" }}>
@@ -341,15 +343,16 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
   );
 }
 
-function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoose }: { data: SiteSetup; saved: boolean; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: () => void; onChoose: (id: string) => void }) {
+function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoose }: { data: SiteSetup; saved: boolean; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: (closed?: number) => void; onChoose: (id: string) => void }) {
   const needs = data.needs.map((n) => ({ need: n, text: needText(n, data) }));
   // Главная кнопка одна: у первой причины, где человек может что-то сделать; остальные причины строками ниже.
   const main = needs.find((x) => x.text.act !== null) ?? needs[0];
   const rest = needs.filter((x) => x !== main);
-  const extra = missingConsent(data);
   const stale = consentStale(data); // сначала согласие на новый текст (список ниже), затем кнопки с отдельным действием
   const [chosen, setChosen] = useState<string | null>(null);
   const a = main?.text.act ?? null;
+  // действие главной кнопки второй раз ниже не предлагаем, кроме нового текста согласия: там список показываем целиком
+  const extra = missingConsent(data).filter((x) => stale || !(a?.kind === "start" && a.add === x.code));
   // Отмеченного счетчика в новой выдаче нет: выбор снят, а не спрятан.
   const gone = chosen !== null && !(a?.kind === "choose" && main?.need.counters.some((c) => c.id === chosen));
   useEffect(() => {
@@ -427,8 +430,18 @@ function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoos
                 Использовать этот счетчик
               </button>
             )}
+            {a?.kind === "closed" && (
+              <button type="button" className="btn primary" disabled={lock} onClick={() => onCheck(a.number)}>
+                {a.label}
+              </button>
+            )}
+            {main.text.link && (
+              <a className="btn" href={main.text.link.href} target="_blank" rel="noopener noreferrer">
+                {main.text.link.label}
+              </a>
+            )}
             {data.status === "active" && (
-              <button type="button" className={`btn ${a?.kind === "check" && !main.text.code ? "primary" : "ghost"}`} disabled={lock} onClick={onCheck}>
+              <button type="button" className={`btn ${a?.kind === "check" && !main.text.code ? "primary" : "ghost"}`} disabled={lock} onClick={() => onCheck()}>
                 Проверить сейчас
               </button>
             )}
@@ -437,7 +450,7 @@ function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoos
       )}
       {!main && data.status === "active" && !data.busy && (
         <div className="row">
-          <button type="button" className="btn" disabled={lock} onClick={onCheck}>
+          <button type="button" className="btn" disabled={lock} onClick={() => onCheck()}>
             Проверить сейчас
           </button>
         </div>

@@ -99,6 +99,16 @@ def test_start_check_stop_and_undo_through_the_cabinet(web, db, world):
     assert sorted(actions) == ["site_setup.counter", "site_setup.start", "site_setup.stop"]
 
 
+def test_word_about_a_closed_request_reaches_the_check(web, db, world, monkeypatch):
+    enter(web, db)
+    web.post("/api/site/setup", json=START, headers=H)
+    told = []
+    monkeypatch.setattr(ss, "check_now", lambda db, cid, closed=None: bool(told.append(closed)))
+    for body, code in (({"closed": 7}, 200), (None, 200), ({"closed": 0}, 422), ({"closed": 7, "url": "x"}, 422)):
+        assert web.post("/api/site/setup/check", json=body, headers=H).status_code == code
+    assert told == [7, None]
+
+
 def test_check_after_the_setup_is_finished_is_not_a_refusal(web, db, world):
     """Обход закончил настройку, пока кнопка была на экране: отвечаем «готово», а не «не запущена»."""
     enter(web, db)

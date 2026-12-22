@@ -102,6 +102,9 @@ RENEWED = "access_renewed"  # в after операции: после нее до�
 REFUSALS = 2  # отказов записи в плагин за сутки: дальше просим человека, а не повторяем
 # причины install_code, которые говорят о самом счетчике: его работающего кода на сайте сейчас не видно
 COUNTER_REASONS = ("other_site", "site_unknown", "inactive", "unread", "truncated", "not_determined", "hidden")
+BLOG_LAG = "blog_old_counter"  # в блоге номер, который поставили мы, а у сайта уже другой счетчик
+OTHER_ADDRESS = "counter_other_address"  # код счетчика на сайте работает, а в Метрике он заведен для другого адреса
+STAFF_NEEDS = (BLOG_LAG, OTHER_ADDRESS, "close_repo_pr")  # разбирает сотрудник: клиент на своей странице их не видит
 PLUGIN_STOPS = ("install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values")  # плагин значения не принял
 DOMAINS_MAX = 1000  # адресов в отчете общего счетчика; больше бывает только от подделанных визитов
 HIDDEN_AFTER = 3  # проходов подряд код поставлен, а на главной его нет: просим проверить кэш
@@ -273,6 +276,30 @@ def _last_op(db: Session, site_id, host: str, action: str) -> SiteSetupOp | None
                      .order_by(SiteSetupOp.created_at.desc()).limit(1).execution_options(populate_existing=True))
 
 
+def _put_by_us(db: Session, site_id, host: str, number: int) -> bool:
+    """Номер в блоге поставили мы: последняя выполненная запись этого сайта и адреса именно с ним."""
+    last = db.scalar(select(SiteSetupOp.after).where(
+        SiteSetupOp.site_id == site_id, SiteSetupOp.host == host, SiteSetupOp.action == "install_blog",
+        SiteSetupOp.status == "done").order_by(SiteSetupOp.created_at.desc()).limit(1))
+    return last is not None and last.get("metrika_id") == str(number)
+
+
+def _open_blog(db: Session, client_id):
+    """Включенный блог с подтвержденным доменом или None."""
+    row = blog.get(db, client_id)
+    return row if row is not None and row.enabled and row.verified_at is not None else None
+
+
+def _blog_lag(db: Session, client_id, site: Site) -> str | None:
+    """Прежний номер, который мы поставили в блог, а у сайта уже выбран другой счетчик. None: расхождения нет или номер
+    вписал человек. Чужой ли сам счетчик сайта, здесь не видно: это знает проход."""
+    row = _open_blog(db, client_id)
+    if (row is None or row.metrika_id is None or site.metrika_counter_id in (None, row.metrika_id)
+            or not _put_by_us(db, site.id, host_of(site.url), row.metrika_id)):
+        return None
+    return str(row.metrika_id)
+
+
 # ---------- проход ----------
 
 class Pass:
@@ -411,6 +438,7 @@ class Pass:
         self.webmaster()
         self.data()
         self.install()
+        self.needs.sort(key=lambda n: n["code"] == BLOG_LAG)  # сначала сайт, потом блог
 
     def connect(self) -> bool:
         gateway, self.api = self.deps.yandex()
@@ -756,6 +784,8 @@ class Pass:
                      or address == "new" and self._created_by_us())
         if not self.ours:
             self.stranger = "other_site" if address == "foreign" else "site_unknown"
+            if self.code_seen:  # ставить код не просим, он работает: сотрудник поправит адрес в Метрике или счетчик
+                self.need(OTHER_ADDRESS)
 
     def _address(self) -> str:
         """Что счетчик считает по настройкам Метрики. own: только этот сайт; shared: и его, и другие адреса; foreign:
@@ -880,8 +910,9 @@ class Pass:
         return op is not None and op.status == "done" and op.resource == str(self.counter)
 
     def install_blog(self) -> None:
-        """Блог на нашем поддомене: номер счетчика в настройках блога, на страницы попадает с доставкой."""
-        if self.counter is None or not self.ours or "install_blog" not in self.actions:
+        """Блог на нашем поддомене: номер счетчика в настройках блога, на страницы попадает с доставкой. Без согласия
+        только говорим, что в блоге остался прежний наш номер: пустой блог карточка предлагает сама (`_offer`)."""
+        if self.counter is None or not self.ours:
             return
         broken = self.last_op("install_blog")
         if broken is not None and broken.status in OPEN:  # проход оборвался на записи: что вышло, видно по самому блогу
@@ -890,17 +921,17 @@ class Pass:
                 done = row is not None and str(row.metrika_id) == broken.after.get("metrika_id")
             self.finish_op(broken.id, "done" if done else "failed", error=None if done else "not_applied")
         with self.factory() as db:
-            row = blog.get(db, self.client_id)
-            if row is None or not row.enabled or row.verified_at is None or row.metrika_id == self.counter:
+            row = _open_blog(db, self.client_id)
+            if row is None or row.metrika_id == self.counter:
                 return
             old = row.metrika_id
             # другой номер меняем, только если поставили его сами: номер, который вписал человек, остается
-            ours = db.scalar(select(SiteSetupOp).where(
-                SiteSetupOp.site_id == self.site_id, SiteSetupOp.host == self.host,
-                SiteSetupOp.action == "install_blog", SiteSetupOp.status == "done")
-                .order_by(SiteSetupOp.created_at.desc()).limit(1))
-            if old is not None and (ours is None or ours.after.get("metrika_id") != str(old)):
+            if old is not None and not _put_by_us(db, self.site_id, self.host, old):
                 return
+        if "install_blog" not in self.actions:
+            if old is not None:
+                self.need(BLOG_LAG)
+            return
         self.guard("install_blog")
         op_id = self.open_op("install_blog", {"metrika_id": str(old or "")}, {"metrika_id": str(self.counter)})
         if op_id is None:
@@ -993,7 +1024,7 @@ class Pass:
             repo, name = _open_repo(self.factory, self.deps, self.client_id)
         except site_template.TemplateError as e:
             self.unsettled = e.code in ("unavailable", "rate_limited")  # судьбу запроса узнаем в следующий проход
-            return self.need("reconnect_repo") if e.code == "no_access" and missing else None
+            return self._lost_repo(missing, leave) if e.code == "no_access" else None
         try:
             self._install_repo(repo, name, missing, leave)
         except site_template.TemplateError as e:
@@ -1008,6 +1039,20 @@ class Pass:
                     self._ask_tag(missing)
         finally:
             repo.close()
+
+    def _lost_repo(self, missing: dict, leave: bool) -> None:
+        """Доступа к репозиторию нет: что стало с нашим запросом, не видно, поэтому даем человеку ссылку на него. Лишний
+        просим закрыть и ждем его слова (check_now, closed): иначе позднее принятие дало бы второй счетчик."""
+        op = self.last_op("install_repo")
+        pull, needless = {}, False
+        if op is not None and op.status == "done" and op.resource and not (
+                op.after.get("merged") or op.after.get("closed_by_person")):
+            pull = {"number": int(op.resource), "url": _pull_url(op.after["repo"], int(op.resource))}
+            needless = leave or self._outdated(op, missing)
+        if missing:  # с доступом ненужный запрос закроем сами
+            self.need("reconnect_repo", **pull, **({"outdated": True} if needless else {}))
+        elif needless:
+            self.need("close_repo_pr", **pull, lost=True)
 
     def _install_repo(self, repo, name: str, missing: dict, leave: bool = False) -> None:
         op, old = self.last_op("install_repo"), ""
@@ -1443,9 +1488,11 @@ def stop(db: Session, client_id, *, user_id) -> None:
     db.commit()
 
 
-def check_now(db: Session, client_id) -> bool:
+def check_now(db: Session, client_id, closed: int | None = None) -> bool:
     """«Проверить сейчас»: проход вне очереди, не чаще CHECK_INTERVAL. False: настройка уже закончена (обход успел, пока
-    кнопка была на экране), проверять нечего, и это не отказ."""
+    кнопка была на экране), проверять нечего, и это не отказ.
+    closed: человек закрыл наш запрос с этим номером, доступа к репозиторию у нас нет, и сами мы этого не увидим. Верим
+    его слову и больше не просим; вернется доступ, судьбу запроса все равно прочитаем (_install_repo)."""
     setup = setup_of(db, client_id, lock=True)
     if setup is not None and setup.status == "done":
         db.rollback()
@@ -1454,11 +1501,25 @@ def check_now(db: Session, client_id) -> bool:
         db.rollback()
         raise Refused("not_active")
     moment = now()
-    if setup.checked_at is not None and moment - setup.checked_at < timedelta(seconds=CHECK_INTERVAL):
+    told = closed is not None and _closed_by_person(db, setup, closed)
+    if not told and setup.checked_at is not None and moment - setup.checked_at < timedelta(seconds=CHECK_INTERVAL):
         db.rollback()
         raise Refused("rate_limited", 429, CHECK_INTERVAL)
     setup.checks, setup.next_at = 0, moment
     db.commit()
+    return True
+
+
+def _closed_by_person(db: Session, setup: SiteSetup, number: int) -> bool:
+    """Отметить последний запрос в репозиторий закрытым со слов человека. False: отмечать нечего (другой номер, уже
+    отмечен или принят). Без commit."""
+    op = _last_op(db, setup.site_id, setup.host, "install_repo")
+    if op is None or op.resource != str(number):
+        return False
+    db.refresh(op, with_for_update=True)
+    if op.status != "done" or op.after.get("merged") or op.after.get("closed_by_person"):
+        return False
+    op.after = {**op.after, "closed_by_person": True}
     return True
 
 
@@ -1747,8 +1808,10 @@ def _offer(db: Session, client_id, site: Site, channel: str, conn, setup: SiteSe
         out.append("counter_create")
     if not (site.wm_state == "VERIFIED" and wm.host_matches(site)):
         out.append("webmaster_add")
-    row = blog.get(db, client_id)
-    if row is not None and row.enabled and row.verified_at is not None and row.metrika_id is None:
+    row = _open_blog(db, client_id)
+    # прежний наш номер предлагаем заменить; счетчик сайта заведен для другого адреса: сначала разбираются с ним
+    if row is not None and (row.metrika_id is None or row.metrika_id != site.metrika_counter_id
+                            and not _foreign(setup) and _put_by_us(db, site.id, host_of(site.url), row.metrika_id)):
         out.append("install_blog")
     if channel == "wordpress":
         out.append("install_wordpress")
@@ -1759,6 +1822,13 @@ def _offer(db: Session, client_id, site: Site, channel: str, conn, setup: SiteSe
     if _unproven(db, conn, site, setup):
         out.append(ACCOUNT_CHECKED)
     return out
+
+
+def _foreign(setup: SiteSetup | None) -> bool:
+    """Последний проход не признал выбранный счетчик счетчиком этого сайта: никуда его не ставим и не предлагаем."""
+    return setup is not None and any(
+        n["code"] in (OTHER_ADDRESS, "counter_no_access")
+        or n["code"] == "install_code" and n.get("reason") in ("other_site", "site_unknown") for n in setup.needs)
 
 
 def _op_view(db: Session, op: SiteSetupOp, host: str) -> dict:
@@ -1772,20 +1842,21 @@ def _op_view(db: Session, op: SiteSetupOp, host: str) -> dict:
             "can_undo": _undo_problem(db, op, host) is None}
 
 
-def _needs_now(db: Session, client_id, setup: SiteSetup, conn) -> list[dict]:
+def _needs_now(db: Session, client_id, setup: SiteSetup, conn, lag: str | None) -> list[dict]:
     """Причины для карточки. Доступ к Яндексу отозван или перестал работать: это единственная причина, и для законченной
     настройки тоже (обход ее не берет), прежние причины относились к прежнему доступу. У законченной настройки других
-    причин нет. Идущая: причины последнего прохода. Яндекс уже подключен: подключать не просим, даже если проход еще не
-    прошел заново. Клиент еще может подтвердить его по действующей ссылке: ждем клиента, сотрудника подключать не
-    просим. После «Пропустить», отключения и отказа `missing` нужен сотрудник."""
+    причин нет, кроме прежнего счетчика в блоге (lag): тогда это не «Готово». Идущая: причины последнего прохода.
+    Яндекс уже подключен: подключать не просим, даже если проход еще не прошел заново. Клиент еще может подтвердить
+    его по действующей ссылке: ждем клиента, сотрудника подключать не просим. После «Пропустить», отключения и отказа
+    `missing` нужен сотрудник."""
     connected = conn is not None and conn.status == "active"
-    needs = setup.needs
+    needs = [n for n in setup.needs if n["code"] != BLOG_LAG or lag]  # номер в блоге с тех пор могли сменить
     if conn is not None and conn.status not in ("active", "revoked"):
         return [{"code": "reconnect_yandex", **({"link": True} if _by_link(conn) else {})}]
     if not connected and (conn is not None or setup.status == "done"):
         needs = [{"code": "connect_yandex"}]
     elif setup.status == "done":
-        return []
+        return [{"code": BLOG_LAG}] if lag else []
     if not any(n["code"] == "connect_yandex" for n in needs):
         return needs
     if connected:
@@ -1812,7 +1883,9 @@ def view(db: Session, client_id) -> dict:
                      .order_by(SiteSetupOp.created_at.desc()).limit(JOURNAL_LIMIT)).all()
     conn = connections.get(db, client_id)
     connected = conn is not None and conn.status == "active"
-    needs = _needs_now(db, client_id, setup, conn) if setup is not None and setup.status in ("active", "done") else []
+    lag = _blog_lag(db, client_id, site)
+    going = setup if setup is not None and setup.status in ("active", "done") else None
+    needs = _needs_now(db, client_id, going, conn, lag) if going is not None else []
     # просим проверить или поставить счетчик: прежняя отметка о коде уже ничего не доказывает
     was_seen = setup is not None and setup.code_seen_at is not None
     doubt = (*COUNTER_REASONS, "metrika_silent") if was_seen else COUNTER_REASONS
@@ -1843,6 +1916,7 @@ def view(db: Session, client_id) -> dict:
         },
         "needs": needs,
         "values": values_of(site),
+        "blog_counter": lag,  # в блоге прежний номер, поставленный нами
         "checked_at": _iso(setup.checked_at) if setup is not None else None,
         "next_at": _iso(setup.next_at) if setup is not None else None,
         "deadline_at": _iso(setup.deadline_at) if setup is not None else None,

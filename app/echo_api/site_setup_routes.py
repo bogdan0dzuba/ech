@@ -1,9 +1,9 @@
 """Настройка сайта под ключ (Issue #1207): /api/site/setup.
 
 GET видят участники клиента и админ в режиме «поддержка» (только чтение). Запуск, остановка и отмена только у владельца.
-Адреса, номера и коды из запроса не принимаются: сайт и счетчик берутся из базы, запрос несет лишь список действий,
-на которые владелец согласился, и версию показанного ему текста. Архив плагина открыт без входа (его ставит тот, кто
-ведет сайт), данных клиентов в нем нет."""
+Адреса, номера счетчиков и коды из запроса не принимаются: сайт и счетчик берутся из базы. Запрос несет список действий,
+на которые владелец согласился, версию показанного ему текста и номер нашего запроса на GitHub, который он закрыл сам.
+Архив плагина открыт без входа (его ставит тот, кто ведет сайт), данных клиентов в нем нет."""
 from fastapi import APIRouter, Depends, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -20,6 +20,11 @@ class StartBody(BaseModel):
     model_config = {"extra": "forbid"}
     version: str = Field(max_length=20)
     actions: list[str] = Field(max_length=len(ss.CONSENT))
+
+
+class CheckBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    closed: int | None = Field(default=None, ge=1, le=2**31)  # номер нашего запроса, который человек закрыл сам
 
 
 def _error(e: ss.Refused) -> JSONResponse:
@@ -48,10 +53,10 @@ def post_start(body: StartBody, cur: Current = Depends(owner), db: Session = Dep
 
 
 @router.post("/api/site/setup/check")
-def post_check(cur: Current = Depends(owner), db: Session = Depends(get_db), runner=Depends(ss.get_runner),
-               deps=Depends(ss.get_deps)):
+def post_check(body: CheckBody | None = None, cur: Current = Depends(owner), db: Session = Depends(get_db),
+               runner=Depends(ss.get_runner), deps=Depends(ss.get_deps)):
     try:
-        going = ss.check_now(db, cur.client.id)
+        going = ss.check_now(db, cur.client.id, closed=body.closed if body else None)
     except ss.Refused as e:
         return _error(e)
     if not going:

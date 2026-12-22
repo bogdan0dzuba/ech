@@ -82,6 +82,7 @@ def page_state(db: Session, client_id) -> dict | None:
     data = site_setup.view(db, client_id)
     if data["site"] is None or data["held"]:
         return None
+    data["needs"] = [n for n in data["needs"] if n["code"] not in site_setup.STAFF_NEEDS]
     out: dict = {"wordpress": _wordpress(db, client_id, data), "code": _code(data), "dns": _dns(db, client_id, data)}
     running = data["status"] == "active" and data["yandex"]
     out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])

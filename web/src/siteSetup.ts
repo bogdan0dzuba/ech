@@ -12,6 +12,7 @@ import type { Tone } from "./ui/kit";
 /** Отдельное согласие: счетчик создается, хотя на сайте может стоять чужой. */
 export const COUNTER_NEW = "counter_new";
 export const INSTALL_REPO = "install_repo";
+export const INSTALL_BLOG = "install_blog";
 /** Сотрудник подтвердил, что доступ по ссылке дал сам клиент. Относится к подключенному сейчас аккаунту, помнит это сервер. */
 export const ACCOUNT_CHECKED = "account_checked";
 
@@ -39,6 +40,7 @@ export type NeedAct =
   | { kind: "start"; label: string; add?: string }
   | { kind: "choose" }
   | { kind: "check"; label: string }
+  | { kind: "closed"; label: string; number: number }
   | null;
 
 export interface NeedText {
@@ -51,7 +53,12 @@ export interface NeedText {
   plugin?: boolean;
   /** Показать номер счетчика и код подтверждения для полей плагина. */
   fields?: boolean;
+  /** Ссылка рядом с главной кнопкой. */
+  link?: { label: string; href: string };
 }
+
+/** Что с номером в блоге: одни слова до запуска и во время настройки. */
+export const blogLag = (s: SiteSetup): string => `В блоге стоит прежний счетчик № ${s.blog_counter}, а для сайта выбран № ${s.values.counter_id}. Прежний номер поставили мы: посещения блога пока идут в него.`;
 
 const CHECK: NeedAct = { kind: "check", label: "Проверить сейчас" };
 const ACCESS = "/connect?step=access";
@@ -171,9 +178,17 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
       return { title: "В плагине стоят другие номера", text: "Мы не затираем то, что вписал человек. Откройте на сайте «Настройки», «Echo AI Connect» и замените номера на эти или очистите поля.", act: CHECK, fields: true };
     case "reconnect_wordpress":
       return { title: "Верните доступ к WordPress", text: "Сайт не принял прежний доступ. Подключите его заново, настройка продолжится сама.", act: { kind: "to", label: "Подключить WordPress", to: ACCESS } };
-    case "reconnect_repo":
-      return { title: "Верните доступ к репозиторию", text: "GitHub не принял прежний доступ. Подключите его заново, настройка продолжится сама.", act: { kind: "to", label: "Подключить репозиторий", to: ACCESS } };
+    case "reconnect_repo": {
+      const sent = !n.url ? "" : n.outdated ? " Прежний наш запрос уже не нужен: не принимайте его, после подключения мы закроем его сами." : " Наш запрос с кодом уже в репозитории. Если он еще открыт, можно принять его, не дожидаясь подключения.";
+      return { title: "Верните доступ к репозиторию", text: "GitHub не принял прежний доступ. Подключите его заново, настройка продолжится сама." + sent, act: { kind: "to", label: "Подключить репозиторий", to: ACCESS }, link: n.url ? { label: "Открыть запрос", href: n.url } : undefined };
+    }
+    case "blog_old_counter":
+      return { title: "Разрешите заменить счетчик в блоге", text: `${blogLag(s)} Заменим его, как только вы разрешите.`, act: { kind: "start", label: "Разрешить замену", add: INSTALL_BLOG } };
+    case "counter_other_address":
+      return { title: "Счетчик заведен для другого адреса", text: `Код счетчика № ${s.values.counter_id} на сайте работает, ставить его еще раз не нужно. Но в Метрике счетчик относится к другому адресу, а посещений с ${s.host} по нему пока не видно. Поэтому в блог мы его не ставим и данные за готовые не считаем. Если сайт считает именно этот счетчик, добавьте в его настройках в Метрике адрес ${s.host}. Если нет, выберите другой.`, act: { kind: "to", label: "Выбрать другой счетчик", to: "/connect?step=metrika" } };
     case "close_repo_pr":
+      if (n.lost && n.url && n.number !== undefined)
+        return { title: "Закройте ненужный запрос в репозитории", text: "Наш запрос с кодом больше не нужен: код на сайте уже есть или ставится другим способом. Доступа к репозиторию у нас нет, поэтому закрыть запрос сами и увидеть, закрыт ли он, мы не можем. Откройте его и закройте без принятия: иначе счетчик может встать второй раз. Потом нажмите «Запрос закрыт».", act: { kind: "closed", label: "Запрос закрыт", number: n.number }, link: { label: "Открыть запрос", href: n.url } };
       return { title: "Закройте ненужный запрос в репозитории", text: "Наш запрос с кодом больше не нужен: код на сайте уже есть или ставится другим способом. Закрыть его сами мы не смогли. Если он еще открыт, закройте его без принятия: иначе счетчик может встать второй раз.", act: n.url ? { kind: "href", label: "Открыть запрос", href: n.url } : CHECK };
     case "approve_repo_pr":
       return { title: "Примите изменение в репозитории сайта", text: `Мы отправили запрос${n.adds?.length ? `, в нем ${n.adds.map((a) => (a === "counter" ? "счетчик" : "код подтверждения для Вебмастера")).join(" и ")}` : " с нашим кодом"}.${n.adds?.join() === "tag" ? " Второго счетчика в нем нет." : ""}${n.drops ? ` Прежний счетчик № ${n.drops} он убирает.` : ""} Проверьте его и примите: на сайт он попадет после вашей сборки.`, act: n.url ? { kind: "href", label: "Открыть запрос", href: n.url } : null };
@@ -215,6 +230,8 @@ const STEP_LINE: Record<string, string> = {
   close_repo_pr: "Закройте лишний запрос в репозитории",
   approve_repo_pr: "Запрос в репозитории сайта ждет принятия",
   code_not_visible: "Код поставлен, но на сайте его не видно",
+  blog_old_counter: "В блоге остался прежний счетчик",
+  counter_other_address: "Счетчик в Метрике заведен для другого адреса",
 };
 export const setupLine = (code: string | null | undefined): string => (code && Object.prototype.hasOwnProperty.call(STEP_LINE, code) ? STEP_LINE[code] : "Настройка сайта ждет вас");
 
@@ -406,7 +423,7 @@ export function opView(op: SiteSetupOp): { title: string; label: string; tone?: 
 /** Коротко о ходе: подпись у заголовка карточки. */
 export function badge(s: SiteSetup): { label: string; tone?: Tone } {
   if (s.held) return { label: "Приостановлено" };
-  if (s.status === "done" && s.yandex) return { label: "Готово", tone: "ok" };
+  if (s.status === "done" && s.yandex && !s.needs.length) return { label: "Готово", tone: "ok" };
   if (s.status === "expired") return { label: "Остановлено", tone: "warn" };
   if (s.status === "off") return { label: "Не запущено" };
   if (s.busy && s.status === "active") return { label: "Работаем", tone: "accent" };

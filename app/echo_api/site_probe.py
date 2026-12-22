@@ -808,30 +808,92 @@ def _runs(attrs):
     return 'nomodule' not in attrs and (not kind or kind.strip(' \t\r\n\f') in _JS_TYPES)
 
 
-# Комментарии JavaScript. Строки, шаблоны и регулярные выражения названы первыми, чтобы «//» внутри них комментарием не
-# считалось. Незакрытое тянется до конца строки или текста, поэтому возвратов нет и время растет вместе с размером.
-_JS_TOKEN = re.compile(
-    r'"(?:[^"\\\n\r]|\\.)*+"?'
-    r"|'(?:[^'\\\n\r]|\\.)*+'?"
-    r'|`(?:[^`\\]|\\.)*+`?'
-    r'|(?:[=(,:;!&|?{\[+]|\breturn)\s{0,100}/(?![/*])(?:[^/\\\n\r\[]|\\.|\[(?:[^\]\\\n\r]|\\.){0,100}+\]){1,500}+/'
-    r'|(?P<note>//[^\n\r\u2028\u2029]*+|<!--[^\n\r\u2028\u2029]*+|/\*(?:[^*]|\*(?!/))*+(?:\*/)?)', re.S)
+# Комментарии JavaScript. «//» внутри строки, шаблонной строки и регулярного выражения комментарием не считается.
+# Незакрытое тянется до конца строки или текста, поэтому возвратов нет и время растет вместе с размером.
+_JS_MARK = re.compile(r'["\'`/(){}]|<!--')
+_JS_STRING = {'"': re.compile(r'"(?:[^"\\\n\r]|\\.)*+"?', re.S), "'": re.compile(r"'(?:[^'\\\n\r]|\\.)*+'?", re.S)}
+_JS_NOTE = re.compile(r'(?://|<!--)[^\n\r\u2028\u2029]*+|/\*(?:[^*]|\*(?!/))*+(?:\*/)?', re.S)
+_JS_REGEX = re.compile(r'/(?![/*])(?:[^/\\\n\r\[]|\\.|\[(?:[^\]\\\n\r]|\\.){0,100}+\]){1,500}+/')
+_JS_TEMPLATE = re.compile(r'(?:[^`\\$]|\\.|\$(?!\{))*+', re.S)  # часть шаблонной строки до «`» или «${»
+# после этого «/» начинает регулярное выражение, а не деление
+_JS_VALUE_NEXT = re.compile(r'(?:\A|[=(,:;!&|?{\[+\-*%~^<]|=>|(?<![\w$.])(?:return|typeof|case|in|of|do|else|void|delete))\Z')
+_JS_HEAD = re.compile(r'(?<![\w$.])(?:if|while|for|with)\Z')  # скобка после этих слов это условие, а не значение
 
 
 def _split_js(body):
-    """(код, который выполняется, остальное: комментарии и строки с кодом внутри). Вызов внутри строки это данные."""
-    notes = []
+    """(код, который выполняется, остальное: комментарии и строки с кодом внутри). Вызов внутри строки это данные, а
+    выражение внутри ${} выполняется: шаблонная строка выходит сложением частей, `a${b}c` как `a`+(b)+`c`."""
+    out, notes = [], []
+    opened = []  # открытые скобки: '(' условие ли это, '{' номер части шаблонной строки или None
+    before, at = '', 0  # before: конец уже прочитанного кода без пробелов и комментариев
 
-    def cut(match):
-        text = match.group()
-        if match.lastgroup == 'note':
+    def literal(parts):
+        text = '${}'.join(out[i][1:-1] for i in parts)
+        if '(' in text and 'init' in text:
             notes.append(text)
-            return ' '
-        if text[0] in '"\'`' and '(' in text and 'init' in text:
+            for i in parts:
+                out[i] = '""'
+
+    def template(start, parts):
+        """Прочитать часть шаблонной строки с позиции start: до ее конца или до «${»."""
+        end = _JS_TEMPLATE.match(body, start).end()
+        parts.append(len(out))
+        out.append('`' + body[start:end] + '`')
+        if body.startswith('${', end):
+            out.append('+(')
+            opened.append(parts)
+            return end + 2, '('
+        literal(parts)
+        return end + 1, '`'
+
+    while True:
+        found = _JS_MARK.search(body, at)
+        stop = found.start() if found else len(body)
+        plain = body[at:stop]
+        out.append(plain)
+        plain = plain.rstrip()
+        if plain:
+            before = plain[-12:]
+        if found is None:
+            break
+        mark, at = found.group(), found.end()
+        if mark in _JS_STRING:
+            text = _JS_STRING[mark].match(body, stop).group()
+            at, before = stop + len(text), '"'
+            if '(' in text and 'init' in text:
+                notes.append(text)
+                text = '""'
+            out.append(text)
+        elif mark == '`':
+            at, before = template(at, [])
+        elif mark == '<!--' or body.startswith(('//', '/*'), stop):
+            text = _JS_NOTE.match(body, stop).group()
+            at = stop + len(text)
             notes.append(text)
-            return '""'
-        return text
-    return _JS_TOKEN.sub(cut, body), notes
+            out.append(' ')
+        elif mark == '/':
+            value = _JS_VALUE_NEXT.search(before) and not before.endswith(('++', '--'))
+            regex = _JS_REGEX.match(body, stop) if value else None
+            before = '/'
+            if regex:  # кавычки и скобки внутри него ничего не открывают
+                notes.append(regex.group())
+                at, mark, before = regex.end(), '/./', '"'
+            out.append(mark)
+        elif mark == '}' and opened and isinstance(opened[-1], list):
+            out.append(')+')
+            at, before = template(at, opened.pop())
+        else:
+            out.append(mark)
+            if mark in '({':
+                opened.append(mark == '(' and bool(_JS_HEAD.search(before)))
+                before = mark
+            else:
+                head = opened.pop() if opened and not isinstance(opened[-1], list) else False
+                before = ';' if mark == ')' and head else mark  # после if (…) начинается новое выражение
+    for parts in opened:
+        if isinstance(parts, list):  # шаблонная строка не закрыта
+            literal(parts)
+    return ''.join(out), notes
 
 
 # Функция с именем: объявление или присваивание. Свойство объекта (window.onload = function) сюда не входит: его вызывает
@@ -841,22 +903,28 @@ _JS_BLOCK = re.compile(
     r'|\bfunction\s{1,20}([\w$]{1,60})\s{0,20}\([^(){}]{0,300}\)\s{0,20}\{'
     r'|(?<![.\w$])([\w$]{1,60})\s{0,20}=\s{0,20}(?:async\s{1,20})?(?:function\s{0,20}\([^(){}]{0,300}\)'
     r'|(?:\([^(){}]{0,300}\)|[\w$]{1,60})\s{0,20}=>)\s{0,20}\{'
-    r'|[{}]', re.S)
+    r'|[{}()\[\]]', re.S)
 _JS_NAME = re.compile(r'[A-Za-z_$][\w$]*')
+_JS_EXPORT = re.compile(r'(?<![\w$.])export\Z')
 _JS_WORD_BEFORE = re.compile(r'(?<![\w$.])(?:var|let|const)\Z')
 
 
-def _declares(code, start):
+def _declares(code, start, listed):
     """Начинается ли здесь инструкция. Функция с именем внутри вызова или выражения (addEventListener("load", function f(){}),
-    export default function f(){}) кому-то передана, поэтому спящей не считается."""
+    export default function f(){}) кому-то передана, поэтому спящей не считается. listed: присваивание вне скобок, запятая
+    перед ним это перечисление (var z=1,consent=function(){}), а не параметр вызова. Обычный export никому функцию не
+    передает: встроенный модуль другие не импортируют."""
     before = code[max(0, start - 200):start]
     head = before.rstrip()
     if head.endswith('async') and not head[:-5].endswith(('.', '$', '_')):
         before = head[:-5]
         head = before.rstrip()
+    if _JS_EXPORT.search(head):
+        before = head[:-6]
+        head = before.rstrip()
     if not head:
         return start <= 200
-    return head[-1] in ';{})' or bool(_JS_WORD_BEFORE.search(head)) or (
+    return head[-1] in ';{})' or listed and head[-1] == ',' or bool(_JS_WORD_BEFORE.search(head)) or (
         '\n' in before[len(head):] and head[-1] not in '(,=:?!&|+-*/%~^<>[.')
 
 
@@ -867,24 +935,33 @@ def _split_idle(active, latent):
         return active, ''
     seen = collections.Counter(_JS_NAME.findall(active))
     asleep = set(_JS_NAME.findall(latent))
-    stack, keep, idle, at, depth = [], [], [], 0, 0  # depth: открытые спящие функции
+    stack, keep, idle, at, depth = [], [], [], 0, 0  # stack: (начало, объявление ли); depth: открытые спящие функции
+    inner = [0]  # сколько круглых и квадратных скобок открыто внутри каждого блока
     for match in _JS_BLOCK.finditer(active):
         piece = match.group()
         if piece == '}':
-            begin = stack.pop() if stack else None
+            begin, stated = (stack.pop() if stack else None) or (None, False)
+            if len(inner) > 1:
+                inner.pop()
             if begin is not None:
                 depth -= 1
                 rest = active[match.end():match.end() + 20].lstrip()
-                if not rest.startswith(('(', ')(')):  # объявлена и тут же вызвана
+                if stated or not rest.startswith(('(', ')(')):  # присвоена и тут же вызвана; объявление так не вызвать
                     keep.append(active[at:begin])
                     idle.append(active[begin:match.end()])
                     at = match.end()
         elif piece.endswith('{') and piece[0] not in '"\'`':
             name = match.group(1) or match.group(2)
             waits = (name is not None and seen[name] == 1 and not name.startswith('on')
-                     and name not in asleep and not depth and _declares(active, match.start()))
+                     and name not in asleep and not depth
+                     and _declares(active, match.start(), match.group(2) is not None and not inner[-1]))
             depth += waits
-            stack.append(match.start() if waits else None)
+            stack.append((match.start(), match.group(1) is not None) if waits else None)
+            inner.append(0)
+        elif piece in ('(', '['):
+            inner[-1] += 1
+        elif piece in (')', ']') and inner[-1]:
+            inner[-1] -= 1
     return ''.join(keep) + active[at:], '\n'.join(idle)
 
 

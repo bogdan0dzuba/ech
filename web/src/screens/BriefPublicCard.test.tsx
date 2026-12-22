@@ -327,6 +327,8 @@ describe("бриф наверху настроек: свернутая карт�
     show({ ...base, ready: false, missing: ["company", "services"] });
     expect(await screen.findByText(/Чтобы подтвердить бриф, заполните: «.+», «.+»\./)).toBeTruthy();
     expect(document.querySelector(".banner")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Посмотреть бриф" }));
+    expect(consentButton().disabled).toBe(true);
   });
 
   it("заявка на удаление: ни раскрытия, ни подтверждения", async () => {

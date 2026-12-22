@@ -53,6 +53,17 @@ beforeEach(() => {
 });
 
 describe("анкета: несохраненные правки (Issue #694)", () => {
+  it("карточка брифа над анкетой знает о несохраненных правках и не дает подтвердить (Issue #1246)", async () => {
+    open({ tone: "Спокойно" });
+    fireEvent.click(await screen.findByRole("button", { name: "Проверить и подтвердить бриф" }));
+    const consent = screen.getByRole("button", { name: "Подтвердить бриф для ИИ" }) as HTMLButtonElement;
+    expect(consent.disabled).toBe(false);
+    fireEvent.change(await field("Тон текстов"), { target: { value: "Спокойно, по делу" } });
+    await screen.findByText("Есть несохраненные правки. Проверить бриф можно после сохранения.");
+    expect(consent.isConnected).toBe(true);
+    expect(consent.disabled).toBe(true);
+  });
+
   it("уход с экрана и возврат: введенное на месте, экран говорит, что правки вернули", async () => {
     const first = open({ tone: "Спокойно" });
     fireEvent.change(await field("Опыт компании"), { target: { value: "С 2010 года" } });

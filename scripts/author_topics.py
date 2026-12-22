@@ -20,7 +20,7 @@ from author_editor import data_rule, fence_all, load_one_json
 st, pii, query_norm = cts.st, cts.pii, cts.query_norm
 
 MAX_PER_CALL = 25
-MAX_TOKENS = 8192
+MAX_TOKENS = 12288
 MAX_ANSWER_CHARS = 60_000
 MAX_LISTED = 300  # строк списка страниц, статей и запросов в сообщении; отсев кодом идет по полным спискам
 TOPIC_FIELDS = ("cluster", "query", "intent", "asset", "reason")

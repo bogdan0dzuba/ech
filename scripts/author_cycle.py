@@ -54,7 +54,7 @@ ADMISSION_URL = "https://api.echo-ai.tech/api/author/admission"
 AUDIENCE = "echo-author-admission"
 ATTEMPTS = ga.REQUESTS_PER_ARTICLE  # запрос и один повтор только при HTTP 429 (router_budget)
 AUTHOR_MAX_TOKENS = 12288  # статья около 3000, остальное рассуждение: в испытании 8192 дважды оборвали ответ
-MAX_REVISIONS = 2  # доработок на статью (решение 1235)
+MAX_REVISIONS = 4  # доработок на статью (дополнение решения 1264): правила и редактор тратят один запас
 MAX_BAD = 2  # столько негодных ответов одной роли на один и тот же вход
 MAX_REFUSED = 6  # отказов роутера 4xx на одну работу
 MAX_HELD = 2  # ошибок 5xx на одну работу: повтор в следующем запуске, резерв каждой остается расходом
@@ -435,7 +435,8 @@ def next_topics_move(work: dict, inp: Input, total: int) -> Call | Done:
         if len(sets) == len(plan):
             break
     if len(sets) < len(plan) and bad < MAX_BAD:
-        return Call("topics", at.topic_messages(inp.brief, inp.pages, inp.titles, asked, plan[len(sets)]), at.MAX_TOKENS, 0.4)
+        return Call("topics", at.topic_messages(inp.brief, inp.pages, inp.titles, asked, plan[len(sets)]), at.MAX_TOKENS, 0.4,
+                    LOW_REASONING)
     try:
         body = at.merge_sets(sets, pages_tsv=inp.pages, have_titles=inp.titles, have_queries=inp.queries)
     except at.TopicsError:

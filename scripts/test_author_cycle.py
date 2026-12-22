@@ -278,9 +278,9 @@ class Path1(Base):
                          + [({"effort": "low"}, ac.AUTHOR_MAX_TOKENS)])
         self.assertEqual(len(self.articles()), 1)
 
-    def test_not_written_after_two_revisions_or_block(self):
-        for replies, reason in (((BAD, BAD, BAD), "rule:price"),
-                                ((GOOD, review("доработка"), GOOD, review("доработка"), GOOD, review("доработка")), "editor:padding"),
+    def test_not_written_after_last_revision_or_block(self):
+        for replies, reason in (((BAD,) * (ac.MAX_REVISIONS + 1), "rule:price"),
+                                ((GOOD, review("доработка")) * (ac.MAX_REVISIONS + 1), "editor:padding"),
                                 ((GOOD, review("заблокировано")), "editor_blocked:padding"),
                                 ((GOOD, review("доработка", "ymyl")), "editor_blocked:ymyl"),
                                 (("мусор", "мусор"), "author_bad_answer"), (((GOOD, "length"), (GOOD, "length")), "author_bad_answer"),

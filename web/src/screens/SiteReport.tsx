@@ -1,9 +1,11 @@
 import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type SiteReport as Report, type SiteReportChat } from "../api/types";
+import { decodeHost } from "../domain";
 import { errorText } from "../errors";
 import { saveBlob } from "../saveBlob";
 import { fmtDate } from "../ui/kit";
+import { siteHost } from "./siteSearch";
 
 const WAITING: Record<string, string> = {
   no_sources: "Отчет появится после первой полной недели с данными Яндекса.",
@@ -34,6 +36,8 @@ export function reportChatTitle(c: Pick<SiteReportChat, "type" | "title">): stri
   const kind = c.type === "channel" ? "Канал" : "Группа";
   return c.title ? `${kind} «${c.title}»` : kind;
 }
+
+const readable = (address: string) => decodeHost(siteHost(address) ?? address);
 
 /** Недельный отчет сайта прямо в списке: вкладка на этот сайт не переключается. */
 export function SiteReport({ projectId, host, owner, onSetup, onClose }: { projectId: string; host: string; owner: boolean; onSetup: () => void; onClose: () => void }) {
@@ -67,6 +71,9 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose }: { proje
   }
 
   const week = report?.week_start;
+  // Адрес сайта могли сменить после этой недели: числа в отчете тогда о прежнем адресе
+  const line = report?.lines.find((l) => l.startsWith("Сайт: "));
+  const site = line ? readable(line.slice("Сайт: ".length)) : readable(host);
   const send = (chat: SiteReportChat, seen: string) => act(async () => {
     const r = await api.sendSiteReport(projectId, chat.id, seen);
     setDone(r.now ? "Отчет поставлен в очередь, придет в чат в течение нескольких минут." : "Бот пишет с 10:00 до 20:00 по Москве: отчет придет в ближайшие 10:00.");
@@ -79,11 +86,12 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose }: { proje
       {report && !week && <p>{WAITING[report.waiting ?? ""] ?? "Отчета с числами пока нет."}</p>}
       {report && week && <>
         <h4>Неделя {fmtDate(week)} - {fmtDate(report.week_end)}</h4>
+        {site !== readable(host) && <p className="small">Числа прежнего адреса: {site}</p>}
         <ul className="site-report-lines">{report.lines.slice(1).filter((l) => !l.startsWith("Сайт: ")).map((l) => <li key={l}>{l}</li>)}</ul>
       </>}
       {report && week && report.chats.map((c) => (
         <div className="site-report-chat" key={c.id}>
-          <span>{reportChatTitle(c)}<small>{c.sent && FAILED.includes(c.sent) ? "Прошлая отправка не удалась. " : ""}{c.weekly ? "отчет приходит сам каждую неделю" : "после отправки отчет будет приходить сам каждую неделю, числа увидят все участники чата"}</small></span>
+          <span>{reportChatTitle(c)}<small>{c.sent === "cancelled" ? "Прошлая отправка отменена. " : c.sent && FAILED.includes(c.sent) ? "Прошлая отправка не удалась. " : ""}{c.weekly ? "отчет приходит сам каждую неделю" : "после отправки отчет будет приходить сам каждую неделю, числа увидят все участники чата; отключить можно в «Уведомлениях» сайта или командой /stop"}</small></span>
           {c.sent && !FAILED.includes(c.sent) ? <span className="small muted">{SENT[c.sent] ?? "Нет данных об отправке"}</span>
             : c.state === "active" ? <button type="button" className="btn sm" disabled={busy || !report.bot} onClick={() => void send(c, week)}>Отправить в Telegram</button>
               : <span className="small muted">{c.state === "paused" ? "На паузе" : "Бот не может писать"}</span>}
@@ -91,7 +99,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose }: { proje
       ))}
       {report && week && !report.bot && report.chats.length > 0 && <p className="small muted">{ERRORS.bot_not_configured}</p>}
       <div className="row">
-        {week && <button type="button" className="btn sm" disabled={busy} onClick={() => void act(async () => saveBlob(await api.siteReportPdf(projectId, week), `${host} ${week}.pdf`))}>Скачать PDF</button>}
+        {week && <button type="button" className="btn sm" disabled={busy} onClick={() => void act(async () => saveBlob(await api.siteReportPdf(projectId, week), `${site} ${week}.pdf`))}>Скачать PDF</button>}
         {report && owner && <button type="button" className="btn ghost sm" onClick={onSetup}>{report.chats.length ? "Чаты сайта" : "Подключить чат Telegram"}</button>}
         <button type="button" className="btn ghost sm" onClick={onClose}>Закрыть</button>
       </div>

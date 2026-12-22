@@ -29,6 +29,7 @@ describe("отчет сайта в списке", () => {
     const box = screen.getByRole("region", { name: "Отчет example.ru" });
     expect(await within(box).findByText(/1 240, было 1 103/)).toBeTruthy();
     expect(within(box).getByText("Неделя 14.12.2026 - 20.12.2026")).toBeTruthy();
+    expect(within(box).queryByText(/прежнего адреса/)).toBeNull();
     expect(within(box).getByText(/после отправки отчет будет приходить сам/)).toBeTruthy();
     await userEvent.click(within(box).getByRole("button", { name: "Скачать PDF" }));
     await waitFor(() => expect(save).toHaveBeenCalledWith(pdf, "example.ru 2026-12-14.pdf"));
@@ -67,6 +68,21 @@ describe("отчет сайта в списке", () => {
     expect(button.disabled).toBe(true);
     expect(screen.getByText(/Прошлая отправка не удалась/)).toBeTruthy();
     expect(screen.getByText("Telegram-бот еще не подключен.")).toBeTruthy();
+  });
+
+  it("отмененную отправку сбоем не называет", async () => {
+    mount({ siteReport: vi.fn(async () => report({ chats: [chat({ sent: "cancelled" })] })) });
+    expect(await screen.findByText(/Прошлая отправка отменена/)).toBeTruthy();
+    expect(screen.queryByText(/не удалась/)).toBeNull();
+  });
+
+  it("после смены адреса называет прежний и в тексте, и в имени файла", async () => {
+    const save = vi.spyOn(files, "saveBlob").mockImplementation(() => {});
+    const lines = ["Echo AI: отчет за неделю", "Сайт: www.old.example", "Визиты без роботов (Метрика): 5"];
+    mount({ siteReport: vi.fn(async () => report({ lines })), siteReportPdf: vi.fn(async () => new Blob(["x"])) });
+    expect(await screen.findByText("Числа прежнего адреса: old.example")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Скачать PDF" }));
+    await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.anything(), "old.example 2026-12-14.pdf"));
   });
 
   it("без чатов ведет подключить, на паузе и без права не предлагает отправку", async () => {

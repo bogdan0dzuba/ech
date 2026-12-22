@@ -39,7 +39,8 @@ def facts(**over):
     counts = {"articles": Counter(over.pop("articles", {"approved": 1})), "pubs": Counter(over.pop("pubs", {})),
               "needs_human": over.pop("human", 0), "page_wait": over.pop("page", 0)}
     return {"hold": None, "has_site": True, "counts": counts, "link": None, "analytics": NONE, "publish": "connected",
-            "paused": None, "brief": None, "package": "ok", "merge": False, **over}
+            "paused": None, "brief": None, "package": "ok", "merge": False, "access": "ok",
+            "starts": "2026-12-28", **over}
 
 
 YANDEX = {"code": "connect_yandex", "who": "client"}
@@ -72,6 +73,9 @@ AGAIN = {"code": "reconnect_metrika", "who": "client", "reason": "refresh_reject
     ({"package": "no_package"}, "act", "no_package", "team"),
     ({"package": "package_ended"}, "act", "package_ended", "team"),
     ({"package": "package_ended", "articles": {"in_review": 1}}, "act", "review_articles", "me"),
+    ({"package": "package_ended", "access": "blocked", "articles": {"in_review": 1}}, "act", "package_ended", "team"),
+    ({"package": "no_access", "access": "blocked", "articles": {"in_review": 1}}, "act", "no_access", "team"),
+    ({"access": "scheduled", "articles": {"in_review": 1}}, "run", "starts", "none"),
     ({"articles": {"in_review": 2, "approved": 1}, "publish": "developer_pending"}, "act", "review_articles", "me"),
     ({"publish": "developer_pending"}, "wait", "wait_helper", "client"),
     ({"publish": "team_pending"}, "run", "publish_team_pending", "team"),
@@ -465,8 +469,30 @@ def test_no_access_when_paid_work_is_enforced(web, db, monkeypatch):
     assert code() == "preparing"
     monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
     assert code() == "no_access"
+    make_article(db, db.get(Client, cid), "На согласовании", status="in_review")
+    db.commit()
+    assert code() == "no_access"  # 1323-Д1: согласовать сервер не даст
+    monkeypatch.setattr(so.work_access, "project_state", lambda *_: "finishing")
+    assert code() == "review_articles"  # остаток оплаченного пакета согласуют и выпускают
     monkeypatch.setattr(so.work_access, "project_state", lambda *_: "scheduled")
-    assert code() == "preparing"
+    assert by_id(web)[str(cid)]["next"] == {"code": "starts", "who": "none", "date": LONG["started_on"]}
+
+
+def test_member_is_told_about_the_stop_without_the_reason(web, db, monkeypatch):
+    """1323-Д1, решения 1079 и 1084: участнику только остановка, владельцу еще и закончившийся тариф."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user, role="client")
+    member = db.scalar(select(Membership).where(Membership.client_id == cid, Membership.user_id == user))
+    code = lambda: by_id(web)[str(cid)]["next"]["code"]  # noqa: E731
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    for plan in ({}, {cid: {**LONG, "ends_on": "2026-01-02", "days_left": -300}}):
+        monkeypatch.setattr(so.client_overview, "plans", lambda _db, ids, p=plan: p)
+        member.role = "owner"
+        db.commit()
+        assert code() == ("package_ended" if plan else "no_package")
+        member.role = "member"
+        db.commit()
+        assert code() == "no_access"
 
 
 def test_client_connects_yandex_himself_even_with_a_link(web, db):

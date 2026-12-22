@@ -240,13 +240,13 @@ describe("Мои сайты", () => {
     const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
     await within(card).findByText(/^Тариф скоро закончится/);
     expect(card.textContent).toContain("Старт до 27.12.2026, осталось 6 дн.");
-    expect(card.textContent).toContain("Визиты за неделю: 312 +4%");
+    expect(card.textContent).toContain("Визиты за неделю, без роботов: 312 +4%");
     expect(within(card).getByText("✓ Яндекс, Публикация")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: /Яндекс/ })).toBeNull();
     expect(within(card).getByRole("button", { name: "Google: нужно действие" })).toBeTruthy();
     const empty = screen.getByRole("article", { name: "Сайт example.ru" });
     expect(empty.textContent).toContain("Тариф: не назначен");
-    expect(empty.textContent).toContain("Визиты за неделю: нет данных");
+    expect(empty.textContent).toContain("Визиты за неделю, без роботов: нет данных");
     await userEvent.click(within(card).getByRole("button", { name: "shared.ru" }));
     await waitFor(() => expect(activeProject()).toBe("p2"));
   });

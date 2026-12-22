@@ -189,7 +189,7 @@ function SitesForAccount() {
     return <>
       <div className={`site-fact${plan?.warn ? " warn" : ""}`}><span>Тариф: </span>
         {me.platform_role !== "client" && hasSection(me, "clients") ? <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{text}</Link> : text}</div>
-      <div className="site-fact site-visits" title={site.visits ? `Неделя с ${fmtDate(site.visits.week_start)}, без роботов` : undefined}><span>Визиты за неделю: </span>
+      <div className="site-fact site-visits" title={site.visits ? `Неделя с ${fmtDate(site.visits.week_start)}, без роботов` : undefined}><span>Визиты за неделю, без роботов: </span>
         {site.visits ? <><b>{site.visits.count.toLocaleString("ru-RU")}</b> {change && <small>{change}</small>}</> : <small>нет данных</small>}
         {site.services.yandex !== "off" && <button type="button" className="site-report-open" aria-label={`Отчет ${decodeHost(siteHost(p.site_url ?? "") ?? p.name)}`} aria-expanded={report === p.id}
           onClick={() => setReport(report === p.id ? null : p.id)}>Отчет</button>}</div>
@@ -205,7 +205,7 @@ function SitesForAccount() {
         {projects.length === 0 && <p className="small muted">Сайтов нет.</p>}
         <div className="site-rows">
           {states && projects.some((p) => states.has(p.id)) && <div className="site-columns" aria-hidden="true">
-            <span>Сайт</span><span>Тариф</span><span>Визиты за неделю</span><span>Подключения</span>
+            <span>Сайт</span><span>Тариф</span><span>Визиты за неделю, без роботов</span><span>Подключения</span>
           </div>}
           {projects.map((p) => {
             const promotion = p.role === "owner" && (p.promotion ? promotionLabel[p.promotion] : "Нет данных о продвижении");

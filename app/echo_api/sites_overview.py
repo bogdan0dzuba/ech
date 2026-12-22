@@ -126,16 +126,25 @@ def _renew(plan: dict | None) -> bool:
     return plan["days_left"] <= min(RENEW_DAYS, ((last - first).days + 1) // 3)
 
 
-def _package(db: Session, cid, plan: dict | None, own_limit: bool) -> str:
-    """ok, no_package, package_ended или no_access: допуск к платной работе включен и его нет. Причину допуска (оплата,
-    сроки) сводка не называет: ее читает и тот, у кого нет раздела «Финансы» (решение 1257)."""
+def _access(db: Session, cid) -> str:
+    """Допуск к платной работе по тому же правилу, что у сервера: ok (и сдача остатка), scheduled (оплачено, но пакет не
+    начался: согласовывать рано), blocked. До включения `ECHO_PAID_ACCESS=enforce` всегда ok."""
+    if not work_access.enforcing():
+        return "ok"
+    state = work_access.project_state(db, cid)
+    return "ok" if state in ("enabled", "finishing") else "scheduled" if state == "scheduled" else "blocked"
+
+
+def _package(plan: dict | None, own_limit: bool, access: str, owner: bool) -> str:
+    """ok, no_package, package_ended или no_access. Причину допуска (оплата) сводка не называет никому (решение 1257),
+    а участнику не называет и срок: он узнает только об остановке (решения 1079 и 1084)."""
+    if access == "blocked" and not owner:
+        return "no_access"
     if not own_limit and plan is None:
         return "no_package"
     if not own_limit and plan["ends_on"] < service_package.today().isoformat():
         return "package_ended"
-    if work_access.enforcing() and work_access.project_state(db, cid) not in ("enabled", "finishing", "scheduled"):
-        return "no_access"
-    return "ok"
+    return "no_access" if access == "blocked" else "ok"
 
 
 def _visits(db: Session, ids: list) -> dict:
@@ -222,7 +231,9 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("act", "publish_" + publish, "me")
     if facts["brief"]:
         return step("act", facts["brief"], "me")
-    if articles["in_review"]:  # раньше пакета: остаток закончившегося пакета выходит без доплаты
+    if articles["in_review"] and facts["access"] == "scheduled":  # до начала пакета сервер согласование не примет
+        return step("run", "starts", "none", date=facts["starts"])
+    if articles["in_review"] and facts["access"] == "ok":  # раньше пакета: остаток закончившегося выходит без доплаты
         return step("act", "review_articles", "me", count=articles["in_review"])
     if facts["package"] != "ok":
         return step(ours, facts["package"], "team")
@@ -258,7 +269,8 @@ def _paused(client, user_id) -> str | None:
 
 def build(db: Session, user: AppUser) -> list[dict]:
     """Строки в порядке списка проектов. Общий сайт команды, где человек не состоит, сюда не входит."""
-    clients = {c.id: c for c, _role in projects.memberships(db, user)}
+    members = projects.memberships(db, user)
+    clients, owned = {c.id: c for c, _ in members}, {c.id for c, role in members if role == "owner"}
     ids = list(clients)
     if not ids:
         return []
@@ -278,12 +290,14 @@ def build(db: Session, user: AppUser) -> list[dict]:
         client, info, count = clients[cid], infos[cid], counts[cid]
         sources, publish, plan = info["sources"], info["publish"], packages.get(cid)
         own_limit = client.strategy_month_override is not None  # объем задан вручную: статьи пишутся и без пакета
+        access = _access(db, cid)
         group, step = _next({
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
             "analytics": stage_mod.next_action(info["stage"], sources), "publish": publish,
             "paused": _paused(client, user.id), "merge": count["pubs"]["awaiting"] > count["page_wait"],
             "brief": _brief(db, cid, briefs.get(cid)),
-            "package": _package(db, cid, plan, own_limit),
+            "package": _package(plan, own_limit, access, cid in owned), "access": access,
+            "starts": plan and plan["started_on"],
         }, staff)
         if step["code"] == "ok" or step["code"] in _SYSTEM:
             queue = _queue(db, client, publish, publisher, "act" if staff else "run")

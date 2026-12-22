@@ -113,6 +113,7 @@ def main(argv=None):
     else:
         api("PUT", f"pulls/{number}/ccr/auto_merge", merge_method="squash")
         print("Автослияние включено")
+    print(f"После слияния: python3 scripts/on_server.py {number} (на сервере ли правка и когда проверить снова)")
     return 0
 
 

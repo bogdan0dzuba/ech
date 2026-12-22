@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -249,6 +249,19 @@ describe("Мои сайты", () => {
     expect(empty.textContent).toContain("Визиты за неделю, без роботов: нет данных");
     await userEvent.click(within(card).getByRole("button", { name: "shared.ru" }));
     await waitFor(() => expect(activeProject()).toBe("p2"));
+  });
+
+  it("участнику не выдает скрытый тариф за отсутствующий", async () => {
+    for (const [code, text] of [["no_access", "Тариф: нет данных"], ["no_package", "Тариф: не назначен"]] as const) {
+      const api = fixture();
+      api.listProjects.mockResolvedValueOnce({ projects: [own, shared], current: own.id, limit: 10 });
+      api.sitesOverview.mockResolvedValueOnce([site("p1", "run", "ok"), site("p2", "run", code)]);
+      mount(api, "/sites");
+      const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
+      await waitFor(() => expect(card.textContent).toContain(text));
+      expect(screen.getByRole("article", { name: "Сайт example.ru" }).textContent).toContain("Тариф: не назначен");
+      cleanup();
+    }
   });
 
   it("клиенту не предлагает ВКонтакте, пока его подключает команда", async () => {

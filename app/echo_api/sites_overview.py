@@ -148,18 +148,32 @@ def _package(plan: dict | None, own_limit: bool, access: str, informed: bool) ->
     return "no_access" if access == "blocked" else "ok"
 
 
-def _visits(db: Session, ids: list) -> dict:
+def _host(url: str | None) -> str | None:
+    """Адрес для сравнения. None: адреса нет или он не читается, сравнивать не с чем."""
+    try:
+        return invites.domain_of(url).removeprefix("www.") if url else None
+    except ValueError:
+        return None
+
+
+def _visits(db: Session, sites: dict, ids: list) -> dict:
     """{client_id: визиты без роботов за последнюю собранную неделю}. Неделя старше прошлой собранной не показывается:
-    это уже не «как дела сейчас». Нет числа: сайта нет в ответе, нуль здесь только настоящий."""
+    это уже не «как дела сейчас», неделя прежнего адреса тоже: это числа другого сайта. Нет числа: сайта нет в
+    ответе, нуль здесь только настоящий."""
     last = weekly_report.last_complete_week(service_package.today())
     w = WeeklyReportPart
+    recent = (w.client_id.in_(ids), w.google.is_(False), w.week_start.between(last - timedelta(days=7), last))
+    address = {(cid, week): _host((body or {}).get("site")) for cid, week, body in db.execute(
+        sa.select(w.client_id, w.week_start, w.body).where(w.part == "header", *recent))}
     out = {}
     for cid, week, body in db.execute(
             sa.select(w.client_id, w.week_start, w.body)
-            .where(w.client_id.in_(ids), w.part == "summary_yandex", w.google.is_(False),
-                   w.week_start.between(last - timedelta(days=7), last))
+            .where(w.part == "summary_yandex", *recent)
             .order_by(w.week_start)):  # не больше двух недель на сайт: свежая ложится поверх прошлой
         out.pop(cid, None)
+        old, site = address.get((cid, week)), _host(sites[cid].url) if cid in sites else None
+        if old and site and old != site:
+            continue
         for source in (body or {}).get("sources") or []:
             item = ((source.get("changes") or {}).get("visits_no_robots") or {}) if source.get("key") == "goals" else {}
             if item.get("now") is not None:
@@ -185,7 +199,8 @@ def _queue(db: Session, client, publish: str | None, publisher: str, ours: str) 
         return "act", {"code": "manual_ready", "who": "me"}
     if client_progress.unqueued(db, client):
         return stopped(ours, "no_publication")
-    if state == "manual":  # ручная, но сервер ее пока не выдаст: важна причина
+    # Ручная, но сервер ее пока не выдаст: важна причина. Если рядом сейчас выйдет статья публикатора, срез снимет он.
+    if state == "manual" or (hand and not (state == "go" and publisher == "on")):
         state = hand
     if state in ("date", "starts") and (by_hand or publisher == "on"):
         day = when.astimezone(service_package.MSK).date() if isinstance(when, datetime) else when
@@ -278,8 +293,8 @@ def build(db: Session, user: AppUser) -> list[dict]:
     staff = user.platform_role != "client"
     infos = stage_mod.stages(db, ids, pc.states)
     counts = client_progress.article_counts(db, ids)
-    packages, visits = client_overview.plans(db, ids), _visits(db, ids)
     sites = {s.client_id: s for s in db.scalars(sa.select(Site).where(Site.client_id.in_(ids)))}
+    packages, visits = client_overview.plans(db, ids), _visits(db, sites, ids)
     briefs = {b.client_id: b for b in db.scalars(sa.select(Brief).where(Brief.client_id.in_(ids)))}
     publisher = pc.publisher_state(db)
     channels = {m: dict(db.execute(sa.select(m.client_id, m.status).where(m.client_id.in_(ids))).all())

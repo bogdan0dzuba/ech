@@ -38,7 +38,7 @@ def page_state(db: Session, client_id) -> dict:
     data = tg.view(db, tg.get(db, client_id))
     if data["status"] == "active":
         return {"status": "connected", "channel": data["channel"], "channel_title": data["channel_title"]}
-    if data["bot"] is None or service_hold.is_held(db, client_id, service_hold.FULL):
+    if data["bot"] is None or service_hold.is_held(db, client_id):
         return {"status": "off"}
     pending = data["pending"] or {}
     return {"status": pending.get("state", "none"), "bot": data["bot"], "add_url": data["add_url"],
@@ -57,7 +57,7 @@ def _staff_status(db: Session, client_id, data: dict, active: bool) -> str | Non
     """Для карточки сотрудника, слова те же, что у сервисов. None: у клиента блока нет, строки тоже."""
     if data["status"] == "active":
         return "connected"
-    if data["bot"] is None or service_hold.is_held(db, client_id, service_hold.FULL):
+    if data["bot"] is None or service_hold.is_held(db, client_id):
         return None
     if data["pending"] is not None:
         return "waiting"
@@ -75,7 +75,7 @@ def _open(db: Session, token: str) -> tuple[dict | None, JSONResponse | None]:
     link = invites.lookup(db, token)
     if link is None or link["created_by"] is None:
         return None, _error("invalid_link", 410)
-    if service_hold.is_held(db, link["client_id"], service_hold.FULL):
+    if service_hold.is_held(db, link["client_id"]):
         return None, _error("service_hold", 409)
     row = tg.get(db, link["client_id"])
     if row is not None and row.status == "active":
@@ -89,7 +89,7 @@ def _guard(link: dict):
     def valid(db: Session) -> bool:
         if not invites.confirm(db, link["id"], link["client_id"]):
             return False
-        if service_hold.is_held(db, link["client_id"], service_hold.FULL):
+        if service_hold.is_held(db, link["client_id"]):
             db.rollback()
             raise tg.ConnectError("service_hold", 409)
         return True

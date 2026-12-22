@@ -23,7 +23,8 @@ h1 { font-size: 26px; line-height: 1.2; margin: 12px 0 }
 h2 { font-size: 20px; margin: 0 }
 p { margin: 8px 0 16px }
 .brand { font-weight: 700; color: #3159a5 }
-.card { background: white; border: 1px solid #dce2ea; border-radius: 16px; padding: 20px; margin: 16px 0 }
+.card { background: white; border: 1px solid #dce2ea; border-radius: 16px; padding: 20px; margin: 16px 0;
+  overflow-wrap: anywhere }
 button {
   font: inherit; font-weight: 600; min-height: 48px; border: 0; border-radius: 10px;
   padding: 10px 16px; width: 100%; cursor: pointer; background: #2358b8; color: white; margin-top: 8px
@@ -266,6 +267,7 @@ a { color: #2358b8 }
  const texts = {
    gone:'Ссылка больше не действует. Попросите новую у того, кто ее прислал.',
    rate_limited:'Слишком часто. Повторите через 10 секунд.',
+   too_many_requests:'Слишком много запросов. Повторите через минуту.',
    busy:'Сейчас много проверок. Повторите через 10 секунд.',
    network:'Telegram не отвечает. Повторите позже.',
    bot_unavailable:'Бот Echo AI сейчас недоступен. Повторите позже.',

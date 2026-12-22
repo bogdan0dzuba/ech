@@ -129,7 +129,7 @@ def test_link_revoked_before_code_is_written(web, db, staff, link, monkeypatch):
 
 
 @pytest.mark.parametrize("change, error", [
-    (lambda c: update(Client).where(Client.id == c).values(status="closed"), "service_hold"),
+    (lambda c: update(Client).where(Client.id == c).values(status="suspended"), "service_hold"),
     # кабинетная «Проверить» вернула прежний канал
     (lambda c: update(TgChannel).where(TgChannel.client_id == c).values(status="active", reason=None),
      "already_connected")])
@@ -151,6 +151,24 @@ def test_project_changed_while_telegram_answers(web, db, staff, link, bot, monke
     resp = confirm(link)
     assert (resp.status_code, resp.json()["error"]) == (409, error)
     assert row(db, staff).chat_id == str(CHAT)
+
+
+def test_channel_connected_in_cabinet_before_code_is_written(web, db, staff, link, monkeypatch):  # noqa: F811
+    post_code(web, code(link))
+    assert confirm(link).status_code == 200
+    db.execute(update(TgChannel).values(status="needs_action", reason="no_post_right"))
+    db.commit()
+    real = tg_channel._ready_bot
+
+    def slow(session):
+        with session_factory()() as other:
+            other.execute(update(TgChannel).values(status="active", reason=None))
+            other.commit()
+        return real(session)
+
+    monkeypatch.setattr(tg_channel, "_ready_bot", slow)
+    assert call(link, "code").json()["error"] == "already_connected"
+    assert row(db, staff).code_sha256 is None
 
 
 def test_webhook_and_link_do_not_block_each_other(web, db, staff, link, monkeypatch):  # noqa: F811

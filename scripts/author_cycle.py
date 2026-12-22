@@ -58,7 +58,7 @@ MAX_REVISIONS = 4  # доработок на статью (дополнение 
 MAX_BAD = 2  # столько негодных ответов одной роли на один и тот же вход
 MAX_REFUSED = 6  # отказов роутера 4xx на одну работу
 MAX_HELD = 2  # ошибок 5xx на одну работу: повтор в следующем запуске, резерв каждой остается расходом
-MAX_STEPS = 14  # предел запросов на работу, что бы ни случилось
+MAX_STEPS = 14  # предел запросов на работу, кроме отказов 4xx; полный путь статьи 2 * MAX_REVISIONS + 2
 MAX_STOPPED = 3  # остановленных работ клиента за неделю: дальше нужен человек (как MAX_REJECTS очереди)
 RECENT_H = 48  # статьи моложе могли еще не дойти до сервера: вычитаются из месячного остатка
 MAX_INPUT = 200_000  # байт сообщений на запрос
@@ -345,9 +345,14 @@ def guard_steps(work: dict) -> Done | None:
         return Done(reason="router_refused")
     if sum(s["status"] == "held" for s in work["steps"]) >= MAX_HELD:
         return Done(reason="router_5xx")
-    if len(work["steps"]) >= MAX_STEPS:
-        return Done(reason="too_many_steps")
     return None
+
+
+def within_steps(work: dict, call: Call) -> Call | Done:
+    """Предел проверяется только перед новым запросом: готовый ответ последнего шага не пропадает. Отказы 4xx бесплатны
+    и ограничены отдельно (MAX_REFUSED)."""
+    paid = sum(s["status"] != "refused" for s in work["steps"])
+    return Done(reason="too_many_steps") if paid >= MAX_STEPS else call
 
 
 def next_article_move(work: dict, inp: Input, topic: ga.Topic, cfg: dict, evaluate) -> Call | Done:
@@ -405,7 +410,7 @@ def next_article_move(work: dict, inp: Input, topic: ga.Topic, cfg: dict, evalua
             return Done(reason=("editor:" if review else "rule:") + codes)
         call = Call("revision", ae.revision_messages(inp.brief, topic, cfg, raw, review, findings), AUTHOR_MAX_TOKENS,
                     0.3, LOW_REASONING)
-    return call
+    return within_steps(work, call)
 
 
 def next_topics_move(work: dict, inp: Input, total: int) -> Call | Done:
@@ -435,8 +440,8 @@ def next_topics_move(work: dict, inp: Input, total: int) -> Call | Done:
         if len(sets) == len(plan):
             break
     if len(sets) < len(plan) and bad < MAX_BAD:
-        return Call("topics", at.topic_messages(inp.brief, inp.pages, inp.titles, asked, plan[len(sets)]), at.MAX_TOKENS, 0.4,
-                    LOW_REASONING)
+        messages = at.topic_messages(inp.brief, inp.pages, inp.titles, asked, plan[len(sets)])
+        return within_steps(work, Call("topics", messages, at.MAX_TOKENS, 0.4, LOW_REASONING))
     try:
         body = at.merge_sets(sets, pages_tsv=inp.pages, have_titles=inp.titles, have_queries=inp.queries)
     except at.TopicsError:
@@ -624,7 +629,7 @@ class Cycle:
         """Один платный шаг. Порядок: бюджет, допуск, резерв на GitHub, запрос, ответ и расход на GitHub."""
         role = self.cfg.editor if call.role == "editor" else self.cfg.author
         budget = self.budget(role, call.messages, call.max_tokens)
-        if self.deadline - time.monotonic() < 60:
+        if self.deadline - time.monotonic() < ga.CALL_TIMEOUT:  # иначе обрыв: полный резерв и ручной release
             raise Refusal("time_over")  # продолжит следующий запуск
         self.admit(work, inp, topic)
         n = len(work["steps"]) + 1

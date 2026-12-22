@@ -353,6 +353,13 @@ run_all; [[ $rd == 0 ]] && grep -q ODINDVA "$O/site-live/raz/index.html" || { ca
 # на сайте сборка, сделанная до появления отпечатка: первая правка выходит
 sed -i '/^pages=/d' "$O/site-live/site-version.txt"; page raz PERVYI; run_all
 [[ $rf$rb$rd == 000 ]] && grep -q PERVYI "$O/site-live/raz/index.html" || { cat "$T/deliver.out"; fail "11: сборка без отпечатка, коды $rf $rb $rd"; }
+# замена оборвалась на полпути, а правку в main отменили: отпечаток на сайте не прежний, сборка пойдет
+page raz SBOI; bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1; bash "$here/build.sh" "$site" "$T/in" "$CODE" "$T/b" > "$T/o" 2>&1
+printf '#!/usr/bin/env bash\n[[ "$*" != *raz/index.html* || "$1" != -T ]] || exit 1\nexec /usr/bin/mv "$@"\n' > "$T/bin/mv"; chmod +x "$T/bin/mv"
+if PATH="$T/bin:$PATH" bash "$here/deliver.sh" "$T/b" > "$T/o" 2>&1; then fail "11: сбой замены не виден"; fi
+rm "$T/bin/mv"; [[ "$(live_pages)" == none ]] || fail "11: после оборванной замены отпечаток $(live_pages)"
+page raz PERVYI; bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1; [[ "$(go)" == true ]] || fail "11: оборванная замена не замечена после отмены правки"
+run_all; [[ $rd == 0 ]] && grep -q PERVYI "$O/site-live/raz/index.html" || fail "11: отмененный текст остался"
 # повтор упавшего старого задания: на сайте уже другие страницы, прежний текст не возвращается
 cp -R "$T/b" "$T/bold"; page raz PYAT; run_all; [[ $rd == 0 ]] && grep -q PYAT "$O/site-live/raz/index.html" || fail "11: новая правка не вышла"
 rc=0; bash "$here/deliver.sh" "$T/bold" > "$T/o" 2>&1 || rc=$?

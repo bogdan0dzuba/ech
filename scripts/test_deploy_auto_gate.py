@@ -827,7 +827,8 @@ class WorkflowTests(unittest.TestCase):
         frontend = ci["jobs"]["frontend"]
         self.assertEqual(frontend["defaults"]["run"]["working-directory"], "web")
         test = step(ci["jobs"], "frontend", lambda s: s.get("run") == "npm test")
-        self.assertNotIn("if", test)
+        # единственный пропуск: то же дерево целиком уже прошло полный CI своего PR (scripts/ci_same_tree.py)
+        self.assertEqual(test["if"], "${{ needs.changes.outputs.tested != 'true' }}")
         self.assertFalse(test.get("continue-on-error"))
         self.assertEqual(test["env"]["VITE_APP_VERSION"], "${{ github.sha }}")
         self.assertIn("verify", self.jobs["build"]["needs"])

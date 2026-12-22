@@ -93,6 +93,7 @@ a { color: #2358b8 }
  };
  const labels = {connected:'Подключено', skipped:'Пропущено', failed:'Не подключилось',
    missing:'В этом аккаунте сайта нет'};
+ const rightNames = {gsc:'Search Console', ga4:'Google Analytics'};
  const reasons = {
    denied:'Доступ не подтвержден. Если это случайность, попробуйте еще раз.',
    scopes:'Доступ дан не полностью. Попробуйте еще раз и оставьте все отметки.',
@@ -102,7 +103,8 @@ a { color: #2358b8 }
      'тому, кто прислал ссылку.',
    saved:'Раньше сайт был подключен через другой аккаунт. Войдите в него. Если его больше нет, напишите тому, кто ' +
      'прислал ссылку.',
-   unproven:''
+   unproven:'',
+   unproven_kept:'Добавить этот доступ не получилось: в аккаунте не видно прав на сайт или доступ дан не полностью.'
  };
  async function request(path, data, known = texts) {
    const response = await fetch('/access-link/' + path, {
@@ -235,20 +237,31 @@ a { color: #2358b8 }
      try { await navigator.clipboard.writeText(text); notice('Скопировано.'); }
      catch (_) { if (box()) box().open = true; notice('Выделите текст и скопируйте вручную.'); }
    });
+ const pluginNeeds = ['install_plugin', 'allow_plugin'];
+ // отказ по сайту словами о сайте: у канала те же коды значат другое
+ const siteAsk = async path => {
+   try { return await request(path, {token}, siteTexts); }
+   catch (error) {
+     if (!siteTexts[error.message]) throw error;
+     notice(siteTexts[error.message]);
+     return null;
+   }
+ };
  const siteCheck = () => run(async () => {
-   show({...last, ...await request('site/check', {token})});
+   const result = await siteAsk('site/check');
+   if (!result) return;
+   show({...last, site:result.site});
+   if (result.soon) return notice('Мы только что проверяли. Нажмите еще раз через полминуты.');
    const s = last.site || {};
-   notice((s.code && ['ready', 'check'].includes(s.code.status)) || (s.dns && s.dns.status === 'pending')
+   notice(s.wordpress && pluginNeeds.includes(s.wordpress.status)
+     ? 'Проверяем плагин, обычно это минута. Страница обновится сама.'
+     : (s.code && ['ready', 'check'].includes(s.code.status)) || (s.dns && s.dns.status === 'pending')
      ? 'Проверяем. Код виден обычно через минуту, запись домена от нескольких минут до суток. Страницу можно закрыть: '
        + 'мы проверим сами.' : '');
  });
  const siteOpen = () => run(async () => {
-   let result;
-   try { result = await request('site/wordpress', {token}, siteTexts); }
-   catch (error) {
-     if (!siteTexts[error.message]) throw error;
-     return notice(siteTexts[error.message]);
-   }
+   const result = await siteAsk('site/wordpress');
+   if (!result) return;
    const url = new URL(result.url);
    if (url.protocol !== 'https:' || url.username || url.password || url.port ||
      url.hostname !== result.host) throw new Error('url');
@@ -277,25 +290,42 @@ a { color: #2358b8 }
      cards.append(item); add(item, 'h2', title); return item;
    };
    let open = 0, connected = 0;
-   let checking = false; // сайт еще смотрим: нужен ли код, пока неизвестно
+   let checking = Boolean(site.checking); // сайт еще смотрим: нужен ли код, пока неизвестно
    const later = []; // работа того, кто ведет сайт: доступов от человека она не требует
    const {wordpress: wp, code, dns} = site;
    by('wpoff').hidden = !wp;
    if (wp) {
      const item = card('Сайт на WordPress');
-     if (wp.status === 'connected') { add(item, 'p', labels.connected, 'status'); connected += 1; }
-     else {
-       open += 1;
-       add(item, 'p', 'Нужен тот, кто входит в админку сайта. Если это не вы, перешлите ему ссылку кнопкой ' +
-        'внизу. Плагин создаст для нас отдельного пользователя с ролью ' +
-         '«Автор»: он публикует свои статьи и ставит счетчик, остальное на сайте менять не может.');
-       const steps = add(item, 'ol', '');
+     const upload = steps => {
        const first = add(steps, 'li', 'Скачайте плагин, распаковывать не нужно.');
        const file = add(first, 'a', 'Скачать плагин', 'button'); file.href = '/api/public/echo-ai-connect.zip';
        const second = add(steps, 'li',
          'Откройте загрузку плагинов, выберите файл, нажмите «Установить» и «Активировать».');
        const admin = add(second, 'a', 'Открыть загрузку плагинов', 'button');
        admin.href = wp.upload_url; admin.target = '_blank'; admin.rel = 'noopener noreferrer';
+     };
+     if (wp.status === 'connected') { add(item, 'p', labels.connected, 'status'); connected += 1; }
+     else if (pluginNeeds.includes(wp.status)) {
+       open += 1; connected += 1;
+       add(item, 'p', wp.status === 'install_plugin' ? 'Доступ для статей есть, не хватает плагина'
+         : 'Плагин стоит, осталось разрешить ему счетчик', 'status');
+       add(item, 'p', 'Плагин ставит на сайт счетчик посещений, остальное не меняет. Нужен тот, кто входит в админку ' +
+         'сайта. Если это не вы, перешлите ему ссылку кнопкой внизу. Подключать сайт заново не нужно.');
+       const steps = add(item, 'ol', '');
+       if (wp.status === 'install_plugin') upload(steps);
+       const allow = add(steps, 'li', 'Откройте настройки плагина, в поле «Кому разрешить заполнять эти поля» ' +
+         'выберите пользователя, которого завели для Echo AI, и сохраните.');
+       const page = add(allow, 'a', 'Открыть настройки плагина', 'button');
+       page.href = wp.settings_url; page.target = '_blank'; page.rel = 'noopener noreferrer';
+       add(add(steps, 'li', 'Вернитесь сюда: дальше мы проверим сами.'), 'button', 'Сделано, проверить')
+         .onclick = siteCheck;
+     } else {
+       open += 1;
+       add(item, 'p', 'Нужен тот, кто входит в админку сайта. Если это не вы, перешлите ему ссылку кнопкой ' +
+        'внизу. Плагин создаст для нас отдельного пользователя с ролью ' +
+         '«Автор»: он публикует свои статьи и ставит счетчик, остальное на сайте менять не может.');
+       const steps = add(item, 'ol', '');
+       upload(steps);
        const third = add(steps, 'li', 'Вернитесь сюда, нажмите кнопку и на своем сайте выберите «Разрешить».');
        add(third, 'button', 'Подключить сайт').onclick = siteOpen;
      }
@@ -356,11 +386,13 @@ a { color: #2358b8 }
    }
    return {open, connected, later, checking};
  }
- // код появляется после первого прохода настройки, его установку сервер замечает сам: перечитываем, пока ждем
+ // код появляется после первого прохода настройки, его установку сервер замечает сам: перечитываем, пока ждем.
+ // То же с подтверждением аккаунта сотрудником и с плагином WordPress
  const sitePoll = () => {
    clearTimeout(siteTimer);
-   const codes = ['preparing', 'ready', 'check', 'wait'];
-   const wait = site => Boolean(site && site.code && codes.includes(site.code.status));
+   const wait = site => Boolean(site && (site.review || site.checking ||
+     (site.code && ['preparing', 'ready', 'check', 'wait'].includes(site.code.status)) ||
+     (site.wordpress && pluginNeeds.includes(site.wordpress.status))));
    if (!wait(last && last.site)) return;
    siteTimer = setTimeout(async () => {
      if (!busy && !document.hidden) {
@@ -380,18 +412,36 @@ a { color: #2358b8 }
    let open = 0, connected = 0, later = [], checking = false;
    for (const [id, service] of Object.entries(services)) {
      if (id === 'google' && !data.google_available) continue;
-     const {status, reason} = data[id];
+     const {status, reason, gap, gap_skipped: gapSkipped} = data[id];
      const card = document.createElement('section'); card.className = 'card';
      add(card, 'h2', service.name);
      if (labels[status]) add(card, 'p', labels[status], 'status');
-     if (status === 'connected') connected += 1;
-     else {
-       if (status !== 'skipped') open += 1;
+     const other = id === 'google' && status === 'missing' && !reason; // Google необязателен: клиента не держим
+     if (status === 'connected') {
+       connected += 1;
+       if (gap) {
+         const names = gap.map(name => rightNames[name]).join(' и ');
+         if (gapSkipped) add(card, 'p', 'Без ' + names + ': этот доступ вы пропустили.');
+         else {
+           open += 1;
+           if (reasons[reason]) add(card, 'p', reason === 'other_account'
+             ? 'В этом аккаунте не видно прав на сайт. Войдите в тот же аккаунт ' +
+              'Google, что и в первый раз.' : reasons[reason]);
+           add(card, 'p', 'Не дан доступ: ' + names + '. На странице Google поставьте все отметки. То, что уже ' +
+             'подключено, продолжит работать. Если вы этим не пользуетесь, пропустите.');
+           add(card, 'button', 'Дать недостающий доступ').onclick = () => connect(id, false);
+           add(card, 'button', 'Пропустить', 'secondary').onclick =
+             () => run(async () => show(await request('skip', {token, provider:id})));
+         }
+       }
+     } else {
+       if (status !== 'skipped' && !other) open += 1;
        if (status === 'failed' && reasons[reason]) add(card, 'p', reasons[reason]);
        if (status === 'missing' && reasons[reason]) add(card, 'p', reasons[reason]);
        else if (status === 'missing') add(card, 'p', id === 'yandex'
          ? 'Войдите в другой аккаунт или разрешите нам добавить ' + (counter ? 'недостающее.' : 'сайт в Вебмастер.')
-         : 'Войдите в другой аккаунт или пропустите шаг.');
+         : 'Так часто бывает: сайт просто не добавляли в Google. Создавать ничего не нужно, дальше этим займется ' +
+           'тот, кто прислал ссылку. Если сайт есть в другом вашем аккаунте Google, войдите в него.');
        add(card, 'p', service.about);
        if (id === 'yandex') {
          add(card, 'p', counter
@@ -417,9 +467,10 @@ a { color: #2358b8 }
          add(card, 'p', 'Google может предупредить, что приложение не прошло его проверку: мы ее еще не прошли. ' +
            'Чтобы продолжить, нажмите «Дополнительные настройки» и ссылку перехода к Echo AI. ' +
            'Сомневаетесь: пропустите шаг.', 'muted');
-         add(card, 'button', 'Подключить ' + service.name).onclick = () => connect(id, false);
+         add(card, 'button', other ? 'Войти в другой аккаунт' : 'Подключить ' + service.name, other ? 'secondary' : '')
+           .onclick = () => connect(id, false);
        }
-       if (status !== 'skipped') {
+       if (status !== 'skipped' && !other) {
          add(card, 'button', 'Пропустить', 'secondary').onclick =
            () => run(async () => show(await request('skip', {token, provider:id})));
        }
@@ -439,9 +490,13 @@ a { color: #2358b8 }
    }
    sitePoll();
    const rest = later.length ? 'Осталось ' + later.join(' и ') + ': это делает тот, кто ведет сайт. ' : '';
-   by('done').textContent = checking ? 'Доступ получен, проверяем сайт. ' + rest + 'Если понадобится код, он ' +
-     'появится здесь и у того, кто прислал ссылку.' : rest ? 'От вас здесь больше ничего не нужно. ' + rest +
-     'Страницу можно закрыть.' : 'Готово. Страницу можно закрыть, дальше все сделаем мы.';
+   by('done').textContent = data.site && data.site.stopped ? 'Доступ получен, но настройка сайта ' +
+     'остановилась. Напишите тому, кто прислал ссылку: он ее продолжит.' : data.site && data.site.review ?
+     'Доступ получен. Теперь тот, кто прислал ссылку, ' +
+     'подтвердит, что его дали вы: напишите ему. ' + rest + 'Страница обновится сама. Если понадобится код для ' +
+     'сайта, он появится здесь и у него.' : checking ? 'Доступ получен, проверяем сайт. ' + rest +
+     'Если понадобится код, он появится здесь и у того, кто прислал ссылку.' : rest ? 'От вас здесь больше ' +
+     'ничего не нужно. ' + rest + 'Страницу можно закрыть.' : 'Готово. Страницу можно закрыть, дальше все сделаем мы.';
    by('done').hidden = open > 0 || !connected;
    by('content').hidden = false; notice('');
  }
@@ -479,7 +534,7 @@ a { color: #2358b8 }
    rate_limited: 'Слишком часто. Повторите через 10 секунд.',
    busy: 'Сейчас много проверок. Повторите через 10 секунд.',
    network: 'Сайт не ответил. Повторите через минуту.',
-   service_hold: 'Подключить сайт сейчас нельзя. Напишите тому, кто прислал ссылку.',
+   service_hold: 'Работа с сайтом сейчас приостановлена. Напишите тому, кто прислал ссылку.',
    host_mismatch: 'Ответил другой адрес сайта. Напишите тому, кто прислал ссылку.',
    failed: 'Сайт не подключился. Нажмите «Подключить сайт» еще раз, а если не помогло, напишите тому, кто ' +
      'прислал ссылку.'

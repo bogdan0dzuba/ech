@@ -344,7 +344,8 @@ def next_action(stage: str, sources: dict, setup: dict | None = None) -> dict:
     for state, code in (("reauth", "reconnect_"), ("problem", "fix_")):
         if state in (s["metrika"], s["webmaster"]):
             which = "metrika" if s["metrika"] == state else "webmaster"
-            if step and setup and state == "problem" and which == "webmaster" and _rights_by_setup(setup, sources[which]):
+            if step and setup and state == "problem" and which == "webmaster" \
+                    and _rights_by_setup(setup, sources[which]):
                 break  # права подтверждает настройка: называем ее шаг
             return {"code": code + which, "who": "client", "reason": r[which]}
     if step:

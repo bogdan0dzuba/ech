@@ -905,7 +905,33 @@ def test_only_the_last_edit_can_be_rolled_back(st):
     assert shown == {str(one.id): False, str(two.id): True}
 
 
+def test_open_rollback_is_finished_after_permission_is_off(st):
+    """Об этом сказано в тексте разрешения: возврат попросил сам владелец."""
+    edit = propose(st)
+    approve(st, edit)
+    st.gh.mergeable_state = "blocked"
+    back = rollback(st, edit)
+    assert fresh(st, back).status == "open"
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=False, version=None)
+    st.gh.mergeable_state = "clean"
+    assert again(st, back).status == "verified" and main_file(st) == FILE
+
+
 # ---------- адаптер репозитория и живая страница ----------
+
+@pytest.mark.parametrize("app_rules, code", [(True, "merged"), (False, "protected")])
+def test_rulesets_block_the_key_but_not_the_app(st, app_rules, code):
+    """Как у автослияния статей (решение 1024): проверок ждет сам GitHub, если приложение их не обходит."""
+    st.gh.rules = [{"type": "required_status_checks", "ruleset_id": 1, "parameters": {
+        "required_status_checks": [{"context": "build"}], "strict_required_status_checks_policy": False}}]
+    st.gh.rulesets = {1: "never"}
+    repo = PageRepo(GitHubClient(TOKEN, REPO, transport=st.gh.transport()), RepoFormat.parse(FORMAT, SITE),
+                    app_rules=app_rules)
+    new = FILE.replace("Кухни".encode(), "Кухня".encode())
+    number, _ = repo.propose(mark="a" * 32, path=PATH, before_blob=blob_sha(FILE), data=new, title="x", body="x")
+    res = repo.merge_edit(number, mark="a" * 32, path=PATH, before_blob=blob_sha(FILE), after_blob=blob_sha(new),
+                          title="x", allowed=lambda: True)
+    assert (res.merged, bool(st.gh.merges)) == (app_rules, app_rules) and (app_rules or res.code == code)
 
 def repo_of(st):
     return PageRepo(GitHubClient(TOKEN, REPO, transport=st.gh.transport()), RepoFormat.parse(FORMAT, SITE))
@@ -1146,4 +1172,4 @@ def test_consent_text_is_pinned():
     block = src.split("// page-edit-text:begin\n")[1].split("// page-edit-text:end")[0]
     assert pe.PERMISSION_VERSION in src
     assert (pe.PERMISSION_VERSION, hashlib.sha256(block.encode()).hexdigest()) == (
-        "2026-12-22.1", "8338aaaa89077feed74ad13dd6395c00bc58f5d547241948087548910a01e3c6")
+        "2026-12-22.1", "0e1f3054f3ca72a730f737f236df206710e90027c20990fc2724733a547dc937")

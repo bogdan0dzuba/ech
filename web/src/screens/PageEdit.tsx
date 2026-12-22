@@ -39,7 +39,7 @@ function EditCard({ item, owner, enabled, busy, act }: { item: PageEditItem; own
       <Change label="Заголовок" before={item.before_title} after={item.after_title} />
       <Change label="Описание" before={item.before_description} after={item.after_description} />
       {reason && <p className="small" data-role="reason">{reason}</p>}
-      {item.status === "proposed" && <p className="small muted">Пока ничего не менялось. Согласие действует до {fmtDate(item.expires_at)}.{!enabled && " Правка страниц выключена."}</p>}
+      {item.status === "proposed" && <p className="small muted">Пока ничего не менялось. Согласовать можно до {fmtDate(item.expires_at)}.{!enabled && " Правка страниц выключена."}</p>}
       <div className="row" style={{ gap: 8 }}>
         {owner && item.can_approve && enabled && <button type="button" className="btn primary" disabled={busy} onClick={() => act("approve", item)}>Согласовать и внести на сайт</button>}
         {owner && item.can_reject && <button type="button" className="btn" disabled={busy} onClick={() => act("reject", item)}>Отклонить</button>}

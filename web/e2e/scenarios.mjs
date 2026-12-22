@@ -1950,6 +1950,37 @@ export const scenarios = {
     await nav.getByRole("link", { name: "Аналитика" }).click();
     await page.getByRole("heading", { name: "Аналитика", level: 1 }).waitFor();
   },
+  // отчет за месяц (Issue #1315): вкладка «Аналитики» -> страница месяца, ширины от телефона до широкого экрана
+  async monthlyReport({ page, check, go, noOverflow, noYo, shot, start }) {
+    await start("connected", "/analytics?tab=months");
+    await page.getByRole("tab", { name: "Отчеты по месяцам", selected: true }).waitFor();
+    const link = page.getByRole("link", { name: "Январь 2027" });
+    await link.waitFor();
+    check(await page.getByText(/Отчет за февраль 2027 соберется/).isVisible(), "сказано, когда следующий отчет");
+    await noOverflow("список отчетов");
+    await noYo("список отчетов");
+    await shot("1-list");
+    await link.click();
+    await page.getByRole("heading", { level: 1, name: "Отчет за январь 2027" }).waitFor();
+    await page.getByRole("region", { name: "Откуда пришли люди" }).waitFor();
+    check(await page.getByRole("region", { name: "Что вышло" }).getByRole("link", { name: /^Сайт: Как выбрать/ }).isVisible(), "у материала ссылка на площадку");
+    check(await page.locator('[data-source="goals"][data-metric="leads"]').isVisible(), "заявки месяца видны");
+    const orig = page.viewportSize();
+    for (const w of [320, 390, 768, 1280, 1440]) {
+      await page.setViewportSize({ width: w, height: orig?.height ?? 800 });
+      await afterResize(page);
+      await noOverflow(`отчет за месяц, ${w} px`);
+      const cut = await page.locator(".mr-table").evaluate((t) => t.scrollWidth > t.closest(".table-wrap").clientWidth + 1);
+      check(!cut, `${w} px: таблица источников видна целиком`);
+      await shot(`2-report-${w}`);
+    }
+    if (orig) await page.setViewportSize(orig);
+    await noYo("отчет за месяц");
+    await page.getByRole("link", { name: "Все отчеты" }).click();
+    await link.waitFor();
+    await go("/analytics/months/2027-05");
+    await page.getByText("Такого отчета нет").waitFor();
+  },
   async siteHealthNoSite({ page, check, noOverflow, noYo, shot, start }) {
     await start("fresh", "/health");
     await page.getByRole("heading", { name: "Здоровье сайта" }).waitFor();

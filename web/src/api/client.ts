@@ -258,6 +258,11 @@ import {
   type TotpState,
   type TotpVerifyResult,
   type MetricChange,
+  type MonthChange,
+  type MonthlyReport,
+  type MonthlyReports,
+  type MonthSource,
+  type MonthTrafficLine,
   type MetricDaySource,
   type MetricPeriod,
   type Insights,
@@ -2193,6 +2198,97 @@ function trafficLine(v: unknown): TrafficLine | null {
   return { key: str(v.key), label: str(v.label), visits: finiteOrNull(v.visits), leads: finiteOrNull(v.leads), previous: prev, change: ch };
 }
 
+const monthChange = (v: unknown): MonthChange =>
+  isRec(v)
+    ? { now: finiteOrNull(v.now), before: finiteOrNull(v.before), delta: finiteOrNull(v.delta), pct: finiteOrNull(v.pct), reason: strOrNull(v.reason) }
+    : { now: null, before: null, delta: null, pct: null, reason: null };
+
+function monthTrafficLine(v: unknown): MonthTrafficLine | null {
+  if (!isRec(v) || typeof v.key !== "string") return null;
+  const change = isRec(v.change) ? { visits: monthChange(v.change.visits), leads: monthChange(v.change.leads) } : null;
+  return { key: v.key, label: str(v.label), visits: finiteOrNull(v.visits), leads: finiteOrNull(v.leads), change };
+}
+
+const partBody = (parts: Record<string, unknown>, name: string): Record<string, unknown> => {
+  const p = parts[name];
+  return isRec(p) && isRec(p.body) ? p.body : {};
+};
+const recs = (v: unknown) => (Array.isArray(v) ? v.filter(isRec) : []);
+
+function monthSources(body: Record<string, unknown>): MonthSource[] {
+  return recs(body.sources).filter((s) => typeof s.key === "string").map((s) => ({
+    key: str(s.key),
+    title: str(s.title),
+    origin: str(s.origin),
+    status: s.status === "partial" ? "partial" : knownStatus(s.status),
+    reason: strOrNull(s.reason),
+    values: isRec(s.current) ? numMap(s.current.values) : null,
+    changes: isRec(s.changes) ? Object.fromEntries(Object.entries(s.changes).map(([k, c]) => [k, monthChange(c)])) : {},
+  }));
+}
+
+/** Список отчетов по месяцам. Битая строка пропускается; незнакомое состояние следующего отчета = его не показываем. */
+export function normalizeMonthlyReports(raw: unknown): MonthlyReports {
+  const r = asObj(raw);
+  if (!Array.isArray(r.months)) throw new ApiRequestError("bad_response", 502);
+  const n = r.next;
+  const states = ["later", "collecting", "delayed", "no_data"] as const;
+  const state = isRec(n) ? states.find((x) => x === n.state) : undefined;
+  return {
+    months: recs(r.months).filter((m) => isMonth(m.month)).map((m) => ({ month: str(m.month), built_at: str(m.built_at), late: m.late === true })),
+    next: isRec(n) && state && isMonth(n.month) ? { month: str(n.month), state, from: str(n.from), to: str(n.to) } : null,
+  };
+}
+const isMonth = (v: unknown): v is string => typeof v === "string" && /^20\d\d-(0[1-9]|1[0-2])$/.test(v);
+
+/** Отчет месяца (Issue #1315). Нет числа = null, не ноль; адреса материалов только http(s). */
+export function normalizeMonthlyReport(raw: unknown): MonthlyReport {
+  const r = asObj(raw);
+  if (!isMonth(r.month) || !isRec(r.parts)) throw new ApiRequestError("bad_response", 502);
+  const parts = r.parts;
+  const head = partBody(parts, "header");
+  const mat = partBody(parts, "materials");
+  const tr = partBody(parts, "traffic");
+  const notes = partBody(parts, "notes");
+  const pkg = mat.package;
+  const google = parts.summary_google;
+  const leads = tr.leads;
+  return {
+    month: r.month,
+    built_at: str(r.built_at),
+    late: r.late === true,
+    period: dateRange(head.month),
+    previous: dateRange(head.previous_month),
+    site: strOrNull(head.site),
+    materials: {
+      items: recs(mat.items).filter((m) => typeof m.day === "string").map((m) => ({
+        channel: str(m.channel), title: str(m.title), day: str(m.day), url: typeof m.url === "string" && /^https?:\/\//i.test(m.url) ? m.url : null,
+      })),
+      site_total: intOr0(mat.site_total),
+      date_unknown: intOr0(mat.date_unknown),
+      package: isRec(pkg) ? { started_on: str(pkg.started_on), ends_on: str(pkg.ends_on), articles: intOr0(pkg.articles), published: intOr0(pkg.published) } : null,
+    },
+    yandex: monthSources(partBody(parts, "summary_yandex")),
+    google: monthSources(partBody(parts, "summary_google")),
+    google_hidden: isRec(google) && google.reason === "support_hidden",
+    traffic: {
+      status: knownStatus(tr.status),
+      reason: strOrNull(tr.reason),
+      lines: recs(tr.lines).map(monthTrafficLine).filter((l): l is MonthTrafficLine => l !== null),
+      ai: recs(tr.ai).map(monthTrafficLine).filter((l): l is MonthTrafficLine => l !== null),
+      total: monthTrafficLine(tr.total),
+      data_from: strOrNull(tr.data_from),
+      leads: leads === "ok" || leads === "not_chosen" || leads === "no_data" ? leads : null,
+      previous_reason: strOrNull(tr.previous_reason),
+    },
+    notes: [...recs(notes.notes), ...recs(partBody(parts, "notes_google").notes)].map((n) => str(n.text)).filter(Boolean),
+    updates: recs(isRec(notes.updates) ? notes.updates.events : null).filter((e) => typeof e.id === "string").map((e) => ({
+      id: str(e.id), platform: str(e.platform), title: str(e.title), event_date: str(e.event_date), end_date: strOrNull(e.end_date),
+      link: typeof e.link === "string" && /^\/obnovleniya\//.test(e.link) ? e.link : "/obnovleniya/",
+    })),
+  };
+}
+
 const PAGE_GROUPS: PageGroup[] = ["echo", "blog", "pages"];
 const pageNumbers = (v: unknown): PageNumbers | null =>
   isRec(v) ? { visits: finiteOrNull(v.visits), search: finiteOrNull(v.search), leads: finiteOrNull(v.leads) } : null;
@@ -3651,6 +3747,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?${periodQuery({}, period, range)}`), period),
     getArticleVisits: (period) => must("GET", `/api/site/article-visits?period=${period}`),
     getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
+    listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
+    getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
     getAiAnswers: async (key: string) => normalizeAiAnswers(await must<unknown>("GET", `/api/ai-panel/results/${encodeURIComponent(key)}`)),
     getAiBots: async () => normalizeAiBots(await must<unknown>("GET", "/api/ai-bots?days=30")),

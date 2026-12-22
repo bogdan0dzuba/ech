@@ -5,6 +5,7 @@ import Audit, { AuditReport } from "./screens/Audit";
 import ArticleView from "./screens/ArticleView";
 import AiVisibility from "./screens/AiVisibility";
 import Analytics from "./screens/Analytics";
+import MonthlyReportPage from "./screens/MonthlyReport";
 import Articles from "./screens/Articles";
 import Published from "./screens/Published";
 import CompanyProfileScreen from "./screens/CompanyProfile";
@@ -39,6 +40,7 @@ export default function App() {
             <Route path="sites" element={<MySites />} />
             <Route path="overview" element={<Home />} />
             <Route path="analytics" element={<Analytics />} />
+            <Route path="analytics/months/:month" element={<MonthlyReportPage />} />
             <Route path="ai" element={<AiVisibility />} />
             <Route element={<ArticlesSection />}>
               <Route path="articles" element={<Articles />} />

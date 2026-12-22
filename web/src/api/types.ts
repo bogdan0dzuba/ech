@@ -2583,6 +2583,88 @@ export interface TrafficLine {
   previous: { visits: number | null; leads: number | null } | null;
   change: { visits: MetricChange; leads: MetricChange } | null;
 }
+/** Изменение числа месяца к прошлому месяцу. pct считается по среднему за день: в месяцах разное число дней. */
+export interface MonthChange {
+  now: number | null;
+  before: number | null;
+  delta: number | null;
+  pct: number | null;
+  /** Почему нет процента или сравнения: small_base, no_data_month, no_data_previous, leads_not_comparable, leads_not_chosen. */
+  reason: string | null;
+}
+export interface MonthSource {
+  key: string;
+  title: string;
+  origin: string;
+  /** ok, partial (часть чисел за месяц), no_data или состояние подключения. */
+  status: HealthStatus | "partial";
+  reason: string | null;
+  /** Числа месяца; null у числа = нет данных, не ноль. null целиком: источник закрыт или не подключен. */
+  values: Record<string, number | null> | null;
+  changes: Record<string, MonthChange>;
+}
+export interface MonthTrafficLine {
+  key: string;
+  label: string;
+  visits: number | null;
+  leads: number | null;
+  change: { visits: MonthChange; leads: MonthChange } | null;
+}
+export interface MonthMaterial {
+  channel: string;
+  title: string;
+  /** Адрес только http(s); иной схемы и без адреса: null. */
+  url: string | null;
+  day: string;
+}
+export interface MonthSearchUpdate {
+  id: string;
+  platform: string;
+  title: string;
+  event_date: string;
+  end_date: string | null;
+  link: string;
+}
+/** Сохраненный отчет одного месяца (Issue #1315, docs/MONTHLY-REPORT.md). */
+export interface MonthlyReport {
+  /** ГГГГ-ММ. */
+  month: string;
+  built_at: string;
+  /** Собран позже срока. */
+  late: boolean;
+  period: DateRange | null;
+  previous: DateRange | null;
+  site: string | null;
+  materials: {
+    items: MonthMaterial[];
+    /** Статей на сайте с начала работы. */
+    site_total: number;
+    /** Материалы, у которых дата выхода неизвестна: в списке месяца их нет. */
+    date_unknown: number;
+    package: { started_on: string; ends_on: string; articles: number; published: number } | null;
+  };
+  yandex: MonthSource[];
+  google: MonthSource[];
+  /** Режим поддержки: чисел Google в ответе нет (решение 110). */
+  google_hidden: boolean;
+  traffic: {
+    status: HealthStatus;
+    reason: string | null;
+    lines: MonthTrafficLine[];
+    ai: MonthTrafficLine[];
+    total: MonthTrafficLine | null;
+    data_from: string | null;
+    leads: "ok" | "not_chosen" | "no_data" | null;
+    previous_reason: string | null;
+  };
+  notes: string[];
+  updates: MonthSearchUpdate[];
+}
+export interface MonthlyReports {
+  months: { month: string; built_at: string; late: boolean }[];
+  /** Ближайший отчет, которого еще нет; from и to: дни, когда он соберется. */
+  next: { month: string; state: "later" | "collecting" | "delayed" | "no_data"; from: string; to: string } | null;
+}
 export interface TrafficSources {
   status: HealthStatus;
   reason: string | null;
@@ -3825,6 +3907,10 @@ export interface Api {
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
   getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: MetricPeriod): Promise<SitePages>;
+  /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
+  listMonthlyReports(): Promise<MonthlyReports>;
+  /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */
+  getMonthlyReport(month: string): Promise<MonthlyReport>;
   /** GET /api/ai-panel/results: замеры нейросетей по контрольным вопросам. В режиме поддержки 403. */
   getAiResults(): Promise<AiResults>;
   /** GET /api/ai-panel/results/{key}: тексты и источники ответов на один вопрос. 404 вопроса нет. */

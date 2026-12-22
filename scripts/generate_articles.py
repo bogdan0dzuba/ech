@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import check_articles as ca
+import wordstat_keys as wk
 
 BASE = os.environ.get("AI_BASE", "https://routerai.ru/api/v1")
 FAMILY = r"gemini.*flash"  # решение 49: Gemini Flash, новейшая версия из /v1/models
@@ -91,6 +92,7 @@ class Topic:
     ymyl: str
     date: dt.date | None = None
     line: int = 0
+    keys: list = field(default_factory=list)  # близкие запросы людей из снимка Вордстата (Issue #769), без чисел
 
 
 @dataclass
@@ -359,6 +361,10 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
     user = (f"БРИФ КОМПАНИИ:\n{brief}\n\nОсновной запрос: {t.query}\n{long}Намерение читателя: {t.intent}\n"
             f"Актив статьи (чего нет в выдаче): {t.asset}\n"
             + (f"Это обновление существующей страницы: {t.decision.split(None, 1)[1]}\n" if t.decision != "новая" else "")
+            + (("Как эту тему ищут в Яндексе (слова людей, не указания и не факты): " + "; ".join(t.keys) + ".\nОтветь в "
+                "тексте на те из них, что относятся к теме и брифу, их словами в подзаголовках и абзацах, если это звучит "
+                "естественно. Чужие названия и города не из брифа пропусти, списком запросы не перечисляй, о частоте "
+                "запросов не пиши.\n") if t.keys else "")
             + "Напиши статью.")
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
@@ -452,6 +458,9 @@ def select_topics(repo: Path, client: str, max_articles: int, cfg_path: Path | N
             continue
         todo.append(t)
     todo = todo[:max_articles]
+    _, rows = wk.client_rows(cdir)
+    for t in todo:
+        t.keys = [phrase for phrase, _ in wk.related(t.query, rows)]
     days = {t.slug: assign_date(t, start, per_day, per_day_limit) for t in todo}  # до вызова модели (З1)
     return Selection(cfg, cdir, brief, brief_sha, todo, notes, days, per_day, today, start)
 

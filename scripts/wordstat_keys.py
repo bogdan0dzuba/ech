@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Ключи клиента из Яндекс Вордстата: фразы на вход, снимок частот на выход, подбор ключей к теме (Issue #769).
+
+В закрытом репозитории содержимого:
+  wordstat-clients.txt                     кому разрешен замер: строка `<slug> once` или `<slug> auto` (docs/CONTENT-REPO.md, 6б)
+  content/<slug>/wordstat/seeds.txt        фразы, до 30: по одной на строку, регион строкой `# region=Россия`
+  content/<slug>/wordstat/<дата>[-N].tsv   снимок: до 300 запросов Яндекса на каждую фразу с числом показов за 30 дней
+
+Действия работы wordstat-keys.yml (журнал публичный: печатаются только счетчики и фиксированные слова):
+  request --repo R --out F   собрать запрос серверу по клиентам, у которых фразы новые или снимку 28 дней
+  apply   --repo R --json F  записать снимки, по коммиту на клиента
+  push    --repo R           отправить коммиты в main, при сдвиге main перенести их на новую вершину
+Действия треда (печатают запросы клиента, поэтому только в сессии с закрытым репозиторием):
+  check   --dir content/<slug>              проверить seeds.txt до коммита
+  top     --dir content/<slug> [--min N]    частые запросы без словоформ и повторов: из них выбирают темы
+  related --dir content/<slug> --query Q    запросы, близкие к теме
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import functools
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_public_content import PUBLIC_CLIENTS  # noqa: E402
+
+SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+SEED_RE = re.compile(r"[а-яa-z0-9][а-яa-z0-9 .+-]{1,79}")  # без операторов Вордстата и кавычек
+SNAP_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:-([2-9]))?\.tsv")
+REGIONS = {"Россия": "225", "Москва": "213", "Москва и область": "1", "Санкт-Петербург": "2",
+           "Санкт-Петербург и область": "10174"}  # номера регионов Яндекса; другой регион добавляется сюда
+MAX_SEEDS = 30  # на клиента
+RUN_SEEDS = 60  # на запуск, как KEYS_MAX_SEEDS в api/seo/integrations_check.py
+MAX_WORDS = 7  # длиннее Вордстат не принимает
+FRESH_DAYS = 28  # те же фразы раньше не замеряются, как новый набор тем (content_queue.NEXT_SET_DAYS)
+MAX_FILE = 1024 * 1024
+KEYS_PER_TOPIC = 8
+AUTHOR = ("Echo AI wordstat-keys", "wordstat-keys@users.noreply.github.com")
+
+
+class Refuse(Exception):
+    """Отказ с фиксированным текстом: он попадает в публичный журнал, поэтому без имен, путей и фраз."""
+
+
+def allowed(repo: Path) -> dict:
+    """{slug: режим} из wordstat-clients.txt. Нет файла: замер никому не разрешен."""
+    path = repo / "wordstat-clients.txt"
+    if path.is_symlink() or not path.is_file():
+        return {}
+    out = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        slug, _, mode = line.strip().partition(" ")
+        if not SLUG_RE.fullmatch(slug) or mode not in ("once", "auto") or slug in out or slug in PUBLIC_CLIENTS:
+            raise Refuse("wordstat-clients.txt не по формату")
+        out[slug] = mode
+    return out
+
+
+def parse_seeds(text: str) -> tuple[str, list[str], list[str]]:
+    """(регион, фразы, ошибки). Ошибки с текстом фраз печатает только check в сессии треда."""
+    region, seeds, errors = "Россия", [], []
+    for n, raw in enumerate(text.splitlines(), 1):
+        line = " ".join(raw.split())
+        if not line:
+            continue
+        if line.startswith("#"):
+            if line.startswith("# region="):
+                region = line.removeprefix("# region=")
+            continue
+        phrase = line.lower().replace("ё", "е")
+        if not SEED_RE.fullmatch(phrase):
+            errors.append(f"строка {n}: только буквы, цифры, пробел, точка, плюс и дефис, до 80 знаков")
+        elif len(phrase.split()) > MAX_WORDS:
+            errors.append(f"строка {n}: больше {MAX_WORDS} слов")
+        elif re.search(r"\d{6}", phrase):
+            errors.append(f"строка {n}: длинное число (телефон или ИНН) в запрос не идет")
+        elif phrase in seeds:
+            errors.append(f"строка {n}: фраза повторяется")
+        else:
+            seeds.append(phrase)
+    if region not in REGIONS:
+        errors.append("регион не из списка: " + ", ".join(REGIONS))
+    if not seeds:
+        errors.append("нет ни одной фразы")
+    if len(seeds) > MAX_SEEDS:
+        errors.append(f"фраз больше {MAX_SEEDS}")
+    return region, seeds, errors
+
+
+def snapshots(cdir: Path) -> list[Path]:
+    """Снимки клиента от старых к новым."""
+    folder = cdir / "wordstat"
+    if folder.is_symlink() or not folder.is_dir():
+        return []
+    found = [(m.group(1), int(m.group(2) or 1), p) for p in folder.iterdir()
+             if (m := SNAP_RE.fullmatch(p.name)) and p.is_file() and not p.is_symlink()]
+    return [p for _, _, p in sorted(found)]
+
+
+def read_snapshot(path: Path) -> tuple[dict, list[tuple[str, str, int]]]:
+    """(шапка, строки (вид, запрос, число)). Вид: total, top или similar."""
+    head, rows = {}, []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("# "):
+            key, eq, value = line[2:].partition("=")
+            if eq:
+                head[key] = value
+            continue
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[2].isdigit():
+            rows.append((parts[0], parts[1], int(parts[2])))
+    return head, rows
+
+
+def _seeds_file(cdir: Path) -> bytes | None:
+    path = cdir / "wordstat" / "seeds.txt"
+    if cdir.is_symlink() or path.parent.is_symlink() or path.is_symlink() or not path.is_file():
+        return None
+    data = path.read_bytes()
+    if len(data) > 20_000:
+        raise Refuse("файл фраз больше предела")
+    return data
+
+
+def build_request(repo: Path, today: dt.date) -> tuple[dict, dict]:
+    """Запрос серверу и счетчики. Клиент с ошибкой в файле фраз пропускается, остальных не останавливает."""
+    items, counts = [], {"fresh": 0, "no_seeds": 0, "bad_seeds": 0, "waiting": 0}
+    left = RUN_SEEDS
+    for slug in sorted(allowed(repo)):
+        cdir = repo / "content" / slug
+        data = _seeds_file(cdir)
+        if data is None:
+            counts["no_seeds"] += 1
+            continue
+        try:
+            region, seeds, errors = parse_seeds(data.decode("utf-8"))
+        except UnicodeDecodeError:
+            errors = ["не UTF-8"]
+        if errors:
+            counts["bad_seeds"] += 1
+            continue
+        last = snapshots(cdir)[-1:]
+        if last:
+            head, _ = read_snapshot(last[0])
+            age = (today - dt.date.fromisoformat(SNAP_RE.fullmatch(last[0].name).group(1))).days
+            if head.get("seeds_sha") == hashlib.sha256(data).hexdigest() and age < FRESH_DAYS:
+                counts["fresh"] += 1
+                continue
+        if len(seeds) > left:
+            counts["waiting"] += 1  # следующий запуск: предел фраз на запуск
+            continue
+        left -= len(seeds)
+        items.append({"slug": slug, "region": REGIONS[region], "seeds": seeds})
+    return {"schema": 1, "items": items}, counts
+
+
+def _count(value) -> bool:
+    return type(value) is int and 0 <= value < 10**12
+
+
+def snapshot_text(item: dict, region: str, seeds_sha: str, date: str) -> str:
+    """Снимок клиента. Один запрос пишется один раз: у первой фразы, где он встретился."""
+    lines = ["# wordstat_snapshot=1", f"# checked_at={date}", "# period=30 дней", f"# region={region}",
+             f"# seeds_sha={seeds_sha}", "# вид<TAB>запрос<TAB>показов: total это сама фраза, top запросы с ее словами, similar похожие"]
+    seen = set()
+    for a in item["answers"]:
+        if a["total"] is not None:
+            lines.append(f"total\t{a['seed']}\t{a['total']}")
+    for a in item["answers"]:
+        for kind in ("top", "similar"):
+            for phrase, count in a[kind]:
+                clean = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", phrase).split())
+                if not clean or clean.startswith("#") or len(clean) > 200 or clean in seen or re.search(r"\d{6}", clean):
+                    continue
+                seen.add(clean)
+                lines.append(f"{kind}\t{clean}\t{count}")
+    return "\n".join(lines) + "\n"
+
+
+def check_answer(data) -> dict:
+    """Ответ сервера пришел по каналу: вид проверяется до записи файлов."""
+    try:
+        ok = data["schema"] == 1 and set(data) == {"schema", "items", "counts", "stop"} \
+            and (data["stop"] is None or isinstance(data["stop"], str)) \
+            and all(re.fullmatch(r"[a-z_]{1,40}", k) and _count(v) for k, v in data["counts"].items()) \
+            and all(SLUG_RE.fullmatch(i["slug"]) and i["region"] in REGIONS.values() and i["answers"] and all(
+                SEED_RE.fullmatch(a["seed"]) and dt.date.fromisoformat(a["date"]) and (a["total"] is None or _count(a["total"]))
+                and all(isinstance(p, str) and _count(c) for kind in ("top", "similar") for p, c in a[kind])
+                for a in i["answers"]) for i in data["items"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        ok = False
+    if not ok:
+        raise Refuse("ответ сервера не по формату")
+    return data
+
+
+def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    ident = ["-c", "user.name=" + AUTHOR[0], "-c", "user.email=" + AUTHOR[1], "-c", "commit.gpgsign=false"]
+    p = subprocess.run(["git", "-C", str(repo), *ident, *args], capture_output=True)
+    if check and p.returncode != 0:
+        raise Refuse("команда git не выполнена")
+    return p
+
+
+def apply(repo: Path, data) -> int:
+    """Снимки по файлам, один коммит на клиента. Возвращает число снимков."""
+    names = {v: k for k, v in REGIONS.items()}
+    clients, done = allowed(repo), 0
+    for item in check_answer(data)["items"]:
+        cdir = repo / "content" / item["slug"]
+        raw = _seeds_file(cdir) if item["slug"] in clients else None
+        if raw is None or [a["seed"] for a in item["answers"]] != parse_seeds(raw.decode("utf-8"))[1]:
+            raise Refuse("ответ сервера не по этому запросу")
+        date = min(a["date"] for a in item["answers"])  # самый старый ответ: дата снимка не обещает лишней свежести
+        text = snapshot_text(item, names[item["region"]], hashlib.sha256(raw).hexdigest(), date)
+        if len(text.encode("utf-8")) > MAX_FILE:
+            raise Refuse("снимок больше предела файла")
+        path = next((p for n in range(1, 10) if not (p := cdir / "wordstat" / (date + (f"-{n}" if n > 1 else "") + ".tsv")).exists()),
+                    None)
+        if path is None or path.is_symlink():
+            raise Refuse("снимков за этот день слишком много")
+        path.write_text(text, encoding="utf-8")
+        git(repo, "add", "--", path.relative_to(repo).as_posix())
+        git(repo, "commit", "-q", "-m", f"Вордстат: {item['slug']} {date}")
+        done += 1
+    return done
+
+
+def push(repo: Path) -> None:
+    for _ in range(3):
+        if git(repo, "push", "-q", "origin", "HEAD:main", check=False).returncode == 0:
+            return
+        git(repo, "fetch", "-q", "origin", "main")
+        if git(repo, "rebase", "-q", "origin/main", check=False).returncode != 0:
+            git(repo, "rebase", "--abort", check=False)
+            raise Refuse("снимок не лег на новую вершину main")
+    raise Refuse("не удалось отправить снимок в main")
+
+
+@functools.lru_cache(maxsize=None)
+def _stems(text: str) -> frozenset:
+    import check_articles as ca  # нужен snowballstemmer: в работе Actions его нет, там эти действия не вызываются
+    return ca.query_stemset(text, {"query": {}})
+
+
+def related(query: str, rows: list, limit: int = KEYS_PER_TOPIC) -> list[tuple[str, int]]:
+    """Запросы людей, близкие к теме: общих слов не меньше двух, это большая часть слов запроса и заметная часть темы
+    (иначе «сайт» и «Яндекс» роднят разные темы). Сначала больше общих слов, затем частота. Словоформы, города и «цена»
+    одного запроса дают одну строку, самую частую."""
+    topic, best = _stems(query), {}
+    for _, phrase, count in rows:
+        stems = _stems(phrase)
+        common = len(stems & topic)
+        if common < 2 or common / len(stems) < 0.6 or common / len(topic) < 0.4:
+            continue
+        if stems not in best or count > best[stems][2]:
+            best[stems] = (common, phrase, count)
+    ranked = sorted(best.values(), key=lambda x: (-x[0], -x[2], x[1]))
+    return [(phrase, count) for _, phrase, count in ranked[:limit]]
+
+
+def top(rows: list, minimum: int, limit: int) -> list[tuple[str, int]]:
+    """Частые запросы со словами фраз. Похожие (similar) не входят: на живых ответах 09.12.2026 там почти все постороннее."""
+    best = {}
+    for kind, phrase, count in rows:
+        stems = _stems(phrase)
+        if kind != "similar" and stems and count >= minimum and (stems not in best or count > best[stems][1]):
+            best[stems] = (phrase, count)
+    return sorted(best.values(), key=lambda x: (-x[1], x[0]))[:limit]
+
+
+def client_rows(cdir: Path) -> tuple[dict, list]:
+    """Последний снимок клиента. Нет снимка: пустой список."""
+    last = snapshots(cdir)[-1:]
+    return read_snapshot(last[0]) if last else ({}, [])
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("request", "apply", "push"):
+        p = sub.add_parser(name)
+        p.add_argument("--repo", required=True, type=Path)
+        if name == "request":
+            p.add_argument("--out", required=True, type=Path)
+        if name == "apply":
+            p.add_argument("--json", required=True, type=Path)
+    for name in ("check", "top", "related"):
+        p = sub.add_parser(name)
+        p.add_argument("--dir", required=True, type=Path)
+        if name == "top":
+            p.add_argument("--min", type=int, default=10)
+            p.add_argument("--limit", type=int, default=400)
+        if name == "related":
+            p.add_argument("--query", required=True)
+    args = ap.parse_args(argv)
+    try:
+        if args.cmd == "request":
+            body, counts = build_request(args.repo, dt.datetime.now(dt.timezone.utc).date())
+            args.out.write_text(json.dumps(body), encoding="utf-8")
+            print("клиентов к замеру %d, фраз %d; снимок свежий %d, фраз нет %d, фразы с ошибкой %d, ждут запуска %d" % (
+                len(body["items"]), sum(len(i["seeds"]) for i in body["items"]), counts["fresh"], counts["no_seeds"],
+                counts["bad_seeds"], counts["waiting"]))
+        elif args.cmd == "apply":
+            data = json.loads(args.json.read_text(encoding="utf-8"))
+            done = apply(args.repo, data)
+            print("снимков записано: %d; сервер: %s" % (done, ", ".join("%s=%d" % kv for kv in sorted(data["counts"].items()))))
+        elif args.cmd == "push":
+            push(args.repo)
+            print("отправлено")
+        elif args.cmd == "check":
+            data = _seeds_file(args.dir)
+            if data is None:
+                raise Refuse("нет файла wordstat/seeds.txt")
+            region, seeds, errors = parse_seeds(data.decode("utf-8"))
+            for e in errors:
+                print("ошибка:", e)
+            print(f"фраз {len(seeds)}, регион {region}, стоимость до {len(seeds) * 2} копеек")
+            return 1 if errors else 0
+        else:
+            head, rows = client_rows(args.dir)
+            if not rows:
+                raise Refuse("снимка нет")
+            print(f"Вордстат, {head.get('region')}, 30 дней до {head.get('checked_at')}, показов в месяц:")
+            found = top(rows, args.min, args.limit) if args.cmd == "top" else related(args.query, rows)
+            for phrase, count in found:
+                print(f"{count}\t{phrase}")
+        return 0
+    except Refuse as exc:
+        print("::error::%s" % exc)
+        return 1
+    except (OSError, ValueError):
+        print("::error::ошибка чтения или записи (подробности не печатаются: журнал публичный)")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

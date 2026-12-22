@@ -26,7 +26,7 @@ class T(unittest.TestCase):
         L = g.MemoryLedger()
         for i in range(1999):  # 1999 * 0.05 = 99.95 руб. по регионам, раздельно по клиентам
             L.add('GetRegionsDistribution', H(0), 'c%d' % (i % 3))
-        g.reserve(L, 'GetRegionsDistribution', 'c1', H(1))  # ровно 100.00, еще можно
+        g.reserve(L, 'GetRegionsDistribution', 'c1', H(2))  # ровно 100.00, еще можно
         self.assertEqual(g.spent_rub(L, H(2)), 100.0)
         with self.assertRaises(g.BudgetExceeded):
             g.reserve(L, 'GetTop', 'c2', H(2))  # 100.02 > 100
@@ -56,6 +56,14 @@ class T(unittest.TestCase):
             g.reserve(L, 'GetTop', '', T0)
         g.reserve(L, 'GetTop', 'c1', T0)
         self.assertEqual(len(L.rows), 1)
+
+    def test_hour_cap_is_shared_and_slides(self):
+        L = g.MemoryLedger()
+        for i in range(g.HOUR_CAP):
+            g.reserve(L, 'GetTop', 'c%d' % (i % 2), T0 + dt.timedelta(seconds=13 * i))
+        with self.assertRaisesRegex(g.BudgetExceeded, 'в час'):
+            g.reserve(L, 'GetTop', 'c1', T0 + dt.timedelta(minutes=50))
+        g.reserve(L, 'GetTop', 'c1', T0 + dt.timedelta(minutes=60, seconds=1))
 
     def test_freshness(self):
         today = dt.date(2026, 12, 8)

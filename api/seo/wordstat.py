@@ -9,7 +9,7 @@ BASE = 'https://searchapi.api.cloud.yandex.net/v2/wordstat/'
 METHODS = {'GetTop': 'topRequests', 'GetDynamics': 'dynamics', 'GetRegionsDistribution': 'regions'}
 
 class WordstatError(RuntimeError):
-    pass
+    status = None  # код HTTP, если Яндекс ответил отказом
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -30,7 +30,9 @@ def _post(url, body, key):
     except urllib.error.HTTPError as error:
         code = error.code
         error.close()
-        raise WordstatError('Wordstat HTTP %d' % code) from None
+        failure = WordstatError('Wordstat HTTP %d' % code)
+        failure.status = code
+        raise failure from None
     except (OSError, ValueError):
         raise WordstatError('Wordstat недоступен') from None
 

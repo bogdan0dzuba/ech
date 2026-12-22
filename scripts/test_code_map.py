@@ -2,9 +2,8 @@
 import io
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest import mock
 
 import code_map
 
@@ -62,33 +61,59 @@ class CodeMapTests(unittest.TestCase):
         repo(self.root, {"a": ("-", "`s*`", "-", "-")}, web=("s.ts", "screens/brief.ts"))
         self.assertEqual(self.problems()[1], ["Кабинет: screens/brief.ts"])
 
-    def test_web_test_arguments_find_tests(self):
-        repo(self.root, {"a": ("-", "`admin/Team.*` `screens/Login*` `screens/Help*`", "-", "-")},
-             web=("admin/Team.tsx", "admin/Team.test.tsx", "screens/LoginX.test.tsx", "screens/Help.tsx"))
-        self.assertEqual(code_map.web_tests(code_map.load(self.root)[0], self.root),
-                         ["src/admin/Team.test.ts*", "src/screens/Login*.test.ts*"])
+    def test_web_filters_come_from_patterns_not_from_tree(self):
+        repo(self.root, {"a": ("-", "`admin/Team.*` `screens/Login*` `screens/articles/` `admin/a.css`", "-", "-")})
+        self.assertEqual(code_map.web_tests(code_map.load(self.root)[0]),
+                         ["src/admin/Team.", "src/screens/Login", "src/screens/articles/"])
+
+    def build(self):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return code_map.main([], self.root)
+
+    def check_cli(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            return code_map.main(["--check"], self.root), out.getvalue()
 
     def test_stale_map_fails_check(self):
         repo(self.root, {"a": ("`one`", "-", "-", "-")}, server=("one",))
         self.assertTrue(code_map.check(self.root))
-        (self.root / code_map.MAP).write_text(code_map.render(code_map.load(self.root), self.root), encoding="utf-8")
+        self.assertEqual(self.build(), 0)
         self.assertEqual(code_map.check(self.root), [])
         with (self.root / code_map.MAP).open("a", encoding="utf-8") as f:
             f.write("x\n")
-        self.assertTrue(code_map.check(self.root))
+        self.assertEqual(self.check_cli()[0], 1)
 
-    def test_check_reports_pattern_errors_and_length(self):
+    def test_foreign_change_warns_but_does_not_fail(self):
+        repo(self.root, {"a": ("`one`", "`screens/Sec*` `analysis.*`", "`A.md`", "-"), "b": ("`two*`", "-", "-", "-")},
+             server=("one",), web=("screens/Sec.tsx", "analysis.ts"))
+        (self.root / "app/echo_api/two.py").write_text("", encoding="utf-8")
+        self.build()
+        (self.root / "web/src/screens/Sec.test.tsx").write_text("", encoding="utf-8")
+        (self.root / "web/src/analysis.ts").rename(self.root / "web/src/stages.ts")
+        (self.root / "docs/A.md").unlink()
+        rc, out = self.check_cli()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("::warning::карта кода: шаблон без файлов: a: Кабинет `analysis.*`", out)
+        self.assertIn("::warning::карта кода: a: нет документа docs/A.md", out)
+
+    def test_build_returns_error_code_on_bad_pattern(self):
         repo(self.root, {"a": ("`gone`", "-", "-", "-")})
-        areas = code_map.load(self.root)
-        (self.root / code_map.MAP).write_text(code_map.render(areas, self.root), encoding="utf-8")
-        self.assertEqual(code_map.check(self.root), ["шаблон без файлов: a: Сервер `gone`"])
+        self.assertEqual(self.build(), 1)
+
+    def test_too_long_map_is_error(self):
+        repo(self.root, {"a": ("-", "-", "-", "-")})
+        self.build()
         limit, code_map.LIMIT = code_map.LIMIT, 3
         self.addCleanup(setattr, code_map, "LIMIT", limit)
-        self.assertIn("карта длиннее 3 строк", code_map.check(self.root))
+        self.assertEqual(code_map.check(self.root), ["карта длиннее 3 строк"])
 
     def test_pattern_without_backticks_is_error(self):
-        repo(self.root, {"a": ("finance/", "-", "-", "-")})
-        self.assertIn("a: Сервер: вне обратных кавычек: finance/", self.problems()[0])
+        for i, key in enumerate(("Сервер", "Кабинет", "Документы", "Тесты")):
+            values = ["-"] * 4
+            values[i] = "finance/"
+            repo(self.root, {"a": tuple(values)})
+            self.assertIn("a: %s: вне обратных кавычек: finance/" % key, code_map.check(self.root))
 
     def test_broken_area_file_is_error(self):
         repo(self.root, {"a": ("-", "-", "-", "-")})
@@ -100,10 +125,7 @@ class CodeMapTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 code_map.load(self.root)
 
-    def test_exit_codes(self):
-        for errors, rc in (([], 0), (["x"], 1)):
-            with mock.patch.object(code_map, "check", return_value=errors), redirect_stdout(io.StringIO()):
-                self.assertEqual(code_map.main(["--check"]), rc)
+    def test_unknown_argument(self):
         with redirect_stdout(io.StringIO()):
             self.assertEqual(code_map.main(["--chek"]), 2)
 

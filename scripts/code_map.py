@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Карта кода для агентов (Issue #1352, задача Т9): docs/CODE-MAP.md из файлов областей docs/code-map/.
 
-    python3 -I scripts/code_map.py             собрать карту заново
-    python3 -I scripts/code_map.py --check     карта свежая и шаблоны областей верны, иначе код 1
-    python3 -I scripts/code_map.py --unlisted  модули, экраны и тесты без области
+    python3 -I scripts/code_map.py             собрать карту заново; код 1, если есть замечания
+    python3 -I scripts/code_map.py --check     карта свежая и файлы областей верны по форме, иначе код 1 (это идет в CI)
+    python3 -I scripts/code_map.py --unlisted  замечания и модули, экраны, тесты без области
+
+Замечания (шаблон без файлов, две области у файла, нет документа) и файлы без области появляются и от чужого
+переименования или нового файла, поэтому CI они не роняют. Ошибки дают только правки самих файлов областей.
 
 Шаблоны в строках «Сервер», «Кабинет», «Тесты»: точное имя, префикс со звездочкой или каталог с косой чертой.
 Точное имя сильнее префикса, поэтому исключение из чужого префикса записывается полным именем.
@@ -24,7 +27,7 @@ LIMIT = 200
 HEAD = """# Карта кода
 
 Собрана скриптом `scripts/code_map.py` из файлов `docs/code-map/`: правь их, потом запусти скрипт.
-Найди область задачи, открой ее файл (там входы и что нельзя ломать), читай только названные пути.
+Найди область задачи, открой ее файл (там входы и что нельзя ломать), начинай с названных путей.
 Пути сервера от `app/echo_api/`, кабинета от `web/src/`, документов от `docs/`. Звездочка: любое окончание имени.
 Общие для всех областей и названы только в «Ядре»: `web/src/api/`, `models.py`; миграции в `app/migrations/`.
 Тесты сервера требуют базу: `app/README.md`, раздел «Проверки».
@@ -116,40 +119,31 @@ KINDS = (("Сервер", server_files), ("Кабинет", web_files), ("Тес
 
 
 def problems(areas, root=ROOT):
-    """(ошибки шаблонов, файлы без области). Новый файл без области не ошибка: чужой PR не должен падать из-за карты."""
-    errors, unlisted = [], []
+    """(замечания, файлы без области): то, что может появиться без правки карты."""
+    notes, unlisted = [], []
     for key, listing in KINDS:
         owners, dead = assign(areas, key, listing(root))
-        errors += ["шаблон без файлов: " + d for d in dead]
-        errors += ["две области у %s %s: %s" % (key, n, ", ".join(o)) for n, o in owners.items() if len(o) > 1]
+        notes += ["шаблон без файлов: " + d for d in dead]
+        notes += ["две области у %s %s: %s" % (key, n, ", ".join(o)) for n, o in owners.items() if len(o) > 1]
         unlisted += ["%s: %s" % (key, n) for n, o in owners.items() if not o]
     for area in areas:
-        for key in ("Сервер", "Кабинет", "Документы", "Тесты"):
-            if bare(area[key]):
-                errors.append("%s: %s: вне обратных кавычек: %s" % (area["slug"], key, bare(area[key])))
         for doc in patterns(area["Документы"]):
             if not (root / "docs" / doc).is_file():
-                errors.append("%s: нет документа docs/%s" % (area["slug"], doc))
-    return errors, unlisted
+                notes.append("%s: нет документа docs/%s" % (area["slug"], doc))
+    return notes, unlisted
 
 
-def web_tests(area, root=ROOT):
-    """Аргументы vitest: только те шаблоны области, под которыми есть тесты."""
-    base = root / "web" / "src"
-    out = []
-    for pattern in patterns(area["Кабинет"]):
-        if pattern.endswith("/"):
-            if any((base / pattern).rglob("*.test.ts*")):
-                out.append("src/" + pattern)
-        elif pattern.endswith("*"):
-            stem = pattern[:-1]
-            mask = stem + ("test.ts*" if stem.endswith(".") else "*.test.ts*")
-            if any(base.glob(mask)):
-                out.append("src/" + mask)
-    return out
+def format_errors(areas):
+    return ["%s: %s: вне обратных кавычек: %s" % (area["slug"], key, bare(area[key]))
+            for area in areas for key in ("Сервер", "Кабинет", "Документы", "Тесты") if bare(area[key])]
 
 
-def render(areas, root=ROOT):
+def web_tests(area):
+    """Фильтры vitest (подстрока пути). Только из шаблонов, не из дерева: новый тест не делает карту устаревшей."""
+    return ["src/" + p.rstrip("*") for p in patterns(area["Кабинет"]) if p.endswith(("*", "/"))]
+
+
+def render(areas):
     text = [HEAD]
     for a in areas:
         tests = " ".join("tests/%s.py" % p for p in patterns(a["Тесты"]))
@@ -159,7 +153,7 @@ def render(areas, root=ROOT):
         text.append("- Кабинет: " + a["Кабинет"])
         text.append("- Документы: " + a["Документы"])
         text.append("- Тесты сервера: `cd app && pytest -q %s`" % tests)
-        web = web_tests(a, root)
+        web = web_tests(a)
         if web:
             text.append("- Тесты кабинета: `cd web && npx vitest run %s`" % " ".join(web))
         text.append("")
@@ -167,9 +161,10 @@ def render(areas, root=ROOT):
 
 
 def check(root=ROOT):
+    """Ошибки, которые дает только правка файлов областей или самой карты."""
     areas = load(root)
-    errors = problems(areas, root)[0]
-    want = render(areas, root)
+    errors = format_errors(areas)
+    want = render(areas)
     path = root / MAP
     if not path.is_file() or path.read_text(encoding="utf-8") != want:
         errors.append("docs/CODE-MAP.md устарела: запусти python3 -I scripts/code_map.py")
@@ -178,20 +173,27 @@ def check(root=ROOT):
     return errors
 
 
-def main(argv):
+def main(argv, root=ROOT):
     if argv == ["--check"]:
-        errors = check()
+        errors = check(root)
+        for note in problems(load(root), root)[0]:
+            print("::warning::карта кода: " + note)
         print("\n".join(errors) or "карта кода свежая")
         return 1 if errors else 0
     if argv == ["--unlisted"]:
-        print("\n".join(problems(load())[1]) or "все файлы отнесены к областям")
+        notes, unlisted = problems(load(root), root)
+        print("\n".join(notes + unlisted) or "все файлы отнесены к областям")
         return 0
     if argv:
         print(__doc__)
         return 2
-    (ROOT / MAP).write_text(render(load()), encoding="utf-8")
+    areas = load(root)
+    (root / MAP).write_text(render(areas), encoding="utf-8")
     print("записано: docs/CODE-MAP.md")
-    return 0
+    notes = format_errors(areas) + problems(areas, root)[0]
+    if notes:
+        print("\n".join(notes), file=sys.stderr)
+    return 1 if notes else 0
 
 
 if __name__ == "__main__":

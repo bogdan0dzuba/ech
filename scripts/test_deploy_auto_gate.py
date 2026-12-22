@@ -12,12 +12,14 @@ import base64
 import http.server
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -484,7 +486,6 @@ class PickTests(unittest.TestCase):
     def test_required_matches_wait_checks(self):
         text = (ROOT / "scripts" / "wait-checks.sh").read_text(encoding="utf-8")
         line = [l for l in text.splitlines() if l.startswith("REQUIRED=(")][0]
-        import re
         self.assertEqual(tuple(re.findall(r'"([^"]+)"', line)), g.REQUIRED)
 
 
@@ -545,6 +546,170 @@ class DeployStageNewerTests(unittest.TestCase):
         self.api.fail.add("ci.yml/runs?head_sha=" + C)
         self.newer_files = []
         self.assertEqual(self.decide()[:2], ("false", 1))
+
+
+class OpsAppliedTests(unittest.TestCase):
+    """Правка ops/ не держит автовыкат, только если sysupdate.yml уже применил ее на сервере (решение __PR__)."""
+
+    def setUp(self):
+        self.files = [{"filename": "web/src/App.tsx", "status": "modified"}, {"filename": "ops/echo-ctl", "status": "modified"}]
+        self.last = C  # последний коммит истории B, менявший ops/
+        self.runs = [self.sysupdate()]
+        self.newer = []  # запуски более новых коммитов main
+        self.jobs = {31: [self.applied()], 33: [self.applied()]}
+        self.calls, self.fail, self.slept = [], None, []
+        self.base = FakeApi()
+
+    def sysupdate(self, **over):
+        return {**{"id": 31, "run_number": 31, "head_sha": C, "event": "push", "head_branch": "main", "status": "completed",
+                   "conclusion": "success", "head_repository": {"full_name": REPO}}, **over}
+
+    def applied(self, step="success", conclusion="success", name=g.SYSUPDATE_JOB):
+        return {"name": name, "conclusion": conclusion,
+                "steps": [{"name": "Итог", "conclusion": "success"}, {"name": g.SYSUPDATE_STEP, "conclusion": step}]}
+
+    def api(self, path):
+        self.calls.append(path)
+        if self.fail and self.fail in path:
+            raise RuntimeError("HTTP 502")
+        if "/compare/" in path:
+            return {"status": "ahead", "files": self.files}
+        if path == "repos/%s/commits?path=ops&sha=%s&per_page=1" % (REPO, B):
+            return [{"sha": self.last}] if self.last else []
+        if path.startswith("repos/%s/actions/workflows/sysupdate.yml/runs?head_sha=%s&event=push&branch=main" % (REPO, C)):
+            return {"workflow_runs": self.runs}
+        if path.startswith("repos/%s/actions/workflows/sysupdate.yml/runs?event=push&branch=main" % REPO):
+            return {"workflow_runs": self.newer + self.runs}
+        if path.startswith("repos/%s/actions/runs/3" % REPO):
+            return {"jobs": self.jobs[int(path.split("/")[5])]}
+        return self.base(path)
+
+    def decide(self, sleep=None):
+        with mock.patch.object(g.time, "sleep", sleep or self.slept.append):
+            try:
+                return ("true", 0, g.decide(B, A, self.api, REPO, "999", "verify"))
+            except g.Stop as s:
+                return (s.go, s.code, s.msg)
+
+    def assertGo(self, res):
+        self.assertEqual(res[:2], ("true", 0), res)
+
+    def assertManual(self, part):
+        r = self.decide()
+        self.assertEqual(r[:2], ("false", 1), r)
+        self.assertIn(part, r[2])
+
+    def test_applied_goes(self):
+        r = self.decide()
+        self.assertGo(r)
+        self.assertIn("ops/ уже применены на сервере: ops/echo-ctl", r[2])
+        self.assertEqual(self.slept, [])
+
+    def test_every_other_outcome_is_manual(self):
+        for conclusion in ("failure", "cancelled", "timed_out", "skipped", "action_required", None):
+            self.runs = [self.sysupdate(conclusion=conclusion)]
+            self.assertManual("не прошло")
+
+    def test_apply_step_must_run(self):
+        # на сервере нет механизма обновлений: запуск зеленый, а шаг применения пропущен
+        for jobs in ([self.applied("skipped")], [self.applied(conclusion="failure")], [self.applied(name="другое")], [],
+                     [{**self.applied(), "steps": []}], [self.applied(), self.applied()]):
+            self.jobs = {31: jobs}
+            self.assertManual("не прошло")
+
+    def test_foreign_runs_do_not_count(self):
+        for bad in ({"event": "workflow_dispatch"}, {"head_branch": "x"}, {"head_repository": {"full_name": "x/r"}}):
+            self.runs = [self.sysupdate(**bad)]
+            self.assertManual("не найдено")
+        self.runs = [self.sysupdate(head_sha=B)]
+        self.assertManual("не удалось узнать")
+
+    def test_newer_update_must_be_applied_too(self):
+        """Более новое обновление упало или прервано: что стоит на сервере, неизвестно, хотя свой коммит применялся."""
+        self.newer = [self.sysupdate(id=33, run_number=33, head_sha=A)]
+        self.assertGo(self.decide())
+        for over in ({"conclusion": "failure"}, {"conclusion": "cancelled"}):
+            self.newer = [self.sysupdate(id=33, run_number=33, head_sha=A, **over)]
+            self.assertManual(A[:12] + " не прошло")
+        self.newer = [self.sysupdate(id=33, run_number=33, head_sha=A, status="in_progress", conclusion=None)]
+        self.assertManual("не закончилось")
+
+    def test_latest_run_decides(self):
+        self.runs = [self.sysupdate(), self.sysupdate(id=32, run_number=32, conclusion="failure")]
+        self.assertManual("не прошло")
+
+    def test_waits_for_running_apply_then_gives_up(self):
+        def finish(delay):
+            self.slept.append(delay)
+            if len(self.slept) == 2:
+                self.runs = [self.sysupdate()]
+        self.runs = [self.sysupdate(status="in_progress", conclusion=None)]
+        self.assertGo(self.decide(finish))
+        self.assertEqual(self.slept, [g.OPS_WAIT_DELAY] * 2)
+        self.runs, self.slept = [self.sysupdate(status="in_progress", conclusion=None)], []
+        self.assertManual("не закончилось")
+        self.assertEqual(len(self.slept), g.OPS_WAIT_TRIES - 1)
+
+    def test_unknown_is_manual(self):
+        for part in ("commits?path=ops", "sysupdate.yml/runs", "runs/31/jobs"):
+            self.fail = part
+            self.assertManual("не удалось узнать")
+        self.fail, self.last = None, None
+        self.assertManual("не удалось узнать")
+        self.last = "main"
+        self.assertManual("не удалось узнать")
+
+    def test_files_sysupdate_does_not_install_are_manual(self):
+        for name in ("sudoers-echo-deploy", "fix-sudoers.sh", "bootstrap.sh", "launch-setup.sh", "sysupdate-policy", "echo-backup.timer",
+                     "upload-chunks.sh", "deploy-recover.sh", "check-health.sh", "README.md.sh", "systemd/new.service", "test-x.sh/y", "echo-ctl.bak"):
+            self.files[1] = {"filename": "ops/" + name, "status": "modified"}
+            self.assertManual("ops/" + name)
+        self.assertFalse([c for c in self.calls if "sysupdate" in c])
+
+    def test_removed_or_moved_server_file_is_manual(self):
+        for f in ({"filename": "ops/echo-ctl", "status": "removed"}, {"filename": "ops/echo-ctl"},
+                  {"filename": "ops/echo-watch", "previous_filename": "ops/echo-ctl", "status": "renamed"},
+                  {"filename": "ops/test-a.sh", "previous_filename": "ops/fix-sudoers.sh", "status": "renamed"}):
+            self.files[1] = f
+            self.assertManual("ops/")
+
+    def test_test_files_need_applied_run_too(self):
+        for name in ("test-echo-sysupdate.sh", "test_sysupdate_verify.py", "README.md", "pack-ops.sh", "redact-status.sh"):
+            self.files[1] = {"filename": "ops/" + name, "status": "removed"}
+            self.assertGo(self.decide())
+        self.runs = []
+        self.assertManual("не найдено")
+
+    def test_other_manual_reasons_stay(self):
+        self.runs = [self.sysupdate(status="queued", conclusion=None)]  # другой причины хватает: применения не ждем
+        for name in ("app/requirements.lock", "app/alembic.ini", "app/migrations/env.py"):
+            self.files.append({"filename": name, "status": "modified"})
+            self.assertManual(name)
+            self.files.pop()
+        self.assertEqual(self.slept, [])
+
+    def test_list_matches_root_apply(self):
+        """Освобожден только файл, который root-apply.sh берет из архива и ставит; тестов в архиве нет."""
+        text = (ROOT / "ops" / "root-apply.sh").read_text(encoding="utf-8")
+        units = re.search(r"^units=\((.*)\)$", text, re.M)[1].split()
+        self.assertEqual(set(units), set(g.OPS_UNITS))
+        beside = set(re.search(r'^for f in (.*); do \[\[ -f "\$src/\$f"', text, re.M)[1].split())
+        # политику доверия автоматика не меняет никогда; root-apply.sh исполняется из архива
+        self.assertEqual({"ops/" + f for f in beside - {"sysupdate-policy"}} | {"ops/root-apply.sh"},
+                         {f for f in g.OPS_APPLIED if "/systemd/" not in f})
+        pack = (ROOT / "ops" / "pack-ops.sh").read_text(encoding="utf-8")
+        packed = set(re.search(r"^files=\((.*?)\)$", pack, re.M | re.S)[1].split())
+        self.assertLessEqual(g.OPS_APPLIED, packed)
+        self.assertEqual([f for f in packed if g.OPS_GITHUB_RE.match(f)], [])
+
+    def test_names_match_sysupdate_workflow(self):
+        wf = yaml.safe_load((ROOT / ".github" / "workflows" / g.SYSUPDATE_WORKFLOW).read_text(encoding="utf-8"))
+        self.assertIn("ops/**", wf[True]["push"]["paths"])
+        steps = [s for s in wf["jobs"][g.SYSUPDATE_JOB]["steps"] if s.get("name") == g.SYSUPDATE_STEP]
+        self.assertEqual(len(steps), 1)
+        self.assertNotIn("continue-on-error", steps[0])
+        self.assertIn("set -o pipefail", steps[0]["run"])
+        self.assertIn("sysupdate-apply", steps[0]["run"])
 
 
 class LookbackTests(unittest.TestCase):

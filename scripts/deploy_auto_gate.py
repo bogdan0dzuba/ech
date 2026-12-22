@@ -20,7 +20,8 @@
                    путь релиза; перед переключением: есть более новый проверенный коммит, его выкатит следующий запуск);
   go=false, код 1: нужен человек, запуск красный: стоп-кран (открытая Issue с меткой deploy-freeze), последним на
                    сервере был ручной откат, с текущего релиза менялись зависимости, alembic.ini, ops/ или миграции
-                   (кроме новых файлов только с добавляющими операциями), либо решить нельзя (нет версии, сбой API,
+                   (кроме новых файлов только с добавляющими операциями; кроме файлов ops/, которые sysupdate.yml уже
+                   успешно применил на сервере, решение __PR__), либо решить нельзя (нет версии, сбой API,
                    история расходится, список файлов неполный).
 Новые миграции (решение 1250): каждый файл читается из выкатываемого коммита и разбирается
 scripts/migration_gate.py; хоть одна операция не из списка добавляющих, и весь выкат ждет человека.
@@ -59,6 +60,23 @@ RELEASE_PATHS = [
     "app/alembic.ini",
     "app/requirements.lock",
 ]
+# Что из ops/ sysupdate.yml ставит на сервер сам после слияния (решение __PR__): изменение этих файлов автовыкат не держит,
+# если последний коммит с правкой ops/ уже успешно применен. Состав сверяет с ops/root-apply.sh scripts/test_deploy_auto_gate.py.
+# Остальное (sudoers, fix-sudoers.sh, bootstrap.sh, launch-setup.sh, политика доверия, скрипты выката) sysupdate.yml не
+# ставит или не должен ставить без человека: по-прежнему ручной выкат.
+OPS_UNITS = ("echo-notify.service", "echo-notify.timer", "echo-token-health.service", "echo-token-health.timer",
+             "echo-audit-retention.service", "echo-audit-retention.timer", "echo-publisher.service", "echo-publisher.timer",
+             "echo-ai-bots.service", "echo-ai-bots.socket", "echo-watch.service", "echo-watch.timer")
+OPS_APPLIED = {"ops/" + f for f in ("root-apply.sh", "deploy-switch", "echo-ctl", "echo-backup", "echo-watch", "echo-api.service",
+                                    "echo-backup.service", "Caddyfile", "echo-sysupdate", "sysupdate_verify.py")
+               } | {"ops/systemd/" + f for f in OPS_UNITS}
+# На сервер не попадают вовсе (их нет в архиве ops/pack-ops.sh): тесты, описание и то, что исполняет сам sysupdate.yml в Actions
+OPS_GITHUB_RE = re.compile(r"^ops/(test-[\w-]+\.sh|test_\w+\.py|README\.md|pack-ops\.sh|redact-status\.sh)$")
+SYSUPDATE_WORKFLOW = "sysupdate.yml"
+SYSUPDATE_JOB = "apply"
+SYSUPDATE_STEP = "Применить или проверить на сервере"
+# Применение идет рядом с CI main (медиана 41 с) и может еще не закончиться: ждать столько, дальше решает человек
+OPS_WAIT_TRIES, OPS_WAIT_DELAY = 20, 15.0
 # compare отдает не больше 300 файлов: при 300 и больше список может быть неполным
 MAX_FILES = 300
 # Сколько коммитов main от вершины смотреть при выборе последнего проверенного (решение 932 (2))
@@ -211,13 +229,62 @@ def edited_after_merge(api, repo, path, sha):
     return len(commits) > 1
 
 
+def sysupdate_state(api, repo, query):
+    """(состояние, коммит) самого нового запуска sysupdate.yml от push в main: 'ok' применено, 'wait' идет или нет запуска."""
+    data = api("repos/%s/actions/workflows/%s/runs?%sevent=push&branch=main&per_page=20" % (repo, SYSUPDATE_WORKFLOW, query))
+    runs = [r for r in data["workflow_runs"] if r["event"] == "push" and r["head_branch"] == "main"
+            and r["head_repository"]["full_name"] == repo]
+    if not runs:
+        return "wait", ""
+    run = max(runs, key=lambda r: r["run_number"])
+    if run["status"] != "completed":
+        return "wait", run["head_sha"]
+    if run["conclusion"] != "success":
+        return "bad", run["head_sha"]
+    jobs = api("repos/%s/actions/runs/%s/jobs?per_page=50" % (repo, run["id"]))["jobs"]
+    steps = [(j["name"], j["conclusion"], s["conclusion"]) for j in jobs for s in j["steps"] if s["name"] == SYSUPDATE_STEP]
+    return "ok" if steps == [(SYSUPDATE_JOB, "success", "success")] else "bad", run["head_sha"]
+
+
+def ops_not_applied(api, repo, sha):
+    """Почему нельзя считать, что ops/ коммита sha уже стоит на сервере; пустая строка: стоит (решение __PR__).
+
+    Архив ops/ полный, поэтому хватает последнего коммита истории sha, менявшего ops/: его запуск sysupdate.yml от push в
+    main должен закончиться успешно вместе с шагом применения. echo-sysupdate отвечает успехом только после применения и
+    проверки сервера; отказ, откат и выключатель владельца дают ошибку. То же требуется от самого нового запуска в main:
+    более новое обновление могло упасть и оставить сервер в неизвестном состоянии."""
+    try:
+        last = api("repos/%s/commits?path=ops&sha=%s&per_page=1" % (repo, sha))[0]["sha"]
+        if not SHA_RE.match(last):
+            raise RuntimeError("неожиданный ответ")
+        for query in ("head_sha=%s&" % last, ""):
+            for left in reversed(range(OPS_WAIT_TRIES)):
+                state, commit = sysupdate_state(api, repo, query)
+                if query and commit not in ("", last):
+                    raise RuntimeError("неожиданный ответ")
+                if state != "wait":
+                    break
+                if left:
+                    time.sleep(OPS_WAIT_DELAY)
+            if state != "ok":
+                return "обновление сервера (sysupdate.yml) по коммиту %s %s" % (
+                    (commit or last)[:12], "не прошло" if state == "bad" else "не закончилось или не найдено")
+    except Exception as e:  # noqa: BLE001 - не узнали: решает человек
+        return "не удалось узнать, применены ли ops/: %s" % migration_gate.clean(str(e))
+    return ""
+
+
 def manual_changes(api, repo, sha, files):
-    """(ручные пути с причинами, новые миграции только с добавляющими операциями) между текущим релизом и sha."""
-    manual, additive = {}, []
+    """(ручные пути с причинами, новые миграции только с добавляющими операциями, примененные ops/) от релиза до sha."""
+    manual, additive, ops = {}, [], []
     for f in files:
         name = f.get("filename") or ""
         hit = sorted({n for n in (name, f.get("previous_filename")) if n and MANUAL_RE.match(n)})
         if not hit:
+            continue
+        # Удаление и перенос файла сервера sysupdate.yml не выполняет: только новый или измененный
+        if all(OPS_GITHUB_RE.match(n) or (n in OPS_APPLIED and f.get("status") in ("added", "modified")) for n in hit):
+            ops.extend(hit)
             continue
         # Без человека только НОВЫЙ файл миграции: правка, удаление и перенос прежних всегда ручные (status от compare)
         if f.get("status") != "added" or not migration_gate.VERSION_RE.match(name):
@@ -233,7 +300,11 @@ def manual_changes(api, repo, sha, files):
             manual[name] = why[0]
         else:
             additive.append(name)
-    return manual, sorted(additive)
+    if ops and not manual:  # при другой ручной причине ждать применения незачем
+        why = ops_not_applied(api, repo, sha)
+        if why:
+            manual.update((n, why) for n in ops)
+    return manual, sorted(additive), sorted(ops)
 
 
 def decide(sha, prev, api, repo, own_run, stage):
@@ -265,7 +336,7 @@ def decide(sha, prev, api, repo, own_run, stage):
     # фильтр путей события push; ops/ без путей релиза доставляет sysupdate.yml, выкат его не ждет (решение 932 (3)).
     if not any(is_release_path(n) for n in names):
         raise Stop("false", 0, "с релиза %s не менялся ни один путь релиза: выкатывать нечего" % prev)
-    manual, additive = manual_changes(api, repo, sha, files)
+    manual, additive, ops = manual_changes(api, repo, sha, files)
     if manual:
         raise Stop("false", 1, "с релиза %s изменены зависимости, alembic.ini, ops/ или миграции не только с добавляющими "
                    "операциями, нужен ручной выкат: %s" % (prev, ", ".join(
@@ -295,9 +366,10 @@ def decide(sha, prev, api, repo, own_run, stage):
                 if st2 != "ahead" or len(files2) >= MAX_FILES or rel:
                     raise Stop("false", 0, "в main есть более новый проверенный коммит %s%s: его ожидающий запуск "
                                "выкатит вершину" % (newer[:12], " с путями релиза (%s)" % ", ".join(rel[:5]) if rel else ""))
-    if additive:
-        return "%s после %s, миграции только добавляющие: %s; зависимостей и ops/ нет (этап %s)" % (
-            sha, prev, ", ".join(n.rsplit("/", 1)[1] for n in additive), stage)
+    if additive or ops:
+        return "%s после %s, %s; зависимостей нет (этап %s)" % (sha, prev, "; ".join(
+            (["миграции только добавляющие: " + ", ".join(n.rsplit("/", 1)[1] for n in additive)] if additive else [])
+            + (["ops/ уже применены на сервере: " + ", ".join(ops[:20])] if ops else [])), stage)
     return "%s после %s, миграций, зависимостей и ops/ нет (этап %s)" % (sha, prev, stage)
 
 

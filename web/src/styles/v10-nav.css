@@ -42,7 +42,7 @@
 .v10-site-link small { color: var(--v10-muted); font-size: 12px; }
 .v10-site-link.active, .v10-site-link:hover { background: var(--v10-tint); color: var(--v10-blue); }
 .v10-admin-nav { display: grid; gap: 3px; }
-.v10-admin-nav [role="group"] { display: grid; gap: 3px; }
+.v10-admin-nav [role="group"], .v10-nav-fold > div { display: grid; gap: 3px; }
 .v10-caption { padding: 18px 12px 7px; font-size: 11px; letter-spacing: .8px; font-weight: 650; color: #77859b; text-transform: uppercase; }
 .v10-admin-nav a, .v10-nav a, .v10-tools a {
   display: flex;
@@ -191,3 +191,5 @@
 }
 /* Подпись переключателя сайта без выделения, как у вспомогательного текста. */
 .v10-project-bar > a, .v10-project-bar > span:first-child { color: var(--muted); font-weight: 400; }
+.v10-nav-fold > summary { cursor: pointer; border-radius: 8px; }
+.v10-nav-fold > summary:hover { color: var(--v10-ink, var(--fg)); }

@@ -145,7 +145,7 @@ export const siteScenarios = {
     await second.getByRole("button", { name: /^Яндекс: / }).waitFor();
     await noOverflow("несколько сайтов");
     await shot("01-many");
-    await second.getByRole("button", { name: "Открыть обзор" }).click();
+    await second.getByRole("button", { name: "second.example", exact: true }).click();
     await heading(page, "second.example").waitFor();
     assert.ok(["/", "/overview"].includes(new URL(page.url()).pathname));
     await shot("02-selected");
@@ -159,15 +159,27 @@ export const siteScenarios = {
     check(await sites(page).getByRole("article").count() === 8, "видны все сайты сотрудника");
     await noOverflow("много сайтов");
     await noYo("много сайтов");
+    check((await card(page, "kofe.example").textContent()).includes("осталось 6 дн."), "конец тарифа виден заранее");
     await shot("01-desk");
+    await card(page, "stroy.example").getByRole("button", { name: "Отчет stroy.example" }).click();
+    const report = page.getByRole("region", { name: "Отчет stroy.example" });
+    const [file] = await Promise.all([page.waitForEvent("download"), report.getByRole("button", { name: "Скачать PDF" }).click()]);
+    check(/^stroy\.example \d{4}-\d\d-\d\d\.pdf$/.test(file.suggestedFilename()), `имя файла отчета: ${file.suggestedFilename()}`);
+    await report.getByRole("button", { name: "Отправить в Telegram" }).click();
+    await report.getByText("В очереди", { exact: true }).waitFor();
+    await noOverflow("отчет в списке");
+    await noYo("отчет в списке");
+    await shot("04-report");
+    await report.getByRole("button", { name: "Закрыть" }).click();
     await sites(page).getByRole("button", { name: /^Нужно действие/ }).click();
     check(await sites(page).getByRole("article").count() === 4, "отбор по действию");
     await sites(page).getByRole("searchbox", { name: "Найти сайт" }).fill("dental");
     check(await sites(page).getByRole("article").count() === 1, "поиск сайта");
     await card(page, "dental.example").getByRole("button", { name: "Запросить доступы" }).click();
     await at("/connect#access-invite");
-    // Меню открыто раньше, чем карточка ссылки загрузилась и забрала фокус: закрыться само оно не должно.
+    // Меню открыто раньше, чем загрузилась карточка ссылки: закрыться само оно не должно.
     await page.getByRole("button", { name: /Сайт: dental\.example/ }).click();
+    await page.locator(".cx-wrap > *").first().getByRole("heading", { name: "Запросить доступы у клиента" }).waitFor();
     await page.getByRole("searchbox", { name: "Найти сайт" }).fill("avto");
     check(await page.getByRole("menuitemradio").count() === 1, "поиск в переключателе");
     await noOverflow("переключатель с поиском");

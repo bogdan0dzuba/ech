@@ -39,6 +39,12 @@ function inAdmin(me: Me, section: string, label: string, to: string): SiteStep["
   return hasSection(me, section) ? { label, to, account: true } : undefined;
 }
 
+/** Тариф назначает и продлевает раздел «Финансы»: без него кнопка вела бы в карточку, где этого действия нет. */
+function tariffStep(me: Me, text: string, label: string, card: string): SiteStep {
+  return hasSection(me, "clients") && hasSection(me, "finance") ? { text, action: { label, to: card, account: true } }
+    : { text: `${text}: его ведет раздел «Финансы»` };
+}
+
 export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep {
   const staff = me.platform_role !== "client";
   const { code, reason, count, who, date } = site.next;
@@ -86,17 +92,18 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     fill_company: () => ({ text: "Не заполнены сведения о компании", action: { label: "Заполнить", to: "/brief" } }),
     fix_company: () => ({ text: "Уберите личные данные из сведений о компании", action: { label: "Исправить", to: "/brief" } }),
     approve_brief: () => ({ text: "Сведения о компании не подтверждены", action: { label: "Проверить", to: "/brief" } }),
-    no_package: () => ({
-      text: staff ? "Нет оплаченного пакета статей" : "Пакет статей не подключен, свяжитесь с менеджером",
-      action: inAdmin(me, "clients", "Открыть карточку", card),
-    }),
+    no_package: () => staff ? tariffStep(me, "Тариф не назначен", "Назначить", card) : { text: "Тариф не подключен, свяжитесь с менеджером" },
+    no_access: () => staff ? tariffStep(me, "Работы стоят: у проекта нет допуска", "Проверить тариф", card) : { text: "Работы приостановлены, свяжитесь с менеджером" },
+    approve_plan: () => ({ text: "План статей на месяц ждет согласования", action: { label: "Открыть план", to: "/strategy" } }),
     review_articles: () => ({
       text: count ? `${plural(count, "статья", "статьи", "статей")} на согласовании` : "Статьи на согласовании",
       action: { label: "Согласовать", to: "/articles" },
     }),
+    package_ended: () => staff ? tariffStep(me, "Тариф закончился", "Продлить", card) : { text: "Срок тарифа закончился, свяжитесь с менеджером" },
+    renew_package: () => tariffStep(me, (site.package?.days_left ?? 1) > 0 ? "Тариф скоро закончится" : "Тариф закончился", "Продлить", card),
     manual_ready: () => ({ text: "Статья готова, ее нужно выложить на сайт", action: { label: "Открыть статьи", to: "/articles" } }),
     queue_stopped: () => ({
-      text: staff ? (reason && QUEUE_STOP[reason]) || "Согласованная статья не выходит" : "Публикация статьи задержалась, мы разбираемся",
+      text: staff ? (reason && QUEUE_STOP[reason]) || "Согласованная статья не выходит" : "Публикация статьи задержалась, напишите нам",
       action: reason && SERVER_STOP.includes(reason) ? undefined : inAdmin(me, "clients", "Разобрать", card),
     }),
     scheduled: () => ({ text: date ? `Следующая статья выйдет ${fmtDate(date)}` : "Статья выйдет по календарю" }),
@@ -117,6 +124,22 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
   const step = Object.prototype.hasOwnProperty.call(steps, code) ? steps[code]() : { text: "Нет данных о следующем шаге" };
   // Менять подключения и согласовывать может только владелец проекта: участнику остается текст.
   return project.role === "owner" || step.action?.account ? step : { text: step.text };
+}
+
+/** Тариф строкой: название и до какого дня. `warn`: пора продлевать или уже закончился. */
+export function siteTariff(plan: SiteSummary["package"]): { title: string; until: string; warn: boolean } | null {
+  if (!plan) return null;
+  const day = fmtDate(plan.ends_on);
+  const until = plan.days_left <= 0 ? `закончился ${day}`
+    : plan.renew ? `до ${day}, осталось ${plan.days_left} дн.`
+      : Date.parse(plan.started_on) > Date.now() ? `с ${fmtDate(plan.started_on)} до ${day}` : `до ${day}`;
+  return { title: plan.title, until, warn: plan.renew };
+}
+
+/** Изменение визитов к прошлой неделе. Процент считает сервер и только при достаточной базе, иначе прошлое число. */
+export function visitsChange(v: NonNullable<SiteSummary["visits"]>): string {
+  if (v.pct !== null) return `${v.pct > 0 ? "+" : ""}${Math.round(v.pct)}%`.replace("-", "−");
+  return v.before === null ? "" : `было ${v.before}`;
 }
 
 export const SERVICES: { key: SiteService; name: string; to: string }[] = [

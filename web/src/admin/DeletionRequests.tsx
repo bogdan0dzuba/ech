@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
-import type { AdminDeletion } from "../api/types";
+import type { AdminDeletion, AdminDeletionList } from "../api/types";
 import { DELETION_STATUS } from "../screens/deletion";
-import { Badge, Banner, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { Badge, Banner, fmtDate, useAsync } from "../ui/kit";
 import { deletionAdminErrorText, HOLD_REASON, holdList } from "./deletion";
 import { ActionError } from "./Totp";
 import { BriefExportsByRef } from "./BriefExports";
@@ -22,9 +22,16 @@ export function DeletionRequests() {
   const [copiesFor, setCopiesFor] = useState<string | null>(null);
   const [reopening, setReopening] = useState<string | null>(null);
 
-  if (q.status === "loading") return <LoadingBlock rows={2} label="Загружаем заявки на удаление" />;
+  // Перечитывание после решения не сворачивает блок: прежний ответ остается на экране.
+  const [last, setLast] = useState<AdminDeletionList | null>(null);
+  useEffect(() => {
+    if (q.status === "ready") setLast(q.data);
+  }, [q]);
+
   if (q.status === "error") return <Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)}</Banner>;
-  const { counts, items, response_working_days, can_decide: canDecide } = q.data;
+  const data = q.status === "ready" ? q.data : last;
+  if (!data?.items.length) return null;
+  const { counts, items, response_working_days, can_decide: canDecide } = data;
   const open = items.filter((d) => d.status === "new" || d.status === "approved");
 
   async function decide(d: AdminDeletion, kind: "approve" | "decline") {
@@ -57,19 +64,18 @@ export function DeletionRequests() {
   }
 
   return (
-    <section className="card stack" aria-labelledby="delreq-h">
-      <div className="panel-title">
-        <h2 id="delreq-h">Заявки на удаление данных</h2>
+    <details className="card cl-fold">
+      <summary>
+        <h2>Заявки на удаление данных</h2>
         <Badge tone={counts.new ? "warn" : undefined}>Новых: {counts.new}</Badge>
-      </div>
+        {items.some((d) => d.overdue) && <Badge tone="crit">Есть просроченные</Badge>}
+      </summary>
+      <div className="stack">
       <p className="small muted">
         Клиент просит удалить аккаунт и данные (152-ФЗ). Ответить нужно за {response_working_days} рабочих дней, праздники в счете не учтены. Пока заявка действует, у клиента останавливаются процессы (ниже: что стоит и что еще работает); кнопка «Снять паузу» эту остановку не снимает. Одобрение только отмечает заявку: данные не удаляются, удаление выполняется отдельным шагом по разрешению владельца.
         {!canDecide && " Решение принимает суперадмин."}
       </p>
       <ActionError error={error} onReauthDone={() => setError(null)} />
-      {items.length === 0 ? (
-        <p className="small muted">Заявок нет.</p>
-      ) : (
         <div className="table-wrap cards-sm">
           <table className="t t-cards">
             <thead>
@@ -173,9 +179,9 @@ export function DeletionRequests() {
             </tbody>
           </table>
         </div>
-      )}
       {copiesFor && <BriefExportsByRef key={copiesFor} clientRef={copiesFor} onChange={() => setVersion((x) => x + 1)} />}
       {open.length > 0 && <p className="xs faint">Действующих заявок: {open.length}.</p>}
-    </section>
+      </div>
+    </details>
   );
 }

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -64,6 +64,15 @@ describe("пункт «Ключи ИИ» в меню", () => {
     // технические экраны клиенту в меню не показываются (решение 134): группа «Работа по сайту» только у команды
     expect(screen.queryByRole("group", { name: /Работа по сайту/ })).toBeNull();
     expect(screen.queryByRole("link", { name: "Здоровье сайта" })).toBeNull();
+  });
+
+  it("«Система» свернута, но раскрыта на своих экранах (Issue #1316)", async () => {
+    const fold = () => document.querySelector<HTMLDetailsElement>("details.v10-nav-fold")!;
+    await show("admin");
+    expect(fold().open).toBe(false);
+    cleanup();
+    await show("admin", undefined, undefined, "/admin/telegram-bot");
+    expect(fold().open).toBe(true);
   });
 
   for (const role of ["admin", "super_admin"] as const) {

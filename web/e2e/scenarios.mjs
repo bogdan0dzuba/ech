@@ -49,13 +49,14 @@ const googleRowLayout = async (page, check, label) => {
   }
   if (orig) await page.setViewportSize(orig);
 };
-/** Меню админа на узком экране открывается в диалоге. */
+/** Меню админа: на узком экране открывается в диалоге, свернутая группа «Система» раскрывается. */
 const adminNav = async (page) => {
-  if (await page.locator(".v10-burger").isVisible()) {
-    await page.getByRole("button", { name: "Открыть меню" }).click();
-    return page.getByRole("dialog", { name: "Меню кабинета" }).getByRole("navigation", { name: "Управление" });
-  }
-  return page.getByRole("navigation", { name: "Управление" });
+  const burger = await page.locator(".v10-burger").isVisible();
+  if (burger) await page.getByRole("button", { name: "Открыть меню" }).click();
+  const nav = (burger ? page.getByRole("dialog", { name: "Меню кабинета" }) : page).getByRole("navigation", { name: "Управление" });
+  const system = nav.locator("details:not([open]) > summary");
+  if (await system.count()) await system.click();
+  return nav;
 };
 const clientNav = (page) => page.getByRole("navigation", { name: "Разделы кабинета" });
 const accountShows = async (page, text) => {
@@ -1270,7 +1271,8 @@ export const scenarios = {
       await afterResize(page);
       for (const path of ["/admin/clients", "/admin/clients/c2"]) {
         await go(path);
-        await page.getByText("ВентПром (демо)").first().waitFor();
+        // имя есть и в свернутых заявках на удаление над списком: ждем строку списка или заголовок карточки
+        await page.getByRole(path.endsWith("c2") ? "heading" : "link", { name: "ВентПром (демо)" }).first().waitFor();
         const r = await page.evaluate(() => {
           const bad = [];
           const over = document.documentElement.scrollWidth - window.innerWidth;

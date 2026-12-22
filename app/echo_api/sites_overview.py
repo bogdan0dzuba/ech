@@ -2,9 +2,10 @@
 
 Только чтение и только членства человека. Своих правил здесь нет: состояния источников и публикации берутся из
 `client_stage` и `publish_connection`, счетчики статей из `client_progress`, готовность брифа из `brief`, причина
-остановки из `service_hold`, очередь публикатора из `client_progress.queue_state`. Модуль выбирает из них одно
-следующее действие и группу сайта. Списки читаются пакетно: число запросов не растет с числом сайтов, кроме брифа с
-нехваткой данных, статей на согласовании и очереди сайта, где больше ничего не мешает.
+остановки из `service_hold`, очередь публикатора из `client_progress.queue_state`, визиты из собранного недельного
+отчета. Модуль выбирает из них одно следующее действие и группу сайта. Списки читаются пакетно, по каждому сайту
+отдельно читаются только заполненный бриф, статьи на согласовании, допуск к работе, а также очередь и план месяца
+сайта, где больше ничего не мешает.
 
 Группы (`GROUPS`): act (нужно действие того, кто ведет сайт), wait (ждем клиента или его помощника), run (дальше все
 делает Echo AI), stopped (работа по сайту остановлена). Необязательное (Google, соцсети) группу не меняет: его видно
@@ -13,16 +14,26 @@
 Состояние сервиса (`services`): on (работает), wait (ждем: первых данных, подтверждения, нас), act (нужно действие),
 off (не подключено), unknown (прочитать не удалось: это «нет данных», а не «не подключено»).
 
-Чисел здесь нет, у Google только состояние (решение 110): ответ одинаков для любой роли в проекте."""
+Числа только из частей отчета без данных Google, у Google одно состояние (решение 110): ответ одинаков для любой
+роли в проекте."""
 
-from datetime import datetime
+from datetime import date, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from echo_api import access_invites as invites
 from echo_api import brief as brief_mod
-from echo_api import client_overview, client_progress, projects, service_hold, service_package
+from echo_api import (
+    client_overview,
+    client_progress,
+    projects,
+    service_hold,
+    service_package,
+    strategy_service,
+    weekly_report,
+    work_access,
+)
 from echo_api import client_stage as stage_mod
 from echo_api import publish_connection as pc
 from echo_api.models import (
@@ -32,6 +43,7 @@ from echo_api.models import (
     Site,
     TgChannel,
     VkChannelAccess,
+    WeeklyReportPart,
     access_invite,
     access_invite_provider,
     now,
@@ -40,7 +52,8 @@ from echo_api.models import (
 GROUPS = ("act", "wait", "run", "stopped")
 _ASK_ACCESS = ("connect_yandex", "reconnect_metrika", "reconnect_webmaster")  # доступ дает хозяин аккаунта
 _SYSTEM = ("wait_first_data", "visits_delayed", "data_stale", "tech_error_metrika", "tech_error_webmaster")
-_ENDED = {"ends_on": ""}  # пакета нет: как закончившийся
+_PLAN_AFTER = ("ok", "preparing", "nothing_approved", "scheduled", "queued")
+RENEW_DAYS = 14  # за столько дней до конца тарифа (но не больше трети срока) пора договариваться о продлении
 _LINK_OPEN = ("pending", "waiting")  # клиент по ссылке еще не ответил
 
 
@@ -105,23 +118,68 @@ def _brief(db: Session, cid, row: Brief | None) -> str | None:
     return None if state["approved"] else "approve_brief"
 
 
+def _renew(plan: dict | None) -> bool:
+    """Тариф заканчивается или закончился. У месячного тарифа это последние 10 дней, у пробной недели два."""
+    if plan is None:
+        return False
+    first, last = (date.fromisoformat(plan[k]) for k in ("started_on", "ends_on"))
+    return plan["days_left"] <= min(RENEW_DAYS, ((last - first).days + 1) // 3)
+
+
+def _package(db: Session, cid, plan: dict | None, own_limit: bool) -> str:
+    """ok, no_package, package_ended или no_access: допуск к платной работе включен и его нет. Причину допуска (оплата,
+    сроки) сводка не называет: ее читает и тот, у кого нет раздела «Финансы» (решение 1257)."""
+    if not own_limit and plan is None:
+        return "no_package"
+    if not own_limit and plan["ends_on"] < service_package.today().isoformat():
+        return "package_ended"
+    if work_access.enforcing() and work_access.project_state(db, cid) not in ("enabled", "finishing", "scheduled"):
+        return "no_access"
+    return "ok"
+
+
+def _visits(db: Session, ids: list) -> dict:
+    """{client_id: визиты без роботов за последнюю собранную неделю}. Неделя старше прошлой собранной не показывается:
+    это уже не «как дела сейчас». Нет числа: сайта нет в ответе, нуль здесь только настоящий."""
+    last = weekly_report.last_complete_week(service_package.today())
+    w = WeeklyReportPart
+    out = {}
+    for cid, week, body in db.execute(
+            sa.select(w.client_id, w.week_start, w.body)
+            .where(w.client_id.in_(ids), w.part == "summary_yandex", w.google.is_(False),
+                   w.week_start.between(last - timedelta(days=7), last))
+            .order_by(w.week_start)):  # не больше двух недель на сайт: свежая ложится поверх прошлой
+        out.pop(cid, None)
+        for source in (body or {}).get("sources") or []:
+            item = ((source.get("changes") or {}).get("visits_no_robots") or {}) if source.get("key") == "goals" else {}
+            if item.get("now") is not None:
+                out[cid] = {"week_start": week.isoformat(), "count": item["now"], "before": item.get("before"),
+                            "pct": item.get("pct")}
+    return out
+
+
 def _queue(db: Session, client, publish: str | None, publisher: str, ours: str) -> tuple[str, dict] | None:
     """Согласованная статья, которая сама не выйдет, это не «все работает»: причина та же, что в карточке клиента.
-    None: готовых к выходу статей нет. Остановку сразу у всех сайтов снимает команда на сервере, поэтому «Нужно
-    действие» она не ставит ни одному."""
+    None: готовых к выходу статей нет. Статья, которой нужен человек, важнее идущих рядом сама. Остановку сразу у всех
+    сайтов снимает команда на сервере, поэтому «Нужно действие» она не ставит ни одному."""
     state, when = client_progress.queue_state(db, client, now())
     if not state:
         return None
+    hand = client_progress.hand_queue(db, client, now())
 
     def stopped(group, reason):
         return group, {"code": "queue_stopped", "who": "team", "reason": reason}
 
     by_hand = publish == "manual"  # статьи ставит человек: таймер публикатора на них не влияет
+    if hand == "manual" or (by_hand and state in ("go", "auto_blocked", "limit_zero")):
+        return "act", {"code": "manual_ready", "who": "me"}
+    if client_progress.unqueued(db, client):
+        return stopped(ours, "no_publication")
+    if state == "manual":  # ручная, но сервер ее пока не выдаст: важна причина
+        state = hand
     if state in ("date", "starts") and (by_hand or publisher == "on"):
         day = when.astimezone(service_package.MSK).date() if isinstance(when, datetime) else when
         return "run", {"code": "scheduled" if state == "date" else "starts", "who": "none", "date": day.isoformat()}
-    if state == "manual" or (by_hand and state != "no_publication"):
-        return "act", {"code": "manual_ready", "who": "me"}
     if publisher == "hold" or state == "restore_hold":
         return stopped("run", "restore_hold")
     if state in client_progress.QUEUE_STOP:
@@ -133,8 +191,8 @@ def _queue(db: Session, client, publish: str | None, publisher: str, ours: str) 
 
 def _next(facts: dict, staff: bool) -> tuple[str, dict]:
     """(группа, следующее действие). Порядок: остановка, адрес сайта, сбой публикации, доступы и данные, пауза,
-    публикация на сайте, компания, пакет, статьи. Сбой публикации и пакет решает сотрудник: у него это «Нужно
-    действие», у клиента ожидание нас."""
+    публикация на сайте, компания, согласование, пакет, статьи. Сбой публикации и пакет решает сотрудник: у него это
+    «Нужно действие», у клиента ожидание нас."""
     ours = "act" if staff else "run"
 
     def step(group, code, who, **extra):
@@ -164,10 +222,10 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("act", "publish_" + publish, "me")
     if facts["brief"]:
         return step("act", facts["brief"], "me")
-    if facts["no_package"]:
-        return step(ours, "no_package", "team")
-    if articles["in_review"]:
+    if articles["in_review"]:  # раньше пакета: остаток закончившегося пакета выходит без доплаты
         return step("act", "review_articles", "me", count=articles["in_review"])
+    if facts["package"] != "ok":
+        return step(ours, facts["package"], "team")
     if publish == "developer_pending":
         return step("wait", "wait_helper", "client")
     if code == "check_counter":
@@ -204,10 +262,10 @@ def build(db: Session, user: AppUser) -> list[dict]:
     ids = list(clients)
     if not ids:
         return []
-    staff, today = user.platform_role != "client", service_package.today().isoformat()
+    staff = user.platform_role != "client"
     infos = stage_mod.stages(db, ids, pc.states)
     counts = client_progress.article_counts(db, ids)
-    packages = client_overview.plans(db, ids)
+    packages, visits = client_overview.plans(db, ids), _visits(db, ids)
     sites = {s.client_id: s for s in db.scalars(sa.select(Site).where(Site.client_id.in_(ids)))}
     briefs = {b.client_id: b for b in db.scalars(sa.select(Brief).where(Brief.client_id.in_(ids)))}
     publisher = pc.publisher_state(db)
@@ -218,19 +276,26 @@ def build(db: Session, user: AppUser) -> list[dict]:
     out = []
     for cid in ids:
         client, info, count = clients[cid], infos[cid], counts[cid]
-        sources, publish = info["sources"], info["publish"]
+        sources, publish, plan = info["sources"], info["publish"], packages.get(cid)
+        own_limit = client.strategy_month_override is not None  # объем задан вручную: статьи пишутся и без пакета
         group, step = _next({
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
             "analytics": stage_mod.next_action(info["stage"], sources), "publish": publish,
             "paused": _paused(client, user.id), "merge": count["pubs"]["awaiting"] > count["page_wait"],
             "brief": _brief(db, cid, briefs.get(cid)),
-            "no_package": client.strategy_month_override is None and packages.get(cid, _ENDED)["ends_on"] < today,
+            "package": _package(db, cid, plan, own_limit),
         }, staff)
         if step["code"] == "ok" or step["code"] in _SYSTEM:
             queue = _queue(db, client, publish, publisher, "act" if staff else "run")
             # ожидание данных важнее обещания «выйдет такого-то числа», но не важнее остановленной публикации
             if queue and (step["code"] == "ok" or queue[1]["code"] in ("manual_ready", "queue_stopped")):
                 group, step = queue
+        # план месяца согласует система; если владелец взял это на себя, без него следующие статьи не напишут
+        if step["code"] in _PLAN_AFTER and strategy_service.awaits_approval(db, cid):
+            group, step = "act", {"code": "approve_plan", "who": "me"}
+        renew = not own_limit and _renew(plan)
+        if staff and renew and group in ("wait", "run"):
+            group, step = "act", {"code": "renew_package", "who": "team"}
         out.append({
             "id": str(cid), "group": group, "next": step,
             "services": {
@@ -241,6 +306,9 @@ def build(db: Session, user: AppUser) -> list[dict]:
                 "vk": _CHANNEL.get(channels[VkChannelAccess].get(cid), "off"),
             },
             "articles": {"published": count["pubs"]["published"], "in_review": count["articles"]["in_review"]},
+            "package": plan and {k: plan[k] for k in ("title", "kind", "started_on", "ends_on", "days_left")} | {
+                "renew": renew},
+            "visits": visits.get(cid),
         })
     return out
 

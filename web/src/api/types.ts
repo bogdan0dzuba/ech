@@ -202,13 +202,36 @@ export interface ProjectList {
 export type SiteServiceState = "on" | "wait" | "act" | "off" | "unknown";
 export type SiteService = "yandex" | "google" | "site" | "telegram" | "vk";
 export type SiteGroup = "act" | "wait" | "run" | "stopped";
-/** GET /api/projects/overview: что подключено на сайте, что мешает и что делать дальше (Issue #1316). Чисел сервисов нет. */
+/** GET /api/projects/overview: что подключено на сайте, что мешает и что делать дальше (Issue #1316). Чисел Google нет (решение 110). */
 export interface SiteSummary {
   id: string;
   group: SiteGroup;
   next: { code: string; who: string; reason: string | null; count: number | null; date: string | null };
+  /** Тариф без цены. renew: пора договариваться о продлении, считает сервер. null: тариф не назначен. */
+  package: { title: string; kind: PackageKind; started_on: string; ends_on: string; days_left: number; renew: boolean } | null;
+  /** Визиты без роботов за последнюю собранную неделю. null: нет данных, а не ноль. */
+  visits: { week_start: string; count: number; before: number | null; pct: number | null } | null;
   services: Record<SiteService, SiteServiceState>;
   articles: { published: number; in_review: number };
+}
+export interface SiteReportChat {
+  id: string;
+  type: NotifyChat["chat_type"];
+  title: string | null;
+  /** Недельный отчет уже приходит в этот чат сам. */
+  weekly: boolean;
+  state: "active" | "paused" | "blocked" | "stopped";
+  /** Отправка отчета этой недели: pending, sending, sent, unknown; cancelled, failed, skipped можно повторить. null: не отправляли. */
+  sent: string | null;
+}
+/** GET /api/projects/{id}/weekly-report: последняя неделя с числами. Нет недели: week_start null и причина в waiting. */
+export interface SiteReport {
+  week_start: string | null;
+  week_end: string | null;
+  lines: string[];
+  waiting: string | null;
+  bot: boolean;
+  chats: SiteReportChat[];
 }
 export interface ProjectInput {
   name: string;
@@ -3815,6 +3838,12 @@ export interface Api {
   listProjects(): Promise<ProjectList>;
   /** Сводка по сайтам, где человек состоит. Общего сайта команды без членства в ней нет. */
   sitesOverview(): Promise<SiteSummary[]>;
+  /** Недельный отчет любого своего сайта, вкладка на него не переключается. */
+  siteReport(id: string): Promise<SiteReport>;
+  /** week: понедельник недели на экране. Собралась новая: 409 report_changed. */
+  siteReportPdf(id: string, week: string): Promise<Blob>;
+  /** Отправить отчет в чат этого сайта. now: false, если отправка ждет утра по Москве. */
+  sendSiteReport(id: string, chatId: string, week: string): Promise<{ now: boolean }>;
   teamOverview(id: string): Promise<TeamSite>;
   teamArticle(id: string, articleId: string): Promise<TeamArticleSummary & { text: string }>;
   teamSetting(): Promise<{ project_id: string | null }>;

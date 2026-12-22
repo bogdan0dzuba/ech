@@ -1,0 +1,159 @@
+"""Недельный отчет по сайту из списка «Мои сайты» (Issue #1316, docs/WEEKLY-REPORT.md, раздел 7.4): посмотреть, скачать
+PDF, отправить в Telegram, не заходя в кабинет сайта.
+
+Своих чисел здесь нет: текст собирает `notify.report.render` из сохраненных частей недели, поэтому список, PDF и
+сообщение в Telegram говорят одно и то же. Чисел Google нет ни в одном из них (решение 722, п. 5).
+
+Отправка по нажатию кладет строку в ту же очередь `notify_report_message`: одно сообщение на чат и неделю, окно
+10:00-20:00 по Москве, сбой и отписку разбирает тот же отправитель. Вид `weekly_report` это согласие чата; отправка
+его включает, и дальше отчет приходит в этот чат сам. Чат на паузе, остановленный и заблокированный не пишется."""
+import hashlib
+import io
+import uuid
+from datetime import date, datetime, timedelta
+
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from echo_api import audit_pdf, service_hold, weekly_report
+from echo_api.models import AppUser, NotifyChat, NotifyReportMessage, WeeklyReportPart
+from echo_api.notify import bot as bot_mod
+from echo_api.notify import report as notify_report
+from echo_api.notify.digest import FOOTER
+from echo_api.publishing.content import audit
+
+_AGAIN = ("cancelled", "failed", "skipped")  # точно не дошло: по нажатию можно поставить снова
+
+
+class SendError(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def latest(db: Session, client_id) -> tuple[date, str] | None:
+    """(понедельник, текст отчета) последней недели с числами; старше прошлой собранной недели не предлагаем."""
+    last = weekly_report.last_complete_week(weekly_report._today())
+    weeks: dict = {}
+    for row in db.scalars(select(WeeklyReportPart).where(
+            WeeklyReportPart.client_id == client_id,
+            WeeklyReportPart.week_start.between(last - timedelta(days=7), last))):
+        weeks.setdefault(row.week_start, {})[row.part] = row
+    for week in sorted(weeks, reverse=True):
+        parts = {name: {"status": r.status, "body": r.body} for name, r in weeks[week].items()}
+        head = weeks[week].get("header")
+        text = notify_report.render(parts, week, head.data_as_of if head else None)
+        if text is not None:
+            return week, text
+    return None
+
+
+def _lines(text: str) -> list[str]:
+    return [line for line in text.split("\n") if line != FOOTER]
+
+
+def view(db: Session, client_id, owner: bool) -> dict:
+    """Отчет строками и чаты сайта с состоянием отправки. Чаты видит только владелец проекта, как в «Уведомлениях»."""
+    found = latest(db, client_id)
+    out = {"week_start": None, "week_end": None, "lines": [], "waiting": None, "bot": False, "chats": []}
+    if found is None:
+        out["waiting"] = weekly_report.status_of(db, client_id)["report"]
+    else:
+        out |= {"week_start": found[0].isoformat(), "week_end": (found[0] + timedelta(days=6)).isoformat(),
+                "lines": _lines(found[1])}
+    if not owner:
+        return out
+    out["bot"] = bot_mod.bot_username(db) is not None
+    sent = {}
+    if found is not None:
+        sent = dict(db.execute(select(NotifyReportMessage.chat_id, NotifyReportMessage.status).where(
+            NotifyReportMessage.client_id == client_id, NotifyReportMessage.week_start == found[0])).all())
+    for chat in db.scalars(select(NotifyChat).where(NotifyChat.client_id == client_id, NotifyChat.status != "unlinked")
+                           .order_by(NotifyChat.linked_at, NotifyChat.id)):
+        out["chats"].append({
+            "id": str(chat.id), "type": chat.chat_type, "title": chat.title,
+            "weekly": notify_report.KIND in (chat.kinds or []),
+            "state": "paused" if chat.status == "active" and chat.paused_at is not None else chat.status,
+            "sent": sent.get(chat.id)})
+    return out
+
+
+def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, seen: date, moment: datetime) -> dict:
+    """Поставить отчет в очередь этого чата. Уже отправленный или стоящий в очереди второй раз не уходит. `seen`:
+    неделя, которую человек видел на экране; если собралась новая, сначала показать ее."""
+    # Блокировка чата держит и второе нажатие, и сборку недели: вставка строки со ссылкой на чат ждет ее конца.
+    chat = db.scalar(select(NotifyChat).where(NotifyChat.id == chat_id, NotifyChat.client_id == client_id,
+                                              NotifyChat.status != "unlinked").with_for_update())
+    if chat is None:
+        raise SendError("not_found")
+    if bot_mod.bot_username(db) is None:
+        raise SendError("bot_not_configured")
+    if chat.status != "active":
+        raise SendError("chat_stopped")
+    if chat.paused_at is not None:
+        raise SendError("chat_paused")
+    if service_hold.is_held(db, client_id, service_hold.FULL, moment):  # отправитель такую строку отменит
+        raise SendError("service_hold")
+    found = latest(db, client_id)
+    if found is None:
+        raise SendError("no_report")
+    week, text = found
+    if week != seen:
+        raise SendError("report_changed")
+    first = notify_report.first_send(moment)
+    fresh = {"text": text, "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(), "status": "pending",
+             "attempts": 0, "not_before": first, "expires_at": first + notify_report.EXPIRES_AFTER, "error": None,
+             "send_started_at": None, "tg_message_id": None}
+    row = db.scalar(select(NotifyReportMessage).where(
+        NotifyReportMessage.chat_id == chat.id, NotifyReportMessage.week_start == week).with_for_update())
+    if row is None:
+        db.add(NotifyReportMessage(client_id=client_id, chat_id=chat.id, week_start=week, created_at=moment, **fresh))
+    elif row.status in _AGAIN:
+        for key, value in fresh.items():
+            setattr(row, key, value)
+    else:
+        raise SendError("already_sent" if row.status in ("sent", "unknown") else "already_queued")
+    enabled = notify_report.KIND not in (chat.kinds or [])
+    if enabled:
+        chat.kinds = [*(chat.kinds or []), notify_report.KIND]
+    if chat.consent_at is None:
+        chat.consent_at, chat.consent_by = moment, user.id
+    audit(db, client_id, "notify.report_send", role="client", user_id=user.id, object_id=chat.id, now=moment,
+          week=week.isoformat(), enabled=enabled)
+    db.commit()
+    return {"send_after": first.isoformat(), "now": first == moment}
+
+
+def pdf(text: str, week: date) -> bytes:
+    """Страница A4 с теми же строками. Подпись до двоеточия мелко, число крупно."""
+    audit_pdf._fonts()
+    grey = colors.HexColor("#555555")
+    h1 = ParagraphStyle("h1", fontName="Echo-Bold", fontSize=18, leading=24, spaceAfter=4)
+    note = ParagraphStyle("note", fontName="Echo", fontSize=9, leading=13, textColor=grey)
+    label = ParagraphStyle("label", fontName="Echo", fontSize=10, leading=14, textColor=grey, spaceBefore=10)
+    value = ParagraphStyle("value", fontName="Echo-Bold", fontSize=13, leading=18)
+    lines = _lines(text)
+    end = week + timedelta(days=6)
+    site = next((x.split(": ", 1)[1] for x in lines if x.startswith("Сайт: ")), "")
+    story = [Paragraph("Отчет за неделю", h1),
+             Paragraph(audit_pdf._t("%s, %s - %s" % (site, week.strftime("%d.%m.%Y"), end.strftime("%d.%m.%Y"))
+                                    if site else "%s - %s" % (week.strftime("%d.%m.%Y"), end.strftime("%d.%m.%Y"))),
+                       note), Spacer(1, 4 * mm)]
+    for line in lines[1:]:
+        if line.startswith(("Сайт: ", "Google: ")):
+            continue
+        head, sep, rest = line.partition(": ")
+        if sep:
+            story += [Paragraph(audit_pdf._t(head), label), Paragraph(audit_pdf._t(rest[:1].upper() + rest[1:]), value)]
+        else:
+            story += [Spacer(1, 2 * mm), Paragraph(audit_pdf._t(line), note)]
+    story += [Paragraph("Данные Google в этот файл не входят.", note)]
+    out = io.BytesIO()
+    SimpleDocTemplate(out, pagesize=A4, leftMargin=20 * mm, rightMargin=20 * mm, topMargin=18 * mm,
+                      bottomMargin=18 * mm, title="Отчет за неделю %s" % site, author="Echo AI").build(story)
+    return out.getvalue()

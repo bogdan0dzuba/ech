@@ -477,6 +477,52 @@ describe("экран «Подключения»", () => {
   });
 });
 
+describe("«Подключения» глазами сотрудника (Issue #1316)", () => {
+  const staff: Me = { ...baseMe, platform_role: "admin", site };
+  const order = () => [...document.querySelectorAll(".cx-wrap > *")].map((el) => (el.matches("details") ? el.querySelector("b") : el.querySelector("h2, h3"))?.textContent);
+  const days = { getMetricPeriods: vi.fn(async (source: string) => ({ source, days: [{ day: "2026-12-01", state: "ok", values: null }] })) };
+
+  it("пока Яндекс не подключен, первой стоит ссылка клиенту, а «Данные по дням» свернуты внизу", async () => {
+    await show({ ...staff, connections: [] }, "/connect", days);
+    expect(order()[0]).toBe("Запросить доступы у клиента");
+    expect(order().at(-1)).toBe("Данные по дням");
+    // синяя кнопка подключила бы сотруднику его собственный Яндекс
+    const own = within(card("yandex")).getByRole("button", { name: /Подключить/ });
+    expect(own.classList.contains("primary")).toBe(false);
+    const folded = screen.getByText("Данные по дням").closest("details")!;
+    expect(folded.open).toBe(false);
+    expect(within(folded).getByText("Яндекс Метрика: 1 из 1, Яндекс Вебмастер: 1 из 1")).toBeTruthy();
+  });
+
+  it("клиент подтвердил доступ, пока экран открыт: карточка со ссылкой остается на месте", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let current: Me = { ...staff, connections: [] };
+      let yandex = "pending";
+      await show(current, "/connect", {
+        me: vi.fn(async () => current),
+        getAccessLink: vi.fn(async () => ({ active: true, domain: "ventprom.example", yandex, google: "pending", expires_at: "2030-01-01T00:00:00Z" })),
+      });
+      current = { ...current, connections: [ya] };
+      yandex = "connected";
+      await act(async () => { await vi.advanceTimersByTimeAsync(16000); });
+      await waitFor(() => expect(within(card("yandex")).getByText("Подключено")).toBeTruthy());
+      expect(order()[0]).toBe("Запросить доступы у клиента");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("с подключенным Яндексом первым стоит список; у клиента порядок прежний", async () => {
+    await show(staff, "/connect", days);
+    expect(order()[0]).toMatch(/^Подключено/);
+    document.body.innerHTML = "";
+    await show({ ...staff, platform_role: "client", connections: [] }, "/connect", days);
+    expect(order()[0]).toMatch(/Подключ/);
+    expect(document.querySelector("details.cx-days")).toBeNull();
+  });
+});
+
 describe("шаг «Вебмастер» при неподтвержденных правах (Issue #454)", () => {
   beforeEach(() => window.localStorage.clear());
   const wm = { ...site, metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" };

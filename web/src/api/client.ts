@@ -307,6 +307,8 @@ import {
   type PageEditPage,
   type PageEditState,
   type PageEditStatus,
+  type PageLinkOptions,
+  type PageLinkPlace,
   type PageWatch,
 } from "./types";
 import { emitLeftUnsaved, emitProjectChanged, emitProjectLost, emitUnauthorized } from "./events";
@@ -2475,6 +2477,8 @@ export function normalizePageWatch(raw: unknown): PageWatch {
 const PAGE_EDIT_STATUSES: PageEditStatus[] = ["proposed", "opening", "open", "merged", "verified", "diverged", "closed", "failed", "stale", "rejected", "expired", "rolled_back", "replaced"];
 const githubUrl = (v: unknown): string | null => (typeof v === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(v) ? v : null);
 
+const linkText = (r: Record<string, unknown>) => ({ mode: r.mode === "line" ? ("line" as const) : ("wrap" as const), text: str(r.text), before: str(r.before), after: str(r.after) });
+
 /** Правка вышедших страниц (Issue #1359). Правка с неизвестным состоянием пропускается: показать ее честно нельзя. */
 export function normalizePageEdit(raw: unknown): PageEditState {
   const r = asObj(raw);
@@ -2486,10 +2490,21 @@ export function normalizePageEdit(raw: unknown): PageEditState {
     edits: recs(r.edits).filter((e) => httpUrl(e.url) && typeof e.id === "string" && PAGE_EDIT_STATUSES.includes(e.status as PageEditStatus)).map((e): PageEditItem => ({
       id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),
       before_title: str(e.before_title), after_title: str(e.after_title), before_description: strOrNull(e.before_description), after_description: strOrNull(e.after_description),
+      link: isRec(e.link) && httpUrl(e.link.url) ? { url: str(e.link.url), title: str(e.link.title), ...linkText(e.link) } : null,
       preview_sha: str(e.preview_sha), pr_url: githubUrl(e.pr_url), created_at: strOrNull(e.created_at), expires_at: strOrNull(e.expires_at), approved_at: strOrNull(e.approved_at),
       merged_at: strOrNull(e.merged_at), verified_at: strOrNull(e.verified_at), checked_at: strOrNull(e.checked_at),
       can_approve: e.can_approve === true, can_reject: e.can_reject === true, can_check: e.can_check === true, can_rollback: e.can_rollback === true,
     })),
+  };
+}
+
+export function normalizePageLinks(raw: unknown): PageLinkOptions {
+  const r = asObj(raw);
+  if (!httpUrl(r.url) || !Array.isArray(r.sources)) throw new ApiRequestError("bad_response", 502);
+  const places = (v: unknown): PageLinkPlace[] => recs(v).filter((p) => (p.mode === "wrap" || p.mode === "line") && Number.isInteger(p.at)).map((p) => ({ at: p.at as number, ...linkText(p) }));
+  return {
+    url: str(r.url), title: str(r.title),
+    sources: recs(r.sources).filter((s) => httpUrl(s.url) && typeof s.file_sha === "string").map((s) => ({ url: str(s.url), title: str(s.title), file_sha: str(s.file_sha), places: places(s.places) })).filter((s) => s.places.length > 0),
   };
 }
 
@@ -3935,6 +3950,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setPageEditPermission: async (enabled, version) => normalizePageEdit(await must<unknown>("PUT", "/api/site/page-edit/permission", { enabled, version: version ?? null })),
     readPageForEdit: async (url) => normalizePageEditPage(await must<unknown>("POST", "/api/site/page-edit/read", { url })),
     proposePageEdit: async (input) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/proposals", input)),
+    findPageLinks: async (url, source) => normalizePageLinks(await must<unknown>("POST", "/api/site/page-edit/links", { url, source })),
+    proposePageLink: async (input) => normalizePageEdit(await must<unknown>("POST", "/api/site/page-edit/links/proposals", input)),
     approvePageEdit: async (id, previewSha) => normalizePageEdit(await must<unknown>("POST", `/api/site/page-edit/${encodeURIComponent(id)}/approve`, { preview_sha: previewSha })),
     actPageEdit: async (id, kind) => normalizePageEdit(await must<unknown>("POST", `/api/site/page-edit/${encodeURIComponent(id)}/${kind}`)),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),

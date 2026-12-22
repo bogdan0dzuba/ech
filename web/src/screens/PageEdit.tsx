@@ -7,13 +7,14 @@ import { errorText } from "../errors";
 import { PAGE_EDIT_LABEL, PAGE_EDIT_STATUS, PAGE_EDIT_TERMS, PAGE_EDIT_VERSION, pageEditBlocked, pageEditBusy, pageEditError, pageEditReason } from "../pageEdit";
 import { isOwner } from "../roles";
 import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
+import { LinkForm, LinkPreview } from "./PageLink";
 
 const POLL_MS = 5000;
 const POLL_MAX = 36; // три минуты: дальше состояние покажет кнопка «Проверить» или новый заход
 const FIRST = 5;
 
-/** Страница, которую просят открыть в форме (кнопка в очереди «Переписать заголовок»). n растет с каждым нажатием. */
-export type EditRequest = { url: string; n: number };
+/** Страница, которую просят открыть в форме (кнопки очереди «Переписать заголовок» и «Поставить ссылки»). n растет с каждым нажатием. */
+export type EditRequest = { url: string; what: "title" | "link"; n: number };
 type Act = "approve" | "reject" | "rollback" | "check";
 
 function Change({ label, before, after }: { label: string; before: string | null; after: string | null }) {
@@ -35,7 +36,8 @@ function EditCard({ item, owner, enabled, busy, act }: { item: PageEditItem; own
         <a href={item.url} target="_blank" rel="noopener noreferrer" style={{ overflowWrap: "anywhere" }}>{item.url}</a>
         <Badge tone={status.tone}>{status.label}</Badge>
       </div>
-      {item.kind === "rollback" && <p className="small muted">Возврат прежнего текста</p>}
+      {item.kind === "rollback" && <p className="small muted">{item.link ? "Убираем ссылку" : "Возврат прежнего текста"}</p>}
+      {item.link && <LinkPreview link={item.link} />}
       <Change label="Заголовок" before={item.before_title} after={item.after_title} />
       <Change label="Описание" before={item.before_description} after={item.after_description} />
       {reason && <p className="small" data-role="reason">{reason}</p>}
@@ -44,7 +46,7 @@ function EditCard({ item, owner, enabled, busy, act }: { item: PageEditItem; own
         {owner && item.can_approve && enabled && <button type="button" className="btn primary" disabled={busy} onClick={() => act("approve", item)}>Согласовать и внести на сайт</button>}
         {owner && item.can_reject && <button type="button" className="btn" disabled={busy} onClick={() => act("reject", item)}>Отклонить</button>}
         {owner && item.can_check && <button type="button" className="btn sm" disabled={busy} onClick={() => act("check", item)}>Проверить</button>}
-        {owner && item.can_rollback && <button type="button" className="btn sm" disabled={busy} onClick={() => act("rollback", item)}>Вернуть прежний текст</button>}
+        {owner && item.can_rollback && <button type="button" className="btn sm" disabled={busy} onClick={() => act("rollback", item)}>{item.link ? "Убрать ссылку" : "Вернуть прежний текст"}</button>}
         {item.pr_url && <a className="small" href={item.pr_url} target="_blank" rel="noopener noreferrer">Запрос на GitHub</a>}
       </div>
     </li>
@@ -70,7 +72,7 @@ function Form({ state, request, onDone }: { state: PageEditState; request: EditR
   }, [api]);
 
   useEffect(() => {
-    if (!request) return;
+    if (request?.what !== "title") return;
     setUrl(request.url);
     box.current?.scrollIntoView?.({ block: "center" });
     void open(request.url);
@@ -96,7 +98,8 @@ function Form({ state, request, onDone }: { state: PageEditState; request: EditR
           <label className="stack small">Заголовок, до {state.limits.title_max} знаков<textarea className="input" rows={2} maxLength={Math.max(state.limits.title_max, page.title.length)} value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} /></label>
           {page.description_editable
             ? <label className="stack small">Описание, до {state.limits.description_max} знаков<textarea className="input" rows={3} maxLength={Math.max(state.limits.description_max, page.description?.length ?? 0)} value={description} disabled={busy} onChange={(e) => setDescription(e.target.value)} /></label>
-            : <p className="small muted">{page.description === null ? "Описания в файле нет, поэтому меняем только заголовок." : "Описание на странице берется не из файла, поэтому меняем только заголовок."}</p>}
+            : <p className="small muted">{page.description === null ? "Описания в файле нет, и поле для него в формате статей не задано, поэтому меняем только заголовок." : "Описание на странице берется не из файла, поэтому меняем только заголовок."}</p>}
+          {page.description === null && page.description_editable && <p className="small muted">Описания в файле нет: если заполнить поле, мы его добавим.</p>}
           <div className="row" style={{ gap: 8 }}><button type="submit" className="btn primary" disabled={busy || (sameTitle && sameText) || !title.trim()}>{busy ? "Готовим" : "Показать предпросмотр"}</button><span className="small muted">На сайте пока ничего не изменится.</span></div>
         </>
       )}
@@ -105,7 +108,7 @@ function Form({ state, request, onDone }: { state: PageEditState; request: EditR
   );
 }
 
-/** «Правка страниц» (Issue #1359): заголовок и описание вышедших страниц через репозиторий сайта, с согласием на каждую. */
+/** «Правка страниц» (Issue #1359): заголовок, описание и внутренние ссылки вышедших страниц через репозиторий сайта. */
 export function PageEditPanel({ request = null, onReady }: { request?: EditRequest | null; onReady?: (can: boolean) => void }) {
   const api = useApi();
   const q = useAsync(() => api.getPageEdit(), [api]);
@@ -149,11 +152,12 @@ function Body({ first, request, onReady }: { first: PageEditState; request: Edit
     try { setS(await fn()); } catch (e) { setProblem(pageEditError(e)); } finally { setBusy(false); }
   };
   const act = (kind: Act, e: PageEditItem) => run(() => (kind === "approve" ? api.approvePageEdit(e.id, e.preview_sha) : api.actPageEdit(e.id, kind)));
+  const done = (next: PageEditState) => { polls.current = 0; setS(next); };
   const blocked = pageEditBlocked(s.reason);
   const shown = all ? s.edits : s.edits.slice(0, FIRST);
   return (
     <>
-      <p className="small">Echo AI меняет заголовок и описание вышедших страниц через репозиторий сайта. Каждую правку согласует владелец проекта.</p>
+      <p className="small">Echo AI меняет заголовок и описание вышедших страниц и ставит в тексте ссылки на другие страницы сайта через его репозиторий. Каждую правку согласует владелец проекта.</p>
       {blocked && <p className="small" role="status">{blocked} {!s.available && <Link to="/connect">Открыть «Подключения»</Link>}</p>}
       {s.available && !s.enabled && (owner ? (
         <div className="card stack">
@@ -163,14 +167,15 @@ function Body({ first, request, onReady }: { first: PageEditState; request: Edit
           <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => run(async () => { const next = await api.setPageEditPermission(true, PAGE_EDIT_VERSION); setAgree(false); return next; })}>Включить правку страниц</button></div>
         </div>
       ) : <p className="small">Включить правку страниц может владелец проекта.</p>)}
-      {can && <Form state={s} request={request} onDone={(next) => { polls.current = 0; setS(next); }} />}
+      {can && <Form state={s} request={request} onDone={done} />}
+      {can && <LinkForm state={s} request={request} onDone={done} />}
       {problem && <p className="small" role="alert">{problem}</p>}
       {shown.length > 0 && <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>{shown.map((e) => <EditCard key={e.id} item={e} owner={owner} enabled={s.enabled} busy={busy} act={act} />)}</ul>}
       {s.edits.length > shown.length && <div><button type="button" className="btn sm" onClick={() => setAll(true)}>Показать все ({s.edits.length})</button></div>}
       {owner && s.enabled && (
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className="btn sm" disabled={busy} onClick={() => run(() => api.setPageEditPermission(false))}>Выключить правку страниц</button>
-          <span className="small muted">Предложения без согласия снимутся, вернуть прежний текст можно и после.</span>
+          <span className="small muted">Предложения без согласия снимутся, вернуть прежнее можно и после.</span>
         </div>
       )}
     </>

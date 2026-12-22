@@ -748,6 +748,60 @@ def test_next_edit_of_the_page_closes_the_previous_one(st):
     assert (fresh(st, one).status, one.error, one.next_at) == ("replaced", None, None)
 
 
+def test_rollback_of_the_next_edit_revives_the_replaced_one(st):
+    """Файл снова такой, каким его сделала первая правка: ее видно на странице и ее можно вернуть кнопкой."""
+    one = propose(st)
+    st.deps.built = False
+    approve(st, one)
+    two = propose_next(st, "Еще лучше")
+    assert fresh(st, one).status == "replaced"
+    back = rollback(st, two)
+    assert [fresh(st, x).status for x in (one, two, back)] == ["merged", "rolled_back", "merged"]
+    st.deps.built = True
+    assert again(st, one).status == "verified"
+    assert {v["id"]: v["can_rollback"] for v in pe.view(st.db, st.cid)["edits"]}[str(one.id)]
+    rollback(st, one)
+    assert main_file(st) == FILE
+
+
+def propose_next(st, title):
+    """Вторая правка той же страницы, пока сайт еще не собрался после первой."""
+    got = pf.read(main_file(st), {"title": "title", "description": "description"})
+    st.deps.heads[URL] = live_page.Head("ok", got["title"].value, got["description"].value)
+    edit = propose(st, title=title, description=None)
+    del st.deps.heads[URL]
+    approve(st, edit)
+    return edit
+
+
+def test_next_edit_leaves_other_sites_pages_and_live_values_alone(st):
+    """Замененной считается только правка этого файла этого сайта, значений которой в нем больше нет."""
+    kept = propose(st, title=None)
+    st.deps.built, st.deps.shown = False, FILE
+    approve(st, kept)
+    other = make_client(st.db, slug="page-edit-foreign")
+    site = st.db.scalar(select(Site.id).where(Site.client_id == other))
+
+    def copy(**over):
+        row = {c.name: getattr(kept, c.name) for c in PageEdit.__table__.columns}
+        row.update(id=uuid.uuid4(), after_tokens={"title": '"Давно"'}, next_at=None, status="merged", **over)
+        st.db.add(PageEdit(**row))
+        st.db.commit()
+        return st.db.get(PageEdit, row["id"])
+    foreign = copy(client_id=other, site_id=site)
+    neighbor = copy(path=PATH.replace("kak-vybrat", "drugaya"))
+    gone = copy()
+    propose_next(st, "Еще лучше")
+    assert [fresh(st, x).status for x in (kept, foreign, neighbor, gone)] == ["merged", "merged", "merged", "replaced"]
+    # возврат оживляет только правку этого файла этого сайта
+    two = st.db.scalar(select(PageEdit).where(PageEdit.after_title == "Еще лучше"))
+    for x in (foreign, neighbor):
+        x.status, x.after_blob = "replaced", two.before_blob
+    st.db.commit()
+    rollback(st, two)
+    assert [fresh(st, x).status for x in (foreign, neighbor)] == ["replaced", "replaced"]
+
+
 def test_lease_keeps_the_second_pass_out(st):
     edit = propose(st)
     st.runner = Hold()
@@ -1062,9 +1116,37 @@ def test_symlink_and_unreadable_file_are_refused(answer):
     assert e.value.code == "file_unsupported"
 
 
-def test_mdx_is_not_edited(st):
-    st.gh.branches["main"]["files"] = {PATH.replace(".md", ".mdx"): FILE}
-    refused("file_unsupported", propose, st, sha=blob_sha(FILE))
+def test_mdx_header_is_edited_and_other_files_are_not(st):
+    mdx = PATH.replace(".md", ".mdx")
+    st.gh.branches["main"]["files"] = {mdx: FILE}
+    st.deps.heads[URL] = live_page.Head("ok", "Кухни", "Старое описание")
+    approve(st, propose(st, sha=blob_sha(FILE)))
+    assert ('title: "%s"' % TITLE).encode() in st.gh.branches["main"]["files"][mdx]
+    st.gh.branches["main"]["files"] = {mdx: b"export const meta = { title: 'x' }\n"}  # шапка кодом
+    refused("no_header", propose, st, sha="0" * 40)
+
+
+def test_missing_description_is_added_and_taken_back(db):
+    bare = b"\r\n".join(line for line in FILE.split(b"\r\n") if not line.startswith(b"description"))
+    e = make_env(db, data=bare)
+    slot(db)
+    page = pe.read_page(db, client_id=e.cid, url=URL, deps=e.deps)
+    assert (page["description"], page["description_editable"]) == (None, True)
+    edit = propose(e, title=None)
+    assert (edit.before_description, edit.after_description, edit.before_tokens) == (None, DESCRIPTION,
+                                                                                    {"description": None})
+    approve(e, edit)
+    line = ('description: "%s"\r\n' % DESCRIPTION).encode()
+    assert fresh(e, edit).status == "verified" and main_file(e).replace(line, b"") == bare
+    assert main_file(e).split(b"\r\n")[1:3] == ["title: 'Кухни'".encode(), line.strip()]
+    back = rollback(e, edit)
+    assert fresh(e, back).status == "verified" and main_file(e) == bare
+
+
+def test_removed_description_is_checked_on_the_page(st):
+    e = PageEdit(kind="rollback", before_title="А", after_title="А", before_description="Наше", after_description=None)
+    assert not pe.shows(e, live_page.Head("ok", "А", "наше"))
+    assert pe.shows(e, live_page.Head("ok", "А", None)) and pe.shows(e, live_page.Head("ok", "А", "Начало статьи"))
 
 
 def head_of(html, status=200, url=URL):
@@ -1281,4 +1363,4 @@ def test_consent_text_is_pinned():
     block = src.split("// page-edit-text:begin\n")[1].split("// page-edit-text:end")[0]
     assert pe.PERMISSION_VERSION in src
     assert (pe.PERMISSION_VERSION, hashlib.sha256(block.encode()).hexdigest()) == (
-        "2026-12-22.1", "0e1f3054f3ca72a730f737f236df206710e90027c20990fc2724733a547dc937")
+        "2026-12-22.2", "7d6ca3e38b8e5ccc602e90987160320234043e7edcef20d81ba0f2024efbbf95")

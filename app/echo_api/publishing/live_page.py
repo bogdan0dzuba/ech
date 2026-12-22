@@ -13,8 +13,8 @@
 import html.parser
 import re
 import unicodedata
-from dataclasses import dataclass
-from urllib.parse import urlsplit
+from dataclasses import dataclass, field
+from urllib.parse import urljoin, urlsplit
 
 from echo_api import site_probe
 
@@ -126,6 +126,9 @@ class _Text(html.parser.HTMLParser):
         self.canonical = None
         self.head_title = None  # первый <title>: следующие бывают у картинок SVG
         self.description = None  # первый <meta name="description"> (сверка правки страницы, Issue #1359)
+        self.base = None  # <base href>: от него считаются относительные ссылки страницы
+        self.hrefs = []  # адреса <a>, по которым поиск может пройти (без nofollow)
+        self.robots = []  # <meta name="robots"> и "googlebot"
         self.chunks = []
         self.paragraphs = []
         self._para = None
@@ -154,6 +157,12 @@ class _Text(html.parser.HTMLParser):
             self.canonical = data.get("href", "")
         elif tag == "meta" and data.get("name", "").strip().lower() == "description" and self.description is None:
             self.description = data.get("content", "")
+        elif tag == "meta" and data.get("name", "").strip().lower() in ("robots", "googlebot"):
+            self.robots.append(data.get("content", ""))
+        elif tag == "base" and self.base is None:
+            self.base = data.get("href", "")
+        elif tag == "a" and data.get("href") and "nofollow" not in data.get("rel", "").lower().split():
+            self.hrefs.append(data["href"])
         elif tag == "p" and self._want_paragraphs:
             self._para = ""
         elif tag == "br" and self._para is not None:
@@ -220,10 +229,15 @@ def _get(url: str, fetcher_factory=None):
 
 @dataclass(frozen=True)
 class Head:
-    """Что видит поиск в шапке страницы: итог (ok, not_found, not_ready, mismatch), `<title>`, описание (None: его нет)."""
+    """Что видит поиск на странице: итог (ok, not_found, not_ready, mismatch), `<title>`, описание (None: его нет),
+    а для внутренних ссылок (этап 2) первый `<h1>`, текст, запреты роботам и страницы, на которые она ссылается."""
     state: str
     title: str = ""
     description: str | None = None
+    h1: str = field(default="", compare=False)
+    text: str = field(default="", compare=False)  # нормализованный (norm_text)
+    robots: frozenset[str] = field(default=frozenset(), compare=False)  # noindex, nofollow, none и прочее
+    links: frozenset[str] = field(default=frozenset(), compare=False)  # page_links.page_id без nofollow
 
 
 def head(url: str, *, fetcher_factory=None) -> Head:
@@ -239,7 +253,25 @@ def head(url: str, *, fetcher_factory=None) -> Head:
         return Head(MISMATCH)
     if parser.canonical is not None and not _same_page(parser.canonical, url):
         return Head(MISMATCH)
-    return Head(OK, (parser.head_title or "").strip(), parser.description)
+    base = urljoin(url, parser.base) if parser.base else url
+    rules = parser.robots + [value for name, value in getattr(response, "headers", None) or ()
+                             if name.lower() == "x-robots-tag"]
+    return Head(OK, (parser.head_title or "").strip(), parser.description,
+                h1=" ".join(parser.h1[0].split()) if parser.h1 else "", text=norm_text("".join(parser.chunks)),
+                robots=frozenset(re.split(r"[\s,:]+", " ".join(rules).lower())) - {""},
+                links=frozenset(_targets(base, parser.hrefs)))
+
+
+def _targets(base: str, hrefs: list[str]):
+    from .page_links import page_id  # page_links тянет разборщик markdown, публикатору он здесь не нужен
+
+    for href in hrefs:
+        try:
+            found = page_id(urljoin(base, href.strip()))
+        except ValueError:
+            continue
+        if found:
+            yield found
 
 
 def check(url: str, title: str = "", fragment: str = "", *, fetcher_factory=None) -> str:

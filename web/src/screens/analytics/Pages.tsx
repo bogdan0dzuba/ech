@@ -13,10 +13,10 @@ import { SitePagesPanel } from "../SitePages";
  * результаты статей нет: /api/published/results вне ALLOWED_GET, сервер ответил бы 403, поэтому не запрашиваем.
  */
 export function Pages({ period, custom = false, week = false, support }: { period: MetricPeriod; custom?: boolean; week?: boolean; support: boolean }) {
-  // кнопка «Предложить текст» в очереди открывает страницу в форме правки (Issue #1359), если правка включена
+  // кнопки «Предложить текст» и «Подобрать место» в очереди открывают страницу в форме правки (Issue #1359), если правка включена
   const [canEdit, setCanEdit] = useState(false);
   const [request, setRequest] = useState<EditRequest | null>(null);
-  const edit = useCallback((url: string) => setRequest((r) => ({ url, n: (r?.n ?? 0) + 1 })), []);
+  const edit = useCallback((url: string, what: EditRequest["what"]) => setRequest((r) => ({ url, what, n: (r?.n ?? 0) + 1 })), []);
   return (
     <div className="stack-lg">
       {/* /api/site/pages считается за 28, 90 дней и с начала работы: за свои даты страниц нет, показан прежний период */}

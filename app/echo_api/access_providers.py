@@ -3,6 +3,8 @@
 Два шага, чтобы не держать строки базы во время сетевых вызовов: `fetch` только ходит в сервис, `save` только пишет.
 State, привязку браузера и права сотрудника проверяет маршрут (`access_routes`). Прав сверх обычного подключения не
 просим: тот же набор, что у кнопок кабинета (решение 1044), личность в Google не запрашиваем (решение 100, п. 3).
+Право создать счетчик (`metrika:write`) просим только у клиента, который нажал кнопку с этими словами: вместе с
+`write_consent_at` выданное право и есть его согласие на счетчик (решение 1284).
 """
 import hmac
 import urllib.parse
@@ -39,11 +41,13 @@ class Found:
     lists: dict[str, list | None] = field(repr=False)
 
 
-def start(provider, state):
-    """Адрес согласия с одноразовым state, созданным и сохраненным маршрутом."""
+def start(provider, state, counter=False):
+    """Адрес согласия с одноразовым state, созданным и сохраненным маршрутом. counter: просим и право на счетчик."""
     if provider == "yandex":
         params = {"client_id": y._env("YANDEX_CLIENT_ID"), "redirect_uri": y.REDIRECT_URI,
                   "scope": " ".join(y.SCOPES), "force_confirm": "yes"}
+        if counter:
+            params["optional_scope"] = y.WRITE_SCOPE  # можно отказаться, подключение останется рабочим
         endpoint = y.AUTHORIZE_URL
     else:
         scopes = g.requested_scopes()
@@ -62,11 +66,13 @@ def _read(call, token):
         return None
 
 
-def fetch(provider, code, gateway, api) -> Found:
-    """Обменять код и прочитать списки ресурсов. База не нужна."""
+def fetch(provider, code, gateway, api, counter=False) -> Found:
+    """Обменять код и прочитать списки ресурсов. База не нужна. counter: право на счетчик просили (`start`)."""
     try:
         if provider == "yandex":
             tokens = gateway.exchange_code(code, required=y.BASE_SCOPES)
+            if tokens.scope is None and counter:  # при полной выдаче Яндекс scope не присылает: дано все, что просили
+                tokens.scope = " ".join((*y.SCOPES, y.WRITE_SCOPE))
             uid = gateway.user_info(tokens.access_token).uid
             lists = {"metrika_counter_id": _read(api.metrika_counters, tokens.access_token),
                      "webmaster_host_id": _read(api.webmaster_hosts, tokens.access_token)}

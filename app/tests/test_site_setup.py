@@ -631,10 +631,10 @@ def test_link_account_without_the_site_waits_for_a_person(db, world, write_on, b
     assert codes(db, cid) == ["check_account"] and ops(db, cid) == []
     assert (site.metrika_counter_id, site.webmaster_host_id, world.added) == (None, None, 0)
     offer = [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
-    assert "account_checked" in offer and not {"counter_create", "counter_new"} & set(offer)
+    assert "account_checked" in offer
 
 
-def test_link_account_after_check_gets_webmaster_but_no_counter(db, world, write_on, by_link):
+def test_link_account_without_the_switch_gets_webmaster_but_no_counter(db, world, by_link):
     cid, uid = by_link()
     begin(db, cid, uid, CHECKED)
     go(db, cid, world, 2)
@@ -644,6 +644,171 @@ def test_link_account_after_check_gets_webmaster_but_no_counter(db, world, write
     assert "account_checked" not in [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
     begin(db, cid, uid)  # обычный повтор подтверждение не теряет
     assert "account_checked" in ss.setup_of(db, cid).consent_actions
+
+
+def client_allows(db, cid, uid, scope=WRITE):
+    """Клиент подтвердил доступ тем же аккаунтом по новой ссылке."""
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("t2", "r2", 9999999999, scope))
+    link(db, cid)
+
+
+def test_link_counter_waits_for_the_client_then_is_created(db, world, write_on, by_link):
+    """Согласия сотрудника мало: счетчик в аккаунте клиента создаем, только когда право дал сам клиент."""
+    cid, uid = by_link()
+    client_allows(db, cid, uid, READ)
+    offer = [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
+    assert "counter_create" in offer  # сотрудник разрешает сразу, вторая кнопка после ответа клиента не нужна
+    begin(db, cid, uid, CHECKED)
+    go(db, cid, world, 2)
+    assert (world.created, world.added) == (0, 1)
+    assert {"code": "grant_counter_write", "link": True} in ss.setup_of(db, cid).needs
+    db.execute(update(Connection).values(scopes=WRITE, write_consent_at=None))
+    db.commit()
+    go(db, cid, world)
+    assert world.created == 0 and "grant_counter_write" in codes(db, cid)  # право есть, разрешения писать нет
+    client_allows(db, cid, uid)
+    go(db, cid, world, 2)
+    assert world.created == 1 and ss.site_of(db, cid).metrika_counter_id is not None
+    assert not {"grant_counter_write", "create_counter"} & set(codes(db, cid))
+
+
+def test_staff_consent_is_asked_before_the_client(db, world, write_on, by_link):
+    """Настройка началась до включения: сначала согласие сотрудника, клиента зря не беспокоим."""
+    cid, uid = by_link()
+    client_allows(db, cid, uid, READ)
+    begin(db, cid, uid, ["webmaster_add", "account_checked"])
+    go(db, cid, world)
+    assert {"code": "create_counter", "reason": "consent", "link": True} in ss.setup_of(db, cid).needs
+    assert "grant_counter_write" not in codes(db, cid)
+
+
+@pytest.mark.parametrize("scope", [READ, WRITE])
+@pytest.mark.parametrize("on_site, tag, code", [(["555777"], False, "foreign_counter"), ([], True, "counter_maybe")])
+def test_link_foreign_counter_needs_the_person(db, world, write_on, by_link, scope, on_site, tag, code):
+    """Счетчик прежнего подрядчика на сайте: сотрудник узнает о нем до просьбы клиенту, новый только своей кнопкой."""
+    cid, uid = by_link()
+    client_allows(db, cid, uid, scope)
+    world.html_ids, world.tag_manager = on_site, tag
+    begin(db, cid, uid, [*ALL, "account_checked"])
+    go(db, cid, world, 2)
+    need = next(n for n in ss.setup_of(db, cid).needs if n["code"] == code)
+    assert world.created == 0 and need["link"] is True and "grant_counter_write" not in codes(db, cid)
+    begin(db, cid, uid, CHECKED)
+    go(db, cid, world, 2)
+    assert world.created == (1 if scope == WRITE else 0)
+
+
+def test_link_right_taken_back_during_the_pass(db, world, write_on, by_link):
+    """Пока читали сайт, клиент дал доступ заново без отметки Метрики: прежним токеном счетчик не создаем."""
+    cid, uid = by_link()
+    begin(db, cid, uid, CHECKED)
+
+    def swap():
+        with session_factory()() as other:
+            client_allows(other, cid, uid, READ)
+
+    world.on_probe = swap
+    go(db, cid, world)
+    assert world.created == 0
+    world.on_probe = None
+    go(db, cid, world)
+    assert world.created == 0 and "grant_counter_write" in codes(db, cid)
+
+
+@pytest.mark.parametrize("error, code", [("forbidden", "grant_counter_write"), ("rejected", "counter_failed")])
+def test_link_refusals_speak_about_the_client_account(db, world, write_on, by_link, error, code):
+    cid, uid = by_link()
+    world.create_mode = "no:" + error
+    begin(db, cid, uid, CHECKED)
+    for _ in range(2):  # сам отказ и повторный проход
+        go(db, cid, world)
+        assert {"code": code, "link": True} in ss.setup_of(db, cid).needs
+
+
+@pytest.mark.parametrize("error, again", [("forbidden", True), ("token_rejected", True), ("rejected", False)])
+def test_new_access_lifts_only_a_refusal_of_access(db, world, write_on, error, again):
+    """Доступ дали заново: отказ в праве снят без кнопки. Отказ по существу по-прежнему ждет человека."""
+    cid, uid = make(db, world)
+    world.create_mode = "no:" + error
+    begin(db, cid, uid)
+    go(db, cid, world)
+    world.create_mode = None
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("t2", "r2", 9999999999, WRITE))
+    go(db, cid, world)
+    assert world.created == int(again)
+    assert ops(db, cid, "counter_create")[0].error == error  # журнал прежний
+
+
+def test_new_access_of_one_project_does_not_touch_another(db, world, write_on):
+    cid, uid = make(db, world)
+    world.create_mode = "no:forbidden"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    other, person = make(db, world, slug="okna")
+    connections.save_tokens(db, other, person, "ya-okna", y.Tokens("t2", "r2", 9999999999, WRITE))
+    assert not ops(db, cid, "counter_create")[0].after.get(ss.RENEWED)
+
+
+@pytest.mark.parametrize("before, refusal", [(READ, "forbidden"), (WRITE, "token_rejected")])
+@pytest.mark.parametrize("by", ["link", "owner"])
+def test_right_given_during_the_pass_is_used_with_its_own_token(db, world, write_on, by_link, by, before, refusal):
+    """Доступ дали, пока проход читал сайт: прежним токеном не пишем, счетчик создает следующий проход."""
+    cid, uid = by_link() if by == "link" else make(db, world)
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("t1", "r1", 9999999999, before))
+    if by == "link":
+        link(db, cid)
+    begin(db, cid, uid, CHECKED if by == "link" else ALL)
+    real, used = world.metrika_create_counter, []
+
+    def create(token, url, name):
+        used.append(token)
+        if token != "t2":
+            raise ApiError(refusal)
+        return real(token, url, name)
+
+    def give():
+        world.on_probe = None
+        with session_factory()() as other:
+            connections.save_tokens(other, cid, uid, "ya-kuhni", y.Tokens("t2", "r2", 9999999999, WRITE))
+            if by == "link":
+                link(other, cid)
+
+    world.metrika_create_counter, world.on_probe = create, give
+    go(db, cid, world)
+    assert used == [] and "grant_counter_write" not in codes(db, cid)
+    go(db, cid, world)
+    assert used == ["t2"] and world.created == 1
+
+
+def test_link_shared_counter_of_the_client_is_not_doubled(db, world, write_on, by_link, monkeypatch):
+    """Сайт уже считает счетчик другого сайта клиента: сами второй не создаем, чужой номер не показываем."""
+    cid, uid = by_link()
+    world.counters = [{"id": 555100, "name": "Общий", "site": "main.example", "mirrors": ["client.example"]}]
+    begin(db, cid, uid, [*ALL, "account_checked"])
+    for on_site in ([], ["555100"]):
+        world.html_ids = on_site
+        go(db, cid, world, 2)
+        assert world.created == 0 and {"code": "counter_shared", "link": True} in ss.setup_of(db, cid).needs
+    assert "main.example" not in json.dumps(ss.view(db, cid), ensure_ascii=False)
+    begin(db, cid, uid, CHECKED)
+    go(db, cid, world, 2)
+    assert world.created == 1
+
+
+def test_new_access_during_the_refused_write_counts(db, world, write_on):
+    """Доступ дали заново, пока Яндекс отвечал отказом по прежнему токену."""
+    cid, uid = make(db, world)
+    begin(db, cid, uid)
+
+    def renew():
+        with session_factory()() as other:
+            connections.save_tokens(other, cid, uid, "ya-kuhni", y.Tokens("t2", "r2", 9999999999, WRITE))
+
+    world.on_create, world.create_mode = renew, "no:forbidden"
+    go(db, cid, world)
+    world.on_create = world.create_mode = None
+    go(db, cid, world)
+    assert world.created == 1
 
 
 def test_account_check_does_not_pass_to_another_account(db, world, by_link):

@@ -26,7 +26,7 @@ export function nextText(next: NonNullable<MonthlyReports["next"]>): string {
   const month = monthLabel(next.month);
   switch (next.state) {
     case "collecting":
-      return `Отчет за ${month} собирается: ждем числа Яндекса и Google за последние дни месяца. Он появится здесь, как только они придут, не позже ${dayWords(next.to)}.`;
+      return `Отчет за ${month} собирается: ждем числа Яндекса и Google за последние дни месяца. Он появится здесь, как только они придут, не позже ${dayWords(next.to)}. Если в «Подключениях» просят войти заново, сделайте это: без доступа чисел этого сервиса в отчете не будет.`;
     case "delayed":
       return `Отчет за ${month} задерживается. Он появится здесь, как только соберется. Если его нет дольше недели, напишите нам.`;
     case "no_data":

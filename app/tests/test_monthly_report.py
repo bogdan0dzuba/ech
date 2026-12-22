@@ -130,7 +130,8 @@ def test_missing_day_is_no_data_with_reason_not_partial_sum(db, cid):
     seed(db, cid, "search", D0, D1, lambda i: SEARCH, fetched=FIRST_SEEN, skip={date(2027, 1, 15)})
     seed(db, cid, "goals", D0, D1, lambda i: goals(50), fetched=FIRST_SEEN)
     put_traffic(db, cid, date(2027, 1, 2), D1)
-    run()
+    assert run() == Counter(wait=1)  # сборщик дочитывает любой пропущенный день
+    assert run(today=date(2027, 2, 10)) == Counter(built=1)
     rows = parts(db, cid)
     search = source(rows, "summary_yandex", "search")
     assert search["status"] == "no_data" and search["reason"] == "days_missing"
@@ -163,18 +164,54 @@ def test_last_day_that_came_after_the_outage_gets_into_the_report(db, cid):
     assert parts(db, cid)["header"].late is False
 
 
+def test_waits_for_empty_day_only_while_the_collector_rereads_it(db, cid):
+    def empty(day):
+        db.execute(text("DELETE FROM monthly_report_part"))
+        db.execute(text("DELETE FROM site_metric_history"))
+        db.commit()
+        n = (day - D0).days
+        seed(db, cid, "search", D0, D1, lambda i: None if i == n else SEARCH, fetched=FIRST_SEEN)
+        seed(db, cid, "goals", D0, D1, lambda i: goals(50), fetched=FIRST_SEEN)
+
+    empty(D1)  # Вебмастер ответил, но последний день еще не отдал
+    assert run() == Counter(wait=1) and run(today=date(2027, 2, 9)) == Counter(wait=1)
+    db.execute(text("UPDATE site_metric_history SET data = (SELECT data FROM site_metric_history "
+                    "WHERE source = 'search' AND day = '2027-01-30') WHERE source = 'search' AND day = '2027-01-31'"))
+    db.commit()
+    assert run(today=date(2027, 2, 6)) == Counter(built=1)
+    assert source(parts(db, cid), "summary_yandex", "search")["current"]["values"]["clicks"] == 310
+    empty(date(2027, 1, 26))
+    assert run(today=date(2027, 2, 4)) == Counter(wait=1)  # сбор 4 февраля читает дни с 26 января
+    assert run(today=date(2027, 2, 5)) == Counter(built=1)
+    empty(date(2027, 1, 10))  # давно пустой день уже не изменится
+    assert run() == Counter(built=1)
+
+
 def test_waits_for_late_visit_sources(db, cid):
     for key, make in (("search", lambda i: SEARCH), ("goals", lambda i: goals(50))):
         seed(db, cid, key, D0, D1, make, fetched=FIRST_SEEN)
     put_traffic(db, cid, D0, date(2027, 1, 30))
-    assert run(today=date(2027, 2, 9)) == Counter(wait=1)
-    assert run(today=date(2027, 2, 10)) == Counter(built=1)
+    put_traffic(db, make_client(db, 2, counter=COUNTER), D0, D1)  # у чужого проекта с тем же счетчиком дни есть
+    db.execute(text("DELETE FROM connection WHERE client_id <> :c"), {"c": cid})
+    db.commit()
+    assert run(today=date(2027, 2, 9))["wait"] == 1 and months(db, cid) == []
+    assert run(today=date(2027, 2, 10))["built"] == 1 and months(db, cid) == [JAN]
+
+
+def test_visit_sources_silent_for_the_whole_month_do_not_hold_the_report(db, cid):
+    for key, make in (("search", lambda i: SEARCH), ("goals", lambda i: goals(50))):
+        seed(db, cid, key, D0, D1, make, fetched=FIRST_SEEN)
+    put_traffic(db, cid, D0, date(2026, 12, 31))
+    put_traffic(db, cid, FEB, date(2027, 2, 2))
+    assert run(today=date(2027, 2, 4)) == Counter(wait=1)
+    assert run(today=date(2027, 2, 5)) == Counter(built=1)
 
 
 def test_source_silent_for_the_whole_month_does_not_hold_the_report(db, cid):
     # Вебмастер подключен, но январских дней не дал ни одного; последние дни декабря января не касаются
     seed(db, cid, "search", D0, date(2026, 12, 31), lambda i: SEARCH, fetched=FIRST_SEEN)
     seed(db, cid, "goals", D0, D1, lambda i: goals(50), fetched=FIRST_SEEN)
+    seed(db, cid, "search", date(2027, 1, 25), D1, lambda i: None, fetched=FIRST_SEEN)  # проверено, чисел нет
     other = make_client(db, 2, counter=222, webmaster_host_id=HOST, wm_state="VERIFIED")  # чужие дни не считаются
     seed(db, other, "search", D0, date(2027, 1, 30), lambda i: SEARCH, fetched=FIRST_SEEN)
     assert mr.plan_client(db, cid, date(2027, 2, 4))[0]["action"] == "wait"
@@ -324,6 +361,47 @@ def test_waits_until_expired_google_access_is_renewed(db, google):
     db.commit()
     assert run(today=date(2027, 2, 9)) == Counter(built=1)
     assert source(parts(db, google), "summary_google", "google_search")["current"]["values"]["clicks"] == 77 * 31
+
+
+def google_status(db, status, reason=None):
+    db.execute(text("UPDATE connection SET status = :s, reason = :r WHERE provider = 'google'"),
+               {"s": status, "r": reason})
+    db.commit()
+
+
+def test_disconnected_google_does_not_wait(db, google):
+    google_status(db, "revoked")
+    assert run() == Counter(built=1)
+
+
+def test_expired_google_does_not_hide_late_yandex(db, full):
+    connect_google(db, full)
+    google_status(db, "needs_action", "refresh_rejected")
+    db.execute(text("DELETE FROM site_metric_history WHERE source = 'search' AND day = '2027-01-31'"))
+    db.commit()
+    assert run(today=date(2027, 2, 5)) == Counter(wait=1)
+
+
+def test_expired_google_without_chosen_site_does_not_wait(db, google):
+    google_status(db, "needs_action", "refresh_rejected")
+    db.execute(text("UPDATE site SET gsc_site_url = NULL, ga4_property_id = NULL"))
+    db.commit()
+    assert run() == Counter(built=1)  # после входа чисел все равно не будет
+
+
+def test_rare_answers_of_google_ai_hold_the_report_until_the_fifth_only(db, google):
+    db.execute(text("UPDATE site SET ga4_property_id = NULL"))
+    seed(db, google, "google_genai", D0, date(2027, 1, 20), lambda i: {"impressions": 9, "clicks": 1}, subject=GSC,
+         fetched=FIRST_SEEN)
+    assert run(today=date(2027, 2, 4)) == Counter(wait=1)
+    assert run(today=date(2027, 2, 5)) == Counter(built=1)
+
+
+def test_quiet_days_of_google_ai_do_not_hold_the_report(db, google):
+    db.execute(text("UPDATE site SET ga4_property_id = NULL"))
+    seed(db, google, "google_genai", D0, D1, lambda i: {"impressions": 9, "clicks": 1} if i % 5 == 1 else None,
+         subject=GSC, fetched=FIRST_SEEN)  # 31 января с числами, соседние дни пустые
+    assert run() == Counter(built=1)
 
 
 def test_expired_google_access_without_days_of_the_month_does_not_hold_the_report(db, full):

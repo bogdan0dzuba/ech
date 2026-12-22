@@ -4,6 +4,12 @@
 # Что делает: ставит age и rclone, root-скрипты echo-ctl и echo-backup, unit-файлы API и копий, правило sudo для echo-ctl,
 # настраивает копии в Beget S3 (ключи S3 спрашивает скрытым вводом), проверяет полный круг копия-восстановление,
 # создает ключ шифрования токенов TOKEN_ENC_KEY. Два ключа (age и токенов) показывает ОДИН раз: сохраните в менеджер паролей.
+# Режимы (Issue #631, порядок действий в docs/BACKUP.md):
+#   (без параметров)       первый запуск или повтор на работающем сервере
+#   --restore [--set МЕТКА] [--token-key-lost]   новый сервер вместо потерянного: прежние ключи и копия из хранилища; новых ключей не создает,
+#                          таймер копий не включает
+#   --restore-finish       после выката релиза: проверить ключ, сделать восстановленную базу боевой, первая копия, включить таймер
+#   --rotate-token-key     сменить TOKEN_ENC_KEY (плановая смена или утечка)
 set +x
 set -Eeuo pipefail
 umask 077
@@ -13,7 +19,19 @@ fail() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
 log() { printf '%s\n' "$*"; }
 trap 'printf "Настройка остановлена на строке %s. Проверьте причину, затем можно запустить снова.\n" "$LINENO" >&2' ERR
 
+mode=setup; set_id=latest; key_lost=0
 case "${1:-}" in
+  --restore)
+    mode=restore; shift
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --set) [[ "${2:-}" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || fail "--set: метка комплекта вида ГГГГММДДTЧЧММССZ"; set_id=$2; shift 2 ;;
+        --token-key-lost) key_lost=1; shift ;;
+        *) fail "неизвестный параметр: $1" ;;
+      esac
+    done ;;
+  --restore-finish) mode=finish; shift ;;
+  --rotate-token-key) mode=rotate; shift ;;
   --dry-run)
     cat <<'PLAN'
 План (изменения не выполняются):
@@ -24,6 +42,7 @@ case "${1:-}" in
 - Если нет /etc/echo/token.env: создать TOKEN_ENC_KEY (root:echo, 0640), показать один раз и сверить с тем, что вы вставите обратно.
 - Спросить ваш логин на Яндексе (не секрет): клиент «Echo AI» и allowlist регистрации.
 - Включить таймер копий (ежедневно 02:30) и службу echo-api (запуск только после миграций).
+Сервер потерян и нужен новый: --restore, затем выкат, затем --restore-finish (docs/BACKUP.md, «Полная потеря сервера»).
 PLAN
     exit 0 ;;
   "") ;;
@@ -46,6 +65,76 @@ install -d -m 0700 -o root -g root /run/echo
 exec 9>/run/echo/echo-launch-setup.lock
 flock -n 9 || fail "уже выполняется"
 
+# --- Восстановление после потери сервера и смена ключа (Issue #631) ---
+mark=/etc/echo/restore-pending                  # пока этот файл есть без switched=1, echo-backup run отказывает: пустая база не вытеснит копии
+restored_db=echo_restored
+restored_files=/var/backups/echo-restored-files
+tok=/etc/echo/token.env
+ebk=/opt/echo/bin/echo-backup
+mark_get() { sed -n "s/^$1=//p" "$mark" 2>/dev/null | tail -n 1; }
+mark_set() {  # mark_set ИМЯ ЗНАЧЕНИЕ: строка маркера, замена целым файлом
+  { grep -v "^$1=" "$mark" 2>/dev/null || true; printf '%s=%s\n' "$1" "$2"; } | install -T -m 0600 -o root -g root /dev/stdin "$mark.tmp"
+  mv -T -- "$mark.tmp" "$mark"
+}
+sql() { runuser -u postgres -- env PGOPTIONS='-c search_path=pg_catalog,pg_temp' psql -X -qAt -v ON_ERROR_STOP=1 -d "$1" -c "$2"; }
+db_exists() { [[ "$(sql postgres "SELECT 1 FROM pg_database WHERE datname='$1'")" == 1 ]]; }
+db_tables() { sql "$1" "SELECT count(*) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema')"; }
+token_line() { sed -n "s/^$1=//p" "$tok" | tail -n 1; }
+token_ok() { [[ "$1" =~ ^[A-Za-z0-9_+/-]{43}=?$ ]]; }   # 32 байта в base64 или base64url, как принимает crypto.py
+token_write() {  # token_write КЛЮЧ [ПРЕЖНИЙ]: файл заменяется целиком
+  { printf 'TOKEN_ENC_KEY=%s\n' "$1"; [[ -z "${2:-}" ]] || printf 'TOKEN_ENC_KEY_PREV=%s\n' "$2"; } | install -T -m 0640 -o root -g echo /dev/stdin "$tok.pending"
+  mv -T -- "$tok.pending" "$tok"
+}
+new_token_key() { head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '='; }
+set_epoch() { date -u -d "${1:0:4}-${1:4:2}-${1:6:2} ${1:9:2}:${1:11:2}:${1:13:2}" +%s; }
+release_py() {  # release_py БАЗА аргументы...: python текущего релиза от пользователя echo; ключи и пароль базы только в окружении процесса
+  local db=$1 cur api bin url line; shift
+  cur=$(basename "$(readlink -f /opt/echo/current 2>/dev/null || true)")
+  [[ "$cur" =~ ^[0-9a-f]{40}$ ]] || fail "нет текущего релиза: сначала выкат"
+  api=/opt/echo/releases/$cur/api
+  [[ -f "$api/requirements.lock" ]] || fail "в релизе $cur нет api"
+  bin=/opt/echo/venvs/$(sha256sum "$api/requirements.lock" | cut -c1-40)/bin/python
+  [[ -x "$bin" ]] || fail "нет окружения Python релиза $cur: сначала «Запуск API», действие install"
+  url=$(sed -n 's/^DATABASE_URL=//p' /etc/echo/database.env)
+  [[ "$url" =~ ^postgresql\+psycopg://echo_app:[a-f0-9]{64}@127\.0\.0\.1:5432/echo$ ]] || fail "неожиданный формат /etc/echo/database.env"
+  ( while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ ! "$line" =~ ^TOKEN_ENC_KEY(_PREV)?=[A-Za-z0-9_+/=-]{43,88}$ ]] || export "${line?}"
+    done < "$tok"
+    export DATABASE_URL="${url%/echo}/$db" PYTHONPATH="$api" PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo
+    exec runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$api" "$bin" "$@" 8>&- 9>&- )
+}
+unreadable=""; fields=""
+count_unreadable() {  # count_unreadable БАЗА: в fields сколько зашифрованных полей прочитано или нет, в unreadable сколько не читается ключами token.env; проверка не выполнена: остановка
+  local out rc=0
+  out=$(release_py "$1" -m echo_api.backup_check 2>&1) || rc=$?
+  fields=$(sed -n 's/^[a-z_]*: проверено \([0-9]*\), нечитаемых [0-9]*$/\1/p' <<< "$out" | awk '{s+=$1} END{print s+0}')
+  unreadable=$(sed -n 's/^[a-z_]*: проверено [0-9]*, нечитаемых \([0-9]*\)$/\1/p' <<< "$out" | awk '{s+=$1} END{print s+0}')
+  case "$rc" in
+    0|1) (( fields > 0 )) && { (( rc == 0 && unreadable == 0 )) || (( rc == 1 && unreadable > 0 )); } && return 0 ;;
+    3) [[ "$out" != *"в базе нет зашифрованных значений"* ]] || return 0 ;;
+  esac
+  sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' <<< "$out" >&2
+  fail "проверка зашифрованных полей базы $1 не выполнена (код $rc). Если в выводе ошибка базы, схема копии не совпала с кодом: выкатите тот же релиз, что работал до аварии"
+}
+ctl_lock() {  # общая блокировка с echo-ctl: миграции, запуск API и доставки в это время не идут
+  exec 8>/run/echo/echo-ctl.lock
+  flock -w 900 8 || fail "другая команда echo-ctl еще выполняется"
+}
+# --- конец раздела ---
+
+if [[ "$mode" == setup || "$mode" == rotate ]] && [[ -e "$mark" || -L "$mark" ]]; then
+  fail "идет восстановление сервера ($mark): продолжите --restore или --restore-finish (docs/BACKUP.md, «Полная потеря сервера»)"
+fi
+if [[ "$mode" == restore ]]; then
+  [[ "$(mark_get switched)" != 1 ]] || fail "восстановленная база уже боевая: осталось --restore-finish"
+  n=$(db_tables echo) || fail "база echo не читается"
+  [[ "$n" == 0 ]] || fail "в базе echo есть таблицы ($n): восстановление идет только на новый сервер с пустой базой (что делать: docs/BACKUP.md, «Полная потеря сервера»)"
+  # Маркер ставится раньше всего остального: с этого момента копии на сервере не делаются (аудит A5-04)
+  [[ -e "$mark" ]] || mark_set started "$(date -u +%FT%TZ)"
+  systemctl disable --now echo-backup.timer >/dev/null 2>&1 || true
+fi
+
+if [[ "$mode" == setup || "$mode" == restore ]]; then
 log "1/6. Пакеты age и rclone"
 apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=120 update -qq
 apt-get -o DPkg::Lock::Timeout=120 install -y -qq --no-install-recommends age rclone python3-venv >/dev/null
@@ -70,6 +159,7 @@ if runuser -u echo-deploy -- sudo -n /opt/echo/bin/echo-ctl nonsense >/dev/null 
 install -d -m 0755 -o root -g root /opt/echo/venvs
 [[ -d /var/lib/echo/clients && ! -L /var/lib/echo/clients ]] || fail "нет /var/lib/echo/clients (создает bootstrap) или это симлинк: root не создает каталоги внутри /var/lib/echo, им владеет служба"
 systemctl daemon-reload
+fi
 
 # Подтверждение сохранения ключа: владелец вставляет сохраненный ключ обратно (ввод скрыт), скрипт сверяет.
 # Опечатка при переносе в менеджер паролей иначе обнаружилась бы только при аварии.
@@ -102,9 +192,214 @@ show_and_confirm() {  # show_and_confirm ЗАГОЛОВОК ИМЯ ЗНАЧЕН�
 
 pending=/etc/echo/backup.env.pending
 conf=/etc/echo/backup.env
-ebk=/opt/echo/bin/echo-backup
 confirmed=/var/backups/echo/key-confirmed
 
+ask_storage() {  # данные хранилища скрытым вводом: endpoint, bucket, region, keyid, secret
+  read -r -p "Адрес S3 (https://...): " endpoint
+  read -r -p "Имя бакета: " bucket
+  read -r -p "Регион (Enter, если не нужен): " region
+  read -r -s -p "ID ключа доступа (ввод скрыт): " keyid; echo
+  read -r -s -p "Секретный ключ доступа (ввод скрыт): " secret; echo
+  [[ "$endpoint" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || fail "адрес S3 должен быть вида https://host"
+  [[ "$bucket" =~ ^[a-z0-9][a-z0-9.-]{2,62}$ ]] || fail "неверное имя бакета"
+  [[ -z "$region" || "$region" =~ ^[A-Za-z0-9-]{1,30}$ ]] || fail "неверный регион"
+  [[ "$keyid" =~ ^[A-Za-z0-9_.-]{4,128}$ && "$secret" =~ ^[A-Za-z0-9_./+=-]{8,200}$ ]] || fail "ключи в неожиданном формате"
+}
+write_storage() {  # настройки копий во временный файл $pending; ключи из памяти убираются
+  {
+    printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_S3_ENDPOINT=%s\nBACKUP_S3_BUCKET=%s\n' "$recipient" "$endpoint" "$bucket"
+    [[ -z "$region" ]] || printf 'BACKUP_S3_REGION=%s\n' "$region"
+    printf 'BACKUP_S3_KEY_ID=%s\nBACKUP_S3_SECRET=%s\n' "$keyid" "$secret"
+  } | install -T -m 0600 -o root -g root /dev/stdin "$pending"
+  unset keyid secret
+}
+
+ask_token_key() {  # прежний TOKEN_ENC_KEY скрытым вводом; без него восстановление не идет: новый ключ сделал бы все подключения клиентов нечитаемыми
+  local typed
+  if (( key_lost )); then
+    log "ВНИМАНИЕ: --token-key-lost. Создается НОВЫЙ ключ: клиенты подключат Яндекс, Google, WordPress и другие доступы заново, люди с паролем войдут по коду из письма, второй фактор админов сбросится."
+    read -r -p "Прежнего TOKEN_ENC_KEY точно нет? Напишите: ключа нет: " typed
+    [[ "$typed" == "ключа нет" ]] || fail "не подтверждено, ничего не создано"
+    key=$(new_token_key); [[ ${#key} -eq 43 ]] || fail "ключ создан неверно"
+    show_and_confirm "НОВЫЙ TOKEN_ENC_KEY (показывается один раз)" "TOKEN_ENC_KEY" "$key" check_tok || fail "ключ не подтвержден: файл не создан, запустите снова"
+    mark_set key lost
+  else
+    read -r -s -p "Прежний TOKEN_ENC_KEY из менеджера паролей (ввод скрыт): " key; echo
+    [[ -n "$key" ]] || fail "без прежнего TOKEN_ENC_KEY восстановление не идет: найдите ключ. Если он потерян навсегда, запустите с --token-key-lost"
+    token_ok "$key" || fail "это не похоже на TOKEN_ENC_KEY (43 знака)"
+    mark_set key given
+  fi
+  token_write "$key"; unset key
+}
+
+restore_server() {  # --restore: прежние ключи и копия из хранилища в отдельную базу и каталог; боевой она станет в --restore-finish
+  local typed n label ts
+  ts=$(date -u +%Y%m%dT%H%M%SZ)
+  if [[ "$(mark_get restored)" == 1 ]]; then
+    log "Комплект $(mark_get set) уже восстановлен в базу $restored_db. Можно ввести TOKEN_ENC_KEY заново, если он был не тот."
+    ask_token_key
+    return 0
+  fi
+  if db_exists "$restored_db" || [[ -e "$restored_files" ]]; then
+    fail "остались база $restored_db или каталог $restored_files от прерванного восстановления (копия в хранилище цела). Уберите их и запустите снова: runuser -u postgres -- dropdb --if-exists $restored_db; rm -rf -- $restored_files"
+  fi
+  [[ -z "$(mark_get key)" ]] || rm -f -- "$tok"   # введен в прерванном --restore: спрашивается заново
+  # Настройка с новыми ключами, сделанная на этом сервере по ошибке, не удаляется, а откладывается: базы у нее нет (проверено выше)
+  for typed in "$conf" "$tok"; do
+    [[ ! -e "$typed" ]] || { mv -T -- "$typed" "$typed.before-restore-$ts"; log "Прежний $typed этого сервера отложен: $typed.before-restore-$ts"; }
+  done
+  rm -f -- "$pending" "$tok.pending" /var/backups/echo/key-confirmed /var/backups/echo/restore-verified
+  log "Нужны данные ПРЕЖНЕГО хранилища копий и два прежних ключа из менеджера паролей: приватный ключ age и TOKEN_ENC_KEY."
+  ask_storage
+  keyfile=/dev/shm/echo-age-key.$$
+  # shellcheck disable=SC2317,SC2329
+  abort_restore() { shred -u "$keyfile" 2>/dev/null || rm -f "$keyfile"; rm -f -- "$pending" "$tok.pending"; rm -rf -- "$tmp"; }
+  trap abort_restore EXIT; trap 'exit 130' INT TERM HUP
+  read -r -s -p "Приватный ключ age, строка AGE-SECRET-KEY-... (ввод скрыт): " typed; echo
+  [[ -n "$typed" ]] || fail "без прежнего приватного ключа age копии не расшифровать: новый ключ не создается"
+  printf '%s\n' "$typed" > "$keyfile"; unset typed
+  recipient=$(age-keygen -y "$keyfile" 2>/dev/null) || fail "это не приватный ключ age"
+  [[ "$recipient" =~ ^age1[a-z0-9]{50,}$ ]] || fail "в ключе age не одна строка"
+  write_storage
+  label=$("$ebk" --conf "$pending" sets) || fail "список копий не получен: проверьте адрес, бакет и ключи хранилища"
+  [[ -n "$label" ]] || fail "в хранилище нет завершенных комплектов копий: проверьте бакет"
+  log "Комплекты в хранилище (новые сверху, время UTC):"; head -n 5 <<< "$label"
+  if [[ "$set_id" == latest ]]; then
+    set_id=$(head -n 1 <<< "$label")
+    [[ "$set_id" != *" "* ]] || fail "новейшая метка из будущего: у потерянного или этого сервера неверные часы. Проверьте время (timedatectl) и укажите комплект явно: --restore --set МЕТКА"
+  fi
+  log "Восстанавливаю комплект $set_id (ему $(( ($(date -u +%s) - $(set_epoch "$set_id")) / 3600 )) ч)."
+  ask_token_key
+  "$ebk" --conf "$pending" restore-set "$set_id" "$keyfile" "$restored_db" "$restored_files" > "$tmp/digest" || fail "комплект $set_id не восстановлен (причина выше)"
+  n=$(db_tables "$restored_db"); (( n > 0 )) || fail "в восстановленной базе нет таблиц"
+  log "Восстановлено таблиц: $n, строк: $(awk '{s+=$2} END{print s+0}' "$tmp/digest")."
+  # Секрет меток публикатора: без него уже вышедшие посты не опознать (решение 74)
+  if [[ -f "$restored_files/publisher.env" ]]; then
+    [[ "$(wc -l < "$restored_files/publisher.env")" == 1 ]] && grep -qE '^ECHO_MARKER_SECRET=[A-Za-z0-9_-]{43}$' "$restored_files/publisher.env" || fail "publisher.env в копии неожиданного вида"
+    if [[ -e /etc/echo/publisher.env ]] && ! cmp -s "$restored_files/publisher.env" /etc/echo/publisher.env; then
+      mv -T -- /etc/echo/publisher.env "/etc/echo/publisher.env.before-restore-$ts"; log "Секрет публикатора этого сервера отложен: publisher.env.before-restore-$ts"
+    fi
+    install -T -m 0640 -o root -g echo "$restored_files/publisher.env" /etc/echo/publisher.env
+  else
+    log "ВНИМАНИЕ: в копии нет publisher.env: если публикатор работал, вышедшие посты не опознаются (docs/BACKUP.md)"
+  fi
+  # Полный круг копий прежним ключом: дает отметку восстановления, без которой echo-ctl не запустит API
+  "$ebk" --conf "$pending" selftest "$keyfile" || fail "проверка копий на новом сервере не прошла (см. выше)"
+  mv -T -- "$pending" "$conf"
+  "$ebk" confirm-key
+  mark_set set "$set_id"; mark_set restored 1
+  shred -u "$keyfile" 2>/dev/null || rm -f "$keyfile"
+  trap 'rm -rf -- "$tmp"' EXIT; trap - INT TERM HUP
+}
+
+finish_restore() {  # --restore-finish: проверка ключа, переключение баз, файлы, запрет публикатора, первая копия, таймер
+  local set_done n old
+  [[ -f "$mark" && ! -L "$mark" && "$(mark_get restored)" == 1 ]] || fail "нечего заканчивать: сначала --restore"
+  set_done=$(mark_get set); set_epoch "$set_done" >/dev/null || fail "в $mark нет метки комплекта"
+  ctl_lock
+  if [[ "$(mark_get switched)" != 1 ]]; then
+    if db_exists "$restored_db"; then
+      n=$(db_tables echo) || fail "база echo не читается"
+      [[ "$n" == 0 ]] || fail "в базе echo появились таблицы ($n): миграции до переключения не запускают (docs/BACKUP.md, «Полная потеря сервера»)"
+      log "Проверяю, что TOKEN_ENC_KEY читает подключения клиентов из копии"
+      count_unreadable "$restored_db"
+      if (( unreadable > 0 )); then
+        [[ "$(mark_get key)" == lost ]] || fail "ключ не читает $unreadable из $fields зашифрованных полей: в token.env не тот TOKEN_ENC_KEY. Введите прежний ключ: --restore; ничего не переключено"
+        log "ВНИМАНИЕ: прежний ключ потерян, не читаются $unreadable из $fields полей: клиентам подключать доступы заново."
+      elif (( fields == 0 )); then log "Зашифрованных полей в копии нет, ключ проверить не на чем."
+      else log "Прочитаны все $fields полей."; fi
+      systemctl stop echo-api.service >/dev/null 2>&1 || true
+      # Файлы распаковывает пользователь echo: root не пишет в каталог, которым владеет служба
+      set -- clients; [[ ! -d "$restored_files/admin" ]] || set -- clients admin
+      tar -C "$restored_files" -cf - "$@" | runuser -u echo -- /bin/sh -c 'umask 027; exec tar -C /var/lib/echo --no-overwrite-dir --no-same-permissions -xf -' || fail "файлы клиентов не перенесены"
+      old=echo_empty_$(date -u +%Y%m%d%H%M%S)
+      runuser -u postgres -- psql -X -q -v ON_ERROR_STOP=1 -1 -d postgres -c "ALTER DATABASE echo RENAME TO $old" -c "ALTER DATABASE $restored_db RENAME TO echo" \
+        || fail "базы не переключены (к ним есть подключения?): остановите службы echo-* и запустите снова"
+      log "Восстановленная база стала боевой; пустая осталась под именем $old."
+    fi
+    n=$(db_tables echo) || fail "база echo не читается"
+    (( n > 0 )) || fail "в базе echo нет таблиц, а $restored_db нет: восстановление не завершить, начните с --restore (уберите $mark)"
+    # Посты, вышедшие после копии, базе не известны: публикатор молчит до сверки человеком (решения 86, 1259)
+    release_py echo -m echo_api.publishing restore-hold --since "$(date -u -d "@$(set_epoch "$set_done")" +%FT%T+00:00)" || fail "запрет публикатора не включен"
+    mark_set switched 1
+  fi
+  log "Первая копия нового сервера"
+  "$ebk" run && "$ebk" verify-remote || fail "копия не прошла: исправьте причину и запустите --restore-finish снова"
+  systemctl enable --now echo-backup.timer >/dev/null
+  rm -f -- "$mark"
+  log ""
+  log "Готово: база и файлы комплекта $set_done боевые, копии идут, публикатор под запретом до сверки."
+  log "Дальше по docs/BACKUP.md, «Полная потеря сервера». После проверки кабинета удалите лишнее: $restored_files (данные клиентов) и базу echo_empty_*."
+}
+
+restart_api() {  # после смены token.env: перезапуск, если служба работала, и ожидание ответа
+  local _
+  systemctl is-active -q echo-api.service || return 0
+  systemctl restart echo-api.service || return 1
+  for _ in $(seq 1 30); do
+    if curl -fsS -m 3 -o /dev/null http://127.0.0.1:8000/health 2>/dev/null; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+wait_old_jobs() {  # разовые службы, начатые с прежним ключом, могли бы записать им новое значение уже после перешифровки
+  local u id until=$(( SECONDS + 2100 ))
+  for u in echo-token-health echo-notify echo-publisher; do
+    id=$(systemctl show -p InvocationID --value "$u.service" 2>/dev/null || true)
+    while [[ "$(systemctl show -p ActiveState --value "$u.service" 2>/dev/null)" =~ ^(active|activating|deactivating|reloading)$ \
+          && "$(systemctl show -p InvocationID --value "$u.service" 2>/dev/null)" == "$id" ]]; do
+      (( SECONDS < until )) || fail "служба $u не закончила работу за 35 минут: действуют оба ключа, запустите --rotate-token-key снова"
+      log "Жду окончания службы $u"; sleep 10
+    done
+  done
+}
+
+rotate_token_key() {  # --rotate-token-key: новый ключ, перешифровка, копия, прежний ключ убирается с сервера; прерванную смену повторный запуск продолжает
+  local old new base out rc=0 left
+  [[ -f "$tok" && ! -L "$tok" && $(stat -c '%U:%G:%a' "$tok") == root:echo:640 ]] || fail "нет $tok (root:echo, 0640)"
+  ctl_lock
+  ! systemctl is-active -q echo-backup.service || fail "идет копия: повторите через несколько минут"
+  old=$(token_line TOKEN_ENC_KEY_PREV); new=$(token_line TOKEN_ENC_KEY)
+  token_ok "$new" || fail "в $tok нет действующего TOKEN_ENC_KEY"
+  count_unreadable echo; base=$unreadable
+  (( base == 0 )) || log "ВНИМАНИЕ: $base из $fields полей не читались и до смены, они такими и останутся."
+  if [[ -n "$old" ]]; then
+    token_ok "$old" || fail "TOKEN_ENC_KEY_PREV в $tok неверного вида"
+    log "Найдена незаконченная смена ключа: продолжаю с того же места, новый ключ прежний."
+  else
+    old=$new; key=$(new_token_key); [[ ${#key} -eq 43 && "$key" != "$old" ]] || fail "ключ создан неверно"
+    show_and_confirm "НОВЫЙ TOKEN_ENC_KEY (показывается один раз; прежний пока не удаляйте)" "новый TOKEN_ENC_KEY" "$key" check_tok || fail "ключ не подтвержден: ничего не изменено"
+    new=$key; unset key
+    token_write "$new" "$old"
+  fi
+  restart_api || fail "API не ответил после перезапуска. Действуют оба ключа, данные читаются; разберитесь со службой и запустите снова"
+  wait_old_jobs
+  log "Перешифровка"
+  out=$(release_py echo -m echo_api.rewrap) || rc=$?; log "$out"
+  out=$(release_py echo -m echo_api.rewrap) || rc=$?; log "Контрольный проход: $out"
+  [[ "$out" == "перешифровано полей: 0, "* ]] || fail "перешифровка не закончена (код $rc): действуют оба ключа, запустите снова"
+  log "Прежний ключ убирается с сервера"
+  token_write "$new"
+  if ! left=$(count_unreadable echo; printf '%s' "$unreadable") || (( left > base )); then
+    token_write "$new" "$old"; restart_api || true
+    fail "без прежнего ключа читается не все (было нечитаемых $base, стало ${left:-нет данных}): прежний ключ возвращен, запустите снова"
+  fi
+  restart_api || fail "API не ответил после перезапуска: ключ уже сменен, проверьте службу (journalctl -u echo-api)"
+  "$ebk" run && "$ebk" verify-remote || fail "ключ сменен, но свежая копия не прошла: исправьте причину и сделайте копию («Запуск API», backup-run)"
+  log ""
+  log "Готово: новый TOKEN_ENC_KEY действует, свежая копия сделана."
+  log "Прежний ключ храните в менеджере паролей с пометкой «действовал до $(date -u +%d.%m.%Y)» не меньше 70 суток: им зашифрованы поля в копиях, снятых раньше."
+}
+
+case "$mode" in
+  finish) finish_restore; exit 0 ;;
+  rotate) rotate_token_key; exit 0 ;;
+esac
+
+if [[ "$mode" == restore ]]; then
+log "3/6. Копия из хранилища прежнего сервера"
+restore_server
+else
 log "3/6. Копии базы вне сервера (Beget S3, шифрование age)"
 rm -f -- "$pending"
 if [[ -f "$conf" && ! -f "$confirmed" ]]; then
@@ -118,15 +413,7 @@ if [[ -f "$conf" ]]; then
     "$ebk" run && "$ebk" verify-remote || fail "копия не прошла: исправьте причину (доступ к S3) и запустите снова"
   fi
 else
-  read -r -p "Адрес S3 (https://...): " endpoint
-  read -r -p "Имя бакета: " bucket
-  read -r -p "Регион (Enter, если не нужен): " region
-  read -r -s -p "ID ключа доступа (ввод скрыт): " keyid; echo
-  read -r -s -p "Секретный ключ доступа (ввод скрыт): " secret; echo
-  [[ "$endpoint" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || fail "адрес S3 должен быть вида https://host"
-  [[ "$bucket" =~ ^[a-z0-9][a-z0-9.-]{2,62}$ ]] || fail "неверное имя бакета"
-  [[ -z "$region" || "$region" =~ ^[A-Za-z0-9-]{1,30}$ ]] || fail "неверный регион"
-  [[ "$keyid" =~ ^[A-Za-z0-9_.-]{4,128}$ && "$secret" =~ ^[A-Za-z0-9_./+=-]{8,200}$ ]] || fail "ключи в неожиданном формате"
+  ask_storage
   keyfile=/dev/shm/echo-age-key.$$
   # Любое прерывание (Ctrl-C, обрыв SSH, ошибка) до подтверждения ключа убирает все следы настройки: копий с потерянным ключом не будет.
   # После подтверждения ключа (backup_done=1) настройка остается: сбой первой копии не должен стирать то, что владелец уже сохранил.
@@ -140,12 +427,13 @@ else
   trap 'exit 130' INT TERM HUP
   age-keygen -o "$keyfile" 2>/dev/null
   recipient=$(age-keygen -y "$keyfile")
-  {
-    printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_S3_ENDPOINT=%s\nBACKUP_S3_BUCKET=%s\n' "$recipient" "$endpoint" "$bucket"
-    [[ -z "$region" ]] || printf 'BACKUP_S3_REGION=%s\n' "$region"
-    printf 'BACKUP_S3_KEY_ID=%s\nBACKUP_S3_SECRET=%s\n' "$keyid" "$secret"
-  } | install -T -m 0600 -o root -g root /dev/stdin "$pending"
-  unset keyid secret
+  write_storage
+  # Новый сервер и бакет, где уже есть копии: скорее всего, прежний сервер потерян. Новые ключи и копия пустой базы здесь были бы ошибкой (аудит A5-04)
+  n=$(db_tables echo) || fail "база echo не читается"
+  if [[ "$n" == 0 ]]; then
+    label=$("$ebk" --conf "$pending" sets) || fail "список копий в хранилище не получен: проверьте адрес, бакет и ключи"
+    [[ -z "$label" ]] || fail "база этого сервера пуста, а в бакете уже есть копии (последняя: $(head -n 1 <<< "$label")). Прежний сервер потерян: запустите с --restore. Нужен новый кабинет без прежних данных: возьмите другой, пустой бакет"
+  fi
   # Пробный круг по отдельному файлу настроек; настоящих копий в хранилище пока нет.
   "$ebk" --conf "$pending" selftest "$keyfile" || fail "проверка копий не прошла (см. сообщения выше); настройка хранилища отменена"
   show_and_confirm "ПРИВАТНЫЙ КЛЮЧ AGE (показывается один раз; без него копии не расшифровать)" "приватный ключ age" "$(grep '^AGE-SECRET-KEY-' "$keyfile")" check_age \
@@ -159,14 +447,14 @@ else
   log "Копии настроены, восстановление проверено, ключ подтвержден."
 fi
 systemctl enable --now echo-backup.timer >/dev/null
+fi
 
 log "4/6. Ключ шифрования токенов клиентов (TOKEN_ENC_KEY)"
-tok=/etc/echo/token.env
 rm -f -- "$tok.pending"
 if [[ -f "$tok" ]]; then
   log "$tok уже есть (создается только после подтвержденного сохранения), не меняю"
 else
-  key=$(head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '=')
+  key=$(new_token_key)
   [[ ${#key} -eq 43 ]] || fail "ключ создан неверно"
   trap 'rm -f -- "$tok.pending"; rm -rf -- "$tmp"' EXIT
   trap 'exit 130' INT TERM HUP
@@ -200,4 +488,9 @@ fi
 log "6/6. Служба API: включена в автозапуск, запустится только после миграций"
 systemctl enable echo-api.service >/dev/null 2>&1 || true
 log ""
+if [[ "$mode" == restore ]]; then
+  log "Комплект $(mark_get set) восстановлен в базу $restored_db. Боевой она станет на последнем шаге, копии до него не делаются."
+  log "Дальше: выкат того же коммита, что работал до аварии, «Запуск API» → install, затем здесь же --restore-finish (docs/BACKUP.md, «Полная потеря сервера»)."
+  exit 0
+fi
 log "Готово. Дальше все через GitHub Actions («Запуск API»): проверка, миграции, ключи, запуск. Ключи в чат не присылайте."

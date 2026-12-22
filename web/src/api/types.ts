@@ -2920,6 +2920,7 @@ export interface PageCycleEdge {
   day: string;
   read: number;
   indexed: number;
+  checked: number;
   total: number;
 }
 export interface PageTrialArm {

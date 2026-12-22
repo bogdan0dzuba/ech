@@ -2459,8 +2459,8 @@ function pageCycle(raw: unknown): PageCycle | null {
   if (!isRec(raw) || typeof raw.from !== "string" || typeof raw.to !== "string") return null;
   const edge = (v: unknown) => {
     if (!isRec(v)) return null;
-    const read = finiteOrNull(v.read), indexed = finiteOrNull(v.indexed), total = finiteOrNull(v.total);
-    return read !== null && indexed !== null && total !== null ? { day: str(v.day), read, indexed, total } : null;
+    const read = finiteOrNull(v.read), indexed = finiteOrNull(v.indexed), total = finiteOrNull(v.total), checked = finiteOrNull(v.checked);
+    return read !== null && indexed !== null && total !== null && checked !== null ? { day: str(v.day), read, indexed, checked, total } : null;
   };
   const t = isRec(raw.topics) && typeof raw.topics.at === "string" ? raw.topics : null;
   return {

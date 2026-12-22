@@ -45,7 +45,7 @@ def _edge(db: Session, client_id, last: date) -> PageWatchDay | None:
 def _numbers(row: PageWatchDay) -> dict:
     unread = (*page_trials.UNREAD, page_trials.UNCLEAR)
     return {"day": row.day.isoformat(), "read": sum(n for b, n in row.buckets.items() if b not in unread),
-            "indexed": row.indexed, "total": row.total}
+            "indexed": row.indexed, "checked": row.checked, "total": row.total}
 
 
 def _links(trial: dict | None) -> str | None:
@@ -88,9 +88,8 @@ def view(db: Session, row: PageWatch, trial: dict | None, at: datetime) -> dict:
         if row.gate_reason == "low" and not holds(row, at):
             if links in ("links_start", "links_wait", "links_again"):
                 pace = 0  # сначала узнать, помогает ли прием; проверку начать нельзя (мало страниц): темп по росту
-            else:
-                # адреса, которых в начале не проверили, могли быть прочитаны и раньше: ростом их не считаем
-                late = max(0, (first.total - first.checked) - (last.total - last.checked))
+            elif last.total >= first.total:  # из карты убрали страницы: разность ничего не говорит о новых прочтениях
+                late = first.total - first.checked  # в начале не проверены: могли быть прочитаны и раньше, это не рост
                 pace = max(1 if links == "google_back" else 0, min(PACE_MAX, after["read"] - before["read"] - late))
     return {"from": start.isoformat(), "to": end.isoformat(), "before": before, "after": after,
             "topics": _topics(db, row.client_id), "links": links, "pace": pace}

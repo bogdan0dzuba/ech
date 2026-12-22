@@ -17,8 +17,8 @@ START, END = date(2026, 12, 7), date(2026, 12, 20)
 DAY = timedelta(days=1)
 
 
-def day(db, client_id, at, checked=100, indexed=20, **buckets):
-    db.add(PageWatchDay(client_id=client_id, day=at, total=100, checked=checked, indexed=indexed,
+def day(db, client_id, at, checked=100, indexed=20, total=100, **buckets):
+    db.add(PageWatchDay(client_id=client_id, day=at, total=total, checked=checked, indexed=indexed,
                         buckets={"indexed": indexed, **buckets}))
     db.commit()
 
@@ -57,7 +57,8 @@ def test_read_pages_are_compared_at_the_edges(db, on):
 
 
 @pytest.mark.parametrize("before, after", [
-    ({"at": START - 4 * DAY}, {}), ({"checked": 79}, {}), ({}, {"checked": 79}), ({}, {"at": END - 3 * DAY})])
+    ({"at": START - 4 * DAY}, {}), ({"at": START}, {}),
+    ({"checked": 79}, {}), ({}, {"checked": 79}), ({}, {"at": END - 3 * DAY})])
 def test_missing_or_partial_edge_is_no_data(db, on, before, after):
     day(db, on, **{"at": START - DAY, **before})
     day(db, on, **{"at": END, "indexed": 30, **after})
@@ -91,12 +92,22 @@ def test_pace_is_not_negative_and_silent_when_google_reads_enough(db, on):
         assert cycle(db, on)["pace"] is None
 
 
-@pytest.mark.parametrize("checked, pace", [(100, 0), (81, 1), (80, 0)])
-def test_late_answers_are_not_growth(db, on, checked, pace):
-    """Прочитано на 20 страниц больше, но столько же (или на одну меньше) в начале просто не проверили."""
+@pytest.mark.parametrize("total, checked, read, pace", [
+    (100, 100, 30, 0), (100, 100, 32, 2), (125, 105, 30, 0), (100, 80, 10, 0)])
+def test_late_answers_are_not_growth(db, on, total, checked, read, pace):
+    """В начале проверили 80 адресов из 100: остальные 20 могли быть прочитаны и раньше, даже если карта выросла."""
     day(db, on, START - DAY, checked=80, indexed=10)
-    day(db, on, END, checked=checked, indexed=10 + (20 if checked == 100 else 2 if checked == 81 else 0))
-    assert cycle(db, on)["pace"] == pace
+    day(db, on, END, total=total, checked=checked, indexed=read)
+    got = cycle(db, on)
+    assert (got["before"]["checked"], got["pace"]) == (80, pace)
+
+
+def test_smaller_map_gives_no_pace(db, on):
+    """Убрали из карты 30 закрытых страниц: «прочитано» упало, хотя Google прочитал 10 новых."""
+    day(db, on, START - DAY, indexed=20, noindex=30, not_crawled=50)
+    day(db, on, END, total=70, checked=70, indexed=30, not_crawled=40)
+    got = cycle(db, on, trial("not_proven", control=20))
+    assert (got["before"]["read"], got["after"]["read"], got["after"]["total"], got["pace"]) == (50, 30, 70, None)
 
 
 def test_topics_come_from_the_last_strategy_of_this_client_and_site(db, on):

@@ -1,4 +1,4 @@
-import type { PageCycle } from "../api/types";
+import type { PageCycle, PageCycleEdge } from "../api/types";
 import { fmtDate } from "../ui/kit";
 import { fmtValue } from "./analyticsModel";
 
@@ -9,7 +9,7 @@ const LINKS: Record<NonNullable<PageCycle["links"]>, string> = {
   links_stop: "Новых ссылок пока не ставьте: со ссылками Google прочитал меньше страниц.",
   links_unproven: "Польза ссылок не подтверждена: беритесь за короткие и похожие статьи.",
   links_again: "Проверка ссылок закончилась без итога: ее можно начать заново.",
-  google_back: "Google читает и страницы без новых ссылок: новые статьи могут выходить, не дожидаясь ссылок.",
+  google_back: "Google читает и страницы без новых ссылок: ссылок для новых статей ждать не нужно.",
 };
 
 const NO_RESULT: PageCycle["links"][] = ["links_start", "links_wait", "links_again"];
@@ -18,6 +18,11 @@ const pace = (n: number, links: PageCycle["links"]) => n > 0
   : NO_RESULT.includes(links)
     ? "До итога проверки ссылок новых статей лучше не выпускать."
     : "Новых статей в ближайшие две недели лучше не выпускать: доля страниц в индексе Google пока мала.";
+
+const partial = (before: PageCycleEdge, after: PageCycleEdge) => {
+  const late = [before, after].map((e, i) => e.checked < e.total && `${i ? "в конце" : "в начале"} про ${fmtValue(e.checked)} из ${fmtValue(e.total)}`).filter(Boolean);
+  return late.length > 0 && ` Google ответил не про все страницы: ${late.join(", ")}.`;
+};
 
 /** Итог за две недели (Issue #861, #862): что изменилось и что делать дальше. Считает сервер, сам ничего не включает. */
 export function PageCycleBlock({ cycle }: { cycle: PageCycle }) {
@@ -28,7 +33,7 @@ export function PageCycleBlock({ cycle }: { cycle: PageCycle }) {
       <h3>Итог за две недели, {fmtDate(cycle.from)} – {fmtDate(cycle.to)}</h3>
       <p className="small">
         {before && after
-          ? <>Google прочитал страниц: было {fmtValue(before.read)}, стало {fmtValue(after.read)}. В индексе: было {fmtValue(before.indexed)}, стало {fmtValue(after.indexed)}. Это наблюдение: причину показывает только проверка с контрольной группой.</>
+          ? <>Google прочитал страниц: было {fmtValue(before.read)} из {fmtValue(before.total)}, стало {fmtValue(after.read)} из {fmtValue(after.total)}. В индексе: было {fmtValue(before.indexed)}, стало {fmtValue(after.indexed)}.{partial(before, after)}{before.total !== after.total && " Число страниц в карте сайта изменилось: разница «было» и «стало» не только от Google."} Это наблюдение: причину показывает только проверка с контрольной группой.</>
           : <>Сравнить пока не с чем: нужны ответы Google за начало и конец двух недель.</>}
       </p>
       {topics && (topics.raised > 0 || topics.lowered > 0) && (

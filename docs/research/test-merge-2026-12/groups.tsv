@@ -4,6 +4,8 @@ A	tests/test_brief_public.py	7	54	35	нет	персональные данны�
 A	tests/test_brief_public.py	7	51	31	нет	персональные данные, секреты, чужой ввод	test_pii_ordinary_text_clean test_ordinary_words_are_not_pii test_brands_with_latin_part_not_found test_obfuscated_email_found test_email_with_at_sign_and_word_dots test_symbols_and_national_letters_not_mixed_alphabet test_final_delta_no_new_false_findings
 A	tests/test_brief_public.py	2	62	17	нет	персональные данные, секреты, чужой ввод	test_pii_kinds_found test_pii_second_wave_found
 A	tests/test_company_price_regression.py	2	41	8	нет	деньги и расходы	test_real_service_price test_own_price_is_not_lost
+A	tests/test_site_probe.py	3	21	8	нет	персональные данные, секреты, чужой ввод	EngineTests::test_static_astro_by_asset_path EngineTests::test_static_hugo_by_generator EngineTests::test_next_with_generator_is_static
+A	tests/test_site_probe.py	3	24	8	нет	доступ и роли, персональные данные, секреты, чужой ввод	BlogTests::test_wordpress_rest_not_a_list_is_not_blog BlogTests::test_wordpress_rest_200_not_json_is_no_data_not_none BlogTests::test_wordpress_rest_closed_or_failing_is_no_data_not_none
 A	tests/test_payment_monthly_reference.py	3	26	7	да	деньги и расходы	test_leap_year_monthly_payment_reference test_last_day_before_third_month_reference test_small_payment_remainder_reference
 A	tests/test_traffic_sources.py	2	22	7	да		test_old_referer_lost_record_reads_as_plain_bad_response test_old_totals_mismatch_record_reads_as_plain_bad_response
 A	tests/test_site_health.py	2	21	6	нет		test_more_consistency_rules test_cross_checks_between_numbers
@@ -13,8 +15,12 @@ A	tests/test_company_extract.py	2	18	4	нет		test_inline_hidden_styles_are_not
 A	tests/test_repo_detect.py	2	16	4	нет	деньги и расходы	test_rate_limit_is_detect_error test_tree_unreadable
 A	tests/test_site_edit.py	2	16	4	да		test_site_says_ok_but_value_not_changed_is_failed test_write_ignored_by_site_with_old_value_in_reply_is_still_failed
 A	tests/test_publishing_live.py	2	14	3	нет	запреты публикатора, изоляция	test_other_engine_gets_nothing_even_with_access test_access_for_other_site_host_gets_nothing
+A	tests/test_site_probe.py	2	14	3	нет	персональные данные, секреты, чужой ввод	BlogTests::test_wordpress_truncated_empty_looking_list_is_not_evidence BlogTests::test_wordpress_truncated_list_is_a_list
 A	tests/test_brief_public.py	2	15	2	нет	персональные данные, секреты, чужой ввод	test_sole_trader_found_in_name_free_field test_full_sole_trader_form_in_any_case
+A	tests/test_site_probe.py	2	12	2	нет	персональные данные, секреты, чужой ввод	EngineTests::test_one_weak_sign_is_unknown EngineTests::test_next_single_weak_sign_is_unknown
 A	tests/test_company_capture_prices.py	2	10	1	да		test_adjacent_spans_do_not_glue_numbers test_adjacent_spans_keep_distinct_amounts
+A	tests/test_own_sites.py	2	12	1	да	гонки и блокировки, запреты публикатора, изоляция, персональные данные, секреты, чужой ввод	AttackTests::test_internal_names_of_our_zone_are_blocked AttackTests::test_foreign_name_pointed_at_our_address_is_blocked
+A	tests/test_site_probe.py	2	10	1	нет	изоляция, персональные данные, секреты, чужой ввод	EngineTests::test_unknown_for_unrecognised_site EngineTests::test_bitrix_with_foreign_astro_stays_bitrix
 B	tests/test_email_login.py	2	38	16	да	доступ и роли, изоляция	test_link_email_of_account_with_data_needs_support test_account_with_linked_telegram_chat_is_not_dropped_on_merge
 B	tests/test_google.py	2	38	14	нет		test_google_mass_invalid_grant_is_marked_with_one_explaining_line test_google_refresh_invalid_grant_is_the_clients_needs_action
 B	tests/test_publishing_blog.py	2	27	12	да	запреты публикатора, изоляция	test_blog_site_silent_at_48h_keeps_seen_mismatch test_blog_page_404_at_48h_after_seen_mismatch_is_not_live

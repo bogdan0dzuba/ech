@@ -50,7 +50,7 @@ PROTECTED_FILES = {
     "миграции": r"(migrations_expanding)",
     # Сверх перечня плана: персональные данные, секреты и защита от чужого ввода.
     "персональные данные, секреты, чужой ввод": r"(brief_public|brief_export|audit_hardening|audit_claim_token|"
-                                                r"live_page_escaped|github_app|notify_link|tilda_session)",
+                                                r"live_page_escaped|github_app|notify_link|tilda_session|site_probe|own_sites)",
 }
 # Отдельные тесты в остальных файлах: по имени функции или по тексту тела.
 PROTECTED_TESTS = {
@@ -164,7 +164,8 @@ def collect_functions(path: Path):
 
     def visit(body, prefix):
         for node in body:
-            if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
+            # Любой класс: pytest запускает и unittest.TestCase с любым именем (EngineTests, T).
+            if isinstance(node, ast.ClassDef):
                 visit(node.body, prefix + node.name + "::")
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
                 statements = without_docstring(node.body)
@@ -320,7 +321,8 @@ def repeated_helpers(paths):
     seen = collections.defaultdict(list)
     for path in paths:
         for node in ast.parse(path.read_text(encoding="utf-8")).body:
-            if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and not node.name.startswith(("test", "Test")):
+            has_tests = any(getattr(n, "name", "").startswith("test") for n in getattr(node, "body", []))
+            if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and not node.name.startswith("test") and not has_tests:
                 seen[ast.dump(node)].append(node.end_lineno - node.lineno + 1)
     copies = [lines for lines in seen.values() if len(lines) > 1]
     return len(copies), sum((len(lines) - 1) * (lines[0] + 2) for lines in copies)

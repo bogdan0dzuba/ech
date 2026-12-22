@@ -136,6 +136,9 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
   return step(pick((x) => Boolean(x.optional) && x.state === "todo"));
 }
 
+/** Общая строка про нашу настройку публикации: Главная не повторяет ее рядом с причиной остановки публикатора. */
+export const PUBLISHING_SETUP_NOTE = "Публикацию статей еще настраиваем мы, от вас ничего не нужно.";
+
 /** Почему статьи не выходят, когда от клиента это не зависит или он сам пропустил шаг: видно на первом экране «Обзора». */
 export function publishNotes(steps: SetupStep[], articles: ArticlesLoad): string[] {
   const parts: string[] = [];
@@ -145,7 +148,7 @@ export function publishNotes(steps: SetupStep[], articles: ArticlesLoad): string
   if (tildaWaiting > 0) parts.push(`Подключение к блогу на Тильде мы еще настраиваем, от вас ничего не нужно: статей ждет ${tildaWaiting}.`);
   // Клиент свое сделал, а статьи еще не выходят: говорим, кого ждем, а не «все пройдено» без оговорок (приемка PR 926, С1).
   const access = steps.find((s) => s.id === "access");
-  if (access?.waitingUs && waitingForUs === 0 && tildaWaiting === 0) parts.push("Публикацию статей еще настраиваем мы, от вас ничего не нужно.");
+  if (access?.waitingUs && waitingForUs === 0 && tildaWaiting === 0) parts.push(PUBLISHING_SETUP_NOTE);
   if (access?.helper) parts.push("Подключение блога ждет помощника, которому вы его передали.");
   const skippedPub = steps.find(isSkippedPublishing);
   if (skippedPub) parts.push(`Статьи не будут выходить: пропущен шаг «${skippedPub.title}».`);

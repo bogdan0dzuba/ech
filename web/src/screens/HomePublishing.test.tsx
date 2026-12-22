@@ -174,4 +174,15 @@ describe("«Обзор» и публикация (Issue #568)", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
   });
+
+  it.each(["off", "hold"] as const)("публикатор %s: причина названа один раз, без второй строки «еще настраиваем»", async (publisher) => {
+    show(api({
+      getWordPressAccess: vi.fn().mockResolvedValue({ status: "connected" }),
+      getPublishConnection: vi.fn().mockResolvedValue({ ...pcStub("connected", "wordpress"), publisher }),
+      listArticles: vi.fn().mockResolvedValue([]),
+    }), "home");
+    const note = await screen.findByTestId("home-publish-notes");
+    await waitFor(() => expect(note.textContent).toContain("статьи сами не выйдут"));
+    expect(note.textContent).not.toContain("еще настраиваем мы");
+  });
 });

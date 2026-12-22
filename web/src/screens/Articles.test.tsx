@@ -41,6 +41,13 @@ function show(items: ArticleSummary[], path = "/articles") {
 }
 
 describe("список статей", () => {
+  it("все статьи вышли: вкладка «В работе» не обещает первую статью", async () => {
+    show([a("x", "published", "Вышла")]);
+    expect(await screen.findByText("В работе пока нет статей")).toBeTruthy();
+    expect(screen.getByText(/Вышедшие смотрите во вкладке «Опубликованы»/)).toBeTruthy();
+    expect(screen.queryByText(/первая статья/)).toBeNull();
+  });
+
   it("черновики показывают материалы до утверждения и сохраняют адрес возврата", async () => {
     show([
       a("d", "draft", "Первый материал"),

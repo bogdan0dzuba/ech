@@ -442,7 +442,8 @@ a { color: #2358b8 }
          'не меняет.');
        add(item, 'p', techWork);
        copyButton(item, 'Скопировать задание с записью', (fix ? 'Исправить адрес ' +
-         bothNames(dns.name, dns.host) + '. ' + fix + ' Другие записи домена не менять.' : 'Добавить запись домена для ' + bothNames(dns.name, dns.host) +
+         bothNames(dns.name, dns.host) + '. ' + fix + ' Другие записи домена не менять.'
+         : 'Добавить запись домена для ' + bothNames(dns.name, dns.host) +
          ', другие записи не менять.') + '\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short +
          ' (полное ' + r.name + ')\\nЗначение: ' + r.value).join('\\n\\n'));
        const own = fold(item, fix ? 'Исправить самому' : 'Добавить запись самому');

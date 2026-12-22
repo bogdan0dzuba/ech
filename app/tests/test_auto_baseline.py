@@ -2,13 +2,15 @@
 from datetime import date, timedelta
 
 import pytest
+from helpers import sign_in
+from notify_support import HEADERS, client_of
 from sqlalchemy import select, text
 from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, approve, imp, pub, publisher
 from test_service_package import make_pkg
 from test_site_baseline import admin_user, ago, numbers, site_client
 from test_work_access import pay
 
-from echo_api import client_progress
+from echo_api import client_progress, manual_routes
 from echo_api import site_baseline as sb
 from echo_api import site_health as sh
 from echo_api.models import AuditLog, Client, Site, SiteBaseline, SiteBaselineItem
@@ -81,7 +83,7 @@ def test_connected_source_is_awaited_then_recorded_as_not_collected(db):
     late = T0 + sb.WAIT
     assert run(platform, late - timedelta(minutes=1))["baseline_wait"] == 1
     assert platform.count() == 0 and sb.baseline_of(db, cid) is None
-    assert db.scalar(text("SELECT count(*) FROM audit_log WHERE action = 'baseline_waiting'")) == 1
+    assert db.scalar(text("SELECT count(*) FROM audit_log WHERE action = 'baseline_waiting'")) == 2  # поиск и цели
     assert queue(db, cid, late) == "go"
     run(platform, late)
     got = items(db, cid)
@@ -182,3 +184,141 @@ def test_wait_of_another_project_with_same_address_does_not_count(db):
     twin, _ = ready(db, "dvoynik", url="https://srez.ru", webmaster_host_id="https:srez.ru:443")
     assert sb.auto_plan(db, cid, T0 + sb.WAIT)[0] == "manual"  # срок вышел, чисел нет
     assert sb.auto_plan(db, twin, T0 + sb.WAIT)[0] == "wait"
+
+
+def test_source_connected_later_gets_its_own_wait(db):
+    """Ожидание прежних источников новому не засчитывается: первая статья стояла на паузе (1313-С1)."""
+    cid, _ = ready(db, metrika_counter_id=None, webmaster_host_id=None)
+    platform = Platform()
+    assert run(platform)["baseline_wait"] == 1  # ждем скорость
+    collect(db, cid, "speed")
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.metrika_counter_id, site.webmaster_host_id = 77, "https:srez.ru:443"
+    db.commit()
+    later = T0 + timedelta(days=10)
+    assert queue(db, cid, later) == "baseline_wait"
+    assert run(platform, later)["baseline_wait"] == 1
+    assert run(platform, later + sb.WAIT - timedelta(minutes=1))["baseline_wait"] == 1
+    collect(db, cid, *sb.REQUIRED_SOURCES)
+    run(platform, later + sb.WAIT - timedelta(minutes=1))
+    assert platform.count() == 1 and {v[0] for v in items(db, cid).values()} == {"ok"}
+
+
+def test_collectors_revived_after_failure_are_given_time(db):
+    """Чисел не было дольше срока, затем сбор ожил и пишет источники по очереди (1313-С1)."""
+    cid, _ = ready(db)
+    platform = Platform()
+    run(platform)
+    late = T0 + timedelta(days=3)
+    assert run(platform, late)["baseline_missing"] == 1
+    collect(db, cid, "goals")
+    assert run(platform, late)["baseline_wait"] == 1
+    assert run(platform, late + sb.GRACE - timedelta(minutes=1))["baseline_wait"] == 1
+    assert sb.auto_plan(db, cid, late + sb.GRACE)[0] == "seal"  # дольше не ждем
+    collect(db, cid, "speed", "indexing", "search")
+    run(platform, late + timedelta(minutes=5))
+    assert platform.count() == 1 and {v[0] for v in items(db, cid).values()} == {"ok"}
+
+
+def test_number_that_went_stale_is_awaited_again(db):
+    cid, _ = ready(db)
+    platform = Platform()
+    collect(db, cid, "speed", "indexing", "search")
+    run(platform, T0 - timedelta(days=60))  # ждем цели
+    collect(db, cid, "goals")
+    db.execute(text("UPDATE site_metric SET fetched_at = :t, attempted_at = :t WHERE source = 'goals'"),
+               {"t": T0 - timedelta(days=40)})
+    db.commit()
+    assert run(platform)["baseline_wait"] == 1
+    assert sb.auto_plan(db, cid, T0 + sb.WAIT)[0] == "seal"
+
+
+def test_period_without_visits_is_not_awaited(db):
+    """Метрика ответила, что визитов нет: ждать нечего, причина своя (1313-С3)."""
+    cid, _ = ready(db)
+    collect(db, cid, "speed", "indexing", "search")
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    sh.record_error(db, cid, "goals", sh.subject_of("goals", site), "no_rows")
+    db.commit()
+    assert queue(db, cid) == "go"
+    platform = Platform()
+    run(platform)
+    assert platform.count() == 1 and items(db, cid)["goals"] == ("unavailable", "no_rows", None)
+
+
+@pytest.mark.parametrize("broken", ["target", "html"])
+def test_article_stopped_by_other_checks_does_not_seal(db, broken):
+    """Срез печатается навсегда, поэтому последним: статья уже прошла остальные проверки (1313-С2)."""
+    cid, aid = ready(db)
+    collect(db, cid, *sb.REQUIRED_SOURCES)
+    db.execute(text("UPDATE publication SET target = 'https://drugoy.ru'" if broken == "target" else
+                    "UPDATE article SET html = html || ' '"))
+    db.commit()
+    platform = Platform()
+    assert run(platform)["failed_before_call"] == 1
+    assert platform.count() == 0 and pub(db, aid).status == "failed" and sb.baseline_of(db, cid) is None
+
+
+@pytest.fixture
+def by_hand(web, gw, db, monkeypatch):
+    """Владелец проекта в кабинете, статья согласована, площадка не подключена."""
+    sign_in(web)
+    cid = client_of(db, "ivan").id
+    db.add(Site(client_id=cid, url="https://srez.ru", metrika_counter_id=77, webmaster_host_id="https:srez.ru:443"))
+    db.commit()
+    aid = imp(db, cid).article_id
+    approve(db, cid, aid)
+    clock = {"now": T0}
+    monkeypatch.setattr(manual_routes, "now", lambda: clock["now"])
+
+    def state():
+        row = next(r for r in web.get("/api/articles/%s/manual" % aid).json()["rows"] if r["channel"] == "site")
+        return row["can_take"], row["reason"]
+
+    return cid, clock, state, lambda: web.post("/api/articles/%s/manual/site/take" % aid, headers=HEADERS)
+
+
+def test_manual_button_takes_baseline(by_hand, db):
+    """Кнопка доступна, когда срез можно снять, и снимает его (1313-Д1)."""
+    cid, _, state, take = by_hand
+    collect(db, cid, *sb.REQUIRED_SOURCES)
+    assert state() == (True, None) and sb.baseline_of(db, cid) is None  # просмотр ничего не пишет
+    assert take().json() == {"taken": True}
+    db.expire_all()
+    assert sb.baseline_of(db, cid).sealed_role == "system"
+
+
+def test_manual_button_starts_wait_and_explains_it(by_hand, db):
+    cid, clock, state, take = by_hand
+    collect(db, cid, "speed")
+    assert state() == (True, None)
+    r = take()
+    assert (r.status_code, r.json()["error"]) == (409, "baseline_wait")
+    assert state() == (False, "baseline_wait") and take().json()["error"] == "baseline_wait"
+    db.expire_all()
+    assert sb.baseline_of(db, cid) is None
+    clock["now"] = T0 + sb.WAIT
+    assert state() == (True, None) and take().status_code == 200
+    db.expire_all()
+    assert items(db, cid)["goals"][1] == "not_collected"
+
+
+def test_manual_button_is_left_to_person_without_numbers(by_hand, db):
+    cid, clock, state, take = by_hand
+    assert take().json()["error"] == "baseline_wait"
+    clock["now"] = T0 + sb.WAIT
+    assert state() == (False, "baseline_missing") and take().json()["error"] == "baseline_missing"
+    sb.create(db, cid, admin_user(db), control_url="https://srez.ru/")
+    db.commit()
+    assert state() == (False, "baseline_unsealed") and take().json()["error"] == "baseline_unsealed"
+
+
+def test_another_counter_is_awaited_anew(db):
+    """Ожидание прежнего счетчика новому не засчитывается."""
+    cid, _ = ready(db)
+    collect(db, cid, "speed", "indexing", "search")
+    run(Platform())
+    assert sb.auto_plan(db, cid, T0 + sb.WAIT)[0] == "seal"
+    db.scalar(select(Site).where(Site.client_id == cid)).metrika_counter_id = 99
+    db.commit()
+    assert sb.auto_plan(db, cid, T0 + sb.WAIT)[0] == "wait"

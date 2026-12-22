@@ -717,16 +717,17 @@ def article_ready(art: Article) -> None:
         raise ManualError("not_due", "дата выхода статьи по календарю еще не наступила")
 
 
-def site_ready(db: Session, client_id, art: Article) -> None:
+def site_ready(db: Session, client_id, art: Article, *, sealing: bool = False) -> None:
     """Условия строки сайта, общие для `take` и выдачи текста: тот же стоп исходного среза, что у публикатора
     (решение 85, `site_baseline.publish_gate`), и запрет отправки после восстановления базы (решение 86): пока он
-    действует, публикатор ничего не шлет, и человек тоже не должен. Хеш текста сверяется с импортом."""
+    действует, публикатор ничего не шлет, и человек тоже не должен. Хеш текста сверяется с импортом.
+    sealing: среза нет, но система снимет его сама при нажатии (`site_baseline.manual_state`)."""
     from echo_api import site_baseline  # внутри функции: site_baseline сам импортирует этот модуль
 
     if restore_guard.is_held(db):
         raise ManualError("restore_hold", "после восстановления базы действует запрет публикации")
     gate = site_baseline.publish_gate(db, client_id)
-    if gate is not None:
+    if gate is not None and not sealing:
         raise ManualError(gate, "нет запечатанного исходного среза показателей сайта")
     if sha256_text(art.html) != art.html_sha256:
         raise ManualError("text_changed", "текст статьи изменен мимо импорта")
@@ -807,8 +808,9 @@ def take_manual(db: Session, client_id, publication_id, *, user_id, role: str, n
     article_ready(art)
     from echo_api import site_baseline  # внутри функции: site_baseline сам импортирует этот модуль
 
-    if not restore_guard.is_held(db):
-        site_baseline.auto_seal(db, client_id, now)  # срез «до» система снимает сама; не готов: откажет site_ready
+    site_ready(db, client_id, art, sealing=True)  # срез запечатывается навсегда, поэтому он последний
+    if site_baseline.auto_seal(db, client_id, now) == "wait":
+        raise ManualError("baseline_wait", "ждем числа сайта для исходного среза")
     site_ready(db, client_id, art)
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,

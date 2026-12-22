@@ -451,8 +451,8 @@ def test_take_waits_for_numbers_then_seals_baseline_itself(unsealed, db):
     aid = api_article(db, cl)
     for _ in range(2):
         r = post(web, aid, "take")
-        assert (r.status_code, r.json()) == (409, {"error": "baseline_missing"})
-    assert actions(db, cl.id).count(site_baseline.WAITING) == 1  # отказ не стирает начало ожидания
+        assert (r.status_code, r.json()) == (409, {"error": "baseline_wait"})
+    assert actions(db, cl.id).count(site_baseline.WAITING) == 1  # отказ не стирает начало ожидания скорости
     site_health.record(db, cl.id, "speed", SITE_URL, {"perf_mobile": 60, "perf_desktop": 80})
     db.commit()
     assert post(web, aid, "take").json() == {"taken": True}
@@ -465,7 +465,7 @@ def test_site_take_and_text_need_sealed_baseline_like_publisher(db):
     rid = pub(db, aid).id
     with pytest.raises(c.ManualError) as e:
         c.take_manual(db, cid, rid, user_id=None, role="client", now=T0)
-    assert e.value.code == "baseline_missing"
+    assert e.value.code == "baseline_wait"
     db.rollback()
     seal_baseline(db, cid)
     take(db, cid, aid)
@@ -476,8 +476,10 @@ def test_cabinet_shows_baseline_reason_and_refuses_take(unsealed, db):
     web, cl = unsealed
     aid = api_article(db, cl)
     row = web.get(f"{URL}/{aid}/manual").json()["rows"][0]
-    assert row["can_take"] is False and row["reason"] == "baseline_missing"
-    assert post(web, aid, "take").json() == {"error": "baseline_missing"}
+    assert row["can_take"] is True and row["reason"] is None  # первое нажатие начинает ожидание чисел
+    assert post(web, aid, "take").json() == {"error": "baseline_wait"}
+    row = web.get(f"{URL}/{aid}/manual").json()["rows"][0]
+    assert row["can_take"] is False and row["reason"] == "baseline_wait"
     assert pub(db, aid).mode == "auto"
 
 

@@ -64,6 +64,7 @@ REASONS = {
     "provider_no_history": "Поставщик не отдает прошлые данные",
     "site_new": "Сайт новый, данных еще нет",
     "not_applicable": "Показатель для этого сайта не применим",
+    "no_rows": "Сервис ответил, что данных за период нет",
     "not_collected": "Числа не собрались до первой публикации",  # пишет система, когда ожидание кончилось
 }
 CONTROL_REASONS = {"no_suitable_page": "Нет подходящей страницы", "single_page_site": "На сайте одна страница"}
@@ -72,7 +73,9 @@ TARGET_VERSION = re.compile(r"[\w.:@/+-]{1,64}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 MAX_URL = 500
 WAIT = timedelta(hours=26)  # сколько первая статья ждет чисел подключенного источника: суточный сбор и запас
-WAITING, SEALED = "baseline_waiting", "baseline_sealed"  # события журнала клиента, без адресов и чисел
+GRACE = timedelta(hours=6)  # сколько еще ждем остальных после первого числа источника: один проход суточного сбора
+# события журнала клиента, без адресов и чисел: ждем число источника, число появилось, срез запечатан
+WAITING, ARRIVED, SEALED = "baseline_waiting", "baseline_arrived", "baseline_sealed"
 NO_ACCESS = ("token_rejected", "forbidden", "scope_missing")  # коды сбора, при которых нет прав на данные
 FUTURE_SLACK = sh.FUTURE_SLACK
 
@@ -407,42 +410,95 @@ def publish_gate(db: Session, client_id) -> str | None:
     return None
 
 
-def _site_mark(site: Site) -> str:
-    return hashlib.sha256(norm_url(site.url).encode()).hexdigest()  # в журнал клиента адрес не пишем
+def _mark(site: Site, source: str) -> str:
+    """Источник вместе с его объектом и адресом сайта. В журнал клиента сами адреса не пишем."""
+    parts = (norm_url(site.url), source, sh.subject_of(source, site) or "")
+    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
-def _waiting_since(db: Session, client_id, site: Site) -> datetime | None:
-    """Когда первая статья начала ждать чисел для среза этого адреса."""
-    at = db.scalar(select(func.min(AuditLog.created_at)).where(
-        AuditLog.client_id == client_id, AuditLog.action == WAITING,
-        AuditLog.detail["site"].as_string() == _site_mark(site)))
+def _noted(db: Session, client_id, site: Site, source: str, action: str, row: SiteMetric | None) -> datetime | None:
+    """Когда событие источника записано впервые. Ожидание, начатое до последнего числа источника, закончилось этим
+    числом: если оно успело устареть, ждем заново."""
+    query = select(func.min(AuditLog.created_at)).where(
+        AuditLog.client_id == client_id, AuditLog.action == action,
+        AuditLog.detail["mark"].as_string() == _mark(site, source))
+    if action == WAITING and row is not None and row.data is not None and row.subject == sh.norm_subject(
+            sh.subject_of(source, site)):
+        query = query.where(AuditLog.created_at > row.fetched_at)
+    at = db.scalar(query)
     return None if at is None else _aware(at)
+
+
+def _absence(site: Site, source: str, row: SiteMetric | None) -> tuple[str, bool]:
+    """(причина «нет данных», ждать ли число) для источника без свежего числа."""
+    subject = sh.subject_of(source, site)
+    if subject is None:
+        return "not_connected", False
+    if row is not None and row.status == "error" and row.subject == sh.norm_subject(subject):
+        recent = now() - _aware(row.attempted_at) <= timedelta(days=sh.SOURCES[source]["fresh_days"])
+        if row.error == "no_rows" and recent:
+            return "no_rows", False  # проверка была, данных за период нет: ждать нечего
+        if row.error in NO_ACCESS:
+            return "no_access", True
+    return "not_collected", True
 
 
 def auto_plan(db: Session, client_id, moment: datetime) -> tuple[str, dict[str, str]]:
     """Что auto_seal сделает сейчас, только чтение: (состояние, {источник без числа: причина «нет данных»}).
-    open: стопа нет. seal: снимет и запечатает. wait: ждет чисел подключенного источника, не дольше WAIT.
-    manual: решает человек (срез уже начат человеком, нет сайта или чисел нет ни по одному показателю, решение 157)."""
+    open: стопа нет. seal: снимет и запечатает. wait: ждет чисел подключенного источника.
+    manual: решает человек (срез уже начат человеком, нет сайта или чисел нет ни по одному показателю, решение 157).
+    Каждый источник ждем WAIT от начала его ожидания. Когда появилось первое число другого источника, остальным дается
+    еще GRACE: сборщики после сбоя пишут источники по очереди."""
     if publish_gate(db, client_id) is None:
         return "open", {}
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     if site is None or baseline_of(db, client_id) is not None:
         return "manual", {}
-    absent, pending = {}, False
+    absent, pending, ready = {}, {}, {}
     for source in REQUIRED_SOURCES:
         row = _metric(db, client_id, source)
         if _not_fresh(site, source, row) is None:
+            ready[source] = row
             continue
-        if sh.subject_of(source, site) is None:
-            absent[source] = "not_connected"
+        absent[source], waits = _absence(site, source, row)
+        if waits:
+            pending[source] = row
+    if pending:
+        for rows, action, term in ((pending, WAITING, WAIT), (ready, ARRIVED, GRACE)):
+            since = [_noted(db, client_id, site, source, action, row) for source, row in rows.items()]
+            if any(at is None or moment - at < term for at in since):
+                return "wait", absent
+    return ("seal" if ready else "manual"), absent
+
+
+def _unnoted(db: Session, client_id, absent: dict[str, str]) -> list[tuple[str, str, str]]:
+    """Чего нет в журнале ожидания: [(событие, источник, отпечаток)]."""
+    site, out = db.scalar(select(Site).where(Site.client_id == client_id)), []
+    for source in REQUIRED_SOURCES:
+        row = _metric(db, client_id, source)
+        if source in absent and not _absence(site, source, row)[1]:
             continue
-        pending = True
-        denied = row is not None and row.status == "error" and row.error in NO_ACCESS
-        absent[source] = "no_access" if denied else "not_collected"
-    since = _waiting_since(db, client_id, site) if pending else None
-    if pending and (since is None or moment - since < WAIT):
-        return "wait", absent
-    return ("manual" if len(absent) == len(REQUIRED_SOURCES) else "seal"), absent
+        action = WAITING if source in absent else ARRIVED
+        if _noted(db, client_id, site, source, action, row) is None:
+            out.append((action, source, _mark(site, source)))
+    return out
+
+
+def manual_state(db: Session, client_id, moment: datetime) -> str:
+    """Для кнопки ручной публикации, только чтение: состояние auto_plan или start, если ожидание начнет нажатие."""
+    state, absent = auto_plan(db, client_id, moment)
+    return "start" if state == "wait" and _unnoted(db, client_id, absent) else state
+
+
+def note_wait(db: Session, client_id, moment: datetime) -> None:
+    """Записать в журнал, чего ждем и что уже собрано. Повторно то же не пишется."""
+    content.lock_client(db, client_id)
+    state, absent = auto_plan(db, client_id, moment)
+    if state == "wait":
+        for action, source, mark in _unnoted(db, client_id, absent):
+            content.audit(db, client_id, action, role="system", object_id=client_id, now=moment, source=source,
+                          mark=mark)
+        db.flush()
 
 
 def auto_seal(db: Session, client_id, moment: datetime) -> str | None:
@@ -473,9 +529,8 @@ def auto_seal(db: Session, client_id, moment: datetime) -> str | None:
             return None
         except BaselineError:
             return "manual"
-    if state == "wait" and _waiting_since(db, client_id, site) is None:
-        content.audit(db, client_id, WAITING, role="system", object_id=client_id, now=moment, site=_site_mark(site))
-        db.flush()
+    if state == "wait":
+        note_wait(db, client_id, moment)
     return state
 
 
@@ -537,7 +592,8 @@ def list_states(db: Session, client_ids: list) -> dict:
 def hints(site: Site | None) -> dict:
     """Подсказки экрана среза по каждому источнику (Issue #625): объект, выбранный в кабинете (None: не выбран), с
     каким объектом записывать «нет данных» и предложенная причина. Причину выбирает человек: экран только
-    подставляет not_connected, если объект источника в кабинете не выбран (решение 85: «нет данных» пишет человек)."""
+    подставляет not_connected, если объект источника в кабинете не выбран (здесь «нет данных» пишет человек,
+    решение 85; срез системы: auto_seal)."""
     if site is None:
         return {}
     out = {}

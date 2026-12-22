@@ -74,9 +74,12 @@ def _row(db: Session, client_id, art: Article, pub: Publication, secret: bytes |
     if takeable:
         try:
             c.article_ready(art)
-            c.site_ready(db, client_id, art)
+            baseline = site_baseline.manual_state(db, client_id, now())
+            c.site_ready(db, client_id, art, sealing=baseline in ("seal", "start", "wait"))
             c.require_serving(db, client_id)
             can_take = not c.client_paused(db, client_id)
+            if can_take and baseline == "wait":
+                can_take, reason = False, "baseline_wait"
         except c.ManualError as e:
             reason = e.code
         if not can_take and reason is None:
@@ -124,8 +127,8 @@ def take(article_id: str, channel: str, cur: Current = Depends(owner), db: Sessi
         done = c.take_manual(db, cur.client.id, pub.id, user_id=cur.user.id, role="client", now=now())
     except c.ManualError as e:
         db.rollback()
-        if e.code == "baseline_missing":  # откат стер начало ожидания чисел: записываем его отдельно
-            site_baseline.auto_seal(db, cur.client.id, now())
+        if e.code == "baseline_wait":  # откат стер начало ожидания чисел: записываем его отдельно
+            site_baseline.note_wait(db, cur.client.id, now())
             db.commit()
         return _fail(e)
     db.commit()

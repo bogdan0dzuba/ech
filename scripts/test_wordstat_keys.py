@@ -245,6 +245,11 @@ class RelatedTests(unittest.TestCase):
         """Одно общее слово это еще не тема, даже когда оно и весь запрос, и половина темы."""
         self.assertEqual(wk.related("Аудит сайта", [("top", "аудит", 900), ("top", "аудит сайта", 5)]), [("аудит сайта", 5)])
 
+    def test_similar_is_not_a_key_even_when_close(self):
+        self.assertEqual(wk.related("Как проверить микроразметку сайта", [("similar", "проверить сайт", 449184),
+                                                                         ("top", "проверить микроразметку сайта", 79)]),
+                         [("проверить микроразметку сайта", 79)])
+
     def test_top_is_sorted_and_deduplicated(self):
         self.assertEqual(wk.top(self.ROWS, 100, 2), [("компании", 90000), ("база отдыха компаний недорого рядом", 800)])
 

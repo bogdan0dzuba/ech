@@ -109,6 +109,16 @@ class KeysTests(unittest.TestCase):
         self.assertEqual([[a['total'] for a in i['answers']] for i in data['items']], [[900] + [None] * 5, [900]])
         self.assertIn('замерены не все', data['stop'])
 
+    def test_nothing_accepted_closes_no_orders(self):
+        self.reply = lambda params: self.fail(400)
+        _, data = self.run_keys(body(('client-a', ['раз', 'два', 'три', 'четыре']), ('client-b', ['пять'])))
+        self.assertEqual((data['items'], data['stop']), ([], 'Яндекс не принял ни одной фразы, снимки не пишутся'))
+
+    def test_real_stop_reason_is_not_hidden_by_rejections(self):
+        self.reply = lambda params: ANSWER if params['phrase'] == 'ноль' else self.fail(429 if params['phrase'] == 'пять' else 400)
+        _, data = self.run_keys(body(('client-a', ['ноль', 'раз', 'два', 'три']), ('client-b', ['пять'])))
+        self.assertEqual(([i['slug'] for i in data['items']], data['stop']), (['client-a'], 'Wordstat HTTP 429'))
+
     def test_paid_answer_after_rejections_is_still_used(self):
         self.run_keys(body(('client-b', ['пять'])))
         self.reply = lambda params: self.fail(400)
@@ -173,10 +183,13 @@ class KeysTests(unittest.TestCase):
     def test_old_answers_are_deleted(self):
         self.run_keys(body(('client-a', ['раз'])))
         old = next(c.state_dir(c.KEYS_FOLDER).glob('*.json'))
+        part = old.with_suffix('.part')  # недописанный ответ тоже несет фразы клиента
+        part.write_text('{', encoding='utf-8')
         stale = c.time.time() - c.KEYS_KEEP.total_seconds() - 60
-        c.os.utime(old, (stale, stale))
+        for path in (old, part):
+            c.os.utime(path, (stale, stale))
         self.run_keys(body(('client-a', ['два'])))
-        self.assertFalse(old.exists())
+        self.assertEqual((old.exists(), part.exists()), (False, False))
 
     def test_forget_deletes_client_answers_only(self):
         self.run_keys(body(('client-a', ['раз']), ('client-b', ['два'])))

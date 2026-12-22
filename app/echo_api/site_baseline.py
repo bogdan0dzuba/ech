@@ -23,6 +23,7 @@ import hashlib
 import re
 import uuid
 from datetime import datetime, timedelta
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select
@@ -74,8 +75,9 @@ TARGET_VERSION = re.compile(r"[\w.:@/+-]{1,64}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 MAX_URL = 500
 WAIT = timedelta(hours=26)  # сколько первая статья ждет чисел подключенного источника: суточный сбор и запас
-GRACE = timedelta(hours=6)  # столько после сбора одного источника ждем остальных: один проход суточного сбора
-WAITING, SEALED = "baseline_waiting", "baseline_sealed"  # события журнала клиента, без адресов и чисел
+GRACE = timedelta(hours=6)  # столько после первого числа источника ждем остальных: один проход суточного сбора
+# события журнала клиента, без адресов и чисел: ждем число источника, число источника появилось, срез запечатан
+WAITING, ARRIVED, SEALED = "baseline_waiting", "baseline_arrived", "baseline_sealed"
 NO_ACCESS = ("token_rejected", "forbidden", "scope_missing")  # коды сбора, при которых нет прав на данные
 FUTURE_SLACK = sh.FUTURE_SLACK
 
@@ -416,13 +418,17 @@ def _mark(site: Site, source: str) -> str:
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
+def _first_event(client_id, site: Site, source: str, action: str):
+    return select(func.min(AuditLog.created_at)).where(
+        AuditLog.client_id == client_id, AuditLog.action == action,
+        AuditLog.detail["mark"].as_string() == _mark(site, source))
+
+
 def _waits_since(db: Session, client_id, site: Site, source: str, row: SiteMetric | None) -> datetime | None:
     """Когда статья начала ждать число источника. None: еще не начинала. Ожидание, начатое до числа, которое пришло и
     успело устареть, закончилось этим числом: ждем заново. Число младше fresh_days срок не сдвигает, иначе источник,
     который отвечает через раз, держал бы статью без конца."""
-    query = select(func.min(AuditLog.created_at)).where(
-        AuditLog.client_id == client_id, AuditLog.action == WAITING,
-        AuditLog.detail["mark"].as_string() == _mark(site, source))
+    query = _first_event(client_id, site, source, WAITING)
     if (row is not None and row.data is not None and row.subject == sh.norm_subject(sh.subject_of(source, site))
             and _outdated(source, row.fetched_at)):
         query = query.where(AuditLog.created_at > row.fetched_at)
@@ -449,17 +455,19 @@ def _absence(site: Site, source: str, row: SiteMetric | None) -> tuple[str, bool
     return "not_collected", True
 
 
-def auto_plan(db: Session, client_id, moment: datetime) -> tuple[str, dict[str, str]]:
-    """Что auto_seal сделает сейчас, только чтение: (состояние, {источник без числа: причина «нет данных»}).
-    open: стопа нет. seal: снимет и запечатает. wait: ждет чисел подключенного источника.
-    manual: решает человек (срез уже начат человеком, нет сайта или чисел нет ни по одному показателю, решение 157).
-    Каждый источник ждем WAIT от начала его ожидания. Если другой источник собран меньше GRACE назад, ждем и дольше:
-    сборщики пишут источники по очереди, и после сбоя недостающее число может прийти следом."""
+class _Plan(NamedTuple):
+    state: str  # open, seal, wait или manual: смысл в auto_plan
+    absent: dict[str, str] = {}  # источник без числа: причина «нет данных»
+    notes: tuple[tuple[str, str], ...] = ()  # (событие, источник), которых еще нет в журнале ожидания
+    start: bool = False  # срок ожидания начнет только запись в журнал
+
+
+def _plan(db: Session, client_id, moment: datetime) -> _Plan:
     if publish_gate(db, client_id) is None:
-        return "open", {}
+        return _Plan("open")
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     if site is None or baseline_of(db, client_id) is not None:
-        return "manual", {}
+        return _Plan("manual")
     absent, pending, ready = {}, {}, {}
     for source in REQUIRED_SOURCES:
         row = _metric(db, client_id, source)
@@ -470,38 +478,42 @@ def auto_plan(db: Session, client_id, moment: datetime) -> tuple[str, dict[str, 
         if waits:
             pending[source] = row
     if pending:
-        since = [_waits_since(db, client_id, site, source, row) for source, row in pending.items()]
-        if any(at is None or moment - at < WAIT for at in since):
-            return "wait", absent
-        if any(now() - _aware(row.fetched_at) < GRACE for row in ready.values()):
-            return "wait", absent
-    return ("seal" if ready else "manual"), absent
+        since = {source: _waits_since(db, client_id, site, source, row) for source, row in pending.items()}
+        came = {source: db.scalar(_first_event(client_id, site, source, ARRIVED)) for source in ready}
+        new = tuple((WAITING, s) for s, at in since.items() if at is None)
+        seen = tuple((ARRIVED, s) for s, at in came.items() if at is None)
+        if new or any(moment - at < WAIT for at in since.values()):
+            return _Plan("wait", absent, new + seen, bool(new))
+        # первое число источника дает остальным GRACE один раз: дальше сборы того же источника срок не сдвигают
+        if any(moment - _aware(at) < GRACE if at is not None else now() - _aware(ready[s].fetched_at) < GRACE
+               for s, at in came.items()):
+            return _Plan("wait", absent, seen, bool(seen))
+    return _Plan("seal" if ready else "manual", absent)
 
 
-def _unnoted(db: Session, client_id, absent: dict[str, str]) -> list[str]:
-    """Источники, ожидание которых еще не записано в журнал."""
-    site = db.scalar(select(Site).where(Site.client_id == client_id))
-    rows = {source: _metric(db, client_id, source) for source in absent}
-    return [source for source, row in rows.items() if _absence(site, source, row)[1]
-            and _waits_since(db, client_id, site, source, row) is None]
+def auto_plan(db: Session, client_id, moment: datetime) -> tuple[str, dict[str, str]]:
+    """Что auto_seal сделает сейчас, только чтение: (состояние, {источник без числа: причина «нет данных»}).
+    open: стопа нет. seal: снимет и запечатает. wait: ждет чисел подключенного источника.
+    manual: решает человек (срез уже начат человеком, нет сайта или чисел нет ни по одному показателю, решение 157).
+    Каждый источник ждем WAIT от начала его ожидания и GRACE от первого числа каждого другого источника: сборщики
+    пишут источники по очереди, и после сбоя недостающее число может прийти следом."""
+    return _plan(db, client_id, moment)[:2]
 
 
 def manual_state(db: Session, client_id, moment: datetime) -> str:
     """Для кнопки ручной публикации, только чтение: состояние auto_plan или start, если ожидание начнет нажатие."""
-    state, absent = auto_plan(db, client_id, moment)
-    return "start" if state == "wait" and _unnoted(db, client_id, absent) else state
+    plan = _plan(db, client_id, moment)
+    return "start" if plan.start else plan.state
 
 
 def note_wait(db: Session, client_id, moment: datetime) -> None:
-    """Записать в журнал, каких источников ждем. Повторно то же не пишется."""
+    """Записать в журнал, каких источников ждем и какие уже есть. Повторно то же не пишется."""
     content.lock_client(db, client_id)
-    state, absent = auto_plan(db, client_id, moment)
-    if state == "wait":
-        site = db.scalar(select(Site).where(Site.client_id == client_id))
-        for source in _unnoted(db, client_id, absent):
-            content.audit(db, client_id, WAITING, role="system", object_id=client_id, now=moment, source=source,
-                          mark=_mark(site, source))
-        db.flush()
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    for action, source in _plan(db, client_id, moment).notes:
+        content.audit(db, client_id, action, role="system", object_id=client_id, now=moment, source=source,
+                      mark=_mark(site, source))
+    db.flush()
 
 
 def auto_seal(db: Session, client_id, moment: datetime) -> str | None:

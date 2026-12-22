@@ -217,8 +217,9 @@ def test_collectors_revived_after_failure_are_given_time(db):
     assert run(platform, late)["baseline_missing"] == 1
     collect(db, cid, "goals", hours=0)
     assert run(platform, late)["baseline_wait"] == 1
-    collect(db, cid, "goals", hours=6)
-    assert sb.auto_plan(db, cid, late)[0] == "seal"  # дольше не ждем
+    collect(db, cid, "goals", hours=0)
+    assert sb.auto_plan(db, cid, late + sb.GRACE - timedelta(minutes=1))[0] == "wait"
+    assert sb.auto_plan(db, cid, late + sb.GRACE)[0] == "seal"  # новый сбор того же источника срок не продлевает
     collect(db, cid, "speed", "indexing", "search", hours=0)
     run(platform, late)
     assert platform.count() == 1 and {v[0] for v in items(db, cid).values()} == {"ok"}
@@ -398,4 +399,40 @@ def test_manual_button_is_offered_once_while_numbers_arrive(by_hand, db):
     collect(db, cid, "goals")
     assert state() == (False, "baseline_wait")
     collect(db, cid, "indexing", "search")
+    assert state() == (True, None) and take().json() == {"taken": True}
+
+
+@pytest.mark.parametrize("first", [("indexing", "search", "goals"), ()])
+def test_manual_button_works_soon_after_daily_collection(by_hand, db, first):
+    """Скорость не собирается, остальное собирают раз в сутки, клиент нажимает через час после сбора (1313-Д9)."""
+    cid, clock, state, take = by_hand
+    collect(db, cid, *first, hours=1)
+    assert take().json()["error"] == "baseline_wait"
+    codes = []
+    for day in range(1, 5):
+        clock["now"] = T0 + timedelta(days=day)
+        collect(db, cid, "indexing", "search", "goals", hours=1)
+        if state()[0]:
+            codes.append((day, take().status_code))
+        if sb.baseline_of(db, cid) is not None:
+            break
+    # числа уже были при первом нажатии: на второй день; пришли позже: одно нажатие дает им 6 часов
+    assert codes == ([(2, 200)] if first else [(2, 409), (3, 200)])
+
+
+def test_publisher_is_not_held_by_frequent_collection(db):
+    cid, _ = ready(db)
+    platform = Platform()
+    for hour in range(0, 27):  # скорость не приходит, остальное собирают каждый час
+        collect(db, cid, "indexing", "search", "goals", hours=0)
+        run(platform, T0 + timedelta(hours=hour))
+        assert platform.count() == (1 if hour >= 26 else 0)
+
+
+def test_manual_button_counts_numbers_collected_long_ago_at_once(by_hand, db):
+    """Число пришло, пока клиент не нажимал: 6 часов отсчитываются от сбора, второе нажатие не нужно."""
+    cid, clock, state, take = by_hand
+    assert take().json()["error"] == "baseline_wait"
+    clock["now"] = T0 + timedelta(days=2)
+    collect(db, cid, "goals", hours=7)
     assert state() == (True, None) and take().json() == {"taken": True}

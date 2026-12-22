@@ -57,11 +57,11 @@ describe("тариф и визиты", () => {
     expect(siteTariff({ ...plan, started_on: "2099-01-01", ends_on: "2099-03-31" })?.until).toBe("с 01.01.2099 до 31.03.2099");
   });
 
-  it("без раздела «Финансы» продлить нельзя: кнопки нет, сказано, кто это делает", () => {
+  it("без раздела «Финансы» продлить нельзя: кнопки нет, сказано, где это решают", () => {
     for (const code of ["no_package", "package_ended", "renew_package", "no_access"]) {
       const got = siteStep(row(code), project, me("admin", ["clients"]));
       expect(got.action).toBeUndefined();
-      expect(got.text).toContain("ведет раздел «Финансы»");
+      expect(got.text).toContain("решают в «Финансах»");
       expect(siteStep(row(code), project, me("admin", ["clients", "finance"])).action?.to).toBe("/admin/clients/p1");
     }
     expect(siteStep(row("package_ended"), project, me("client")).text).toBe("Срок тарифа закончился, свяжитесь с менеджером");

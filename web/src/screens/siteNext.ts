@@ -42,7 +42,7 @@ function inAdmin(me: Me, section: string, label: string, to: string): SiteStep["
 /** Тариф назначает и продлевает раздел «Финансы»: без него кнопка вела бы в карточку, где этого действия нет. */
 function tariffStep(me: Me, text: string, label: string, card: string): SiteStep {
   return hasSection(me, "clients") && hasSection(me, "finance") ? { text, action: { label, to: card, account: true } }
-    : { text: `${text}: его ведет раздел «Финансы»` };
+    : { text: `${text} (решают в «Финансах»)` };
 }
 
 export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep {

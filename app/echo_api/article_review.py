@@ -296,9 +296,9 @@ def contribution(ctx, change, google: bool = False) -> dict:
     """Вклад наших статей за неделю отчета и за прошлую неделю одним источником: Метрика (визиты из поиска, начавшиеся
     на статье, и достижения выбранных целей) или Google (показы и клики по адресам статей). change: правило сравнения
     отчета. Прошлой недели нет (дни не собраны): сравнения нет, число недели остается. Первые статьи вышли на прошлой
-    неделе или позже: сравнения тоже нет (articles_started), иначе неполная неделя дала бы ложный рост. Среди прошлой
-    недели вышла еще одна статья: числа обеих недель есть, процента нет (articles_added). from и to: дни, за которые
-    посчитаны число, итог сайта и доля (неделя выхода первой статьи начинается с дня выхода)."""
+    неделе или позже: сравнения тоже нет (articles_started), иначе неполная неделя дала бы ложный рост. В прошлую неделю
+    или в неделю отчета вышла еще одна статья: числа обеих недель есть, процента нет (articles_added). from и to: дни,
+    за которые посчитаны число, итог сайта и доля (неделя выхода первой статьи начинается с дня выхода)."""
     source, keys = ("google_search", ("impressions", "clicks")) if google else ("metrika", ("visits", "leads"))
 
     cur = _whole(ad.view(ctx.db, ctx.client_id, ctx.week, ctx.end, hide_google=not google), source)
@@ -319,7 +319,7 @@ def contribution(ctx, change, google: bool = False) -> dict:
             item["reason"] = "articles_started" if item["now"] is not None else item["reason"]
     elif before is not None:
         known = [pid for pid, _url, _day in article_results.site_pages(ctx.db, ctx.client_id)]
-        if any(ctx.prev_start < day <= ctx.prev_end for day in _born(ctx.db, ctx.client_id, known).values()):
+        if any(ctx.prev_start < day <= ctx.end for day in _born(ctx.db, ctx.client_id, known).values()):
             for item in out["changes"].values():
                 if item["pct"] is not None:
                     item.update(pct=None, reason="articles_added")

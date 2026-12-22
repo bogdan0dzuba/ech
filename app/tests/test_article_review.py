@@ -394,7 +394,19 @@ def test_no_percent_when_another_article_came_out_last_week(db, full, old):  # n
     got = parts_of(db, full)["articles"].body["contribution"]["changes"]["visits"]
     assert (got["now"], got["before"], got["pct"], got["reason"]) == (105, 65, None, "articles_added")
     said = text_of(db, chat)
-    assert "105, было 65 (на прошлой неделе вышли новые статьи, процент не считаем), без контрольного сравнения" in said
+    assert "105, было 65 (за эти две недели вышли новые статьи, процент не считаем), без контрольного сравнения" in said
+
+
+@pytest.mark.parametrize("offset, reason", [
+    (-7, None), (-6, "articles_added"), (-1, "articles_added"), (0, "articles_added"), (6, "articles_added")])
+def test_percent_only_when_every_article_was_there_both_weeks(db, full, old, offset, reason):  # noqa: F811
+    published(db, full, "novaya", W0 + offset * DAY)
+    first_day = W0 + offset * DAY
+    put_days(db, full, "metrika", W0 - 7 * DAY, first_day - DAY, (100, None), {old: (5, None)})
+    put_days(db, full, "metrika", first_day, END, (100, None), {old: (5, None)})
+    build(full)
+    got = parts_of(db, full)["articles"].body["contribution"]["changes"]["visits"]
+    assert (got["now"], got["before"], got["pct"], got["reason"]) == (35, 35, None if reason else 0.0, reason)
 
 
 def test_contribution_names_the_days_it_covers(db, full):  # noqa: F811

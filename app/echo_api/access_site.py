@@ -110,6 +110,9 @@ def _install(row, site_url: str) -> str:
 STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
 
 
+STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
+
+
 def _code(data) -> dict | None:
     """Код для вставки. Только то, чего ждет настройка сайта: второй счетчик рядом с работающим не предлагаем, а
     работающий счетчик без кода подтверждения Вебмастера это еще не «готово»."""

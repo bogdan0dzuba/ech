@@ -426,8 +426,10 @@ def _sources(metrika="todo", webmaster="todo", reason=None, **rest):
 
 @pytest.mark.parametrize(("needs", "sources", "want"), [
     # пустой аккаунт клиента: ждут подтверждения аккаунта, а не выбора счетчика, которого нет (Issue #1206)
-    (["check_account"], {}, {"code": "site_setup", "who": "team", "reason": "check_account", "urgent": True, "by_link": False}),
-    (["install_plugin"], {}, {"code": "site_setup", "who": "client", "reason": "install_plugin", "urgent": True, "by_link": False}),
+    (["check_account"], {},
+     {"code": "site_setup", "who": "team", "reason": "check_account", "urgent": True, "by_link": False}),
+    (["install_plugin"], {},
+     {"code": "site_setup", "who": "client", "reason": "install_plugin", "urgent": True, "by_link": False}),
     (["counter_unknown", "write_consent"], {},
      {"code": "site_setup", "who": "client", "reason": "write_consent", "urgent": True, "by_link": True}),
     ([], {}, {"code": "setup_running", "who": "team"}),

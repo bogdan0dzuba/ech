@@ -43,6 +43,7 @@ class FakeWordPress:
     def __init__(self):
         self.posts = []
         self.requests = []
+        self.roots = []               # чтения корня /wp-json/ перед первой записью (без пароля), отдельно от запросов
         self.caps = dict(EDITOR_CAPS)
         self.lock = threading.Lock()
         self.fail_post = None         # None | 'timeout_after_accept' | 'timeout_before' | 'connect' | 'tls' | http-код
@@ -62,6 +63,10 @@ class FakeWordPress:
 
     # --- обработчик httpx.MockTransport ---
     def __call__(self, request):
+        if request.method == "GET" and request.url.path.endswith("/wp-json/"):
+            assert "authorization" not in request.headers
+            self.roots.append(request)
+            return httpx.Response(200, json={"namespaces": ["wp/v2"]})
         self.requests.append(request)
         user, _, pw = base64.b64decode(request.headers.get("authorization", "Basic ")[6:]).decode().partition(":")
         if self.strip_auth or "authorization" not in request.headers:
@@ -159,9 +164,11 @@ def test_publish_creates_one_post_with_key_in_body(wp):
 def test_request_is_pinned_to_checked_ip_with_original_host_and_sni(wp):
     make(wp).publish(art())
     r = wp.requests[0]
-    assert r.url.host == PUBLIC_IP and r.url.scheme == "https" and r.url.path == "/wp-json/wp/v2/posts"
-    assert r.headers["host"] == "client.example"
-    assert r.extensions["sni_hostname"] == "client.example"
+    assert r.url.path == "/wp-json/wp/v2/posts" and len(wp.roots) == 1
+    for r in (r, wp.roots[0]):
+        assert r.url.host == PUBLIC_IP and r.url.scheme == "https"
+        assert r.headers["host"] == "client.example"
+        assert r.extensions["sni_hostname"] == "client.example"
 
 
 def test_basic_auth_uses_application_password_and_sends_user_agent(wp):
@@ -328,10 +335,10 @@ def test_oversized_response_is_unknown(wp):
 
 
 def test_total_deadline_is_unknown(wp):
-    ticks = iter([0, 1] + list(range(200, 2000, 200)))  # старт, перед соединением, затем время вышло
     wp.post_body = b'{"id":1,"link":"x"}'
-    with pytest.raises(Unknown):
-        make(wp, clock=lambda: next(ticks)).publish(art())
+    with pytest.raises(Unknown):  # время вышло, пока сайт отвечал на запись
+        make(wp, clock=lambda: 200.0 if wp.requests else 0.0).publish(art())
+    assert len(wp.requests) == 1
 
 
 def test_dns_failure_is_not_sent(wp):
@@ -441,7 +448,8 @@ def test_redirect_is_not_followed_and_password_not_sent_elsewhere():
                           transport=httpx.MockTransport(handler), resolver=resolve_public)
     with pytest.raises(Rejected):
         ad.publish(art())
-    assert len(seen) == 1 and seen[0].url.host == PUBLIC_IP
+    assert [r.method for r in seen] == ["GET", "POST"] and {r.url.host for r in seen} == {PUBLIC_IP}
+    assert "authorization" not in seen[0].headers
 
 
 def test_idn_domain_is_punycoded(wp):
@@ -525,7 +533,7 @@ def test_second_address_is_tried_when_first_refuses(wp):
     ad = WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(handler),
                           resolver=lambda h, p: ["93.184.216.35", PUBLIC_IP])
     assert ad.publish(art()).external_id == "10"
-    assert calls == ["93.184.216.35", PUBLIC_IP]
+    assert calls == ["93.184.216.35", PUBLIC_IP] * 2  # чтение корня и сама запись
 
 
 def test_environment_proxy_is_ignored(wp, monkeypatch):
@@ -612,6 +620,56 @@ def test_reconcile_has_total_deadline(wp):
     with pytest.raises(ReconcileError):
         make(wp, clock=lambda: next(ticks)).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
     assert len(wp.requests) <= 2
+
+
+@pytest.mark.parametrize("fail", [httpx.ReadTimeout("slow"), httpx.ConnectError("refused")])
+def test_broken_root_does_not_stop_the_write(wp, fail):
+    """Корень не ответил: вид адреса неизвестен, запись идет по /wp-json/ один раз."""
+    def site(request):
+        if request.method == "GET":
+            raise fail
+        return wp(request)
+
+    with make(site) as a:
+        assert a.publish(art()).external_id == "10"
+    assert len(wp.requests) == 1 and wp.requests[0].url.path == "/wp-json/wp/v2/posts"
+
+
+def test_unknown_address_kind_is_asked_again():
+    """Корень один раз ответил отказом: вид адреса не запомнен как обычный, следующее чтение узнает его."""
+    roots = []
+
+    def site(request):
+        route = request.url.params.get("rest_route")
+        if route == "/":
+            return httpx.Response(200, json={"namespaces": ["wp/v2"]})
+        if route is not None:
+            return httpx.Response(200, json={"id": 2, "capabilities": {}})
+        if request.url.path == "/wp-json/":
+            roots.append(request)
+            if len(roots) == 1:
+                return httpx.Response(429)
+        return httpx.Response(404, text="<html>страница</html>")
+
+    with make(site) as a:
+        assert a._request("GET", "/users/me")[0] == 404
+        assert a._request("GET", "/users/me")[0] == 200
+
+
+def test_hanging_root_leaves_time_for_the_write(wp):
+    """Корень висит до конца отведенного: у записи остается свой срок."""
+    now, waits = [0.0], []
+
+    def site(request):
+        waits.append(request.extensions["timeout"]["read"])
+        if request.method == "GET":
+            now[0] += request.extensions["timeout"]["read"]
+            raise httpx.ReadTimeout("slow")
+        return wp(request)
+
+    with make(site, clock=lambda: now[0]) as a:
+        assert a.publish(art()).external_id == "10"
+    assert waits == [20.0, 60.0]
 
 
 def test_marker_name_is_neutral(wp):
@@ -722,7 +780,8 @@ def test_declared_length_check_is_not_vacuous():
 
 def test_endless_answer_stops_at_the_limit():
     stream = _Chunks(b"", endless=b"y" * 65536)
-    a = adapter(streamed(201, stream=stream))
+    endless = streamed(201, stream=stream)
+    a = adapter(lambda r: endless(r) if r.method == "POST" else httpx.Response(403))
     with pytest.raises(Unknown):
         a.publish(art())
     assert stream.sent <= 4 * 1024 * 1024 // 65536 + 2  # прочитано не больше предела и одного куска
@@ -833,11 +892,42 @@ def test_first_write_on_plain_permalinks_is_done_once(page):
 @pytest.mark.parametrize("root", [
     httpx.Response(200, json={"namespaces": ["wp/v2"]}), httpx.Response(401, json={"code": "rest_not_logged_in"}),
     httpx.Response(403, text="<html>"), httpx.Response(429), httpx.Response(503, text="<html>"),
-    httpx.Response(404, json={"code": "rest_no_route"}), httpx.Response(200, json=[])])
+    httpx.Response(404, json={"code": "rest_no_route"}), httpx.Response(200, json=[]), None])
 def test_page_instead_of_an_answer_is_not_a_reason_to_write_again(root):
     """На запись ответила страница, а корень /wp-json/ отвечает или закрыт: запись могла пройти, не повторяем."""
     fake = PlainSite(200)
     fake.pretty_root = root
-    with make(fake) as a, pytest.raises(Unknown):
+    with make(fake) as a:
+        if root is None:
+            a.publish(art())
+        else:
+            with pytest.raises(Unknown):
+                a.publish(art())
+    # корень тоже страница (None): вид известен до записи, она одна и сразу по нужному адресу
+    assert [s[2] for s in fake.seen if s[0] == "POST"] == [None if root else "/wp/v2/posts"]
+
+
+@pytest.mark.parametrize("closed", [404, 200, 403, 503])
+@pytest.mark.parametrize("body", ["<b>Warning</b>: x {json}", "<b>Warning</b>: x"])
+def test_write_with_a_warning_before_the_answer_is_not_repeated(closed, body):
+    """Приемка 1403, Б1: запись создана, ответ испорчен, а корень /wp-json/ закрыт на веб-сервере."""
+    fake, writes = FakeWordPress(), []
+
+    def site(request):
+        route = request.url.params.get("rest_route")
+        if route == "/":
+            return httpx.Response(200, json={"namespaces": ["wp/v2"]})
+        if route is None and request.url.path == "/wp-json/":
+            return httpx.Response(closed, text="<html>закрыто</html>")
+        if route is not None:
+            request = httpx.Request(request.method, "https://client.example/wp-json" + route, headers=request.headers,
+                                    content=request.content)
+        answer = fake(request)
+        if request.method != "POST":
+            return answer
+        writes.append(request)
+        return httpx.Response(200, text=body.replace("{json}", answer.text))
+
+    with make(site) as a, pytest.raises(Unknown):
         a.publish(art())
-    assert [s[2] for s in fake.seen if s[0] == "POST"] == [None] and fake.posts == []
+    assert len(writes) == 1 and len(fake.posts) == 1

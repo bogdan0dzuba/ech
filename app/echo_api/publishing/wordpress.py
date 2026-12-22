@@ -64,6 +64,7 @@ from .base import (
 TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=5.0)
 RECONCILE_DEADLINE = 120.0  # секунд на всю сверку (обычно 6 запросов)
 TOTAL_DEADLINE = 110.0       # секунд на один вызов: меньше 2 минут правила 3
+LEARN_DEADLINE = 20.0       # секунд на оба чтения корней: зависший корень не съедает срок самой записи
 MAX_BODY = 4 * 1024 * 1024   # байт ответа, который мы готовы читать (после распаковки: предел один и тот же)
 SMALL_BODY = 1024 * 1024     # ответы «кто я», проверка пароля, отзыв пароля: в них нет списков и текстов записей
 MAX_PAGES = 5                # страниц по 100 записей при сверке; больше значит, что что-то не так
@@ -336,11 +337,10 @@ class WordPressAdapter:
     # --- транспорт -------------------------------------------------------------------------------------------------
 
     def _request(self, method, route, *, params=None, deadline=None, api="/wp-json/wp/v2", auth=True, **kw):
-        """Вызов REST API в том виде адреса, который понимает сайт (отчет #1206). Простые постоянные ссылки: по
-        /wp-json/ отвечает страница темы (404 или 200), запрос до REST API не доходит и ничего не делает. Тогда смотрим
-        корни обоих видов, и только если REST API есть лишь по /?rest_route=, тот же запрос уходит вторым видом. Любой
-        другой исход, в том числе неизвестный, возвращается как есть: записи не повторяются. Поиск страницы «Разрешить»
-        (auth=False) перебирает виды сам."""
+        """Вызов REST API в том виде адреса, который понимает сайт (отчет #1206): /wp-json/ или, при простых постоянных
+        ссылках, /?rest_route=. Перед первой записью вид узнаем чтением корней, сама запись уходит ровно один раз, что бы
+        ни ответил сайт: страница в ответ не доказывает, что запись не прошла. Чтение, на которое ответила страница,
+        узнает вид и повторяется. Поиск страницы «Разрешить» (auth=False) перебирает виды сам."""
         def send():
             if self._plain and auth:
                 return self._send(method, "/", params={"rest_route": api[len("/wp-json"):] + route, **(params or {})},
@@ -348,22 +348,33 @@ class WordPressAdapter:
             return self._send(method, route, params=params, deadline=deadline, api=api, auth=auth, **kw)
 
         deadline = deadline if deadline is not None else self._clock() + TOTAL_DEADLINE
+        if auth and self._plain is None and method != "GET":
+            self._learn(deadline)
+            return send()
         got = send()
-        if not auth or self._plain is not None or got[0] not in (200, 404) or _is_json(got[2]):
+        if not auth or self._plain is not None or got[0] not in (200, 404):
             return got
+        if _is_json(got[2]):
+            self._plain = False
+            return got
+        self._learn(deadline)
+        return send() if self._plain else got
+
+    def _learn(self, deadline):
+        """Узнать вид адреса по корням. Простой: по /wp-json/ страница сайта, а по /?rest_route= REST API. Не поняли
+        (отказ, предел частоты, сбой): остается неизвестным, запросы идут по /wp-json/, как всегда."""
+        deadline = min(deadline, self._clock() + LEARN_DEADLINE)
         try:
             pretty = self._rest_root("/wp-json", None, deadline)
             plain = pretty is False and self._rest_root("", {"rest_route": "/"}, deadline)
-        except Exception:  # узнать не вышло: первый ответ остается в силе
-            return got
-        if pretty is None or plain is None:  # отказ, предел частоты, сбой: есть ли там REST API, не знаем
-            return got
-        self._plain = plain
-        return send() if self._plain else got
+        except Exception:
+            return
+        if pretty is not None and plain is not None:
+            self._plain = plain
 
     def _rest_root(self, api, params, deadline):
         """Отвечает ли по этому виду адреса корень REST API. Без пароля. False: ответила страница сайта, REST API там
-        нет. None: по ответу не понять, и повторять запрос другим видом адреса нельзя."""
+        нет. None: по ответу не понять."""
         status, _, raw = self._send("GET", "/", params=params, deadline=deadline, api=api, auth=False)
         if status not in (200, 404):
             return None

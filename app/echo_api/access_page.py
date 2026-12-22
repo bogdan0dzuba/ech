@@ -317,10 +317,12 @@ a { color: #2358b8 }
          add(item, 'p', techWork);
          copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + last.domain + '.\\n\\n' +
            code.text + '\\n\\n' + code.steps.map((text, i) => (i + 1) + '. ' + text).join('\\n') +
-           (code.replace ? '\\n\\nПрежний код yandex-verification заменить этим.' : '') +
+           (code.replace ? '\\n\\n' + (code.empty ? 'Пустую строку' : 'Прежний код') +
+             ' yandex-verification заменить.' : '') +
            '\\n\\nДругие счетчики и настройки сайта не менять.', () => own);
          const own = fold(item, 'Поставить код самому');
-         if (code.replace) add(own, 'p', 'На сайте стоит прежний код (yandex-verification). Замените его.');
+         if (code.replace) add(own, 'p', code.empty ? 'На сайте есть пустая строка yandex-verification. Замените ее.' :
+           'На сайте стоит прежний код (yandex-verification). Замените его.');
          add(own, 'code', code.text);
          copyButton(own, 'Скопировать код', code.text);
          const steps = add(own, 'ol', '');

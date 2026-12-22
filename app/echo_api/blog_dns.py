@@ -399,7 +399,7 @@ def check_dns(host, ip, token, resolver):
         if caa_known and blocked:
             problems.add("caa_blocks")
     res.detail["caa_checked"] = caa_known
-    if not caa_known:
+    if not caa_known and not problems:
         return res  # адрес проверен, CAA нет данных: общий итог «нет данных», а не «все в порядке»
     res.problems = sorted(problems)
     return res

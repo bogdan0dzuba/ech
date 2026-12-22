@@ -880,6 +880,12 @@ class Pass:
         """Блог на нашем поддомене: номер счетчика в настройках блога, на страницы попадает с доставкой."""
         if self.counter is None or not self.ours or "install_blog" not in self.actions:
             return
+        broken = self.last_op("install_blog")
+        if broken is not None and broken.status in OPEN:  # проход оборвался на записи: что вышло, видно по самому блогу
+            with self.factory() as db:
+                row = blog.get(db, self.client_id)
+                done = row is not None and str(row.metrika_id) == broken.after.get("metrika_id")
+            self.finish_op(broken.id, "done" if done else "failed", error=None if done else "not_applied")
         with self.factory() as db:
             row = blog.get(db, self.client_id)
             if row is None or not row.enabled or row.verified_at is None or row.metrika_id == self.counter:

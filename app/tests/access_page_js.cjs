@@ -311,6 +311,13 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.equal(last(tag).children[0].textContent, 'Подтверждение сайта в Яндексе');
   assert.match(last(tag).children.find(c => c.tag === 'details').children[1].textContent, /Замените его/);
   assert.match(tag.elements.done.textContent, /Осталось поставить код/);
+  // строка на сайте есть, но пустая: «прежним кодом» ее не называем
+  const blank = setup('#secret', {replies: [code('ready', {counter:false, replace:true, empty:true, text:'<meta name="yandex-verification">', steps:given.steps})]});
+  await settle();
+  assert.match(last(blank).children.find(c => c.tag === 'details').children[1].textContent, /пустая строка yandex-verification/);
+  await button(last(blank), 'Скопировать задание с кодом').onclick();
+  assert.match(blank.copied[0], /Пустую строку yandex-verification заменить/);
+  assert.doesNotMatch(blank.copied[0], /Прежний код/);
   assert.equal(tag.elements.wpoff.hidden, true);
   assert.equal(site.elements.wpoff.hidden, false);
   // вставка есть, но не включается, или ее не видно: второй код не даем и «Готово» не пишем

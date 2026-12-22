@@ -1595,6 +1595,20 @@ def test_blog_counter_written_by_a_person_stays(db, world, before):
     assert in_blog(db) == 777 and len(ops(db, cid, "install_blog")) == (0 if before else 1)
 
 
+@pytest.mark.parametrize("written", [True, False])
+def test_blog_follows_the_counter_after_a_broken_pass(db, world, written):
+    """Приемка 1403: проход оборвался на записи номера, строка осталась sent. Блог не должен застрять навсегда."""
+    cid, uid = blog_with(db, world)
+    if not written:
+        db.execute(update(ClientBlog).values(metrika_id=None))
+    db.execute(update(SiteSetupOp).where(SiteSetupOp.action == "install_blog").values(status="sent"))
+    db.commit()
+    choose(db, cid, world, 555002)
+    go(db, cid, world, 2)
+    assert in_blog(db) == 555002
+    assert [o.status for o in ops(db, cid, "install_blog")] == ["done" if written else "failed", "done"]
+
+
 def test_earlier_number_chosen_by_a_person_stays(db, world):
     """Мы ставили 555001, потом 555002; человек сам вернул 555001: это его выбор."""
     cid, uid = blog_with(db, world)

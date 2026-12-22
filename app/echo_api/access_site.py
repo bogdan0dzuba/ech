@@ -112,7 +112,8 @@ def _code(data) -> dict | None:
         extra = {"check": check, "counter_id": values["counter_id"]} if check else {}
         if tag or counter:
             return {**extra, "status": "ready", "text": "\n".join(v for v in (tag, counter) if v), "steps": list(steps),
-                    "counter": bool(counter), "replace": other or bool(tag and empty)}
+                    "counter": bool(counter), "replace": other or bool(tag and empty),
+                    **({"empty": True} if tag and empty else {})}
         if check:
             return {**extra, "status": "check"}
         if wait:

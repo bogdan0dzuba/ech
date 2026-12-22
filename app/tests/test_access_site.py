@@ -313,7 +313,7 @@ def test_empty_verification_tag_has_to_be_replaced(db, world):  # noqa: F811
     begin(db, client, user)
     go(db, client, world)
     got = access_site.page_state(db, client)["code"]
-    assert got["replace"] is True and UIN in got["text"]
+    assert got["replace"] is True and got["empty"] is True and UIN in got["text"]
 
 
 def test_check_button_asks_for_a_pass(web, owner, phone, db, queue, monkeypatch):  # noqa: F811

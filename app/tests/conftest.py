@@ -167,6 +167,12 @@ def mfa_passed(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def alert_channel_file(monkeypatch, tmp_path):
+    """Запасной канал оповещений (Issue #628) в тестах во временном каталоге: настоящий файл не трогаем."""
+    monkeypatch.setenv("ECHO_ALERT_CHANNEL", str(tmp_path / "alert-channel.env"))
+
+
+@pytest.fixture(autouse=True)
 def new_projects(monkeypatch):
     """Проекты в тестах новые: автоматическое принятие статей включено у них по умолчанию (решение 1277). Иначе итог
     зависел бы от даты запуска. Прежних клиентов проверяет test_service_earlier.py, он возвращает настоящую дату."""

@@ -13,6 +13,8 @@
 # Каталог состояния /var/lib/echo-ai-bots: только кэш опубликованных диапазонов издателей (адресов посетителей там нет).
 [Unit]
 Description=Echo AI: роботы нейросетей на блогах клиентов
+# Сбой службы сразу запускает сторожа, он сообщает команде в Telegram (Issue #628, ops/echo-watch).
+OnFailure=echo-watch.service
 After=network-online.target postgresql.service echo-ai-bots.socket
 Wants=network-online.target postgresql.service
 Requires=echo-ai-bots.socket

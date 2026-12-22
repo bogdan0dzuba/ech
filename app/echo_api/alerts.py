@@ -7,6 +7,7 @@ echo_api.notify.bot), а не из окружения. Чат, куда идут
 `TELEGRAM_ALERT_CHAT_ID` в окружении службы (api.env), не секрет. Нет токена в кабинете или нет чата: запись в журнал
 и False, повтор в следующий раз. Отправка через TelegramApi: адрес с токеном бота не журналируется, причины отказа
 проходят redact.
+Если база или ключ шифрования недоступны, токен и чат берутся из запасного канала (echo_api.alert_channel, Issue #628).
 В текст не кладутся токены, логины, имена и адреса людей: только slug клиента (служебное имя папки: c-<hex>, имя из
 адреса сайта клиента по решению 825 или echo-ai) и код причины,
 потому что Telegram зарубежный сервис (152-ФЗ).
@@ -18,7 +19,8 @@ import os
 import threading
 from typing import Callable, Optional
 
-from echo_api.telegram_publisher import OK, TelegramApi, TelegramError, normalize_chat_id, redact
+from echo_api import alert_channel
+from echo_api.telegram_publisher import OK, TelegramApi, TelegramConfig, TelegramError, normalize_chat_id, redact
 
 MAX_TEXT = 3500  # предел Telegram 4096 символов
 log = logging.getLogger("echo_api.alerts")
@@ -34,8 +36,16 @@ def cabinet_api(transport=None) -> Optional[TelegramApi]:
         return bot.api_for(row, transport) if row is not None else None
 
 
+def cached_api(transport=None) -> Optional[TelegramApi]:
+    """Бот из запасного канала (файл) или None. Нужен, когда кабинет недоступен."""
+    token, _ = alert_channel.read()
+    return TelegramApi(TelegramConfig(token), transport) if token else None
+
+
 def resolve_chat() -> str:
-    """Чат оповещений: привязанный в админке, иначе TELEGRAM_ALERT_CHAT_ID. Сбой базы не мешает запасному пути."""
+    """Чат оповещений: привязанный в админке, иначе TELEGRAM_ALERT_CHAT_ID. Сбой базы: последний известный чат из
+    запасного канала, иначе TELEGRAM_ALERT_CHAT_ID."""
+    cached = ""
     try:
         from echo_api.database import session_factory
         from echo_api.notify import team
@@ -45,8 +55,9 @@ def resolve_chat() -> str:
         if linked is not None:
             return str(linked)
     except Exception as e:  # noqa: BLE001 - базы может не быть (проверка вне службы): остается окружение
-        log.warning("Чат оповещений из кабинета не прочитан (%s): беру TELEGRAM_ALERT_CHAT_ID", type(e).__name__)
-    return (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()
+        log.warning("Чат оповещений из кабинета не прочитан (%s): беру запасной", type(e).__name__)
+        cached = alert_channel.read()[1]
+    return cached or (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()
 
 
 def send(text: str, api_provider: Callable[[], Optional[TelegramApi]] = cabinet_api) -> bool:
@@ -71,9 +82,12 @@ def send_to(chat: str, text: str, api_provider: Optional[Callable[[], Optional[T
     try:
         api = api_provider()
     except Exception as e:  # noqa: BLE001 - база или ключ шифрования недоступны; в журнал только тип и текст без токена
-        log.warning("Оповещение не отправлено: токен бота недоступен (%s: %s). Текст: %s",
-                    type(e).__name__, redact(str(e))[:200], text)
-        return False
+        log.warning("Токен бота из кабинета недоступен (%s: %s): беру запасной канал",
+                    type(e).__name__, redact(str(e))[:200])
+        api = cached_api()
+        if api is None:
+            log.warning("Оповещение не отправлено: запасного канала нет. Текст: %s", text)
+            return False
     if api is None:
         log.warning("Оповещение не отправлено: токен бота не введен в кабинете (админка, Telegram). Текст: %s", text)
         return False

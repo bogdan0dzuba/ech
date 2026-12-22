@@ -353,7 +353,7 @@ def key_text(text: str) -> str:
     return norm_text(flat(text))
 
 
-_SERVICE_STEMS = frozenset(("а бы в во вы да до ей же за из им их к ко ли мы на не ни но ну о об он от по с со то ту "
+_SERVICE_STEMS = frozenset(("а бы в во вы да до ей же за из им их к ко ли мы на не ни но ну о об он от по с со та те то ту "
                             "ты у уж я и").split())
 
 

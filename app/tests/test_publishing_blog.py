@@ -523,6 +523,26 @@ def test_unsent_gone_alert_of_returned_blog_does_not_mention_pr(db, answer, word
     assert len(alerts) == 1 and words in alerts[0] and "PR" not in alerts[0]
 
 
+def test_unsent_gone_alert_of_published_blog_article_is_not_a_crash_report(db):
+    """Оповещение «блог выключен» не ушло, блог вернули и страница уже открывается: не «был сбой (unknown)»."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    blog.enabled = False
+    db.commit()
+    failed = Alerts()
+    failed.refuse = True
+    publisher(live(), FakeClock(now() + timedelta(minutes=16)), failed, live_check=Page("ok")).run_once()
+    db.expire_all()
+    db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid)).enabled = True
+    db.commit()
+    alerts = Alerts()
+    publisher(live(), FakeClock(now() + timedelta(hours=7)), alerts, live_check=Page("ok")).run_once()
+    assert pub(db, aid).status == "published"
+    assert len(alerts) == 1 and "статья вышла" in alerts[0] and "unknown" not in alerts[0]
+
+
 # ---------- анонс статьи блога в канал ----------
 
 def announce(db, monkeypatch, page_ok):

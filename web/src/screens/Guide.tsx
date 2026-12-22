@@ -6,6 +6,7 @@ import { fillGuide, guideContext, substituted } from "../guides-template";
 import { GUIDE, guideUrl } from "../guides";
 import { Banner, EmptyState, fmtDate, PageHead } from "../ui/kit";
 import { Markdown } from "../ui/Markdown";
+import { hostOf } from "../wizard";
 
 const ACCESS = new Set<string>([GUIDE.wordpress, GUIDE.tilda, GUIDE.bitrix]);
 
@@ -14,8 +15,10 @@ export default function Guide() {
   const nav = useNavigate();
   const me = useMe();
   const [params] = useSearchParams();
-  // Данные клиента: сайт из кабинета и номер счетчика из ссылки мастера (проверяется: только цифры).
-  const ctx = guideContext(me.site, params.get("counter"));
+  // Данные клиента: сайт из кабинета и номер счетчика из ссылки мастера (проверяется: только цифры). Номер берем, только если
+  // ссылка выдана для этого же сайта: закладка прежнего проекта подставила бы новому сайту чужой счетчик.
+  const here = me.site !== null && params.get("site") === hostOf(me.site.url);
+  const ctx = guideContext(me.site, here ? params.get("counter") : null);
   // Страницу могли открыть по ссылке: тогда истории внутри кабинета нет, и «Назад» ведет к подключению.
   const back = () => (window.history.state?.idx > 0 ? nav(-1) : nav("/connect"));
   const g = getGuide(id);

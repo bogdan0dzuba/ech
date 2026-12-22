@@ -186,3 +186,89 @@ describe("шаг «Вебмастер»: подходящие сайты", () =>
     expect(screen.getByRole("button", { name: "Заменить на него" })).toBeTruthy();
   });
 });
+
+describe("отчет #1206: инструкция и выбор говорят об одном счетчике", () => {
+  const probe = (counters: Record<string, unknown>) => ({ getProbe: vi.fn().mockResolvedValue({ url: "https://ventprom.example", status: "ok", reason: null, checked_at: null, engine: "wordpress", counters }) });
+  const missing = probe({ status: "not_in_html", ids: [] });
+
+  it("два подходящих: ссылка появляется после выбора и меняется вместе с ним", async () => {
+    await show(meWith(), "/connect?step=metrika", metrika([counter(), counter({ id: "112", name: "Второй" })]), missing);
+    await screen.findByText(/несколько подходящих счетчиков/);
+    expect(screen.queryByRole("link", { name: /Как поставить код|Как создать/ })).toBeNull();
+    for (const [name, id] of [[/Второй/, "112"], [/Сайт ВентПром/, "111"]] as const) {
+      await userEvent.click(screen.getByRole("radio", { name }));
+      expect(screen.getByRole("link", { name: "Как поставить код счетчика" }).getAttribute("href")).toContain(`counter=${id}`);
+    }
+  });
+
+  it("сохраненный номер важнее порядка в списке, занятый не предлагается", async () => {
+    await show(meWith({ metrika_counter_id: "112" }), "/connect?step=metrika", metrika([counter({ in_other_project: { name: "Лида" } }), counter({ id: "112", name: "Второй", selected: true })]), missing);
+    expect((await screen.findByRole("link", { name: "Как поставить код счетчика" })).getAttribute("href")).toContain("counter=112");
+  });
+
+  it.each([
+    ["аккаунт пуст", { metrika: { status: "none", items: [] }, webmaster: { status: "none", items: [] } } as DiscoverResponse],
+    ["на аккаунте только чужой счетчик", metrika([foreignCounter])],
+  ])("на сайте выключенная вставка, %s: создавать счетчик не советуем", async (_name, d) => {
+    await show(meWith(), "/connect?step=metrika", d, probe({ status: "found", ids: ["555001"], inactive: ["555001"] }));
+    expect(await screen.findByText(/Новый не создавайте/)).toBeTruthy();
+    expect(screen.queryByText(/установите его на сайт/)).toBeNull();
+    for (const a of screen.queryAllByRole("link")) expect(a.getAttribute("href")).not.toContain("metrika-create-counter");
+  });
+
+  it.each([
+    ["аккаунт пуст", { metrika: { status: "none", items: [] }, webmaster: { status: "none", items: [] } } as DiscoverResponse],
+    ["на аккаунте только чужой счетчик", metrika([foreignCounter])],
+  ])("на сайте тег-менеджер, %s: сначала проверить, потом создавать", async (_name, d) => {
+    await show(meWith(), "/connect?step=metrika", d, probe({ status: "not_determined", ids: [], unsure: "manager" }));
+    expect(await screen.findByText(/Сначала проверьте, не стоит ли на сайте другой счетчик/)).toBeTruthy();
+    expect(screen.queryByText(/установите его на сайт/)).toBeNull();
+  });
+
+  it("сменили адрес сайта: счетчик и сайт Вебмастера прежнего адреса больше не отправляются", async () => {
+    const me = meWith({ metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" });
+    const next = counter({ id: "333", name: "Новый сайт", site: "new.example" });
+    const api = await show(me, "/connect?step=site&guided=1", metrika([next]), {
+      me: vi.fn().mockImplementation(async () => structuredClone(me)),
+      probeSite: vi.fn().mockResolvedValue({ url: "https://new.example", status: "ok", reason: null, checked_at: null, engine: "wordpress", counters: { status: "not_in_html", ids: [] } }),
+      saveSite: vi.fn().mockImplementation(async (body: Partial<typeof siteBase>) => Object.assign(me.site!, body)),
+      discover: vi.fn().mockImplementation(async () => ({ metrika: { status: "ok", items: [next] }, webmaster: { status: "ok", items: [host({ id: "https:new.example:443", url: "https://new.example", verified: false })] } })),
+    });
+    const field = screen.getByRole("textbox", { name: /Адрес/ });
+    await userEvent.clear(field);
+    await userEvent.type(field, "new.example");
+    await userEvent.click(screen.getByRole("button", { name: /Проверить|Дальше/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Дальше" }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenLastCalledWith(expect.objectContaining({ metrika_counter_id: null, webmaster_host_id: null })));
+    await userEvent.click(await screen.findByRole("button", { name: "Все верно" }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenLastCalledWith(expect.objectContaining({ url: "https://new.example", metrika_counter_id: "333", webmaster_host_id: null })));
+    // в Вебмастере нового сайта подтвержденного нет: прежний не выбран и не отправляется
+    await screen.findByRole("heading", { name: "Яндекс Вебмастер" });
+    expect((screen.getByRole("button", { name: "Дальше" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("«Проверить еще раз» перечитывает главную страницу и список счетчиков", async () => {
+    const found = { url: "https://ventprom.example", status: "ok", reason: null, checked_at: null, engine: "wordpress", counters: { status: "found", ids: ["111"] } };
+    const probeSite = vi.fn().mockResolvedValue(found);
+    const discover = vi.fn().mockResolvedValueOnce(metrika([foreignCounter])).mockResolvedValue(metrika([counter()]));
+    await show(meWith(), "/connect?step=metrika", metrika([]), { ...missing, probeSite, discover });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить еще раз" }));
+    expect(await screen.findByRole("radio", { name: /Сайт ВентПром/ })).toBeTruthy();
+    expect(probeSite).toHaveBeenCalledWith("https://ventprom.example");
+    expect(discover.mock.calls.length).toBeGreaterThan(1);
+    expect(screen.queryByRole("button", { name: "Проверить еще раз" })).toBeNull(); // счетчик найден, проверять больше нечего
+  });
+
+  it("проверку ограничили по частоте: старый ответ за новый не выдаем, список счетчиков все равно перечитан", async () => {
+    const getProbe = vi.fn().mockResolvedValue(await missing.getProbe());
+    const discover = vi.fn().mockResolvedValueOnce(metrika([foreignCounter])).mockResolvedValue(metrika([counter()]));
+    await show(meWith(), "/connect?step=metrika", metrika([]), { getProbe, discover, probeSite: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429)) });
+    const button = await screen.findByRole("button", { name: "Проверить еще раз" });
+    const before = getProbe.mock.calls.length;
+    await userEvent.click(button);
+    expect(await screen.findByText(/раз в полминуты/)).toBeTruthy();
+    expect(getProbe.mock.calls.length).toBe(before);
+    expect(await screen.findByRole("radio", { name: /Сайт ВентПром/ })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Проверить еще раз" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});

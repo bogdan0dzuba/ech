@@ -391,6 +391,11 @@ describe("письма на почту (Issue #626)", () => {
     await waitFor(() => expect((box as HTMLInputElement).checked).toBe(true));
   });
 
+  it("отправки на сервере нет, а письма включены: отметку видно, чтобы отключить", async () => {
+    await show({ getMailNotify: vi.fn().mockResolvedValue({ available: false, address: "a@example.ru", on: true }) });
+    expect(((await screen.findByRole("checkbox", { name: /a@example\.ru/ })) as HTMLInputElement).checked).toBe(true);
+  });
+
   it("без почты входа предлагает привязать ее", async () => {
     await show({ getMailNotify: vi.fn().mockResolvedValue({ available: true, address: null, on: false }) });
     const link = await screen.findByRole("link", { name: "привяжите почту" });

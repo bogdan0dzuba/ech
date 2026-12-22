@@ -7,10 +7,13 @@
 
 Когда: проход `echo-notify` (раз в 5 минут) с 10:00 до 20:00 по Москве. Письмо уходит, только когда появился пункт, о
 котором еще не писали, и не чаще раза в `MIN_GAP`. Пункт, который закрылся, забывается: при повторе напишем снова.
-Пункт резервируется до отправки: при неизвестном исходе письмо не повторяется, при отказе Postbox повторяется не раньше
-чем через `MIN_GAP`. Клиент с остановленным обслуживанием не получает писем. Адреса и тексты в журнал не пишутся.
+Пункт резервируется до отправки. Неизвестный исход: письмо не повторяется. Отказ получателя или письма: повтор не раньше
+чем через `MIN_GAP`. Postbox недоступен или отклонил ключ либо отправителя: резерв снимается, проход останавливается,
+повтор следующим проходом. Клиент с остановленным обслуживанием (любая ступень `service_hold`) не получает писем.
+Адреса и тексты в журнал не пишутся.
 """
 import logging
+import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -30,6 +33,7 @@ HOURS = range(10, 20)
 MIN_GAP = timedelta(hours=20)
 MAX_PER_RUN = 100  # у Postbox бесплатно 2000 писем в месяц: один прогон не съедает заметную часть
 MAX_TITLES = 10
+RUN_SECONDS = 120  # у службы echo-notify предел 10 минут на весь проход: медленный Postbox не должен его съесть
 LOCK_KEY = 626_001
 
 
@@ -90,7 +94,7 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str) -
         if (member is None or member.role != "owner" or member.mail_notify is not True or user is None
                 or not user.email or user.disabled_at is not None):
             return None
-        if service_hold.is_held(db, client_id, service_hold.FULL, moment):
+        if service_hold.is_held(db, client_id, service_hold.LIGHT, moment):
             return None
         found = items(db, client_id, covered_by_telegram(db, client_id), moment)
         keys = {key for key, _ in found}
@@ -100,19 +104,22 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str) -
             if kept != sorted(known):
                 member.mail_sent_keys = kept
             return None
-        address = user.email
+        address, previous = user.email, member.mail_sent_at
         subject, body = mail_templates.render("client_action", app_origin,
                                               project=db.get(Client, client_id).name, items=lines_of(found))
         member.mail_sent_keys, member.mail_sent_at = sorted(keys), moment  # резерв до сети
     try:
         send(address, subject, body)
-    except (mail.MailRejected, mail.MailDisabled) as exc:
+    except (mail.MailRejected, mail.MailDisabled, mail.MailUnreachable) as exc:
         log.error("Письмо клиенту не принято: %s", type(exc).__name__)
+        down = isinstance(exc, (mail.MailBlocked, mail.MailDisabled, mail.MailUnreachable))  # не ушли бы и остальные
         with factory() as db, db.begin():
             member = _membership(db, user_id, client_id)
             if member is not None and member.mail_sent_at == moment:
-                member.mail_sent_keys = kept  # эти пункты не ушли: повтор через MIN_GAP
-        return "rejected"
+                member.mail_sent_keys = kept  # эти пункты не ушли
+                if down:
+                    member.mail_sent_at = previous  # повтор следующим проходом, а не через MIN_GAP
+        return "down" if down else "rejected"
     except mail.MailError as exc:
         log.error("Прием письма клиенту не подтвержден: %s", type(exc).__name__)
         return "unknown"
@@ -147,9 +154,9 @@ def _run(factory, send, moment: datetime, app_origin: str) -> Counter:
             .where(Membership.mail_notify.is_(True), Membership.role == "owner", AppUser.email.is_not(None),
                    AppUser.disabled_at.is_(None))
             .order_by(Membership.mail_sent_at.asc().nulls_first(), Membership.client_id, Membership.user_id)).all()
-    attempts = 0
+    attempts, started = 0, time.monotonic()
     for user_id, client_id in targets:
-        if attempts >= MAX_PER_RUN:
+        if attempts >= MAX_PER_RUN or time.monotonic() - started >= RUN_SECONDS:
             counts["run_limit"] += 1
             break
         try:
@@ -161,4 +168,6 @@ def _run(factory, send, moment: datetime, app_origin: str) -> Counter:
         if outcome is not None:
             counts[outcome] += 1
             attempts += 1
+        if outcome == "down":
+            break
     return counts

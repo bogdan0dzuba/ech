@@ -486,7 +486,8 @@ function ProjectNotify({ owner }: { owner: boolean }) {
   );
 }
 
-/** Письма о том, что по проекту нужно действие (Issue #626). Нет отправки на сервере: блока нет. */
+/** Письма о том, что по проекту нужно действие (Issue #626). Нет отправки на сервере: блока нет, но включивший письма
+ * видит отметку и может их отключить. */
 function MailRow() {
   const api = useApi();
   const [state, setState] = useState<MailNotify | "error" | null>(null);
@@ -502,7 +503,7 @@ function MailRow() {
       alive = false;
     };
   }, [api]);
-  if (state === null || (state !== "error" && !state.available)) return null;
+  if (state === null || (state !== "error" && !state.available && !state.on)) return null;
 
   async function change(on: boolean) {
     setBusy(true);

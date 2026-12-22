@@ -4,6 +4,7 @@ import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from helpers import sign_in
 from sqlalchemy import func, select, text, update
 from test_strategy_api import client_of, sign_boss
@@ -551,3 +552,37 @@ def test_daily_summary_empty_queue_or_no_chat_is_silent(web, db, gw, monkeypatch
     go(Box(), T0)
     daily(box, datetime(2026, 12, 19, 8, 0, tzinfo=UTC), chat=False)
     assert box.sent == []
+
+
+@pytest.mark.parametrize("alerted", [False, True])
+def test_old_stall_without_reason_gets_it_on_next_scan(web, db, gw, monkeypatch, alerted):
+    cid = new_client(web, db)
+    go(Box(), T0)
+    if alerted:
+        go(Box(), T0 + timedelta(hours=72))
+        assert (client_stall.ALERT, "package") in actions(db, cid)
+    for row in db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.object_id == str(cid),
+                                                         PlatformAuditLog.action == client_stall.SEEN)):
+        row.detail = {k: v for k, v in row.detail.items() if k != "text"}  # запись, сделанная до этой версии
+    db.commit()
+    go(Box(), T0 + timedelta(hours=73 if alerted else 1))
+    mine = {x["step"]: x for x in client_stall.queue(db, T0 + timedelta(hours=80)) if x["client_id"] == str(cid)}
+    assert mine["package"]["text"] and mine["package"]["hours"] == 80
+
+
+def test_failed_daily_summary_does_not_silence_stall_alerts(web, db, gw, monkeypatch):
+    new_client(web, db)
+    go(Box(), T0)
+
+    def down(text):
+        raise RuntimeError("секрет")
+
+    at = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
+    assert daily(down, at) == {"not_sent": 1}
+    assert daily(Box(), at + timedelta(hours=1)) == Counter()  # повтор не раньше чем через RETRY_FAILED
+    box = Box()
+    go(box, T0 + timedelta(hours=72))
+    assert len(box.sent) == 1
+    box = Box()
+    daily(box, at + client_stall.RETRY_FAILED + timedelta(minutes=1))
+    assert len(box.sent) == 1

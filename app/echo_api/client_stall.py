@@ -61,6 +61,7 @@ SCAN_EVERY = timedelta(minutes=55)  # таймер раз в 5 минут, ра�
 RETRY_FAILED = timedelta(hours=6)
 MAX_LINES = 15
 DIGEST = "client.queue_digest"  # суточная сводка очереди ушла
+DIGEST_FAILED = "client.queue_digest_failed"  # отдельно от FAILED: сбой сводки не должен глушить оповещения о застое
 DIGEST_HOURS = range(10, 20)  # по Москве
 DIGEST_LINES = 10
 MSK = ZoneInfo("Europe/Moscow")
@@ -178,7 +179,9 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
                 _log(db, SEEN, cid, moment, step=step, code=s["code"], who=s["who"], text=s["text"])
                 counts["seen"] += 1
                 continue
-            if not state["alerted"] and state["code"] != s["code"]:
+            # вторая ветка: застой замечен до появления причины в журнале, в очереди она нужна
+            if ((not state["alerted"] and state["code"] != s["code"])
+                    or (not state["text"] and s["text"] and state["code"] == s["code"])):
                 _log(db, NOTE, cid, moment, step=step, code=s["code"], text=s["text"])
             if _due(state, moment):
                 due.append({"client_id": cid, "slug": slug, "step": step, "code": s["code"], "who": s["who"],
@@ -222,10 +225,10 @@ def chat_set() -> bool:
     return bool(alerts.resolve_chat())
 
 
-def _send_blocked(db: Session, moment: datetime) -> bool:
+def _send_blocked(db: Session, moment: datetime, failed: str = FAILED) -> bool:
     """После неудачной отправки следующая попытка не раньше `RETRY_FAILED`: одна запись на проход, а не на застой."""
     return db.scalar(select(PlatformAuditLog.id).where(
-        PlatformAuditLog.action == FAILED, PlatformAuditLog.created_at > moment - RETRY_FAILED).limit(1)) is not None
+        PlatformAuditLog.action == failed, PlatformAuditLog.created_at > moment - RETRY_FAILED).limit(1)) is not None
 
 
 def run(factory, notify=alerts.send, now: datetime | None = None, force: bool = False, ready=chat_set) -> Counter:
@@ -331,7 +334,7 @@ def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_s
                         PlatformAuditLog.action == DIGEST, PlatformAuditLog.created_at >= day_start).limit(1)):
                     return Counter()
                 items = queue(db, moment)
-                if not items or not ready() or _send_blocked(db, moment):
+                if not items or not ready() or _send_blocked(db, moment, DIGEST_FAILED):
                     return Counter()
             try:
                 ok = bool(notify(digest_message(items)))
@@ -339,7 +342,7 @@ def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_s
                 log.error("Сводка очереди не отправлена: %s", type(exc).__name__)
                 ok = False
             with factory() as db:
-                _log(db, DIGEST if ok else FAILED, "", moment)
+                _log(db, DIGEST if ok else DIGEST_FAILED, "", moment)
                 db.commit()
             return Counter({"sent" if ok else "not_sent": 1})
         finally:

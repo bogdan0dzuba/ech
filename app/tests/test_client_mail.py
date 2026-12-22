@@ -1,12 +1,15 @@
 """Письмо клиенту без Telegram о том, что нужно действие (echo_api.client_mail, Issue #626). SMTP не вызывается."""
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from notify_support import HEADERS, client_of, make_article, make_chat, make_client, web_user
 from sqlalchemy import select
 
-from echo_api import client_mail, mail
+from echo_api import client_mail, client_stall, mail
 from echo_api.database import session_factory
 from echo_api.models import AppUser, AuditLog, Client, Connection, Membership
+from echo_api.notify import sender
 
 DAY = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)  # 12:00 по Москве
 ORIGIN = "https://app.echo-ai.tech/"
@@ -146,9 +149,10 @@ def test_disabled_user_member_role_and_held_client_get_nothing(db):
     db.commit()
     go(box)
     db.get(Membership, (user.id, client.id)).role = "owner"
-    db.get(Client, client.id).status = "closed"  # полная остановка, как у сводки
-    db.commit()
-    go(box)
+    for status in ("suspended", "closed"):  # любая ступень остановки: приостановленного не просим действовать
+        db.get(Client, client.id).status = status
+        db.commit()
+        go(box)
     assert box.sent == []
 
 
@@ -176,6 +180,93 @@ def test_letter_has_only_own_project(db):
     box = Box()
     go(box)
     assert len(box.sent) == 1 and "Чужая" not in box.sent[0][2]
+
+
+def test_other_project_connection_and_chat_do_not_leak(db):
+    mine, _ = world(db)
+    other, _ = world(db, on=False, name="Чужой", owner="petr")
+    make_article(db, mine, "Моя статья")
+    db.add(Connection(client_id=other.id, provider="google", provider_uid="1", status="needs_action"))
+    db.commit()
+    make_chat(db, other, 1003, kinds=("awaiting", "connections"))  # чужой чат не глушит мои письма
+    box = Box()
+    go(box)
+    assert len(box.sent) == 1 and "Моя статья" in box.sent[0][2] and "Google" not in box.sent[0][2]
+
+
+def test_stopped_chat_does_not_count(db):
+    client, _ = world(db)
+    make_article(db, client)
+    make_chat(db, client, 1001, kinds=("awaiting",)).status = "stopped"
+    db.commit()
+    box = Box()
+    go(box)
+    assert len(box.sent) == 1
+
+
+@pytest.mark.parametrize("error", [mail.MailUnreachable("x"), mail.MailBlocked("x"), mail.MailDisabled("x")])
+def test_postbox_down_stops_pass_and_is_retried_next_time(db, error):
+    for n, owner in enumerate(("ivan", "petr", "olga")):
+        client, _ = world(db, name="Проект %d" % n, owner=owner, email="%s@example.ru" % owner)
+        make_article(db, client)
+    calls = []
+
+    def down(*a):
+        calls.append(a)
+        raise error
+
+    counts = go(down)
+    assert counts["down"] == 1 and len(calls) == 1
+    box = Box()
+    go(box, DAY + timedelta(minutes=5))
+    assert len(box.sent) == 3
+
+
+def test_slow_postbox_does_not_take_whole_pass(db, monkeypatch):
+    for n, owner in enumerate(("ivan", "petr")):
+        client, _ = world(db, name="Проект %d" % n, owner=owner, email="%s@example.ru" % owner)
+        make_article(db, client)
+    clock = iter([0.0, 0.0, client_mail.RUN_SECONDS])
+    monkeypatch.setattr(client_mail.time, "monotonic", lambda: next(clock))
+    box = Box()
+    assert go(box)["run_limit"] == 1 and len(box.sent) == 1
+
+
+def test_one_broken_client_does_not_stop_others(db, monkeypatch):
+    for n, owner in enumerate(("ivan", "petr")):
+        client, _ = world(db, name="Проект %d" % n, owner=owner, email="%s@example.ru" % owner)
+        make_article(db, client)
+    real, seen = client_mail.items, []
+
+    def flaky(*a):
+        seen.append(a)
+        if len(seen) == 1:
+            raise RuntimeError("секрет")
+        return real(*a)
+
+    monkeypatch.setattr(client_mail, "items", flaky)
+    box = Box()
+    counts = go(box)
+    assert counts["failed"] == 1 and counts["sent"] == 1 and len(box.sent) == 1
+
+
+def test_choice_revoked_after_selection_is_respected(db):
+    client, user = world(db, on=False)
+    user.email = "owner@example.ru"
+    db.commit()
+    make_article(db, client)
+    box = Box()
+    assert client_mail._one(session_factory(), box, user.id, client.id, DAY, ORIGIN) is None and box.sent == []
+
+
+def test_notify_pass_runs_mail_and_queue_summary(monkeypatch, capsys):
+    monkeypatch.setattr(client_stall, "run", lambda factory: Counter())
+    monkeypatch.setattr(client_stall, "daily", lambda factory: Counter({"sent": 1}))
+    monkeypatch.setattr(client_mail, "run", lambda factory: Counter({"sent": 2}))
+    monkeypatch.setattr(sender.Runner, "run_once", lambda self: Counter())
+    assert sender.main() == 0
+    out = capsys.readouterr().out
+    assert "mail_sent=2" in out and "queue_sent=1" in out
 
 
 def test_without_postbox_keys_nothing_is_reserved(db, monkeypatch):

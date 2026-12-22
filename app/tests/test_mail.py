@@ -198,3 +198,23 @@ def test_known_rejections_have_distinct_type_and_safe_text(error):
     with pytest.raises(mail.MailRejected) as exc:
         mail.send("recipient@example.test", "t", "x", CFG, FakeSmtp)
     assert "example.test" not in str(exc.value)
+
+
+@pytest.mark.parametrize("where,expected", [("connect", mail.MailUnreachable), ("starttls", mail.MailUnreachable),
+                                            ("login", mail.MailUnreachable), ("send_message", mail.MailError)])
+def test_network_failure_tells_whether_letter_could_have_left(where, expected):
+    def broken(*a, **k):
+        raise OSError("сеть")
+
+    smtp = broken if where == "connect" else type("Broken", (FakeSmtp,), {where: broken})
+    with pytest.raises(mail.MailError) as exc:
+        mail.send("a@example.ru", "t", "x", CFG, smtp)
+    assert type(exc.value) is expected
+
+
+@pytest.mark.parametrize("error", [smtplib.SMTPAuthenticationError(535, b"bad"),
+                                   smtplib.SMTPSenderRefused(550, b"no", "noreply@echo-ai.tech")])
+def test_key_or_sender_refusal_blocks_every_letter(error):
+    FakeSmtp.fail = error
+    with pytest.raises(mail.MailBlocked):
+        mail.send("a@example.ru", "t", "x", CFG, FakeSmtp)

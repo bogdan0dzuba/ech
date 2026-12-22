@@ -137,7 +137,7 @@ export default function Attention() {
         sub="Здесь то, что система сама решить не может: публикатор не понял, вышла ли статья, или публикация не удалась; клиент вернул статью на правки или отказался. Проверьте площадку и отметьте результат."
       />
       <ActionError error={error} onReauthDone={() => setError(null)} />
-      {publications.length === 0 && articles.length === 0 && files.length === 0 && exhausted.length === 0 && <p className="small muted">Решений не ждет ничего.</p>}
+      {publications.length === 0 && articles.length === 0 && files.length === 0 && exhausted.length === 0 && queue.length === 0 && <p className="small muted">Решений не ждет ничего.</p>}
       {exhausted.length > 0 && (
         <section className="card stack" aria-labelledby="att-exhausted">
           <div className="panel-title">

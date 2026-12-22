@@ -120,7 +120,7 @@ class ApplyTests(Base):
         path.write_text(json.dumps(GOOD), encoding="utf-8")
         with redirect_stdout(io.StringIO()) as out:
             self.assertEqual(wk.main(["deliver", "--repo", str(self.repo), "--json", str(path)]), 0)
-        self.assertEqual(out.getvalue(), "снимков записано 1, фразы изменились 0, без чисел 0; сервер: paid=2\n")
+        self.assertEqual(out.getvalue(), "снимков записано 1, из них без чисел 0; пропущено, фразы изменились 0; сервер: paid=2\n")
         self.assertEqual(self.git("show", "--name-only", "--format=").split(), [f"{self.CDIR}/wordstat/{self.names()[0]}"])
         head, rows = wk.client_rows(self.repo / self.CDIR)
         self.assertEqual((head["region"], head["checked_at"]), ("Москва", "2026-12-22"))
@@ -143,20 +143,27 @@ class ApplyTests(Base):
                 self.apply(data)
 
     def test_changed_client_is_skipped_and_others_are_written(self):
-        """Клиент не из списка, другие фразы, другой регион и ответ без чисел не роняют снимок соседа."""
+        """Клиент не из списка, другие фразы и другой регион не роняют снимок соседа."""
         self.write("content/client-c/wordstat/seeds.txt", SEEDS)
         self.write("content/client-b/wordstat/seeds.txt", SEEDS)
         seeds = ["база компаний", "поиск клиентов"]
-        empty = answer("client-b", seeds, top=())
-        for a in empty["items"][0]["answers"]:
-            a.update(total=None, similar=[])
-        for other, counts in ((answer("client-c", seeds), (1, 1, 0)), (answer("client-b", seeds[:1]), (1, 1, 0)),
-                              (answer("client-b", seeds, region="225"), (1, 1, 0)), (empty, (1, 0, 1))):
+        for other in (answer("client-c", seeds), answer("client-b", seeds[:1]), answer("client-b", seeds, region="225")):
             got = self.apply({**GOOD, "items": other["items"] + GOOD["items"]})
-            self.assertEqual((got["written"], got["changed"], got["empty"]), counts)
+            self.assertEqual(got, {"written": 1, "changed": 1, "empty": 0})
         for slug in "bc":
             self.assertEqual(wk.snapshots(self.repo / f"content/client-{slug}"), [])
-        self.assertEqual(len(self.names()), 4)
+        self.assertEqual(len(self.names()), 3)
+
+    def test_empty_answer_closes_seeds_and_keeps_old_keys(self):
+        """Яндекс не дал чисел: файл фраз закрыт, в каждый запуск не идет, ключи берутся из прежнего снимка."""
+        self.apply(today=dt.date(2026, 11, 1))
+        self.write(f"{self.CDIR}/wordstat/seeds.txt", SEEDS + "# замер=2026-12-22\n")
+        empty = answer("client-a", ["база компаний", "поиск клиентов"], top=())
+        for a in empty["items"][0]["answers"]:
+            a.update(total=None, similar=[])
+        self.assertEqual(self.apply(empty), {"written": 1, "changed": 0, "empty": 1})
+        self.assertEqual(wk.build_request(self.repo)[1]["done"], 1)
+        self.assertEqual(len(wk.client_rows(self.repo / self.CDIR)[1]), 4)
 
     def test_control_characters_and_phones_do_not_reach_snapshot(self):
         self.apply(answer("client-a", ["база компаний", "поиск клиентов"],

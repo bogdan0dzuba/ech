@@ -63,9 +63,11 @@ def open_ledger(path):
 def save(folder, name, payload):
     now = dt.datetime.now(dt.timezone.utc)
     path = state_dir(folder) / f'{now:%Y%m%dT%H%M%S%fZ}-{name}.json'
-    with open(path, 'x', encoding='utf-8') as stream:
+    part = path.with_suffix('.part')  # обрыв посреди записи не оставляет половину ответа под рабочим именем
+    with open(part, 'x', encoding='utf-8') as stream:
         json.dump({'fetched_at': now.isoformat(), 'data': payload}, stream, ensure_ascii=False)
-    os.chmod(path, 0o600)
+    os.chmod(part, 0o600)
+    os.replace(part, path)
 
 
 def check_limit():
@@ -116,7 +118,12 @@ def seed_ledger():
 
 def saved_responses(folder='wordstat'):
     for path in sorted(state_dir(folder).glob('*.json')):
-        yield json.loads(path.read_text(encoding='utf-8'))
+        try:
+            record = json.loads(path.read_text(encoding='utf-8'))
+        except ValueError:
+            print('поврежденный файл ответа пропущен', file=sys.stderr)  # один файл не останавливает замеры всех
+            continue
+        yield record
 
 
 def export():
@@ -217,7 +224,7 @@ KEYS_SEED = re.compile(r'(?=.{2,80}\Z)[а-яa-z0-9][а-яa-z0-9.+-]*(?: [а-яa-
 def forget_keys():
     """Удалить сохраненные ответы по фразам клиентов сразу, не дожидаясь 45 дней: заявка на удаление данных. Имени клиента в
     ответах нет, поэтому удаляются все; следующий замер того же месяца заплатит за свои фразы заново."""
-    paths = list(state_dir(KEYS_FOLDER).glob('*.json'))
+    paths = list(state_dir(KEYS_FOLDER).iterdir())
     for path in paths:
         path.unlink()
     print(f'удалено сохраненных ответов: {len(paths)}')
@@ -256,10 +263,10 @@ def client_keys():
     """Подбор ключей клиента (Issue #769): GetTop на каждую фразу, ответ JSON в stdout. Запускает wordstat-keys.yml, stdout
     уходит в файл раннера, а не в журнал. Оплаченный в этом месяце ответ берется из файла. При сбое Яндекса или пределе
     запуск останавливается без повтора: полученное сохранено, следующий запуск продолжит с места остановки. Отказ принять
-    саму фразу (400) не сохраняется; несколько подряд пропускают этого клиента, остальные замеряются."""
+    саму фразу (400) не сохраняется; после нескольких подряд за остальные фразы этого клиента не платим, они идут без чисел."""
     items = keys_request(sys.stdin.buffer.read(KEYS_MAX_INPUT))
     now = dt.datetime.now(dt.timezone.utc)
-    for path in state_dir(KEYS_FOLDER).glob('*.json'):
+    for path in state_dir(KEYS_FOLDER).iterdir():
         if now.timestamp() - path.stat().st_mtime > KEYS_KEEP.total_seconds():
             path.unlink()
     paid_before = {(r['data']['request']['phrase'], r['data']['request']['regions'][0]): r
@@ -269,14 +276,15 @@ def client_keys():
     ledger = open_ledger(state_dir() / 'wordstat.sqlite')
     client = wordstat.WordstatClient(ledger, secret('WORDSTAT_FOLDER_ID'), lambda: key)
     counts = {'paid': 0, 'cached': 0, 'rejected': 0}
-    done, stop, skipped = [], None, False
+    done, stop, cut = [], None, False
     for item in items:
         answers, refused = [], 0
         for seed in item['seeds']:
             record = paid_before.get((seed, item['region']))
             if record:
                 counts['cached'] += 1
-                refused = 0
+            elif refused >= KEYS_MAX_REJECTED:
+                record = {'fetched_at': now.isoformat(), 'data': {'response': {}}}
             else:
                 params = {'phrase': seed, 'regions': [item['region']], 'devices': ['DEVICE_ALL'], 'numPhrases': KEYS_PHRASES}
                 time.sleep(PAUSE)
@@ -293,8 +301,6 @@ def client_keys():
                         break
                     counts['rejected'] += 1
                     refused += 1
-                    if refused >= KEYS_MAX_REJECTED:
-                        break
                     response = None
                 record = {'fetched_at': dt.datetime.now(dt.timezone.utc).isoformat(),
                           'data': {'request': params, 'response': response or {}}}
@@ -309,13 +315,11 @@ def client_keys():
                             'top': keys_rows(response.get('results')), 'similar': keys_rows(response.get('associations'))})
         if stop:
             break
-        if refused >= KEYS_MAX_REJECTED:
-            skipped = True
-            continue
+        cut = cut or refused >= KEYS_MAX_REJECTED
         done.append({'slug': item['slug'], 'region': item['region'], 'answers': answers})
     counts['spent_kopecks'] = round(spend_guard.spent_rub(ledger, dt.datetime.now(dt.timezone.utc)) * 100)
-    if skipped and not stop:
-        stop = 'Яндекс отклонил несколько фраз подряд, клиент пропущен'
+    if cut and not stop:
+        stop = 'Яндекс отклонил несколько фраз подряд, у клиента замерены не все'
     print(json.dumps({'schema': 1, 'items': done, 'counts': counts, 'stop': stop}))
 
 

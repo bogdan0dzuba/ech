@@ -61,8 +61,9 @@ class T(unittest.TestCase):
         L = g.MemoryLedger()
         for i in range(g.HOUR_CAP):
             g.reserve(L, 'GetTop', 'c%d' % (i % 2), T0 + dt.timedelta(seconds=13 * i))
+        self.assertEqual(g.HOUR_CAP, 100)  # квота Яндекса
         with self.assertRaisesRegex(g.BudgetExceeded, 'в час'):
-            g.reserve(L, 'GetTop', 'c1', T0 + dt.timedelta(minutes=50))
+            g.reserve(L, 'GetTop', 'c1', T0 + dt.timedelta(minutes=59, seconds=59))
         g.reserve(L, 'GetTop', 'c1', T0 + dt.timedelta(minutes=60, seconds=1))
 
     def test_freshness(self):

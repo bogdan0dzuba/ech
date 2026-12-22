@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -99,12 +100,44 @@ class KeysTests(unittest.TestCase):
         _, data = self.run_keys(body(('client-a', ['раз', 'два', 'три'])))
         self.assertEqual((self.calls[3:], [a['total'] for a in data['items'][0]['answers']]), (['два'], [900] * 3))
 
-    def test_series_of_rejections_skips_only_this_client(self):
-        bad = ['раз', 'два', 'три', 'четыре', 'пять']
-        self.reply = lambda params: self.fail(400) if params['phrase'] in bad else ANSWER
-        _, data = self.run_keys(body(('client-a', bad), ('client-b', ['шесть'])))
-        self.assertEqual((self.calls, [i['slug'] for i in data['items']]), (bad[:c.KEYS_MAX_REJECTED] + ['шесть'], ['client-b']))
-        self.assertIn('клиент пропущен', data['stop'])
+    def test_series_of_rejections_stops_paying_only_for_this_client(self):
+        """Оплаченное до отказов отдается, остальные фразы без чисел: клиент не занимает место в каждом запуске."""
+        seeds = ['ноль', 'раз', 'два', 'три', 'четыре', 'пять']
+        self.reply = lambda params: self.fail(400) if params['phrase'] in seeds[1:] else ANSWER
+        _, data = self.run_keys(body(('client-a', seeds), ('client-b', ['шесть'])))
+        self.assertEqual(self.calls, seeds[:1 + c.KEYS_MAX_REJECTED] + ['шесть'])
+        self.assertEqual([[a['total'] for a in i['answers']] for i in data['items']], [[900] + [None] * 5, [900]])
+        self.assertIn('замерены не все', data['stop'])
+
+    def test_paid_answer_after_rejections_is_still_used(self):
+        self.run_keys(body(('client-b', ['пять'])))
+        self.reply = lambda params: self.fail(400)
+        _, data = self.run_keys(body(('client-a', ['раз', 'два', 'три', 'пять', 'шесть'])))
+        self.assertEqual(self.calls, ['пять', 'раз', 'два', 'три'])
+        self.assertEqual([a['total'] for a in data['items'][0]['answers']], [None, None, None, 900, None])
+
+    def test_broken_saved_file_does_not_stop_anyone(self):
+        folder = c.state_dir(c.KEYS_FOLDER)
+        (folder / '20261201T000000Z-GetTop.json').write_text('{"fetched_at": "20', encoding='utf-8')
+        code, data = self.run_keys(body(('client-a', ['раз'])))
+        self.assertEqual((code, data['counts']['paid']), (0, 1))
+
+    def test_interrupted_write_leaves_no_answer_file(self):
+        with mock.patch.object(c.json, 'dump', side_effect=OSError), self.assertRaises(OSError):
+            c.save(c.KEYS_FOLDER, 'GetTop', {})
+        self.assertEqual(list(c.saved_responses(c.KEYS_FOLDER)), [])
+        with contextlib.redirect_stdout(io.StringIO()):
+            c.main(['wordstat-forget'])
+        self.assertEqual(list(c.state_dir(c.KEYS_FOLDER).iterdir()), [])
+
+    def test_real_transport_names_http_status(self):
+        """Отказ 400 должен дойти до client_keys кодом: иначе одна непринятая фраза остановит весь запуск."""
+        opener = mock.Mock()
+        opener.open.side_effect = urllib.error.HTTPError('https://x', 400, 'bad', {}, io.BytesIO())
+        with mock.patch.object(wordstat.urllib.request, 'build_opener', return_value=opener), \
+                self.assertRaises(wordstat.WordstatError) as caught:
+            wordstat._post('https://x', {}, 'fake')
+        self.assertEqual(caught.exception.status, 400)
 
     def test_scattered_rejections_do_not_skip(self):
         self.reply = lambda params: self.fail(400) if params['phrase'].startswith('не') else ANSWER

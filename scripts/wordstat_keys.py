@@ -166,8 +166,8 @@ def _count(value) -> bool:
     return type(value) is int and 0 <= value < 10**12
 
 
-def snapshot_text(item: dict, region: str, seeds_sha: str, date: str) -> str | None:
-    """Снимок клиента. Один запрос пишется один раз: у первой фразы, где он встретился. Ни одной строки: None."""
+def snapshot_text(item: dict, region: str, seeds_sha: str, date: str) -> tuple[str, bool]:
+    """(текст снимка, есть ли в нем числа). Один запрос пишется один раз: у первой фразы, где он встретился."""
     lines = ["# wordstat_snapshot=1", f"# checked_at={date}", "# period=30 дней", f"# region={region}",
              f"# seeds_sha={seeds_sha}", "# вид<TAB>запрос<TAB>показов: total это сама фраза, top запросы с ее словами, similar похожие"]
     lines += [f"total\t{a['seed']}\t{a['total']}" for a in item["answers"] if a["total"] is not None]
@@ -181,15 +181,14 @@ def snapshot_text(item: dict, region: str, seeds_sha: str, date: str) -> str | N
                     continue
                 seen.add(clean)
                 rows.append((count, f"{kind}\t{clean}\t{count}"))
-    if not rows and not any(a["total"] is not None for a in item["answers"]):
-        return None
+    found = bool(rows) or any(a["total"] is not None for a in item["answers"])
     keep = set()
     for i in sorted(range(len(rows)), key=lambda i: -rows[i][0]):
         left -= len(rows[i][1].encode("utf-8")) + 1
         if left < 0:
             break
         keep.add(i)
-    return "\n".join(lines + [line for i, (_, line) in enumerate(rows) if i in keep]) + "\n"
+    return "\n".join(lines + [line for i, (_, line) in enumerate(rows) if i in keep]) + "\n", found
 
 
 def check_answer(data) -> dict:
@@ -218,8 +217,9 @@ def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
 
 
 def apply(repo: Path, data, today: dt.date) -> dict:
-    """Снимки по файлам, один коммит на клиента. Клиент, чьи фразы или разрешение изменились за время замера (changed), и
-    ответ без единого числа (empty) пропускаются: остальным снимки нужны."""
+    """Снимки по файлам, один коммит на клиента. Клиент, чьи фразы или разрешение изменились за время замера (changed),
+    пропускается: остальным снимки нужны. Снимок без единого числа (empty) пишется пустым: он закрывает файл фраз, иначе
+    клиент платил бы и занимал место в каждом запуске."""
     names = {v: k for k, v in REGIONS.items()}
     clients, counts = allowed(repo), {"written": 0, "changed": 0, "empty": 0}
     for item in check_answer(data)["items"]:
@@ -230,10 +230,7 @@ def apply(repo: Path, data, today: dt.date) -> dict:
             counts["changed"] += 1
             continue
         date = min(a["date"] for a in item["answers"])  # самый старый ответ: дата в шапке не обещает лишней свежести
-        text = snapshot_text(item, region, hashlib.sha256(raw).hexdigest(), date)
-        if text is None:
-            counts["empty"] += 1
-            continue
+        text, found = snapshot_text(item, region, hashlib.sha256(raw).hexdigest(), date)
         # Имя по дню записи, а не по дате ответов: новый снимок всегда последний по имени.
         names_now = [m for p in snapshots(cdir) if (m := SNAP_RE.fullmatch(p.name)).group(1) == today.isoformat()]
         suffix = f"-{max(int(m.group(2) or 1) for m in names_now) + 1}" if names_now else ""
@@ -243,6 +240,7 @@ def apply(repo: Path, data, today: dt.date) -> dict:
         git(repo, "add", "--", path.relative_to(repo).as_posix())
         git(repo, "commit", "-q", "-m", f"Вордстат: {item['slug']} {today}")
         counts["written"] += 1
+        counts["empty"] += not found
     return counts
 
 
@@ -291,9 +289,12 @@ def top(rows: list, minimum: int, limit: int) -> list[tuple[str, int]]:
 
 
 def client_rows(cdir: Path) -> tuple[dict, list]:
-    """Последний снимок клиента. Нет снимка: пустой список."""
-    last = snapshots(cdir)[-1:]
-    return read_snapshot(last[0]) if last else ({}, [])
+    """Последний снимок клиента, в котором есть запросы. Нет такого: пустой список."""
+    for path in reversed(snapshots(cdir)):
+        head, rows = read_snapshot(path)
+        if rows:
+            return head, rows
+    return {}, []
 
 
 def topic_keys(cdir: Path, queries: list[str]) -> list[list[str]]:
@@ -331,8 +332,8 @@ def main(argv=None) -> int:
         elif args.cmd == "deliver":
             data = json.loads(args.json.read_text(encoding="utf-8"))
             counts = deliver(args.repo, data, dt.datetime.now(dt.timezone.utc).date())
-            print("снимков записано %d, фразы изменились %d, без чисел %d; сервер: %s" % (
-                counts["written"], counts["changed"], counts["empty"],
+            print("снимков записано %d, из них без чисел %d; пропущено, фразы изменились %d; сервер: %s" % (
+                counts["written"], counts["empty"], counts["changed"],
                 ", ".join("%s=%d" % kv for kv in sorted(data["counts"].items()))))
         elif args.cmd == "check":
             data = _seeds_file(args.dir)
@@ -346,7 +347,7 @@ def main(argv=None) -> int:
         else:
             head, rows = client_rows(args.dir)
             if not rows:
-                raise Refuse("снимка нет")
+                raise Refuse("снимка с запросами нет")
             print(f"Вордстат, {head.get('region')}, 30 дней до {head.get('checked_at')}, показов в месяц:")
             found = top(rows, args.min, args.limit) if args.cmd == "top" else related(args.query, rows)
             for phrase, count in found:

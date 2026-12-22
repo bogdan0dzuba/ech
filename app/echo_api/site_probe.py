@@ -843,6 +843,21 @@ _JS_BLOCK = re.compile(
     r'|(?:\([^(){}]{0,300}\)|[\w$]{1,60})\s{0,20}=>)\s{0,20}\{'
     r'|[{}]', re.S)
 _JS_NAME = re.compile(r'[A-Za-z_$][\w$]*')
+_JS_WORD_BEFORE = re.compile(r'(?<![\w$.])(?:var|let|const)\Z')
+
+
+def _declares(code, start):
+    """Начинается ли здесь инструкция. Функция с именем внутри вызова или выражения (addEventListener("load", function f(){}),
+    export default function f(){}) кому-то передана, поэтому спящей не считается."""
+    before = code[max(0, start - 200):start]
+    head = before.rstrip()
+    if head.endswith('async') and not head[:-5].endswith(('.', '$', '_')):
+        before = head[:-5]
+        head = before.rstrip()
+    if not head:
+        return start <= 200
+    return head[-1] in ';{})' or bool(_JS_WORD_BEFORE.search(head)) or (
+        '\n' in before[len(head):] and head[-1] not in '(,=:?!&|+-*/%~^<>[.')
 
 
 def _split_idle(active, latent):
@@ -851,12 +866,14 @@ def _split_idle(active, latent):
     if 'init' not in active and 'Metrika' not in active:
         return active, ''
     seen = collections.Counter(_JS_NAME.findall(active))
-    stack, keep, idle, at = [], [], [], 0
+    asleep = set(_JS_NAME.findall(latent))
+    stack, keep, idle, at, depth = [], [], [], 0, 0  # depth: открытые спящие функции
     for match in _JS_BLOCK.finditer(active):
         piece = match.group()
         if piece == '}':
             begin = stack.pop() if stack else None
             if begin is not None:
+                depth -= 1
                 rest = active[match.end():match.end() + 20].lstrip()
                 if not rest.startswith(('(', ')(')):  # объявлена и тут же вызвана
                     keep.append(active[at:begin])
@@ -865,7 +882,8 @@ def _split_idle(active, latent):
         elif piece.endswith('{') and piece[0] not in '"\'`':
             name = match.group(1) or match.group(2)
             waits = (name is not None and seen[name] == 1 and not name.startswith('on')
-                     and all(b is None for b in stack) and not re.search(r'(?<![\w$])' + re.escape(name) + r'(?![\w$])', latent))
+                     and name not in asleep and not depth and _declares(active, match.start()))
+            depth += waits
             stack.append(match.start() if waits else None)
     return ''.join(keep) + active[at:], '\n'.join(idle)
 

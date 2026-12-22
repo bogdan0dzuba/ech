@@ -415,7 +415,7 @@ ${platforms.map(p => html`<button type="button" data-p="${p.id}" aria-pressed="f
 <div class="radar-line" aria-label="Последние события">
 ${[...months].map(([key, rows]) => html`<section class="radar-month"><h2>${monthName.format(new Date(key + '-01'))}</h2>
 ${rows.map(r => html`<details class="radar-item ${index++ % 2 ? 'right' : ''}" data-platform="${r.platform}" data-yr="${key.slice(0,4)}" data-major="${r.importance}" data-ai="${alice(r) ? 'alice' : r.category === 'ai_search' ? 'ai' : ''}">
-<summary><span class="radar-meta"><b>${alice(r) ? 'Алиса AI · Яндекс' : pname(r.platform)}</b><time datetime="${r.event_date}">${dateRu(r.event_date)}</time></span>
+<summary><span class="radar-meta"><b>${alice(r) ? 'Алиса AI · ' + pname(r.platform) : pname(r.platform)}</b><time datetime="${r.event_date}">${dateRu(r.event_date)}</time></span>
 <strong>${r.title}</strong><span class="radar-meta"><span>${byId(t.categories,r.category).label}</span>${r.importance==='major' ? '★ Важное' : ''}</span></summary>
 <div><p>${r.summary}</p><b>Что проверить</b><p>${r.echo_advice}</p><b>Что измерять</b><p>${r.what_to_measure}</p><p>${r.interpretation_limit}</p>
 <a href="${recordUrl(r)}">Подробнее</a> · <a href="${r.source_url}" target="_blank" rel="noopener">Первоисточник ↗</a></div></details>`)}

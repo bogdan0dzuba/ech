@@ -626,17 +626,6 @@ def assign_by_payment(db: Session, client: Client, actor, *, amount_minor: int, 
     return pkg, "assigned"
 
 
-def unpaid_after_void(db: Session, client_id, start: date, end: date) -> bool:
-    """Аннулировали оплату за start..end: остался ли открытый платный пакет, часть срока которого она закрывала, а
-    остальные оплаты не закрывают. Сам пакет не меняем: снять его или внести верную оплату решает человек."""
-    from echo_api.finance.finance_db import covers_service
-
-    pkg = open_package(db, client_id)
-    if pkg is None or pkg.kind != "paid" or end < pkg.started_on or start > last_day(pkg):
-        return False
-    return not covers_service(db, pkg, last_day(pkg), today())
-
-
 EXTEND_MAX_DAYS = 366  # продление на дни (после приостановки): больше года это ошибка ввода
 
 

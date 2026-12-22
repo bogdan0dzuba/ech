@@ -187,8 +187,9 @@ def test_void_says_that_the_package_is_left_unpaid(boss, petr, db):  # noqa: F81
     later = add(boss, target, **FULL, period_from="2027-03-01", period_to="2027-05-31").json()["id"]
     old = add(boss, target, **FULL, paid_on="2026-09-01", period_from="2026-09-01", period_to="2026-11-30").json()["id"]
     assert void(boss, twice) is None  # срок закрыт другой оплатой
-    assert void(boss, later) is None and void(boss, old) is None  # к сроку пакета не относятся
+    assert void(boss, later) is None  # к сроку пакета не относится
     assert void(boss, first) == {"code": "check_package", "title": None}
+    assert void(boss, old)["code"] == "check_package"  # предупреждение не пропадает, пока срок не закрыт
     pkg, = packages(db, target)
     assert pkg.closed_at is None  # пакет сами не снимаем
 
@@ -204,6 +205,7 @@ def test_void_without_paid_package_is_silent(boss, petr, db):  # noqa: F811
     target = cid(petr)
     assert void(boss, add(boss, target, amount_minor=1).json()["id"]) is None
     other = add(boss, target, **FULL).json()["id"]
-    packages(db, target)[0].kind = "free"
+    pkg, = packages(db, target)
+    pkg.kind, pkg.price_minor = "free", None
     db.commit()
     assert void(boss, other) is None

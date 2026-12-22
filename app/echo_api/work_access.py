@@ -33,6 +33,13 @@ def payment_covers_day(db: Session, pkg: ServicePackage, on: date, *, lock: bool
     return covers_service(db, pkg, through, on, lock=lock)
 
 
+def term_unpaid(db: Session, client_id) -> bool:
+    """Есть ли открытый платный пакет, срок которого оплаты закрывают не целиком. Спрашивают после аннулирования:
+    сам пакет не меняется, снять его или внести верную оплату решает человек."""
+    pkg = sp.open_package(db, client_id)
+    return pkg is not None and pkg.kind == "paid" and not covers_service(db, pkg, sp.last_day(pkg), sp.today())
+
+
 def paid_projects(on: date):
     """Подзапрос проектов с оплатой за этот день: только для предварительного отбора, решает payment_covers_day."""
     return paid_on_day(on)

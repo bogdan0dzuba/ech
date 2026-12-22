@@ -213,5 +213,5 @@ export function paymentTariffText(t: PaymentTariff): { ok: boolean; text: string
 /** Что сказать о тарифе после аннулирования оплаты. null: платного тарифа нет или его срок закрыт другими оплатами. */
 export function voidTariffText(t: PaymentTariff | undefined): { ok: boolean; text: string } | null {
   if (t?.code !== "check_package") return null;
-  return { ok: false, text: "Оплата аннулирована, а тариф клиента остался, и подготовка статей может продолжаться. Внесите верную оплату и сверьте даты тарифа или снимите тариф." };
+  return { ok: false, text: "Оплата аннулирована, срок тарифа теперь закрыт оплатами не целиком, а подготовка статей может продолжаться. Внесите верную оплату и сверьте даты тарифа или снимите тариф." };
 }

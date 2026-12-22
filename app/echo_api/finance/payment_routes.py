@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, domain_moves
+from echo_api import access, domain_moves, work_access
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.database import get_db
@@ -373,8 +373,7 @@ def void_payment(payment_id: str, body: VoidIn, admin: Admin = Depends(require_f
         raise HTTPException(409, "already_voided")
     payment.voided_at, payment.voided_by, payment.void_reason = now(), admin.user.id, reason
     access.audit(db, admin.user, "payment.void", payment.id, client_id=str(payment.client_id))
-    db.flush()
-    unpaid = sp.unpaid_after_void(db, payment.client_id, payment.period_from, payment.period_to)
+    unpaid = work_access.term_unpaid(db, payment.client_id)
     db.commit()
     return {**_payment_view(payment, _transactions(db, [payment]).get(payment.fin_transaction_id)),
             "tariff": {"code": "check_package", "title": None} if unpaid else None}

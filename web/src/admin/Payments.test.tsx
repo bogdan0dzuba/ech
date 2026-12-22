@@ -5,6 +5,7 @@ import { ApiProvider } from "../api/context";
 import { normalizePaymentWithTariff, normalizeClientPayment, normalizeFinClientCard, normalizeFinClients } from "../api/client";
 import { ApiRequestError, type Api, type ClientPayment, type FinClientCard } from "../api/types";
 import { BusinessFinance } from "./BusinessFinance";
+import { paymentTariffText } from "./paymentsModel";
 import Payments, { Reconciliation } from "./Payments";
 
 const noData = { state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null } as const;
@@ -193,15 +194,16 @@ describe("Оплаты клиентов (админка)", () => {
   });
 
   it("аннулировали оплату тарифа: экран просит проверить тариф, без него молчит", async () => {
+    const get = vi.fn().mockResolvedValueOnce(card({ payments: [pay()] })).mockResolvedValue(card({ payments: [pay({ voided_at: "2026-12-11T00:00:00Z", void_reason: "ошибка" }), pay({ id: "p2" })] }));
     const voidPay = vi.fn().mockResolvedValue({ ...pay(), tariff: { code: "check_package", title: null } });
-    at("/admin/finance/payments/c1", { getPaymentClient: vi.fn().mockResolvedValue(card({ payments: [pay()] })), voidClientPayment: voidPay });
+    at("/admin/finance/payments/c1", { getPaymentClient: get, voidClientPayment: voidPay });
     const go = async () => {
       fireEvent.click(await screen.findByRole("button", { name: "Аннулировать" }));
       fireEvent.change(screen.getByLabelText(/Причина аннулирования/), { target: { value: "ошибка" } });
       fireEvent.click(screen.getAllByRole("button", { name: "Аннулировать" })[0]);
     };
     await go();
-    expect(await screen.findByText(/Оплата аннулирована, а тариф клиента остался/)).toBeTruthy();
+    expect(await screen.findByText(/Оплата аннулирована, срок тарифа теперь закрыт/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Карточка клиента" }).getAttribute("href")).toBe("/admin/clients/c1");
     voidPay.mockResolvedValue(pay());
     await go();

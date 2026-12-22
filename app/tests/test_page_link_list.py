@@ -4,13 +4,13 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import select, text, update
 from test_page_edit import PATH, H, again, approve, cabinet, fresh, slot  # noqa: F401
-from test_page_links import FILE, SOURCE, TARGET, TOPIC, LinkDeps, link_env, propose, refused, watch
+from test_page_links import FILE, TARGET, TOPIC, LinkDeps, link_env, propose, refused, watch
 from test_publisher import make_client
 from test_site_repo_publisher import SITE
 
 from echo_api import page_edit as pe
 from echo_api import page_trials, repo_access
-from echo_api.models import AuditLog, Membership, PageEdit, PageTask, Site, now
+from echo_api.models import AuditLog, Membership, PageEdit, Site, now
 from echo_api.publishing import live_page
 
 

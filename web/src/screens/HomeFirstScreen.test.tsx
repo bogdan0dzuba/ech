@@ -152,6 +152,22 @@ describe("Обзор: замечания приемки «сломай»", () =>
     expect(outside(row)).toBe(true);
   });
 
+  it("устаревший план без тем на месяц тоже виден: его надо собрать заново", async () => {
+    await show({ getStrategy: vi.fn().mockResolvedValue({ strategy: { approved: false, approved_at: null, result: { topics: [], month_plan: { status: "no_data", reason: "мало данных", topics: [] } } }, stale: ["brief"] }) });
+    const row = await waitFor(() => {
+      const el = document.querySelector('[data-need-extra="plan"]');
+      expect(el).toBeTruthy();
+      return el!;
+    });
+    expect(row.textContent).toContain("План тем нужно собрать заново");
+  });
+
+  it.each([[[]], [["brief"]]])("согласованный план (stale %j) в «Нужно от вас» не попадает", async (stale) => {
+    await show({ getStrategy: vi.fn().mockResolvedValue({ strategy: { approved: true, approved_at: "2026-12-01T00:00:00Z", result: { topics: [{ key: "a" }], month_plan: { status: "ok", reason: null, topics: ["a"] } } }, stale }) });
+    await waitFor(() => expect(document.querySelector('[data-block="plan"] [data-plan="approved"]')).toBeTruthy());
+    expect(document.querySelector('[data-need-extra="plan"]')).toBeNull();
+  });
+
   it.each([[[]], [["brief"]]])("план согласует система (stale %j): в «Нужно от вас» о нем ничего нет", async (stale) => {
     await show({ getStrategy: vi.fn().mockResolvedValue({ auto_approve: true, strategy: { approved: false, approved_at: null, result: { topics: [{ key: "a" }], month_plan: { status: "ok", reason: null, topics: ["a"] } } }, stale }) });
     await waitFor(() => expect(document.querySelector('[data-block="plan"] [data-plan]')).toBeTruthy());

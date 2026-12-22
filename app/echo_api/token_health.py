@@ -655,8 +655,35 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     fresh_bad = _collect_fresh(session_factory, started, counts)
     # чтение статей читателями (Issue #858) последним: недельные отчеты контентной аналитики Метрики, новые недели
     # по квоте на клиента, остальное в следующий запуск
-    return (_collect_reading(session_factory, started, counts) or contribution_bad or days_bad or bad
+    reading_bad = _collect_reading(session_factory, started, counts)
+    # проверка страниц (решение 1344) после всех: сотни вопросов к Google на сайт, не успевшие адреса спросит следующий
+    # запуск (давно не проверенные первыми)
+    return (_collect_pages(session_factory, started, counts) or reading_bad or contribution_bad or days_bad or bad
             or fresh_bad)
+
+
+def _collect_pages(session_factory, started: float, counts: Counter) -> bool:
+    """Задание page_watch (решение 1344) у проектов с включенной проверкой страниц. True = сбой (ключ шифрования, наша
+    ошибка). Отказ Google и нехватка времени не сбой: причина видна в кабинете, адреса дойдут в следующий запуск."""
+    from echo_api import page_watch
+    from echo_api.google_api import GoogleApi
+
+    if counts["key_unavailable"] or counts["google_key_unavailable"]:
+        return False
+    try:
+        pcounts = page_watch.run(session_factory(), g.GoogleGateway(), GoogleApi(),
+                                 deadline=started + METRICS_DEADLINE, hard_stop=started + HARD_STOP)
+    except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
+        log.error("Проверка страниц упала: %s", type(e).__name__)
+        alerts.send("Echo AI, проверка страниц в поиске упала (%s): смотрите журнал echo-token-health." %
+                    type(e).__name__)
+        return True
+    print("итог проверки страниц: " + (", ".join("%s=%d" % kv for kv in sorted(pcounts.items())) or "нет проектов"))
+    if page_watch.failed(pcounts):
+        alerts.send("Echo AI, проверка страниц в поиске: %s, смотрите журнал echo-token-health."
+                    % _numbers_problem(pcounts))
+        return True
+    return False
 
 
 def _collect_fresh(session_factory, started: float, counts: Counter) -> bool:

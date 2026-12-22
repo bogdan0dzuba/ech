@@ -9,6 +9,8 @@ Google (прочитано 14.12.2026) и НЕ проверены на живо�
   GET .../v1beta/properties/{id}/dataStreams (webStreamData: measurementId, defaultUri);
   https://developers.google.com/analytics/devguides/config/admin/v1/rest/v1beta/accountSummaries/list
 - GA4 Data API: POST https://analyticsdata.googleapis.com/v1beta/properties/{id}:runReport.
+- URL Inspection: POST https://searchconsole.googleapis.com/v1/urlInspection/index:inspect (чтение состояния адреса в
+  индексе, права webmasters.readonly достаточно; docs/research/integrations-registry-2026-12.md), решение 1344.
 Наружу отдаются только нужные поля: без адресов почты владельцев и прочих данных аккаунта.
 
 Коды ошибок (ApiError.code):
@@ -41,6 +43,7 @@ GA_ACCOUNTS = "https://analyticsadmin.googleapis.com/v1beta/accountSummaries"
 GA_PING = GA_ACCOUNTS + "?pageSize=1"  # проверка живости токена (token_health): одна запись списка
 GA_STREAMS = "https://analyticsadmin.googleapis.com/v1beta/properties/%s/dataStreams"
 GA_REPORT = "https://analyticsdata.googleapis.com/v1beta/properties/%s:runReport"
+GSC_INSPECT = "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect"
 GENERATIVE_SCOPE = "generativeAi"  # searchAnalytics.query, поле scope: генеративный поиск (AI Overviews, AI Mode)
 MAX_ITEMS = 100
 MAX_PAGES = 3  # страниц списка ресурсов GA4 (по 200): дальше не идем, список обрезан
@@ -50,6 +53,7 @@ MAX_BODY = 1024 * 1024
 PAGES_PER_CALL = 25  # адресов статей в одном запросе по страницам (вклад статей, Issue #604)
 PAGES_REGEX_MAX = 4000  # длина выражения фильтра; предел Google по документации не проверен, берем с запасом
 PAGES_MAX_ROWS = 1000  # строк ответа по страницам: адресов в запросе 25, с косой чертой и без, запас большой
+ALL_PAGES_CALLS = 5  # ответов по PAGES_MAX_ROWS строк при чтении всех страниц сайта; больше: список неполный
 DAILY_MAX_ROWS = 1000  # строк разреза по дням в одном ответе: догрузка просит не больше DAYS_MAX (metric_days) дней
 DAY_KEY_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 
@@ -172,6 +176,7 @@ def gsc_matches(site_url, client_url):
 
 
 _PAGE_URL = re.compile(r"https?://[^\s<>\"'#]{1,400}", re.IGNORECASE)
+_INSPECT_URL = re.compile(r"https?://[^\s<>\"#]{1,2000}", re.IGNORECASE)  # адрес уходит в теле запроса, а не в фильтре
 _PCT = re.compile(r"%[0-9a-fA-F]{2}")
 
 
@@ -528,6 +533,61 @@ class GoogleApi:
         except (KeyError, TypeError, ValueError, IndexError, OverflowError):
             raise ApiError("unavailable") from None
         return out
+
+    def gsc_all_pages(self, token, site_url, start, end, check=None):
+        """Показы, клики и средняя позиция ВСЕХ страниц сайта за start..end: разрез dimensions=["page"] без фильтра
+        (проверка страниц, решение 1344). Поисковых фраз нет. Возвращает (строки, полный ли список): строка это
+        (адрес, показы, клики, позиция), страницы без показов Google не присылает. Больше ALL_PAGES_CALLS ответов не
+        читаем: список тогда неполный, и отсутствие адреса в нем не ноль показов. check: проверка времени клиента перед
+        каждым ответом (collect_budget), бросает свое исключение."""
+        if not valid_site_url(site_url):
+            raise ApiError("bad_id")
+        url = GSC_QUERY % urllib.parse.quote(site_url, safe="")
+        out = []
+        for call in range(ALL_PAGES_CALLS):
+            if check is not None:
+                check()
+            body = {"startDate": start, "endDate": end, "dataState": "final", "dimensions": ["page"],
+                    "rowLimit": PAGES_MAX_ROWS, "startRow": call * PAGES_MAX_ROWS}
+            rows = self.request("POST", url, self._auth(token), body).get("rows") or []
+            if not isinstance(rows, list) or len(rows) > PAGES_MAX_ROWS:
+                raise ApiError("unavailable")
+            try:
+                for r in rows:
+                    page = r["keys"][0]
+                    if not isinstance(page, str):
+                        raise ApiError("unavailable")
+                    n = gsc_row(r, generative=False)
+                    out.append((page, n["impressions"], n["clicks"], n["avg_position"]))
+            except (KeyError, TypeError, ValueError, IndexError, AttributeError, OverflowError):
+                raise ApiError("unavailable") from None
+            if len(rows) < PAGES_MAX_ROWS:
+                return out, True
+        return out, False
+
+    def gsc_inspect(self, token, site_url, page_url):
+        """Состояние одного адреса в индексе Google (URL Inspection, решение 1344): что Google знает о странице, а не
+        живая проверка. Только чтение: переобход этим вызовом не запрашивается. Ответ на английском (languageCode),
+        чтобы текст состояния не зависел от языка аккаунта. Возвращает строки verdict, coverage, fetch, robots,
+        last_crawl, google_canonical, user_canonical (чего Google не прислал: None). Ответ без indexStatusResult
+        непонятен (unavailable). Адрес вне сайта Search Console Google отклоняет кодом 400: ApiError.status 400."""
+        if not valid_site_url(site_url) or not isinstance(page_url, str) or not _INSPECT_URL.fullmatch(page_url):
+            raise ApiError("bad_id")
+        data = self.request("POST", GSC_INSPECT, self._auth(token),
+                            {"inspectionUrl": page_url, "siteUrl": site_url, "languageCode": "en-US"})
+        result = data.get("inspectionResult")
+        status = result.get("indexStatusResult") if isinstance(result, dict) else None
+        if not isinstance(status, dict) or not isinstance(status.get("coverageState"), str):
+            raise ApiError("unavailable")
+
+        def field(name, limit):
+            value = status.get(name)
+            return value.replace("\x00", "")[:limit] if isinstance(value, str) and value else None
+
+        return {"verdict": field("verdict", 32), "coverage": field("coverageState", 160),
+                "fetch": field("pageFetchState", 40), "robots": field("robotsTxtState", 40),
+                "last_crawl": field("lastCrawlTime", 40), "google_canonical": field("googleCanonical", 2048),
+                "user_canonical": field("userCanonical", 2048)}
 
     def ga4_daily(self, token, property_id, start, end, *, domain=None):
         """Сеансы и пользователи GA4 по дням start..end (YYYY-MM-DD): runReport с измерением date (Issue #643).

@@ -37,11 +37,11 @@ function Ready() {
   return state.status === "ready" ? <ProjectSwitcher /> : null;
 }
 
-async function show(api: Partial<Api>) {
+async function show(api: Partial<Api>, at = "/") {
   render(
     <ApiProvider api={api as Api}>
       <SessionProvider>
-        <MemoryRouter>
+        <MemoryRouter initialEntries={[at]}>
           <CurrentPath />
           <Ready />
         </MemoryRouter>
@@ -241,6 +241,34 @@ describe("переключатель проектов", () => {
     expect(activeProject()).toBe("p2");
   });
 
+  it("при смене сайта остается в том же разделе", async () => {
+    let current = own;
+    const all = [own, lida];
+    await show({
+      me: vi.fn().mockImplementation(async () => meOf(current, all)),
+      selectProject: vi.fn().mockImplementation(async (id: string) => (current = all.find((p) => p.id === id) as Project)),
+    }, "/connect?step=metrika");
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    await userEvent.click(screen.getByRole("menuitemradio", { name: /lida-ai\.ru/ }));
+    await waitFor(() => expect(activeProject()).toBe("p2"));
+    await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/connect"));
+  });
+
+  it("поиск есть только у длинного списка; Enter открывает единственный найденный сайт", async () => {
+    let current = own;
+    const all = [own, lida, ...Array.from({ length: 4 }, (_, i): Project => ({ ...lida, id: `x${i}`, name: `Сайт ${i}`, site_url: `https://site${i}.ru` }))];
+    const selectProject = vi.fn().mockImplementation(async (id: string) => (current = all.find((p) => p.id === id) as Project));
+    await show({ me: vi.fn().mockImplementation(async () => meOf(current, all)), selectProject });
+    await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+    const search = screen.getByRole("searchbox", { name: "Найти сайт" });
+    expect(document.activeElement).toBe(search);
+    await userEvent.type(search, "site{Enter}");
+    expect(screen.getAllByRole("menuitemradio")).toHaveLength(4);
+    expect(selectProject).not.toHaveBeenCalled();
+    await userEvent.type(search, "3{Enter}");
+    await waitFor(() => expect(selectProject).toHaveBeenCalledWith("x3"));
+  });
+
   it("открывает форму добавления в списке сайтов", async () => {
     await show({ me: vi.fn().mockResolvedValue(meOf(own, [own])) });
     await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
@@ -260,6 +288,19 @@ describe("переключатель проектов", () => {
       await userEvent.tab();
       expect(document.activeElement).toBe(outside);
       expect(screen.queryByRole("menu", { name: "Сайты" })).toBeNull();
+    } finally {
+      outside.remove();
+    }
+  });
+
+  it("фокус, который забрал сам экран, список не закрывает", async () => {
+    await show({ me: vi.fn().mockResolvedValue(meOf(own, [own])) });
+    const outside = document.body.appendChild(document.createElement("button"));
+    try {
+      await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+      await userEvent.tab();
+      act(() => outside.focus());
+      expect(screen.getByRole("menu", { name: "Сайты" })).toBeTruthy();
     } finally {
       outside.remove();
     }

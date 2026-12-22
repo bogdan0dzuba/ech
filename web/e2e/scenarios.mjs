@@ -1552,7 +1552,6 @@ export const scenarios = {
     await projectButton.click();
     check((await projectButton.innerText()).includes("ventprom.example"), "текущий сайт в карточке");
     await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
-    await page.getByLabel("Название сайта или компании").fill("Второй сайт");
     await page.getByLabel(/Адрес сайта/).fill("second.example");
     await noOverflow("форма нового проекта");
     await shot("14-new-project");
@@ -1580,7 +1579,6 @@ export const scenarios = {
       await sites.getByText(/Своих сайтов:/).waitFor();
       await sites.getByRole("article", { name: "Сайт ventprom.example" }).waitFor();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
-      await sites.getByLabel("Название сайта или компании").fill("Второй сайт");
       await sites.getByLabel("Адрес сайта").fill("second.example");
       await noOverflow("добавление сайта в настройках");
       await noYo("добавление сайта в настройках");
@@ -1597,7 +1595,6 @@ export const scenarios = {
       await go("/sites");
       await sites.getByRole("article", { name: "Сайт second.example" }).waitFor();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
-      await sites.getByLabel("Название сайта или компании").fill("Дубль");
       await sites.getByLabel("Адрес сайта").fill("https://www.second.example/blog/");
       await sites.getByRole("button", { name: "Создать сайт" }).click();
       await sites.getByText(/Этот сайт уже добавлен/).waitFor();

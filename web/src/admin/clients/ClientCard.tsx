@@ -151,7 +151,7 @@ function Progress({ p }: { p: ClientProgress | null | undefined }) {
   return (
     <div className="stack cl-tight">
       {blockers.length === 0 ? (
-        <p className="small">{p.steps.every((s) => s.state === "done") ? "Все шаги пройдены: ничего не мешает." : "Сейчас ничего не мешает: следующий шаг ждет даты."}</p>
+        <p className="small">{p.steps.every((s) => s.state === "done") ? "Все шаги пройдены." : "Сейчас ничего не мешает: следующий шаг ждет даты."}</p>
       ) : (
         <>
         <p className="small muted">Что мешает сейчас:</p>

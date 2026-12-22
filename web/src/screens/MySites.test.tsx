@@ -4,9 +4,10 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { activeProject, setActiveProject } from "../api/project";
-import { ApiRequestError, type Api, type Me, type Project } from "../api/types";
+import { ApiRequestError, type Api, type Me, type Project, type SiteSummary } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { existingSite, MySites, siteHost } from "./MySites";
+import { existingSite, MySites } from "./MySites";
+import { siteHost } from "./siteSearch";
 
 vi.mock("./TeamOverview", () => ({
   TeamOverview: ({ projectId }: { projectId: string }) => <div>Обзор {projectId}</div>,
@@ -31,7 +32,8 @@ function Ready() {
 }
 
 function CurrentPath() {
-  return <span data-testid="path">{useLocation().pathname}</span>;
+  const { pathname, hash } = useLocation();
+  return <span data-testid="path">{pathname + hash}</span>;
 }
 
 function mount(api: Partial<Api>, path = "/settings") {
@@ -45,6 +47,7 @@ function fixture(limit = 10, role: Me["platform_role"] = "client") {
     me: vi.fn(async () => ({ ...meOf(current), platform_role: role, admin_sections: role === "admin" ? ["leads"] : [] })),
     listProjects: vi.fn(async () => ({ projects, current: current.id, limit })),
     selectProject: vi.fn(async (id: string) => { current = projects.find((p) => p.id === id)!; return current; }),
+    sitesOverview: vi.fn(async (): Promise<SiteSummary[]> => []),
     createProject: vi.fn(async () => { projects = [...projects, next]; current = next; return next; }),
   };
 }
@@ -53,16 +56,15 @@ beforeEach(() => setActiveProject(null));
 
 describe("Мои сайты", () => {
   describe.each([
-    ["client", "/"], ["admin", "/overview"], ["super_admin", "/overview"],
-  ] as const)("переход из настроек для %s", (role, path) => {
-    it("открывает обзор созданного сайта", async () => {
+    ["client", "/", "/"], ["admin", "/overview", "/connect#access-invite"], ["super_admin", "/overview", "/connect#access-invite"],
+  ] as const)("переход из настроек для %s", (role, path, created) => {
+    it("после добавления: клиент на обзоре, сотрудник сразу просит доступы", async () => {
       const user = userEvent.setup();
       mount(fixture(10, role));
       await user.click(await screen.findByRole("button", { name: "Добавить сайт" }));
-      await user.type(screen.getByLabelText("Название сайта или компании"), "Новый");
       await user.type(screen.getByLabelText("Адрес сайта"), "new.ru");
       await user.click(screen.getByRole("button", { name: "Создать сайт" }));
-      await waitFor(() => expect(screen.getByTestId("path").textContent).toBe(path));
+      await waitFor(() => expect(screen.getByTestId("path").textContent).toBe(created));
       expect(activeProject()).toBe("p3");
     });
 
@@ -147,10 +149,9 @@ describe("Мои сайты", () => {
     const api = fixture();
     mount(api);
     await userEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
-    await userEvent.type(screen.getByLabelText("Название сайта или компании"), "Новый");
     await userEvent.type(screen.getByLabelText("Адрес сайта"), "new.ru");
     await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
-    await waitFor(() => expect(api.createProject).toHaveBeenCalledWith({ name: "Новый", site_url: "new.ru" }));
+    await waitFor(() => expect(api.createProject).toHaveBeenCalledWith({ name: "new.ru", site_url: "new.ru" }));
     await waitFor(() => expect(api.me).toHaveBeenCalledTimes(2));
     expect(api.selectProject).not.toHaveBeenCalled();
   });
@@ -159,7 +160,6 @@ describe("Мои сайты", () => {
     const api = fixture();
     mount(api);
     await userEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
-    await userEvent.type(screen.getByLabelText("Название сайта или компании"), "Дубль");
     await userEvent.type(screen.getByLabelText("Адрес сайта"), "https://www.shared.ru/path");
     await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
     await userEvent.click(screen.getByRole("button", { name: "Открыть карточку сайта" }));
@@ -173,7 +173,6 @@ describe("Мои сайты", () => {
     api.createProject.mockRejectedValueOnce(new ApiRequestError("project_exists", 409));
     mount(api);
     await userEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
-    await userEvent.type(screen.getByLabelText("Название сайта или компании"), "Новый");
     await userEvent.type(screen.getByLabelText("Адрес сайта"), "new.ru");
     await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
     expect((await screen.findByRole("alert")).textContent).toContain("зарезервирован для перехода");
@@ -197,12 +196,96 @@ describe("Мои сайты", () => {
     expect(await screen.findByText(/Нет данных о продвижении/)).toBeTruthy();
   });
 
+  const site = (id: string, group: SiteSummary["group"], code: string, more: Partial<SiteSummary["next"]> = {}): SiteSummary => ({
+    id, group, next: { code, who: "me", reason: null, count: null, date: null, ...more },
+    services: { yandex: "act", google: "off", site: "on", telegram: "off", vk: "off" },
+    articles: { published: 0, in_review: 0 },
+  });
+
+  it("показывает, что мешает сайту, и ведет одной кнопкой в нужное место этого сайта", async () => {
+    const api = fixture(10, "admin");
+    const mine: Project = { ...shared, role: "owner" };
+    api.listProjects.mockResolvedValueOnce({ projects: [own, mine], current: own.id, limit: 10 });
+    api.sitesOverview.mockResolvedValueOnce([site("p1", "run", "ok"), site("p2", "act", "pick_counter")]);
+    mount(api, "/sites");
+    const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
+    expect(await within(card).findByText("Не выбран счетчик Метрики")).toBeTruthy();
+    expect(within(card).queryByText("Работы приостановлены")).toBeNull();
+    await userEvent.click(within(card).getByRole("button", { name: "Выбрать счетчик" }));
+    await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/connect"));
+    expect(activeProject()).toBe("p2");
+  });
+
+  it("состояние сервиса это кнопка к его подключению на этом сайте", async () => {
+    const api = fixture(10, "admin");
+    api.listProjects.mockResolvedValueOnce({ projects: [own, { ...shared, role: "owner" }], current: own.id, limit: 10 });
+    api.sitesOverview.mockResolvedValueOnce([site("p2", "run", "ok")]);
+    mount(api, "/sites");
+    const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
+    await userEvent.click(await within(card).findByRole("button", { name: "Telegram: не подключено" }));
+    await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/connect#telegram"));
+    expect(activeProject()).toBe("p2");
+  });
+
+  it("клиенту не предлагает ВКонтакте, пока его подключает команда", async () => {
+    const api = fixture();
+    api.sitesOverview.mockResolvedValueOnce([site("p1", "run", "ok")]);
+    mount(api, "/sites");
+    const card = await screen.findByRole("article", { name: "Сайт example.ru" });
+    expect(await within(card).findByRole("button", { name: "Telegram: не подключено" })).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: /ВКонтакте/ })).toBeNull();
+  });
+
+  it("отбирает сайты по состоянию и находит по адресу буквами", async () => {
+    const api = fixture(10, "admin");
+    const many = Array.from({ length: 6 }, (_, i): Project => ({ ...own, id: `p${i + 1}`, name: `Проект ${i + 1}`, site_url: `https://site${i + 1}.ru` }));
+    many[5].site_url = "https://xn--80atjc.xn--p1ai";
+    api.listProjects.mockResolvedValueOnce({ projects: many, current: "p1", limit: 10 });
+    api.sitesOverview.mockResolvedValueOnce(many.map((p, i) => site(p.id, i < 2 ? "act" : "run", i < 2 ? "ask_access" : "ok")));
+    mount(api, "/sites");
+    await userEvent.click(await screen.findByRole("button", { name: "Нужно действие 2" }));
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: /Ждем клиента/ })).toBeNull();
+    await userEvent.type(screen.getByRole("searchbox", { name: "Найти сайт" }), "ОКНА");
+    expect(screen.queryAllByRole("article")).toHaveLength(0);
+    expect(screen.getByText("Таких сайтов нет.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Все 6" }));
+    expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label"))).toEqual(["Сайт окна.рф"]);
+  });
+
+  it("отбор не прячет сайты, когда сводка перестала отвечать", async () => {
+    const api = fixture();
+    api.sitesOverview.mockResolvedValueOnce([site("p1", "act", "ask_access"), site("p2", "run", "ok")]).mockRejectedValueOnce(new Error("нет связи"));
+    api.createProject.mockRejectedValueOnce(new ApiRequestError("project_limit", 409));
+    mount(api, "/sites?add=1");
+    await userEvent.click(await screen.findByRole("button", { name: "Нужно действие 1" }));
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+    await userEvent.type(screen.getByLabelText("Адрес сайта"), "new.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
+    expect(await screen.findByText(/Не удалось узнать состояние сайтов/)).toBeTruthy();
+    expect(screen.getAllByRole("article")).toHaveLength(2);
+  });
+
+  it("сбой сводки оставляет список рабочим и называет отсутствие данных", async () => {
+    const api = fixture();
+    api.sitesOverview.mockRejectedValueOnce(new Error("нет связи"));
+    mount(api, "/sites");
+    expect(await screen.findByText(/Не удалось узнать состояние сайтов/)).toBeTruthy();
+    const card = screen.getByRole("article", { name: "Сайт shared.ru" });
+    expect(within(card).getByRole("link", { name: "Подключения" })).toBeTruthy();
+    expect(within(card).queryByRole("list")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(api.sitesOverview).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.queryByText(/Не удалось узнать состояние сайтов/)).toBeNull());
+  });
+
   it("скрывает список и не запрашивает проекты в режиме поддержки", async () => {
-    const api = { me: vi.fn(async () => meOf(own, true)), listProjects: vi.fn() };
+    const api = { me: vi.fn(async () => meOf(own, true)), listProjects: vi.fn(), sitesOverview: vi.fn() };
     mount(api);
     await waitFor(() => expect(api.me).toHaveBeenCalled());
     expect(screen.queryByRole("heading", { name: "Мои сайты" })).toBeNull();
     expect(api.listProjects).not.toHaveBeenCalled();
+    expect(api.sitesOverview).not.toHaveBeenCalled();
   });
 });
 

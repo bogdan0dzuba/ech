@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import mfa, projects, site_plan_service, team_project
+from echo_api import mfa, projects, site_plan_service, sites_overview, team_project
 from echo_api.admin_routes import Admin, require_super, require_super_fresh
 from echo_api.api_routes import Account, account, normalize_site_url
 from echo_api.auth_routes import put_cookie
@@ -56,6 +56,12 @@ def list_projects(
     result = projects.page(db, acc.user, current_id, q or "", limit or 50, offset or 0)
     result.update(current=str(current_id), owned_limit=projects.MAX_OWNED)
     return JSONResponse(result, headers=NO_STORE)
+
+
+@router.get("/overview")
+def sites_summary(acc: Account = Depends(account), db: Session = Depends(get_db)):
+    """Сводка по всем сайтам человека: что подключено, что мешает и следующее действие (Issue #1316). Без чисел."""
+    return JSONResponse({"sites": sites_overview.build(db, acc.user)}, headers=NO_STORE)
 
 
 class CreateBody(BaseModel):

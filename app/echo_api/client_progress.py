@@ -307,7 +307,22 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     return {"seal": "go", "wait": "baseline_wait"}.get(plan, gate), None
 
 
-_QUEUE_STOP = {
+def queue_state(db: Session, client: Client, now: datetime) -> tuple[str, date | datetime | None]:
+    """`site_queue`, а при пустой очереди еще "no_publication": у согласованной статьи нет строки публикации или текст
+    изменился после согласования. Публикатор такую не возьмет, сколько бы статей ни вышло раньше."""
+    state, when = site_queue(db, client, now)
+    if state:
+        return state, when
+    moving = select(Publication.id).where(Publication.article_id == Article.id, Publication.channel == "site",
+                                          Publication.status != "pending")
+    stuck = select(Article.id).where(Article.client_id == client.id, Article.status == "approved",
+                                     Article.withdrawn_at.is_(None), ~moving.exists()).limit(1)
+    return ("no_publication" if db.scalar(stuck) is not None else ""), None
+
+
+QUEUE_STOP = {
+    "no_publication": ("approved_no_publication", "Согласованная статья есть, а публикации по ней нет: проверьте "
+                                                  "публикатор."),
     "manual": ("manual_pending", "Статья взята на ручную публикацию: сама она не выйдет, ее нужно выложить и отметить "
                                  "вышедшей в кабинете."),
     "restore_hold": ("restore_hold", "После восстановления базы публикации остановлены до ручной сверки."),
@@ -352,7 +367,8 @@ def _package(tariff: dict) -> dict:
 
 def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None)) -> dict:
     """Сбой и пауза проверяются раньше «вышло»: вышедшая статья не прячет сбой или остановку следующих (приемка
-    PR 950, Д2 и Д3). paused: роль, поставившая паузу публикаций (client или admin), или None. queue: `site_queue`."""
+    PR 950, Д2 и Д3). paused: роль, поставившая паузу публикаций (client или admin), или None. queue:
+    `queue_state`."""
     a, p = counts["articles"], counts["pubs"]
     out = "Вышло статей на сайте: %d. " % p["published"] if p["published"] else ""
     if paused == "client":
@@ -364,15 +380,16 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
     if p["failed"] or p["unknown"] or counts["needs_human"]:
         return _step("published", False, "publish_problem", "team",
                      out + "Публикация статьи не прошла или ее итог неизвестен: разберите в «Ждет решения».")
-    if p["published"]:
-        return _step("published", True, "ok", text=out.strip())
+    state, when = queue
+    if p["published"]:  # остановку следующих шаг называет, но сделанным остается: о ней не оповещаем (решение 950)
+        stop = QUEUE_STOP[state][1] if state in QUEUE_STOP and not p["publishing"] else ""
+        return _step("published", True, "ok", text=(out + stop).strip())
     if p["awaiting"] and p["awaiting"] == counts.get("page_wait", 0):
         return _step("published", False, "waiting_page", "system",
                      "Статья передана в блог, ждем, когда откроется ее страница: проверяем сами.")
     if p["awaiting"]:
         return _step("published", False, "waiting_site_merge", "client",
                      "Статья отправлена на сайт клиента и ждет слияния или сборки на его стороне.")
-    state, when = queue
     if p["publishing"] or state == "go":
         return _step("published", False, "queued", "system", "Статья в очереди публикации.")
     if state == "date":
@@ -387,11 +404,8 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
                      "После восстановления базы сервер сверяет, не вышла ли статья раньше: до этого он ее не "
                      "отправляет.")
     if state:
-        code, text = _QUEUE_STOP[state]
+        code, text = QUEUE_STOP[state]
         return _step("published", False, code, "team", text)
-    if a["approved"]:
-        return _step("published", False, "approved_no_publication", "team",
-                     "Согласованная статья есть, а публикации по ней нет: проверьте публикатор.")
     if a["in_review"]:
         return _step("published", False, "waiting_client_approval", "client",
                      "Ждем, когда клиент согласует статью в кабинете («Статьи»).")
@@ -440,7 +454,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
             publish = None
     if counts is None:
         counts = article_counts(db, [cid])[cid]
-    queue = site_queue(db, client, datetime.now(UTC))
+    queue = queue_state(db, client, datetime.now(UTC))
     view = strategy_steps.screen(db, cid)
     st = {s["key"]: s for s in view["steps"]}
 

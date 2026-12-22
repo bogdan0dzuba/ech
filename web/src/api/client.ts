@@ -61,7 +61,11 @@ import {
   type TrafficLeads,
   type LeadGoalsList,
   type SiteHealth,
+  type SiteGroup,
   type SiteOff,
+  type SiteService,
+  type SiteServiceState,
+  type SiteSummary,
   type AiAnswerFlags,
   type AiRunRow,
   type AiQuestionAnswers,
@@ -357,6 +361,28 @@ export function normalizeProjectList(raw: unknown): ProjectList {
   const r = asObj(raw);
   const list = (Array.isArray(r.projects) ? r.projects : []).map(normalizeProject).filter((p): p is Project => p !== null);
   return { projects: list, current: str(r.current), limit: typeof r.limit === "number" && r.limit > 0 ? Math.floor(r.limit) : 10 };
+}
+
+const SITE_GROUPS: SiteGroup[] = ["act", "wait", "run", "stopped"];
+const SERVICE_STATES: SiteServiceState[] = ["on", "wait", "act", "off", "unknown"];
+
+/** Сводка по сайтам. Незнакомое состояние сервиса это «нет данных», строка без известной группы не показывается. */
+export function normalizeSites(raw: unknown): SiteSummary[] {
+  const rows = asObj(raw).sites;
+  if (!Array.isArray(rows)) throw new ApiRequestError("bad_response", 502);
+  const count = (v: unknown) => (typeof v === "number" && v > 0 ? Math.floor(v) : 0);
+  return rows.flatMap((row) => {
+    const r = asObj(row), next = asObj(r.next), services = asObj(r.services), articles = asObj(r.articles);
+    const group = SITE_GROUPS.find((g) => g === r.group);
+    if (!group || !str(r.id)) return [];
+    const state = (key: SiteService) => SERVICE_STATES.find((s) => s === services[key]) ?? "unknown";
+    return [{
+      id: str(r.id), group,
+      next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null, date: str(next.date) || null },
+      services: { yandex: state("yandex"), google: state("google"), site: state("site"), telegram: state("telegram"), vk: state("vk") },
+      articles: { published: count(articles.published), in_review: count(articles.in_review) },
+    }];
+  });
 }
 
 /** Отметка «сайт отключен»: только объект с датой; иначе сайт считается работающим (решение 917). */
@@ -3633,6 +3659,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     teamSetting: () => must<{ project_id: string | null }>("GET", "/api/projects/team"),
     setTeamProject: (project_id) => must<{ project_id: string | null }>("PUT", "/api/projects/team", { project_id }),
     listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),
+    sitesOverview: async () => normalizeSites(await must<unknown>("GET", "/api/projects/overview")),
     createProject: async (input: ProjectInput) => projectOrFail(await must<unknown>("POST", "/api/projects", input)),
     selectProject: async (id: string) => projectOrFail(await must<unknown>("PUT", "/api/projects/current", { id })),
     renameProject: async (id: string, name: string) => projectOrFail(await must<unknown>("PATCH", `/api/projects/${encodeURIComponent(id)}`, { name })),

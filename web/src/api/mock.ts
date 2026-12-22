@@ -174,7 +174,10 @@ import {
   type ClientProgressStep,
   type AdminClientList,
   type PublishingState,
+  type SiteGroup,
   type SiteOff,
+  type SiteServiceState,
+  type SiteSummary,
   type TotpSetup,
   type TotpState,
   type TotpVerifyResult,
@@ -1434,6 +1437,16 @@ function applyMockRepo(state: State, mode: string | null, github: string | null 
 }
 
 /** Как в projects.listing, участник получает только общий признак остановки выбранного проекта. */
+/** Строка сводки «Мои сайты»: три последних состояния это Яндекс, Google и публикация, соцсети подключены там, где сайт работает. */
+function demoSite(group: SiteGroup, code: string, yandex: SiteServiceState, google: SiteServiceState, site: SiteServiceState, count: number | null = null): Omit<SiteSummary, "id"> {
+  return {
+    group,
+    next: { code, who: group === "wait" ? "client" : code === "ok" ? "none" : "me", reason: null, count, date: null },
+    services: { yandex, google, site, telegram: group === "run" ? "on" : "off", vk: "off" },
+    articles: { published: code === "ok" ? 4 : 0, in_review: count ?? 0 },
+  };
+}
+
 function demoPromotion(state: string | null, role: Project["role"], current: boolean): Project["promotion"] {
   if (state === "enabled" || state === "finishing") return role === "owner" ? state : undefined;
   if (state === "scheduled" || state === "paused" || state === "setup" || state === "awaiting_payment" || state === "completed") {
@@ -1491,6 +1504,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   state.extraProjects ??= [];
   if (params.get("mock_many") === "1" && !state.extraProjects.length)
     state.extraProjects.push({ id: "p2", name: "Второй сайт", site_url: "https://second.example" });
+  // Сотрудник ведет много клиентов (Issue #1316)
+  if (params.get("mock_many") === "agency" && !state.extraProjects.length)
+    ["dental", "windows", "stroy", "mebel", "avto", "kofe", "yurist"].forEach((name, i) =>
+      state.extraProjects.push({ id: `p${i + 2}`, name: `${name}.example`, site_url: `https://${name}.example` }));
   // Демо экрана кода: до верного кода админ видит только его (admin_mfa verify).
   let codeNeeded = params.get("mock_mfa") === "verify";
   if (params.get("mock_team") === "1") state.teamId = "team-demo";
@@ -2215,6 +2232,30 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(80);
       const me = (await this.me()) as Me;
       return { projects: me.projects ?? [], current: me.client.id, limit: 10 };
+    },
+    async sitesOverview() {
+      need();
+      await delay(120);
+      if (params.get("mock_sites") === "error") throw new ApiRequestError("server_error", 500);
+      const me = (await this.me()) as Me;
+      const main = me.connections.find((c) => c.provider === "yandex")?.status === "connected";
+      const google = me.connections.find((c) => c.provider === "google")?.status === "connected";
+      // Вымышленные состояния по кругу: на стенде видны все виды строк.
+      const samples: Omit<SiteSummary, "id">[] = [
+        demoSite("act", "ask_access", "off", "off", "off"),
+        demoSite("wait", "wait_access", "off", "off", "off"),
+        demoSite("act", "review_articles", "on", "on", "on", 3),
+        demoSite("act", "publish_action_required", "on", "off", "off"),
+        demoSite("run", "ok", "on", "on", "on"),
+        demoSite("act", "pick_counter", "act", "on", "wait"),
+        demoSite("stopped", "paused", "on", "off", "on"),
+      ];
+      return (me.projects ?? []).filter((p) => p.role !== "team_viewer").map((p) => {
+        const other = state.extraProjects.findIndex((x) => x.id === p.id);
+        if (!p.site_url) return { id: p.id, ...demoSite("act", "add_site", "off", "off", "off") };
+        if (other >= 0) return { id: p.id, ...samples[other % samples.length] };
+        return { id: p.id, ...(main ? demoSite("run", "ok", "on", google ? "on" : "off", "on") : demoSite("act", "ask_access", "off", "off", "off")) };
+      });
     },
     async createProject(input) {
       need();

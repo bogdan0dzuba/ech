@@ -6,7 +6,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { emitUnauthorized } from "../api/events";
-import type { Api, Me } from "../api/types";
+import type { Api, Me, Project } from "../api/types";
 import Login from "../screens/Login";
 import { clearReturn, rememberReturn } from "./returnTo";
 import { loadSectionDraft, saveSectionDraft } from "../briefDrafts";
@@ -43,6 +43,7 @@ function setup(path: string, api: Partial<Api>) {
             <Route element={<RequireAuth />}>
               <Route index element={<Home />} />
               <Route path="admin/overview" element={<p>бизнес</p>} />
+              <Route path="sites" element={<p>список сайтов</p>} />
               <Route path="overview" element={<p>сайт</p>} />
               <Route path="brief" element={<p>анкета</p>} />
               <Route path="articles/:id" element={<p>статья</p>} />
@@ -192,17 +193,23 @@ describe("истекший сеанс и несохраненные правки
 
 describe("Начальная страница кабинета", () => {
   const owner: Me = { ...me, platform_role: "super_admin" };
+  const sites = (...roles: Project["role"][]) => roles.map((role, i): Project => ({ id: `p${i}`, name: "Сайт", slug: `s${i}`, role, site_url: null, current: i === 0 }));
   it.each([
     [owner, "/admin/overview"],
     [{ ...me, platform_role: "admin", admin_sections: ["clients"] }, "/admin/overview"],
     [{ ...me, platform_role: "admin", admin_sections: ["leads"] }, "/admin/overview"],
+    [{ ...me, platform_role: "admin", admin_sections: ["clients"], projects: sites("owner", "member", "team_viewer") }, "/admin/overview"],
+    [{ ...me, platform_role: "admin", admin_sections: ["clients"], projects: sites("owner", "owner") }, "/sites"],
+    [{ ...me, platform_role: "admin", admin_sections: [], projects: sites("owner", "owner") }, "/sites"],
+    [{ ...me, platform_role: "admin", projects: sites("owner", "owner"), support: { expires_at: "2030-01-01" } }, "/"],
+    [{ ...owner, projects: sites("owner", "owner") }, "/admin/overview"],
     [{ ...me, platform_role: "admin", admin_sections: ["finance"] }, "/admin/overview"],
     [{ ...me, platform_role: "admin", admin_sections: ["team"] }, "/"],
     [{ ...owner, support: { expires_at: "2030-01-01" } }, "/"],
     [me, "/"],
   ] as const)("выбирает маршрут по разрешенным разделам %#", async (user, home) => {
     setup("/", { me: vi.fn().mockResolvedValue(user) });
-    await screen.findByText(home === "/" ? "выйти" : "бизнес");
+    await screen.findByText(home === "/" ? "выйти" : home === "/sites" ? "список сайтов" : "бизнес");
     expect(where()).toBe(home);
   });
 

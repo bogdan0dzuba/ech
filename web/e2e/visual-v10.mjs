@@ -103,13 +103,17 @@ async function journey(width, height, scenario) {
         assert.equal(new URL(page.url()).pathname, "/overview");
         assert.equal(await nav.getByRole("link", { name: "Обзор" }).getAttribute("aria-current"), "page");
       };
+      // Новый сайт у сотрудника начинается с запроса доступов у клиента (Issue #1316).
+      const siteAccess = async domain => {
+        await page.getByRole("button", { name: new RegExp(`Сайт: ${domain}`) }).waitFor();
+        await page.waitForURL(url => url.pathname + url.hash === "/connect#access-invite");
+      };
       const sites = page.getByRole("region", { name: "Мои сайты" });
       await settings.click();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
-      await sites.getByLabel("Название сайта или компании").fill("Второй сайт");
       await sites.getByLabel("Адрес сайта").fill("second.example");
       await sites.getByRole("button", { name: "Создать сайт" }).click();
-      await siteOverview("second.example");
+      await siteAccess("second.example");
       await snap("settings-create");
       await settings.click();
       await sites.getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Открыть обзор" }).click();
@@ -127,10 +131,9 @@ async function journey(width, height, scenario) {
       await page.waitForURL("**/analytics");
       await page.getByRole("button", { name: /Сменить сайт/ }).click();
       await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
-      await page.getByLabel("Название сайта или компании").fill("Третий сайт");
       await page.getByLabel(/Адрес сайта/).fill("third.example");
       await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
-      await siteOverview("third.example");
+      await siteAccess("third.example");
       await snap("switcher-create");
       await header.getByRole("link", { name: "В управление" }).click();
       await heading("Обзор бизнеса");
@@ -191,7 +194,6 @@ async function journey(width, height, scenario) {
       const project = page.getByRole("button", { name: /Сменить сайт/ });
       await project.click();
       await page.getByRole("menuitem", { name: "Добавить сайт" }).click();
-      await page.getByLabel("Название сайта или компании").fill("Второй сайт");
       await page.getByLabel(/Адрес сайта/).fill("second.example");
       await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
       await heading("second.example");

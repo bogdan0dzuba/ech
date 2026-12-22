@@ -56,3 +56,86 @@
   width: 100%;
   min-width: 0;
 }
+.my-sites .site-head,
+.my-sites .site-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+.my-sites .site-head {
+  justify-content: space-between;
+}
+/* Состояния сервисов стоят столбцом: взгляд идет сверху вниз по всем сайтам. */
+@media (min-width: 1300px) {
+  .my-sites .site-row-full {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 30rem 18.5rem;
+  }
+  .my-sites .site-row-full .site-services {
+    display: grid;
+    grid-template-columns: 5.1rem 4.9rem 6.9rem 5.8rem 6.2rem;
+  }
+  .my-sites .site-row-full .site-card-actions {
+    justify-content: flex-end;
+  }
+}
+.my-sites .site-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1rem;
+}
+.my-sites .site-filters .input {
+  flex: 1 1 12rem;
+  max-width: 20rem;
+}
+.my-sites .site-next {
+  font-size: 0.875rem;
+  color: var(--muted);
+}
+.my-sites .site-next.site-act {
+  color: var(--warn);
+}
+.my-sites .site-services {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.my-sites .site-service {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 28px;
+  padding: 0 0.6rem;
+  border: 0;
+  border-radius: var(--pill);
+  background: var(--hover);
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.my-sites .site-service:hover {
+  text-decoration: underline;
+}
+.my-sites .site-service.svc-on {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.my-sites .site-service.svc-act {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+.my-sites .site-service.svc-off {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+@media (max-width: 620px) {
+  .my-sites .site-service {
+    min-height: 36px;
+  }
+}

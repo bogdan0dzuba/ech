@@ -5,6 +5,8 @@ import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
 import type { Me, Project } from "../api/types";
 import { readableSite } from "../domain";
+import { sectionFor } from "./siteNext";
+import { SEARCH_FROM, siteMatches } from "./siteSearch";
 
 export const promotionLabel: Record<NonNullable<Project["promotion"]>, string> = {
   enabled: "Продвижение подключено",
@@ -36,8 +38,11 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   const selected = viewedSite(me, location.pathname, location.search);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [query, setQuery] = useState("");
   const wrap = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const tabbing = useRef(false);
   const popId = useId();
   // В карточке сам сайт, а не имя проекта: оно часто повторяет почту аккаунта (замечание владельца 22.12).
   const host = readableSite(selected.url);
@@ -58,6 +63,12 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
     };
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    setQuery("");
+    search.current?.focus();
+  }, [open]);
+
   // Режим «поддержка»: это кабинет клиента, проекты админа не показываются и не переключаются
   if (me.support) {
     return (
@@ -69,11 +80,13 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   const projects: Project[] = me.projects && me.projects.length > 0 ? me.projects : [{ id: me.client.id, name: me.client.name, slug: me.client.slug, role: me.membership_role, site_url: me.site?.url ?? null, current: true }];
+  const found = projects.filter((p) => siteMatches(p, query));
   const close = (refocus: boolean) => {
     setOpen(false);
     if (refocus) button.current?.focus();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    tabbing.current = e.key === "Tab";
     if (!open) return;
     if (e.key === "Escape") {
       e.stopPropagation();
@@ -82,8 +95,11 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   };
 
   // Уход клавишей Tab закрывает список, как в меню аккаунта: иначе фокус попадал на пункты, которые он закрывает.
+  // Фокус, который забрал сам экран (карточка ссылки после загрузки), список не закрывает.
   const onBlur = (e: FocusEvent<HTMLDivElement>) => {
-    if (open && e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node)) setOpen(false);
+    const left = tabbing.current;
+    tabbing.current = false;
+    if (open && left && e.relatedTarget && !wrap.current?.contains(e.relatedTarget as Node)) setOpen(false);
   };
 
   async function choose(p: Project) {
@@ -93,9 +109,11 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
       onNavigate?.();
       return;
     }
+    // Остаемся в том же разделе: «Подключения» одного сайта открывают «Подключения» другого.
+    const to = sectionFor(location.pathname, siteOverviewPath(me));
     if (p.id === me.client.id) {
       close(false);
-      navigate(siteOverviewPath(me));
+      navigate(to);
       onNavigate?.();
       return;
     }
@@ -103,7 +121,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
     try {
       await switchProject(p.id);
       close(false);
-      navigate(siteOverviewPath(me)); // экраны другого проекта начинают с обзора
+      navigate(to);
       onNavigate?.();
     } catch (e) {
       toast(projectErrorText(e));
@@ -131,8 +149,13 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
         <span className="proj-caret" aria-hidden="true">▾</span>
       </button>
       {open && (
-        <div className="pop proj-pop" id={popId} role="menu" aria-label="Сайты">
-          {projects.map((p) => {
+        <div className="pop proj-pop">
+          {projects.length >= SEARCH_FROM && <input ref={search} className="input proj-search" type="search" aria-label="Найти сайт"
+            placeholder="Найти сайт" value={query} onChange={(e) => setQuery(e.target.value)} maxLength={200}
+            onKeyDown={(e) => { if (e.key === "Enter" && found.length === 1 && !busy) void choose(found[0]); }} />}
+          <div id={popId} role="menu" aria-label="Сайты">
+          {found.length === 0 && <p className="small muted proj-none" role="status">Таких сайтов нет.</p>}
+          {found.map((p) => {
             const site = domain(p);
             // имя проекта только там, где без него два пункта не различить или сайта нет
             const extra = [
@@ -162,6 +185,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
             navigate(first ? "/connect?step=site&guided=1" : "/sites?add=1");
             onNavigate?.();
           }}>Добавить сайт</button>
+          </div>
         </div>
       )}
     </div>

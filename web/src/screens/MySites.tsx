@@ -1,33 +1,31 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type Project, type ProjectList } from "../api/types";
+import { ApiRequestError, type Project, type ProjectList, type SiteGroup, type SiteSummary } from "../api/types";
+import { ACCESS_INVITE_PATH } from "../accessLink";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { decodeHost } from "../domain";
+import { googleVisible } from "../google";
 import { Badge } from "../ui/kit";
+import { Segmented } from "../ui/Segmented";
 import { promotionLabel } from "./ProjectSwitcher";
+import { SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
+import { SERVICE_STATE, SERVICES, siteStep } from "./siteNext";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
 import "./MySites.css";
-
-/** Имя сайта для подсказки о дубле совпадает с проверкой сервера: без www, пути и протокола. */
-export function siteHost(value: string): string | null {
-  const raw = value.trim();
-  if (!raw) return null;
-  try {
-    const url = new URL(raw.includes("://") ? raw : `https://${raw}`);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-    return url.hostname.toLowerCase().replace(/^www\./, "") || null;
-  } catch {
-    return null;
-  }
-}
 
 export function existingSite(projects: Project[], address: string): Project | undefined {
   const host = siteHost(address);
   return host ? projects.find((p) => p.site_url && siteHost(p.site_url) === host) : undefined;
 }
 
+const FILTERS: { id: SiteGroup; label: string; short: string; client?: string }[] = [
+  { id: "act", label: "Нужно действие", short: "Действие" },
+  { id: "wait", label: "Ждем клиента", short: "Ждем", client: "Ждем" },
+  { id: "run", label: "Работает", short: "Работает" },
+  { id: "stopped", label: "Остановлены", short: "Стоп" },
+];
 /** Список проектов аккаунта. В режиме поддержки маршруты аккаунта закрыты. */
 export function MySites() {
   const me = useMe();
@@ -48,7 +46,10 @@ function SitesForAccount() {
   const addRequested = params.get("add") === "1";
   const [adding, setAdding] = useState(addRequested);
   const addressInput = useRef<HTMLInputElement>(null);
-  const [name, setName] = useState("");
+  // null: еще читаем. Сбой сводки список не ломает: строки остаются без состояния.
+  const [summary, setSummary] = useState<Map<string, SiteSummary> | "error" | null>(null);
+  const [filter, setFilter] = useState<SiteGroup | "all">("all");
+  const [query, setQuery] = useState("");
   const [address, setAddress] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [duplicate, setDuplicate] = useState<Project | null>(null);
@@ -63,6 +64,9 @@ function SitesForAccount() {
     setList(null);
     api.listProjects().then((data) => { if (active) setList(data); })
       .catch((e: unknown) => { if (active) setLoadError(projectErrorText(e)); });
+    setSummary(null);
+    api.sitesOverview().then((rows) => { if (active) setSummary(new Map(rows.map((row) => [row.id, row]))); })
+      .catch(() => { if (active) setSummary("error"); });
     return () => { active = false; };
   }, [api, attempt]);
 
@@ -80,6 +84,10 @@ function SitesForAccount() {
   const firstSite = me.platform_role === "client" && owned.length === 1 && owned[0].id === me.client.id &&
     !owned[0].site_url && !member.length;
   const atLimit = list !== null && owned.length >= list.limit;
+  const states = summary instanceof Map ? summary : null;
+  const inGroup = (g: SiteGroup) => (list?.projects ?? []).filter((p) => states?.get(p.id)?.group === g).length;
+  const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || states.get(p.id)?.group === filter);
+  const nothing = Boolean(list?.projects.length) && !list?.projects.some(visible);
   const matchingSite = duplicate ?? existingSite(list?.projects ?? [], address);
 
   useEffect(() => {
@@ -90,7 +98,8 @@ function SitesForAccount() {
     if (adding && list && !atLimit) addressInput.current?.focus();
   }, [adding, list, atLimit]);
 
-  async function choose(project: Project, showCard = false, connections = false) {
+  /** `to`: место внутри кабинета этого сайта; без него открывается обзор. */
+  async function choose(project: Project, showCard = false, to = siteOverviewPath(me)) {
     if (project.role === "team_viewer") {
       navigate(`/sites?team=${encodeURIComponent(project.id)}`);
       return;
@@ -103,10 +112,12 @@ function SitesForAccount() {
       if (showCard) {
         setAdding(false);
         setDuplicate(null);
+        setFilter("all");
+        setQuery("");
         navigate(location.pathname + location.search + location.hash, { replace: true, state: { focusSite: project.id } });
         setAttempt((n) => n + 1);
       } else {
-        navigate(connections ? "/connect" : siteOverviewPath(me));
+        navigate(to);
       }
     } catch (e) {
       setError(projectErrorText(e));
@@ -117,7 +128,7 @@ function SitesForAccount() {
 
   async function create(e: FormEvent) {
     e.preventDefault();
-    if (busy || !list || atLimit || !name.trim() || !address.trim()) return;
+    if (busy || !list || atLimit || !siteHost(address)) return;
     const match = existingSite(list.projects, address);
     if (match) {
       setDuplicate(match);
@@ -128,11 +139,12 @@ function SitesForAccount() {
     setError(null);
     setDuplicate(null);
     try {
-      await addProject({ name: name.trim(), site_url: address.trim() });
+      // Имя проекта это домен: переименовать можно в «Настройках».
+      await addProject({ name: decodeHost(siteHost(address)!).slice(0, 200), site_url: address.trim() });
       setAdding(false);
-      setName("");
       setAddress("");
-      navigate(siteOverviewPath(me));
+      // Сотрудник сразу просит доступы у клиента, хозяин сайта начинает с обзора.
+      navigate(me.platform_role === "client" ? siteOverviewPath(me) : ACCESS_INVITE_PATH);
     } catch (e) {
       if (e instanceof ApiRequestError && e.code === "project_exists") {
         // Другой запрос мог добавить сайт после загрузки списка.
@@ -154,7 +166,15 @@ function SitesForAccount() {
     }
   }
 
-  function group(title: string | null, projects: Project[]) {
+  // Пункт, которого у человека в «Подключениях» нет, не предлагаем: ВКонтакте пока подключает команда, Google включает сервер.
+  function shownService(key: string, site: SiteSummary) {
+    if (key === "vk") return me.platform_role !== "client" || site.services.vk !== "off";
+    return key !== "google" || googleVisible(me) || site.services.google !== "off";
+  }
+
+  function group(title: string | null, all: Project[]) {
+    const projects = all.filter(visible);
+    if (all.length > 0 && projects.length === 0) return null;
     return (
       <div className="stack">
         {title && <h3>{title}</h3>}
@@ -166,20 +186,37 @@ function SitesForAccount() {
             const address = (x: Project) => x.site_url ? siteHost(x.site_url) ?? x.site_url : null;
             const host = address(p);
             const shown = host && decodeHost(host);
+            const site = states?.get(p.id);
+            const step = site && siteStep(site, p, me);
             const twin = host !== null && (list?.projects ?? []).filter((x) => address(x) === host).length > 1;
             return (
-              <article key={p.id} className="site-row" tabIndex={-1}
+              <article key={p.id} className={`site-row${site ? " site-row-full" : ""}`} tabIndex={-1}
                 ref={(el) => { if (el) cards.current.set(p.id, el); else cards.current.delete(p.id); }}
                 aria-label={`Сайт ${shown ?? p.name}`}>
                 <div className="site-row-text">
-                  <b>{shown ?? p.name}</b>
-                  <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion].filter(Boolean).join(" · ")}</span>
+                  <span className="site-name"><b>{shown ?? p.name}</b>{p.id === me.client.id && <Badge tone="ok">Выбран</Badge>}</span>
+                  {step
+                    ? <>
+                      {(host === null || twin) && <span className="small muted">{host === null ? "Адрес не указан" : p.name}</span>}
+                      <span className={`site-next site-${site.group}`}>{step.text}</span>
+                    </>
+                    : <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion].filter(Boolean).join(" · ")}</span>}
                 </div>
+                {site && <ul className="site-services" aria-label="Подключения">
+                  {SERVICES.filter((s) => shownService(s.key, site)).map((s) => {
+                    const state = SERVICE_STATE[site.services[s.key]];
+                    return <li key={s.key}><button type="button" className={`site-service svc-${site.services[s.key]}`} disabled={busy}
+                      title={`${s.name}: ${state.text}`} aria-label={`${s.name}: ${state.text}`} onClick={() => void choose(p, false, s.to)}>
+                      <span aria-hidden="true">{state.mark}</span>{s.name}
+                    </button></li>;
+                  })}
+                </ul>}
                 <div className="site-card-actions">
-                  {p.id === me.client.id && <Badge tone="ok">Выбран</Badge>}
-                  <button type="button" className="btn sm" disabled={busy} onClick={() => void choose(p)}>Открыть обзор</button>
-                  {p.role !== "team_viewer" && <Link className="btn ghost sm" to="/connect" aria-disabled={busy}
-                    onClick={(e) => { e.preventDefault(); if (!busy) void choose(p, false, true); }}>Подключения</Link>}
+                  {step?.action && <button type="button" className={`btn sm${site?.group === "act" ? " primary" : ""}`} disabled={busy}
+                    onClick={() => { if (step.action?.account) navigate(step.action.to); else void choose(p, false, step.action?.to); }}>{step.action.label}</button>}
+                  <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void choose(p)}>Открыть обзор</button>
+                  {!site && p.role !== "team_viewer" && <Link className="btn ghost sm" to="/connect" aria-disabled={busy}
+                    onClick={(e) => { e.preventDefault(); if (!busy) void choose(p, false, "/connect"); }}>Подключения</Link>}
                 </div>
               </article>
             );
@@ -199,18 +236,17 @@ function SitesForAccount() {
 
   return (
     <section className="card stack my-sites" id="my-sites" aria-labelledby="my-sites-heading">
-      <h2 id="my-sites-heading">Мои сайты</h2>
+      <div className="site-head">
+        <h2 id="my-sites-heading">Мои сайты</h2>
+        {list && !firstSite && !adding && <button type="button" className="btn" disabled={atLimit || busy} onClick={() => { setAdding(true); setError(null); }}>Добавить сайт</button>}
+      </div>
       {!list && !loadError && <p role="status">Загружаем сайты…</p>}
       {loadError && <div role="alert">{loadError} <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></div>}
       {list && <>
         {firstSite && <div><Link className="btn primary" to="/connect?step=site&guided=1">Подключить сайт</Link></div>}
-        {!firstSite && !adding && <div><button type="button" className="btn" disabled={atLimit || busy} onClick={() => { setAdding(true); setError(null); }}>Добавить сайт</button></div>}
         {!firstSite && adding && <form className="stack site-add-form" onSubmit={(e) => void create(e)}>
           <label>Адрес сайта
             <input className="input" inputMode="url" autoCapitalize="none" ref={addressInput} value={address} onChange={(e) => { setAddress(e.target.value); setDuplicate(null); }} placeholder="example.ru" maxLength={300} required />
-          </label>
-          <label>Название сайта или компании
-            <input className="input" value={name} onChange={(e) => { setName(e.target.value); setDuplicate(null); }} maxLength={200} required />
           </label>
           <p className="small muted">У каждого сайта свои подключения, статьи и статистика.</p>
           {matchingSite && <div role="alert">
@@ -218,10 +254,22 @@ function SitesForAccount() {
             <button type="button" className="btn sm" disabled={busy} onClick={() => void choose(matchingSite, true)}>Открыть карточку сайта</button>
           </div>}
           <div className="row">
-            <button type="submit" className="btn primary" disabled={busy || atLimit || !name.trim() || !address.trim()}>{busy ? "Подождите…" : "Создать сайт"}</button>
+            <button type="submit" className="btn primary" disabled={busy || atLimit || !siteHost(address)}>{busy ? "Подождите…" : "Создать сайт"}</button>
             <button type="button" className="btn" disabled={busy} onClick={() => { setAdding(false); setDuplicate(null); setError(null); }}>Отмена</button>
           </div>
         </form>}
+        {list.projects.length > 1 && <div className="site-filters">
+          {states && <Segmented label="Какие сайты показать" size="sm" value={filter} onChange={setFilter} options={[
+            { id: "all" as const, label: `Все ${list.projects.length}` },
+            ...FILTERS.filter((f) => f.id === filter || inGroup(f.id) > 0)
+              .map((f) => ({ id: f.id, label: `${me.platform_role === "client" && f.client ? f.client : f.label} ${inGroup(f.id)}`, short: `${f.short} ${inGroup(f.id)}` })),
+          ]} />}
+          {list.projects.length >= SEARCH_FROM && <input className="input" type="search" aria-label="Найти сайт" placeholder="Найти сайт"
+            value={query} onChange={(e) => setQuery(e.target.value)} maxLength={200} />}
+        </div>}
+        {summary === "error" && <p className="small" role="status">Не удалось узнать состояние сайтов.{" "}
+          <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></p>}
+        {nothing && <p className="small muted" role="status">Таких сайтов нет.</p>}
         {team.length > 0 && group("Общий сайт команды", team)}
         {group(team.length > 0 || member.some((p) => !p.team_shared) ? "Вы владелец" : null, owned.filter((p) => !p.team_shared))}
         {member.some((p) => !p.team_shared) && group("Вы участник", member.filter((p) => !p.team_shared))}

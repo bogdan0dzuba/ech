@@ -38,7 +38,16 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from echo_api import ai_panel_service, ai_probe_store, ai_results, alerts, lead_goals, search_updates, service_hold
+from echo_api import (
+    ai_panel_service,
+    ai_probe_store,
+    ai_results,
+    alerts,
+    article_review,
+    lead_goals,
+    search_updates,
+    service_hold,
+)
 from echo_api import connections as conns
 from echo_api import metric_days as md
 from echo_api import service_package as pkgs
@@ -212,6 +221,8 @@ def sources_complete(db: Session, client_id, end: date) -> tuple[bool, list]:
                                                                             SiteTrafficDay.day == end)) == 0 and \
                 db.scalar(select(func.count()).select_from(SiteTrafficDay).where(*mine)):
             missing.append("traffic")
+    if not article_review.collected(db, client_id, end):
+        missing.append("articles")
     return not missing, missing
 
 
@@ -484,14 +495,14 @@ def _published(ctx: Ctx) -> list:
 
 
 def part_articles(ctx: Ctx) -> dict:
-    """«Статьи Echo AI» без недельного вклада (его подключает #721): сколько вышло и сколько всего в пакете, показы и
-    клики Яндекса по адресам статей за неделю только по окончательным дням (решение 154)."""
+    """«Статьи Echo AI»: сколько вышло и сколько всего в пакете, вклад статей по Метрике за неделю и прошлую неделю
+    (вклад по Google лежит в article_review_google), показы и клики Яндекса по адресам статей за неделю только по окончательным дням (решение 154)."""
     pubs = _published(ctx)
     days = [_msk(p.published_at) for p in pubs if p.published_at is not None]
     body = {"week": {"from": ctx.week.isoformat(), "to": ctx.end.isoformat()},
             "published_week": sum(1 for d in days if ctx.week <= d <= ctx.end), "published_total": len(pubs),
             "published_date_unknown": sum(1 for p in pubs if p.published_at is None),
-            "contribution": {"status": "no_data", "reason": "weekly_contribution_not_available"},
+            "contribution": article_review.contribution(ctx, _change),
             "yandex": _articles_yandex(ctx)}
     pkg = pkgs.open_package(ctx.db, ctx.client_id)
     if pkg is not None:
@@ -724,6 +735,8 @@ def build_parts(ctx: Ctx) -> dict:
         "summary_google": lambda: part_summary(ctx, GOOGLE_SOURCES),
         "traffic": lambda: part_traffic(ctx),
         "articles": lambda: part_articles(ctx),
+        "article_review": lambda: article_review.part(ctx, _change),
+        "article_review_google": lambda: article_review.part(ctx, _change, google=True),
         "indexing": lambda: part_indexing(ctx),
         "ai": lambda: part_ai(ctx),
         "start_yandex": lambda: part_start(ctx, PRIMARY),

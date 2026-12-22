@@ -568,6 +568,14 @@
   "importance": "major"
  },
  {
+  "id": "yandex-2026-04-epos",
+  "platform": "yandex",
+  "title": "Яндекс описал, что влияет на место в поиске и ответы Алисы",
+  "from": "2026-04-10",
+  "to": "2026-04-10",
+  "importance": "major"
+ },
+ {
   "id": "google-2026-05-core",
   "platform": "google",
   "title": "Майское ключевое обновление Google",

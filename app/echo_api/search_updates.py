@@ -24,6 +24,9 @@ SOURCE = pathlib.Path(__file__).resolve().parents[2] / "content" / "echo-ai" / "
 MAX_EVENTS = 10
 SEARCH_PLATFORMS = ("google", "yandex")  # отбор до предела MAX_EVENTS: чужие события не вытесняют нужные
 IMPORTANCE_ORDER = {"major": 0, "minor": 1}
+# темы справочника, которые могут менять показы и клики сайта; отчеты, документация и сбои кабинетов сюда не входят
+RANKING_CATEGORIES = frozenset(("core", "spam", "link_spam", "helpful_content", "reviews", "page_experience",
+                                "search_interface", "ai_search", "incident"))
 
 
 def root() -> pathlib.Path | None:
@@ -86,3 +89,27 @@ def week_events(first: date, last: date, today: date, base: pathlib.Path | None 
                       "status": str(rec.get("status") or "")[:30], "link": "/obnovleniya/%s/#%s" % (platform, rid)})
     found.sort(key=lambda e: (IMPORTANCE_ORDER[e["importance"]], e["event_date"], e["id"]))
     return found[:MAX_EVENTS]
+
+
+def ranking_updates(system: str, first: date, last: date, today: date, base: pathlib.Path | None = None):
+    """Обновления выдачи одной системы, пересекающие дни first..last, для правил улучшения статей
+    (article_opportunities.Update); None, если справочника нет. Анонс без запуска не событие. Событие без end_date
+    незакончено, только если его статус «Развертывается», иначе это событие одного дня."""
+    from echo_api.article_opportunities import Update
+
+    base = base or root()
+    if base is None:
+        return None
+    out = []
+    for rec in _records(base):
+        start, published = _day(rec.get("event_date")), _day(rec.get("published_at"))
+        if (rec.get("platform") != system or rec.get("category") not in RANKING_CATEGORIES
+                or rec.get("editorial_status") != "published" or rec.get("status") == "announced"
+                or start is None or published is None or published > today or not isinstance(rec.get("id"), str)):
+            continue
+        end = _day(rec.get("end_date"))
+        if end is None and rec.get("status") != "rolling_out":
+            end = start
+        if start <= last and (end is None or end >= first):
+            out.append(Update(rec["id"], start, end))
+    return tuple(sorted(out, key=lambda u: (u.event_date, u.id)))

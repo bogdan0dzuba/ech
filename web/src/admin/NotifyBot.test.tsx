@@ -6,7 +6,7 @@ import { ApiProvider } from "../api/context";
 import { normalizeNotifyBot } from "../api/client";
 import { ApiRequestError, type Api, type NotifyBot as Bot } from "../api/types";
 import NotifyBot from "./NotifyBot";
-import { botLink, botState, notifyBotErrorText, validateToken } from "./notifyBot";
+import { botLink, botState, notifyBotErrorText, validateToken } from "./notifyBotModel";
 
 const TOKEN = "123456789:AAH-secretSECRETsecretSECRETsecret_12";
 const FUTURE = () => new Date(Date.now() + 10 * 60_000).toISOString();
@@ -179,7 +179,7 @@ describe("админка: «Telegram-бот»", () => {
   });
 });
 
-describe("notifyBot.ts", () => {
+describe("notifyBotModel.ts", () => {
   it("validateToken", () => {
     expect(validateToken("")).toMatch(/Вставьте/);
     expect(validateToken("abc")).toMatch(/не похож/);

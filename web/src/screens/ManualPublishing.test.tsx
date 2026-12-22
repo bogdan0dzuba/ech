@@ -6,7 +6,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type ManualRow, type ManualState, type Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { ManualPublishing, safeHttps } from "./ManualPublishing";
-import { attentionErrorText } from "../admin/attention";
+import { attentionErrorText } from "../admin/attentionModel";
 
 const me = (role: "owner" | "member"): Me => ({
   user: { id: "u", display_name: "Иван", yandex_login: null, email: "i@example.ru", yandex_linked: false },

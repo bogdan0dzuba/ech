@@ -2,8 +2,8 @@
 import type { DateRange, MonthChange, MonthlyReports, MonthMaterial, MonthSource, MonthTrafficLine } from "../api/types";
 import { CHANNEL_LABELS } from "../brief-fields";
 import { deltaView, MIN_POSITION_IMPRESSIONS, NOTABLE_PCT, withinNoise, type DeltaView } from "../change";
-import { blockedText, fmtValue, type MetricKind } from "./analytics";
-import { reasonByCode } from "./siteHealth";
+import { blockedText, fmtValue, type MetricKind } from "./analyticsModel";
+import { reasonByCode } from "./siteHealthModel";
 
 const MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"];
 const MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];

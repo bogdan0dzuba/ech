@@ -4688,7 +4688,7 @@ export interface AdminRepoAccess {
 export interface AdminRepoFormatSuggestion {
   repo: string;
   format: AdminRepoFormat | null;
-  /** коды предупреждений (тексты в admin/repoFormat.ts) */
+  /** коды предупреждений (тексты в admin/repoFormatModel.ts) */
   warnings: string[];
   evidence: {
     branch: string | null;

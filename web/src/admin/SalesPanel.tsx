@@ -3,8 +3,8 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AuditLead } from "../api/types";
 import { Banner } from "../ui/kit";
-import { fmtDateTime } from "./aiKeys";
-import { leadErrorText } from "./leads";
+import { fmtDateTime } from "./aiKeysModel";
+import { leadErrorText } from "./leadsModel";
 import Proposal, { type ProposalGuard } from "./Proposal";
 import type { ActiveSales, SaleDetail, SaleEvent, SaleInput, SaleReason, SaleResult, SalesQuery } from "./salesTypes";
 

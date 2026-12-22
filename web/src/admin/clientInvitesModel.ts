@@ -1,5 +1,5 @@
 import { ApiRequestError, type ClientInvite, type ClientInviteInput, type ClientInviteMailStatus, type InviteStartMode, type PackageKind } from "../api/types";
-import { aiKeyErrorText } from "./aiKeys";
+import { aiKeyErrorText } from "./aiKeysModel";
 
 /** Тексты и правила блока «Пригласить клиента» (раздел «Клиенты», миграция 0083). Логика на сервере, здесь только слова. */
 

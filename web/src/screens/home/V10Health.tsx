@@ -3,7 +3,7 @@ import type { HealthSource } from "../../api/types";
 import { useApi } from "../../api/context";
 import { Section } from "../../ui/Hint";
 import { fmtDate } from "../../ui/kit";
-import { HEALTH_STATUS, isGoogleSource } from "../siteHealth";
+import { HEALTH_STATUS, isGoogleSource } from "../siteHealthModel";
 import { BlockLoading, useBlock } from "./block";
 
 /** Найденные Вебмастером фатальные и критические проблемы: «данные свежие» не значит, что с сайтом все в порядке. */

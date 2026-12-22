@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeAdminStrategyTopics, normalizeAdminWebmasterQueries, normalizeGenerationInput, normalizeTopicsInput } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type AdminStrategyStep, type AdminStrategyTopics, type Api, type GenerationInputPreview } from "../api/types";
-import * as ledger from "./ledger";
+import * as ledger from "./ledgerModel";
 import StrategyTopicsPanel, { generationErrorText, strategyTopicsErrorText, topicsInputErrorText } from "./StrategyTopics";
 
 const preview = (over: Partial<GenerationInputPreview> = {}): GenerationInputPreview => ({

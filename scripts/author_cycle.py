@@ -268,6 +268,11 @@ def free_topics(inp: Input) -> int:
 
 # ---------- работа ----------
 
+def pages_sha(inp: Input) -> str:
+    """Отпечаток списка страниц: модель называет страницы номерами строк, и после его смены номера уже о других."""
+    return hashlib.sha256(inp.pages.encode()).hexdigest()
+
+
 def new_work(inp: Input, kind: str, topic: str, now: dt.datetime, tries: int) -> dict:
     """tries: сколько раз эту же работу разрешили повторить вручную. Номер входит в id, поэтому резервы не путаются."""
     base = work_digest(client_id=inp.client, kind=kind, brief_sha=inp.brief_sha,
@@ -275,7 +280,8 @@ def new_work(inp: Input, kind: str, topic: str, now: dt.datetime, tries: int) ->
     ident = hashlib.sha256(f"{base}:{tries}".encode()).hexdigest()
     return {"schema": SCHEMA, "id": ident, "base": base, "kind": kind, "client": inp.client, "topic": topic,
             "brief_sha": inp.brief_sha, "plan_sha": inp.plan_sha if kind == "articles" else "", "phase": "open",
-            "reason": None, "opened_at": stamp(now), "steps": []}
+            "reason": None, "opened_at": stamp(now), "steps": [],
+            **({"pages_sha": pages_sha(inp)} if kind == "topics" else {})}
 
 
 def close(work: dict, phase: str, reason: str | None = None) -> None:
@@ -405,12 +411,13 @@ def next_topics_move(work: dict, inp: Input, total: int) -> Call | Done:
     generator, brief = "routerai", (inp.cdir / "brief-public.md").read_bytes()
     sets, asked, bad = [], list(inp.queries), 0
     plan = at.portions(total)
+    linked = work.get("pages_sha") == pages_sha(inp)
     for step in answers(work, "topics"):
         try:
             if step["finish"] != "stop":
                 raise at.TopicsError("обрыв")
             one = at.build_set(step["text"], brief, generator, pages_tsv=inp.pages, have_titles=inp.titles,
-                               have_queries=asked)
+                               have_queries=asked, linked=linked)
         except at.TopicsError:
             bad += 1
             if bad >= MAX_BAD:

@@ -23,7 +23,7 @@ MAX_PER_CALL = 25
 MAX_TOKENS = 12288
 MAX_ANSWER_CHARS = 60_000
 MAX_LISTED = 300  # строк списка страниц, статей и запросов в сообщении; отсев кодом идет по полным спискам
-TOPIC_FIELDS = ("cluster", "query", "intent", "asset", "reason")
+TOPIC_FIELDS = ("cluster", "query", "intent", "asset", "reason")  # строки; сверх них необязательное поле pages
 
 
 class TopicsError(ValueError):
@@ -56,10 +56,11 @@ def topic_messages(brief: str, pages_tsv: str, have_titles: list, have_queries: 
     прошлых порций."""
     if not 1 <= count <= MAX_PER_CALL:
         raise ValueError(f"тем за один вызов от 1 до {MAX_PER_CALL}")
-    pages = [" | ".join(x for x in (_line(u), _line(t), _line(h) if h != t else "") if x) for u, t, h in pages_of(pages_tsv)]
+    pages = [" | ".join(x for x in (str(n), _line(u), _line(t), _line(h) if h != t else "") if x)
+             for n, (u, t, h) in enumerate(pages_of(pages_tsv)[:MAX_LISTED], 1)]
     nonce, data = fence_all([
         ("БРИФ", brief),
-        ("СТРАНИЦЫ САЙТА", "\n".join(pages[:MAX_LISTED]) or "нет"),
+        ("СТРАНИЦЫ САЙТА", "\n".join(pages) or "нет"),
         ("НАПИСАННЫЕ СТАТЬИ", "\n".join([_line(t) for t in have_titles][-MAX_LISTED:]) or "нет"),
         ("ЗАНЯТЫЕ ЗАПРОСЫ", "\n".join([_line(q) for q in have_queries][-MAX_LISTED:]) or "нет"),
     ], nonce)
@@ -79,10 +80,11 @@ def topic_messages(brief: str, pages_tsv: str, have_titles: list, have_queries: 
 - query: поисковый запрос, как его пишет человек, строчными, до 80 знаков;
 - intent: одно из слов {", ".join(st.INTENTS)};
 - asset: что будет в статье, чего нет в выдаче, 10-120 знаков;
-- reason: зачем тема клиенту, одна фраза до 100 знаков.
+- reason: зачем тема клиенту, одна фраза до 100 знаков;
+- pages: номера строк из СТРАНИЦЫ САЙТА, до {st.MAX_TOPIC_PAGES}, где страница про ту же услугу, что cluster. Главную и общие страницы не называй. Таких нет: [].
 
 Ответ: строго один объект JSON без текста до и после, других полей нет:
-{{"topics": [{{"cluster": "...", "query": "...", "intent": "обучение", "asset": "...", "reason": "..."}}]}}"""  # noqa: E501
+{{"topics": [{{"cluster": "...", "query": "...", "intent": "обучение", "asset": "...", "reason": "...", "pages": [1]}}]}}"""  # noqa: E501
     return [{"role": "system", "content": system},
             {"role": "user", "content": f"{data}\n\nПредложи до {count} новых тем и верни один JSON."}]
 
@@ -100,6 +102,9 @@ def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), hav
     taken = [s for s in map(st.stemset, have_queries) if s]
     kept, dropped = [], []
     for raw in topics:
+        links = raw.get("pages") if isinstance(raw, dict) else None
+        if links is not None:
+            raw = {k: v for k, v in raw.items() if k != "pages"}
         if not isinstance(raw, dict) or set(raw) - set(TOPIC_FIELDS) or not all(isinstance(v, str) for v in raw.values()):
             dropped.append(("", "поля темы не по формату"))
             continue
@@ -131,7 +136,7 @@ def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), hav
             dropped.append((t["query"][:200], reason))
             continue
         taken.append(stems)
-        kept.append(t)
+        kept.append({**t, "pages": links} if links else t)
     return kept, dropped
 
 
@@ -143,21 +148,43 @@ def parse_topics(text: str) -> list:
     return data["topics"]
 
 
+def _link(topics: list, pages_tsv: str) -> list:
+    """Номера строк списка страниц в поле pages заменить адресами из site-pages.tsv. Негодный номер или адрес
+    отбрасывается без темы: привязка только уточняет очередность."""
+    urls = [u for u, _, _ in pages_of(pages_tsv)[:MAX_LISTED]]
+    out = []
+    for t in topics:
+        if isinstance(t, dict) and "pages" in t:
+            raw = t["pages"] if isinstance(t["pages"], list) else []
+            found = [urls[n - 1] for n in raw if type(n) is int and 1 <= n <= len(urls)]
+            t = {**t, "pages": [u for u in dict.fromkeys(found) if st.page_url_ok(u)][:st.MAX_TOPIC_PAGES]}
+        out.append(t)
+    return out
+
+
 def _envelope(topics: list, sha: str, generator: str) -> dict:
     if not topics:
         raise TopicsError("пригодных тем нет")
+    body = {"source": "model", "generator": generator, "brief_sha": sha, "topics": topics}
     try:
-        clean = st.validate_topic_set({"source": "model", "generator": generator, "brief_sha": sha, "topics": topics})
+        try:
+            clean = st.validate_topic_set(body)
+        except st.TopicSetError as e:
+            if e.code != "too_large":
+                raise
+            # длинные адреса страниц не должны стоить всего набора
+            clean = st.validate_topic_set({**body, "topics": [{k: t[k] for k in TOPIC_FIELDS} for t in topics]})
     except st.TopicSetError as e:
         raise TopicsError(f"набор не прошел проверку сервера: {e.code}") from None
-    return {**clean, "topics": [{k: t[k] for k in TOPIC_FIELDS} for t in clean["topics"]]}
+    return {**clean, "topics": [{k: v for k, v in t.items() if k != "demand"} for t in clean["topics"]]}
 
 
 def build_set(text: str, brief_bytes: bytes, generator: str, *, pages_tsv: str = "", have_titles: list = (),
-              have_queries: list = ()) -> dict:
-    """Набор из ответа модели на одну порцию. brief_bytes: байты файла brief-public.md. Негодные темы отброшены (причины дает
+              have_queries: list = (), linked: bool = True) -> dict:
+    """Набор из ответа модели на одну порцию. linked: список страниц тот же, что видела модель (иначе ее номера страниц
+    не читаются). brief_bytes: байты файла brief-public.md. Негодные темы отброшены (причины дает
     filter_topics); ни одной годной: TopicsError."""
-    kept, _ = filter_topics(parse_topics(text), pages_tsv, have_titles, have_queries)
+    kept, _ = filter_topics(_link(parse_topics(text), pages_tsv if linked else ""), pages_tsv, have_titles, have_queries)
     return _envelope(kept, hashlib.sha256(brief_bytes).hexdigest(), generator)
 
 

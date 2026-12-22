@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeAiKey, normalizeAiKeyCheck, normalizeAiKeyList } from "../api/client";
 import { ApiRequestError, type AiKey } from "../api/types";
-import { aiKeyErrorText, buildPatch, checkErrorText, emptyForm, fmtDateTime, isGoodBaseUrl, validateForm, yesNo } from "./aiKeys";
+import { aiKeyErrorText, buildPatch, checkErrorText, emptyForm, fmtDateTime, isGoodBaseUrl, validateForm, yesNo } from "./aiKeysModel";
 
 const key: AiKey = {
   id: "k1",
@@ -141,7 +141,7 @@ describe("сверка с сервером после /code-review", () => {
 
 describe("короткие тексты карточки", () => {
   it("каждый код проверки дает короткую фразу без кода, незнакомый показан кодом", async () => {
-    const { checkShortText, statusLabel } = await import("./aiKeys");
+    const { checkShortText, statusLabel } = await import("./aiKeysModel");
     for (const code of ["unauthorized", "not_found", "unreachable", "tls", "timeout", "blocked_address", "bad_response", "key_unreadable", "models_public"]) {
       const t = checkShortText(code);
       expect(t.length).toBeLessThanOrEqual(55);

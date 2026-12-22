@@ -5,10 +5,10 @@ import { ApiProvider } from "../api/context";
 import { createHttpApi, normalizeAuditConsent, normalizeAuditLeadPage, normalizeLeadContact } from "../api/client";
 import { ApiRequestError, type Api, type AuditConsent, type AuditLead, type AuditLeadPage } from "../api/types";
 import Leads from "./Leads";
-import { saveBlob } from "./ledger";
-import { daysLeft, leadErrorText, nextStatus, todayIso } from "./leads";
+import { saveBlob } from "./ledgerModel";
+import { daysLeft, leadErrorText, nextStatus, todayIso } from "./leadsModel";
 
-vi.mock("./ledger", () => ({ saveBlob: vi.fn() }));
+vi.mock("./ledgerModel", () => ({ saveBlob: vi.fn() }));
 
 const leadAt = "2026-12-10T12:20:00.123456+03:00";
 const lead = (id: string, over: Partial<AuditLead> = {}): AuditLead => ({

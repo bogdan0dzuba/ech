@@ -3,8 +3,8 @@ import { useApi } from "../api/context";
 import type { NotifyBot as Bot } from "../api/types";
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
-import { fmtDateTime } from "./aiKeys";
-import { botLink, botState, isAdminOnly, isReauth, isSectionClosed, notifyBotErrorText, REAUTH_TEXT, validateToken } from "./notifyBot";
+import { fmtDateTime } from "./aiKeysModel";
+import { botLink, botState, isAdminOnly, isReauth, isSectionClosed, notifyBotErrorText, REAUTH_TEXT, validateToken } from "./notifyBotModel";
 import TeamAlert from "./TeamAlert";
 import { TotpReauth } from "./Totp";
 

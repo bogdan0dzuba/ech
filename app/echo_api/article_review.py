@@ -4,6 +4,7 @@
 их правилам улучшения (article_opportunities.decide) и хранит вывод частью отчета: что изменилось и что менять. Те же
 входы получает карточка статьи (article_card). Выводы по группам тем возвращаются в стратегию (topic_feedback): группа,
 статьи которой приводят людей из поиска, поднимается, группа, чьи статьи три месяца никого не привели, опускается.
+Страницы, которые были на сайте до нас, тоже дают вывод (page_feedback), но только в плюс.
 
 Откуда числа (сервисы не вызываются, все прочитали суточные сборщики):
 - Яндекс: article_search_day и yandex_qa_day, только окончательные дни (article_results.final_days; порог не задан:
@@ -27,6 +28,7 @@
 - в причинах темы стратегии чисел нет, только вывод, источник и даты: стирать при отключении Яндекса нечего.
 Клиенты изолированы по client_id в каждом запросе."""
 from datetime import date, timedelta
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -34,7 +36,7 @@ from sqlalchemy.orm import Session
 from echo_api import article_contribution as ac
 from echo_api import article_days as ad
 from echo_api import article_opportunities as ao
-from echo_api import article_reading, article_results, search_updates
+from echo_api import article_reading, article_results, search_updates, site_pages
 from echo_api import connections as conns
 from echo_api import site_health as sh
 from echo_api import strategy as st
@@ -451,5 +453,53 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
                                             "хотя сайт люди находят (%s): тема ниже в очереди" % period)
         else:
             continue
+        out["clusters"][key] = dict(zip(("verdict", "points", "reason"), got, strict=True))
+    return out
+
+
+def page_feedback(db: Session, client_id, topics) -> dict:
+    """Что прежние страницы сайта (не наши статьи) говорят о группах тем: ответ того же вида, что topic_feedback.
+    Страницы к группе привязывает набор тем (поле pages), числа за 90 дней берутся из снимка страниц входа Метрики
+    (site_pages.report). Главная, адрес, под которым сложено несколько страниц, и страница, названная у разных групп,
+    не считаются: их визиты нельзя отнести к одной группе.
+    Вывод только в плюс. Страница без визитов ничего не говорит о теме: ее возраст неизвестен, и поиск мог ее не
+    прочитать. Заявки Метрика отдает по всем визитам на страницу, не только из поиска."""
+    out: dict[str, Any] = {"status": "no_data", "reason": None, "from": None, "to": None, "clusters": {}}
+    groups: dict[str, set] = {}  # ключ страницы: ключи групп, которые ее назвали
+    for t in topics or []:
+        cluster = st.topic_key(t.get("cluster") or "")
+        for url in t.get("pages") or []:
+            key = site_pages.page_key(url)
+            if cluster and key and not site_pages._hidden(key) and site_pages.split_key(key)[1] != "/":
+                groups.setdefault(key, set()).add(cluster)
+    if not groups:
+        out["reason"] = "no_page_links"
+        return out
+    report = site_pages.report(db, client_id, str(FEEDBACK_DAYS))
+    if report["status"] != "ok":
+        out["reason"] = report["reason"] or report["status"]
+        return out
+    out.update(status="ok", **report["range"])
+    # и снятые статьи: их визиты остаются в снимке 90 дней, а страницей «до нас» они не были
+    ours = {site_pages.page_key(url) for url in db.scalars(select(Publication.url).where(
+        Publication.client_id == client_id, Publication.channel == "site", Publication.url.is_not(None)))}
+    sums: dict[str, list[int]] = {}
+    for row in report["rows"]:
+        mine = groups.get(row["key"], ())
+        if row["key"] in ours or len(mine) != 1:
+            continue
+        total = sums.setdefault(next(iter(mine)), [0, 0])
+        total[0] += row["search"] or 0
+        total[1] += row["leads"] or 0
+    period = "Метрика, %s-%s" % tuple(date.fromisoformat(out[k]).strftime("%d.%m.%Y") for k in ("from", "to"))
+    for key, (visits, leads) in sums.items():
+        if visits < FEEDBACK_VISITS:
+            continue
+        if leads:
+            got = ("leads", LEADS_POINTS, "прежние страницы сайта этой группы приводят людей из поиска, и отмеченные "
+                                          "цели на них срабатывают, считая все источники (%s)" % period)
+        else:
+            got = ("visits", VISITS_POINTS, "прежние страницы сайта этой группы уже приводят людей из поиска "
+                                            "(%s)" % period)
         out["clusters"][key] = dict(zip(("verdict", "points", "reason"), got, strict=True))
     return out

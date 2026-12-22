@@ -835,6 +835,20 @@ class Topics(Base):
         self.run_once(topics("как хранить посуду"), "мусор", topics("какой выбрать цоколь"), clients=["shop-a"], topics_total=30)
         self.assertEqual((len(self.model.calls), len(self.files())), (3, 1))
 
+    def test_page_numbers_survive_a_restart_only_with_the_same_list(self):
+        for name, changed in (("тот же", False), ("другой", True)):
+            with self.subTest(name):
+                inp = mock.Mock(client="shop-a", brief_sha="b" * 64, pages="https://a.example/1\tЛампы\t\n", queries=[],
+                                titles=[], cdir=self.seed / "content" / "shop-a")
+                work = ac.new_work(inp, "topics", "topics-2026-12", self.now, 0)
+                body = json.loads(topics("как хранить посуду"))
+                body["topics"][0]["pages"] = [1]
+                work["steps"].append({"status": "ok", "role": "topics", "finish": "stop", "text": json.dumps(body)})
+                if changed:
+                    inp.pages = "https://a.example/0\tСтолы\t\n" + inp.pages
+                got = json.loads(ac.next_topics_move(work, inp, 1).text)["topics"][0].get("pages")
+                self.assertEqual(got, None if changed else ["https://a.example/1"])
+
     def test_pushed_but_not_recorded_set_is_found(self):
         real = ast_.State.save
 

@@ -50,6 +50,15 @@ class Check(unittest.TestCase):
             self.assertEqual(len(errors), 1, raw)
             self.assertIn(word, errors[0][2], raw)
 
+    def test_page_links_are_checked(self):
+        url = PAGES[0][0]
+        errors, notes, _ = self.run_check(body(topic("кухонный уголок", pages=[url])))
+        self.assertEqual((errors, notes), ([], []))
+        errors, notes, _ = self.run_check(body(topic("кухонный уголок", pages=[url, "https://shop.ru/net"]),
+                                               {**topic("шкаф купе на заказ", pages=[url]), "cluster": "Шкафы"}))
+        self.assertEqual((errors, [(n, f) for n, f, _ in notes]), ([], [(1, "pages"), (1, "pages"), (2, "pages")]))
+        self.assertEqual(self.run_check(body(topic("кухонный уголок", pages=["divany"])))[0][0][1], "pages")
+
     def test_too_large_body(self):
         errors, _, _ = self.run_check(b" " * (512 * 1024 + 1))
         self.assertIn("КБ", errors[0][2])

@@ -1,7 +1,7 @@
 // Тексты и правила блока «Заявки на удаление данных» в админке (Issue #195, решение 79). Без React и без сети.
 import { ApiRequestError, type HoldProcess } from "../api/types";
-import { aiKeyErrorText } from "./aiKeys";
-import { REAUTH_TEXT } from "./totp";
+import { aiKeyErrorText } from "./aiKeysModel";
+import { REAUTH_TEXT } from "./totpModel";
 
 export function deletionAdminErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {

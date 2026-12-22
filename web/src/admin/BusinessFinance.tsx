@@ -3,8 +3,8 @@ import { normalizeFinCommerceSummary, normalizeStatementDaily } from "../api/cli
 import { useApi } from "../api/context";
 import { ApiRequestError, type FinCommerceSummary } from "../api/types";
 import { Banner, ErrorState, LoadingBlock, useAsync } from "../ui/kit";
-import { isAdminOnly, isSectionClosed } from "./aiKeys";
-import { commerceSummaryText, fmtDay, fmtMoney, paymentErrorText } from "./payments";
+import { isAdminOnly, isSectionClosed } from "./aiKeysModel";
+import { commerceSummaryText, fmtDay, fmtMoney, paymentErrorText } from "./paymentsModel";
 
 const rub = (amount: number | null) => amount === null || !Number.isSafeInteger(amount) ? "нет данных" : fmtMoney(amount, "RUB");
 

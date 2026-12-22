@@ -1,5 +1,5 @@
 import type { AiAnswerFlags, AiBots, AiBotsState, AiRunRow, AiSystemRow, TrafficAi } from "../api/types";
-import { reasonText } from "./siteHealth";
+import { reasonText } from "./siteHealthModel";
 
 /**
  * Раздел «Нейросети» (Issue #610, решение 159). Клиенту имена систем без технических слов; что ответ сервиса для

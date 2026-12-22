@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
 import { Badge, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { aiKeyErrorText } from "./aiKeys";
+import { aiKeyErrorText } from "./aiKeysModel";
 import type { WebmasterCandidates } from "../api/types";
 
 const SHOWN = 50;

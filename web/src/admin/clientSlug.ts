@@ -1,8 +1,8 @@
 // Переименование slug клиента в админке (Issue #457): проверка формы и тексты отказов. Без React и без сети.
 // Решает сервер: проверка в интерфейсе только экономит запрос.
 import { ApiRequestError } from "../api/types";
-import { aiKeyErrorText } from "./aiKeys";
-import { REAUTH_TEXT } from "./totp";
+import { aiKeyErrorText } from "./aiKeysModel";
+import { REAUTH_TEXT } from "./totpModel";
 
 /** Как на сервере (app/echo_api/client_slug.py): 3-32 знака, латиница нижнего регистра, цифры и дефис, не с дефиса. */
 export const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$/;

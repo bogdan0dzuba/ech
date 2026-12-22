@@ -724,7 +724,9 @@ class Pass:
 
     def _maybe_preview(self) -> bool:
         """Визиты мог дать предпросмотр нашего запроса (Vercel, Netlify, ветка на компьютере владельца): счетчик в нем
-        работает, а на сайте его еще нет. Пока счетчика не видно на главной, такие визиты установку не доказывают."""
+        работает, а на сайте его еще нет. Пока счетчика не видно на главной, такие визиты установку не доказывают.
+        Запрос принят и номер на главной есть, пусть и в невыполняемой вставке (ждет согласия): это уже не предпросмотр."""
+        on_page = str(self.counter) in (self._found("counters").get("ids") or ())
         if self.code_seen:
             return False
         with self.factory() as db:
@@ -733,7 +735,8 @@ class Pass:
                 SiteSetupOp.action == "install_repo",
                 or_(SiteSetupOp.status.not_in(("failed", "rolled_back")),
                     SiteSetupOp.updated_at > func.now() - _seconds(timedelta(days=DATA_DAYS))))).all()
-            return any(site_template.has_value(op.after["code"], "metrika_id", str(self.counter)) for op in rows)
+            return any(site_template.has_value(op.after["code"], "metrika_id", str(self.counter))
+                       and not (on_page and op.after.get("merged")) for op in rows)
 
     # --- код на сайте ---
 

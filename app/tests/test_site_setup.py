@@ -1959,6 +1959,28 @@ def test_visits_from_a_preview_do_not_prove_the_code(db, world, verified):
     assert "555001" in world.on_page() and ss.view(db, cid)["status"] == "done"
 
 
+def test_visits_count_when_the_merged_code_waits_for_consent(db, world):
+    """Запрос принят, а сайт включает код только после согласия (text/plain): визиты доказывают установку."""
+    cid, uid = repo_site(db, world)
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.merge(1)
+    scan = world.probe
+
+    def waiting(url):
+        found = scan(url)
+        found["metrika"]["inactive"] = list(found["metrika"]["ids"])
+        return found
+
+    world.probe = waiting
+    world.visits[555001] = 50
+    go(db, cid, world, 3)
+    view = ss.view(db, cid)
+    assert (view["status"], view["steps"]["data"], view["steps"]["code"]) == ("done", True, True)
+    assert len(world.github.prs) == 1
+
+
 @pytest.mark.parametrize("days, host, data", [(1, "client.example", False), (8, "client.example", True),
                                               (1, "old.example", True)])
 def test_visits_after_a_declined_request_count_when_the_preview_is_out_of_the_window(db, world, days, host, data):

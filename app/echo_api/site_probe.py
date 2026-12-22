@@ -716,7 +716,7 @@ def _tag_end(text, at):
 
 
 # Cloudflare Rocket Loader переписывает обычные скрипты в «<метка>-text/javascript» и сам выполняет у каждого посетителя
-_ROCKET_LOADER = re.compile(r'[0-9a-f]{8,}-(?=.)')
+_ROCKET_LOADER = re.compile(r'\A[0-9a-f]{8,64}-(?=.)')  # только начало значения: иначе разбор квадратичный
 
 
 def _runs(attrs):

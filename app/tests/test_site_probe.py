@@ -358,6 +358,12 @@ class CommentedCodeTests(ProbeCase):
             found = sp.find_counters('<script%s>ym(12345678,"init",{})</script>' % attrs)
             self.assertEqual((found['ids'], found.get('inactive')), (['12345678'], None), attrs)
 
+    def test_long_type_is_read_quickly(self):
+        page = '<script type="%s">ym(12345678,"init",{})</script>' % ('a' * 500_000)
+        started = time.monotonic()
+        self.assertEqual(sp.find_counters(page).get('inactive'), ['12345678'])
+        self.assertLess(time.monotonic() - started, 2)
+
     def test_commented_in_other_forms_is_not_found(self):
         for code in ('<!--' + _LIVE, '<!--[if IE]>' + _LIVE + '<![endif]-->', '<a title=">"><!--' + _LIVE + '-->',
                      '<noscript><!-- <img src="https://mc.yandex.ru/watch/12345678"> --></noscript>',

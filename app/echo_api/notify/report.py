@@ -186,6 +186,12 @@ def render(parts: dict, week: date, data_as_of: Optional[date] = None) -> Option
 
 # ---------- очередь ----------
 
+def weekly() -> tuple:
+    """Чат, в который недельный отчет приходит сам: работает, не на паузе, согласие на этот вид есть."""
+    return (NotifyChat.status == "active", NotifyChat.paused_at.is_(None), NotifyChat.consent_at.is_not(None),
+            NotifyChat.kinds.contains([KIND]))
+
+
 def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime, now: datetime,
             data_as_of: Optional[date] = None) -> Counter:
     """Строки очереди для чатов клиента с видом weekly_report. Вызывается при сборке недели в свой срок (не пересборка,
@@ -196,9 +202,7 @@ def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime,
     if expires <= now:
         counts["queue_expired"] += 1
         return counts
-    chats = db.scalars(select(NotifyChat).where(
-        NotifyChat.client_id == client_id, NotifyChat.status == "active", NotifyChat.paused_at.is_(None),
-        NotifyChat.consent_at.is_not(None), NotifyChat.kinds.contains([KIND]))
+    chats = db.scalars(select(NotifyChat).where(NotifyChat.client_id == client_id, *weekly())
         .order_by(NotifyChat.linked_at, NotifyChat.id)).all()
     if not chats:
         return counts

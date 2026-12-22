@@ -67,6 +67,7 @@ import {
   type SiteServiceState,
   type SiteReport,
   type SiteReportChat,
+  type SiteConnection,
   type SiteSummary,
   type AiAnswerFlags,
   type AiRunRow,
@@ -376,6 +377,7 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   return rows.flatMap((row) => {
     const r = asObj(row), next = asObj(r.next), services = asObj(r.services), articles = asObj(r.articles);
+    const report = r.report ? asObj(r.report) : null;
     const plan = asObj(r.package ?? {}), visits = asObj(r.visits ?? {}), days = num(plan.days_left), seen = num(visits.count);
     const group = SITE_GROUPS.find((g) => g === r.group);
     if (!group || !str(r.id)) return [];
@@ -388,8 +390,24 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
         : null,
       visits: seen !== null && str(visits.week_start) ? { week_start: str(visits.week_start), count: seen, before: num(visits.before), pct: num(visits.pct) } : null,
       services: { yandex: state("yandex"), google: state("google"), site: state("site"), telegram: state("telegram"), vk: state("vk") },
+      report: report && { auto: report.auto === true, sent_at: strOrNull(report.sent_at), problem: report.problem === "failed" || report.problem === "unknown" ? report.problem : null },
       articles: { published: count(articles.published), in_review: count(articles.in_review) },
     }];
+  });
+}
+
+const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk"];
+
+export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
+  const rows = asObj(raw).items;
+  if (!Array.isArray(rows)) throw new ApiRequestError("bad_response", 502);
+  return rows.flatMap((row) => {
+    const r = asObj(row), key = CONNECTION_KEYS.find((k) => k === r.key);
+    return key ? [{
+      key, state: SERVICE_STATES.find((s) => s === r.state) ?? "unknown", name: strOrNull(r.name), kind: strOrNull(r.kind),
+      checked_at: strOrNull(r.checked_at), checked: r.checked === "data" || r.checked === "access" ? r.checked : null,
+      note: r.note === "no_visits" || r.note === "stale" ? r.note : null, optional: r.optional === true,
+    }] : [];
   });
 }
 
@@ -3684,6 +3702,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setTeamProject: (project_id) => must<{ project_id: string | null }>("PUT", "/api/projects/team", { project_id }),
     listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),
     sitesOverview: async () => normalizeSites(await must<unknown>("GET", "/api/projects/overview")),
+    siteConnections: async (id) => normalizeSiteConnections(await must<unknown>("GET", `/api/projects/${encodeURIComponent(id)}/connections`)),
     siteReport: async (id) => normalizeSiteReport(await must<unknown>("GET", `/api/projects/${encodeURIComponent(id)}/weekly-report`)),
     siteReportPdf: async (id, week) => (await raw("GET", `/api/projects/${encodeURIComponent(id)}/weekly-report.pdf?week=${encodeURIComponent(week)}`, undefined, undefined, "application/pdf, application/json")).blob(),
     sendSiteReport: async (id, chatId, week) => ({

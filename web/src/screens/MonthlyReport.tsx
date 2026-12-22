@@ -12,6 +12,7 @@ import { DeltaChip, KpiRow, KpiTile } from "../ui/KpiTile";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
 import { fmtValue, periodRange } from "./analytics";
 import { capital, isMonthKey, lineDelta, materialRows, monthBlock, monthLabel, monthReason, monthScale, nextText } from "./monthlyReport";
+import { withContact } from "../ui/contact";
 
 const LIST = "/analytics?tab=months";
 const LATE = "собран позже срока";
@@ -35,7 +36,7 @@ export function MonthlyReportList() {
           </li>
         ))}
       </ul>
-      {next && <p className="small" data-role="next-report">{nextText(next)}</p>}
+      {next && <p className="small" data-role="next-report">{withContact(nextText(next))}</p>}
     </Section>
   );
 }

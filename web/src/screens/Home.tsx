@@ -36,6 +36,7 @@ import { V10Health } from "./home/V10Health";
 import { V10Metrics, type SourceDates } from "./home/V10Metrics";
 import "../styles/home.css";
 import "../styles/v10-home.css";
+import { withContact } from "../ui/contact";
 
 const PERIODS: MetricPeriod[] = ["28", "90", "start"];
 
@@ -400,7 +401,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
                       </>
                     )}
                   </div>
-                  <div className="small muted">{need.note}</div>
+                  <div className="small muted">{withContact(need.note)}</div>
                 </div>
                 <div className="row" style={{ flexShrink: 0 }}>
                   <Link className="btn" to={need.link}>

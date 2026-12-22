@@ -10,6 +10,7 @@ import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, mi
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
+import { withContact } from "../ui/contact";
 
 const POLL_MS = 5000;
 const WAIT_MS = 15000; // ждем клиента (Яндекс еще не подключен) или обхода сервера (настройка идет сама)
@@ -190,7 +191,7 @@ export function Consent({ title, list }: { title: string; list: SiteSetupAction[
       <b>{title}</b>
       <ul style={{ margin: 0, paddingLeft: 18 }}>
         {list.map((a) => (
-          <li key={a.code}>{a.text}</li>
+          <li key={a.code}>{withContact(a.text)}</li>
         ))}
       </ul>
     </div>
@@ -223,7 +224,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
           {separate && owner && (
             <label className="row small" style={{ alignItems: "flex-start", flexWrap: "nowrap" }}>
               <input type="checkbox" checked={repo} onChange={(e) => setRepo(e.target.checked)} />
-              <span>{separate.text}</span>
+              <span>{withContact(separate.text)}</span>
             </label>
           )}
           {owner && (
@@ -258,7 +259,7 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
       {main && (
         <div className="stack ss-need" data-need={main.need.code}>
           <h3>{main.text.title}</h3>
-          <p>{main.text.text}</p>
+          <p>{withContact(main.text.text)}</p>
           {main.text.plugin && (
             <ol className="small" style={{ margin: 0, paddingLeft: 18 }}>
               {pluginSteps(main.need.connected).map((x) => (

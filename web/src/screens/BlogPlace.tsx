@@ -6,6 +6,7 @@ import { initialPathUrl, placeExamples, placeHint, placeSummary } from "../blogP
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { BlogCard } from "./BlogCard";
+import { withContact } from "../ui/contact";
 
 /**
  * Вопрос «Где будут выходить статьи?» (решение 768). Сначала ответ клиента, потом шаги: поддомен по умолчанию не
@@ -153,7 +154,7 @@ export function BlogPlaceQuestion() {
       {hintNote && <p className="small muted" style={{ margin: 0 }}>{hintNote}</p>}
       {error && (
         <p className="error-text" role="alert" style={{ margin: 0 }}>
-          {error}
+          {withContact(error)}
         </p>
       )}
       <div className="row">

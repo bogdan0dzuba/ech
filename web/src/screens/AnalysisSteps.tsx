@@ -4,6 +4,7 @@ import { stageLink, stageText, STAGE_TITLE, STATE_LABEL, STATE_TONE } from "../a
 import { useApi } from "../api/context";
 import type { AnalysisState } from "../api/types";
 import { Badge } from "../ui/kit";
+import { withContact } from "../ui/contact";
 
 const POLL_MS = 15000;
 const MAX_POLLS = 40; // 10 минут: дальше состояние обновится при следующем открытии
@@ -64,7 +65,7 @@ export default function AnalysisSteps() {
             return (
               <li key={s.key} className="row-between" data-stage={s.key} data-state={s.state}>
                 <p className="small">
-                  <Badge tone={STATE_TONE[s.state]}>{STATE_LABEL[s.state]}</Badge> <strong>{STAGE_TITLE[s.key]}.</strong> {stageText(s)}
+                  <Badge tone={STATE_TONE[s.state]}>{STATE_LABEL[s.state]}</Badge> <strong>{STAGE_TITLE[s.key]}.</strong> {withContact(stageText(s))}
                 </p>
                 {link && (
                   <Link className="btn sm" to={link.to}>

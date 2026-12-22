@@ -177,6 +177,7 @@ import {
   type SiteGroup,
   type SiteOff,
   type SiteServiceState,
+  type SiteConnection,
   type SiteSummary,
   type TotpSetup,
   type TotpState,
@@ -1444,7 +1445,7 @@ function demoSite(group: SiteGroup, code: string, yandex: SiteServiceState, goog
   return {
     group,
     next: { code, who: group === "wait" ? "client" : code === "ok" ? "none" : "me", reason: null, count, date: null },
-    package: null, visits: null,
+    package: null, visits: null, report: { auto: false, sent_at: null, problem: null },
     services: { yandex, google, site, telegram: group === "run" ? "on" : "off", vk: "off" },
     articles: { published: code === "ok" ? 4 : 0, in_review: count ?? 0 },
   };
@@ -1457,6 +1458,7 @@ function demoFacts(site: Omit<SiteSummary, "id">, left: number | null, visits: n
   return {
     ...site,
     package: left === null ? null : { title: "Старт", kind: "paid", started_on: day(left - 90), ends_on: day(left - 1), days_left: left, renew: left <= 14 },
+    report: { auto: site.group === "run", sent_at: site.group === "run" ? `${day(monday + 7)}T07:00:00+00:00` : null, problem: null },
     visits: visits === null ? null : { week_start: day(monday), count: visits, before: pct === null ? 6 : Math.round(visits / (1 + pct / 100)), pct },
   };
 }
@@ -1488,6 +1490,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     status: "none", reason: null, bot: TELEGRAM_BOT, add_url: `https://t.me/${TELEGRAM_BOT}?startchannel&admin=post_messages`,
     channel: null, channel_title: null, checked_at: null, pending: null, autopost: false, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
   });
+  let demoAutoAccept = false;
   const vkStates = new Map<string, import("./types").VkAccess>();
   const vkEmpty = (): import("./types").VkAccess => ({
     status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null,
@@ -2273,6 +2276,22 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         if (other >= 0) return { id: p.id, ...DEMO_SITES[other % DEMO_SITES.length] };
         return { id: p.id, ...(main ? demoFacts(demoSite("run", "ok", "on", google ? "on" : "off", "on"), 71, 820, 5.2) : demoSite("act", "ask_access", "off", "off", "off")) };
       });
+    },
+    async siteConnections(id) {
+      need();
+      await delay(150);
+      const site = (await this.sitesOverview()).find((x) => x.id === id);
+      const project = ((await this.me()) as Me).projects?.find((p) => p.id === id);
+      if (!site || !project) throw new ApiRequestError("project_not_found", 404);
+      const host = project.site_url?.replace(/^https?:\/\//, "") ?? null, at = new Date(Date.now() - 86_400_000).toISOString(), s = site.services;
+      const row = (key: SiteConnection["key"], state: SiteServiceState, name: string | null, kind: string | null = null, checked: SiteConnection["checked"] = "access"): SiteConnection => {
+        const off = state === "off";
+        return { key, state, name: off ? null : name, kind: off ? null : kind, checked_at: off || key === "site" ? null : at, checked: off || key === "site" ? null : checked, note: null, optional: key === "ga4" };
+      };
+      return [
+        row("metrika", s.yandex, "10000001", null, "data"), row("webmaster", s.yandex, host, null, "data"), row("gsc", s.google, host), row("ga4", "off", null),
+        row("site", s.site, null, "wordpress"), row("telegram", s.telegram, "Новости компании"), row("vk", s.vk, "Сообщество"),
+      ];
     },
     async siteReport(id) {
       need();
@@ -3621,15 +3640,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async listArticles() {
       need();
       await delay(200);
-      return state.articles.map(({ blocks: _b, meta_description: _m, client_comment: _c, ...s }) => s);
+      return state.articles.map(({ blocks: _b, meta_description: _m, client_comment: _c, ...s }) => ({ ...s, ...(demoAutoAccept && s.status === "in_review" ? { auto_accept: true } : {}) }));
     },
     async getAutoAccept() {
       need();
-      return { enabled: false, turned_off: true, can_enable: false }; // в демо владелец согласует статьи сам: видны все действия
+      return { enabled: demoAutoAccept, turned_off: false, can_enable: !demoAutoAccept }; // до нажатия владелец согласует статьи сам: видны все действия
     },
-    async setAutoAccept() {
+    async setAutoAccept(on) {
       need();
-      return { enabled: false, turned_off: true, can_enable: false };
+      demoAutoAccept = on;
+      return { enabled: on, turned_off: !on, can_enable: !on };
     },
     async getArticle(id) {
       need();

@@ -163,7 +163,8 @@ describe("Found: инструкция провайдера раскрывает�
       expect(screen.getByText(re)).toBeTruthy();
       expect(screen.getByText(/Пароль от кабинета провайдера нам не нужен/)).toBeTruthy();
       expect(screen.getByText(/сверено 15\.12\.2026/)).toBeTruthy();
-      const link = screen.getAllByRole("link")[0] as HTMLAnchorElement;
+      // ссылка «напишите нам» из предостережения не из справки провайдера
+      const link = screen.getAllByRole("link").find((a) => a.textContent !== "напишите нам") as HTMLAnchorElement;
       expect(link.textContent).toBe(link.getAttribute("href"));
       expect(link.getAttribute("rel")).toContain("noopener");
       expect(screen.getByRole("button", { name: "Скрыть инструкцию провайдера" })).toBeTruthy();

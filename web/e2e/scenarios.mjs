@@ -1520,6 +1520,11 @@ export const scenarios = {
     check(rights.every((r) => r <= vw + 1), `статьи: вкладки и список не шире окна ${vw}: ${rights.join(", ")}`);
     await noYo("блог");
     await shot("12-articles");
+    await page.getByRole("button", { name: "Согласовать все (2)" }).click();
+    await page.getByText(/Вы согласуете 2 статьи, не открывая/).waitFor();
+    await noOverflow("согласовать все");
+    await shot("12-articles-all");
+    await page.getByRole("button", { name: "Отмена", exact: true }).click();
     await page.getByRole("tab", { name: "Опубликованы" }).click();
     await page.getByText("Шум вентиляции").waitFor();
     check(await page.getByText("Шум вентиляции").isVisible(), "вкладка «Опубликованы»");

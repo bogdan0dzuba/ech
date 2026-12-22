@@ -7,6 +7,7 @@ import { SITE_URL } from "../brand";
 import { clearPendingKey, extractAuditKey, pendingKey } from "../auditKey";
 import { errorText } from "../errors";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, toast, useAsync, type Tone } from "../ui/kit";
+import { withContact } from "../ui/contact";
 
 /** Тексты ошибок экрана «Аудит сайта»: общие тексты кабинета говорят про другие действия (поиск сайта, подключение). */
 export function auditErrorText(e: unknown): string {
@@ -201,7 +202,7 @@ function ClaimForm({ onClaimed }: { onClaimed: (id: string, claimed: boolean) =>
       {!isOwner && <p className="small muted">Привязать отчет может только владелец кабинета.</p>}
       {error && (
         <p className="small" role="alert" style={{ color: "var(--crit)" }}>
-          {error}
+          {withContact(error)}
         </p>
       )}
       <div>

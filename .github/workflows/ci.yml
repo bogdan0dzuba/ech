@@ -48,7 +48,7 @@ jobs:
         # (docs/DEPLOY-SECURITY.md); тест ожидания проверок CI перед выкатом (scripts/wait-checks.sh)
         working-directory: .
         run: |
-          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_shard_distribution test_ci_paths test_deploy_auto_gate test_migration_gate test_review_gate)
+          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_shard_distribution test_ci_paths test_deploy_auto_gate test_migration_gate test_review_gate test_ci_same_tree)
           python3 -I scripts/check_workflow_secrets.py
           scripts/test-wait-checks.sh
   # Быстрый путь текстовых страниц (docs/REVIEW-TIERS.md, раздел 1в): файлы site/pages/<имя>.md не считаются кодом, их
@@ -59,13 +59,21 @@ jobs:
   # «Кабинет в браузере (демо-API)») зеленые. Пропуск отдельного задания (frontend) обязательная проверка тоже
   # засчитывает как успех. Push в main, запуск не из PR, база не main (стопка веток: смена базы на main не
   # перезапускает CI), ошибка git и любое сомнение дают code=true: полная проверка. Выкат (scripts/wait-checks.sh)
-  # ждет проверок коммита main, а они всегда полные.
+  # ждет проверок коммита main: они полные либо (tested=true) это же дерево файлов целиком уже прошло полный CI своего PR
+  # (scripts/ci_same_tree.py, docs/CI-SPEED.md, 22.12.2026), тогда повтор тех же тестов пропускается.
   changes:
     name: Что изменено
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: read
+      issues: read
+      pull-requests: read
     outputs:
-      code: ${{ steps.diff.outputs.code }}
+      # tested=true бывает только на push в main: тяжелые задания пропускаются так же, как при code=false
+      code: ${{ steps.same.outputs.tested == 'true' && 'false' || steps.diff.outputs.code }}
+      tested: ${{ steps.same.outputs.tested }}
       pages: ${{ steps.diff.outputs.pages }}
     steps:
       - uses: actions/checkout@v4
@@ -104,6 +112,15 @@ jobs:
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "Только документы и текстовые страницы: тесты сервера, кабинета и браузерные пропущены"
           fi
+      - name: Это дерево уже прошло полный CI своего PR?
+        id: same
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        # сбой шага: выхода tested нет, проверка полная
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/ci_same_tree.py "$GITHUB_SHA"
   # Серверные тесты четырьмя машинами (ECHO_TEST_SHARD=k/4, app/tests/conftest.py): файл тестов целиком в одной части,
   # раскладка по времени файлов с учетом миграций. Внутри части 4 процесса pytest-xdist, у каждого своя база из шаблона.
   # База PostgreSQL в памяти (tmpfs) и без fsync: одноразовая база CI, надежность записи на диск не нужна, а тесты
@@ -257,7 +274,7 @@ jobs:
           echo "Задание changes: $CHANGES, code=$CODE; части backend: $PARTS; проверка workflow: $CHECK; текстовые страницы: $PAGES"
           if [ "$HAS_PAGES" = true ] && [ "$PAGES" != success ]; then echo "::error::текстовые страницы сайта: $PAGES"; exit 1; fi
           if [ "$CHANGES" = success ] && [ "$CODE" = false ] && [ "$PARTS" = skipped ] && [ "$CHECK" = skipped ]; then
-            echo "Только документы и текстовые страницы: серверные тесты не нужны"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
+            echo "Только документы и текстовые страницы, либо это дерево уже проверено в PR: серверные тесты не нужны"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           [ "$PARTS" = success ] || { echo "::error::части backend: $PARTS"; exit 1; }
           [ "$CHECK" = success ] || { echo "::error::проверка workflow: $CHECK"; exit 1; }
@@ -414,29 +431,40 @@ jobs:
           pytest -q -p no:cacheprovider tests/test_tilda_browser.py
   frontend:
     needs: changes
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    # tested=true: задание идет пустым, а не пропускается: выкат требует от него success (scripts/deploy_auto_gate.py)
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.tested == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
       run:
         working-directory: web
     steps:
+      - name: Эти же файлы уже проверены в PR
+        if: ${{ needs.changes.outputs.tested == 'true' }}
+        working-directory: .
+        run: echo "Повтор не нужен, причина в задании «Что изменено»"
       - uses: actions/checkout@v4
+        if: ${{ needs.changes.outputs.tested != 'true' }}
         with:
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: ${{ needs.changes.outputs.tested != 'true' }}
         with:
           node-version-file: .nvmrc
       - name: Установить зависимости
+        if: ${{ needs.changes.outputs.tested != 'true' }}
         run: npm ci
       - name: Проверить типы и собрать кабинет
+        if: ${{ needs.changes.outputs.tested != 'true' }}
         run: npm run build
       - name: Тесты кабинета
+        if: ${{ needs.changes.outputs.tested != 'true' }}
         # Проверяем с версией сборки, которую получит кабинет при выкате этого коммита.
         env:
           VITE_APP_VERSION: ${{ github.sha }}
         run: npm test
       - name: В боевой сборке нет демо-кода
+        if: ${{ needs.changes.outputs.tested != 'true' }}
         run: npm run check:bundle
   # e2e идет четырьмя параллельными частями: компьютер и iPhone 13, у каждого сценарии разделены пополам (E2E_SHARD=k/2,
   # web/e2e/run.mjs: сценарий ровно в одной части). Сценарии независимы, одно устройство целиком шло около 3 минут.
@@ -507,6 +535,6 @@ jobs:
         run: |
           echo "Задание changes: $CHANGES, code=$CODE; результат частей e2e: $RESULT"
           if [ "$CHANGES" = success ] && [ "$CODE" = false ] && [ "$RESULT" = skipped ]; then
-            echo "Только документы: браузерные тесты не нужны"; exit 0
+            echo "Только документы и текстовые страницы, либо это дерево уже проверено в PR: браузерные тесты не нужны"; exit 0
           fi
           [ "$RESULT" = success ]

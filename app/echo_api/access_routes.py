@@ -127,7 +127,8 @@ def _status(db, cur, domain):
             out["google_gap"] = access_providers.google_gap(conn)
             out["google_gap_skipped"] = bool(out["google_gap"]) and step["status"] == "skipped"
             # клиент вошел, а сайта в его аккаунте нет; «missing» без шага значит, что его еще не спрашивали
-            out["google_missing"] = state == "missing" and reason is None and provider in last["steps"]
+            asked = provider in last["steps"] and step["status"] == "missing"
+            out["google_missing"] = asked and state == "missing" and reason is None
     out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
     out.update(access_site.staff_state(db, cur.client.id, last["active"]))
     return out
@@ -210,8 +211,11 @@ def _step(db, data, provider):
         if gap := _gap(db, data["client_id"]) if provider == "google" else []:
             return {"status": "connected", "reason": step["reason"], "gap": gap,
                     "gap_skipped": step["status"] == "skipped"}
-        tried = step["reason"] if step["status"] == "failed" or step["reason"] == "expired" else None
-        ask = provider == "yandex" and step["status"] in ("pending", "waiting") and _extendable(db, data["client_id"])
+        more = provider == "yandex" and _extendable(db, data["client_id"])
+        ask = more and step["status"] in ("pending", "waiting")
+        # «попробуйте еще раз» говорим, только когда на странице есть кнопка; о чужом аккаунте всегда
+        failed = step["status"] == "failed" or step["reason"] == "expired"
+        tried = step["reason"] if failed and (more or step["reason"] == "other_account") else None
         return {"status": "connected", "reason": step["reason"] if step["status"] == "connected" else None,
                 **({"tried": tried} if tried else {}), **({"ask": True} if ask else {})}
     if _disconnected(conn, data["created_at"]):
@@ -221,16 +225,20 @@ def _step(db, data, provider):
     return step
 
 
+_GRANTS = {"write_consent", "grant_counter_write", "grant_webmaster"}  # разрешения, которых ждет настройка сайта
+
+
 def _extendable(db, client_id):
-    """Доступ к Яндексу дан по ссылке только на чтение, а сайту не хватает того, что мы создали бы с разрешения."""
+    """Доступ к Яндексу дан по ссылке и работает, а настройка сайта ждет от клиента разрешения. Настройка не идет: сайт
+    не подтвержден в Вебмастере, а добавлять его клиент не разрешал."""
     conn, site = connections.get(db, client_id), _site(db, client_id)
     if conn is None or conn.status != "active" or not conn.delegated_domain or site is None:
         return False
-    if conn.write_consent_at is None and (site.webmaster_host_id is None
-                                          or site.wm_state in ("NONE", "VERIFICATION_FAILED")):
-        return True
-    return (y.write_enabled() and site.metrika_counter_id is None
-            and (conn.write_consent_at is None or y.WRITE_SCOPE not in (conn.scopes or "").split()))
+    setup = site_setup.view(db, client_id)
+    if setup["status"] == "active":
+        return any(n["code"] in _GRANTS for n in setup["needs"])
+    return conn.write_consent_at is None and (site.webmaster_host_id is None
+                                              or site.wm_state in ("NONE", "VERIFICATION_FAILED"))
 
 
 def _opened(db, token):
@@ -254,6 +262,14 @@ def public_status(body: Secret, db=Depends(get_db)):
     return _view(db, body.token)
 
 
+def _late(db, body):
+    """Шаг не изменился: пока шел запрос, его завершили в другом браузере или кончилась ссылка. Называем, что именно."""
+    db.rollback()
+    data = _opened(db, body.token)
+    _refuse_done(_step(db, data, body.provider))
+    raise HTTPException(410, "invalid_link")
+
+
 def _refuse_done(step):
     """Шаг завершили раньше, например в другом браузере: ссылка при этом действует, страница перечитает шаги."""
     if step["status"] == "connected":
@@ -269,7 +285,7 @@ def skip(body: Step, db=Depends(get_db)):
     if not (step.get("gap") or step.get("ask")):  # от недостающего разрешения можно отказаться, доступ останется
         _refuse_done(step)
     if not invites.skip(db, body.token, body.provider, again=step["status"] in ("connected", "lost")):
-        raise HTTPException(410, "invalid_link")
+        _late(db, body)
     db.commit()
     return _view(db, body.token)
 
@@ -290,7 +306,7 @@ def start(body: Start, db=Depends(get_db)):
     state = invites.begin(db, body.token, body.provider, browser, create, counter,
                           again=step["status"] in ("connected", "lost"))
     if not state:
-        raise HTTPException(410, "invalid_link")
+        _late(db, body)
     try:
         url = access_providers.start(body.provider, state, counter=counter)
     except (RuntimeError, ValueError):
@@ -310,6 +326,8 @@ def _save(db, data, provider, found):
     user = db.scalar(select(AppUser).where(AppUser.id == data["actor_id"]).with_for_update())
     if not invites.confirm(db, data["id"], cid):
         return None
+    if not invites.current(db, data["id"], provider, data["attempt"]):
+        raise access_providers.AccessError("superseded")
     member = db.scalar(select(Membership.user_id).where(
         Membership.client_id == cid, Membership.user_id == data["actor_id"], Membership.role == "owner")
         .with_for_update())
@@ -348,7 +366,11 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None):
     if result == "failed":
         db.rollback()  # частично записанные токены не остаются
     cid = data["client_id"]
-    invites.finish(db, data["id"], cid, provider, result, reason)
+    if reason != "superseded" and not invites.finish(db, data["id"], cid, provider, result, reason,
+                                                     attempt=data["attempt"]) and result == "failed":
+        reason = "superseded"  # клиент тем временем начал вход заново: ответ прежнего ничего не меняет
+    if reason == "superseded":
+        response.headers["location"] = "/access-link?login=" + provider
     db.add(AuditLog(client_id=cid, actor_role="system", action="access.callback", object_id=str(data["id"]),
                     detail={"provider": provider, "result": result, "reason": reason,
                             "create_allowed": data["create_allowed"], "counter": data["counter"]}))

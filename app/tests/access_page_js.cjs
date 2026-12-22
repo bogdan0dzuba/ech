@@ -372,7 +372,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const working = setup('#secret', {replies: [{...status, yandex:step('connected'), yandex_extend:true, counter_offered:true}, {url:'https://oauth.yandex.ru/authorize'}]});
   await settle();
   assert.deepEqual(buttons(working.card(0)), ['Разрешить и войти']);
-  assert.match(working.card(0).children.find(c => c.tag === 'details').children[1].textContent, /только читаем.*счетчик Метрики/);
+  assert.match(working.card(0).children.find(c => c.tag === 'details').children[1].textContent, /уже читаем.*счетчик Метрики/);
   await button(working.card(0), 'Разрешить и войти').onclick();
   assert.deepEqual(working.calls[1], ['/access-link/start', {token:'secret', provider:'yandex', create:true, counter:true}]);
   // отказ от расширения работающий доступ не портит
@@ -548,6 +548,20 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(renew.elements.notice.textContent, /Плагин на сайте не найден/);
   await button(last(renew), 'Подключить сайт повторно').onclick();
   assert.equal(last(renew).children[1].textContent, 'Подключено');
+  // канал подключился сам: «опубликуйте код» рядом с «Подключено» не остается
+  const joined = setup('#secret', {replies: [{...ready, telegram:tg('none')}, {...tg('waiting', {expires_at:'1'}), code:'kanal-new'},
+    {...ready, telegram:{status:'connected', channel:'kuhni', channel_title:'Кухни', autopost:true}}]});
+  await settle();
+  await joined.press(2, 'Подключить Telegram');
+  const list = joined.card(2).children.find(c => c.tag === 'ol');
+  await list.children[1].children[1].onclick();
+  assert.match(joined.elements.notice.textContent, /Код скопирован/);
+  await joined.tick();
+  assert.equal(joined.elements.notice.textContent, '');
+  // вход ради разрешения не принят: об этом сказано, хотя сам доступ работает
+  const refusedAsk = setup('', {search:'?login=yandex', storage: {echo_access_token:'secret'}, replies: [{...both, yandex:{...step('connected'), ask:true}}]});
+  await settle(); await settle();
+  assert.match(refusedAsk.elements.notice.textContent, /Вход в Яндекс не завершился/);
   // встроенный браузер: о Google говорим, только пока он ждет входа
   for (const [google, more, hidden] of [[step('pending'), {}, false], [step('lost'), {}, false], [gap(['ga4']), {}, false],
     [step('skipped'), {}, true], [step('connected'), {}, true], [step('missing'), {}, true], [step('off'), {}, true], [step('pending'), {google_available:false}, true]]) {

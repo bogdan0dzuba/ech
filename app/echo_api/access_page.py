@@ -239,7 +239,9 @@ a { color: #2358b8 }
    if (gone) return refuse('gone');
    if (!data || JSON.stringify(data) === JSON.stringify(before)) return;
    const text = by('notice').textContent, own = text && text === siteNote;
-   const same = ['yandex', 'google'].every(id => JSON.stringify(data[id]) === JSON.stringify(before[id]));
+   // остальные слова на экране относятся к тому, что было: переживают только перемены в коде и записи домена
+   const parts = d => JSON.stringify([d.yandex, d.google, d.telegram, d.site && d.site.wordpress]);
+   const same = parts(data) === parts(before);
    show(data);
    if (own) siteNote = siteWait();
    if (by('notice').hidden || !by('notice').textContent) notice(own ? siteNote : same ? text : '');
@@ -446,6 +448,7 @@ a { color: #2358b8 }
    // код погашен или перевыпущен в другом месте: откуда бы ни пришло состояние, прежний код с экрана убираем
    const codeGone = tgStatus === 'waiting' && (tg.status === 'none' ||
      (tg.status === 'waiting' && tg.expires_at !== tgUntil));
+   const codeNote = codeGone && (tgCode || tg.status === 'none');
    if (codeGone) tgCode = '';
    last = data;
    by('domain').textContent = data.domain;
@@ -467,9 +470,9 @@ a { color: #2358b8 }
        if (id === 'yandex' && data.yandex_extend === true) {
          if (ask) open += 1;
          const more = ask ? card : fold(card, 'Разрешить добавить недостающее');
-         add(more, 'p', 'Сейчас мы только читаем данные. По вашему желанию можем добавить ' + (counter
+         add(more, 'p', 'Данные мы уже читаем. По вашему желанию можем добавить ' + (counter
            ? 'недостающее для этого сайта: счетчик Метрики или сайт в Вебмастер. '
-           : 'этот сайт в ваш Вебмастер. ') + 'Войдите в тот же аккаунт Яндекса. ' +
+           : 'этот сайт в ваш Вебмастер. ') + 'Войдите в тот же аккаунт Яндекса и оставьте все отметки. ' +
            'Другие сайты и счетчики мы не меняем.');
          add(more, 'button', 'Разрешить и войти', ask ? '' : 'secondary').onclick = () => connect(id, true);
          if (ask) add(more, 'button', 'Оставить только чтение', 'secondary').onclick =
@@ -560,7 +563,7 @@ a { color: #2358b8 }
        ? 'От вас здесь больше ничего не нужно. ' + rest +
      'Страницу можно закрыть.' : 'Готово. Страницу можно закрыть, дальше все сделаем мы.';
    by('done').hidden = open > 0 || off || !connected; // отключенный сервис это не «готово»
-   by('content').hidden = false; notice(codeGone ? texts.code_expired : '');
+   by('content').hidden = false; notice(codeNote ? texts.code_expired : '');
  }
  const texts = {
    gone:'Ссылка больше не действует. Попросите новую у того, кто ее прислал.',
@@ -636,7 +639,9 @@ a { color: #2358b8 }
  if (back || login) history.replaceState(null, '', location.pathname + location.hash);
  if (token) refresh().then(() => {
    if (back && back !== 'ok' && last) notice(Object.hasOwn(siteTexts, back) ? siteTexts[back] : siteTexts.failed);
-   if (login && last && ['pending', 'waiting', 'failed', 'lost'].includes(last[login].status)) notice('Вход в ' +
+   const step = login && last && last[login];
+   if (step && (['pending', 'waiting', 'failed', 'lost'].includes(step.status) || step.ask || step.tried ||
+     (step.gap && !step.gap_skipped))) notice('Вход в ' +
      services[login].name + ' не завершился: прошло больше 10 минут или его начали в другом окне или браузере. ' +
      'Нажмите кнопку на этой странице еще раз, ссылка действует.');
  });

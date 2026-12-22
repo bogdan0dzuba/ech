@@ -22,7 +22,7 @@ describe("следующее действие по сайту", () => {
 
   it("ссылка клиенту: «создана», а не «отправлена», пока клиент не входил (№1206)", () => {
     const step = (reason: string | null) => siteStep(row("wait_access", { reason }), project, me("admin"));
-    for (const reason of [null, "pending", "constructor"]) expect(step(reason).text).toBe("Ссылка создана, клиент по ней еще не входил");
+    for (const reason of [null, "pending", "constructor"]) expect(step(reason).text).toBe("Ссылка создана, Яндекс по ней еще не подключали");
     expect(step("pending").action).toEqual({ label: "Передать клиенту", to: "/connect#access-invite" });
     expect(step("opened").text).toMatch(/^Клиент открыл ссылку/);
     expect(step("waiting")).toEqual({ text: "Клиент начал вход в Яндекс, ждем доступ", action: { label: "Карточка ссылки", to: "/connect#access-invite" } });

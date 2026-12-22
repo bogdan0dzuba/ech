@@ -208,12 +208,12 @@ def claim(db, raw_state, provider, browser_secret):
         _step.c.state_hash == digest, _step.c.browser_hash == _hash(browser_secret),
         _step.c.state_expires_at > _now(), _step.c.status == "waiting"
     ).values(state_hash=None, browser_hash=None).returning(  # срок остается: оборвавшийся вход не «ждет» вечно
-        _step.c.create_allowed)).one_or_none()
+        _step.c.create_allowed, _step.c.state_expires_at)).one_or_none()
     if done is None:
         return None
     return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "actor_id": row.created_by,
             "create_allowed": done.create_allowed, "counter": raw_state.endswith(COUNTER_MARK),
-            "created_at": row.created_at}
+            "created_at": row.created_at, "attempt": done.state_expires_at}
 
 
 def confirm(db, invite_id, client_id):
@@ -221,14 +221,26 @@ def confirm(db, invite_id, client_id):
     return _locked(db, invite_id, client_id) is not None
 
 
-def finish(db, invite_id, client_id, provider, status, reason=None, again=False):
+def _attempt(at):
+    """Начатый вход, который уже погасили (`claim`) и не начали заново: срок у каждого свой."""
+    return sa.and_(_step.c.status == "waiting", _step.c.state_hash.is_(None), _step.c.state_expires_at == at)
+
+
+def current(db, invite_id, provider, attempt):
+    """Ответ сервиса относится к последнему входу. Зовут под блокировкой приглашения (`confirm`)."""
+    return db.scalar(sa.select(sa.literal(True)).select_from(_step).where(
+        _step.c.invite_id == invite_id, _step.c.provider == provider, _attempt(attempt))) is True
+
+
+def finish(db, invite_id, client_id, provider, status, reason=None, again=False, attempt=None):
     _provider(provider)
     if status not in STATUSES or status == "waiting" or reason not in (None, *REASONS):
         raise ValueError("Некорректный статус")
     if _locked(db, invite_id, client_id) is None:
         return False
     return db.execute(_step.update().where(
-        _step.c.invite_id == invite_id, _step.c.provider == provider, _open_step(again))
+        _step.c.invite_id == invite_id, _step.c.provider == provider,
+        _open_step(again) if attempt is None else _attempt(attempt))
                       .values(status=status, reason=reason if status == "connected" else _keep_doubt(reason),
                               state_hash=None, browser_hash=None, state_expires_at=None)).rowcount == 1
 

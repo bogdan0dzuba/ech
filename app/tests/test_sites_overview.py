@@ -19,6 +19,7 @@ from echo_api.models import (
     AppUser,
     Brief,
     Client,
+    Connection,
     DeletionRequest,
     Membership,
     NotifyChat,
@@ -807,6 +808,19 @@ def test_link_state_separates_created_from_opened(web, db):
     got = by_id(web)
     for want, cid in ids.items():
         assert got[str(cid)]["next"] == {"code": "wait_access", "who": "client", "reason": want}
+
+
+def test_link_older_than_the_disconnect_is_not_waited_for(web, db):
+    """Яндекс отключили после выпуска ссылки: по ней он не вернется, сотруднику нужна новая."""
+    user, _ = me(web, db)
+    db.get(AppUser, user).platform_role = "admin"
+    cid = make(db, yandex="revoked", url="https://cut.example.test")
+    join(db, user, cid, "member")
+    link(db, cid, "cut.example.test", "waiting")
+    for shift, code in ((timedelta(days=-4), "wait_access"), (timedelta(0), "ask_access")):
+        db.execute(update(Connection).where(Connection.client_id == cid).values(revoked_at=now() + shift))
+        db.commit()
+        assert by_id(web)[str(cid)]["next"]["code"] == code
 
 
 def test_client_connects_yandex_himself_even_with_a_link(web, db):

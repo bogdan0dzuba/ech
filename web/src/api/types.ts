@@ -2831,7 +2831,8 @@ export interface SitePages {
   notes: string[];
 }
 
-export type PageEditStatus = "proposed" | "opening" | "open" | "merged" | "verified" | "diverged" | "closed" | "failed" | "stale" | "rejected" | "expired" | "rolled_back" | "replaced";
+/** queued: согласовано списком, ждет очереди. */
+export type PageEditStatus = "proposed" | "queued" | "opening" | "open" | "merged" | "verified" | "diverged" | "closed" | "failed" | "stale" | "rejected" | "expired" | "rolled_back" | "replaced";
 /** Место для ссылки в тексте страницы: wrap - слова абзаца становятся ссылкой, line - новый абзац «Читайте также». */
 export interface PageLinkPlace {
   mode: "wrap" | "line";
@@ -4186,6 +4187,10 @@ export interface Api {
   findPageLinks(url: string, source: string | null): Promise<PageLinkOptions>;
   /** POST /api/site/page-edit/links/proposals: предпросмотр ссылки со страницы source на url. */
   proposePageLink(input: { url: string; source: string; file_sha: string; mode: "wrap" | "line"; at: number; text: string }): Promise<PageEditState>;
+  /** POST /api/site/page-edit/links/auto: сервер сам выбирает страницу и место и готовит предпросмотр. 409 no_sources, link_exists. */
+  autoPageLink(url: string): Promise<PageEditState>;
+  /** POST /api/site/page-edit/links/approve: одно согласие на все показанные ссылки или ни на одну. */
+  approvePageLinks(items: { id: string; preview_sha: string }[]): Promise<PageEditState>;
   approvePageEdit(id: string, previewSha: string): Promise<PageEditState>;
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */

@@ -43,6 +43,7 @@ from echo_api import publish_connection as pc
 from echo_api.models import (
     AppUser,
     Brief,
+    Connection,
     DeletionRequest,
     Site,
     TgChannel,
@@ -92,11 +93,15 @@ def _links(db: Session, sites: dict) -> dict:
     """{client_id: состояние шага Яндекса} по действующей ссылке клиенту на нынешний домен сайта."""
     i, s = access_invite.c, access_invite_provider.c
     other = access_invite_provider.alias()
+    # Яндекс отключили в кабинете позже, чем выпустили ссылку: она его не вернет, нужна новая (`access_routes`)
+    cut = sa.exists().where(Connection.client_id == i.client_id, Connection.provider == "yandex",
+                            Connection.status == "revoked", Connection.revoked_at > i.created_at)
     touched = sa.exists().where(other.c.invite_id == i.id, other.c.provider != "yandex",
                                 other.c.status.in_(("waiting", "skipped", "failed", "missing")))
     rows = db.execute(sa.select(i.client_id, i.domain, s.status, s.state_expires_at, touched).outerjoin(
         access_invite_provider, sa.and_(s.invite_id == i.id, s.provider == "yandex"))
-        .where(i.client_id.in_(list(sites)), i.revoked_at.is_(None), i.expires_at > now()))
+        .where(i.client_id.in_(list(sites)), i.revoked_at.is_(None), i.expires_at > now(),
+               ~cut))
     out = {}
     for cid, domain, status, until, opened in rows:
         try:

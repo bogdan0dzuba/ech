@@ -539,6 +539,27 @@ def test_failed_top_up_keeps_the_working_access(web, staff, phone, goo, db, case
     assert (got["google"], got["google_gap"]) == ("connected", ["ga4"])
 
 
+def test_unconnected_account_does_not_take_over_the_partial_access(web, staff, phone, goo, db):
+    """Выбора в проекте нет, у нового аккаунта прав больше, но с сайтом он не связан: адрес в GA4 пишут руками."""
+    goo.scope = g.GSC_SCOPE
+    token = issue(web, staff)
+    give(phone, token, "google")
+    change(db, update(Site).where(Site.client_id == cid(staff)).values(gsc_site_url=None))
+    before = conn(db, staff, "google").refresh_token_enc
+    goo.scope, goo.sites = g.GSC_SCOPE + " " + g.GA4_SCOPE, []
+    assert give(phone, token, "google") == gap("ga4", reason="other_account")
+    assert conn(db, staff, "google").refresh_token_enc == before and site(db, staff).ga4_property_id is None
+
+
+def test_refused_top_up_keeps_the_warning_about_the_account(web, staff, phone, goo, db):
+    goo.scope, goo.sites = g.GA4_SCOPE, []
+    token = issue(web, staff)
+    assert give(phone, token, "google") == gap("gsc", reason="unproven")
+    assert give(phone, token, "google", error="access_denied") == gap("gsc", reason="unproven")
+    phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "google"})
+    assert status(web, staff)["reasons"]["google"] == "unproven"
+
+
 def test_unread_list_does_not_replace_the_partial_access(web, staff, phone, goo, db, monkeypatch):
     goo.scope = g.GSC_SCOPE
     token = issue(web, staff)
@@ -565,8 +586,9 @@ def test_own_partial_google_is_not_asked_of_the_client(web, staff, phone, goo, d
 
 
 def test_staff_learns_that_the_site_is_not_in_google(web, staff, phone, goo, db):
+    assert status(web, staff)["google_missing"] is False  # ссылки еще не было
     token = issue(web, staff)
-    assert status(web, staff)["google_missing"] is False  # клиента еще не спросили
+    assert status(web, staff)["google_missing"] is False  # клиент еще не ответил
     goo.sites, goo.props = [], []
     assert give(phone, token, "google") == {"status": "missing", "reason": None}
     assert status(web, staff)["google_missing"] is True
@@ -773,10 +795,14 @@ def test_extension_is_offered_only_when_something_is_missing(web, staff, phone, 
     assert give(phone, token) == OK and seen(phone, token)["yandex_extend"] is False
     change(db, update(Site).values(wm_state="NONE"))
     assert seen(phone, token)["yandex_extend"] is True
-    change(db, update(Site).values(wm_state=None, metrika_counter_id=None))
-    assert seen(phone, token)["yandex_extend"] is False  # счетчик по ссылке не создаем
-    monkeypatch.setenv("ECHO_METRIKA_WRITE", "on")
-    assert seen(phone, token)["yandex_extend"] is True
+    # настройка идет: просим ровно то, чего ждет она, даже если разрешение было, а права у Яндекса не хватило
+    real, needs = site_setup.view, []
+    monkeypatch.setattr(site_setup, "view", lambda *a: {**real(*a), "status": "active", "needs": needs})
+    change(db, update(Connection).values(write_consent_at=now()))
+    for code, want in (("choose_counter", False), ("write_consent", True), ("grant_counter_write", True),
+                       ("grant_webmaster", True)):
+        needs[:] = [{"code": code}]
+        assert seen(phone, token)["yandex_extend"] is want
     change(db, update(Connection).values(delegated_domain=None))  # подключил сам владелец проекта
     assert seen(phone, token)["yandex_extend"] is False
 
@@ -817,6 +843,54 @@ def test_late_return_does_not_cancel_a_fresh_login(web, staff, phone, ya, db):
     assert back(phone, fresh).headers["location"] == "/access-link" and seen(phone, token)["yandex"] == OK
 
 
+@pytest.mark.parametrize("answer", ["failed", "read_only"])
+def test_late_answer_does_not_touch_a_newer_login(web, staff, phone, ya, db, monkeypatch, answer):
+    """Обмен первого входа затянулся, клиент начал и закончил второй с разрешением: ответ первого ничего не меняет."""
+    token, second, real = issue(web, staff), browser(), providers.fetch
+    first = begin(phone, token)["state"][0]
+
+    def slow(*args):
+        monkeypatch.setattr(providers, "fetch", real)
+        assert give(second, token, create=True) == OK
+        if answer == "failed":
+            raise providers.AccessError("unavailable")
+        return real(*args)
+
+    monkeypatch.setattr(providers, "fetch", slow)
+    assert back(phone, first).headers["location"] == "/access-link?login=yandex"
+    assert seen(phone, token)["yandex"] == OK and conn(db, staff).write_consent_at is not None
+
+
+def test_late_failure_does_not_cancel_a_started_login(web, staff, phone, ya, db, monkeypatch):
+    token, second, real, states = issue(web, staff), browser(), providers.fetch, []
+    first = begin(phone, token)["state"][0]
+
+    def slow(*args):
+        monkeypatch.setattr(providers, "fetch", real)
+        states.append(begin(second, token)["state"][0])
+        raise providers.AccessError("unavailable")
+
+    monkeypatch.setattr(providers, "fetch", slow)
+    back(phone, first)
+    back(second, states[0])
+    assert seen(phone, token)["yandex"] == OK
+
+
+@pytest.mark.parametrize("path", ["start", "skip"])
+def test_step_finished_during_the_request_is_not_a_dead_link(web, staff, phone, ya, monkeypatch, path):
+    token, name = issue(web, staff), "begin" if path == "start" else "skip"
+    real = getattr(invites, name)
+
+    def raced(*args, **kw):
+        monkeypatch.setattr(invites, name, real)
+        assert give(browser(), token) == OK
+        return real(*args, **kw)
+
+    monkeypatch.setattr(invites, name, raced)
+    resp = press(phone, token, path)
+    assert (resp.status_code, resp.json()) == (409, {"error": "step_done"})
+
+
 def test_two_projects_in_two_tabs_do_not_mix(web, staff, phone, ya, db):
     """Один браузер, две ссылки: вход первой вкладки не принимается, но она об этом узнает и повторяет."""
     second = create(web, "second.org")
@@ -852,6 +926,7 @@ def test_dead_link_does_not_wait_for_the_client(web, staff, phone, ya, goo, db, 
     got = status(web, staff)
     assert (got["active"], got["ended"], got["yandex"], got["google"]) == (False, end, "missing", "missing")
     assert got["reasons"] == {"yandex": None, "google": None}
+    assert got["google_missing"] is False  # клиент в Google не входил: про его аккаунт ничего не известно
 
 
 def test_dead_link_keeps_what_works_and_what_is_lost(web, staff, phone, ya, goo, db):

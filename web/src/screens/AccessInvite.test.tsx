@@ -48,7 +48,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
   it("сообщение называет отправителя: имя, а не логин или начало почты", () => {
     const user = mocks.me.user;
     expect(senderLine({ user, platform_role: "admin" })).toBe("Это Дарья из Echo AI.");
-    for (const other of [{ display_name: "darya-k" }, { display_name: "d.k", email: "d.k@example.com" }, { display_name: "d@example.com" }, { display_name: " " }])
+    for (const other of [{ display_name: "darya-k" }, { display_name: "Darya.K" }, { display_name: "Клиент" }, { display_name: "d.k", email: "d.k@example.com" }, { display_name: "d@example.com" }, { display_name: " " }])
       expect(senderLine({ user: { ...user, ...other }, platform_role: "super_admin" })).toBe("Пишет команда Echo AI.");
     expect(senderLine({ user, platform_role: "client" })).toBe("Это Дарья. Сайтом займется сервис Echo AI."); // клиент не сотрудник
     expect(senderLine({ user: { ...user, display_name: "darya-k" }, platform_role: "client" })).not.toMatch(/darya-k|команда/);

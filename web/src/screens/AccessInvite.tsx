@@ -82,7 +82,9 @@ export function siteDomain(url: string | undefined): string | null {
 export function senderLine(me: Pick<Me, "user" | "platform_role">): string {
   const { display_name, yandex_login, email } = me.user;
   const name = display_name?.trim();
-  const real = name && !name.includes("@") && name !== yandex_login && name !== email?.split("@")[0] ? name : null;
+  // Яндекс без имени отдает логин, а совсем пустое имя сервер заменяет словом «Клиент»
+  const plain = (s?: string | null) => s?.trim().toLowerCase().replace(/[._]/g, "-");
+  const real = name && !name.includes("@") && ![yandex_login, email?.split("@")[0], "Клиент"].some((x) => plain(x) === plain(name)) ? name : null;
   if (me.platform_role === "client") return real ? `Это ${real}. Сайтом займется сервис Echo AI.` : "Пишу по поводу сервиса Echo AI, который займется сайтом.";
   return real ? `Это ${real} из Echo AI.` : "Пишет команда Echo AI.";
 }

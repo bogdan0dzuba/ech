@@ -252,7 +252,7 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(screen.queryByText(/Смотрим, на чем сделан сайт/)).toBeNull();
     expect(document.querySelector("[data-blog-connect] > [data-engine-chooser]")).toBeNull();
     expect(api.saveSite).not.toHaveBeenCalled();
-    expect(probeSite).toHaveBeenCalledTimes(1); // мастер и карточка блога на одном экране: проба одна
+    expect(probeSite).toHaveBeenCalledTimes(1); // проба одна
   });
 
   it("как echo-ai.tech 18.12: движок «не знаю», блог найден: причина, выбор движка, после «Сайт из репозитория GitHub» главное действие GitHub", async () => {

@@ -264,6 +264,7 @@ a { color: #2358b8 }
      cards.append(item); add(item, 'h2', title); return item;
    };
    let open = 0, connected = 0;
+   let checking = false; // сайт еще смотрим: нужен ли код, пока неизвестно
    const later = []; // работа того, кто ведет сайт: доступов от человека она не требует
    const {wordpress: wp, code, dns} = site;
    by('wpoff').hidden = !wp;
@@ -290,11 +291,12 @@ a { color: #2358b8 }
      const item = card(code.status === 'ready' && !code.counter ? 'Подтверждение сайта в Яндексе' : 'Счетчик на сайте');
      if (code.status === 'done') { add(item, 'p', 'Работает', 'status'); connected += 1; }
      else {
-       later.push('поставить код на сайт');
+       if (code.status === 'preparing') checking = true; else later.push('поставить код на сайт');
        add(item, 'p', code.status === 'ready' && !code.counter
          ? 'Яндекс просит подтвердить, что сайт ваш: для этого на сайт ставят одну невидимую строку.'
          : 'Чтобы посещения считались, на сайт ставят небольшой код. Посетители его не видят.');
-       if (code.status === 'preparing') add(item, 'p', 'Готовим код, он появится здесь через минуту или две.');
+       if (code.status === 'preparing')
+         add(item, 'p', 'Смотрим, стоит ли он уже. Если нет, код появится здесь через минуту или две.');
        else {
          add(item, 'p', techWork);
          copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + last.domain + '.\\n\\n' +
@@ -335,7 +337,7 @@ a { color: #2358b8 }
        add(own, 'button', 'Запись добавлена, проверить').onclick = siteCheck;
      }
    }
-   return {open, connected, later};
+   return {open, connected, later, checking};
  }
  // код появляется после первого прохода настройки, его установку сервер замечает сам: перечитываем, пока ждем
  const sitePoll = () => {
@@ -357,7 +359,7 @@ a { color: #2358b8 }
    by('domain').textContent = data.domain;
    counter = data.counter_offered === true;
    const cards = by('cards'); cards.replaceChildren();
-   let open = 0, connected = 0, later = [];
+   let open = 0, connected = 0, later = [], checking = false;
    for (const [id, service] of Object.entries(services)) {
      if (id === 'google' && !data.google_available) continue;
      const {status, reason} = data[id];
@@ -384,7 +386,8 @@ a { color: #2358b8 }
          const rights = fold(card, 'Какие права попросит Яндекс');
          const list = add(rights, 'ul', '');
          ['Имя и логин: увидим, какой аккаунт подключен.', 'Чтение чисел Метрики.',
-           'Вебмастер: список сайтов, их показатели и подтверждение, что сайт ваш.',
+           'Вебмастер: список сайтов, их показатели, добавление и подтверждение сайта. Со второй кнопкой мы ' +
+             'ничего не добавляем.',
            ...(counter ? ['Изменение Метрики, только с первой кнопкой: чтобы создать счетчик. Отметку ' +
              'можно снять.'] : [])
          ].forEach(text => add(list, 'li', text));
@@ -414,11 +417,13 @@ a { color: #2358b8 }
    }
    if (data.site) {
      const site = siteCards(cards, data.site);
-     open += site.open; connected += site.connected; later = site.later;
+     open += site.open; connected += site.connected; ({later, checking} = site);
    }
    sitePoll();
-   by('done').textContent = later.length ? 'Ваша часть готова. Осталось ' + later.join(' и ') + ': это делает ' +
-     'тот, кто ведет сайт. Страницу можно закрыть.' : 'Готово. Страницу можно закрыть, дальше все сделаем мы.';
+   const rest = later.length ? 'Осталось ' + later.join(' и ') + ': это делает тот, кто ведет сайт. ' : '';
+   by('done').textContent = checking ? 'Доступ получен, проверяем сайт. ' + rest + 'Если понадобится код, он ' +
+     'появится здесь и у того, кто прислал ссылку.' : rest ? 'От вас здесь больше ничего не нужно. ' + rest +
+     'Страницу можно закрыть.' : 'Готово. Страницу можно закрыть, дальше все сделаем мы.';
    by('done').hidden = open > 0 || !connected;
    by('content').hidden = false; notice('');
  }

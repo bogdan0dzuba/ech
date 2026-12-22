@@ -11,8 +11,8 @@ const day = (n: number, state: string) => ({ day: `2026-12-${String(n).padStart(
 
 afterEach(() => { me.site = null; });
 
-function show(days: Record<string, ReturnType<typeof day>[]>, folded = false) {
-  const getMetricPeriods = vi.fn(async (source: string) => ({ source, days: days[source] ?? [] }));
+function show(days: Record<string, ReturnType<typeof day>[]>, folded = false, status = "no_data") {
+  const getMetricPeriods = vi.fn(async (source: string) => ({ source, status, days: days[source] ?? [] }));
   render(<ApiProvider api={{ getMetricPeriods } as unknown as Api}><ConnectionDays folded={folded} /></ApiProvider>);
   return getMetricPeriods;
 }
@@ -33,6 +33,21 @@ describe("Подключения: данные по дням", () => {
     expect(summary.textContent).not.toMatch(/0 из/); // нет данных это не ноль
     expect(screen.getByText(/не раньше чем через трое суток/)).toBeTruthy();
     expect(screen.queryByText("Яндекс Вебмастер")).toBeNull();
+  });
+
+  it("доступ отключен, а счетчик у сайта остался: блока нет, чисел не обещаем", async () => {
+    me.site = { metrika_counter_id: "77", webmaster_host_id: null } as unknown as Me["site"];
+    const api = show({}, false, "not_connected");
+    await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(screen.queryByText("Данные по дням")).toBeNull();
+  });
+
+  it("сервис отказал: срок не обещаем", async () => {
+    me.site = { metrika_counter_id: "77", webmaster_host_id: null } as unknown as Me["site"];
+    show({}, true, "action_required");
+    expect(await screen.findByText("Яндекс Метрика: нет данных")).toBeTruthy();
+    expect(screen.queryByText(/трое суток/)).toBeNull();
   });
 
   it("без дней ни у одного источника блока нет", async () => {

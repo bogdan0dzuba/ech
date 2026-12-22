@@ -31,14 +31,27 @@ export function ConnectionDays({ folded = false }: { folded?: boolean }) {
     { name: "Яндекс Вебмастер", on: Boolean(me.site?.webmaster_host_id) },
     { name: "Google Search Console", on: Boolean(me.site?.gsc_site_url) },
   ];
-  const all = q.data.map((r, i) => ({ ...sources[i], failed: r.status === "rejected", days: r.status === "fulfilled" ? (r.value.days ?? []) : [] }));
-  const rows = all.filter((r) => r.failed || r.on || r.days.length > 0);
+  const all = q.data.map((r, i) => {
+    const state = r.status === "fulfilled" ? r.value.status : "error";
+    return {
+      ...sources[i],
+      // срок обещаем, только пока сбор впереди: у отключенного сервиса и при отказе числа сами не появятся
+      off: state === "not_connected",
+      failed: r.status === "rejected",
+      refused: state === "error" || state === "action_required",
+      days: r.status === "fulfilled" ? (r.value.days ?? []) : [],
+    };
+  });
+  const rows = all.filter((r) => r.failed || (r.on && !r.off) || r.days.length > 0);
   if (!rows.length) return null;
   const list = (
     <ul>
       {rows.map((r) => {
         if (r.failed) return (
           <li key={r.name} data-days={r.name}><b className="small">{r.name}</b> <span className="small muted">Нет данных: не удалось загрузить.</span></li>
+        );
+        if (!r.days.length && r.refused) return (
+          <li key={r.name} data-days={r.name}><b className="small">{r.name}</b> <span className="small muted">Нет данных: сервис не отдает числа. Что сделать, написано в строке подключения выше.</span></li>
         );
         if (!r.days.length) return (
           <li key={r.name} data-days={r.name}><b className="small">{r.name}</b> <span className="small muted">Дневных чисел пока нет. Числа за день появляются здесь не раньше чем через трое суток.</span></li>
@@ -61,7 +74,7 @@ export function ConnectionDays({ folded = false }: { folded?: boolean }) {
     </ul>
   );
   if (!folded) return <Section title="Данные по дням" className="cx-days">{list}</Section>;
-  const short = rows.map((r) => `${r.name}: ${r.failed ? "нет данных" : !r.days.length ? "дневных чисел пока нет" : `${r.days.filter((d) => d.state === "ok").length} из ${r.days.length}`}`).join(", ");
+  const short = rows.map((r) => `${r.name}: ${r.failed || (r.refused && !r.days.length) ? "нет данных" : !r.days.length ? "дневных чисел пока нет" : `${r.days.filter((d) => d.state === "ok").length} из ${r.days.length}`}`).join(", ");
   return (
     <details className="card cx-days cx-fold">
       <summary><b>Данные по дням</b> <span className="small muted">{short}</span></summary>

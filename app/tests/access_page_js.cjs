@@ -273,11 +273,12 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const given = {counter:true, text:'<script>77</script>', steps:['Откройте проект в Тильде.', 'Вставьте код.']};
   const tilda = setup('#secret', {replies: [code('preparing'), code('ready', given), {site:code('done').site}]});
   await settle();
-  assert.match(last(tilda).children[2].textContent, /Готовим код/);
-  // доступы даны, код ставит тот, кто ведет сайт: человек свободен, но «Готово» раньше кода не пишем
+  assert.match(last(tilda).children[2].textContent, /Смотрим, стоит ли он уже/);
+  // настройка еще не смотрела сайт: нужен ли код, неизвестно, поэтому не просим его ставить и не отпускаем словом «Готово»
   assert.equal(tilda.elements.done.hidden, false);
-  assert.match(tilda.elements.done.textContent, /^Ваша часть готова\. Осталось поставить код на сайт:/);
+  assert.match(tilda.elements.done.textContent, /^Доступ получен, проверяем сайт\. Если понадобится код/);
   await tilda.tick();
+  assert.match(tilda.elements.done.textContent, /^От вас здесь больше ничего не нужно\. Осталось поставить код на сайт:/);
   const own = () => last(tilda).children.find(c => c.tag === 'details');
   assert.equal(last(tilda).children.find(c => c.tag === 'code'), undefined); // код свернут, клиенту он не нужен
   assert.match(last(tilda).children[2].textContent, /Если это не вы, перешлите ему задание/);
@@ -300,7 +301,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   box().ontoggle();
   await button(last(still), 'Код вставлен, проверить').onclick();
   assert.equal(box().open, true);
-  // Яндекс не подключен: «Ваша часть готова» не пишем
+  // Яндекс не подключен: «больше ничего не нужно» не пишем
   const early = setup('#secret', {replies: [{...code('ready', given), yandex:step('pending')}]});
   await settle();
   assert.equal(early.elements.done.hidden, true);

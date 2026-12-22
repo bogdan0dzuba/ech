@@ -133,6 +133,8 @@ export function checkDecisions(root) {
   }
   for (const name of decisionFiles(root)) {
     const file = `docs/decisions/${name}`;
+    // номера PR еще нет (scripts/open_pr.py подставит его): только для своей проверки до PR, в CI это нарушение
+    if (name === '__PR__.md' && process.env.ECHO_DRAFT_DECISION === '1') continue;
     const m = /^([1-9]\d*)\.md$/.exec(name);
     if (!m) {
       errors.push(`${file}: имя файла решения должно быть <номер PR>.md`);

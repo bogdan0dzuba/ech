@@ -101,6 +101,11 @@ test('новое решение: файл docs/decisions/<номер PR>.md пр
 test('файл решения: имя, номер, первая строка', () => {
   assert.match(checkAll(repo({ 'docs/decisions/x.md': '1. a\n' }))[0], /имя файла решения/);
   assert.match(checkAll(repo({ 'docs/decisions/0745.md': '745. a\n' }))[0], /имя файла решения/);
+  // заглушка до номера PR: только с явным признаком своей проверки
+  const draft = repo({ 'docs/decisions/__PR__.md': '__PR__. a\n' });
+  assert.match(checkAll(draft)[0], /имя файла решения/);
+  process.env.ECHO_DRAFT_DECISION = '1';
+  try { assert.deepEqual(checkAll(draft), []); } finally { delete process.env.ECHO_DRAFT_DECISION; }
   assert.match(checkAll(repo(file(745, '746. не тот номер\n')))[0], /файл начинается строкой/);
   assert.match(checkAll(repo(file(745, '\n\nТекст без номера\n')))[0], /файл начинается строкой/);
   assert.match(checkAll(repo(file(LEGACY_MAX, `${LEGACY_MAX}. a\n`)))[0], /историческая нумерация/);

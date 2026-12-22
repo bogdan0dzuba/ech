@@ -235,7 +235,7 @@ describe("экран «Подключения»", () => {
     await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: "https:ventprom.example:443" }));
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
-    expect(where()).toBe("/connect");
+    await waitFor(() => expect(where()).toBe("/connect")); // заголовок рисуется раньше смены адреса
     expect(within(card("webmaster")).getByText("Подключено")).toBeTruthy();
     expect(within(card("metrika")).getByText("В процессе")).toBeTruthy();
   });

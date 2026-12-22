@@ -237,5 +237,6 @@ test('Алиса в заголовке и описании, без совпад�
   assert.equal(alice({ ...r, title: 'Ответы Алисы' }), true);
   assert.equal(alice({ ...r, category: 'analytics', summary: 'Отчет «Алиса AI»' }), true);
   assert.equal(alice({ ...r, platform: 'google', title: 'Алиса' }), false);
+  assert.equal(alice({ ...r, platform: 'yandex-maps', title: 'Алиса' }), true);
   assert.equal(alice({ ...r, category: 'core', title: 'Алиса' }), false);
 });

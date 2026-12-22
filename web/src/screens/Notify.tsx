@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import "./Settings.css";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { NotifyChat, NotifyChatPatch, NotifyCode, NotifyFrequency, NotifyKind, NotifyOverview, NotifyPurpose } from "../api/types";
 import { isOwner } from "../roles";
 import { useMe } from "../auth/session";
-import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, toast } from "../ui/kit";
+import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
 import {
   chatState,
   chatTitle,
@@ -20,6 +19,7 @@ import {
   PURPOSE_LABEL,
   sameKinds,
 } from "./notify";
+import { Group, Row } from "./SettingRows";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
 const POLL_MS = 4000;
@@ -73,7 +73,8 @@ function ChatCard({
   const firstConsent = !chat.consent_at;
   const dead = chat.needs_relink;
   const purpose: NotifyPurpose = chat.chat_type === "channel" ? "channel" : chat.chat_type === "private" ? "private" : "group";
-  const h = `chat-h-${chat.id}`;
+  // раскрыта сразу строка, в которой нужно действие; после сохранения она не схлопывается под рукой
+  const [open] = useState(dead || firstConsent || chat.kinds.length === 0);
 
   async function run(kind: "save" | "pause" | "unlink", fn: () => Promise<void>) {
     setBusy(kind);
@@ -117,11 +118,8 @@ function ChatCard({
   const toggle = (k: NotifyKind) => setPicked((xs) => (xs.includes(k) ? xs.filter((x) => x !== k) : [...xs, k]));
 
   return (
-    <article className="card stack settings-notify-chat" aria-labelledby={h}>
-      <div className="panel-title" style={{ marginBottom: 0 }}>
-        <h2 id={h}>{chatTitle(chat)}</h2>
-        <Badge tone={st.tone}>{st.label}</Badge>
-      </div>
+    <Row id={`chat-${chat.id}`} title={chatTitle(chat)} value={<Badge tone={st.tone}>{st.label}</Badge>} open={open}>
+    <article className="stack settings-notify-chat" aria-label={chatTitle(chat)}>
       {st.hint && <p className="small muted">{st.hint}</p>}
 
       {dead ? (
@@ -142,7 +140,7 @@ function ChatCard({
       ) : (
         <>
           <fieldset className="field-group" style={{ border: 0, padding: 0, margin: 0 }}>
-            <legend className="access-label">Как часто</legend>
+            <legend className="access-label">Как часто <span className="faint">({FREQUENCY_NOTE})</span></legend>
             <div className="settings-frequency" role="radiogroup" aria-label="Как часто присылать">
               {frequencies.map((f) => (
                 <label key={f} className="check-row">
@@ -151,19 +149,16 @@ function ChatCard({
                 </label>
               ))}
             </div>
-            <span className="hint">{FREQUENCY_NOTE}</span>
           </fieldset>
           <fieldset className="field-group" style={{ border: 0, padding: 0, margin: 0 }}>
             <legend className="access-label">Что присылать</legend>
             <div className="settings-kinds">
-              {kinds.map(({ kind, available }) => (
+              {kinds.filter(({ kind, available }) => available || picked.includes(kind)).map(({ kind, available }) => (
                 <label key={kind} className="check-row">
                   <input type="checkbox" checked={picked.includes(kind)} disabled={!available} onChange={() => toggle(kind)} />
                   <span>
                     {KIND_LABEL[kind]}
-                    <span className="hint" style={{ display: "block" }}>
-                      {KIND_HINT[kind]}
-                    </span>
+                    {KIND_HINT[kind] && <span className="hint" style={{ display: "block" }}>{KIND_HINT[kind]}</span>}
                   </span>
                 </label>
               ))}
@@ -182,7 +177,7 @@ function ChatCard({
       {error && <Banner kind="crit">{error}</Banner>}
       {confirm ? (
         <Banner kind="warn">
-          <b>Отвязать этот чат?</b> Бот перестанет в него писать, ваш выбор здесь сотрется. Вернуть можно новым кодом.
+          <b>Отвязать этот чат?</b> Бот перестанет в него писать, выбор сводок сотрется. Вернуть можно новым кодом.
           <span className="row" style={{ marginTop: 10 }}>
             <button className="btn danger sm" onClick={() => void unlink()} disabled={busy !== null}>
               {busy === "unlink" ? "Отвязываем…" : "Да, отвязать"}
@@ -210,18 +205,17 @@ function ChatCard({
         )
       )}
     </article>
+    </Row>
   );
 }
 
 /** Привязка нового чата: выбор «куда», одноразовый код и ссылка. Пока код действует, список чатов обновляется сам. */
 function LinkCard({
-  bot,
   full,
   initial,
   onLinked,
   reload,
 }: {
-  bot: string;
   full: boolean;
   initial: NotifyPurpose | null;
   onLinked: () => void;
@@ -323,24 +317,18 @@ function LinkCard({
   }
 
   return (
-    <section className="card stack" aria-labelledby="link-h">
-      <div className="panel-title" style={{ marginBottom: 0 }}>
-        <h2 id="link-h">Привязать чат</h2>
-      </div>
+    <div className="stack">
       {full && !initial ? (
         <p className="small muted">Привязано максимальное число чатов. Отвяжите ненужный, чтобы привязать новый.</p>
       ) : (
         <>
-          <p className="small muted">Выберите получателя и получите код. Подтвердите привязку в Telegram у бота {bot}. После подтверждения чат появится здесь: затем выберите сводки и сохраните настройки. Код действует 30 минут и работает один раз.</p>
           <div className="stack" role="radiogroup" aria-label="Куда присылать">
             {(["private", "group", "channel"] as NotifyPurpose[]).map((p) => (
               <label key={p} className="check-row">
                 <input type="radio" name="purpose" checked={purpose === p} onChange={() => selectPurpose(p)} />
                 <span>
                   {PURPOSE_LABEL[p]}
-                  <span className="hint" style={{ display: "block" }}>
-                    {PURPOSE_HINT[p]}
-                  </span>
+                  {PURPOSE_HINT[p] && <span className="hint" style={{ display: "block" }}>{PURPOSE_HINT[p]}</span>}
                 </span>
               </label>
             ))}
@@ -372,14 +360,14 @@ function LinkCard({
                 </div>
               )}
               <p className="small muted">
-                Осталось {leftText(code.expires_at, tick)}. Код показан один раз. Когда привяжете, чат появится здесь сам.
+                Код действует еще {leftText(code.expires_at, tick)}. Чат появится здесь сам.
               </p>
             </div>
           )}
           {expired && <Banner kind="warn">Код истек. Получите новый.</Banner>}
         </>
       )}
-    </section>
+    </div>
   );
 }
 
@@ -432,12 +420,12 @@ function ProjectNotify({ owner }: { owner: boolean }) {
     if (owner) reload();
   }, [owner, reload]);
 
-  const head = <PageHead title="Уведомления" sub="Сводки в Telegram." />;
+  const head = <PageHead title="Уведомления" />;
   if (!owner)
     return (
       <>
         {head}
-        <EmptyState title="Настраивает владелец">Уведомления привязывает и настраивает только владелец клиента. Попросите его открыть этот раздел.</EmptyState>
+        <EmptyState title="Настраивает владелец">Попросите владельца проекта открыть этот раздел.</EmptyState>
       </>
     );
   if (load.status === "loading")
@@ -460,43 +448,38 @@ function ProjectNotify({ owner }: { owner: boolean }) {
 
   const botReady = data.configured && !!data.bot;
 
+  const linkedCount = data.chats.filter((c) => !c.needs_relink).length;
+  const none = data.chats.length === 0;
+
   return (
-    <>
+    <div className="set">
       {head}
-      {!botReady && <Banner kind="warn">Telegram-бот сейчас не подключен: сводки не отправляются{data.chats.length === 0 ? ", привязать чат пока нельзя" : ", новый чат привязать нельзя"}. Мы сообщим, когда он заработает.</Banner>}
-      {data.chats.length === 0 ? (
-        <EmptyState title="Чатов пока нет">{botReady ? "Привяжите чат ниже: бот присылает сводки только туда, куда вы его сами подключили." : "Когда бот заработает, здесь можно будет привязать чат."}</EmptyState>
-      ) : (
-        <>
-          <p className="small muted">
-            Привязано: {plural(data.chats.length, "чат", "чата", "чатов")} из {data.max_chats}.
-          </p>
-          <ul className="stack" style={{ listStyle: "none", margin: 0, padding: 0 }} aria-label="Привязанные чаты">
-            {data.chats.map((c) => (
-              <li key={c.id}>
-                <ChatCard chat={c} frequencies={data.frequencies} kinds={data.kinds} onChange={replace} onUnlinked={drop} onRelink={
-                    botReady
-                      ? (p) => {
-                          setRelink(p);
-                          document.getElementById("link-h")?.scrollIntoView?.({ behavior: "smooth" });
-                        }
-                      : undefined
-                  }
-                />
-              </li>
-            ))}
-          </ul>
-        </>
+      {!botReady && <Banner kind="warn">Telegram-бот сейчас не подключен: сводки не отправляются{none ? ", привязать чат пока нельзя" : ", новый чат привязать нельзя"}.</Banner>}
+      {(!none || botReady) && (
+        <Group title="Сводки в Telegram">
+          {data.chats.map((c) => (
+            <ChatCard key={c.id} chat={c} frequencies={data.frequencies} kinds={data.kinds} onChange={replace} onUnlinked={drop} onRelink={
+                botReady
+                  ? (p) => {
+                      setRelink(p);
+                      requestAnimationFrame(() => {
+                        const link = document.querySelector<HTMLDetailsElement>('[data-setting="notify-link"]');
+                        if (!link) return;
+                        link.open = true; // человек мог свернуть строку после первого нажатия
+                        link.scrollIntoView?.({ behavior: "smooth", block: "center" });
+                      });
+                    }
+                  : undefined
+              }
+            />
+          ))}
+          {botReady && (
+            <Row id="notify-link" title={none ? "Подключить Telegram" : "Добавить чат"} value={none ? null : `${linkedCount} из ${data.max_chats}`} open={none || relink !== null}>
+              <LinkCard full={linkedCount >= data.max_chats} initial={relink} onLinked={linked} reload={fetchData} />
+            </Row>
+          )}
+        </Group>
       )}
-      {botReady && data.bot && (
-      <LinkCard
-        bot={data.bot}
-        full={data.chats.filter((c) => !c.needs_relink).length >= data.max_chats}
-        initial={relink}
-        onLinked={linked}
-        reload={fetchData}
-      />
-      )}
-    </>
+    </div>
   );
 }

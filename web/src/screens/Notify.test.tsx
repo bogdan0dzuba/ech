@@ -18,6 +18,8 @@ const owner: Me = {
   connections: [],
   site: null,
 };
+/** Строка экрана по названию: раскрыта ли она. */
+const row = (title: string) => screen.getByText((t, el) => el?.className === "set-name" && t.includes(title)).closest("details") as HTMLDetailsElement;
 const chat = (over: Partial<NotifyChat> = {}): NotifyChat => ({
   id: "n1",
   chat_type: "supergroup",
@@ -85,11 +87,11 @@ describe("экран «Уведомления»", () => {
   it("чат показан с частотой и видами; «Сохранить» недоступно, пока выбор не менялся", async () => {
     await show();
     const a = within(await screen.findByRole("article", { name: /Команда сайта/ }));
-    expect(a.getByText("Работает")).toBeTruthy();
+    expect(screen.getByText("Работает")).toBeTruthy();
+    expect(row("Команда сайта").open).toBe(false); // работает: строка свернута
     expect((a.getByLabelText("Раз в день, в 10:00") as HTMLInputElement).checked).toBe(true);
     expect((a.getByLabelText(/Опубликованные статьи/) as HTMLInputElement).checked).toBe(true);
-    expect((a.getByLabelText(/Позиции в поиске/) as HTMLInputElement).disabled).toBe(true); // нет сборщика: нет данных
-    expect(a.getByText(/Пока не присылаем: этой сводки еще нет/)).toBeTruthy();
+    expect(a.queryByLabelText(/Позиции в поиске/)).toBeNull(); // такой сводки еще нет: не показываем
     expect((a.getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(true);
     expect(a.getByText("еще не было")).toBeTruthy();
   });
@@ -109,7 +111,8 @@ describe("экран «Уведомления»", () => {
     const patch = vi.fn().mockResolvedValue(chat({ kinds: ["connections"], consent_at: "2026-12-09T10:00:00Z" }));
     await show({ notifyPatchChat: patch }, owner, overview([chat({ kinds: [], consent_at: null })]));
     const a = within(await screen.findByRole("article", { name: /Команда сайта/ }));
-    expect(a.getByText("Ждет вашего выбора")).toBeTruthy();
+    expect(screen.getByText("Ждет вашего выбора")).toBeTruthy();
+    expect(row("Команда сайта").open).toBe(true); // нужно действие: раскрыта сразу
     for (const cb of a.getAllByRole("checkbox")) expect((cb as HTMLInputElement).checked).toBe(false);
     expect(a.queryByRole("button", { name: "Пауза" })).toBeNull();
     expect(a.getByText(/Сохранив выбор, вы разрешаете/)).toBeTruthy();
@@ -125,12 +128,33 @@ describe("экран «Уведомления»", () => {
     const a = within(await screen.findByRole("article", { name: /Команда сайта/ }));
     const box = a.getByLabelText(/Недельный отчет по сайту/) as HTMLInputElement;
     expect(box.checked).toBe(false);
-    expect(a.getByText(/Числа всего сайта: показы и клики Яндекса, визиты, заявки/)).toBeTruthy();
-    expect(a.getByText(/Числа видят все участники чата/)).toBeTruthy();
-    expect(a.getByText(/В недельном отчете числа вашего сайта: показы, клики, визиты и заявки/)).toBeTruthy();
+    expect(a.getByText(/Показы и клики Яндекса, визиты, заявки, вышедшие статьи\. Числа видят все участники чата/)).toBeTruthy();
+    expect(a.getByText(/Сводки увидят все участники чата/)).toBeTruthy();
     await userEvent.click(box);
     await userEvent.click(a.getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(patch).toHaveBeenCalledWith("n1", { kinds: ["published", "weekly_report"] }));
+  });
+
+  it("согласие называет все, что уходит в чат, в том числе числа недельного отчета", async () => {
+    await show({}, owner, overview([chat({ consent_at: null, kinds: [] })]));
+    const text = (await screen.findByText(/вы разрешаете Echo AI присылать/)).textContent!;
+    for (const part of ["названия и адреса статей", "статусы", "показы, клики, визиты и заявки", "все участники чата", "/stop"]) expect(text).toContain(part);
+  });
+
+  it.each([
+    ["нет согласия", { consent_at: null }],
+    ["ничего не выбрано", { kinds: [] }],
+  ])("%s: строка чата раскрыта сразу", async (_, over) => {
+    await show({}, owner, overview([chat(over)]));
+    await screen.findByRole("article", { name: /Команда сайта/ });
+    expect(row("Команда сайта").open).toBe(true);
+  });
+
+  it("выбранная ранее сводка видна, даже если ее больше нельзя выбрать; потерянный чат не занимает место", async () => {
+    await show({}, owner, overview([chat({ kinds: ["positions"] }), chat({ id: "n2", title: "Второй", status: "blocked", needs_relink: true })]));
+    const a = within(await screen.findByRole("article", { name: /Команда сайта/ }));
+    expect((a.getByLabelText(/Позиции в поиске/) as HTMLInputElement).checked).toBe(true);
+    expect(row("Добавить чат").querySelector(".set-value")!.textContent).toBe("1 из 5");
   });
 
   it("пауза и «Включить снова»", async () => {
@@ -138,10 +162,10 @@ describe("экран «Уведомления»", () => {
     await show({ notifyPatchChat: patch });
     const a = within(await screen.findByRole("article", { name: /Команда сайта/ }));
     await userEvent.click(a.getByRole("button", { name: "Пауза" }));
-    await a.findByText("На паузе");
+    await screen.findByText("На паузе");
     expect(patch).toHaveBeenLastCalledWith("n1", { paused: true });
     await userEvent.click(a.getByRole("button", { name: "Включить снова" }));
-    await a.findByText("Работает");
+    await screen.findByText("Работает");
     expect(patch).toHaveBeenLastCalledWith("n1", { paused: false });
   });
 
@@ -152,16 +176,25 @@ describe("экран «Уведомления»", () => {
     expect(api.notifyUnlinkChat).not.toHaveBeenCalled();
     await userEvent.click(a.getByRole("button", { name: "Да, отвязать" }));
     await waitFor(() => expect(api.notifyUnlinkChat).toHaveBeenCalledWith("n1"));
-    await screen.findByText("Чатов пока нет");
+    await waitFor(() => expect(screen.queryByRole("article")).toBeNull());
+    expect(row("Подключить Telegram").open).toBe(true);
   });
 
   it("бот заблокирован: понятная причина и «Привязать заново», настроек нет", async () => {
     await show({}, owner, overview([chat({ status: "blocked", needs_relink: true })]));
     const a = within(await screen.findByRole("article", { name: /Команда сайта/ }));
-    expect(a.getByText("Бот не может писать")).toBeTruthy();
+    expect(screen.getByText("Бот не может писать")).toBeTruthy();
+    expect(row("Команда сайта").open).toBe(true);
     expect(a.getByRole("button", { name: "Привязать заново" })).toBeTruthy();
     expect(a.queryByRole("checkbox")).toBeNull();
     expect(a.queryByRole("button", { name: "Сохранить" })).toBeNull();
+    expect(row("Добавить чат").open).toBe(false);
+    await userEvent.click(a.getByRole("button", { name: "Привязать заново" }));
+    expect(row("Добавить чат").open).toBe(true);
+    expect((screen.getByLabelText("Группа") as HTMLInputElement).checked).toBe(true);
+    row("Добавить чат").open = false; // свернул и нажал еще раз
+    await userEvent.click(a.getByRole("button", { name: "Привязать заново" }));
+    await waitFor(() => expect(row("Добавить чат").open).toBe(true));
   });
 
   it("код привязки: личный чат дает ссылку t.me, группа не получает код в тексте", async () => {
@@ -173,7 +206,8 @@ describe("экран «Уведомления»", () => {
       instruction: "Откройте ссылку в Telegram и нажмите «Start».",
     });
     await show({ notifyNewCode: issue }, owner, overview([]));
-    expect(await screen.findByText("Чатов пока нет")).toBeTruthy();
+    expect(await screen.findByText("Подключить Telegram")).toBeTruthy();
+    expect(row("Подключить Telegram").open).toBe(true);
     expect((screen.getByRole("button", { name: "Получить код" }) as HTMLButtonElement).disabled).toBe(true); // сначала выбрать, куда
     await userEvent.click(screen.getByLabelText(/Личный чат/));
     await userEvent.click(screen.getByRole("button", { name: "Получить код" }));
@@ -181,7 +215,7 @@ describe("экран «Уведомления»", () => {
     expect(open.getAttribute("href")).toBe("https://t.me/echo_ai_notify_bot?start=ABCDEFGHIJKLMNOPQRSTUV");
     expect(open.getAttribute("rel")).toContain("noopener");
     expect(issue).toHaveBeenCalledWith("private");
-    expect(screen.getByText(/Код показан один раз/)).toBeTruthy();
+    expect(screen.getByText(/Код действует еще 29:5\d|Код действует еще 30:00/)).toBeTruthy();
     expect(screen.queryByTestId("notify-code")).toBeNull(); // у личного чата код только внутри ссылки
   });
 
@@ -210,7 +244,7 @@ describe("экран «Уведомления»", () => {
     });
     const list = vi.fn().mockResolvedValueOnce(overview([])).mockResolvedValueOnce(overview([])).mockResolvedValue(overview([chat({ id: "n2", chat_type: "private", title: null, kinds: [], consent_at: null })]));
     await show({ notifyNewCode: issue, notifyOverview: list }, owner, overview([]));
-    await screen.findByText("Чатов пока нет");
+    await screen.findByText("Подключить Telegram");
     await userEvent.click(screen.getByLabelText(/Личный чат/));
     await userEvent.click(screen.getByRole("button", { name: "Получить код" }));
     await screen.findByRole("link", { name: "Открыть в Telegram" });

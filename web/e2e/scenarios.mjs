@@ -255,7 +255,7 @@ export const scenarios = {
   // Выключатель не включен (по умолчанию): шага «О компании» в мастере нет, в «Настройках» прежняя анкета с разделами.
   async companyOff({ page, check, start }) {
     await start("connected", "/brief?mock_company=off");
-    await page.getByRole("button", { name: "Сохранить раздел" }).first().waitFor();
+    await page.locator('details[data-setting="brief-company"]').waitFor();
     check((await page.getByText("Проверьте информацию о вашей компании").count()) === 0, "нового экрана нет");
     await page.goto(page.url().replace(/\/brief.*/, "/connect?step=google&guided=1"));
     await page.locator(".wiz-steps").waitFor();
@@ -266,8 +266,11 @@ export const scenarios = {
   async companySettings({ page, check, noOverflow, noYo, shot, start }) {
     await start("connected", "/brief?mock_company=changes");
     await page.getByText(/На сайте нашли изменения: 2/).waitFor();
+    await page.locator('[data-setting="company-services"]').waitFor();
+    check((await page.getByRole("button", { name: "Подтвердить изменения" }).count()) === 0, "сведения подтверждены: сводка вместо формы");
+    await shot("company-summary");
+    await page.getByRole("button", { name: "Изменить сведения" }).click();
     check(await page.getByRole("button", { name: "Подтвердить изменения" }).isDisabled(), "без изменений подтверждать нечего");
-    check((await page.getByRole("button", { name: "Сохранить раздел" }).count()) === 0, "кнопок «Сохранить раздел» нет");
     await page.getByRole("heading", { name: "Бриф для ИИ-автора" }).waitFor();
     await page.getByRole("button", { name: "Посмотреть", exact: true }).click();
     await page.getByRole("button", { name: "Принять все" }).click();
@@ -278,7 +281,7 @@ export const scenarios = {
     await page.getByRole("link", { name: "Аккаунт" }).click();
     await openSetting(page, "contact");
     await page.getByRole("heading", { name: "Контактное лицо" }).waitFor();
-    check(await page.getByText(/в облако к ИИ-автору не уходит/).isVisible(), "контакт с прежней фразой");
+    check(await page.getByText(/ИИ-автору не передается/).isVisible(), "сказано, что контакт не уходит ИИ-автору");
     await page.goto(page.url().replace(/\/settings.*/, "/connect"));
     await page.getByRole("heading", { name: "Каналы публикации" }).waitFor();
     check(true, "каналы публикации в «Подключениях»");
@@ -831,26 +834,26 @@ export const scenarios = {
     await start("fresh", "/brief");
     // Заголовок одинаковый у загрузки и готового экрана: ждем само поле формы.
     await page.locator("#f-company").waitFor();
+    await openSetting(page, "brief-contact");
     check(await page.getByText("Только у нас на сервере").first().isVisible(), "контакты помечены как остающиеся на сервере");
     check((await page.getByText("Читает ИИ-автор", { exact: true }).count()) === 0, "у облачных полей нет метки на каждом поле");
-    check(await page.getByText(/Все поля, кроме контактов, читает ИИ-автор/).isVisible(), "облачные поля названы в подзаголовке");
     check((await page.getByText("Сохранено", { exact: true }).count()) === 0, "у пустых разделов нет метки «Сохранено» (Issue #569)");
     await noOverflow("бриф");
     await noYo("бриф");
     await shot("10-brief");
     await page.locator("#f-company").fill("Монтаж вентиляции, пишите ivan@firma.ru");
-    await page.getByRole("button", { name: "Сохранить раздел" }).first().click();
+    await page.getByRole("region", { name: "О компании" }).getByRole("button", { name: "Сохранить" }).click();
     check(await page.getByText(/похоже на адрес почты/).isVisible(), "почта в облачном поле блокирует сохранение");
     await page.locator("#f-company").fill("Монтаж и обслуживание вентиляции");
     await page.locator("#f-services").fill("Приточная вентиляция");
     await page.locator("#f-regions").fill("Челябинск");
-    await page.getByRole("button", { name: "Сохранить раздел" }).first().click();
+    await page.getByRole("region", { name: "О компании" }).getByRole("button", { name: "Сохранить" }).click();
     await page.getByText("Сохранено: О компании").waitFor();
     check(await page.getByText("Сохранено", { exact: true }).first().isVisible(), "у сохраненного раздела метка «Сохранено»");
     await page.reload();
-    await page.locator("#f-company").waitFor();
+    await page.locator('details[data-setting="brief-company"]').waitFor();
+    check(!(await page.locator('details[data-setting="brief-company"]').evaluate((el) => el.open)), "заполненный раздел свернут");
     check((await page.locator("#f-company").inputValue()) === "Монтаж и обслуживание вентиляции", "бриф сохранился после перезагрузки");
-    check(await page.getByText("Обязательные поля заполнены").isVisible(), "обязательные поля заполнены");
     await go("/");
     await homeReady(page);
     // заполненный бриф: шаг выполнен, в карточке запуска его больше нет
@@ -860,7 +863,8 @@ export const scenarios = {
   async briefDraft({ page, check, noOverflow, noYo, shot, start }) {
     // Несохраненные правки анкеты не пропадают молча (Issue #694): переход в меню и обновление страницы.
     await start("fresh", "/brief");
-    await page.locator("#f-experience").waitFor();
+    await openSetting(page, "brief-experience");
+    await openSetting(page, "brief-rules");
     await page.locator("#f-experience").fill("С 2010 года, 120 объектов");
     await page.locator("#f-tone").fill("Спокойно, по делу");
     await clientNav(page).getByRole("link", { name: "Обзор" }).click();
@@ -886,7 +890,7 @@ export const scenarios = {
     check(asked, "при обновлении с несохраненными правками браузер переспросил");
     check((await page.locator("#f-experience").inputValue()) === "С 2010 года, 120 объектов", "правка на месте после обновления страницы");
     // Сохранение раздела: правки забыты, плашки нет
-    await page.getByRole("region", { name: "Опыт и источники" }).getByRole("button", { name: "Сохранить раздел" }).click();
+    await page.getByRole("region", { name: "Опыт и источники" }).getByRole("button", { name: "Сохранить" }).click();
     await page.getByText("Сохранено: Опыт и источники").waitFor();
     await page.getByRole("region", { name: "Тон и правила" }).getByRole("button", { name: "Отменить правки" }).click();
     check((await page.locator("#f-tone").inputValue()) === "", "«Отменить правки» вернула сохраненное");
@@ -1558,9 +1562,8 @@ export const scenarios = {
     await page.route("**/*", localOnly);
     try {
       const sites = page.getByRole("region", { name: "Мои сайты" });
-      await sites.getByText(/Сайтов в собственности:/).waitFor();
-      await sites.getByRole("article", { name: "Сайт ВентПром" }).waitFor();
-      check(await sites.getByText("Вы владелец").isVisible(), "собственный сайт отмечен");
+      await sites.getByText(/Своих сайтов:/).waitFor();
+      await sites.getByRole("article", { name: "Сайт ventprom.example" }).waitFor();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
       await sites.getByLabel("Название сайта или компании").fill("Второй сайт");
       await sites.getByLabel("Адрес сайта").fill("second.example");
@@ -1571,23 +1574,23 @@ export const scenarios = {
       await page.getByRole("heading", { name: "second.example", level: 1, exact: true }).waitFor();
       check(["/", "/overview"].includes(new URL(page.url()).pathname), "открыт обзор клиента second.example");
       await go("/sites");
-      await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
-      check(await sites.getByText("Текущий сайт").isVisible(), "новый сайт выбран");
-      await sites.getByRole("article", { name: "Сайт ВентПром" }).getByRole("button", { name: "Открыть обзор" }).click();
+      await sites.getByRole("article", { name: "Сайт second.example" }).waitFor();
+      check(await sites.getByText("Выбран", { exact: true }).isVisible(), "новый сайт выбран");
+      await sites.getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Открыть обзор" }).click();
       await page.getByRole("heading", { name: "ventprom.example", level: 1, exact: true }).waitFor();
       check(["/", "/overview"].includes(new URL(page.url()).pathname), "открыт обзор клиента ventprom.example");
       await go("/sites");
-      await sites.getByRole("article", { name: "Сайт Второй сайт" }).waitFor();
+      await sites.getByRole("article", { name: "Сайт second.example" }).waitFor();
       await sites.getByRole("button", { name: "Добавить сайт" }).click();
       await sites.getByLabel("Название сайта или компании").fill("Дубль");
       await sites.getByLabel("Адрес сайта").fill("https://www.second.example/blog/");
       await sites.getByRole("button", { name: "Создать сайт" }).click();
-      await sites.getByText(/Сайт уже добавлен как/).waitFor();
+      await sites.getByText(/Этот сайт уже добавлен/).waitFor();
       await sites.getByRole("button", { name: "Открыть карточку сайта" }).click();
-      const card = sites.getByRole("article", { name: "Сайт Второй сайт" });
-      await card.getByText("Текущий сайт").waitFor();
+      const card = sites.getByRole("article", { name: "Сайт second.example" });
+      await card.getByText("Выбран", { exact: true }).waitFor();
       check((await sites.getByRole("article").count()) === 2, "дубль не создал третий сайт");
-      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Сайт Второй сайт");
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Сайт second.example");
       check(await card.evaluate((el) => document.activeElement === el), "карточка существующего сайта открыта");
       await noOverflow("карточки сайтов");
       await noYo("карточки сайтов");
@@ -1774,10 +1777,13 @@ export const scenarios = {
     await page.getByRole("menuitem", { name: "Уведомления" }).click();
     await page.getByRole("heading", { name: "Уведомления" }).waitFor();
     check(page.url().endsWith("/notifications"), "пункт меню аккаунта ведет на /notifications");
-    const card = page.getByRole("article", { name: /ВентПром: маркетинг/ });
-    await card.waitFor();
-    check(await card.getByText("Работает").isVisible(), "чат работает");
-    check(await card.getByLabel(/Позиции в поиске/).isDisabled(), "позиции выбрать нельзя: нет данных");
+    const row = (title) => page.locator("details.set-row").filter({ has: page.locator("summary", { hasText: title }) });
+    const card = row(/ВентПром: маркетинг/);
+    await card.getByText("Работает").waitFor();
+    check((await page.locator("details.set-row[open]").count()) === 0, "настроенный чат и привязка свернуты");
+    await shot("30-notify-rows");
+    await card.locator("summary").click();
+    check((await card.getByLabel(/Позиции в поиске/).count()) === 0, "сводки, которой еще нет, на экране нет");
     await noOverflow("уведомления");
     await noYo("уведомления");
     await shot("30-notify");
@@ -1792,16 +1798,19 @@ export const scenarios = {
     await card.getByRole("button", { name: "Включить снова" }).click();
     await card.getByText("Работает").waitFor();
     // привязка нового чата: код, ссылка t.me, чат появляется сам
+    const add = row("Добавить чат");
+    await add.locator("summary").click();
     await page.getByLabel(/Личный чат/).check();
     await page.getByRole("button", { name: "Получить код" }).click();
     const open = page.getByRole("link", { name: "Открыть в Telegram" });
     await open.waitFor();
     check((await open.getAttribute("href"))?.startsWith("https://t.me/") === true, "ссылка ведет на t.me");
-    check(await page.getByText(/Код показан один раз/).isVisible(), "сказано, что код виден один раз");
+    check(await page.getByText(/Код действует еще/).isVisible(), "видно, сколько действует код");
     await noYo("код привязки");
     await shot("31-notify-code");
-    const fresh = page.getByRole("article", { name: "Личный чат с ботом" });
+    const fresh = row("Личный чат с ботом");
     await fresh.waitFor({ timeout: 15000 });
+    check(await fresh.evaluate((el) => el.open), "новый чат раскрыт: нужен выбор");
     check(await fresh.getByText("Ждет вашего выбора").isVisible(), "новый чат ждет выбора: без согласия сводок нет");
     check((await fresh.getByRole("checkbox", { checked: true }).count()) === 0, "в новом чате ничего не отмечено заранее");
     check(await fresh.getByText(/Сохранив выбор, вы разрешаете/).isVisible(), "согласие объяснено");

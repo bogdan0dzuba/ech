@@ -292,6 +292,12 @@ describe("бриф наверху настроек: свернутая карт�
     expect(screen.queryByRole("button", { name: CONSENT })).toBeNull();
   });
 
+  it("незаполненные обязательные поля названы один раз, без второго предупреждения", async () => {
+    show({ ...base, ready: false, missing: ["company", "services"] });
+    expect(await screen.findByText(/Чтобы подтвердить бриф, заполните: «.+», «.+»\./)).toBeTruthy();
+    expect(document.querySelector(".banner")).toBeNull();
+  });
+
   it("заявка на удаление: ни раскрытия, ни подтверждения", async () => {
     show({ ...base, deletion_pending: true });
     expect(await screen.findByText(/из-за заявки на удаление данных/)).toBeTruthy();

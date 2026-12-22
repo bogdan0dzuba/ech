@@ -1,5 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
-import "./Settings.css";
+import { useEffect, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
@@ -8,6 +7,7 @@ import type { DeletionStatus } from "../api/types";
 import { DELETION_STATUS } from "./deletion";
 import { useMe, useSession } from "../auth/session";
 import { errorText, linkErrorText } from "../errors";
+import { vkHidden } from "../vkChannel";
 import { GUIDE, guideUrl } from "../guides";
 import { google, googleVisible } from "../google";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
@@ -26,6 +26,7 @@ import { ProjectName } from "./ProjectName";
 import { MySites } from "./MySites";
 import { PublishingCard } from "./PublishingCard";
 import { SessionsCard } from "./SessionsCard";
+import { Group, Row } from "./SettingRows";
 import { SiteOffCard } from "./SiteOff";
 
 /** Права Яндекса простыми словами (Issue #569). Незнакомый код показываем как есть: не выдумываем, что он значит. */
@@ -246,39 +247,12 @@ export default function Settings() {
   );
 }
 
-/** Группа строк: один блок вместо отдельной карточки на каждую настройку. */
-function Group({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="set-group" aria-label={title}>
-      <h2 className="set-title">{title}</h2>
-      <div className="set-list">{children}</div>
-    </section>
-  );
-}
-
-/** Строка: название, что сейчас, и содержимое по нажатию. Содержимое есть на странице всегда, поэтому состояние видно и свернутым. */
-function Row({ id, title, value, children }: { id: string; title: string; value?: ReactNode; children?: ReactNode }) {
-  const head = (
-    <>
-      <span className="set-name">{title}</span>
-      <span className="set-value">{value}</span>
-    </>
-  );
-  if (!children) return <div className="set-row set-plain" data-setting={id}><div className="set-head">{head}</div></div>;
-  return (
-    <details className="set-row" data-setting={id}>
-      <summary className="set-head">{head}</summary>
-      <div className="set-body">{children}</div>
-    </details>
-  );
-}
-
 /** Сообщество ВКонтакте: состояние и переход в «Подключения», как у Telegram-канала. */
 function VkRow() {
   const api = useApi();
   const me = useMe();
   const q = useAsync(() => api.getVkAccess(), [api, me.client.id]);
-  if (q.status === "loading" || (q.status === "ready" && q.data.status === "none" && !q.data.available)) return null; // еще не открыто всем
+  if (q.status === "loading" || vkHidden(me, q.status === "ready" ? q.data : null)) return null;
   const value = q.status === "error" ? "Нет данных"
     : q.data.status === "active" ? q.data.group ?? "Подключено"
     : q.data.status === "needs_action" ? <Badge tone="warn">Нужно действие</Badge> : "Не подключено";

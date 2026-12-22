@@ -59,7 +59,7 @@ a { color: #2358b8 }
  const by = id => document.getElementById(id);
  const key = 'echo_access_token';
  const fragment = location.hash.slice(1);
- let token = fragment, busy = false;
+ let token = fragment, busy = false, counter = false;
  // секрет остается в адресе, пока человек не ушел в сервис: иначе «Открыть в браузере» откроет пустую страницу
  if (fragment) { try { sessionStorage.removeItem(key); } catch (_) {} }
  else { try { token = sessionStorage.getItem(key) || ''; } catch (_) {} }
@@ -102,7 +102,7 @@ a { color: #2358b8 }
  }
  const connect = (id, create) => run(async () => {
    try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
-   const result = await request('start', {token, provider:id, create});
+   const result = await request('start', {token, provider:id, create, counter: create && counter});
    const url = new URL(result.url);
    if (url.protocol !== 'https:' || url.username || url.password ||
      url.hostname !== services[id].host || url.port) throw new Error('url');
@@ -111,6 +111,7 @@ a { color: #2358b8 }
  });
  function show(data) {
    by('domain').textContent = data.domain;
+   counter = data.counter_offered === true;
    const cards = by('cards'); cards.replaceChildren();
    let open = 0, connected = 0;
    for (const [id, service] of Object.entries(services)) {
@@ -125,13 +126,18 @@ a { color: #2358b8 }
        if (status === 'failed' && reasons[reason]) add(card, 'p', reasons[reason]);
        if (status === 'missing' && reasons[reason]) add(card, 'p', reasons[reason]);
        else if (status === 'missing') add(card, 'p', id === 'yandex'
-         ? 'Войдите в другой аккаунт или разрешите нам добавить сайт в Вебмастер.'
+         ? 'Войдите в другой аккаунт или разрешите нам добавить ' + (counter ? 'недостающее.' : 'сайт в Вебмастер.')
          : 'Войдите в другой аккаунт или пропустите шаг.');
        add(card, 'p', service.about);
        if (id === 'yandex') {
-         add(card, 'p', 'Если сайта еще нет в Вебмастере, вы можете разрешить нам добавить его в вашем ' +
-           'аккаунте. Другие сайты и настройки мы не меняем.');
-         add(card, 'button', 'Подключить и добавить сайт в Вебмастер').onclick = () => connect(id, true);
+         add(card, 'p', counter
+           ? 'Если у этого сайта в вашем аккаунте еще нет счетчика Метрики или его нет в Вебмастере, вы можете ' +
+             'разрешить нам создать счетчик и добавить сайт. На странице Яндекса оставьте отметку об изменении ' +
+             'Метрики. Другие сайты и счетчики мы не меняем.'
+           : 'Если сайта еще нет в Вебмастере, вы можете разрешить нам добавить его в вашем ' +
+             'аккаунте. Другие сайты и настройки мы не меняем.');
+         add(card, 'button', counter ? 'Подключить и добавить недостающее' : 'Подключить и добавить сайт в Вебмастер')
+           .onclick = () => connect(id, true);
          add(card, 'button', 'Только чтение, ничего не добавлять', 'secondary').onclick = () => connect(id, false);
        } else {
          add(card, 'button', 'Подключить ' + service.name).onclick = () => connect(id, false);

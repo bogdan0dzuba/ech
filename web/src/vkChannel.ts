@@ -1,3 +1,5 @@
+import type { Me, VkAccess } from "./api/types";
+
 // Версия текста согласия из сборки. При изменении текста менять вместе с сервером (vk_access.CONSENT_VERSION).
 export const VK_CONSENT_VERSION = "2026-12-22.1";
 export const VK_CONSENT_TEXT = "Подключая, вы разрешаете Echo AI публиковать на стене этого сообщества анонсы новых статей после их выхода на сайте. Отключить можно в любой момент.";
@@ -31,4 +33,9 @@ export function vkError(error: unknown): string {
   // произвольный ответ сервера не показываем
   const code = error && typeof error === "object" && "code" in error && typeof error.code === "string" ? error.code : null;
   return vkReason(code) ?? "Не получилось. Повторите позже.";
+}
+
+/** Подключение пока открыто только сотрудникам Echo AI (docs/VK.md): клиенту его не показываем, в том числе при сбое ответа. */
+export function vkHidden(me: Me, data: VkAccess | null): boolean {
+  return data ? data.status === "none" && !data.available : me.platform_role === "client";
 }

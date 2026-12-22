@@ -7,7 +7,7 @@ import { ApiProvider } from "../api/context";
 import { setActiveProject } from "../api/project";
 import { ApiRequestError, type Api, type Me, type VkAccess as Access } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { VK_CONSENT_TEXT, VK_CONSENT_VERSION } from "../vkChannel";
+import { VK_CONSENT_TEXT, VK_CONSENT_VERSION, vkHidden } from "../vkChannel";
 import { VkAccess } from "./VkAccess";
 
 const me: Me = {
@@ -88,6 +88,8 @@ describe("Сообщество ВКонтакте", () => {
     await waitFor(() => expect(getVkAccess).toHaveBeenCalled());
     await getVkAccess.mock.results[0].value;
     expect(screen.queryByText("Сообщество ВКонтакте")).toBeNull();
+    expect(vkHidden(me, null)).toBe(true); // сбой ответа
+    expect(vkHidden({ ...me, platform_role: "admin" }, null)).toBe(false);
     await show(me, get({ ...connected, available: false }));
     expect(button("Отключить")).toBeTruthy();
     expect(normalizeVk({ status: "none" }).available).toBe(false);

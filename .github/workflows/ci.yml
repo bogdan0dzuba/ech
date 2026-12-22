@@ -68,7 +68,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      issues: read
       pull-requests: read
     outputs:
       # tested=true бывает только на push в main: тяжелые задания пропускаются так же, как при code=false
@@ -112,6 +111,25 @@ jobs:
             echo "code=false" >> "$GITHUB_OUTPUT"
             echo "Только документы и текстовые страницы: тесты сервера, кабинета и браузерные пропущены"
           fi
+      # Какое дерево файлов проверяет этот запуск PR (коммит слияния с main): по имени артефакта CI main узнает, что то же
+      # дерево уже проверено. Сбой не мешает: тогда на main будет полная проверка.
+      - name: Дерево этого запуска
+        id: tree
+        if: ${{ github.event_name == 'pull_request' }}
+        continue-on-error: true
+        run: |
+          t=$(git rev-parse --verify 'HEAD^{tree}')
+          echo "$t" > "$RUNNER_TEMP/ci-tree"; echo "tree=$t" >> "$GITHUB_OUTPUT"
+      - name: Назвать дерево для CI main
+        if: ${{ steps.tree.outputs.tree != '' }}
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-tree-${{ steps.tree.outputs.tree }}
+          path: ${{ runner.temp }}/ci-tree
+          overwrite: true
+          retention-days: 3
       - name: Это дерево уже прошло полный CI своего PR?
         id: same
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}

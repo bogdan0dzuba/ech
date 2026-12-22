@@ -335,6 +335,13 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.equal(last(tag).children[0].textContent, 'Подтверждение сайта в Яндексе');
   assert.match(last(tag).children.find(c => c.tag === 'details').children[1].textContent, /Замените его/);
   assert.match(tag.elements.done.textContent, /Осталось поставить код/);
+  // строка на сайте есть, но пустая: «прежним кодом» ее не называем
+  const blank = setup('#secret', {replies: [code('ready', {counter:false, replace:true, empty:true, text:'<meta name="yandex-verification">', steps:given.steps})]});
+  await settle();
+  assert.match(last(blank).children.find(c => c.tag === 'details').children[1].textContent, /пустая строка yandex-verification/);
+  await button(last(blank), 'Скопировать задание с кодом').onclick();
+  assert.match(blank.copied[0], /Пустую строку yandex-verification заменить/);
+  assert.doesNotMatch(blank.copied[0], /Прежний код/);
   assert.equal(tag.elements.wpoff.hidden, true);
   assert.equal(site.elements.wpoff.hidden, false);
   // вставка есть, но не включается, или ее не видно: второй код не даем и «Готово» не пишем
@@ -437,6 +444,21 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     await settle();
     assert.match(channel.text(2), words);
   }
+  // домен подтвержден, а запись пропала: это не «Готово», просим исправить только ее
+  const broken = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:{status:'pending', host:'blog.example.org', checked:true,
+    fix:['Записи, которая ведет на наш сервер, нет. Добавьте ее.'], records:[{type:'A', name:'blog.example.org', short:'blog', value:'192.0.2.1'}]}}}]});
+  await settle();
+  assert.match(last(broken).children[1].textContent, /подтвержден, но статьи на нем не откроются\. Записи, которая/);
+  assert.match(broken.elements.done.textContent, /Осталось исправить запись домена:/);
+  await button(last(broken), 'Скопировать задание с записью').onclick();
+  assert.match(broken.copied[0], /^Исправить адрес blog\.example\.org[^]*Тип: A\n[^]*192\.0\.2\.1$/);
+  assert.ok(button(last(broken), 'Исправлено, проверить'));
+  // чинить нам или нет ответа: делать нечего, но и «Готово» не пишем
+  const ours = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:{status:'wait', host:'blog.example.org'}}}]});
+  await settle();
+  assert.match(last(ours).children[1].textContent, /Делать ничего не нужно/);
+  assert.ok(button(last(ours), 'Проверить еще раз'));
+  assert.match(ours.elements.done.textContent, /проверяем адрес для статей/);
   // доступ дан, но кто его дал, подтверждает сотрудник: это не «Готово», и после ответа страница обновляется сама
   const reviewed = {...both, site:{wordpress:null, code:null, dns:null, review:true}};
   const waits = setup('#secret', {replies: [reviewed, code('ready', given), code('done')]});

@@ -164,7 +164,8 @@ export function developerCase(probe: SiteProbe, me?: Me): DeveloperCase | null {
   const chosen = Boolean(site?.metrika_counter_id || site?.ga4_property_id);
   if (!chosen && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") return "no_counter";
   const yaOn = me ? yandex(me)?.status === "connected" : false;
-  if (site && yaOn && !site.metrika_counter_id && probe.counters.status === "found") return "contractor";
+  const running = probe.counters.ids.some((id) => !probe.counters.inactive?.includes(id)); // выключенная вставка о чужом аккаунте не говорит
+  if (site && yaOn && !site.metrika_counter_id && probe.counters.status === "found" && running) return "contractor";
   if (!site?.metrika_counter_id || !site.webmaster_host_id) return "analytics";
   // Платформа, которую человек уже указал, важнее пробы.
   const engine = site?.engine && site.engine !== "unknown" && site.engine !== "other" ? site.engine : engineFromProbe(probe);

@@ -15,9 +15,10 @@ export const GUIDE = {
   neverShare: "never-share",
 } as const;
 
-/** Ссылка на инструкцию. counter: номер счетчика, о котором речь (только цифры), подставляется в текст инструкции. */
-export const guideUrl = (id: string, opts: { counter?: string | null } = {}) =>
-  `/guides/${id}${opts.counter && /^[0-9]{1,16}$/.test(opts.counter) ? `?counter=${opts.counter}` : ""}`;
+/** Ссылка на инструкцию. counter: номер счетчика, о котором речь (только цифры), подставляется в текст инструкции. site: имя сайта,
+ * о котором этот номер: у другого сайта инструкция его не возьмет. */
+export const guideUrl = (id: string, opts: { counter?: string | null; site?: string } = {}) =>
+  `/guides/${id}${opts.counter && /^[0-9]{1,16}$/.test(opts.counter) ? `?counter=${opts.counter}${opts.site ? `&site=${encodeURIComponent(opts.site)}` : ""}` : ""}`;
 
 export const ENGINE_LABEL: Record<Engine, string> = {
   wordpress: "WordPress",

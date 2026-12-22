@@ -122,6 +122,7 @@ def _code(data) -> dict | None:
         code_needs = [n for n in data["needs"] if n["code"] == "install_code"]
         asked = [n.get("reason") for n in code_needs]
         other = any(n["code"] == "webmaster_other_code" for n in data["needs"])  # на главной прежний код, нужен новый
+        empty = any(n.get("empty_tag") for n in data["needs"])  # тег без кода: заменить его, а не ставить второй
         values, done = data["values"], data["steps"]
         no_tag = None in asked or other or any(n.get("tag") for n in code_needs)
         tag = values["verification_tag"] if no_tag and not done["webmaster"] else None
@@ -136,7 +137,8 @@ def _code(data) -> dict | None:
         extra = {"check": check, "counter_id": values["counter_id"]} if check else {}
         if tag or counter:
             return {**extra, "status": "ready", "text": "\n".join(v for v in (tag, counter) if v), "steps": list(steps),
-                    "counter": bool(counter), "replace": other}
+                    "counter": bool(counter), "replace": other or bool(tag and empty),
+                    **({"empty": True} if tag and empty else {})}
         if check:
             return {**extra, "status": "check"}
         if wait:
@@ -146,19 +148,38 @@ def _code(data) -> dict | None:
     return {"status": "done"} if data["steps"]["code"] else None
 
 
+# что мешает адресу подтвержденного блога и что с этим сделать. Кодов нет здесь: запись клиента верна, чинить нам
+DNS_FIX = {
+    "a_missing": "Записи, которая ведет на наш сервер, нет. Добавьте ее.",
+    "a_wrong": "Запись ведет не на наш сервер. Оставьте для этого имени одно значение, то, что ниже. Домен в "
+               "Cloudflare: выключите прокси, облако серое.",
+    "cname_present": "Для этого имени есть другая запись CNAME. Замените ее на ту, что ниже.",
+    "aaaa_present": "Для этого имени есть лишняя запись AAAA. Удалите ее.",
+    "caa_blocks": "Запись CAA домена запрещает нам выпустить сертификат. Разрешите в ней letsencrypt.org.",
+}
+DNS_RECORD = ("a_missing", "a_wrong", "cname_present")  # в этих случаях нужна и сама запись
+
+
 def _dns(db, client_id, data) -> dict | None:
     """Запись домена для блога, который сотрудник уже завел в кабинете."""
     row, site = blog.get(db, client_id), site_setup.site_of(db, client_id)
     if row is None or not row.enabled or site.blog_place == "path" or blog.issues(row, site):
         return None
-    if row.verified_at is not None:
-        return {"status": "done", "host": row.host, "name": invites.readable(row.host)}
-    found = blog.view(row, site)
-    kinds = ("cname",) if found["primary_records"] == "cname" else ("a", "txt")
+    names = {"host": row.host, "name": invites.readable(row.host)}
+    found, extra = blog.view(row, site), {}
+    if row.verified_at is None:
+        kinds = ["cname"] if found["primary_records"] == "cname" else ["a", "txt"]
+    else:  # владение подтверждено и второй раз не спрашивается, но без рабочего адреса блог не откроется
+        if row.dns_status == "ok":
+            return {"status": "done", **names}
+        problems = [p for p in DNS_FIX if p in (row.dns_problems or ())]
+        if not problems:
+            return {"status": "wait", **names}  # резолверы не ответили или чинить нам
+        extra = {"fix": [DNS_FIX[p] for p in problems]}
+        kinds = ["cname" if row.verify_method == "cname" else "a"] if set(problems) & set(DNS_RECORD) else []
     tail = "." + blog.site_domain(site.url)
     records = [found["records"][k] for k in kinds]
-    return {"status": "pending", "host": row.host, "name": invites.readable(row.host),
-            "checked": row.dns_checked_at is not None,
+    return {"status": "pending", **names, "checked": row.dns_checked_at is not None, **extra,
             "records": [{**r, "short": r["name"].removesuffix(tail)} for r in records]}
 
 
@@ -233,7 +254,7 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
                 site_setup.submit(cid, runner, deps)
         except site_setup.Refused as e:
             soon = e.code == "rate_limited"
-    if (state.get("dns") or {}).get("status") == "pending":
+    if (state.get("dns") or {}).get("status") in ("pending", "wait"):
         publish_connection.check_blog(db, cid, link["created_by"], resolver, blog.get(db, cid),
                                       site_setup.site_of(db, cid))
     db.expire_all()

@@ -1,6 +1,6 @@
 # Месячный отчет клиенту
 
-Issue #1315, карта B5.9, решения 1318 и NNNN. Код: `app/echo_api/monthly_report.py`, маршруты `monthly_report_routes.py`, экран `web/src/screens/MonthlyReport.tsx`. Числа считает ядро недельного отчета, правила чтения чисел: [WEEKLY-REPORT.md](WEEKLY-REPORT.md), раздел 3.
+Issue #1315, карта B5.9, решения 1318 и 1324. Код: `app/echo_api/monthly_report.py`, маршруты `monthly_report_routes.py`, экран `web/src/screens/MonthlyReport.tsx`. Числа считает ядро недельного отчета, правила чтения чисел: [WEEKLY-REPORT.md](WEEKLY-REPORT.md), раздел 3.
 
 ## Когда собирается
 

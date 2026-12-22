@@ -107,6 +107,9 @@ describe("Сейчас на сайте (решение 937)", () => {
     await screen.findByText("Визиты без роботов");
     expect(screen.queryByText("Google Analytics 4")).toBeNull();
     cleanup();
+    show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals(), g])) }, { system: "google" });
+    expect(await screen.findByText(/По выбранной системе свежих чисел нет/)).toBeTruthy();  // не пустая карточка с одним заголовком
+    cleanup();
     show({ getFreshNumbers: vi.fn().mockRejectedValue(new Error("x")) });
     expect(await screen.findByText("Не удалось загрузить свежие числа")).toBeTruthy();
   });

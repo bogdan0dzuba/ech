@@ -140,6 +140,14 @@ describe("Аналитика", () => {
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
   });
 
+  it("Google подключен, а сайт в Search Console не выбран: плитка остается с причиной", async () => {
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
+    const state = st({ google });
+    show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => ({ ...demoPeriods(state, s, p), ...(s === "google_search" ? { status: "no_data", reason: "gsc_not_selected", current: null, previous: null, changes: null, days: [], previous_days: [] } : {}) }) as MetricPeriods) } });
+    await waitFor(() => expect(tile("google_search")?.getAttribute("data-blocked")).toBe("true"));
+    expect(notes()).toMatch(/Не выбран сайт в Google/);
+  });
+
   it("«С начала работы»: средний месяц к срезу, без пунктира", async () => {
     show();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());

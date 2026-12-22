@@ -10,13 +10,20 @@ export function Hint({ children, label = "Как считаем" }: { children: 
   const ref = useRef<HTMLSpanElement>(null);
   const hovered = useRef(false);
   const pop = useRef<HTMLSpanElement>(null);
-  // узкий экран: подсказка у края сдвигается внутрь, а не уходит за него с прокруткой вбок
+  // подсказка по центру кнопки, но целиком на экране. Мерим ее у левого края: у правого телефон на миг расширил бы
+  // страницу, и она прокрутилась бы под пальцем
   useLayoutEffect(() => {
-    const el = pop.current;
-    if (!open || !el) return;
-    const { left, right } = el.getBoundingClientRect(), edge = document.documentElement.clientWidth - 8;
-    if (right > edge) el.style.marginLeft = `${Math.max(edge - right, 8 - left)}px`;
-    else if (left < 8) el.style.marginLeft = `${8 - left}px`;
+    const el = pop.current, host = ref.current;
+    if (!open || !el || !host) return;
+    el.style.display = "none";
+    const at = host.getBoundingClientRect();
+    const place = (x: number) => { el.style.marginLeft = `${x - at.left}px`; };
+    el.style.left = "0";
+    el.style.transform = "none";
+    place(8);
+    el.style.display = "";
+    const w = el.offsetWidth;
+    place(Math.max(8, Math.min(at.left + at.width / 2 - w / 2, document.documentElement.clientWidth - 8 - w)));
   }, [open]);
   useEffect(() => {
     if (!open) return;

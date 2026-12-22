@@ -55,7 +55,7 @@ export function FreshNow({ compact = false, system = "all", google = { gsc: true
     if (s.source === "goals") return system === "all";
     return system !== "google";
   });
-  if (!sources.length) return null;
+  if (!sources.length) return compact ? null : <p className="small muted">По выбранной системе свежих чисел нет, причина выше на странице.</p>;
   return (
     <div className="stack fresh-now" data-role="fresh-now">
       {sources.map((s) => (

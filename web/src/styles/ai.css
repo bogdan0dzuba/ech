@@ -19,10 +19,16 @@
   .ai-page .health-item { flex-wrap: wrap; }
   .ai-page .ai-was { flex-basis: 100%; }
   .ai-page .t th, .ai-page .t td { padding-left: 8px; padding-right: 8px; }
+  .ai-page .card.stack { padding-left: 14px; padding-right: 14px; }
   .ai-probes thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .ai-probes tr { display: block; padding: 12px 14px; }
   .ai-probes tr + tr { border-top: 1px solid var(--line); }
   .ai-page .ai-probes tbody td { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border: 0 !important; }
   .ai-page .ai-probes tbody td:first-child { display: block; padding-bottom: 6px; }
   .ai-probes td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: 13px; text-align: left; }
+}
+/* 320 px: последняя колонка таблиц не прячется за прокруткой */
+@media (max-width: 360px) {
+  .ai-page .t th, .ai-page .t td { padding-left: 5px; padding-right: 5px; }
+  .ai-page .t th { font-size: 11px; white-space: normal; }
 }

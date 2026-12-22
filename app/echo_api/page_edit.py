@@ -910,6 +910,8 @@ def approve_links(db: Session, *, client_id, user_id, items: list[tuple[str, str
     if not items or len(wanted) != len(items) or len(items) > MAX_OPEN:
         raise Refused("bad_list", 422)
     edits = [_own(db, client_id, edit_id) for edit_id in sorted(wanted)]
+    if len({edit.id for edit in edits}) != len(items):  # один id в двух написаниях
+        raise Refused("bad_list", 422)
     try:
         for edit in edits:
             if not edit.links or edit.kind != "edit":

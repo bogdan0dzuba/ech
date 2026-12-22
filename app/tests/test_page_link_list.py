@@ -1,4 +1,5 @@
 """Список внутренних ссылок с одним согласием (docs/PAGE-EDIT.md, раздел 3б): подбор без человека, согласие, очередь."""
+import threading
 from datetime import timedelta
 
 import pytest
@@ -10,7 +11,7 @@ from test_site_repo_publisher import SITE
 
 from echo_api import page_edit as pe
 from echo_api import page_trials, repo_access
-from echo_api.models import AuditLog, Membership, PageEdit, Site, now
+from echo_api.models import AuditLog, Membership, PageEdit, PageTrial, Site, now
 from echo_api.publishing import live_page
 
 
@@ -330,3 +331,80 @@ def test_cabinet_list_flow(cabinet, db):  # noqa: F811
     for path, sent in (("/links/auto", {"url": TARGET}), ("/links/approve", {"items": items})):
         assert web.post(base + path, json=sent, headers=H).status_code == 403
         assert web.post(base + path, json=sent).status_code == 403  # без Origin
+
+
+# ---------- по замечаниям приемки PR 1398 ----------
+def trial(e, control):
+    e.db.execute(text("delete from page_trial"))
+    e.db.add(PageTrial(client_id=e.cid, kind="links", status="running", started_by=e.uid, started_at=now(),
+                       apply_until=now() + timedelta(days=14),
+                       pages=[{"url": control, "arm": "control", "pair": 0, "read": None}]))
+    e.db.commit()
+
+
+def test_real_control_page_stops_the_list_as_target_and_source(st):
+    """Настоящая строка проверки, а не подмена is_control: контрольная страница как цель ссылки и как источник."""
+    edits = listed(st, 2)
+    for control in (edits[1].links[0]["url"].rstrip("/"), edits[0].url):
+        trial(st, control)
+        refused("trial_control", agree, st, edits)
+    assert states(st) == {"proposed": 2} and st.gh.writes() == []
+
+
+def test_parallel_passes_keep_three_places(st):
+    ids = [e.id for e in queue_of(st, 8)]
+    st.deps.built = False  # сайт не собрался: слитые ссылки места не отдают
+    st.deps.shown = dict(st.gh.branches["main"]["files"])
+    st.db.rollback()
+    start, errors = threading.Barrier(len(ids)), []
+
+    def one(edit_id):
+        start.wait(30)
+        try:
+            pe.advance(edit_id, st.deps)
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in ids]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    assert not errors and not any(t.is_alive() for t in threads)
+    assert len(st.gh.merges) <= pe.MAX_ACTIVE and states(st)["queued"] >= len(ids) - pe.MAX_ACTIVE
+
+
+def test_one_link_in_two_spellings_is_refused(st):
+    edit = listed(st, 1)[0]
+    with pytest.raises(pe.Refused) as got:
+        pe.approve_links(st.db, client_id=st.cid, user_id=st.uid, deps=st.deps, runner=st.runner,
+                         items=[(str(edit.id), edit.preview_sha), (edit.id.hex, edit.preview_sha)])
+    assert got.value.code == "bad_list" and states(st) == {"proposed": 1}
+
+
+def test_unfinished_edit_counts_after_a_day(st):
+    """Открытый запрос идет в суточный предел при любом возрасте согласия, законченный без слияния нет."""
+    edit = queue_of(st, 1)[0]
+    old = now() - timedelta(hours=30)
+    for status, count in (("open", 1), ("failed", 0)):
+        st.db.execute(update(PageEdit).where(PageEdit.id == edit.id).values(status=status, error=None, approved_at=old))
+        st.db.commit()
+        assert pe._used_today(st.db, edit.site_id) == count
+
+
+def test_link_removed_while_waiting_does_not_leave(st, monkeypatch):
+    """Ссылку сняли, пока проход ждал места: дальше он не идет и строку задачи не заводит."""
+    edit, tasks, count = queue_of(st, 1)[0], [], pe._used_today
+
+    def removed_meanwhile(db, site_id):
+        with st.deps.factory()() as other:
+            other.execute(update(PageEdit).values(status="rejected", error=None, next_at=None))
+            other.commit()
+        return count(db, site_id)
+
+    monkeypatch.setattr(pe, "_used_today", removed_meanwhile)
+    monkeypatch.setattr(pe, "_task", lambda *a: tasks.append(a))
+    edit_id = edit.id
+    st.db.rollback()
+    pe.advance(edit_id, st.deps)
+    assert states(st) == {"rejected": 1} and tasks == [] and st.gh.writes() == []

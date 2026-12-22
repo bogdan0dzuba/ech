@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { LOOKUP_PATHS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
+import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
 import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject, setTabView } from "./project";
@@ -18,6 +18,27 @@ describe("боевой клиент API", () => {
     expect(JSON.parse(f.mock.calls[1][1].body)).toEqual({ webmaster_access: "statistics" });
     await api.startConnect();
     expect(f.mock.calls[2][1].body).toBeUndefined();
+  });
+
+  it("/api/me не отвечает или обрывается на теле: отказ «timeout», а не вечная заставка; свои отказы прежние", async () => {
+    vi.useFakeTimers();
+    try {
+      const abort = (init: RequestInit) => new Promise<never>((_, no) => init.signal!.addEventListener("abort", () => no(new DOMException("x", "AbortError"))));
+      const silent = createHttpApi("https://api.test", ((_: string, init: RequestInit) => abort(init)) as unknown as typeof fetch);
+      const half = createHttpApi("https://api.test", (async (_: string, init: RequestInit) => ({ ok: true, status: 200, headers: new Headers(), json: () => abort(init) })) as unknown as typeof fetch);
+      for (const api of [silent, half]) {
+        const got = api.me().catch((e: unknown) => e);
+        await vi.advanceTimersByTimeAsync(ME_WAIT_MS);
+        const e = await got;
+        expect(e).toMatchObject({ code: "timeout", status: 0 });
+        expect(errorText(e)).toBe("Сервер не ответил вовремя. Проверьте интернет и повторите.");
+      }
+      const down = createHttpApi("https://api.test", (async () => { throw new TypeError("Failed to fetch"); }) as unknown as typeof fetch);
+      await expect(down.me()).rejects.toMatchObject({ code: "network" });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("шлет cookie (credentials: include) и не кладет секреты в заголовки", async () => {

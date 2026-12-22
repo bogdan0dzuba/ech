@@ -120,6 +120,27 @@ export const scenarios = {
     await page.getByText(/не дали доступ/).waitFor();
     await shot("4-login-error");
   },
+  // Файл кабинета завис (22.12.2026, белая страница): надпись видна сразу, через 10 секунд есть что нажать.
+  async bootStuck({ page, check, noOverflow, noYo, shot }) {
+    for (const [what, file] of [["код", /assets\/index-[^/]*\.js/], ["стили", /assets\/index-[^/]*\.css/]]) {
+      let stuck = true; // не unroute: он сам отпускает зависший запрос, и кабинет открывается до нажатия
+      await page.route(file, (route) => (stuck ? undefined : route.continue()));
+      await page.goto(`${process.env.BASE ?? "http://127.0.0.1:5174"}/connect`, { waitUntil: "commit" });
+      await page.getByText("Загружаем кабинет…").waitFor();
+      const link = page.getByRole("link", { name: "обновите страницу" });
+      check(!(await link.isVisible()), `${what}: ссылка не показана сразу`);
+      await page.evaluate(() => document.getAnimations().forEach((a) => a.finish())); // не ждем 10 секунд
+      check(await visible(link), `${what}: ссылка «обновите страницу» видна`);
+      await noOverflow(`${what} завис`);
+      await noYo(`${what} завис`);
+      if (what === "код") await shot("01", false);
+      stuck = false;
+      await link.click();
+      check(await visible(page.getByRole("heading").first()), `${what}: после обновления кабинет открылся`);
+      check(!(await page.getByText("Загружаем кабинет…").isVisible()), `${what}: надпись загрузки ушла`);
+      await page.unroute(file);
+    }
+  },
   async loginEmail({ page, check, go, noOverflow, noYo, shot }) {
     // Вход по почте: код в демо 123456; Яндекс не привязан, привязка в настройках
     await go("/?mock=fresh&mock_login=0");

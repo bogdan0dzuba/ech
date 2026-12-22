@@ -303,6 +303,9 @@ import { emitLeftUnsaved, emitProjectChanged, emitProjectLost, emitUnauthorized 
 import { ACCOUNT_HEADER, emitAccountChanged, expectedAccount } from "./account";
 import { CLIENT_HEADER, PROJECT_HEADER, SUPPORT_HEADER, activeProject, leftView, setActiveProject, tabView, type TabView } from "./project";
 
+/** Сколько ждать /api/me: пока его нет, кабинет не показывает ничего, кроме «Проверяем вход». */
+export const ME_WAIT_MS = 15_000;
+
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
 export function isYandexUrl(u: string): boolean {
   try {
@@ -3510,7 +3513,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     if (!LOOKUP_PATHS.has(path) && !LOOKUP_BY_ID.test(path) && !under(path, PROJECT_FREE_PATHS)) emitLeftUnsaved(screen.client);
   }
 
-  async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string } = {}): Promise<T | null> {
+  async function call<T>(method: string, path: string, body?: unknown, opts: { allow401?: boolean; project?: string; signal?: AbortSignal } = {}): Promise<T | null> {
     let res: Response;
     refuseLeft(method, path);
     const project = opts.project ?? activeProject();
@@ -3527,6 +3530,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
           ...accountHeader(path),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
+        ...(opts.signal ? { signal: opts.signal } : {}),
       });
     } catch {
       leftUnsaved(method, path);
@@ -3674,8 +3678,17 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return r.url;
     },
     me: async (project?: string) => {
-      const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true, project });
-      return raw ? normalizeMe(raw) : null;
+      // До этого ответа на экране ничего нет, поэтому ждем не бесконечно: зависший запрос дает сообщение и «Повторить»
+      const late = new AbortController();
+      const timer = setTimeout(() => late.abort(), ME_WAIT_MS);
+      try {
+        const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true, project, signal: late.signal });
+        return raw ? normalizeMe(raw) : null;
+      } catch (e) {
+        throw late.signal.aborted ? new ApiRequestError("timeout", 0) : e;
+      } finally {
+        clearTimeout(timer);
+      }
     },
     teamArticle: (id, articleId) => must<TeamArticleSummary & { text: string }>("GET",
       "/api/projects/team/" + encodeURIComponent(id) + "/articles/" + encodeURIComponent(articleId)),

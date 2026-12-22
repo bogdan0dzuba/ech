@@ -10,9 +10,24 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="theme-color" content="#2146e0" />
+    <style>
+      /* Видно, пока не пришел код кабинета: без него и без стилей страница была бы белой (docs/CABINET.md, раздел 4д).
+         Второй абзац проявляет сама разметка через 10 секунд, скрипт для этого не нужен. */
+      .boot { display: grid; gap: 8px; justify-items: center; align-content: center; min-height: 100vh; padding: 24px; box-sizing: border-box; text-align: center; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1f; opacity: 0; animation: boot-show 0s linear 0.4s forwards; }
+      .boot p { margin: 0; }
+      .boot a { color: #2146e0; }
+      .boot-late { visibility: hidden; animation: boot-late 0s linear 10s forwards; }
+      @keyframes boot-show { to { opacity: 1; } }
+      @keyframes boot-late { to { visibility: visible; } }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div class="boot">
+        <p role="status">Загружаем кабинет…</p>
+        <p class="boot-late">Загрузка идет дольше обычного. Проверьте интернет и <a href="">обновите страницу</a>.</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

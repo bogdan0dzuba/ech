@@ -326,7 +326,7 @@ export function RequireAuth() {
   if (state.status === "loading") {
     return (
       <div className="login">
-        <LoadingBlock rows={3} label="Проверяем вход" />
+        <LoadingBlock rows={3} label="Проверяем вход" visible />
       </div>
     );
   }

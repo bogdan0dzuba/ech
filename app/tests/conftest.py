@@ -21,7 +21,7 @@ GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_p
 @pytest.fixture
 def dated_tariffs(monkeypatch):
     """Клиент, у которого статьи уже выходили: срок тарифа идет с выбранной даты, а не с первой статьи (решение
-    __PR__, проверяет test_package_first_article)."""
+    1409, проверяет test_package_first_article)."""
     monkeypatch.setattr("echo_api.service_package.site_published", lambda *a: True)
 
 

@@ -543,6 +543,7 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
         raise PackageError("bad_price")  # у пробного и бесплатного цены нет: это не скидка до нуля
     term, last = _term(started_on, plan.term_months, months, ends_on, keep_end=kind == "trial")
     text_note = _note(note)
+    waits = kind == "paid" and ends_on is None and not site_published(db, client_id)
     carried = 0
     old, _ = lock_package(db, client_id)
     if old is not None:
@@ -563,12 +564,15 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
                 carried = min(carried, old.opening_balance)
             if carried > MAX_OPENING:  # молча обрезать оплаченное нельзя: админ решает сам (без переноса или иначе)
                 raise PackageError("carry_too_large")
+        if waits and old.awaits_first_article and started_on <= at:
+            # срок не начинался, договор тот же: оплаты, внесенные с назначения прежнего тарифа, остаются за клиентом
+            started_on = min(started_on, old.start_day)
         old.closed_at, old.closed_reason = now(), "replaced"
         db.flush()  # частичный уникальный индекс: старый закрыт до вставки нового
     pkg = ServicePackage(client_id=client_id, plan_id=plan.id, plan_title=plan.title,
                          articles_per_month=plan.articles_per_month, term_months=term,
                          started_on=started_on, opening_balance=carried,
-                         awaits_first_article=kind == "paid" and ends_on is None and not site_published(db, client_id),
+                         awaits_first_article=waits,
                          kind=kind, price_minor=cost, ends_on=last,
                          note=text_note, created_by=actor.id if actor else None)
     db.add(pkg)

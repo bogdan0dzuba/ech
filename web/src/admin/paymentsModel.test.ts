@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiRequestError, type ClientPayment, type FinCommerce, type PaymentState } from "../api/types";
-import { commerceSummaryText, financeText, fmtDay, fmtMoney, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./paymentsModel";
+import { nextPeriodFrom, commerceSummaryText, financeText, fmtDay, fmtMoney, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./paymentsModel";
 
 const st = (over: Partial<PaymentState>): PaymentState => ({ state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null, ...over });
 
@@ -79,6 +79,16 @@ describe("тариф ждет первой статьи", () => {
   it("вместо условных дат пишет, что срок начнется с первой статьи", () => {
     expect(financeText(waiting).label).toBe("Оплачен, срок начнется с первой статьи");
     expect(stateText(paid, waiting).label).toBe("Оплачен, срок начнется с первой статьи");
+  });
+  it("вторую оплату ставит после первой, а истекшую и аннулированную не считает", () => {
+    const p = (period_to: string, voided_at: string | null = null) => ({ period_to, voided_at }) as ClientPayment;
+    const from = (payments: ClientPayment[], commerce: FinCommerce | null = waiting) => nextPeriodFrom({ today: "2026-12-23", commerce, payments });
+    expect(from([p("2027-02-28"), p("2027-01-10")])).toBe("2027-03-01");
+    expect(from([p("2026-12-23")])).toBe("2026-12-24");
+    expect(from([p("2026-12-22"), p("2027-01-10", "2026-12-12T00:00:00Z")])).toBe("2026-12-23");
+    expect(from([])).toBe("2026-12-23");
+    expect(from([p("2027-02-28")], { ...waiting, awaits_first_article: false, next_payment_on: "2027-01-05" })).toBe("2027-01-05");
+    expect(from([p("2027-02-28")], null)).toBe("2026-12-23");
   });
   it("без оплаты и после начала срока показывает прежнее", () => {
     expect(financeText({ ...waiting, finance_status: "awaiting_payment" }).label).toBe("Ожидается оплата");

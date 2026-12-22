@@ -9,7 +9,7 @@ import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
 import { BusinessFigures } from "./BusinessFinance";
-import { financeText, fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./paymentsModel";
+import { financeText, fmtDay, fmtMoney, LINK_LABEL, nextPeriodFrom, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./paymentsModel";
 
 // «Оплаты клиентов» (Issue #93, docs/ADMIN.md 4а): раздел «ДДС и финансы». Оплаты вносятся вручную, платежей и
 // списаний здесь нет. Оплата описывает период и в ДДС не входит: деньги считаются только по операциям выписок.
@@ -402,7 +402,7 @@ function Card() {
         <PaymentForm card={c} initial={form} onDone={reload} onCancel={() => setForm(null)} />
       ) : (
         <span className="row">
-          <button className="btn primary" onClick={() => setForm(emptyForm(c.today, c.commerce?.next_payment_on ?? c.today))}>Внести оплату</button>
+          <button className="btn primary" onClick={() => setForm(emptyForm(c.today, nextPeriodFrom(c)))}>Внести оплату</button>
         </span>
       )}
       {c.candidates.length > 0 && (
@@ -412,7 +412,7 @@ function Card() {
           {c.candidates.map((t) => (
             <span key={t.id} className="row">
               {fmtDay(t.occurred_on)}, {fmtMoney(t.amount_minor, t.currency)}
-              <button className="btn sm" onClick={() => setForm({ ...emptyForm(c.today, c.commerce?.next_payment_on ?? c.today), amount: `${Math.floor(t.amount_minor / 100)},${String(t.amount_minor % 100).padStart(2, "0")}`, currency: t.currency, paid_on: t.occurred_on, tx: t })}>
+              <button className="btn sm" onClick={() => setForm({ ...emptyForm(c.today, nextPeriodFrom(c)), amount: `${Math.floor(t.amount_minor / 100)},${String(t.amount_minor % 100).padStart(2, "0")}`, currency: t.currency, paid_on: t.occurred_on, tx: t })}>
                 Создать запись оплаты
               </button>
             </span>

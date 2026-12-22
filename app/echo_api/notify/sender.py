@@ -443,7 +443,7 @@ def main() -> int:
     from echo_api.database import session_factory
 
     # срок тарифа начинается с первой статьи на сайте: до отчетов, чтобы они видели настоящий срок
-    started = Counter()
+    started: Counter[str] = Counter()
     try:
         from echo_api import work_access
 

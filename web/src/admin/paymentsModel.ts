@@ -1,6 +1,6 @@
 // Логика экрана «Оплаты клиентов» (Issue #93): разбор суммы в копейки без дробных чисел, форматы, тексты.
 // Без React и сети. Решает всегда сервер: здесь только удобство и честные подписи («нет данных», а не ноль).
-import { ApiRequestError, type ClientPayment, type ClientStatus, type FinCommerce, type FinCommerceSummary, type PaymentState } from "../api/types";
+import { ApiRequestError, type ClientPayment, type ClientStatus, type FinCommerce, type FinClientCard, type FinCommerceSummary, type PaymentState } from "../api/types";
 import { aiKeyErrorText } from "./aiKeysModel";
 
 export const STATUS_LABEL: Record<ClientStatus, string> = {
@@ -51,6 +51,15 @@ export function plusMonthsMinusDay(from: string, months: number): string | null 
   const last = new Date(Date.UTC(ty, tm + 1, 0)).getUTCDate();
   const d = new Date(Date.UTC(ty, tm, Math.min(day, last)) - 86_400_000);
   return d.toISOString().slice(0, 10);
+}
+
+/** Первый день новой оплаты. Пока тариф ждет первой статьи, сервер следующий платеж не называет: берем день после
+ * последнего внесенного периода, иначе вторая оплата легла бы поверх первой. */
+export function nextPeriodFrom(c: Pick<FinClientCard, "today" | "commerce" | "payments">): string {
+  if (c.commerce?.next_payment_on) return c.commerce.next_payment_on;
+  if (!c.commerce?.awaits_first_article) return c.today;
+  const last = c.payments.filter((p) => !p.voided_at).map((p) => p.period_to).sort().pop();
+  return last && last >= c.today ? new Date(Date.parse(last) + 86_400_000).toISOString().slice(0, 10) : c.today;
 }
 
 /** Действующие оплаты, чей период пересекается с введенным: показать до отправки и спросить подтверждение. */

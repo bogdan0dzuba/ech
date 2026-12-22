@@ -90,21 +90,31 @@ def state_of(periods, on: date) -> dict:
 
 def counted_from(start: date, periods, since: date) -> list[tuple[date, date]]:
     """Оплаченные периоды, отсчитанные от дня start вместо первого оплаченного дня: целые месяцы остаются целыми
-    месяцами, остаток днями, разрывы сохраняются. Закончившиеся до дня since (дата, записанная в тарифе) относятся к
-    прежнему договору и не двигаются, как и в commerce.covered_until."""
-    current = [p[0] for p in periods if p[1] >= since]
-    if not current:
-        return list(periods)
-    first = min(current)
+    месяцами, остаток днями. Промежутки между оплатами убираются: до первой статьи дни не шли, пропустить их клиент не
+    мог. Пересечения остаются (две части оплаты одного месяца не дают двух месяцев). Закончившиеся до дня since
+    (дата, записанная в тарифе) относятся к прежнему договору и не двигаются, как и в commerce.covered_until."""
+    spans = []  # непрерывные отрезки текущего договора: первый и последний день, новый первый день
+    for first, last in merged([p for p in periods if p[1] >= since]):
+        spans.append((first, last, start))
+        start = _shifted(first, last, first, start)[1] + ONE_DAY
 
+    def move(a: date, b: date) -> tuple[date, date]:
+        first, to = next((f, t) for f, last, t in spans if f <= a <= last)
+        return _shifted(a, b, first, to)
+
+    return [move(a, b) if b >= since else (a, b) for a, b in periods]
+
+
+def _shifted(a: date, b: date, first: date, to: date) -> tuple[date, date]:
+    """Период a-b, если отсчет вести от дня to вместо first."""
     def shift(day: date) -> date:
         n = 0
         while add_months(first, n + 1) <= day:
             n += 1
-        return min(add_months(start, n) + (day - add_months(first, n)), add_months(start, n + 1))
+        return min(add_months(to, n) + (day - add_months(first, n)), add_months(to, n + 1))
 
     # в коротком месяце последние дни сливаются: период не короче одного дня
-    return [(shift(a), max(shift(a), shift(b + ONE_DAY) - ONE_DAY)) if b >= since else (a, b) for a, b in periods]
+    return shift(a), max(shift(a), shift(b + ONE_DAY) - ONE_DAY)
 
 
 def waiting_packages(db: Session, client_ids=None) -> list[ServicePackage]:

@@ -89,7 +89,8 @@ def covers_service(db: Session, pkg, through, on, *, lock=False) -> bool:
         ClientPayment.client_id == pkg.client_id, ClientPayment.voided_at.is_(None),
         ClientPayment.paid_on <= on)
     # Аннулирование платежа ждет окончания выдачи приглашения или первого входа.
-    periods = db.execute(query.with_for_update(read=True) if lock else query).all()
+    rows = db.execute(query.with_for_update(read=True) if lock else query)
+    periods = [(start, end) for start, end in rows]
     if pkg.awaits_first_article:  # срок начнет первая статья, до нее оплаченные дни не идут
         periods = counted_from(pkg.started_on, periods, pkg.start_day)
     until = covered_until(pkg, periods)

@@ -167,6 +167,62 @@ def test_replacing_before_the_first_article_does_not_double_the_volume(petr, db,
     assert (carried, pkg.opening_balance, pkg.awaits_first_article, old.closed_reason) == (0, 0, True, "replaced")
 
 
+@pytest.mark.parametrize("replacements", [1, 2])
+def test_replacing_before_the_first_article_keeps_an_elapsed_payment(boss, petr, db, clock, replacements):  # noqa: F811
+    client = uuid.UUID(cid(petr))
+    assign(db, client, months=1)
+    assert add(boss, str(client), amount_minor=100000, period_from="2026-12-11",
+               period_to="2027-01-10").status_code == 200
+    day = date(2027, 1, 20)  # оплаченный по календарю месяц прошел, статей нет
+    for _ in range(replacements):
+        clock(day)
+        pkg, _ = assign(db, client, day, months=1)
+        assert (pkg.started_on, pkg.start_day) == (day, ASSIGNED)
+        assert work_access._result(db, client, day, delivery=False) is None
+        assert money(db, client, day)["finance_status"] == "paid"
+        day += timedelta(days=30)
+    publish(db, client, msk(day))
+    clock(day)
+    assert work_access.start_waiting(db) == Counter(started=1)
+    db.expire_all()
+    paid = db.scalar(select(ClientPayment))
+    assert (pkg.started_on, paid.period_from) == (day, day) and paid.period_to == sp.last_day(pkg)
+
+
+@pytest.mark.parametrize("second_before_article", [True, False])
+def test_second_payment_before_the_start_leaves_no_gap(boss, petr, db, clock, second_before_article):  # noqa: F811
+    client = uuid.UUID(cid(petr))
+    assign(db, client, months=2)
+
+    def pay_month(start, end):
+        assert add(boss, str(client), amount_minor=100000, period_from=start, period_to=end).status_code == 200
+
+    out = date(2027, 2, 1)
+    pay_month("2026-12-11", "2027-01-10")
+    clock(date(2027, 1, 20))
+    if second_before_article:
+        pay_month("2027-01-20", "2027-02-19")
+    clock(out)
+    publish(db, client, msk(out))
+    if not second_before_article:  # статья вышла, проход echo-notify еще не был
+        pay_month("2027-02-01", "2027-02-28")
+    assert work_access.start_waiting(db) == Counter(started=1)
+    db.expire_all()
+    rows = db.scalars(select(ClientPayment).order_by(ClientPayment.period_from)).all()
+    assert [(r.period_from, r.period_to) for r in rows] == [
+        (out, date(2027, 2, 28)), (date(2027, 3, 1), date(2027, 3, 31))]
+    for day in (out, date(2027, 3, 1), date(2027, 3, 31)):
+        assert work_access._result(db, client, day, delivery=False) is None
+
+
+def test_replacing_with_an_agreed_later_start_keeps_that_day(petr, db, clock):  # noqa: F811
+    client = db.scalar(select(Client.id))
+    assign(db, client)
+    later = date(2027, 1, 11)
+    pkg, _ = assign(db, client, later)
+    assert pkg.awaits_first_article and pkg.start_day == later
+
+
 def test_agreed_later_start_is_kept(petr, db, clock):  # noqa: F811
     client = db.scalar(select(Client.id))
     later = date(2027, 1, 11)
@@ -281,11 +337,16 @@ def test_closed_before_the_first_article_never_started(petr, db, clock):  # noqa
 @pytest.mark.parametrize("start, periods, want", [
     (date(2027, 3, 1), [(date(2027, 2, 1), date(2027, 4, 30))], [(date(2027, 3, 1), date(2027, 5, 31))]),
     (date(2027, 2, 1), [(date(2027, 3, 1), date(2027, 5, 31))], [(date(2027, 2, 1), date(2027, 4, 30))]),
-    # две оплаты подряд остаются подряд, разрыв остается разрывом
+    # две оплаты подряд остаются подряд, промежуток до первой статьи не разрыв, порядок ввода не важен
     (date(2027, 3, 1), [(date(2027, 1, 10), date(2027, 2, 9)), (date(2027, 2, 10), date(2027, 3, 9))],
      [(date(2027, 3, 1), date(2027, 3, 31)), (date(2027, 4, 1), date(2027, 4, 30))]),
     (date(2027, 3, 1), [(date(2027, 1, 10), date(2027, 1, 14)), (date(2027, 1, 20), date(2027, 1, 24))],
-     [(date(2027, 3, 1), date(2027, 3, 5)), (date(2027, 3, 11), date(2027, 3, 15))]),
+     [(date(2027, 3, 1), date(2027, 3, 5)), (date(2027, 3, 6), date(2027, 3, 10))]),
+    (date(2027, 2, 1), [(date(2027, 1, 20), date(2027, 2, 19)), (date(2026, 12, 11), date(2027, 1, 10))],
+     [(date(2027, 3, 1), date(2027, 3, 31)), (date(2027, 2, 1), date(2027, 2, 28))]),
+    # две части оплаты одного месяца остаются одним месяцем
+    (date(2027, 3, 1), [(date(2027, 1, 10), date(2027, 2, 9)), (date(2027, 1, 10), date(2027, 2, 9))],
+     [(date(2027, 3, 1), date(2027, 3, 31)), (date(2027, 3, 1), date(2027, 3, 31))]),
     # в феврале последние дни января сливаются: период остается не короче дня
     (date(2027, 2, 1), [(date(2027, 1, 1), date(2027, 1, 30)), (date(2027, 1, 31), date(2027, 1, 31))],
      [(date(2027, 2, 1), date(2027, 2, 28)), (date(2027, 3, 1), date(2027, 3, 1))]),

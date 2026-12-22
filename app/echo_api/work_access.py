@@ -43,7 +43,7 @@ def start_term(db: Session, pkg: ServicePackage) -> bool:
         Publication.client_id == pkg.client_id, Publication.channel == "site"))
     if first is None:
         return False
-    day, since = sp.local_day(first), pkg.start_day
+    day, since = first.astimezone(sp.MSK).date(), pkg.start_day
     pkg.awaits_first_article, pkg.started_on = False, day
     db.flush()
     moved = start_payments(db, pkg.client_id, day, since)
@@ -56,7 +56,7 @@ def start_term(db: Session, pkg: ServicePackage) -> bool:
 def start_waiting(db: Session) -> Counter:
     """Проход echo-notify: начать сроки, у которых вышла первая статья. День берется из публикации, поэтому задержка
     прохода срок не меняет. Каждый клиент отдельной транзакцией, сбой одного остальных не останавливает."""
-    counts = Counter()
+    counts: Counter[str] = Counter()
     for client_id in db.scalars(select(ServicePackage.client_id).where(
             ServicePackage.closed_at.is_(None), ServicePackage.awaits_first_article.is_(True))).all():
         try:

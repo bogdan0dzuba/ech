@@ -685,6 +685,57 @@ def test_digest_names_a_plan_approved_by_the_system_once(auto, db):
     assert lines(cid, -30, 30) == []  # план уже не действует
 
 
+def around(db, cid):
+    """Окно сводки, в которое попали все согласования системой."""
+    logs = approvals(db, cid)
+    return (logs[0].created_at + timedelta(minutes=59), logs[-1].created_at + timedelta(minutes=61))
+
+
+def test_digest_tells_only_the_owner_of_the_plan(auto, db):
+    """У соседа свой действующий план той же версии, но согласовал его не сервер: чужая запись журнала не считается."""
+    cid, row = auto
+    other = make_client(db, slug="second-shop", site="https://second-shop.ru", baseline=False)
+    site = svc.site_of(db, other)
+    db.add(Strategy(client_id=other, site_id=site.id, site_url=site.url, version=row.version, veto_sha=row.veto_sha,
+                    inputs=[], result={**row.result, "brief_sha": svc.cloud_brief_sha(db, other)},
+                    plan_sha=row.plan_sha, approved_sha=row.plan_sha, approved_at=row.approved_at))
+    db.commit()
+    assert svc.approved_plan(db, other)["status"] == "ok"
+    assert len(digest.collect(db, cid, ["awaiting"], *around(db, cid))) == 1
+    assert digest.collect(db, other, ["awaiting"], *around(db, cid)) == []
+
+
+def test_digest_names_the_latest_plan_of_the_window(auto, db):
+    cid, row = auto
+    write(db, cid, planned(row))
+    assert tick(db) == 1
+    assert len(approvals(db, cid)) == 2
+    topics = len(svc.approved_plan(db, cid)["topics"])
+    [line] = digest.collect(db, cid, ["awaiting"], *around(db, cid))
+    assert line.startswith("Готов план статей на месяц, %d тем" % topics)
+
+
+def test_digest_after_the_client_took_over_the_approval(auto, db):
+    """Первый план согласовала система, второй ждет клиента: одна строка о том, что ждет. Согласовал сам: ни одной."""
+    cid, row = auto
+    window = around(db, cid)
+    svc.set_approval_mode(db, cid, None, False)
+    db.commit()
+    write(db, cid, planned(row))
+    assert tick(db) == 1
+    [line] = digest.collect(db, cid, ["awaiting"], *window)
+    assert line.startswith("Ждет согласования план")
+    approve_last(db, cid)
+    assert digest.collect(db, cid, ["awaiting"], *window) == []
+
+
+def test_digest_is_silent_when_the_service_is_stopped(auto, db):
+    cid, _ = auto
+    db.get(Client, cid).status = "suspended"
+    db.commit()
+    assert digest.collect(db, cid, ["awaiting"], *around(db, cid)) == []
+
+
 def test_digest_does_not_call_a_plan_ready_when_the_client_approved_it(cycle, db):
     cid, _ = cycle
     window = (datetime.now(UTC) - timedelta(days=1), datetime.now(UTC) + timedelta(hours=2))

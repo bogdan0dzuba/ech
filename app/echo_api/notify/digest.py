@@ -106,8 +106,8 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
     if "awaiting" in kinds:
         if strategy_service.awaits_approval(db, client_id):
             lines.append("Ждет согласования план статей на месяц: кабинет Echo AI, «Статьи», «План месяца»")
-        topics = strategy_service.system_plan(db, client_id, window_from - PUBLISHED_LAG, window_to - PUBLISHED_LAG)
-        if topics:
+        elif topics := strategy_service.system_plan(db, client_id, window_from - PUBLISHED_LAG,
+                                                    window_to - PUBLISHED_LAG):
             lines.append("Готов план статей на месяц, %d %s. Лишние можно убрать: кабинет Echo AI, «Статьи», "
                          "«План месяца»" % (topics, _plural(topics, "тема", "темы", "тем")))
         published = select(Publication.article_id).where(Publication.client_id == client_id,

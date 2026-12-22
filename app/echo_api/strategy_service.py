@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
-from echo_api import pii, site_health, site_index, site_plan_service, webmaster_queries, work_access
+from echo_api import pii, service_hold, site_health, site_index, site_plan_service, webmaster_queries, work_access
 from echo_api import site_index_service as sis
 from echo_api import strategy as st
 from echo_api import strategy_plan as plan_mod
@@ -919,11 +919,12 @@ def awaits_approval(db: Session, client_id) -> bool:
 
 def system_plan(db: Session, client_id, since: datetime, until: datetime) -> int:
     """Сколько тем в действующем плане, если его согласовала система в промежутке (since, until]. Иначе 0: согласовал
-    клиент, план прежний, или он уже не действует (сменились сайт, бриф, все темы отклонены)."""
+    клиент, план прежний, обслуживание остановлено, или план уже не действует (сменились сайт, бриф, все темы
+    отклонены)."""
     row_id = db.scalar(select(AuditLog.object_id).where(
         AuditLog.client_id == client_id, AuditLog.action == APPROVED_BY_SYSTEM, AuditLog.created_at > since,
         AuditLog.created_at <= until).order_by(AuditLog.id.desc()).limit(1))
-    if row_id is None:
+    if row_id is None or service_hold.service_hold(db, client_id) is not None:
         return 0
     plan = approved_plan(db, client_id)
     row = db.get(Strategy, uuid.UUID(row_id))

@@ -33,7 +33,7 @@ function Ready() {
   return state.status === "ready" ? <RepoAccess /> : null;
 }
 async function show(over: Record<string, unknown> = {}, entry = "/connect?step=access", me: Me = owner) {
-  const api = { me: vi.fn().mockResolvedValue(me), getRepoAccess: vi.fn().mockResolvedValue(none), detectRepoFormat: vi.fn().mockResolvedValue(none), ...over };
+  const api = { me: vi.fn().mockResolvedValue(me), getRepoAccess: vi.fn().mockResolvedValue(none), getPageEdit: vi.fn().mockRejectedValue(new Error("нет")), detectRepoFormat: vi.fn().mockResolvedValue(none), ...over };
   const view = render(
     <ApiProvider api={api as unknown as Api}>
       <SessionProvider>

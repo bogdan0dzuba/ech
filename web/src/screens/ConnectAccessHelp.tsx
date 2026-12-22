@@ -27,7 +27,8 @@ function siteOf(probe: SiteProbe, me?: Me) {
 
 function brokenText(service: "Яндексу" | "Google", c: Connection, viewer: Viewer): string {
   // Доступ по ссылке клиента заново дает он же: те же слова, что на «Подключениях».
-  if (c.delegated) return accessLostText(service, true);
+  // Отключенное в кабинете прежняя ссылка не возвращает.
+  if (c.delegated) return c.status === "revoked" ? `Доступ к ${service} по ссылке клиента отключен. Прежняя ссылка его не вернет, отправьте клиенту новую.` : accessLostText(service, true);
   const what = c.status === "revoked" ? `Доступ к ${service} отозван.` : `Доступ к ${service} перестал работать.`;
   return viewer === "team"
     ? `${what} Запросите у клиента доступы ссылкой еще раз (экран «Подключения», кнопка «Запросить доступы»). Если подключали свой аккаунт, подключите его заново там же.`

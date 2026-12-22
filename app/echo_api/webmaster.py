@@ -162,6 +162,29 @@ def store(db: Session, site: Site, url: str, expected_host: str | None, host_id:
     return done.rowcount == 1
 
 
+def note_unverified(db: Session, site: Site, items: list, before: tuple) -> None:
+    """Свежий список сайтов Яндекса говорит, что права на выбранный сайт не подтверждены, а у нас записано «подтвержден»
+    или ничего: записываем «не подтвержден», и все экраны, которые читают права, говорят то же, что список (#1206).
+    Сайта в списке нет: ничего не утверждаем, список бывает обрезан. Идущую или отказавшую проверку не трогаем.
+    before: (адрес, сайт Вебмастера, состояние, время проверки) до запроса к Яндексу. Сменилось: список старше."""
+    url, host_id, state, checked = before
+    if state not in (None, "VERIFIED") or not host_matches(site):
+        return
+    if not any(h["id"] == host_id and not h["verified"] for h in items):
+        return
+    db.execute(update(Site).where(
+        Site.id == site.id, Site.url == url, Site.webmaster_host_id == host_id,
+        Site.wm_state.is_not_distinct_from(state), Site.wm_checked_at.is_not_distinct_from(checked),
+    ).values(wm_state="NONE", wm_fail_reason=None, wm_checked_at=func.now()))
+    db.commit()
+    db.refresh(site)
+
+
+def snapshot(site: Site | None) -> tuple | None:
+    """То, что `note_unverified` сверяет после ответа Яндекса."""
+    return None if site is None else (site.url, site.webmaster_host_id, site.wm_state, site.wm_checked_at)
+
+
 def reset(site: Site):
     """Сайт или выбранный сайт Вебмастера сменился: прежнее состояние подтверждения к новому не относится."""
     site.wm_state = site.wm_method = site.wm_uin = site.wm_fail_reason = site.wm_checked_at = None

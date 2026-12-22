@@ -207,7 +207,7 @@ export default function ArticleView() {
       {notice && <Banner kind="warn">{notice}</Banner>}
       {!saved && a.publish_target && publishBlocked(release, a.publish_target) && (
         <Banner kind="warn">
-          <p>{withContact(publishBlockText(a.publish_target))}</p>
+          <p>{withContact(publishBlockText(a.publish_target, me.site?.url))}</p>
           <p>
             {a.publish_target.kind === "tilda" && a.publish_target.reason === "needs_attention" ? (
               withContact("Доступ к репозиторию и блог на Тильде одновременно: напишите нам, мы отключим лишнее.")

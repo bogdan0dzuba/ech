@@ -107,7 +107,8 @@ SCREEN_SENSITIVE = frozenset({
     "pagesoutcome",
     # Правка вышедших страниц: разрешение и согласие на запись в репозиторий сайта (Issue #1359);
     # "pagelink": выбор места и предложение внутренней ссылки; "pagelinkbatch": подбор и одно согласие на список.
-    "pageedit", "pagelink", "pagelinkbatch",
+    # "pageeditconsent": само разрешение владельца.
+    "pageedit", "pagelink", "pagelinkbatch", "pageeditconsent",
     # отказ от анонса статьи до отправки (решение 1288)
     "announcements",
     # сообщество ВКонтакте клиента: ключ сообщества, согласие на публикации и отключение (решение 1286)

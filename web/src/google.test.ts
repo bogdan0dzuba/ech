@@ -61,6 +61,10 @@ describe("неполное согласие", () => {
 describe("плашка «нужно действие» для Google", () => {
   it("только при action_required, причина простыми словами", () => {
     expect(googleReconnectNotice(withG({ status: "connected" }))).toBeNull();
+    // доступ давал клиент, а Google на сервере выключен: звать клиента некуда
+    const off = googleReconnectNotice({ ...withG({ status: "action_required", delegated: true }), google_available: false });
+    expect(off?.text).toMatch(/временно выключено/);
+    expect(off?.text).not.toMatch(/клиента войти/);
     expect(googleReconnectNotice(withG({ status: "revoked" }))).toBeNull();
     expect(googleReconnectNotice(base)).toBeNull();
     expect(googleReconnectNotice(withG({ status: "action_required", reason: "refresh_rejected" }))?.text).toContain("отозвали в аккаунте Google");

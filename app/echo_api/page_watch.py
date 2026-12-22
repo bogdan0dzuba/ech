@@ -751,7 +751,7 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
     db.commit()
 
 
-def decide(db: Session, client_id, url: str, kind: str, status: str | None, user_id) -> None:
+def decide(db: Session, client_id, url: str, kind: str, status: str | None, user_id, role: str = "client") -> None:
     """Решение по странице. status None: вернуть в очередь. Новое решение только о том, что сейчас в очереди."""
     if kind not in KINDS or (status is not None and status not in STATUSES) or "\x00" in url:
         raise WatchError("bad_request")
@@ -775,7 +775,7 @@ def decide(db: Session, client_id, url: str, kind: str, status: str | None, user
         db.execute(insert(PageTask).values(
             client_id=client_id, url=url, kind=kind, status=status, target_url=found["target_url"], base_visits=base,
             base_to=visits["to"], decided_by=user_id, decided_at=now()).on_conflict_do_nothing())
-    _journal(db, client_id, user_id, "client", "page_watch.task", {"kind": kind, "status": status or "open"})
+    _journal(db, client_id, user_id, role, "page_watch.task", {"kind": kind, "status": status or "open"})
     db.commit()
 
 

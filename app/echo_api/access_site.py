@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access_invites as invites
 from echo_api import auth_service as svc
-from echo_api import blog, crypto, publish_connection, service_hold, site_setup
+from echo_api import blog, blog_sweep, crypto, publish_connection, service_hold, site_setup
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
@@ -97,7 +97,8 @@ def _wordpress(db, client_id, data) -> dict | None:
     status = "connected" if row is not None and row.status == "active" else "pending"
     if status == "connected":  # доступ для статей есть, а плагин со счетчиком еще ждет администратора сайта
         status = next((n["code"] for n in data["needs"] if n["code"] in PLUGIN_NEEDS), status)
-    return {"status": status, "upload_url": base + "/wp-admin/plugin-install.php?tab=upload",
+    again = row is not None and row.status == "needs_action"  # доступ был: плагин, скорее всего, на месте
+    return {"status": status, "again": again, "upload_url": base + "/wp-admin/plugin-install.php?tab=upload",
             "settings_url": base + wa.PLUGIN_FILE + "?page=echo-ai-connect"}
 
 
@@ -164,20 +165,21 @@ def _dns(db, client_id, data) -> dict | None:
     row, site = blog.get(db, client_id), site_setup.site_of(db, client_id)
     if row is None or not row.enabled or site.blog_place == "path" or blog.issues(row, site):
         return None
+    names = {"host": row.host, "name": invites.readable(row.host)}
     found, extra = blog.view(row, site), {}
     if row.verified_at is None:
         kinds = ["cname"] if found["primary_records"] == "cname" else ["a", "txt"]
     else:  # владение подтверждено и второй раз не спрашивается, но без рабочего адреса блог не откроется
         if row.dns_status == "ok":
-            return {"status": "done", "host": row.host}
+            return {"status": "done", **names}
         problems = [p for p in DNS_FIX if p in (row.dns_problems or ())]
         if not problems:
-            return {"status": "wait", "host": row.host}  # резолверы не ответили или чинить нам
+            return {"status": "wait", **names}  # резолверы не ответили или чинить нам
         extra = {"fix": [DNS_FIX[p] for p in problems]}
         kinds = ["cname" if row.verify_method == "cname" else "a"] if set(problems) & set(DNS_RECORD) else []
     tail = "." + blog.site_domain(site.url)
     records = [found["records"][k] for k in kinds]
-    return {"status": "pending", "host": row.host, "checked": row.dns_checked_at is not None, **extra,
+    return {"status": "pending", **names, "checked": row.dns_checked_at is not None, **extra,
             "records": [{**r, "short": r["name"].removesuffix(tail)} for r in records]}
 
 
@@ -241,7 +243,7 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
     """Человек вставил код или добавил запись: проверить сейчас. Частота та же, что у кнопок кабинета; слишком часто:
     просто отдаем текущее состояние."""
     link, refusal = _open(db, body.token)
-    if refusal is not None:
+    if link is None:
         return refusal
     cid = link["client_id"]
     state, soon = page_state(db, cid) or {}, False
@@ -255,6 +257,7 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
     if (state.get("dns") or {}).get("status") in ("pending", "wait"):
         publish_connection.check_blog(db, cid, link["created_by"], resolver, blog.get(db, cid),
                                       site_setup.site_of(db, cid))
+        blog_sweep.asked(db, cid, link["created_by"])  # страница обещает: дальше проверим сами
     db.expire_all()
     return {"site": page_state(db, cid), "soon": soon}  # soon: только что проверяли, нового прохода не будет
 

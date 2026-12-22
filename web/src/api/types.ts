@@ -2873,6 +2873,8 @@ export interface PageEditState {
   available: boolean;
   reason: string | null;
   enabled: boolean;
+  /** Владелец принял нынешний текст: правки согласует сотрудник Echo AI. false при enabled: согласует только владелец. */
+  staff: boolean;
   /** Включали с прежним текстом разрешения: нужно прочитать новый и включить заново. */
   renew: boolean;
   version: string | null;
@@ -2880,6 +2882,7 @@ export interface PageEditState {
   limits: { per_day: number; title_max: number; description_max: number };
   edits: PageEditItem[];
 }
+export type PageEditApi = Pick<Api, "getPageEdit" | "setPageEditPermission" | "readPageForEdit" | "proposePageEdit" | "findPageLinks" | "proposePageLink" | "autoPageLink" | "approvePageLinks" | "approvePageEdit" | "actPageEdit">;
 /** Страница, прочитанная для формы: file_sha это версия файла, которую видел человек. */
 export interface PageEditPage {
   url: string;
@@ -3829,6 +3832,10 @@ export interface SiteSetupNeed {
   tag?: boolean;
   /** На главной есть строка yandex-verification без кода: ее заменить, а не ставить вторую. */
   empty_tag?: boolean;
+  /** Что добавляет на сайт запрос в репозиторий: counter, tag. */
+  adds?: string[];
+  /** Номер прежнего счетчика, который этот запрос убирает. */
+  drops?: string;
 }
 export interface SiteSetupAction {
   code: string;
@@ -3878,11 +3885,15 @@ export interface SiteSetup {
   journal: SiteSetupOp[];
 }
 
-/** lost: доступ по ссылке был и перестал работать, нужна новая ссылка. */
+/** lost: доступ по ссылке был и перестал работать; клиент вернет его по ней же, а отключенное в кабинете (disconnected) по новой. */
 export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
-export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven";
+export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven" | "expired" | "disconnected";
 export interface AccessLink {
+  /** Номер действующей ссылки (не секрет): выпуск и отзыв называют ту, что была на экране. */
+  id?: string | null;
   active: boolean;
+  /** Почему ссылка больше не действует; null: действует, ссылок не было или сменился домен. */
+  ended?: "revoked" | "expired" | null;
   domain: string;
   yandex: AccessLinkStatus;
   google: AccessLinkStatus;
@@ -3900,6 +3911,8 @@ export interface AccessLink {
   google_gap_skipped?: boolean;
   /** Клиент дал доступ, а сайта в его аккаунте Google нет: завести его должен сотрудник. */
   google_missing?: boolean;
+  /** false: подключение Google на сервере выключено, на странице клиента его нет. */
+  google_available?: boolean;
   expires_at: string | null;
   /** Возвращается только при выпуске. */
   url?: string;
@@ -3910,9 +3923,10 @@ export interface Api {
   forScreen?(view: { client: string; support: boolean }): Api;
   getAccessLink(): Promise<AccessLink>;
   /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера.
+   * link: действующая ссылка с экрана, null: ее не было. Действует уже другая: 409 `link_changed`.
    * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента. */
-  issueAccessLink(domain: string, forget?: boolean, setup?: { version: string; actions: string[] }): Promise<AccessLink>;
-  revokeAccessLink(domain: string): Promise<AccessLink>;
+  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }): Promise<AccessLink>;
+  revokeAccessLink(domain: string, link: string | null | undefined): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
   createOrganization(label: string): Promise<OrganizationData>;
@@ -4190,6 +4204,8 @@ export interface Api {
   /** POST /api/site/page-edit/links/approve: одно согласие на все показанные ссылки или ни на одну. */
   approvePageLinks(items: { id: string; preview_sha: string }[]): Promise<PageEditState>;
   approvePageEdit(id: string, previewSha: string): Promise<PageEditState>;
+  /** Те же действия сотрудника над сайтом клиента: /api/admin/clients/{id}/page-edit, раздел «Клиенты». Разрешение включает только владелец. */
+  clientPageEdit(clientId: string): PageEditApi;
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;

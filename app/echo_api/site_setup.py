@@ -744,8 +744,6 @@ class Pass:
             self.soon = True
         if visits and self._maybe_preview():
             visits = 0
-        if self.code_seen and not visits:
-            return
         try:  # чей счетчик и чьи визиты, смотрим каждый раз: адрес в Метрике могли сменить после выбора
             address = self._address()
             if visits:
@@ -753,18 +751,23 @@ class Pass:
         except ApiError:  # неизвестно: ни «данные идут», ни «данных нет», и номер никуда не несем
             self.soon, self.data_known = True, False
             return
-        self.ours = (address in ("own", "shared") or self.code_seen or self.data_seen or self._created_by_us())
+        # код на главной чужого адреса не перевешивает: счетчик могли перенести, нужны визиты отсюда
+        self.ours = (address in ("own", "shared") or self.code_seen and address != "foreign" or self.data_seen
+                     or address == "new" and self._created_by_us())
         if not self.ours:
             self.stranger = "other_site" if address == "foreign" else "site_unknown"
 
     def _address(self) -> str:
         """Что счетчик считает по настройкам Метрики. own: только этот сайт; shared: и его, и другие адреса; foreign:
-        другие; unknown: адрес не указан, либо счетчика нет в обрезанном списке, а зеркал в одиночном ответе нет."""
+        другие; new: счетчика нет в списке и адреса в одиночном ответе нет (только что созданный); unknown: адрес стерли
+        либо счетчика нет в обрезанном списке, а зеркал в одиночном ответе нет."""
         found = next((c for c in self.api.metrika_counters(self.token) if c["id"] == self.counter), None)
         mine = found or self.api.metrika_counter(self.token, self.counter)
         hosts = {host_of(s) for s in (mine["site"], *(mine.get("mirrors") or ())) if s}
         if self.host in hosts:
             return "own" if found and hosts == {self.host} else "shared"
+        if found is None and not hosts:
+            return "new"
         return "foreign" if found and hosts else "unknown"
 
     def _visits_here(self, today) -> bool:
@@ -1034,7 +1037,7 @@ class Pass:
                 return None
             if state == "open":
                 if missing:
-                    self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
+                    self._ask_approval(name, pull.number, op)
                 return None
             if state == "merged":
                 if not op.after.get("merged"):  # дальше запрос перечитываем, только когда на сайте чего-то не хватает
@@ -1077,16 +1080,21 @@ class Pass:
         else:
             self.guard("install_repo")
         try:
-            pull = _propose(repo, op.id.hex, op.after["path"], op.after["code"], _change(op.before), PR_TITLE,
-                            PR_BODY)
+            pull = _propose(repo, op.id.hex, op.after["path"], op.after["code"], _change(op.before),
+                            *_pr_words(op.after["code"], op.before.get("code", "")))
         except site_template.TemplateError as e:
             # ветка и запрос ищутся по метке операции: повтор после обрыва второго запроса не создаст
             temporary = e.sent or e.code in ("unavailable", "rate_limited")
             self.finish_op(op.id, "unknown" if temporary else "failed", error=e.code)
             raise
         self.finish_op(op.id, "done", resource=str(pull.number))
-        self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
+        self._ask_approval(name, pull.number, op)
         return None
+
+    def _ask_approval(self, name: str, number: int, op: SiteSetupOp) -> None:
+        self.need("approve_repo_pr", number=number, url=_pull_url(name, number),
+                  adds=site_template.contents(op.after["code"], op.before.get("code", "")),
+                  drops=site_template.dropped_counter(op.after["code"], op.before.get("code", "")))
 
     def _outdated(self, op: SiteSetupOp, missing: dict) -> bool:
         """Запрос еще не принят, а нужно уже другое: нет нужного значения или в нем лишний счетчик (прежний либо тот,
@@ -1183,14 +1191,29 @@ class Pass:
             _drop_lease(db, self.site_id, self.lease)
 
 
-PR_TITLE = "Echo AI: счетчик Метрики и код подтверждения"
-PR_BODY = ("Echo AI предлагает добавить в шаблон сайта код Яндекс Метрики и метатег подтверждения прав в Яндекс "
-           "Вебмастере.\n\n"
-           "Меняется один файл, вставка стоит между метками `echo-ai-setup:start` и `echo-ai-setup:end`. На сайт она "
+PR_BODY = ("Меняется один файл, вставка стоит между метками `echo-ai-setup:start` и `echo-ai-setup:end`. На сайт она "
            "попадет, только когда вы примете этот запрос. Отменить ее можно в кабинете Echo AI.\n")
-UNDO_TITLE = "Echo AI: убрать счетчик Метрики и код подтверждения"
 UNDO_BODY = ("Отмена в кабинете Echo AI: из шаблона убирается вставка между метками `echo-ai-setup:start` и "
              "`echo-ai-setup:end`.\n")
+
+
+def _title(adds: list[str]) -> str:
+    return " и ".join({"counter": "счетчик Метрики", "tag": "код подтверждения"}[k] for k in adds)
+
+
+def _pr_words(code: str, old: str) -> tuple[str, str]:
+    """Заголовок и описание запроса по тому, что в нем есть: про второй счетчик принимающий гадать не должен."""
+    adds, gone = site_template.contents(code, old), site_template.dropped_counter(code, old)
+    drops = "Прежний счетчик Метрики № %s этот запрос убирает.\n\n" % gone if gone else ""
+    if not adds:
+        return ("Echo AI: обновить код на сайте",
+                "Echo AI предлагает обновить свою вставку в шаблоне сайта.\n\n" + drops + PR_BODY)
+    what = " и ".join({"counter": "код Яндекс Метрики", "tag": "метатег подтверждения прав в Яндекс Вебмастере"}[k]
+                      for k in adds)
+    text = "Echo AI предлагает добавить в шаблон сайта %s.\n\n" % what
+    if adds == ["tag"] and not gone:
+        text += "Счетчик Метрики этот запрос не добавляет и не меняет.\n\n"
+    return "Echo AI: " + _title(adds), text + drops + PR_BODY
 
 
 def _change(before: dict):
@@ -1642,7 +1665,7 @@ def _undo_repo(factory, deps, op) -> tuple[str | None, dict]:
                 return None, {}
             try:
                 back = _propose(repo, "undo-" + op.id.hex, op.after["path"], op.after["code"], site_template.remove,
-                                UNDO_TITLE, UNDO_BODY)
+                                "Echo AI: убрать " + _title(site_template.contents(op.after["code"])), UNDO_BODY)
             except site_template.TemplateError as e:
                 if e.code == "template_no_block":  # вставку уже убрали руками
                     return None, {}

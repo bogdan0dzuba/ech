@@ -43,6 +43,7 @@ from echo_api import publish_connection as pc
 from echo_api.models import (
     AppUser,
     Brief,
+    Connection,
     DeletionRequest,
     Site,
     TgChannel,
@@ -66,7 +67,9 @@ _STUCK = {"review_review_left": "topics", "review_waits_pages": "pages", "review
           "review_no_new_topics": "no_topics", "topics_dropped": "topics", "review_limit": "limit",
           "slug_random": "folder", "input_slug_random": "folder"}
 RENEW_DAYS = 14  # за столько дней до конца тарифа (но не больше трети срока) пора договариваться о продлении
-_LINK_OPEN = ("pending", "waiting")  # клиент по ссылке еще не ответил
+# клиент по ссылке еще не ответил: pending (ссылку только создали, входа не было), opened (Яндекс не тронут, но другой
+# шаг клиент уже прошел), waiting (вошел в Яндекс, ждем возврата), expired (вход начал и не закончил)
+_LINK_OPEN = ("pending", "opened", "waiting", "expired")
 _BY_LINK = ("write_consent", "grant_counter_write", "grant_webmaster")  # разрешение клиент дает по новой ссылке
 
 
@@ -89,17 +92,25 @@ def _google(sources: dict) -> str:
 def _links(db: Session, sites: dict) -> dict:
     """{client_id: состояние шага Яндекса} по действующей ссылке клиенту на нынешний домен сайта."""
     i, s = access_invite.c, access_invite_provider.c
-    rows = db.execute(sa.select(i.client_id, i.domain, s.status).outerjoin(
+    other = access_invite_provider.alias()
+    # Яндекс отключили в кабинете позже, чем выпустили ссылку: она его не вернет, нужна новая (`access_routes`)
+    cut = sa.exists().where(Connection.client_id == i.client_id, Connection.provider == "yandex",
+                            Connection.status == "revoked", Connection.revoked_at > i.created_at)
+    touched = sa.exists().where(other.c.invite_id == i.id, other.c.provider != "yandex",
+                                other.c.status.in_(("waiting", "skipped", "failed", "missing")))
+    rows = db.execute(sa.select(i.client_id, i.domain, s.status, s.state_expires_at, touched).outerjoin(
         access_invite_provider, sa.and_(s.invite_id == i.id, s.provider == "yandex"))
-        .where(i.client_id.in_(list(sites)), i.revoked_at.is_(None), i.expires_at > now()))
+        .where(i.client_id.in_(list(sites)), i.revoked_at.is_(None), i.expires_at > now(),
+               ~cut))
     out = {}
-    for cid, domain, status in rows:
+    for cid, domain, status, until, opened in rows:
         try:
             same = invites.domain_of(sites[cid].url) == domain
         except ValueError:  # адрес сайта не разобрать: ссылка к нему не относится
             same = False
         if same:
-            out[cid] = status or "pending"
+            status = "expired" if invites.login_expired(status, until) else status or "pending"
+            out[cid] = "opened" if status == "pending" and opened else status
     return out
 
 
@@ -255,14 +266,14 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
     if code in _ASK_ACCESS:
         link = facts["link"]
         if link in _LINK_OPEN:
-            return step("wait", "wait_access", "client")
+            return step("wait", "wait_access", "client", reason=link)
         # клиент ответил по ссылке отказом или не тем аккаунтом: причину называет карточка ссылки
         return step("act", "ask_access" if code == "connect_yandex" else "ask_access_again", "me", reason=link)
     if code in ("fix_metrika", "fix_webmaster", "pick_counter", "pick_host"):
         return step("act", code, "me", reason=analytics.get("reason"))
     if code == "site_setup" and facts["link"] in _LINK_OPEN and analytics["reason"] in _BY_LINK \
             and analytics.get("by_link"):
-        return step("wait", "wait_access", "client")
+        return step("wait", "wait_access", "client", reason=facts["link"])
     if code == "site_setup" and analytics["urgent"]:
         return step("act", code, "me", reason=analytics["reason"])
     if facts["paused"]:

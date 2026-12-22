@@ -289,6 +289,15 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(api.saveBlogPlace).toHaveBeenCalledWith(null, null);
   });
 
+  it.each([["Тильда", { tilda_connected: true }], ["репозиторий", { repo_kept: true }]])("канал уже подключен (%s): «Убрать ответ» остановил бы публикацию, кнопки нет (№1206)", async (_name, field) => {
+    const m = at("https://ventprom.example", "tilda", "path");
+    await show({ ...m, site: { ...m.site!, ...field } }, "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ blog_place: "path", tilda_ready: true })),
+    });
+    expect(await screen.findByRole("button", { name: "Изменить" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Убрать ответ" })).toBeNull();
+  });
+
   it("Тильда на client.tilda.ws с нашей учеткой: подключаем саму Тильду, прежнее «блога нет» убираем", async () => {
     const api = await show(at("https://ventprom.tilda.ws", "tilda", "none"), "/connect?step=access", {
       getPublishConnection: vi.fn().mockResolvedValue(pc({ blog_place: "none", tilda_ready: true })),

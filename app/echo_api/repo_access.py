@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from echo_api import auth_service as svc
 from echo_api import client_rows, crypto, gh_guard
 from echo_api import github_app as app_gh
-from echo_api.models import AuditLog, Client, RepoAccess, Site, now
+from echo_api.models import AppUser, AuditLog, Client, RepoAccess, Site, now
 from echo_api.publishing import github_repo as gh
 from echo_api.publishing.repo_format import FormatError, RepoFormat
 
@@ -616,6 +616,13 @@ def _hold_site(db: Session, client_id) -> None:
     блокировки друг друга не ждут."""
     db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
     db.execute(select(Site.id).where(Site.client_id == client_id).with_for_update(key_share=True))
+
+
+def hold_place(db: Session, client_id, user_id) -> None:
+    """Перед записью ответа «где выходят статьи» и блога: человек, клиент, сайт, как у put_site. Иначе журнал ждал бы
+    человека и клиента, уже держа строку сайта, навстречу сохранению сайта (взаимная блокировка, ответ 500, #1206)."""
+    db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(read=True, key_share=True))
+    _hold_site(db, client_id)
 
 
 def _page_edits_lost(db: Session, client_id, user_id, reason: str) -> None:

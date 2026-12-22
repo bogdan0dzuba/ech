@@ -23,8 +23,9 @@ type SessionState =
 interface Ctx {
   state: SessionState;
   refresh: () => Promise<void>;
-  /** Перечитать /api/me без смены экрана: сбой и пустой ответ ничего не меняют (выход заметит следующий запрос). */
-  refreshQuiet: () => Promise<void>;
+  /** Перечитать /api/me без смены экрана: сбой и пустой ответ ничего не меняют (выход заметит следующий запрос).
+   * false: на экране прежние данные, повторять решает экран. */
+  refreshQuiet: () => Promise<boolean>;
   /** Бросает ошибку, если сервер не закрыл сессию. */
   logout: () => Promise<void>;
   /** Выйти из всех аккаунтов этого браузера (общий компьютер). Бросает ошибку, если сервер не ответил. */
@@ -116,26 +117,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   // Несколько экранов могут одновременно получить ответ «не тот проект»: /api/me перечитывается один раз. Сигнал,
   // пришедший во время чтения, дает еще одно: чтение могло уйти до начала поддержки или получить отказ (проект пропал).
-  const quiet = useRef<{ at: number; again: boolean; run: Promise<void> } | null>(null);
+  const quiet = useRef<{ at: number; again: boolean; run: Promise<boolean> } | null>(null);
   const refreshQuiet = useCallback(() => {
     const at = epoch.current;
     if (quiet.current?.at === at) {
       quiet.current.again = true;
       return quiet.current.run;
     }
-    const mine = { at, again: false, run: Promise.resolve() };
+    const mine = { at, again: false, run: Promise.resolve(false) };
     const read = async () => {
       const me = await api.me();
-      if (!me || epoch.current !== at) return;
+      if (!me || epoch.current !== at) return false;
       if (!wanted.current?.reading) wanted.current = null; // показан сайт сервера: прежний неудачный выбор забыт
       rememberAccount(me);
       setState({ status: "ready", me });
+      return true;
     };
     quiet.current = mine;
     mine.run = read()
-      .catch(() => undefined)
-      .then(() => (mine.again && epoch.current === at ? read() : undefined))
-      .catch(() => undefined) // экран остается прежним
+      .catch(() => false)
+      .then((done) => (mine.again && epoch.current === at ? read() : done))
+      .catch(() => false) // экран остается прежним
       .finally(() => {
         if (quiet.current === mine) quiet.current = null;
       });

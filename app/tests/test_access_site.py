@@ -3,6 +3,7 @@
 Сайт клиента поддельный, запросов наружу нет. Настоящий WordPress с плагином: test_wp_stand_setup_live.py."""
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -14,7 +15,7 @@ from test_site_setup import UIN, begin, codes, go, with_counter, world  # noqa: 
 from test_wp_authorize import wp  # noqa: F401
 from test_wp_credentials import PASSWORD, PLAIN, UUID, row, unlimit
 
-from echo_api import access_site, service_hold, site_setup
+from echo_api import access_site, blog_sweep, service_hold, site_setup
 from echo_api import wp_authorize as wa
 from echo_api.main import app
 from echo_api.models import AuditLog, Client, Membership, Site, SiteSetup
@@ -84,7 +85,7 @@ def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue)
     setup_state(db, owner, needs=[])
     token = issue(web, owner, WP_HOST)
     assert seen(phone, token)["site"]["wordpress"] == {
-        "status": "pending", "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload",
+        "status": "pending", "again": False, "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload",
         "settings_url": "https://client.example/wp-admin/options-general.php?page=echo-ai-connect"}
     assert status(web, owner)["wordpress"] == "pending"
     assert allow(phone, state_of(press(phone, token))) == "ok"
@@ -199,7 +200,11 @@ def test_lost_access_is_offered_again(web, owner, phone, wp, db):  # noqa: F811
     assert not phone.cookies.get(wa.LINK_COOKIE, path=wa.COOKIE_PATH)
     change(db, text("UPDATE wp_credential SET status = 'needs_action'"))
     assert status(web, owner)["wordpress"] == "lost"
-    assert seen(phone, token)["site"]["wordpress"]["status"] == "pending"
+    shown = seen(phone, token)["site"]["wordpress"]
+    assert (shown["status"], shown["again"]) == ("pending", True)  # ставить плагин заново не просим (№1206)
+    unlimit(db)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    assert seen(phone, token)["site"]["wordpress"]["again"] is False
 
 
 def test_answer_of_another_site_or_refusal(web, owner, phone, wp, db):  # noqa: F811
@@ -420,10 +425,27 @@ def test_blog_record_is_shown_and_checked(web, owner, phone, db, dns):  # noqa: 
     phone.post("/access-link/site/check", headers=H, json={"token": token})
     assert record()["checked"] is True and dns.asked
     change(db, text("UPDATE client_blog SET verified_at = now(), dns_status = 'ok', dns_problems = '[]'"))
-    assert record() == {"status": "done", "host": "blog.client.example"}
+    assert record() == {"status": "done", "host": "blog.client.example", "name": "blog.client.example"}
     change(db, update(Site).where(Site.client_id == cid(owner)).values(
         blog_place="path", blog_url="https://client.example/blog"))
     assert record() is None  # статьи выходят в разделе сайта, запись не нужна
+
+
+@pytest.mark.parametrize("days", [0, 3, 6])
+def test_added_record_is_checked_again_without_the_page(web, owner, phone, db, dns, days):  # noqa: F811
+    """Раунд 8, п. 5: страница обещает проверить сама, значит проверки идут и тогда, когда первые двое суток прошли."""
+    engine(db, owner, "tilda")
+    token = issue(web, owner, WP_HOST)
+    assert web.put("/api/blog", json={"host": "blog"}, headers=owner).status_code == 200
+    change(db, text("UPDATE audit_log SET created_at = created_at - interval '%d days'" % days))
+    later = lambda minutes: datetime.now(timezone.utc) + timedelta(minutes=minutes)  # noqa: E731
+    assert len(blog_sweep.due(db, later(6))) == (days == 0)
+    for _ in range(3):
+        phone.post("/access-link/site/check", headers=H, json={"token": token})
+    asked = text("SELECT count(*) FROM audit_log WHERE action = 'blog_record_added'")
+    assert db.scalar(asked) == (days > 0)  # частые нажатия записей не копят
+    assert [len(blog_sweep.due(db, later(m))) for m in (1, 6, 2870, 3000)] == [0, 1, 1, 0]
+    db.rollback()
 
 
 @pytest.mark.parametrize("method, problem, kinds", [
@@ -453,7 +475,8 @@ def test_confirmed_domain_that_waits_for_us_asks_nothing(web, owner, phone, db, 
     db.execute(text("UPDATE client_blog SET verified_at = now(), dns_status = :s, dns_problems = CAST(:p AS jsonb)"),
                {"s": status, "p": problems})
     db.commit()
-    assert seen(phone, token)["site"]["dns"] == {"status": "wait", "host": "blog.client.example"}
+    wait = {"status": "wait", "host": "blog.client.example", "name": "blog.client.example"}
+    assert seen(phone, token)["site"]["dns"] == wait
     phone.post("/access-link/site/check", headers=H, json={"token": token})
     assert dns.asked
 

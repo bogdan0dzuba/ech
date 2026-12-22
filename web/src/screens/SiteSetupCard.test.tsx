@@ -557,10 +557,12 @@ describe("Настройка сайта: тексты и ответ сервер
   });
 
   it("запрос в репозиторий: карточка называет только то, что в нем есть", () => {
-    const words = (adds?: string[]) => needText(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, needs: [{ code: "approve_repo_pr", adds }] })!.needs[0], active()).text;
+    const words = (adds?: string[], drops?: unknown) => needText(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, needs: [{ code: "approve_repo_pr", adds, drops }] })!.needs[0], active()).text;
     expect(words(["counter", "tag"])).toMatch(/^Мы отправили запрос, в нем счетчик и код подтверждения для Вебмастера\. Проверьте/);
     expect(words(["counter"])).toMatch(/в нем счетчик\. Проверьте/);
     expect(words(["tag"])).toMatch(/в нем код подтверждения для Вебмастера\. Второго счетчика в нем нет\. Проверьте/);
+    expect(words(["tag"], "555001")).toMatch(/Второго счетчика в нем нет\. Прежний счетчик № 555001 он убирает\. Проверьте/);
+    expect(words(["tag"], "")).not.toMatch(/убирает/);
     for (const none of [undefined, []]) expect(words(none)).toMatch(/^Мы отправили запрос с нашим кодом\. Проверьте/);
   });
 

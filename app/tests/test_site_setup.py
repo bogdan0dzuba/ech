@@ -3304,6 +3304,30 @@ def test_words_of_a_replacing_request():
     assert ss._pr_words(both, ss.site_template.block("2", UIN, "a.html"))[0] == "Echo AI: счетчик Метрики"
     title, body = ss._pr_words(tag, both)
     assert title == "Echo AI: обновить код на сайте" and "добавить" not in body
+    assert "Прежний счетчик Метрики № 1 этот запрос убирает" in body
+    title, body = ss._pr_words(tag, ss.site_template.block("1", "", "a.html"))  # приемка 1405, Д1
+    assert title == "Echo AI: код подтверждения" and "№ 1 этот запрос убирает" in body
+    assert "не добавляет и не меняет" not in body
+    assert "№ 2 этот запрос убирает" in ss._pr_words(both, ss.site_template.block("2", UIN, "a.html"))[1]
+    assert "убирает" not in ss._pr_words(both, tag)[1] + ss._pr_words(both, "")[1] + ss._pr_words(tag, "")[1]
+
+
+def test_second_request_that_removes_the_old_counter_says_so(db, world):
+    """Приемка 1405: в принятой вставке прежний счетчик, новый стоит на сайте сам, код Вебмастера понадобился позже."""
+    cid, uid = repo_site(db, world)
+    world.html_meta = True
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world, 2)
+    world.github.merge(1)
+    choose(db, cid, world)
+    world.html_ids, world.html_meta = ["666002"], None
+    world.hosts = {h: "NONE" for h in world.hosts}
+    db.execute(update(Site).values(wm_state="NONE"))
+    go(db, cid, world, 6)
+    second = world.github.prs[2]
+    assert second["title"] == "Echo AI: код подтверждения" and "№ 555001 этот запрос убирает" in second["body"]
+    need = ss.setup_of(db, cid).needs[0]
+    assert (need["code"], need["adds"], need["drops"]) == ("approve_repo_pr", ["tag"], "555001")
 
 
 @pytest.mark.parametrize("error", ["unavailable", "not_found"])

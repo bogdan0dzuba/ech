@@ -3835,6 +3835,8 @@ export interface SiteSetupNeed {
   empty_tag?: boolean;
   /** Что добавляет на сайт запрос в репозиторий: counter, tag. */
   adds?: string[];
+  /** Номер прежнего счетчика, который этот запрос убирает. */
+  drops?: string;
 }
 export interface SiteSetupAction {
   code: string;

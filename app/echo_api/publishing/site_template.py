@@ -61,11 +61,17 @@ def _wraps_pages(template: "Template") -> bool:
 
 def contents(code: str, old: str = "") -> list[str]:
     """Что вставка добавляет на сайт сверх прежней: counter, tag. Ничего нового (только убираем лишнее): пусто."""
-    def values(text):
-        return {"tag": re.findall(r'content="([^"]*)"', text), "counter": re.findall(r'ym\((\d+),"init"', text)}
-
-    new, had = values(code), values(old)
+    new, had = _values(code), _values(old)
     return [k for k in ("counter", "tag") if new[k] and new[k] != had[k]]
+
+
+def dropped_counter(code: str, old: str) -> str:
+    """Номер счетчика прежней вставки, которого в новой нет: запрос убирает его с сайта. Пусто: не убирает."""
+    return next((c for c in _values(old)["counter"] if c not in _values(code)["counter"]), "")
+
+
+def _values(code: str) -> dict:
+    return {"tag": re.findall(r'content="([^"]*)"', code), "counter": re.findall(r'ym\((\d+),"init"', code)}
 
 
 class TemplateError(Exception):

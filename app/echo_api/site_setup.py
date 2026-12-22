@@ -1093,7 +1093,8 @@ class Pass:
 
     def _ask_approval(self, name: str, number: int, op: SiteSetupOp) -> None:
         self.need("approve_repo_pr", number=number, url=_pull_url(name, number),
-                  adds=site_template.contents(op.after["code"], op.before.get("code", "")))
+                  adds=site_template.contents(op.after["code"], op.before.get("code", "")),
+                  drops=site_template.dropped_counter(op.after["code"], op.before.get("code", "")))
 
     def _outdated(self, op: SiteSetupOp, missing: dict) -> bool:
         """Запрос еще не принят, а нужно уже другое: нет нужного значения или в нем лишний счетчик (прежний либо тот,
@@ -1202,16 +1203,17 @@ def _title(adds: list[str]) -> str:
 
 def _pr_words(code: str, old: str) -> tuple[str, str]:
     """Заголовок и описание запроса по тому, что в нем есть: про второй счетчик принимающий гадать не должен."""
-    adds = site_template.contents(code, old)
+    adds, gone = site_template.contents(code, old), site_template.dropped_counter(code, old)
+    drops = "Прежний счетчик Метрики № %s этот запрос убирает.\n\n" % gone if gone else ""
     if not adds:
         return ("Echo AI: обновить код на сайте",
-                "Echo AI предлагает обновить свою вставку в шаблоне сайта.\n\n" + PR_BODY)
+                "Echo AI предлагает обновить свою вставку в шаблоне сайта.\n\n" + drops + PR_BODY)
     what = " и ".join({"counter": "код Яндекс Метрики", "tag": "метатег подтверждения прав в Яндекс Вебмастере"}[k]
                       for k in adds)
     text = "Echo AI предлагает добавить в шаблон сайта %s.\n\n" % what
-    if adds == ["tag"]:
+    if adds == ["tag"] and not gone:
         text += "Счетчик Метрики этот запрос не добавляет и не меняет.\n\n"
-    return "Echo AI: " + _title(adds), text + PR_BODY
+    return "Echo AI: " + _title(adds), text + drops + PR_BODY
 
 
 def _change(before: dict):

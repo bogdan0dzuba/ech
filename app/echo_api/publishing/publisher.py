@@ -1207,11 +1207,16 @@ class Publisher:
         site_url = db.scalar(select(Site.url).where(Site.client_id == client_id)) or ""
         if sha256_text(var.body) != var.body_sha256:
             return "variant_hash_mismatch"
+        images = ()
+        if pub.channel == "tg":
+            images = self._images(db, art, cover_only=True)
+            if isinstance(images, str):
+                return images
         try:
             rendered = render_variant(var.body, article_url=site_pub.url, site_url=site_url,
                                       key=pub.idempotency_key, channel=pub.channel, secret=self._secret)
             item = Outgoing(key=pub.idempotency_key, channel=pub.channel, slug=art.slug, title=art.title,
-                            body=rendered, published_on=published_on, article_url=site_pub.url)
+                            body=rendered, published_on=published_on, article_url=site_pub.url, images=images)
         except (VariantError, ValueError) as e:
             return "variant: " + str(e)[:200]
         return item, sha256_text(rendered)
@@ -1237,13 +1242,16 @@ class Publisher:
         return "", True
 
     @staticmethod
-    def _images(db, art) -> tuple | str:
+    def _images(db, art, *, cover_only=False) -> tuple | str:
         """Картинки версии статьи из базы (кортеж Image) или строка причины failed. Байты сверяются с хешем импорта, а
-        каждая ссылка `echo-media:` в html должна иметь файл в тексте: иначе статья ушла бы на площадку со сломанной картинкой."""
-        rows = db.scalars(select(ArticleMedia).where(ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id)
-                          .order_by(ArticleMedia.role, ArticleMedia.name)).all()
+        каждая ссылка `echo-media:` в html должна иметь файл в тексте: иначе статья ушла бы на площадку со сломанной картинкой.
+        cover_only: только обложка (анонс в Telegram), картинки текста не читаем и не проверяем."""
+        query = select(ArticleMedia).where(ArticleMedia.article_id == art.id, ArticleMedia.client_id == art.client_id)
+        if cover_only:
+            query = query.where(ArticleMedia.role == "cover")
+        rows = db.scalars(query.order_by(ArticleMedia.role, ArticleMedia.name)).all()
         inline = {r.name for r in rows if r.role == "inline"}
-        if any(n not in inline for n in media.names_in(art.html)):
+        if not cover_only and any(n not in inline for n in media.names_in(art.html)):
             return "media_missing: в тексте ссылка на картинку, которой нет в базе"
         for r in rows:
             if sha256_bytes(r.data) != r.sha256:

@@ -27,11 +27,21 @@ from echo_api.models import (
     Publication,
     PublisherGuard,
     Site,
+    TgChannel,
+    VkChannelAccess,
 )
 
 from . import announce, restore_guard
 from .base import fit_target
-from .content import MANUAL_CHANNELS, PUBLISHED_FILE_REMOVED, audit, lock_client, lock_clients
+from .content import (
+    MANUAL_CHANNELS,
+    PUBLISHED_FILE_REMOVED,
+    _shown,
+    audit,
+    decline_channel,
+    lock_client,
+    lock_clients,
+)
 from .marker import TOKEN_LEN, VariantError, article_link, channel_key, host_belongs, sha256_text
 
 CHANNELS = ("tg", "vk")  # каналы, где анонс уходит сам
@@ -286,3 +296,99 @@ def _maybe_lost(db: Session, art: Article, site: Publication) -> bool:
     released = db.scalar(select(PublisherGuard.released_at).where(PublisherGuard.id == 1))
     return released is not None and art.created_at <= released and (
         site.attempt_started_at is None or site.attempt_started_at <= released)
+
+
+# ---------- анонсы в карточке статьи ----------
+
+
+def _logged(db: Session, art: Article, action: str, channel: str | None = None) -> bool:
+    q = select(AuditLog.id).where(AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id),
+                                  AuditLog.action == action)
+    if channel is not None:
+        q = q.where(AuditLog.detail["channel"].as_string() == channel)
+    return db.scalar(q.limit(1)) is not None
+
+
+def _own_row(db: Session, art: Article, channel: str) -> Publication | None:
+    return db.scalar(select(Publication).where(Publication.article_id == art.id, Publication.channel == channel)
+                     .execution_options(populate_existing=True))
+
+
+def _will_go(db: Session, art: Article, pub: Publication | None, var: ArticleVariant | None, channel: str,
+             now: datetime) -> bool:
+    """Уйдет ли анонс статьи по нынешнему разрешению. Паузу и остановку не смотрим: после них анонс уйдет."""
+    if not enabled(db, art.client_id, channel) or not _site(db, art.client_id) or art.withdrawn_at is not None or art.source != "import" \
+            or art.status not in ("in_review", "approved") or _logged(db, art, PUBLISHED_FILE_REMOVED):
+        return False
+    if pub is not None:
+        if pub.mode == "manual" and _shown(db, art.client_id, pub):  # текст уже выдан человеку, он мог его выложить
+            return False
+        if var.approved_sha256 is None and db.scalar(select(AuditLog.id).where(  # написан не по текущему брифу
+                AuditLog.client_id == art.client_id, AuditLog.object_id == str(var.id),
+                AuditLog.action == "variant_approval_reset", AuditLog.created_at >= var.updated_at).limit(1)) is not None:
+            return False
+    site = db.scalar(select(Publication).where(Publication.article_id == art.id, Publication.channel == "site"))
+    if site is None or site.status != "published":
+        return True
+    if pub is not None and pub.mode == "auto" and var.approved_by is not None:
+        return True
+    row = get(db, art.client_id, channel)
+    return site.published_at is not None and site.published_at >= max(row.since, now - WINDOW)
+
+
+def _draft(db: Session, art: Article, channel: str) -> str | None:
+    """Анонс, который сервер соберет из нынешнего текста статьи. Адреса страницы до выхода нет, берем похожий."""
+    site_url = _site(db, art.client_id)
+    try:
+        return compose(art, site_url.rstrip("/") + "/" + art.slug + "/", site_url, channel)
+    except (announce.NoText, VariantError, telegram_publisher.PostError, ValueError):
+        return None
+
+
+def _broken(db: Session, client_id, channel: str) -> bool:
+    """Подключение канала требует починки: разрешение есть, анонс ждет."""
+    model = {"tg": TgChannel, "vk": VkChannelAccess}[channel]
+    return db.scalar(select(model.client_id).where(model.client_id == client_id,
+                                                   model.status == "needs_action")) is not None
+
+
+def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
+    """Анонсы статьи для карточки: только каналы, где анонс уже есть, уйдет сам или снят клиентом.
+    state: planned (уйдет после выхода статьи), declined, no_text (собрать не из чего), publishing, published, failed,
+    unknown (нужна сверка команды). body: текст с меткой {{article_url}}. waits_channel: анонс ждет починки подключения."""
+    out = []
+    for channel in CHANNELS:
+        pub = _own_row(db, art, channel)
+        var = db.get(ArticleVariant, pub.variant_id) if pub is not None else None
+        body, url = var.body if var is not None else None, None
+        if pub is not None and (pub.status != "pending" or pub.maybe_posted or pub.restore_check):
+            state = pub.status if pub.status in ("publishing", "published", "failed") else "unknown"
+            if state == "published" and (pub.url or "").startswith("https://"):
+                url = pub.url
+        elif _logged(db, art, "channel_declined", channel):
+            state, body = "declined", None
+        elif not _will_go(db, art, pub, var, channel, now):
+            continue
+        elif pub is not None:
+            state = "planned"
+        else:
+            body = None if _logged(db, art, "announce_skipped", channel) else _draft(db, art, channel)
+            state = "planned" if body else "no_text"
+        out.append({"channel": channel, "state": state, "body": body, "url": url,
+                    "waits_channel": state == "planned" and _broken(db, art.client_id, channel)})
+    return out
+
+
+def decline(db: Session, art: Article, channel: str, *, user_id, now: datetime) -> bool:
+    """Клиент снял анонс этой статьи до выхода: в канал он не уйдет, даже если строки публикации еще нет."""
+    lock_client(db, art.client_id)
+    state = next((a["state"] for a in for_article(db, art, now) if a["channel"] == channel), None)
+    if state == "declined":
+        return True
+    if state != "planned":
+        return False
+    if _own_row(db, art, channel) is not None:
+        return decline_channel(db, art.client_id, art.id, channel, user_id=user_id, role="client", now=now)
+    audit(db, art.client_id, "channel_declined", role="client", user_id=user_id, object_id=art.id, now=now,
+          channel=channel)
+    return True

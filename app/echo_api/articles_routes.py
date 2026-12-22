@@ -18,7 +18,7 @@ from echo_api import repo_access, work_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Article, ArticleMedia, Client, Publication, now
-from echo_api.publishing import content
+from echo_api.publishing import content, crosspost
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
@@ -324,6 +324,12 @@ def _repo_name(db: Session, client_id) -> str | None:
     return row.repo if row is not None and row.status != "revoked" else None
 
 
+def _card(db: Session, cur: Current, art: Article) -> dict:
+    cid = cur.client.id
+    return {**_detail(art, _site_pub(db, art.id), site_target(db, cid), _repo_name(db, cid), _cover(db, art)),
+            "announcements": crosspost.for_article(db, art, now())}
+
+
 def _article(db: Session, client_id, raw_id: str) -> Article | None:
     try:
         aid = uuid.UUID(raw_id)
@@ -351,8 +357,7 @@ def get_article(article_id: str, cur: Current = Depends(current), db: Session = 
     art = _article(db, cur.client.id, article_id)
     if art is None:
         return _error("not_found", 404)
-    pub = _site_pub(db, art.id)
-    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art))
+    return _card(db, cur, art)
 
 
 @router.get("/{article_id}/media/{name}")
@@ -433,5 +438,18 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
         return _error("not_decidable", 409)  # статья отклонена, публикуется или уже вышла
     db.commit()
     db.refresh(art)
-    pub = _site_pub(db, art.id)
-    return _detail(art, pub, site_target(db, cur.client.id), _repo_name(db, cur.client.id), _cover(db, art))
+    return _card(db, cur, art)
+
+
+@router.post("/{article_id}/announcements/{channel}/decline")
+def decline_announcement(article_id: str, channel: str, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Не публиковать анонс этой статьи в канале. Доступно и на паузе: действие только убирает отправку."""
+    content.lock_client(db, cur.client.id)  # раньше чтения статьи: импорт и публикатор ждут решения
+    art = _article(db, cur.client.id, article_id)
+    if art is None or channel not in crosspost.CHANNELS:
+        return _error("not_found", 404)
+    if not crosspost.decline(db, art, channel, user_id=cur.user.id, now=now()):
+        db.rollback()
+        return _error("not_decidable", 409)  # анонс уже отправляется или вышел
+    db.commit()
+    return _card(db, cur, art)

@@ -10,6 +10,7 @@ import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useA
 import { articleSiteNote, safePrUrl } from "../repoAccess";
 import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
+import { Announcements } from "./articles/Announcements";
 import { heldArticle } from "./articles/heldArticle";
 import { promotionHold } from "./home/PromotionHome";
 
@@ -254,6 +255,7 @@ export default function ArticleView() {
         <p className="small muted" style={{ marginBottom: 12 }}>Описание для поиска: {a.meta_description || "нет данных"}</p>
         <Body a={a} />
       </section>
+      {!saved && <Announcements key={`ann-${a.id}`} article={a} onDone={setOverride} onStale={() => { setNoticeFor({ id, text: "Анонс уже отправляется или вышел. Мы обновили данные." }); setOverride(null); q.retry(); }} />}
       {!saved && a.publish_target?.kind !== "tilda" && !me.site?.tilda_connected && (a.status === "approved" || a.status === "scheduled" || a.status === "published" || a.status === "failed") && <ManualPublishing key={a.id} articleId={a.id} onPublished={q.retry} />}
       {!saved && a.status === "in_review" && <Decision a={a} onDone={(n) => { setNoticeFor(null); setOverride(n); }} onStale={(m) => { setNoticeFor({ id, text: m }); setOverride(null); q.retry(); }} onHold={() => {
         setNoticeFor({ id, held: true, text: "Статья не утверждена. Согласование сейчас недоступно. Текст сохранен для просмотра." });

@@ -533,6 +533,9 @@ describe("«Подключения» глазами сотрудника (Issue 
     await show({ ...client, connections: [{ ...ya, delegated: true }] });
     expect(order()).toContain("Запросить доступы у клиента");
     document.body.innerHTML = "";
+    await show({ ...client, connections: [ya, { ...ya, provider: "google", delegated: true }] });
+    expect(order()).toContain("Запросить доступы у клиента");
+    document.body.innerHTML = "";
     await show({ ...client, connections: [ya] }, "/connect#access-invite");
     expect(order()).toContain("Запросить доступы у клиента");
     document.body.innerHTML = "";

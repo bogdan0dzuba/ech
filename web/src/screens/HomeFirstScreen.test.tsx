@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -106,6 +106,18 @@ describe("Обзор: первый экран без раскрытия", () => 
     await screen.findByRole("region", { name: "Статьи" });
     expect(screen.queryByRole("region", { name: "Здоровье сайта" })).toBeNull();
     expect(getSiteHealth).not.toHaveBeenCalled();
+  });
+
+  it("пункт «Проверить» в «Что изменилось» видит команда, клиент нет", async () => {
+    const insights = { getInsights: vi.fn().mockResolvedValue({ period: "28", caption: "", status: "ok", changes: [], not_compared: [], context: null, google_hidden: false, nothing_to_do: false, actions: [{ code: "drop_check", kind: "check", system: "yandex", text: "Переходы упали: проверьте вкладку.", link: "/analytics?tab=indexing", link_text: "Открыть «Индексацию»" }] }) };
+    await show({ ...insights, me: team });
+    expect(await screen.findByText(/Переходы упали/)).toBeTruthy();
+    document.body.innerHTML = "";
+    const api = await show(insights);
+    await screen.findByRole("region", { name: "Статьи" });
+    await waitFor(() => expect(api.getInsights).toHaveBeenCalledTimes(2));
+    await act(async () => {});
+    expect(screen.queryByText(/Переходы упали/)).toBeNull();
   });
 
   it("в здоровье сайта сразу видны только сбои", async () => {

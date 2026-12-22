@@ -139,6 +139,27 @@ describe("Страницы и статьи: клиент и команда", () 
     }
   });
 
+  it("проверка выключена, а правка страниц разрешена: блок остается ради отзыва", async () => {
+    show(demoPageWatch(true, undefined));
+    const box = await outcome();
+    expect(within(box).getByRole("button", { name: "Выключить правку страниц" })).toBeTruthy();
+    expect(within(box).queryByRole("button", { name: "Выключить проверку" })).toBeNull();
+  });
+
+  it("«Что изменилось» в «Обзоре»: клиенту «Нужно от вас» вместо «Что делать»", async () => {
+    const insights = { getInsights: vi.fn(async () => ({
+      period: "28" as const, caption: "", status: "ok" as const, changes: [], not_compared: [], context: null, google_hidden: false, nothing_to_do: false,
+      actions: [{ code: "drop_check", kind: "check" as const, system: "yandex" as const, text: "Проверьте страницы.", link: null, link_text: null }],
+    })) } as unknown as Partial<Api>;
+    show(on(), {}, insights, "/analytics");
+    expect(await screen.findByRole("heading", { name: "Нужно от вас" })).toBeTruthy();
+    expect(screen.queryByText("Проверьте страницы.")).toBeNull();
+    document.body.innerHTML = "";
+    show(on(), { platform_role: "admin" }, insights, "/analytics");
+    expect(await screen.findByRole("heading", { name: "Что делать" })).toBeTruthy();
+    expect(screen.getByText("Проверьте страницы.")).toBeTruthy();
+  });
+
   it("список правок полон (30): число улучшенных страниц «не меньше»", async () => {
     const many = (n: number) => ({ getPageEdit: vi.fn(async () => demoPageEdit({ edits: Array.from({ length: n }, (_, i) => edit({ id: `e${i}`, url: `${SITE}/p${i}/`, status: "verified", link: null, kind: "edit" })) })) });
     show(on(), {}, many(30));

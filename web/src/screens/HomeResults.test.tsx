@@ -297,6 +297,16 @@ describe("Главная: что сделал Echo AI и результат ст
     expect(document.querySelector("[data-tile]")).toBeNull();
   });
 
+  it("правки сайта не включены: плитку «Улучшено статей» видит команда, клиент нет", async () => {
+    const off = { getHomeResults: vi.fn().mockResolvedValue(res28((r) => { r.work.improved = { status: "no_data", reason: "not_enabled", period: null, total: null }; })) };
+    await show({ ...base, platform_role: "admin" }, off);
+    await waitFor(() => expect(tile("improved")).toBeTruthy());
+    document.body.innerHTML = "";
+    await show(base, off);
+    await waitFor(() => expect(tile("published")).toBeTruthy());
+    expect(tile("improved")).toBeNull();
+  });
+
   it("от клиента ничего не нужно: прямо пишем, что Echo AI продолжает работу сам", async () => {
     await show(base, { getHomeResults: vi.fn().mockResolvedValue(res28()) });
     expect(await screen.findByTestId("home-calm")).toBeTruthy();

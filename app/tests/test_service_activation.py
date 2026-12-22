@@ -98,7 +98,7 @@ def test_narrow_role_cannot_read_finances_or_set_prices(db, gw):
     assert helper.put(url, json=body, headers=H).status_code == 409
     assert helper.post("/api/admin/tariffs", json={}, headers=H).status_code == 403
 
-def test_cannot_replace_active_package_and_cannot_disable_foreign_site(db, gw):
+def test_replacement_keeps_mode_and_cannot_disable_foreign_site(db, gw):
     client, _ = make_client(db)
     site = site_for(db, client, "https://example.org")
     pkg = make_pkg(db, client, START, term=1)
@@ -110,11 +110,13 @@ def test_cannot_replace_active_package_and_cannot_disable_foreign_site(db, gw):
     assert helper.put(activation, json=body, headers=H).status_code == 200
     package = f"/api/admin/clients/{client.id}/service-package"
     assignment = {"plan_id": str(plan.id), "started_on": DAY.isoformat(), "expected_package_id": str(pkg.id)}
-    assert helper.put(package, json=assignment, headers=H).status_code == 409
     assert helper.put(activation, json=dict(body, site_id="00000000-0000-0000-0000-000000000001",
                                            enabled=False), headers=H).status_code == 409
-    assert helper.put(activation, json=dict(body, enabled=False), headers=H).status_code == 200
     assert helper.put(package, json=assignment, headers=H).status_code == 200
+    assert sa.allowed(db, client.id, site.id, DAY)
+    new = helper.get(activation).json()["package_id"]
+    assert new != body["package_id"]
+    assert helper.put(activation, json=dict(body, package_id=new, enabled=False), headers=H).status_code == 200
     assert not sa.allowed(db, client.id, site.id, DAY)
 
 

@@ -247,6 +247,11 @@ def test_stage_follows_article_from_topic_to_published_page(web, db, gw, monkeyp
 
     s = stage()
     assert s["stage"] == "review" and s["article_id"] == str(art.id) and s["url"] is None
+    assert s["needs_client"] is True
+    with monkeypatch.context() as m:  # режим действует, статья выйдет сама (решение 1277)
+        m.setattr(plan_mod.service_publication, "automatic_ids", lambda *a: {art.id})
+        s = stage()
+        assert (s["stage"], s["needs_client"]) == ("review", False)
     art.status = "revision_requested"
     db.commit()
     assert stage()["stage"] == "revision"
@@ -257,7 +262,7 @@ def test_stage_follows_article_from_topic_to_published_page(web, db, gw, monkeyp
     pub = Publication(client_id=cid, article_id=art.id, channel="site", status="awaiting", idempotency_key="k1")
     db.add(pub)
     db.commit()
-    assert stage()["stage"] == "awaiting"
+    assert stage()["stage"] == "awaiting" and stage()["needs_client"] is False
     pub.status = "failed"
     db.commit()
     assert stage()["stage"] == "problem"

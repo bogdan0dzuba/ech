@@ -92,6 +92,15 @@ def covers_service(db: Session, pkg, through, on, *, lock=False) -> bool:
     return until is not None and until >= through
 
 
+def paid_on_day(on):
+    """Проекты с поступившей оплатой за этот день: грубый отбор запросом. Непрерывность от начала пакета проверяет
+    covers_service."""
+    from echo_api.finance.models import ClientPayment
+
+    return select(ClientPayment.client_id).where(ClientPayment.voided_at.is_(None), ClientPayment.paid_on <= on,
+                                                 ClientPayment.period_from <= on, ClientPayment.period_to >= on)
+
+
 def has_payment_history(db: Session, client_id) -> bool:
     """Даже отмена платежа не разрешает незаметно перенести договор на другой домен."""
     from echo_api.finance.models import ClientPayment

@@ -8,7 +8,7 @@ import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 import { articleSiteNote, safePrUrl } from "../repoAccess";
-import { articleBadge, articleDateCaption, formatPending, manualSection, publishBlocked, serverPending, publishBlockLink, publishBlockText } from "../ui/status";
+import { articleDateCaption, formatPending, manualSection, needsDecision, publishBlocked, releaseStatus, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { Announcements } from "./articles/Announcements";
 import { heldArticle } from "./articles/heldArticle";
@@ -163,7 +163,7 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
           </div>
         </div>
       )}
-      <p className="hint">Утвержденная статья уходит в расписание публикации.</p>
+      <p className="hint">{a.auto_accept ? "Решение не обязательно: статья выйдет автоматически. Если нужны правки, отправьте их до выхода." : a.sensitive ? "Тема касается здоровья, права, финансов или безопасности, поэтому без вашего решения статья не выйдет. Перед утверждением покажите текст своему специалисту." : "Утвержденная статья уходит в расписание публикации."}</p>
     </section>
   );
 }
@@ -196,16 +196,15 @@ export default function ArticleView() {
   }
   const a = shown ?? q.data;
   const saved = (promotionHold(me) || (noticeFor?.id === id && noticeFor.held)) && a.status !== "published" ? heldArticle(a) : null;
-  const st = (!isOwner(me) || me.support) && a.status === "in_review"
-    ? heldArticle(a).badge
-    : saved?.badge ?? articleBadge(a.status, a.publish_target);
+  const st = saved?.badge ?? ((!isOwner(me) || me.support) && needsDecision(a) ? heldArticle(a).badge : workBadge(a));
+  const release = releaseStatus(a);
   return (
     <>
-      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{saved?.caption ?? articleDateCaption(a.status, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
+      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
         <Link className="btn sm" to={listPath}>К списку</Link>
       </PageHead>
       {notice && <Banner kind="warn">{notice}</Banner>}
-      {!saved && a.publish_target && publishBlocked(a.status, a.publish_target) && (
+      {!saved && a.publish_target && publishBlocked(release, a.publish_target) && (
         <Banner kind="warn">
           <p>{publishBlockText(a.publish_target)}</p>
           <p>
@@ -221,17 +220,17 @@ export default function ArticleView() {
           </p>
         </Banner>
       )}
-      {!saved && serverPending(a.status, a.publish_target) && (
+      {!saved && serverPending(release, a.publish_target) && (
         <Banner kind="info">
           <p data-server-pending>{publishBlockText({ ready: false, kind: "tilda", reason: "server_pending" })}</p>
         </Banner>
       )}
-      {!saved && formatPending(a.status, a.publish_target) && (
+      {!saved && formatPending(release, a.publish_target) && (
         <Banner kind="info">
           <p data-format-pending>Доступ к репозиторию сайта сохранен. Статья выйдет, когда команда Echo AI подтвердит формат статьи (папку и адрес страниц). От вас ничего не нужно.</p>
         </Banner>
       )}
-      {!saved && manualSection(a.status, a.publish_target) && (
+      {!saved && manualSection(release, a.publish_target) && (
         <Banner kind="info">
           <p data-manual-section>Статья утверждена. Сами класть статьи в раздел вашего сайта мы пока не умеем: поставьте ее на сайт по блоку «Публикация статьи» ниже и укажите адрес страницы: мы сверим, что он на вашем сайте, и отметим статью вышедшей.</p>
         </Banner>

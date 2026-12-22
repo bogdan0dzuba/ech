@@ -251,11 +251,19 @@ def _facts(db: Session, client_id, since: date) -> dict:
     for p in pubs:
         by_article.setdefault(p.article_id, []).append(p)
     pipeline = {"waiting_client": 0, "revision": 0, "awaiting_site_merge": 0, "publish_problem": 0, "queued": 0}
+    from echo_api.publishing import service_publication  # модуль читает пакет: импорт в начале файла замкнул бы круг
+
+    automatic = (service_publication.automatic_ids(db, client_id, now())
+                 if any(a.status == "in_review" for a in arts) else set())
     for a in arts:
         rows = by_article.get(a.id, [])
         if any(r.status == "published" for r in rows):
             continue
-        if a.status == "in_review":
+        if a.id in automatic:  # решения клиента не ждет (решение 1277)
+            pipeline["queued"] += 1
+        elif a.status == "in_review" and any(r.status == "unknown" for r in rows):
+            pipeline["publish_problem"] += 1  # после восстановления базы: вышла ли статья, решает сотрудник
+        elif a.status == "in_review":
             pipeline["waiting_client"] += 1
         elif a.status == "revision_requested":
             pipeline["revision"] += 1

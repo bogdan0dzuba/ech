@@ -12,6 +12,7 @@ import { connectErrorText, githubConnectErrorText } from "../errors";
 import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
+import { needsDecision } from "../ui/status";
 import { isOwner } from "../roles";
 import { launchMode, launchProgress, PERIOD_LABEL, planSummary, siteHost, spanText } from "../home";
 import { decodeHost } from "../domain";
@@ -259,7 +260,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
   }
   // Статьи на согласовании не прячутся в раскрытии: если первым действием стоит другое, они идут отдельной строкой.
-  const inReview = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : 0;
+  const inReview = articles.status === "ready" ? articles.data.filter(needsDecision).length : 0;
   if (canDecide && inReview > 0 && need !== "loading" && need?.kind !== "review") {
     extra.push({ key: "review", title: `Статьи ждут вашего решения: ${inReview}`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" });
   }
@@ -515,7 +516,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           results={res}
           resultsFailed={results.status === "error"}
           resultsLoading={results.status === "loading" && !res}
-          waiting={articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : articles.status === "failed" ? null : "loading"}
+          waiting={articles.status === "ready" ? articles.data.filter(needsDecision).length : articles.status === "failed" ? null : "loading"}
           edits={!me.site ? 0 : res && results.status !== "error" ? res.planned.edits_waiting : null}
           periodLabel={PERIOD_LABEL[period]}
           siteOff={Boolean(me.client.site_off)}

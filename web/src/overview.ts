@@ -3,7 +3,7 @@
 // важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
 import type { ArticleSummary } from "./api/types";
 import { type ReadinessTrack, type SetupStep, TRACK } from "./setup";
-import { formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./ui/status";
+import { formatPending, needsDecision, publishBlocked, publishBlockLink, publishBlockText, releaseStatus, serverPending } from "./ui/status";
 
 /** Ответ сервера со списком статей: loading и failed = нет данных о статьях. */
 export type ArticlesLoad = { status: "loading" } | { status: "failed" } | { status: "ready"; data: ArticleSummary[] };
@@ -20,17 +20,17 @@ export const STEP_LINKS: Partial<Record<SetupStep["id"], string>> = {
 
 /** Утвержденные и запланированные статьи, которым выйти некуда (площадки нет или доступ не работает, Issue #574). */
 export function blockedArticles(articles: ArticlesLoad): ArticleSummary[] {
-  return articles.status === "ready" ? articles.data.filter((a) => publishBlocked(a.status, a.publish_target)) : [];
+  return articles.status === "ready" ? articles.data.filter((a) => publishBlocked(releaseStatus(a), a.publish_target)) : [];
 }
 
 /** Утвержденные статьи, которые ждут не клиента, а нас: формат статьи канала «репозиторий сайта» еще не подтвердила команда Echo AI. */
 export function formatPendingArticles(articles: ArticlesLoad): ArticleSummary[] {
-  return articles.status === "ready" ? articles.data.filter((a) => formatPending(a.status, a.publish_target)) : [];
+  return articles.status === "ready" ? articles.data.filter((a) => formatPending(releaseStatus(a), a.publish_target)) : [];
 }
 
 /** Утвержденные статьи, которые ждут нас: подключение блога на Тильде на сервере еще настраиваем мы (решение 813). */
 export function serverPendingArticles(articles: ArticlesLoad): ArticleSummary[] {
-  return articles.status === "ready" ? articles.data.filter((a) => serverPending(a.status, a.publish_target)) : [];
+  return articles.status === "ready" ? articles.data.filter((a) => serverPending(releaseStatus(a), a.publish_target)) : [];
 }
 
 const plural = (n: number, one: string, few: string, many: string) => {
@@ -106,7 +106,7 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
     const n = blocked.length;
     return {
       kind: "blocked",
-      title: `${n} ${plural(n, "утвержденная статья не выйдет", "утвержденные статьи не выйдут", "утвержденных статей не выйдут")}`,
+      title: `${n} ${plural(n, "готовая статья не выйдет", "готовые статьи не выйдут", "готовых статей не выйдут")}`,
       note: blockedNote(first),
       link: first.publish_target ? publishBlockLink(first.publish_target) : "/connect?step=access",
       linkText: blockedLinkText(first.publish_target),
@@ -125,7 +125,7 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
   const todo = step(pick((x) => !x.optional && x.state === "todo"));
   if (todo) return todo;
   if (articles.status === "loading" || pending) return "loading";
-  const review = articles.status === "ready" ? articles.data.filter((a) => a.status === "in_review").length : 0;
+  const review = articles.status === "ready" ? articles.data.filter(needsDecision).length : 0;
   if (review > 0 && canDecide) {
     return { kind: "review", title: `${review} ${plural(review, "статья ждет", "статьи ждут", "статей ждут")} вашего решения`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" };
   }
@@ -163,7 +163,7 @@ export function headline(steps: SetupStep[], articles: ArticlesLoad, pending: bo
   const left = required.filter((s) => s.state === "todo" || s.state === "attention");
   const unknown = required.filter((s) => s.state === "unknown");
   const parts: string[] = [];
-  if (blocked > 0) parts.push(`Утвержденные статьи не выходят: ${blocked}.`);
+  if (blocked > 0) parts.push(`Готовые статьи не выходят: ${blocked}.`);
   // Две готовности раздельно (решение 926): шаги статей не называются «шагами до запуска», аналитика без них работает.
   const leftBase = left.filter((s) => TRACK[s.id] !== "articles");
   const leftArticles = left.filter((s) => TRACK[s.id] === "articles");

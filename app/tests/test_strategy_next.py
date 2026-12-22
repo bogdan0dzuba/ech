@@ -762,3 +762,72 @@ def test_reasons_are_counted_only_when_a_plan_is_needed(auto, db, tmp_path, monk
         raise RuntimeError("сбой")
     monkeypatch.setattr(strategy_next, "due", broken)
     assert reasons() == {"no_draft_error": 1}
+
+
+def test_steps_name_what_the_next_plan_needs(auto, db, monkeypatch):
+    """Первый план написан: админка называет то же, что счетчики, а не «готово»."""
+    cid, row = auto
+    assert step(db, cid)["done"] is True
+    write(db, cid, planned(row))
+    assert step(db, cid)["done"] is True  # следующий план система соберет сама
+    write(db, cid, sorted(set(QUERIES) - set(planned(row))))
+    got = step(db, cid)
+    assert (got["code"], got["who"], got["action"]) == ("no_new_topics", "admin", "topics_input")
+    with monkeypatch.context() as m:
+        m.setattr(service_package, "open_package", lambda db, client_id: object())
+        m.setattr(service_package, "remaining_of", lambda db, pkg, **k: 0)
+        assert (step(db, cid)["code"], step(db, cid)["who"]) == ("limit", "admin")
+    svc.set_approval_mode(db, cid, None, False)
+    db.commit()
+    assert step(db, cid)["done"] is True  # планы согласует клиент: следующий ход за ним, шаг прежний
+
+
+def test_topics_covered_by_own_pages_are_not_promised(web, db, gw, monkeypatch, tmp_path):
+    """Все темы набора уже закрыты страницами сайта: расчет пуст, счетчик и админка говорят об этом одинаково."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid)
+    for page, query in zip(db.scalars(select(SiteIndexPage).where(SiteIndexPage.client_id == cid)).all(), QUERIES,
+                           strict=False):
+        page.title = query
+    db.commit()
+    deliver(db, tmp_path, cid)
+    assert versions(db, cid) == [] and counts(db)["counts"]["no_draft_empty"] == 1
+    got = step(db, cid)
+    assert (got["code"], got["who"]) == ("no_new_topics", "admin")
+    assert "когда готовы шаги выше" in step(db, cid, "plan")["text"]
+    assert versions(db, cid) == []  # проверка для экрана ничего не записала
+
+
+def test_steps_for_a_stale_version_and_without_topics(web, db, gw, monkeypatch, tmp_path):
+    cid = prepare(web, db, gw, monkeypatch)
+    assert step(db, cid)["code"] == "not_built" and "бриф и набор тем" in step(db, cid)["text"]
+    set_index(db, cid, unread=4)
+    deliver(db, tmp_path, cid)
+    row = svc.build(db, cid, None)
+    row.result = {**row.result, "topics": []}  # решать по темам нечего
+    db.commit()
+    with monkeypatch.context() as m:
+        m.setattr(svc, "_stale", lambda *a: [])  # версия не устарела, но пустая: согласовать нечего
+        assert step(db, cid)["code"] == "waits_pages"
+    set_index(db, cid, unread=5)
+    assert step(db, cid)["code"] == "waits_pages"
+
+
+def test_empty_version_of_a_client_who_approves_stays(cycle, db):
+    """Планы согласует клиент: его пустую версию сервер сам не заменяет."""
+    cid, first = cycle
+    write(db, cid, planned(first))
+    row = svc.build(db, cid, db.scalar(select(Membership.user_id).where(Membership.client_id == cid)))
+    row.result = {**row.result, "month_plan": {**row.result["month_plan"], "status": "no_data", "topics": []}}
+    db.commit()
+    assert not is_due(db, cid) and tick(db) == 0
+
+
+def test_incomplete_pages_are_refused_after_the_calculation(cycle, db):
+    """Решения Echo AI «новая» дают план и при неполном списке страниц, но система такой план не собирает."""
+    cid, first = cycle
+    result = {**first.result, "pages": {**first.result["pages"], "status": "partial"}}
+    strategy_next.accept(db, cid, first.result, frozenset())
+    with pytest.raises(svc.StrategyError) as exc:
+        strategy_next.accept(db, cid, result, frozenset())
+    assert exc.value.extra["why"] == "pages"

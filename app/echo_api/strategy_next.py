@@ -131,6 +131,19 @@ def accept(db: Session, client_id, result: dict, known: frozenset) -> None:
         raise svc.StrategyError("draft_not_ready", why="empty")
 
 
+def missing(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> str | None:
+    """Чего не хватает новому плану (код WHY) для шагов админки. None: план есть или система соберет его ближайшим
+    проходом. Тот же расчет, что у сборки, без записи."""
+    known, why = due(db, client_id, site, ts)
+    if known is None:
+        return why
+    try:
+        accept(db, client_id, svc.calculate(db, client_id, site, ts, writable=writable(db, client_id, ts))[0], known)
+    except svc.StrategyError as exc:
+        return exc.extra.get("why")
+    return None
+
+
 def approve_ready(db: Session, client_id) -> bool:
     """Согласовать последний план месяца от имени системы, если клиент не согласует планы сам. Условия те же, что у
     кнопки (`strategy_service.approve`), и сверх них: обслуживание не остановлено, потолок месяца задан, облачный бриф

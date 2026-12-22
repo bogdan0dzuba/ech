@@ -104,10 +104,12 @@ PAGES_GAPS = {
 
 
 def _no_draft(db: Session, cid) -> dict | None:
-    """Система сама собирает план, но сейчас не может: чего не хватает и кто действует. None: соберет ближайшим
-    проходом. Тариф, бриф и набор тем названы своими шагами раньше."""
+    """Система сама собирает план, но сейчас не может: чего не хватает и кто действует. None: план есть или система
+    соберет его ближайшим проходом."""
     site = svc.site_of(db, cid)
-    why = strategy_next.due(db, cid, site, svc.topic_set_of(db, cid, site))[1] if site is not None else None
+    if site is None:
+        return None
+    why = strategy_next.missing(db, cid, site, svc.topic_set_of(db, cid, site))
     if why == "pages":
         code = svc.pages_state(db, cid, site)
         text = "Система пока не соберет план: список страниц сайта неполный (%s)." % PAGES_GAPS.get(
@@ -116,12 +118,15 @@ def _no_draft(db: Session, cid) -> dict | None:
             return _step("review", False, "system", text, code="waits_pages")
         return _step("review", False, "admin", text + " Обновите план оптимизации. Если не помогло, соберите стратегию "
                      "в кабинете клиента и решите темы «нужна проверка» вручную.", code="waits_pages")
-    if why == "no_new_topics":
-        return _step("review", False, "admin", "Система не соберет план: в наборе не осталось тем для новых статей. "
-                     "Нужен новый набор.", "topics_input", code="no_new_topics")
+    if why in ("no_new_topics", "empty"):
+        return _step("review", False, "admin", "Система не соберет новый план: в наборе не осталось тем для новых "
+                     "статей. Нужен новый набор.", "topics_input", code="no_new_topics")
     if why == "limit":
-        return _step("review", False, "admin", "Система пока не соберет план: оплаченный объем занят или обслуживание "
-                     "остановлено.", code="limit")
+        return _step("review", False, "admin", "Система пока не соберет новый план: месячный потолок не задан, "
+                     "оплаченный объем занят или обслуживание остановлено.", code="limit")
+    if why in ("topics", "brief"):  # эти шаги стоят раньше и называют действие
+        return _step("review", False, "system", "Система соберет стратегию, когда будут готовы бриф и набор тем.",
+                     code="not_built")
     return None
 
 
@@ -158,7 +163,8 @@ PLAN_REASONS = {
                                 "новый."),
 }
 AUTO_PLAN_REASONS = {
-    "not_approved": ("system", "План согласует система при ближайшей передаче данных авторам."),
+    "not_approved": ("system", "Согласованного плана нет. Система соберет и согласует его, когда готовы "
+                               "шаги выше."),
     "site_changed": ("system", "План устарел: после согласования сменился адрес сайта. Система соберет новый, когда "
                                "будет набор тем для этого адреса."),
     "brief_changed": ("system", "План устарел: после согласования изменился облачный бриф. Система соберет новый, "
@@ -228,6 +234,10 @@ def build(db: Session, cid, view: dict) -> dict:
             plan["reason"], ("client", "Плана нет."))
         steps.append(_step("plan", False, who, text, code=plan["reason"] if plan["reason"] in PLAN_REASONS else "none"))
         steps.append(_step("ymyl", False, "admin", "После согласования плана.", code="after_plan"))
+    review = STEPS.index("review")
+    if auto and steps[review]["done"] and (steps[-1]["done"] or plan["status"] != "ok"):
+        # план написан (или последняя версия пустая), а новый собрать не из чего; шаги действующего плана важнее
+        steps[review] = _no_draft(db, cid) or steps[review]
     current = next((s["key"] for s in steps if not s["done"]), None)
     for s in steps:
         s["state"] = "done" if s["done"] else "current" if s["key"] == current else "pending"

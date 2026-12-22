@@ -17,7 +17,7 @@ from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.main import app
 from echo_api.models import PlatformAuditLog, SiteIndex, SiteIndexPage
-from echo_api.site_probe import ProbeError
+from echo_api.site_probe import ProbeError, Response
 
 H = {"Origin": ORIGIN}
 ROBOTS = "https://shop.ru/robots.txt"
@@ -644,6 +644,8 @@ def test_pages_state_codes():
     assert code({1: LOST}, sitemap_state="partial") == "sitemap_partial"
     assert code({1: LOST}, cut=True) == "list_cut" and code({1: SILENT}) == "unanswered"
     assert code({1: {"lost": 5}}) == "links_lost"
+    gone = {i: {"kind": "gone"} for i in range(10)}
+    assert code(gone) == "no_pages"  # адреса есть, страниц ни одной: сравнивать не с чем
     crawl = {"plan": {"status": "ok", "crawl": {"partial": True},
                       "pages": [{"url": "https://shop.ru/", "title": "Печи"}]}}
     assert st.pages_state(crawl, None) == "crawl_partial"
@@ -674,6 +676,22 @@ def test_page_over_the_limit(nofollow, lost):
     home = next(p for p in crawl["pages"] if p["url"] == HOME)
     assert home["links_lost"] == lost and home["links_hidden"] is True  # анкоры и входящие ссылки по-прежнему неполны
     assert "links_unread" not in home and "links_cut" not in home
+    assert crawl["links_dropped"] == lost  # nofollow не делает неполным и сам обход
+
+
+def test_nofollow_header_and_error_page():
+    def parse(status, headers):
+        page = Response("https://shop.ru/x", status, headers, b"<a href='/a'>x</a>", True, [], 1)
+        return audit_crawl.parse_page(page.url, page)["links_unread"]
+
+    assert parse(200, []) == 1 and parse(200, [("x-robots-tag", "noindex, nofollow")]) == 0
+    missing = "https://shop.ru/gone"
+    crawl = audit_crawl.crawl(probe(), fetch=Site({ROBOTS: (200, "", "text/plain"), HOME: (200, html(links=["/gone"])),
+                                                   MAP: (200, sitemap(HOME), "application/xml"),
+                                                   missing: (404, _big(False))}),
+                              sleep=lambda s: None, detail=True)
+    page = next(p for p in crawl["pages"] if p["url"] == missing)
+    assert page["links_lost"] == 0 and crawl["links_dropped"] == 0  # у страницы ошибки ссылок не ждем
 
 
 def test_links_over_the_limit_are_counted():

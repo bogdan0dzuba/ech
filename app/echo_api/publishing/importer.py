@@ -22,7 +22,8 @@
   file_removed_article_published` (код 3, событие в журнале, согласование не начатых вариантов снято), дальше молча
   (`content._file_removed_published`). Файл тех же байтов под новым slug при начатой или вышедшей статье с этими
   байтами новой статьей не становится (`refused same_text_started`). Переименование (новый slug) поэтому дает новую
-  статью на согласование, а прежняя, если еще не вышла, снимается: второй публикации нет (кроме принятого риска
+  статью на согласование (отклоненный или возвращенный на правки текст система не примет и под новым именем,
+  решение 1277), а прежняя, если еще не вышла, снимается: второй публикации нет (кроме принятого риска
   повторного переименования вышедшей, решение 84, Issue #707). Уже снятая статья без
   согласования отчет не засоряет. Сверка только при импорте всего каталога клиента: месяц или один файл не полный
   снимок. Если slug хотя бы одного файла клиента не прочитан (файл и так ошибка), сверка пропускается целиком
@@ -118,6 +119,7 @@ class ParsedArticle:
     variants: tuple[ImportedVariant, ...] = field(default_factory=tuple)
     body_md: str = ""
     media: tuple[ImportedMedia, ...] = field(default_factory=tuple)
+    ymyl: str = ""
 
     @property
     def publish_after(self) -> datetime:
@@ -234,7 +236,8 @@ def parse_article(path: Path, client_root: Path) -> ParsedArticle:
     return ParsedArticle(path=path, slug=slug, stem=stem, title=title, description=description, date=day,
                          status=status, channels=channels, brief_sha=meta.get("brief_sha", "").strip()[:64],
                          content_sha256=article_media.content_sha256(hashlib.sha256(raw).hexdigest(), files), html=html,
-                         variants=tuple(variants), body_md=body, media=media_rows)
+                         variants=tuple(variants), body_md=body, media=media_rows,
+                         ymyl=meta.get("ymyl", "").strip()[:16])
 
 
 def _read_media(path: Path, client_root: Path, stem: str, meta: dict, body: str):
@@ -640,7 +643,7 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
                                                content_sha256=parsed.content_sha256, merge_sha=merge_sha,
                                                brief_sha=parsed.brief_sha, pr_number=pr_number, variants=parsed.variants,
                                                meta_description=parsed.description, publish_after=parsed.publish_after,
-                                               body_md=parsed.body_md, media=parsed.media)
+                                               body_md=parsed.body_md, media=parsed.media, ymyl=parsed.ymyl)
                         result = import_article(db, client_id, item, now=now)
                 if dry_run:
                     # поправка пробы: статья заняла месяц или освободила прежний (в базе откат, следующие файлы этого не

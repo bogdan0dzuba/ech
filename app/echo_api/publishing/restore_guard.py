@@ -47,6 +47,11 @@
 7. Выгрузка блогов (`blog.export_all`, A12-03) при запрете, пропавшей строке или смене опознания отказывает
    (`publish_block`): восстановленная база с меньшим числом блогов иначе сняла бы страницы через час, еще до первого
    запуска публикатора (его таймер может быть выключен).
+8. Решения клиентов (решение 1277). Отказ, просьба о правках и согласование после копии пропали вместе с базой, а
+   автоматическое принятие выпустило бы отклоненную статью. Поэтому снятие запрета записывает у каждой статьи на
+   рассмотрении событие CLIENT_DECIDES: сама она уже не принимается, решает клиент. То же получает статья, которую импорт
+   во время запрета не принял и принял позже. Запрет только из-за разрыва по времени (run_gap) остальным событий не дает: чаще
+   всего это простой, а после настоящего восстановления BACKUP.md требует ручного запрета.
 
 Публикатор при запрете не отправляет ничего; сверка (только чтение площадки), разбор зависших и оповещения идут.
 """
@@ -59,7 +64,15 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
-from echo_api.models import AuditLog, Client, ContentImportMark, Publication, PublisherGuard, RestoreUnaccepted
+from echo_api.models import (
+    Article,
+    AuditLog,
+    Client,
+    ContentImportMark,
+    Publication,
+    PublisherGuard,
+    RestoreUnaccepted,
+)
 
 # идентификатор кластера (pg_control_system, читается ролью приложения) и oid текущей базы; та же строка в миграции 0033
 IDENTITY_SQL = (
@@ -76,6 +89,7 @@ CLOCK_SKEW = timedelta(minutes=5)  # последний запуск «в буд
 # с прежним опознанием, приемка PR 697 С4), старше этого срока, если копию восстановили позже чем через час после импорта
 IMPORT_FRESH = timedelta(hours=1)
 REASONS = ("db_identity_changed", "guard_missing", "manual", "run_gap")
+CLIENT_DECIDES = "article_restore_waits"  # событие журнала: статья ждет решения клиента (п. 8)
 IMPORT_SOURCES = ("release", "ext")  # content/ релиза (публичные клиенты) и закрытый ech-content (внешние)
 
 
@@ -156,6 +170,11 @@ def new_rows_need_check(db: Session, client_id, slug: str, publish_after: dateti
         return True
     if row[1] is not None and (publish_after is None or min(publish_after, created_at or publish_after) <= row[1]):
         return True
+    return was_unaccepted(db, client_id, slug)
+
+
+def was_unaccepted(db: Session, client_id, slug: str) -> bool:
+    """Импорт во время запрета эту статью не принял (п. 5)."""
     return db.get(RestoreUnaccepted, _article_key(db, client_id, slug)) is not None
 
 
@@ -222,7 +241,9 @@ def check(db: Session, now: datetime, *, run_gap: timedelta | None = RUN_GAP) ->
     elif run_gap is not None and g.last_run_at is not None and (now - g.last_run_at > run_gap
                                                                  or g.last_run_at > now + CLOCK_SKEW):
         # откат снимка VPS или восстановление поверх той же базы (п. 6); время в будущем: окно не известно
-        _enter(db, g, now, "run_gap", g.last_run_at if g.last_run_at <= now else now - FALLBACK_WINDOW)
+        # прежнюю причину действующего запрета не стираем: по ней снятие решает, ждут ли статьи клиента (п. 8)
+        _enter(db, g, now, g.hold_reason if g.hold_since is not None else "run_gap",
+               g.last_run_at if g.last_run_at <= now else now - FALLBACK_WINDOW)
     g.last_run_at = now
     db.flush()
     return _state(g)
@@ -298,6 +319,14 @@ def publish_block(db: Session) -> str | None:
     return None
 
 
+def _client_decides(db: Session, now: datetime) -> None:
+    """Статьи на рассмотрении после восстановления базы ждут клиента (п. 8)."""
+    for client_id, article_id in db.execute(select(Article.client_id, Article.id).where(
+            Article.source == "import", Article.status == "in_review").order_by(Article.client_id, Article.id)).all():
+        db.add(AuditLog(client_id=client_id, actor_user_id=None, actor_role="system", action=CLIENT_DECIDES,
+                        object_id=str(article_id), detail={}, created_at=now))
+
+
 def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, without_ext: bool = False) -> bool:
     """Снятие запрета человеком после проверки по BACKUP.md. Пометки строк остаются (сверка идет дальше).
     Отказ, пока после включения запрета не было полного импорта обоих источников (п. 5)."""
@@ -324,6 +353,8 @@ def release(db: Session, now: datetime, *, user_id, note: str, confirmed: bool, 
                          + ". Импорт с кодом 1 не засчитывается: ошибку в его отчете нужно исправить (brief_mismatch:"
                          " снова выгрузить бриф клиента). После восстановления базы или отката снимка диска сначала"
                          " restore-hold, даже если запрет уже действует, затем импорт (docs/BACKUP.md)")
+    if g.hold_reason != "run_gap":
+        _client_decides(db, now)
     g.hold_since, g.alert_pending = None, False
     g.released_at, g.released_by, g.release_note = now, user_id, note[:300]
     # отсчет разрыва от снятия: человек подтвердил эту базу и это время (С1); опознание уже записано (check, hold)

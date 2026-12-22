@@ -200,7 +200,7 @@ import {
   type AiKeyList,
   type AiKeyPatch,
   type ArticleDetail,
-  type ArticleSummary,
+  type ArticleSummary, AutoAccept,
   type ManualState,
   type ManualText,
   type ArticleCard,
@@ -3803,6 +3803,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBriefPublic: async () => normalizeBriefPublic(await must<unknown>("GET", "/api/brief/public")),
     approveBriefPublic: async (sha: string) => normalizeBriefPublic(await must<unknown>("POST", "/api/brief/public/approve", { sha })),
     listArticles: () => must<ArticleSummary[]>("GET", "/api/articles"),
+    getAutoAccept: () => must<AutoAccept>("GET", "/api/articles/auto-accept"),
+    setAutoAccept: (enabled) => must<AutoAccept>("PUT", "/api/articles/auto-accept", { enabled }),
     getArticle: (id: string) => must<ArticleDetail>("GET", `/api/articles/${encodeURIComponent(id)}`),
     getArticleMedia: async (id: string, name: string) => {
       const res = await raw("GET", `/api/articles/${encodeURIComponent(id)}/media/${encodeURIComponent(name)}`);

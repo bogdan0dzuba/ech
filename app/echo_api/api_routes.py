@@ -24,6 +24,7 @@ from echo_api import (
     projects,
     repo_access,
     resource_match,
+    service_activation,
     service_hold,
     site_check,
     site_edit,
@@ -559,6 +560,7 @@ def put_site(
     site_setup.on_site_changed(db, cur.client.id, url)
     site_setup.nudge(db, cur.client.id, counter_changed=site.metrika_counter_id != counter)
     if site.url != url:
+        service_activation.on_site_changed(db, cur.client.id, cur.user.id, "admin" if cur.support else "client")
         # выбор Google относился к прежнему сайту: сайт Search Console другого домена не подходит, ресурс GA4 тоже
         if site.gsc_site_url and not gsc_matches(site.gsc_site_url, url):
             site.gsc_site_url = None

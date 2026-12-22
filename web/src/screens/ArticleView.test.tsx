@@ -59,6 +59,12 @@ describe("статья на утверждение", () => {
     expect(screen.getByRole("button", { name: "Утвердить" })).toBeTruthy();
   });
 
+  it.each([true, false])("чувствительная тема %s: сказано, почему статья ждет решения", async (sensitive) => {
+    setup((api) => ({ ...api, getArticle: async (id) => ({ ...(await api.getArticle(id)), sensitive }) }));
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.queryAllByText(/без вашего решения статья не выйдет/)).toHaveLength(sensitive ? 1 : 0);
+  });
+
   it("правки без комментария не отправляются", async () => {
     setup();
     await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
@@ -224,7 +230,7 @@ describe("утвержденная статья без площадки (Issue #
   it("карточка: «Не выйдет, пока нет доступа к сайту», бейдж «Ждет доступа к сайту», кнопка на шаг «Доступ», даты «Выйдет» нет", async () => {
     open("/articles/a6", <ArticleView />, "/articles/:id");
     await screen.findByRole("heading", { name: /Как проверить вентиляцию склада/ });
-    expect(await screen.findByText(/Статья утверждена, но не выйдет, пока нет доступа к сайту/)).toBeTruthy();
+    expect(await screen.findByText(/Статья готова, но не выйдет, пока нет доступа к сайту/)).toBeTruthy();
     expect(screen.getAllByText("Ждет доступа к сайту").length).toBeGreaterThan(0);
     expect(screen.getByText("Не выйдет, пока нет доступа к сайту")).toBeTruthy();
     expect(screen.queryByText(/Выйдет:/)).toBeNull();
@@ -233,7 +239,7 @@ describe("утвержденная статья без площадки (Issue #
 
   it("не владелец видит причину, но кнопки подключения нет: подключить может владелец", async () => {
     open("/articles/a6", <ArticleView />, "/articles/:id", "member");
-    await screen.findByText(/Статья утверждена, но не выйдет, пока нет доступа к сайту/);
+    await screen.findByText(/Статья готова, но не выйдет, пока нет доступа к сайту/);
     expect(screen.queryByRole("link", { name: "Подключить доступ к сайту" })).toBeNull();
     expect(screen.getByText("Подключить доступ может владелец проекта.")).toBeTruthy();
   });

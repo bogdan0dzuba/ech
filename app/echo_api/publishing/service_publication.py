@@ -1,45 +1,100 @@
-"""Автоматическое разрешение проверенной импортированной версии для сайта по оплаченному пакету."""
+"""Автоматическое принятие проверенной импортированной версии для сайта по действующему пакету."""
 
 import hashlib
-import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import String, and_, cast, select
+from sqlalchemy.orm import aliased
 
 from echo_api import service_activation
-from echo_api.models import Article, AuditLog, ServicePackage, Site
+from echo_api.models import Article, AuditLog, Client, Publication, Site
 
-from . import content
+from . import content, restore_guard
+from .live import site_target
 
 MSK = ZoneInfo("Europe/Moscow")
-_SHA = re.compile(r"[0-9a-f]{64}")
-_COMMIT = re.compile(r"[0-9a-f]{40}")
 ACTION = "article_service_approved"
+# После этих событий версия ждет человека: клиент уже решил, текст меняли, система уже принимала или базу восстановили
+# из копии, и решение клиента могло пропасть
+DECIDED = ("article_content_changed", "article_revision_requested", "article_rejected", "article_approved", ACTION,
+           restore_guard.CLIENT_DECIDES)
 
 
-def candidate():
-    """Предварительный отбор. Оплату, срок и адрес проверяет allowed под блокировкой."""
-    return Article.client_id.in_(
-        select(service_activation.ServiceActivation.client_id).where(
-            service_activation.ServiceActivation.enabled.is_(True)
-        )
-    )
+def candidate(now: datetime):
+    """Предварительный отбор клиентов. Оплату, срок и адрес проверяет allowed под блокировкой."""
+    return service_activation.candidate(Article.client_id, _day(now))
 
 
-def enabled(db, client_id) -> bool:
-    activation = db.get(service_activation.ServiceActivation, client_id, populate_existing=True)
-    if activation is None or not activation.enabled:
-        return False
-    package_id = db.scalar(select(ServicePackage.id).where(ServicePackage.client_id == client_id,
-                                                          ServicePackage.closed_at.is_(None)))
-    site_url = db.scalar(select(Site.url).where(Site.id == activation.site_id, Site.client_id == client_id))
-    return package_id == activation.package_id and site_url == activation.site_url
+def _day(now: datetime):
+    return now.astimezone(MSK).date()
+
+
+def enabled(db, client_id, now: datetime) -> bool:
+    return service_activation.enabled(db, client_id, _day(now))
 
 
 def site_allowed(db, client_id, now: datetime) -> bool:
     site_id = db.scalar(select(Site.id).where(Site.client_id == client_id))
-    return site_id is not None and service_activation.allowed(db, client_id, site_id, now.astimezone(MSK).date())
+    return site_id is not None and service_activation.allowed(db, client_id, site_id, _day(now))
+
+
+def acceptable():
+    """Версия, которую можно принять без клиента: первичный импорт с записью о происхождении, хеш и коммит на месте,
+    решений клиента и правок не было. Импорт пишет журнал версии, без него автоматического принятия нет.
+    Медицина, право, финансы и безопасность (ymyl не «нет») и записи без категории ждут клиента: текст проверяет его
+    специалист (решение 33)."""
+    log = and_(AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(Article.id, String))
+    imported = select(AuditLog.id).where(
+        log, AuditLog.actor_role == "system", AuditLog.action == "article_imported",
+        AuditLog.detail["sha"].as_string() == Article.content_sha256,
+        AuditLog.detail["merge_sha"].as_string() == Article.merge_sha,
+        AuditLog.detail["ymyl"].as_string() == "нет")
+    decided = select(AuditLog.id).where(log, AuditLog.action.in_(DECIDED))
+    # тот же текст под прежним именем файла клиент уже отклонил, вернул на правки или после восстановления базы не решил
+    twin = aliased(Article)
+    waits = select(AuditLog.id).where(AuditLog.client_id == twin.client_id, AuditLog.object_id == cast(twin.id, String),
+                                      AuditLog.action == restore_guard.CLIENT_DECIDES)
+    declined = select(twin.id).where(
+        twin.client_id == Article.client_id, twin.id != Article.id, twin.content_sha256 == Article.content_sha256,
+        twin.status.in_(("rejected", "revision_requested"))
+        | and_(twin.approved_sha256.is_(None), waits.correlate(twin).exists()))
+    return and_(
+        Article.source == "import", Article.status == "in_review", Article.withdrawn_at.is_(None),
+        Article.approved_sha256.is_(None), Article.content_sha256.regexp_match("^[0-9a-f]{64}$"),
+        Article.merge_sha.regexp_match("^[0-9a-f]{40}$"),
+        imported.correlate(Article).exists(), ~decided.correlate(Article).exists(),
+        ~declined.correlate(Article).exists())
+
+
+def sensitive(db, art) -> bool:
+    """Медицина, право, финансы или безопасность по карточке этой версии. Без записи о категории: нет."""
+    ymyl = db.scalar(select(AuditLog.detail["ymyl"].as_string()).where(
+        AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id), AuditLog.action == "article_imported",
+        AuditLog.detail["sha"].as_string() == art.content_sha256).order_by(AuditLog.id.desc()).limit(1))
+    return bool(ymyl) and ymyl != "нет"
+
+
+def releases(db, client_id, now: datetime) -> bool:
+    """Выходят ли статьи сами, для кабинета. Если на сайт их ставит сам клиент, решение по статье остается за ним."""
+    return enabled(db, client_id, now) and site_target(db, client_id)["reason"] != "manual_section"
+
+
+def client_can_enable(db, client_id, now: datetime) -> bool:
+    """Владелец проекта может включить режим сам. Статьи на сайт ставит он сам: включать нечего."""
+    return (service_activation.client_can_enable(db, client_id, _day(now))
+            and site_target(db, client_id)["reason"] != "manual_section")
+
+
+def automatic_ids(db, client_id, now: datetime) -> set:
+    """Статьи на рассмотрении, которые выйдут без решения клиента: для кабинета, сводки и учета пакета. Уже вышедшие и
+    начатые (найдены сверкой после восстановления базы) сюда не входят."""
+    begun = select(Publication.id).where(
+        Publication.article_id == Article.id, Publication.channel == "site",
+        Publication.status.in_(content.STARTED) | Publication.maybe_posted.is_(True))
+    ids = set(db.scalars(select(Article.id).where(Article.client_id == client_id, acceptable(),
+                                                  ~begun.correlate(Article).exists())))
+    return ids if ids and releases(db, client_id, now) else set()
 
 
 def _event(db, art, action, field):
@@ -68,7 +123,8 @@ def _url_hash(url: str) -> str:
 
 
 def authorized(db, art, now: datetime) -> bool:
-    """Разрешение версии действительно только для того же пакета и сайта."""
+    """Принятая версия выходит только на тот сайт, для которого принята. Замена пакета ее не отменяет: новый пакет
+    проверяет site_allowed."""
     activation = db.get(service_activation.ServiceActivation, art.client_id, populate_existing=True)
     if activation is None or not site_allowed(db, art.client_id, now):
         return False
@@ -76,58 +132,42 @@ def authorized(db, art, now: datetime) -> bool:
         AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id),
         AuditLog.actor_role == "system", AuditLog.action == ACTION,
         AuditLog.detail["sha"].as_string() == art.content_sha256,
-        AuditLog.detail["package_id"].as_string() == str(activation.package_id),
         AuditLog.detail["site_id"].as_string() == str(activation.site_id),
         AuditLog.detail["site_url_sha256"].as_string() == _url_hash(activation.site_url)).limit(1)) is not None
 
 
+def return_unsent(db, client_id, now: datetime) -> int:
+    """Режим выключили: принятые системой, но еще не начатые версии снова ждут клиента, иначе он видел бы «Утверждена»
+    у статьи, которая не выйдет. Согласованное человеком и начатую отправку не трогаем. Держать content.lock_client."""
+    done = 0
+    for art in db.scalars(select(Article).where(Article.client_id == client_id, Article.status == "approved",
+                                                Article.approved_by.is_(None))
+                          .execution_options(populate_existing=True)):
+        if not service_approved(db, art) or content.site_started(db, art.id):
+            continue
+        art.status, art.updated_at = "in_review", now
+        art.approved_sha256, art.approved_at, art.approved_by = None, None, None
+        content.audit(db, client_id, "article_service_returned", role="system", object_id=art.id, now=now,
+                      sha=art.content_sha256)
+        done += 1
+    return done
+
+
 def approvable(db, art) -> bool:
-    """Можно ли согласовать эту версию автоматически: все проверки approve, кроме пакета, оплаты и адреса сайта
+    """Можно ли принять эту версию автоматически: все проверки approve, кроме пакета, оплаты и адреса сайта
     (site_allowed). Только чтение: этим же пользуется «Ход работы» клиента."""
-    if (
-        art.source != "import"
-        or art.status != "in_review"
-        or art.withdrawn_at is not None
-        or art.approved_sha256 is not None
-        or not _SHA.fullmatch(art.content_sha256 or "")
-        or not _COMMIT.fullmatch(art.merge_sha or "")
-    ):
-        return False
-    # Импорт пишет журнал версии. Без записи о происхождении автоматического разрешения нет.
-    imported = db.scalar(select(AuditLog.id).where(
-        AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id),
-        AuditLog.actor_role == "system", AuditLog.action == "article_imported",
-        AuditLog.detail["sha"].as_string() == art.content_sha256,
-        AuditLog.detail["merge_sha"].as_string() == art.merge_sha).limit(1))
-    if imported is None:
-        return False
-    changed_or_decided = db.scalar(
-        select(AuditLog.id)
-        .where(
-            AuditLog.client_id == art.client_id,
-            AuditLog.object_id == str(art.id),
-            AuditLog.action.in_(
-                (
-                    "article_content_changed",
-                    "article_revision_requested",
-                    "article_rejected",
-                    "article_approved",
-                    ACTION,
-                )
-            ),
-        )
-        .limit(1)
-    )
-    return changed_or_decided is None
+    return db.scalar(select(Article.id).where(Article.id == art.id, acceptable())) is not None
 
 
 def approve(db, art, now: datetime) -> bool:
     """Вызывается под блокировкой клиента. Решения клиента и варианты каналов не меняются."""
-    if not approvable(db, art) or not site_allowed(db, art.client_id, now):
+    # смена адреса сайта держит строку клиента: ждем ее до проверки, иначе новый адрес запомнился бы без сверки
+    db.scalar(select(Client.id).where(Client.id == art.client_id).with_for_update(read=True))
+    if not site_allowed(db, art.client_id, now) or not approvable(db, art):
         return False
     if not content.approve_article(db, art.client_id, art.id, art.content_sha256, user_id=None, role="system", now=now):
         return False
-    activation = db.get(service_activation.ServiceActivation, art.client_id, populate_existing=True)
+    activation = service_activation.remember(db, art.client_id)
     content.audit(
         db,
         art.client_id,

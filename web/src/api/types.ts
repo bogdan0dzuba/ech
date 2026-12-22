@@ -607,6 +607,14 @@ export interface ArticleSummary {
    * особенного.
    */
   site_state?: ArticleSiteState | null;
+  /** Статья на рассмотрении выйдет без решения клиента: включено автоматическое принятие. Нет поля: решение нужно. */
+  auto_accept?: boolean;
+}
+/** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. can_enable: включить может владелец проекта. */
+export interface AutoAccept {
+  enabled: boolean;
+  turned_off: boolean;
+  can_enable?: boolean;
 }
 export type ArticleSiteState =
   | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
@@ -633,6 +641,8 @@ export interface ArticleDetail extends ArticleSummary {
   cover: ArticleCover | null;
   /** Комментарий клиента к последней просьбе о правках. */
   client_comment: string | null;
+  /** Медицина, право, финансы или безопасность: сама статья не выйдет, решает клиент. */
+  sensitive?: boolean;
   /** Версия текста, которую видит клиент. Решение уходит с ней (сервер: 400 version_required без нее). */
   content_sha256: string;
   /** Анонсы статьи в каналах клиента (Issue #1131): что уйдет само, вышло или снято. Нет поля: прежний сервер. */
@@ -2900,6 +2910,8 @@ export interface StrategyPlanItem {
   late: boolean;
   article_id: string | null;
   url: string | null;
+  /** Готовая статья ждет решения клиента: сама не выйдет. */
+  needs_client?: boolean;
 }
 export interface StrategyPlanView {
   /** График: нет данных, пока нет плана или потолка статей в месяц; `basis` approved от даты согласования, preview «если согласовать сегодня». */
@@ -3456,6 +3468,12 @@ export interface ServiceActivation {
   site_id: string | null;
   package_id: string | null;
   enabled: boolean;
+  /** Режим никто не переключал: он включен по умолчанию. */
+  by_default?: boolean;
+  /** Прежний клиент: статьи согласует сам, режим ему еще не включали. */
+  earlier_client?: boolean;
+  /** Адрес сайта сменили: режим ждет сверки сотрудником. */
+  site_changed?: boolean;
   eligible: boolean;
   reason: string | null;
   sites: { id: string; url: string }[];
@@ -3892,6 +3910,9 @@ export interface Api {
   /** POST /api/brief/public/approve: владелец подтверждает просмотренный полный хеш. */
   approveBriefPublic(sha: string): Promise<BriefPublic>;
   listArticles(): Promise<ArticleSummary[]>;
+  /** Принимаются ли статьи проекта автоматически; выключить может владелец, включает обратно команда Echo AI. */
+  getAutoAccept(): Promise<AutoAccept>;
+  setAutoAccept(enabled: boolean): Promise<AutoAccept>;
   getArticle(id: string): Promise<ArticleDetail>;
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
   getArticleMedia(id: string, name: string): Promise<Blob>;

@@ -30,15 +30,14 @@ function panel(over: Record<string, unknown> = {}) {
 describe("Обслуживание сайта", () => {
   it.each([
     ["payment_required", "Для публикации нужна подтвержденная оплата за текущий период."],
-    ["paid_package_required", "Назначьте платный тариф перед включением публикации."],
+    ["paid_package_required", "Нужен действующий платный тариф, у внутреннего проекта бесплатный."],
     ["service_hold", "Обслуживание приостановлено. Сначала возобновите его."],
-    ["site_not_found", "Сайт не найден у этого клиента. Обновите карточку."],
+    ["site_not_found", "Сайт у этого клиента не подключен."],
     ["publishing_paused", "Публикации стоят на паузе. Сначала снимите паузу."],
     ["package_ended", "Срок тарифа закончился. Назначьте действующий пакет."],
-    ["site_changed", "Адрес сайта изменился. Обновите карточку и проверьте адрес."],
+    ["site_changed", "Адрес сайта изменился. Проверьте адрес, затем выключите и снова включите автопубликацию."],
     ["package_changed", "Тариф уже изменен другим сотрудником. Обновите карточку."],
     ["assignment_changed", "Тариф уже изменен другим сотрудником. Обновите карточку."],
-    ["autopublish_enabled", "Сначала выключите автопубликацию."],
     ["package_unchanged", "Этот тариф уже назначен с указанной датой."],
     ["bad_start", "Проверьте дату начала тарифа."],
     ["plan_not_found", "Тариф не найден. Обновите список."],
@@ -74,7 +73,7 @@ describe("Обслуживание сайта", () => {
 
   it("позволяет выключить разрешение при ожидании оплаты", async () => {
     const api = panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s2", enabled: true, eligible: false, reason: "payment_required" }) });
-    expect(await screen.findByText("Разрешение включено, публикация ожидает")).toBeTruthy();
+    expect(await screen.findByText("Автопубликация ждет условий")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Выключить автопубликацию" }));
     expect(api.setServiceActivation).toHaveBeenCalledWith("c1", { site_id: "s2", site_url: "https://two.example", package_id: "k1", enabled: false });
   });
@@ -85,7 +84,7 @@ describe("Обслуживание сайта", () => {
     const date = screen.getByLabelText("Дата начала");
     await userEvent.clear(date);
     await userEvent.type(date, "2026-12-20");
-    await userEvent.click(screen.getByRole("button", { name: "Назначить тариф вручную" }));
+    await userEvent.click(screen.getByRole("button", { name: "Назначить тариф" }));
     expect(api.setServicePackage).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Да, заменить тариф" }));
     expect(api.setServicePackage).toHaveBeenCalledWith("c1", { expected_package_id: "k1", plan_id: "p1", started_on: "2026-12-20", carry_over: true });
@@ -113,34 +112,34 @@ describe("Обслуживание сайта", () => {
     expect(screen.queryByLabelText("Код из приложения")).toBeNull();
   });
 
-  it("назначает тариф и включает публикацию одним запросом для выбранного сайта", async () => {
-    const api = panel();
-    await userEvent.selectOptions(await screen.findByLabelText("Тариф"), "p1");
-    const action = screen.getByRole("button", { name: "Назначить тариф и включить автопубликацию" });
-    expect((action as HTMLButtonElement).disabled).toBe(true);
-    await userEvent.selectOptions(screen.getByLabelText("Сайт для автопубликации"), "s2");
-    await userEvent.click(action);
-    expect(api.setServicePackage).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Подтвердить замену и автопубликацию" }));
-    expect(api.setServicePackage).toHaveBeenCalledWith("c1", expect.objectContaining({
-      expected_package_id: "k1", plan_id: "p1", carry_over: true,
-      auto_publish: { site_id: "s2", site_url: "https://two.example" },
-    }));
-    expect(api.setServiceActivation).not.toHaveBeenCalled();
+  it("при включенном режиме тариф можно заменить, режим не передается", async () => {
+    const api = panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s1", enabled: true, by_default: true }) });
+    expect(await screen.findByText("Автопубликация включена")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Включить автопубликацию" })).toBeNull();
+    await userEvent.selectOptions(screen.getByLabelText("Тариф"), "p1");
+    await userEvent.click(screen.getByRole("button", { name: "Назначить тариф" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, заменить тариф" }));
+    expect(api.setServicePackage.mock.calls[0][1]).not.toHaveProperty("auto_publish");
   });
 
-  it("сбрасывает подтверждение при смене режима, сайта и тарифа", async () => {
+  it("сбрасывает подтверждение замены при смене тарифа", async () => {
     const api = panel();
     await userEvent.selectOptions(await screen.findByLabelText("Тариф"), "p1");
-    await userEvent.selectOptions(screen.getByLabelText("Сайт для автопубликации"), "s1");
-    await userEvent.click(screen.getByRole("button", { name: "Назначить тариф и включить автопубликацию" }));
-    await userEvent.click(screen.getByRole("button", { name: "Назначить тариф вручную" }));
-    expect(api.setServicePackage).not.toHaveBeenCalled();
-    await userEvent.selectOptions(screen.getByLabelText("Сайт для автопубликации"), "s2");
-    expect(screen.queryByRole("button", { name: "Да, заменить тариф" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Назначить тариф вручную" }));
+    await userEvent.click(screen.getByRole("button", { name: "Назначить тариф" }));
     await userEvent.selectOptions(screen.getByLabelText("Тариф"), "");
     expect(screen.queryByRole("button", { name: "Да, заменить тариф" })).toBeNull();
     expect(api.setServicePackage).not.toHaveBeenCalled();
+  });
+
+  it("прежний клиент: объясняет, кто включает режим", async () => {
+    panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s1", sites: [activation.sites[0]], earlier_client: true }) });
+    expect(await screen.findByText(/Клиент подключился раньше и согласует статьи сам/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Включить автопубликацию" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("после смены адреса просит проверить его и включить режим", async () => {
+    panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s1", sites: [activation.sites[0]], by_default: true, site_changed: true }) });
+    expect(await screen.findByText("Адрес сайта изменился. Проверьте адрес и включите автопубликацию.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Включить автопубликацию" }) as HTMLButtonElement).disabled).toBe(false);
   });
 });

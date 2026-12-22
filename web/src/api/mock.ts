@@ -586,7 +586,7 @@ function buildArticleCard(a: ArticleDetail, item: PublishedResultItem | null, sc
     }
     periods.start = { period: "start", from: day(60), to: day(5), reason: null, google: noData("start_unknown"), metrika: noData("start_unknown") };
   }
-  const history: ArticleCard["history"] = [{ at: `${a.updated_at.slice(0, 10)}T09:00:00Z`, kind: "article_imported", by: "echo", text: "Статья подготовлена и передана вам на согласование" }];
+  const history: ArticleCard["history"] = [{ at: `${a.updated_at.slice(0, 10)}T09:00:00Z`, kind: "article_imported", by: "echo", text: "Статья подготовлена" }];
   if (a.status === "approved" || published) history.unshift({ at: `${a.updated_at.slice(0, 10)}T12:00:00Z`, kind: "article_approved", by: "client", text: "Статья утверждена" });
   if (published && item) history.unshift({ at: `${item.published_on}T09:00:00Z`, kind: "published", by: "echo", text: "Вышла: Сайт" });
   const age = item?.age_days ?? null;
@@ -1701,7 +1701,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     { id: "p2", title: "Рост: 30 статей, 3 месяца", articles_per_month: 30, term_months: 3, price_minor: 1_000_000, active: true },
   ];
   const demoPackages: Record<string, PackageInfo[]> = {};
-  const demoActivations: Record<string, { site_id: string; package_id: string }> = {};
+  const demoActivations: Record<string, { site_id: string; package_id: string; enabled: boolean }> = {};
   const demoClientFlags: Record<string, { internal: boolean; status: string | null; status_changed_at: string | null }> = {};
   const demoEvents: Record<string, PackageEvent[]> = {};
   const demoEvent = (clientId: string, action: PackageEvent["action"], reason: string | null = null) => {
@@ -2912,7 +2912,6 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async setServicePackage(clientId, body) {
       needAdmin();
-      if (demoActivations[clientId]) throw new ApiRequestError("service_active", 409);
       if ((demoPackageView(clientId, true).package?.id ?? null) !== body.expected_package_id) throw new ApiRequestError("package_changed", 409);
       if (body.auto_publish) {
         const { sites } = await this.getServiceActivation(clientId);
@@ -2923,7 +2922,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await this.assignClientPackage(clientId, { plan_id: body.plan_id, started_on: body.started_on, carry_over: body.carry_over, kind: "paid" });
       if (body.auto_publish) {
         const packageId = demoPackageView(clientId, true).package!.id;
-        demoActivations[clientId] = { site_id: body.auto_publish.site_id, package_id: packageId! };
+        demoActivations[clientId] = { site_id: body.auto_publish.site_id, package_id: packageId!, enabled: true };
       }
       return this.getServicePackage(clientId);
     },
@@ -2935,14 +2934,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const a = demoActivations[clientId];
       const payment = demoState(clientId);
       const eligible = !!p && p.kind === "paid" && (payment.state === "paid" || payment.state === "expiring");
-      return { site_id: a?.site_id ?? null, package_id: a?.package_id ?? p?.id ?? null, enabled: !!a, eligible, reason: eligible ? null : "Ожидается оплаченный пакет.", sites };
+      return { site_id: a?.site_id ?? sites[0]?.id ?? null, package_id: p?.id ?? null, enabled: a?.enabled ?? true, by_default: !a, site_changed: false, eligible, reason: eligible ? null : p?.kind === "paid" ? "payment_required" : "paid_package_required", sites };
     },
     async setServiceActivation(clientId, body) {
       const v = await this.getServiceActivation(clientId);
       const site = v.sites.find((s) => s.id === body.site_id && s.url === body.site_url);
       if (!site || (body.enabled && (!v.eligible || v.package_id !== body.package_id))) throw new ApiRequestError("service_ineligible", 409);
-      if (body.enabled) demoActivations[clientId] = { site_id: body.site_id, package_id: body.package_id };
-      else delete demoActivations[clientId];
+      demoActivations[clientId] = { site_id: body.site_id, package_id: body.package_id, enabled: body.enabled };
       return this.getServiceActivation(clientId);
     },
     async getClientPackage(clientId: string): Promise<PackageView> {
@@ -3516,6 +3514,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(200);
       return state.articles.map(({ blocks: _b, meta_description: _m, client_comment: _c, ...s }) => s);
+    },
+    async getAutoAccept() {
+      need();
+      return { enabled: false, turned_off: true, can_enable: false }; // в демо владелец согласует статьи сам: видны все действия
+    },
+    async setAutoAccept() {
+      need();
+      return { enabled: false, turned_off: true, can_enable: false };
     },
     async getArticle(id) {
       need();

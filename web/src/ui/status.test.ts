@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import type { ArticleStatus } from "../api/types";
-import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending } from "./status";
+import type { ArticleStatus, ArticleSummary, PublishTarget } from "../api/types";
+import { articleBadge, articleDateCaption, formatPending, publishBlocked, publishBlockLink, publishBlockText, serverPending, workBadge } from "./status";
 
 const fmt = (iso: string) => `d(${iso})`;
 const D = "2026-12-20T09:00:00Z";
@@ -26,6 +26,15 @@ describe("articleDateCaption (A-UI-01)", () => {
   });
   it("без даты подписи нет", () => {
     expect(articleDateCaption("scheduled", null, fmt)).toBeNull();
+  });
+});
+
+describe("автоматическое принятие", () => {
+  const item = (publish_target: PublishTarget | null, auto_accept = true) => ({ id: "a", slug: "a", title: "Статья", status: "in_review", publish_at: null, updated_at: D, publish_target, auto_accept }) as ArticleSummary;
+  it("решение не нужно, но отсутствие доступа к сайту видно", () => {
+    expect(workBadge(item({ ready: true, kind: "wordpress", reason: null })).label).toBe("Решение не нужно");
+    expect(workBadge(item({ ready: false, kind: "wordpress", reason: "no_access" })).label).toBe("Ждет доступа к сайту");
+    expect(workBadge(item(null, false)).label).toBe("Ждет вашего решения");
   });
 });
 

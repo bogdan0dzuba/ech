@@ -38,7 +38,7 @@ export const card = (over: Partial<ArticleCard> = {}): ArticleCard => ({
   history: [
     { at: "2026-11-20T09:00:00Z", kind: "published", by: "echo", text: "Вышла: Сайт" },
     { at: "2026-11-19T12:00:00Z", kind: "article_approved", by: "client", text: "Статья утверждена" },
-    { at: "2026-11-18T09:00:00Z", kind: "article_imported", by: "echo", text: "Статья подготовлена и передана вам на согласование" },
+    { at: "2026-11-18T09:00:00Z", kind: "article_imported", by: "echo", text: "Статья подготовлена" },
   ],
   recommendation: { inputs: "age_only", rules_version: 1, status: "observe", status_text: "Наблюдение продолжается", reason: { code: "too_young", text: "статья младше 28 дней: рано судить" }, action: null, competing: null, limitations: [] },
   optimizations: { status: "none_recorded", items: [] },

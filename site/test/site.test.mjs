@@ -275,6 +275,25 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.ok(!/Метрик/.test(read(offDir, 'kontakty/index.html').match(/<main id="main">.*<\/main>/s)[0]));
 });
 
+test('оферта: страница, ссылки, срок подключения от доступов, без дат клиента и банковских реквизитов', () => {
+  const o = read(out, 'oferta/index.html').match(/<main id="main">.*<\/main>/s)[0];
+  assert.match(o, /Редакция от \d{2}\.\d{2}\.\d{4}/);
+  // срок подключения идет только после оплаты и всех доступов, без доступа останавливается
+  assert.match(o, /в течение 7 рабочих дней\. Срок считается со дня, когда поступила оплата и Заказчик выполнил все действия из пункта 3\.1/);
+  assert.match(o, /Пока доступ не восстановлен, срок подключения не идет/);
+  assert.match(o, /Автоматического продления нет/);
+  assert.match(o, /не гарантирует позиции в поиске/);
+  // общий текст: ни сумм, ни дат отдельного договора; адрес и счет только в выставленном счете
+  assert.ok(!/рубл|₽|январ|апрел|\[[а-я]/i.test(o));
+  assert.ok(!/\b\d{20}\b|БИК|проспект|кв\./.test(o));
+  // ссылки на пункты ведут на существующие пункты
+  const points = new Set([...o.matchAll(/<p>(\d\.\d)\./g)].map((m) => m[1]));
+  for (const m of o.matchAll(/пункт[аеу]? (\d\.\d)/g)) assert.ok(points.has(m[1]), m[1]);
+  assert.match(read(out, 'index.html'), /<a href="\/oferta\/">Публичная оферта<\/a>/);
+  assert.match(read(out, 'llms.txt'), /echo-ai\.tech\/oferta\//);
+  assert.match(read(out, 'sitemap.xml'), /echo-ai\.tech\/oferta\/<\/loc>/);
+});
+
 test('главная: блок «Как это работает» без обещаний, шаги текстом, своя часть клиента, экраны скрыты от чтения с экрана', () => {
   const h = read(out, 'index.html');
   const sec = h.match(/<section id="kak-rabotaet"[^>]*>(.*?)<\/section>/s)[1];

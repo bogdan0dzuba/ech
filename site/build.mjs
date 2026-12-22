@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { SITE, requireForIndexing, requireForAudit } from './config.mjs';
 import { layout, abs } from './lib/layout.mjs';
 import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
+import { OFFER_PATH, offerPage } from './lib/offer.mjs';
 import { loadPosts, blogIndexPage, postPage } from './lib/blog.mjs';
 import { loadUpdates, updatesPages } from './lib/updates.mjs';
 
@@ -19,7 +20,7 @@ const posts = loadPosts(blogDir, { today: process.env.BUILD_DATE });
 const updates = loadUpdates(updatesDir, { today: process.env.BUILD_DATE });
 const updPages = updatesPages(updates);
 
-const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), ...updPages, cabinetPage(), contactsPage(), privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), ...updPages, cabinetPage(), contactsPage(), offerPage(), privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
@@ -54,6 +55,7 @@ writeFileSync(join(out, 'llms.txt'), `# Echo AI
 - [Кейс lida-ai.ru](${abs('/kejs/lida/')}): собственный сайт основателя, данные на ${SITE.caseDate}, источники и оговорки
 - [Блог](${abs('/blog/')}): статьи о SEO и GEO
 ${updPages.filter((p) => !p.noindex).map((p) => `- [${p.title}](${abs(p.path)}): ${p.description}\n`).join('')}- [Контакты](${abs('/kontakty/')})
+- [Публичная оферта](${abs(OFFER_PATH)}): условия услуг, срок подключения, оплата, отчеты
 - [Политика конфиденциальности](${abs('/politika-konfidencialnosti/')})
 
 ## Статьи

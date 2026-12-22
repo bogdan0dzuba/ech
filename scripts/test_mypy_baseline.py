@@ -156,6 +156,16 @@ class CompareTest(unittest.TestCase):
         self.put("a.py", "SYNTAX")
         self.assertEqual(self.check(base)[0], 2)
 
+    def test_timeout_is_not_green(self):
+        base = self.base(a=["ERR " + OLD])
+        with mock.patch.object(b, "run_mypy", side_effect=subprocess.TimeoutExpired("mypy", 600)):
+            self.assertEqual(self.check(base)[0], 2)
+
+    def test_exit_code_reaches_the_shell(self):
+        """Без sys.exit задание CI зеленело бы, напечатав ошибки."""
+        done = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "mypy_baseline.py"), "--nope"], capture_output=True)
+        self.assertEqual(done.returncode, 2)
+
     def test_broken_base_only_warns(self):
         base = self.base(a=["SYNTAX"])
         self.put("a.py", "ERR " + OLD)
@@ -183,6 +193,7 @@ class ParseTest(unittest.TestCase):
             (2, old + "\n" + tail),
             (1, old + "\n"),
             (1, old + "\n" + old.replace("a.py", "b.py") + "\n" + tail),
+            (1, old + "\nFound 2 errors in 1 file (checked 2 source files)"),  # одна ошибка потерялась
             (1, "Traceback (most recent call last):\n" + old + "\n" + tail),
             (0, old + "\n" + tail),
             (1, "Success: no issues found in 2 source files"),

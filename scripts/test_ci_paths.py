@@ -245,6 +245,8 @@ class BackendGateTests(unittest.TestCase):
         runs = [st.get("run", "") for st in types["steps"]]
         self.assertEqual([r for r in runs if "mypy" in r.replace("requirements-types", "")],
                          ["python -I scripts/mypy_baseline.py HEAD^1"])
+        # без requirements.lock mypy не видит библиотек и сравнивает не то
+        self.assertIn("python -m pip install --require-hashes -r app/requirements.lock -r app/requirements-types.lock", runs)
         self.assertFalse([st for st in types["steps"] if "if" in st])
         for job in (types, gate):
             self.assertFalse(job.get("continue-on-error") or any(st.get("continue-on-error") for st in job["steps"]))

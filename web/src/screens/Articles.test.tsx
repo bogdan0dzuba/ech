@@ -94,7 +94,7 @@ describe("список статей", () => {
     const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept, turnOffAutoAccept, listArticles: vi.fn().mockResolvedValueOnce([{ ...a("a", "in_review", "Статья"), auto_accept: true }]).mockResolvedValue([a("a", "in_review", "Статья")]) };
     render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
     expect(await screen.findByText("Решение не нужно")).toBeTruthy();
-    expect(await screen.findByText(/Статьи выходят на сайт автоматически/)).toBeTruthy();
+    expect(await screen.findByText(/Статьи выходят на сайт сами/)).toBeTruthy();
     expect(screen.queryByText(/Без вашего согласия/)).toBeNull();
     if (role === "member") {
       expect(screen.queryByRole("button", { name: "Согласовывать статьи самому" })).toBeNull();
@@ -104,7 +104,7 @@ describe("список статей", () => {
     expect(turnOffAutoAccept).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Да, согласовывать самому" }));
     expect(await screen.findByText("Ждет вашего решения")).toBeTruthy();
-    expect(screen.queryByText(/Статьи выходят на сайт автоматически/)).toBeNull();
+    expect(screen.queryByText(/Статьи выходят на сайт сами/)).toBeNull();
   });
   it.each([[true, 1], [false, 0]])("обещаем «без вашего согласия» только при явном отказе от автоматического выхода: %s", async (turned_off, n) => {
     const me: Me = {

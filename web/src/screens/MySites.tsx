@@ -184,7 +184,9 @@ function SitesForAccount() {
 
   function facts(site: SiteSummary, p: Project) {
     const plan = siteTariff(site.package);
-    const text = plan ? <>{plan.title} <small>{plan.until}</small></> : <small>{me.platform_role === "client" && p.role !== "owner" ? "нет данных" : "не назначен"}</small>;
+    // участнику сервер тариф может не показать; что его нет, говорит только шаг no_package
+    const hidden = me.platform_role === "client" && p.role !== "owner" && site.next.code !== "no_package";
+    const text = plan ? <>{plan.title} <small>{plan.until}</small></> : <small>{hidden ? "нет данных" : "не назначен"}</small>;
     const change = site.visits && visitsChange(site.visits);
     return <>
       <div className={`site-fact${plan?.warn ? " warn" : ""}`}><span>Тариф: </span>

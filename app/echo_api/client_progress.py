@@ -330,7 +330,7 @@ def hand_queue(db: Session, client: Client, now: datetime) -> str:
         return ""
     if restore_guard.held_readonly(db):
         return "restore_hold"
-    # Срез система снимает сама только при взятии статьи. Если его нет уже после (сменили адрес сайта), снимает человек.
+    # Срез система снимает при взятии статьи. Если его нет уже после (сменили адрес сайта), текст сервер не выдаст.
     return site_baseline.publish_gate(db, client.id) or "manual"
 
 

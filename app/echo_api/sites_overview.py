@@ -18,7 +18,6 @@ off (не подключено), unknown (прочитать не удалось
 роли в проекте."""
 
 from datetime import date, datetime, timedelta
-from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 from sqlalchemy.orm import Session
@@ -149,8 +148,12 @@ def _package(plan: dict | None, own_limit: bool, access: str, informed: bool) ->
     return "no_access" if access == "blocked" else "ok"
 
 
-def _host(url: str | None) -> str:
-    return (urlsplit(url or "").hostname or "").removeprefix("www.")
+def _host(url: str | None) -> str | None:
+    """Адрес для сравнения. None: адреса нет или он не читается, сравнивать не с чем."""
+    try:
+        return invites.domain_of(url).removeprefix("www.") if url else None
+    except ValueError:
+        return None
 
 
 def _visits(db: Session, sites: dict, ids: list) -> dict:
@@ -168,8 +171,8 @@ def _visits(db: Session, sites: dict, ids: list) -> dict:
             .where(w.part == "summary_yandex", *recent)
             .order_by(w.week_start)):  # не больше двух недель на сайт: свежая ложится поверх прошлой
         out.pop(cid, None)
-        old = address.get((cid, week))
-        if old and cid in sites and old != _host(sites[cid].url):
+        old, site = address.get((cid, week)), _host(sites[cid].url) if cid in sites else None
+        if old and site and old != site:
             continue
         for source in (body or {}).get("sources") or []:
             item = ((source.get("changes") or {}).get("visits_no_robots") or {}) if source.get("key") == "goals" else {}
@@ -196,7 +199,8 @@ def _queue(db: Session, client, publish: str | None, publisher: str, ours: str) 
         return "act", {"code": "manual_ready", "who": "me"}
     if client_progress.unqueued(db, client):
         return stopped(ours, "no_publication")
-    if state == "manual":  # ручная, но сервер ее пока не выдаст: важна причина
+    # Ручная, но сервер ее пока не выдаст: важна причина. Если рядом сейчас выйдет статья публикатора, срез снимет он.
+    if state == "manual" or (hand and not (state == "go" and publisher == "on")):
         state = hand
     if state in ("date", "starts") and (by_hand or publisher == "on"):
         day = when.astimezone(service_package.MSK).date() if isinstance(when, datetime) else when

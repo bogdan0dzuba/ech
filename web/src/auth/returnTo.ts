@@ -5,6 +5,8 @@
 // Хранится в sessionStorage вкладки не дольше 30 минут: адрес только из списка экранов кабинета (без строки запроса и чужих
 // хостов), значения короткие, пароли и секреты сюда не попадают (поля помечает сам экран, регистрируя их через registerDraft).
 
+import { wizardPath } from "../connectReturn";
+
 const KEY = "echo.returnTo";
 const TTL_MS = 30 * 60 * 1000;
 const MAX_VALUE = 320;
@@ -16,6 +18,17 @@ interface Saved {
   path: string;
   at: number;
   drafts: Record<string, string>;
+  /** Шаг мастера подключения (№1206): только имя шага из списка и признак «по шагам», сама строка запроса не хранится. */
+  step?: string;
+  guided?: boolean;
+  /** Проект, в котором человек работал: в другом проекте чужой шаг не открываем. */
+  project?: string | null;
+}
+
+/** Откуда уходим: строка запроса (берем из нее только шаг мастера) и открытый проект. */
+export interface ReturnPlace {
+  search: string;
+  project: string | null;
 }
 
 const sources = new Map<string, () => string>();
@@ -40,7 +53,7 @@ export function takeDraft(key: string, nowMs: number = Date.now()): string {
 export const safeReturnPath = (path: string): string | null => (path.length <= 200 && PATH.test(path) ? path : null);
 
 /** Перед уходом на новый вход: запомнить страницу и введенное. Хранилище недоступно: возврата не будет, вход работает как раньше. */
-export function rememberReturn(path: string, store: Storage = sessionStorage, nowMs: number = Date.now()): void {
+export function rememberReturn(path: string, store: Storage = sessionStorage, nowMs: number = Date.now(), place?: ReturnPlace): void {
   const safe = safeReturnPath(path);
   if (!safe) return;
   const drafts: Record<string, string> = {};
@@ -48,15 +61,21 @@ export function rememberReturn(path: string, store: Storage = sessionStorage, no
     const value = read().slice(0, MAX_VALUE);
     if (value) drafts[key] = value;
   }
+  const params = new URLSearchParams(safe === "/connect" ? place?.search : "");
+  const step = params.get("step") ?? "";
+  const wizard = wizardPath(step, false) ? { step, guided: params.get("guided") === "1", project: place?.project ?? null } : {};
   try {
-    store.setItem(KEY, JSON.stringify({ path: safe, at: nowMs, drafts } satisfies Saved));
+    store.setItem(KEY, JSON.stringify({ path: safe, at: nowMs, drafts, ...wizard } satisfies Saved));
   } catch {
     // нет места или хранилище закрыто
   }
 }
 
-/** После входа: страница, на которую вернуть (один раз), введенное остается до открытия поля. */
-export function takeReturn(store: Storage = sessionStorage, nowMs: number = Date.now()): string | null {
+/**
+ * После входа: страница, на которую вернуть (один раз), введенное остается до открытия поля. Шаг мастера возвращаем, если
+ * открыт тот же проект (project) или прежний не был известен (страницу открыли без входа).
+ */
+export function takeReturn(store: Storage = sessionStorage, nowMs: number = Date.now(), project: string | null = null): string | null {
   let raw: string | null = null;
   try {
     raw = store.getItem(KEY);
@@ -75,6 +94,7 @@ export function takeReturn(store: Storage = sessionStorage, nowMs: number = Date
       for (const [k, val] of Object.entries(v.drafts)) if (typeof val === "string") drafts[k] = val.slice(0, MAX_VALUE);
     }
     pending = { drafts, at: nowMs };
+    if (path === "/connect" && typeof v.step === "string" && (!v.project || v.project === project)) return wizardPath(v.step, v.guided === true) ?? path;
     return path;
   } catch {
     return null;

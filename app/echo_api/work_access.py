@@ -1,14 +1,14 @@
 """Право на работу по одному проекту. Не выдает членство и не меняет ни тариф, ни платежи."""
 import logging
 import os
-from datetime import date
+from datetime import date, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import domain_moves, service_hold
 from echo_api import service_package as sp
-from echo_api.finance.finance_db import covers_service, has_payment_history, paid_on_day
+from echo_api.finance.finance_db import covers_service, has_payment_history, paid_on_day, paid_until
 from echo_api.models import Client, ServicePackage
 
 log = logging.getLogger(__name__)
@@ -31,6 +31,19 @@ def payment_covers_day(db: Session, pkg: ServicePackage, on: date, *, lock: bool
     """До старта проверяем первый день, при сдаче остатка — весь срок пакета."""
     through = max(pkg.started_on, min(on, sp.last_day(pkg)))
     return covers_service(db, pkg, through, on, lock=lock)
+
+
+def unpaid_from(db: Session, client_id) -> date | None:
+    """С какого дня срок открытого платного пакета не закрыт оплатами; None: закрыт целиком или такого пакета нет.
+    Аннулирование сравнивает день до и после: пакет само не меняет, снять его или внести верную оплату решает
+    человек."""
+    pkg = sp.open_package(db, client_id)
+    if pkg is None or pkg.kind != "paid":
+        return None
+    until = paid_until(db, pkg, sp.today())
+    if until is None:
+        return pkg.started_on
+    return None if until >= sp.last_day(pkg) else until + timedelta(days=1)
 
 
 def paid_projects(on: date):

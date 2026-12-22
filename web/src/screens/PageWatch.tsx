@@ -6,6 +6,7 @@ import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { PageCycleBlock } from "./PageCycle";
 import { PageTrialBlock, TRIAL_ERROR } from "./PageTrial";
 import { fmtValue } from "./analyticsModel";
 
@@ -197,6 +198,7 @@ function Body({ first, onEdit }: { first: PageWatch; onEdit?: OnEdit }) {
             : <><Badge tone="ok">Новые статьи выходят</Badge> В индексе Google не меньше {w.gate.min_share}% страниц. Опустится ниже: выпуск остановится сам.</>
           : <>Выпуск новых статей от доли страниц в индексе не зависит.</>}
       </p>
+      {w.cycle && <PageCycleBlock cycle={w.cycle} />}
       {groups.length > 0 ? groups.map((g) => <Group key={g.kind} kind={g.kind} count={g.count} rows={g.rows} decide={decide && ((r, s) => decide(r, g.kind, s))} onEdit={onEdit}
           trial={g.kind === "links" && w.trial ? trialBlock(w.trial) : undefined} />)
         : checked > 0 && <p className="small">{all ? "Страниц, с которыми нужно что-то делать, сейчас нет." : "Среди проверенных страниц нет тех, с которыми нужно что-то делать."}</p>}

@@ -594,7 +594,7 @@ def put_site(
 
 
 class BlogPlaceBody(BaseModel):
-    place: Literal["path", "subdomain", "none"]
+    place: Literal["path", "subdomain", "none"] | None  # null: убрать ответ, снова «не отвечали»
     url: str | None = Field(default=None, max_length=300)
 
 
@@ -643,7 +643,8 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
     на поддомене, который ведем мы (subdomain), или блога нет (none). Сеть не вызывается. 409 no_site: сначала адрес
     сайта; 409 blog_active (раздел сайта при включенном подтвержденном блоге на поддомене: сначала выключить блог),
     409 repo_active (поддомен или «блога нет» при подключенном доступе к репозиторию: сначала отключить доступ);
-    правило, какой канал действует при каком ответе, одно: publishing/live.py, place_conflict;
+    правило, какой канал действует при каком ответе, одно: publishing/live.py, place_conflict. place=null убирает ответ
+    (№1206) и начатый неподтвержденный блог, кроме работающего блога на поддомене (409 blog_active);
     422 bad_blog_url, blog_url_other_site (адрес раздела на другом сайте), blog_url_needed."""
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
@@ -651,9 +652,9 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
     if site is None:
         raise HTTPException(409, "no_site")
     blog_url = None
-    if body.place == "path":
-        if not body.url:
-            raise HTTPException(422, "blog_url_needed")
+    if body.place == "path" and not body.url:
+        raise HTTPException(422, "blog_url_needed")
+    if body.place in ("path", None):
         # работающий блог на поддомене публикатор выбирает раньше ответа (site_target, LiveSource): пока он включен и
         # подтвержден, статьи продолжат уходить в него, а кабинет писал бы «ставите вы». Сначала выключить блог.
         # строка блога берется под блокировкой и свежей (populate_existing): проверка DNS (`run_check`) подтверждает под
@@ -662,14 +663,16 @@ def put_blog_place(body: BlogPlaceBody, cur: Current = Depends(owner), db: Sessi
                          .execution_options(populate_existing=True))
         if live is not None and live.enabled and live.verified_at is not None:
             raise HTTPException(409, "blog_active")
+    if body.place == "path" and body.url:  # пустой адрес отклонен выше
         try:
             blog_url = blog_path_url(site.url, body.url)
         except ValueError as e:
             raise HTTPException(422, str(e)) from None
+    if body.place in ("path", None):
         # Начатый, но не подтвержденный блог (остаток прежнего выбора по умолчанию) никогда не работал: ответ
-        # «раздел сайта» его выключает сам (после проверки адреса), иначе он висит в кабинете с заданием про записи
-        # домена, которые клиенту не нужны. Строка остается (выключение обратимо: «Подключить блог» заводит заявку
-        # заново), в журнале blog_disabled.
+        # «раздел сайта» и отмена ответа его выключают сами (после проверки адреса), иначе он висит в кабинете
+        # с заданием про записи домена, которые клиенту не нужны. Строка остается (выключение обратимо: «Подключить
+        # блог» заводит заявку заново), в журнале blog_disabled.
         # False: строку вставила и подтвердила другая транзакция между двумя чтениями (защита на всякий случай)
         if client_blog.disable_unverified(db, cur.client, cur.user.id) is False:
             raise HTTPException(409, "blog_active")  # подтвердили между чтением и блокировкой

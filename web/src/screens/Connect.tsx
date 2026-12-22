@@ -11,7 +11,7 @@ import { connectErrorText, errorText, githubConnectErrorText, sourceErrorText } 
 import { type CheckOutcome, WebmasterVerify } from "./WebmasterVerify";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
-import { badgeOf, metrikaLine, publishingLine, publishKind, serviceViews, setSkipped, useSkipped, webmasterLine, type Extras, type ServiceId } from "../connections";
+import { badgeOf, googleTrouble, metrikaLine, publishingLine, publishKind, serviceViews, setSkipped, useSkipped, webmasterLine, type Extras, type ServiceId } from "../connections";
 import { BlogConnect } from "./BlogConnect";
 import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
@@ -304,10 +304,13 @@ function ConnectRoute() {
 /** Строки про Google в итогах: что выбрано, без догадок. Подключенность Google и выбор показываем раздельно по сервисам. */
 function GoogleLines({ me }: { me: Me }) {
   const g = google(me);
-  const on = g?.status === "connected" || g?.status === "action_required" || g?.status === "error";
+  const on = g?.status === "connected";
   const site = me.site;
   // Выбор сервиса, право на который снято, не считаем подключенным (как в карточке «Подключений»).
   const { gsc, ga4 } = googleGrants(g);
+  // Доступ сломан: выбранный сайт или ресурс данных не дает, поэтому говорим то же, что карточка «Подключений» (№1206)
+  const broken = googleTrouble(me);
+  if (broken) return <li>Google: {broken}</li>;
   const gscNote = site?.gsc_site_url && gsc === false ? `сайт ${gscLabel(site.gsc_site_url).title} выбран, но доступ не выдан` : site?.gsc_site_url ? `сайт ${gscLabel(site.gsc_site_url).title}` : "сайт не выбран";
   const ga4Note = site?.ga4_property_id && ga4 === false ? `ресурс №${site.ga4_property_id} выбран, но доступ не выдан` : site?.ga4_property_id ? `ресурс №${site.ga4_property_id}` : "не подключен (только если счетчик уже стоит на сайте)";
   return (
@@ -421,15 +424,15 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
 
   const done = new Set<StepId>();
   if (me.site) done.add("site");
-  // Метрика и Вебмастер: то же состояние и те же слова, что в строке «Подключений». Одного выбранного счетчика или сайта мало.
+  // Метрика, Вебмастер и Google: то же состояние и те же слова, что в строке «Подключений». Одного выбранного счетчика или сайта мало.
   const trouble = new Map<StepId, string>();
+  const googlePicked = Boolean(me.site?.gsc_site_url || me.site?.ga4_property_id);
   for (const v of serviceViews(me, skipped)) {
-    if (v.id !== "metrika" && v.id !== "webmaster") continue;
-    if (v.state === "connected") done.add(v.id);
-    else if (v.canDisconnect && v.state !== "skipped") trouble.set(v.id, badgeOf(v).label.toLowerCase());
+    if (v.id !== "metrika" && v.id !== "webmaster" && v.id !== "google") continue;
+    if (v.state === "connected" && !v.partial) done.add(v.id);
+    else if (v.state === "connected") trouble.set(v.id, badgeOf(v).label.toLowerCase());
+    else if (v.state !== "skipped" && (v.id === "google" ? googlePicked || googleTrouble(me) : v.canDisconnect)) trouble.set(v.id, badgeOf(v).label.toLowerCase());
   }
-  const grants = googleGrants(google(me));
-  if ((me.site?.gsc_site_url && grants.gsc !== false) || (me.site?.ga4_property_id && grants.ga4 !== false)) done.add("google");
   if (company.confirmed) done.add("company");
 
   async function save(next: { url?: string; engine?: Engine; counter?: string | null; host?: string | null }, to: StepId) {

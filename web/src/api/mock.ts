@@ -2579,13 +2579,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       if (!state.site) throw new ApiRequestError("no_site", 409);
-      if (state.site.blog_place === "path") throw new ApiRequestError("place_path", 409);
+      if (state.site.blog_place === "path" && !input.place) throw new ApiRequestError("place_path", 409);
       await delay(250);
       const domain = state.site.url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "");
       const raw = input.host.trim().toLowerCase();
       const host = raw.includes(".") ? raw : `${raw}.${domain}`;
       if (!/^[a-z0-9-]+(\.[a-z0-9-]+){2,}$/.test(host) || host.startsWith("www.")) throw new ApiRequestError("bad_host", 422);
       if (!host.endsWith(`.${domain}`)) throw new ApiRequestError("host_not_subdomain", 422);
+      if (input.place && state.site.blog_place !== "none") {
+        state.site = { ...state.site, blog_place: input.place, blog_url: null };
+        save();
+      }
       const same = blog?.host === host && blog.enabled;
       blog = { host, description: input.description, metrika_id: input.metrika_id, indexable: input.indexable, enabled: true, checks: same ? blog!.checks : 0, verified: same ? blog!.verified : false };
       return blogView();
@@ -2727,13 +2731,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
       return state.site;
     },
-    async saveBlogPlace(place: BlogPlace, url?: string | null): Promise<Site> {
+    async saveBlogPlace(place: BlogPlace | null, url?: string | null): Promise<Site> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay();
       if (!state.site) throw new ApiRequestError("no_site", 409);
       let blogUrl: string | null = null;
-      if (place !== "path" && repoAccess.status !== "none") throw new ApiRequestError("repo_active", 409);
+      if (place === null && blog?.enabled) {
+        if (blog.verified) throw new ApiRequestError("blog_active", 409);
+        blog.enabled = false;
+      }
+      if (place && place !== "path" && repoAccess.status !== "none") throw new ApiRequestError("repo_active", 409);
       if (place === "path") {
         if (!url?.trim()) throw new ApiRequestError("blog_url_needed", 422);
         if (blog?.enabled && blog.verified) throw new ApiRequestError("blog_active", 409);

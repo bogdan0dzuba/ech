@@ -8,6 +8,7 @@ import { repoStateNote } from "./repoAccess";
 import { GA4_NOT_CONNECTED, google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, googleReconnectLoses, gscLabel } from "./google";
 import { WEBMASTER_RIGHTS, yandex } from "./setup";
 import { webmasterHostName } from "./domain/url";
+import { platformOf } from "./found";
 
 /** Сервисы экрана. Google (Search Console и GA4, Issue #333) есть, только если сервер его настроил или у клиента уже есть подключение. */
 export type ServiceId = "site" | "metrika" | "webmaster" | "google" | "access" | "blog";
@@ -191,6 +192,12 @@ export function webmasterLine(me: Me): string | null {
   return [webmasterHostName(id) ?? "сайт выбран", problem].filter(Boolean).join(". ");
 }
 
+/** Google в списках мастера: null, если доступ работает или его не было; иначе та же просьба, что в карточке «Подключений». */
+export function googleTrouble(me: Me): string | null {
+  const v = googleState(me);
+  return v.state === "action_required" || v.state === "error" ? v.note : null;
+}
+
 /** Клиент отложил сервис: так показываем только то, что еще не подключено (подключенное и проблемное не прячем). */
 function withSkip(id: ServiceId, v: { state: ConnState; note: string }, skipped: ReadonlySet<ServiceId>) {
   if (skipped.has(id) && (v.state === "not_connected" || v.state === "no_data" || v.state === "in_progress")) {
@@ -271,9 +278,10 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   // затем блог на поддомене или раздел сайта, где публикует клиент. У WordPress этого сервиса нет, как и в «Настройках».
   if (!site || publishKind(site.engine, site.blog_place, site.repo_kept) === "blog") {
     const place = site?.blog_place ?? null;
+    const platform = site ? platformOf(site.url) : null; // своего домена нет: поддомен не обещаем (№1206)
     out.push({
       id: "blog",
-      title: place === "path" ? "Статьи в разделе сайта" : place === null ? "Подключение блога" : "Блог на поддомене",
+      title: place === "path" ? "Статьи в разделе сайта" : place === null || platform ? "Подключение блога" : "Блог на поддомене",
       about:
         place === "path"
           ? site?.tilda_connected
@@ -281,7 +289,9 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
             : "Статьи выходят в разделе вашего сайта: ставите их вы, мы готовим текст; адрес страницы указываете вы, мы сверяем, что он на вашем сайте."
           : place === null
             ? "Подключите блог: кабинет сам найдет его на сайте и предложит лучший способ."
-            : "Статьи выходят в блоге на поддомене вашего домена, его ведем мы: доступ в сайт и пароли не нужны.",
+            : platform
+              ? `Сайт на адресе ${platform}: для блога на поддомене нужен свой домен.`
+              : "Статьи выходят в блоге на поддомене вашего домена, его ведем мы: доступ в сайт и пароли не нужны.",
       ...withSkip("blog", blogState(me, extras.blog), skipped),
       needsSite: !site,
       skippable: true,
@@ -392,6 +402,8 @@ export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state
   if (!blog || blog.status === "loading") return { state: "loading", note: "Проверяем состояние блога" };
   if (blog.status === "failed") return { state: "no_data", note: "Состояние блога получить не удалось" };
   const v = blog.data;
+  const platform = platformOf(me.site.url);
+  if (platform && v.state !== "ready") return { state: "not_connected", note: `Блог не подключен: у сайта на ${platform} нет своего домена` };
   switch (v.state) {
     case "ready":
       return { state: "connected", note: v.host ? `Домен ${v.host} подтвержден` : "Домен подтвержден" };

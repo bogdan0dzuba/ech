@@ -84,7 +84,7 @@ export function cabinetPage() {
   return {
     path: '/kabinet/',
     title: 'Личный кабинет Echo AI: вход для клиентов | Echo AI',
-    description: 'Личный кабинет клиента Echo AI: бриф, подключение площадок и Google Search Console с GA4 (только чтение), просмотр статей до выхода, согласование по желанию и отчеты.',
+    description: 'Личный кабинет клиента Echo AI: бриф, подключение площадок и Google Search Console с GA4 (только чтение), просмотр статей до выхода и отчеты.',
     body,
     nav: '',
     noindex: true,

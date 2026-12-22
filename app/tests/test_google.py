@@ -739,6 +739,11 @@ def test_list_that_does_not_end_is_a_failure(monkeypatch, slow):
     assert slow or api.ga4_properties("T")[0]["streams"] is None
 
 
+def test_rejected_addresses_do_not_hide_that_the_list_is_cut():
+    sites = [{"siteUrl": "bad:%d" % n} for n in range(3)] + [{"siteUrl": "https://s%d.ru/" % n} for n in range(120)]
+    assert len(GoogleApi(request=lambda *a: {"siteEntry": sites}).gsc_sites("T")) == ga.MAX_ITEMS
+
+
 def test_long_list_is_cut_without_reading_the_rest():
     many = [{"propertySummaries": [{"property": "properties/%d" % n} for n in range(1, ga.MAX_ITEMS + 5)]}]
     api, asked = paged([[]], [many] * 3)

@@ -328,7 +328,7 @@ a { color: #2358b8 }
    const ours = [last.name, last.domain].some(name => name && name.replace(/^www\\./, '') === host);
    if (host.includes('.') && !ours) return value;
    return ('/' + (ours ? value.slice(value.split('/')[0].length) : value)).replace(/\\/+/g, '/')
-     .replace(/\\/wp-(admin|login\\.php)(\\/.*)?$/, '').replace(/\\/$/, '') || '/';
+     .replace(/\\/wp-(admin|login\\.php)(\\/.*)?$/i, '').replace(/\\/$/, '') || '/';
  };
  const known = wp => new URL(wp.upload_url).pathname.replace(/\\/wp-admin\\/.*$/, '');
  const uploadUrl = wp => {

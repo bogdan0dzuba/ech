@@ -1652,6 +1652,20 @@ def test_only_unread_ga4_is_a_failure(web, staff, phone, goo, db, count, reason)
     assert conn(db, staff, "google") is None
 
 
+@pytest.mark.parametrize("count, code", [(1, "unavailable"), (21, "too_many")])
+def test_unread_ga4_is_not_shown_as_no_resources(web, staff, phone, goo, db, count, code):
+    goo.props = [{"property_id": str(i), "streams": None} for i in range(1, count + 1)]
+    assert give(phone, issue(web, staff), "google") == OK
+    got = web.post("/api/connections/google/discover", headers=staff).json()["analytics"]
+    assert got == {"status": "error", "error": code, "items": []}
+
+
+def test_only_counter_of_a_cut_list_is_not_chosen(web, staff, phone, ya, db):
+    ya.counters = [ya.counters[0]] + [{"id": i, "name": "", "site": "other.org"} for i in range(100, 199)]
+    assert give(phone, issue(web, staff)) == OK
+    assert site(db, staff).metrika_counter_id is None
+
+
 @pytest.mark.parametrize("create", [False, True])
 def test_cut_list_is_not_absence(web, staff, phone, ya, goo, db, create):
     many = [{"id": i, "name": "", "site": "other.org"} for i in range(100, 200)]

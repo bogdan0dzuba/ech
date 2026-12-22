@@ -172,8 +172,8 @@ def _choice(name, values, found, installed):
     elif name == "ga4_property_id" and installed:
         values = [p["property_id"] for p in items or () if p["property_id"] in values
                   and any(s.get("measurement_id") in installed for s in p["streams"])]
-    elif name == "ga4_property_id" and any(p.get("streams") is None for p in items or ()):
-        return None  # часть ресурсов не прочитана: единственный ли он, неизвестно
+    elif _gap(name, items):
+        return None  # список обрезан или часть ресурсов не прочитана: единственный ли он, неизвестно
     return values[0] if len(values) == 1 else None
 
 
@@ -434,6 +434,8 @@ def restrict_discovery(conn, site_url, **parts):
             if "in_other_project" in item:
                 item["in_other_project"] = None
             visible.append(item)
+        gap = _gap("ga4_property_id", part["items"]) if kind == "ga4" else None
         part["items"] = visible
         if not visible and part["status"] == "ok":
-            part["status"] = "none"
+            # часть ресурсов не прочитана: «ресурсов нет» было бы неправдой
+            part.update({"status": "error", "error": gap} if gap else {"status": "none"})

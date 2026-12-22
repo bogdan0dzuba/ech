@@ -48,7 +48,9 @@ GENERATIVE_SCOPE = "generativeAi"  # searchAnalytics.query, поле scope: ге
 MAX_ITEMS = 100
 MAX_PAGES = 20  # страниц одного списка GA4: не кончился, значит не прочитан (сбой), а не короткий
 MAX_STREAM_LOOKUPS = 20  # ресурсов, у которых читаем потоки данных (адрес сайта и идентификатор G-...)
-STREAMS_BUDGET = 10.0  # секунд на чтение потоков в одном поиске: медленный Google не держит процесс минутами
+# секунд на потоки всех ресурсов в поиске и на страницы одного списка (проверяем после ответа): медленный Google не
+# держит процесс минутами
+STREAMS_BUDGET = 10.0
 MAX_BODY = 1024 * 1024
 PAGES_PER_CALL = 25  # адресов статей в одном запросе по страницам (вклад статей, Issue #604)
 PAGES_REGEX_MAX = 4000  # длина выражения фильтра; предел Google по документации не проверен, берем с запасом
@@ -330,13 +332,15 @@ class GoogleApi:
         data = self._get(GSC_SITES, token)
         out = []
         try:
-            for e in (data.get("siteEntry") or [])[:MAX_ITEMS]:
+            for e in data.get("siteEntry") or []:
                 url = e["siteUrl"]
                 perm = e.get("permissionLevel")
                 if not valid_site_url(url):
                     continue  # непривычная форма адреса: не показываем, чем подставлять в запросы
                 perm = perm if perm in PERMISSIONS else None
                 out.append({"site_url": url, "permission": perm, "verified": perm not in (None, "siteUnverifiedUser")})
+                if len(out) >= MAX_ITEMS:
+                    break  # список обрезан: видно по его длине
         except (KeyError, TypeError, AttributeError):
             raise ApiError("unavailable") from None
         return out
@@ -372,7 +376,7 @@ class GoogleApi:
         return props
 
     def ga4_property(self, token, property_id):
-        """Один ресурс GA4 точечно (Issue #494): один запрос потоков данных, тот же разбор, что у списка (ga4_streams).
+        """Один ресурс GA4 точечно (Issue #494): только его потоки данных, тот же разбор, что у списка (ga4_streams).
         Чтение потоков и есть проверка доступа: 403 (forbidden) и 404 (not_found) значат «ресурса нет у клиента», 403
         с причиной лимита или квоты это rate_limited. Формат ответов Admin API для чужого и несуществующего ресурса
         живьем не проверен (приложения Google у сервиса еще нет). Элемент как у ga4_properties; name и account пусты

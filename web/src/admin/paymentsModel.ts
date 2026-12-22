@@ -1,6 +1,6 @@
 // Логика экрана «Оплаты клиентов» (Issue #93): разбор суммы в копейки без дробных чисел, форматы, тексты.
 // Без React и сети. Решает всегда сервер: здесь только удобство и честные подписи («нет данных», а не ноль).
-import { ApiRequestError, type ClientPayment, type ClientStatus, type FinCommerce, type FinCommerceSummary, type PaymentState } from "../api/types";
+import { ApiRequestError, type ClientPayment, type ClientStatus, type FinCommerce, type FinCommerceSummary, type PaymentState, type PaymentTariff } from "../api/types";
 import { aiKeyErrorText } from "./aiKeysModel";
 
 export const STATUS_LABEL: Record<ClientStatus, string> = {
@@ -184,4 +184,34 @@ export function commerceSummaryText(s: FinCommerceSummary | null): string | null
   if (s.price_missing) parts.push(`цена не задана: ${s.price_missing}`);
   if (s.internal) parts.push(`внутренних проектов вне расчета: ${s.internal}`);
   return `${parts.join(", ")}. Поступления учитываются отдельно по выпискам.`;
+}
+
+const TARIFF_WHY: Record<string, string> = {
+  choose: "в справочнике не один действующий тариф",
+  period: "период оплаты не равен сроку тарифа",
+  amount: "сумма не равна цене тарифа за весь срок",
+  statement: "в выписке другая сумма",
+  past: "оплаченный период уже закончился",
+  invite: "у клиента свои условия из приглашения",
+  stopped: "клиент приостановлен или закрыт",
+};
+
+/** Что сказать о тарифе после записи оплаты. null: действующий тариф оплачен или тариф не нужен. */
+export function paymentTariffText(t: PaymentTariff): { ok: boolean; text: string } | null {
+  if (t.code === "assigned") return { ok: true, text: `Оплата записана, тариф «${t.title ?? ""}» назначен.` };
+  if (["has_package", "internal"].includes(t.code)) return null;
+  if (t.code === "unissued") {
+    return { ok: false, text: "Оплата записана, а тариф не назначен: доступ к новому сайту еще не выдан. Для выдачи нужен платный тариф, назначьте его в карточке клиента." };
+  }
+  if (t.code === "check_package") {
+    return { ok: false, text: "Оплата записана, но срок нынешнего тарифа с ней не сходится: тариф пробный, бесплатный или закончился, либо даты тарифа и оплаты разные. Проверьте тариф." };
+  }
+  const why = Object.prototype.hasOwnProperty.call(TARIFF_WHY, t.code) ? `: ${TARIFF_WHY[t.code]}` : "";
+  return { ok: false, text: `Оплата записана, а тариф не назначен${why}. Назначьте его в карточке клиента.` };
+}
+
+/** Что сказать о тарифе после аннулирования оплаты. null: платного тарифа нет или его срок закрыт другими оплатами. */
+export function voidTariffText(t: PaymentTariff | undefined): { ok: boolean; text: string } | null {
+  if (t?.code !== "check_package") return null;
+  return { ok: false, text: "Оплата аннулирована, а тариф клиента остался, и подготовка статей может продолжаться. Внесите верную оплату и сверьте даты тарифа или снимите тариф." };
 }

@@ -188,6 +188,7 @@ import {
   type DeletionState,
   type DeletionStatus,
   type ClientPayment,
+  type PaymentTariff,
   type ClientStatus,
   type FinClientCard,
   type FinClientList,
@@ -1490,8 +1491,22 @@ export function normalizeFinClientCard(raw: unknown): FinClientCard {
     ...normalizeFinClientBase(r),
     payments: r.payments.map(normalizeClientPayment),
     candidates: Array.isArray(r.candidates) ? r.candidates.map(normalizeFinTx) : [],
+    only_plan: normalizeOnlyPlan(r.only_plan),
     today: str(r.today),
   };
+}
+
+function normalizeOnlyPlan(raw: unknown): FinClientCard["only_plan"] {
+  const o = asObj(raw ?? {});
+  if (typeof o.title !== "string" || typeof o.term_months !== "number" || o.term_months < 1) return null;
+  return { title: o.title, term_months: o.term_months, price_minor: typeof o.price_minor === "number" ? o.price_minor : null };
+}
+
+/** Ответ на ввод и аннулирование оплаты: сама запись и что стало с тарифом. */
+export function normalizePaymentWithTariff(raw: unknown): ClientPayment & { tariff?: PaymentTariff } {
+  const t = asObj(asObj(raw).tariff ?? {});
+  const row = normalizeClientPayment(raw);
+  return typeof t.code === "string" ? { ...row, tariff: { code: t.code, title: strOrNull(t.title) } } : row;
 }
 
 export function normalizeReconciliation(raw: unknown): Reconciliation {
@@ -4352,9 +4367,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/status`, { status });
     },
     addClientPayment: async (clientId: string, input: PaymentInput) =>
-      normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/payments`, input)),
+      normalizePaymentWithTariff(await must<unknown>("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/payments`, input)),
     voidClientPayment: async (paymentId: string, reason: string) =>
-      normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/void`, { reason })),
+      normalizePaymentWithTariff(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/void`, { reason })),
     linkClientPayment: async (paymentId: string, transactionId: string) =>
       normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/link`, { transaction_id: transactionId })),
     getReconciliation: async () => normalizeReconciliation(await must<unknown>("GET", "/api/admin/finance/reconciliation")),

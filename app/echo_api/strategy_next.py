@@ -106,7 +106,7 @@ def writable(db: Session, client_id, ts: StrategyTopicSet) -> frozenset:
     """Темы набора, по которым выгрузка даст автору задание. Остальные (статья уже есть, в том числе отклоненная или
     снятая, короткий актив, ПДн, пустой slug) места в плане не занимают: статьи по ним не будет, и цикл встал бы."""
     cards = [{"key": st.topic_key(t["query"]), "query": t["query"], "asset": t.get("asset"), "intent": t.get("intent"),
-              "demand": t.get("demand"), "decision": "new"}
+              "demand": t.get("demand"), "segment": t.get("segment"), "decision": "new"}
              for t in ts.topics or [] if isinstance(t, dict) and isinstance(t.get("query"), str)]
     return frozenset(r["key"] for r in gen.rows_of(db, client_id, cards)[0])
 

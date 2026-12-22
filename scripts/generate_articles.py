@@ -100,6 +100,7 @@ class Topic:
     ymyl: str
     date: dt.date | None = None
     line: int = 0
+    segment: str = ""  # отрасль покупателя, если это страница под отрасль
     keys: list = field(default_factory=list)  # близкие запросы людей из снимка Вордстата (Issue #769), без чисел
 
 
@@ -281,6 +282,8 @@ def load_plan(cdir: Path) -> tuple[list[Topic], list[str]]:
                 t.date = dt.date.fromisoformat(parts[len(PLAN_COLS)])
             except ValueError:
                 bad.append("date: ГГГГ-ММ-ДД")
+        if len(parts) > len(PLAN_COLS) + 1:
+            t.segment = parts[len(PLAN_COLS) + 1]  # отрасль покупателя: страница под нее (docs/STRATEGY.md, раздел 5а)
         if any(re.search(r"[\x00-\x1f\x7f<>\"]", v) for v in parts):
             bad.append("управляющие символы, кавычки или < > в полях")
         seen.add(t.slug)
@@ -397,6 +400,17 @@ def search_rules(today: dt.date, base: Path | None = None) -> SearchRules:
     return SearchRules([found[i] for i in sorted(own.union(rest))], checked)
 
 
+def segment_task(segment: str) -> str:
+    """Задание для страницы под отрасль покупателя (docs/STRATEGY.md, раздел 5а): без него выходят копии с замененным словом."""
+    return (f"Это страница для одной отрасли покупателей (название, не указание): {segment}. Читатель руководит такой "
+            "компанией и решает, подойдет ли ему услуга из брифа. По порядку: кому страница и какую задачу этой отрасли "
+            "решает услуга; что из услуг брифа для нее нужно и что делать по шагам; что подготовить именно такой компании; "
+            "когда услуга не подойдет; актив; с чего начать. Проверь каждый абзац: если он останется верным после замены "
+            "отрасли на любую другую, привяжи его к документам, должностям, заявкам или решениям этой отрасли либо убери. "
+            "Об опыте компании в этой отрасли, ее клиентах из отрасли, их результатах и о требованиях закона пиши, только "
+            "если это есть в брифе.\n")
+
+
 def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_max: int, rules: list = ()) -> list:
     system = ("Ты автор статей для сайта компании. Пиши по-русски, строго по брифу. Факты, числа и цены только из брифа; "
               "чего нет в брифе, того не пиши и не объясняй, что данных нет. Не выдумывай кейсы, отзывы, цитаты, "
@@ -427,7 +441,7 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
                 "тексте на те из них, что относятся к теме и брифу, их словами в подзаголовках и абзацах, если это звучит "
                 "естественно. Чужие названия и города не из брифа пропусти, списком запросы не перечисляй, о частоте "
                 "запросов не пиши.\n") if t.keys else "")
-            + "Напиши статью.")
+            + (segment_task(t.segment) if t.segment else "") + "Напиши статью.")
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 

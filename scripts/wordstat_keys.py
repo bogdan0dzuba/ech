@@ -291,6 +291,13 @@ def top(rows: list, minimum: int, limit: int) -> list[tuple[str, int]]:
     return sorted(best.values(), key=lambda x: (-x[1], x[0]))[:limit]
 
 
+def asked(query: str, rows: list) -> int | None:
+    """Показы самого частого запроса людей с теми же словами (словоформа, порядок, город и «цена» не важны). None: такого
+    запроса в снимке нет. Похожие (similar) не считаются, как в top."""
+    stems = _stems(query)
+    return max((count for kind, phrase, count in rows if kind != "similar" and stems and _stems(phrase) == stems), default=None)
+
+
 def client_rows(cdir: Path) -> tuple[dict, list]:
     """Последний снимок клиента, в котором есть запросы. Нет такого: пустой список."""
     for path in reversed(snapshots(cdir)):

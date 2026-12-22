@@ -59,6 +59,39 @@ class Check(unittest.TestCase):
         self.assertEqual((errors, [(n, f) for n, f, _ in notes]), ([], [(1, "pages"), (1, "pages"), (2, "pages")]))
         self.assertEqual(self.run_check(body(topic("кухонный уголок", pages=["divany"])))[0][0][1], "pages")
 
+    def test_segment_page_needs_proven_demand(self):
+        t = topic("диваны для гостиниц", segment="гостиницы")
+
+        def codes(rows, *topics, **kw):
+            errors, notes, _ = cts.check(body(*(topics or (t,)), **kw), BRIEF, list(PAGES), True, [], rows)
+            return [(n, f) for n, f, _ in errors], notes
+
+        self.assertEqual(codes([("top", "диван для гостиницы", 10)]), ([], []))  # словоформа та же
+        self.assertEqual(codes([("total", "диваны для гостиниц", 40)])[0], [])
+        for rows in ([], [("top", "диван для гостиницы", 9)], [("similar", "диван для гостиницы", 500)],
+                     [("top", "диван для гостиницы с доставкой", 500)], [("top", "диваны", 9000)]):
+            self.assertEqual(codes(rows)[0], [(1, "segment")], rows)
+        # обычной теме снимок не нужен
+        self.assertEqual(codes([], topic("диваны для гостиниц"))[0], [])
+        # ручной набор несет число со снимком сам
+        demand = {"count": 40, "month": "2026-11", "region": "", "checked_at": "2026-12-01", "source": "wordstat",
+                  "snapshot": "wordstat/a.tsv@sha256:" + "b" * 64}
+        self.assertEqual(codes([], {**t, "demand": demand}, source="manual")[0], [])
+        self.assertEqual(codes([], {**t, "demand": {**demand, "count": 9}}, source="manual")[0], [(1, "segment")])
+
+    def test_segment_notes_follow_server_rules(self):
+        rows = [("top", q, 50) for q in ("срочная доставка диванов гостиницам", "срочная доставка диванов школам",
+                                         "мебель для клиник врачей")]
+        errors, notes, _ = cts.check(body(topic("срочная доставка диванов гостиницам", segment="гостиницы"),
+                                          topic("срочная доставка диванов школам", segment="школы"),
+                                          topic("мебель для клиник врачей", segment="клиники")), BRIEF, list(PAGES), False, [], rows)
+        self.assertEqual(errors, [])
+        self.assertEqual([n for n, _, _ in notes], [3])  # разные отрасли не близки; два слова медицины остановит CI
+        self.assertIn("медицина", notes[0][2])
+        _, notes, _ = cts.check(body(topic("срочная доставка диванов гостиницам", segment="гостиницы")), BRIEF,
+                                [("https://shop.ru/hotel", "Гостиницам: доставка мебели в номера", "")], False, [], rows)
+        self.assertIn("https://shop.ru/hotel", notes[0][2])
+
     def test_too_large_body(self):
         errors, _, _ = self.run_check(b" " * (512 * 1024 + 1))
         self.assertIn("КБ", errors[0][2])

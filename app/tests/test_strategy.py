@@ -288,6 +288,74 @@ def test_topic_set_from_old_brief_gives_no_plan():
     assert r["topic_set"]["brief_match"] is False
 
 
+def seg(service, segment, query=None, **over):
+    return topic(query or "%s %s" % (service, segment), segment=segment, **{"intent": "покупка", **over})
+
+
+def test_segment_field_is_checked():
+    plain, empty = (st.validate_topic_set(body(t), today=TODAY) for t in (topic("x"), topic("x", segment="")))
+    assert st.sha(plain) == st.sha(empty)  # хеш прежних наборов не меняется
+    ok = st.validate_topic_set(body(seg("ремонт котла", "пекарни", "ремонт котла в пекарне")), today=TODAY)
+    assert ok["topics"][0]["segment"] == "пекарни"
+    for bad in (seg("", "пекарни", "ремонт котла"),  # отрасли нет в запросе
+                seg("", "пекарни", "пекарня"),  # одна отрасль без услуги
+                seg("", "компании", "ремонт котла для компании")):  # «компания» это не отрасль
+        assert code(body(bad)) == ("bad_segment", "segment")
+    # одна страница на отрасль, в любой словоформе
+    assert code(body(seg("ремонт котла", "пекарни"), seg("монтаж котла", "пекарня"))) == ("bad_segment", "segment")
+    names = ["пекарни", "гостиницы", "теплицы", "школы", "склады", "прачечные", "бассейны", "мойки", "гаражи"]
+    assert len(names) == st.MAX_SEGMENTS + 1
+    st.validate_topic_set(body(*[seg("ремонт котла", n) for n in names[:-1]]), today=TODAY)
+    assert code(body(*[seg("ремонт котла", n) for n in names])) == ("too_many_segments", "segment")
+
+
+def test_segment_pages_differ_from_each_other_and_from_general_topic():
+    a, b, c = "срочный ремонт газового котла пекарни", "срочный ремонт газового котла гостиницы", "срочный ремонт газового котла"
+    plain = build(topic(a), topic(b), topic(c))
+    assert [card(plain, q)["decision"] for q in (b, c)] == ["check", "check"]  # без отрасли близкие темы разводит человек
+    res = build(seg("", "пекарни", a), seg("", "гостиницы", b), topic(c))
+    assert [card(res, q)["decision"] for q in (a, b, c)] == ["new", "new", "new"]
+    assert card(res, a)["segment"] == "пекарни" and "отдельная страница для отрасли: пекарни" in card(res, a)["reasons"]
+    assert "segment" not in card(res, c)
+    # та же отрасль без отметки у второй темы: по-прежнему решает человек
+    res = build(seg("", "пекарни", a), topic("ремонт газового котла пекарни"))
+    assert card(res, "ремонт газового котла пекарни")["decision"] == "check"
+
+
+def test_existing_segment_page_blocks_second_one():
+    def one(title, segment="пекарни"):
+        res = build(seg("", segment, "срочный ремонт котла пекарни") if segment else topic("срочный ремонт котла пекарни", intent="покупка"),
+                    articles=[{"title": title, "url": "https://shop.ru/a", "slug": "a"}])
+        return res["topics"][0]["decision"]
+
+    assert one("Пекарням: обслуживание и ремонт под ваш график печей") == "update"  # отрасль и услуга уже есть
+    assert one("Пекарням: обслуживание и ремонт под ваш график печей", None) == "new"  # обычную тему правило не меняет
+    assert one("Срочный ремонт котла") == "new"  # общая страница услуги отрасль не закрывает
+    assert one("Срочный ремонт котла", None) == "update"
+    assert one("Сколько печей в пекарне") == "new"  # только отрасль, без услуги
+
+
+def test_segment_pages_take_a_third_of_month_plan_first():
+    names = ["пекарни", "гостиницы", "теплицы", "школы"]
+    general = ["чистка дымохода", "замена насоса", "расчет топлива", "выбор автоматики"]
+    segs = [seg("ремонт котла", n) for n in names]
+    res = build(*segs, *[topic(q) for q in general], month=6)
+    by_key = {t["key"]: t for t in res["topics"]}
+    plan = [bool(by_key[k].get("segment")) for k in res["month_plan"]["topics"]]
+    assert plan == [True, True, False, False, False, False]
+    # других тем нет: план не пустеет
+    assert len(build(*segs, month=6)["month_plan"]["topics"]) == 4
+    assert len(build(*segs, month=1)["month_plan"]["topics"]) == 1
+
+
+def test_segment_changes_plan_sha_only_where_present():
+    q = "ремонт котла пекарни"
+    with_seg, without = build(seg("", "пекарни", q)), build(topic(q, intent="покупка"))
+    assert st.plan_sha(with_seg) != st.plan_sha(without)
+    card(with_seg, q).pop("segment")
+    assert st.plan_sha(with_seg) == st.plan_sha(without)
+
+
 def test_plan_sha_follows_cards():
     a = build(topic("установка бойлера", asset="калькулятор"))
     b = build(topic("установка бойлера", asset="калькулятор объема"))

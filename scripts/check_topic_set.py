@@ -88,6 +88,11 @@ def read_articles(cdir: Path) -> list:
     return out
 
 
+def _page(url: str) -> str:
+    """Адрес для сравнения: без схемы, www, якоря, параметров и косой черты на конце (почти как site_pages.page_key)."""
+    return re.split(r"[?#]", url.split("://", 1)[-1])[0].removeprefix("www.").rstrip("/")
+
+
 def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = False,
           articles: list = ()) -> tuple[list, list, dict | None]:
     """(ошибки, замечания, чистый набор или None). Ошибка и замечание: (номер темы с 1 или None, поле или None, текст)."""
@@ -122,19 +127,21 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
         stems = st.stemset(title)
         if stems:
             page_keys.append(("статью %s «%s»" % (path, title), stems))
-    known, groups = {url for url, _, _ in pages}, {}
+    known, groups = {_page(url) for url, _, _ in pages}, {}
     for t in clean["topics"]:
         for url in t.get("pages", ()):
-            groups.setdefault(url, set()).add(st.topic_key(t["cluster"]))
+            groups.setdefault(_page(url), set()).add(st.topic_key(t["cluster"]))
     seen, kept = {}, []
     for i, t in enumerate(clean["topics"], 1):
         found = sorted(set(pii.kinds(t["query"], names=False) + pii.kinds(t["asset"], names=False)))
         if found:
             errors.append((i, "query", "%s (%s)" % (CODES["pii"], ", ".join(found))))
         for url in t.get("pages", ()):
-            if url not in known:
+            if "/" not in _page(url):
+                notes.append((i, "pages", "главную страницу сервер не учтет: она не про одну услугу"))
+            elif _page(url) not in known:
                 notes.append((i, "pages", "страницы %s нет в site-pages.tsv: ее визиты, скорее всего, не учтутся" % url))
-            elif len(groups[url]) > 1:
+            elif len(groups[_page(url)]) > 1:
                 notes.append((i, "pages", "страница %s названа у разных кластеров: сервер ее не учтет" % url))
         key, stems = st.topic_key(t["query"]), st.stemset(t["query"])
         if not key:

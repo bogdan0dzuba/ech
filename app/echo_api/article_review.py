@@ -479,10 +479,13 @@ def page_feedback(db: Session, client_id, topics) -> dict:
         out["reason"] = report["reason"] or report["status"]
         return out
     out.update(status="ok", **report["range"])
+    # и снятые статьи: их визиты остаются в снимке 90 дней, а страницей «до нас» они не были
+    ours = {site_pages.page_key(url) for url in db.scalars(select(Publication.url).where(
+        Publication.client_id == client_id, Publication.channel == "site", Publication.url.is_not(None)))}
     sums = {}
     for row in report["rows"]:
         mine = groups.get(row["key"], ())
-        if row["group"] == "echo" or len(mine) != 1:
+        if row["key"] in ours or len(mine) != 1:
             continue
         total = sums.setdefault(next(iter(mine)), [0, 0])
         total[0] += row["search"] or 0
@@ -493,7 +496,7 @@ def page_feedback(db: Session, client_id, topics) -> dict:
             continue
         if leads:
             got = ("leads", LEADS_POINTS, "прежние страницы сайта этой группы приводят людей из поиска, и отмеченные "
-                                          "цели на них срабатывают (%s)" % period)
+                                          "цели на них срабатывают, считая все источники (%s)" % period)
         else:
             got = ("visits", VISITS_POINTS, "прежние страницы сайта этой группы уже приводят людей из поиска "
                                             "(%s)" % period)

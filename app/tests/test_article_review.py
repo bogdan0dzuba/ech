@@ -675,6 +675,9 @@ def test_pages_that_say_nothing_about_one_group_are_skipped(db, full, pages_cloc
                                       linked("Насосы", "/obshaya"), linked("Скрытая", "/z/12345678"),
                                       linked("Наша", ours.removeprefix(NAME))])
     assert (got["status"], got["clusters"]) == ("ok", {})
+    db.execute(Article.__table__.update().values(withdrawn_at=NOW))
+    db.commit()
+    assert rv.page_feedback(db, full, [linked("Наша", ours.removeprefix(NAME))])["clusters"] == {}
 
 
 def test_old_pages_without_links_or_fresh_numbers_give_no_data(db, full, pages_clock):  # noqa: F811

@@ -99,6 +99,18 @@ class Topics(unittest.TestCase):
         linked = at.build_set(reply(topic("высота нижних модулей кухни", pages=[1])), RAW, "м", pages_tsv=PAGES)
         self.assertEqual(at.merge_sets([linked], pages_tsv=PAGES)["topics"][0]["pages"], [url])
 
+    def test_page_numbers_are_bounded(self):
+        rows = [f"https://a.ru/{i}\tЛампа {i}\t" for i in range(1, at.MAX_LISTED + 2)]
+        rows[1] = "https://a.ru/" + "x" * 300 + "\tДлинный адрес\t"
+
+        def got(numbers, linked=True):
+            text = reply(topic("высота нижних модулей кухни", pages=numbers))
+            return at.build_set(text, RAW, "м", pages_tsv="\n".join(rows), linked=linked)["topics"][0].get("pages")
+        self.assertEqual(got([2, 3]), ["https://a.ru/3"])
+        self.assertEqual(len(got([3, 4, 5, 6, 7, 8])), at.st.MAX_TOPIC_PAGES)
+        self.assertIsNone(got([at.MAX_LISTED + 1]))
+        self.assertIsNone(got([3], linked=False))  # список страниц сменился после ответа модели
+
     def test_long_addresses_do_not_cost_the_set(self):
         many = [topic("слово%s" % chr(1072 + i), pages=["https://a.ru/" + "x" * 280]) for i in range(5)]
         with unittest.mock.patch.object(at.st, "MAX_BYTES", 1800):

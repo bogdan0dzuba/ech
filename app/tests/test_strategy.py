@@ -105,7 +105,11 @@ def test_topic_set_validation():
     assert code(body(topic("x", demand=demand(source="model")))) == ("bad_demand", "demand.source")
     assert code(body(topic("x", intent="informational"))) == ("bad_intent", "intent")
     assert code(body(topic("x", extra=1)))[0] == "bad_topic"
-    for bad in ("https://a.ru/x", ["/x"], ["https://a.ru/x y"], ["https://a.ru/" + "x" * 300], [1],
+    plain, empty = (st.validate_topic_set(body(t), today=TODAY) for t in (topic("x"), topic("x", pages=[])))
+    assert st.sha(plain) == st.sha(empty) and "pages" not in empty["topics"][0]  # хеш прежних наборов не меняется
+    twice = st.validate_topic_set(body(topic("x", pages=["https://a.ru/x"] * 2)), today=TODAY)
+    assert twice["topics"][0]["pages"] == ["https://a.ru/x"]
+    for bad in ("https://a.ru/x", ["/x"], ["https://a.ru/x y"], ["https://a.ru/x\u200b"], ["https://a.ru/" + "x" * 300], [1],
                 ["https://a.ru/%d" % i for i in range(6)]):
         assert code(body(topic("x", pages=bad))) == ("bad_pages", "pages")
     assert code(body(topic("")))[0] == "required"

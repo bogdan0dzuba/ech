@@ -167,19 +167,24 @@ def _envelope(topics: list, sha: str, generator: str) -> dict:
         raise TopicsError("пригодных тем нет")
     body = {"source": "model", "generator": generator, "brief_sha": sha, "topics": topics}
     try:
-        if len(st.canonical(body)) > st.MAX_BYTES:  # длинные адреса страниц не должны стоить всего набора
-            body["topics"] = [{k: t[k] for k in TOPIC_FIELDS} for t in topics]
-        clean = st.validate_topic_set(body)
+        try:
+            clean = st.validate_topic_set(body)
+        except st.TopicSetError as e:
+            if e.code != "too_large":
+                raise
+            # длинные адреса страниц не должны стоить всего набора
+            clean = st.validate_topic_set({**body, "topics": [{k: t[k] for k in TOPIC_FIELDS} for t in topics]})
     except st.TopicSetError as e:
         raise TopicsError(f"набор не прошел проверку сервера: {e.code}") from None
     return {**clean, "topics": [{k: v for k, v in t.items() if k != "demand"} for t in clean["topics"]]}
 
 
 def build_set(text: str, brief_bytes: bytes, generator: str, *, pages_tsv: str = "", have_titles: list = (),
-              have_queries: list = ()) -> dict:
-    """Набор из ответа модели на одну порцию. brief_bytes: байты файла brief-public.md. Негодные темы отброшены (причины дает
+              have_queries: list = (), linked: bool = True) -> dict:
+    """Набор из ответа модели на одну порцию. linked: список страниц тот же, что видела модель (иначе ее номера страниц
+    не читаются). brief_bytes: байты файла brief-public.md. Негодные темы отброшены (причины дает
     filter_topics); ни одной годной: TopicsError."""
-    kept, _ = filter_topics(_link(parse_topics(text), pages_tsv), pages_tsv, have_titles, have_queries)
+    kept, _ = filter_topics(_link(parse_topics(text), pages_tsv if linked else ""), pages_tsv, have_titles, have_queries)
     return _envelope(kept, hashlib.sha256(brief_bytes).hexdigest(), generator)
 
 

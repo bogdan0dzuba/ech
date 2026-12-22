@@ -11,7 +11,7 @@ from helpers import ORIGIN
 from sqlalchemy import func, select, text, update
 from test_google_metrics import FakeGoogle, genv, ggw  # noqa: F401  (фикстуры)
 from test_google_metrics import world as gworld
-from test_publisher import FakeChannel, FakeClock, Platform, Source, new_article, pub, publisher
+from test_publisher import FakeChannel, FakeClock, Platform, Source, make_client, new_article, pub, publisher
 from test_repo_auto_merge import opened
 from test_webmaster_collect import FakeSite, FakeWm, resp, urlset
 from test_webmaster_collect import collect as wm_collect
@@ -1160,6 +1160,19 @@ def test_release_date_is_set_only_when_hold_lets_go(cid, web, db, ggw):  # noqa:
         r = web.put("/api/site/page-watch/settings", headers=H, json={"enabled": enabled, "hold_new": hold_new})
         assert r.status_code == 200, r.text
     assert row(db, cid).released_at > first
+
+
+def test_release_date_is_read_for_its_own_client(cid, db):
+    """Срок ждавшего PR идет от снятия своего запрета, а не чужого (Issue #1359, С6)."""
+    mine, foreign = now() - timedelta(days=1), now() - timedelta(days=9)
+    hold(db, cid, now(), released_at=mine)
+    others = [make_client(db, slug="gate-%d" % n) for n in range(3)]
+    for other in others[:2]:
+        db.add(PageWatch(client_id=other, hold_new=True, released_at=foreign))
+    db.commit()
+    assert gate.released_at(db, cid) == mine
+    assert gate.released_at(db, others[0]) == foreign
+    assert gate.released_at(db, others[2]) is None
 
 
 def test_empty_map_never_opens_gate(cid, db):

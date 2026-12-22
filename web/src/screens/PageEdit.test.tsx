@@ -1,9 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { normalizePageEdit } from "../api/client";
+import { normalizePageEdit, normalizePageLinks } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { demoEdit, demoPageEdit, demoReadPage } from "../api/mockPageEdit";
+import { demoEdit, demoLinks, demoPageEdit, demoReadPage } from "../api/mockPageEdit";
 import { demoPageWatch } from "../api/mockPageWatch";
 import { ApiRequestError, type Api, type Me, type PageEditState } from "../api/types";
 import { SessionProvider } from "../auth/session";
@@ -13,6 +13,7 @@ import { PageEditPanel } from "./PageEdit";
 
 const proposed = demoEdit({ id: "p1", status: "proposed", pr_url: null, can_approve: true, can_reject: true, can_rollback: false });
 const URL = "https://example.ru/blog/fasady/";
+const URL_SOURCE = "https://example.ru/blog/kak-vybrat-kuhnyu/";
 
 function makeApi(first: PageEditState, role: string, over: Record<string, unknown>) {
   return {
@@ -144,6 +145,20 @@ describe("Правка страниц", () => {
     expect(await screen.findByDisplayValue("Фасады")).toBeTruthy();
   });
 
+  it("кнопка в очереди «Поставить ссылки» сразу подбирает место и не трогает форму заголовка", async () => {
+    const row = { ...demoPageWatch(true, { enabled: true, hold_new: false, decided: [] }).groups.flatMap((g) => g.rows)[0], url: URL };
+    const watch = { ...demoPageWatch(true, { enabled: true, hold_new: false, decided: [] }), groups: [{ kind: "links" as const, count: 1, rows: [row] }] };
+    const find = vi.fn(async (u: string, s: string | null) => demoLinks(u, s));
+    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), findPageLinks: find, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) });
+    render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><Pages period="28" support={false} /></SessionProvider></ApiProvider></MemoryRouter>);
+    await screen.findByRole("form", { name: "Новая ссылка" });
+    // кнопка в очереди появляется на шаг позже формы: когда панель правки сообщит, что правка включена
+    fireEvent.click(await within(document.querySelector("[data-kind=links]") as HTMLElement).findByRole("button", { name: "Подобрать место", hidden: true }));
+    await waitFor(() => expect(find).toHaveBeenCalledWith(URL, null));
+    expect(await screen.findByRole("button", { name: "Поставить здесь" })).toBeTruthy();
+    expect(api.readPageForEdit).not.toHaveBeenCalled();
+  });
+
   it("битый ответ: чужая ссылка и неизвестное состояние не показываются", () => {
     const e = { ...proposed, pr_url: "https://evil.example/pull/1", can_approve: "yes" };
     const s = normalizePageEdit({ enabled: true, edits: [e, { ...e, status: "?" }, { ...e, url: "javascript:1" }] });
@@ -151,5 +166,70 @@ describe("Правка страниц", () => {
     expect(s.edits[0]).toMatchObject({ pr_url: null, can_approve: false });
     expect(s.available).toBe(false);
     expect(() => normalizePageEdit({ edits: [] })).toThrow();
+  });
+});
+
+describe("Внутренние ссылки", () => {
+  const TARGET = "https://example.ru/blog/fasady/";
+  const linked = demoEdit({ id: "l1", status: "proposed", before_title: "Кухни", after_title: "Кухни", before_description: null, after_description: null, link: { url: TARGET, title: "Фасады", mode: "wrap", text: "фасады для кухни", before: "Сначала выберите ", after: ", потом столешницу." }, pr_url: null, can_approve: true, can_reject: true, can_rollback: false });
+  const over = () => ({ findPageLinks: vi.fn(async (u: string, s: string | null) => demoLinks(u, s)), proposePageLink: vi.fn(async () => demoPageEdit({ edits: [linked] })) });
+
+  it("подбор, выбор места, предпросмотр и согласие", async () => {
+    const api = show(demoPageEdit({ edits: [] }), "owner", over()) as ReturnType<typeof show> & ReturnType<typeof over>;
+    fireEvent.change(await screen.findByLabelText("На какую страницу поставить ссылку"), { target: { value: TARGET } });
+    fireEvent.click(screen.getByRole("button", { name: "Подобрать место" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Поставить здесь" }));
+    expect(api.findPageLinks).toHaveBeenCalledWith(TARGET, null);
+    await waitFor(() => expect(api.proposePageLink).toHaveBeenCalledWith({ url: TARGET, source: URL_SOURCE, file_sha: "c".repeat(40), mode: "wrap", at: 120, text: "фасады для кухни" }));
+    expect(await screen.findByText(/Ссылка в тексте на/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Согласовать и внести на сайт" }));
+    await waitFor(() => expect(api.approvePageEdit).toHaveBeenCalledWith("l1", linked.preview_sha));
+  });
+
+  it("сами не нашли: просим назвать страницу и отправляем ее", async () => {
+    const find = vi.fn(async (u: string, s: string | null) => (s ? demoLinks(u, s) : { ...demoLinks(u, s), sources: [] }));
+    show(demoPageEdit({ edits: [] }), "owner", { ...over(), findPageLinks: find });
+    fireEvent.change(await screen.findByLabelText("На какую страницу поставить ссылку"), { target: { value: TARGET } });
+    fireEvent.click(screen.getByRole("button", { name: "Подобрать место" }));
+    expect(await screen.findByText(/Подходящей страницы сами не нашли/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("С какой страницы, можно не заполнять"), { target: { value: URL_SOURCE } });
+    fireEvent.click(screen.getByRole("button", { name: "Подобрать место" }));
+    await waitFor(() => expect(find).toHaveBeenLastCalledWith(TARGET, URL_SOURCE));
+    expect(await screen.findByRole("button", { name: "Добавить такой абзац" })).toBeTruthy();
+  });
+
+  it("отказ словами, у вышедшей ссылки своя кнопка возврата, без разрешения формы нет", async () => {
+    show(demoPageEdit({ edits: [{ ...linked, status: "verified", can_approve: false, can_reject: false, can_rollback: true }] }), "owner", { ...over(), findPageLinks: vi.fn(async () => { throw new ApiRequestError("already_linked", 409); }) });
+    fireEvent.change(await screen.findByLabelText("На какую страницу поставить ссылку"), { target: { value: TARGET } });
+    fireEvent.click(screen.getByRole("button", { name: "Подобрать место" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("там уже есть");
+    expect(screen.getByRole("button", { name: "Убрать ссылку" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Вернуть прежний текст" })).toBeNull();
+  });
+
+  it("файл изменился: прежние места убираем; повторное включение прежний подбор не повторяет", async () => {
+    const find = vi.fn(async (u: string, s: string | null) => demoLinks(u, s));
+    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { ...over(), findPageLinks: find, proposePageLink: vi.fn(async () => { throw new ApiRequestError("stale", 409); }) });
+    render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><PageEditPanel request={{ url: TARGET, what: "link", n: 1 }} /></SessionProvider></ApiProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "Поставить здесь" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Подберите место заново");
+    expect(screen.queryByRole("button", { name: "Поставить здесь" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Выключить правку страниц" }));
+    fireEvent.click(await screen.findByLabelText(PAGE_EDIT_LABEL));
+    fireEvent.click(screen.getByRole("button", { name: "Включить правку страниц" }));
+    expect(await screen.findByRole("form", { name: "Новая ссылка" })).toBeTruthy();
+    expect(find).toHaveBeenCalledTimes(1);
+  });
+
+  it("разрешение с прежним текстом: просим прочитать новый", async () => {
+    show(demoPageEdit({ enabled: false, renew: true, edits: [] }));
+    expect(await screen.findByText(/текст разрешения дополнился/)).toBeTruthy();
+  });
+
+  it("ответ сервера с мусором не доходит до экрана", () => {
+    const place = { mode: "wrap", at: 1, text: "а", before: "", after: "" };
+    const got = normalizePageLinks({ url: TARGET, title: "Т", sources: [{ url: URL_SOURCE, title: "И", file_sha: "x", places: [place, { ...place, mode: "raw" }, { ...place, at: "1" }] }, { url: "javascript:1", file_sha: "x", places: [place] }, { url: URL_SOURCE, file_sha: "x", places: [] }] });
+    expect(got.sources).toEqual([{ url: URL_SOURCE, title: "И", file_sha: "x", places: [place] }]);
+    expect(() => normalizePageLinks({ url: TARGET })).toThrow();
   });
 });

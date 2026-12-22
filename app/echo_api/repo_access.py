@@ -611,7 +611,9 @@ def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
 
 
 def _hold_site(db: Session, client_id) -> None:
-    """Порядок строк один на все пути: клиент, сайт, доступ (так берут put_site, connect и правка страниц)."""
+    """Порядок строк: клиент, сайт, доступ, как у put_site и правки страниц (_lock). connect берет сайт раньше клиента
+    (клиента у него берет уже запись журнала). Встречного ожидания нет: клиента и он, и мы берем KEY SHARE, такие
+    блокировки друг друга не ждут."""
     db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
     db.execute(select(Site.id).where(Site.client_id == client_id).with_for_update(key_share=True))
 

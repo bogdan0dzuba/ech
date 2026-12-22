@@ -4,9 +4,11 @@ GET видят участники проекта и поддержка (толь
 Репозиторий и файл в запросах не принимаются: страница определяется по адресу и формату статей этого проекта. Ошибки
 {"error": код}; согласие привязано к предпросмотру (preview_sha).
 """
+from typing import Literal
+
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 from sqlalchemy.orm import Session
 
 from echo_api import page_edit as pe
@@ -33,6 +35,18 @@ class ProposalIn(PageIn):
     title: str | None = Field(default=None, max_length=1000)
     description: str | None = Field(default=None, max_length=2000)
     file_sha: str = Field(max_length=40)
+
+
+class LinkFindIn(PageIn):
+    source: str | None = Field(default=None, min_length=1, max_length=1000)
+
+
+class LinkIn(PageIn):
+    source: str = Field(min_length=1, max_length=1000)
+    file_sha: str = Field(max_length=40)
+    mode: Literal["wrap", "line"]
+    at: StrictInt = Field(ge=0, le=2_000_000)
+    text: str = Field(min_length=1, max_length=200)
 
 
 class ApproveIn(Strict):
@@ -78,6 +92,21 @@ def post_proposal(body: ProposalIn, cur: Current = Depends(owner), db: Session =
                   deps=Depends(pe.get_deps)):
     return _run(cur, db, pe.propose, user_id=cur.user.id, url=body.url, title=body.title,
                 description=body.description, file_sha=body.file_sha, deps=deps)
+
+
+@router.post("/links")
+def post_find_links(body: LinkFindIn, cur: Current = Depends(owner), db: Session = Depends(get_db),
+                    deps=Depends(pe.get_deps)):
+    try:
+        return pe.find_links(db, client_id=cur.client.id, url=body.url, source=body.source, deps=deps)
+    except pe.Refused as e:
+        return _error(e)
+
+
+@router.post("/links/proposals")
+def post_link(body: LinkIn, cur: Current = Depends(owner), db: Session = Depends(get_db), deps=Depends(pe.get_deps)):
+    return _run(cur, db, pe.propose_link, user_id=cur.user.id, url=body.url, source=body.source,
+                file_sha=body.file_sha, mode=body.mode, at=body.at, text=body.text, deps=deps)
 
 
 @router.post("/{edit_id}/approve")

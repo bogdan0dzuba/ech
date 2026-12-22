@@ -58,7 +58,9 @@ function Page({ url, title }: { url: string; title: string | null }) {
   );
 }
 
-function Group({ kind, count, rows, decide, onEdit }: { kind: PageTaskKind; count: number; rows: PageWatchRow[]; decide: ((r: PageWatchRow, s: PageTaskStatus) => void) | null; onEdit?: (url: string) => void }) {
+type OnEdit = (url: string, what: "title" | "link") => void;
+
+function Group({ kind, count, rows, decide, onEdit }: { kind: PageTaskKind; count: number; rows: PageWatchRow[]; decide: ((r: PageWatchRow, s: PageTaskStatus) => void) | null; onEdit?: OnEdit }) {
   const [all, setAll] = useState(false);
   const shown = all ? rows : rows.slice(0, FIRST_ROWS);
   return (
@@ -76,7 +78,7 @@ function Group({ kind, count, rows, decide, onEdit }: { kind: PageTaskKind; coun
                   <td data-label="Почему">{REASON[r.reason] ?? "нет данных"}{kind === "title" && <div className="small muted">кликов {fmtValue(r.clicks)}, позиция {fmtValue(r.position, "dec")}</div>}</td>
                   <td data-label="Показы Google">{fmtValue(r.impressions)}</td>
                   <td data-label="Визиты из поиска">{fmtValue(r.visits)}</td>
-                  {decide && <td className="wide" data-label="Решение"><div className="row" style={{ gap: 6 }}>{onEdit && kind === "title" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url)}>Предложить текст</button>}<button type="button" className="btn sm" onClick={() => decide(r, "in_work")}>В работу</button><button type="button" className="btn sm" onClick={() => decide(r, "dismissed")}>Не нужно</button></div></td>}
+                  {decide && <td className="wide" data-label="Решение"><div className="row" style={{ gap: 6 }}>{onEdit && kind === "title" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url, "title")}>Предложить текст</button>}{onEdit && kind === "links" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url, "link")}>Подобрать место</button>}<button type="button" className="btn sm" onClick={() => decide(r, "in_work")}>В работу</button><button type="button" className="btn sm" onClick={() => decide(r, "dismissed")}>Не нужно</button></div></td>}
                 </tr>
               ))}
             </tbody>
@@ -118,7 +120,7 @@ function Decided({ items, decide }: { items: PageTaskDone[]; decide: ((t: PageTa
 }
 
 /** «Страницы в поиске» (решение 1344): доля карты сайта в индексе Google, запрет новых статей и очередь слабых страниц. */
-export function PageWatchPanel({ onEdit }: { onEdit?: (url: string) => void } = {}) {
+export function PageWatchPanel({ onEdit }: { onEdit?: OnEdit } = {}) {
   const api = useApi();
   const q = useAsync(() => api.getPageWatch(), [api]);
   return (
@@ -131,7 +133,7 @@ export function PageWatchPanel({ onEdit }: { onEdit?: (url: string) => void } = 
   );
 }
 
-function Body({ first, onEdit }: { first: PageWatch; onEdit?: (url: string) => void }) {
+function Body({ first, onEdit }: { first: PageWatch; onEdit?: OnEdit }) {
   const api = useApi();
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;

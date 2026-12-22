@@ -1,11 +1,13 @@
 """Точечная правка шапки файла статьи (Issue #1359, docs/PAGE-EDIT.md).
 
 Файл принадлежит клиенту, поэтому он не пересобирается: меняется только само значение ключа (заголовок, описание) в его
-строке, остальные байты те же (переводы строк, BOM, порядок ключей, комментарии, тело). Разбор намеренно строгий: все,
+строке, остальные байты те же (переводы строк, BOM, порядок ключей, комментарии, тело). Описания в шапке нет: под
+заголовком появляется одна новая строка, возврат ее убирает. Разбор намеренно строгий: все,
 что нельзя прочитать однозначно (повтор ключа, многострочное значение, ссылка или тег YAML, ключ в кавычках, шапка не
 YAML), это отказ с кодом, а не догадка. Разборщик YAML не нужен: понимаем только простой вид, который пишут люди и мы.
 """
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .repo_format import MAX_FILE_BYTES, _bad_chars, _template_syntax
@@ -62,7 +64,7 @@ def read(data: bytes, keys: dict[str, str]) -> dict[str, Field]:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         raise PageFileError("not_utf8") from None
-    lines = _header(text)
+    lines, _ = _header(text)
     found: dict[str, list[int]] = {}
     for i, (_, line) in enumerate(lines):
         if not line.strip() or line[0] in " \t#" or line == "-" or line.startswith("- "):
@@ -84,26 +86,44 @@ def read(data: bytes, keys: dict[str, str]) -> dict[str, Field]:
     return out
 
 
-def replace(data: bytes, keys: dict[str, str], tokens: dict[str, str]) -> bytes:
-    """Файл, где у названных полей стоит новая запись значения. Все байты вне этих значений те же."""
+def replace(data: bytes, keys: dict[str, str], tokens: Mapping[str, str | None]) -> bytes:
+    """Файл, где у названных полей стоит новая запись значения. Поля нет в шапке: новая строка сразу под заголовком;
+    None: строку поля убрать (возврат такой правки). Все остальные байты те же."""
     fields = read(data, keys)
     text = data.decode("utf-8")
-    for name in sorted(tokens, key=lambda n: fields[n].start if n in fields else -1, reverse=True):
-        if name not in fields:
+    cuts: list[tuple[int, int, str]] = []
+    for name, token in tokens.items():
+        f = fields.get(name)
+        if name == "title" and (f is None or token is None) or f is None and token is None:
             raise PageFileError("no_key")
-        f = fields[name]
-        text = text[:f.start] + tokens[name] + text[f.end:]
+        if f is None:
+            if name not in keys or "title" not in fields:
+                raise PageFileError("no_key")
+            at = text.index("\n", fields["title"].end) + 1  # шапка закрыта, поэтому перевод строки есть
+            eol = "\r\n" if text[at - 2] == "\r" else "\n"
+            cuts.append((at, at, "%s: %s%s" % (keys[name], token, eol)))
+        elif token is None:
+            cuts.append((text.rindex("\n", 0, f.start) + 1, text.index("\n", f.end) + 1, ""))
+        else:
+            cuts.append((f.start, f.end, token))
+    for start, end, piece in sorted(cuts, reverse=True):
+        text = text[:start] + piece + text[end:]
     out = text.encode("utf-8")
     if len(out) > MAX_FILE_BYTES:
         raise PageFileError("too_big")
-    after = read(out, keys)
-    if set(after) != set(fields) or any(after[n].token != tokens.get(n, fields[n].token) for n in fields):
+    want = {n: f.token for n, f in fields.items()} | dict(tokens)
+    if {n: f.token for n, f in read(out, keys).items()} != {n: t for n, t in want.items() if t is not None}:
         raise PageFileError("unclear_value")
     return out
 
 
-def _header(text: str) -> list[tuple[int, str]]:
-    """Строки шапки между двумя `---`: (место начала строки в тексте, строка без перевода строки)."""
+def body_start(text: str) -> int:
+    """Где в тексте файла кончается шапка и начинается тело."""
+    return _header(text)[1]
+
+
+def _header(text: str) -> tuple[list[tuple[int, str]], int]:
+    """Строки шапки между двумя `---`: (место начала строки в тексте, строка без перевода строки), и начало тела."""
     pos = 1 if text.startswith("\ufeff") else 0
     lines: list[tuple[int, str]] = []
     opened = False
@@ -119,7 +139,7 @@ def _header(text: str) -> list[tuple[int, str]]:
                 break
             opened = True
         elif fence:
-            return lines
+            return lines, len(text) if end < 0 else end + 1
         elif line.rstrip(" \t") == "...":
             raise PageFileError("unclear_header")
         else:

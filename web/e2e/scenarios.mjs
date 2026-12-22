@@ -938,6 +938,31 @@ export const scenarios = {
     await row.getByText("ВентПром: вентиляция").waitFor();
   },
 
+  async vkCommunity({ page, check, noOverflow, noYo, shot, start }) {
+    await start("connected", "/settings");
+    const row = page.locator('[data-setting="vk"]');
+    await row.getByText("Не подключено").waitFor();
+    await row.getByRole("link").click();
+    const card = page.getByRole("region", { name: "Сообщество ВКонтакте" });
+    await card.getByRole("button", { name: "Подключить ВКонтакте" }).click();
+    await card.getByLabel("Скопируйте ключ сюда").fill("vk1.a." + "D".repeat(60));
+    await noOverflow("форма ключа ВКонтакте");
+    await noYo("форма ключа ВКонтакте");
+    await shot("vk-form");
+    await card.getByRole("button", { name: "Разрешить и подключить" }).click();
+    await card.getByText("Сообщество подключено, анонсы новых статей включены.").waitFor();
+    check((await card.locator("input[type=password]").count()) === 0, "ключ после подключения с экрана убран");
+    const auto = card.getByRole("checkbox", { name: "Публиковать анонсы новых статей автоматически" });
+    check(await auto.isChecked(), "подключение включает анонсы");
+    await noOverflow("подключенное сообщество ВКонтакте");
+    await shot("vk-connected");
+    await auto.click();
+    await card.getByText(/Анонсы выключены/).waitFor();
+    check(!(await auto.isChecked()), "анонсы выключаются одним нажатием");
+    await clientNav(page).getByRole("link", { name: "Настройки" }).click();
+    await row.getByText("ВентПром: вентиляция").waitFor();
+  },
+
   async revoke({ page, check, go, shot, start }) {
     await start("connected", "/settings");
     await openSetting(page, "connections");

@@ -854,9 +854,10 @@ def test_channel_limit_is_separate_from_site_limit(db):
     db.commit()
     plat_site, plat_tg, clock = Platform(), Platform(), FakeClock()
     source = Source(site=FakeChannel(plat_site), tg=FakeChannel(plat_tg, channel="tg", auto=False))
-    for _ in range(3):
+    for _ in range(4):
         publisher(source, clock, page_ok=lambda u: True).run_once()
-    assert plat_site.calls == 2 and plat_tg.calls == 1  # сайт 2 в сутки, канал 1 в сутки по умолчанию
+    # счетчики свои: два анонса не съели предел сайта. Канал автоматических анонсов идет в темпе сайта, 2 в сутки
+    assert plat_site.calls == 2 and plat_tg.calls == 2
 
 
 def test_decline_channel_removes_unstarted_row(db):

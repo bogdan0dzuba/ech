@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from sqlalchemy import case, delete, func, select, text, update
+from sqlalchemy import case, delete, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import service_hold
@@ -37,7 +37,16 @@ STARTED = ("publishing", "unknown", "published", "awaiting")
 def _started(pub) -> bool:
     """Начатая строка: пост вышел или мог выйти (в том числе failed после unknown по решению человека)."""
     return pub is not None and (pub.status in STARTED or bool(pub.maybe_posted))
-# каналы без адаптера публикует человек: кнопка «Скопировать текст» и отметка «вышло» (раздел 14.1)
+
+
+def _shown(db: Session, client_id, pub) -> bool:
+    """Текст строки выдавали человеку кнопкой «Скопировать текст»."""
+    return pub is not None and db.scalar(select(AuditLog.id).where(
+        AuditLog.client_id == client_id, AuditLog.action == "manual_text_shown",
+        AuditLog.object_id == str(pub.id)).limit(1)) is not None
+
+
+# каналы без адаптера, а ВКонтакте без разрешения на анонсы, публикует человек: кнопка «Скопировать текст» и отметка «вышло» (раздел 14.1)
 MANUAL_CHANNELS = ("max", "vk", "ok", "dzen")
 # автослияние PR статьи (Issue #755): отказов GitHub на раунд до решения человека. MERGE_STOPPED (больше любого счета)
 # ставит остановка автослияния импортом (статью сняли или изменили в main, пока публикация начата): дальше PR сливает
@@ -366,6 +375,8 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed) -> tuple[s
             if started:
                 refused.append(channel)
                 continue
+            if _shown(db, client_id, pub):
+                continue  # человек получил текст и мог его выложить: без строки сервер собрал бы второй анонс
             db.execute(delete(Publication).where(Publication.variant_id == var.id))
             db.delete(var)
             audit(db, client_id, "variant_removed", role="system", object_id=var.id, now=now, channel=channel)
@@ -778,7 +789,7 @@ def take_manual(db: Session, client_id, publication_id, *, user_id, role: str, n
     lock_client(db, client_id)
     pub, art = _manual_row(db, client_id, publication_id)
     if pub.channel != "site":
-        raise ManualError("not_site", "каналы MAX, ВКонтакте, Одноклассники и Дзен ручные всегда")
+        raise ManualError("not_site", "так переключается только строка сайта")
     if client_paused(db, client_id):
         raise ManualError("paused", "публикации клиента на паузе")
     require_serving(db, client_id)
@@ -807,11 +818,8 @@ def release_manual(db: Session, client_id, publication_id, *, user_id, role: str
     lock_client(db, client_id)
     pub, _ = _manual_row(db, client_id, publication_id)
     if pub.channel != "site":
-        raise ManualError("not_site", "каналы MAX, ВКонтакте, Одноклассники и Дзен ручные всегда")
-    shown = db.scalar(select(func.count()).select_from(AuditLog).where(
-        AuditLog.client_id == client_id, AuditLog.action == "manual_text_shown",
-        AuditLog.object_id == str(publication_id)))
-    if shown:
+        raise ManualError("not_site", "так переключается только строка сайта")
+    if _shown(db, client_id, pub):
         raise ManualError("text_shown", "текст уже выдавался: вернуть автоматике нельзя")
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,

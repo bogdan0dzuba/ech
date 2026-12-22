@@ -64,6 +64,12 @@ def test_queue_groups_by_client_escapes_and_marks_missing_site():
     assert message.rich.count("<h4>") == 2 and "&lt;Сайт&gt;" in message.rich and "<Сайт>" not in message.rich
 
 
+def test_queue_says_how_many_are_not_shown():
+    items = [{"client_id": "1", "slug": "a", "title": "Шаг %d" % i, "who": "team", "hours": 1} for i in range(12)]
+    message = client_stall.digest_message(items)
+    assert "Показаны 10 самых давних, еще пунктов: 2." in message and "Шаг 11" not in message.rich
+
+
 def test_stall_message_escapes_server_words():
     message = client_stall.message([{"slug": "a", "title": "Шаг", "who": "team", "age": timedelta(hours=30),
                                      "text": "<b>x&y</b>"}], 2)

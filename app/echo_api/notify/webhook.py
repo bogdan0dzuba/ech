@@ -291,7 +291,7 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
 
 
 def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
-           thread: Optional[int] = None) -> str:
+           thread: Optional[int] = None) -> str | dict:
     if not code:  # открыл бота сам, без ссылки из кабинета
         return profile.welcome()
     if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 1228)

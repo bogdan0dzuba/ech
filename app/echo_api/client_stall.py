@@ -345,7 +345,7 @@ def digest_message(items: list[dict], no_site: frozenset = frozenset()) -> str:
             rows.append([x["title"], who, age])
         rich.append("<h4>%s</h4>%s" % (tg_format.esc(label), tg_format.table(["Не сделано", "Кто", "Срок"], rows)))
     if len(items) > len(shown):
-        rest = "И еще пунктов: %d." % (len(items) - len(shown))
+        rest = "Показаны %d самых давних, еще пунктов: %d." % (len(shown), len(items) - len(shown))
         lines += ["", rest]
         rich.append("<p>%s</p>" % rest)
     lines.append("Все пункты: админка, «Ждет решения».")

@@ -445,6 +445,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
         metrika_counter_id: next.counter !== undefined ? next.counter : (me.site?.metrika_counter_id ?? null),
         webmaster_host_id: next.host !== undefined ? next.host : (me.site?.webmaster_host_id ?? null),
       });
+      // Адрес сменили: выбор прежнего сайта не держим и в памяти экрана, иначе следующий шаг отправит его снова.
+      if (next.counter === null) setCounter(null);
+      if (next.host === null) setHost(null);
       await refresh();
       if (next.counter) setSkipped(me.client.id, "metrika", false);
       if (next.host) setSkipped(me.client.id, "webmaster", false);
@@ -507,7 +510,6 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const siteHost = me.site ? hostOf(me.site.url) : "";
   const siteProbe = me.site && probeIsFor(probe, me.site.url) ? probe : null;
   const metrikaRes = disc.status === "ready" ? disc.data.metrika : null;
-  const mv = metrikaVerdict(siteProbe, metrikaRes, siteHost);
   const wv = webmasterVerdict(disc.status === "ready" ? disc.data.webmaster : null, siteHost);
   // Последняя проверка или сбор не подтвердили права на сайт (Issue #454): кнопка «Проверить права» нужна, даже если в списке сайт отмечен подтвержденным.
   const rights = me.site?.webmaster_rights;
@@ -523,6 +525,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const counterSplit = metrikaRes?.status === "ok" ? splitResources(metrikaRes.items, (x) => x.id === savedCounter) : null;
   const webmasterRes = disc.status === "ready" ? disc.data.webmaster : null;
   const hostSplit = webmasterRes?.status === "ok" ? splitResources(webmasterRes.items, (x) => x.id === savedHost, (x) => x.verified) : null;
+  const mv = metrikaVerdict(siteProbe, metrikaRes, siteHost, counter ?? counterSplit?.sole?.id ?? null);
   // Из нескольких подходящих заранее берем тот, что нашли в коде сайта.
   const foundInCode = mv.kind === "match" ? counterSplit?.pickable.find((x) => x.id === mv.counterId)?.id : undefined;
   const counterValue = counter ?? counterSplit?.sole?.id ?? foundInCode ?? null;
@@ -665,6 +668,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                     mv.kind === "foreign" ? (
                       // Что счетчик стоит на сайте, но не на этом аккаунте, уже сказано в плашке выше.
                       <>Счетчиков на этом Яндекс-аккаунте нет.</>
+                    ) : mv.kind === "no_data" && mv.installed ? (
+                      <>
+                        Счетчиков на этом Яндекс-аккаунте нет. Новый не создавайте: проверьте вставку, которая уже есть на сайте. Если ее счетчик на другом аккаунте, <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
+                      </>
                     ) : metrikaGuide(mv) ? (
                       // Нужная инструкция уже показана выше, под результатом проверки сайта: второй раз не повторяем.
                       <>Счетчиков на этом Яндекс-аккаунте нет.</>
@@ -679,6 +686,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                     mv.kind === "foreign" ? (
                       // Счетчик стоит на сайте, но его нет на аккаунте: ставить второй счетчик не нужно, скорее всего вошли не в тот аккаунт.
                       <>На этом Яндекс-аккаунте счетчика № {mv.counterId}, который стоит на вашем сайте, нет. Новый счетчик ставить не нужно: подключите аккаунт, на котором он заведен, или Метрику позже.</>
+                    ) : mv.kind === "no_data" && mv.installed ? (
+                      <>
+                        На этом Яндекс-аккаунте счетчика для этого сайта нет. Новый не создавайте: проверьте вставку, которая уже есть на сайте. Если ее счетчик на другом аккаунте, <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
+                      </>
                     ) : (
                       <>
                         В аккаунте нет счетчика для этого сайта: установите его на сайт{metrikaGuide(mv) ? "" : <> (<Link to={guideUrl(GUIDE.metrikaCreate)}>как это сделать</Link>)</>} или подключите без аналитики позже.
@@ -930,9 +941,9 @@ function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; pro
         <Banner kind="info">
           <p>
             В коде главной страницы счетчик не найден.
-            {verdict.accountCounterId ? ` На вашем аккаунте есть счетчик № ${verdict.accountCounterId} для этого сайта: возможно, код на сайт не поставлен.` : ""} Если счетчик подключен через тег-менеджер или подгружается скриптом, так мы его не увидим.{ago(probe)}
+            {verdict.accountCounterId ? ` На вашем аккаунте есть счетчик № ${verdict.accountCounterId} для этого сайта: возможно, код на сайт не поставлен.` : verdict.choose ? " На вашем аккаунте несколько подходящих счетчиков: выберите нужный ниже, и мы покажем, как поставить его код." : verdict.busy ? " Подходящий счетчик на аккаунте есть, но он занят другим вашим проектом." : ""} Если счетчик подключен через тег-менеджер или подгружается скриптом, так мы его не увидим.{ago(probe)}
           </p>
-          <p>{link(verdict.accountCounterId ? "Как поставить код счетчика" : "Как создать и поставить счетчик")}</p>
+          {guide && <p>{link(verdict.accountCounterId ? "Как поставить код счетчика" : "Как создать и поставить счетчик")}</p>}
         </Banner>
       );
     default:

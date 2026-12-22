@@ -270,6 +270,7 @@ class WordPressAdapter:
         self._clock = clock
         self._base = self._parse_site(creds.site_url)
         self._auth = httpx.BasicAuth(creds.username, creds.app_password.strip())
+        self._plain = None  # простые постоянные ссылки: REST API живет по /?rest_route=, а не по /wp-json/. None: не знаем
         # trust_env=False: переменные HTTP(S)_PROXY сервера не должны менять путь, по которому уходит пароль
         self._client = httpx.Client(transport=transport, timeout=TIMEOUT, follow_redirects=False, trust_env=False,
                                     headers={"User-Agent": USER_AGENT, "Accept": "application/json",
@@ -334,8 +335,39 @@ class WordPressAdapter:
 
     # --- транспорт -------------------------------------------------------------------------------------------------
 
-    def _request(self, method, route, *, params=None, payload=None, deadline=None, api="/wp-json/wp/v2", auth=True,
-                 abs_path=None, max_body=MAX_BODY, content=None, extra_headers=None):
+    def _request(self, method, route, *, params=None, deadline=None, api="/wp-json/wp/v2", auth=True, **kw):
+        """Вызов REST API в том виде адреса, который понимает сайт (отчет #1206). Простые постоянные ссылки: по
+        /wp-json/ отвечает страница темы (404 или 200), запрос до REST API не доходит и ничего не делает. Тогда смотрим
+        корни обоих видов, и только если REST API есть лишь по /?rest_route=, тот же запрос уходит вторым видом. Любой
+        другой исход, в том числе неизвестный, возвращается как есть: записи не повторяются. Поиск страницы «Разрешить»
+        (auth=False) перебирает виды сам."""
+        def send():
+            if self._plain and auth:
+                return self._send(method, "/", params={"rest_route": api[len("/wp-json"):] + route, **(params or {})},
+                                  deadline=deadline, api="", **kw)
+            return self._send(method, route, params=params, deadline=deadline, api=api, auth=auth, **kw)
+
+        deadline = deadline if deadline is not None else self._clock() + TOTAL_DEADLINE
+        got = send()
+        if not auth or self._plain is not None or got[0] not in (200, 404) or _is_json(got[2]):
+            return got
+        try:
+            self._plain = not self._rest_root("/wp-json", None, deadline) and self._rest_root(
+                "", {"rest_route": "/"}, deadline)
+        except Exception:  # узнать не вышло: первый ответ остается в силе
+            return got
+        return send() if self._plain else got
+
+    def _rest_root(self, api, params, deadline):
+        """Отвечает ли по этому виду адреса корень REST API. Без пароля."""
+        status, _, raw = self._send("GET", "/", params=params, deadline=deadline, api=api, auth=False)
+        try:
+            return status == 200 and isinstance(_loads(raw).get("namespaces"), list)
+        except (ValueError, AttributeError):
+            return False
+
+    def _send(self, method, route, *, params=None, payload=None, deadline=None, api="/wp-json/wp/v2", auth=True,
+              abs_path=None, max_body=MAX_BODY, content=None, extra_headers=None):
         """Один HTTP-вызов. Возвращает (status, headers, body). Исключения httpx и _Blocked/_NoResolve идут наружу;
         порядок адресов: к следующему IP переходим только если соединение не установлено (запрос не ушел).
         auth=False: без заголовка Authorization (поиск страницы «Разрешить», пароля еще нет). abs_path: полный путь
@@ -863,6 +895,14 @@ def _has_key(post, token):
 def _published(post):
     link = post.get("link")
     return Published(str(post["id"]), link if isinstance(link, str) else "", str(post.get("status", "")))
+
+
+def _is_json(raw):
+    try:
+        _loads(raw)
+    except ValueError:
+        return False
+    return True
 
 
 def _code(raw):

@@ -40,6 +40,22 @@ describe("мастер: счетчик Метрики (четыре статус
     const p = probe({ counters: { status: "not_in_html", ids: [] } });
     expect(metrikaVerdict(p, account(["555555", "www.company.ru"], ["666666", "other.ru"]), "company.ru")).toEqual({ kind: "not_found", accountCounterId: "555555" });
   });
+  it("не найден на сайте: номер в инструкции тот, что можно выбрать (отчет #1206)", () => {
+    const p = probe({ counters: { status: "not_in_html", ids: [] } });
+    const c = (id: string, over: Partial<MetrikaCounter> = {}): MetrikaCounter => ({ id, name: id, site: "company.ru", suggested: true, fits: true, ...over });
+    const say = (items: MetrikaCounter[], picked: string | null = null) => metrikaVerdict(p, { status: "ok", items }, "company.ru", picked);
+    const two = [c("111111"), c("222222")];
+    expect(say(two)).toEqual({ kind: "not_found", accountCounterId: null, choose: true });
+    expect(metrikaGuide(say(two))).toBeNull();
+    for (const items of [two, [...two].reverse()]) for (const id of ["111111", "222222"]) expect(say(items, id)).toEqual({ kind: "not_found", accountCounterId: id });
+    const taken = c("111111", { in_other_project: { name: "Лида" } });
+    expect(say([taken, c("222222")])).toEqual({ kind: "not_found", accountCounterId: "222222" });
+    expect(say([taken], "111111")).toEqual({ kind: "not_found", accountCounterId: null, busy: true });
+    expect(metrikaGuide(say([taken]))).toBeNull();
+    // сайт указан зеркалом: сервер говорит fits, основной адрес другой
+    expect(metrikaGuide(say([c("222222", { site: "old.example", suggested: false })]))).toEqual({ id: "metrika-install-code", counter: "222222" });
+    expect(metrikaGuide(say([c("222222", { fits: false })]))).toEqual({ id: "metrika-create-counter", counter: null });
+  });
   it("не найден на сайте, а список аккаунта не получен: инструкции «создать счетчик» нет, это нет данных", () => {
     const p = probe({ counters: { status: "not_in_html", ids: [] } });
     const failed: SourceResult<MetrikaCounter> = { status: "error", error: "unavailable", items: [] };

@@ -32,21 +32,23 @@ export type MetrikaVerdict =
   | { kind: "foreign"; counterId: string }
   /** Найден на сайте, а список счетчиков аккаунта получить не удалось: сверить нельзя. */
   | { kind: "found_unchecked"; counterId: string }
-  /** В коде главной не найден. accountCounterId: на аккаунте есть счетчик под этот сайт (возможно, код не установлен). */
-  | { kind: "not_found"; accountCounterId: string | null }
-  /** Проверить не удалось (сайт недоступен, закрыт от ботов, тег-менеджер, проверку не запускали): нет данных. */
-  | { kind: "no_data"; reason: string };
+  /** В коде главной не найден. accountCounterId: счетчик под этот сайт, который выбран или единственный (возможно, код не
+   * установлен). choose: подходят несколько, ни один не выбран. busy: подходящий занят другим проектом. */
+  | { kind: "not_found"; accountCounterId: string | null; choose?: true; busy?: true }
+  /** Проверить не удалось (сайт недоступен, закрыт от ботов, тег-менеджер, проверку не запускали): нет данных.
+   * installed: вставка Метрики на сайте есть, но включена ли она или чья она, не видно: создавать счетчик не советуем. */
+  | { kind: "no_data"; reason: string; installed?: true };
 
-export function metrikaVerdict(probe: SiteProbe | null, account: SourceResult<MetrikaCounter> | null, siteHost: string): MetrikaVerdict {
+export function metrikaVerdict(probe: SiteProbe | null, account: SourceResult<MetrikaCounter> | null, siteHost: string, picked: string | null = null): MetrikaVerdict {
   if (!probe) return { kind: "no_data", reason: "Сайт еще не проверяли." };
   if (probe.status !== "ok") return { kind: "no_data", reason: probe.reason ?? "Сайт не удалось проверить." };
   const c = probe.counters;
   if (c.status === "no_data") return { kind: "no_data", reason: "Счетчик по коду страницы определить не удалось." };
-  if (c.status === "not_determined" && c.unsure === "number") return { kind: "no_data", reason: "На сайте уже есть код Метрики, но номер счетчика прочитать не получилось. Второй счетчик не ставьте, пока не проверите эту вставку." };
+  if (c.status === "not_determined" && c.unsure === "number") return { kind: "no_data", installed: true, reason: "На сайте уже есть код Метрики, но номер счетчика прочитать не получилось. Второй счетчик не ставьте, пока не проверите эту вставку." };
   if (c.status === "not_determined") return { kind: "no_data", reason: "Счетчик может стоять через тег-менеджер или страница прочитана не полностью: по коду его не видно." };
   if (c.status === "found" && c.ids.length > 0) {
     const ids = c.ids.filter((id) => !c.inactive?.includes(id));
-    if (!ids.length) return { kind: "no_data", reason: `В коде есть номер счетчика ${c.ids.join(", ")}, но работающего скрипта с ним на странице не видно: установка не подтверждена. Второй счетчик не ставьте, пока не проверите эту вставку.` };
+    if (!ids.length) return { kind: "no_data", installed: true, reason: `В коде есть номер счетчика ${c.ids.join(", ")}, но работающего скрипта с ним на странице не видно: установка не подтверждена. Второй счетчик не ставьте, пока не проверите эту вставку.` };
     if (!account || account.status === "error") return { kind: "found_unchecked", counterId: ids[0] };
     const mine = new Set(account.items.map((i) => i.id));
     const hit = ids.find((id) => mine.has(id));
@@ -56,8 +58,13 @@ export function metrikaVerdict(probe: SiteProbe | null, account: SourceResult<Me
   if (!account || account.status === "error") {
     return { kind: "no_data", reason: "В коде главной страницы счетчик не найден, а список счетчиков на вашем аккаунте получить не удалось." };
   }
-  const near = account?.status === "ok" ? account.items.find((i) => i.suggested || (siteHost !== "" && hostOf(i.site) === siteHost)) : undefined;
-  return { kind: "not_found", accountCounterId: near?.id ?? null };
+  // Подходит ли счетчик, решает сервер (он знает и зеркала). Занятый другим проектом выбрать нельзя, поэтому и код его не предлагаем.
+  const fits = (i: MetrikaCounter) => (i.fits !== undefined ? i.fits : i.suggested || (siteHost !== "" && hostOf(i.site) === siteHost));
+  const near = account.status === "ok" ? account.items.filter(fits) : [];
+  const free = near.filter((i) => !i.in_other_project);
+  const mine = free.find((i) => i.id === picked) ?? (free.length === 1 ? free[0] : undefined);
+  if (mine) return { kind: "not_found", accountCounterId: mine.id };
+  return { kind: "not_found", accountCounterId: null, ...(free.length ? { choose: true } : near.length ? { busy: true } : {}) };
 }
 
 /** Какая инструкция нужна на шаге Метрики. null: инструкция не нужна или причина неизвестна. */
@@ -66,6 +73,7 @@ export function metrikaGuide(v: MetrikaVerdict): { id: string; counter: string |
     case "foreign":
       return { id: GUIDE.foreignAccount, counter: v.counterId };
     case "not_found":
+      if (v.choose || v.busy) return null;
       return v.accountCounterId ? { id: GUIDE.metrikaInstall, counter: v.accountCounterId } : { id: GUIDE.metrikaCreate, counter: null };
     default:
       return null;

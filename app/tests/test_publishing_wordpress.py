@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
-from echo_api.publishing import base
+from echo_api.publishing import base, wordpress
 from echo_api.publishing.base import ArticlePayload, NotSent, ReconcileError, Rejected, Unknown
 from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 
@@ -773,3 +773,67 @@ def test_answer_exactly_at_the_limit_passes():
     a = adapter(lambda request: httpx.Response(201, content=body))
     assert a.publish(art()).url == "https://client.example/x/"
     assert w.MAX_BODY == 4 * 1024 * 1024
+
+
+# ---------- простые постоянные ссылки: REST API по /?rest_route= (отчет #1206) ----------
+
+class PlainSite(FakeWordPress):
+    """WordPress с простыми постоянными ссылками: по /wp-json/ отвечает страница темы, REST API по /?rest_route=."""
+
+    def __init__(self, page=404, base=""):
+        super().__init__()
+        self.page, self.base, self.seen, self.values = page, base, [], {k: "" for k in wordpress.CONNECT_KEYS}
+        self.pretty_root = False
+
+    def __call__(self, request):
+        route = request.url.params.get("rest_route")
+        self.seen.append((request.method, request.url.path, route))
+        assert request.url.path.startswith(self.base + "/")
+        if route is None:
+            if self.pretty_root and request.url.path == self.base + "/wp-json/":
+                return httpx.Response(200, json={"namespaces": ["wp/v2"]})
+            return httpx.Response(self.page, text="<html>Тема</html>")
+        assert request.url.path == self.base + "/"
+        if route == "/":
+            assert "authorization" not in request.headers
+            return httpx.Response(200, json={"namespaces": ["wp/v2"], "routes": {}})
+        if route == wordpress.CONNECT_API[len("/wp-json"):] + wordpress.CONNECT_ROUTE:
+            if request.method == "POST":
+                self.values = json.loads(request.content)["values"]
+            return httpx.Response(200, json={"plugin": "echo-ai-connect", "can_write": True, "values": self.values})
+        params = {k: v for k, v in request.url.params.items() if k != "rest_route"}
+        inner = httpx.Request(request.method, request.url.copy_with(path="/wp-json" + route, params=params),
+                              headers=request.headers, content=request.content)
+        return super().__call__(inner)
+
+
+@pytest.mark.parametrize("page", [404, 200])
+@pytest.mark.parametrize("base", ["", "/blog"])
+def test_plain_permalinks_work_on_the_whole_way(page, base):
+    fake = PlainSite(page, base)
+    creds = WordPressCredentials(SITE + base, "echo-ai", PASSWORD)
+    with WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(fake),
+                             resolver=resolve_public) as a:
+        assert a.check_access().ok
+        state = a.connect_state()
+        want = {**state["values"], "metrika_id": "555001"}
+        assert a.connect_write(state["values"], want)["values"] == want and fake.values == want
+    writes = [s for s in fake.seen if s[0] == "POST"]
+    assert len(writes) == 1 and len([s for s in fake.seen if s[2] == "/"]) == 1  # вид адреса узнаем один раз
+
+
+@pytest.mark.parametrize("page", [404, 200])
+def test_first_write_on_plain_permalinks_is_done_once(page):
+    fake = PlainSite(page)
+    with make(fake) as a:
+        a.publish(art())
+    assert len(fake.posts) == 1
+
+
+def test_page_instead_of_an_answer_is_not_a_reason_to_write_again():
+    """REST API по /wp-json/ есть, а на запись ответила страница (защита сайта): исход неизвестен, не повторяем."""
+    fake = PlainSite(200)
+    fake.pretty_root = True
+    with make(fake) as a, pytest.raises(Unknown):
+        a.publish(art())
+    assert [s[2] for s in fake.seen if s[0] == "POST"] == [None] and fake.posts == []

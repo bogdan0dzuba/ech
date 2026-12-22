@@ -34,7 +34,8 @@ def trial(result=None, control=0, running=None, can_start=False):
 
 @pytest.fixture
 def on(db, cid):  # noqa: F811
-    db.merge(PageWatch(client_id=cid, enabled=True, hold_new=False, min_share=60))
+    db.merge(PageWatch(client_id=cid, enabled=True, hold_new=False, min_share=60, gate_state="closed", gate_reason="low",
+                       gate_at=AT))
     db.commit()
     return cid
 
@@ -68,7 +69,8 @@ def test_missing_or_partial_edge_is_no_data(db, on, before, after):
     (None, None, 4), (trial(), None, 4), (trial(can_start=True), "links_start", 0),
     (trial("helped", running={}), "links_wait", 0), (trial("helped"), "links_on", 4),
     (trial("worse"), "links_stop", 4), (trial("not_proven", control=9), "links_unproven", 4),
-    (trial("not_proven", control=10), "google_back", 4), (trial("no_data"), "links_again", 4)])
+    (trial("not_proven", control=10), "google_back", 4), (trial("no_data", can_start=True), "links_again", 4),
+    (trial("no_data"), None, 4)])
 def test_next_step_follows_the_trial(db, on, block, links, pace):
     day(db, on, START - DAY)
     day(db, on, END, indexed=30)
@@ -79,11 +81,22 @@ def test_next_step_follows_the_trial(db, on, block, links, pace):
 def test_pace_is_not_negative_and_silent_when_google_reads_enough(db, on):
     day(db, on, START - DAY, indexed=40)
     day(db, on, END, indexed=30)
-    assert cycle(db, on)["pace"] == 0
-    assert cycle(db, on, trial("not_proven", control=20))["pace"] == 1  # Google вернулся: осторожно открываем
-    db.get(PageWatch, on).min_share = 30
-    db.commit()
-    assert cycle(db, on)["pace"] is None
+    fall, back = cycle(db, on)["pace"], cycle(db, on, trial("not_proven", control=20))["pace"]
+    assert (fall, back) == (0, 1)  # Google вернулся: осторожно открываем
+    assert type(fall) is type(back) is int  # false и true кабинет числом не считает
+    row = db.get(PageWatch, on)
+    for state, reason, hold in (("open", None, False), ("closed", "unchecked", False), ("closed", "low", True)):
+        row.gate_state, row.gate_reason, row.hold_new = state, reason, hold
+        db.commit()
+        assert cycle(db, on)["pace"] is None
+
+
+@pytest.mark.parametrize("checked, pace", [(100, 0), (81, 1), (80, 0)])
+def test_late_answers_are_not_growth(db, on, checked, pace):
+    """Прочитано на 20 страниц больше, но столько же (или на одну меньше) в начале просто не проверили."""
+    day(db, on, START - DAY, checked=80, indexed=10)
+    day(db, on, END, checked=checked, indexed=10 + (20 if checked == 100 else 2 if checked == 81 else 0))
+    assert cycle(db, on)["pace"] == pace
 
 
 def test_topics_come_from_the_last_strategy_of_this_client_and_site(db, on):

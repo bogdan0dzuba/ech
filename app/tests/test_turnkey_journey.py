@@ -139,7 +139,8 @@ def test_from_domain_to_published_article(team, ya, goo, db, monkeypatch, tmp_pa
     assert pub(db, article.id).status == "published" and len(fake.posts) == 1, report.counts
     assert article.approved_by is None  # выпуск разрешен тарифом, а не согласованием клиента
     got = steps(db, cid)
-    assert [k for k, v in got.items() if v != "done"] == ["data"], got  # числа собирает сборщик, в тесте его нет
+    # числа собирает сборщик, в тесте его нет; единственная тема набора написана: для следующего плана нужен новый набор
+    assert [k for k, v in got.items() if v != "done"] == ["data", "strategy"], got
 
 
 def test_several_clients_of_one_person_at_once(team, ya, db, gw):  # noqa: F811

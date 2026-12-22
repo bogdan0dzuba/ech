@@ -604,6 +604,33 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(renew.elements.notice.textContent, /Плагин на сайте не найден/);
   await button(last(renew), 'Подключить сайт повторно').onclick();
   assert.equal(last(renew).children[1].textContent, 'Подключено');
+  // WordPress в папке сайта: блок раскрывается, когда на главной плагина нет; адрес уходит на сервер и в кнопку загрузки
+  const nested = setup('#secret', {storage:{echo_wp_folder:'/old'}, replies: [{...both, site:wordpress('pending')}, {error:'no_plugin'},
+    {url:'https://example.org/blog/wp-admin/options-general.php?page=echo-ai-connect&echo_state=s', host:'example.org'}]});
+  await settle();
+  const deep = node => [node, ...node.children.flatMap(deep)];
+  const folderBox = page => last(page).children.filter(c => c.tag === 'details').at(-1);
+  const upload = page => deep(last(page)).find(n => n.tag === 'a' && n.textContent === 'Открыть загрузку плагинов').href;
+  assert.equal(folderBox(nested).open, false);
+  await button(last(nested), 'Подключить сайт').onclick();
+  assert.deepEqual(nested.calls.at(-1)[1], {token:'secret'}); // новая ссылка чужую папку не помнит
+  assert.equal(folderBox(nested).open, true);
+  const typed = folderBox(nested).children.find(c => c.tag === 'input');
+  for (const [text, path] of [['https://example.org/blog/', '/blog'], ['example.org/a/blog/wp-admin/index.php?x=1', '/a/blog'],
+    ['example.org', ''], ['', ''], ['/blog/wp-login.php', '/blog'], [' blog ', '/blog']]) {
+    typed.value = text; typed.oninput();
+    assert.equal(upload(nested), 'https://example.org' + path + '/wp-admin/plugin-install.php?tab=upload', text);
+  }
+  await button(last(nested), 'Подключить сайт').onclick();
+  assert.deepEqual(nested.calls.at(-1)[1], {token:'secret', path:'/blog'});
+  assert.equal(nested.visits.length, 1);
+  assert.equal(nested.storage.echo_wp_folder, '/blog');
+  const back = setup('', {search:'?site=rejected', storage:nested.storage, replies: [{...both, site:wordpress('pending')}, {error:'bad_path'}]});
+  await settle(); await settle();
+  assert.match(upload(back), /example\.org\/blog\//);
+  await button(last(back), 'Подключить сайт').onclick();
+  assert.match(back.elements.notice.textContent, /Проверьте адрес WordPress/);
+  assert.equal(folderBox(back).children.find(c => c.tag === 'input').value, '/blog');
   // канал подключился сам: «опубликуйте код» рядом с «Подключено» не остается
   const joined = setup('#secret', {replies: [{...ready, telegram:tg('none')}, {...tg('waiting', {expires_at:'1'}), code:'kanal-new'},
     {...ready, telegram:{status:'connected', channel:'kuhni', channel_title:'Кухни', autopost:true}}]});

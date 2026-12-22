@@ -42,9 +42,11 @@ li { margin-bottom: 14px }
 code {
   display: block; padding: 10px; border-radius: 8px; background: #f3f5f8; overflow-wrap: anywhere; user-select: all
 }
-textarea { font: inherit; width: 100%; margin-top: 8px; padding: 10px; border: 1px solid #dce2ea; border-radius: 8px }
+textarea, input {
+  font: inherit; width: 100%; margin-top: 8px; padding: 10px; border: 1px solid #dce2ea; border-radius: 8px
+}
 button:disabled { opacity: .55; cursor: wait }
-button:focus-visible { outline: 3px solid #e19b22; outline-offset: 2px }
+button:focus-visible, input:focus-visible { outline: 3px solid #e19b22; outline-offset: 2px }
 .muted { color: #46566b; font-size: 14px }
 .status { font-weight: 600 }
 a { color: #2358b8 }
@@ -79,8 +81,8 @@ a { color: #2358b8 }
  const fragment = location.hash.slice(1);
  let token = fragment, busy = false, counter = false, last = null;
  // секрет остается в адресе, пока человек не ушел в сервис: иначе «Открыть в браузере» откроет пустую страницу
- const tgSkip = 'echo_access_tg_skip';
- if (fragment) { try { [key, tgSkip].forEach(k => sessionStorage.removeItem(k)); } catch (_) {} }
+ const tgSkip = 'echo_access_tg_skip', folderKey = 'echo_wp_folder';
+ if (fragment) { try { [key, tgSkip, folderKey].forEach(k => sessionStorage.removeItem(k)); } catch (_) {} }
  else { try { token = sessionStorage.getItem(key) || ''; } catch (_) {} }
  const inApp = Boolean(window.TelegramWebviewProxy || window.TelegramWebview ||
    /; wv|Telegram|Instagram|FBAN|FBAV/.test(navigator.userAgent));
@@ -281,11 +283,12 @@ a { color: #2358b8 }
  };
  const pluginNeeds = ['install_plugin', 'allow_plugin'];
  // отказ по сайту словами о сайте: у канала те же коды значат другое
- const siteAsk = async path => {
-   try { return await request(path, {token}, siteTexts); }
+ const siteAsk = async (path, body = {token}) => {
+   try { return await request(path, body, siteTexts); }
    catch (error) {
      if (!siteTexts[error.message]) throw error;
-     if (error.message === 'no_plugin') { unfolded.add(noPlugin); show(last); }
+     if (error.message === 'no_plugin') unfolded.add(noPlugin);
+     if (inFolder.includes(error.message)) { unfolded.add(folderTitle); show(last); }
      if (error.message === 'already_connected') show(await request('status', {token}));
      notice(siteTexts[error.message]);
      return null;
@@ -309,13 +312,39 @@ a { color: #2358b8 }
    notice(siteNote = result.soon ? 'Мы только что проверяли. Нажмите еще раз через полминуты.' : siteWait());
  });
  const noPlugin = 'Плагина на сайте нет';
+ // WordPress стоит в папке сайта (/blog): снаружи это не видно, папку называет человек. Помним до конца подключения:
+ // после отказа на сайте страница открывается заново
+ const folderTitle = 'WordPress открывается не на главной, а в папке сайта';
+ const inFolder = ['no_plugin', 'no_authorize', 'bad_path'];
+ let folder = '';
+ try { folder = sessionStorage.getItem(folderKey) || ''; } catch (_) { /* без хранилища папку введут еще раз */ }
+ const folderOf = text => { // годится и адрес целиком, и адрес админки
+   const value = text.trim().replace(/^https?:\\/\\//i, '').replace(/[?#].*$/, '');
+   const path = /^[^/]*\\./.test(value) ? value.replace(/^[^/]*/, '') : '/' + value.replace(/^\\/+/, '');
+   return path.replace(/\\/wp-(admin|login\\.php).*$/, '').replace(/\\/+$/, '');
+ };
+ const uploadUrl = wp => folder ? new URL(folder + '/wp-admin/plugin-install.php?tab=upload', wp.upload_url).href
+   : wp.upload_url;
+ const folderField = (item, wp) => {
+   const box = fold(item, folderTitle);
+   add(box, 'p', 'Напишите адрес, по которому открывается WordPress, например ' + siteName() + '/blog. ' +
+     'Кнопки на этой странице поведут туда.');
+   const field = add(box, 'input', '');
+   field.type = 'text'; field.ariaLabel = 'Адрес WordPress'; field.value = folder;
+   field.oninput = () => {
+     folder = folderOf(field.value);
+     if (admin) admin.href = uploadUrl(wp);
+   };
+ };
+ let admin = null; // ссылка на загрузку плагинов: папку вписали, она меняется на месте
  const siteOpen = () => run(async () => {
-   const result = await siteAsk('site/wordpress');
+   const result = await siteAsk('site/wordpress', folder ? {token, path: folder} : {token});
    if (!result) return;
    const url = new URL(result.url);
    if (url.protocol !== 'https:' || url.username || url.password || url.port ||
      url.hostname !== result.host) throw new Error('url');
-   try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
+   try { sessionStorage.setItem(key, token); sessionStorage.setItem(folderKey, folder); }
+   catch (_) { throw new Error('storage'); }
    history.replaceState(null, '', location.pathname);
    location.assign(url.href);
  });
@@ -354,8 +383,9 @@ a { color: #2358b8 }
        const file = add(first, 'a', 'Скачать плагин', 'button'); file.href = '/api/public/echo-ai-connect.zip';
        const second = add(steps, 'li',
          'Откройте загрузку плагинов, выберите файл, нажмите «Установить» и «Активировать».');
-       const admin = add(second, 'a', 'Открыть загрузку плагинов', 'button');
-       admin.href = wp.upload_url; admin.target = '_blank'; admin.rel = 'noopener noreferrer';
+       admin = add(second, 'a', 'Открыть загрузку плагинов', 'button');
+       admin.href = wp.status === 'pending' ? uploadUrl(wp) : wp.upload_url;
+       admin.target = '_blank'; admin.rel = 'noopener noreferrer';
      };
      if (wp.status === 'connected') { add(item, 'p', labels.connected, 'status'); connected += 1; }
      else if (pluginNeeds.includes(wp.status)) {
@@ -382,6 +412,7 @@ a { color: #2358b8 }
        const steps = add(fold(item, noPlugin), 'ol', '');
        upload(steps);
        add(steps, 'li', 'Вернитесь сюда и нажмите «Подключить сайт повторно».');
+       folderField(item, wp);
      } else {
        open += 1;
        add(item, 'p', 'Нужен тот, кто входит в админку сайта. Если это не вы, перешлите ему ссылку кнопкой ' +
@@ -391,6 +422,7 @@ a { color: #2358b8 }
        upload(steps);
        const third = add(steps, 'li', 'Вернитесь сюда, нажмите кнопку и на своем сайте выберите «Разрешить».');
        add(third, 'button', 'Подключить сайт').onclick = siteOpen;
+       folderField(item, wp);
      }
    }
    if (code) {
@@ -634,9 +666,12 @@ a { color: #2358b8 }
    invalid_link: 'Ссылка больше не действует. Попросите новую.',
    already_connected: 'Сайт уже подключен.',
    no_plugin: 'Плагин на сайте не найден или стоит его старая версия. Установите и активируйте новый, затем нажмите ' +
-     'кнопку еще раз. Если он уже стоит, очистите кэш сайта.',
+     'кнопку еще раз. Если он уже стоит, очистите кэш сайта. Если WordPress ' +
+     'открывается в папке сайта, впишите ее ниже.',
+   bad_path: 'Проверьте адрес WordPress: нужна папка этого сайта латинскими буквами, например /blog.',
    no_authorize: 'На сайте закрыт доступ для приложений. Обычно его выключает плагин защиты: включите «пароли ' +
-     'приложений». Не помогло: напишите тому, кто прислал ссылку.',
+     'приложений». Если WordPress открывается в папке сайта, впишите ее ниже. Не помогло: напишите тому, кто ' +
+     'прислал ссылку.',
    rate_limited: 'Слишком часто. Повторите через 10 секунд.',
    busy: 'Сейчас много проверок. Повторите через 10 секунд.',
    network: 'Сайт не ответил. Повторите через минуту.',

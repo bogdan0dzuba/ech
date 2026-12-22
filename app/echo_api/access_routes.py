@@ -109,12 +109,15 @@ def _status(db, cur, domain):
         elif state == "connected" or (conn is not None and conn.status == "needs_action" and conn.delegated_domain
                                       and state not in ("waiting", "failed", "missing")):
             state = "lost"
-        reason = step["reason"] if state == step["status"] else None
+        reason = step["reason"] if state == step["status"] or step["reason"] == "unproven" else None
         if provider == "yandex" and state == "connected":
             reason = "unproven" if access_providers.unproven(db, conn, site) else None  # сайт могли уже добавить
         elif state == "connected" and not conn.delegated_domain:
             reason = None  # сотрудник подключил сервис сам, предупреждение о ссылке устарело
         out[provider], out["reasons"][provider] = state, reason
+        if provider == "google":
+            out["google_gap"] = access_providers.google_gap(conn)
+            out["google_gap_skipped"] = bool(out["google_gap"]) and step["status"] == "skipped"
     out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
     out.update(access_site.staff_state(db, cur.client.id, last["active"]))
     return out
@@ -175,10 +178,24 @@ def revoke(body: Target, cur: Current = Depends(_project), db=Depends(get_db)):
     return _status(db, cur, domain)
 
 
+def _gap(db, client_id):
+    return access_providers.google_gap(connections.get(db, client_id, provider="google"))
+
+
+def _again(db, body):
+    """Просят дать недостающее право Google к уже подключенному доступу."""
+    data = invites.lookup(db, body.token) if body.provider == "google" else None
+    return data is not None and bool(_gap(db, data["client_id"]))
+
+
 def _view(db, token):
     data = invites.lookup(db, token)
     if not data:
         raise HTTPException(410, "invalid_link")
+    if gap := _gap(db, data["client_id"]):  # доступ работает, что бы ни вышло с дозапросом
+        step = data["steps"]["google"]
+        data["steps"]["google"] = {"status": "connected", "reason": step["reason"], "gap": gap,
+                                   "gap_skipped": step["status"] == "skipped"}
     return {"domain": data["domain"], **data["steps"], "google_available": google_oauth.configured(),
             "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"])}
@@ -191,7 +208,7 @@ def public_status(body: Secret, db=Depends(get_db)):
 
 @router.post("/access-link/skip")
 def skip(body: Step, db=Depends(get_db)):
-    if not invites.skip(db, body.token, body.provider):
+    if not invites.skip(db, body.token, body.provider, again=_again(db, body)):
         raise HTTPException(410, "invalid_link")
     db.commit()
     return _view(db, body.token)
@@ -206,7 +223,7 @@ def start(body: Start, db=Depends(get_db)):
     browser = secrets.token_urlsafe(32)
     create = body.create and body.provider == "yandex"
     counter = create and body.counter and y.write_enabled()
-    state = invites.begin(db, body.token, body.provider, browser, create, counter)
+    state = invites.begin(db, body.token, body.provider, browser, create, counter, again=_again(db, body))
     if not state:
         raise HTTPException(410, "invalid_link")
     try:

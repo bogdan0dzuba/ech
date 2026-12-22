@@ -85,7 +85,7 @@ def issue(db, client_id, domain, actor_id, ttl=TTL):
     google = db.scalar(sa.select(Connection.id).where(
         Connection.client_id == client_id, Connection.provider == "google", Connection.status == "active"))
     last = previous["steps"]["google"] if previous else {"status": None}
-    doubt = last["reason"] if last["status"] == "connected" else None  # предупреждение сотруднику не теряется
+    doubt = "unproven" if last.get("reason") == "unproven" else None  # предупреждение сотруднику не теряется
     db.execute(_step.insert(), [
         {"invite_id": ident, "client_id": client_id, "provider": p, "create_allowed": False,
          "status": "connected" if p == "google" and google else "pending",
@@ -142,10 +142,20 @@ def _opened(db, row):
             "created_by": row.created_by, "steps": _steps(db, row.id)}
 
 
-def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counter=False):
+def _open_step(again):
+    """Какой шаг можно менять: неподключенный, а при `again` и подключенный (дозапрос недостающего права Google)."""
+    return sa.true() if again else _step.c.status != "connected"
+
+
+def _keep_doubt(reason):
+    """«Аккаунт с сайтом не связан» относится к подключенному доступу: отказ при дозапросе его не снимает."""
+    return sa.case((_step.c.reason == "unproven", "unproven"), else_=sa.cast(reason, _step.c.reason.type))
+
+
+def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counter=False, again=False):
     """Создать одноразовый state для браузера. Новый старт заменяет предыдущий. create_allowed: человек разрешил
     создать в своем аккаунте недостающее для этого сайта (текст согласия на странице, `access_page`). counter: просим
-    право на счетчик. Отметка внутри state: в базе хеш всей строки, подменить отметку нельзя."""
+    право на счетчик. Отметка внутри state: в базе хеш всей строки, подменить отметку нельзя. again: `_open_step`."""
     _provider(provider)
     if not isinstance(browser_secret, str) or not 1 <= len(browser_secret) <= 256:
         raise ValueError("Нет привязки браузера")
@@ -155,8 +165,8 @@ def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counte
         return None
     raw = STATE_PREFIX + secrets.token_urlsafe(32) + (COUNTER_MARK if counter else "")
     changed = db.execute(_step.update().where(
-        _step.c.invite_id == row.id, _step.c.provider == provider, _step.c.status != "connected")
-               .values(status="waiting", reason=None, create_allowed=bool(create_allowed), state_hash=_hash(raw),
+        _step.c.invite_id == row.id, _step.c.provider == provider, _open_step(again))
+               .values(status="waiting", reason=_keep_doubt(None), create_allowed=bool(create_allowed), state_hash=_hash(raw),
                        browser_hash=_hash(browser_secret),
                        state_expires_at=min(row.expires_at, _now() + timedelta(seconds=STATE_TTL)))).rowcount
     return raw if changed == 1 else None
@@ -193,22 +203,22 @@ def confirm(db, invite_id, client_id):
     return _locked(db, invite_id, client_id) is not None
 
 
-def finish(db, invite_id, client_id, provider, status, reason=None):
+def finish(db, invite_id, client_id, provider, status, reason=None, again=False):
     _provider(provider)
     if status not in STATUSES or status == "waiting" or reason not in (None, *REASONS):
         raise ValueError("Некорректный статус")
     if _locked(db, invite_id, client_id) is None:
         return False
     return db.execute(_step.update().where(
-        _step.c.invite_id == invite_id, _step.c.provider == provider, _step.c.status != "connected")
-                      .values(status=status, reason=reason, state_hash=None, browser_hash=None,
+        _step.c.invite_id == invite_id, _step.c.provider == provider, _open_step(again))
+                      .values(status=status, reason=reason if status == "connected" else _keep_doubt(reason), state_hash=None, browser_hash=None,
                               state_expires_at=None)).rowcount == 1
 
 
-def skip(db, raw_secret, provider):
+def skip(db, raw_secret, provider, again=False):
     _provider(provider)
     row = _find(db, raw_secret)
-    return row is not None and finish(db, row.id, row.client_id, provider, "skipped")
+    return row is not None and finish(db, row.id, row.client_id, provider, "skipped", again=again)
 
 
 def statuses(db, client_id):

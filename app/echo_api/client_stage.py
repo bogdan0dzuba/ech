@@ -36,7 +36,8 @@ from sqlalchemy.orm import Session
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster as wm
-from echo_api.models import Client, Connection, Site, SiteMetric, SiteMetricHistory, now
+from echo_api.models import Client, Connection, Site, SiteMetric, SiteMetricHistory, SiteSetup, now
+from echo_api.yandex_api import host_of
 
 STAGES = ("registered", "site_added", "connecting", "analytics_connected")
 SOURCE_KEYS = ("metrika", "webmaster", "gsc", "ga4")
@@ -250,13 +251,18 @@ def stage_of(has_site: bool, has_connection: bool, states: dict) -> str:
 
 
 def stages(db: Session, client_ids, publish_states=None) -> dict[uuid.UUID, dict]:
-    """{client_id: {stage, sources, publish}} для списка. `publish_states` (`publish_connection.states`) вызывается
+    """{client_id: {stage, sources, publish, setup}} для списка. `publish_states` (`publish_connection.states`) вызывается
     один раз для клиентов с сайтом, независимо от аналитики (решение 926): у клиента без сайта `publish` None."""
     ids = list(client_ids)
     if not ids:
         return {}
     states = source_states(db, ids)
-    have_site = set(db.scalars(select(Site.client_id).where(Site.client_id.in_(ids))))
+    have_site = dict(db.execute(select(Site.client_id, Site.url).where(Site.client_id.in_(ids))).all())
+    # идущая настройка нынешнего сайта (решение 1247): что ей сейчас нужно от человека. Прежний адрес не в счет
+    setups = {cid: {"needs": needs or []} for cid, host, needs in db.execute(
+        select(SiteSetup.client_id, SiteSetup.host, SiteSetup.needs).where(
+            SiteSetup.client_id.in_(ids), SiteSetup.status == "active"))
+        if cid in have_site and host_of(have_site[cid]) == host}
     have_conn = set(db.scalars(select(Connection.client_id).where(Connection.client_id.in_(ids))))
     # сайт отключен владельцем проекта (решение 917): работа стоит, «Готов к работе» не ставим (приемка PR 926, С2)
     site_off = set(db.scalars(select(Client.id).where(Client.id.in_(ids), Client.site_off_at.is_not(None))))
@@ -267,7 +273,7 @@ def stages(db: Session, client_ids, publish_states=None) -> dict[uuid.UUID, dict
         stage = stage_of(cid in have_site, cid in have_conn, mine)
         ready = is_ready(stage, publish, site_off=cid in site_off)
         out[cid] = {"stage": stage, "sources": mine, "publish": publish, "ready": ready,
-                    "status": "ready" if ready else stage}
+                    "status": "ready" if ready else stage, "setup": setups.get(cid)}
     return out
 
 
@@ -280,17 +286,52 @@ def is_ready(stage: str, publish: str | None, site_off: bool = False) -> bool:
 # Что делать дальше (карточка): первый невыполненный шаг по порядку, отдельно для аналитики (`next_action`) и для
 # публикации статей (`next_publish`, решение 926). who: client (ждем клиента), team (за нами), none (все в порядке).
 # Коды переводит экран; новых причин здесь не выдумываем, берем коды источников и публикации.
-def next_action(stage: str, sources: dict) -> dict:
+#
+# Идущая настройка сайта (`setup`, `site_setup.needs`) знает причину точнее состояния источников: «счетчик не выбран» у
+# пустого аккаунта это «подтвердите, что доступ дал клиент», а не поиск счетчика (Issue #1206). Код `site_setup`, причина
+# в `reason`; `urgent`: без этого шага аналитики не будет. `setup_running`: от человека ничего не нужно, работаем мы.
+_SETUP_SELF = ("counter_unknown",)  # настройка разберется сама
+_SETUP_PAST = ("connect_yandex", "reconnect_yandex")  # доступ виден по подключению: отметка прошлого прохода устарела
+_SETUP_CLIENT = ("write_consent", "install_code", "webmaster_other_code", "install_plugin", "allow_plugin",
+                 "reconnect_wordpress", "approve_repo_pr")  # делает клиент или тот, кто ведет его сайт
+_RIGHTS = ("verification_needed", "verification_failed")
+
+
+def _setup_step(setup: dict | None, sources: dict) -> dict | None:
+    """Шаг идущей настройки сайта. None: настройка не идет или ей ничего не нужно, действует общий порядок."""
+    if setup is None:
+        return None
+    counter, wm_row = sources["metrika"]["state"] == "todo", sources["webmaster"]
+    waits = counter or wm_row["state"] == "todo" or (wm_row["state"] == "problem" and wm_row["reason"] in _RIGHTS)
+    needs = [n for n in setup["needs"] if n["code"] not in _SETUP_PAST]
+    for need in needs:
+        if need["code"] in _SETUP_SELF:
+            continue
+        if need["code"] == "choose_counter":  # подходящих счетчиков правда несколько
+            if counter:
+                return {"code": "pick_counter", "who": "client"}
+            continue
+        who = "client" if need["code"] in _SETUP_CLIENT or need.get("link") else "team"
+        return {"code": "site_setup", "who": who, "reason": need["code"], "urgent": waits}
+    return {"code": "setup_running", "who": "team"} if waits else None
+
+
+def next_action(stage: str, sources: dict, setup: dict | None = None) -> dict:
     s = {k: v["state"] for k, v in sources.items()}
     r = {k: v["reason"] for k, v in sources.items()}
     if stage == "registered":
         return {"code": "add_site", "who": "client"}
     if s["metrika"] == "off" and s["webmaster"] == "off":
         return {"code": "connect_yandex", "who": "client"}
+    step = _setup_step(setup, sources)
     for state, code in (("reauth", "reconnect_"), ("problem", "fix_")):
         if state in (s["metrika"], s["webmaster"]):
             which = "metrika" if s["metrika"] == state else "webmaster"
+            if step and state == "problem" and which == "webmaster" and r[which] in _RIGHTS:
+                break  # права подтверждает настройка: называем ее шаг
             return {"code": code + which, "who": "client", "reason": r[which]}
+    if step:
+        return step
     if s["metrika"] == "todo":
         return {"code": "pick_counter", "who": "client"}
     if s["webmaster"] == "todo":

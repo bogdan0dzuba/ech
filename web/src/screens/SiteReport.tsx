@@ -91,7 +91,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose }: { proje
       </>}
       {report && week && report.chats.map((c) => (
         <div className="site-report-chat" key={c.id}>
-          <span>{reportChatTitle(c)}<small>{c.sent === "cancelled" ? "Прошлая отправка отменена. " : c.sent && FAILED.includes(c.sent) ? "Прошлая отправка не удалась. " : ""}{c.weekly ? "отчет приходит сам каждую неделю" : "после отправки отчет будет приходить сам каждую неделю, числа увидят все участники чата; отключить можно в «Уведомлениях» сайта или командой /stop"}</small></span>
+          <span>{reportChatTitle(c)}<small>{c.sent === "cancelled" ? "Прошлая отправка отменена. " : c.sent && FAILED.includes(c.sent) ? "Прошлая отправка не удалась. " : ""}{c.weekly ? "отчет приходит сам каждую неделю" : "после отправки отчет будет приходить сам каждую неделю, числа увидят все участники чата; отключить можно в «Уведомлениях» сайта, команда /stop в чате остановит все сообщения бота"}</small></span>
           {c.sent && !FAILED.includes(c.sent) ? <span className="small muted">{SENT[c.sent] ?? "Нет данных об отправке"}</span>
             : c.state === "active" ? <button type="button" className="btn sm" disabled={busy || !report.bot} onClick={() => void send(c, week)}>Отправить в Telegram</button>
               : <span className="small muted">{c.state === "paused" ? "На паузе" : "Бот не может писать"}</span>}

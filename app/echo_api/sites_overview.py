@@ -135,10 +135,11 @@ def _access(db: Session, cid) -> str:
     return "ok" if state in ("enabled", "finishing") else "scheduled" if state == "scheduled" else "blocked"
 
 
-def _package(plan: dict | None, own_limit: bool, access: str, owner: bool) -> str:
+def _package(plan: dict | None, own_limit: bool, access: str, informed: bool) -> str:
     """ok, no_package, package_ended или no_access. Причину допуска (оплата) сводка не называет никому (решение 1257),
-    а участнику не называет и срок: он узнает только об остановке (решения 1079 и 1084)."""
-    if access == "blocked" and not owner:
+    а участнику (не `informed`: не владелец и не сотрудник) и срок: до начала пакета и без допуска он узнает только, что
+    работы стоят (решения 1079 и 1084)."""
+    if access != "ok" and not informed:
         return "no_access"
     if not own_limit and plan is None:
         return "no_package"
@@ -231,8 +232,6 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("act", "publish_" + publish, "me")
     if facts["brief"]:
         return step("act", facts["brief"], "me")
-    if articles["in_review"] and facts["access"] == "scheduled":  # до начала пакета сервер согласование не примет
-        return step("run", "starts", "none", date=facts["starts"])
     if articles["in_review"] and facts["access"] == "ok":  # раньше пакета: остаток закончившегося выходит без доплаты
         return step("act", "review_articles", "me", count=articles["in_review"])
     if facts["package"] != "ok":
@@ -247,6 +246,8 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("act", "publish_unknown", "me")
     if publish == "team_pending":
         return step("run", "publish_team_pending", "team")
+    if facts["access"] == "scheduled":  # до начала пакета статьи не пишутся, а согласование сервер не примет
+        return step("run", "starts", "none", date=facts["starts"])
     if code in _SYSTEM:
         return step("run", code, "system")
     if articles["revision_requested"] and not articles["approved"] + articles["automatic"]:
@@ -290,13 +291,13 @@ def build(db: Session, user: AppUser) -> list[dict]:
         client, info, count = clients[cid], infos[cid], counts[cid]
         sources, publish, plan = info["sources"], info["publish"], packages.get(cid)
         own_limit = client.strategy_month_override is not None  # объем задан вручную: статьи пишутся и без пакета
-        access = _access(db, cid)
+        access, informed = _access(db, cid), staff or cid in owned
         group, step = _next({
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
             "analytics": stage_mod.next_action(info["stage"], sources), "publish": publish,
             "paused": _paused(client, user.id), "merge": count["pubs"]["awaiting"] > count["page_wait"],
             "brief": _brief(db, cid, briefs.get(cid)),
-            "package": _package(plan, own_limit, access, cid in owned), "access": access,
+            "package": _package(plan, own_limit, access, informed), "access": access,
             "starts": plan and plan["started_on"],
         }, staff)
         if step["code"] == "ok" or step["code"] in _SYSTEM:
@@ -320,8 +321,8 @@ def build(db: Session, user: AppUser) -> list[dict]:
                 "vk": _CHANNEL.get(channels[VkChannelAccess].get(cid), "off"),
             },
             "articles": {"published": count["pubs"]["published"], "in_review": count["articles"]["in_review"]},
-            "package": plan and {k: plan[k] for k in ("title", "kind", "started_on", "ends_on", "days_left")} | {
-                "renew": renew},
+            "package": {k: plan[k] for k in ("title", "kind", "started_on", "ends_on", "days_left")} | {
+                "renew": renew} if plan and (informed or access == "ok") else None,
             "visits": visits.get(cid),
         })
     return out

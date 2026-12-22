@@ -478,6 +478,18 @@ def test_no_access_when_paid_work_is_enforced(web, db, monkeypatch):
     assert by_id(web)[str(cid)]["next"] == {"code": "starts", "who": "none", "date": LONG["started_on"]}
 
 
+def test_nothing_is_offered_before_the_package_starts(web, db, monkeypatch):
+    """1323-Д7: «готовим первые статьи» и согласование плана до начала оплаченного пакета тоже рано."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    monkeypatch.setattr(so.strategy_service, "awaits_approval", lambda *_: True)
+    code = lambda: by_id(web)[str(cid)]["next"]["code"]  # noqa: E731
+    assert code() == "approve_plan"
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    monkeypatch.setattr(so.work_access, "project_state", lambda *_: "scheduled")
+    assert code() == "starts"
+
+
 def test_member_is_told_about_the_stop_without_the_reason(web, db, monkeypatch):
     """1323-Д1, решения 1079 и 1084: участнику только остановка, владельцу еще и закончившийся тариф."""
     user, _ = me(web, db)
@@ -493,6 +505,31 @@ def test_member_is_told_about_the_stop_without_the_reason(web, db, monkeypatch):
         member.role = "member"
         db.commit()
         assert code() == "no_access"
+        assert by_id(web)[str(cid)]["package"] is None
+        db.get(AppUser, user).platform_role = "admin"  # 1323-Д8: сотруднику причину называем и без владения
+        db.commit()
+        assert code() == ("package_ended" if plan else "no_package")
+        db.get(AppUser, user).platform_role = "client"
+        db.commit()
+
+
+def test_member_does_not_see_the_start_date(web, db, monkeypatch):
+    """1323-Д6: пакет оплачен, но не начался. Участнику без даты, владельцу с датой."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user, role="client")
+    make_article(db, db.get(Client, cid), "На согласовании", status="in_review")
+    member = db.scalar(select(Membership).where(Membership.client_id == cid, Membership.user_id == user))
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    monkeypatch.setattr(so.work_access, "project_state", lambda *_: "scheduled")
+    row = lambda: by_id(web)[str(cid)]  # noqa: E731
+    member.role = "owner"
+    db.commit()
+    assert row()["next"]["code"] == "starts" and row()["package"]["started_on"] == LONG["started_on"]
+    member.role = "member"
+    db.commit()
+    assert row()["next"] == {"code": "no_access", "who": "team"} and row()["package"] is None
+    monkeypatch.setattr(so.work_access, "project_state", lambda *_: "enabled")
+    assert row()["next"]["code"] == "review_articles" and row()["package"] is not None
 
 
 def test_client_connects_yandex_himself_even_with_a_link(web, db):

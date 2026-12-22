@@ -33,6 +33,19 @@ describe("проба сайта там, где нужен движок", () => {
       expect(r.probeSite).not.toHaveBeenCalled();
   });
 
+  it("ушли с экрана и вернулись, пока проба идет: ждем ее, вторую не запускаем", async () => {
+    let done = (_: SiteProbe) => {};
+    const probeSite = vi.fn(() => new Promise<SiteProbe>((resolve) => { done = resolve; }));
+    const api = { getProbe: vi.fn(async () => null), probeSite } as unknown as Api;
+    const shown: (string | null)[] = [];
+    const both = [1, 2].map(() => loadProbe(api, site("unknown"), true, (p) => shown.push(p.engine)));
+    await vi.waitFor(() => expect(probeSite).toHaveBeenCalled());
+    done(probe("tilda"));
+    await Promise.all(both);
+    expect(probeSite).toHaveBeenCalledTimes(1);
+    expect(shown).toEqual(["tilda", "tilda"]);
+  });
+
   it("проба не удалась: прежняя остается, ожидание снято", async () => {
     const r = await run(probe(null, 30), site("unknown"), true, new Error("rate_limited"));
     expect([r.shown, r.looking]).toEqual([[null], [true, false]]);

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -253,6 +253,17 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(document.querySelector("[data-blog-connect] > [data-engine-chooser]")).toBeNull();
     expect(api.saveSite).not.toHaveBeenCalled();
     expect(probeSite).toHaveBeenCalledTimes(1); // проба одна
+  });
+
+  it("режим поддержки: сайт клиента сами не проверяем", async () => {
+    const probeSite = vi.fn();
+    await show({ ...meWith("unknown", null), support: { expires_at: "2027-01-01T00:00:00Z" } } as Me, "/connect?step=access", {
+      probeSite,
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "action_required", tilda_ready: false })),
+    });
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    expect(document.querySelector("[data-blog-connect]")).toBeTruthy();
+    expect(probeSite).not.toHaveBeenCalled();
   });
 
   it("как echo-ai.tech 18.12: движок «не знаю», блог найден: причина, выбор движка, после «Сайт из репозитория GitHub» главное действие GitHub", async () => {

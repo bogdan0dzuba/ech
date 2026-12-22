@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, Me } from "../api/types";
@@ -39,7 +39,7 @@ describe("Подключения: данные по дням", () => {
     me.site = { metrika_counter_id: "77", webmaster_host_id: null } as unknown as Me["site"];
     const api = show({}, false, "not_connected");
     await vi.waitFor(() => expect(api).toHaveBeenCalledTimes(2));
-    await Promise.resolve();
+    await act(() => new Promise((done) => setTimeout(done))); // ответ дошел до экрана
     expect(screen.queryByText("Данные по дням")).toBeNull();
   });
 

@@ -204,10 +204,26 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", true, undefined);
   });
 
+  it.each([
+    ["ссылки нет, ничего не подключено: строк нет", { wordpress: "missing", telegram: "missing" }, []],
+    ["причина видна и без ссылки", { reasons: { yandex: "saved", google: "saved" } }, [/^Яндекс: не подключено: сайт был подключен/, /^Google: не подключено: сайт был подключен/]],
+    ["потерянный доступ виден и без ссылки", { yandex: "lost", wordpress: "lost", telegram: "lost" }, [/^Яндекс: доступ перестал/, /^Сайт на WordPress: сайт перестал/, /^Telegram-канал: доступ к каналу потерян/]],
+    ["ссылка действует: видно, чего нет", { active: true, expires_at: issued.expires_at, yandex: "missing", google: "pending", wordpress: "missing", telegram: "missing" },
+      [/^Яндекс: не подключено: в аккаунте/, /^Google: ждем/, /^Сайт на WordPress: доступа нет/, /^Telegram-канал: не подключен/]],
+  ])("строки сервисов: %s", async (_name, over, expected) => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...empty, ...over });
+    draw();
+    await screen.findByRole("button", { name: /Запросить доступы|Создать новую ссылку/ });
+    const rows = screen.queryAllByRole("listitem").map((x) => x.textContent ?? "");
+    expect(rows).toHaveLength(expected.length);
+    expected.forEach((want, i) => expect(rows[i]).toMatch(want));
+  });
+
   it("клиент подключил сервис: остальные строки экрана перечитываются", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     draw();
-    await screen.findByText("Яндекс: не подключено");
+    await screen.findByRole("button", { name: "Запросить доступы" });
+    expect(screen.queryByText(/не подключено/)).toBeNull(); // об этом уже говорит список подключений выше
     expect(mocks.refresh).not.toHaveBeenCalled();
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, yandex: "connected" });
     await vi.advanceTimersByTimeAsync(15000);

@@ -762,6 +762,9 @@ class Pass:
             self.install_repo(missing)
         elif missing:
             self.need("install_code")
+            # счетчик может стоять в тег-менеджере, а метатега на странице нет (None: страница прочитана не вся)
+            if "yandex_verification" in missing and self._found("verification").get("yandex") is False:
+                next(n for n in self.needs if n["code"] == "install_code")["tag"] = True
 
     def _created_by_us(self) -> bool:
         op = self.last_op("counter_create")

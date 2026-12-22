@@ -201,20 +201,33 @@ export function Consent({ title, list }: { title: string; list: SiteSetupAction[
 /** До запуска: что именно сделаем и на что человек соглашается. Запрос в репозиторий отмечается отдельно. */
 function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup; owner: boolean; lock: boolean; onYandex: (add: string[]) => void; onStart: (add: string[]) => void }) {
   const [repo, setRepo] = useState(false);
+  const [asking, setAsking] = useState(false); // список согласия открывает кнопка: такой же уже стоит у «Запросить доступы»
   const separate = data.offer.actions.find((a) => a.code === INSTALL_REPO);
   const list = common(data);
   return (
     <div className="stack">
-      <p>Найдем счетчик и сайт в вашем Яндексе, поставим счетчик на сайт и проверим, что данные идут. Если понадобитесь вы, скажем, что сделать.</p>
+      <p>После запуска работаем сами. Если понадобитесь вы, скажем, что сделать.</p>
       {!data.yandex ? (
         <>
-          <p className="small muted">Начнем с доступа к Яндексу: без него не видно ни счетчика, ни сайта в Вебмастере. Если сайт не ваш, отправьте его владельцу ссылку из карточки «Запросить доступы у клиента».</p>
-          <Consent title="Нажимая «Подключить Яндекс и настроить сайт», вы разрешаете нам:" list={list} />
-          {owner && (
+          <p className="small muted">Если сайт не ваш, создайте для клиента ссылку в карточке «Запросить доступы у клиента»: вместе с ней начнется и настройка.</p>
+          {owner && !asking && (
             <div className="row">
-              <button type="button" className="btn primary" disabled={lock} onClick={() => onYandex(list.map((a) => a.code))}>
+              <button type="button" className="btn" disabled={lock} onClick={() => (list.length ? setAsking(true) : onYandex([]))}>
                 Подключить Яндекс и настроить сайт
               </button>
+            </div>
+          )}
+          {owner && asking && (
+            <div className="stack" role="group" aria-label="Согласие на настройку">
+              <Consent title="Нажимая «Разрешить и перейти в Яндекс», вы разрешаете нам:" list={list} />
+              <div className="row">
+                <button type="button" className="btn primary" disabled={lock} onClick={() => onYandex(list.map((a) => a.code))}>
+                  Разрешить и перейти в Яндекс
+                </button>
+                <button type="button" className="btn ghost" disabled={lock} onClick={() => setAsking(false)}>
+                  Отмена
+                </button>
+              </div>
             </div>
           )}
         </>

@@ -87,9 +87,11 @@ def _view_of(result: dict, url: str) -> dict:
         counters_view = {"status": "not_in_html" if status == "not_found_in_html" else "not_determined", "ids": []}
     else:
         counters_view = {"status": "no_data", "ids": []}
-    unsure = counters.get("unsure") if counters.get("unsure") in UNSURE else "truncated" if len(every) > len(ids) else None
+    unsure = counters.get("unsure") if counters.get("unsure") in UNSURE else None
+    if unsure is None and len(every) > len(ids):
+        unsure = "truncated"
     if counters_view["status"] != "no_data" and unsure:
-        counters_view["unsure"] = unsure  # на сайте может стоять еще один счетчик, которого не видно: второй сами не ставим
+        counters_view["unsure"] = unsure  # может стоять счетчик, которого не видно: второй сами не ставим
     return {
         "url": url,
         "checked_at": checked_at,

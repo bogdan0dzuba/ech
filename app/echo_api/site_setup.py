@@ -805,7 +805,7 @@ class Pass:
                 self.need("install_code", reason="other_site")
             elif self._inactive():
                 self.need("install_code", reason="inactive")  # вставка уже есть: ни плагином, ни запросом не дублируем
-            elif unsure == "number" and not self._created_by_us():  # номер включенной Метрики не прочитан: может быть, наш
+            elif unsure == "number" and not self._created_by_us():  # номер не прочитан: может быть, наш
                 self.need("install_code", reason="unread")
             elif unsure and not self._created_by_us():  # может стоять там, куда проба не дошла: второй раз не ставим
                 self.need("install_code", reason="truncated" if unsure == "truncated" else "not_determined")

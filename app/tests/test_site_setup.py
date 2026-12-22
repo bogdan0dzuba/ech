@@ -1036,6 +1036,8 @@ def test_commented_counter_asks_to_install_and_working_one_does_not(db, world, e
 
 
 @pytest.mark.parametrize("seen_now, kept", [("<script src='https://www.googletagmanager.com/gtm.js'></script>", True),
+                                            ("<script src='https://www.googletagmanager.com/gtm.js'></script>"
+                                             '<script>ym(999111,"init",{})</script>', True),
                                             (None, True), ("", False)])
 def test_code_mark_is_dropped_only_when_the_page_was_read(db, world, seen_now, kept):
     """Тег-менеджер (not_determined) и непрочитанный сайт отметку не снимают, пустая прочитанная страница снимает.
@@ -1247,6 +1249,7 @@ def test_metrika_failure_never_offers_the_counter_code(db, world):
     view = ss.view(db, cid)
     code = access_site._code(view)
     assert view["steps"]["code"] is True and code["counter"] is False and UIN in code["text"]
+    assert reasons(db, cid) == ["metrika_silent"]
 
 
 def test_long_metrika_failure_is_told(db, world):
@@ -1284,7 +1287,7 @@ def test_removed_code_next_to_a_tag_manager(db, world, page, reason):
 
 
 def test_our_new_counter_is_installed_next_to_an_unread_one(db, world, write_on):
-    """Человек решил завести новый счетчик рядом с чужим, номер которого лежит в переменной: ставим, а не ходим по кругу."""
+    """Человек решил завести новый счетчик рядом с чужим, номер которого в переменной: ставим сразу."""
     cid, uid = make(db, world)
     wp_access(db, cid, uid, world)
     world.plugin = dict(EMPTY)
@@ -2823,3 +2826,26 @@ def test_separate_pages_are_not_a_template(db, world, files, prs):
     assert codes(db, cid) == (["approve_repo_pr"] if prs else ["install_code"])
     if not prs:
         assert reasons(db, cid) == ["template_unclear"]
+
+
+@pytest.mark.parametrize("error", ["unavailable", "not_found"])
+def test_open_request_waits_for_the_counter(db, world, error):
+    """Метрика не ответила или доступ потерян на время: нужен ли запрос, не знаем, поэтому не закрываем и не меняем."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world, 2)
+    assert [pr["state"] for pr in world.github.prs.values()] == ["open"]
+    world.totals_error = error
+    go(db, cid, world, 2)
+    assert [pr["state"] for pr in world.github.prs.values()] == ["open"]
+    assert ss.setup_of(db, cid).status == "active"
+
+
+def test_blog_does_not_get_a_counter_without_access(db, world):
+    cid, uid = with_counter(db, world, engine="tilda")
+    db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t" * 32, verified_at=now()))
+    db.commit()
+    world.totals_error = "not_found"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert db.scalar(select(ClientBlog.metrika_id)) is None and ops(db, cid, "install_blog") == []

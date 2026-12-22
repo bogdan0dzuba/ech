@@ -98,7 +98,7 @@ def _code(data) -> dict | None:
         no_tag = None in asked or other or any(n.get("tag") for n in code_needs)
         tag = values["verification_tag"] if no_tag and not done["webmaster"] else None
         # not_determined: счетчик может стоять в тег-менеджере
-        no_access = any(n["code"] == "counter_no_access" for n in data["needs"])  # чужой или закрытый счетчик не раздаем
+        no_access = any(n["code"] == "counter_no_access" for n in data["needs"])  # такой счетчик не раздаем
         counter = values["counter_code"] if asked and not any(asked) and not done["code"] and not no_access else None
         # вставка на сайте уже есть или может быть, но работает ли она, не видно: второй код не даем, просим проверить
         check = None if done["code"] or counter or not any(asked) else "off" if "inactive" in asked else "unseen"

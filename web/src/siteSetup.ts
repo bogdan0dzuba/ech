@@ -158,6 +158,39 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
   }
 }
 
+/** Карточка «Настройка сайта» на экране «Подключения»: сюда ведет следующий шаг из «Моих сайтов». */
+export const SITE_SETUP_PATH = "/connect#site-setup";
+
+/** Шаг настройки одной строкой: сводка «Мои сайты» и карточка клиента. Порядок и причину выбирает сервер (client_stage). */
+const STEP_LINE: Record<string, string> = {
+  check_account: "Подтвердите, что доступ дал клиент",
+  grant_counter_write: "Клиент не разрешил создать счетчик",
+  grant_webmaster: "Клиент не разрешил работать с Вебмастером",
+  write_consent: "Нужно разрешение клиента добавить счетчик и сайт",
+  create_counter: "Счетчика Метрики нет, его нужно создать",
+  counter_in_other_project: "Счетчик занят другим вашим сайтом",
+  foreign_counter: "На сайте стоит чужой счетчик Метрики",
+  counter_maybe: "На сайте может стоять чужой счетчик",
+  counter_shared: "Сайт считает общий счетчик клиента",
+  counter_failed: "Счетчик не создался",
+  counter_no_access: "Счетчик больше не доступен",
+  site_closed: "Сайт не открылся для проверки",
+  webmaster_limit: "В Вебмастере достигнут предел числа сайтов",
+  webmaster_other_code: "На сайте стоит другой код подтверждения",
+  add_webmaster: "Сайта нет в Яндекс Вебмастере",
+  install_code: "Счетчик не стоит на сайте",
+  install_plugin: "На сайте нет плагина Echo AI",
+  allow_plugin: "Плагину на сайте не разрешены изменения",
+  plugin_blocked: "Сайт не дает записать номера в плагин",
+  plugin_other_values: "В плагине стоят другие номера",
+  reconnect_wordpress: "Доступ к WordPress перестал работать",
+  reconnect_repo: "Доступ к репозиторию перестал работать",
+  close_repo_pr: "Закройте лишний запрос в репозитории",
+  approve_repo_pr: "Запрос в репозитории сайта ждет принятия",
+  code_not_visible: "Код поставлен, но на сайте его не видно",
+};
+export const setupLine = (code: string | null | undefined): string => (code && Object.prototype.hasOwnProperty.call(STEP_LINE, code) ? STEP_LINE[code] : "Настройка сайта ждет вас");
+
 /** Где вставить код: точные шаги под движок. Названия пунктов сверены со справкой Тильды и Яндекс Метрики 21.12.2026. */
 export function codeSteps(channel: SiteSetupChannel): string[] {
   switch (channel) {

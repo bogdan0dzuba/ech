@@ -118,6 +118,8 @@ def _status(db, cur, domain):
         if provider == "google":
             out["google_gap"] = access_providers.google_gap(conn)
             out["google_gap_skipped"] = bool(out["google_gap"]) and step["status"] == "skipped"
+            # клиент вошел, а сайта в его аккаунте нет; «missing» без шага значит, что его еще не спрашивали
+            out["google_missing"] = state == "missing" and reason is None and provider in last["steps"]
     out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
     out.update(access_site.staff_state(db, cur.client.id, last["active"]))
     return out

@@ -84,7 +84,8 @@ def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue)
     setup_state(db, owner, needs=[])
     token = issue(web, owner, WP_HOST)
     assert seen(phone, token)["site"]["wordpress"] == {
-        "status": "pending", "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload"}
+        "status": "pending", "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload",
+        "settings_url": "https://client.example/wp-admin/options-general.php?page=echo-ai-connect"}
     assert status(web, owner)["wordpress"] == "pending"
     assert allow(phone, state_of(press(phone, token))) == "ok"
     saved = row(db)

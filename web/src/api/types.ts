@@ -3888,6 +3888,12 @@ export interface AccessLink {
   wordpress?: "pending" | "connected" | "missing" | "lost" | null;
   /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
   reasons: Record<"yandex" | "google", AccessLinkReason | null>;
+  /** Каких прав не хватает работающему доступу Google; пусто или нет поля: выданы все. */
+  google_gap?: ("gsc" | "ga4")[];
+  /** Клиент увидел просьбу дать недостающее право и пропустил ее. */
+  google_gap_skipped?: boolean;
+  /** Клиент дал доступ, а сайта в его аккаунте Google нет: завести его должен сотрудник. */
+  google_missing?: boolean;
   expires_at: string | null;
   /** Возвращается только при выпуске. */
   url?: string;

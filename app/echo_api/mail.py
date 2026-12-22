@@ -34,6 +34,14 @@ class MailDisabled(MailError):
     """Ключей Postbox нет: отправка выключена."""
 
 
+class MailBlocked(MailRejected):
+    """Postbox отклонил ключ или отправителя: не уйдет ни это письмо, ни следующие."""
+
+
+class MailUnreachable(MailError):
+    """До передачи письма дело не дошло (соединение, TLS, вход): письмо точно не ушло, следующее тоже не уйдет."""
+
+
 @dataclass(frozen=True)
 class MailConfig:
     key_id: str
@@ -81,11 +89,13 @@ def send(to: str, subject: str, text: str, config: MailConfig | None = None, smt
     """
     config = config or MailConfig.from_env()
     msg = build(config, to, subject, text)
+    handed = False  # письмо начали передавать: с этого места сбой не говорит, ушло ли оно
     try:
         smtp = smtp_class(HOST, PORT, timeout=TIMEOUT)
         try:
             smtp.starttls(context=ssl.create_default_context())
             smtp.login(config.key_id, config.key_secret)
+            handed = True
             smtp.send_message(msg)
         finally:
             try:
@@ -93,9 +103,9 @@ def send(to: str, subject: str, text: str, config: MailConfig | None = None, smt
             except (smtplib.SMTPException, OSError):
                 pass  # письмо уже принято или соединение и так оборвано
     except smtplib.SMTPAuthenticationError:
-        raise MailRejected("Postbox отклонил ключ") from None
+        raise MailBlocked("Postbox отклонил ключ") from None
     except smtplib.SMTPSenderRefused:
-        raise MailRejected("Postbox отклонил адрес отправителя: проверьте адрес и DKIM в Postbox") from None
+        raise MailBlocked("Postbox отклонил адрес отправителя: проверьте адрес и DKIM в Postbox") from None
     except smtplib.SMTPRecipientsRefused:
         raise MailRejected("Postbox отклонил адрес получателя") from None
     except smtplib.SMTPDataError as e:
@@ -103,4 +113,5 @@ def send(to: str, subject: str, text: str, config: MailConfig | None = None, smt
             raise MailRejected("Postbox отклонил письмо") from None
         raise MailError("Прием письма не подтвержден") from None
     except (smtplib.SMTPException, OSError) as e:
-        raise MailError("Postbox недоступен или отклонил письмо: %s" % type(e).__name__) from None
+        kind = MailError if handed else MailUnreachable
+        raise kind("Postbox недоступен или отклонил письмо: %s" % type(e).__name__) from None

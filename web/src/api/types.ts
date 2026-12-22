@@ -668,7 +668,8 @@ export interface AutoAccept {
   can_enable?: boolean;
 }
 export type ArticleSiteState =
-  | { kind: "awaiting"; merged: boolean | null; pr_url: string | null }
+  // held: PR держит запрет новых статей по доле страниц в индексе (решение 1344), сольем сами
+  | { kind: "awaiting"; merged: boolean | null; pr_url: string | null; held?: boolean }
   // страница не открылась; place: блог на Тильде (по умолчанию) или на поддомене; mismatch: открылась, но текст не тот; stuck: решает команда (Тильда 6 часов, поддомен 48 часов)
   | { kind: "awaiting_page"; place?: "tilda" | "blog"; mismatch: boolean; stuck: boolean }
   | { kind: "published_note"; note: "owner_edited" | "version_unchecked" };
@@ -1862,8 +1863,27 @@ export interface AdminBlogFile {
 /** approve: файл или удаление выходит со следующей сборкой блога; reject: держится и больше не спрашивается. */
 export type BlogFileOutcome = "approve" | "reject";
 
+/** Пункт очереди оператора (Issue #626): что мешает по клиенту и сколько часов. */
+export interface AdminQueueItem {
+  client_id: string;
+  client_name: string;
+  step: string;
+  title: string;
+  text: string;
+  who: "client" | "team" | "system";
+  hours: number;
+}
+
+/** Письма о том, что по проекту нужно действие (Issue #626). address: почта входа или null. */
+export interface MailNotify {
+  available: boolean;
+  address: string | null;
+  on: boolean;
+}
+
 export interface AdminAttention {
   counts_incomplete?: true;
+  queue?: AdminQueueItem[];
   exhausted?: { client_id: string; client_name: string; title: string; slug: string }[];
   publications: AdminAttentionPublication[];
   articles: AdminAttentionArticle[];
@@ -2792,6 +2812,50 @@ export interface SitePages {
   /** site: раздел статей указан клиентом; path_names: определен по обычным именам раздела (blog, news, ...). */
   blog_by: "site" | "path_names" | null;
   notes: string[];
+}
+
+export type PageTaskKind = "fix" | "title" | "merge" | "rework" | "links";
+export type PageTaskStatus = "in_work" | "done" | "dismissed";
+/** Страница очереди «Страницы в поиске» (решение 1344). null = нет данных, не ноль. */
+export interface PageWatchRow {
+  url: string;
+  title: string | null;
+  /** Код причины: состояние у Google, yandex_low_quality, google_not_taken, both, low_ctr. */
+  reason: string;
+  impressions: number | null;
+  clicks: number | null;
+  position: number | null;
+  /** Визиты из поиска по Метрике за 28 дней. */
+  visits: number | null;
+  target_url: string | null;
+}
+export interface PageTaskDone {
+  url: string;
+  kind: PageTaskKind;
+  status: PageTaskStatus;
+  target_url: string | null;
+  /** Визиты из поиска за 28 дней на дату решения и сейчас; у слияния по странице, с которой слили. */
+  base_visits: number | null;
+  base_to: string | null;
+  visits: number | null;
+}
+/** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1344). В режиме поддержки 403. */
+export interface PageWatch {
+  enabled: boolean;
+  /** Почему проверку не включить: not_connected, action_required, no_permission, no_site. */
+  not_ready: string | null;
+  run: { at: string | null; status: "ok" | "partial" | "error" | null; error: string | null };
+  total: number | null;
+  checked: number | null;
+  indexed: number | null;
+  yandex_in_search: number | null;
+  buckets: Record<string, number | null>;
+  gate: { hold_new: boolean; min_share: number; blocked: boolean; reason: string | null };
+  numbers: { from: string; to: string } | null;
+  visits: { search: number | null; previous: number | null; from: string | null; to: string | null };
+  groups: { kind: PageTaskKind; count: number; rows: PageWatchRow[] }[];
+  decided: PageTaskDone[];
+  history: { day: string; total: number; checked: number; indexed: number; yandex_in_search: number | null }[];
 }
 
 /**
@@ -3978,6 +4042,12 @@ export interface Api {
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
   getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: MetricPeriod): Promise<SitePages>;
+  /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1344). */
+  getPageWatch(): Promise<PageWatch>;
+  /** PUT /api/site/page-watch/settings: только владелец проекта. 409 not_connected, action_required, no_permission, no_site. */
+  savePageWatch(input: { enabled: boolean; hold_new: boolean }): Promise<PageWatch>;
+  /** POST /api/site/page-watch/tasks: решение по странице; status null возвращает ее в очередь. 409 not_in_queue. */
+  decidePage(input: { url: string; kind: PageTaskKind; status: PageTaskStatus | null }): Promise<PageWatch>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */
@@ -4129,6 +4199,8 @@ export interface Api {
   /** DELETE /api/admin/telegram-bot/team-chat: отвязать чат. */
   unlinkTeamAlertChat(): Promise<void>;
   /** GET /api/notify/telegram (владелец клиента). */
+  getMailNotify(): Promise<MailNotify>;
+  setMailNotify(on: boolean): Promise<MailNotify>;
   notifyOverview(): Promise<NotifyOverview>;
   /** POST /api/notify/telegram/codes: одноразовый код привязки (30 минут). */
   notifyNewCode(purpose: NotifyPurpose): Promise<NotifyCode>;

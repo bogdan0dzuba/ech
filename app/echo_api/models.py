@@ -155,6 +155,12 @@ class Membership(Base):
     # последняя активность человека в кабинете этого клиента (решение 945, миграция 0092): пишет только его собственный
     # запрос к кабинету (api_routes.current), не режим поддержки, не админка и не фоновые процессы
     last_active_at: Mapped[datetime | None] = _ts(nullable=True)
+    # письма о том, что нужно действие по проекту (Issue #626, миграция 0111, echo_api.client_mail): выбор самого
+    # человека (null: не выбирал, писем нет), когда включил, когда ушло последнее и о чем оно было (ключи пунктов)
+    mail_notify: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    mail_notify_at: Mapped[datetime | None] = _ts(nullable=True)
+    mail_sent_at: Mapped[datetime | None] = _ts(nullable=True)
+    mail_sent_keys: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
 
 class UserSession(Base):
@@ -3170,6 +3176,113 @@ class ArticleDayPage(Base):
     clicks: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     visits: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     leads: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class PageWatch(Base):
+    """Проверка страниц сайта в поиске (решение 1344, B5.19, миграция 0112): строка на клиента.
+
+    enabled: владелец проекта разрешил читать и хранить состояние и показы Google по каждой странице карты сайта (по
+    умолчанию выключено; числа Google по чужим страницам без этого согласия не хранятся). hold_new: владелец проекта
+    запретил выпускать новые статьи, пока в индексе Google меньше min_share процентов адресов карты; публикатор читает
+    hold_new, gate_state и gate_at (page_watch_gate). Отключение Google выключает enabled и стирает числа, но
+    hold_new остается: молча открывать выпуск нельзя. released_at: когда запрет в последний раз перестал держать
+    выпуск: от этой даты публикатор считает сроки 7 и 14 суток у PR, которые он сливает сам. subject: сайт Search
+    Console последнего прохода.
+    run_*: последний проход (ok, partial, error с кодом). total, checked, indexed: адресов в карте, проверено за
+    последние дни, из них в индексе. numbers_*: период показов и кликов."""
+
+    __tablename__ = "page_watch"
+    __table_args__ = (
+        CheckConstraint("min_share BETWEEN 1 AND 100", name="ck_page_watch_share"),
+        CheckConstraint("run_status IS NULL OR run_status IN ('ok', 'partial', 'error')", name="ck_page_watch_run"),
+        CheckConstraint("gate_state IS NULL OR gate_state IN ('open', 'closed')", name="ck_page_watch_gate"),
+        CheckConstraint("gate_state IS NULL OR gate_at IS NOT NULL", name="ck_page_watch_gate_at"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    hold_new: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    min_share: Mapped[int] = mapped_column(SmallInteger, default=60, server_default="60")
+    subject: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    run_at: Mapped[datetime | None] = _ts(nullable=True)
+    run_status: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    run_error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    total: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    checked: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    indexed: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    gate_state: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    gate_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    gate_at: Mapped[datetime | None] = _ts(nullable=True)
+    released_at: Mapped[datetime | None] = _ts(nullable=True)
+    numbers_from: Mapped[date | None] = mapped_column(Date, nullable=True)
+    numbers_to: Mapped[date | None] = mapped_column(Date, nullable=True)
+    numbers_at: Mapped[datetime | None] = _ts(nullable=True)
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_page_watch_updated_by"), nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class PageWatchPage(Base):
+    """Адрес карты сайта в проверке страниц (решение 1344): состояние в индексе Google (bucket из page_watch.BUCKETS и
+    ответ Google кодами, без сырого JSON), показы, клики и средняя позиция за 28 дней и за прежние 28 (NULL: не знаем,
+    0: Google показов не прислал в полном списке), состояние в поиске Яндекса по полной выборке Вебмастера. Адрес ушел
+    из карты: строка удаляется. Стирается при отключении Google."""
+
+    __tablename__ = "page_watch_page"
+    __table_args__ = (
+        CheckConstraint("bucket IS NULL OR inspected_at IS NOT NULL", name="ck_page_watch_page_bucket"),
+        CheckConstraint("yandex_in_search IS NULL OR yandex_at IS NOT NULL", name="ck_page_watch_page_yandex"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    url: Mapped[str] = mapped_column(String(1000), primary_key=True)
+    bucket: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    coverage: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    canonical: Mapped[str | None] = mapped_column(String(2048), nullable=True)  # адрес, который Google выбрал главным
+    last_crawl: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    inspected_at: Mapped[datetime | None] = _ts(nullable=True)
+    tried_at: Mapped[datetime | None] = _ts(nullable=True)  # последний вопрос к Google, в том числе без ответа
+    impressions: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    clicks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    position: Mapped[float | None] = mapped_column(Float, nullable=True)
+    prev_impressions: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    prev_clicks: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    yandex_in_search: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    yandex_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class PageWatchDay(Base):
+    """Итог проверки страниц за день (решение 1344): история «было и стало». buckets: число адресов по состояниям.
+    Без адресов. Стирается при отключении Google."""
+
+    __tablename__ = "page_watch_day"
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    total: Mapped[int] = mapped_column(Integer)
+    checked: Mapped[int] = mapped_column(Integer)
+    indexed: Mapped[int] = mapped_column(Integer)
+    yandex_in_search: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    buckets: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+
+
+class PageTask(Base):
+    """Решение человека по странице из очереди (решение 1344): взята в работу, сделана или отклонена; строки нет:
+    ждет решения. base_visits: визиты из поиска по Метрике за 28 дней на момент решения, с ними сравнивается результат.
+    target_url: страница, с которой предложено слить. Чисел Google в строке нет, при отключении Google она остается."""
+
+    __tablename__ = "page_task"
+    __table_args__ = (
+        CheckConstraint("kind IN ('fix', 'title', 'merge', 'rework', 'links')", name="ck_page_task_kind"),
+        CheckConstraint("status IN ('in_work', 'done', 'dismissed')", name="ck_page_task_status"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    url: Mapped[str] = mapped_column(String(1000), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(8), primary_key=True)
+    status: Mapped[str] = mapped_column(String(12))
+    target_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    base_visits: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    base_to: Mapped[date | None] = mapped_column(Date, nullable=True)  # последний день периода base_visits
+    decided_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_page_task_decided_by"), nullable=True)
+    decided_at: Mapped[datetime] = _ts(default=now)
 
 
 class IndexGate(Base):

@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, site_blog
+from echo_api import access, client_stall, site_blog
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import Client, now
@@ -50,6 +50,7 @@ def attention_list(admin: Admin = Depends(require_clients), db: Session = Depend
     counts = {**attention.counts(db), "blog_files": site_blog.pending_count(db)}
     return reply({"publications": attention.publications(db), "articles": attention.articles(db),
                   "exhausted": attention.exhausted(db),
+                  "queue": client_stall.queue(db, now()),  # очередь оператора с возрастом (Issue #626)
                   "files": site_blog.pending_files(db), "counts": counts, "limit": attention.MAX_ROWS})
 
 

@@ -241,6 +241,8 @@ import {
   type NotifyFrequency,
   type NotifyKind,
   type NotifyOverview,
+  type AdminQueueItem,
+  type MailNotify,
   type NotifyPurpose,
   type Project,
   type TeamArticleSummary,
@@ -299,6 +301,9 @@ import {
   type SitePageGroupSum,
   type SitePageRow,
   type SitePages,
+  type PageTaskKind,
+  type PageTaskStatus,
+  type PageWatch,
 } from "./types";
 import { emitLeftUnsaved, emitProjectChanged, emitProjectLost, emitUnauthorized } from "./events";
 import { ACCOUNT_HEADER, emitAccountChanged, expectedAccount } from "./account";
@@ -1807,6 +1812,20 @@ function normalizeBlogFile(raw: unknown): AdminBlogFile | null {
   };
 }
 
+const QUEUE_WHO: readonly AdminQueueItem["who"][] = ["client", "team", "system"];
+
+function normalizeQueueItem(raw: unknown): AdminQueueItem | null {
+  const r = asObj(raw);
+  const who = QUEUE_WHO.find((w) => w === r.who);
+  if (!str(r.client_id) || !str(r.step) || !str(r.title) || !who) return null;
+  return { client_id: str(r.client_id), client_name: str(r.client_name), step: str(r.step), title: str(r.title), text: str(r.text), who, hours: countOr0(r.hours) };
+}
+
+export function normalizeMailNotify(raw: unknown): MailNotify {
+  const r = asObj(raw);
+  return { available: r.available === true, address: str(r.address) || null, on: r.on === true };
+}
+
 export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const r = asObj(raw);
   const c = asObj(r.counts);
@@ -1823,6 +1842,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
     publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
     articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
     exhausted,
+    queue: Array.isArray(r.queue) ? r.queue.map(normalizeQueueItem).filter(nonNull) : [],
     files: Array.isArray(r.files) ? r.files.map(normalizeBlogFile).filter(nonNull) : [],
     counts: {
       unknown: countOr0(c.unknown),
@@ -2403,6 +2423,48 @@ export function normalizeSitePages(raw: unknown, period: MetricPeriod): SitePage
     blog_url: strOrNull(r.blog_url),
     blog_by: r.blog_by === "site" || r.blog_by === "path_names" ? r.blog_by : null,
     notes: stringList(r.notes),
+  };
+}
+
+const TASK_KINDS: PageTaskKind[] = ["fix", "title", "merge", "rework", "links"];
+const TASK_STATUSES: PageTaskStatus[] = ["in_work", "done", "dismissed"];
+const httpUrl = (v: unknown): string | null => (typeof v === "string" && /^https?:\/\//i.test(v) ? v : null);
+
+/** Проверка страниц в поиске (решение 1344). Битая строка и неизвестный вид работы пропускаются. */
+export function normalizePageWatch(raw: unknown): PageWatch {
+  const r = asObj(raw);
+  if (typeof r.enabled !== "boolean" || !isRec(r.gate) || !Array.isArray(r.groups)) throw new ApiRequestError("bad_response", 502);
+  const run = isRec(r.run) ? r.run : {};
+  const visits = isRec(r.visits) ? r.visits : {};
+  const runStatus = (["ok", "partial", "error"] as const).find((x) => x === run.status) ?? null;
+  return {
+    enabled: r.enabled,
+    not_ready: strOrNull(r.not_ready),
+    run: { at: strOrNull(run.at), status: runStatus, error: strOrNull(run.error) },
+    total: finiteOrNull(r.total),
+    checked: finiteOrNull(r.checked),
+    indexed: finiteOrNull(r.indexed),
+    yandex_in_search: finiteOrNull(r.yandex_in_search),
+    buckets: numMap(r.buckets),
+    // запрет неизвестен = считаем, что он действует: обещать выпуск по битому ответу нельзя
+    gate: { hold_new: r.gate.hold_new === true, min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
+    numbers: dateRange(r.numbers),
+    visits: { search: finiteOrNull(visits.search), previous: finiteOrNull(visits.previous), from: strOrNull(visits.from), to: strOrNull(visits.to) },
+    groups: recs(r.groups).filter((g) => TASK_KINDS.includes(g.kind as PageTaskKind)).map((g) => ({
+      kind: g.kind as PageTaskKind,
+      count: finiteOrNull(g.count) ?? 0,
+      rows: recs(g.rows).filter((p) => httpUrl(p.url)).map((p) => ({
+        url: str(p.url), title: strOrNull(p.title), reason: str(p.reason), impressions: finiteOrNull(p.impressions), clicks: finiteOrNull(p.clicks),
+        position: finiteOrNull(p.position), visits: finiteOrNull(p.visits), target_url: httpUrl(p.target_url),
+      })),
+    })),
+    decided: recs(r.decided).filter((t) => httpUrl(t.url) && TASK_KINDS.includes(t.kind as PageTaskKind) && TASK_STATUSES.includes(t.status as PageTaskStatus)).map((t) => ({
+      url: str(t.url), kind: t.kind as PageTaskKind, status: t.status as PageTaskStatus, target_url: httpUrl(t.target_url),
+      base_visits: finiteOrNull(t.base_visits), base_to: strOrNull(t.base_to), visits: finiteOrNull(t.visits),
+    })),
+    history: recs(r.history).filter((d) => typeof d.day === "string").map((d) => ({
+      day: str(d.day), total: finiteOrNull(d.total) ?? 0, checked: finiteOrNull(d.checked) ?? 0, indexed: finiteOrNull(d.indexed) ?? 0, yandex_in_search: finiteOrNull(d.yandex_in_search),
+    })),
   };
 }
 
@@ -3835,6 +3897,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeArticlesContribution(await must<unknown>("GET", `/api/site/articles-contribution?${periodQuery({}, period, range)}`), period),
     getArticleVisits: (period) => must("GET", `/api/site/article-visits?period=${period}`),
     getSitePages: async (period: MetricPeriod) => normalizeSitePages(await must<unknown>("GET", `/api/site/pages?period=${period}`), period),
+    getPageWatch: async () => normalizePageWatch(await must<unknown>("GET", "/api/site/page-watch")),
+    savePageWatch: async (input) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/settings", input)),
+    decidePage: async (input) => normalizePageWatch(await must<unknown>("POST", "/api/site/page-watch/tasks", input)),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),
     getAiResults: async () => normalizeAiResults(await must<unknown>("GET", "/api/ai-panel/results")),
@@ -4042,6 +4107,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     unlinkTeamAlertChat: async () => {
       await call("DELETE", "/api/admin/telegram-bot/team-chat");
     },
+    getMailNotify: async () => normalizeMailNotify(await must<unknown>("GET", "/api/notify/mail")),
+    setMailNotify: async (on: boolean) => normalizeMailNotify(await must<unknown>("PUT", "/api/notify/mail", { on })),
     notifyOverview: async () => normalizeNotifyOverview(await must<unknown>("GET", "/api/notify/telegram")),
     notifyNewCode: async (purpose: NotifyPurpose) => normalizeNotifyCode(await must<unknown>("POST", "/api/notify/telegram/codes", { purpose })),
     notifyPatchChat: async (id: string, patch: NotifyChatPatch) =>

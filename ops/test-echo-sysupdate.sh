@@ -8,14 +8,19 @@ set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd "$here/.." && pwd)
 [[ $(id -u) -eq 0 ]] || { echo "нужен root"; exit 1; }
+# Части для параллельных заданий CI (Issue 931): 1 = сценарии 3-22, 2 = сценарии 23-26; установка и первое применение
+# (сценарии 1 и 2) идут в обеих. Без аргумента выполняется все подряд. Две части на одной машине разом не запускать (pkill).
+part=${1:-all}
+if [[ "$part" == inner ]]; then part=${2:-}; inner=1; else inner=0; fi
+[[ "$part" == all || "$part" == 1 || "$part" == 2 ]] || { echo "неизвестная часть: $part (all, 1 или 2)"; exit 2; }
 
-if [[ "${1:-}" != inner ]]; then
+if [[ $inner == 0 ]]; then
   S=$(mktemp -d /tmp/sysupd-sbx.XXXXXX); export S
   mkdir -p "$S/repo"; cp -a "$repo/ops" "$S/repo/ops"   # /home закрывается tmpfs, рабочая копия может лежать там
   placeholders=()
   for b in /usr/bin/caddy /usr/bin/logger; do [[ -e $b ]] || { : > "$b"; placeholders+=("$b"); }; done
   trap 'for h in "$S"/state/holder_*; do [[ -f $h ]] && kill "$(cat "$h")" 2>/dev/null; done; rm -rf "$S"; for p in "${placeholders[@]}"; do rm -f "$p"; done' EXIT
-  unshare -m "$0" inner
+  unshare -m "$0" inner "$part"
   exit $?
 fi
 
@@ -218,6 +223,12 @@ chk 'grep -q "проверено: коммит bbbb" /var/log/echo/sysupdate.log
 ctl sysupdate-status
 chk '[[ $rc == 0 ]] && grep -q "применено: commit=bbbb" "$ST/out" && grep -q "автоприменение: включено" "$ST/out"' "status показывает состояние"
 
+# копия ops с отметкой BUILD для ручных запусков root-apply.sh (сценарии 17 и 25)
+man=$(mktemp -d); cp -a "$repo/ops" "$man/ops"
+printf 'commit=%s\ncommit_time=%s\n' "$(printf '0%.0s' {1..40})" $((NOW+100)) > "$man/ops/BUILD"   # таким его оставляет сценарий 17
+chown -R root:root "$man"; chmod -R go-w "$man"
+
+if [[ $part != 2 ]]; then
 echo "== 3. повтор того же архива: без изменений"
 a=$(snapfs); bundle v2b b $((NOW-100)) 'echo "# v2" >> ops/echo-ctl' 'echo "# v2" >> ops/deploy-switch'; ctl sysupdate-apply; b=$(snapfs)
 chk '[[ $rc == 0 && "$a" == "$b" ]]' "повтор rc=0, файлы не изменились"
@@ -369,8 +380,7 @@ chk '[[ $rc != 0 && "$(sha256sum < /opt/echo/bin/echo-ctl)" == "$before_ctl" && 
 umount /var/log/echo
 
 echo "== 17. ручной root-apply.sh продвигает отметку только вперед (запрет отката после ручной установки)"
-man=$(mktemp -d); cp -a "$repo/ops" "$man/ops"; printf 'commit=%s\ncommit_time=%s\n' "$(printf '3%.0s' {1..40})" $((NOW-100000)) > "$man/ops/BUILD"
-chown -R root:root "$man"; chmod -R go-w "$man"
+printf 'commit=%s\ncommit_time=%s\n' "$(printf '3%.0s' {1..40})" $((NOW-100000)) > "$man/ops/BUILD"
 mark_before=$(grep '^commit=' /var/lib/echo-sysupdate/applied)
 rc=0; bash "$man/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc == 0 && "$(grep "^commit=" /var/lib/echo-sysupdate/applied)" == "$mark_before" ]]' "старый BUILD не откатил отметку"
@@ -402,7 +412,9 @@ printf '%s %s\n' "$old" $(( $(date +%s) - 7200 )) > /var/lib/echo-sysupdate/inpr
 a=$(snapfs); echo junk > /home/echo-deploy/sysupdate/echo-ops.tar; echo junk > /home/echo-deploy/sysupdate/token; ctl sysupdate-check; b=$(snapfs)
 chk '[[ $rc != 0 && "$a" == "$b" ]] && grep -q "старше часа" "$ST/out"' "старая отметка: остановка до владельца, ничего не изменено"
 rm -f /var/lib/echo-sysupdate/inprogress
+fi
 
+if [[ $part != 1 ]]; then
 echo "== 23 (Issue 392). deploy-switch: сбои после замены и до нее"
 ds_before=$(sha256sum < /opt/echo/bin/deploy-switch)
 bad_ds() {  # bad_ds ИМЯ СИМВОЛ ПРАВКА ШАБЛОН ПОДПИСЬ: архив с испорченным deploy-switch отвергается, прежний файл на месте
@@ -584,6 +596,7 @@ chk '[[ $rc != 0 ]] && grep -q "автоматика адрес не меняе�
 sed -i 's#^ListenDatagram=.*#ListenDatagram=127.0.0.1:9124#' "$sk/ops/systemd/echo-ai-bots.socket"
 rc=0; bash "$sk/ops/root-apply.sh" > "$ST/out" 2>&1 || rc=$?
 chk '[[ $rc != 0 ]] && grep -q "журнал роботов в Caddyfile идет на 127.0.0.1:9125, а echo-ai-bots.socket держит 127.0.0.1:9124" "$ST/out" && cmp -s "$S/caddy-before" /etc/caddy/Caddyfile' "адрес только в Caddyfile: отказ, Caddyfile прежний"
+fi
 
 (( fails == 0 )) || { echo "echo-sysupdate: ПРОВАЛОВ: $fails"; exit 1; }
-echo "echo-sysupdate: все проверки прошли"
+echo "echo-sysupdate: все проверки прошли (часть: $part)"

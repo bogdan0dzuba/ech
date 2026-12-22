@@ -61,6 +61,7 @@ from echo_api import (
     notify_routes,
     own_sites,
     package_routes,
+    page_watch_routes,
     project_handoff_routes,
     projects_routes,
     proposal_routes,
@@ -236,6 +237,7 @@ app.include_router(strategy_routes.router)  # /api/strategy: стратегия 
 app.include_router(site_setup_routes.router)  # /api/site/setup: настройка сайта под ключ (Issue #1207)
 app.include_router(site_edit_routes.router)  # /api/site/edit: безопасная правка сайта клиента (Issue #365)
 app.include_router(notify_routes.router)
+app.include_router(notify_routes.mail_router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(mfa_routes.router)  # второй фактор админа (Issue #64), вне /api/admin
 app.include_router(admin_routes.router)
@@ -275,6 +277,7 @@ app.include_router(admin_ai_probe_routes.router)  # лимиты расходо�
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 app.include_router(admin_publication_routes.router)  # «Ждет решения»: unknown, failed, правки клиента (Issue #621)
 app.include_router(author_admission.router)  # /api/author/admission: допуск автора по токену GitHub (Issue #1111)
+app.include_router(page_watch_routes.router)  # проверка страниц сайта в поиске (решение 1344)
 app.include_router(client_analysis_routes.router)  # этапы анализа бизнеса и сайта в кабинете (решение 958)
 
 # проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов

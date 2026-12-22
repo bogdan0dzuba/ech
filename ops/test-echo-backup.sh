@@ -8,9 +8,11 @@ mkdir -p "$T/dir" "$T/remote" "$T/clients/clients/c1" "$T/etc"
 echo "документ клиента" > "$T/clients/clients/c1/a.txt"
 age-keygen -o "$T/key" 2>/dev/null
 rec=$(age-keygen -y "$T/key")
-printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_REMOTE=%s\n' "$rec" "$T/remote" > "$T/backup.env"; chmod 600 "$T/backup.env"
+# хранилище это папка, а верное время отдает заглушка curl: без сверки часов прореживание осторожничает (раздел 7)
+printf '#!/bin/bash\nprintf "HTTP/1.1 403 Forbidden\\r\\nDate: %%s\\r\\n\\r\\n" "$(LC_ALL=C /usr/bin/date -u "+%%a, %%d %%b %%Y %%H:%%M:%%S GMT")"\n' > "$T/curl"; chmod 755 "$T/curl"
+printf 'BACKUP_AGE_RECIPIENT=%s\nBACKUP_REMOTE=%s\nBACKUP_S3_ENDPOINT=https://s3.test.invalid\n' "$rec" "$T/remote" > "$T/backup.env"; chmod 600 "$T/backup.env"
 sed -e "s#^CONF=.*#CONF=$T/backup.env#" -e "s#^DIR=.*#DIR=$T/dir#" -e "s#^CLIENTS_ROOT=.*#CLIENTS_ROOT=$T/clients#" -e "s#^SECRET_DIR=.*#SECRET_DIR=$T/etc#" \
-    -e "s#^PRUNE_KEEP=7 .*#PRUNE_KEEP=2#" -e "s#install -d -m 0750 -o echo -g echo#install -d -m 0750#" "$here/echo-backup" > "$T/eb"
+    -e "s#^PRUNE_KEEP=7 .*#PRUNE_KEEP=2#" -e "s#^CURL=.*#CURL=$T/curl#" -e "s#install -d -m 0750 -o echo -g echo#install -d -m 0750#" "$here/echo-backup" > "$T/eb"
 grep -qx 'PRUNE_KEEP=2' "$T/eb" || { echo "ПРОВАЛ: предел PRUNE_KEEP не подменен"; exit 1; }   # разделы 1-6 проверяют удаление старых комплектов на малом их числе; боевой предел в разделе 7
 chmod +x "$T/eb"
 fail() { echo "ПРОВАЛ: $*" >&2; exit 1; }
@@ -554,14 +556,14 @@ reset7; seed7 "${daily[@]}"; touch "$T/noclock7"; echo 5184000 > "$T/shift7"
 eb7 run || { cat "$T/err7" >&2; fail "A5-05: run без времени хранилища"; }
 grep -q 'прореживание пропущено' "$T/err7" || fail "A5-05: прореживание не пропущено при неизвестном времени"
 whole7 "${daily[@]}"
-# второй и дальнейшие запуски с теми же часами: разрыв остается среди последних семи, прежние комплекты целы
-for i in 1 2 3; do eb7 run || fail "A5-05: повторный run $i при неизвестном времени"; done
+# запусков с теми же часами больше, чем PRUNE_KEEP: разрыв ищется по всему списку, прежние комплекты целы
+for i in 1 2 3 4 5 6 7 8; do eb7 run || fail "A5-05: повторный run $i при неизвестном времени"; done
 whole7 "${daily[@]}"
 # часы исправлены: метки из будущего названы и не удаляются, прежние комплекты целы
 echo 0 > "$T/shift7"; rm -f "$T/noclock7"; eb7 run || { cat "$T/err7" >&2; fail "A5-05: run после исправления часов"; }
-grep -q 'комплектов с меткой из будущего: 4' "$T/err7" || { cat "$T/err7" >&2; fail "A5-05: метки из будущего не названы"; }
+grep -q 'комплектов с меткой из будущего: 9' "$T/err7" || { cat "$T/err7" >&2; fail "A5-05: метки из будущего не названы"; }
 whole7 "${daily[@]}"
-[[ "$("$T/eb7" sets 2>/dev/null | grep -c 'из будущего$')" == 4 && "$("$T/eb7" sets 2>/dev/null | grep -vc 'из будущего$')" == 11 ]] || fail "A5-05: команда sets: $("$T/eb7" sets 2>&1 | tr '\n' ' ')"
+[[ "$("$T/eb7" sets 2>/dev/null | grep -c 'из будущего$')" == 9 && "$("$T/eb7" sets 2>/dev/null | grep -vc 'из будущего$')" == 11 ]] || fail "A5-05: команда sets: $("$T/eb7" sets 2>&1 | tr '\n' ' ')"
 # 7в. минимум: часы верны, но копий давно не было. Новая копия и шесть прежних остаются при любом возрасте, более старые удаляются
 reset7; old=(); for i in 100 101 102 103 104 105 106 107; do old+=("$(day "-$i days")"); done; seed7 "${old[@]}"
 eb7 run || { cat "$T/err7" >&2; fail "A5-05: run после долгого простоя"; }

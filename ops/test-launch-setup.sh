@@ -34,6 +34,7 @@ case "\$*" in
   *"disable --now echo-backup.timer"*) rm -f "$T/timer" ;;
   "is-active -q echo-api.service") [[ -e "$T/api-active" ]]; exit ;;
   "is-active -q "*) exit 3 ;;
+  "show -p ActiveState --value echo-backup.service") if [[ -e "$T/backup-busy" ]]; then echo activating; else echo inactive; fi ;;
   "restart echo-api.service") cp "$T/srv/etc/echo/token.env" "$T/api-token"; exit ;;
   "show -p ActiveState --value echo-publisher.service")
     if [[ -s "$T/oldjob" ]]; then
@@ -172,7 +173,7 @@ refuse 'метка комплекта вида' "" --restore --set ../x
 [[ ! -e "$E/backup.env" && ! -e "$E/token.env" && ! -e "$T/timer" && -f "$E/restore-pending" ]] || fail "отказ восстановления оставил ключи или таймер, либо нет маркера"
 [[ -z "$(find /dev/shm -maxdepth 1 -name 'echo-age-key.*' -print -quit)" ]] || fail "ключ age остался в памяти"
 age-keygen -o "$T/other" 2>/dev/null
-refuse 'не подходит к комплекту' "$S3$(grep '^AGE-SECRET' "$T/other")\n$oldtok\n" --restore
+refuse 'не подходит к комплекту' "$S3$(grep '^AGE-SECRET' "$T/other")\n$oldtok\n\n" --restore
 [[ ! -e "$E/backup.env" ]] || fail "настройка с чужим ключом age сохранена"
 refuse 'идет восстановление сервера' "$S3"
 refuse 'идет восстановление сервера' "" --rotate-token-key
@@ -181,7 +182,7 @@ snap | cmp -s - "$T/remote.before" || fail "отказы изменили хра
 
 # --- 4. восстановление прежними ключами; таймер выключен, копий нет, боевая база пуста ---
 touch "$T/timer"   # таймер, включенный кем-то раньше, выключается
-printf '%b' "$S3$agekey\n$oldtok\n\n" | setup --restore || fail "--restore"
+printf '%b' "$S3$agekey\n$oldtok\n\n\n" | setup --restore || fail "--restore"
 [[ ! -e "$T/timer" ]] || fail "таймер копий включен до конца восстановления"
 [[ "$(tok_of TOKEN_ENC_KEY)" == "$oldtok" ]] || fail "в token.env не прежний ключ"
 grep -q "BACKUP_AGE_RECIPIENT=$rec" "$E/backup.env" || fail "получатель копий не прежний"
@@ -197,12 +198,21 @@ grep -q 'идет восстановление' "$T/out" || fail "нет при�
 refuse 'сначала выкат' "" --restore-finish
 deploy
 touch "$T/schema-bad"; refuse 'не выполнена' "" --restore-finish; rm "$T/schema-bad"
-printf '%b' "$(newkey)\n\n" | setup --restore || fail "повторный ввод ключа"
-refuse 'ключ не читает 3 из 3' "" --restore-finish
-printf '%b' "$oldtok\n\n" | setup --restore || fail "возврат верного ключа"
+printf '%b' "$(newkey)\n\n\n" | setup --restore || fail "повторный ввод ключа"
+refuse 'не читает ни одного из 3' "" --restore-finish
+# часть полей под вторым ключом (копия во время незаконченной смены) или испорчена до аварии: оба ключа или явное согласие
+second=$(newkey); pgq "UPDATE enc SET k='$second' WHERE ctid=(SELECT min(ctid) FROM enc)" echo_restored
+printf '%b' "$oldtok\n\n\n" | setup --restore || fail "ввод одного ключа"
+refuse 'не подтверждено, ничего не переключено' "\n" --restore-finish
+grep -q 'не читает 1 из 3' "$T/out" || fail "нет числа нечитаемых полей"
+printf '%b' "$oldtok\n$second\n\n" | setup --restore || fail "ввод двух ключей"
+[[ "$(tok_of TOKEN_ENC_KEY_PREV)" == "$second" ]] || fail "второй ключ не записан"
+pgq "UPDATE enc SET k='потерянный' WHERE k='$second'" echo_restored
+printf '%b' "$oldtok\n\n\n" | setup --restore || fail "возврат верного ключа"
+[[ -z "$(tok_of TOKEN_ENC_KEY_PREV)" ]] || fail "второй ключ остался"
 pgq "CREATE TABLE stray(id int)" echo; refuse 'появились таблицы' "" --restore-finish; pgq "DROP TABLE stray" echo
 [[ "$(pgq "SELECT count(*) FROM pg_database WHERE datname='echo_restored'")" == 1 && ! -e "$T/timer" ]] || fail "отказ завершения что-то переключил"
-setup --restore-finish </dev/null || fail "--restore-finish"
+printf 'продолжить\n' | setup --restore-finish || fail "--restore-finish с полем, испорченным до аварии"
 [[ "$(pgq "SELECT count(*) FROM client" echo)" == 3 && "$(pgq "SELECT count(*) FROM pg_database WHERE datname LIKE 'echo\_empty\_%'")" == 1 ]] || fail "базы не переключены"
 [[ "$(cat "$T/srv/lib/echo/clients/c1/a.txt")" == "файл клиента" && "$(cat "$T/srv/lib/echo/admin/finance/s.csv")" == "выписка" ]] || fail "файлы не перенесены"
 s=${sets[0]}; [[ "$(cat "$T/hold")" == "echo ${s:0:4}-${s:4:2}-${s:6:2}T${s:9:2}:${s:11:2}:${s:13:2}+00:00" ]] || fail "запрет публикатора не с времени комплекта: $(cat "$T/hold")"
@@ -213,11 +223,14 @@ refuse 'в базе echo есть таблицы' "" --restore
 [[ -e "$T/timer" && ! -e "$E/restore-pending" ]] || fail "--restore на работающем сервере выключил таймер или поставил маркер"
 
 # --- 6. смена ключа на работающем сервере (A3-03) ---
-touch "$T/api-active"; echo 3 > "$T/oldjob"; pgq "INSERT INTO enc VALUES ('потерянный')" echo   # одно поле нечитаемо и до смены
+touch "$T/api-active"; echo 3 > "$T/oldjob"   # одно из трех полей нечитаемо и до смены (раздел 5)
+touch "$T/backup-busy"; refuse 'идет копия' "" --rotate-token-key; rm "$T/backup-busy"
 rotate() {  # rotate [ВВОД]: показанный ключ вводится обратно, как это сделал бы человек
-  start "" --rotate-token-key; key_shown 'НОВЫЙ TOKEN_ENC_KEY'; [[ -z "$shown" ]] || printf '%s\n' "${1:-$shown}" >&7; finish
+  start "$oldtok\n" --rotate-token-key; key_shown 'НОВЫЙ TOKEN_ENC_KEY'; [[ -z "$shown" ]] || printf '%s\n' "${1:-$shown}" >&7; finish
 }
 rotate "не тот ключ" && fail "смена ключа без подтверждения"
+start "\n" --rotate-token-key; key_shown 'ПРЕЖНИЙ TOKEN_ENC_KEY'; [[ "$shown" == "$oldtok" ]] || fail "несохраненный прежний ключ не показан"
+finish && fail "смена ключа без сохраненного прежнего"
 [[ "$(tok_of TOKEN_ENC_KEY)" == "$oldtok" && -z "$(tok_of TOKEN_ENC_KEY_PREV)" ]] || fail "неподтвержденный ключ записан"
 touch "$T/rewrap-fail"; rotate && fail "сбой перешифровки принят"
 newtok=$shown; [[ "$(tok_of TOKEN_ENC_KEY)" == "$newtok" && "$(tok_of TOKEN_ENC_KEY_PREV)" == "$oldtok" ]] || fail "при сбое перешифровки не остались оба ключа"

@@ -95,7 +95,7 @@ release_ready() {  # каталог api, python и адрес базы теку�
   rel_api=/opt/echo/releases/$cur/api
   [[ -f "$rel_api/requirements.lock" ]] || fail "в релизе $cur нет api"
   rel_bin=/opt/echo/venvs/$(sha256sum "$rel_api/requirements.lock" | cut -c1-40)/bin/python
-  [[ -x "$rel_bin" ]] || fail "нет окружения Python релиза $cur: сначала «Запуск API», действие install"
+  [[ -x "$rel_bin" ]] || fail "нет окружения Python релиза $cur: сначала «Запуск API», действие install-api"
   rel_url=$(sed -n 's/^DATABASE_URL=//p' /etc/echo/database.env)
   [[ "$rel_url" =~ ^postgresql\+psycopg://echo_app:[a-f0-9]{64}@127\.0\.0\.1:5432/echo$ ]] || fail "неожиданный формат /etc/echo/database.env"
 }
@@ -221,7 +221,7 @@ write_storage() {  # настройки копий во временный фа�
 ask_token_key() {  # прежний TOKEN_ENC_KEY скрытым вводом; без него восстановление не идет: новый ключ сделал бы все подключения клиентов нечитаемыми
   local typed
   if (( key_lost )); then
-    log "ВНИМАНИЕ: --token-key-lost. Создается НОВЫЙ ключ: клиенты подключат Яндекс, Google, WordPress и другие доступы заново, люди с паролем войдут по коду из письма, второй фактор админов сбросится."
+    log "ВНИМАНИЕ: --token-key-lost. Создается НОВЫЙ ключ: клиенты подключат Яндекс, Google, WordPress и другие доступы заново, люди с паролем войдут по коду из письма, админы со вторым фактором войдут по коду восстановления или после сброса (docs/ADMIN.md)."
     read -r -p "Прежнего TOKEN_ENC_KEY точно нет? Напишите: ключа нет: " typed
     [[ "$typed" == "ключа нет" ]] || fail "не подтверждено, ничего не создано"
     key=$(new_token_key); [[ ${#key} -eq 43 ]] || fail "ключ создан неверно"
@@ -231,9 +231,14 @@ ask_token_key() {  # прежний TOKEN_ENC_KEY скрытым вводом; �
     read -r -s -p "Прежний TOKEN_ENC_KEY из менеджера паролей (ввод скрыт): " key; echo
     [[ -n "$key" ]] || fail "без прежнего TOKEN_ENC_KEY восстановление не идет: найдите ключ. Если он потерян навсегда, запустите с --token-key-lost"
     token_ok "$key" || fail "это не похоже на TOKEN_ENC_KEY (43 знака)"
+    # Копия, снятая при незаконченной смене ключа, содержит поля под обоими ключами
+    read -r -s -p "Второй TOKEN_ENC_KEY, если смена ключа не была закончена: первым введен новый, здесь старый (ввод скрыт; Enter, если нет): " typed; echo
+    [[ -z "$typed" ]] || token_ok "$typed" || fail "второй ключ не похож на TOKEN_ENC_KEY (43 знака)"
+    [[ "$typed" != "$key" ]] || typed=""
     mark_set key given
   fi
-  token_write "$key"; unset key
+  if (( key_lost )); then typed=""; fi
+  token_write "$key" "$typed"; unset key typed
 }
 
 restore_server() {  # --restore: прежние ключи и копия из хранилища в отдельную базу и каталог; боевой она станет в --restore-finish
@@ -255,7 +260,7 @@ restore_server() {  # --restore: прежние ключи и копия из х
   rm -f -- "$pending" "$tok.pending" /var/backups/echo/key-confirmed /var/backups/echo/restore-verified
   log "Нужны данные ПРЕЖНЕГО хранилища копий и два прежних ключа из менеджера паролей: приватный ключ age и TOKEN_ENC_KEY."
   ask_storage
-  keyfile=/dev/shm/echo-age-key.$$
+  keyfile=$(mktemp /dev/shm/echo-age-key.XXXXXX)
   # shellcheck disable=SC2317,SC2329
   abort_restore() { shred -u "$keyfile" 2>/dev/null || rm -f "$keyfile"; rm -f -- "$pending" "$tok.pending"; rm -rf -- "$tmp"; }
   trap abort_restore EXIT; trap 'exit 130' INT TERM HUP
@@ -270,7 +275,7 @@ restore_server() {  # --restore: прежние ключи и копия из х
   log "Комплекты в хранилище (новые сверху, время UTC):"; head -n 5 <<< "$label"
   if [[ "$set_id" == latest ]]; then
     set_id=$(head -n 1 <<< "$label")
-    [[ "$set_id" != *" "* ]] || fail "новейшая метка из будущего: у потерянного или этого сервера неверные часы. Проверьте время (timedatectl) и укажите комплект явно: --restore --set МЕТКА"
+    [[ "$set_id" != *" "* ]] || fail "новейшая метка из будущего: у потерянного или этого сервера неверные часы. Проверьте время (timedatectl), уберите комплекты «из будущего» в панели хранилища (docs/BACKUP.md, «Часы») или укажите комплект явно: --restore --set МЕТКА"
   fi
   log "Восстанавливаю комплект $set_id (ему $(( ($(date -u +%s) - $(set_epoch "$set_id")) / 3600 )) ч)."
   ask_token_key
@@ -297,7 +302,7 @@ restore_server() {  # --restore: прежние ключи и копия из х
 }
 
 finish_restore() {  # --restore-finish: проверка ключа, переключение баз, файлы, запрет публикатора, первая копия, таймер
-  local set_done n old
+  local set_done n old typed
   [[ -f "$mark" && ! -L "$mark" && "$(mark_get restored)" == 1 ]] || fail "нечего заканчивать: сначала --restore"
   set_done=$(mark_get set); set_epoch "$set_done" >/dev/null || fail "в $mark нет метки комплекта"
   release_ready
@@ -309,8 +314,15 @@ finish_restore() {  # --restore-finish: проверка ключа, перек�
       log "Проверяю, что TOKEN_ENC_KEY читает подключения клиентов из копии"
       count_unreadable "$restored_db"
       if (( unreadable > 0 )); then
-        [[ "$(mark_get key)" == lost ]] || fail "ключ не читает $unreadable из $fields зашифрованных полей: в token.env не тот TOKEN_ENC_KEY. Введите прежний ключ: --restore; ничего не переключено"
-        log "ВНИМАНИЕ: прежний ключ потерян, не читаются $unreadable из $fields полей: клиентам подключать доступы заново."
+        if [[ "$(mark_get key)" == lost ]]; then
+          log "ВНИМАНИЕ: прежний ключ потерян, не читаются $unreadable из $fields полей: клиентам подключать доступы заново."
+        else
+          (( unreadable < fields )) || fail "ключ не читает ни одного из $fields зашифрованных полей: в token.env не тот TOKEN_ENC_KEY. Введите прежний ключ: --restore; ничего не переключено"
+          # часть полей могла испортиться еще до аварии: верный ключ не должен упираться в отказ навсегда
+          log "ВНИМАНИЕ: ключ не читает $unreadable из $fields полей. Если смена ключа не была закончена, запустите --restore и введите оба ключа. Если поля не читались и до аварии, можно продолжать: эти доступы клиенты подключат заново."
+          read -r -p "Продолжить с нечитаемыми полями? Напишите: продолжить: " typed || true
+          [[ "$typed" == продолжить ]] || fail "не подтверждено, ничего не переключено"
+        fi
       elif (( fields == 0 )); then log "Зашифрованных полей в копии нет, ключ проверить не на чем."
       else log "Прочитаны все $fields полей."; fi
       systemctl stop echo-api.service >/dev/null 2>&1 || true
@@ -329,9 +341,12 @@ finish_restore() {  # --restore-finish: проверка ключа, перек�
     mark_set switched 1
   fi
   log "Первая копия нового сервера"
-  "$ebk" run && "$ebk" verify-remote || fail "копия не прошла: исправьте причину и запустите --restore-finish снова"
+  "$ebk" run || fail "копия не прошла: исправьте причину и запустите --restore-finish снова"
+  # Копия боевой базы есть: дальше сервер живет обычным порядком, проверка хранилища таймер уже не держит
   systemctl enable --now echo-backup.timer >/dev/null
   rm -f -- "$mark"
+  "$ebk" verify-remote || fail "восстановление закончено, таймер копий включен, но проверка хранилища не прошла. Если в списке ($ebk sets) есть метка «из будущего», уберите этот комплект в панели хранилища и выполните $ebk verify-remote: до этого миграции не пойдут"
+  if [[ -n "$(token_line TOKEN_ENC_KEY_PREV)" ]]; then log "Действуют два ключа шифрования: закончите смену, --rotate-token-key."; fi
   log ""
   log "Готово: база и файлы комплекта $set_done боевые, копии идут, публикатор под запретом до сверки."
   log "Дальше по docs/BACKUP.md, «Полная потеря сервера». После проверки кабинета удалите лишнее: $restored_files (данные клиентов) и базу echo_empty_*."
@@ -360,26 +375,37 @@ wait_old_jobs() {  # разовые службы, начатые с прежни
 }
 
 rotate_token_key() {  # --rotate-token-key: новый ключ, перешифровка, копия, прежний ключ убирается с сервера; прерванную смену повторный запуск продолжает
-  local old new base out rc=0 left
+  local old new base out rc=0 left typed fresh=0
   [[ -f "$tok" && ! -L "$tok" && $(stat -c '%U:%G:%a' "$tok") == root:echo:640 ]] || fail "нет $tok (root:echo, 0640)"
   release_ready
-  ctl_lock
-  ! systemctl is-active -q echo-backup.service || fail "идет копия: повторите через несколько минут"
+  # служба копии типа oneshot во время работы «activating», is-active для нее не годится
+  [[ ! "$(systemctl show -p ActiveState --value echo-backup.service 2>/dev/null)" =~ ^(active|activating)$ ]] || fail "идет копия: повторите через несколько минут"
   old=$(token_line TOKEN_ENC_KEY_PREV); new=$(token_line TOKEN_ENC_KEY)
   token_ok "$new" || fail "в $tok нет действующего TOKEN_ENC_KEY"
-  count_unreadable echo; base=$unreadable
-  (( base == 0 )) || log "ВНИМАНИЕ: $base из $fields полей не читались и до смены, они такими и останутся."
   if [[ -n "$old" ]]; then
     token_ok "$old" || fail "TOKEN_ENC_KEY_PREV в $tok неверного вида"
     log "Найдена незаконченная смена ключа: продолжаю с того же места, новый ключ прежний."
   else
     old=$new; key=$(new_token_key); [[ ${#key} -eq 43 && "$key" != "$old" ]] || fail "ключ создан неверно"
-    show_and_confirm "НОВЫЙ TOKEN_ENC_KEY (показывается один раз; прежний пока не удаляйте)" "новый TOKEN_ENC_KEY" "$key" check_tok || fail "ключ не подтвержден: ничего не изменено"
-    new=$key; unset key
-    token_write "$new" "$old"
+    # Вопросы человеку до общей блокировки: выкаты и доставки в это время не ждут
+    new=$key; key=$old
+    read -r -s -p "Прежний TOKEN_ENC_KEY из менеджера паролей, он нужен для старых копий (ввод скрыт; Enter, если не сохранен: будет показан): " typed; echo
+    if [[ "$typed" != "$old" ]]; then
+      show_and_confirm "ПРЕЖНИЙ TOKEN_ENC_KEY (сохраните: копии, снятые до смены, читаются только им)" "прежний TOKEN_ENC_KEY" "$old" check_tok || fail "прежний ключ не сохранен: ничего не изменено"
+    fi
+    key=$new
+    show_and_confirm "НОВЫЙ TOKEN_ENC_KEY (показывается один раз; прежний не удаляйте)" "новый TOKEN_ENC_KEY" "$key" check_tok || fail "ключ не подтвержден: ничего не изменено"
+    unset key typed; fresh=1
   fi
+  ctl_lock   # команды echo-ctl, начатые с прежним ключом, закончены
+  [[ "$fresh" == 0 || ( "$(token_line TOKEN_ENC_KEY)" == "$old" && -z "$(token_line TOKEN_ENC_KEY_PREV)" ) ]] || fail "$tok изменился во время смены: запустите снова"
+  count_unreadable echo; base=$unreadable
+  (( base == 0 )) || log "ВНИМАНИЕ: $base из $fields полей не читались и до смены, они такими и останутся."
+  [[ "$fresh" == 0 ]] || token_write "$new" "$old"
   restart_api || fail "API не ответил после перезапуска. Действуют оба ключа, данные читаются; разберитесь со службой и запустите снова"
+  flock -u 8   # новые команды echo-ctl уже берут оба ключа: выкаты и доставки не ждут старых служб
   wait_old_jobs
+  ctl_lock
   log "Перешифровка"
   out=$(release_py echo -m echo_api.rewrap) || rc=$?; log "$out"
   out=$(release_py echo -m echo_api.rewrap) || rc=$?; log "Контрольный проход: $out"
@@ -496,7 +522,7 @@ systemctl enable echo-api.service >/dev/null 2>&1 || true
 log ""
 if [[ "$mode" == restore ]]; then
   log "Комплект $(mark_get set) восстановлен в базу $restored_db. Боевой она станет на последнем шаге, копии до него не делаются."
-  log "Дальше: выкат того же коммита, что работал до аварии, «Запуск API» → install, затем здесь же --restore-finish (docs/BACKUP.md, «Полная потеря сервера»)."
+  log "Дальше: выкат того же коммита, что работал до аварии, «Запуск API» → install-api, затем здесь же --restore-finish (docs/BACKUP.md, «Полная потеря сервера»)."
   exit 0
 fi
 log "Готово. Дальше все через GitHub Actions («Запуск API»): проверка, миграции, ключи, запуск. Ключи в чат не присылайте."

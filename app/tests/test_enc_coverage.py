@@ -29,6 +29,9 @@ REWRAP_MODULES = (ai_keys, audit_service, connections, mfa, notify_bot, password
                   wp_credentials)
 
 
+MODELS = {m.class_.__tablename__: m.class_.__name__ for m in Base.registry.mappers}
+
+
 def encrypted_columns():
     return sorted((t.name, c.name) for t in Base.metadata.tables.values() for c in t.columns
                   if c.name.endswith("_enc") and isinstance(c.type, LargeBinary) and (t.name, c.name) not in ABANDONED)
@@ -55,12 +58,15 @@ def test_the_list_is_not_empty():
 
 @pytest.mark.parametrize("name", ["rewrap", "backup_check"])
 def test_every_encrypted_column_is_covered(db, name, capsys):
+    # Кусок кода на одну таблицу: функция rewrap_all модуля или цикл проверки копии. Имени столбца во всем тексте мало:
+    # `token_enc` есть у нескольких таблиц, и пропуск одной скрылся бы за другой.
     if name == "rewrap":
         sql = tables_read(db, rewrap.main)
-        source = "".join(inspect.getsource(m.rewrap_all) for m in REWRAP_MODULES)
+        pieces = [inspect.getsource(m.rewrap_all) for m in REWRAP_MODULES]
     else:
         sql = tables_read(db, lambda: backup_check.check(db))
         db.rollback()
-        source = inspect.getsource(backup_check.check)
-    missed = [f"{t}.{c}" for t, c in encrypted_columns() if f"{t}.{c}" not in sql or c not in source]
+        pieces = inspect.getsource(backup_check.check).split("\n    for ")
+    missed = [f"{t}.{c}" for t, c in encrypted_columns()
+              if f"{t}.{c}" not in sql or not any(MODELS[t] in p and c in p for p in pieces)]
     assert not missed, f"{name} не видит зашифрованные поля: {missed}"

@@ -89,6 +89,11 @@ def _links(db: Session, client_id) -> dict:
     return out
 
 
+def has_link(db: Session, client_id, url: str) -> bool:
+    """На эту страницу уже ведет или вот-вот поведет наша ссылка."""
+    return _links(db, client_id).get(url_key(url)) is not None
+
+
 def candidates(db: Session, client_id, rows: list[dict], at: datetime) -> list[tuple[str, tuple]]:
     """(адрес, признаки пары) страниц очереди «Поставить ссылки», которые можно делить: состояние свежее, решения
     человека, нашей ссылки и незаконченной правки нет. rows: строки очереди без решенных."""

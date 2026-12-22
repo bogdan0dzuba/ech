@@ -14,6 +14,8 @@ Echo AI сам меняет `title` и `description` в файле уже выш
   правка файла не изменила бы то, что видит поиск.
 - Ссылка (page_links) ставится только в простой абзац файла и только на открытую для поиска страницу того же сайта;
   место сервер подбирает по словам и проверяет заново, что бы ни прислал кабинет. Моделей нет (решение 2).
+- Ссылки можно согласовать списком (approve_links): согласие то же, на каждый показанный предпросмотр. Дальше они ждут
+  очереди (состояние opening с пометкой QUEUED) и уходят на сайт в пределах MAX_ACTIVE и MAX_PER_DAY.
 - Сливает Echo AI только PR, где один наш коммит, один файл и ровно согласованный текст (RepoChannel.merge_own). Коммит
   владельца в PR, защита ветки или отказ GitHub: сливает он сам, мы только следим.
 - Откат это второй PR с прежними байтами и только если файл все еще такой, каким сделали его мы. Разрешение для отката
@@ -38,7 +40,7 @@ from datetime import timedelta
 from typing import Any
 from urllib.parse import unquote, urlsplit
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import and_, func, not_, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -72,7 +74,7 @@ MAX_PER_DAY = 10  # согласованных правок на сайт за 2
 MAX_PER_HOUR = 30  # предпросмотров на сайт в час: каждый читает репозиторий и страницу
 MAX_OPEN = 20  # предложений, ждущих согласия
 MAX_ACTIVE = 3  # одновременно открытых PR правок
-LIST_LIMIT = 30
+LIST_LIMIT = 60
 GITHUB_BUDGET = 40.0  # секунд на один шаг с GitHub; в проходе их не больше шести, поэтому аренда с запасом
 LEASE = timedelta(minutes=6)
 OPEN_TRIES = 8  # временных сбоев подряд при открытии PR, дальше failed
@@ -90,6 +92,9 @@ SOURCES_TIME = 30.0  # секунд на подбор: дальше отдаем
 LINKS_FROM = 5  # ссылок, поставленных нами с одной страницы: дальше сами ее не предлагаем
 MERGE_DELAYS = (30, 120, 600, 1800, 3 * 3600, 12 * 3600)  # секунд до следующей проверки открытого PR
 LIVE_DELAYS = (60, 120, 300, 900, 3600, 3 * 3600, 12 * 3600)  # и живой страницы после слияния
+QUEUED = "queued"  # пометка в error у opening: согласовано списком, к GitHub еще не обращались
+QUEUE_WAIT, QUEUE_PAUSED = 60, 1800  # секунд до следующей попытки: заняты места или исчерпаны сутки; работа остановлена
+WRAP_SHARE = 1 / 2  # сами выбираем слова абзаца, только если в них половина темы: иначе анкор слишком общий
 ACTIVE = ("opening", "open")  # есть или вот-вот будет PR
 MOVING = ("opening", "open", "merged")  # состояния, которые двигает advance
 SWEEP_INTERVAL, SWEEP_FIRST, SWEEP_BATCH, WORKERS = 60, 75, 20, 2
@@ -170,6 +175,11 @@ def _lock(db: Session, site_id) -> None:
     db.execute(select(Client.id).join(Site, Site.client_id == Client.id).where(Site.id == site_id)
                .with_for_update(read=True, key_share=True, of=Client))
     db.execute(select(Site.id).where(Site.id == site_id).with_for_update(key_share=True))
+
+
+def _queued():
+    """Согласовано списком и ждет очереди."""
+    return and_(PageEdit.status == "opening", func.coalesce(PageEdit.error, "") == QUEUED)
 
 
 def _seconds(value: timedelta):
@@ -304,8 +314,8 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
 
 
 def _drop_proposed(db: Session, site_id, reason: str) -> None:
-    db.execute(update(PageEdit).where(PageEdit.site_id == site_id, PageEdit.status == "proposed")
-               .values(status="rejected", error=reason))
+    db.execute(update(PageEdit).where(PageEdit.site_id == site_id, or_(PageEdit.status == "proposed", _queued()))
+               .values(status="rejected", error=reason, next_at=None))
 
 
 def on_access_lost(db: Session, client_id, user_id, reason: str) -> None:
@@ -474,7 +484,7 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
     return _save(db, edit, user_id, fields=sorted(want))
 
 
-def _save(db: Session, edit: PageEdit, user_id, **detail) -> PageEdit:
+def _save(db: Session, edit: PageEdit, user_id, check=None, **detail) -> PageEdit:
     """Записать предложение. Пока читали репозиторий и сайт, все могло измениться: проверяем заново под блокировкой."""
     client_id, site_id = edit.client_id, edit.site_id
     edit.preview_sha = preview_sha(edit)
@@ -485,6 +495,8 @@ def _save(db: Session, edit: PageEdit, user_id, **detail) -> PageEdit:
         _sweep_expired(db, site_id)
         if (_access(db, client_id)[0].repo or "").lower() != edit.repo.lower():
             raise Refused("needs_action")
+        if check is not None:
+            check()
         db.add(edit)
         db.flush()
     except IntegrityError:
@@ -549,6 +561,14 @@ def _source_file(repo: PageRepo, slug: str):
     return page
 
 
+@contextmanager
+def _reading_on(db: Session, client_id):
+    """Второе чтение того же запроса: паузу он уже выдержал."""
+    db.rollback()
+    with _slot():
+        yield
+
+
 def _sources(db: Session, client_id, site_id, fmt: RepoFormat, target: str, topic: str) -> list[tuple[str, str]]:
     """[(slug, заголовок)] страниц раздела статей, которые Google уже держит в индексе («Страницы в поиске»), ближе по
     теме первыми. Редкое на сайте слово весит больше. Страница с незаконченной правкой или с LINKS_FROM нашими ссылками
@@ -598,9 +618,10 @@ def _not_control(db: Session, client_id, target: str) -> None:
         raise Refused("trial_control")
 
 
-def find_links(db: Session, *, client_id, url: str, source: str | None, deps) -> dict:
+def find_links(db: Session, *, client_id, url: str, source: str | None, deps, reading=_reading,
+               skip: frozenset[str] = frozenset()) -> dict:
     """Где поставить ссылку на страницу url: места на страницах, которые Google уже читает, или на названной source.
-    Ничего не пишет."""
+    skip: страницы, которые не предлагать. Ничего не пишет."""
     site_id = _require_on(db, client_id).id
     fmt = _access(db, client_id)[1]
     target = _target(fmt, url)
@@ -611,9 +632,10 @@ def find_links(db: Session, *, client_id, url: str, source: str | None, deps) ->
             raise Refused("same_page", 422)
         _source_read_by_google(db, client_id, fmt.page_url(chosen))
         _not_control(db, client_id, fmt.page_url(chosen))
-    with _reading(db, client_id):
+    with reading(db, client_id):
         topic = _target_topic(deps, target)
-        slugs = [(chosen, "")] if chosen else _sources(db, client_id, site_id, fmt, target, topic)
+        slugs = [(chosen, "")] if chosen else [
+            s for s in _sources(db, client_id, site_id, fmt, target, topic) if s[0] not in skip]
         out: dict[str, Any] = {"url": target, "title": topic, "sources": []}
         if not slugs:
             db.rollback()
@@ -670,7 +692,7 @@ def _on_page(para: str, head: live_page.Head) -> bool:
 
 
 def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file_sha: str, mode: str, at: int,
-                 text: str, deps) -> PageEdit:
+                 text: str, deps, reading=_reading_place, check=None) -> PageEdit:
     """Предпросмотр ссылки со страницы source на страницу url. Место назвал кабинет, проверяем его заново."""
     site_id = _require_on(db, client_id).id
     _limits(db, site_id)
@@ -682,7 +704,7 @@ def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file
     _source_read_by_google(db, client_id, address)
     for page in (target, address):
         _not_control(db, client_id, page)
-    with _reading_place(db, client_id):
+    with reading(db, client_id):
         topic = _target_topic(deps, target)
         repo, name, fmt = _open(db, client_id, deps, write=False)
         try:
@@ -710,7 +732,46 @@ def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file
         before_blob=page.blob, after_blob=blob_sha(after), mark=uuid.uuid4().hex,
         status="proposed",
         proposed_by=user_id, preview_sha="", expires_at=now() + PROPOSAL_TTL)
-    return _save(db, edit, user_id, fields=["link"])
+    return _save(db, edit, user_id, check, fields=["link"])
+
+
+def auto_link(db: Session, *, client_id, user_id, url: str, deps) -> PageEdit:
+    """Сервер сам выбирает страницу и место для ссылки на url и готовит предпросмотр. На сайте ничего не меняется."""
+    site_id = _require_on(db, client_id).id
+    _limits(db, site_id)
+    target = _target(_access(db, client_id)[1], url)
+
+    def free() -> None:
+        if page_trials.has_link(db, client_id, target):
+            raise Refused("link_exists")
+
+    free()
+    # отклоненное человеком второй раз не предлагаем
+    skip = frozenset(slug for slug, links in db.execute(select(PageEdit.slug, PageEdit.links).where(
+        PageEdit.site_id == site_id, PageEdit.kind == "edit", PageEdit.status == "rejected",
+        PageEdit.error.is_(None), PageEdit.links.is_not(None)))
+        if any(page_links.page_id(link["url"]) == page_links.page_id(target) for link in links))
+    found = find_links(db, client_id=client_id, url=target, source=None, deps=deps, reading=_reading_place, skip=skip)
+    best = _best_place(found)
+    if best is None:
+        raise Refused("no_sources")
+    source, place = best
+    return propose_link(db, client_id=client_id, user_id=user_id, url=target, source=source["url"],
+                        file_sha=source["file_sha"], mode=place["mode"], at=place["at"], text=place["text"], deps=deps,
+                        reading=_reading_on, check=free)
+
+
+def _best_place(found: dict) -> tuple[dict, dict] | None:
+    """Страницы идут от самой близкой по теме, у каждой место с лучшими словами первым. Слова абзаца берем, когда в них
+    не меньше половины темы (WRAP_SHARE), иначе абзац «Читайте также» с заголовком страницы: он тему называет точно."""
+    want = query_norm.query_stemset(found["title"])
+    for mode in (page_links.WRAP, page_links.LINE):
+        for source in found["sources"]:
+            for place in source["places"]:
+                common = len(query_norm.query_stemset(place["text"]) & want)
+                if place["mode"] == mode and (mode == page_links.LINE or common >= WRAP_SHARE * len(want)):
+                    return source, place
+    return None
 
 
 def _changed(e: PageEdit, data: bytes, keys) -> bytes:
@@ -758,10 +819,10 @@ def _own(db: Session, client_id, edit_id) -> PageEdit:
 
 def reject(db: Session, *, client_id, user_id, edit_id) -> PageEdit:
     edit = _own(db, client_id, edit_id)
-    if edit.status != "proposed":
+    if edit.status != "proposed" and not _in_queue(edit):  # из очереди убрать можно: к GitHub еще не обращались
         db.commit()
         raise Refused("not_proposed")
-    edit.status = "rejected"
+    edit.status, edit.error, edit.next_at = "rejected", None, None
     _audit(db, client_id, user_id, "rejected", edit)
     db.commit()
     return edit
@@ -771,21 +832,9 @@ def approve(db: Session, *, client_id, user_id, edit_id, sha: str, deps, runner)
     """Согласие владельца на именно этот предпросмотр. PR открывает поток, файл перед этим читается заново."""
     edit = _own(db, client_id, edit_id)
     try:
-        if edit.status == "expired":
-            raise Refused("expired")
-        if edit.status != "proposed":
-            raise Refused("not_proposed")
-        if sha != edit.preview_sha:
-            raise Refused("preview_changed")
-        _require_on(db, client_id)
-        _require_repo(db, client_id, edit)
-        for page in (edit.url, _queue_item(edit)[1]):
-            _not_control(db, client_id, page)  # проверка могла начаться после предложения
+        _agreeable(db, client_id, edit, sha)
         _require_slot(db, edit.site_id)
-        used = db.scalar(select(func.count()).select_from(PageEdit).where(
-            PageEdit.site_id == edit.site_id, PageEdit.kind == "edit",
-            PageEdit.approved_at > func.now() - text("interval '24 hours'")))
-        if (used or 0) >= MAX_PER_DAY:
+        if _used_today(db, edit.site_id) >= MAX_PER_DAY:
             raise Refused("daily_limit", 429, retry_after=3600)
     except Refused:
         db.commit()  # отметки expired сохраняются
@@ -798,6 +847,58 @@ def approve(db: Session, *, client_id, user_id, edit_id, sha: str, deps, runner)
     return edit
 
 
+def _agreeable(db: Session, client_id, edit: PageEdit, sha: str) -> None:
+    """Согласие относится к действующему предложению и ровно к тому, что человек видел."""
+    if edit.status == "expired":
+        raise Refused("expired")
+    if edit.status != "proposed":
+        raise Refused("not_proposed")
+    if sha != edit.preview_sha:
+        raise Refused("preview_changed")
+    _require_on(db, client_id)
+    _require_repo(db, client_id, edit)
+    for page in (edit.url, _queue_item(edit)[1]):
+        _not_control(db, client_id, page)  # проверка могла начаться после предложения
+
+
+def approve_links(db: Session, *, client_id, user_id, items: list[tuple[str, str]], deps, runner) -> list:
+    """Одно согласие на список ссылок [(id, preview_sha)]: на все показанные или ни на одну. На сайт они уходят по
+    очереди в тех же пределах, что и согласованные по одной."""
+    wanted = {str(edit_id).lower(): sha for edit_id, sha in items}
+    if not items or len(wanted) != len(items) or len(items) > MAX_OPEN:
+        raise Refused("bad_list", 422)
+    edits = [_own(db, client_id, edit_id) for edit_id in sorted(wanted)]
+    try:
+        for edit in edits:
+            if not edit.links or edit.kind != "edit":
+                raise Refused("bad_list", 422)
+            _agreeable(db, client_id, edit, wanted.get(str(edit.id), ""))
+    except Refused:
+        db.commit()  # отметки expired сохраняются
+        raise
+    for edit in edits:
+        edit.status, edit.error, edit.approved_by = "opening", QUEUED, user_id
+        edit.approved_at = edit.next_at = now()
+        _audit(db, client_id, user_id, "approved", edit, listed=len(edits))
+    ids = [edit.id for edit in edits]
+    db.commit()
+    for edit_id in ids[:MAX_ACTIVE]:  # остальное возьмет обход
+        _submit(edit_id, runner, deps)
+    return ids
+
+
+def _in_queue(edit: PageEdit) -> bool:
+    return edit.status == "opening" and edit.error == QUEUED
+
+
+def _used_today(db: Session, site_id) -> int:
+    """Правок, начатых или слитых за сутки. Ждущие очереди не считаются: на сайт они еще не ушли."""
+    day = func.now() - text("interval '24 hours'")
+    return db.scalar(select(func.count()).select_from(PageEdit).where(
+        PageEdit.site_id == site_id, PageEdit.kind == "edit", not_(_queued()),
+        or_(PageEdit.approved_at > day, PageEdit.merged_at > day, PageEdit.status.in_(ACTIVE)))) or 0
+
+
 def _require_repo(db: Session, client_id, edit: PageEdit) -> None:
     if (_access(db, client_id)[0].repo or "").lower() != edit.repo.lower():
         raise Refused("repo_changed")
@@ -805,7 +906,7 @@ def _require_repo(db: Session, client_id, edit: PageEdit) -> None:
 
 def _require_slot(db: Session, site_id) -> None:
     moving = db.scalar(select(func.count()).select_from(PageEdit).where(
-        PageEdit.site_id == site_id, PageEdit.status.in_(ACTIVE)))
+        PageEdit.site_id == site_id, PageEdit.status.in_(ACTIVE), not_(_queued())))
     if (moving or 0) >= MAX_ACTIVE:
         raise Refused("in_progress")
 
@@ -961,6 +1062,8 @@ class _Pass:
 
     # PR
     def _opening(self) -> str:
+        if _in_queue(self.edit) and not self._release():
+            return self.edit.status
         e = self.edit
         stop = self._write_stop()
         if stop == "cancelled":
@@ -993,6 +1096,35 @@ class _Pass:
                 return self._retry(again.code)
         finally:
             repo.close()
+
+    def _release(self) -> bool:
+        """Очередь дошла до этой ссылки. Места считаются под блокировкой сайта, поэтому два прохода одно не займут.
+        Слитая, но еще не показанная страницей правка место держит: сборка сайта сломалась, и очередь стоит, а не
+        складывает на сайт непроверенное."""
+        e = self.edit
+        if now() - (e.approved_at or e.created_at) > PR_MAX_AGE:
+            self._to("expired")
+            return False
+        _lock(self.db, e.site_id)
+        paused = _stopped(self.db, e.client_id) is not None
+        try:
+            _access(self.db, e.client_id)
+        except Refused:  # доступ чинят в «Подключениях»: согласие из-за этого не сгорает
+            paused = True
+        if paused:
+            self._to("opening", QUEUED, delay=QUEUE_PAUSED)
+            return False
+        busy = self.db.scalar(select(func.count()).select_from(PageEdit).where(
+            PageEdit.site_id == e.site_id, not_(_queued()),
+            or_(PageEdit.status.in_(ACTIVE), and_(PageEdit.status == "merged", PageEdit.next_at.is_not(None))))) or 0
+        if busy >= MAX_ACTIVE or _used_today(self.db, e.site_id) >= MAX_PER_DAY:
+            self._to("opening", QUEUED, delay=QUEUE_WAIT)
+            return False
+        self._to("opening", delay=0)
+        if self.edit.status != "opening" or _in_queue(self.edit):
+            return False  # пока ждали строку сайта, ссылку сняли
+        _task(self.db, self.edit, self.edit.approved_by)
+        return True
 
     def _ours(self, page, keys) -> bytes | None:
         """Новый файл, если нынешний ровно тот, что был в предпросмотре, и правка дает согласованную версию."""
@@ -1299,7 +1431,10 @@ def _iso(value):
 def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
     here = current_repo is not None and current_repo.lower() == e.repo.lower()
     status = "expired" if e.status == "proposed" and e.expires_at < now() else e.status
-    return {"id": str(e.id), "kind": e.kind, "url": e.url, "status": status, "error": e.error,
+    if _in_queue(e):
+        status = QUEUED
+    return {"id": str(e.id), "kind": e.kind, "url": e.url, "status": status,
+            "error": None if status == QUEUED else e.error,
             "before_title": e.before_title, "after_title": e.after_title,
             "before_description": e.before_description, "after_description": e.after_description,
             "link": {k: e.links[0][k] for k in LINK_SHOWN} if e.links else None,
@@ -1307,8 +1442,8 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
             "pr_url": "https://github.com/%s/pull/%d" % (e.repo, e.pr_number) if e.pr_number else None,
             "created_at": _iso(e.created_at), "expires_at": _iso(e.expires_at), "approved_at": _iso(e.approved_at),
             "merged_at": _iso(e.merged_at), "verified_at": _iso(e.verified_at), "checked_at": _iso(e.checked_at),
-            "can_approve": status == "proposed" and here, "can_reject": status == "proposed",
-            "can_check": e.status in MOVING,
+            "can_approve": status == "proposed" and here, "can_reject": status in ("proposed", QUEUED),
+            "can_check": status in MOVING,
             "can_rollback": e.kind == "edit" and e.status in ("merged", "verified") and here}
 
 

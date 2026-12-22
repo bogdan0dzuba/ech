@@ -123,7 +123,7 @@ function Decided({ items, decide }: { items: PageTaskDone[]; decide: ((t: PageTa
 }
 
 /** «Страницы в поиске» (решение 1344): доля карты сайта в индексе Google, запрет новых статей и очередь слабых страниц. */
-export function PageWatchPanel({ onEdit }: { onEdit?: OnEdit } = {}) {
+export function PageWatchPanel({ onEdit, onLinks }: { onEdit?: OnEdit; onLinks?: (urls: string[]) => void } = {}) {
   const api = useApi();
   const q = useAsync(() => api.getPageWatch(), [api]);
   return (
@@ -131,12 +131,12 @@ export function PageWatchPanel({ onEdit }: { onEdit?: OnEdit } = {}) {
       <h2 className="an-h">Страницы в поиске</h2>
       {q.status === "loading" ? <LoadingBlock rows={3} label="Загружаем состояние страниц" />
         : q.status === "error" ? <ErrorState title="Не удалось загрузить состояние страниц" hint={errorText(q.error)} onRetry={q.retry} />
-        : <Body first={q.data} onEdit={onEdit} />}
+        : <Body first={q.data} onEdit={onEdit} onLinks={onLinks} />}
     </section>
   );
 }
 
-function Body({ first, onEdit }: { first: PageWatch; onEdit?: OnEdit }) {
+function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; onLinks?: (urls: string[]) => void }) {
   const api = useApi();
   const session = useSessionOptional();
   const me = session?.state.status === "ready" ? session.state.me : null;
@@ -182,7 +182,7 @@ function Body({ first, onEdit }: { first: PageWatch; onEdit?: OnEdit }) {
   const checked = w.checked ?? 0;
   const all = w.total !== null && checked >= w.total;
   const groups = w.groups.filter((g) => g.count > 0);
-  const trialBlock = (t: PageTrial) => <PageTrialBlock trial={t} busy={busy} onLink={onEdit ? (url) => onEdit(url, "link") : null} onSet={owner ? (on) => run(() => api.setPageTrial(on)) : null} />;
+  const trialBlock = (t: PageTrial) => <PageTrialBlock trial={t} busy={busy} onLink={onEdit ? (url) => onEdit(url, "link") : null} onLinks={onLinks} onSet={owner ? (on) => run(() => api.setPageTrial(on)) : null} />;
   return (
     <>
       {w.not_ready && <p className="small" role="status" data-role="not-ready">Проверка стоит, числа ниже прежние. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>}

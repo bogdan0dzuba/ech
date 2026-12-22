@@ -486,41 +486,33 @@ class StaticAssetTest(unittest.TestCase):
 
 
 class TextPageTest(unittest.TestCase):
-    """Быстрый путь (REVIEW-TIERS §1в): PR только из текстовых страниц сайта зеленый без вердиктов."""
+    """REVIEW-TIERS §1в (решение 1340): PR из текстовых страниц сайта получает легкий уровень, одну приемку."""
 
     PATCH = "@@ -1 +1 @@\n-Было.\n+Стало."
 
     def page(self, name="site/pages/oferta.md", status="modified", **kw):
         return {"filename": name, "status": status, "patch": self.PATCH, **kw}
 
-    def gate(self, fl, body="Уровень приемки: быстрый", comments=(), api=None):
+    def gate(self, fl, body="Уровень приемки: легкий", comments=(), api=None):
         api = api or contents_api(*[f["filename"] for f in fl])
         return g.Gate(api, pr_data(body), fl, [{"sha": HEAD, "commit": {"message": "x"}}], list(comments))
 
-    def test_text_pages_need_no_verdict(self):
-        for fl in ([self.page()], [self.page("site/pages/a-1.md", "added"), self.page()]):
-            r = self.gate(fl).evaluate()
-            self.assertEqual((r.state, r.title.startswith("приемка не нужна")), ("success", True), r)
+    def test_one_verdict_is_enough_and_needed(self):
+        for fl in ([self.page()], [self.page("site/pages/a-1.md", "added"), self.page()], [self.page(), self.page("docs/decisions/1.md")]):
+            self.assertEqual(self.gate(fl).level()[0], "легкий")
+            self.assertEqual(self.gate(fl).evaluate().state, "pending")
+            self.assertEqual(self.gate(fl, comments=[verdict_comment(1, "документы")]).evaluate().state, "success")
 
-    def test_author_must_declare_and_may_raise(self):
-        for body in ("", "Уровень приемки: полный", "Уровень приемки: быстрый или легкий"):
-            self.assertEqual(self.gate([self.page()], body).evaluate().state, "pending", body)
-        self.assertEqual(self.gate([self.page()], "Уровень приемки: легкий").level()[0], "легкий")
+    def test_author_must_declare_and_reviewer_may_raise(self):
+        one = [verdict_comment(1, "документы")]
+        for body in ("", "Уровень приемки: полный"):
+            self.assertEqual(self.gate([self.page()], body, one).evaluate().state, "pending", body)
+        self.assertEqual(self.gate([self.page()], comments=[verdict_comment(1, "документы", level="полный")]).evaluate().state, "pending")
+        self.assertEqual(self.gate([self.page()], comments=[verdict_comment(1, "документы", "CHANGES REQUESTED")]).evaluate().state, "failure")
 
-    def test_refusal_still_blocks(self):
-        c = [verdict_comment(1, "документы", "CHANGES REQUESTED")]
-        self.assertEqual(self.gate([self.page()], comments=c).evaluate().state, "failure")
-        # приемщик поднял уровень: быстрый путь закрыт
-        c = [verdict_comment(1, "документы", level="полный")]
-        self.assertEqual(self.gate([self.page()], comments=c).evaluate().state, "pending")
-
-    def test_any_other_file_closes_fast_path(self):
-        for other, want in (("docs/STATUS.md", "легкий"), ("web/src/screens/Home.tsx", "легкий"), ("site/lib/pages.mjs", "полный"),
-                            ("site/build.mjs", "полный"), ("app/echo_api/main.py", "полный"), ("AGENTS.md", "полный")):
-            fl = [self.page(), self.page(other)]
-            gt = self.gate(fl)
-            self.assertEqual(gt.level()[0], want, other)
-            self.assertEqual(gt.evaluate().state, "pending", other)
+    def test_other_site_or_server_file_is_full(self):
+        for other in ("site/lib/pages.mjs", "site/build.mjs", "app/echo_api/main.py", "AGENTS.md"):
+            self.assertEqual(self.gate([self.page(), self.page(other)]).level()[0], "полный", other)
 
     def test_not_a_text_page(self):
         for f in (self.page("site/pages/a/b.md"), self.page("site/pages/A.md"), self.page("site/pages/a.html"), self.page("site/pages/a.md\n"),
@@ -534,12 +526,12 @@ class TextPageTest(unittest.TestCase):
         fl = [self.page()]
         self.assertEqual(self.gate(fl, api=contents_api("site/pages/oferta.md", kind="symlink")).level()[0], "полный")
         self.assertEqual(self.gate(fl, api=FakeApi()).level()[0], "полный")
-        many = [self.page("site/pages/p%d.md" % i) for i in range(g.MAX_TEXT_PAGES + 1)]
+        many = [self.page("site/pages/p%d.md" % i) for i in range(g.MAX_REGULAR_CHECKS + 1)]
         self.assertEqual(self.gate(many).level()[0], "полный")
-        self.assertEqual(self.gate(many[1:]).level()[0], "быстрый")
+        self.assertEqual(self.gate(many[1:]).level()[0], "легкий")
 
     def test_ci_and_gate_agree_on_paths(self):
-        """Шаблон имени в ci.yml и в воротах один: иначе файл без тестов CI мог бы пройти без приемки или наоборот."""
+        """Шаблон имени в ci.yml и в воротах один: иначе страница без проверки CI могла бы получить легкий уровень."""
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         page = re.search(r"page='([^']+)'", ci).group(1)
         self.assertEqual(page.replace("(-", "(?:-"), g.TEXT_PAGE.pattern)

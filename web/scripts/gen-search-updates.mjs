@@ -21,6 +21,7 @@ export function collect(dir) {
       let r;
       try { r = JSON.parse(readFileSync(join(base, name), "utf8")); } catch { console.warn(`пропущена запись ${platform}/${name}: не разобран JSON`); continue; }
       if (r.editorial_status !== "published" || r.platform !== platform) continue;
+      if (r.status === "announced") continue; // анонс без запуска выдачу не менял (как search_updates.ranking_updates)
       if (!/^\d{4}-\d{2}-\d{2}$/.test(r.event_date)) continue;
       const end = /^\d{4}-\d{2}-\d{2}$/.test(r.end_date ?? "") && r.end_date >= r.event_date ? r.end_date : r.event_date;
       list.push({ id: r.id, platform, title: r.title, from: r.event_date, to: end, importance: r.importance });

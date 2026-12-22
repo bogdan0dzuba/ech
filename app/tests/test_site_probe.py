@@ -446,6 +446,12 @@ class CommentedCodeTests(ProbeCase):
                      'document.addEventListener("DOMContentLoaded", function(){ %s })' % call,
                      'var s = "}"; function f(){ return "{" } %s' % call, 'init("a(b"); %s' % call):
             self.check('<script>%s</script>' % code, ['12345678'])
+        for code in ('addEventListener("load",function boot(){ %s })', 'setTimeout( async function boot(){ %s }, 9)',
+                     '$(function boot(){ %s })', '(function boot(){ %s }).call(this)', 'export default function boot(){ %s }',
+                     'window.a=b=function(){ %s };a()', 'on("x",\n  function boot(){ %s })'):
+            self.check('<script>%s</script>' % code % call, ['12345678'])
+        for code in ('a = 1\nfunction later(){ %s }', 'function other(){} function later(){ %s }', 'a();async function later(){ %s }', 'let later = x => { %s }'):
+            self.check('<script>%s</script>' % code % call, ['12345678'], ['12345678'])
         self.check('<body onload="start()"><script>function start(){ %s }</script>' % call, ['12345678'])
 
     def test_counter_started_by_another_file(self):
@@ -460,6 +466,15 @@ class CommentedCodeTests(ProbeCase):
         for call in ('ym(12345678,"reachGoal","buy")', 'ym(12345678, "hit")'):
             self.check('<script>%s</script>' % call, ['12345678'], ['12345678'])
             self.check('<a onclick=\'%s\'>x</a>' % call, ['12345678'], ['12345678'])
+
+    def test_many_functions_next_to_long_sleeping_code_are_read_fast(self):
+        """Приемка 1395: имя каждой функции искали по всему спящему коду, страница 643 КБ занимала сервер на 87 с."""
+        page = '<div data-x="%s"></div><script>init;%s</script>' % ('b ' * 250_000, ''.join('function a%d(){}' % i for i in range(8000)))
+        nested = '<script>init;%s</script>' % ('function a(){' * 60_000)
+        for text in (page, nested):
+            began = time.process_time()
+            self.check(text, [])
+            self.assertLess(time.process_time() - began, 5)
 
     def test_unclosed_script_does_not_run(self):
         self.check('<script>ym(12345678,"init",{})', ['12345678'], ['12345678'])

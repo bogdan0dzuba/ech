@@ -193,7 +193,7 @@ def step(db: Session, row: PageWatch, at: datetime) -> None:
 
     pages = [dict(p, read=read(p["url"])) for p in trial.pages]
     if any(p["read"] is None for p in pages):
-        # доступ к Google временно пропадал или проход оборвался: молчание сервиса это не ответ о страницах, ждем прохода до них
+        # доступ к Google временно пропадал или проход оборвался: молчание сервиса это не ответ, ждем прохода до страниц
         mine = [states[k] for k in arms(trial) if k in states]
         if at < since + LATE or any(p.tried_at is None or p.tried_at < at - ASKED for p in mine):
             return

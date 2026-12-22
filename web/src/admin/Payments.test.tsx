@@ -193,7 +193,7 @@ describe("Оплаты клиентов (админка)", () => {
     await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2));
   });
 
-  it("аннулировали оплату тарифа: экран просит проверить тариф, без него молчит", async () => {
+  it("аннулировали оплату тарифа: экран просит проверить тариф и не теряет это после следующей", async () => {
     const get = vi.fn().mockResolvedValueOnce(card({ payments: [pay()] })).mockResolvedValue(card({ payments: [pay({ voided_at: "2026-12-11T00:00:00Z", void_reason: "ошибка" }), pay({ id: "p2" })] }));
     const voidPay = vi.fn().mockResolvedValue({ ...pay(), tariff: { code: "check_package", title: null } });
     at("/admin/finance/payments/c1", { getPaymentClient: get, voidClientPayment: voidPay });
@@ -207,11 +207,14 @@ describe("Оплаты клиентов (админка)", () => {
     expect(screen.getByRole("link", { name: "Карточка клиента" }).getAttribute("href")).toBe("/admin/clients/c1");
     voidPay.mockResolvedValue(pay());
     await go();
-    await waitFor(() => expect(screen.queryByText(/Оплата аннулирована/)).toBeNull());
+    await waitFor(() => expect(voidPay).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/Оплата аннулирована, срок/)).toBeTruthy();
   });
 
   it("тариф после оплаты: у карточки без доступа и при расхождении с выпиской названа причина", () => {
     expect(paymentTariffText({ code: "unissued", title: null })?.text).toMatch(/доступ к новому сайту еще не выдан/);
+    expect(paymentTariffText({ code: "move_cancelled", title: null })?.text).not.toMatch(/назначьте/i);
+    expect(paymentTariffText({ code: "stopped", title: null })?.text).toMatch(/приостановлен или закрыт/);
     expect(paymentTariffText({ code: "statement", title: null })?.text).toMatch(/в выписке другая сумма/);
     expect(paymentTariffText({ code: "has_package", title: null })).toBeNull();
   });

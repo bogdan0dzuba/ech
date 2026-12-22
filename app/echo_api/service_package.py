@@ -571,12 +571,13 @@ def _no_auto_plan(db: Session, client: Client) -> str | None:
 
     if client.internal:
         return "internal"
+    if db.scalar(select(ServicePackage.id).where(ServicePackage.client_id == client.id).limit(1)) is not None:
+        return "has_package"  # раньше остановок: клиенту с тарифом нельзя сказать, что тарифа нет
     if client.status in ("suspended", "closed", "deleted"):
         return "stopped"
-    if domain_moves.unissued_ids(db, client.id):
-        return "unissued"
-    if db.scalar(select(ServicePackage.id).where(ServicePackage.client_id == client.id).limit(1)) is not None:
-        return "has_package"
+    move = domain_moves.unissued(db, client.id)
+    if move is not None:
+        return "unissued" if move == "pending" else "move_cancelled"
     if db.scalar(select(AccessGrant.id).where(
             AccessGrant.invited_client_id == client.id, AccessGrant.plan_id.is_not(None),
             AccessGrant.package_applied_at.is_(None)).limit(1)) is not None:
@@ -602,7 +603,8 @@ def assign_by_payment(db: Session, client: Client, actor, *, amount_minor: int, 
         pkg = open_package(db, client.id)
         # пробный, закончившийся, с непокрытым началом или начатый позже этой оплаты (дату исправляли назад, срок
         # пакета остался прежним): об этом надо сказать. Оплата целиком до пакета это ввод истории
-        fits = (pkg is not None and pkg.kind == "paid" and not start < pkg.started_on <= end
+        fits = (pkg is not None and pkg.kind == "paid" and last_day(pkg) >= today()
+                and not start < pkg.started_on <= end
                 and work_access.payment_covers_day(db, pkg, today()))
         return None, "has_package" if fits else "check_package"
     if refusal is not None:

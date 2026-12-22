@@ -139,7 +139,26 @@ def test_invite_and_unissued_card_wait_for_a_person(boss, petr, db, monkeypatch)
     monkeypatch.setattr(domain_moves, "unissued_ids", lambda db_, client_id=None: {client_id: "pending"})
     assert promised(boss, target) is None
     assert add(boss, target, **FULL, allow_overlap=True).json()["tariff"]["code"] == "unissued"
+    monkeypatch.setattr(domain_moves, "unissued_ids", lambda db_, client_id=None: {client_id: "cancelled"})
+    assert add(boss, target, **FULL, allow_overlap=True).json()["tariff"]["code"] == "move_cancelled"
     assert packages(db, target) == []
+
+
+@pytest.mark.parametrize("stop", ["suspended", "closed", "pending", "cancelled"])
+def test_stopped_client_with_a_tariff_is_not_told_there_is_none(boss, petr, db, monkeypatch, stop):  # noqa: F811
+    """Карточка перехода по порядку ADMIN.md: сначала тариф, потом оплата. Приостановленный с тарифом тоже."""
+    from echo_api import domain_moves
+
+    target = cid(petr)
+    db.add(ServicePackage(client_id=target, plan_title="Старт", articles_per_month=30, term_months=3,
+                          started_on=date(2026, 12, 1)))
+    if stop in ("suspended", "closed"):
+        db.get(Client, target).status = stop
+    else:
+        monkeypatch.setattr(domain_moves, "unissued_ids", lambda db_, client_id=None: {client_id: stop})
+    db.commit()
+    assert add(boss, target, **FULL).json()["tariff"]["code"] == "has_package"
+    assert len(packages(db, target)) == 1
 
 
 def test_period_ending_today_still_assigns(boss, petr, db):  # noqa: F811
@@ -177,6 +196,8 @@ def test_old_history_and_payment_from_the_first_day_do_not_warn(boss, petr, db):
     add(boss, target, **FULL)
     old = {"paid_on": "2026-09-01", "period_from": "2026-09-01", "period_to": "2026-11-30"}
     assert add(boss, target, **FULL, **old).json()["tariff"]["code"] == "has_package"
+    touching = {"paid_on": "2026-09-02", "period_from": "2026-09-02", "period_to": "2026-12-01"}
+    assert add(boss, target, **FULL, **touching, allow_overlap=True).json()["tariff"]["code"] == "check_package"
     assert add(boss, target, **FULL, allow_overlap=True).json()["tariff"]["code"] == "has_package"
 
 
@@ -189,7 +210,7 @@ def test_void_says_that_the_package_is_left_unpaid(boss, petr, db):  # noqa: F81
     assert void(boss, twice) is None  # срок закрыт другой оплатой
     assert void(boss, later) is None  # к сроку пакета не относится
     assert void(boss, first) == {"code": "check_package", "title": None}
-    assert void(boss, old)["code"] == "check_package"  # предупреждение не пропадает, пока срок не закрыт
+    assert void(boss, old) is None  # оплаченный срок от этого не сократился
     pkg, = packages(db, target)
     assert pkg.closed_at is None  # пакет сами не снимаем
 
@@ -209,3 +230,25 @@ def test_void_without_paid_package_is_silent(boss, petr, db):  # noqa: F811
     pkg.kind, pkg.price_minor = "free", None
     db.commit()
     assert void(boss, other) is None
+
+
+@pytest.mark.parametrize(("start", "end", "code"), [("2026-09-01", "2026-11-30", "check_package"),
+                                                    ("2026-09-12", "2026-12-11", "has_package")])
+def test_renewal_of_an_ended_open_package_asks_to_check(boss, petr, db, start, end, code):  # noqa: F811
+    """Срок оплачен и вышел, пакет не снят: продление само его не продлевает. Последний день еще действует."""
+    target = cid(petr)
+    db.add(ServicePackage(client_id=target, plan_title="Старт", articles_per_month=30, term_months=3,
+                          started_on=date.fromisoformat(start)))
+    db.commit()
+    add(boss, target, **FULL, paid_on=start, period_from=start, period_to=end)
+    r = add(boss, target, **FULL, paid_on="2026-12-11", period_from="2026-12-12", period_to="2027-03-11")
+    assert r.json()["tariff"]["code"] == code and len(packages(db, target)) == 1
+
+
+def test_void_of_a_duplicate_does_not_alarm_a_monthly_payer(boss, petr, db):  # noqa: F811
+    target = cid(petr)
+    void(boss, add(boss, target, **FULL).json()["id"])
+    month = {"amount_minor": 100000, "period_to": "2026-12-31"}
+    paid = add(boss, target, **month).json()["id"]
+    assert void(boss, add(boss, target, **month, allow_overlap=True).json()["id"]) is None
+    assert void(boss, paid)["code"] == "check_package"

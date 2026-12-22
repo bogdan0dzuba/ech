@@ -80,6 +80,12 @@ def delete_client_links(db: Session, client_id) -> dict:
 
 def covers_service(db: Session, pkg, through, on, *, lock=False) -> bool:
     """Покрыт ли период от начала пакета до through уже поступившими оплатами этого проекта."""
+    until = paid_until(db, pkg, on, lock=lock)
+    return until is not None and until >= through
+
+
+def paid_until(db: Session, pkg, on, *, lock=False):
+    """Последний день непрерывной оплаты с начала пакета, None: не оплачен и первый день."""
     from echo_api.finance.commerce import covered_until
     from echo_api.finance.models import ClientPayment
 
@@ -88,8 +94,7 @@ def covers_service(db: Session, pkg, through, on, *, lock=False) -> bool:
         ClientPayment.paid_on <= on)
     # Аннулирование платежа ждет окончания выдачи приглашения или первого входа.
     periods = db.execute(query.with_for_update(read=True) if lock else query).all()
-    until = covered_until(pkg, periods)
-    return until is not None and until >= through
+    return covered_until(pkg, periods)
 
 
 def paid_on_day(on):

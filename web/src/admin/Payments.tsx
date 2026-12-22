@@ -448,7 +448,7 @@ function Card() {
             </thead>
             <tbody>
               {c.payments.map((p) => (
-                <PaymentRow key={p.id} p={p} candidates={c.candidates} onChanged={reload} onVoided={(t) => setTariff(voidTariffText(t))} onError={setError} />
+                <PaymentRow key={p.id} p={p} candidates={c.candidates} onChanged={reload} onVoided={(t) => { const text = voidTariffText(t); if (text) setTariff(text); }} onError={setError} />
               ))}
             </tbody>
           </table>

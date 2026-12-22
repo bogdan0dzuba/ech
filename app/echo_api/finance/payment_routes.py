@@ -371,12 +371,13 @@ def void_payment(payment_id: str, body: VoidIn, admin: Admin = Depends(require_f
     if payment.voided_at is not None:
         db.rollback()
         raise HTTPException(409, "already_voided")
+    before = work_access.unpaid_from(db, payment.client_id)
     payment.voided_at, payment.voided_by, payment.void_reason = now(), admin.user.id, reason
     access.audit(db, admin.user, "payment.void", payment.id, client_id=str(payment.client_id))
-    unpaid = work_access.term_unpaid(db, payment.client_id)
+    after = work_access.unpaid_from(db, payment.client_id)  # предупреждаем, только если оплаченный срок сократился
     db.commit()
     return {**_payment_view(payment, _transactions(db, [payment]).get(payment.fin_transaction_id)),
-            "tariff": {"code": "check_package", "title": None} if unpaid else None}
+            "tariff": {"code": "check_package", "title": None} if after not in (None, before) else None}
 
 
 @router.post("/payments/{payment_id}/link")

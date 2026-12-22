@@ -14,8 +14,8 @@
 Состояние сервиса (`services`): on (работает), wait (ждем: первых данных, подтверждения, нас), act (нужно действие),
 off (не подключено), unknown (прочитать не удалось: это «нет данных», а не «не подключено»).
 
-Числа только из частей отчета без данных Google, у Google одно состояние (решение 110): ответ одинаков для любой
-роли в проекте."""
+Числа только из частей отчета без данных Google, у Google одно состояние (решение 110). Тариф и последний отчет
+бота участник-клиент видит не всегда, остальное одинаково для любой роли в проекте."""
 
 from datetime import date, datetime, timedelta
 
@@ -30,6 +30,7 @@ from echo_api import (
     projects,
     service_hold,
     service_package,
+    site_connections,
     strategy_service,
     weekly_report,
     work_access,
@@ -69,16 +70,8 @@ def _source(states: list[str]) -> str:
 
 
 def _google(sources: dict) -> str:
-    """Search Console и GA4 необязательны порознь: невыбранный GA4 при работающем Search Console не действие."""
-    states = [s for s in (sources["gsc"]["state"], sources["ga4"]["state"]) if s not in ("off", "todo")]
-    if states:
-        return _source(states)
-    return "act" if "todo" in (sources["gsc"]["state"], sources["ga4"]["state"]) else "off"
-
-
-_PUBLISH = {"connected": "on", "manual": "on", "action_required": "off", "developer_pending": "wait",
-            "team_pending": "wait", "error": "act"}
-_CHANNEL = {"active": "on", "needs_action": "act"}
+    """Одно состояние на оба источника Google, правило пары в `site_connections.google`."""
+    return _source(list(site_connections.google(sources).values()))
 
 
 def _links(db: Session, sites: dict) -> dict:
@@ -295,6 +288,7 @@ def build(db: Session, user: AppUser) -> list[dict]:
     counts = client_progress.article_counts(db, ids)
     sites = {s.client_id: s for s in db.scalars(sa.select(Site).where(Site.client_id.in_(ids)))}
     packages, visits = client_overview.plans(db, ids), _visits(db, sites, ids)
+    reports = site_connections.reports(db, ids)
     briefs = {b.client_id: b for b in db.scalars(sa.select(Brief).where(Brief.client_id.in_(ids)))}
     publisher = pc.publisher_state(db)
     channels = {m: dict(db.execute(sa.select(m.client_id, m.status).where(m.client_id.in_(ids))).all())
@@ -331,14 +325,15 @@ def build(db: Session, user: AppUser) -> list[dict]:
             "services": {
                 "yandex": _source([sources["metrika"]["state"], sources["webmaster"]["state"]]),
                 "google": _google(sources),
-                "site": "off" if cid not in sites else _PUBLISH.get(publish, "unknown"),
-                "telegram": _CHANNEL.get(channels[TgChannel].get(cid), "off"),
-                "vk": _CHANNEL.get(channels[VkChannelAccess].get(cid), "off"),
+                "site": "off" if cid not in sites else site_connections.PUBLISH.get(publish, "unknown"),
+                "telegram": site_connections.CHANNEL.get(channels[TgChannel].get(cid), "off"),
+                "vk": site_connections.CHANNEL.get(channels[VkChannelAccess].get(cid), "off"),
             },
             "articles": {"published": count["pubs"]["published"], "in_review": count["articles"]["in_review"]},
             "package": {k: plan[k] for k in ("title", "kind", "started_on", "ends_on", "days_left")} | {
                 "renew": renew} if plan and (informed or access == "ok") else None,
             "visits": visits.get(cid),
+            "report": reports[cid] if informed else None,
         })
     return out
 

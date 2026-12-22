@@ -207,7 +207,8 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
             _stop_auto_merge(db, client_id, site, now, "article_changed")
             return ImportResult("refused", art.id, "article_%s" % site.status)
         audit(db, client_id, "article_content_changed", role="system", object_id=art.id, now=now,
-              old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None)
+              old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None,
+              ymyl=item.ymyl)
         art.title, art.html, art.content_sha256 = item.title, item.html, item.content_sha256
         art.body_md = item.body_md
         _put_media(db, client_id, art.id, item.media, now)

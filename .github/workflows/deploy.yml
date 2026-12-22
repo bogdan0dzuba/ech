@@ -148,7 +148,7 @@ jobs:
     if: ${{ !inputs.rollback && github.ref == 'refs/heads/main' && needs.verify.outputs.go == 'true' }}
     runs-on: ubuntu-latest
     environment: production
-    # сумма пределов шагов 12 минут: предел задания их не обрезает
+    # сумма пределов шагов 13 минут: предел задания их не обрезает
     timeout-minutes: 15
     permissions:
       contents: read
@@ -165,6 +165,17 @@ jobs:
           sparse-checkout: |
             scripts/site-live
             scripts/content-repo
+          sparse-checkout-cone-mode: false
+      - name: Текстовые страницы сайта (site/pages) из вершины main
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/checkout@v4
+        with:
+          # именно вершина main, а не коммит запуска: повтор старого запуска не вернет прежний текст
+          ref: main
+          path: pages-src
+          persist-credentials: false
+          sparse-checkout: site/pages
           sparse-checkout-cone-mode: false
       - name: Стоп-кран блога (открытая Issue с меткой blog-freeze)
         continue-on-error: true
@@ -188,6 +199,8 @@ jobs:
         if: ${{ steps.ssh.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 5
+        env:
+          PAGES_SRC: pages-src/site/pages
         run: bash scripts/site-live/fetch.sh "$RUNNER_TEMP/blog"
       - name: Дерево статей заданию сборки (артефакт на 1 сутки)
         id: upload
@@ -598,6 +611,33 @@ jobs:
         if: ${{ success() && env.GO != '1' }}
         run: |
           echo "### $SHA не выкатывался (причина в повторной проверке выше). На сервере $PREV." >> "$GITHUB_STEP_SUMMARY"
+
+  # Правка текстовой страницы, вышедшая, пока шел этот выкат, осталась в сборке прежнего кода: сразу запускаем синхронизацию
+  # (расписание GitHub срабатывает раз в несколько часов). То же после отката, ручного и автоматического: сборка прежнего
+  # кода хранит тексты своего времени. !cancelled(): сбой blog-fetch при успешном выкате сверку не пропускает.
+  # Секретов и окружения нет, право только на запуск workflow.
+  pages-catchup:
+    name: Текстовые страницы после выката
+    needs: [deploy, rollback]
+    if: ${{ !cancelled() && (needs.deploy.outputs.switched == 'true' || needs.deploy.result == 'failure' || needs.rollback.result == 'success' || needs.rollback.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/site-live
+            site/pages
+          sparse-checkout-cone-mode: false
+      - name: Сверка с main и запуск синхронизации, если тексты разошлись
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/site-live/pages-catchup.sh site/pages
 
   rollback:
     name: Ручной откат

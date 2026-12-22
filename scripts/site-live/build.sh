@@ -3,8 +3,10 @@
 # Использование: build.sh SITE IN CODE OUT
 #   SITE  каталог site/ выкатываемого кода (npm ci уже выполнен): разбор статей и сборка только его кодом
 #   IN    вывод fetch.sh (tree/blog/*.md, deployed/blog/*.md, meta)
+#         и pages/*.md: текстовые страницы из вершины main (нет каталога: берутся из SITE)
 #   CODE  sha кода, под который идет сборка (40 hex)
-#   OUT   сюда: site/ (готовые страницы с site-version.txt и blog.list), blog.tar (исходник статей), name, expect;
+#   OUT   сюда: site/ (готовые страницы с site-version.txt и blog.list), blog.tar (исходник статей), name, expect,
+#         expect-pages (отпечаток текстовых страниц, который был на сайте при чтении; unknown: свежих страниц не было);
 #         fallback (одна строка причины), если собран выложенный перечень вместо вершины
 # Дерево сверяется с перечнем, решенным сервером (sha1 «blob путь»), каждый файл разбирается site/lib/blog.mjs того же кода.
 # Вершина не прошла (разбор, сборка, дерево не то): собирается выложенный перечень под тот же код (страницы не пропадают,
@@ -25,6 +27,24 @@ fallback=$(meta fallback); last=$(meta last)
 [[ -z "$commit" || "$commit" =~ ^[0-9a-f]{40}$ ]] && [[ "$decisions" =~ ^[0-9a-f]{40}$ ]] || fail "meta без коммита или решений"
 [[ "$fallback" =~ ^[0-9a-f]{40}$ && ( -z "$last" || "$last" =~ ^[0-9a-f]{40}$ ) ]] || fail "meta без запасного перечня"
 
+# Текстовые страницы: свежие из main, если код их разбирает. Не разобрал: под новый код или при страницах не под текущий
+# релиз собираются тексты самого кода (иначе сайт остался бы без статей), а страницы на своем месте не трогаются.
+pages=$site/pages
+if [[ -d "$in/pages" ]]; then
+  rc=0; node "$here/check-pages.mjs" "$site" "$in/pages" || rc=$?
+  case "$rc" in
+    0) pages=$in/pages ;;
+    2) echo "::notice::код $code текстовых страниц еще не знает: они выйдут после выката" ;;
+    *) [[ "$code" != "$(meta code)" || "$(meta match)" != yes ]] || fail "текстовые страницы из main не разобраны: страницы на сайте остаются прежними"
+       pagesbad=1; err "текстовые страницы из main не разобраны, собраны тексты кода $code: исправьте файл в site/pages" ;;
+  esac
+fi
+# отпечаток свежих страниц пишется и тогда, когда код их еще не знает: иначе каждый круг собирал бы сайт заново
+if [[ -d "$in/pages" && "${pagesbad:-0}" == 0 ]]; then phash=$(meta pages); else phash=$(bash "$here/pages-hash.sh" "$site/pages"); fi
+[[ "$phash" == none || "$phash" =~ ^[0-9a-f]{40}$ ]] || fail "meta без отпечатка текстовых страниц"
+
+pexpect=unknown; [[ ! -d "$in/pages" ]] || pexpect=$(meta pages_live)
+
 attempt() {  # attempt КАТАЛОГ_ДЕРЕВА ПЕРЕЧЕНЬ КОММИТ: сборка в $out; 0 готово, 1 нет (причина в журнале)
   local tree=$1 want=$2 cm=$3 got
   rm -rf "$out"; mkdir -p "$out" "$tree/blog"
@@ -34,18 +54,18 @@ attempt() {  # attempt КАТАЛОГ_ДЕРЕВА ПЕРЕЧЕНЬ КОММИТ
   # 2. разбор и правила статей кодом выкатываемого сайта
   node "$here/check-blog.mjs" "$site" "$tree/blog" || { err "статьи не прошли проверку формата (список выше)"; return 1; }
   # 3. сборка
-  (cd "$site" && BLOG_DIR="$tree/blog" SITE_OUT="$out/site" node build.mjs) || { err "сборка сайта не прошла"; return 1; }
+  (cd "$site" && BLOG_DIR="$tree/blog" PAGES_DIR="$pages" SITE_OUT="$out/site" node build.mjs) || { err "сборка сайта не прошла"; return 1; }
   test -s "$out/site/index.html" && test -s "$out/site/404.html" || { err "в сборке нет index.html или 404.html"; return 1; }
   rm -f "$out/site/version.txt"   # /version.txt отдает только релиз
   [[ -z "$(find "$out/site" -type l -print -quit)" ]] || { err "в сборке есть симлинки"; return 1; }
   cp "$out/blog.list" "$out/site/blog.list" \
-    && printf 'code=%s\nblog=%s\nblog_commit=%s\ndecisions=%s\n' "$code" "$want" "$cm" "$decisions" > "$out/site/site-version.txt" \
+    && printf 'code=%s\nblog=%s\nblog_commit=%s\ndecisions=%s\npages=%s\n' "$code" "$want" "$cm" "$decisions" "$phash" > "$out/site/site-version.txt" \
     || { err "состав сборки не записан"; return 1; }
   # 4. исходник статей для следующих сборок (сервер хранит его рядом со сборками: репозиторий может стать недоступен)
   mkdir -p "$out/src/blog"
   cp -p "$tree"/blog/*.md "$out/src/blog/" 2>/dev/null || true
   tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu -cf "$out/blog.tar" -C "$out/src" blog \
-    && rm -rf "$out/src" && echo "$code-$want" > "$out/name" && echo "$live" > "$out/expect" \
+    && rm -rf "$out/src" && echo "$code-$want" > "$out/name" && echo "$live" > "$out/expect" && echo "$pexpect" > "$out/expect-pages" \
     || { err "исходник статей не записан"; return 1; }
 }
 

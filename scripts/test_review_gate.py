@@ -485,6 +485,58 @@ class StaticAssetTest(unittest.TestCase):
         self.assertEqual(gt.level()[0], "полный")
 
 
+class TextPageTest(unittest.TestCase):
+    """REVIEW-TIERS §1в (решение 1340): PR из текстовых страниц сайта получает легкий уровень, одну приемку."""
+
+    PATCH = "@@ -1 +1 @@\n-Было.\n+Стало."
+
+    def page(self, name="site/pages/oferta.md", status="modified", **kw):
+        return {"filename": name, "status": status, "patch": self.PATCH, **kw}
+
+    def gate(self, fl, body="Уровень приемки: легкий", comments=(), api=None):
+        api = api or contents_api(*[f["filename"] for f in fl])
+        return g.Gate(api, pr_data(body), fl, [{"sha": HEAD, "commit": {"message": "x"}}], list(comments))
+
+    def test_one_verdict_is_enough_and_needed(self):
+        for fl in ([self.page()], [self.page("site/pages/a-1.md", "added"), self.page()], [self.page(), self.page("docs/decisions/1.md")]):
+            self.assertEqual(self.gate(fl).level()[0], "легкий")
+            self.assertEqual(self.gate(fl).evaluate().state, "pending")
+            self.assertEqual(self.gate(fl, comments=[verdict_comment(1, "документы")]).evaluate().state, "success")
+
+    def test_author_must_declare_and_reviewer_may_raise(self):
+        one = [verdict_comment(1, "документы")]
+        for body in ("", "Уровень приемки: полный"):
+            self.assertEqual(self.gate([self.page()], body, one).evaluate().state, "pending", body)
+        self.assertEqual(self.gate([self.page()], comments=[verdict_comment(1, "документы", level="полный")]).evaluate().state, "pending")
+        self.assertEqual(self.gate([self.page()], comments=[verdict_comment(1, "документы", "CHANGES REQUESTED")]).evaluate().state, "failure")
+
+    def test_other_site_or_server_file_is_full(self):
+        for other in ("site/lib/pages.mjs", "site/build.mjs", "app/echo_api/main.py", "AGENTS.md"):
+            self.assertEqual(self.gate([self.page(), self.page(other)]).level()[0], "полный", other)
+
+    def test_not_a_text_page(self):
+        for f in (self.page("site/pages/a/b.md"), self.page("site/pages/A.md"), self.page("site/pages/a.html"), self.page("site/pages/a.md\n"),
+                  self.page("site/pages/../lib/a.md"), self.page("app/site/pages/a.md"), self.page("site/pages/a.mjs"),
+                  self.page(status="removed"), self.page(status="renamed", previous_filename="site/pages/b.md"),
+                  self.page(previous_filename="ops/x"), self.page(patch=None), self.page(patch="")):
+            self.assertFalse(g.text_page_change(f), f)
+            self.assertEqual(self.gate([f]).level()[0], "полный", f)
+
+    def test_symlink_unreadable_or_too_many_is_full(self):
+        fl = [self.page()]
+        self.assertEqual(self.gate(fl, api=contents_api("site/pages/oferta.md", kind="symlink")).level()[0], "полный")
+        self.assertEqual(self.gate(fl, api=FakeApi()).level()[0], "полный")
+        many = [self.page("site/pages/p%d.md" % i) for i in range(g.MAX_REGULAR_CHECKS + 1)]
+        self.assertEqual(self.gate(many).level()[0], "полный")
+        self.assertEqual(self.gate(many[1:]).level()[0], "легкий")
+
+    def test_ci_and_gate_agree_on_paths(self):
+        """Шаблон имени в ci.yml и в воротах один: иначе страница без проверки CI могла бы получить легкий уровень."""
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        page = re.search(r"page='([^']+)'", ci).group(1)
+        self.assertEqual(page.replace("(-", "(?:-"), g.TEXT_PAGE.pattern)
+
+
 class EvaluateTest(unittest.TestCase):
     def ev(self, comments, **kw):
         return gate(comments, **kw).evaluate()
@@ -903,6 +955,14 @@ class DeltaTest(unittest.TestCase):
             res = self.run_gate(self.comments(), path=path)
             self.assertEqual(res.state, "success", (path, res))
         self.assertTrue(any("дельта с %s" % OLD[:7] in x for x in res.lines))
+
+    def test_text_page_delta(self):
+        """Текстовая страница сайта в дельте (§1в) легкая; рядом с кодом сайта прежние вердикты не переносятся."""
+        page = "site/pages/oferta.md"
+        kw = dict(path=page, api=pr_api({OLD: (FORK, {self.SRC: "v1", page: "p1"}), HEAD: (FORK, {self.SRC: "v1", page: "p2"})},
+                                        {(OLD, HEAD): [self.entry(page)]}, files_at_head=(page,)))
+        self.assertEqual(self.run_gate(self.comments(), **kw).state, "success")
+        self.assertEqual(self.run_gate(self.comments(), path="site/lib/pages.mjs").state, "pending")
 
     def test_without_delta_line_nothing_is_carried(self):
         self.assertEqual(self.run_gate(self.comments(extra="")).state, "pending")

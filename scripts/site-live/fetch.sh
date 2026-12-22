@@ -4,9 +4,11 @@
 # сервера решение по каждому файлу (echo-ctl site-blog-decide: только пути и blob SHA) и собирает дерево blog/*.md, где
 # удержанное заменено версией из выложенного блога. Текст статей здесь не разбирается: это делает задание сборки без секретов.
 # Использование: fetch.sh OUT
+# Текстовые страницы сайта (site/pages) из вершины main кладутся рядом: PAGES_SRC (каталог, пусто: страницы своего кода).
 # Окружение: SSH_OPTS (хост echo в ~/.ssh/config), BLOG_REPO (владелец/имя), BLOG_GIT_SSH (команда ssh с ключом чтения;
 # пусто: ключа нет), BLOG_FREEZE=1 (стоп-кран: только выложенное), BLOG_KEY_DIR (каталог key-write.sh: разбор отказа ключа), тестовые подмены SSH_BIN, BLOG_URL (адрес клона вместо git@github.com:BLOG_REPO.git).
 # В OUT: tree/blog/*.md (дерево сборки), deployed/blog/*.md (выложенный блог, запасное дерево), meta (строки key=value),
+# pages/*.md (текстовые страницы), в meta pages= (их отпечаток) и pages_live= (отпечаток выложенных);
 # в meta удержанное только числами по видам (пути не попадают в публичный журнал и артефакт).
 # Репозиторий не читается (ключа нет, отозван, GitHub недоступен) или история переписана (вершина не потомок последнего
 # прочитанного коммита): дерево строится из выложенного блога, решение сервера то же (mode=deployed), выкат не стоит.
@@ -54,6 +56,16 @@ if [[ "$live" != none ]]; then
   [[ -z "$last" || "$last" =~ ^[0-9a-f]{40}$ ]] || last=""
 else
   : > "$w/deployed.list"
+fi
+
+# 2а. Текстовые страницы: свежие из main и отпечаток тех, что на сайте (docs/REVIEW-TIERS.md, раздел 1в)
+pages="" pages_live=""
+if [[ -n "${PAGES_SRC:-}" && -d "$PAGES_SRC" ]]; then
+  # только обычные файлы .md: ссылка из репозитория не должна попасть в артефакт из задания с ключами
+  mkdir "$out/pages"; find "$PAGES_SRC" -mindepth 1 -maxdepth 1 -type f -name '*.md' -exec cp -t "$out/pages" -- {} +
+  pages=$(bash "$here/pages-hash.sh" "$out/pages")
+  pages_live=$(remote "cat /opt/echo/site-live/site-version.txt 2>/dev/null || true" | sed -n 's/^pages=//p' | head -n1) || pages_live=""
+  [[ "$pages_live" == none || "$pages_live" =~ ^[0-9a-f]{40}$ ]] || pages_live=""
 fi
 
 # 3. Вершина echo-ai-blog
@@ -109,7 +121,7 @@ PY
 # собираются из него под тот же код, а не пропадают)
 fallback=$(sha1sum < "$w/deployed.list" | cut -c1-40)
 { echo "live=$live"; echo "code=$code"; echo "match=$match"; echo "commit=$commit"; echo "mode=$mode"; echo "manifest=$manifest"
-  echo "fallback=$fallback"; echo "last=$last"; } >> "$out/meta"
+  echo "fallback=$fallback"; echo "last=$last"; echo "pages=$pages"; echo "pages_live=$pages_live"; } >> "$out/meta"
 rm -rf "$w"
 held=$(sed -n 's/^held=//p' "$out/meta")
 capped=$(sed -n 's/^capped=//p' "$out/meta")

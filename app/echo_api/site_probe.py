@@ -462,9 +462,23 @@ class _Meta(html.parser.HTMLParser):
         self.links = []  # (rel, href)
         self.assets = []  # адреса скриптов и стилей: <script src>, <link href> (признаки генератора сайта, решение 849)
         self.gatsby_root = False  # корневой блок id="___gatsby"
+        self.tilda = False  # атрибуты data-tilda-* у настоящих тегов
+        self.allrecords = False  # блок Тильды id="allrecords"
+        self.code = []  # теги и скрипты без текста страницы: статья о движке не делает сайт сайтом на этом движке
+        self.running = []  # из них скрипты, которые браузер выполняет
+        self._script = None  # внутри script: выполняется ли он
+        self._templates = 0  # внутри <template> содержимое странице не принадлежит
 
     def handle_starttag(self, tag, attrs):
+        if tag == 'template':
+            self._templates += 1
+        if self._templates:
+            return
         data = {k.lower(): (v or '') for k, v in attrs}
+        self.code.append(self.get_starttag_text() or '')
+        self._script = _runs(data) if tag == 'script' else None
+        self.tilda = self.tilda or 'data-tilda-project-id' in data or 'data-tilda-page-id' in data
+        self.allrecords = self.allrecords or data.get('id', '').lower() == 'allrecords'
         if tag == 'meta' and 'name' in data:
             self.metas.append((data['name'].lower(), data.get('content', '')))
         elif tag == 'link' and 'rel' in data:
@@ -475,6 +489,18 @@ class _Meta(html.parser.HTMLParser):
             self.assets.append(data['href'].strip())
         if data.get('id') == '___gatsby':
             self.gatsby_root = True
+
+    def handle_endtag(self, tag):
+        if tag == 'template' and self._templates:
+            self._templates -= 1
+        elif tag == 'script':
+            self._script = None
+
+    def handle_data(self, data):
+        if self._script is not None and not self._templates:
+            self.code.append(data)
+            if self._script:
+                self.running.append(data)
 
 
 def parse_meta(text):
@@ -508,7 +534,7 @@ def _own_asset(value, prefix, origin):
 def detect_engine(text, headers, meta, wp_json=None, origin=None):
     """Движок по признакам. Возвращает {'value', 'evidence'}. Неясно или конфликт признаков = unknown.
     origin: адрес сайта, чтобы отличить свои ресурсы /_astro/ от чужих."""
-    low = text.lower()
+    low = '\n'.join(meta.code).lower()
     header_map = {}
     for key, value in headers:
         header_map.setdefault(key, []).append(value)
@@ -534,11 +560,11 @@ def detect_engine(text, headers, meta, wp_json=None, origin=None):
     if '/wp-includes/' in low:
         weak['wordpress'].append('/wp-includes/ в коде')
 
-    if 'data-tilda-project-id' in low or 'data-tilda-page-id' in low:
+    if meta.tilda:
         strong['tilda'].append('атрибуты data-tilda-* в коде')
-    if 'tildamode' in low:
+    if any('tildamode' in code.lower() for code in meta.running):
         strong['tilda'].append('переменная tildamode в коде')
-    if re.search(r'id\s*=\s*["\']allrecords["\']', low):
+    if meta.allrecords:
         strong['tilda'].append('блок id="allrecords"')
     if 'tildacdn.' in low:
         weak['tilda'].append('ресурсы tildacdn')
@@ -1034,7 +1060,7 @@ def find_verification(meta, truncated=False):
     """Есть ли на главной метатеги подтверждения прав Google и Яндекса. Только факт наличия: код подтверждения
     не сохраняем (он публичный, но нам не нужен). Метатег не доказывает, что права подтверждены у этого аккаунта.
     Страница прочитана не полностью: None (нет данных), отсутствие тега не утверждаем."""
-    names = {name for name, _ in meta.metas}
+    names = {name for name, content in meta.metas if content.strip()}  # пустой тег ничего не подтверждает
     found = {'google': 'google-site-verification' in names, 'yandex': 'yandex-verification' in names}
     if truncated:
         # ненайденный тег на обрезанной странице: нет данных (None), а не «нет»

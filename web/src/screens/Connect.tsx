@@ -395,7 +395,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const [saveError, setSaveError] = useState<string | null>(null);
   const [probe, setProbe] = useStoredProbe(me.site);
   const [probeBusy, setProbeBusy] = useState(false);
-  const [probeNote, setProbeNote] = useState<{ host: string; text: string } | null>(null);
+  const [probeNote, setProbeNote] = useState<{ host: string; text: string; limited: boolean } | null>(null);
   const [manualEngine, setManualEngine] = useState(false);
   // Для какого сайта сделан выбор движка: при смене адреса выбор прежнего сайта не переносится (приемка «сломай» PR 911, п. 2)
   const [engineHost, setEngineHost] = useState<string | null>(me.site ? hostOf(me.site.url) : null);
@@ -459,7 +459,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
     }
   }
 
-  async function runProbe(address: string) {
+  /** again: старый ответ при ограничении частоты не выдаем за новую проверку. */
+  async function runProbe(address: string, again = false) {
     const host = hostOf(address);
     setProbeBusy(true);
     setProbeNote(null);
@@ -468,11 +469,12 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
       setProbe(await api.probeSite(address));
     } catch (e) {
       let last: SiteProbe | null = null;
-      if (e instanceof ApiRequestError && e.code === "rate_limited") last = await api.getProbe().catch(() => null);
+      if (!again && e instanceof ApiRequestError && e.code === "rate_limited") last = await api.getProbe().catch(() => null);
       if (probeIsFor(last, address)) setProbe(last);
       else
         setProbeNote({
           host,
+          limited: e instanceof ApiRequestError && e.code === "rate_limited",
           text:
             e instanceof ApiRequestError && e.code === "rate_limited"
               ? "Проверку сайта можно запускать раз в полминуты. Выберите движок сами или повторите через минуту."
@@ -481,6 +483,12 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
     } finally {
       setProbeBusy(false);
     }
+  }
+
+  /** Код поставили или счетчик создали: перечитать и главную страницу, и список счетчиков аккаунта. */
+  async function recheckMetrika(address: string) {
+    await runProbe(address, true);
+    retry();
   }
 
   function submitSite(e: React.FormEvent) {
@@ -660,7 +668,15 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             {disc.status === "ready" && (
               <>
                 {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
-                <MetrikaVerdictBanner verdict={mv} probe={siteProbe} />
+                <MetrikaVerdictBanner verdict={mv} probe={siteProbe} site={siteHost} />
+                {mv.kind !== "match" && (
+                  <div className="row">
+                    <button className="btn sm" type="button" disabled={busy || probeBusy} onClick={() => void recheckMetrika(me.site!.url)}>
+                      {probeBusy ? "Проверяем…" : "Проверить еще раз"}
+                    </button>
+                    {probeNote?.host === siteHost && <span className="small" role="status">{probeNote.limited ? "Сайт можно проверять раз в полминуты. Подождите и нажмите еще раз." : "Проверка сайта сейчас недоступна. Попробуйте позже."}</span>}
+                  </div>
+                )}
                 <ResourceBlock
                   result={disc.data.metrika}
                   title="Счетчики на вашем аккаунте"
@@ -911,9 +927,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
 const ago = (p: SiteProbe | null) => (p?.checked_at ? ` Проверено ${fmtDate(p.checked_at)}.` : "");
 
 /** Результат пробы сайта рядом со списком счетчиков аккаунта: четыре случая из Issue #110, нет данных не равно «нет счетчика». */
-function MetrikaVerdictBanner({ verdict, probe }: { verdict: MetrikaVerdict; probe: SiteProbe | null }) {
+function MetrikaVerdictBanner({ verdict, probe, site }: { verdict: MetrikaVerdict; probe: SiteProbe | null; site: string }) {
   const guide = metrikaGuide(verdict);
-  const link = (text: string) => guide && <Link className="btn sm" to={guideUrl(guide.id, { counter: guide.counter })}>{text}</Link>;
+  const link = (text: string) => guide && <Link className="btn sm" to={guideUrl(guide.id, { counter: guide.counter, site })}>{text}</Link>;
   switch (verdict.kind) {
     case "match":
       return (

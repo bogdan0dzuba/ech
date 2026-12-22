@@ -850,14 +850,19 @@ class Pass:
             return
         with self.factory() as db:
             row = blog.get(db, self.client_id)
-            if row is None or not row.enabled or row.verified_at is None or row.metrika_id is not None:
+            if row is None or not row.enabled or row.verified_at is None or row.metrika_id == self.counter:
                 return
+            old = row.metrika_id
+        # другой номер меняем, только если поставили его сами: номер, который вписал человек, остается
+        ours = self.last_op("install_blog")
+        if old is not None and (ours is None or ours.status != "done" or ours.after.get("metrika_id") != str(old)):
+            return
         self.guard("install_blog")
-        op_id = self.open_op("install_blog", {"metrika_id": ""}, {"metrika_id": str(self.counter)})
+        op_id = self.open_op("install_blog", {"metrika_id": str(old or "")}, {"metrika_id": str(self.counter)})
         if op_id is None:
             return
         with self.factory() as db:
-            done = _set_blog(db, self.client_id, None, self.counter)
+            done = _set_blog(db, self.client_id, old, self.counter)
         self.finish_op(op_id, "done" if done else "failed", error=None if done else "changed_since")
 
     def _hidden(self, missing: dict) -> None:
@@ -1522,7 +1527,8 @@ def _undo_blog(factory, deps, op) -> tuple[str | None, dict]:
         row = blog.get(db, op.client_id)
         if row is None or row.metrika_id is None:
             return None, {}  # блога или счетчика в нем уже нет
-        return (None if _set_blog(db, op.client_id, int(op.after["metrika_id"]), None) else "changed_since"), {}
+        old = int(op.before["metrika_id"]) if op.before.get("metrika_id") else None
+        return (None if _set_blog(db, op.client_id, int(op.after["metrika_id"]), old) else "changed_since"), {}
 
 
 def _undo_wordpress(factory, deps, op) -> tuple[str | None, dict]:

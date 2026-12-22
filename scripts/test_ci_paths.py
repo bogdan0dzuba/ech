@@ -237,7 +237,9 @@ class BackendGateTests(unittest.TestCase):
         self.assertEqual(jobs["backend-types"]["needs"], "changes")
         self.assertEqual(step["env"]["TYPES"], "${{ needs.backend-types.result }}")
         runs = [st.get("run", "") for st in jobs["backend-types"]["steps"]]
-        self.assertIn("python -I scripts/mypy_baseline.py", runs)
+        # ровно одна команда линии и без флагов: `--reset` перед проверкой дал бы вечную зелень
+        self.assertEqual([r for r in runs if "mypy" in r.replace("requirements-types", "")], ["python -I scripts/mypy_baseline.py"])
+        self.assertFalse([st for st in jobs["backend-types"]["steps"] if "if" in st])
         for job in (jobs["backend-types"], gate):
             self.assertFalse(job.get("continue-on-error") or any(st.get("continue-on-error") for st in job["steps"]))
         for changes, code, parts, check, types, ok, run in (

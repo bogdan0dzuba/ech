@@ -5,6 +5,8 @@
 import collections
 import contextlib
 import io
+import re
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -96,6 +98,9 @@ class BaselineTest(unittest.TestCase):
             (2, "echo_api/a.py:1: error: invalid syntax  [syntax]\nFound 1 error in 1 file (errors prevented further checking)\n"),
             (1, "/usr/bin/python: No module named mypy\n"),
             (-9, ""),
+            (2, "Success: no issues found in 2 source files\n"),
+            (-9, "Success: no issues found in 2 source files\n"),
+            (2, OLD + "\nFound 1 error in 1 file (checked 2 source files)\n"),
             (0, ""),
             (1, OLD + "\n"),
             (1, OLD + "\n" + OTHER + "\n" + tail),
@@ -113,7 +118,37 @@ class BaselineTest(unittest.TestCase):
         self.assertEqual(self.run_main(out(OLD), "--upadte")[0], 2)
 
 
+class CommandTest(unittest.TestCase):
+    def test_mypy_is_called_without_relaxing_flags(self):
+        done = mock.Mock(returncode=1, stdout="out\n", stderr="err\n")
+        env = {"MYPYPATH": "x", "MYPY_FORCE_COLOR": "1", "FORCE_COLOR": "1", "KEEP": "y"}
+        with mock.patch.dict(b.os.environ, env), mock.patch.object(b.subprocess, "run", return_value=done) as run:
+            self.assertEqual(b.run_mypy(), (1, "out\nerr\n"))
+        args, kwargs = run.call_args
+        self.assertEqual(args[0], [sys.executable, "-m", "mypy", "--config-file", "pyproject.toml", "--no-pretty",
+                                   "--no-color-output", "--show-error-codes", "--hide-column-numbers",
+                                   "--hide-error-context", "--error-summary"])
+        self.assertEqual(kwargs["cwd"], ROOT / "app")
+        self.assertEqual(kwargs["env"]["KEEP"], "y")
+        self.assertFalse({"MYPYPATH", "MYPY_FORCE_COLOR", "FORCE_COLOR"} & set(kwargs["env"]))
+
+
 class RepositoryTest(unittest.TestCase):
+    def test_no_file_turns_the_check_off(self):
+        """Директива в файле гасит весь модуль мимо линии: `# mypy: ...`, отдельная строка `# type: ignore`,
+        no_type_check и файл .pyi рядом с модулем. Точечный `# type: ignore` в конце строки кода виден в diff."""
+        off = re.compile(r"^\s*#\s*(mypy\s*:|type\s*:\s*ignore)|\bno_type_check\b")
+        for line in ("# mypy: ignore-errors", '# mypy: disable-error-code="misc"', "  # type: ignore", "@typing.no_type_check"):
+            self.assertRegex(line, off)
+        self.assertNotRegex("x = f()  # type: ignore[arg-type]", off)
+        base = ROOT / "app" / "echo_api"
+        files = sorted(base.rglob("*.py"))
+        self.assertGreater(len(files), 200)
+        found = ["%s:%d" % (p.relative_to(ROOT), n) for p in files
+                 for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1) if off.search(line)]
+        self.assertEqual(found, [])
+        self.assertEqual(list(base.rglob("*.pyi")), [])
+
     def test_mypy_config_is_not_relaxed(self):
         """Любое послабление (exclude, ignore_errors, overrides, disable_error_code) прячет новые ошибки от линии."""
         conf = tomllib.loads((ROOT / "app" / "pyproject.toml").read_text(encoding="utf-8"))

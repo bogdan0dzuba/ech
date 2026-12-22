@@ -34,7 +34,7 @@
         {"id": "B2.7", "title": "Аудит: каркас замера видимости в нейросетях (платный режим выключен)", "gate": "full", "size": 0.5, "kind": "app", "issues": [], "prs": [287], "cap": {"level": "accepted", "reason": "платный режим выключен, в отчет аудита не подключен"}},
         {"id": "B2.8", "title": "Аудит: платный замер видимости в нейросетях включен", "gate": "full", "size": 1.5, "kind": "app", "issues": [201], "prs": [], "depends": ["B2.7"], "blocked": "владелец: решение о расходах (docs/AUDIT-AI.md)"},
         {"id": "B2.9", "title": "Справочник обновлений поиска /obnovleniya/", "gate": "full", "size": 2, "kind": "app", "issues": [238], "prs": [239]},
-        {"id": "B2.10", "title": "Справочник: Telegram, нейросети, соцсети и карты (данные ChatGPT)", "gate": "full", "size": 1, "kind": "app", "issues": [], "prs": [260, 261, 268]}
+        {"id": "B2.10", "title": "Справочник: Telegram, нейросети, соцсети и карты (данные ChatGPT)", "gate": "full", "size": 1, "kind": "app", "issues": [], "prs": [1293]}
       ]
     },
     {

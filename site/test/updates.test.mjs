@@ -107,6 +107,15 @@ test('новая площадка добавляется только данны
   assert.doesNotMatch(hub, /Нейросети и ИИ-ассистенты/, 'пустая группа не показывается');
 });
 
+test('дата проверки на странице площадки берется из checked_at, а не из дня публикации', () => {
+  const dir = copyFixtures();
+  const r = rec(dir, 'google', 'google-2026-11-core');
+  put(dir, { ...r, published_at: TODAY });
+  const checked = loadUpdates(dir, { today: TODAY }).records.filter((x) => x.platform === 'google').map((x) => x.checked_at).sort().pop();
+  assert.ok(checked < TODAY);
+  assert.ok(read(build(dir), 'obnovleniya/google/index.html').includes(`данные проверены <time datetime="${checked}"`));
+});
+
 test('площадка без опубликованных записей не получает пустую страницу', () => {
   const dir = copyFixtures();
   rmSync(join(dir, 'records', 'yandex'), { recursive: true });
@@ -237,5 +246,6 @@ test('Алиса в заголовке и описании, без совпад�
   assert.equal(alice({ ...r, title: 'Ответы Алисы' }), true);
   assert.equal(alice({ ...r, category: 'analytics', summary: 'Отчет «Алиса AI»' }), true);
   assert.equal(alice({ ...r, platform: 'google', title: 'Алиса' }), false);
+  assert.equal(alice({ ...r, platform: 'yandex-maps', title: 'Алиса' }), true);
   assert.equal(alice({ ...r, category: 'core', title: 'Алиса' }), false);
 });

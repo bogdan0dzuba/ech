@@ -158,8 +158,24 @@ class CompareTest(unittest.TestCase):
 
     def test_timeout_is_not_green(self):
         base = self.base(a=["ERR " + OLD])
-        with mock.patch.object(b, "run_mypy", side_effect=subprocess.TimeoutExpired("mypy", 600)):
-            self.assertEqual(self.check(base)[0], 2)
+        self.put("a.py", "ERR " + OTHER)
+        for on in ("head", "base"):
+            def slow(app, cache, on=on):
+                if (app == self.repo / "app") == (on == "head"):
+                    raise subprocess.TimeoutExpired("mypy", 600)
+                return fake_mypy(app, cache)
+            with mock.patch.object(b, "run_mypy", slow):
+                self.assertEqual(self.check(base)[0], 2, on)
+
+    def test_killed_or_unclear_mypy_on_base_is_not_green(self):
+        """Послабление только для кода 2 (mypy не смог разобрать main): убитый процесс или другой вывод это отказ."""
+        base = self.base(a=["ERR " + OLD])
+        self.put("a.py", "ERR " + OTHER)
+        for result in ((-9, ""), (1, "Traceback\n"), (0, "")):
+            def broken(app, cache, result=result):
+                return fake_mypy(app, cache) if app == self.repo / "app" else result
+            with mock.patch.object(b, "run_mypy", broken):
+                self.assertEqual(self.check(base)[0], 2, result)
 
     def test_exit_code_reaches_the_shell(self):
         """Без sys.exit задание CI зеленело бы, напечатав ошибки."""
@@ -219,7 +235,7 @@ class CommandTest(unittest.TestCase):
 
 class RepositoryTest(unittest.TestCase):
     def test_no_file_turns_the_check_off(self):
-        """Директива в файле гасит весь модуль мимо линии: `# mypy: ...`, отдельная строка `# type: ignore`,
+        """Директива в файле гасит весь модуль мимо сравнения с базой: `# mypy: ...`, отдельная строка `# type: ignore`,
         no_type_check и файл .pyi рядом с модулем. Точечный `# type: ignore` в конце строки кода виден в diff."""
         off = re.compile(r"^\s*#\s*(mypy\s*:|type\s*:\s*ignore)|\bno_type_check\b")
         for line in ("# mypy: ignore-errors", '# mypy: disable-error-code="misc"', "  # type: ignore", "@typing.no_type_check"):
@@ -234,7 +250,7 @@ class RepositoryTest(unittest.TestCase):
         self.assertEqual(list(base.rglob("*.pyi")), [])
 
     def test_mypy_config_is_not_relaxed(self):
-        """Любое послабление (exclude, ignore_errors, overrides, disable_error_code) прячет новые ошибки от линии."""
+        """Любое послабление (exclude, ignore_errors, overrides, disable_error_code) прячет новые ошибки от сравнения с базой."""
         conf = tomllib.loads((ROOT / "app" / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertEqual(conf["tool"]["mypy"], {"python_version": "3.14", "platform": "linux", "files": ["echo_api"]})
         for name in ("mypy.ini", ".mypy.ini", "setup.cfg"):

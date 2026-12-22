@@ -233,6 +233,8 @@ class BackendGateTests(unittest.TestCase):
         step = next(s for s in gate["steps"] if s.get("id") == "parts")
         self.assertEqual(step["env"]["CHECK"], "${{ needs.backend-check.result }}")
         self.assertIn("backend-types", gate["needs"])
+        # защита от послаблений mypy держится на этом наборе тестов
+        self.assertIn("test_mypy_baseline", " ".join(st.get("run", "") for st in jobs["backend-check"]["steps"]))
         types = jobs["backend-types"]
         # только PR: на main тип не должен красить backend и держать выкат
         self.assertEqual(types["if"], jobs["backend-part"]["if"].replace(

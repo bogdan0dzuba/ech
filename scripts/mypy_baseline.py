@@ -85,8 +85,8 @@ def renames(base: str) -> dict[str, str]:
 
 
 def base_errors(base: str, tmp: Path) -> collections.Counter:
-    """Ошибки базы под путями рабочего дерева. Broken только от mypy по базе: git здесь тоже мог бы отказать, но его
-    отказ это не «база сломана», а несделанная проверка, поэтому он идет как OSError."""
+    """Ошибки базы под путями рабочего дерева. Broken означает только «mypy не смог разобрать базу» (код 2). Отказ git,
+    убитый процесс или непонятный вывод это несделанная проверка, они идут как OSError."""
     try:
         archive = git("archive", "--format=tar", base, "app")
         moved = renames(base)
@@ -94,7 +94,13 @@ def base_errors(base: str, tmp: Path) -> collections.Counter:
         raise OSError(str(e)) from e
     with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
         tar.extractall(tmp, filter="data")
-    errors = parse(*run_mypy(tmp / "app", tmp / "base-cache"))
+    code, output = run_mypy(tmp / "app", tmp / "base-cache")
+    try:
+        errors = parse(code, output)
+    except Broken as e:
+        if code == 2:
+            raise
+        raise OSError(str(e)) from e
     return collections.Counter((moved.get(path, path), message) for (path, message), _ in errors)
 
 

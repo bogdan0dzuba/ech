@@ -4,9 +4,10 @@ import { useSessionOptional } from "../auth/session";
 import { clearSectionDraft, draftOwner, loadSectionDraft, saveSectionDraft, type FieldDraft, type SectionDraft } from "../briefDrafts";
 import type { Brief as BriefDto, BriefData, BriefField } from "../api/types";
 import { errorText } from "../errors";
-import { BRIEF_SECTIONS, CHANNEL_LABELS, briefErrorText, briefFilled, joinChannels, overLimitText, parseChannels, piiFindings, textLength, type FieldDef, type SectionDef } from "../brief-fields";
+import { BRIEF_SECTIONS, CHANNEL_LABELS, briefErrorText, joinChannels, overLimitText, parseChannels, piiFindings, textLength, type FieldDef, type SectionDef } from "../brief-fields";
 import { BRIEF_CHANNELS } from "../api/types";
 import BriefPublicCard from "./BriefPublicCard";
+import { Group, Row } from "./SettingRows";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 
 function WhereTag({ where }: { where: FieldDef["where"] }) {
@@ -33,7 +34,7 @@ function restore(def: SectionDef, saved: BriefData, stored: SectionDraft | null)
 }
 
 /** Раздел анкеты с кнопкой «Сохранить раздел». Экспорт: каналы и контакт при включенном «О компании» живут на других экранах (BriefPart.tsx). */
-export function Section({ def, saved, owner, onSaved, onDirty, readOnly = false }: { def: SectionDef; saved: BriefData; owner: string | null; onSaved: (b: BriefDto) => void; onDirty?: (id: string, dirty: boolean) => void; readOnly?: boolean }) {
+export function Section({ def, saved, owner, onSaved, onDirty, row = false, readOnly = false }: { row?: boolean; readOnly?: boolean; def: SectionDef; saved: BriefData; owner: string | null; onSaved: (b: BriefDto) => void; onDirty?: (id: string, dirty: boolean) => void }) {
   const api = useApi();
   const [initial] = useState(() => restore(def, saved, owner ? loadSectionDraft(owner, def.id) : null));
   const [edits, setEdits] = useState<Edits>(initial);
@@ -68,6 +69,9 @@ export function Section({ def, saved, owner, onSaved, onDirty, readOnly = false 
     if (t) over[f.id] = t;
   }
   const hasOver = Object.keys(over).length > 0;
+  const missing = def.fields.some((f) => f.required && !savedOf(f.id).trim());
+  // в строке «О компании» раскрыто сразу то, что требует действия: обязательное не заполнено или вернулись правки
+  const [open] = useState(missing || Object.keys(initial).length > 0);
 
   // Введенное, но не сохраненное помнится во вкладке до сохранения раздела: переход в меню, обновление страницы и вход
   // после истекшего сеанса его не теряют (Issue #694). Только поля с правкой; совпало с сохраненным: запись снимается.
@@ -142,11 +146,13 @@ export function Section({ def, saved, owner, onSaved, onDirty, readOnly = false 
     }
   }
 
-  return (
+  const state = empty ? (def.id === "channels" ? "Только сайт" : "Не заполнено") : "Сохранено";
+  const badge = dirty ? <Badge tone="warn">Есть несохраненные правки</Badge> : row && missing ? <Badge tone="warn">Нужно заполнить</Badge> : row ? state : <Badge plain>{state}</Badge>;
+  const card = (
     <section className="card brief-part" aria-labelledby={`b-${def.id}`}>
       <div className="panel-title" style={{ marginBottom: 0 }}>
         <h2 id={`b-${def.id}`}>{def.title}</h2>
-        {dirty ? <Badge tone="warn">Есть несохраненные правки</Badge> : empty ? <Badge plain>{def.id === "channels" ? "Только сайт" : "Не заполнено"}</Badge> : <Badge plain>Сохранено</Badge>}
+        {!row && badge}
       </div>
       <p className="small muted">{def.lead}</p>
       {dirty && (restored || conflict) && (
@@ -232,12 +238,13 @@ export function Section({ def, saved, owner, onSaved, onDirty, readOnly = false 
       {!readOnly && (
         <div className="row">
           <button className="btn primary" onClick={() => void save()} disabled={busy || !dirty || hasOver}>
-            {busy ? "Сохраняем…" : "Сохранить раздел"}
+            {busy ? "Сохраняем…" : row ? "Сохранить" : "Сохранить раздел"}
           </button>
         </div>
       )}
     </section>
   );
+  return row ? <Row id={`brief-${def.id}`} title={def.title} value={badge} open={open}>{card}</Row> : card;
 }
 
 export default function Brief() {
@@ -260,18 +267,17 @@ export default function Brief() {
   if (q.status === "error") return (<><PageHead title="Бриф о компании" /><ErrorState title="Не удалось загрузить бриф" hint={errorText(q.error)} onRetry={q.retry} /></>);
 
   const brief = override ?? q.data;
-  const filled = briefFilled(brief.data);
+  const rows = (ids: string[]) => BRIEF_SECTIONS.filter((s) => ids.includes(s.id)).map((s) => (
+    <Section key={s.id} row def={s} saved={brief.data} owner={owner} onSaved={setOverride} onDirty={onDirty} readOnly={readOnly} />
+  ));
   return (
-    <>
-      <PageHead title="Бриф о компании" sub="Факты для статей берутся только отсюда. Все поля, кроме контактов, читает ИИ-автор. Каждый раздел сохраняется отдельно." />
-      <Banner kind={filled ? "info" : "warn"}>
-        {filled ? "Обязательные поля заполнены." : "Для запуска нужны поля с пометкой «обязательно»."} Последнее сохранение: {fmtDate(brief.updated_at)}.
-      </Banner>
+    <div className="set">
+      <PageHead title="Бриф о компании" sub="Факты для статей берутся только отсюда. Все, кроме контактов, читает ИИ-автор." />
       {readOnly && <Banner kind="admin">Режим поддержки: бриф клиента только для просмотра, поля не редактируются.</Banner>}
-      {BRIEF_SECTIONS.map((s) => (
-        <Section key={s.id} def={s} saved={brief.data} owner={owner} onSaved={setOverride} onDirty={onDirty} readOnly={readOnly} />
-      ))}
-      <BriefPublicCard version={brief.updated_at} dirty={Object.values(dirtySections).some(Boolean)} />
-    </>
+      <BriefPublicCard compact version={brief.updated_at} dirty={Object.values(dirtySections).some(Boolean)} />
+      <Group title="Для статей">{rows(["company", "experience", "market", "rules"])}</Group>
+      <Group title="Анонсы и связь">{rows(["channels", "contact"])}</Group>
+      {brief.updated_at && <p className="small muted">Последнее сохранение: {fmtDate(brief.updated_at)}.</p>}
+    </div>
   );
 }

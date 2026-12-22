@@ -85,11 +85,12 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
       onBusy?.(false);
     }
   }
-  const problems = briefPublicProblems(v);
+  // в настройках пустые обязательные поля названы одной строкой, предупреждением остаются только находки проверки
+  const problems = briefPublicProblems(compact ? { ...v, missing: [] } : v);
   // Одна строка на все состояния: при наборе текста в анкете меняются слова, а не высота карточки.
   const hint = dirty ? "Есть несохраненные правки. Проверить бриф можно после сохранения."
     : v.approved ? "Эта версия подтверждена."
-    : !v.ready ? "Дополните сведения, чтобы подтвердить бриф."
+    : !v.ready ? (v.missing.length ? `Чтобы подтвердить бриф, заполните: ${v.missing.map((m) => `«${label(m)}»`).join(", ")}.` : "Дополните сведения, чтобы подтвердить бриф.")
     : owner ? "Данные компании сохранены. Проверьте текст и разрешите передать его ИИ-автору."
     : "Подтвердить эту версию может владелец проекта.";
   return (
@@ -100,10 +101,12 @@ export default function BriefPublicCard({ version, dirty = false, onDone, onBusy
       </div>
       {compact && !v.deletion_pending && <p className="small muted">{hint}</p>}
       {compact && !v.deletion_pending && (
-        <button type="button" className={permitted ? "btn primary" : "btn"} aria-expanded={expanded}
-          aria-controls="brief-preview" disabled={busy} onClick={() => setExpanded(!expanded)}>
-          {expanded ? "Свернуть бриф" : permitted ? "Проверить и подтвердить бриф" : "Посмотреть бриф"}
-        </button>
+        <div className="row">
+          <button type="button" className={permitted ? "btn primary" : "btn"} aria-expanded={expanded}
+            aria-controls="brief-preview" disabled={busy} onClick={() => setExpanded(!expanded)}>
+            {expanded ? "Свернуть бриф" : permitted ? "Проверить и подтвердить бриф" : "Посмотреть бриф"}
+          </button>
+        </div>
       )}
       {problems.length > 0 && (
         <Banner kind="warn">

@@ -397,6 +397,7 @@ ISOLATION = {
     "repo_blob_approval": WORKER + " (сверка выкладки блога echo-ai.tech, echo-ctl site-blog-decide)",
     # бот и канал Telegram клиента (Issue #109): кабинет по client_id из current, токен читает публикатор
     "channel_autopost": ROUTE + " (переключатель анонсов канала); чтение: " + WORKER,
+    "vk_channel": ROUTE + " (подключение ВКонтакте); чтение ключа: " + WORKER,
     "tg_channel": ROUTE + " (подключение Telegram); чтение токена: " + WORKER,
 }
 

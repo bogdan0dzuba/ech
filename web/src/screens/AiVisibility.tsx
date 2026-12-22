@@ -21,7 +21,7 @@ export default function AiVisibility() {
   const me = useMe();
   return (
     <>
-      <PageHead title="Нейросети" sub="Переходы, ответы ИИ и визиты роботов." />
+      <PageHead title="Нейросети" />
       <div className="stack-lg ai-page">
         <People support={!!me.support} />
         <GoogleGenai />
@@ -178,12 +178,14 @@ function SystemCard({ s, current }: { s: AiSystemRow; current: number | null }) 
 function QuestionList({ title, questions }: { title: string; questions: AiQuestionRow[] }) {
   if (questions.length === 0) return null;
   return (
-    <div className="card stack">
-      <h3>{title}</h3>
-      {questions.map((q) => (
-        <Question key={q.key} q={q} />
-      ))}
-    </div>
+    <details className="card v10-questions">
+      <summary><h3>{title}</h3> <span className="muted small">{questions.length}</span></summary>
+      <div className="stack">
+        {questions.map((q) => (
+          <Question key={q.key} q={q} />
+        ))}
+      </div>
+    </details>
   );
 }
 
@@ -272,7 +274,7 @@ function PeopleData() {
   return (
     <div className="card stack" data-block="people" data-status={d.status}>
       <p className="small muted">
-        Сколько людей пришло на сайт по ссылке из ответа нейросети, по данным Яндекс Метрики, без роботов. Считаем только переходы, у которых видно, с какого сайта пришел человек.
+        Переходы по ссылке из ответа нейросети. Яндекс Метрика, без роботов. Считаются только переходы, у которых видно, с какого сайта пришел человек.
       </p>
       {d.status !== "ok" && <Badge tone={st.tone}>{st.label}</Badge>}
       {why && <p className="small">{why}</p>}
@@ -396,7 +398,7 @@ function RobotsData({ blogPlace, blogUrl }: { blogPlace: string | null; blogUrl:
   return (
     <div className="card stack" data-block="robots" data-state={b.state}>
       <p className="small muted">
-        Заходили ли роботы нейросетей читать статьи вашего блога. Визит робота не цитирование и не рекомендация: робот прочитал страницу, но это не значит, что нейросеть покажет или посоветует вас. Считаем только блог на нашем поддомене.
+        Заходы роботов на статьи блога на нашем поддомене. Визит робота не цитирование и не рекомендация.
       </p>
       {b.state === "ok" ? <RobotsNumbers b={b} /> : <p className="small">{botsEmptyText(b.state, blogPlace, blogUrl)}</p>}
     </div>
@@ -443,9 +445,10 @@ function RobotsNumbers({ b }: { b: AiBots }) {
                 </tbody>
               </table>
           </div>
-          <p className="small muted">
-            Проверено значит, что адрес принадлежит владельцу робота: по опубликованному им списку адресов или по записи DNS. Остальные заходы проверить не удалось: у части роботов списка нет, список мог устареть или DNS не ответил. Числа показывают минимум: пока подсчет не работал, заходы не записывались.
-          </p>
+          <details className="small">
+            <summary>Числа показывают минимум. Что значит «проверено»</summary>
+            <p className="muted">Проверено значит, что адрес принадлежит владельцу робота: по опубликованному им списку адресов или по записи DNS. У части роботов списка нет, список мог устареть или DNS не ответил. Пока подсчет не работал, заходы не записывались.</p>
+          </details>
         </>
       )}
       {b.fake_hits > 0 && <p className="small">Еще {hitsText(b.fake_hits)} выдавали себя за робота, но пришли с чужих адресов. В числа выше они не входят.</p>}

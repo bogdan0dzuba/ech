@@ -17,8 +17,8 @@ slug, без самих имен). Такая статья могла выйти
 Откат релиза (код без таблиц): строки остаются, старый код их не читает. Откат миграции: таблицы удаляются, доставка
 ech-content возвращается к отметке на диске, снятие запрета снова не требует импорта; стертое время не возвращается.
 
-Revision ID: 0108
-Revises: 0107
+Revision ID: 0109
+Revises: 0108
 Create Date: 2026-12-21
 """
 from typing import Sequence, Union
@@ -26,8 +26,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0108'
-down_revision: Union[str, Sequence[str], None] = '0107'
+revision: str = '0109'
+down_revision: Union[str, Sequence[str], None] = '0108'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

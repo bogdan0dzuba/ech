@@ -132,6 +132,21 @@ def test_permission_of_another_client_does_not_help(db):
     assert w.tg_platform.calls == 0 and w.tg_row(aid) is None
 
 
+def test_ready_row_is_judged_by_permission_of_its_own_client(db):
+    """Готовый согласованный анонс ждет, разрешение на такой же канал включено у другого клиента: наш не уходит."""
+    w, other = World(db), World(db, slug="other")
+    other.allow()
+    user = w.allow()
+    aid = article(db, w.cid, variants=[variant("tg")])
+    c.approve_variant(db, w.cid, aid, "tg", variant("tg").content_sha256, user_id=user, role="client", now=w.clock())
+    crosspost.revoke(db, w.cid, "tg", user_id=user, now=w.clock())
+    db.commit()
+    w.run(times=4)
+    p = w.tg_row(aid)
+    assert w.site.calls == 1 and w.tg_platform.calls == 0 and p.status == "pending"
+    assert crosspost.sendable(db, p.id, w.clock()) is False
+
+
 def test_article_published_before_permission_is_not_announced(db):
     w = World(db)
     aid = article(db, w.cid)
@@ -510,15 +525,24 @@ def test_failure_of_one_article_does_not_stop_others(db, monkeypatch):
     assert counts["announce_error:RuntimeError"] == 1
 
 
-def test_daily_limit_of_channel_holds(db):
+def test_channel_keeps_pace_with_site(db):
+    """Анонс есть у каждой статьи: канал не реже сайта и не чаще. Предел канала 0 его останавливает."""
     w = World(db, site_daily_limit=2)
     w.allow()
+    for slug in ("pervaya", "vtoraya", "tretya"):
+        article(db, w.cid, slug=slug)
+    w.run(times=6)
+    assert w.site.calls == 2 and w.tg_platform.calls == 2
+    w.run(times=12, hours=5)
+    assert w.site.calls == 3 and w.tg_platform.calls == 3
+
+
+def test_zero_channel_limit_stops_announcements(db):
+    w = World(db, site_daily_limit=2, channel_daily_limit=0)
+    w.allow()
     article(db, w.cid)
-    article(db, w.cid, slug="vtoraya")
     w.run(times=5)
-    assert w.site.calls == 2 and w.tg_platform.calls == 1
-    w.run(times=2, hours=24)
-    assert w.tg_platform.calls == 2
+    assert w.site.calls == 1 and w.tg_platform.calls == 0
 
 
 def test_nothing_is_prepared_under_restore_hold_and_lost_row_goes_to_human(db):
@@ -544,23 +568,27 @@ def test_nothing_is_prepared_under_restore_hold_and_lost_row_goes_to_human(db):
     assert w.tg_row(fresh).status in ("pending", "published") and not w.tg_row(fresh).restore_check
 
 
-def test_announcement_of_article_returned_after_release_goes_to_human(db):
+@pytest.mark.parametrize("absent", [False, True])
+def test_announcement_of_article_returned_after_release_goes_to_human(db, absent):
     """Статья и анонс вышли до аварии, строк в копии нет. Импорт во время запрета статью не принял, ее вернули после
-    снятия с новой датой, человек отметил «вышла»: анонс мог уйти раньше, второй сам не уходит (решение 1259)."""
+    снятия с новой датой, человек отметил «вышла»: анонс мог уйти раньше, второй сам не уходит (решение 1259).
+    absent: файла при запрете не было, вернули с прежней датой, а дату сдвинули уже после сверки сайта."""
     w = World(db)
     w.allow()
     restore_guard.check(db, w.clock())
     restore_guard.hold(db, w.clock(), window_from=T0)
-    restore_guard.record_unaccepted(db, {("kuhni", "kak-vybrat")}, w.clock())
+    restore_guard.record_unaccepted(db, set() if absent else {("kuhni", "kak-vybrat")}, w.clock())
     db.commit()
     w.clock.advance(minutes=5)
     user = make_user(db)
     release(db, w.clock(), user)
     db.commit()
     w.clock.advance(days=1)
-    aid = article(db, w.cid, publish_after=w.clock(), now=w.clock())
+    aid = article(db, w.cid, publish_after=T0 if absent else w.clock(), now=w.clock())
     w.site.similar = True
     w.run(times=2)
+    db.execute(update(Article).values(publish_after=w.clock()))
+    db.commit()
     site = pub(db, aid)
     assert w.site.calls == 0 and site.status == "unknown" and site.needs_human
     assert c.resolve_unknown(db, w.cid, site.id, "published", user_id=user, role="admin", now=w.clock(),

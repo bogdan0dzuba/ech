@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ConnectionDays } from "./ConnectionDays";
 import { Link } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
@@ -15,6 +16,7 @@ import AccessInvite from "./AccessInvite";
 import { BriefPartIfMoved } from "./BriefPart";
 import { SiteSetupCard } from "./SiteSetupCard";
 import { TelegramAccess } from "./TelegramAccess";
+import { VkAccess } from "./VkAccess";
 import "./connections-screen.css";
 
 /** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
@@ -234,8 +236,10 @@ export function Connections() {
         </section>
         <SiteSetupCard />
         <AccessInvite />
+        {me.site && <ConnectionDays />}
         {/* ключ: при смене проекта код и найденный канал сбрасываются */}
         <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
+        <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
         {/* каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5) */}
         <BriefPartIfMoved section="channels" />
       </div>

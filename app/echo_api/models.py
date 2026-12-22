@@ -627,6 +627,35 @@ class TgChannel(Base):
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
+class VkChannelAccess(Base):
+    """Сообщество ВКонтакте клиента для анонсов (Issue #1131): ключ сообщества только зашифрованным, в AAD клиент и
+    номер сообщества. Одно на клиента, одно сообщество у одного клиента. У отключенного
+    доступа только статус и причина."""
+
+    __tablename__ = "vk_channel"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_vk_channel_client"),
+        CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_vk_channel_status"),
+        CheckConstraint("(status = 'revoked') = (group_id IS NULL) AND (status = 'revoked') = (token_enc IS NULL)",
+                        name="ck_vk_channel_access"),
+        Index("ux_vk_channel_group", "group_id", unique=True, postgresql_where=text("group_id IS NOT NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    group_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    group_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    screen_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к ВКонтакте
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 class WpCredential(Base):
     """Доступ к сайту клиента на WordPress (решение 76): логин и пароль приложения, пароль только зашифрованным
     (crypto.py, TOKEN_ENC_KEY, в AAD клиент, адрес сайта и логин). Один на клиента. Отключенный доступ хранит только

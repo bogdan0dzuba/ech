@@ -8,6 +8,7 @@ import type { Connection, Me, Site, SiteProbe } from "../api/types";
 import { google, googleAddAdvice, googleGrants, googleOffers } from "../google";
 import { WEBMASTER_RIGHTS, yandex } from "../setup";
 import { engineFromProbe, hostOf } from "../wizard";
+import { decodeHost } from "../domain";
 
 /** Карточку видит только владелец проекта (не владельцу и поддержке Connect отдает другой экран): клиент или сотрудник сопровождения. */
 export type Viewer = "owner" | "team";
@@ -171,44 +172,10 @@ export function developerCase(probe: SiteProbe, me?: Me): DeveloperCase | null {
   return "site_access";
 }
 
-/** Метка xn-- обратно в буквы (RFC 3492): сервер хранит адрес в punycode, а в письме нужен читаемый домен. */
-function decodeLabel(label: string): string {
-  if (!label.startsWith("xn--")) return label;
-  const input = label.slice(4);
-  const cut = input.lastIndexOf("-");
-  const out = cut > 0 ? Array.from(input.slice(0, cut)) : [];
-  let n = 128;
-  let i = 0;
-  let bias = 72;
-  for (let pos = cut > 0 ? cut + 1 : 0; pos < input.length;) {
-    const start = i;
-    for (let w = 1, k = 36; ; k += 36) {
-      const c = input.charCodeAt(pos++);
-      const digit = c >= 48 && c <= 57 ? c - 22 : c >= 97 && c <= 122 ? c - 97 : 36;
-      if (digit >= 36) return label;
-      i += digit * w;
-      const t = k <= bias ? 1 : k >= bias + 26 ? 26 : k - bias;
-      if (digit < t) break;
-      w *= 36 - t;
-    }
-    const size = out.length + 1;
-    let delta = Math.floor((i - start) / (start === 0 ? 700 : 2));
-    delta += Math.floor(delta / size);
-    let k = 0;
-    for (; delta > 455; k += 36) delta = Math.floor(delta / 35);
-    bias = k + Math.floor((36 * delta) / (delta + 38));
-    n += Math.floor(i / size);
-    i %= size;
-    if (n > 0x10ffff) return label;
-    out.splice(i++, 0, String.fromCodePoint(n));
-  }
-  return out.join("");
-}
-
 /** Домен для письма; у кириллического рядом латинская запись, чтобы похожие по виду адреса не путались. */
 export function domainForMessage(url: string): string {
   const ascii = hostOf(url);
-  const shown = ascii.split(".").map(decodeLabel).join(".");
+  const shown = decodeHost(ascii);
   return shown === ascii ? ascii : `${shown} (в латинской записи ${ascii})`;
 }
 

@@ -1490,27 +1490,35 @@ def test_brief_lost_with_database_blocks_release_until_exported_again(db, tmp_pa
     assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
 
 
-@pytest.mark.parametrize("later", [False, True], ids=["with_article", "next_import"])
-def test_new_channel_of_unaccepted_article_is_checked(db, cid, tmp_path, monkeypatch, later):
+@pytest.mark.parametrize("case", ["with_article", "next_import", "accepted", "absent"])
+def test_new_channel_of_restored_article_is_checked(db, cid, tmp_path, monkeypatch, case):
     """Статья есть в копии, а вариант канала добавили и выпустили после нее. Во время запрета статья черновик, после
     снятия вернулась с новой датой: новая строка варианта тоже идет на сверку, а не вторым анонсом. Вариант могли
-    вернуть и отдельным импортом, когда сама статья уже принята."""
+    вернуть и отдельным импортом, когда сама статья уже принята. accepted: статья при запрете принята, дату сдвинули;
+    absent: файла при запрете не было, статью вернули после снятия с прежней датой, вариант добавили еще позже."""
     from echo_api.publishing import restore_guard as rg
 
     clock = FakeClock(datetime(2026, 12, 21, 9, 0, tzinfo=UTC))
     full = _Release(monkeypatch, tmp_path, clock)
-    write(tmp_path, date="2026-12-20")
+    f = write(tmp_path, date="2026-12-20")
+    if case == "absent":
+        f.unlink()
     run_import(tmp_path, now=clock())
     rg.hold(db, clock(), window_from=clock() - timedelta(hours=30))
     db.commit()
-    write(tmp_path, date="2026-12-20", status="draft")
+    if case in ("with_article", "next_import"):
+        write(tmp_path, date="2026-12-20", status="draft")
     assert full() == [0, 0]
     assert rg.release(db, clock(), user_id=None, note="проверено по BACKUP.md", confirmed=True)
     db.commit()
-    if later:
+    if case == "next_import":
         write(tmp_path, date="2026-12-28")
         assert [r.status for r in run_import(tmp_path, now=clock())] == ["updated"]
-    write_variant(write(tmp_path, date="2026-12-28", channels="site, tg"))
+    if case == "absent":
+        clock.advance(minutes=5)
+        write(tmp_path, date="2026-12-20")
+        assert [r.status for r in run_import(tmp_path, now=clock())] == ["created"]
+    write_variant(write(tmp_path, date="2026-12-20" if case == "absent" else "2026-12-28", channels="site, tg"))
     run_import(tmp_path, now=clock())
     rows = {p.channel: p.restore_check for p in db.scalars(select(Publication))}
     assert rows == {"site": True, "tg": True}

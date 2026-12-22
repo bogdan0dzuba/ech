@@ -26,6 +26,7 @@ REASONS = ("denied", "scopes", "other_account", "unavailable", "too_many", "save
 TTL = MAX_TTL = 7 * 86400
 STATE_TTL = 600
 STATE_PREFIX = "access_"
+COUNTER_MARK = ".counter"  # конец state, с которым у Яндекса попросили и право на счетчик; точки в случайной части нет
 
 
 def _now():
@@ -127,9 +128,10 @@ def lookup(db, raw_secret):
             "steps": _steps(db, row.id)}
 
 
-def begin(db, raw_secret, provider, browser_secret, create_allowed=False):
+def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counter=False):
     """Создать одноразовый state для браузера. Новый старт заменяет предыдущий. create_allowed: человек разрешил
-    создать в своем аккаунте недостающее для этого сайта (текст согласия на странице, `access_page`)."""
+    создать в своем аккаунте недостающее для этого сайта (текст согласия на странице, `access_page`). counter: просим
+    право на счетчик. Отметка внутри state: в базе хеш всей строки, подменить отметку нельзя."""
     _provider(provider)
     if not isinstance(browser_secret, str) or not 1 <= len(browser_secret) <= 256:
         raise ValueError("Нет привязки браузера")
@@ -137,7 +139,7 @@ def begin(db, raw_secret, provider, browser_secret, create_allowed=False):
     row = _locked(db, found.id, found.client_id) if found is not None else None
     if row is None:
         return None
-    raw = STATE_PREFIX + secrets.token_urlsafe(32)
+    raw = STATE_PREFIX + secrets.token_urlsafe(32) + (COUNTER_MARK if counter else "")
     changed = db.execute(_step.update().where(
         _step.c.invite_id == row.id, _step.c.provider == provider, _step.c.status != "connected")
                .values(status="waiting", reason=None, create_allowed=bool(create_allowed), state_hash=_hash(raw),
@@ -169,7 +171,7 @@ def claim(db, raw_state, provider, browser_secret):
     if done is None:
         return None
     return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "actor_id": row.created_by,
-            "create_allowed": done.create_allowed}
+            "create_allowed": done.create_allowed, "counter": raw_state.endswith(COUNTER_MARK)}
 
 
 def confirm(db, invite_id, client_id):

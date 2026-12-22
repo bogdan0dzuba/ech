@@ -249,7 +249,7 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
           {main.text.fields && <PluginFields data={data} />}
           {a?.kind === "choose" && (
             <fieldset className="stack" style={{ gap: 6, border: 0, padding: 0, margin: 0 }}>
-              <legend className="sr-only">Счетчики в вашем аккаунте</legend>
+              <legend className="sr-only">Счетчики в подключенном аккаунте</legend>
               {main.need.counters.map((c) => (
                 <label key={c.id} className="row small">
                   <input type="radio" name="ss-counter" value={c.id} checked={chosen === c.id} onChange={() => setChosen(c.id)} /> № {c.id}, {c.name || "без названия"}

@@ -10,6 +10,8 @@ month_rub = 100
 articles_per_run = 1
 trial_articles = 1
 lead_days = 7
+ahead_days = 14
+articles_per_day = 1
 topics_total = 75
 
 # потолок цены, рублей за миллион токенов: дороже запрос не идет

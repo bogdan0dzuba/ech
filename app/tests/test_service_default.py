@@ -489,6 +489,28 @@ def test_site_filled_by_client_keeps_decision(owner, db, monkeypatch):
     assert web.get("/api/articles/auto-accept").json() == {"enabled": False, "turned_off": False}
 
 
+@pytest.mark.parametrize(("found", "shown", "problem"), [("published", "published", 0), ("unknown", "failed", 1)])
+def test_article_found_on_site_after_restore_asks_nothing(owner, db, monkeypatch, found, shown, problem):
+    """База восстановлена из копии: согласование пропало, а сверка нашла статью на сайте или не дала ответа."""
+    from echo_api import articles_routes
+    for module in (articles_routes, sp):
+        monkeypatch.setattr(module, "now", lambda: T0)
+    web, client = owner
+    aid = add_article(db, client)
+    row = db.scalar(select(Publication).where(Publication.article_id == aid, Publication.channel == "site"))
+    row.status = found
+    if found == "published":
+        row.published_at, row.url = T0, "https://ivan.example/kak-vybrat/"
+    db.commit()
+    item = web.get("/api/articles").json()[0]
+    assert (item["status"], item["auto_accept"]) == (shown, False)
+    assert service_publication.automatic_ids(db, client.id, T0) == set()
+    lines = digest.collect(db, client.id, ("awaiting",), T0 - timedelta(days=1), T0 + timedelta(days=1))
+    assert not any("Ждут согласования" in line for line in lines)
+    pipe = sp.client_view(db, client.id)["pipeline"]
+    assert (pipe["waiting_client"], pipe["queued"], pipe["publish_problem"]) == (0, 0, problem)
+
+
 def _gap(db, now):
     """Запрет из-за разрыва по времени: последний запуск публикатора был два часа назад."""
     restore_guard.check(db, now - timedelta(hours=2), run_gap=None)

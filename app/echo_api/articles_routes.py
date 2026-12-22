@@ -204,7 +204,8 @@ def _status(art: Article, site: Publication | None) -> str:
     пока ее не вернет новый импорт."""
     if art.withdrawn_at is not None:
         return "withdrawn"
-    if art.status != "approved":
+    # отправка начата, а согласование потеряно вместе с базой (сверка после восстановления): решать уже поздно
+    if art.status != "approved" and not (art.status == "in_review" and content._started(site)):
         return art.status
     if site is None:
         return "approved"

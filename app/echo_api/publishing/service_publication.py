@@ -8,7 +8,7 @@ from sqlalchemy import String, and_, cast, select
 from sqlalchemy.orm import aliased
 
 from echo_api import service_activation
-from echo_api.models import Article, AuditLog, Client, Site
+from echo_api.models import Article, AuditLog, Client, Publication, Site
 
 from . import content, restore_guard
 from .live import site_target
@@ -77,8 +77,13 @@ def releases(db, client_id, now: datetime) -> bool:
 
 
 def automatic_ids(db, client_id, now: datetime) -> set:
-    """Статьи на рассмотрении, которые выйдут без решения клиента: для кабинета, сводки и учета пакета."""
-    ids = set(db.scalars(select(Article.id).where(Article.client_id == client_id, acceptable())))
+    """Статьи на рассмотрении, которые выйдут без решения клиента: для кабинета, сводки и учета пакета. Уже вышедшие и
+    начатые (найдены сверкой после восстановления базы) сюда не входят."""
+    begun = select(Publication.id).where(
+        Publication.article_id == Article.id, Publication.channel == "site",
+        Publication.status.in_(content.STARTED) | Publication.maybe_posted.is_(True))
+    ids = set(db.scalars(select(Article.id).where(Article.client_id == client_id, acceptable(),
+                                                  ~begun.correlate(Article).exists())))
     return ids if ids and releases(db, client_id, now) else set()
 
 

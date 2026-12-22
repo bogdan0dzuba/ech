@@ -261,6 +261,8 @@ def _facts(db: Session, client_id, since: date) -> dict:
             continue
         if a.id in automatic:  # решения клиента не ждет (решение 1277)
             pipeline["queued"] += 1
+        elif a.status == "in_review" and any(r.status == "unknown" for r in rows):
+            pipeline["publish_problem"] += 1  # после восстановления базы: вышла ли статья, решает сотрудник
         elif a.status == "in_review":
             pipeline["waiting_client"] += 1
         elif a.status == "revision_requested":

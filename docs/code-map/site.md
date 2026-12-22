@@ -4,11 +4,11 @@
 Сервер: `blog*` `domain_info` `domain_names` `indexnow*` `own_sites` `page_edit*` `page_watch*` `site_blog` `site_check` `site_connections` `site_diagnostics` `site_edit*` `site_index*` `site_links` `admin_site_links_routes` `site_plan*` `site_probe` `site_setup*` `ai_bots*`
 Кабинет: `screens/Blog*` `screens/PageEdit*` `pageEdit*` `screens/PageWatch*` `screens/QuickSite*` `screens/SiteConnections*` `screens/SiteEdit*` `screens/siteEdit*` `screens/SitePlan*` `screens/sitePlan*` `screens/SiteSetupCard*` `screens/Found*` `screens/FirstDiagnostics*` `blogConnect*` `blogPlace*` `siteSetup*` `setupTasks*` `found*`
 Документы: `CABINET.md` `SITE-SETUP.md` `CLIENT-BLOG.md` `CONNECT-BLOG.md` `INDEXNOW.md` `AI-BOTS.md` `PAGE-EDIT.md`
-Тесты: `test_blog*` `test_domain_info` `test_indexnow*` `test_own_sites` `test_page_edit` `test_page_file` `test_page_watch` `test_site_blog` `test_site_check` `test_site_diagnostics` `test_site_domain_lock` `test_site_edit*` `test_site_index` `test_site_links` `test_admin_site_links` `test_site_plan*` `test_site_probe` `test_site_setup*` `test_ai_bots`
+Тесты: `test_blog*` `test_domain_info` `test_indexnow*` `test_own_sites` `test_page_edit` `test_page_file` `test_page_links` `test_page_watch` `test_site_blog` `test_site_check` `test_site_diagnostics` `test_site_domain_lock` `test_site_edit*` `test_site_index` `test_site_links` `test_admin_site_links` `test_site_plan*` `test_site_probe` `test_site_setup*` `test_ai_bots`
 
 Входы: `/api/site/plan`, `/api/site/edit`, `/api/site/page-edit`, `/api/site/setup`, `/api/blog`, служба `python -m echo_api.ai_bots_service`.
 
 Не ломать:
 - Сайт клиента читается только по публичным адресам (защита от SSRF в `site_probe`), план ничего на сайте не меняет.
 - Правка сайта клиента (`site_edit`, решение 109): по умолчанию выключена, только записи нашего публикатора, с предпросмотром и согласием владельца, исход «unknown» не повторяется вслепую.
-- Правка вышедших страниц (`page_edit`, docs/PAGE-EDIT.md): отдельное разрешение владельца и согласие на каждую правку; меняются только значения `title` и `description`, остальные байты файла те же; файл изменился, ничего не сливаем.
+- Правка вышедших страниц (`page_edit`, docs/PAGE-EDIT.md): отдельное разрешение владельца и согласие на каждую правку; меняются только значения `title` и `description` или вставляется одна ссылка в простой абзац (`publishing/page_links`), остальные байты файла те же; файл изменился, ничего не сливаем.

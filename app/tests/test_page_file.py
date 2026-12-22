@@ -78,11 +78,24 @@ def test_file_without_header_is_refused(data, code):
     assert e.value.code == code
 
 
-def test_missing_key_is_not_added():
-    data = doc("title: a")
-    assert set(pf.read(data, KEYS)) == {"title"}
+@pytest.mark.parametrize("data", [doc("title: a"), doc("x: 1\ntitle: a # b\ny: 2").replace(b"\n", b"\r\n")])
+def test_missing_description_is_one_new_line_under_the_title(data):
+    eol = b"\r\n" if b"\r" in data else b"\n"
+    out = pf.replace(data, KEYS, {"title": '"b"', "description": '"x"'})
+    lines = out.split(eol)
+    at = next(i for i, line in enumerate(lines) if line.startswith(b"title"))
+    assert lines[at].startswith(b'title: "b"') and lines.pop(at + 1) == b'description: "x"'
+    assert eol.join(lines).replace(b'"b"', b"a", 1) == data
+    assert pf.replace(out, KEYS, {"title": "a", "description": None}) == data
+
+
+@pytest.mark.parametrize("head, tokens", [
+    ("description: a", {"title": '"x"'}), ("title: a\ndescription: b", {"title": None}),
+    ("title: a", {"description": None}),
+    ("title: a", {"other": '"x"'}), ("description: a", {"title": None})])
+def test_title_is_never_added_or_removed(head, tokens):
     with pytest.raises(pf.PageFileError) as e:
-        pf.replace(data, KEYS, {"description": '"x"'})
+        pf.replace(doc(head), KEYS, tokens)
     assert e.value.code == "no_key"
 
 

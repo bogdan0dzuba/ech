@@ -2817,7 +2817,19 @@ export interface SitePages {
 }
 
 export type PageEditStatus = "proposed" | "opening" | "open" | "merged" | "verified" | "diverged" | "closed" | "failed" | "stale" | "rejected" | "expired" | "rolled_back" | "replaced";
-/** Правка заголовка и описания вышедшей страницы через репозиторий сайта (Issue #1359). */
+/** Место для ссылки в тексте страницы: wrap - слова абзаца становятся ссылкой, line - новый абзац «Читайте также». */
+export interface PageLinkPlace {
+  mode: "wrap" | "line";
+  /** Место в файле, как его назвал сервер: возвращаем без изменений. */
+  at: number;
+  text: string;
+  before: string;
+  after: string;
+}
+export interface PageLinkSource { url: string; title: string; file_sha: string; places: PageLinkPlace[] }
+/** Страницы, с которых можно сослаться на url. Пустой список: сами не нашли, страницу можно назвать вручную. */
+export interface PageLinkOptions { url: string; title: string; sources: PageLinkSource[] }
+/** Правка вышедшей страницы через репозиторий сайта (Issue #1359): заголовок и описание или ссылка в тексте. */
 export interface PageEditItem {
   id: string;
   /** rollback: возврат прежнего текста отдельным запросом. */
@@ -2831,6 +2843,8 @@ export interface PageEditItem {
   /** null: описания в файле нет. */
   before_description: string | null;
   after_description: string | null;
+  /** Ссылка, которую ставит (rollback: убирает) правка; null: правка заголовка и описания. */
+  link: (Omit<PageLinkPlace, "at"> & { url: string; title: string }) | null;
   /** Метка предпросмотра: согласие относится к тому, что видел владелец. */
   preview_sha: string;
   pr_url: string | null;
@@ -2849,6 +2863,8 @@ export interface PageEditState {
   available: boolean;
   reason: string | null;
   enabled: boolean;
+  /** Включали с прежним текстом разрешения: нужно прочитать новый и включить заново. */
+  renew: boolean;
   version: string | null;
   url_pattern: string | null;
   limits: { per_day: number; title_max: number; description_max: number };
@@ -4106,6 +4122,10 @@ export interface Api {
   readPageForEdit(url: string): Promise<PageEditPage>;
   /** POST /api/site/page-edit/proposals: предпросмотр. null: это поле не меняем. */
   proposePageEdit(input: { url: string; title: string | null; description: string | null; file_sha: string }): Promise<PageEditState>;
+  /** POST /api/site/page-edit/links: где поставить ссылку на url; source: на этой странице, null: сервер подберет. */
+  findPageLinks(url: string, source: string | null): Promise<PageLinkOptions>;
+  /** POST /api/site/page-edit/links/proposals: предпросмотр ссылки со страницы source на url. */
+  proposePageLink(input: { url: string; source: string; file_sha: string; mode: "wrap" | "line"; at: number; text: string }): Promise<PageEditState>;
   approvePageEdit(id: string, previewSha: string): Promise<PageEditState>;
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */

@@ -13,8 +13,8 @@
 import html.parser
 import re
 import unicodedata
-from dataclasses import dataclass
-from urllib.parse import urlsplit
+from dataclasses import dataclass, field
+from urllib.parse import urljoin, urlsplit
 
 from echo_api import site_probe
 
@@ -23,6 +23,7 @@ LIMIT = 2 * 1024 * 1024
 MIN_FRAGMENT = 40
 MAX_FRAGMENT = 200
 ESCAPED_TAG = re.compile(r"</?([a-z][a-z0-9-]*)(?:\s[^<>]*|/?)>", re.I)
+_ROBOT = re.compile(r"[a-z][a-z0-9_-]*")  # имя робота перед двоеточием в X-Robots-Tag
 BLOCK_TAGS = frozenset(("p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "ul", "ol", "div",
                         "section", "article", "blockquote"))
 
@@ -126,6 +127,9 @@ class _Text(html.parser.HTMLParser):
         self.canonical = None
         self.head_title = None  # первый <title>: следующие бывают у картинок SVG
         self.description = None  # первый <meta name="description"> (сверка правки страницы, Issue #1359)
+        self.base = None  # <base href>: от него считаются относительные ссылки страницы
+        self.hrefs: list[str] = []  # адреса <a>, по которым поиск может пройти (без nofollow)
+        self.robots: list[str] = []  # <meta name="robots"> и "googlebot"
         self.chunks = []
         self.paragraphs = []
         self._para = None
@@ -142,7 +146,7 @@ class _Text(html.parser.HTMLParser):
         if tag in ("code", "pre"):
             self._code_depth += 1
         if tag in self.BLOCK:
-            self.chunks.append(" ")
+            self._gap()
         if tag in self.SKIP:
             self._skip += 1
         elif tag == "title":
@@ -154,6 +158,12 @@ class _Text(html.parser.HTMLParser):
             self.canonical = data.get("href", "")
         elif tag == "meta" and data.get("name", "").strip().lower() == "description" and self.description is None:
             self.description = data.get("content", "")
+        elif tag == "meta" and data.get("name", "").strip().lower() in ("robots", "googlebot"):
+            self.robots.append(data.get("content", ""))
+        elif tag == "base" and self.base is None:
+            self.base = data.get("href", "")
+        elif tag == "a" and not self._skip and data.get("href") and "nofollow" not in data.get("rel", "").lower().split():
+            self.hrefs.append(data["href"])
         elif tag == "p" and self._want_paragraphs:
             self._para = ""
         elif tag == "br" and self._para is not None:
@@ -163,7 +173,7 @@ class _Text(html.parser.HTMLParser):
         if tag in ("code", "pre") and self._code_depth:
             self._code_depth -= 1
         if tag in self.BLOCK:
-            self.chunks.append(" ")
+            self._gap()
         if tag in self.SKIP and self._skip:
             self._skip -= 1
         elif tag == "title":
@@ -176,6 +186,12 @@ class _Text(html.parser.HTMLParser):
             if self._para.strip():
                 self.paragraphs.append(self._para.strip())
             self._para = None
+
+    def _gap(self):
+        """Граница блока или <br>: слова по ее сторонам не склеиваются, в том числе внутри <h1>."""
+        self.chunks.append(" ")
+        if self._in_h1 and not self._skip:
+            self.h1[-1] += " "
 
     def handle_data(self, data):
         if self._skip:
@@ -192,7 +208,10 @@ class _Text(html.parser.HTMLParser):
 
 
 def _same_page(a: str, b: str) -> bool:
-    pa, pb = urlsplit(a or ""), urlsplit(b or "")
+    try:
+        pa, pb = urlsplit(a or ""), urlsplit(b or "")
+    except ValueError:  # битый адрес в canonical
+        return False
     return (pa.scheme == pb.scheme == "https" and (pa.hostname or "").lower() == (pb.hostname or "").lower()
             and pa.path.rstrip("/") == pb.path.rstrip("/"))
 
@@ -220,10 +239,15 @@ def _get(url: str, fetcher_factory=None):
 
 @dataclass(frozen=True)
 class Head:
-    """Что видит поиск в шапке страницы: итог (ok, not_found, not_ready, mismatch), `<title>`, описание (None: его нет)."""
+    """Что видит поиск на странице: итог (ok, not_found, not_ready, mismatch), `<title>`, описание (None: его нет),
+    а для внутренних ссылок (этап 2) первый `<h1>`, текст, запреты роботам и страницы, на которые она ссылается."""
     state: str
     title: str = ""
     description: str | None = None
+    h1: str = field(default="", compare=False)
+    text: str = field(default="", compare=False)  # нормализованный (norm_text)
+    robots: frozenset[str] = field(default=frozenset(), compare=False)  # noindex, nofollow, none и прочее
+    links: frozenset[str] = field(default=frozenset(), compare=False)  # page_links.page_id без nofollow
 
 
 def head(url: str, *, fetcher_factory=None) -> Head:
@@ -239,7 +263,44 @@ def head(url: str, *, fetcher_factory=None) -> Head:
         return Head(MISMATCH)
     if parser.canonical is not None and not _same_page(parser.canonical, url):
         return Head(MISMATCH)
-    return Head(OK, (parser.head_title or "").strip(), parser.description)
+    try:
+        base = urljoin(url, parser.base) if parser.base else url
+    except ValueError:
+        base = url
+    rules = parser.robots + [value for name, value in getattr(response, "headers", None) or ()
+                             if name.lower() == "x-robots-tag"]
+    return Head(OK, (parser.head_title or "").strip(), parser.description,
+                h1=" ".join(parser.h1[0].split()) if parser.h1 else "", text=norm_text("".join(parser.chunks)),
+                robots=frozenset(rule for one in rules for rule in _rules(one)),
+                links=frozenset(_targets(base, parser.hrefs)))
+
+
+def _rules(value: str):
+    """Запреты из robots для всех роботов и googlebot. `max-image-preview:none` это не запрет, `yandex: noindex` в
+    заголовке ответа относится не к Google."""
+    ours = True
+    for part in value.lower().split(","):
+        name, colon, rule = (x.strip() for x in part.partition(":"))
+        if colon and (name.startswith("max-") or name == "unavailable_after"):
+            continue
+        if colon and not _ROBOT.fullmatch(name):
+            continue  # время внутри даты: «25 jun 2030 15:00:00 gmt»
+        if colon:
+            ours = name == "googlebot"
+        if ours and (rule if colon else name):
+            yield rule if colon else name
+
+
+def _targets(base: str, hrefs: list[str]):
+    from .page_links import page_id  # page_links тянет разборщик markdown, публикатору он здесь не нужен
+
+    for href in hrefs:
+        try:
+            found = page_id(urljoin(base, href.strip()))
+        except ValueError:
+            continue
+        if found:
+            yield found
 
 
 def check(url: str, title: str = "", fragment: str = "", *, fetcher_factory=None) -> str:

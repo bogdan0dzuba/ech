@@ -50,6 +50,8 @@
 | Контент-план echo-ai.tech | [CONTENT-PLAN-echo-ai.md](CONTENT-PLAN-echo-ai.md) | план |
 | Справочник обновлений поиска на сайте: формат данных для авторов | [content/echo-ai/updates/README.md](../content/echo-ai/updates/README.md) | правила |
 | Независимые копии: схема, объем, стоимость, рекомендация (предложение, Issue #303, #631) | [research/backup-independent-2026-12.md](research/backup-independent-2026-12.md) | предложение |
+| Независимые хранилища копий: сравнение поставщиков (14.12, ChatGPT, основа предложения выше) | [research/backup-storage-2026-12.md](research/backup-storage-2026-12.md) | исследование |
+| Реестр интеграций: методы, права, ограничения (14.12) и сверка с кодом (22.12) | [research/integrations-registry-2026-12.md](research/integrations-registry-2026-12.md) | исследование |
 | Путь от PR до выката: замер этапов 16.12, причины, предложения (поручение владельца) | [research/pr-to-deploy-2026-12.md](research/pr-to-deploy-2026-12.md) | предложение |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
 | Дзен: порядок проверки переноса постов из Telegram через Синхробота | [research/dzen-sync-check.md](research/dzen-sync-check.md) | инструкция |
@@ -64,6 +66,7 @@
 | Письма (Postbox) | [EMAIL.md](EMAIL.md) | справка |
 | Бот уведомлений Telegram: сводки клиенту, привязка чата (один бот на сводки, оповещения и публикацию в каналы, решения 54 и 1268) | [TELEGRAM-NOTIFY.md](TELEGRAM-NOTIFY.md) | справка |
 | Публикация в Telegram-канал клиента (адаптер публикатора; подключение канала через общего бота кодом, решение 1268) | [TELEGRAM.md](TELEGRAM.md) | справка |
+| Анонсы в сообщество ВКонтакте клиента: ключ сообщества, правила, живая проверка (решение 1286) | [VK.md](VK.md) | справка |
 | Публикатор Тильды | [TILDA-PUBLISHER.md](TILDA-PUBLISHER.md) | подключен к публикатору, не выкачен |
 | Сервер: состояние и доступ | [server-setup.md](server-setup.md) | справка |
 | DNS через Beget | [dns-beget.md](dns-beget.md) | процедура |

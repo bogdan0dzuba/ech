@@ -11,7 +11,7 @@ from test_site_plan import HOME, Site, html, probe, sitemap
 from test_site_plan_api import FakeTools
 from test_strategy_api import client_of, sign_boss, t, topics_body
 
-from echo_api import audit_service, site_index, site_index_service
+from echo_api import audit_crawl, audit_service, site_index, site_index_service
 from echo_api import site_plan_service as plan_svc
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
@@ -593,7 +593,135 @@ def test_summary_requires_sitemap_and_every_own_link():
     got = site_index.summary(state, {urls[0]: {**page, "links": ["https://shop.ru/b"]}, urls[1]: {"kind": "gone"}})
     assert got["complete"] is False and got["cut"] is True
     why = st._index_why({**got, "cut": False, "lost": 2, "running": False}, {}, 2)
-    assert "2 своих ссылок не видно" in why
+    assert "видны не все свои ссылки (не видно: 2" in why
+
+
+def _state(n, rows=None, **over):
+    """Сайт из n адресов карты: все прочитаны, кроме перечисленных в rows {номер: строка}."""
+    urls = [over.pop("first", "https://shop.ru/p0"), *("https://shop.ru/p%d" % i for i in range(1, n))]
+    out = {u: {"kind": "page", "links": [], "lost": 0, "title": "Страница"} for u in urls}
+    for i, row in (rows or {}).items():
+        out[urls[i]] = {**out[urls[i]], **row}
+    state = {"urls": urls, "sitemap_count": n, "sitemap_state": "complete", "cut": False, **over}
+    return site_index.summary(state, out)
+
+
+LOST, SILENT = {"lost": 1}, {"kind": "unreadable"}
+
+
+@pytest.mark.parametrize("n,rows,over,near", [
+    (3, {0: LOST}, {}, True),  # одна обрезанная страница допустима на любом сайте
+    (3, {0: {"lost": 2}}, {}, False),
+    (39, {0: LOST, 1: LOST}, {}, False),
+    (40, {0: LOST, 1: LOST}, {}, True),
+    (40, {0: LOST, 1: LOST, 2: LOST}, {}, False),
+    (19, {0: SILENT}, {}, False),  # адрес без ответа: только доля, маленькому сайту нельзя
+    (20, {0: SILENT}, {}, True),
+    (20, {0: SILENT, 1: LOST}, {}, False),  # пробелы складываются
+    (100, {1: {"kind": None}}, {}, False),  # адрес еще не читали
+    (100, {1: LOST}, {"sitemap_state": "partial"}, False),
+    (100, {1: LOST}, {"sitemap_state": "none"}, False),
+    (100, {1: LOST}, {"sitemap_count": 0}, False),
+    (100, {1: LOST}, {"cut": True}, False),
+    (100, {1: {"lost": 1, "links": ["https://shop.ru/new"]}}, {}, False),  # известный адрес вне списка
+    (100, {}, {}, False),  # полный индекс: не «почти»
+])
+def test_nearly_full_index_limits(n, rows, over, near):
+    got = _state(n, rows, **over)
+    assert got["near"] is near and got["complete"] is (not rows and not over)
+    code = st.pages_state(None, got)
+    assert (code == "near") is near and (code == "full") is got["complete"]
+
+
+def test_cut_home_page_needs_a_bigger_site():
+    """На главной ссылки всего сайта: ее хвост на маленьком сайте это не малый пробел."""
+    for home in ("https://shop.ru", "https://www.shop.ru/"):
+        assert _state(1, {0: LOST}, first=home)["near"] is False
+        assert _state(19, {0: LOST}, first=home)["near"] is False
+        assert _state(19, {1: LOST}, first=home)["near"] is True
+        assert _state(20, {0: LOST}, first=home)["near"] is True
+
+
+def test_pages_state_codes():
+    def code(rows=None, n=10, **over):
+        extra = {k: over.pop(k) for k in ("running",) if k in over}
+        return st.pages_state(None, {**_state(n, rows, **over), **extra})
+
+    assert st.pages_state(None, None) == "none"
+    assert code({1: {"kind": None}}) == "unread" and code({1: {"kind": None}}, running=True) == "reading"
+    assert code({1: LOST}, sitemap_state="none") == "no_sitemap"
+    assert code({1: LOST}, sitemap_state="partial") == "sitemap_partial"
+    assert code({1: LOST}, cut=True) == "list_cut" and code({1: SILENT}) == "unanswered"
+    assert code({1: {"lost": 5}}) == "links_lost"
+    gone = {i: {"kind": "gone"} for i in range(10)}
+    assert code(gone) == "no_pages"  # адреса есть, страниц ни одной: сравнивать не с чем
+    crawl = {"plan": {"status": "ok", "crawl": {"partial": True},
+                      "pages": [{"url": "https://shop.ru/", "title": "Печи"}]}}
+    assert st.pages_state(crawl, None) == "crawl_partial"
+    full = {"plan": {**crawl["plan"], "crawl": {"partial": False, "stop": None, "unreadable": 0, "links_dropped": 0,
+                                                "sitemap": "complete"}}}
+    assert st.pages_state(full, None) == "full"
+    assert st.pages_state(full, _state(10, {1: LOST})) == "full"  # полный обход важнее пробелов индекса
+
+
+BIG = "<!-- %s -->" % ("x" * 600_000)  # страница больше предела чтения 512 КБ
+
+
+def _big(nofollow):
+    """Страница с кодом внутри, как демо-кабинет: предел чтения обрезает ее до последней ссылки."""
+    page = html(title="Демо", links=["/a"]).replace("</body>", BIG + "<a href='/tail'>x</a></body>")
+    return page.replace("<head>", "<head><meta name=robots content='noindex, nofollow'>") if nofollow else page
+
+
+@pytest.mark.parametrize("nofollow", [False, True])
+def test_page_over_the_limit(nofollow):
+    """Непрочитанный хвост это одна потеря и у страницы с nofollow: пробел остается виден в карточке темы."""
+    r, site = _reader({"https://shop.ru/demo": (200, _big(nofollow))})
+    r.open()
+    got = r.read("https://shop.ru/demo")
+    assert (got["kind"], got["lost"], got["links"], got["noindex"]) == ("page", 1, ["https://shop.ru/a"], nofollow)
+    crawl = audit_crawl.crawl(probe(), fetch=Site({ROBOTS: (200, "", "text/plain"), HOME: (200, _big(nofollow)),
+                                                   MAP: (200, sitemap(HOME), "application/xml")}),
+                              sleep=lambda s: None, detail=True)
+    home = next(p for p in crawl["pages"] if p["url"] == HOME)
+    assert home["links_lost"] == 1 and home["links_hidden"] is True
+    assert "links_unread" not in home and crawl["links_dropped"] == 1
+
+
+def test_error_page_over_the_limit_loses_no_links():
+    missing = "https://shop.ru/gone"
+    crawl = audit_crawl.crawl(probe(), fetch=Site({ROBOTS: (200, "", "text/plain"), HOME: (200, html(links=["/gone"])),
+                                                   MAP: (200, sitemap(HOME), "application/xml"),
+                                                   missing: (404, _big(False))}),
+                              sleep=lambda s: None, detail=True)
+    page = next(p for p in crawl["pages"] if p["url"] == missing)
+    assert page["links_lost"] == 0 and crawl["links_dropped"] == 0  # у страницы ошибки ссылок не ждем
+
+
+def test_links_over_the_limit_are_counted():
+    links = ["/c%d" % i for i in range(audit_crawl.MAX_LINKS_PER_PAGE + 40)]
+    r, _ = _reader({"https://shop.ru/map": (200, html(title="Карта", links=links + links[-3:]))})
+    r.open()
+    assert r.read("https://shop.ru/map")["lost"] == 40  # каждая один раз: страница-карта «почти полной» не станет
+
+
+def test_one_page_over_the_limit_does_not_stop_new_topics(web, db, gw, monkeypatch, tools):
+    """Случай Echo AI: сайт прочитан, но одна страница больше предела чтения."""
+    urls = ["https://shop.ru/p%d" % i for i in range(1, 8)]
+    page = html(title="Калькулятор", h1="Калькулятор", links=["/"]).replace("</body>", BIG + "</body>")
+    site = Site({ROBOTS: (200, "", "text/plain"),
+                 HOME: (200, html(title="Магазин печей", h1="Печи", links=["/p1", "/calc"])),
+                 MAP: (200, sitemap(HOME, *urls), "application/xml"), "https://shop.ru/calc": (200, page),
+                 **{u: (200, html(title="Заметка %d" % i, h1="Заметка %d" % i)) for i, u in enumerate(urls)}})
+    tools(site, entries=8)
+    cid = setup(web, db, gw)
+    run_plan(web, db)
+    import_topics(sign_boss(gw, monkeypatch), db, cid, *TOPICS)
+    body = build(web)
+    pages, card = body["strategy"]["result"]["pages"], cards(body)["ремонт газового котла"]
+    assert pages["status"] == "ok" and pages["index"]["complete"] is False and pages["index"]["near"] is True
+    assert card["decision"] == "new" and card["page_check"] == "ok"
+    assert "почти полный" in card["decision_reason"] and "видны не все" in card["decision_reason"]
 
 
 def test_crawl_counts_lost_links_and_rows_keep_them():

@@ -627,6 +627,35 @@ class TgChannel(Base):
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
+class VkChannelAccess(Base):
+    """Сообщество ВКонтакте клиента для анонсов (Issue #1131): ключ сообщества только зашифрованным, в AAD клиент и
+    номер сообщества. Одно на клиента, одно сообщество у одного клиента. У отключенного
+    доступа только статус и причина."""
+
+    __tablename__ = "vk_channel"
+    __table_args__ = (
+        UniqueConstraint("client_id", name="uq_vk_channel_client"),
+        CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_vk_channel_status"),
+        CheckConstraint("(status = 'revoked') = (group_id IS NULL) AND (status = 'revoked') = (token_enc IS NULL)",
+                        name="ck_vk_channel_access"),
+        Index("ux_vk_channel_group", "group_id", unique=True, postgresql_where=text("group_id IS NOT NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    group_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    group_name: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    screen_name: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к ВКонтакте
+    revoked_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
 class WpCredential(Base):
     """Доступ к сайту клиента на WordPress (решение 76): логин и пароль приложения, пароль только зашифрованным
     (crypto.py, TOKEN_ENC_KEY, в AAD клиент, адрес сайта и логин). Один на клиента. Отключенный доступ хранит только
@@ -1078,7 +1107,8 @@ class StrategyTopicPin(Base):
     `topic_key` закреплена в плане на место темы `replaces_key` (та отклонена клиентом одновременно, с причиной
     «заменена»).
     `slot`: номер места (с нуля) в плане версии, где стояла замененная тема: сборка вставляет закрепленную тему на это
-    место, остальной порядок и потолок статей в месяц остаются. Замена возможна только в несогласованном плане.
+    место, остальной порядок и потолок статей в месяц остаются. Замена возможна в несогласованном плане, а если планы
+    согласует система, то и в согласованном (решение 1267).
     Удаление строки (возврат замененной темы, отклонение закрепленной) снимает закрепление."""
 
     __tablename__ = "strategy_topic_pin"
@@ -1815,6 +1845,42 @@ class PublisherGuard(Base):
     released_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     release_note: Mapped[str] = mapped_column(String(300), default="")
     updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class ContentImportMark(Base):
+    """Последний полный импорт статей по источнику (Issue #622, A5-02, A12-03, решение 1259). Одна строка на
+    источник: `release` (content/ релиза, публичные клиенты) и `ext` (закрытый ech-content, внешние клиенты).
+
+    Хранится в базе, а не на диске сервера: после восстановления базы из копии отметка тоже из копии, поэтому
+    доставка ech-content снова импортирует вершину, а снятие запрета публикатора (restore_guard.release) требует
+    импорта, начатого после включения запрета. Пишет только `import-release` при коде 0 или 3 (полный проход, отказы
+    только у статей в публикации). Данных клиентов нет: коммит, время, счетчик."""
+
+    __tablename__ = "content_import_mark"
+    __table_args__ = (CheckConstraint("source IN ('release', 'ext')", name="ck_content_import_mark_source"),)
+    source: Mapped[str] = mapped_column(String(16), primary_key=True)
+    sha: Mapped[str] = mapped_column(String(40))
+    # время коммита ech-content (секунды с 1970 года); у релиза нет
+    commit_time: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    missing: Mapped[int] = mapped_column(Integer, default=0)  # каталогов клиентов без записи в базе
+    rc: Mapped[int] = mapped_column(SmallInteger)  # 0 или 3
+    started_at: Mapped[datetime] = _ts()  # начало импорта: для запрета считается импорт, начатый после hold_since
+    finished_at: Mapped[datetime] = _ts()
+
+
+class RestoreUnaccepted(Base):
+    """Статья, файл которой полный импорт во время запрета публикатора не принял (Issue #622, решение 1259): клиента нет
+    в базе, потолок месяца, нет оплаты, остановка, черновик, отказ. До аварии она могла выйти, поэтому строка, которую
+    импорт создаст позже, идет на сверку при любой дате. Прием статьи запись не удаляет (канал могут вернуть позже),
+    удаляется с данными клиента.
+
+    `key` это sha256 «имя каталога клиента/slug статьи» (restore_guard.article_key), `client_key` sha256 имени каталога:
+    самих имен в таблице нет."""
+
+    __tablename__ = "restore_unaccepted"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    client_key: Mapped[str] = mapped_column(String(64))
+    noted_at: Mapped[datetime] = _ts()
 
 
 class AuditLog(Base):

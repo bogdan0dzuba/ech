@@ -1,0 +1,136 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalizeVk } from "../api/client";
+import { ApiProvider } from "../api/context";
+import { setActiveProject } from "../api/project";
+import { ApiRequestError, type Api, type Me, type VkAccess as Access } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import { VK_CONSENT_TEXT, VK_CONSENT_VERSION, vkHidden } from "../vkChannel";
+import { VkAccess } from "./VkAccess";
+
+const me: Me = {
+  user: { id: "u", display_name: "Иван", yandex_login: null, email: null, yandex_linked: false },
+  client: { id: "a", name: "Проект", slug: "a" }, platform_role: "client", membership_role: "owner",
+  admin_sections: [], connections: [], site: null,
+};
+const KEY = "vk1.a." + "K".repeat(60);
+const empty: Access = { status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null };
+const connected: Access = { ...empty, status: "active", group: "Кухни", group_url: "https://vk.com/club1", autopost: true };
+
+function Ready() {
+  return useSession().state.status === "ready" ? <VkAccess /> : null;
+}
+async function show(user: Me = me, overrides: Record<string, unknown> = {}) {
+  const api = { me: vi.fn().mockResolvedValue(user), getVkAccess: vi.fn().mockResolvedValue(empty), ...overrides };
+  const view = render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+  await screen.findByText(/^(Не подключено|Подключено|Нужно действие)$/);
+  return view;
+}
+const button = (name: string) => screen.getByRole("button", { name });
+const get = (value: Access) => ({ getVkAccess: vi.fn().mockResolvedValue(value) });
+const field = () => screen.getByLabelText("Скопируйте ключ сюда") as HTMLInputElement;
+
+afterEach(() => setActiveProject(null));
+
+describe("Сообщество ВКонтакте", () => {
+  it("участник и поддержка видят состояние без управления", async () => {
+    for (const user of [{ ...me, membership_role: "member" as const }, { ...me, support: { expires_at: "2030-01-01" } }]) {
+      const view = await show(user, get(connected));
+      expect(screen.queryAllByRole("button")).toHaveLength(0);
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      expect(screen.getByText("Анонсы новых статей публикуются автоматически.")).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  it("ключ подключает сообщество и пропадает с экрана", async () => {
+    const user = userEvent.setup();
+    const connectVk = vi.fn().mockResolvedValue(connected);
+    await show(me, { connectVk });
+    await user.click(button("Подключить ВКонтакте"));
+    expect(field().type).toBe("password");
+    expect(screen.getByText(VK_CONSENT_TEXT)).toBeTruthy();
+    await user.click(button("Разрешить и подключить"));
+    expect(connectVk).not.toHaveBeenCalled(); // пустое поле не отправляем
+    await user.type(field(), ` ${KEY} `);
+    await user.click(button("Разрешить и подключить"));
+    await screen.findByText("Подключено");
+    expect(connectVk).toHaveBeenCalledWith({ key: KEY, consent: true, consent_version: VK_CONSENT_VERSION });
+    expect(screen.queryByLabelText("Скопируйте ключ сюда")).toBeNull();
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+    await user.click(button("Заменить ключ"));
+    expect(field().value).toBe("");
+  });
+
+  it("отказ объясняет, что исправить, и оставляет форму", async () => {
+    const user = userEvent.setup();
+    const connectVk = vi.fn().mockRejectedValueOnce(new ApiRequestError("no_wall_right", 422)).mockRejectedValue(new Error(KEY));
+    await show(me, { connectVk });
+    await user.click(button("Подключить ВКонтакте"));
+    await user.type(field(), KEY);
+    await user.click(button("Разрешить и подключить"));
+    await screen.findByText(/нет доступа к стене/);
+    expect(field().value).toBe(KEY);
+    await user.click(button("Разрешить и подключить"));
+    await screen.findByText("Не получилось. Повторите позже.");
+    expect(document.body.textContent).not.toContain(KEY);
+    await user.click(button("Отмена"));
+    await user.click(button("Подключить ВКонтакте"));
+    expect(field().value).toBe("");
+  });
+
+  it("пока подключение не открыто, карточки нет; подключенное сообщество видно", async () => {
+    const getVkAccess = vi.fn().mockResolvedValue({ ...empty, available: false });
+    const api = { me: vi.fn().mockResolvedValue(me), getVkAccess };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+    await waitFor(() => expect(getVkAccess).toHaveBeenCalled());
+    await getVkAccess.mock.results[0].value;
+    expect(screen.queryByText("Сообщество ВКонтакте")).toBeNull();
+    expect(vkHidden(me, null)).toBe(true); // сбой ответа
+    expect(vkHidden({ ...me, platform_role: "admin" }, null)).toBe(false);
+    await show(me, get({ ...connected, available: false }));
+    expect(button("Отключить")).toBeTruthy();
+    expect(normalizeVk({ status: "none" }).available).toBe(false);
+  });
+
+  it("другая версия текста согласия на сервере: подключить нельзя", async () => {
+    await show(me, get({ ...empty, consent_version: "другая" }));
+    await userEvent.click(button("Подключить ВКонтакте"));
+    expect((button("Разрешить и подключить") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("переключатель, проверка и отключение с подтверждением", async () => {
+    const user = userEvent.setup();
+    const disconnectVk = vi.fn().mockResolvedValue({ disconnected: true });
+    const setVkAutopost = vi.fn().mockResolvedValue({ ...connected, autopost: false });
+    const checkVkAccess = vi.fn().mockResolvedValue({ ...connected, status: "needs_action", reason: "key_invalid" });
+    const getVkAccess = vi.fn().mockResolvedValueOnce(connected).mockResolvedValue({ ...empty, reason: "client" });
+    await show(me, { getVkAccess, disconnectVk, setVkAutopost, checkVkAccess });
+    await user.click(screen.getByRole("checkbox"));
+    await screen.findByText(/Анонсы выключены/);
+    expect(setVkAutopost).toHaveBeenCalledWith(false);
+    await user.click(button("Проверить"));
+    await screen.findByText(/Ключ не действует/);
+    await user.click(button("Отключить"));
+    expect(disconnectVk).not.toHaveBeenCalled();
+    await user.click(button("Да, отключить"));
+    await screen.findByText(/ключ у нас стерт/);
+    expect(screen.getByText("Не подключено")).toBeTruthy();
+  });
+
+  it("смена проекта в другой вкладке останавливает действие", async () => {
+    const setVkAutopost = vi.fn();
+    await show(me, { ...get(connected), setVkAutopost });
+    setActiveProject("b");
+    await userEvent.click(screen.getByRole("checkbox"));
+    expect(setVkAutopost).not.toHaveBeenCalled();
+    expect(screen.getByText(/Проект изменился/)).toBeTruthy();
+  });
+
+  it("ответ сервера: чужой адрес и неизвестный статус не проходят", () => {
+    expect(normalizeVk({ ...connected, group_url: "javascript:alert(1)", autopost: "да" })).toMatchObject({ group_url: null, autopost: false });
+    expect(() => normalizeVk({ status: "странный" })).toThrow();
+  });
+});

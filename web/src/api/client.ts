@@ -127,6 +127,8 @@ import {
   type TelegramAccess,
   type TelegramConfirm,
   type TelegramPending,
+  type VkAccess,
+  type VkConnect,
   type WordPressAccess,
   type WordPressInput,
   type WebmasterStatus,
@@ -1436,6 +1438,21 @@ function telegramPending(raw: unknown): TelegramPending | null {
   return { state: "found", expires_at: r.expires_at, found_at: r.found_at, channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title) };
 }
 
+/** Сообщество ВКонтакте: только известные поля, адрес сообщества уходит в href. */
+export function normalizeVk(raw: unknown): VkAccess {
+  const r = asObj(raw);
+  if (r.status !== "none" && r.status !== "active" && r.status !== "needs_action") {
+    throw new ApiRequestError("unexpected", 502);
+  }
+  return {
+    status: r.status, reason: strOrNull(r.reason), group: strOrNull(r.group),
+    group_url: typeof r.group_url === "string" && r.group_url.startsWith("https://vk.com/") ? r.group_url : null,
+    checked_at: strOrNull(r.checked_at), autopost: r.autopost === true, available: r.available === true,
+    consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
+    problem: strOrNull(r.problem),
+  };
+}
+
 /** Принимаем только известные поля. Неизвестный статус не считаем отсутствием подключения. */
 export function normalizeTelegram(raw: unknown): TelegramAccess {
   const r = asObj(raw);
@@ -2601,7 +2618,7 @@ function strategyReview(raw: unknown): StrategyReview | null {
 function pageIndex(raw: unknown): StrategyPageIndex | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
-  return { complete: o.complete === true, total: count(o.total), read: count(o.read), unreadable: count(o.unreadable),
+  return { complete: o.complete === true, near: o.near === true, total: count(o.total), read: count(o.read), unreadable: count(o.unreadable),
     pending: count(o.pending), sitemap_state: strOrNull(o.sitemap_state), running: o.running === true,
     lost: count(o.lost), cut: o.cut === true };
 }
@@ -3759,6 +3776,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       const r = asObj(await must<unknown>("DELETE", "/api/connections/telegram"));
       return { disconnected: r.disconnected === true };
     },
+    getVkAccess: async () => normalizeVk(await must<unknown>("GET", "/api/connections/vk")),
+    connectVk: async (input: VkConnect) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk", input)),
+    checkVkAccess: async () => normalizeVk(await must<unknown>("POST", "/api/connections/vk/check")),
+    setVkAutopost: async (enabled: boolean) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk/autopost", { enabled })),
+    disconnectVk: async () => ({ disconnected: asObj(await must<unknown>("DELETE", "/api/connections/vk")).disconnected === true }),
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),
@@ -3787,6 +3809,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return res.blob();
     },
     decideArticle: (id: string, d: ArticleDecision) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/decision`, d),
+    declineAnnouncement: (id: string, channel: string) => must<ArticleDetail>("POST", `/api/articles/${encodeURIComponent(id)}/announcements/${encodeURIComponent(channel)}/decline`),
     getManualState: (articleId: string) => must<ManualState>("GET", `/api/articles/${encodeURIComponent(articleId)}/manual`),
     takeManual: async (articleId: string, channel: string) => {
       await must<unknown>("POST", `/api/articles/${encodeURIComponent(articleId)}/manual/${encodeURIComponent(channel)}/take`);

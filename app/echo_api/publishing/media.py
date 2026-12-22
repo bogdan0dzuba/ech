@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from markdown_it import MarkdownIt
-from PIL import Image
+from PIL import Image, ImageOps
 
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,59}\.(?:webp|jpg|jpeg|png)")
 EXT_FORMAT = {"webp": "WEBP", "jpg": "JPEG", "jpeg": "JPEG", "png": "PNG"}
@@ -142,6 +142,22 @@ def inspect(name: str, data: bytes) -> MediaFile:
         raise MediaError("media_format", "файл %s поврежден" % name) from None
     return MediaFile(name=name, mime=FORMAT_MIME[fmt], width=width, height=height, size=len(data),
                      sha256=hashlib.sha256(data).hexdigest(), data=data)
+
+
+def webp_to_jpeg(data: bytes) -> bytes | None:
+    """JPEG из проверенного при импорте WebP для площадок, где WebP не обещан (Telegram). Прозрачное становится белым."""
+    try:
+        img = Image.open(io.BytesIO(data), formats=["WEBP"])
+        if img.width > MAX_WIDTH or img.height > MAX_HEIGHT:
+            return None
+        img = ImageOps.exif_transpose(img).convert("RGBA")
+        page = Image.new("RGB", img.size, "white")
+        page.paste(img, mask=img.getchannel("A"))
+        out = io.BytesIO()
+        page.save(out, "JPEG", quality=88)
+        return out.getvalue()
+    except Exception:  # noqa: BLE001 - файл поврежден: анонс уйдет без картинки
+        return None
 
 
 def load_dir(path: Path) -> dict[str, MediaFile]:

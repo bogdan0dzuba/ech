@@ -16,6 +16,7 @@
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
 import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
+import { VK_CONSENT_VERSION } from "../vkChannel";
 import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
@@ -1448,7 +1449,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     status: "none", reason: null, bot: TELEGRAM_BOT, add_url: `https://t.me/${TELEGRAM_BOT}?startchannel&admin=post_messages`,
     channel: null, channel_title: null, checked_at: null, pending: null, autopost: false, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
   });
+  const vkStates = new Map<string, import("./types").VkAccess>();
+  const vkEmpty = (): import("./types").VkAccess => ({
+    status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: VK_CONSENT_VERSION, problem: null,
+  });
   const telegramKey = () => activeProject() ?? "default";
+  const declinedAnnouncements = new Set<string>();
+  const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
+    if (declinedAnnouncements.has(a.id)) return { ...a, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
+    const on = telegramStates.get(telegramKey())?.autopost && ["in_review", "approved", "scheduled"].includes(a.status);
+    const body = `**${a.title}**\n\nРазбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\nЧитать статью: {{article_url}}`;
+    return { ...a, announcements: on ? [{ channel: "tg", state: "planned", body, url: null, waits_channel: false }] : [] };
+  };
   const handedOver = new Set<string>();
   const accessLinks = new Map<string, import("./types").AccessLink>();
   const params = new URLSearchParams(search);
@@ -3366,6 +3378,41 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       telegramStates.delete(telegramKey());
       return { disconnected: true };
     },
+    async getVkAccess() {
+      need();
+      return { ...(vkStates.get(telegramKey()) ?? vkEmpty()) };
+    },
+    async connectVk(input) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!input.consent || input.consent_version !== VK_CONSENT_VERSION) throw new ApiRequestError("consent_required", 422);
+      if (!/^[\w.-]{40,512}$/.test(input.key)) throw new ApiRequestError("key_format", 422);
+      const next: import("./types").VkAccess = {
+        ...vkEmpty(), status: "active", group: "ВентПром: вентиляция", group_url: "https://vk.com/club1", checked_at: new Date().toISOString(), autopost: true,
+      };
+      vkStates.set(telegramKey(), next);
+      return { ...next };
+    },
+    async checkVkAccess() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      return { ...(vkStates.get(telegramKey()) ?? vkEmpty()) };
+    },
+    async setVkAutopost(enabled) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const now = vkStates.get(telegramKey());
+      if (!now) throw new ApiRequestError("not_connected", 409);
+      const next = { ...now, autopost: enabled };
+      vkStates.set(telegramKey(), next);
+      return { ...next };
+    },
+    async disconnectVk() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      vkStates.delete(telegramKey());
+      return { disconnected: true };
+    },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();
       await delay(100);
@@ -3475,7 +3522,17 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       const a = state.articles.find((x) => x.id === id);
       if (!a) throw new ApiRequestError("not_found", 404);
-      return a;
+      return withAnnouncements(a);
+    },
+    async declineAnnouncement(id, channel) {
+      need();
+      await delay();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const a = state.articles.find((x) => x.id === id);
+      if (!a || channel !== "tg") throw new ApiRequestError("not_found", 404);
+      if (!withAnnouncements(a).announcements?.length) throw new ApiRequestError("not_decidable", 409);
+      declinedAnnouncements.add(id);
+      return withAnnouncements(a);
     },
     async getArticleMedia(id, name) {
       need();
@@ -3505,7 +3562,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       }
       a.updated_at = new Date().toISOString();
       save();
-      return a;
+      return withAnnouncements(a);
     },
     async getManualState(articleId): Promise<ManualState> {
       need();

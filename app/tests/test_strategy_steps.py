@@ -156,7 +156,9 @@ def test_written_topics_finish_the_step_and_filtered_topics_ask_for_new_set(web,
         make_article(db, db.get(Client, cid), title="Статья " + x["slug"], slug=x["slug"])
     v = view(boss, cid)
     s = steps(v)["ymyl"]
-    assert s["done"] and "уже есть" in s["text"] and v["current"] is None and v["plan_topics"] == []
+    assert s["done"] and "уже есть" in s["text"] and v["plan_topics"] == []
+    # следующий план система собрала бы сама, но тем для него в наборе не осталось (решение 1287)
+    assert v["current"] == "review" and steps(v)["review"]["code"] == "no_new_topics"
 
 
 def test_short_asset_only_plan_points_to_topic_set(web, db, gw, monkeypatch):

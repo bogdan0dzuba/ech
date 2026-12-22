@@ -8,12 +8,12 @@
 #   api-start SHA            выдать разрешение на запуск и запустить текущий релиз (после api-stop; проверяет копии и head миграций)
 #   api-stop                 остановить службу API и снять разрешение на запуск (авария: утечка токенов, неверный релиз)
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
-#   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код)
+#   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код; при запрете публикатора или чужом опознании базы python дает код 4, Issue #622)
 #   blog-articles SLUG       тексты статей блога одного клиента (html из базы, Issue #620): одна строка JSON не больше 64 МБ; только чтение базы; код 0, 3 (блог не готов: тоже JSON) или отказ
 #   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   metrika-probe МЕТКА      проба контентной аналитики Метрики на счетчике разрешенного сайта (Issue #857, решение 866; МЕТКА из закрытого списка кода, сейчас lida): только чтение (GET к Метрике, база READ ONLY, токен читается и НЕ обновляется), пробы по одной с ростом состава полей; в канал только строки кодов (статус, закрытый код ошибки, число строк, признаки), без адресов страниц, значений, номеров счетчика и целей; коды 0 (пробы выполнены, исходы в строках), 3 (запуск невозможен, причина в первой строке)
-#   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content
+#   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content (из базы, иначе с диска)
 #   content-import-ext SHA CT  импорт статей внешних клиентов из /opt/echo/content-ext/SHA (коммит ech-content, CT его время) кодом текущего релиза; в канал только счетчики; тем же вызовом грузятся наборы тем content/<клиент>/topics/*.json (--topic-sets, З5)
 #   publisher-status         состояние публикатора и очередь «Ждет решения» (python -m echo_api.publishing status и attention, Issue #621, решение 150): счетчики, недоставленные оповещения и alerts_overdue yes|no (старше часа), строки очереди с id; без адресов, названий и текстов; только чтение базы
 #   publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО   решение по строке очереди без админки (Issue #621, решение 150): ИСХОД failed (не выйдет) | retry (повтор failed без возможного поста); КТО логин:номер_запуска для журнала сервера; «вышла» и «не вышла» только в админке
@@ -24,8 +24,8 @@
 #   sync-env                 обновить в /etc/echo/api.env имена белого списка из secrets.env echo-deploy; прочие строки api.env (их пишет root) сохраняются, кроме платных ключей (Вордстат, выдача Яндекса)
 #   gh-app-key               закрытый ключ GitHub App (base64 файла .pem) из stdin прямо в api.env, минуя secrets.env (Issue #757); значение не печатается
 #   work-access [--details [--limit N] [--offset N]]  сверка допуска, только чтение; подробности только в интерактивном терминале
-#   unset-public ECHO_SALES_WORKSPACE  убрать публичное назначение, если прежнее не включает раздел
-#   set-public NAME          несекретная настройка из stdin (ECHO_PAID_ACCESS: observe или enforce, ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_GOOGLE_SCOPES: gsc или gsc,ga4, ECHO_ADMIN_INVITE_MAIL, ECHO_METRIKA_WRITE и ECHO_SALES_WORKSPACE: on или off, ECHO_COMPANY_PROFILE: off, all или clients:<id клиента>,..., ECHO_GH_PROTECTED_REPO_IDS: номера репозиториев продукта через запятую, ECHO_MAX_OWNED: предел своих проектов у владельца, число 1-99999; действует после перезапуска служб)
+#   set-public NAME          несекретная настройка из stdin: выключатели из перечня PUBLIC_SWITCHES (значение проверяется по правилу перечня), а также ECHO_PAID_ACCESS (observe или enforce), ECHO_SALES_WORKSPACE (on или off), ECHO_SIGNUP (allowlist или closed), ECHO_SIGNUP_ALLOWLIST, ECHO_COMPANY_PROFILE (off, all или clients:<id клиента>,...), ECHO_GH_PROTECTED_REPO_IDS (номера репозиториев продукта через запятую); действует после перезапуска служб
+#   unset-public NAME        убрать строку настройки из api-public.env: выключатель из перечня PUBLIC_SWITCHES (кроме тех, что имеют только выключающее значение) или ECHO_SALES_WORKSPACE, если прежнее назначение не включает раздел
 #   token-health-run         разовый запуск проверки живости токенов и сбора чисел (echo-token-health.service) и ожидание итога до 10 минут; печатает Result, ExecMainStatus, строку «итог:» со счетчиками (Issue #511) и строки счетчиков сборщиков Метрики, Вебмастера, Google, результатов статей, сверки репозиториев и скорости PageSpeed (Issue #454, решение 1021, Issue #38: только закрытые коды и числа); коды 0 (успех или еще идет: служба с новыми сборщиками работает до 30 минут, это не ошибка), 1, 3 (запуск невозможен)
 #   backup-run | backup-verify | backup-protect (защита копий от удаления в хранилище, только чтение)
 #   backup-drill-enable | backup-drill-disable | backup-drill   проверка восстановления боевой копии на сервере (решение 75): включить, выключить, выполнить
@@ -77,6 +77,42 @@ CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
 CT_TOPICS=0   # наборы тем только в снимке ech-content (content_import_ext); значение из окружения вызова не берется
 CT_MEDIA=0    # картинки статей (<основа>.media) только в снимке ech-content (content_import_ext), как CT_TOPICS
 EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
+
+# Выключатели и несекретные настройки службы, которые ставит и снимает `set-public`/`unset-public` (Issue 636, A11-05):
+# имя и допустимые значения (расширенное регулярное выражение на всю строку, без повторов {n}: mawk на раннере их во
+# вложенных группах не разбирает). Новый выключатель ECHO_* добавляется сюда в том же PR, что и сам флаг. Тот же перечень
+# буква в букву: ops/redact-status.sh (фильтр журнала); имена и значения есть и в .github/workflows/launch-api.yml;
+# сверяет ops/test-echo-ctl-set-public.sh. Настройки со своими проверками (ECHO_PAID_ACCESS, ECHO_SALES_WORKSPACE,
+# ECHO_SIGNUP, ECHO_SIGNUP_ALLOWLIST, ECHO_COMPANY_PROFILE, ECHO_GH_PROTECTED_REPO_IDS) разобраны ниже отдельно.
+# Не входят: адреса ECHO_BLOG_IP и ECHO_DNS_RESOLVERS (запись A клиентов и проверка владения доменом), версия согласия
+# ECHO_CONSENT_VERSION, охрана репозиториев ECHO_GH_GUARDED_*, ECHO_YANDEX_EMAIL (решение 949: после решения владельца),
+# ECHO_TILDA_SERVER (вместе с учеткой, Issue 280) и ECHO_SUPERADMIN_YANDEX_LOGIN.
+# Флаг, включение которого относится к пяти случаям обращения к владельцу (решение 98: расходы, юридическое,
+# необратимое), входит в перечень только с выключающим значением (off или 0) и не снимается. ECHO_INDEXNOW,
+# ECHO_ADMIN_INVITE_MAIL и ECHO_METRIKA_WRITE ставятся во включающее значение только после слова владельца (решения 52,
+# 128, 1247): координатор ставит со ссылкой на это слово в Issue.
+# BEGIN PUBLIC_SWITCHES
+PUBLIC_SWITCHES='ECHO_ADMIN_INVITE_MAIL on|off
+ECHO_AI_PROBE_MODE off
+ECHO_BLOG_CNAME on|off
+ECHO_CLIENT_DELETE_APPLY 0
+ECHO_EMAIL_LOGIN on|off
+ECHO_FIRST_COLLECT on|off
+ECHO_FRESH_NUMBERS on|off
+ECHO_GOOGLE_SCOPES gsc|gsc,ga4
+ECHO_INDEXNOW 1|0
+ECHO_MAX_OWNED [1-9][0-9]?[0-9]?[0-9]?[0-9]?
+ECHO_METRIKA_WRITE on|off
+ECHO_SITE_AUTO_PLAN on|off
+ECHO_SITE_PLAN_SWEEP on|off
+ECHO_SITE_SETUP_SWEEP on|off
+ECHO_WM_DETAILS on|off
+ECHO_WM_QUERIES 1|0
+ECHO_YANDEX_ARTICLE_SEARCH on|off'
+# END PUBLIC_SWITCHES
+# Имя только ^ECHO_[A-Z0-9_]+$ и передается в awk через окружение: awk -v раскрывает \137 и подобное.
+switch_rule() { [[ "$1" =~ ^ECHO_[A-Z0-9_]+$ ]] || return 1; SW_NAME=$1 awk '$1 == ENVIRON["SW_NAME"] { print $2; f = 1 } END { exit !f }' <<< "$PUBLIC_SWITCHES"; }   # правило имени или код 1
+switch_value_ok() { local re; re=$(switch_rule "$1") || return 1; [[ "$2" =~ ^($re)$ ]]; }
 
 install -d -m 0750 -o root -g root "$LOGDIR"
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; }  # закрытый канал SSH не должен менять код выхода
@@ -450,8 +486,23 @@ ext_marker_write() {  # ext_marker_write SHA CT MISSING RC; запись цел�
   chmod 0644 "$t" || { rm -f -- "$t"; return 1; }
   mv -T -- "$t" "$f" || { rm -f -- "$t"; return 1; }
 }
+# Отметка ech-content в базе (Issue #622, решение 1259): после восстановления базы из копии она старая, и доставка снова
+# импортирует вершину (отметка на диске сказала бы «уже импортирован»). Пишет ее python импорта (ECHO_IMPORT_SOURCE=ext).
+# Печатает строку «content-ext=...» из базы или пусто: старый релиз без команды import-mark, нет таблицы, база недоступна;
+# тогда workflow получает отметку с диска, как раньше. Вызывать в подоболочке $(...): release_api и db_url при отказе делают die.
+db_ext_marker() {
+  local cur api vid out
+  cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
+  [[ $cur =~ ^[0-9a-f]{40}$ ]] || return 0
+  api=$(release_api "$cur" 2>/dev/null) || return 0
+  vid=$(lock_id "$api") || return 0
+  [[ -x $VENVS/$vid/bin/python ]] || return 0
+  out=$(run_py_as_echo "$vid" "$api" -m echo_api.publishing import-mark ext 2>/dev/null) || return 0
+  if [[ "$out" =~ ^content-ext=[0-9a-f]{40}\ ct=[0-9]{1,11}\ missing=[0-9]{1,5}\ rc=[03]$ || "$out" == "content-ext=нет" ]]; then printf '%s' "$out"; fi
+  return 0
+}
 content_ext_prepare() {  # каталог $EXT для echo-deploy (один раз; существующий молча не меняется) и строка отметки для workflow
-  local m s c n r cu
+  local m s c n r cu d
   stale_work_clean   # каждый запуск доставки, в том числе без внешних статей (files=0) и после purge: импорта может больше не быть
   cu=$(content_id) || exit 1   # группа каталога это идентификатор копирования: он должен быть свободен (как перед копированием)
   if [[ ! -e $EXT && ! -L $EXT ]]; then
@@ -460,6 +511,9 @@ content_ext_prepare() {  # каталог $EXT для echo-deploy (один ра
   fi
   [[ -d $EXT && ! -L $EXT && "$(stat -c '%U %g %a' "$EXT")" == "$EXT_OWNER $cu 2750" ]] \
     || die "$EXT: не каталог, ссылка или владелец, группа и права не $EXT_OWNER $cu 2750 (права молча не меняются: проверьте, кто их изменил)"
+  d=$(db_ext_marker)
+  if [[ -n $d ]]; then printf '%s\n' "$d"; return 0; fi
+  log "content-ext-prepare: отметка ech-content из базы не прочитана (релиз без import-mark, нет таблицы или база недоступна): отметка с диска"
   m=$(ext_marker)
   if [[ -n $m ]]; then read -r s c n r <<< "$m"; printf 'content-ext=%s ct=%s missing=%s rc=%s\n' "$s" "$c" "$n" "$r"; else echo "content-ext=нет"; fi
 }
@@ -509,7 +563,8 @@ content_import_ext() {  # content_import_ext SHA CT
   rc=0
   # Источник снимка переменной окружения (Issue #619): клиент ech-content без каталога в снимке значит «все его статьи удалены».
   # Не ключом: прежний релиз ключа не знает, а этот файл применяется при слиянии, раньше выката.
-  ECHO_IMPORT_SOURCE=ext run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" --topic-sets >"$work/out.txt" 2>&1 || rc=$?
+  # python по этому же источнику и ECHO_IMPORT_COMMIT_TIME пишет отметку импорта в базу (Issue #622); прежний релиз время не читает.
+  ECHO_IMPORT_SOURCE=ext ECHO_IMPORT_COMMIT_TIME=$ct run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" --topic-sets >"$work/out.txt" 2>&1 || rc=$?
   sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/out.txt" | sed "s/^/content-import-ext $sha: /" >> "$LOG" || true
   missing=$(grep -c $'^skipped\t[^\t]*\t[^\t]*\t[^\t]*\tclient_missing$' "$work/out.txt" || true)
   [[ "$missing" =~ ^[0-9]{1,5}$ ]] || missing=99999
@@ -829,7 +884,7 @@ publisher_cond_why() {  # причина отказа по условию слу
 }
 
 PB_OK=$STATE/publisher-run-ok   # отметка успешного ручного прохода: «ok ВРЕМЯ_epoch РЕЛИЗ»; пишет и стирает только publisher-run (root), читает publisher-enable
-PB_OK_MAXAGE=86400
+PB_OK_MAXAGE=2400   # 40 минут: первый проход таймера должен уложиться в час от ручного прохода, иначе публикатор сам включит запрет run_gap (Issue #622)
 publisher_release() {  # имя каталога текущего релиза ($ROOT/current) или «unknown»
   local r
   r=$(basename -- "$(readlink -f -- "$ROOT/current" 2>/dev/null)" 2>/dev/null) || r=""
@@ -948,7 +1003,7 @@ publisher_enable() {  # publisher_enable: включить таймер публ
   local q act n mk ts rel now age
   publisher_preflight publisher-enable || return 3
   # Пока проход идет, служба activating: нужна остановленная служба. Успех прохода по свойствам systemd не проверить (после успешного oneshot они сброшены, решение 1009):
-  # его подтверждает отметка, которую пишет только publisher-run после успешного прохода этого релиза не более суток назад.
+  # его подтверждает отметка, которую пишет только publisher-run после успешного прохода этого релиза не более 40 минут назад.
   act=$(systemctl show -p ActiveState --value "$PB_UNIT" 2>/dev/null || true)
   [[ "$act" == inactive ]] \
     || { log "publisher-enable: служба не остановлена в чистом состоянии (ActiveState=${act:0:20}): дождитесь итога прохода или повторите publisher-run; таймер не включен"; return 3; }
@@ -957,7 +1012,7 @@ publisher_enable() {  # publisher_enable: включить таймер публ
   [[ "$mk" =~ ^ok\ ([0-9]{9,11})\ ([A-Za-z0-9._-]{1,100})$ ]] || { log "publisher-enable: отметка успешного прохода неразборчива (повторите publisher-run): таймер не включен"; return 3; }
   ts=${BASH_REMATCH[1]} rel=${BASH_REMATCH[2]}
   now=$(date +%s); age=$(( now - ts ))
-  (( age >= -300 && age <= PB_OK_MAXAGE )) || { log "publisher-enable: успешный проход был давно или время отметки неверно (повторите publisher-run): таймер не включен"; return 3; }
+  (( age >= -300 && age <= PB_OK_MAXAGE )) || { log "publisher-enable: успешный проход был больше 40 минут назад или время отметки неверно (повторите publisher-run; если прошло больше часа, он включит запрет run_gap: docs/BACKUP.md): таймер не включен"; return 3; }
   [[ "$rel" != unknown && "$rel" == "$(publisher_release)" ]] || { log "publisher-enable: успешный проход был на другом релизе (повторите publisher-run после выката): таймер не включен"; return 3; }
   q=$(publisher_queue 2>/dev/null) || { log "publisher-enable: сводка publisher-status не собрана: таймер не включен"; return 3; }
   grep -qxF 'restore_hold no' <<< "$q" || { log "publisher-enable: публикатор под запретом после восстановления базы или состояние неизвестно: таймер не включен"; return 3; }
@@ -1309,12 +1364,6 @@ case "$cmd" in
       echo "ECHO_SIGNUP: ${mode:-не задан}"
       al=$(sed -n 's/^ECHO_SIGNUP_ALLOWLIST=//p' "$ETC/api-public.env" | tail -1)
       if [[ -n "$al" ]]; then echo "ECHO_SIGNUP_ALLOWLIST: задан, записей: $(tr ',' '\n' <<< "$al" | grep -c .)"; else echo "ECHO_SIGNUP_ALLOWLIST: не задан"; fi
-      sc=$(sed -n 's/^ECHO_GOOGLE_SCOPES=//p' "$ETC/api-public.env" | tail -1)
-      if [[ "$sc" == gsc || "$sc" == gsc,ga4 ]]; then echo "ECHO_GOOGLE_SCOPES: $sc"; elif [[ -n "$sc" ]]; then echo "ECHO_GOOGLE_SCOPES: задан"; else echo "ECHO_GOOGLE_SCOPES: не задан"; fi
-      im=$(sed -n 's/^ECHO_ADMIN_INVITE_MAIL=//p' "$ETC/api-public.env" | tail -1)
-      if [[ "$im" == on || "$im" == off ]]; then echo "ECHO_ADMIN_INVITE_MAIL: $im"; elif [[ -n "$im" ]]; then echo "ECHO_ADMIN_INVITE_MAIL: задан"; else echo "ECHO_ADMIN_INVITE_MAIL: не задан"; fi
-      mw=$(sed -n 's/^ECHO_METRIKA_WRITE=//p' "$ETC/api-public.env" | tail -1)
-      if [[ "$mw" == on || "$mw" == off ]]; then echo "ECHO_METRIKA_WRITE: $mw"; elif [[ -n "$mw" ]]; then echo "ECHO_METRIKA_WRITE: задан"; else echo "ECHO_METRIKA_WRITE: не задан"; fi
       cpv=$(sed -n 's/^ECHO_COMPANY_PROFILE=//p' "$ETC/api-public.env" | tail -1)
       if [[ "$cpv" == off || "$cpv" == all ]]; then echo "ECHO_COMPANY_PROFILE: $cpv"
       elif [[ "$cpv" =~ ^clients:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(,[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}){0,19}$ && -z "$(tr ',' '\n' <<< "${cpv#clients:}" | sort | uniq -d)" ]]; then
@@ -1323,9 +1372,13 @@ case "$cmd" in
       pr=$(sed -n 's/^ECHO_GH_PROTECTED_REPO_IDS=//p' "$ETC/api-public.env" | tail -1)
       if [[ "$pr" =~ ^[1-9][0-9]{0,11}(,[1-9][0-9]{0,11}){0,9}$ ]]; then echo "ECHO_GH_PROTECTED_REPO_IDS: задан, номеров: $(tr ',' '\n' <<< "$pr" | grep -c .)"
       elif [[ -n "$pr" ]]; then echo "ECHO_GH_PROTECTED_REPO_IDS: задан"; else echo "ECHO_GH_PROTECTED_REPO_IDS: не задан"; fi
-      mo=$(sed -n 's/^ECHO_MAX_OWNED=//p' "$ETC/api-public.env" | tail -1)
-      if [[ "$mo" =~ ^[1-9][0-9]{0,4}$ ]]; then echo "ECHO_MAX_OWNED: $mo"; elif [[ -n "$mo" ]]; then echo "ECHO_MAX_OWNED: задан"; else echo "ECHO_MAX_OWNED: не задан"; fi
-      echo "прочих строк: $(grep -Evc '^(ECHO_PAID_ACCESS|ECHO_SALES_WORKSPACE|ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_GOOGLE_SCOPES|ECHO_ADMIN_INVITE_MAIL|ECHO_METRIKA_WRITE|ECHO_COMPANY_PROFILE|ECHO_GH_PROTECTED_REPO_IDS|ECHO_MAX_OWNED)=|^#|^$' "$ETC/api-public.env" || true)"
+      # выключатели из перечня: значение печатается, только если оно допустимо (иначе «задан»: файл могли править от root)
+      while read -r sw _; do
+        v=$(sed -n "s/^$sw=//p" "$ETC/api-public.env" | tail -1)
+        if [[ -z "$v" ]]; then echo "$sw: не задан"; elif switch_value_ok "$sw" "$v"; then echo "$sw: $v"; else echo "$sw: задан"; fi
+      done <<< "$PUBLIC_SWITCHES"
+      known="ECHO_PAID_ACCESS|ECHO_SALES_WORKSPACE|ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_COMPANY_PROFILE|ECHO_GH_PROTECTED_REPO_IDS|$(awk '{ print $1 }' <<< "$PUBLIC_SWITCHES" | paste -sd'|')"
+      echo "прочих строк: $(grep -Evc "^($known)=|^#|^\$" "$ETC/api-public.env" || true)"
     else echo "нет"; fi
     # Охрана репозиториев GitHub (решения 895, 1021; Issue 1022): номера в api.env пишет root, там номера репозиториев клиентов (решение 83),
     # поэтому только число номеров, которые прочтет gh_guard._ids (через запятую, пробелы по краям, без повторов), и число неверных частей
@@ -1367,7 +1420,7 @@ case "$cmd" in
     sha=""; [[ -L $ROOT/current ]] && sha=$(basename "$(readlink -f "$ROOT/current")")
     echo "текущий релиз: ${sha:-нет}"
     echo "последний импортированный релиз статей: $(marker_sha | grep . || echo нет)"
-    echo "последний импортированный коммит ech-content: $(ext_marker | cut -d' ' -f1 | grep . || echo нет)"
+    echo "последний импортированный коммит ech-content (отметка на диске; основная в базе: GET /api/admin/publisher/guard): $(ext_marker | cut -d' ' -f1 | grep . || echo нет)"
     echo "идентификатор копирования content: $CONTENT_ID ($(if id_taken "$CONTENT_ID" || subid_taken "$SUBUID_FILE" "$CONTENT_ID" || subid_taken "$SUBGID_FILE" "$CONTENT_ID" || ! subid_files_only || ! content_resolves; then echo ЗАНЯТ; else echo свободен; fi))"
     vid=""; [[ -f $ROOT/releases/$sha/api/requirements.lock ]] && vid=$(lock_id "$ROOT/releases/$sha/api")
     if [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$vid" && -x $VENVS/$vid/bin/python ]]; then
@@ -1456,7 +1509,7 @@ case "$cmd" in
     # Вывод идет в файл, а потом в канал: обрыв SSH (SIGPIPE) не должен убить импорт на середине отчета.
     trap '' PIPE
     rc=0
-    ECHO_IMPORT_SOURCE=release run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?   # источник снимка, как у content-import-ext (Issue #619)
+    ECHO_IMPORT_SOURCE=release run_py_as_echo "$vid" "$api" -m echo_api.publishing import-release "$work/content" --merge-sha "$sha" >"$work/out.txt" 2>&1 || rc=$?   # источник снимка, как у content-import-ext (Issue #619); по нему же отметка импорта в базе (Issue #622)
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$work/out.txt" | tee -a "$LOG" || true
     log "content-import $sha: код выхода $rc (0 порядок, 1 ошибка файла или базы, 3 отказ: статья уже в публикации)"
     # Отметка для status только после полного успеха (код 0); повторный запуск всегда идет в импорт: он идемпотентен
@@ -1625,19 +1678,30 @@ case "$cmd" in
     install -T -m 0640 -o root -g echo "$tmp" "$ETC/api.env"
     log "gh-app-key: ключ GitHub App записан в api.env (перезапустите echo-api и публикатор)" ;;
   unset-public)
-    [[ $# -eq 2 && $2 == ECHO_SALES_WORKSPACE ]] || die "unset-public: разрешено только ECHO_SALES_WORKSPACE"
+    # Убрать строку настройки из api-public.env: служба берет значение прежних файлов окружения или по умолчанию из кода.
+    [[ $# -eq 2 ]] || die "нужно имя настройки"
+    name=$2
+    if [[ "$name" != ECHO_SALES_WORKSPACE ]]; then
+      switch_rule "$name" >/dev/null || die "unset-public: только ECHO_SALES_WORKSPACE и выключатели из перечня PUBLIC_SWITCHES"
+      # снятие «выключено» вернуло бы значение из api.env: включение таких флагов не идет через CI (решение 98)
+      case $(switch_rule "$name") in off|0) die "$name: выключающее значение не снимается (включить может только root правкой api-public.env)" ;; esac
+      [[ -e $ETC/api-public.env || -L $ETC/api-public.env ]] || { log "unset-public: $name не задан"; exit 0; }
+    fi
     [[ -f $ETC/api-public.env && ! -L $ETC/api-public.env ]] || die "api-public.env не обычный файл"
     stage=$(mktemp -d "$ETC/.api-public.XXXXXXXX") || die "не удалось создать временный каталог"
     trap 'rm -rf -- "$stage"' EXIT
     tmp=$stage/content
-    awk 'index($0, "ECHO_SALES_WORKSPACE=") != 1' "$ETC/api-public.env" > "$tmp" || die "не удалось прочесть api-public.env"
+    awk -v prefix="$name=" 'index($0, prefix) != 1' "$ETC/api-public.env" > "$tmp" || die "не удалось прочесть api-public.env"
     install -T -m 0640 -o root -g echo "$tmp" "$stage/api-public.env" || die "не удалось подготовить api-public.env"
-    [[ $(sales_workspace_mode "$stage/api-public.env") == off ]] || die "прежняя настройка включает раздел или имеет неверный формат; используйте set-public ECHO_SALES_WORKSPACE со значением off"
+    if [[ "$name" == ECHO_SALES_WORKSPACE ]]; then
+      [[ $(sales_workspace_mode "$stage/api-public.env") == off ]] || die "прежняя настройка включает раздел или имеет неверный формат; используйте set-public ECHO_SALES_WORKSPACE со значением off"
+    fi
     mv -fT "$stage/api-public.env" "$ETC/api-public.env" || die "не удалось заменить api-public.env"
-    log "unset-public: ECHO_SALES_WORKSPACE убран из api-public.env; перезапустите echo-api" ;;
+    log "unset-public: $name убран из api-public.env; перезапустите echo-api" ;;
   set-public)
     [[ $# -eq 2 ]] || die "нужно имя настройки"
     name=$2
+    [[ "$name" =~ ^ECHO_[A-Z0-9_]+$ ]] || die "имя не из белого списка"
     if [[ "$name" == ECHO_PAID_ACCESS || "$name" == ECHO_SALES_WORKSPACE ]]; then
       # Значение ровно одно. NUL, вторая строка или лишние байты не должны менять режим.
       if IFS= read -r -d '' -n 9 value; then die "$name: нужна одна строка"; fi
@@ -1647,10 +1711,7 @@ case "$cmd" in
       ECHO_PAID_ACCESS) [[ "$value" == observe || "$value" == enforce ]] || die "ECHO_PAID_ACCESS: только observe или enforce" ;;
       ECHO_SIGNUP) [[ "$value" == allowlist || "$value" == closed ]] || die "ECHO_SIGNUP: только allowlist или closed (open включается отдельным решением после текстов согласия и оферты)" ;;
       ECHO_SIGNUP_ALLOWLIST) [[ "$value" =~ ^[A-Za-z0-9.-]{1,60}(,[A-Za-z0-9.-]{1,60}){0,19}$ ]] || die "ECHO_SIGNUP_ALLOWLIST: логины Яндекса через запятую" ;;
-      ECHO_GOOGLE_SCOPES) [[ "$value" == gsc || "$value" == gsc,ga4 ]] || die "ECHO_GOOGLE_SCOPES: только gsc или gsc,ga4" ;;
       ECHO_SALES_WORKSPACE) [[ "$value" == on || "$value" == off ]] || die "ECHO_SALES_WORKSPACE: только on или off" ;;
-      ECHO_ADMIN_INVITE_MAIL) [[ "$value" == on || "$value" == off ]] || die "ECHO_ADMIN_INVITE_MAIL: только on или off (письмо приглашения админа, Issue 469)" ;;
-      ECHO_METRIKA_WRITE) [[ "$value" == on || "$value" == off ]] || die "ECHO_METRIKA_WRITE: только on или off (создание счетчика Метрики в аккаунте клиента, Issue 1207)" ;;
       ECHO_COMPANY_PROFILE)
         # «О компании» с автозаполнением (решение 935): off, all или clients:<id>,<id> (id клиентов строчными, без повторов, не больше 20);
         # то же правило, что разбор в app/echo_api/config.py: что не подходит, там это off, поэтому здесь отказ, а не молчаливая запись
@@ -1664,9 +1725,9 @@ case "$cmd" in
         # добавляют к зашитому в код ech; пустое значение не принимается (сняло бы прежние номера), повтор номера тоже
         [[ "$value" =~ ^[1-9][0-9]{0,11}(,[1-9][0-9]{0,11}){0,9}$ ]] || die "ECHO_GH_PROTECTED_REPO_IDS: номера репозиториев (числа) через запятую, от 1 до 10"
         [[ -z "$(tr ',' '\n' <<< "$value" | sort | uniq -d)" ]] || die "ECHO_GH_PROTECTED_REPO_IDS: номер повторяется" ;;
-      ECHO_MAX_OWNED) [[ "$value" =~ ^[1-9][0-9]{0,4}$ ]] || die "ECHO_MAX_OWNED: целое число от 1 до 99999 (предел своих проектов у владельца, решение 1213)" ;;
       ECHO_SUPERADMIN_YANDEX_LOGIN) die "ECHO_SUPERADMIN_YANDEX_LOGIN задается только в консоли root (ops/launch-setup.sh): по нему владелец получает роль super_admin при входе (решение 48), поэтому через CI его задавать нельзя" ;;
-      *) die "имя не из белого списка" ;;
+      *) rule=$(switch_rule "$name") || die "имя не из белого списка"
+         switch_value_ok "$name" "$value" || die "$name: допустимо только ^($rule)\$" ;;
     esac
     shown=$value  # что идет в журнал; id клиентов выключателя «О компании» в журнал не пишем (публичный репозиторий, Issue 180)
     [[ "$name" == ECHO_COMPANY_PROFILE && "$value" == clients:* ]] && shown="clients, клиентов: $(tr ',' '\n' <<< "${value#clients:}" | grep -c .)"
@@ -1746,5 +1807,5 @@ case "$cmd" in
     sed -E 's#(postgresql[^ ]*://)[^ ]*#\1***#' "$out" | tee -a "$LOG" || true
     log "backup-token-check $rdb: код выхода $rc (0 прочитано, 1 есть нечитаемые, 2 нет ключа, 3 нет данных)"
     exit "$rc" ;;
-  *) die "команды: status | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public ECHO_SALES_WORKSPACE | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
+  *) die "команды: status | work-access [--details [--limit N] [--offset N]] | api-install SHA | migrate SHA | api-start SHA | api-stop | content-import SHA | content-ext-prepare | content-import-ext SHA CT | blog-export | content-input | blog-articles SLUG | numbers | metrika-probe МЕТКА | publisher-status | publication-decide КЛИЕНТ ПУБЛИКАЦИЯ ИСХОД КТО | sync-env | gh-app-key | publisher-init | publisher-run | publisher-enable | publisher-disable | token-health-run | set-public NAME | unset-public NAME | backup-run | backup-verify | backup-protect | backup-token-check ИМЯ_БАЗЫ | backup-drill-enable | backup-drill-disable | backup-drill | site-blog-decide | site-live-set ИМЯ ОЖИДАЕМЫЙ | site-live-follow | site-live-status | site-live-gc | sysupdate-apply | sysupdate-check | sysupdate-status" ;;
 esac

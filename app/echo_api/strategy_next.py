@@ -20,8 +20,8 @@ from echo_api import strategy_service as svc
 from echo_api.models import Article, Publication, Site, Strategy, StrategyTopicSet
 
 # Запас работы, при котором пора готовить следующий план. Ненаписанных тем осталось не больше чем на неделю, а вместе с
-# написанными, но еще не вышедшими статьями не больше чем на две: неделя на согласование плана клиентом и неделя на
-# подготовку статьи (`generate_articles --start`). Без второго предела план писался бы за день, следующий сразу за ним.
+# написанными, но еще не вышедшими статьями не больше чем на две: неделя на согласование (если планы согласует клиент)
+# и неделя на подготовку статьи (`generate_articles --start`). Без второго предела план писался бы за день, следующий сразу за ним.
 UNWRITTEN_DAYS = 7
 AHEAD_DAYS = 14
 MONTH_DAYS = 30
@@ -32,6 +32,13 @@ NOT_NOW = ("stale", "already_approved", "client_approves", "empty_plan", "work_u
 class Step(NamedTuple):
     built: Strategy | None = None  # собранная версия
     approved: bool = False  # план согласован системой
+    why: str | None = None  # чего не хватает новому плану (WHY); None: план есть или новый еще не нужен
+
+
+# Почему нового плана нет, хотя он нужен. Коды уходят счетчиками `no_draft_*` в публичный журнал канала входа:
+# обслуживание, объем и допуск к работам сложены в один `limit`, чтобы по журналу не узнавалось состояние оплаты.
+WHY = ("topics", "brief", "limit", "no_new_topics", "pages", "review", "empty")
+FULL_PAGES = ("full", "near")  # коды strategy.pages_state, при которых правила допускают новую тему
 
 
 def _waiting_articles(db: Session, client_id) -> int:
@@ -42,48 +49,57 @@ def _waiting_articles(db: Session, client_id) -> int:
         Article.id.not_in(out))) or 0
 
 
-def _brief_ready(db: Session, client_id, ts: StrategyTopicSet) -> bool:
+def _brief_gap(db: Session, client_id, ts: StrategyTopicSet) -> str | None:
+    """Чего не хватает брифу: `brief` (не заполнен, не одобрен), `topics` (набор тем сделан по прежнему)."""
     state = brief_mod.public_state(db, client_id)
-    return (not state["deletion_pending"] and state["ready"] and state["approved"]
-            and state["full_sha"] == ts.brief_sha)
+    if state["deletion_pending"] or not state["ready"] or not state["approved"]:
+        return "brief"
+    return None if state["full_sha"] == ts.brief_sha else "topics"
 
 
 def _outdated(db: Session, row: Strategy, site: Site, ts: StrategyTopicSet) -> bool:
     """Несогласованную версию пора пересобрать: она устарела, и согласовать ее нельзя. Если план согласует клиент, его
-    собственную версию и версию, где он уже отклонял или менял темы, не трогаем: он работает с ней на экране."""
+    собственную версию и версию, где он уже отклонял или менял темы, не трогаем: он работает с ней на экране.
+    Версию с пустым планом система согласовать не может: она тоже ждет не клиента, а новую сборку."""
+    if svc.auto_approves(db, row.client_id) and (row.result.get("month_plan") or {}).get("status") != "ok":
+        return True
     why = svc._stale(db, row, site, ts, svc._vetoes(db, row.client_id, site))
     if not why:
         return False
     return svc.auto_approves(db, row.client_id) or (row.built_by is None and "vetoes_changed" not in why)
 
 
-def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> frozenset | None:
-    """Пора ли собирать следующий план. None: нет. Иначе ключи тем действующего плана: новый план обязан принести хотя
-    бы одну тему сверх них."""
-    if ts is None or ts.site_url != site.url or service_hold.service_hold(db, client_id) is not None:
-        return None
-    if not _brief_ready(db, client_id, ts):
-        return None
-    cap = service_package.month_cap(db, client_id)[0]
-    if not cap:
-        return None
+def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> tuple[frozenset | None, str | None]:
+    """Пора ли собирать следующий план: (ключи тем действующего плана, None), новый план обязан принести хотя бы одну
+    тему сверх них. (None, None): план есть. (None, код WHY): план нужен, но собрать его не из чего."""
     row = svc.latest(db, client_id, site)
     if row is not None and row.approved_sha is None and not _outdated(db, row, site, ts):
-        return None  # план ждет согласования
+        return None, None  # план ждет согласования
+    cap = service_package.month_cap(db, client_id)[0]
     plan = svc.approved_plan(db, client_id)
     known, unwritten = frozenset(), 0  # плана не было или он по прежнему брифу или адресу: его никто уже не пишет
     if plan["status"] == "ok":
         known, unwritten = frozenset(t["key"] for t in plan["topics"]), len(gen.rows_of(db, client_id, plan["topics"])[0])
-    if unwritten * MONTH_DAYS > cap * UNWRITTEN_DAYS:
-        return None
-    if (unwritten + _waiting_articles(db, client_id)) * MONTH_DAYS > cap * AHEAD_DAYS:
-        return None
+    ahead = unwritten + _waiting_articles(db, client_id)
+    if unwritten * MONTH_DAYS > (cap or 0) * UNWRITTEN_DAYS or ahead * MONTH_DAYS > (cap or 0) * AHEAD_DAYS:
+        return None, None  # работы хватает; без потолка следующий план не нужен, пока осталась хоть какая-то
+    if service_hold.service_hold(db, client_id) is not None or not cap:
+        return None, "limit"
+    if ts is None or ts.site_url != site.url:
+        return None, "topics"
+    gap = _brief_gap(db, client_id, ts)
+    if gap is not None:
+        return None, gap
     pkg = service_package.open_package(db, client_id)
     if pkg is not None and service_package.remaining_of(db, pkg, reserve_queue=True, extra_queued=unwritten) <= 0:
-        return None  # оплаченный объем уже занят написанным и согласованным
+        return None, "limit"  # оплаченный объем уже занят написанным и согласованным
     closed = known | set(svc._vetoes(db, client_id, site))
     closed |= {k for k, r in svc._reviews(db, client_id, site).items() if r["decision"] == "refuse"}
-    return known if writable(db, client_id, ts) - closed else None
+    if not writable(db, client_id, ts) - closed:
+        return None, "no_new_topics"
+    if svc.pages_state(db, client_id, site) not in FULL_PAGES:
+        return None, "pages"  # сборка дала бы только «нужна проверка»: не считаем ее на каждом проходе
+    return known, None
 
 
 def writable(db: Session, client_id, ts: StrategyTopicSet) -> frozenset:
@@ -96,20 +112,38 @@ def writable(db: Session, client_id, ts: StrategyTopicSet) -> frozenset:
 
 
 def check(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> frozenset:
-    known = due(db, client_id, site, ts)
+    known, why = due(db, client_id, site, ts)
     if known is None:
-        raise svc.StrategyError("draft_not_ready")
+        raise svc.StrategyError("draft_not_ready", why=why)
     return known
 
 
 def accept(db: Session, client_id, result: dict, known: frozenset) -> None:
-    """Черновик сохраняется, только если даст автору новую работу: полный список страниц, план не пуст, в нем есть тема
+    """Черновик сохраняется, только если даст автору новую работу: полный (или почти полный) список страниц, план не пуст, в нем есть тема
     для новой статьи сверх действующего плана."""
     chosen = set(result["month_plan"]["topics"])
     cards = [t for t in result["topics"] if t["key"] in chosen]
-    if (result["month_plan"]["status"] != "ok" or result["pages"]["status"] != "ok"
-            or all(r["key"] in known for r in gen.rows_of(db, client_id, cards)[0])):
-        raise svc.StrategyError("draft_not_ready")
+    if result["pages"]["status"] != "ok":
+        raise svc.StrategyError("draft_not_ready", why="pages")
+    if result["month_plan"]["status"] != "ok" or all(
+            r["key"] in known for r in gen.rows_of(db, client_id, cards)[0]):
+        # тем для статей нет, но часть набора ждет решения человека: новый набор пока не нужен
+        waits = any(t["decision"] == "check" and not t["vetoed"] and t["key"] not in known for t in result["topics"])
+        raise svc.StrategyError("draft_not_ready", why="review" if waits else "empty")
+
+
+def missing(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> str | None:
+    """Чего не хватает новому плану (код WHY) для шагов админки. None: план есть или система соберет его ближайшим
+    проходом. Тот же расчет, что у сборки, без записи и блокировок: годится и для сеанса READ ONLY."""
+    known, why = due(db, client_id, site, ts)
+    if known is None:
+        return why
+    try:
+        result = svc.calculate(db, client_id, site, ts, writable=writable(db, client_id, ts), lock=False)[0]
+        accept(db, client_id, result, known)
+    except svc.StrategyError as exc:
+        return exc.extra.get("why")
+    return None
 
 
 def approve_ready(db: Session, client_id) -> bool:
@@ -141,13 +175,16 @@ def run(db: Session, client_id) -> Step:
     if approve_ready(db, client_id):
         return Step(approved=True)
     site = svc.site_of(db, client_id)
-    if site is None or due(db, client_id, site, svc.topic_set_of(db, client_id, site)) is None:
+    if site is None:
         return Step()
+    known, why = due(db, client_id, site, svc.topic_set_of(db, client_id, site))
+    if known is None:
+        return Step(why=why)
     try:
         with db.begin_nested():
             row = svc.build(db, client_id, None, follow_up=True)
     except svc.StrategyError as exc:
         if exc.code not in WAITS:
             raise
-        return Step()
+        return Step(why=exc.extra.get("why") if exc.code == "draft_not_ready" else "limit")
     return Step(row, approve_ready(db, client_id))

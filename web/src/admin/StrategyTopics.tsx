@@ -330,7 +330,9 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
           {idx
             ? idx.complete
               ? `прочитаны все, ${idx.read}`
-              : `прочитано ${idx.read} из ${idx.total}${idx.unreadable ? `, не ответили ${idx.unreadable}` : ""}${idx.pending ? `, ждут чтения ${idx.pending}${idx.running ? " (читаем сейчас)" : ""}` : ""}`
+              : idx.near
+              ? `список почти полный, новые темы разрешены: прочитано ${idx.read} из ${idx.total}${idx.unreadable ? `, не ответили ${idx.unreadable}` : ""}${idx.lost ? ", на прочитанных страницах видны не все ссылки" : ""}`
+              : `прочитано ${idx.read} из ${idx.total}${idx.unreadable ? `, не ответили ${idx.unreadable}` : ""}${idx.pending ? `, ждут чтения ${idx.pending}${idx.running ? " (читаем сейчас)" : ""}` : ""}${idx.lost ? ", на прочитанных страницах видны не все ссылки" : ""}`
             : "нет данных, план оптимизации сайта еще не запускался"}
           .
         </p>

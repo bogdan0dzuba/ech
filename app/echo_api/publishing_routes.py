@@ -43,11 +43,11 @@ def _view(db: Session, client_id) -> dict:
             "reason": client.publishing_paused_reason or "",
             "by": client.publishing_paused_role,  # client или admin: паузу админа клиент не снимает
         }
+    site_cap = publish_pace.site_limit(db, client, now())  # с темпом тарифа (решение 959)
     return {
         "site": None if site is None else {"url": site.url, "engine": site.engine},
         "paused": paused,
-        "limits": {"site_per_day": publish_pace.site_limit(db, client, now()),  # с темпом тарифа (решение 959)
-                   "channel_per_day": client.channel_daily_limit},
+        "limits": {"site_per_day": site_cap, "channel_per_day": publish_pace.channel_limit(client, site_cap)},
         "channels": [{"channel": c, "counts": channels[c]} for c in sorted(channels)],
     }
 

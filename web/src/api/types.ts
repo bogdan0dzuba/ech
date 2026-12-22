@@ -635,6 +635,17 @@ export interface ArticleDetail extends ArticleSummary {
   client_comment: string | null;
   /** Версия текста, которую видит клиент. Решение уходит с ней (сервер: 400 version_required без нее). */
   content_sha256: string;
+  /** Анонсы статьи в каналах клиента (Issue #1131): что уйдет само, вышло или снято. Нет поля: прежний сервер. */
+  announcements?: Announcement[];
+}
+/** state planned: уйдет после выхода статьи, до этого владелец может его снять. body: текст с меткой {{article_url}}. */
+export interface Announcement {
+  channel: string;
+  state: "planned" | "declined" | "no_text" | "publishing" | "published" | "failed" | "unknown";
+  body: string | null;
+  url: string | null;
+  /** Анонс ждет, пока владелец починит подключение канала. */
+  waits_channel: boolean;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
@@ -2908,6 +2919,8 @@ export interface StrategyReview {
 /** Индекс страниц сайта по карте сайта (Issue #624): полный, когда карта прочитана целиком и по каждому адресу есть ответ. */
 export interface StrategyPageIndex {
   complete: boolean;
+  /** Неполный, но почти: карта сайта прочитана целиком, пробелов не больше малой доли. Новые темы разрешены. */
+  near?: boolean;
   total: number;
   read: number;
   unreadable: number;
@@ -3225,6 +3238,25 @@ export interface TelegramAccess {
 }
 export interface TelegramConfirm {
   found_at: string;
+  consent: boolean;
+  consent_version: string;
+}
+
+/** Сообщество ВКонтакте клиента (GET /api/connections/vk). Ключ сообщества обратно не возвращается никогда. */
+export interface VkAccess {
+  status: "none" | "active" | "needs_action";
+  reason: string | null;
+  group: string | null;
+  group_url: string | null;
+  checked_at: string | null;
+  autopost: boolean;
+  /** Может ли этот человек подключить сообщество: до живой проверки только сотрудники Echo AI (docs/VK.md). */
+  available: boolean;
+  consent_version: string;
+  problem: string | null;
+}
+export interface VkConnect {
+  key: string;
   consent: boolean;
   consent_version: string;
 }
@@ -3611,6 +3643,12 @@ export interface Api {
   checkTelegramAccess(): Promise<TelegramAccess>;
   setTelegramAutopost(enabled: boolean): Promise<TelegramAccess>;
   disconnectTelegram(): Promise<{ disconnected: boolean }>;
+  getVkAccess(): Promise<VkAccess>;
+  /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
+  connectVk(input: VkConnect): Promise<VkAccess>;
+  checkVkAccess(): Promise<VkAccess>;
+  setVkAutopost(enabled: boolean): Promise<VkAccess>;
+  disconnectVk(): Promise<{ disconnected: boolean }>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */
@@ -3858,6 +3896,8 @@ export interface Api {
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
   getArticleMedia(id: string, name: string): Promise<Blob>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
+  /** POST /api/articles/{id}/announcements/{channel}/decline (только владелец): анонс этой статьи в канал не уйдет. */
+  declineAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
   getManualState(articleId: string): Promise<ManualState>;
   /** POST .../manual/site/take (только владелец): публиковать статью на сайт вручную, автоматика строку не берет. */

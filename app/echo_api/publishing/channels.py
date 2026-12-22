@@ -16,8 +16,10 @@
 """
 import re
 import sys
+from dataclasses import replace
 from urllib.parse import urlsplit
 
+from . import marker, media
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -310,9 +312,17 @@ class TelegramChannel:
         cover = next((i for i in (getattr(item, "images", None) or ()) if getattr(i, "role", None) == "cover"), None)
         if cover is None:
             return None
+        if getattr(cover, "mime", "") == "image/webp":  # обычный формат наших обложек, у Telegram для фото не описан
+            jpeg = media.webp_to_jpeg(cover.data)
+            if jpeg is None:
+                return None
+            cover = replace(cover, name=cover.name.rsplit(".", 1)[0] + ".jpg", mime="image/jpeg", data=jpeg)
         width, height, data = getattr(cover, "width", 0), getattr(cover, "height", 0), getattr(cover, "data", b"")
-        if not width or not height or not data or len(data) > self.MAX_PHOTO_BYTES \
-                or max(width, height) / min(width, height) > self.MAX_PHOTO_RATIO:
+        mime = getattr(cover, "mime", "")
+        signature_ok = (mime == "image/jpeg" and data.startswith(b"\xff\xd8\xff")) or (
+            mime == "image/png" and data.startswith(b"\x89PNG\r\n\x1a\n"))
+        if width <= 0 or height <= 0 or width + height > 10000 or not data or not signature_ok \
+                or len(data) > self.MAX_PHOTO_BYTES or max(width, height) > self.MAX_PHOTO_RATIO * min(width, height):
             return None
         return cover
 
@@ -325,8 +335,8 @@ class TelegramChannel:
             preview = tp.article_link(item.article_url, tp.idempotency_token(item.key, self._secret))
         except tp.PostError as e:
             raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
-        # ссылка не вложена в чужой адрес: перед ней не символ адреса (эмодзи, «:», «→», скобка допустимы)
-        boundary = r"(?<![0-9A-Za-z/._~%?&=:;,+!*$@#-])" + re.escape(preview) + r"(?![0-9A-Za-z])"
+        # ссылка не вложена в чужой адрес и не продолжена текстом (правило общее с ВКонтакте и check_articles.py)
+        boundary = marker.LINK_START + re.escape(preview) + marker.LINK_END
         if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
             raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
         # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью

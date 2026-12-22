@@ -50,6 +50,7 @@ from echo_api.models import (
     Site,
     SupportSession,
     UserSession,
+    VkChannelAccess,
 )
 
 H = {"Origin": ORIGIN}
@@ -238,6 +239,19 @@ def test_apply_is_off_without_flag(db, world, monkeypatch):
         run_apply(db, world)
     db.expire_all()
     assert n(db, Site) == 2 and n(db, Connection) == 1
+
+
+def test_apply_forgets_unaccepted_articles_of_client(db, world):
+    """Записи о статьях, не принятых при запрете публикатора (решение 1259), уходят с клиентом, в том числе под
+    прежним slug; записи соседа остаются."""
+    from echo_api.models import RestoreUnaccepted
+    from echo_api.publishing import restore_guard as rg
+
+    rg.hold(db, AT, window_from=AT)
+    rg.record_unaccepted(db, {("ivan-petrov", "odna"), ("old-slug", "dve"), ("sosed", "odna")}, AT)
+    db.commit()
+    run_apply(db, world)
+    assert db.scalars(select(RestoreUnaccepted.key)).all() == [rg.article_key("sosed", "odna")]
 
 
 def test_apply_deletes_client_keeps_neighbor_and_money(db, world):
@@ -484,7 +498,7 @@ def test_approve_with_flag_revokes_external_access(boss, db, monkeypatch):
     assert r.status_code == 200, r.text
     state = r.json()["revoke_state"]
     assert state == {"google": "revoked", "yandex": "none", "wordpress": "none", "repo": "none",
-                     "telegram": {"left": 1, "failed": 0, "private": 1}, "tg_channel": "none"}
+                     "telegram": {"left": 1, "failed": 0, "private": 1}, "tg_channel": "none", "vk": "none"}
     assert google.revoked == ["g-refresh"] and tg.left == [("leaveChat", -300)]
     db.expire_all()
     conn = db.scalar(select(Connection).where(Connection.client_id == cid))
@@ -550,6 +564,21 @@ def test_access_connected_after_revoke_blocks_apply_until_revoked_again(db, worl
     out = cd.apply(db, world["ref"], backup_at=AT - timedelta(minutes=10), at=AT)
     act = json.loads(decrypt(world, next(f for f in world["acts"].iterdir() if f.name.endswith(".json.age"))))
     assert out["residual"] == {} and act["revoke"]["google"] == "revoked"
+
+
+def test_vk_key_is_erased_and_recorded(db, world):
+    """Ключ сообщества подключили после отзыва: исполнение ждет, повторный отзыв стирает ключ и пишет итог."""
+    cd.revoke(db, world["ref"], gw=gw(), at=AT - timedelta(hours=2))
+    db.add(VkChannelAccess(client_id=world["a"], status="active", group_id=77, token_enc=b"x"))
+    db.commit()
+    cd.dry_run(db, world["ref"], at=AT - timedelta(minutes=5))
+    with pytest.raises(cd.DeleteError) as e:
+        cd.apply(db, world["ref"], backup_at=AT - timedelta(minutes=10), at=AT)
+    assert e.value.code == "revoke_required"
+    assert cd.revoke(db, world["ref"], gw=gw(), at=AT - timedelta(hours=1))["vk"] == "erased_client_must_revoke"
+    db.expire_all()
+    row = db.scalar(select(VkChannelAccess).where(VkChannelAccess.client_id == world["a"]))
+    assert (row.status, row.token_enc, row.group_id) == ("revoked", None, None)
 
 
 def test_partial_revoke_failure_keeps_done_kinds(db, world, monkeypatch):

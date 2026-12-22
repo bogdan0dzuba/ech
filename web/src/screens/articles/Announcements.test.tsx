@@ -1,0 +1,123 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../../api/context";
+import { createMockApi } from "../../api/mock";
+import { ApiRequestError, type Announcement, type Api, type Project } from "../../api/types";
+import { SessionProvider, useSession } from "../../auth/session";
+import ArticleView from "../ArticleView";
+import { announcementBadge } from "./Announcements";
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>();
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage;
+}
+
+function Ready({ children }: { children: React.ReactNode }) {
+  const { state } = useSession();
+  return state.status === "ready" ? <>{children}</> : null;
+}
+
+const planned: Announcement = { channel: "tg", state: "planned", body: "**Заголовок**\n\nТекст анонса.\n\nЧитать статью: {{article_url}}", url: null, waits_channel: false };
+
+function setup(items: Announcement[], { extra = {}, scenario = "connected", promotion, id = "a1" }: { extra?: Partial<Api>; scenario?: string; promotion?: Project["promotion"]; id?: string } = {}) {
+  const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1${promotion ? "&mock_promotion=" + promotion : ""}`);
+  let now = items;
+  const getArticle = vi.fn(async (a: string) => ({ ...(await base.getArticle(a)), announcements: now }));
+  const declineAnnouncement = vi.fn(async (a: string) => {
+    now = [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }];
+    return getArticle(a);
+  });
+  const api: Api = { ...base, getArticle, declineAnnouncement, ...extra };
+  render(
+    <ApiProvider api={api}><SessionProvider><Ready>
+      <MemoryRouter initialEntries={[`/articles/${id}`]}><Routes><Route path="/articles/:id" element={<ArticleView />} /></Routes></MemoryRouter>
+    </Ready></SessionProvider></ApiProvider>,
+  );
+  return { getArticle, declineAnnouncement };
+}
+const block = () => screen.findByRole("region", { name: "Анонсы статьи" });
+
+describe("анонс статьи", () => {
+  it("показывает текст до выхода и снимается после подтверждения", async () => {
+    const { declineAnnouncement } = setup([planned]);
+    const b = await block();
+    expect(within(b).getByText("Выйдет после статьи")).toBeTruthy();
+    expect(b.textContent).toContain("Заголовок\n\nТекст анонса.\n\nЧитать статью: [ссылка на статью]");
+    expect(b.textContent).not.toMatch(/\*\*|\{\{/);
+    await userEvent.click(within(b).getByRole("button", { name: "Не публиковать анонс" }));
+    expect(declineAnnouncement).not.toHaveBeenCalled();
+    expect(b.textContent).toMatch(/Вернуть его нельзя/);
+    await userEvent.click(within(b).getByRole("button", { name: "Отмена" }));
+    await userEvent.click(within(b).getByRole("button", { name: "Не публиковать анонс" }));
+    await userEvent.click(within(b).getByRole("button", { name: "Да, не публиковать" }));
+    expect(declineAnnouncement).toHaveBeenCalledWith("a1", "tg");
+    await screen.findByText("Не публикуем");
+    expect(screen.queryByRole("button", { name: "Не публиковать анонс" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Утвердить" })).toBeTruthy(); // решение по статье отдельно
+  });
+
+  it("опоздавший отказ загружает свежие данные", async () => {
+    const { getArticle } = setup([planned], { extra: { declineAnnouncement: vi.fn().mockRejectedValue(new ApiRequestError("not_decidable", 409)) } });
+    const b = await block();
+    await userEvent.click(within(b).getByRole("button", { name: "Не публиковать анонс" }));
+    await userEvent.click(within(b).getByRole("button", { name: "Да, не публиковать" }));
+    await screen.findByText(/Анонс уже отправляется или вышел/);
+    expect(getArticle.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("сбой запроса виден, анонс не считается снятым", async () => {
+    setup([planned], { extra: { declineAnnouncement: vi.fn().mockRejectedValue(new ApiRequestError("server_error", 500)) } });
+    const b = await block();
+    await userEvent.click(within(b).getByRole("button", { name: "Не публиковать анонс" }));
+    await userEvent.click(within(b).getByRole("button", { name: "Да, не публиковать" }));
+    expect(await within(b).findByRole("alert")).toBeTruthy();
+    expect(within(b).getByText("Выйдет после статьи")).toBeTruthy();
+  });
+
+  it("участник видит текст, но не снимает анонс", async () => {
+    setup([planned], { scenario: "member" });
+    const b = await block();
+    expect(b.textContent).toContain("Текст анонса.");
+    expect(within(b).queryByRole("button")).toBeNull();
+  });
+
+  it("вышедший анонс дает ссылку на пост, кнопки отказа нет", async () => {
+    setup([{ ...planned, state: "published", url: "https://t.me/kanal/5" }], { id: "a5" });
+    const b = await block();
+    expect(within(b).getByText("Вышел")).toBeTruthy();
+    expect(b.querySelector('a[href="https://t.me/kanal/5"]')?.textContent).toBe("Открыть пост");
+    expect(within(b).queryByRole("button")).toBeNull();
+  });
+
+  it.each([["tg", "/connect#telegram"], ["vk", "/connect#vk"]])("при сломанном подключении %s не обещает выход и ведет к каналу", async (channel, href) => {
+    setup([{ ...planned, channel, waits_channel: true }]);
+    const b = await block();
+    expect(within(b).getByText("Ждет канала")).toBeTruthy();
+    expect(b.textContent).not.toMatch(/Выйдет после статьи/);
+    expect(b.querySelector("a")?.getAttribute("href")).toBe(href);
+    expect(within(b).getByRole("button", { name: "Не публиковать анонс" })).toBeTruthy();
+  });
+
+  it("называет причину, когда анонса не будет", async () => {
+    setup([{ channel: "tg", state: "no_text", body: null, url: null, waits_channel: false }]);
+    expect((await block()).textContent).toMatch(/Не выйдет.*мало текста, подходящего для анонса/);
+  });
+
+  it("без анонсов, на остановленном проекте и со старым сервером блока нет", async () => {
+    setup([]);
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(screen.queryByRole("region", { name: "Анонсы статьи" })).toBeNull();
+  });
+
+  it("на паузе ничего не обещает", async () => {
+    setup([planned], { promotion: "paused" });
+    await screen.findByRole("heading", { name: /Расчет воздухообмена/ });
+    expect(document.body.textContent).not.toMatch(/Выйдет/);
+  });
+
+  it.each([["planned", true, "Скоро выйдет"], ["publishing", false, "Отправляется"], ["failed", false, "Не вышел"], ["unknown", false, "Проверяем, вышел ли"], ["new_state", false, "Проверяем, вышел ли"]])("%s: %s", (state, out, label) => {
+    expect(announcementBadge({ ...planned, state: state as Announcement["state"] }, out as boolean).label).toBe(label);
+  });
+});

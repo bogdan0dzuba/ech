@@ -311,11 +311,13 @@ export function opView(op: SiteSetupOp): { title: string; label: string; tone?: 
 /** Коротко о ходе: подпись у заголовка карточки. */
 export function badge(s: SiteSetup): { label: string; tone?: Tone } {
   if (s.held) return { label: "Приостановлено" };
-  if (s.status === "done") return { label: "Готово", tone: "ok" };
+  if (s.status === "done" && s.yandex) return { label: "Готово", tone: "ok" };
   if (s.status === "expired") return { label: "Остановлено", tone: "warn" };
   if (s.status === "off") return { label: "Не запущено" };
-  if (s.busy) return { label: "Работаем", tone: "accent" };
-  return s.needs.some((n) => needText(n, s).act !== null) ? { label: "Нужен ваш шаг", tone: "warn" } : { label: "Идет настройка", tone: "accent" };
+  if (s.busy && s.status === "active") return { label: "Работаем", tone: "accent" };
+  if (s.needs.some((n) => needText(n, s).act !== null)) return { label: "Нужен ваш шаг", tone: "warn" };
+  // законченная настройка без доступа к Яндексу: ничего не настраиваем, ждем клиента по ссылке
+  return s.status === "done" ? { label: "Ждем клиента", tone: "warn" } : { label: "Идет настройка", tone: "accent" };
 }
 
 const ERRORS: Record<string, string> = {

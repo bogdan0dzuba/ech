@@ -291,3 +291,39 @@ def test_write_scope_only_at_connect_and_only_with_the_switch(web, db, gw, monke
     url = connect()
     web.get("/auth/yandex/callback", params={"code": "code-5", "state": parse_qs(urlparse(url).query)["state"][0]})
     assert y.WRITE_SCOPE not in granted(cid)
+
+
+@pytest.mark.parametrize("status", ["done", "active"])
+def test_lost_yandex_access_is_not_shown_as_collecting(web, db, world, status):
+    """Отчет #1206: после отзыва законченная настройка не обещает сбор данных и просит подключить заново."""
+    cid = enter(web, db)
+    web.post("/api/site/setup", json=START, headers=H)
+    db.execute(update(SiteSetup).values(status=status, code_seen_at=now(), data_seen_at=now(), needs=[]))
+    db.commit()
+    v = web.get("/api/site/setup").json()
+    assert (v["yandex"], v["steps"]["data"], v["needs"]) == (True, True, [])
+    conn = connections.get(db, cid)
+    conn.status = "needs_action"
+    db.commit()
+    v = web.get("/api/site/setup").json()
+    assert (v["yandex"], v["steps"]["code"], v["steps"]["data"]) == (False, True, False)
+    assert v["needs"] == [{"code": "reconnect_yandex"}]
+    assert web.delete("/api/connections/yandex", headers=H).status_code in (200, 204)
+    v = web.get("/api/site/setup").json()
+    assert (v["status"], v["steps"]["code"], v["steps"]["data"]) == (status, True, False)
+    assert v["needs"] == [{"code": "connect_yandex"}]
+    uid = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    connections.save_tokens(db, cid, uid, "ya-kuhni", y.Tokens("tok-new", "ref", 9999999999, WRITE))
+    v = web.get("/api/site/setup").json()
+    assert (v["yandex"], v["status"], v["needs"]) == (True, status, [])
+    assert v["steps"]["data"] is True  # тот же аккаунт: прежние отметки снова в силе
+
+
+def test_lost_access_given_by_link_is_asked_from_the_client_again(web, db, world):
+    cid = enter(web, db)
+    web.post("/api/site/setup", json=START, headers=H)
+    db.execute(update(SiteSetup).values(status="done", needs=[]))
+    conn = connections.get(db, cid)
+    conn.status, conn.delegated_domain = "needs_action", "client.example"
+    db.commit()
+    assert web.get("/api/site/setup").json()["needs"] == [{"code": "reconnect_yandex", "link": True}]

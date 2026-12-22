@@ -1611,18 +1611,28 @@ def _op_view(db: Session, op: SiteSetupOp, host: str) -> dict:
             "can_undo": _undo_problem(db, op, host) is None}
 
 
-def _needs_now(db: Session, client_id, setup: SiteSetup, connected: bool) -> list[dict]:
-    """Причины последнего прохода. Яндекс уже подключен: подключать не просим, даже если проход еще не прошел заново.
-    Клиент еще может подтвердить его по действующей ссылке: ждем клиента, сотрудника подключать не просим. После
-    «Пропустить», отключения и отказа `missing` нужен сотрудник."""
-    if not any(n["code"] == "connect_yandex" for n in setup.needs):
-        return setup.needs
+def _needs_now(db: Session, client_id, setup: SiteSetup, conn) -> list[dict]:
+    """Причины для карточки. Доступ к Яндексу отозван или перестал работать: это единственная причина, и для законченной
+    настройки тоже (обход ее не берет), прежние причины относились к прежнему доступу. У законченной настройки других
+    причин нет. Идущая: причины последнего прохода. Яндекс уже подключен: подключать не просим, даже если проход еще не
+    прошел заново. Клиент еще может подтвердить его по действующей ссылке: ждем клиента, сотрудника подключать не
+    просим. После «Пропустить», отключения и отказа `missing` нужен сотрудник."""
+    connected = conn is not None and conn.status == "active"
+    needs = setup.needs
+    if conn is not None and conn.status not in ("active", "revoked"):
+        return [{"code": "reconnect_yandex", **({"link": True} if _by_link(conn) else {})}]
+    if not connected and (conn is not None or setup.status == "done"):
+        needs = [{"code": "connect_yandex"}]
+    elif setup.status == "done":
+        return []
+    if not any(n["code"] == "connect_yandex" for n in needs):
+        return needs
     if connected:
-        return [n for n in setup.needs if n["code"] != "connect_yandex"]
+        return [n for n in needs if n["code"] != "connect_yandex"]
     link = access_invites.statuses(db, client_id)
     waits = link is not None and link["active"] and (
         link["steps"]["yandex"]["status"] in ("pending", "waiting", "failed"))
-    return [{**n, "link": True} if waits and n["code"] == "connect_yandex" else n for n in setup.needs]
+    return [{**n, "link": True} if waits and n["code"] == "connect_yandex" else n for n in needs]
 
 
 def view(db: Session, client_id) -> dict:
@@ -1639,13 +1649,14 @@ def view(db: Session, client_id) -> dict:
     ops = db.scalars(select(SiteSetupOp).where(SiteSetupOp.client_id == client_id)
                      .order_by(SiteSetupOp.created_at.desc()).limit(JOURNAL_LIMIT)).all()
     conn = connections.get(db, client_id)
+    connected = conn is not None and conn.status == "active"
     return {
         "site": site.url,
         "host": host,
         "status": setup.status if same else "off",
         "busy": bool(same and setup.lease_until is not None and setup.lease_until > now()),
         "held": service_hold.is_held(db, client_id),
-        "yandex": conn is not None and conn.status == "active",
+        "yandex": connected,
         "channel": channel,
         "consent": None if not same or setup.consent_at is None else {
             "at": _iso(setup.consent_at), "version": setup.consent_version, "actions": setup.consent_actions,
@@ -1657,10 +1668,10 @@ def view(db: Session, client_id) -> dict:
             "counter": site.metrika_counter_id is not None,
             "webmaster": verified,
             "code": bool(same and (setup.code_seen_at or setup.data_seen_at)),
-            "data": bool(same and setup.data_seen_at),
+            # «данные идут» говорит о настоящем: без доступа мы их не получаем. Отметка остается, с доступом вернется
+            "data": bool(connected and same and setup.data_seen_at),
         },
-        "needs": _needs_now(db, client_id, setup, conn is not None and conn.status == "active") if (
-            same and setup.status == "active") else [],
+        "needs": _needs_now(db, client_id, setup, conn) if same and setup.status in ("active", "done") else [],
         "values": values_of(site),
         "checked_at": _iso(setup.checked_at) if same else None,
         "next_at": _iso(setup.next_at) if same else None,

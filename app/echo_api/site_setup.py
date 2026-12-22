@@ -1020,6 +1020,9 @@ class Pass:
                 if same:
                     if self.code_seen and row.code_seen_at is None:
                         row.code_seen_at, self.progress = moment, True
+                    elif (not self.code_seen and not self.data_seen and row.data_seen_at is None
+                          and self._found("counters").get("status") in ("found", "not_in_html")):
+                        row.code_seen_at = None  # нашего номера на странице нет, и визиты его не доказали
                     if self.data_seen and row.data_seen_at is None:
                         row.data_seen_at, self.progress, fresh = moment, True, True
                     row.needs = self.needs

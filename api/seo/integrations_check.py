@@ -319,7 +319,7 @@ def client_keys():
         cut = cut or refused >= KEYS_MAX_REJECTED
         done.append({'slug': item['slug'], 'region': item['region'], 'answers': answers})
     counts['spent_kopecks'] = round(spend_guard.spent_rub(ledger, dt.datetime.now(dt.timezone.utc)) * 100)
-    if cut and not accepted:
+    if counts['rejected'] and not accepted:
         # Не принято ничего: похоже на сбой настроек, а не фраз. Пустые снимки закрыли бы заказы всех клиентов.
         done, stop = [], stop or 'Яндекс не принял ни одной фразы, снимки не пишутся'
     if cut and not stop:

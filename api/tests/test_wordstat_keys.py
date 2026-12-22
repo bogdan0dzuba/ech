@@ -111,8 +111,10 @@ class KeysTests(unittest.TestCase):
 
     def test_nothing_accepted_closes_no_orders(self):
         self.reply = lambda params: self.fail(400)
-        _, data = self.run_keys(body(('client-a', ['раз', 'два', 'три', 'четыре']), ('client-b', ['пять'])))
-        self.assertEqual((data['items'], data['stop']), ([], 'Яндекс не принял ни одной фразы, снимки не пишутся'))
+        for order in ((('client-a', ['раз', 'два', 'три', 'четыре']), ('client-b', ['пять'])),
+                      (('client-a', ['раз', 'два']), ('client-b', ['три', 'четыре']))):  # до трех отказов подряд не дошло
+            _, data = self.run_keys(body(*order))
+            self.assertEqual((data['items'], data['stop']), ([], 'Яндекс не принял ни одной фразы, снимки не пишутся'))
 
     def test_real_stop_reason_is_not_hidden_by_rejections(self):
         self.reply = lambda params: ANSWER if params['phrase'] == 'ноль' else self.fail(429 if params['phrase'] == 'пять' else 400)

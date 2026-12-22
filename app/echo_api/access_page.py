@@ -82,7 +82,7 @@ a { color: #2358b8 }
  let token = fragment, busy = false, counter = false, last = null;
  // секрет остается в адресе, пока человек не ушел в сервис: иначе «Открыть в браузере» откроет пустую страницу
  const tgSkip = 'echo_access_tg_skip', folderKey = 'echo_wp_folder';
- if (fragment) { try { [key, tgSkip, folderKey].forEach(k => sessionStorage.removeItem(k)); } catch (_) {} }
+ if (fragment) { try { [key, tgSkip].forEach(k => sessionStorage.removeItem(k)); } catch (_) {} }
  else { try { token = sessionStorage.getItem(key) || ''; } catch (_) {} }
  const inApp = Boolean(window.TelegramWebviewProxy || window.TelegramWebview ||
    /; wv|Telegram|Instagram|FBAN|FBAV/.test(navigator.userAgent));
@@ -317,7 +317,10 @@ a { color: #2358b8 }
  const folderTitle = 'WordPress открывается не на главной, а в папке сайта';
  const inFolder = ['no_plugin', 'no_authorize', 'redirect', 'bad_path'];
  let typed = null; // null: поля не касались, папку знает сервер
- try { typed = sessionStorage.getItem(folderKey) ?? null; } catch (_) { /* без хранилища введут еще раз */ }
+ try { // записано вместе с секретом: папка другой ссылки сюда не попадет, а перезагрузка страницы ее не теряет
+   const kept = sessionStorage.getItem(folderKey) || '';
+   if (token && kept.startsWith(token + ' ')) typed = kept.slice(token.length + 1);
+ } catch (_) { /* без хранилища введут еще раз */ }
  // годится папка, адрес целиком и адрес админки; чужой домен уходит как есть, его отклонит сервер (bad_path)
  const folderOf = text => {
    const value = text.trim().replace(/^https?:\\/\\//i, '').replace(/[?#].*$/, '');
@@ -342,7 +345,7 @@ a { color: #2358b8 }
    field.value = typed ?? known(wp);
    field.oninput = () => {
      typed = field.value;
-     try { sessionStorage.setItem(folderKey, typed); } catch (_) { /* помнит только эта страница */ }
+     try { sessionStorage.setItem(folderKey, token + ' ' + typed); } catch (_) { /* помнит только эта страница */ }
      if (admin) admin.href = uploadUrl(wp);
    };
  };

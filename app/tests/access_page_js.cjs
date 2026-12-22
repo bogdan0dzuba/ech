@@ -605,7 +605,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await button(last(renew), 'Подключить сайт повторно').onclick();
   assert.equal(last(renew).children[1].textContent, 'Подключено');
   // WordPress в папке сайта: блок раскрывается, когда на главной плагина нет; адрес уходит на сервер и в кнопку загрузки
-  const nested = setup('#secret', {storage:{echo_wp_folder:'/old'}, replies: [{...both, site:wordpress('pending')}, {error:'no_plugin'},
+  const nested = setup('#secret', {storage:{echo_wp_folder:'other-secret /old'}, replies: [{...both, site:wordpress('pending')}, {error:'no_plugin'},
     {url:'https://example.org/blog/wp-admin/options-general.php?page=echo-ai-connect&echo_state=s', host:'example.org'}]});
   await settle();
   const deep = node => [node, ...node.children.flatMap(deep)];
@@ -626,13 +626,16 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await button(last(nested), 'Подключить сайт').onclick();
   assert.deepEqual(nested.calls.at(-1)[1], {token:'secret', path:'/blog'});
   assert.equal(nested.visits.length, 1);
-  assert.equal(nested.storage.echo_wp_folder, 'https://example.org/blog');
+  assert.equal(nested.storage.echo_wp_folder, 'secret https://example.org/blog');
   const back = setup('', {search:'?site=rejected', storage:nested.storage, replies: [{...both, site:wordpress('pending')}, {error:'bad_path'}]});
   await settle(); await settle();
   assert.match(upload(back), /example\.org\/blog\//);
   await button(last(back), 'Подключить сайт').onclick();
   assert.match(back.elements.notice.textContent, /Проверьте адрес WordPress/);
   assert.equal(latest(back).value, 'https://example.org/blog'); // перерисовка введенное не меняет
+  const reload = setup('#secret', {storage:{echo_wp_folder:'secret /blog'}, replies: [{...both, site:wordpress('pending')}]}); // перезагрузка
+  await settle();
+  assert.equal(latest(reload).value, '/blog');
   // прежняя папка известна, а WordPress переехал на главную: пустое поле значит «на главной»; чужой домен отклонит сервер
   const moved = setup('#secret', {replies: [{...both, site:{code:null, dns:null, wordpress:{status:'pending', again:true,
     upload_url:'https://example.org/shop/wp-admin/plugin-install.php?tab=upload'}}}, {error:'redirect'}, {error:'bad_path'}]});

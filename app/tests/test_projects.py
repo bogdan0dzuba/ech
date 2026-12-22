@@ -307,7 +307,11 @@ def test_support_mode_closes_projects_and_hides_the_list(web, gw, db, monkeypatc
     assert me(web, at(own))["client"]["id"] == target
     for method, path, payload in (("GET", "/api/projects", None), ("POST", "/api/projects", {"name": "Х"}),
                                   ("PUT", "/api/projects/current", {"id": own}),
-                                  ("PATCH", "/api/projects/" + own, {"name": "Х"})):
+                                  ("PATCH", "/api/projects/" + own, {"name": "Х"}),
+                                  ("GET", "/api/projects/%s/weekly-report" % own, None),
+                                  ("GET", "/api/projects/%s/weekly-report.pdf?week=2026-12-21" % target, None),
+                                  ("POST", "/api/projects/%s/weekly-report/telegram" % target,
+                                   {"chat_id": own, "week_start": "2026-12-21"})):
         r = web.request(method, path, json=payload, headers=H)
         assert (r.status_code, r.json()) == (403, {"error": "support_forbidden"}), path
     assert db.scalar(select(Client.id).where(Client.name == "Х")) is None

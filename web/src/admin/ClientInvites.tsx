@@ -361,6 +361,7 @@ export default function ClientInvites() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [reauth, setReauth] = useState(false);
   const [showRegistered, setShowRegistered] = useState(false);
+  const [showPending, setShowPending] = useState<boolean | null>(null);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -470,6 +471,8 @@ export default function ClientInvites() {
   }
 
   const { open: pending, registered } = splitInvites(data?.items ?? []);
+  // Приглашение, с которым нужно что-то сделать, видно сразу: письмо не ушло, срок истек или нет связи с оплатой.
+  const pendingOpen = showPending ?? pending.some((i) => i.needs_payment_link || i.status !== "invited" || i.mail_status !== "accepted");
   return (
     <section className="stack" aria-label="Приглашения клиентов">
       {data?.paid_only && !data.can_set_plan && <p>Приглашение после оплаты выдает администратор с доступом к разделам «Клиенты» и «Финансы».</p>}
@@ -484,7 +487,6 @@ export default function ClientInvites() {
           <button className="btn primary" disabled={!data} onClick={() => { setOpen(true); setFormError(null); setNotice(null); }}>
             Пригласить клиента
           </button>
-          {pending.length > 0 && <span className="muted">{`Ждут регистрации: ${pending.filter((i) => !i.needs_payment_link && i.status === "invited").length}`}</span>}
         </div>
       )}
       {loadError && (
@@ -508,20 +510,27 @@ export default function ClientInvites() {
         </Banner>
       )}
       {open && data && (!data.paid_only || (data.can_set_plan && !data.signup_closed)) && <InviteForm data={data} busy={busy} error={formError} onSubmit={create} onCancel={() => setOpen(false)} />}
-      {pending.length > 0 && (
+      {(pending.length > 0 || registered.length > 0) && (
+        <div className="row">
+          {pending.length > 0 && (
+            <button className="btn ghost sm" aria-expanded={pendingOpen} onClick={() => setShowPending(!pendingOpen)}>
+              {pendingOpen ? "Скрыть приглашения" : `Приглашения без регистрации: ${pending.length}`}
+            </button>
+          )}
+          {registered.length > 0 && (
+            <button className="btn ghost sm" aria-expanded={showRegistered} onClick={() => setShowRegistered((x) => !x)}>
+              {showRegistered ? "Скрыть зарегистрированных по приглашению" : `Зарегистрированы по приглашению: ${registered.length}`}
+            </button>
+          )}
+        </div>
+      )}
+      {pending.length > 0 && pendingOpen && (
         <>
           <h2>Приглашения</h2>
           <InviteTable items={pending} busyId={busyId} onResend={(i) => void resend(i)} onCancel={(i) => void cancel(i)} />
         </>
       )}
-      {registered.length > 0 && (
-        <div className="stack">
-          <button className="btn ghost sm" aria-expanded={showRegistered} onClick={() => setShowRegistered((x) => !x)}>
-            {showRegistered ? "Скрыть зарегистрированных по приглашению" : `Зарегистрированы по приглашению: ${registered.length}`}
-          </button>
-          {showRegistered && <InviteTable items={registered} busyId={busyId} onResend={() => {}} onCancel={() => {}} />}
-        </div>
-      )}
+      {registered.length > 0 && showRegistered && <InviteTable items={registered} busyId={busyId} onResend={() => {}} onCancel={() => {}} />}
     </section>
   );
 }

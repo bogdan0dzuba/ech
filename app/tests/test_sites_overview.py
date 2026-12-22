@@ -25,6 +25,7 @@ from echo_api.models import (
     Site,
     TgChannel,
     VkChannelAccess,
+    WeeklyReportPart,
     access_invite,
     access_invite_provider,
     now,
@@ -38,7 +39,8 @@ def facts(**over):
     counts = {"articles": Counter(over.pop("articles", {"approved": 1})), "pubs": Counter(over.pop("pubs", {})),
               "needs_human": over.pop("human", 0), "page_wait": over.pop("page", 0)}
     return {"hold": None, "has_site": True, "counts": counts, "link": None, "analytics": NONE, "publish": "connected",
-            "paused": None, "brief": None, "no_package": False, "merge": False, **over}
+            "paused": None, "brief": None, "package": "ok", "merge": False, "access": "ok",
+            "starts": "2026-12-28", **over}
 
 
 YANDEX = {"code": "connect_yandex", "who": "client"}
@@ -67,8 +69,13 @@ AGAIN = {"code": "reconnect_metrika", "who": "client", "reason": "refresh_reject
     ({"paused": "team"}, "stopped", "paused", "team"),
     ({"publish": "action_required", "brief": "fill_company"}, "act", "publish_action_required", "me"),
     ({"publish": "error"}, "act", "publish_error", "me"),
-    ({"brief": "approve_brief", "no_package": True}, "act", "approve_brief", "me"),
-    ({"no_package": True}, "act", "no_package", "team"),
+    ({"brief": "approve_brief", "package": "no_package"}, "act", "approve_brief", "me"),
+    ({"package": "no_package"}, "act", "no_package", "team"),
+    ({"package": "package_ended"}, "act", "package_ended", "team"),
+    ({"package": "package_ended", "articles": {"in_review": 1}}, "act", "review_articles", "me"),
+    ({"package": "package_ended", "access": "blocked", "articles": {"in_review": 1}}, "act", "package_ended", "team"),
+    ({"package": "no_access", "access": "blocked", "articles": {"in_review": 1}}, "act", "no_access", "team"),
+    ({"access": "scheduled", "articles": {"in_review": 1}}, "run", "starts", "none"),
     ({"articles": {"in_review": 2, "approved": 1}, "publish": "developer_pending"}, "act", "review_articles", "me"),
     ({"publish": "developer_pending"}, "wait", "wait_helper", "client"),
     ({"publish": "team_pending"}, "run", "publish_team_pending", "team"),
@@ -88,7 +95,7 @@ def test_next_step(over, group, code, who):
 
 
 def test_team_step_is_not_clients_action():
-    for over in ({"pubs": {"failed": 1}}, {"no_package": True}):
+    for over in ({"pubs": {"failed": 1}}, {"package": "no_package"}):
         assert so._next(facts(**over), False)[0] == "run"
     assert so._next(facts(articles={"in_review": 3}), False)[1]["count"] == 3
 
@@ -160,7 +167,8 @@ def test_overview_lists_only_memberships_with_state(web, db):
     assert row["next"]["code"] == "pick_host" and row["articles"] == {"published": 0, "in_review": 0}
     assert got[str(asked)]["group"] == "wait" and got[str(asked)]["next"] == {"code": "wait_access", "who": "client"}
     # ни адреса доступа, ни имен ресурсов в ответе нет
-    assert set(row) == {"id", "group", "next", "services", "articles"}
+    assert set(row) == {"id", "group", "next", "services", "articles", "package", "visits"}
+    assert row["package"] is None and row["visits"] is None
 
 
 @pytest.mark.parametrize("case", [
@@ -171,6 +179,7 @@ def test_overview_lists_only_memberships_with_state(web, db):
 ])
 def test_dead_link_is_not_waiting(web, db, case):
     user, _ = me(web, db)
+    db.get(AppUser, user).platform_role = "admin"  # клиенту ссылка состояния не меняет: проверять нужно сотрудника
     cid = make(db, url="https://asked.example.test")
     join(db, user, cid)
     link(db, cid, **case)
@@ -208,12 +217,15 @@ def test_brief_and_package_steps(web, db, monkeypatch):
     assert step() == "preparing"
     pack.started_on = start - timedelta(days=90)  # срок пакета прошел: статьи больше не пишутся
     db.commit()
-    assert step() == "no_package"
+    assert step() == "package_ended"
     client = db.get(Client, cid)  # исключение из тарифа: месяц стратегии задан вручную
     client.strategy_month_override, client.strategy_month_override_reason = 1, "проверка"
     client.strategy_month_override_at = now()
     db.commit()
     assert step() == "preparing"
+
+
+LONG = {"title": "Старт", "kind": "paid", "started_on": "2026-01-01", "ends_on": "2999-01-01", "days_left": 9999}
 
 
 def working(db, monkeypatch, user, role="admin", **site):
@@ -225,7 +237,7 @@ def working(db, monkeypatch, user, role="admin", **site):
     monkeypatch.setattr(so.pc, "states", lambda _db, ids: dict.fromkeys(ids, "connected"))
     monkeypatch.setattr(so.stage_mod, "next_action", lambda *_: NONE)
     monkeypatch.setattr(so, "_brief", lambda *_: None)
-    monkeypatch.setattr(so.client_overview, "plans", lambda _db, ids: {i: {"ends_on": "2999-01-01"} for i in ids})
+    monkeypatch.setattr(so.client_overview, "plans", lambda _db, ids: dict.fromkeys(ids, LONG))
     return cid
 
 
@@ -340,6 +352,186 @@ def test_approved_article_that_will_not_go_out_is_not_ok(web, db, monkeypatch):
     assert row() == stopped("run", "limit_zero")  # остановку снимает команда, а не клиент
 
 
+@pytest.mark.parametrize(("start", "last", "left", "want"), [
+    ("2026-12-01", "2026-12-31", 11, False), ("2026-12-01", "2026-12-31", 10, True),
+    ("2026-01-01", "2026-12-31", 15, False), ("2026-01-01", "2026-12-31", 14, True),
+    ("2026-12-01", "2026-12-07", 3, False), ("2026-12-01", "2026-12-07", 2, True),
+    ("2026-12-01", "2026-12-31", -5, True),
+])
+def test_renew_in_advance(start, last, left, want):
+    assert so._renew({"started_on": start, "ends_on": last, "days_left": left}) is want
+
+
+def test_ending_tariff_calls_the_employee(web, db, monkeypatch):
+    user, _ = me(web, db)
+    plans = so.client_overview.plans
+    cid = working(db, monkeypatch, user)
+    monkeypatch.setattr(so.client_overview, "plans", plans)
+    last = sp.today() + timedelta(days=4)
+    pack = ServicePackage(client_id=cid, kind="paid", plan_title="Старт", articles_per_month=4, term_months=3,
+                          started_on=last - timedelta(days=80), ends_on=last, price_minor=990000, note="скидка")
+    db.add(pack)
+    db.commit()
+    row = lambda: by_id(web)[str(cid)]  # noqa: E731
+    got = row()
+    assert (got["group"], got["next"]) == ("act", {"code": "renew_package", "who": "team"})
+    # цены и условий словами в ответе нет: сводку читает и тот, у кого нет раздела «Финансы»
+    assert got["package"] == {"title": "Старт", "kind": "paid", "started_on": pack.started_on.isoformat(),
+                              "ends_on": last.isoformat(), "days_left": 5, "renew": True}
+    db.get(Client, cid).publishing_paused_at = now()
+    db.get(Client, cid).publishing_paused_role = "admin"
+    db.commit()
+    assert row()["next"]["code"] == "paused"  # остановку продление не прячет
+    db.get(Client, cid).publishing_paused_at = db.get(Client, cid).publishing_paused_role = None
+    db.get(AppUser, user).platform_role = "client"
+    db.commit()
+    assert row()["group"] == "run" and row()["package"]["renew"] is True
+
+
+def test_visits_come_from_the_last_built_week(web, db):
+    user, own = me(web, db)
+    other = make(db, url="https://other.example.test")
+    last = so.weekly_report.last_complete_week(sp.today())
+
+    def week(cid, start, visits, part="summary_yandex", google=False):
+        change = {"now": visits, "before": 100, "delta": 0, "pct": 12.5, "reason": None}
+        db.add(WeeklyReportPart(client_id=cid, week_start=start, part=part, google=google, status="ok",
+                                rules_version=1, built_at=now(),
+                                body={"sources": [{"key": "search", "changes": {"clicks": {"now": 7}}},
+                                                  {"key": "goals", "changes": {"visits_no_robots": change}}]}))
+        db.commit()
+
+    week(uuid.UUID(own), last - timedelta(days=14), 1)
+    week(other, last, 777)
+    assert by_id(web)[own]["visits"] is None  # старая неделя это не «как дела сейчас», чужая не видна
+    week(uuid.UUID(own), last - timedelta(days=7), 0)
+    assert by_id(web)[own]["visits"]["count"] == 0  # настоящий нуль это число
+    week(uuid.UUID(own), last, 340)
+    week(uuid.UUID(own), last, 9999, "summary_google", True)
+    assert by_id(web)[own]["visits"] == {"week_start": last.isoformat(), "count": 340, "before": 100, "pct": 12.5}
+
+
+def test_article_for_a_person_is_not_hidden_by_the_queue(web, db, monkeypatch):
+    """1320-Д7, Д8: ручная статья рядом с автоматической видна, а пока сервер ее не выдаст, названа причина."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    client = db.get(Client, cid)
+    make_published(db, client, "Вышла раньше", now())  # срез «до» уже не требуется
+    pubs = []
+    for i, mode in enumerate(("auto", "manual")):
+        article = make_article(db, client, "Готова %d" % i, status="approved", approved=True)
+        pubs.append(Publication(client_id=cid, article_id=article.id, channel="site", status="pending", mode=mode,
+                                idempotency_key="k%d" % i))
+    db.add_all(pubs)
+    db.commit()
+    row = lambda: (lambda r: (r["group"], r["next"]["code"], r["next"].get("reason")))(by_id(web)[str(cid)])  # noqa: E731
+    monkeypatch.setattr(so.pc, "publisher_state", lambda _db: "off")
+    assert row() == ("act", "manual_ready", None)
+    make_article(db, client, "Без строки", status="approved")
+    db.commit()
+    assert row() == ("act", "manual_ready", None)
+    pubs[1].mode = "auto"
+    db.commit()
+    assert row() == ("act", "queue_stopped", "no_publication")
+    for pub in pubs:
+        pub.mode = "manual"
+    db.query(so.client_progress.Article).filter_by(title="Без строки").delete()
+    db.commit()
+    monkeypatch.setattr(so.client_progress.site_baseline, "publish_gate", lambda *_: "baseline_missing")
+    monkeypatch.setattr(so.client_progress.site_baseline, "auto_plan", lambda *_: ("manual", {}))
+    assert row() == ("act", "queue_stopped", "baseline_missing")
+    monkeypatch.setattr(so.client_progress.restore_guard, "held_readonly", lambda _db: True)
+    assert row() == ("run", "queue_stopped", "restore_hold")
+
+
+def test_plan_that_waits_for_the_owner(web, db, monkeypatch):
+    """1320-Д3: владелец сам согласует планы, без него новых статей не будет."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    row = lambda: (lambda r: (r["group"], r["next"]))(by_id(web)[str(cid)])  # noqa: E731
+    seen = []
+    monkeypatch.setattr(so.strategy_service, "awaits_approval", lambda _db, c: seen.append(c) or c == cid)
+    assert row() == ("act", {"code": "approve_plan", "who": "me"}) and seen == [cid]
+    make_article(db, db.get(Client, cid), "Стоит", status="approved")
+    monkeypatch.setattr(so.pc, "publisher_state", lambda _db: "on")
+    db.commit()
+    assert row()[1]["code"] == "queue_stopped"  # готовая статья, которая стоит, важнее
+
+
+def test_no_access_when_paid_work_is_enforced(web, db, monkeypatch):
+    """1320-Д2: допуск включен, оплаты нет. Причину сводка не называет."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    db.add(ServicePackage(client_id=cid, kind="paid", plan_title="Старт", articles_per_month=4, term_months=1,
+                          started_on=sp.today(), price_minor=990000))
+    db.commit()
+    code = lambda: by_id(web)[str(cid)]["next"]["code"]  # noqa: E731
+    assert code() == "preparing"
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    assert code() == "no_access"
+    make_article(db, db.get(Client, cid), "На согласовании", status="in_review")
+    db.commit()
+    assert code() == "no_access"  # 1323-Д1: согласовать сервер не даст
+    monkeypatch.setattr(so.work_access, "project_state", lambda *_: "finishing")
+    assert code() == "review_articles"  # остаток оплаченного пакета согласуют и выпускают
+    monkeypatch.setattr(so.work_access, "project_state", lambda *_: "scheduled")
+    assert by_id(web)[str(cid)]["next"] == {"code": "starts", "who": "none", "date": LONG["started_on"]}
+
+
+def test_nothing_is_offered_before_the_package_starts(web, db, monkeypatch):
+    """1323-Д7: «готовим первые статьи» и согласование плана до начала оплаченного пакета тоже рано."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    monkeypatch.setattr(so.strategy_service, "awaits_approval", lambda *_: True)
+    code = lambda: by_id(web)[str(cid)]["next"]["code"]  # noqa: E731
+    assert code() == "approve_plan"
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    monkeypatch.setattr(so.work_access, "project_state", lambda *_: "scheduled")
+    assert code() == "starts"
+
+
+def test_member_is_told_about_the_stop_without_the_reason(web, db, monkeypatch):
+    """1323-Д1, решения 1079 и 1084: участнику только остановка, владельцу еще и закончившийся тариф."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user, role="client")
+    member = db.scalar(select(Membership).where(Membership.client_id == cid, Membership.user_id == user))
+    code = lambda: by_id(web)[str(cid)]["next"]["code"]  # noqa: E731
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    for plan in ({}, {cid: {**LONG, "ends_on": "2026-01-02", "days_left": -300}}):
+        monkeypatch.setattr(so.client_overview, "plans", lambda _db, ids, p=plan: p)
+        member.role = "owner"
+        db.commit()
+        assert code() == ("package_ended" if plan else "no_package")
+        member.role = "member"
+        db.commit()
+        assert code() == "no_access"
+        assert by_id(web)[str(cid)]["package"] is None
+        db.get(AppUser, user).platform_role = "admin"  # 1323-Д8: сотруднику причину называем и без владения
+        db.commit()
+        assert code() == ("package_ended" if plan else "no_package")
+        db.get(AppUser, user).platform_role = "client"
+        db.commit()
+
+
+def test_member_does_not_see_the_start_date(web, db, monkeypatch):
+    """1323-Д6: пакет оплачен, но не начался. Участнику без даты, владельцу с датой."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user, role="client")
+    make_article(db, db.get(Client, cid), "На согласовании", status="in_review")
+    member = db.scalar(select(Membership).where(Membership.client_id == cid, Membership.user_id == user))
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    monkeypatch.setattr(so.work_access, "project_state", lambda *_: "scheduled")
+    row = lambda: by_id(web)[str(cid)]  # noqa: E731
+    member.role = "owner"
+    db.commit()
+    assert row()["next"]["code"] == "starts" and row()["package"]["started_on"] == LONG["started_on"]
+    member.role = "member"
+    db.commit()
+    assert row()["next"] == {"code": "no_access", "who": "team"} and row()["package"] is None
+    monkeypatch.setattr(so.work_access, "project_state", lambda *_: "enabled")
+    assert row()["next"]["code"] == "review_articles" and row()["package"] is not None
+
+
 def test_client_connects_yandex_himself_even_with_a_link(web, db):
     user, _ = me(web, db)
     cid = make(db, url="https://asked.example.test")
@@ -394,7 +586,8 @@ def test_web_names_every_code():
     root = Path(__file__).resolve().parents[2]
     source = (root / "app/echo_api/sites_overview.py").read_text(encoding="utf-8")
     codes = set(re.findall(r'step\((?:ours|"\w+"), "(\w+[a-z])", ', source))
-    codes |= set(re.findall(r'"code": "(\w+)"', source)) | {"scheduled", "starts"}
+    codes |= set(re.findall(r'"code": "(\w+)"', source)) | {"scheduled", "starts", "no_package", "package_ended",
+                                                               "no_access"}
     codes |= {*so._SYSTEM, *service_hold.REASONS, "ask_access", "ask_access_again", "fix_metrika", "fix_webmaster",
               "pick_counter", "pick_host", "publish_action_required", "publish_error", "fill_company", "fix_company",
               "approve_brief"}

@@ -1,5 +1,7 @@
 // Версия текста согласия из сборки. При изменении текста менять вместе с сервером (tg_channel.CONSENT_VERSION).
 export const TELEGRAM_CONSENT_VERSION = "2026-12-21.1";
+/** Событие окна: клиент продвинулся в подключении канала по ссылке, карточке канала перечитать состояние. */
+export const TELEGRAM_CHANGED = "echo-telegram-changed";
 export const TELEGRAM_CONSENT_TEXT = "Вы разрешаете Echo AI публиковать в этом канале анонсы новых статей после их выхода на сайте. Отключить можно в любой момент.";
 
 const REASONS: Record<string, string> = {

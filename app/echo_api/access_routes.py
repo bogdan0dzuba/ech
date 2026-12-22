@@ -9,7 +9,16 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
 
 from echo_api import access_invites as invites
-from echo_api import access_page, access_providers, connections, first_collect, google_oauth, projects, service_hold
+from echo_api import (
+    access_page,
+    access_providers,
+    access_telegram,
+    connections,
+    first_collect,
+    google_oauth,
+    projects,
+    service_hold,
+)
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, _site, owner
 from echo_api.config import get_settings
@@ -19,6 +28,7 @@ from echo_api.models import AppUser, AuditLog, Membership, Site
 log = logging.getLogger("echo_api.access")
 router = APIRouter()
 router.add_api_route("/access-link", access_page.page, methods=["GET"])
+router.include_router(access_telegram.router)
 
 
 class Target(BaseModel):
@@ -93,6 +103,7 @@ def _status(db, cur, domain):
         elif state == "connected" and not conn.delegated_domain:
             reason = None  # сотрудник подключил сервис сам, предупреждение о ссылке устарело
         out[provider], out["reasons"][provider] = state, reason
+    out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
     return out
 
 
@@ -139,7 +150,7 @@ def _view(db, token):
     if not data:
         raise HTTPException(410, "invalid_link")
     return {"domain": data["domain"], **data["steps"], "google_available": google_oauth.configured(),
-            "counter_offered": y.write_enabled()}
+            "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"])}
 
 
 @router.post("/access-link/status")

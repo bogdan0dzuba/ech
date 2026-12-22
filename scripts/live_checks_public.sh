@@ -70,8 +70,8 @@ else row "счетчик Метрики на главной" "не прошло"
 p=$(body "$API/access-link" | head -c 100000); h=$(hdrs "$API/access-link")
 if grep -Fq 'name="referrer" content="no-referrer"' <<<"$p" && grep -qi "^content-security-policy:.*frame-ancestors 'none'" <<<"$h"; then row "страница /access-link" "прошло" "адрес дальше не передает, встраивание запрещено"
 else row "страница /access-link" "не прошло" "код $(code "$API/access-link"), нет страницы, no-referrer или запрета встраивания"; fi
-for path in status skip start; do
-  extra=',"provider":"yandex"'; [[ "$path" == status ]] && extra=""
+for path in status skip start telegram/code; do
+  extra=',"provider":"yandex"'; [[ "$path" == status || "$path" == telegram/code ]] && extra=""
   c=$(code -X POST -H "Origin: $API" -H 'Content-Type: application/json' -d "{\"token\":\"$(printf '0%.0s' {1..43})\"$extra}" "$API/access-link/$path")
   [[ "$c" == 410 ]] && row "/access-link/$path с неизвестным секретом" "прошло" "код 410" || row "/access-link/$path с неизвестным секретом" "не прошло" "код $c, ожидалось 410"
 done

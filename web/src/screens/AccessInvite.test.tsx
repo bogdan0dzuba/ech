@@ -59,6 +59,24 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(screen.queryByDisplayValue(issued.url)).toBeNull();
   });
 
+  it("строка Telegram: состояние словами, без бота строки нет", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, telegram: "waiting" });
+    draw();
+    await screen.findByText("Telegram-канал: ждем код в канале или подтверждение");
+    const changed = vi.fn();
+    window.addEventListener("echo-telegram-changed", changed);
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, telegram: "connected", telegram_channel: "Кухни" });
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByText("Telegram-канал: подключен, «Кухни». Проверьте, что это канал клиента");
+    expect(changed).toHaveBeenCalledTimes(1);
+    window.removeEventListener("echo-telegram-changed", changed);
+    cleanup();
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, telegram: null });
+    draw();
+    await screen.findByText(/^Google:/);
+    expect(screen.queryByText(/Telegram-канал:/)).toBeNull();
+  });
+
   it("после перезагрузки ссылки нет: новая только с подтверждением, прежняя перестанет действовать", async () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
     draw();

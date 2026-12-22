@@ -78,7 +78,7 @@ describe("Настройка сайта: переход из «Моих сайт
     show(active({ needs: [need("check_account", { link: true })] }), {}, me(), path);
     await screen.findByText("Проверьте, что доступ дал клиент");
     const card = document.getElementById("site-setup")!;
-    expect(document.activeElement === card).toBe(led);
+    await waitFor(() => expect(document.activeElement === card).toBe(led)); // фокус ставит эффект после отрисовки
   });
 });
 
@@ -229,12 +229,13 @@ describe("Настройка сайта: что нужно от человека
   it("выбор счетчика сохраняется в сайт, остальные поля сайта прежние", async () => {
     const saveSite = vi.fn().mockResolvedValue({});
     const counters = [{ id: "111111", name: "Магазин", site: "shop.example" }, { id: "222222", name: "", site: "" }];
-    show(active({ needs: [need("choose_counter", { counters })] }), { saveSite });
+    const { me: read } = show(active({ needs: [need("choose_counter", { counters })] }), { saveSite });
     const go = (await screen.findByRole("button", { name: "Использовать этот счетчик" })) as HTMLButtonElement;
     expect(go.disabled).toBe(true);
     await userEvent.click(screen.getByRole("radio", { name: /222222/ }));
     await userEvent.click(go);
     expect(saveSite).toHaveBeenCalledWith({ url: "https://shop.example", engine: "tilda", metrika_counter_id: "222222", webmaster_host_id: "h1" });
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2)); // соседние карточки узнают новый номер
   });
 
   const pair = (...ids: string[]) => active({ needs: [need("choose_counter", { counters: ids.map((id) => ({ id, name: "", site: "" })) })] });

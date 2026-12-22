@@ -230,7 +230,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...empty, google: "connected", google_notes: { gsc: "none", ga4: ["G-LIVE123456"] } });
     draw();
     expect((await screen.findByRole("link", { name: "Открыть выбор Google" })).getAttribute("href")).toBe("/connect?step=google");
-    expect(screen.getByText(/работает код GA4 G-LIVE123456, а его ресурс не выбран/)).toBeTruthy();
+    expect(screen.getByText(/на сайте работает код GA4 G-LIVE123456, а его ресурс не выбран/)).toBeTruthy();
     expect(screen.getByText(/сайт в Search Console не выбран/)).toBeTruthy();
     const said = (gsc: "part" | "other" | null, ga4: string[] = []) => googleNotes({ ...empty, google_notes: { gsc, ga4 } });
     expect(said("part")[0]).toContain("только раздел сайта");

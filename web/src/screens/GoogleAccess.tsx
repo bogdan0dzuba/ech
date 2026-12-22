@@ -640,7 +640,7 @@ export function GoogleStep({
   const gscOpen = gscPick === undefined && savedGsc === null && data?.search_console.status === "ok" && gscValue === null && gscWhole.length > 1;
   const gaOpen = gaPick === undefined && savedGa === null && data?.analytics.status === "ok" && gaValue === null && gaMatch.length > 1;
   const gscPartOnly = gscSplit.pickable.length > 0 && gscWhole.length === 0;
-  const gaOtherCode = gaValue === null && gaMatch.length === 0 && gaSplit.pickable.length > 0;
+  const gaOtherCode = gaValue === null && gaMatch.length === 0 && gaSplit.pickable.length > 0 && !gaItems.some((x) => x.on_site);
   const gscAuto = gscPick === undefined && gscValue !== null && gscValue !== savedGsc && data?.search_console.status === "ok";
   const confirmAll = changed && !gaOpen && gscPick === undefined && gaPick === undefined && gscAuto;
 

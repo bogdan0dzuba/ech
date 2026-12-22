@@ -237,21 +237,32 @@ def store(db: Session, client_id, claimed_at: datetime, view: dict) -> None:
     db.commit()
 
 
-def refresh(db: Session, client_id, host: str, url: str, prober: Prober) -> None:
-    """Проверить сайт сейчас в общих пределах. Занято, рано или сайт не ответил: остается то, что было, без ошибки."""
+def refresh(db: Session, client_id, host: str, url: str, prober: Prober) -> str:
+    """Проверить сайт сейчас в общих пределах. Занято, рано или сайт не ответил: остается то, что было, без ошибки.
+    Возвращает busy (общий потолок проб), limited (рано или проба идет), cached или run."""
     if not try_acquire():
-        return
+        return "busy"
     try:
         slot = claim(db, client_id, host, url)
         if slot.kind != "run":
-            return
+            return slot.kind
         try:
             view = view_of(prober(url), url)
         except Exception:  # noqa: BLE001 - проба не роняет вызвавшего: нет данных
             view = view_of({"status": "unavailable", "reason": "Внутренняя ошибка пробы"}, url)
         store(db, client_id, slot.slot, view)
+        return "run"
     finally:
         release()
+
+
+def running(db: Session, host: str) -> bool:
+    """Проба этого домена идет прямо сейчас, у любого клиента."""
+    found = db.scalar(select(SiteProbe.client_id).where(
+        SiteProbe.host == host, SiteProbe.running.is_(True),
+        SiteProbe.probed_at > func.now() - text("interval '%d seconds'" % RUNNING_WINDOW)).limit(1))
+    db.rollback()
+    return found is not None
 
 
 def last(db: Session, client_id) -> dict | None:

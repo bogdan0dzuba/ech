@@ -181,6 +181,7 @@ export function SiteSetupCard() {
       await api.saveSite({ url: s.url, engine: s.engine, metrika_counter_id: id, webmaster_host_id: s.webmaster_host_id });
       if (alive.current) setWritten({ place, id });
       toast("Счетчик выбран");
+      void refresh(); // остальные карточки отправляют номер из /api/me: старый стер бы новый
       return reread();
     });
   const lock = busy || data.busy || !owner;

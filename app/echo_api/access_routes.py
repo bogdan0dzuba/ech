@@ -279,8 +279,8 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None, 
         if "error" in query or not code:
             raise access_providers.AccessError("denied")
         found = access_providers.fetch(provider, code, gateway, api, data["counter"])
-        if prober is not None and found.lists.get("ga4_property_id"):
-            access_providers.look_at_site(db, data["client_id"], prober)
+        if prober is not None:
+            found = access_providers.look_at_site(db, data["client_id"], found, prober)
         result, reason = _save(db, data, provider, found) or ("failed", None)
     except access_providers.AccessError as e:
         reason = e.reason

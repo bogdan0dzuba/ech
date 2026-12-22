@@ -25,7 +25,6 @@ import sqlalchemy as sa
 from sqlalchemy.orm import Session
 
 from echo_api import access_invites as invites
-from echo_api import brief as brief_mod
 from echo_api import (
     access_providers,
     client_overview,
@@ -39,6 +38,7 @@ from echo_api import (
     weekly_report,
     work_access,
 )
+from echo_api import brief as brief_mod
 from echo_api import client_stage as stage_mod
 from echo_api import publish_connection as pc
 from echo_api.models import (
@@ -121,8 +121,8 @@ def _google_missing(db: Session, sites: dict) -> set:
 
 def _google_unsettled(db: Session, sites: dict) -> set:
     """Сайты, где Google подключен, а ресурс сайта выбрать не удалось или выбран не тот (`google_notes`)."""
-    conns = db.scalars(sa.select(Connection).where(Connection.client_id.in_(list(sites)),
-                                                   Connection.provider == "google", Connection.status == "active")).all()
+    conns = db.scalars(sa.select(Connection).where(
+        Connection.client_id.in_(list(sites)), Connection.provider == "google", Connection.status == "active")).all()
     views = dict(db.execute(sa.select(SiteProbe.client_id, SiteProbe.result).where(
         SiteProbe.client_id.in_([c.client_id for c in conns]))).all())
     return {c.client_id for c in conns

@@ -920,7 +920,8 @@ def test_own_connection_ends_the_doubt_of_the_link(web, staff, phone, goo, db):
     """Между ссылками сотрудник подключил Google сам: выбор из прежнего аккаунта он уже видел и оставил."""
     goo.sites = []
     assert give(phone, issue(web, staff), "google") == UNPROVEN
-    connections.save_tokens(db, cid(staff), None, "", y.Tokens("own", "own-r", 9999999999, goo.scope), provider="google")
+    own = y.Tokens("own", "own-r", 9999999999, goo.scope)
+    connections.save_tokens(db, cid(staff), None, "", own, provider="google")
     change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
     assert give(phone, issue(web, staff), "google") == OK
 
@@ -960,7 +961,7 @@ def test_google_of_another_project_does_not_mark_the_step(web, staff, phone, goo
     assert seen(phone, issue(web, staff))["google"]["status"] == "pending"
 
 
-# ---- раунд 7 (Issue #1206): какой ресурс Google наш -------------------------------------------------------------------
+# ---- раунд 7 (Issue #1206): какой ресурс Google наш ---------------------------------------------------------------
 
 ROOT, SECTION, DOMAIN = "https://example.org/", "https://example.org/archive/", "sc-domain:example.org"
 WWW_DOMAIN, WWW = "sc-domain:www.example.org", "https://www.example.org/"
@@ -1074,7 +1075,93 @@ def test_access_given_before_the_site_was_checked(web, staff, phone, goo, db):
            update(SiteProbe).values(probed_at=now() - timedelta(hours=1)))
     goo.props = [stream("111", OLD), stream("222", LIVE)]
     assert give(phone, issue(web, staff), "google") == OK
-    assert site(db, staff).ga4_property_id == "222" and len(look.asked) == 1  # готовую проверку не повторяем
+    assert site(db, staff).ga4_property_id == "222" and len(look.asked) == 1  # найденный код повторно не ищем
+
+
+def looked(db, headers, running=False, **view):
+    """Прошлая проверка сайта без кода GA4."""
+    change(db, SiteProbe.__table__.delete(), SiteProbe.__table__.insert().values(
+        client_id=cid(headers), host=HOST, running=running, probed_at=now() if running else now() - timedelta(hours=1),
+        result_at=now(), result={"status": "ok", "url": "https://example.org",
+                                 "checked_at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), **view}))
+
+
+@pytest.mark.parametrize("view, asks", [
+    ({}, 0), ({"status": "no_data"}, 1), ({"checked_at": "2026-01-01T00:00:00Z"}, 1),
+    ({"url": "https://old.example"}, 1)])
+def test_failed_or_old_check_is_repeated_before_the_choice(web, staff, phone, goo, db, view, asks):
+    goo.props, look = [stream("111", OLD)], Prober([LIVE])
+    app.dependency_overrides[site_check.get_prober] = lambda: look
+    looked(db, staff, **view)
+    assert give(phone, issue(web, staff), "google") == OK
+    assert len(look.asked) == asks and site(db, staff).ga4_property_id == (None if asks else "111")
+
+
+@pytest.mark.parametrize("ga4, props", [("111", True), (None, False)])
+def test_site_is_not_checked_when_there_is_no_ga4_to_choose(web, staff, phone, goo, db, ga4, props):
+    goo.props, look = [stream("111", OLD)] if props else [], Prober([LIVE])
+    app.dependency_overrides[site_check.get_prober] = lambda: look
+    token = issue(web, staff)
+    change(db, update(Site).values(ga4_property_id=ga4))
+    give(phone, token, "google")
+    assert look.asked == [] and site(db, staff).ga4_property_id == ga4
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_running_check_is_waited_for(web, staff, phone, goo, db, monkeypatch, ends):
+    """Мастер уже проверяет сайт: ждем его ответ, а не дождались, GA4 не привязываем."""
+    goo.props = [stream("111", OLD)]
+    looked(db, staff, running=True, status="no_data")
+    waited = []
+
+    def sleep(seconds):
+        waited.append(seconds)
+        if ends:
+            probe(db, staff, ga4=[LIVE])
+
+    monkeypatch.setattr(providers.time, "sleep", sleep)
+    assert give(phone, issue(web, staff), "google") == OK
+    assert site(db, staff).ga4_property_id is None and len(waited) == (1 if ends else providers.PROBE_WAIT)
+    assert status(web, staff)["google_notes"]["ga4"] == ([LIVE] if ends else [])
+
+
+@pytest.mark.parametrize("sites, want", [([WWW_DOMAIN, DOMAIN], DOMAIN), ([WWW_DOMAIN], WWW_DOMAIN)])
+def test_old_wrong_choice_does_not_block_the_top_up(web, staff, phone, goo, db, sites, want):
+    """В проекте остался www от прежней ошибки, клиент тем же аккаунтом добавляет GA4: это не «другой аккаунт»."""
+    goo.scope = g.GSC_SCOPE
+    token = issue(web, staff)
+    assert give(phone, token, "google") == gap("ga4")
+    change(db, update(Site).values(gsc_site_url=WWW_DOMAIN))
+    goo.scope, goo.sites = g.GSC_SCOPE + " " + g.GA4_SCOPE, [{"site_url": u, "verified": True} for u in sites]
+    probe(db, staff, ga4=[LIVE])
+    goo.props = [stream("222", LIVE)]
+    assert give(phone, token, "google") == OK
+    row = site(db, staff)
+    assert (row.gsc_site_url, row.ga4_property_id) == (want, "222")
+
+
+def test_top_up_keeps_the_ga4_chosen_by_hand_and_refuses_another_account(web, staff, phone, goo, db):
+    """Ресурс GA4, выбранный сотрудником, виден в аккаунте: не трогаем. Не виден: аккаунт другой, ничего не меняем."""
+    goo.scope, goo.props = g.GA4_SCOPE, [stream("111", OLD, "other.org"), stream("222", LIVE)]
+    probe(db, staff, ga4=[LIVE])
+    token = issue(web, staff)
+    assert give(phone, token, "google") == gap("gsc")
+    change(db, update(Site).values(ga4_property_id="111"))
+    goo.scope = g.GSC_SCOPE + " " + g.GA4_SCOPE
+    goo.props, both = goo.props[1:], goo.props
+    assert give(phone, token, "google") == gap("gsc", reason="other_account")
+    assert site(db, staff).ga4_property_id == "111"
+    goo.props = both
+    assert give(phone, token, "google") == OK
+    assert site(db, staff).ga4_property_id == "111"
+
+
+def test_no_free_slot_for_the_check_leaves_ga4_unchosen(web, staff, phone, goo, db, monkeypatch):
+    goo.props = [stream("111", OLD)]
+    monkeypatch.setattr(site_check, "try_acquire", lambda: False)
+    monkeypatch.setattr(providers.time, "sleep", lambda s: None)
+    assert give(phone, issue(web, staff), "google") == OK
+    assert site(db, staff).ga4_property_id is None
 
 
 def test_silent_site_does_not_break_the_connection(web, staff, phone, goo, db):

@@ -2794,6 +2794,50 @@ export interface SitePages {
   notes: string[];
 }
 
+export type PageTaskKind = "fix" | "title" | "merge" | "rework" | "links";
+export type PageTaskStatus = "in_work" | "done" | "dismissed";
+/** Страница очереди «Страницы в поиске» (решение 1341). null = нет данных, не ноль. */
+export interface PageWatchRow {
+  url: string;
+  title: string | null;
+  /** Код причины: состояние у Google, yandex_low_quality, google_not_taken, both, low_ctr. */
+  reason: string;
+  impressions: number | null;
+  clicks: number | null;
+  position: number | null;
+  /** Визиты из поиска по Метрике за 28 дней. */
+  visits: number | null;
+  target_url: string | null;
+}
+export interface PageTaskDone {
+  url: string;
+  kind: PageTaskKind;
+  status: PageTaskStatus;
+  target_url: string | null;
+  /** Визиты из поиска за 28 дней на дату решения и сейчас; у слияния по странице, с которой слили. */
+  base_visits: number | null;
+  base_to: string | null;
+  visits: number | null;
+}
+/** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1341). В режиме поддержки 403. */
+export interface PageWatch {
+  enabled: boolean;
+  /** Почему проверку не включить: not_connected, action_required, no_permission, no_site. */
+  not_ready: string | null;
+  run: { at: string | null; status: "ok" | "partial" | "error" | null; error: string | null };
+  total: number | null;
+  checked: number | null;
+  indexed: number | null;
+  yandex_in_search: number | null;
+  buckets: Record<string, number | null>;
+  gate: { hold_new: boolean; min_share: number; blocked: boolean; reason: string | null };
+  numbers: { from: string; to: string } | null;
+  visits: { search: number | null; previous: number | null; from: string | null; to: string | null };
+  groups: { kind: PageTaskKind; count: number; rows: PageWatchRow[] }[];
+  decided: PageTaskDone[];
+  history: { day: string; total: number; checked: number; indexed: number; yandex_in_search: number | null }[];
+}
+
 /**
  * Раздел «Нейросети», контрольные вопросы (GET /api/ai-panel/results, Issue #610, решение 159). Только замеры live:
  * поддельные клиенту не приходят. Доля считается по полным ответам; null = вывода нет (note), не ноль.
@@ -3978,6 +4022,12 @@ export interface Api {
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
   getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: MetricPeriod): Promise<SitePages>;
+  /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1341). */
+  getPageWatch(): Promise<PageWatch>;
+  /** PUT /api/site/page-watch/settings: только владелец проекта. 409 not_connected, action_required, no_permission, no_site. */
+  savePageWatch(input: { enabled: boolean; hold_new: boolean }): Promise<PageWatch>;
+  /** POST /api/site/page-watch/tasks: решение по странице; status null возвращает ее в очередь. 409 not_in_queue. */
+  decidePage(input: { url: string; kind: PageTaskKind; status: PageTaskStatus | null }): Promise<PageWatch>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */

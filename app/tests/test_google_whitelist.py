@@ -23,6 +23,8 @@ ALLOWED_URLS = {
     # Search Console: список сайтов (GET) и поисковая статистика (POST searchAnalytics.query: чтение)
     "https://www.googleapis.com/webmasters/v3/sites",
     "https://www.googleapis.com/webmasters/v3/sites/%s/searchAnalytics/query",
+    # URL Inspection: состояние адреса в индексе (POST index:inspect: чтение, решение 1341)
+    "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
     # GA4: список ресурсов и потоков (GET), отчет (POST runReport: чтение)
     "https://analyticsadmin.googleapis.com/v1beta/accountSummaries",
     "https://analyticsadmin.googleapis.com/v1beta/properties/%s/dataStreams",
@@ -43,15 +45,16 @@ ALLOWED_URLS = {
 }
 ALLOWED_REQUESTS = {  # (метод, имя константы с адресом) для вызовов GoogleApi через self.request
     ("GET", "GSC_SITES"), ("GET", "GA_ACCOUNTS"), ("GET", "GA_STREAMS"),
-    ("POST", "GSC_QUERY"), ("POST", "GA_REPORT"),
+    ("POST", "GSC_QUERY"), ("POST", "GA_REPORT"), ("POST", "GSC_INSPECT"),
 }
 # check: проверка живости токена (#334, token_health)
 # gsc_generative_totals: генеративный поиск, тот же searchAnalytics.query со scope=generativeAi (#605)
 # gsc_daily, gsc_generative_daily, ga4_daily: те же чтения с разрезом по дням (догрузка истории, #643)
+# gsc_all_pages, gsc_inspect: показы всех страниц и состояние адреса в индексе (проверка страниц, решение 1341)
 # gsc_site_by_page, gsc_pages: то же чтение по страницам, без поисковых фраз (вклад статей, #604)
 ALLOWED_PUBLIC_METHODS = {"gsc_sites", "ga4_properties", "ga4_property", "ga4_streams", "gsc_totals", "gsc_page_totals",
                           "gsc_generative_totals", "ga4_totals", "check", "gsc_daily", "gsc_generative_daily",
-                          "ga4_daily", "gsc_site_by_page", "gsc_pages"}
+                          "ga4_daily", "gsc_site_by_page", "gsc_pages", "gsc_all_pages", "gsc_inspect"}
 FORBIDDEN_METHODS = {"DELETE", "PUT", "PATCH"}
 # Запрещено всегда (решение 44): удаление, изменение владельцев и пользователей; сюда же ступень 2 пока не добавлена
 # Границы слова: site_address, website_added, sites_added_at не совпадают (приемка «сломай» PR 434, F7)
@@ -282,6 +285,8 @@ def test_runtime_calls_stay_inside_the_whitelist():
         calls.append((method, url))
         if url.startswith(ga.GA_ACCOUNTS):
             return {"accountSummaries": [{"propertySummaries": [{"property": "properties/1"}]}]}
+        if url == ga.GSC_INSPECT:
+            return {"inspectionResult": {"indexStatusResult": {"coverageState": "Submitted and indexed"}}}
         return {}
 
     api = ga.GoogleApi(request=fake)
@@ -296,11 +301,14 @@ def test_runtime_calls_stay_inside_the_whitelist():
     api.gsc_daily("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")  # разрез по дням (#643)
     api.gsc_generative_daily("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")
     api.ga4_daily("t", "1", "2026-01-01", "2026-01-07")
+    api.gsc_all_pages("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")  # все страницы (1341)
+    api.gsc_inspect("t", "sc-domain:example.ru", "https://example.ru/a/")
     api.check("t", " ".join((ga.go.GSC_SCOPE, ga.go.GA4_SCOPE)))  # живость токена (#334): те же GET чтения
     assert calls
     allowed = {
         ("GET", ga.GSC_SITES), ("GET", ga.GA_ACCOUNTS), ("GET", ga.GA_STREAMS % "1"),
         ("POST", ga.GSC_QUERY % "sc-domain%3Aexample.ru"), ("POST", ga.GA_REPORT % "1"),
+        ("POST", ga.GSC_INSPECT),
     }
     for method, url in calls:
         base = url.split("?")[0]

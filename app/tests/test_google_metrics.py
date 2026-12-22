@@ -633,6 +633,7 @@ def test_main_exit_code_follows_collector_and_skips_it_without_key(monkeypatch):
     monkeypatch.setattr("echo_api.metric_days.run", lambda *a, **k: Counter())  # числа дня (#643)
     monkeypatch.setattr("echo_api.article_contribution.run", lambda *a, **k: Counter())  # вклад статей (#604)
     monkeypatch.setattr("echo_api.article_reading.run", lambda *a, **k: Counter())  # чтение статей (#858)
+    monkeypatch.setattr("echo_api.page_watch.run", lambda *a, **k: Counter())  # проверка страниц (1341)
     monkeypatch.setattr("echo_api.fresh_numbers.run", lambda *a, **k: Counter())  # оперативные числа (937)
     monkeypatch.setattr("echo_api.article_results.run", lambda *a, **k: Counter())  # результаты статей (#453)
     assert token_health.main() == 0 and ran == [1]

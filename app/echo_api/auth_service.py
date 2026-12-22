@@ -323,6 +323,11 @@ MERGE_RULES = {
     "article_search_day": BLOCK,  # показы Яндекса по статье за день (Issue #608), как article_result
     "yandex_qa_day": BLOCK,  # дни мониторинга запросов Вебмастера (Issue #608), как site_metric_history
     "index_gate": BLOCK,  # калитка индексации (Issue #609): включил и задал пороги админ, состояние оповещения
+    # проверка страниц (решение 1341): согласие владельца проекта, запрет новых статей, история и решения по страницам
+    "page_watch": BLOCK,
+    "page_watch_page": BLOCK,
+    "page_watch_day": BLOCK,
+    "page_task": BLOCK,
     "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)
     "notify_message": BLOCK,
     "notify_report_message": BLOCK,  # тексты недельного отчета в Telegram (Issue #722): как сводки

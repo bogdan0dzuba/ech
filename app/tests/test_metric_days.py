@@ -474,6 +474,7 @@ def test_token_health_runs_day_job_last_and_reports_only_our_failures(monkeypatc
     monkeypatch.setattr("echo_api.repo_health.run", lambda *a, **k: Counter())  # доступы к репозиторию (#824)
     monkeypatch.setattr("echo_api.article_contribution.run", lambda *a, **k: Counter())  # вклад статей (#604)
     monkeypatch.setattr("echo_api.article_reading.run", lambda *a, **k: Counter())  # чтение статей (#858)
+    monkeypatch.setattr("echo_api.page_watch.run", lambda *a, **k: Counter())  # проверка страниц (1341)
     monkeypatch.setattr("echo_api.fresh_numbers.run", lambda *a, **k: Counter())  # оперативные числа (937)
     monkeypatch.setattr(md, "run", lambda *a, **k: order.append("d") or Counter(ok=3, error_rate_limited=1))
     sent = []

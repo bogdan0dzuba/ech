@@ -19,6 +19,9 @@ from echo_api.models import (
     ArticleWindow,
     Connection,
     MonthlyReportPart,
+    PageWatch,
+    PageWatchDay,
+    PageWatchPage,
     Site,
     SiteMetric,
     SiteMetricHistory,
@@ -349,6 +352,14 @@ def erase_google_data(db: Session, client_id) -> None:
     db.execute(delete(ArticleWindow).where(ArticleWindow.client_id == client_id,
                                            ArticleWindow.source == "google_search"))
     db.execute(delete(ArticleDay).where(ArticleDay.client_id == client_id, ArticleDay.source == "google_search"))
+    # проверка страниц (решение 1341): состояния и показы Google стираются, согласие снимается; запрет новых статей
+    # (hold_new) остается, иначе отключение Google молча открыло бы выпуск
+    db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == client_id))
+    db.execute(delete(PageWatchDay).where(PageWatchDay.client_id == client_id))
+    db.execute(update(PageWatch).where(PageWatch.client_id == client_id).values(
+        enabled=False, subject=None, run_at=None, run_status=None, run_error=None, total=None, checked=None,
+        indexed=None, gate_state=None, gate_reason=None, gate_at=None, numbers_from=None, numbers_to=None,
+        numbers_at=None))
     db.execute(update(Site).where(Site.client_id == client_id).values(gsc_site_url=None, ga4_property_id=None))
 
 

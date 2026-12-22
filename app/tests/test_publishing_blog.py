@@ -363,8 +363,42 @@ def test_blog_late_reason_follows_page_answer_without_second_alert(db):
     assert step(80, "not_found", alerts) == ("blog_not_live_48h", True, False) and len(alerts) == 1
     from echo_api.articles_routes import _site_state
 
-    step(90, "mismatch", alerts)
+    assert step(90, "mismatch", alerts) == ("blog_mismatch_48h", True, False)
+    assert step(100, "not_ready", alerts) == ("blog_mismatch_48h", True, False) and len(alerts) == 1
     assert _site_state(pub(db, aid), None) == {"kind": "awaiting_page", "place": "blog", "mismatch": True, "stuck": True}
+
+
+def test_blog_site_silent_at_48h_keeps_seen_mismatch(db):
+    """Страница показывала чужой текст, а на 48-м часу сайт не ответил: оповещение о расхождении, а не «страницы нет»."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    confirm(db, answer="mismatch")
+    confirm(db, minutes=60, answer="not_ready")
+    assert pub(db, aid).last_reason == "blog_page_mismatch"
+    alerts = Alerts()
+    publisher(live(), FakeClock(now() + timedelta(hours=49)), alerts, live_check=Page("not_ready")).run_once()
+    assert pub(db, aid).last_reason == "blog_mismatch_48h"
+    assert len(alerts) == 1 and "страница открывается, но заголовок" in alerts[0]
+
+
+def test_blog_late_alert_is_not_repeated_when_reason_changes_during_send(db):
+    """Параллельный проход сменил причину, пока оповещение уходило: второго сообщения нет."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    sent = []
+
+    def notify(message):
+        sent.append(message)
+        db.execute(Publication.__table__.update().where(Publication.article_id == aid)
+                   .values(last_reason="blog_mismatch_48h"))
+        db.commit()
+        return True
+
+    publisher(live(), FakeClock(now() + timedelta(hours=49)), notify, live_check=Page("not_found")).run_once()
+    db.expire_all()
+    assert len(sent) == 1 and not pub(db, aid).alert_pending
 
 
 @pytest.mark.parametrize("column,value", [("verified_at", None), ("enabled", False)])

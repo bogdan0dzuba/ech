@@ -160,6 +160,12 @@ AWAITING_ALERTS = {
 BLOG_LATE = ("blog_not_live_48h", "blog_mismatch_48h")  # страница блога не подтверждена за 48 часов
 
 
+def _same_alert(reason):
+    """Строка все еще о той же причине, о которой ушло оповещение. Две причины «страница блога не подтверждена за 48
+    часов» это одно оповещение: параллельный проход мог сменить одну на другую во время отправки (Issue #1244)."""
+    return Publication.last_reason.in_(BLOG_LATE) if reason in BLOG_LATE else Publication.last_reason == reason
+
+
 def utcnow() -> datetime:
     return datetime.now(UTC)
 
@@ -822,11 +828,13 @@ class Publisher:
         step = LIVE_FAST if age < LIVE_FAST_FOR else (LIVE_SLOW if age < LIVE_MAX else LIVE_RARE)
         # блог вернули: прежняя причина («блог выключен») больше не верна, ожидание страницы идет заново по общим правилам
         human = pub.needs_human and pub.last_reason != "blog_target_gone"
-        late = "blog_mismatch_48h" if live == live_page.MISMATCH else "blog_not_live_48h"
+        # «нет данных» (сайт не ответил) не отменяет увиденное раньше расхождение текста
+        mismatch = live == live_page.MISMATCH or (live == live_page.NOT_READY and pub.last_reason == "blog_page_mismatch")
+        late = "blog_mismatch_48h" if mismatch else "blog_not_live_48h"
         if age >= LIVE_ALERT and not human:
             self._awaiting_to(pub, now, report, "awaiting", late, needs_human=True, reconcile_after=now + step)
             return
-        reason = "blog_page_mismatch" if live == live_page.MISMATCH else "blog_export"
+        reason = "blog_page_mismatch" if mismatch else "blog_export"
         if human:  # второго оповещения нет, но причина (и текст еще не ушедшего) идет за ответом страницы
             reason = pub.last_reason
             if reason in BLOG_LATE and live in (live_page.NOT_FOUND, live_page.MISMATCH):
@@ -1557,7 +1565,7 @@ class Publisher:
             age = max(0, int((now - since).total_seconds())) if since is not None else None
             with self._sessions() as db, db.begin():
                 done = db.execute(update(Publication).where(Publication.id == pub_id, Publication.status == status,
-                                                            Publication.last_reason == reason,
+                                                            _same_alert(reason),
                                                             Publication.alert_pending.is_(True))
                                   .values(alert_pending=False)).rowcount
                 if done:
@@ -1573,7 +1581,7 @@ class Publisher:
         try:
             with self._sessions() as db, db.begin():
                 db.execute(update(Publication).where(Publication.id == pub_id, Publication.status == status,
-                                                     Publication.last_reason == reason,
+                                                     _same_alert(reason),
                                                      Publication.alert_pending.is_(True))
                            .values(alert_tries=func.least(Publication.alert_tries + 1, 32000)))
         except Exception:  # счетчик вторичен: сбой его записи не меняет, что оповещение не доставлено

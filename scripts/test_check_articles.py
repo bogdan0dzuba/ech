@@ -1286,6 +1286,19 @@ class BannedWords(ContentBase):
             with self.subTest(text):
                 self.assertIn("forbidden-phrase", self.check(text, brief=brief))
 
+    def test_short_stem_keeps_other_endings(self):
+        """Короткая основа не стала «только целым словом»: другие падежи запрещенного по-прежнему находятся."""
+        brief = BRIEF + "\n## Запретные слова и обещания\n\n- еда на дом\n- моя гарантия\n- заем\n"
+        for text in ("Доставка еды на дом.", "Наши услуги и мои гарантии.", "Отказ по заему возможен."):
+            with self.subTest(text):
+                self.assertIn("forbidden-phrase", self.check(text, brief=brief))
+
+    def test_client_name_from_brief_in_another_case_is_not_invented(self):
+        brief = BRIEF + "\nОтзыв разрешен: клиента Юрия и клиентки Яны.\n"
+        codes_ = self.check("Клиент Юрий заказал ремонт, клиентка Яна выбрала плитку.", brief=brief)
+        self.assertNotIn("invented-claim", codes_)
+        self.assertIn("invented-claim", self.check("Клиент Илья заказал ремонт.", brief=brief))
+
     def test_no_section_no_finding(self):
         self.assertNotIn("forbidden-phrase", self.check("У нас самый дешевый ремонт."))
 

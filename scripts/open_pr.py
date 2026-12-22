@@ -5,7 +5,8 @@
 
 Пока номера PR нет, пиши вместо него __PR__: в имени файла (docs/decisions/__PR__.md), в тексте документов docs/ и в описании PR.
 Скрипт открывает черновик, подставляет номер, проверяет документы, отправляет коммит, снимает черновик и включает
-автослияние. После сбоя исправь, закоммить и запусти снова: открытый PR ветки он продолжит. С --draft остается черновик без автослияния. PR с миграциями автослияние не получает: его включает координатор.
+автослияние. После сбоя исправь, закоммить и запусти снова: открытый PR ветки он продолжит. С --draft PR становится
+черновиком без автослияния, и уже открытый тоже. PR с миграциями автослияние не получает: его включает координатор.
 """
 import argparse
 import json
@@ -19,7 +20,7 @@ from dev_check import ROOT, changed_files, git
 
 REPO = "repos/bogdan0dzuba/ech"
 MARK = "__PR__"
-FORBIDDEN = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b:?\s+#\d+", re.I)
+FORBIDDEN = re.compile(r"\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\b:?\s+([\w.-]+/[\w.-]+)?(#|GH-|https://github\.com/\S+/)\d+", re.I)
 
 
 def api(method, path, **fields):
@@ -68,6 +69,8 @@ def main(argv=None):
     body = o.body.read_text(encoding="utf-8")
     branch = git("rev-parse", "--abbrev-ref", "HEAD").strip()
     errors = body_errors(body)
+    if FORBIDDEN.search(git("log", "--format=%B", "origin/main..HEAD")):
+        errors.append("Closes, Fixes или Resolves в сообщении коммита")
     if branch in ("main", "HEAD"):
         errors.append("нужна своя ветка")
     if git("status", "--porcelain").strip():
@@ -77,8 +80,12 @@ def main(argv=None):
     git("fetch", "-q", "origin", "main")
     if git("merge-base", "origin/main", "HEAD") != git("rev-parse", "origin/main"):
         raise SystemExit("PR не открыт: main ушел вперед, сначала git merge origin/main (REVIEW-TIERS §6, У7)")
-    subprocess.run(["git", "push", "-q", "-u", "origin", branch], cwd=ROOT, check=True)
     opened = api("GET", f"pulls?state=open&base=main&head={REPO.split('/')[1]}:{branch}")
+    if opened:  # до push: новый коммит с миграцией или с --draft не должен слиться по прежнему согласию
+        api("DELETE", f"pulls/{opened[0]['number']}/ccr/auto_merge")
+        if o.draft and not opened[0]["draft"]:
+            api("POST", f"pulls/{opened[0]['number']}/ccr/convert_to_draft")
+    subprocess.run(["git", "push", "-q", "-u", "origin", branch], cwd=ROOT, check=True)
     number = opened[0]["number"] if opened else api("POST", "pulls", title=o.title, head=branch, base="main", body=body, draft=True)["number"]
     print(f"{'Продолжаю' if opened else 'Черновик'}: https://github.com/bogdan0dzuba/ech/pull/{number}", flush=True)
     if opened or MARK in body + o.title:
@@ -96,7 +103,8 @@ def main(argv=None):
     api("POST", f"issues/{number}/assignees", assignees=["bogdan0dzuba"])
     if o.draft:
         return 0
-    api("POST", f"pulls/{number}/ccr/ready_for_review")
+    if not opened or opened[0]["draft"]:
+        api("POST", f"pulls/{number}/ccr/ready_for_review")
     if any(p.startswith("app/migrations/") for p in changed):
         print("Есть миграция: автослияние включает координатор")
     else:

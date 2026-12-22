@@ -44,10 +44,13 @@ class SelectTests(unittest.TestCase):
         "scripts/test_b.py": "import b\n",
         "scripts/test_reader.py": 'open("ci.yml")\n',
         "scripts/test_far.py": "import json\n",
+        "scripts/test-run.sh": "bash run.sh\n",
+        "scripts/site-live/test-site-live.sh": "bash site-live/deliver.sh\n",
+        "scripts/check.test.mjs": "import x from './check.mjs'\n",
     }
 
     def pick(self, *changed):
-        return dc.select_python(list(changed), self.FILES)
+        return dc.select_tests(list(changed), self.FILES)
 
     def test_server_change(self):
         self.assertEqual(self.pick("app/echo_api/reports/weekly.py"),
@@ -57,11 +60,22 @@ class SelectTests(unittest.TestCase):
         self.assertEqual(self.pick("scripts/a.py"), ["scripts/test_b.py"])
         longer = dict(self.FILES, **{"scripts/0.py": "import b\n", "scripts/test_0.py": "__import__('0')\nfrom d import y\n", "scripts/d.py": "import c0\n",
                                      "scripts/c0.py": "import b\n"})
-        self.assertEqual(dc.select_python(["scripts/a.py"], longer), ["scripts/test_0.py", "scripts/test_b.py"])
+        self.assertEqual(dc.select_tests(["scripts/a.py"], longer), ["scripts/test_0.py", "scripts/test_b.py"])
 
     def test_readers_and_changed_tests(self):
         self.assertEqual(self.pick(".github/workflows/ci.yml"), ["scripts/test_reader.py"])
         self.assertEqual(self.pick("app/tests/test_other.py", "app/tests/test_deleted.py"), ["app/tests/test_other.py"])
+
+    def test_shell_and_node_tests(self):
+        self.assertEqual(self.pick("scripts/run.sh"), ["scripts/test-run.sh"])
+        self.assertEqual(self.pick("scripts/check.mjs"), ["scripts/check.test.mjs"])
+        self.assertEqual(self.pick("scripts/site-live/deliver.sh"), ["scripts/site-live/test-site-live.sh"])
+        self.assertEqual([dc.test_command(p) for p in self.pick("scripts/run.sh", "scripts/check.mjs", "scripts/b.py")],
+                         [["node", "--test", "check.test.mjs"], ["bash", "test-run.sh"], ["python", "-m", "unittest", "test_b"]])
+
+    def test_files_without_tests_are_named(self):
+        changed = ["scripts/a.py", "scripts/lonely.py", "ops/deploy-x", "docs/a.md", "web/src/a.ts", "api/seo/a.py", "app/echo_api/main.py", "Dockerfile"]
+        self.assertEqual(dc.uncovered(changed, self.FILES, dc.import_graph(self.FILES)), ["scripts/lonely.py", "ops/deploy-x", "Dockerfile"])
 
     def test_relative_import(self):
         self.assertIn("echo_api.reports.weekly", dc.imports("from .weekly import f", "echo_api.reports.x"))
@@ -87,7 +101,7 @@ class SelectTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = make_repo(tmp, {"scripts/a.py": "1", "app/tests/x": "", "app/echo_api/x": ""})
             (root / "scripts/test_new.py").write_text("import a")
-            self.assertEqual(dc.read_python(root), {"scripts/a.py": "1", "scripts/test_new.py": "import a"})
+            self.assertEqual(dc.read_sources(root), {"scripts/a.py": "1", "scripts/test_new.py": "import a"})
 
 
 class PlanTests(unittest.TestCase):
@@ -101,6 +115,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.names("web/package.json", "web/src/main.tsx"), ["кабинет: типы", "кабинет: все тесты"])
         self.assertEqual(self.names("site/lib/x.mjs"), ["сайт"])
         self.assertEqual(self.names("ops/deploy-switch"), [])
+        self.assertEqual(self.names("api/seo/wordstat.py"), ["api"])
 
     def test_execute_reports_every_failure(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
@@ -132,11 +147,25 @@ class PlanTests(unittest.TestCase):
                 Path(tmp, name).mkdir()
             self.assertEqual([d.name for d in dc.abandoned(Path(tmp))], ["echo-dev-db.99999999.b"])
 
+    def test_server_failures_and_clean_environment(self):
+        """--failed у сервера берет упавшие тесты, а не файлы целиком; чужой DATABASE_URL до тестов не доходит."""
+        seen = mock.Mock(return_value=["сервер"])
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.dict(os.environ, DATABASE_URL="postgresql://prod/echo", PYTHONPATH="/x"), \
+                mock.patch.multiple(dc, CACHE=Path(tmp), changed_files=lambda _: ["x"], read_sources=dict, uncovered=lambda *_: [],
+                                    plan=lambda *_: [("сервер", "app", ["pytest"], 1)], catch_signals=lambda: None, execute=seen,
+                                    python_env=lambda: Path(tmp), database=contextlib.nullcontext):
+            dc.main([])
+            dc.main(["--failed"])
+        first, second = (c[0] for c in seen.call_args_list)
+        self.assertEqual([j[0][2] for j in (first[0], second[0])], [["pytest"], ["pytest", "--lf"]])
+        self.assertFalse({"DATABASE_URL", "PYTHONPATH"} & set(first[1]))
+
     def test_failed_reruns_only_failed_and_never_nothing(self):
         jobs = [("а", ".", ["true"], 1), ("б", ".", ["true"], 1)]
-        for last, expect in ((["б"], ["б"]), (["в"], ["а", "б"]), ([], [])):
+        for last, expect in ((["б"], ["б"]), (["в"], ["а", "б"]), ([], ["а", "б"])):
             with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
-                    mock.patch.multiple(dc, CACHE=Path(tmp), changed_files=lambda _: ["x"], read_python=dict, plan=lambda *_: list(jobs),
+                    mock.patch.multiple(dc, CACHE=Path(tmp), changed_files=lambda _: ["x"], read_sources=dict, plan=lambda *_: list(jobs), uncovered=lambda *_: ["без"],
                                         catch_signals=lambda: None, execute=mock.Mock(return_value=["б"])) as _:
                 self.assertEqual(dc.main([]), 1)
                 state = next(Path(tmp).glob("failed-*"))
@@ -180,6 +209,22 @@ class MutateTests(unittest.TestCase):
         self.assertEqual(self.run_check([["m.py", "n < 5", "n < 6"]], dirty={"m.py": self.CODE.replace("10", "5"), "t.py": "from m import "
                                         "allowed\nassert not allowed(5)\n"}), ["поймана"])
 
+    def test_sees_new_files(self):
+        self.assertEqual(self.run_check([["m.py", "n < 10", "n < 11"]], command=(sys.executable, "new.py"), dirty={"new.py": self.TEST}),
+                         ["поймана"])
+
+    def test_interrupted_is_not_a_catch(self):
+        with mock.patch.object(mutate, "run", side_effect=[(0, ""), (None, "")]), mock.patch.object(mutate, "STOP") as stop:
+            stop.is_set.side_effect = [False, True]
+            self.assertEqual(self.run_check([["m.py", "n < 10", "n < 11"]]), ["негодная: прервано"])
+
+    def test_exit_code(self):
+        for verdicts, code in ((["поймана"], 0), (["поймана", "выжила"], 1), (["негодная: x"], 1), ([], 1)):
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
+                    mock.patch.multiple(mutate, check=lambda *_: [("m", v) for v in verdicts], catch_signals=lambda: None):  # noqa: B023
+                Path(tmp, "m.json").write_text("[]")
+                self.assertEqual(mutate.main([f"{tmp}/m.json", "--", "true"]), code)
+
     def test_broken_baseline_stops(self):
         with self.assertRaises(SystemExit):
             self.run_check([["m.py", "n < 10", "n < 11"]], command=("false",))
@@ -208,7 +253,8 @@ class OpenPrTests(unittest.TestCase):
     def test_body(self):
         self.assertEqual(open_pr.body_errors(self.BODY), [])
         self.assertEqual(len(open_pr.body_errors("")), 4)
-        for word in ("Closes #1", "fixes: #1", "Resolved #1"):
+        for word in ("Closes #1", "fixes: #1", "Resolved #1", "Fixes bogdan0dzuba/ech#5", "closes GH-5",
+                     "Resolves https://github.com/bogdan0dzuba/ech/issues/5"):
             self.assertTrue(open_pr.body_errors(self.BODY + word), word)
 
     def test_number_goes_to_names_and_text(self):
@@ -229,20 +275,27 @@ class OpenPrTests(unittest.TestCase):
             (root / "x.py").write_text(mark, encoding="utf-8")
             self.assertEqual(open_pr.fill_number(77, ["x.py"], root), [])
 
-    def open(self, changed, *extra, branch="claude/x", dirty="", opened=(), base="1"):
+    def open(self, changed, *extra, branch="claude/x", dirty="", opened=(), base="1", log=""):
         calls = []
 
         def api(method, path, **fields):
             calls.append((method, path))
+            self.assertEqual(fields.get("draft", True), True)
             return list(opened) if method == "GET" else {"number": 77}
 
         def git(*args, **_):
             if args[0] == "merge-base":
                 return base
-            return "1" if args[-1] == "origin/main" else {"rev-parse": branch + "\n", "status": dirty}.get(args[0], "")
+            return "1" if args[-1] == "origin/main" else {"rev-parse": branch + "\n", "status": dirty, "log": log}.get(args[0], "")
+
+        def run(command, **options):
+            calls.append((command[0], command[1]))
+            if command[0] == "node":
+                self.assertIn(options["env"]["ECHO_PR_NUMBER"], ("77", "78"))
+            return mock.Mock(returncode=0)
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed), \
-                mock.patch.object(open_pr.subprocess, "run", return_value=mock.Mock(returncode=0)), contextlib.redirect_stdout(io.StringIO()):
+                mock.patch.object(open_pr.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
             body = Path(tmp) / "b.md"
             body.write_text(self.BODY, encoding="utf-8")
             open_pr.main(["--title", "т", "--body", str(body), *extra])
@@ -257,13 +310,20 @@ class OpenPrTests(unittest.TestCase):
         self.assertFalse({merge, ready} & set(self.open(["site/x"], "--draft")))
 
     def test_continues_opened_pr(self):
-        calls = self.open(["site/x"], opened=[{"number": 78}])
+        off, draft = ("DELETE", "pulls/78/ccr/auto_merge"), ("POST", "pulls/78/ccr/convert_to_draft")
+        ready = [{"number": 78, "draft": False}]
+        for args, held in ((["app/migrations/versions/1.py"], False), (["site/x", "--draft"], True)):
+            calls = self.open(args[:1], *args[1:], opened=ready)
+            self.assertLess(calls.index(off), calls.index(("git", "push")))  # прежнее согласие снято до нового кода
+            self.assertNotIn(("PUT", "pulls/78/ccr/auto_merge"), calls)
+            self.assertEqual(draft in calls, held)
+        calls = self.open(["site/x"], opened=ready)
         self.assertNotIn(("POST", "pulls"), calls)
         self.assertEqual(calls[-1], ("PUT", "pulls/78/ccr/auto_merge"))
         self.assertIn(("PATCH", "pulls/78"), calls)
 
     def test_refuses_before_touching_github(self):
-        for bad in ({"branch": "main"}, {"branch": "HEAD"}, {"dirty": " M x"}, {"base": "0"}):
+        for bad in ({"branch": "main"}, {"branch": "HEAD"}, {"dirty": " M x"}, {"base": "0"}, {"log": "Fixes #5"}):
             with self.assertRaisesRegex(SystemExit, "PR не открыт"):
                 self.open([], **bad)
 

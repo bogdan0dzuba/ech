@@ -100,7 +100,7 @@ def check(mutations, command, jobs, limit, root=ROOT):
                 shutil.rmtree(path.parent / "__pycache__", ignore_errors=True)
                 path.write_text(text.replace(old, new), encoding="utf-8")
                 code, out = run(command, place, limit)
-                verdict = "выжила" if code == 0 else "поймана"
+                verdict = "негодная: прервано" if STOP.is_set() else "выжила" if code == 0 else "поймана"
                 tail = "время вышло" if code is None else (out.strip().splitlines() or [""])[-1][:80]
                 path.write_text(text, encoding="utf-8")
                 shutil.rmtree(path.parent / "__pycache__", ignore_errors=True)

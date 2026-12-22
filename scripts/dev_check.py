@@ -33,6 +33,8 @@ ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "echo-dev"
 LOCKS = ("app/requirements.lock", "scripts/requirements-articles.txt")
 WEB_CONFIG = re.compile(r"^web/([^/]+\.(json|ts|mjs|html)|src/test-setup\.ts|scripts/.+)$")
+# тесты python, а в scripts/ еще bash и node
+TEST = re.compile(r"^(app/tests/test_[^/]+\.py|scripts/(.+/)?(test_[^/]+\.py|test-[^/]+\.sh|[^/]+\.test\.mjs))$")
 LIMIT = 900
 STOP = threading.Event()  # прервали: новые команды не запускать, идущие завершить
 # от них зависят все тесты сервера: отбор заведомо неполный
@@ -81,45 +83,67 @@ def route_literals(source):
     return {p for p in parts if len(p.strip("/")) >= 5}
 
 
-def select_python(changed, files):
-    """Тесты app/tests и scripts для правки. files: {путь: текст} всех .py этих каталогов."""
-    def is_test(p):
-        return re.match(r"(app/tests|scripts)/test_[^/]+\.py$", p)
-
+def import_graph(files):
     graph = {}
     for path, text in files.items():
-        with contextlib.suppress(SyntaxError):  # синтаксическую ошибку покажет сам тест или ruff
-            graph[path] = imports(text, module_name(path))
+        if path.endswith(".py"):
+            with contextlib.suppress(SyntaxError):  # синтаксическую ошибку покажет сам тест или ruff
+                graph[path] = imports(text, module_name(path))
+    return graph
+
+
+def select_tests(changed, files, graph=None):
+    """Тесты app/tests и scripts для правки. files: {путь: текст} исходников и тестов этих каталогов."""
+    graph = import_graph(files) if graph is None else graph
     # scripts/ невелик: связь через любое число файлов; в app/ все связаны через main.py, поэтому только прямая
     names, grew = {module_name(p) for p in changed if p.endswith(".py") and module_name(p)}, True
     while grew:
         more = {module_name(p) for p, used in graph.items() if p.startswith("scripts/") and used & names} - names
         grew, names = bool(more), names | more
-    picked = {p for p in changed if is_test(p) and p in files}
-    picked |= {p for p, used in graph.items() if is_test(p) and used & names}
+    picked = {p for p in changed if TEST.match(p) and p in files}
+    picked |= {p for p, used in graph.items() if TEST.match(p) and used & names}
     if any(SHARED.match(p) for p in changed):  # иначе по связям набрался бы весь набор
         picked = {p for p in picked if p in changed or p.startswith("scripts/")}
-    words = {"/".join(p.split("/")[-2:]) if p.endswith(("__init__.py", "SKILL.md")) else p.split("/")[-1] for p in changed}
-    for p in changed:
-        if p.startswith("app/echo_api/") and p in files:
-            words |= route_literals(files[p])
     # тесты, которые читают или запускают измененный файл по имени либо зовут его маршрут
-    picked |= {p for p, text in files.items() if is_test(p) and any(w in text for w in words)}
+    short = {"/".join(p.split("/")[-2:]) if p.endswith(("__init__.py", "SKILL.md")) else p.split("/")[-1] for p in changed}
+    routes = set().union(*(route_literals(files[p]) for p in changed if p.startswith("app/echo_api/") and p in files))
+    if words := [rf"(?<![\w-]){re.escape(w)}(?![\w-])" for w in short] + [re.escape(r) for r in routes]:
+        named = re.compile("|".join(words))
+        picked |= {p for p, text in files.items() if TEST.match(p) and named.search(text)}
     return sorted(picked)
 
 
-def read_python(root=ROOT):
+def read_sources(root=ROOT):
     listed = git("ls-files", "-co", "--exclude-standard", "-z", "app/echo_api", "app/tests", "scripts", root=root).split("\0")
-    return {p: (root / p).read_text(encoding="utf-8") for p in listed if p.endswith(".py") and (root / p).is_file()}
+    return {p: (root / p).read_text(encoding="utf-8") for p in listed
+            if (p.endswith(".py") or TEST.match(p)) and (root / p).is_file()}
 
 
-def plan(changed, files):
+def uncovered(changed, files, graph):
+    """Файлы правки, для которых здесь не нашлось ни одной проверки: о них надо сказать, а не молчать."""
+    areas = re.compile(r"^(web/|site/|api/|app/migrations/)|\.md$")
+    return [p for p in changed if not areas.search(p) and not select_tests([p], files, graph)]
+
+
+def test_command(path):
+    name = path[len("scripts/"):]
+    if path.endswith(".py"):
+        return ["python", "-m", "unittest", name[:-3]]
+    return ["node", "--test", name] if path.endswith(".mjs") else ["bash", name]
+
+
+def plan(changed, files, graph=None):
     """Список (имя, каталог, команда, вес). Вес: сколько ядер займет; python в команде заменяется средой."""
-    tests = select_python(changed, files)
+    tests = select_tests(changed, files, graph)
     app = [p[len("app/"):] for p in tests if p.startswith("app/")]
     under = lambda *pre: [p for p in changed if p.startswith(pre)]  # noqa: E731
-    jobs = [("документы", ".", ["node", "scripts/check-docs.mjs"], 1)] if any(p.endswith(".md") for p in changed) else []
-    jobs += [("scripts: " + p[8:-3], "scripts", ["python", "-m", "unittest", p[8:-3]], 1) for p in tests if p.startswith("scripts/")]
+    # ECHO_DRAFT_DECISION: docs/decisions/__PR__.md до открытия PR (scripts/open_pr.py)
+    docs = ["env", "ECHO_DRAFT_DECISION=1", "node", "scripts/check-docs.mjs"]
+    jobs = [("документы", ".", docs, 1)] if any(p.endswith(".md") for p in changed) else []
+    jobs += [("scripts: " + p[8:], "scripts", test_command(p), 1) for p in tests if p.startswith("scripts/")]
+    if under("api/"):  # набор мал: весь; от root три его теста падают и без правки, поэтому без прав root
+        user = ["runuser", "-u", "nobody", "--"] if os.geteuid() == 0 else []
+        jobs.append(("api", "api", [*user, sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "tests"], 1))
     if any(p.endswith(".py") for p in under("app/")):
         jobs.append(("ruff", "app", ["ruff", "check", "."], 1))
     if under("app/migrations/"):
@@ -137,8 +161,6 @@ def plan(changed, files):
             jobs.append(("кабинет: связанные тесты", "web", ["npx", "vitest", "related", "--run", "--passWithNoTests", *src], 3))
     if under("site/"):
         jobs.append(("сайт", "site", ["npm", "test"], 2))
-    if under("scripts/site-live/"):
-        jobs.append(("site-live", ".", ["bash", "scripts/site-live/test-site-live.sh"], 1))
     shell = [p for p in under("ops/", "scripts/") if p.endswith(".sh") and (ROOT / p).is_file()]
     if shell and shutil.which("shellcheck"):
         # SC2337 есть только в версии новее, чем в CI: на прежнем коде оно шумит
@@ -300,19 +322,23 @@ def main(argv=None):
     state = CACHE / ("failed-" + hashlib.sha256(str(ROOT).encode()).hexdigest()[:12] + ".json")
     jobs, note = [], ""
     if not o.env:
-        changed = changed_files(o.base)
-        jobs = plan(changed, read_python())
+        changed, files = changed_files(o.base), read_sources()
+        graph = import_graph(files)
+        jobs = plan(changed, files, graph)
+        blind = uncovered(changed, files, graph)
         if o.failed:
             last = json.loads(state.read_text(encoding="utf-8")) if state.exists() else []
-            if set(last) <= {j[0] for j in jobs}:
-                jobs = [j for j in jobs if j[0] in last]
+            if last and set(last) <= {j[0] for j in jobs}:
+                # сервер: внутри отобранных файлов тоже только упавшие тесты
+                jobs = [(n, d, c + ["--lf"] if n == "сервер" else c, w) for n, d, c, w in jobs if n in last]
             else:
-                print("Правка изменилась, прошлого упавшего в ней нет: проверяю все")
+                print("Прошлого упавшего в этой правке нет: проверяю все")
         if any(SHARED.match(p) for p in changed):
-            note = " Изменена общая обвязка сервера, отбор неполный: смотри CI."
+            note += " Изменена общая обвязка сервера, отбор неполный: смотри CI."
         print(f"Файлов в правке {len(changed)}, проверок {len(jobs)}")
-        if any(p.startswith("ops/") for p in changed):
-            print("Скрипты сервера (ops/) проверяет CI, задание bootstrap: они меняют систему, здесь их не запускаю")
+        if blind:
+            note = f" Без проверки здесь: {len(blind)}, список выше."
+            print("Для этих файлов тестов не нашел (ops/ проверяет только CI, bootstrap: его тесты меняют систему):\n  " + "\n  ".join(blind))
         if o.list or not jobs:
             for name, cwd, cmd, _ in jobs:
                 print(f"  {name}: (cd {cwd} && {' '.join(cmd)})")
@@ -321,7 +347,6 @@ def main(argv=None):
     elif not o.command:
         a.error("после --env -- нужна команда")
     env = {k: v for k, v in os.environ.items() if k not in ("DATABASE_URL", "PYTHONPATH")}
-    env["ECHO_DRAFT_DECISION"] = "1"  # docs/decisions/__PR__.md до открытия PR (scripts/open_pr.py)
     needs_db = o.env or any(j[1] == "app" and j[0] != "ruff" for j in jobs)
     if needs_db or any(j[2][0] in ("python", "ruff") for j in jobs):
         env["PATH"] = f"{python_env() / 'bin'}{os.pathsep}{env['PATH']}"

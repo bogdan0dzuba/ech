@@ -151,7 +151,7 @@ class Checker:
             return CheckResult("not_app_password")
         return CheckResult(None, can_reconcile=report.can_reconcile, app_password_uuid=uuid)
 
-    def find_authorize(self, site_url: str) -> tuple[str | None, str | None]:
+    def find_authorize(self, site_url: str, plugin: bool = False) -> tuple[str | None, str | None]:
         """Адрес страницы «Разрешить» на сайте клиента без пароля: (адрес или None, problem). Busy, если слотов нет.
         Адрес не проверен на хост и путь: проверяет wp_authorize.valid_endpoint."""
         if not _SLOTS.acquire(blocking=False):
@@ -161,7 +161,7 @@ class Checker:
             if adapter is None:
                 return None, "url"
             with adapter:
-                return adapter.find_authorize(deadline=adapter.deadline_in(CABINET_DEADLINE))
+                return adapter.find_authorize(deadline=adapter.deadline_in(CABINET_DEADLINE), plugin=plugin)
         finally:
             _SLOTS.release()
 
@@ -264,22 +264,39 @@ class OwnerChanged(SiteChanged):
     """Проект передали другому сотруднику, пока шла проверка: доступ прежнего не сохраняется."""
 
 
-def save(db: Session, client_id, user_id, site_url: str, username: str, password: str, result: CheckResult):
+class LinkClosed(Exception):
+    """Подключение по ссылке не сохраняется: ссылка больше не действует или доступ уже есть."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def save(db: Session, client_id, user_id, site_url: str, username: str, password: str, result: CheckResult, *,
+         link_valid=None):
     """Сохранить проверенный доступ (result.problem is None). Заменяет прежний доступ клиента целиком.
 
     Строка site блокируется первой (тот же порядок, что в PUT /api/site: site, затем wp_credential) и хост сверяется
-    под блокировкой: смена сайта либо закончилась до сверки (SiteChanged), либо ждет и потом сотрет этот доступ."""
+    под блокировкой: смена сайта либо закончилась до сверки (SiteChanged), либо ждет и потом сотрет этот доступ.
+    link_valid(db): доступ дают по ссылке клиента (`access_site`): ссылка еще действует. Работающий доступ ссылка не
+    заменяет."""
     if result.problem is not None:
         raise ValueError("сохраняется только проверенный доступ")
     if user_id is not None and not svc.lock_owner(db, user_id, client_id):
         db.rollback()
         raise OwnerChanged()
+    if link_valid is not None and not link_valid(db):
+        db.rollback()
+        raise LinkClosed("invalid_link")
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                      .execution_options(populate_existing=True))
     if site is None or not same_site(site_url, site.url):
         db.rollback()
         raise SiteChanged()
     row = get(db, client_id, lock=True)
+    if link_valid is not None and row is not None and row.status == "active":
+        db.rollback()
+        raise LinkClosed("already_connected")
     if row is None:
         row = WpCredential(client_id=client_id, status="revoked")
         db.add(row)
@@ -293,7 +310,7 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
     _audit(db, client_id, user_id, "wordpress.connect", replaced=replaced, can_reconcile=result.can_reconcile,
-           confirmed=result.app_password_uuid is not None)
+           confirmed=result.app_password_uuid is not None, **({"by_link": True} if link_valid is not None else {}))
     from echo_api import site_setup  # site_setup -> wp_credentials: импорт на месте, без цикла
 
     site_setup.nudge(db, client_id)  # настройка сайта могла ждать доступа к WordPress (Issue #1207)
@@ -310,7 +327,7 @@ class ConnectError(Exception):
 
 
 def connect(db: Session, checker: Checker, client_id, user_id, url: str, username: str, password: str, *,
-            limit: bool = True, issued: bool = False):
+            limit: bool = True, issued: bool = False, link_valid=None):
     """Проверить доступ на сайте тестовым запросом и сохранить зашифрованным: общий путь ручного ввода (PUT) и кнопки
     «Разрешить» (callback). Непроверенный доступ не сохраняется, прежний остается как был. ConnectError при отказе.
 
@@ -344,13 +361,16 @@ def connect(db: Session, checker: Checker, client_id, user_id, url: str, usernam
         raise ConnectError(result.problem)
     try:  # сайт могли сменить, пока шла проверка: сохраняется только доступ к текущему сайту (сверка под блокировкой)
         old = _previous(db, client_id) if issued else None  # сбой базы здесь тоже отзывает выданный пароль (drop)
-        row = save(db, client_id, user_id, url, username, password, result)
+        row = save(db, client_id, user_id, url, username, password, result, link_valid=link_valid)
     except OwnerChanged:
         drop()
         raise ConnectError("owner_only", 403) from None
     except SiteChanged:
         drop()
         raise ConnectError("site_changed", 409) from None
+    except LinkClosed as e:
+        drop()
+        raise ConnectError(e.code, 409) from None
     except Exception:
         drop()
         raise

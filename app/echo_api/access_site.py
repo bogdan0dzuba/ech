@@ -1,0 +1,246 @@
+"""Сайт клиента по ссылке сотрудника: блок «Сайт» страницы /access-link и его маршруты (решение 1325).
+
+WordPress: человек ставит плагин Echo AI Connect и нажимает «Разрешить» у себя в админке. Плагин создает отдельного
+пользователя с ролью «Автор» и возвращает браузер на обычный адрес /api/connections/wordpress/callback; state подписан
+и привязан к приглашению и к этому браузеру. Права, шифрование и проверка на сайте те же, что у кабинета
+(`wp_credentials`). Работающий доступ ссылка не заменяет.
+
+Тильда, Битрикс и другие: доступа к сайту мы не просим, показываем готовый код и запись домена для блога. Код и запись и
+так видны всем (исходный текст страницы, DNS), секретов в них нет. Проверка по кнопке та же, что в кабинете.
+"""
+import logging
+from urllib.parse import urlsplit
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from echo_api import access_invites as invites
+from echo_api import auth_service as svc
+from echo_api import blog, crypto, publish_connection, service_hold, site_setup
+from echo_api import wp_authorize as wa
+from echo_api import wp_credentials as wpc
+from echo_api import yandex_oauth as y
+from echo_api.auth_routes import _peek_ref, put_cookie
+from echo_api.config import Settings, get_settings
+from echo_api.database import get_db
+from echo_api.models import Membership
+from echo_api.wp_routes import BeginError, begin, drop_issued, outcome
+
+log = logging.getLogger("echo_api.access")
+router = APIRouter(prefix="/access-link/site")
+
+# Те же шаги, что в кабинете (web/src/siteSetup.ts, codeSteps): совпадение проверяет test_access_site.
+CODE_STEPS = {
+    "tilda": (
+        "Откройте проект в Тильде, затем «Настройки сайта».",
+        "В разделе «Вставка кода» найдите «HTML-код для вставки внутрь HEAD» и нажмите «Редактировать код». Если "
+        "такого раздела нет, посмотрите в разделе «Еще».",
+        "Вставьте код в конец, ничего не удаляя, и сохраните.",
+        "Опубликуйте все страницы: без этого код на сайте не появится.",
+    ),
+    "bitrix": (
+        "Откройте админку сайта, затем «Настройки», «Настройки продукта», «Сайты», «Шаблоны сайтов» и шаблон, который "
+        "стоит на сайте.",
+        "В тексте шаблона (файл header.php) найдите строку </head>.",
+        "Вставьте код прямо перед ней и сохраните. Прежний текст не удаляйте.",
+        "Очистите кэш сайта. Если не уверены, отправьте задание тому, кто ведет сайт: ошибка в шаблоне видна на всех "
+        "страницах.",
+    ),
+    "other": (
+        "Найдите в настройках сайта место для своего кода в шапке страниц (его называют «код в head»).",
+        "Вставьте код и сохраните. Код должен попасть на все страницы.",
+        "Если такого места нет, отправьте задание тому, кто ведет сайт.",
+    ),
+    "static": (
+        "Откройте в исходниках сайта общий шаблон страниц: файл, где есть </head>.",
+        "Вставьте код прямо перед </head>.",
+        "Соберите и выложите сайт как обычно.",
+    ),
+}
+
+
+class Secret(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: str = Field(min_length=32, max_length=80)
+
+
+def page_state(db: Session, client_id) -> dict | None:
+    """Для страницы клиента: {wordpress, code, dns}, каждого может не быть (None). None: показывать нечего."""
+    data = site_setup.view(db, client_id)
+    if data["site"] is None or data["held"]:
+        return None
+    out = {"wordpress": _wordpress(db, client_id, data), "code": _code(data), "dns": _dns(db, client_id, data)}
+    return out if any(out.values()) else None
+
+
+def _wordpress(db, client_id, data) -> dict | None:
+    if data["channel"] != "wordpress":
+        return None
+    row = wpc.get(db, client_id)
+    return {"status": "connected" if row is not None and row.status == "active" else "pending",
+            "upload_url": data["site"].rstrip("/") + "/wp-admin/plugin-install.php?tab=upload"}
+
+
+def _code(data) -> dict | None:
+    """Код для вставки. Только когда настройка сайта сама просит его поставить: иначе счетчиков стало бы два."""
+    steps = CODE_STEPS.get(data["channel"])
+    if steps is None or data["status"] == "off":
+        return None
+    if data["steps"]["code"]:
+        return {"status": "done"}
+    if data["status"] != "active" or not data["yandex"]:
+        return None
+    if not data["needs"]:
+        return {"status": "preparing"}
+    values = data["values"]
+    text = "\n".join(v for v in (None if data["steps"]["webmaster"] else values["verification_tag"],
+                                 values["counter_code"]) if v)
+    if not text or not any(n["code"] == "install_code" and not n.get("reason") for n in data["needs"]):
+        return None
+    return {"status": "ready", "text": text, "steps": list(steps)}
+
+
+def _dns(db, client_id, data) -> dict | None:
+    """Запись домена для блога, который сотрудник уже завел в кабинете."""
+    row, site = blog.get(db, client_id), site_setup.site_of(db, client_id)
+    if row is None or not row.enabled or site.blog_place == "path" or blog.issues(row, site):
+        return None
+    if row.verified_at is not None:
+        return {"status": "done", "host": row.host}
+    found = blog.view(row, site)
+    kinds = ("cname",) if found["primary_records"] == "cname" else ("a", "txt")
+    tail = "." + blog.site_domain(site.url)
+    records = [found["records"][k] for k in kinds]
+    return {"status": "pending", "host": row.host, "checked": row.dns_checked_at is not None,
+            "records": [{**r, "short": r["name"].removesuffix(tail)} for r in records]}
+
+
+def staff_state(db: Session, client_id, active: bool) -> dict:
+    """Строка «WordPress» карточки сотрудника, слова те же, что у сервисов. None: сайт не на WordPress."""
+    data = site_setup.view(db, client_id)
+    if data["site"] is None or data["held"] or data["channel"] != "wordpress":
+        return {"wordpress": None}
+    row = wpc.get(db, client_id)
+    status = row.status if row is not None else None
+    if status == "active":
+        return {"wordpress": "connected"}
+    if status == "needs_action":
+        return {"wordpress": "lost"}
+    return {"wordpress": "pending" if active else "missing"}
+
+
+def _error(code: str, status: int) -> JSONResponse:
+    return JSONResponse({"error": code}, status_code=status)
+
+
+def _open(db: Session, token: str) -> tuple[dict | None, JSONResponse | None]:
+    """Действующая ссылка, автор которой все еще ведет проект, или готовый отказ."""
+    link = invites.lookup(db, token)
+    if link is None or db.scalar(select(Membership.user_id).where(
+            Membership.client_id == link["client_id"], Membership.user_id == link["created_by"],
+            Membership.role == "owner")) is None:
+        return None, _error("invalid_link", 410)
+    if service_hold.is_held(db, link["client_id"]):
+        return None, _error("service_hold", 409)
+    return link, None
+
+
+@router.post("/wordpress")
+def wordpress(body: Secret, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
+              checker: wpc.Checker = Depends(wpc.get_checker)):
+    """Адрес страницы плагина с кнопкой «Разрешить». Плагина еще нет: {error: no_plugin}."""
+    link, refusal = _open(db, body.token)
+    if refusal is not None:
+        return refusal
+    row = wpc.get(db, link["client_id"])
+    if row is not None and row.status == "active":
+        return _error("already_connected", 409)
+    site = wpc.site_of(db, link["client_id"])
+    try:
+        url = wpc.wp_url(site.url)
+        address, nonce = begin(db, settings, checker, link["client_id"], url, wa.link_ref(link["id"], url), link["id"],
+                               plugin_only=True)
+    except wpc.InputError as e:
+        return _error(e.code, 422)
+    except BeginError as e:
+        return _error(e.code, e.status)
+    response = JSONResponse({"url": address, "host": urlsplit(address).hostname})
+    put_cookie(response, wa.LINK_COOKIE, nonce, settings, wa.COOKIE_PATH, y.STATE_TTL)
+    return response
+
+
+@router.post("/check")
+def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get_resolver),
+          runner=Depends(site_setup.get_runner), deps=Depends(site_setup.get_deps)):
+    """Человек вставил код или добавил запись: проверить сейчас. Частота та же, что у кнопок кабинета; слишком часто:
+    просто отдаем текущее состояние."""
+    link, refusal = _open(db, body.token)
+    if refusal is not None:
+        return refusal
+    cid = link["client_id"]
+    state = page_state(db, cid) or {}
+    if (state.get("code") or {}).get("status") == "ready":
+        try:
+            site_setup.check_now(db, cid)
+            site_setup.submit(cid, runner, deps)
+        except site_setup.Refused:
+            pass
+    if (state.get("dns") or {}).get("status") == "pending":
+        publish_connection.check_blog(db, cid, link["created_by"], resolver, blog.get(db, cid),
+                                      site_setup.site_of(db, cid))
+    db.expire_all()
+    return {"site": page_state(db, cid)}
+
+
+def callback(request: Request, db: Session, checker: wpc.Checker, resume) -> RedirectResponse:
+    """Возврат из WordPress по ссылке (`wp_routes.callback`). Сеанс кабинета этого браузера не читается. Пароль лежит в
+    строке запроса: в журнал идет только вид сбоя, в адрес ответа только код. resume(client_id): продолжить настройку
+    сайта сразу, не дожидаясь обхода."""
+    used: list = []
+    try:
+        result = _finish(request, db, checker, used, resume)
+    except crypto.CryptoError:
+        db.rollback()
+        result = "storage"
+    except Exception as e:  # noqa: BLE001 - в сообщении может быть запрос с паролем
+        db.rollback()
+        log.error("wordpress по ссылке: сбой %s", type(e).__name__)
+        result = "failed"
+    response = RedirectResponse("/access-link?site=" + result, status_code=303,
+                                headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+    if used:
+        response.delete_cookie(wa.LINK_COOKIE, path=wa.COOKIE_PATH)
+    return response
+
+
+def _finish(request: Request, db: Session, checker: wpc.Checker, used: list, resume) -> str:
+    state = request.query_params.get("state", "")
+    invite_id, url = wa.parse_link_ref(_peek_ref(state))
+    try:
+        same = y.check_state(y.state_key(), state, request.cookies.get(wa.LINK_COOKIE, ""), invite_id,
+                             svc.DbNonceStore(db)) == wa.link_ref(invite_id, url)
+    except y.OAuthError:
+        same = False
+    if not same:
+        return "state_invalid"
+    used.append(True)
+    link = invites.lookup_id(db, invite_id)
+    if link is None or link["created_by"] is None:
+        drop_issued(request, url, checker)
+        return "invalid_link"
+    cid, author = link["client_id"], link["created_by"]
+
+    def valid(db: Session) -> bool:  # ссылку могли отозвать, а работу остановить, пока отвечал сайт
+        return invites.confirm(db, link["id"], cid) and not service_hold.is_held(db, cid)
+
+    result = outcome(db, request, cid, author, url, checker, link_valid=valid)
+    if result == "owner_only":  # тот, кто дал ссылку, проект больше не ведет
+        result = "invalid_link"
+    if result != "ok":
+        wpc.audit_authorize(db, cid, author, result)
+    else:
+        resume(cid)
+    return result

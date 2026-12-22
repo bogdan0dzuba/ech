@@ -208,7 +208,8 @@ def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, 
     assert seen(phone, token) == {"domain": HOST, "google_available": True, "counter_offered": False,
                                   "yandex": {"status": "pending", "reason": None},
                                   "google": {"status": "pending", "reason": None},
-                                  "telegram": {"status": "off"}}  # общий бот в этом тесте не настроен
+                                  "telegram": {"status": "off"},  # общий бот в этом тесте не настроен
+                                  "site": None}  # на чем сайт, неизвестно, настройку не запускали
     assert give(phone, token) == OK and give(phone, token, "google") == OK
     row = site(db, staff)
     assert (row.metrika_counter_id, row.webmaster_host_id) == (11, "https:example.org:443")
@@ -1111,6 +1112,28 @@ def test_link_does_not_touch_a_running_setup(web, staff, db, queue):
     assert ask(web, staff, consent).status_code == 200
     setup = row(db, staff)
     assert setup.consent_actions == ["webmaster_add"] and setup.consent_at == first
+
+
+@pytest.mark.parametrize("state", ["done", "expired"])
+def test_link_does_not_restart_a_finished_setup(web, staff, db, queue, state):
+    consent = offer(web, staff)
+    ask(web, staff, consent)
+    change(db, update(SiteSetup).values(status=state, consent_actions=["webmaster_add"], needs=[{"code": "x"}]))
+    before, jobs = row(db, staff).updated_at, len(queue.jobs)
+    assert ask(web, staff, consent).status_code == 200
+    setup = row(db, staff)
+    assert (setup.status, setup.consent_actions, setup.updated_at) == (state, ["webmaster_add"], before)
+    assert len(queue.jobs) == jobs
+
+
+@pytest.mark.parametrize("step, link", [("pending", True), ("waiting", True), ("failed", True), ("skipped", None),
+                                        ("missing", None)])
+def test_who_connects_yandex_depends_on_the_client_step(web, staff, db, queue, step, link):
+    ask(web, staff, offer(web, staff))
+    change(db, update(SiteSetup).values(needs=[{"code": "connect_yandex"}, {"code": "x"}]),
+           invites._step.update().where(invites._step.c.provider == "yandex").values(status=step))
+    got = web.get("/api/site/setup", headers=staff).json()["needs"]
+    assert got == [{"code": "connect_yandex", **({"link": True} if link else {})}, {"code": "x"}]
 
 
 @pytest.mark.parametrize("change, status, code", [

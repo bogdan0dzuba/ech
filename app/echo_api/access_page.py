@@ -30,6 +30,7 @@ button {
   padding: 10px 16px; width: 100%; cursor: pointer; background: #2358b8; color: white; margin-top: 8px
 }
 button.secondary { background: #edf1f7; color: #253c60 }
+li > .button, li > button { margin-top:8px; }
 a.button {
   display: block; text-align: center; text-decoration: none; font-weight: 600; min-height: 48px; border-radius: 10px;
   padding: 12px 16px; background: #edf1f7; color: #253c60
@@ -54,13 +55,14 @@ a { color: #2358b8 }
 <section id="content" hidden>
 <p>Сайт: <strong id="domain"></strong></p>
 <p id="intro">Подтвердите доступ, остальное мы настроим сами. Регистрация в Echo AI не нужна.
-Мы берем данные только этого сайта. Пароли нам не передаются.</p>
+Мы берем данные только этого сайта. Ваши пароли нам не передаются.</p>
 <p id="inapp" class="card" hidden>Вы открыли ссылку внутри приложения. Google там не дает войти: откройте страницу в
 обычном браузере или скопируйте ссылку.</p>
 <div id="cards"></div>
 <p id="done" class="card status" hidden>Готово. Страницу можно закрыть, дальше все сделаем мы.</p>
 <button class="secondary" id="copy">Скопировать ссылку</button>
-<p class="muted">Отозвать доступ можно в любой момент в настройках аккаунта Яндекса или Google,
+<p class="muted">Отозвать доступ можно в любой момент: на сайте удалите пользователя «Echo AI», передав его записи
+другому, доступ к данным закройте в настройках аккаунта Яндекса или Google,
 а бота убрать из администраторов канала.
 <a href="https://echo-ai.tech/politika-konfidencialnosti/" target="_blank" rel="noopener noreferrer">Как мы
 обращаемся с данными</a></p>
@@ -98,7 +100,7 @@ a { color: #2358b8 }
      'прислал ссылку.',
    unproven:''
  };
- async function request(path, data) {
+ async function request(path, data, known = texts) {
    const response = await fetch('/access-link/' + path, {
      method:'POST', headers:{'Content-Type':'application/json'},
      body:JSON.stringify(data), credentials:'same-origin', cache:'no-store',
@@ -107,7 +109,7 @@ a { color: #2358b8 }
    if (response.status === 410) throw new Error('gone');
    if (!response.ok) {
      const failure = await response.json().catch(() => ({}));
-     throw new Error(typeof texts[failure.error] === 'string' ? failure.error : 'request');
+     throw new Error(typeof known[failure.error] === 'string' ? failure.error : 'request');
    }
    return response.json();
  }
@@ -213,6 +215,114 @@ a { color: #2358b8 }
    add(card, 'button', 'Пропустить', 'secondary').onclick = () => { tgSetSkip(true); show(last); };
    return {open:true, connected:false};
  }
+ // Сайт: WordPress подключает плагин с кнопкой «Разрешить», остальным готовый код и запись домена (access_site)
+ let siteTimer = 0;
+ const copyButton = (parent, label, text) => add(parent, 'button', label, 'secondary').onclick = () => run(async () => {
+   try { await navigator.clipboard.writeText(text); notice('Скопировано.'); }
+   catch (_) { notice('Выделите текст и скопируйте вручную.'); }
+ });
+ const siteCheck = () => run(async () => {
+   show({...last, ...await request('site/check', {token})});
+   const s = last.site || {};
+   notice((s.code && s.code.status === 'ready') || (s.dns && s.dns.status === 'pending')
+     ? 'Проверяем. Код виден обычно через минуту, запись домена от нескольких минут до суток. Страницу можно закрыть: '
+       + 'мы проверим сами.' : '');
+ });
+ const siteOpen = () => run(async () => {
+   let result;
+   try { result = await request('site/wordpress', {token}, siteTexts); }
+   catch (error) {
+     if (!siteTexts[error.message]) throw error;
+     return notice(siteTexts[error.message]);
+   }
+   const url = new URL(result.url);
+   if (url.protocol !== 'https:' || url.username || url.password || url.port ||
+     url.hostname !== result.host) throw new Error('url');
+   try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
+   history.replaceState(null, '', location.pathname);
+   location.assign(url.href);
+ });
+ function siteCards(cards, site) {
+   const card = title => {
+     const item = document.createElement('section'); item.className = 'card';
+     cards.append(item); add(item, 'h2', title); return item;
+   };
+   let open = 0, connected = 0;
+   const {wordpress: wp, code, dns} = site;
+   if (wp) {
+     const item = card('Сайт на WordPress');
+     if (wp.status === 'connected') { add(item, 'p', labels.connected, 'status'); connected += 1; }
+     else {
+       open += 1;
+       add(item, 'p', 'Нужен тот, кто входит в админку сайта. Если это не вы, перешлите ему ссылку кнопкой ' +
+        'внизу. Плагин создаст для нас отдельного пользователя с ролью ' +
+         '«Автор»: он публикует свои статьи и ставит счетчик, остальное на сайте менять не может.');
+       const steps = add(item, 'ol', '');
+       const first = add(steps, 'li', 'Скачайте плагин, распаковывать не нужно.');
+       const file = add(first, 'a', 'Скачать плагин', 'button'); file.href = '/api/public/echo-ai-connect.zip';
+       const second = add(steps, 'li',
+         'Откройте загрузку плагинов, выберите файл, нажмите «Установить» и «Активировать».');
+       const admin = add(second, 'a', 'Открыть загрузку плагинов', 'button');
+       admin.href = wp.upload_url; admin.target = '_blank'; admin.rel = 'noopener noreferrer';
+       const third = add(steps, 'li', 'Вернитесь сюда, нажмите кнопку и на своем сайте выберите «Разрешить».');
+       add(third, 'button', 'Подключить сайт').onclick = siteOpen;
+     }
+   }
+   if (code) {
+     const item = card('Счетчик на сайте');
+     if (code.status === 'done') { add(item, 'p', 'Работает', 'status'); connected += 1; }
+     else if (code.status === 'preparing') {
+       open += 1;
+       add(item, 'p', 'Готовим код для сайта. Он появится здесь через минуту или две, не закрывайте страницу.');
+     }
+     else {
+       open += 1;
+       add(item, 'p', 'Вставьте этот код на сайт один раз или перешлите тому, кто ведет сайт:');
+       add(item, 'code', code.text);
+       copyButton(item, 'Скопировать код', code.text);
+       const steps = add(item, 'ol', '');
+       code.steps.forEach(text => add(steps, 'li', text));
+       copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + last.domain + '.\\n\\n' + code.text +
+         '\\n\\n' + code.steps.map((text, i) => (i + 1) + '. ' + text).join('\\n') +
+         '\\n\\nДругие счетчики и настройки сайта не менять.');
+       add(item, 'button', 'Код вставлен, проверить').onclick = siteCheck;
+     }
+   }
+   if (dns) {
+     const item = card('Адрес для статей');
+     if (dns.status === 'done') { add(item, 'p', 'Подключено: ' + dns.host, 'status'); connected += 1; }
+     else {
+       open += 1;
+       add(item, 'p', 'Статьи будут выходить по адресу ' + dns.host + '. Добавьте запись там, где управляют доменом ' +
+         last.domain + '. Сайт и почту она не меняет.');
+       dns.records.forEach(record => {
+         const list = add(item, 'ol', '');
+         add(list, 'li', 'Тип записи: ' + record.type);
+         const name = add(list, 'li', 'Имя (если панель просит полное, ' + record.name + '):');
+         add(name, 'code', record.short);
+         const value = add(list, 'li', 'Значение:'); add(value, 'code', record.value);
+         copyButton(value, 'Скопировать значение', record.value);
+       });
+       add(item, 'button', 'Запись добавлена, проверить').onclick = siteCheck;
+     }
+   }
+   return {open, connected};
+ }
+ // код появляется после первого прохода настройки, его установку сервер замечает сам: перечитываем, пока ждем
+ const sitePoll = () => {
+   clearTimeout(siteTimer);
+   const wait = site => Boolean(site && site.code && ['preparing', 'ready'].includes(site.code.status));
+   if (!wait(last && last.site)) return;
+   siteTimer = setTimeout(async () => {
+     if (!busy && !document.hidden) {
+       const before = last, data = await request('status', {token}).catch(() => null);
+       if (!busy && last === before && data && JSON.stringify(data.site) !== JSON.stringify(before.site)) {
+         const text = by('notice').textContent; show(data); notice(text);
+       }
+     }
+     sitePoll();
+   }, 8000);
+ };
  function show(data) {
    last = data;
    by('domain').textContent = data.domain;
@@ -261,6 +371,11 @@ a { color: #2358b8 }
      if (tg.connected) connected += 1;
      tgPoll();
    }
+   if (data.site) {
+     const site = siteCards(cards, data.site);
+     open += site.open; connected += site.connected;
+   }
+   sitePoll();
    by('done').hidden = open > 0 || !connected;
    by('content').hidden = false; notice('');
  }
@@ -281,6 +396,27 @@ a { color: #2358b8 }
    channel_taken:'Канал уже подключен к другому проекту. Напишите тому, кто прислал ссылку.',
    consent_outdated:'Страница обновилась. Откройте ссылку еще раз.',
    storage:'Браузер не дает сохранить данные страницы. Отключите режим инкогнито или откройте другой браузер.'
+ };
+ const siteStop = 'Сайт не дает подключиться этой кнопкой. Напишите тому, кто прислал ссылку.';
+ const siteTexts = {
+   ...Object.fromEntries(['url', 'resolve', 'tls', 'redirect', 'not_configured', 'oauth_failed', 'site_changed',
+     'no_site', 'credentials', 'not_logged_in', 'forbidden', 'excessive_rights',
+     'insufficient_rights'].map(c => [c, siteStop])),
+   rejected: 'Вы не дали доступ к сайту. Если это случайность, нажмите «Подключить сайт» еще раз.',
+   state_invalid: 'Время вышло или страница открыта в другом браузере. Нажмите «Подключить сайт» еще раз.',
+   invalid_link: 'Ссылка больше не действует. Попросите новую.',
+   already_connected: 'Сайт уже подключен.',
+   no_plugin: 'Плагин на сайте не найден или стоит его старая версия. Установите и активируйте новый, затем нажмите ' +
+     'кнопку еще раз. Если он уже стоит, очистите кэш сайта.',
+   no_authorize: 'На сайте закрыт доступ для приложений. Обычно его выключает плагин защиты: включите «пароли ' +
+     'приложений». Не помогло: напишите тому, кто прислал ссылку.',
+   rate_limited: 'Слишком часто. Повторите через 10 секунд.',
+   busy: 'Сейчас много проверок. Повторите через 10 секунд.',
+   network: 'Сайт не ответил. Повторите через минуту.',
+   service_hold: 'Подключить сайт сейчас нельзя. Напишите тому, кто прислал ссылку.',
+   host_mismatch: 'Ответил другой адрес сайта. Напишите тому, кто прислал ссылку.',
+   failed: 'Сайт не подключился. Нажмите «Подключить сайт» еще раз, а если не помогло, напишите тому, кто ' +
+     'прислал ссылку.'
  };
  function refuse(code) {
    if (code === 'gone') by('content').hidden = true;
@@ -303,7 +439,11 @@ a { color: #2358b8 }
  // «Назад» из Яндекса или Google показывает сохраненную страницу: обновляем состояние
  window.addEventListener('pageshow', event => { if (event.persisted && token) refresh(); });
  window.addEventListener('hashchange', () => location.reload());
- if (token) refresh();
+ const back = new URLSearchParams(location.search).get('site'); // возврат из WordPress: только код результата
+ if (back) history.replaceState(null, '', location.pathname + location.hash);
+ if (token) refresh().then(() => {
+   if (back && back !== 'ok' && last) notice(Object.hasOwn(siteTexts, back) ? siteTexts[back] : siteTexts.failed);
+ });
  else notice('Откройте ссылку из сообщения еще раз. Если она не открывается, попросите новую.');
 })();
 </script></body></html>""".replace("NONCE", nonce).replace("TGVERSION", tg_channel.CONSENT_VERSION).replace(

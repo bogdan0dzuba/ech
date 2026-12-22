@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import crypto
+from echo_api import crypto, site_setup
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
@@ -114,27 +114,46 @@ def authorize(body: AuthorizeBody | None = None, cur: Current = Depends(owner), 
         url = wpc.wp_url(site.url, body.path if body else "")
     except wpc.InputError as e:
         return _error(e.code)
-    if wa.callback_urls(settings.api_origin, "x") is None:
-        return _error("not_configured", 503)  # адрес возврата обязан быть https: иначе WordPress его не примет
-    if not wpc.allow_call(db, cur.client.id):
-        return _error("rate_limited", 429)
     try:
-        found, problem = checker.find_authorize(url)
-    except wpc.Busy:
-        return _error("busy", 503)
-    if problem is not None:
-        return _error(problem)
-    endpoint = wa.valid_endpoint(found, url) if found else None
-    if endpoint is None:
-        return _error("no_authorize")
-    try:
-        state, nonce = y.make_state(y.state_key(), wa.ref(cur.client.id, url), str(cur.session.id), svc.NoNonceStore())
-    except y.OAuthError:
-        return _error("oauth_failed", 503)
-    success_url, reject_url = wa.callback_urls(settings.api_origin, state)
-    response = JSONResponse({"authorize_url": wa.authorize_url(endpoint, success_url, reject_url)})
+        address, nonce = begin(db, settings, checker, cur.client.id, url, wa.ref(cur.client.id, url), cur.session.id)
+    except BeginError as e:
+        return _error(e.code, e.status)
+    response = JSONResponse({"authorize_url": address})
     put_cookie(response, wa.NONCE_COOKIE, nonce, settings, wa.COOKIE_PATH, y.STATE_TTL)
     return response
+
+
+class BeginError(Exception):
+    def __init__(self, code: str, status: int = 422):
+        super().__init__(code)
+        self.code, self.status = code, status
+
+
+def begin(db: Session, settings: Settings, checker: wpc.Checker, client_id, url: str, ref: str, session,
+          plugin_only: bool = False) -> tuple[str, str]:
+    """(адрес страницы «Разрешить» с подписанным state, nonce для cookie). Общее для кабинета и ссылки клиента.
+    plugin_only (ссылка клиента): годится только страница плагина Echo AI Connect, встроенная страница WordPress дала бы
+    доступ вошедшего администратора, а такой мы не принимаем."""
+    if wa.callback_urls(settings.api_origin, "x") is None:
+        raise BeginError("not_configured", 503)  # адрес возврата обязан быть https: иначе WordPress его не примет
+    if not wpc.allow_call(db, client_id):
+        raise BeginError("rate_limited", 429)
+    try:
+        found, problem = checker.find_authorize(url, plugin=plugin_only)
+    except wpc.Busy:
+        raise BeginError("busy", 503) from None
+    if problem is not None:
+        raise BeginError(problem)
+    endpoint = wa.valid_endpoint(found, url) if found else None
+    if endpoint is None:
+        raise BeginError("no_authorize")
+    if plugin_only and not endpoint.endswith(wa.PLUGIN_FILE):
+        raise BeginError("no_plugin")
+    try:
+        state, nonce = y.make_state(y.state_key(), ref, str(session), svc.NoNonceStore())
+    except y.OAuthError:
+        raise BeginError("oauth_failed", 503) from None
+    return wa.authorize_url(endpoint, *wa.callback_urls(settings.api_origin, state), state), nonce
 
 
 def _back(settings: Settings, result: str, used: bool = False) -> RedirectResponse:
@@ -152,10 +171,15 @@ def _back(settings: Settings, result: str, used: bool = False) -> RedirectRespon
 
 @router.get("/callback")
 def callback(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
-             checker: wpc.Checker = Depends(wpc.get_checker)):
+             checker: wpc.Checker = Depends(wpc.get_checker), runner=Depends(site_setup.get_runner),
+             deps=Depends(site_setup.get_deps)):
     """Возврат с сайта клиента после «Разрешить» или отказа. В строке запроса лежит пароль приложения (так задумано
     механизмом WordPress): он читается только из request.query_params, не попадает в аргументы функций, исключения и
     журналы (сбой логируется одним именем класса), ответ 303 строки запроса не содержит."""
+    if wa.parse_link_ref(_peek_ref(request.query_params.get("state", ""))) is not None:
+        from echo_api import access_site  # подключение по ссылке клиента; импорт на месте, без цикла
+
+        return access_site.callback(request, db, checker, lambda cid: site_setup.resume(db, cid, runner, deps))
     used = []  # state израсходован (пустой список: нет)
     try:
         result = _finish(request, db, settings, checker, used)
@@ -196,7 +220,7 @@ def _finish(request: Request, db: Session, settings: Settings, checker: wpc.Chec
     if not ok:
         return "state_invalid"
     used.append(True)
-    result = _outcome(db, request, client, user, url, checker)
+    result = outcome(db, request, client.id, user.id, url, checker)
     if result != "ok":
         wpc.audit_authorize(db, client.id, user.id, result)
     return result
@@ -211,6 +235,18 @@ def _discard(checker: wpc.Checker, url: str, login: str, password: str) -> None:
         pass
 
 
+def drop_issued(request: Request, url: str, checker: wpc.Checker) -> None:
+    """Возврат принят, а сохранять доступ уже некуда: отозвать выданный пароль, если он от того же WordPress."""
+    query = request.query_params
+    try:
+        login = wpc.normalize_username(query.get("user_login") or "")
+        password = wpc.normalize_password(query.get("password") or "")
+    except wpc.InputError:
+        return
+    if wa.same_install(query.get("site_url"), url):
+        _discard(checker, url, login, password)
+
+
 def _same_host_target(site_url: str, url: str) -> str | None:
     """Адрес WordPress на хосте из state с подкаталогом из site_url
     (если тот же хост и подкаталог допустим), иначе None."""
@@ -222,7 +258,7 @@ def _same_host_target(site_url: str, url: str) -> str | None:
         return None
 
 
-def _outcome(db, request, client, user, url, checker) -> str:
+def outcome(db, request, client_id, user_id, url, checker, link_valid=None) -> str:
     query = request.query_params
     if query.get("rejected") or query.get("success") == "false":
         return "rejected"
@@ -242,7 +278,7 @@ def _outcome(db, request, client, user, url, checker) -> str:
             _discard(checker, target, username, password)
         return "host_mismatch"
     try:
-        site = wpc.site_of(db, client.id)
+        site = wpc.site_of(db, client_id)
         if site is None:
             result = "no_site"
         elif wpc.wp_url(site.url, urlsplit(url).path) != url:  # сайт в кабинете сменили, пока клиент был на WordPress
@@ -258,7 +294,8 @@ def _outcome(db, request, client, user, url, checker) -> str:
         _discard(checker, url, username, password)
         return result
     try:
-        wpc.connect(db, checker, client.id, user.id, url, username, password, limit=False, issued=True)
+        wpc.connect(db, checker, client_id, user_id, url, username, password, limit=False, issued=True,
+                    link_valid=link_valid)
     except wpc.ConnectError as e:
         return e.code
     return "ok"

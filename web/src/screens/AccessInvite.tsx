@@ -31,6 +31,13 @@ const TELEGRAM: Record<NonNullable<AccessLink["telegram"]>, string> = {
   lost: "доступ к каналу потерян, причина в карточке «Telegram-канал»",
 };
 
+const WORDPRESS: Record<NonNullable<AccessLink["wordpress"]>, string> = {
+  pending: "ждем клиента",
+  connected: "доступ для статей есть",
+  missing: "доступа нет",
+  lost: "сайт перестал принимать доступ, отправьте новую ссылку",
+};
+
 const REASON: Record<AccessLinkReason, string> = {
   denied: "клиент не подтвердил доступ",
   scopes: "клиент снял часть отметок доступа",
@@ -152,7 +159,7 @@ function InviteCard({ project, domain, yandexNow }: { project: string; domain: s
         }
         expiry.current = result.expires_at;
         // клиент подключил сервис, пока экран открыт: остальные строки «Подключений» берутся из me, перечитываем его
-        const connected = `${result.yandex === "connected"}|${result.google === "connected"}`;
+        const connected = `${result.yandex === "connected"}|${result.google === "connected"}|${result.wordpress === "connected"}`;
         if (known.current !== null && known.current !== connected) void refreshMe().catch(() => undefined);
         known.current = connected;
         // карточка «Telegram-канал» стоит на том же экране и сама не опрашивает сервер
@@ -274,7 +281,7 @@ function InviteCard({ project, domain, yandexNow }: { project: string; domain: s
 
   return <section ref={card} id="access-invite" tabIndex={-1} className="card stack" aria-labelledby="access-invite-title">
     <h2 id="access-invite-title">Запросить доступы у клиента</h2>
-    <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подтвердит доступ к Яндексу и Google{data?.telegram ? " и подключит Telegram-канал" : ""} со своего телефона, дальше все настроим мы. Регистрация и пароли не нужны.</p>
+    <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подтвердит доступ к Яндексу и Google{data?.wordpress ? ", подключит сайт" : ""}{data?.telegram ? ", подключит Telegram-канал" : ""}, дальше все настроим мы. Регистрация и пароли не нужны.</p>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {!data && !error && <p role="status">Проверяем…</p>}
@@ -282,6 +289,7 @@ function InviteCard({ project, domain, yandexNow }: { project: string; domain: s
       <ul>
         <li>Яндекс: {stateText(data, "yandex")}</li>
         <li>Google: {stateText(data, "google")}</li>
+        {data.wordpress && <li>Сайт на WordPress: {WORDPRESS[data.wordpress] ?? "нет данных"}</li>}
         {data.telegram && <li>Telegram-канал: {TELEGRAM[data.telegram] ?? "нет данных"}{data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}</li>}
       </ul>
       {data.active && data.expires_at && <p className="small muted">Ссылка действует до {new Date(data.expires_at).toLocaleString("ru-RU", { dateStyle: "long", timeStyle: "short" })}.</p>}

@@ -3668,6 +3668,8 @@ export interface AccessLink {
   telegram?: "pending" | "waiting" | "connected" | "missing" | "lost" | null;
   /** Название или имя подключенного канала: по нему сотрудник заметит чужой. */
   telegram_channel?: string | null;
+  /** Сайт на WordPress, доступ к нему дает плагин по той же ссылке. null: сайт на другом движке, строки нет. */
+  wordpress?: "pending" | "connected" | "missing" | "lost" | null;
   /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
   reasons: Record<"yandex" | "google", AccessLinkReason | null>;
   expires_at: string | null;

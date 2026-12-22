@@ -12,6 +12,7 @@ from echo_api import access_invites as invites
 from echo_api import (
     access_page,
     access_providers,
+    access_site,
     access_telegram,
     connections,
     first_collect,
@@ -30,6 +31,7 @@ log = logging.getLogger("echo_api.access")
 router = APIRouter()
 router.add_api_route("/access-link", access_page.page, methods=["GET"])
 router.include_router(access_telegram.router)
+router.include_router(access_site.router)
 
 
 class Target(BaseModel):
@@ -114,6 +116,7 @@ def _status(db, cur, domain):
             reason = None  # сотрудник подключил сервис сам, предупреждение о ссылке устарело
         out[provider], out["reasons"][provider] = state, reason
     out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
+    out.update(access_site.staff_state(db, cur.client.id, last["active"]))
     return out
 
 
@@ -177,7 +180,8 @@ def _view(db, token):
     if not data:
         raise HTTPException(410, "invalid_link")
     return {"domain": data["domain"], **data["steps"], "google_available": google_oauth.configured(),
-            "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"])}
+            "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
+            "site": access_site.page_state(db, data["client_id"])}
 
 
 @router.post("/access-link/status")

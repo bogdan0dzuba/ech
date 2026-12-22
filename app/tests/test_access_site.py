@@ -1,0 +1,295 @@
+"""Сайт клиента по ссылке сотрудника (решение 1325): WordPress кнопкой плагина, код счетчика и запись домена.
+
+Сайт клиента поддельный, запросов наружу нет. Настоящий WordPress с плагином: test_wp_stand_setup_live.py."""
+import json
+import re
+from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from sqlalchemy import select, text, update
+from test_access_link import H, browser, change, cid, create, issue, phone, seen, staff, status  # noqa: F401
+from test_blog import dns  # noqa: F401
+from test_wp_authorize import wp  # noqa: F401
+from test_wp_credentials import PASSWORD, PLAIN, UUID, row, unlimit
+
+from echo_api import access_site, service_hold, site_setup
+from echo_api import wp_authorize as wa
+from echo_api.main import app
+from echo_api.models import AuditLog, Client, Membership, Site, SiteSetup
+
+WP_HOST = "client.example"
+PAGE = "https://client.example/wp-admin/options-general.php"
+WEB = Path(__file__).resolve().parents[2] / "web/src"
+
+
+class Queue:
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, job):
+        self.jobs.append(job)
+
+
+@pytest.fixture(autouse=True)
+def queue():
+    """Проходы настройки только ставятся в очередь: в сеть тест не выходит."""
+    site_setup._queued.clear()
+    q = Queue()
+    app.dependency_overrides[site_setup.get_runner] = lambda: q
+    yield q
+    app.dependency_overrides.pop(site_setup.get_runner, None)
+    site_setup._queued.clear()
+
+
+@pytest.fixture
+def owner(web, staff, wp, db):  # noqa: F811
+    """Проект с сайтом на WordPress, плагин стоит."""
+    wp.plugin = True
+    headers = create(web, WP_HOST)
+    engine(db, headers, "wordpress")
+    return headers
+
+
+def engine(db, headers, value):
+    change(db, update(Site).where(Site.client_id == cid(headers)).values(engine=value))
+
+
+def press(phone, token):  # noqa: F811
+    return phone.post("/access-link/site/wordpress", headers=H, json={"token": token})
+
+
+def state_of(resp):
+    assert resp.status_code == 200, resp.text
+    url = resp.json()["url"]
+    assert url.startswith(PAGE + "?") and resp.json()["host"] == WP_HOST
+    query = parse_qs(urlsplit(url).query)
+    assert query["page"] == ["echo-ai-connect"] and set(query) == {"page", "echo_state"}
+    return query["echo_state"][0]
+
+
+def allow(who, state, **over):
+    args = {"state": state, "site_url": "https://" + WP_HOST, "user_login": "echo-ai", "password": PLAIN, **over}
+    resp = who.get(wa.CALLBACK_PATH, params=args)
+    assert resp.status_code == 303 and resp.headers["referrer-policy"] == "no-referrer"
+    where = urlsplit(resp.headers["location"])
+    assert where.path == "/access-link" and PLAIN not in resp.headers["location"]
+    return parse_qs(where.query)["site"][0]
+
+
+# ---- WordPress ------------------------------------------------------------------------------------------------------
+
+def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue):  # noqa: F811
+    setup_state(db, owner, needs=[])
+    token = issue(web, owner, WP_HOST)
+    assert seen(phone, token)["site"]["wordpress"] == {
+        "status": "pending", "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload"}
+    assert status(web, owner)["wordpress"] == "pending"
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    saved = row(db)
+    assert (saved.client_id, saved.status, saved.username) == (cid(owner), "active", "echo-ai")
+    assert seen(phone, token)["site"]["wordpress"]["status"] == "connected"
+    assert status(web, owner)["wordpress"] == "connected"
+    assert len(queue.jobs) == 1  # настройка продолжается сразу
+    assert phone.get("/api/me").status_code == 401  # вход человеку не выдан
+    journal = json.dumps([[a.action, a.object_id, a.detail] for a in db.scalars(select(AuditLog))], default=str)
+    assert PLAIN not in journal and PASSWORD not in journal and token not in journal and '"by_link": true' in journal
+
+
+def test_without_the_plugin_or_for_another_engine(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    wp.plugin = False  # встроенная страница WordPress дала бы доступ самого администратора
+    resp = press(phone, token)
+    assert (resp.status_code, resp.json()) == (422, {"error": "no_plugin"})
+    assert press(phone, token).json() == {"error": "rate_limited"}
+    unlimit(db)
+    wp.mode = "disabled"
+    assert press(phone, token).json() == {"error": "no_authorize"}
+    engine(db, owner, "unknown")
+    assert seen(phone, token)["site"] is None and status(web, owner)["wordpress"] is None
+
+
+def test_return_belongs_to_one_browser_and_one_link(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    state = state_of(press(phone, token))
+    for other in (browser(), web):
+        assert allow(other, state) == "state_invalid"
+    assert allow(phone, state + "x") == "state_invalid"
+    assert row(db).status != "active" and wp.requests == []  # чужой возврат на сайт клиента не ходит
+    assert allow(phone, state) == "ok"
+    assert allow(phone, state) == "state_invalid"  # второй раз тот же возврат не принимается
+
+
+@pytest.mark.parametrize("how", ["revoked", "author_left", "held", "expired"])
+def test_link_closed_while_the_person_was_on_the_site(web, owner, phone, wp, db, how):  # noqa: F811
+    """Доступ не сохраняем, а выданный сайтом пароль отзываем."""
+    token = issue(web, owner, WP_HOST)
+    state = state_of(press(phone, token))
+    if how == "revoked":
+        assert web.post("/api/access-link/revoke", headers=owner, json={"domain": WP_HOST}).status_code < 300
+    elif how == "author_left":
+        change(db, text("DELETE FROM membership WHERE client_id = '%s'" % cid(owner)))
+    elif how == "held":
+        change(db, update(Client).where(Client.id == cid(owner)).values(status="closed"))
+        assert service_hold.is_held(db, cid(owner))
+    else:
+        change(db, text("UPDATE access_invite SET created_at = now() - interval '30 days', "
+                        "expires_at = now() - interval '1 minute'"))
+    assert allow(phone, state) == "invalid_link"
+    assert row(db) is None or row(db).status != "active"
+    assert wp.deleted == [UUID]
+
+
+def test_working_access_is_not_replaced(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    state = state_of(press(phone, token))
+    unlimit(db)
+    mine = web.put("/api/connections/wordpress", headers=owner, json={"username": "echo-ai", "app_password": PASSWORD})
+    assert mine.status_code == 200, mine.text
+    before = row(db).app_password_enc
+    assert allow(phone, state) == "already_connected"
+    assert row(db).status == "active" and row(db).app_password_enc == before
+    assert press(phone, token).json() == {"error": "already_connected"}
+
+
+def test_site_with_www(web, staff, phone, wp, db):  # noqa: F811
+    """Страница сверяет host с адресом перехода: у сайта с www он тоже с www."""
+    wp.plugin, wp.endpoint = True, "https://www.client.example/wp-admin/authorize-application.php"
+    headers = create(web, "www.client.example")
+    engine(db, headers, "wordpress")
+    got = press(phone, issue(web, headers, "www.client.example")).json()
+    assert got["host"] == urlsplit(got["url"]).hostname == "www.client.example"
+
+
+def test_cabinet_button_keeps_the_core_page(web, owner, wp):  # noqa: F811
+    """Там доступ дает «Автор», а страницу плагина видит только администратор."""
+    got = web.post("/api/connections/wordpress/authorize", headers=owner, json={}).json()["authorize_url"]
+    assert urlsplit(got).path == wa.AUTHORIZE_FILE
+
+
+@pytest.mark.parametrize("path", ["wordpress", "check"])
+def test_work_stopped_or_author_gone(web, owner, phone, wp, db, monkeypatch, path):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+
+    def ask():
+        resp = phone.post("/access-link/site/" + path, headers=H, json={"token": token})
+        return resp.status_code, resp.json().get("error")
+    with monkeypatch.context() as m:
+        m.setattr(service_hold, "is_held", lambda *a: True)
+        assert ask() == (409, "service_hold")
+        assert access_site.page_state(db, cid(owner)) is None
+        db.rollback()
+    change(db, text("DELETE FROM membership WHERE client_id = '%s'" % cid(owner)))
+    assert ask() == (410, "invalid_link") and wp.root == []
+
+
+def test_password_of_another_site_is_not_sent_to_ours(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    state = state_of(press(phone, token))
+    web.post("/api/access-link/revoke", headers=owner, json={"domain": WP_HOST})
+    assert allow(phone, state, site_url="https://evil.example") == "invalid_link"
+    assert wp.requests == []
+
+
+def test_lost_access_is_offered_again(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    assert not phone.cookies.get(wa.LINK_COOKIE, path=wa.COOKIE_PATH)
+    change(db, text("UPDATE wp_credential SET status = 'needs_action'"))
+    assert status(web, owner)["wordpress"] == "lost"
+    assert seen(phone, token)["site"]["wordpress"]["status"] == "pending"
+
+
+def test_answer_of_another_site_or_refusal(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token)), site_url="https://evil.example") == "host_mismatch"
+    unlimit(db)
+    assert allow(phone, state_of(press(phone, token)), rejected="1") == "rejected"
+    unlimit(db)
+    wp.caps = {"edit_posts": True, "publish_posts": True, "manage_options": True}
+    assert allow(phone, state_of(press(phone, token))) not in ("ok", "failed")  # права администратора не берем
+    assert row(db) is None or row(db).status != "active"
+
+
+def test_closed_link_gives_nothing(web, owner, phone, wp):  # noqa: F811
+    for path in ("wordpress", "check"):
+        resp = phone.post("/access-link/site/" + path, headers=H, json={"token": "x" * 43})
+        assert (resp.status_code, resp.json()) == (410, {"error": "invalid_link"})
+    assert wp.root == []
+
+
+# ---- код и запись домена --------------------------------------------------------------------------------------------
+
+def setup_state(db, headers, **values):
+    client = cid(headers)
+    db.rollback()
+    if site_setup.setup_of(db, client) is None:
+        user = db.scalar(select(Membership.user_id).where(Membership.client_id == client))
+        site_setup.start(db, client, user_id=user, actions=["counter_create"], version=site_setup.CONSENT_VERSION)
+    change(db, update(SiteSetup).where(SiteSetup.client_id == client).values(**values))
+
+
+def test_tilda_gets_the_code_only_when_the_setup_asks_for_it(web, owner, phone, db, monkeypatch):  # noqa: F811
+    engine(db, owner, "tilda")
+    token = issue(web, owner, WP_HOST)
+    code = lambda: (seen(phone, token)["site"] or {}).get("code")  # noqa: E731
+    assert code() is None  # настройку не запускали: кода не даем, счетчиков стало бы два
+    setup_state(db, owner, needs=[])
+    assert code() is None  # Яндекса еще нет
+    real = site_setup.view
+
+    def view(*a, **kw):
+        return {**real(*a, **kw), "yandex": True}
+    monkeypatch.setattr(site_setup, "view", view)
+    assert code() == {"status": "preparing"}
+    change(db, update(Site).where(Site.client_id == cid(owner)).values(metrika_counter_id=77))
+    setup_state(db, owner, needs=[{"code": "install_code"}])
+    got = code()
+    assert got["status"] == "ready" and "77" in got["text"] and len(got["steps"]) == 4
+    for needs in ([{"code": "site_closed"}], [{"code": "install_code", "reason": "tag_manager"}]):
+        setup_state(db, owner, needs=needs)  # счетчик может стоять внутри тег-менеджера: второй не предлагаем
+        assert code() is None
+
+
+def test_check_button_asks_for_a_pass(web, owner, phone, db, queue, monkeypatch):  # noqa: F811
+    engine(db, owner, "tilda")
+    token = issue(web, owner, WP_HOST)
+    setup_state(db, owner, needs=[{"code": "install_code"}])
+    change(db, update(Site).where(Site.client_id == cid(owner)).values(metrika_counter_id=77))
+    real = site_setup.view
+    monkeypatch.setattr(site_setup, "view", lambda *a, **kw: {**real(*a, **kw), "yandex": True})
+    resp = phone.post("/access-link/site/check", headers=H, json={"token": token})
+    assert resp.status_code == 200 and resp.json()["site"]["code"]["status"] == "ready"
+    assert len(queue.jobs) == 1
+    again = phone.post("/access-link/site/check", headers=H, json={"token": token})  # слишком часто: просто состояние
+    assert again.status_code == 200 and again.json()["site"]["code"]["status"] == "ready"
+
+
+def test_blog_record_is_shown_and_checked(web, owner, phone, db, dns):  # noqa: F811
+    engine(db, owner, "tilda")
+    token = issue(web, owner, WP_HOST)
+    record = lambda: (seen(phone, token)["site"] or {}).get("dns")  # noqa: E731
+    assert record() is None  # блога в кабинете еще не завели
+    assert web.put("/api/blog", json={"host": "blog"}, headers=owner).status_code == 200
+    got = record()
+    found = web.get("/api/blog", headers=owner).json()
+    kinds = ["cname"] if found["primary_records"] == "cname" else ["a", "txt"]
+    assert (got["status"], got["host"]) == ("pending", "blog.client.example")
+    assert [r["value"] for r in got["records"]] == [found["records"][k]["value"] for k in kinds]
+    assert "blog" in [r["short"] for r in got["records"]]
+    phone.post("/access-link/site/check", headers=H, json={"token": token})
+    assert record()["checked"] is True and dns.asked
+    change(db, text("UPDATE client_blog SET verified_at = now()"))
+    assert record() == {"status": "done", "host": "blog.client.example"}
+    change(db, update(Site).where(Site.client_id == cid(owner)).values(
+        blog_place="path", blog_url="https://client.example/blog"))
+    assert record() is None  # статьи выходят в разделе сайта, запись не нужна
+
+
+def test_code_steps_are_the_words_of_the_cabinet():
+    source = (WEB / "siteSetup.ts").read_text(encoding="utf-8")
+    body = source.split("export function codeSteps", 1)[1].split("\n}", 1)[0]
+    cases = re.findall(r'(?:case "(\w+)"|(default)):\s*return (\[.*?\]);', body, re.S)
+    shown = {name or "other": tuple(re.findall(r'"((?:[^"\\]|\\.)*)"', items)) for name, _, items in cases}
+    for channel, steps in access_site.CODE_STEPS.items():
+        assert shown[channel] == steps, channel

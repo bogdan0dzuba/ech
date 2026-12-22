@@ -142,8 +142,8 @@ def check_metrika(r):
         return _no_data("metrika", title, (block or {}).get("reason") if isinstance(block, dict) else None)
     if block["status"] == "found":
         if set(block.get("ids") or []) <= set(block.get("inactive") or []) and block.get("ids"):
-            return _no_data("metrika", title, "номер счетчика есть в коде, но скрипт не выполняется при открытии "
-                            "страницы: так бывает при включении после согласия посетителя или если счетчик отключен")
+            return _no_data("metrika", title, "номер счетчика есть в коде, но работающего скрипта с ним на "
+                            "странице не видно: так бывает при включении после согласия посетителя или если счетчик отключен")
         ids = ", ".join(str(i) for i in (block.get("ids") or [])[:5])
         return _check("metrika", title, OK, "Счетчик Метрики найден", "Номера счетчиков в коде главной: %s." % ids)
     if block["status"] == "not_determined":

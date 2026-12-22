@@ -125,6 +125,8 @@ describe("номер в невыполняемом скрипте (отчет #1
   const probe = (inactive: string[]) => ({ status: "ok", counters: { status: "found", ids: ["11111111", "22222222"], inactive } }) as unknown as Parameters<typeof metrikaVerdict>[0];
   it("не называется установленным; из смеси берется действующий", () => {
     expect(metrikaVerdict(probe(["11111111", "22222222"]), null, "shop.example").kind).toBe("no_data");
+    const unread = { status: "ok", counters: { status: "not_determined", ids: [], unsure: "number" } } as unknown as Parameters<typeof metrikaVerdict>[0];
+    expect(metrikaVerdict(unread, null, "shop.example")).toMatchObject({ kind: "no_data", reason: expect.stringContaining("Второй счетчик не ставьте") });
     expect(metrikaVerdict(probe(["11111111"]), null, "shop.example")).toEqual({ kind: "found_unchecked", counterId: "22222222" });
   });
 });

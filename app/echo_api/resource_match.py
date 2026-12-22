@@ -22,9 +22,11 @@ from echo_api.models import AppUser, Site
 from echo_api.yandex_api import host_of
 
 
-def _probe_ids(db: Session, client_id, site_url: str | None, block: str, value_ok) -> frozenset[str]:
+def _probe_ids(db: Session, client_id, site_url: str | None, block: str, value_ok, running=False) -> frozenset[str]:
     """Идентификаторы блока пробы (metrika или ga4), найденные в коде главной. Пусто = нет данных (пробы не было, сайт
-    не открылся, проба другого адреса, ничего не найдено): пустой набор ничего не доказывает и не опровергает."""
+    не открылся, проба другого адреса, ничего не найдено): пустой набор ничего не доказывает и не опровергает.
+    running: только из работающего кода. Номер в выключенной вставке о принадлежности сайту не говорит (отчет #1206):
+    выбрать такой счетчик может человек, а сами мы его не берем и связь аккаунта с сайтом им не доказываем."""
     wanted = host_of(site_url)
     if not wanted:
         return frozenset()
@@ -34,17 +36,18 @@ def _probe_ids(db: Session, client_id, site_url: str | None, block: str, value_o
     found = view.get("counters" if block == "metrika" else "ga4")
     if not isinstance(found, dict) or found.get("status") != "found":
         return frozenset()
-    return frozenset(i for i in found.get("ids") or [] if isinstance(i, str) and value_ok(i))
+    asleep = found.get("inactive") or [] if running else []
+    return frozenset(i for i in found.get("ids") or [] if isinstance(i, str) and value_ok(i) and i not in asleep)
 
 
-def probe_counter_ids(db: Session, client_id, site_url: str | None) -> frozenset[str]:
+def probe_counter_ids(db: Session, client_id, site_url: str | None, running=False) -> frozenset[str]:
     """Номера счетчиков Метрики, найденные в коде главной последней пробой этого сайта."""
-    return _probe_ids(db, client_id, site_url, "metrika", lambda i: True)
+    return _probe_ids(db, client_id, site_url, "metrika", lambda i: True, running)
 
 
-def probe_ga4_ids(db: Session, client_id, site_url: str | None) -> frozenset[str]:
+def probe_ga4_ids(db: Session, client_id, site_url: str | None, running=False) -> frozenset[str]:
     """Идентификаторы потоков GA4 (G-...), найденные в коде главной последней пробой этого сайта."""
-    return _probe_ids(db, client_id, site_url, "ga4", lambda i: i.startswith("G-"))
+    return _probe_ids(db, client_id, site_url, "ga4", lambda i: i.startswith("G-"), running)
 
 
 def counter_fits(counter: dict, site_url: str | None, probe_ids=frozenset()) -> bool:

@@ -18,6 +18,8 @@ status «no_data» и причина. Счетчик через тег-мене�
 открытия адресов из чужих страниц: ссылка с главной и адрес из карты сайта только записываются (и только на этом же
 домене), а новый запрос к сайту один: /wp-json/wp/v2/posts у WordPress, через ту же защиту от SSRF.
 """
+import base64
+import collections
 import datetime as dt
 import html.parser
 import http.client
@@ -648,13 +650,36 @@ def _engine_result(name, evidence, static_gens):
     return result
 
 
+# Кавычка строки JavaScript. Номер в кавычках и window["ym"](...) это те же вставки.
+_Q = r'["\'`]'
+_YM = r'\bym(?:' + _Q + r'\])?\s*(?:\?\.\s*)?\(\s*'
+_YM_VIA = r'\bym(?:' + _Q + r'\])?\s*(?:\?\.|\.)\s*(?:call|apply)\s*\([^,()]{0,80},\s*'
 _COUNTER_PATTERNS = (
-    re.compile(r'\bym\s*\(\s*["\']?(\d{5,10})["\']?\s*,\s*["\']init["\']'),
-    re.compile(r'Ya\.Metrika2?\s*\(\s*\{[^}]{0,200}?\bid\s*:\s*["\']?(\d{5,10})'),
+    re.compile(_YM + _Q + r'?(\d{5,10})' + _Q + r'?\s*,\s*' + _Q + 'init' + _Q),
+    # ym.call(window, 555001, "init") и ym.apply(window, [555001, "init"])
+    re.compile(_YM_VIA + r'\[?\s*' + _Q + r'?(\d{5,10})' + _Q + r'?\s*,\s*' + _Q + 'init' + _Q),
     re.compile(r'mc\.yandex\.(?:ru|com)/watch/(\d{5,10})'),
     re.compile(r'mc\.yandex\.(?:ru|com)/metrika/tag\.js\?id=(\d{5,10})'),
     re.compile(r'\byaCounter(\d{5,10})\b'),
 )
+# Счетчик включают, а вместо номера переменная или вызов (отчет #1206). Первая группа: чем задан номер.
+_NUMBERLESS = re.compile(_YM + r'(?!' + _Q + r'?\d{5,10}\b)([^\s,;][^,;]{0,80}),\s*' + _Q + 'init' + _Q)
+_NUMBERLESS_VIA = re.compile(_YM_VIA + r'\[?\s*(?!' + _Q + r'?\d{5,10}\b)([^\s,;\[][^,;]{0,80}),\s*' + _Q + 'init' + _Q)
+# Номер и «init» рядом, но вызывают не ym, а короткое имя (track = window.ym). Что это Метрика, не доказано: номер есть,
+# установка не подтверждена
+_LOOSE = re.compile(r'(?<![\w.$])' + _Q + r'?(\d{5,10})' + _Q + r'?\s*,\s*' + _Q + 'init' + _Q)
+# Цели и просмотры без init рядом: счетчик включает другой файл
+_YM_USE = re.compile(_YM + _Q + r'?(\d{5,10})' + _Q + r'?\s*,')
+# Прежний код Метрики: new Ya.Metrika({id: 555001, ...}). Ключ бывает в кавычках, перед ним вложенные параметры.
+_CONSTRUCTOR = re.compile(r'\bYa(?:\.Metrika2?|\[' + _Q + 'Metrika2?' + _Q + r'\])\s*\(\s*')
+_OBJECT_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*+"?|\'(?:[^\'\\]|\\.)*+\'?|[{}\[\]()]|[^"\'{}\[\]()]++', re.S)
+_ID_KEY = re.compile(r'(?:^|[{,])\s*' + _Q + '?id' + _Q + r'?\s*:\s*([^\s,}]{1,100})')
+_NUMBER = re.compile(_Q + r'?(\d{5,10})' + _Q + '?')
+MAX_OBJECT = 3000  # знаков параметров, среди которых ищем id
+MAX_CONSTRUCTORS = 50  # сколько вызовов разбираем: их число задает чужая страница
+_LOADER = re.compile(r'/(?:metrika|yandex-metrica-watch)/(?:tag|watch)\w*\.js')  # загрузчик Метрики: счетчик есть, даже если номера не видно
+_NAME = re.compile(r'[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*')
+MAX_NAMES = 5  # сколько разных переменных с номером разбираем
 # Тильда: счетчик из настроек проекта. Шаблон по чужому описанию, на живом сайте Тильды не сверен.
 _TILDA_ID = re.compile(r'\bmainMetrikaId\s*=\s*["\'](\d{5,10})')
 _TAG_MANAGERS = (
@@ -664,55 +689,81 @@ _TAG_MANAGERS = (
 )
 
 
-# Комментарии HTML. Браузер не выполняет код внутри них, значит и установкой он не считается (отчет #1206). Внутри
-# этих элементов разметки нет: там «<!--» это часть кода или текста, а не комментарий.
-_RAW_TEXT = frozenset(('script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes'))
-_FOREIGN = frozenset(('svg', 'math'))  # внутри них «/>» закрывает элемент, а <noscript> не особый
+# Разбор страницы на работающий код, спящий код и все остальное (read_code). Номер в видимом тексте, в комментарии HTML
+# или в ссылке не говорит о сайте ничего; номер в спящем коде говорит, что вставка есть, но не что она работает.
+_RAW_TEXT = frozenset(('script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes'))  # разметки внутри нет
+_RAW_KEPT = frozenset(('textarea', 'iframe', 'noembed', 'noframes'))  # здесь код держат для отложенной загрузки
+_FOREIGN = frozenset(('svg', 'math'))  # внутри них «/>» закрывает элемент, а <title>, <style>, <noscript> не особые
+_HTML_INSIDE = frozenset(('foreignobject', 'desc', 'title', 'mi', 'mo', 'mn', 'ms', 'mtext'))  # а внутри этих снова HTML
+# Эти теги браузер внутри svg не держит: сам закрывает незакрытый svg
+_BREAKOUT = frozenset(('b', 'big', 'blockquote', 'body', 'br', 'center', 'code', 'dd', 'div', 'dl', 'dt', 'em', 'embed',
+                       'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'hr', 'i', 'img', 'li', 'listing', 'menu', 'meta',
+                       'nobr', 'ol', 'p', 'pre', 'ruby', 's', 'small', 'span', 'strong', 'strike', 'sub', 'sup',
+                       'table', 'tt', 'u', 'ul', 'var'))
 _MARKUP = re.compile(r'<(?:!--|!|\?|/(?![A-Za-z])|/?(?=[A-Za-z]))')
 _COMMENT_END = re.compile(r'--!?>')
-_NOSCRIPT_END = re.compile(r'</noscript(?=[\s/>])', re.I)
+_COMMENT = re.compile(r'<!--(?:-?>|(?:(?!--!?>).)*+(?:--!?>)?)', re.S)
 _TAG_NAME = re.compile(r'[^\s/>]*')
 _BETWEEN = re.compile(r'[\s/]*')
 _ATTR_NAME = re.compile(r'=?[^\s/>=]*')
 _UNQUOTED = re.compile(r'[^\s>]*')
 _SPACES = re.compile(r'\s*')
+# атрибуты с текстом для человека и адресами ссылок: их пишут и посетители, о коде сайта они не говорят
+_PRELOAD = re.compile(r'(?<!\S)(?:modulepreload|preload|prefetch)(?!\S)', re.I)
+_TEXT_ATTRS = frozenset(('href', 'title', 'alt', 'placeholder', 'content', 'value', 'cite', 'action', 'label'))
+_MAX_ATTR_NAME = 32
+MAX_NESTED = 100  # глубже вложенные svg не считаем: их число задает чужая страница
 
 
 # Типы, с которыми браузер выполняет script. Любой другой тип это блок данных: так менеджеры согласия и отложенной
-# загрузки держат код выключенным (text/plain, rocketlazyloadscript). nomodule нынешние браузеры тоже не выполняют.
-_JS_TYPES = frozenset(('', 'module', 'text/javascript', 'application/javascript', 'application/ecmascript',
+# загрузки держат код выключенным (text/plain, rocketlazyloadscript).
+_JS_TYPES = frozenset(('text/javascript', 'application/javascript', 'application/ecmascript',
                        'application/x-ecmascript', 'application/x-javascript', 'text/ecmascript', 'text/javascript1.0',
                        'text/javascript1.1', 'text/javascript1.2', 'text/javascript1.3', 'text/javascript1.4',
                        'text/javascript1.5', 'text/jscript', 'text/livescript', 'text/x-ecmascript', 'text/x-javascript'))
 
 
+def _data_code(src):
+    """Код из src="data:...": так оптимизаторы скорости (LiteSpeed и другие) откладывают встроенные скрипты."""
+    head, comma, body = src.strip().partition(',')
+    if not comma or not head.lower().startswith('data:'):
+        return ''
+    body = urllib.parse.unquote(body)
+    if not head.lower().rstrip().endswith(';base64'):
+        return body
+    try:
+        return base64.b64decode(body + '=' * (-len(body) % 4)).decode('utf-8', 'replace')
+    except ValueError:
+        return ''
+
+
 def _tag_end(text, at):
-    """(позиция за «>» тега, его атрибуты: имя -> значение). Кавычка открывает значение только сразу после «=»: внутри
-    значения без кавычек это обычный знак. «>» и «<!--» внутри значения в кавычках тег не заканчивают и комментарий не
-    начинают. Из повторных атрибутов действует первый. Нужны только type и nomodule, остальные значения не копируем."""
+    """(позиция за «>» тега, его атрибуты: имя -> значение, закрыт ли тег). Кавычка открывает значение только сразу после
+    «=»: внутри значения без кавычек это обычный знак. «>» и «<!--» внутри значения в кавычках тег не заканчивают и
+    комментарий не начинают. Из повторных атрибутов действует первый."""
     attrs = {}
     while True:
         at = _BETWEEN.match(text, at).end()
         if at >= len(text):
-            return at, attrs
+            return at, attrs, False
         if text[at] == '>':
-            return at + 1, attrs
+            return at + 1, attrs, True
         name = _ATTR_NAME.match(text, at)
         at = _SPACES.match(text, name.end()).end()
-        key = name.group().lower() if name.end() - name.start() <= 8 else ''
-        value = (0, 0)
+        key = name.group().lower() if name.end() - name.start() <= _MAX_ATTR_NAME else ''
+        value = ''
         if text[at:at + 1] == '=':
             at = _SPACES.match(text, at + 1).end()
             if text[at:at + 1] in ('"', "'"):
                 end = text.find(text[at], at + 1)
                 if end < 0:
-                    return len(text), attrs
-                value, at = (at + 1, end), end + 1
+                    return len(text), attrs, False
+                value, at = text[at + 1:end], end + 1
             else:
                 end = _UNQUOTED.match(text, at).end()
-                value, at = (at, end), end
-        if key in ('type', 'nomodule') and key not in attrs:
-            attrs[key] = text[value[0]:value[1]]
+                value, at = text[at:end], end
+        if key and key not in attrs:
+            attrs[key] = html.unescape(value) if '&' in value else value
 
 
 # Cloudflare Rocket Loader переписывает обычные скрипты в «<метка>-text/javascript» и сам выполняет у каждого посетителя
@@ -720,127 +771,293 @@ _ROCKET_LOADER = re.compile(r'\A[0-9a-f]{8,64}-(?=.)')  # только нача�
 
 
 def _runs(attrs):
-    """Выполнит ли браузер такой script сразу."""
-    kind = html.unescape(attrs.get('type', '')).strip(' \t\r\n\f').lower()
-    return 'nomodule' not in attrs and _ROCKET_LOADER.sub('', kind, count=1) in _JS_TYPES
+    """Выполнит ли браузер такой script сразу. nomodule выключает только обычный скрипт, модуль его не замечает."""
+    kind = attrs.get('type')
+    if kind is None:
+        language = attrs.get('language', '')
+        kind = 'text/' + language if language else ''
+    kind = _ROCKET_LOADER.sub('', kind.lower(), count=1)
+    if kind == 'module':
+        return True
+    return 'nomodule' not in attrs and (not kind or kind.strip(' \t\r\n\f') in _JS_TYPES)
 
 
-def split_code(text):
-    """(страница без комментариев HTML, ее часть, которую браузер выполняет или показывает). Из второй убраны script с
-    чужим type и nomodule, содержимое <template> и <noscript>. Остальное дословно. Один проход: время растет вместе с
-    размером страницы."""
-    removed, inert = [], []  # отрезки: комментарии и невыполняемое
+# Комментарии JavaScript. Строки, шаблоны и регулярные выражения названы первыми, чтобы «//» внутри них комментарием не
+# считалось. Незакрытое тянется до конца строки или текста, поэтому возвратов нет и время растет вместе с размером.
+_JS_TOKEN = re.compile(
+    r'"(?:[^"\\\n\r]|\\.)*+"?'
+    r"|'(?:[^'\\\n\r]|\\.)*+'?"
+    r'|`(?:[^`\\]|\\.)*+`?'
+    r'|(?:[=(,:;!&|?{\[+]|\breturn)\s{0,100}/(?![/*])(?:[^/\\\n\r\[]|\\.|\[(?:[^\]\\\n\r]|\\.){0,100}+\]){1,500}+/'
+    r'|(?P<note>//[^\n\r\u2028\u2029]*+|<!--[^\n\r\u2028\u2029]*+|/\*(?:[^*]|\*(?!/))*+(?:\*/)?)', re.S)
+
+
+def _split_js(body):
+    """(код, который выполняется, остальное: комментарии и строки с кодом внутри). Вызов внутри строки это данные."""
+    notes = []
+
+    def cut(match):
+        text = match.group()
+        if match.lastgroup == 'note':
+            notes.append(text)
+            return ' '
+        if text[0] in '"\'`' and '(' in text and 'init' in text:
+            notes.append(text)
+            return '""'
+        return text
+    return _JS_TOKEN.sub(cut, body), notes
+
+
+# Функция с именем: объявление или присваивание. Свойство объекта (window.onload = function) сюда не входит: его вызывает
+# браузер. Строки названы первыми, чтобы скобки внутри них не считались.
+_JS_BLOCK = re.compile(
+    r'"(?:[^"\\\n\r]|\\.)*+"?|\'(?:[^\'\\\n\r]|\\.)*+\'?|`(?:[^`\\]|\\.)*+`?'
+    r'|\bfunction\s{1,20}([\w$]{1,60})\s{0,20}\([^(){}]{0,300}\)\s{0,20}\{'
+    r'|(?<![.\w$])([\w$]{1,60})\s{0,20}=\s{0,20}(?:async\s{1,20})?(?:function\s{0,20}\([^(){}]{0,300}\)'
+    r'|(?:\([^(){}]{0,300}\)|[\w$]{1,60})\s{0,20}=>)\s{0,20}\{'
+    r'|[{}]', re.S)
+_JS_NAME = re.compile(r'[A-Za-z_$][\w$]*')
+_JS_WORD_BEFORE = re.compile(r'(?<![\w$.])(?:var|let|const)\Z')
+
+
+def _declares(code, start):
+    """Начинается ли здесь инструкция. Функция с именем внутри вызова или выражения (addEventListener("load", function f(){}),
+    export default function f(){}) кому-то передана, поэтому спящей не считается."""
+    before = code[max(0, start - 200):start]
+    head = before.rstrip()
+    if head.endswith('async') and not head[:-5].endswith(('.', '$', '_')):
+        before = head[:-5]
+        head = before.rstrip()
+    if not head:
+        return start <= 200
+    return head[-1] in ';{})' or bool(_JS_WORD_BEFORE.search(head)) or (
+        '\n' in before[len(head):] and head[-1] not in '(,=:?!&|+-*/%~^<>[.')
+
+
+def _split_idle(active, latent):
+    """(active без функций, которые никто не вызывает, эти функции). Имя встречается на странице один раз, при
+    объявлении: вызвать функцию может только внешний файл, а этого не видно (вставка ждет согласия посетителя)."""
+    if 'init' not in active and 'Metrika' not in active:
+        return active, ''
+    seen = collections.Counter(_JS_NAME.findall(active))
+    asleep = set(_JS_NAME.findall(latent))
+    stack, keep, idle, at, depth = [], [], [], 0, 0  # depth: открытые спящие функции
+    for match in _JS_BLOCK.finditer(active):
+        piece = match.group()
+        if piece == '}':
+            begin = stack.pop() if stack else None
+            if begin is not None:
+                depth -= 1
+                rest = active[match.end():match.end() + 20].lstrip()
+                if not rest.startswith(('(', ')(')):  # объявлена и тут же вызвана
+                    keep.append(active[at:begin])
+                    idle.append(active[begin:match.end()])
+                    at = match.end()
+        elif piece.endswith('{') and piece[0] not in '"\'`':
+            name = match.group(1) or match.group(2)
+            waits = (name is not None and seen[name] == 1 and not name.startswith('on')
+                     and name not in asleep and not depth and _declares(active, match.start()))
+            depth += waits
+            stack.append(match.start() if waits else None)
+    return ''.join(keep) + active[at:], '\n'.join(idle)
+
+
+def read_code(text):
+    """(работающий код страницы, спящий код). Работает то, что браузер выполнит или загрузит при открытии: тело script,
+    адрес script и картинки. Спит то, что он сам не запустит, но может включить другой код или посетитель: script с чужим
+    типом, <template>, <noscript>, обработчики и data-атрибуты, комментарии JavaScript. Видимый текст, комментарии HTML и
+    ссылки не входят никуда. Один проход: время растет вместе с размером страницы."""
+    active, latent = [], []
     at = 0
-    foreign = 0  # глубина <svg> и <math>
-    noscript = None  # внутри <noscript>: где он закрывается; дальше комментарий не заходит
-    closing = -1  # найденный </noscript>: повторно с того же места не ищем
-    template, template_at = 0, 0
+    nested = []  # открытые <svg>, <math> и элементы внутри них, где снова начинается HTML
+    templates = []  # открытые <template>: спит ли содержимое (теневое дерево из разметки браузер выполняет)
     while True:
         found = _MARKUP.search(text, at)
         if found is None:
             break
         start, mark = found.start(), found.group()
-        if noscript is not None and start >= noscript:
-            noscript = None
-        limit = len(text) if noscript is None else noscript
         if mark == '<!--':
             if text.startswith(('>', '->'), start + 4):  # «<!-->» и «<!--->» это законченные комментарии
                 at = text.index('>', start + 4) + 1
             else:
-                end = _COMMENT_END.search(text, start + 4, limit)
-                at = end.end() if end else limit
-        elif mark in ('<!', '<?') or (mark == '</' and not text[found.end():found.end() + 1].isalpha()):
-            end = text.find('>', found.end(), limit)  # «<!x», «<?x», «</ x» браузер тоже читает как комментарий
-            at = end + 1 if end >= 0 else limit
-        else:
-            name = _TAG_NAME.match(text, found.end())
-            at, attrs = _tag_end(text, name.end())
-            tag = name.group().lower()
-            closed = text[at - 2:at] == '/>'
-            if tag in _FOREIGN:
-                if mark == '</':
-                    foreign = max(foreign - 1, 0)
-                elif not closed:
-                    foreign += 1
-            elif tag == 'template':
-                if mark == '<':
-                    template_at = template_at if template else start
-                    template += 1
-                elif template:
-                    template -= 1
-                    if not template:
-                        inert.append((template_at, at))
-            elif mark == '<' and not (foreign and closed):
-                # script и style сырые и внутри svg: из незакрытого svg браузер выходит сам, а счет этого не видит
-                if tag == 'noscript' and not foreign:
-                    if closing < at:
-                        end = _NOSCRIPT_END.search(text, at)
-                        closing = end.start() if end else len(text)
-                    noscript = closing
-                    inert.append((at, closing))
-                elif tag in _RAW_TEXT and noscript is None:
-                    close = re.compile(r'</%s(?=[\s/>])' % tag, re.I).search(text, at)
-                    at = close.start() if close else len(text)
-                    if tag == 'script' and not _runs(attrs):
-                        inert.append((start, at))
+                end = _COMMENT_END.search(text, start + 4)
+                at = end.end() if end else len(text)
             continue
-        removed.append((start, at))
-    if template:
-        inert.append((template_at, len(text)))
-    return _without(text, removed), _without(text, sorted(removed + inert))
+        if mark in ('<!', '<?') or (mark == '</' and not text[found.end():found.end() + 1].isalpha()):
+            end = text.find('>', found.end())  # «<!x», «<?x», «</ x» браузер тоже читает как комментарий
+            at = end + 1 if end >= 0 else len(text)
+            continue
+        name = _TAG_NAME.match(text, found.end())
+        at, attrs, whole = _tag_end(text, name.end())
+        if not whole:  # недописанный тег браузер отбрасывает вместе с остатком страницы
+            break
+        tag = name.group().lower()
+        closed = text[at - 2:at] == '/>'
+        if mark == '</':
+            if nested and (tag == nested[-1] or nested[-1] in _FOREIGN and tag in nested):
+                while nested.pop() != tag:
+                    pass
+            elif tag == 'template' and templates and not (nested and nested[-1] in _FOREIGN):
+                templates.pop()
+            continue
+        if tag in _BREAKOUT:
+            while nested and nested[-1] in _FOREIGN:
+                nested.pop()
+        foreign = bool(nested) and nested[-1] in _FOREIGN
+        asleep = any(templates)
+        latent.extend(value for key, value in attrs.items()
+                      if value and key not in _TEXT_ATTRS and not key.startswith('aria-')
+                      and not (key == 'src' and tag in ('script', 'img')))
+        if tag == 'link' and _PRELOAD.search(attrs.get('rel', '')):  # файл браузер загружает, а кто его включит, не видно
+            latent.append(attrs.get('href', ''))
+        if tag == 'img' and attrs.get('src'):
+            (latent if asleep else active).append(attrs['src'])
+        if tag in _FOREIGN:
+            if not closed and len(nested) < MAX_NESTED:
+                nested.append(tag)
+        elif foreign and closed:
+            if tag == 'script' and attrs.get('src'):
+                latent.append(attrs['src'])
+        elif foreign and tag != 'script':
+            if tag in _HTML_INSIDE and len(nested) < MAX_NESTED:
+                nested.append(tag)
+        elif tag == 'template':
+            templates.append(attrs.get('shadowrootmode', '').lower() not in ('open', 'closed'))
+        elif tag == 'plaintext':
+            break
+        elif tag == 'noscript':
+            end = re.compile(r'</noscript(?=[\s/>])', re.I).search(text, at)
+            stop = end.start() if end else len(text)
+            latent.append(html.unescape(_COMMENT.sub(' ', text[at:stop])))
+            at = stop
+        elif tag in _RAW_TEXT:
+            end = re.compile(r'</%s(?=[\s/>])' % tag, re.I).search(text, at)
+            stop = end.start() if end else len(text)
+            body, at = text[at:stop], stop
+            if tag == 'script':
+                if foreign:  # у script внутри svg браузер смотрит только на type
+                    latent.append(attrs.pop('src', ''))
+                    attrs = {'type': attrs.get('type', '')}
+                runs = _runs(attrs) and not asleep and end is not None  # незакрытый script браузер не выполняет
+                if attrs.get('src'):
+                    (active if runs else latent).append(attrs['src'])
+                    if runs:
+                        inline, notes = _split_js(_data_code(attrs['src']))
+                        active.append(inline)
+                        latent.extend(notes)
+                if runs and 'src' not in attrs:
+                    code, notes = _split_js(body)
+                    active.append(code)
+                    latent.extend(notes)
+                else:
+                    latent.append(body)
+            elif tag in _RAW_KEPT:
+                latent.append(html.unescape(body))
+    return '\n'.join(active), '\n'.join(latent)
 
 
-def _without(text, spans):
-    """Текст без отрезков (по возрастанию начала, могут перекрываться)."""
-    out, kept = [], 0
-    for start, end in spans:
-        if start >= kept:
-            out.append(text[kept:start])
-        kept = max(kept, end)
-    out.append(text[kept:])
-    return ' '.join(out)
+_JS_SLASH = re.compile(r'\\+([nrt]?)')
 
 
-def without_comments(text):
-    return split_code(text)[0]
+def _unquoted(code):
+    """Код, который лежит внутри строк (Next.js, JSON): без обратных косых черт."""
+    return _JS_SLASH.sub(lambda m: ' ' if m.group(1) else '', code) if '\\' in code else code
+
+
+def _constructor_id(code, at):
+    """Чем задан id в параметрах new Ya.Metrika(...), начиная с позиции at. Пустая строка: не нашли."""
+    if code[at:at + 1] != '{':
+        return ''
+    top, depth, stop = [], 0, min(len(code), at + MAX_OBJECT)
+    while at < stop:
+        token = _OBJECT_TOKEN.match(code, at, stop)
+        piece, at = token.group(), token.end()
+        if piece in ('}', ']', ')'):
+            depth -= 1
+            if not depth:
+                break
+        elif piece in ('{', '[', '('):
+            depth += 1
+        elif depth == 1:  # id вложенных объектов (params, ecommerce) это не номер счетчика
+            top.append(piece)
+    found = _ID_KEY.search(''.join(top))
+    return found.group(1) if found else ''
+
+
+def _activations(code):
+    """(номера, которые Метрика получает не буквальным первым параметром ym, есть ли включение, номер которого не
+    доказан). Номер из переменной берем, только если ей везде присвоено одно и то же число; это все равно вывод, а не
+    чтение, поэтому включение остается недоказанным."""
+    names, numbers, unread = [], [], False
+    calls = [m.group(1).strip() for pattern in (_NUMBERLESS, _NUMBERLESS_VIA) for m in pattern.finditer(code)]
+    for count, match in enumerate(_CONSTRUCTOR.finditer(code)):
+        if count >= MAX_CONSTRUCTORS:
+            unread = True
+            break
+        value = _constructor_id(code, match.end())
+        number = _NUMBER.fullmatch(value)
+        if number:
+            numbers.append(number.group(1))
+        else:
+            calls.append(value)
+    for name in calls:
+        unread = True
+        if name not in names and len(names) < MAX_NAMES and _NAME.fullmatch(name):
+            names.append(name)
+    for name in names:
+        values = {v.strip('"\'`') for v in re.findall(
+            r'(?<![\w$.])' + re.escape(name) + r'\s*=(?![=>])\s*([^\s;,)}]{1,40})', code)}
+        value = values.pop() if len(values) == 1 else ''
+        if re.fullmatch(r'\d{5,10}', value) and value not in numbers:
+            numbers.append(value)
+    return numbers, unread
 
 
 def find_counters(text, truncated=False):
-    """Счетчики Метрики в коде. status: found, not_determined (тег-менеджер или страница прочитана не полностью),
-    not_found_in_html (в коде главной нет, внешние скрипты не проверялись). ids это все номера в коде; inactive те из них,
-    что встретились только там, где браузер ничего не выполняет: номер обнаружен, установка не подтверждена."""
-    text, live = split_code(text)
-    ids, active = [], set()
-    for source in (live, text):
-        for pattern in _COUNTER_PATTERNS:
-            for match in pattern.finditer(source):
-                if match.group(1) not in ids:
-                    ids.append(match.group(1))
-                if source is live:
-                    active.add(match.group(1))
-    notes = []
-    for source in (live, text):
-        for match in _TILDA_ID.finditer(source):
-            if match.group(1) not in ids:
-                ids.append(match.group(1))
-            if source is live:
-                active.add(match.group(1))
-            note = 'Номер ' + match.group(1) + ' из mainMetrikaId (Тильда): шаблон не сверен на живом сайте'
+    """Счетчики Метрики в коде. status: found, not_determined (номер не прочитан, тег-менеджер или страница прочитана не
+    полностью), not_found_in_html (в коде главной нет, внешние скрипты не проверялись). ids это все номера в коде;
+    inactive те из них, что встретились только в спящем коде: номер обнаружен, установка не подтверждена. unsure: на сайте
+    может стоять еще один счетчик, которого не видно, и второй код сами не ставим: number (Метрика включается, номер не
+    прочитан), manager (тег-менеджер), truncated (страница прочитана не вся)."""
+    active, latent = read_code(text)
+    active, idle = _split_idle(active, latent)
+    every = _unquoted('\n'.join((latent, idle, active)))
+    ids, running, notes = [], set(), []
+    unread = False
+    for source in (active, every):
+        numbers = [m.group(1) for pattern in _COUNTER_PATTERNS for m in pattern.finditer(source)]
+        named, hidden = _activations(source)
+        unread = unread or hidden
+        tilda = [m.group(1) for m in _TILDA_ID.finditer(source)]
+        if source is every:
+            numbers += _LOOSE.findall(every) + _YM_USE.findall(every)
+        for number in numbers + named + tilda:
+            if number not in ids:
+                ids.append(number)
+            if source is active:
+                running.add(number)
+        for number in tilda:
+            note = 'Номер ' + number + ' из mainMetrikaId (Тильда): шаблон не сверен на живом сайте'
             if note not in notes:
                 notes.append(note)
-    low = text.lower()
+    low = every.lower()
     managers = sorted({label for needle, label in _TAG_MANAGERS if needle in low})
+    if not running and _LOADER.search(active) or not ids and _LOADER.search(every):
+        unread = True  # Метрика загружается, а номер в другом файле
+    unsure = 'number' if unread else 'manager' if managers else 'truncated' if truncated else None
     if ids:
         result = {'status': 'found', 'ids': ids}
-    elif managers:
-        result = {'status': 'not_determined', 'ids': [],
-                  'reason': 'Счетчик может быть внутри тег-менеджера: ' + ', '.join(managers)}
-    elif truncated:
-        result = {'status': 'not_determined', 'ids': [], 'reason': 'Страница прочитана не полностью'}
+    elif unsure:
+        result = {'status': 'not_determined', 'ids': [], 'reason': {
+            'number': 'Код Метрики на странице есть, но номер счетчика прочитать не удалось',
+            'manager': 'Счетчик может быть внутри тег-менеджера: ' + ', '.join(managers),
+            'truncated': 'Страница прочитана не полностью'}[unsure]}
     else:
         result = {'status': 'not_found_in_html', 'ids': [],
                   'reason': 'В коде главной не найден; загрузка из внешних скриптов не проверялась'}
-    inactive = [i for i in ids if i not in active]
+    if unsure:
+        result['unsure'] = unsure
+    inactive = [i for i in ids if i not in running]
     if inactive:
         result['inactive'] = inactive
     if managers:
@@ -852,8 +1069,8 @@ def find_counters(text, truncated=False):
 
 # GA4 (Issue #338): идентификатор потока G-... в коде gtag. Старые UA- не ищем: Universal Analytics закрыт.
 _GA4_PATTERNS = (
-    re.compile(r'(?i:googletagmanager\.com/gtag/js\?id(?:=|&#61;|&#x3d;))(G-[A-Z0-9]{4,20})\b'),
-    re.compile(r'\bgtag\s*\(\s*["\']config["\']\s*,\s*["\'](G-[A-Z0-9]{4,20})["\']'),
+    re.compile(r'(?i:googletagmanager\.com/gtag/js\?id=)(G-[A-Z0-9]{4,20})\b'),
+    re.compile(r'\bgtag\s*\(\s*' + _Q + 'config' + _Q + r'\s*,\s*' + _Q + '(G-[A-Z0-9]{4,20})' + _Q),
 )
 # общий тег Google (GT-...), тег Рекламы (AW-...) или любой gtag.js без G-: поток GA4 может быть настроен внутри
 _GOOGLE_TAG = re.compile(r'(?i:googletagmanager\.com/gtag/js)|\bgtag\s*\(\s*["\']config["\']\s*,\s*["\'](?:GT|AW|DC)-')
@@ -861,20 +1078,25 @@ MAX_GA4 = 5
 
 
 def find_ga4(text, truncated=False):
-    """Потоки GA4 в коде главной. status как у find_counters: found, not_determined (тег-менеджер или страница
+    """Потоки GA4 в коде главной. status и inactive как у find_counters: found, not_determined (тег-менеджер или страница
     прочитана не полностью), not_found_in_html (в коде главной нет, внешние скрипты не проверялись)."""
-    text = without_comments(text)
-    ids = []
-    for pattern in _GA4_PATTERNS:
-        for match in pattern.finditer(text):
-            if match.group(1) not in ids and len(ids) < MAX_GA4:
-                ids.append(match.group(1))
+    active, latent = read_code(text)
+    every = _unquoted(latent + '\n' + active)
+    ids, running = [], set()
+    for source in (active, every):
+        for pattern in _GA4_PATTERNS:
+            for match in pattern.finditer(source):
+                if match.group(1) not in ids and len(ids) < MAX_GA4:
+                    ids.append(match.group(1))
+                if source is active:
+                    running.add(match.group(1))
     if ids:
-        return {'status': 'found', 'ids': ids}
-    low = text.lower()
+        inactive = [i for i in ids if i not in running]
+        return {'status': 'found', 'ids': ids, **({'inactive': inactive} if inactive else {})}
+    low = every.lower()
     if any(needle in low for needle, label in _TAG_MANAGERS if label == 'Google Tag Manager'):
         return {'status': 'not_determined', 'ids': [], 'reason': 'Поток может быть внутри Google Tag Manager'}
-    if _GOOGLE_TAG.search(text):
+    if _GOOGLE_TAG.search(every):
         return {'status': 'not_determined', 'ids': [], 'reason': 'Поток может быть настроен внутри тега Google'}
     if truncated:
         return {'status': 'not_determined', 'ids': [], 'reason': 'Страница прочитана не полностью'}

@@ -1,3 +1,4 @@
+import base64
 import datetime as dt
 import socket
 import ssl
@@ -357,6 +358,156 @@ class CommentedCodeTests(ProbeCase):
                       ' type="8f3a1c2b9d4e5f60-text/javascript"'):
             found = sp.find_counters('<script%s>ym(12345678,"init",{})</script>' % attrs)
             self.assertEqual((found['ids'], found.get('inactive')), (['12345678'], None), attrs)
+
+    def check(self, code, ids, inactive=None, unsure=None, **kw):
+        found = sp.find_counters(code, **kw)
+        self.assertEqual((found['ids'], found.get('inactive'), found.get('unsure')), (ids, inactive, unsure), code)
+        return found
+
+    def test_examples_in_text_and_links_say_nothing_about_the_site(self):
+        call = 'ym(12345678,"init",{})'
+        for code in ('<pre><code>%s</code></pre>' % call, '<p>new Ya.Metrika({id:12345678})</p>',
+                     '<title>%s</title>' % call, '<xmp><script>%s</script></xmp>' % call,
+                     '<style>/* mc.yandex.ru/watch/12345678 */</style>',
+                     '<a href="https://mc.yandex.ru/watch/12345678">x</a>', "<p title='%s'>x</p>" % call,
+                     '<meta name="description" content="yaCounter12345678">',
+                     '<p>googletagmanager.com/gtm.js и mc.yandex.ru/metrika/tag.js</p>'):
+            self.assertEqual(self.check(code, [])['status'], 'not_found_in_html', code)
+            self.check(code + _LIVE, ['12345678'])
+        self.assertEqual(sp.find_ga4('<pre>gtag("config","G-ABCD1234")</pre>')['status'], 'not_found_in_html')
+
+    def test_text_example_does_not_hide_a_switched_off_script(self):
+        self.check('<script type="text/plain">ym(12345678,"init")</script><pre>ym(12345678,"init")</pre>',
+                   ['12345678'], ['12345678'])
+
+    def test_sleeping_code_is_noticed_but_not_confirmed(self):
+        call = 'ym(12345678,"init")'
+        for code in ('<textarea><script>%s</script></textarea>', '<script src="/a.js">%s</script>',
+                     '<script language="vbscript">%s</script>', '<script type=" ">%s</script>',
+                     '<script type=" module ">%s</script>', "<div data-code='%s'></div>", "<body onload='%s'>",
+                     "<iframe srcdoc='<script>%s</script>'></iframe>", '<script>// %s\n</script>',
+                     '<script>/* %s */</script>', '<script type="application/json">%s</script>'):
+            self.check(code % call, ['12345678'], ['12345678'])
+        self.check('<script>self.x.push([1,"ym(12345678,\\"init\\",{})"])</script>', ['12345678'], ['12345678'])
+        self.check('<img data-src="https:&#47;&#47;mc.yandex.ru/watch/12345678">', ['12345678'], ['12345678'])
+
+    def test_running_code_in_every_form_is_confirmed(self):
+        for call in ('ym(12345678,"init")', "window.ym('12345678', 'init')", 'window["ym"](12345678,"init")',
+                     'ym?.(12345678,`init`)', 'new Ya.Metrika({id:12345678})', 'new Ya.Metrika({"id":12345678,a:true})',
+                     "new Ya.Metrika2({'id':12345678})", 'new Ya.Metrika({params:{a:1},id:12345678})',
+                     'new Ya["Metrika2"]({params:{id:7,b:"}"},\n id : "12345678"})',
+                     'var u="https://a/b", r=/["\'`\\/]/g; ym(12345678,"init") // счетчик',
+                     '`// ${a}`; ym(12345678,"init")', "var s='/*'; ym(12345678,\"init\"); s='*/'"):
+            for page in ('<script>%s</script>', '<script type="module" nomodule>%s</script>',
+                         '<div><template shadowrootmode="open"><script>%s</script></template></div>',
+                         '<svg><template><title><script>%s</script></title></template></svg>',
+                         '<noscript><template></noscript><script>%s</script>'):
+                self.check(page.replace('%s', call), ['12345678'])
+        self.check('<img src="//mc.yandex.ru/watch/12345678">', ['12345678'])
+        self.check('<script src="https://mc.yandex.ru/metrika/tag.js?id=12345678"></script>', ['12345678'])
+
+    def test_number_in_a_variable(self):
+        self.check('<script>const counterId=12345678; ym(counterId,"init",{})</script>', ['12345678'], None, 'number')
+        self.check('<script>cfg.ym = "12345678"; new Ya.Metrika2({id: cfg.ym})</script>', ['12345678'], None, 'number')
+        self.check('<script type="text/plain">var n=12345678;ym(n,"init")</script>', ['12345678'], ['12345678'], 'number')
+        for code in ('ym(window.settings.id,"init",{})', 'ym(Number(n),"init")', 'var n=1111111;n=2222222;ym(n,"init")',
+                     'new Ya.Metrika(options)', 'new Ya.Metrika({params:{id:12345678}})', 'new Ya.Metrika({id:n})'):
+            self.assertEqual(self.check('<script>%s</script>' % code, [], None, 'number')['status'], 'not_determined')
+        self.check('<script src="https://mc.yandex.ru/metrika/tag.js"></script><script src="/init.js"></script>',
+                   [], None, 'number')
+        self.check('<script>ym(n,"init")</script>' + _LIVE, ['12345678'], None, 'number')
+        self.check('<script>new Ya.Metrika({params:{a:1,id:12345678}})</script>', [], None, 'number')
+        self.check('<script>%s</script>' % ('new Ya.Metrika({id:12345678});' * (sp.MAX_CONSTRUCTORS + 1)), ['12345678'],
+                   None, 'number')
+        # работающий загрузчик рядом со спящим номером: какой счетчик он включает, не видно
+        self.check('<script src="https://mc.yandex.ru/metrika/tag.js"></script>'
+                   '<script type="text/plain">ym(12345678,"init")</script>', ['12345678'], ['12345678'], 'number')
+
+    def test_call_through_another_name(self):
+        """Отчет #1206: init выполняется, хотя ym( рядом с номером нет."""
+        for call in ('window.ym.call(window,12345678,"init",{})', 'ym.apply(window,[12345678,"init",{}])',
+                     'window["ym"].apply(null, ["12345678", "init"])', 'ym?.call(null,12345678,`init`)'):
+            self.check('<script>%s</script>' % call, ['12345678'])
+        # короткое имя: Метрика ли это, не доказано, но номер на сайте есть
+        for call in ('const track=window.ym;track(12345678,"init",{})', 'q.push([12345678,"init",{}])'):
+            self.check('<script>%s</script>' % call, ['12345678'], ['12345678'])
+        self.check('<script>ym.call(window,cfg.id,"init",{})</script>', [], None, 'number')
+
+    def test_call_inside_a_string_or_an_unused_function_is_not_running(self):
+        call = 'ym(12345678, "init", {})'
+        for code in ("const example = 'ym(12345678, \"init\", {})'", "dataLayer.push({sample: `%s`})" % call,
+                     'function afterConsent(){ if (a) { %s } }' % call, 'const later = () => { %s };' % call,
+                     'var later = async function(x){ %s }' % call, 'function later(){ var f = function(){ %s } }' % call,
+                     'function later(){ %s; var f = function(){ g() } }' % call):
+            self.check('<script>%s</script>' % code, ['12345678'], ['12345678'])
+        for code in ('function start(){ %s } start()' % call, 'const go = () => { %s }; addEventListener("load", go)' % call,
+                     'window.onload = function(){ %s }' % call, 'onload = function(){ %s }' % call,
+                     'var a = function(){ %s }()' % call, '(function boot(){ %s })()' % call,
+                     'document.addEventListener("DOMContentLoaded", function(){ %s })' % call,
+                     'var s = "}"; function f(){ return "{" } %s' % call, 'init("a(b"); %s' % call):
+            self.check('<script>%s</script>' % code, ['12345678'])
+        for code in ('addEventListener("load",function boot(){ %s })', 'setTimeout( async function boot(){ %s }, 9)',
+                     '$(function boot(){ %s })', '(function boot(){ %s }).call(this)', 'export default function boot(){ %s }',
+                     'window.a=b=function(){ %s };a()', 'on("x",\n  function boot(){ %s })'):
+            self.check('<script>%s</script>' % code % call, ['12345678'])
+        for code in ('a = 1\nfunction later(){ %s }', 'function other(){} function later(){ %s }', 'a();async function later(){ %s }', 'let later = x => { %s }'):
+            self.check('<script>%s</script>' % code % call, ['12345678'], ['12345678'])
+        self.check('<body onload="start()"><script>function start(){ %s }</script>' % call, ['12345678'])
+
+    def test_counter_started_by_another_file(self):
+        """Приемка 1395: счетчик включает внешний файл, на странице только его следы."""
+        app = '<script src="/app.js"></script>'
+        for rel in ('preload', 'prefetch', 'ModulePreload', 'x preload'):
+            link = '<link rel="%s" as="script" href="https://mc.yandex.ru/metrika/tag.js%s">' + app
+            self.check(link % (rel, '?id=12345678'), ['12345678'], ['12345678'])
+            self.check(link % (rel, ''), [], None, 'number')
+        self.check('<link rel="nopreload" href="https://mc.yandex.ru/metrika/tag.js?id=12345678">', [])
+        self.check('<script src="https://cdn.jsdelivr.net/npm/yandex-metrica-watch/tag.js"></script>', [], None, 'number')
+        for call in ('ym(12345678,"reachGoal","buy")', 'ym(12345678, "hit")'):
+            self.check('<script>%s</script>' % call, ['12345678'], ['12345678'])
+            self.check('<a onclick=\'%s\'>x</a>' % call, ['12345678'], ['12345678'])
+
+    def test_many_functions_next_to_long_sleeping_code_are_read_fast(self):
+        """Приемка 1395: имя каждой функции искали по всему спящему коду, страница 643 КБ занимала сервер на 87 с."""
+        page = '<div data-x="%s"></div><script>init;%s</script>' % ('b ' * 250_000, ''.join('function a%d(){}' % i for i in range(8000)))
+        nested = '<script>init;%s</script>' % ('function a(){' * 60_000)
+        for text in (page, nested):
+            began = time.process_time()
+            self.check(text, [])
+            self.assertLess(time.process_time() - began, 5)
+
+    def test_unclosed_script_does_not_run(self):
+        self.check('<script>ym(12345678,"init",{})', ['12345678'], ['12345678'])
+
+    def test_code_kept_in_a_data_address(self):
+        code = base64.b64encode(b'ym(12345678,"init",{}) // ym(7654321,"init")').decode()
+        page = '<script src="data:text/javascript;base64,%s" defer></script>'
+        self.check(page % code, ['12345678', '7654321'], ['7654321'])
+        self.check(page.replace('defer', 'type="text/plain"') % code, [])
+        self.check('<script src="data:text/javascript,ym(12345678%2C%22init%22)"></script>', ['12345678'])
+        self.check(page % '!!!', [])
+
+    def test_unread_part_is_reported_next_to_a_found_number(self):
+        gtm = '<script src="https://www.googletagmanager.com/gtm.js?id=GTM-A"></script>'
+        self.check(gtm + _LIVE, ['12345678'], None, 'manager')
+        self.check(_LIVE, ['12345678'], None, 'truncated', truncated=True)
+        self.assertEqual(self.check('', [], None, 'truncated', truncated=True)['status'], 'not_determined')
+
+    def test_switched_off_ga4_is_not_confirmed(self):
+        found = sp.find_ga4('<script type="text/plain">gtag("config","G-ABCD1234")</script>')
+        self.assertEqual((found['ids'], found['inactive']), (['G-ABCD1234'], ['G-ABCD1234']))
+
+    def test_hostile_page_is_read_quickly(self):
+        size = 300_000
+        for piece in ('\\', '/*', '(/[', 'ym(', 'ym(a,"init")', 'Ya.Metrika({id:a})', '"\\', '`', 'init function a(', 'init a=(', 'init a=a=>{', 'init {',
+                      'init function a(){}', 'ym.call(', '1234567,'):
+            started = time.monotonic()
+            sp.find_counters('<script>' + piece * (size // len(piece)) + '</script>')
+            self.assertLess(time.monotonic() - started, 5, piece)
+        for piece in ('<svg>', '<svg><desc>', '<template>', '<noscript><!--', '<a x="', '<script>'):
+            started = time.monotonic()
+            sp.find_counters(piece * (size // len(piece)))
+            self.assertLess(time.monotonic() - started, 5, piece)
 
     def test_long_type_is_read_quickly(self):
         page = '<script type="%s">ym(12345678,"init",{})</script>' % ('a' * 500_000)

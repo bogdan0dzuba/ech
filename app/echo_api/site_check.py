@@ -76,7 +76,8 @@ def _view_of(result: dict, url: str) -> dict:
     generator = (result.get("engine") or {}).get("generator")
     counters = result.get("metrika") or {}
     status = counters.get("status")
-    ids = [i for i in (counters.get("ids") or []) if isinstance(i, str) and _DIGITS.match(i)][:MAX_COUNTERS]
+    every = [i for i in (counters.get("ids") or []) if isinstance(i, str) and _DIGITS.match(i)]
+    ids = every[:MAX_COUNTERS]
     if status == "found" and ids:
         counters_view = {"status": "found", "ids": ids}
         inactive = [i for i in (counters.get("inactive") or []) if i in ids]
@@ -86,6 +87,11 @@ def _view_of(result: dict, url: str) -> dict:
         counters_view = {"status": "not_in_html" if status == "not_found_in_html" else "not_determined", "ids": []}
     else:
         counters_view = {"status": "no_data", "ids": []}
+    unsure = counters.get("unsure") if counters.get("unsure") in UNSURE else None
+    if unsure is None and len(every) > len(ids):
+        unsure = "truncated"
+    if counters_view["status"] != "no_data" and unsure:
+        counters_view["unsure"] = unsure  # может стоять счетчик, которого не видно: второй сами не ставим
     return {
         "url": url,
         "checked_at": checked_at,
@@ -115,7 +121,8 @@ def _ga4_view(found) -> dict:
     ids = [i for i in (found.get("ids") or []) if isinstance(i, str) and _GA4_ID.match(i)][:MAX_COUNTERS]
     status = found.get("status")
     if status == "found" and ids:
-        return {"status": "found", "ids": ids}
+        inactive = [i for i in (found.get("inactive") or []) if i in ids]
+        return {"status": "found", "ids": ids, **({"inactive": inactive} if inactive else {})}
     if status in ("not_found_in_html", "not_determined"):
         return {"status": "not_in_html" if status == "not_found_in_html" else "not_determined", "ids": []}
     return {"status": "no_data", "ids": []}
@@ -130,6 +137,7 @@ def _verification_view(found):
             for key in ("google", "yandex")}
 
 
+UNSURE = ("number", "manager", "truncated")
 BLOG_STATUSES = ("found", "subdomain_found", "none", "no_data")
 BLOG_VIA = ("link", "sitemap", "wp_json", "subdomain")
 

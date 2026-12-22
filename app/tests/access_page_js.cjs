@@ -313,6 +313,24 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(tag.elements.done.textContent, /Осталось поставить код/);
   assert.equal(tag.elements.wpoff.hidden, true);
   assert.equal(site.elements.wpoff.hidden, false);
+  // вставка есть, но не включается, или ее не видно: второй код не даем и «Готово» не пишем
+  for (const [check, words] of [['off', /сам он не включается/], ['unseen', /снаружи его не видно/]]) {
+    const page = setup('#secret', {replies: [code('check', {check, counter_id:'77'}), code('done')]});
+    await settle();
+    assert.match(last(page).children[1].textContent, words);
+    assert.match(last(page).children[1].textContent, /№ 77/);
+    assert.match(page.elements.done.textContent, /Осталось проверить счетчик на сайте/);
+    await button(last(page), 'Скопировать задание').onclick();
+    assert.match(page.copied[0], /example\.org[^]*Второй раз код не вставляйте/);
+    assert.equal(await page.tick(), true);  // состояние перечитываем
+  }
+  // проверяем сами: клиенту искать нечего, заданий нет
+  const wait = setup('#secret', {replies: [code('wait'), code('done')]});
+  await settle();
+  assert.match(last(wait).children[1].textContent, /проверяем сами: от вас сейчас ничего не нужно/);
+  assert.equal(last(wait).children.length, 2);
+  assert.match(wait.elements.done.textContent, /^Доступ получен, проверяем сайт/);
+  assert.equal(await wait.tick(), true);
   // запись домена для блога
   const dns = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:{status:'pending', host:'blog.example.org', checked:false,
     records:[{type:'CNAME', name:'blog.example.org', short:'blog', value:'x.b.echo-ai.tech'}]}}}]});

@@ -30,8 +30,8 @@ from echo_api.models import AppUser, AuditLog, Membership, Site
 log = logging.getLogger("echo_api.access")
 router = APIRouter()
 router.add_api_route("/access-link", access_page.page, methods=["GET"])
-router.include_router(access_telegram.router)
-router.include_router(access_site.router)
+router.include_router(access_telegram.subrouter)
+router.include_router(access_site.subrouter)
 
 
 class Target(BaseModel):

@@ -3671,7 +3671,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async getAutoAccept() {
       need();
-      return { enabled: demoAutoAccept, turned_off: false, can_enable: !demoAutoAccept }; // до нажатия владелец согласует статьи сам: видны все действия
+      return { enabled: demoAutoAccept, turned_off: !demoAutoAccept, can_enable: !demoAutoAccept }; // в демо режим выключен владельцем: видны все действия
     },
     async setAutoAccept(on) {
       need();

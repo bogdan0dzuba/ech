@@ -15,7 +15,7 @@ import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text, update
-from test_publisher import make_client, new_article, pub
+from test_publisher import make_client, new_article, pub, variant
 from test_site_repo_publisher import FORMAT, PATH, SITE, setup_client
 
 from echo_api import github_app, page_watch, repo_access, site_blog, support
@@ -996,6 +996,30 @@ def test_our_publication_knows_the_new_file_version(st):
     approve(st, edit)
     st.db.expire_all()
     assert st.db.scalar(select(Publication.repo_blob_sha).where(Publication.id == p.id)) == fresh(st, edit).after_blob
+
+
+def test_other_publications_keep_their_version(st):
+    """Совпали и slug, и версия файла, но это не выход этой статьи на сайт этого клиента."""
+    first, second = new_article(st.db, st.cid, variants=[variant("tg")]), new_article(st.db, st.cid, slug="drugaya")
+    tg = pub(st.db, first, "tg")
+    foreign = pub(st.db, new_article(st.db, make_client(st.db, slug="page-edit-other")))
+    other = pub(st.db, second)
+    st.db.execute(update(Publication).values(status="published", repo_blob_sha=blob_sha(FILE)))
+    st.db.commit()
+    edit = propose(st)
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified"
+    for p in (tg, foreign, other):
+        assert st.db.scalar(select(Publication.repo_blob_sha).where(Publication.id == p.id)) == blob_sha(FILE)
+
+
+def test_result_that_differs_from_the_preview_is_not_written(st):
+    """Правка тех же байтов дала не согласованную версию (правила изменились между выкатами): PR не открываем."""
+    edit = propose(st)
+    st.db.execute(update(PageEdit).values(after_blob="1" * 40))
+    st.db.commit()
+    approve(st, edit)
+    assert (fresh(st, edit).status, edit.error) == ("stale", "changed") and st.gh.writes() == []
 
 
 def test_own_blog_delivery_accepts_the_agreed_version(db, monkeypatch):

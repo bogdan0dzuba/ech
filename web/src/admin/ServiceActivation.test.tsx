@@ -131,9 +131,9 @@ describe("Обслуживание сайта", () => {
     expect(api.setServicePackage).not.toHaveBeenCalled();
   });
 
-  it("прежний клиент: объясняет, кто включает режим", async () => {
+  it("переезд с выключенным режимом: объясняет, кто включает режим", async () => {
     panel({ getServiceActivation: vi.fn().mockResolvedValue({ ...activation, site_id: "s1", sites: [activation.sites[0]], earlier_client: true }) });
-    expect(await screen.findByText(/Клиент подключился раньше и согласует статьи сам/)).toBeTruthy();
+    expect(await screen.findByText(/в прежнем проекте статьи согласовал клиент/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Включить автопубликацию" }) as HTMLButtonElement).disabled).toBe(false);
   });
 

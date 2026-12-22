@@ -777,7 +777,7 @@ class _Pass:
         e = self.edit
         at = seen.merged_at or now()
         if seen.file is not None and seen.file.blob == e.before_blob and now() - at < READ_LAG:
-            return self._to("open", delay=MERGE_DELAYS[0])  # чтение ветки сразу после слияния могло отстать: прочитаем еще раз
+            return self._to("open", delay=MERGE_DELAYS[0])  # чтение ветки могло отстать от слияния: прочитаем еще раз
         if seen.file is None or not _holds(seen.file, e, keys):
             return self._to("diverged", "edited", merged_at=at)
         _lock(self.db, e.site_id)

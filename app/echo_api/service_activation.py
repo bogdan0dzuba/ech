@@ -18,6 +18,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from echo_api import access, service_hold
 from echo_api import service_package as sp
 from echo_api.database import Base
+from echo_api.domain_moves import PREPARE
 from echo_api.models import Article, AuditLog, Client, PlatformAuditLog, Publication, ServicePackage, Site
 from echo_api.work_access import paid_projects, payment_covers_day
 
@@ -68,9 +69,30 @@ def _address_changed(db: Session, client_id) -> bool:
                                                AuditLog.action == ADDRESS_CHANGED).limit(1)) is not None
 
 
-def by_default(client: Client) -> bool:
-    """Новый проект: режим включен, пока его не выключили. Прежний клиент подключался при согласовании каждой статьи."""
-    return client.created_at >= NEW_SINCE
+def by_default(db: Session, client: Client) -> bool:
+    """Новый проект: режим включен, пока его не выключили. Прежний клиент подключался при согласовании каждой статьи,
+    и переезд на другой домен (новая карточка) этого не меняет. Удаление прежнего проекта стирает подробности события,
+    поэтому без явной отметки согласует клиент."""
+    return client.created_at >= NEW_SINCE and db.scalar(select(PlatformAuditLog.id).where(
+        PlatformAuditLog.action == PREPARE, PlatformAuditLog.object_id == str(client.id),
+        PlatformAuditLog.detail["client_approves"].as_string().is_distinct_from("false")).limit(1)) is None
+
+
+def current(db: Session, client_id) -> ServiceActivation | None:
+    """Строка режима, если она в силе. До решения 1277 включение кончалось вместе с пакетом: строка, чей пакет закрыли
+    до NEW_SINCE, осталась включенной, но режим уже не действовал, и сам он не оживает."""
+    activation = db.get(ServiceActivation, client_id, populate_existing=True)
+    if activation is not None and activation.enabled:
+        closed = db.scalar(select(ServicePackage.closed_at).where(ServicePackage.id == activation.package_id))
+        if closed is not None and closed < NEW_SINCE:
+            return None
+    return activation
+
+
+def client_approves(db: Session, client: Client) -> bool:
+    """Каждую статью проекта согласует клиент: он прежний или режим выключили."""
+    activation = current(db, client.id)
+    return not (activation.enabled if activation is not None else by_default(db, client))
 
 
 def site_changed(db: Session, client_id, site: Site) -> bool:
@@ -84,7 +106,7 @@ def _contract(db: Session, client: Client, site: Site, pkg, on: date, *, lock=Fa
     if not _accepted_kind(client, pkg):
         return "paid_package_required"
     if on > sp.last_day(pkg):
-        activation = db.get(ServiceActivation, client.id, populate_existing=True)
+        activation = current(db, client.id)
         if not (activation and activation.enabled and _bound(activation, site)):
             return "package_ended"
     if not client.internal and not payment_covers_day(db, pkg, on, lock=lock):
@@ -134,12 +156,12 @@ def enabled(db: Session, client_id, on: date) -> bool:
     pkg = sp.open_package(db, client_id)
     if client is None or site is None or not _accepted_kind(client, pkg):
         return False
-    activation = db.get(ServiceActivation, client_id, populate_existing=True)
     if site_changed(db, client_id, site):
         return False
+    activation = current(db, client_id)
     if activation is not None:
         return activation.enabled
-    return by_default(client) and pkg.started_on <= on and _contract(db, client, site, pkg, on) is None
+    return by_default(db, client) and pkg.started_on <= on and _contract(db, client, site, pkg, on) is None
 
 
 def client_can_enable(db: Session, client_id, on: date) -> bool:
@@ -149,9 +171,9 @@ def client_can_enable(db: Session, client_id, on: date) -> bool:
     pkg = sp.open_package(db, client_id)
     if client is None or site is None or site_changed(db, client_id, site):
         return False
-    activation = db.get(ServiceActivation, client_id, populate_existing=True)
+    activation = current(db, client_id)
     if activation is None:
-        off = not by_default(client)
+        off = not by_default(db, client)
     else:
         last = db.scalar(select(PlatformAuditLog.detail).where(
             PlatformAuditLog.action == SAVED, PlatformAuditLog.object_id == str(client_id))
@@ -182,13 +204,18 @@ def candidate(column, on: date):
 
 
 def save(db: Session, actor, client_id, site: Site, pkg, on: bool, **detail) -> None:
-    """Записать режим с адресом сайта и журналом платформы. Вызывающий держит content.lock_client."""
+    """Записать режим с адресом сайта и журналом платформы. Вызывающий держит content.lock_client.
+    Клиент новый адрес не подтверждает: после смены адреса в строке остается прежний (не записан: пустой), и включить
+    режим снова сможет только сотрудник."""
     activation = db.get(ServiceActivation, client_id)
+    url = site.url
+    if detail.get("by_client") and site_changed(db, client_id, site):
+        url = activation.site_url if activation is not None else ""
     if activation is None:
         activation = ServiceActivation(client_id=client_id)
         db.add(activation)
     activation.site_id, activation.package_id = site.id, pkg.id
-    activation.site_url, activation.enabled = site.url, on
+    activation.site_url, activation.enabled = url, on
     access.audit(db, actor, SAVED, object_id=client_id, site=str(site.id), package=str(pkg.id),
                  enabled=on, **detail)
 

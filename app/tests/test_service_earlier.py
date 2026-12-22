@@ -1,4 +1,5 @@
 """Автоматическое принятие у прежних клиентов (решение 1277): включает его владелец проекта или сотрудник."""
+import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -135,6 +136,33 @@ def test_client_cannot_turn_on(owner, gw, db, why):
     assert not service_publication.enabled(db, client.id, T0)
 
 
+@pytest.mark.parametrize("earlier", [True, False])
+@pytest.mark.parametrize("had_row", [True, False])
+def test_turning_off_after_address_change_does_not_confirm_it(owner, gw, db, earlier, had_row):
+    """Адрес сменили, затем клиент выключил режим: новый адрес он этим не подтвердил, включает сотрудник (1277-С4)."""
+    web, client = owner
+    if not earlier:
+        age(db, client, SINCE)
+    aid = add_article(db, client)
+    if had_row:
+        put(web, not earlier)  # любая прежняя запись: у нового проекта режим действует и так
+        put(web, earlier)
+    put_site = {"url": "https://drugoy.example", "engine": "unknown"}
+    assert web.put("/api/site", json=put_site, headers=HEADERS).status_code == 200
+    assert put(web, False).json() == {"enabled": False, "turned_off": True, "can_enable": False}
+    assert put(web, True).status_code == 409
+    assert service_publication.automatic_ids(db, client.id, T0) == set()
+    helper = staff_user(gw, db, sections=("service_packages",))
+    mode, _ = urls(client)
+    view = helper.get(mode).json()
+    assert (view["enabled"], view["site_changed"]) == (False, True)
+    body = {"site_id": view["site_id"], "site_url": view["sites"][0]["url"], "package_id": view["package_id"],
+            "enabled": True}
+    view = helper.put(mode, json=body, headers=H).json()  # сотрудник сверил адрес
+    assert (view["enabled"], view["site_changed"]) == (True, False)
+    assert service_publication.automatic_ids(db, client.id, T0) == {aid}
+
+
 def test_staff_sees_earlier_client_and_can_turn_mode_on(owner, gw, db):
     _, client = owner
     helper = staff_user(gw, db, sections=("service_packages",))
@@ -146,3 +174,47 @@ def test_staff_sees_earlier_client_and_can_turn_mode_on(owner, gw, db):
     view = helper.put(mode, json=body, headers=H).json()
     assert (view["enabled"], view["earlier_client"]) == (True, False)
     assert service_publication.enabled(db, client.id, T0)
+
+
+@pytest.mark.parametrize(("closed", "goes"), [(timedelta(seconds=-1), False), (timedelta(0), True)])
+def test_row_of_package_closed_before_the_decision_does_not_revive(owner, gw, db, closed, goes):
+    """Раньше включение кончалось с пакетом, а строка оставалась включенной (1277-Д30)."""
+    web, client = owner
+    aid = add_article(db, client)
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    old = sp.open_package(db, client.id)
+    sa.save(db, None, client.id, site, old, True)
+    old.closed_at, old.closed_reason = SINCE + closed, "replaced"
+    db.commit()
+    make_pkg(db, client, START, apm=30, term=1)
+    pay(db, client)
+    assert sa.allowed(db, client.id, site.id, DAY) is goes
+    assert service_publication.automatic_ids(db, client.id, T0) == ({aid} if goes else set())
+    assert web.get(URL).json() == (ON if goes else EARLIER)
+    view = staff_user(gw, db, sections=("service_packages",)).get(urls(client)[0]).json()
+    assert (view["enabled"], view["earlier_client"]) == (goes, not goes)
+    assert put(web, True).json() == ON and sa.allowed(db, client.id, site.id, DAY)
+
+
+@pytest.mark.parametrize(("row", "goes"), [(None, False), (True, True), (False, False)])
+def test_domain_move_keeps_who_approves(owner, gw, db, monkeypatch, row, goes):
+    """Переезд создает новую карточку, но клиент тот же (1277-Д30 второй приемки)."""
+    web, client = owner
+    if row is not None:
+        put(web, row)
+    admin = staff_user(gw, db, sections=("clients", "finance"))
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")  # после входа: новых людей этот режим не пускает
+    body = {"expected_url": "https://ivan.example", "url": "https://novyi.example", "reason": "relocation",
+            "confirmed": True}
+    r = admin.post("/api/admin/clients/%s/domain-move" % client.id, json=body, headers=H)
+    assert r.status_code == 201, r.text
+    target = db.get(Client, uuid.UUID(r.json()["id"]))
+    target.created_at = SINCE
+    db.add(Site(client_id=target.id, url="https://novyi.example"))
+    make_pkg(db, target, START, apm=30, term=1)
+    pay(db, target)
+    assert sa.enabled(db, target.id, DAY) is goes
+    assert sa.client_can_enable(db, target.id, DAY) is not goes
+    db.execute(text("UPDATE platform_audit_log SET detail = '{}' WHERE action = 'domain_move.prepare'"))
+    db.commit()  # так удаление прежнего проекта стирает подробности
+    assert not sa.enabled(db, target.id, DAY)

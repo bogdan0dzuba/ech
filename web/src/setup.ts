@@ -303,7 +303,7 @@ function accessFromServer(s: SetupStep, pc: Exclude<PublishConnectionLoad, { sta
       if (d.publisher === "hold") return { ...plain, state: "done", waitingUs: true, note: "Подключено, но публикация у нас приостановлена для проверки: от вас ничего не нужно, статьи подождут" };
       if (d.publisher === "off") return { ...plain, state: "done", waitingUs: true, note: "Подключено; автоматическую публикацию на нашей стороне еще не запустили: от вас ничего не нужно" };
       if (d.kind === "repo" && d.merge === "manual") return { ...plain, state: "done", note: "Подключено: статьи приходят запросом на слияние в репозиторий и выходят, когда вы его сливаете" };
-      return { ...plain, state: "done", note: s.state === "done" && !s.manual && !s.waitingUs ? s.note : "Подключено: статьи выходят сами" };
+      return { ...plain, state: "done", note: s.state === "done" && !s.manual && !s.waitingUs ? s.note : "Подключено: статьи публикуем мы" };
     }
     default:
       return keepSkip ? s : { ...plain, state: "todo", note: s.state === "todo" ? s.note : "Нужно ваше действие: откройте «Подключение блога»" };

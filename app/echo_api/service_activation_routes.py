@@ -57,14 +57,14 @@ class ActivationBody(BaseModel):
 def _view(db, cid):
     sites = db.scalars(select(Site).where(Site.client_id == cid).order_by(Site.id)).all()
     pkg = sp.open_package(db, cid)
-    activation = db.get(sa.ServiceActivation, cid, populate_existing=True)
+    activation = sa.current(db, cid)
     site = sites[0] if sites else None
     reason = (sa.eligibility(db, cid, site.id, pkg.id, sp.today()) if site and pkg else
               "site_not_found" if not site else "paid_package_required")
     changed = bool(site) and sa.site_changed(db, cid, site)
     # строки нет: у нового проекта режим включен по умолчанию, reason говорит, чего не хватает; у прежнего клиента
     # и после смены адреса его включает человек
-    earlier = activation is None and not sa.by_default(db.get(Client, cid))
+    earlier = activation is None and not sa.by_default(db, db.get(Client, cid))
     enabled = activation.enabled if activation else not changed and not earlier
     if enabled and changed:
         reason = "site_changed"
@@ -93,7 +93,7 @@ def put_activation(client_id: str, body: ActivationBody, admin: Admin = Depends(
     pkg = sp.open_package(db, client.id, lock=True)
     if site is None or site.url != body.site_url or pkg is None or pkg.id != body.package_id:
         raise HTTPException(409, "assignment_changed")
-    existing = db.get(sa.ServiceActivation, client.id)
+    existing = sa.current(db, client.id)
     if body.enabled and existing and existing.enabled and existing.site_url != site.url:
         raise HTTPException(409, "site_changed")
     if body.enabled:

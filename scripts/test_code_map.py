@@ -98,8 +98,20 @@ class CodeMapTests(unittest.TestCase):
         self.assertIn("::warning::карта кода: a: нет документа docs/A.md", out)
 
     def test_build_returns_error_code_on_bad_pattern(self):
-        repo(self.root, {"a": ("`gone`", "-", "-", "-")})
-        self.assertEqual(self.build(), 1)
+        for server, note in (("`gone`", "шаблон без файлов"), ("finance/", "вне обратных кавычек")):
+            repo(self.root, {"a": (server, "-", "-", "-")})
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(code_map.main([], self.root), 1)
+            self.assertIn(note, err.getvalue())
+
+    def test_unlisted_prints_notes_and_files(self):
+        repo(self.root, {"a": ("`gone`", "-", "-", "-")}, server=("one",))
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code_map.main(["--unlisted"], self.root)
+        self.assertIn("шаблон без файлов", out.getvalue())
+        self.assertIn("Сервер: one", out.getvalue())
 
     def test_too_long_map_is_error(self):
         repo(self.root, {"a": ("-", "-", "-", "-")})

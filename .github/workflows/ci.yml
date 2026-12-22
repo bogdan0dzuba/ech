@@ -348,8 +348,6 @@ jobs:
           # решение из базы (HEAD^1: у PR вершина main, у push в main прежний коммит), пропавшее здесь, ошибка (PR 727)
           git show HEAD^1:docs/DECISIONS.md > "$RUNNER_TEMP/base-decisions.md"
           node scripts/check-docs.mjs --base-decisions "$RUNNER_TEMP/base-decisions.md"
-          # PR только из документов не запускает backend-check: свежесть карты кода проверяется и здесь
-          python3 -I scripts/code_map.py --check
   # Доставка блога клиента на поддомене (Issue #323): scripts/blog-deliver.sh с настоящим генератором и заглушками ssh, curl, DNS.
   # Проверка DNS запускается обычным python3 без зависимостей (так ее запускает workflow blog-deliver.yml).
   blog-delivery:
@@ -409,6 +407,9 @@ jobs:
           else
             python -I scripts/check_public_content.py
           fi
+      # PR только из документов не запускает backend-check, а это задание обязательное и идет всегда
+      - name: Карта кода свежая (scripts/code_map.py)
+        run: python3 -I scripts/code_map.py --check
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}

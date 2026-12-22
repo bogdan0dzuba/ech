@@ -12,6 +12,7 @@ from notify_support import (
     member_update,
     post_update,
     private_msg,
+    tg_now,
     update,
     web_user,
 )
@@ -314,6 +315,13 @@ def test_status_in_team_chat_says_so(admin, db, tg):
 def test_outsider_block_does_not_unlink(admin, db, tg):
     link_chat(admin, tg, chat_id=111)
     post_update(admin, member_update(9, 666, "kicked"))
+    db.expire_all()
+    assert db.get(TeamAlertChat, "team").tg_chat_id == 111
+
+
+def test_stale_block_event_keeps_newer_link(admin, db, tg):
+    link_chat(admin, tg, chat_id=111)
+    post_update(admin, member_update(9, 111, "kicked", date=tg_now() - 3600))  # запоздавшее «бот удален»
     db.expire_all()
     assert db.get(TeamAlertChat, "team").tg_chat_id == 111
 

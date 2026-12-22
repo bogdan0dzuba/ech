@@ -488,6 +488,41 @@ def test_returned_blog_waits_for_page_without_stale_reason(db):
     assert p.status == "awaiting" and p.last_reason == "blog_export" and not p.needs_human and len(alerts) == 1
 
 
+def test_blog_page_404_at_48h_after_seen_mismatch_is_not_live(db):
+    """Страница показывала чужой текст, а на 48-м часу отвечает 404: оповещение «страницы нет», не «не совпали»."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    confirm(db, answer="mismatch")
+    assert pub(db, aid).last_reason == "blog_page_mismatch"
+    alerts = Alerts()
+    publisher(live(), FakeClock(now() + timedelta(hours=49)), alerts, live_check=Page("not_found")).run_once()
+    assert pub(db, aid).last_reason == "blog_not_live_48h"
+    assert len(alerts) == 1 and "страницы на поддомене нет" in alerts[0]
+
+
+@pytest.mark.parametrize("answer,words", [("not_found", "ждем открытия страницы"),
+                                          ("mismatch", "текст начала статьи пока не совпадают")])
+def test_unsent_gone_alert_of_returned_blog_does_not_mention_pr(db, answer, words):
+    """Оповещение «блог выключен» не ушло, а блог вернули до 48 часов: уходит текст про блог, а не «ждет слияния PR»."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    run(db, cid)
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid))
+    blog.enabled = False
+    db.commit()
+    failed = Alerts()
+    failed.refuse = True
+    publisher(live(), FakeClock(now() + timedelta(minutes=16)), failed, live_check=Page(answer)).run_once()
+    assert pub(db, aid).last_reason == "blog_target_gone" and pub(db, aid).alert_pending
+    db.expire_all()
+    db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid)).enabled = True
+    db.commit()
+    alerts = Alerts()
+    publisher(live(), FakeClock(now() + timedelta(hours=7)), alerts, live_check=Page(answer)).run_once()
+    assert len(alerts) == 1 and words in alerts[0] and "PR" not in alerts[0]
+
+
 # ---------- анонс статьи блога в канал ----------
 
 def announce(db, monkeypatch, page_ok):

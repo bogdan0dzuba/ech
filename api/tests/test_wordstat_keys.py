@@ -145,6 +145,14 @@ class KeysTests(unittest.TestCase):
         self.run_keys(body(('client-a', ['два'])))
         self.assertFalse(old.exists())
 
+    def test_forget_deletes_client_answers_only(self):
+        self.run_keys(body(('client-a', ['раз']), ('client-b', ['два'])))
+        c.save('wordstat', 'GetTop', {'own': 1})
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(c.main(['wordstat-forget']), 0)
+        self.assertEqual(out.getvalue(), 'удалено сохраненных ответов: 2\n')
+        self.assertEqual((list(c.saved_responses(c.KEYS_FOLDER)), len(list(c.saved_responses()))), ([], 1))
+
     def test_bad_request_is_refused_without_call(self):
         for bad in ({}, body(), body(('Client', ['раз'])), body(('client-a', [])), body(('client-a', ['раз', 'раз'])),
                     body(('client-a', ['раз']), ('client-a', ['два'])), body(('client-a', ['!раз'])),

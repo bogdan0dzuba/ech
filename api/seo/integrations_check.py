@@ -214,6 +214,15 @@ KEYS_SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
 KEYS_SEED = re.compile(r'(?=.{2,80}\Z)[а-яa-z0-9][а-яa-z0-9.+-]*(?: [а-яa-z0-9][а-яa-z0-9.+-]*)*')  # как SEED_RE в scripts/wordstat_keys.py
 
 
+def forget_keys():
+    """Удалить сохраненные ответы по фразам клиентов сразу, не дожидаясь 45 дней: заявка на удаление данных. Имени клиента в
+    ответах нет, поэтому удаляются все; следующий замер того же месяца заплатит за свои фразы заново."""
+    paths = list(state_dir(KEYS_FOLDER).glob('*.json'))
+    for path in paths:
+        path.unlink()
+    print(f'удалено сохраненных ответов: {len(paths)}')
+
+
 def keys_request(raw):
     """Запрос с раннера (scripts/wordstat_keys.py request): проверяется заново, каждая фраза это деньги."""
     try:
@@ -588,6 +597,7 @@ def main(argv=None):
         'wordstat-pilot': pilot,
         'wordstat-batch2': batch2,
         'wordstat-keys': client_keys,
+        'wordstat-forget': forget_keys,
         'psi': psi,
         'yandex-app': yandex_app,
         'yandex-live': yandex_live,

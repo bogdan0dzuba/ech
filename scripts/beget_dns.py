@@ -38,6 +38,7 @@ AUTH_NS = ["ns1.beget.com", "ns2.beget.com"]
 PUBLIC_NS = ["1.1.1.1", "8.8.8.8"]
 # родители, под которыми допустимы `*.<родитель>` и (только check) `<проба>.<родитель>`; b.echo-ai.tech: цель CNAME блога клиента
 WILDCARD_PARENTS = {p.strip() for p in os.environ.get("ALLOWED_WILDCARD_PARENTS", "b").split(",") if p.strip()}
+BEGET_HOSTS = (".beget.com", ".beget.ru")
 
 
 class DnsError(Exception):
@@ -166,10 +167,18 @@ def validate(zone, names, ip, allowed, action="plan"):
     return [f"{n}.{zone}" for n in names]
 
 
+def _value(item):
+    for key in ("value", "txtdata", "exchange", "cname", "address", "nsdname", "data"):
+        if isinstance(item, dict) and item.get(key):
+            return str(item[key])
+    return json.dumps(item, ensure_ascii=False, sort_keys=True)
+
+
 def norm_records(result):
-    """-> {'A': ['ip', ...], 'other': ['CNAME', ...]} по ответу getData."""
+    """-> {'A': ['ip', ...], 'other': ['CNAME', ...], 'values': {'MX': [...]}} по ответу getData. values: прежние
+    значения записей не типа A (все это публичные записи DNS), чтобы их можно было вернуть руками."""
     recs = (result or {}).get("records") or {}
-    a, other = [], []
+    a, other, values = [], [], {}
     for typ, items in recs.items():
         if not items:
             continue
@@ -177,7 +186,8 @@ def norm_records(result):
             a += [str(i.get("value") or i.get("address")) for i in items]
         else:
             other.append(typ)
-    return {"A": sorted(a), "other": sorted(other)}
+            values[typ] = sorted(_value(i) for i in items)
+    return {"A": sorted(a), "other": sorted(other), "values": values}
 
 
 def get_state(fqdn):
@@ -259,7 +269,8 @@ def plan_one(zone, name, ip):
         pf = f"{parent_of(name)}.{zone}"
         pst = get_state(pf)
         plan["parent"] = f"{pf}: " + ("нет, apply создаст узел" if pst is None else
-                                      f"есть, {describe_state(pst)}" + ("; apply остановится (конфликт родителя)" if parent_conflict(pst) else ""))
+                                      f"есть, {describe_state(pst)}" + (f" ({describe_values(pst)})" if pst["other"] else "")
+                                      + ("; apply остановится (конфликт родителя)" if parent_conflict(pst) else ""))
     return plan
 
 
@@ -287,9 +298,27 @@ def describe_state(st):
     return cur
 
 
+def beget_default(typ, value):
+    """Значение, которое Beget сам кладет на новый узел: MX на свои почтовые серверы и SPF со ссылкой на них."""
+    v = value.strip().strip('"').lower()
+    if typ == "MX":
+        return v.rstrip(".").endswith(BEGET_HOSTS)
+    if typ == "TXT":
+        return re.fullmatch(r"v=spf1 (redirect=|include:)([a-z0-9-]+\.)*beget\.(com|ru)( [~-]all)?", v) is not None
+    return False
+
+
 def parent_conflict(st):
-    """Узел-родитель, который `*.b` не должна задеть: чужие записи кроме A или имя вне списка поддоменов Beget."""
-    return bool(st["other"]) or bool(st.get("outside"))
+    """Узел-родитель, который `*.b` не должна задеть: имя вне списка поддоменов Beget или записи кроме A и тех MX и
+    TXT, что Beget сам добавляет при создании узла (запуск dns.yml 51061149996). Любая иная запись останавливает."""
+    if st.get("outside"):
+        return True
+    values = st.get("values", {})
+    return any(not values.get(t) or not all(beget_default(t, v) for v in values[t]) for t in st["other"])
+
+
+def describe_values(st):
+    return "; ".join(f"{t}={v}" for t, v in sorted(st.get("values", {}).items()))
 
 
 def describe(p):
@@ -317,8 +346,11 @@ def apply_one(zone, name, ip, p):
             before = get_state(parent) or {"A": [], "other": []}
             print(f"{parent}: узел создан (записи по умолчанию Beget: {describe_state(before)})")
         if parent_conflict(before):
-            raise DnsError(f"{parent}: у родителя {describe_state(before)}; запись {fqdn} могла бы их заменить. "
+            raise DnsError(f"{parent}: у родителя {describe_state(before)} ({describe_values(before)}); запись {fqdn} "
+                           "могла бы их заменить. "
                            "Ничего не изменено, нужно решение человека")
+        if before["other"]:  # прежние значения в журнале до записи: по ним узел восстанавливают вручную
+            print(f"{parent}: записи до изменения: A={before['A']}; {describe_values(before)}")
     elif p["action"] == "create":
         create_subdomain(zone, name)
         st = get_state(fqdn) or {"A": [], "other": []}
@@ -335,8 +367,9 @@ def apply_one(zone, name, ip, p):
         st, readerr = None, scrub(str(e))
     if wild:
         after = get_state(f"{parent_of(name)}.{zone}")
-        if after is None or (after["A"], after["other"]) != (before["A"], before["other"]):
-            raise DnsError(f"{parent_of(name)}.{zone}: после записи {fqdn} родитель изменился: было {describe_state(before)}, "
+        same = lambda st: (st["A"], st["other"], st.get("values", {}))  # noqa: E731 - MX и TXT сверяются по значениям
+        if after is None or same(after) != same(before):
+            raise DnsError(f"{parent_of(name)}.{zone}: после записи {fqdn} родитель изменился: было {describe_state(before)} ({describe_values(before)}), "
                            f"стало {'нет записей' if after is None else describe_state(after)}. Нужно восстановить вручную")
     if not st or st["A"] != [ip]:
         if wild:  # Beget мог принять запись, но не отдать ее по имени с `*`: решает check по DNS, а не чтение API

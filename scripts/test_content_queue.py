@@ -55,8 +55,12 @@ class Base(unittest.TestCase):
             self.put(f"content/{slug}/site-pages.tsv", "https://kuhni.example/\tГлавная\tКухни\n")
         return hashlib.sha256(brief.encode("utf-8")).hexdigest()
 
-    def topics(self, slug, sha, name="2026-12-18"):
-        self.put(f"content/{slug}/topics/{name}.json", json.dumps({"source": "model", "brief_sha": sha, "topics": []}))
+    def topics(self, slug, sha, name="2026-12-18", queries=()):
+        body = {"source": "model", "brief_sha": sha, "topics": [{"query": q} for q in queries]}
+        self.put(f"content/{slug}/topics/{name}.json", json.dumps(body))
+
+    def days_ago(self, days):
+        return time.strftime("%Y-%m-%d", time.gmtime(self.now - days * 86400))
 
     def plan(self, slug, rows, marked=True):
         head = "# slug\tquery\n" + (cq.MARK_PREFIX + "abc\n" if marked else "")
@@ -101,7 +105,7 @@ class Base(unittest.TestCase):
 class Queue(Base):
     def test_empty_repo(self):
         self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": [],
-                                            "needs_specialist": [], "plan_error": []})
+                                            "needs_specialist": [], "plan_error": [], "tips": {}})
 
     def test_no_input_until_both_files(self):
         self.client(pages=False)
@@ -238,6 +242,54 @@ class Queue(Base):
         self.assertEqual(self.one(res)["rejected"], {"gen": 1})
         self.assertIn("expired: " + old, cq.text(res))
 
+    def test_moved_branch_is_only_deleted_and_not_moved_again(self):
+        self.client()
+        self.commit()
+        b = "topics/kuhni/2026-12-18"
+        self.work_branch(b, {"content/kuhni/topics/2026-12-18.json": "{}"}, age_h=7)
+        self.assertEqual(self.run_queue()["next"]["code"], "abandoned")
+        self.git("update-ref", f"refs/remotes/origin/rejected/topics/kuhni/{self.stamp(1)}-2026-12-18",
+                 f"refs/remotes/origin/{b}")
+        for prs in ((), (b,)):
+            nxt = self.run_queue(prs)["next"]
+            self.assertEqual((nxt["action"], nxt["code"], nxt["branch"]), ("cleanup", "moved", b))
+
+    def test_same_commit_rejected_for_other_client_or_kind_is_not_moved(self):
+        for slug in ("kuhni", "shkafy"):
+            self.client(slug)
+        self.commit()
+        b = "topics/kuhni/2026-12-18"
+        self.branch(b, age_h=7)
+        for other in ("topics/shkafy", "gen/kuhni"):
+            self.git("update-ref", f"refs/remotes/origin/rejected/{other}/{self.stamp(1)}-2026-12-18",
+                     f"refs/remotes/origin/{b}")
+        self.assertEqual(self.run_queue()["next"]["code"], "abandoned")
+
+    def test_branch_that_cannot_be_deleted_does_not_hold_other_clients(self):
+        for slug in ("kuhni", "shkafy"):
+            self.client(slug)
+        self.commit()
+        b = "topics/kuhni/2026-12-18"
+        self.branch(b, age_h=7)
+        self.assertEqual(self.run_queue()["next"]["branch"], b)
+        res = cq.build(self.repo, [], now=self.now, skip=(b,))
+        self.assertEqual((res["next"]["slug"], res["next"]["action"]), ("shkafy", "topics"))
+        self.assertEqual((self.one(res)["action"], self.one(res)["reason"]), (None, "delete_failed"))
+
+    def test_tips_name_the_commit_the_decision_was_made_on(self):
+        self.client()
+        self.commit()
+        old, claim = f"rejected/topics/kuhni/{self.stamp(8 * 24)}-2026-12-18", "gen/kuhni/2026-12-18-1"
+        self.branch(old)
+        self.branch(claim, age_h=7)
+        self.branch("gen/drugoy/2026-12-18-1")
+        sha = lambda b: subprocess.run(["git", "-C", str(self.repo), "rev-parse", f"refs/remotes/origin/{b}"], check=True,
+                                       capture_output=True, text=True).stdout.strip()
+        res = self.run_queue()
+        self.assertEqual((res["next"]["action"], res["expired"]), ("cleanup", [old]))
+        self.assertEqual(res["tips"], {old: sha(old), claim: sha(claim)})
+        self.assertIn(f"tip: {claim} {sha(claim)}", cq.text(res))
+
     def test_topics_branch_without_pr_is_claim_in_progress(self):
         self.client()
         self.commit()
@@ -274,7 +326,7 @@ class Queue(Base):
         self.assertEqual(self.one(self.run_queue())["pending"], 1)
 
     def test_plan_done(self):
-        self.client()
+        self.topics("kuhni", self.client(), "2023-01-01", ["кухня на заказ размеры", "фасады для кухни"])
         self.plan("kuhni", [ROW])
         self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
         self.commit()
@@ -282,6 +334,71 @@ class Queue(Base):
         self.assertEqual((i["action"], i["reason"]), (None, "plan_done"))
         self.assertEqual(i["needs_specialist"], 0)
         self.assertEqual(self.run_queue()["needs_specialist"], [])
+
+    def written_plan(self, *sets, brief=BRIEF):
+        """Клиент с планом из одной темы, по которой статья уже есть; sets: (дней назад, запросы набора)."""
+        self.client(brief=brief)
+        self.plan("kuhni", [ROW])
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md",
+                 ARTICLE.replace("slug:", "primary_query: монтаж кухни\nslug:", 1))
+        self.commit()
+        sha = hashlib.sha256(brief.encode("utf-8")).hexdigest()
+        self.t += 100  # self.now считается от последнего коммита
+        for days, queries in sets:
+            self.topics("kuhni", sha, self.days_ago(days), queries)
+        self.t -= 100
+        if sets:
+            self.commit()
+        return self.one(self.run_queue())
+
+    def test_written_plan_without_topic_set_asks_for_next_set(self):
+        i = self.written_plan()
+        self.assertEqual((i["action"], i["reason"], i["plan"]), ("topics", None, "ok"))
+
+    def test_used_up_old_set_asks_for_next_set(self):
+        """Темы набора в плане (в другой словоформе) и темы статей свободными не считаются."""
+        i = self.written_plan((28, ["размеры кухни на заказ", "монтаж кухни"]))
+        self.assertEqual(i["action"], "topics")
+
+    def test_next_set_not_more_often_than_limit(self):
+        i = self.written_plan((27, ["кухня на заказ размеры"]))
+        self.assertEqual((i["action"], i["reason"]), (None, "plan_done"))
+
+    def test_free_topics_in_latest_set_are_enough(self):
+        i = self.written_plan((60, ["кухня на заказ размеры"]), (40, ["фасады для кухни"]))
+        self.assertEqual((i["action"], i["reason"]), (None, "plan_done"))
+        self.assertEqual(self.one(self.run_queue())["topic_set"], True)
+
+    def test_free_topics_of_older_set_do_not_count(self):
+        i = self.written_plan((60, ["фасады для кухни"]), (40, ["кухня на заказ размеры"]))
+        self.assertEqual(i["action"], "topics")
+
+    def test_unusable_free_topics_do_not_block_next_set_forever(self):
+        """Свободная тема есть, но сервер ее не берет: план давно не меняется, набору 28 дней или больше."""
+        self.written_plan((28, ["кухня на заказ размеры", "фасады для кухни"]))
+        self.assertEqual(self.one(self.run_queue())["reason"], "plan_done")
+        for days, action in ((17.9, None), (18.1, "topics")):  # план записан за 10 дней до self.now
+            res = cq.build(self.repo, [], now=int(self.now + days * 86400))
+            self.assertEqual(self.one(res)["action"], action, days)
+
+    def test_foreign_broken_and_future_sets_do_not_count(self):
+        i = self.written_plan((40, ["кухня на заказ размеры"]))
+        self.assertEqual(i["action"], "topics")
+        self.topics("kuhni", "0" * 64, self.days_ago(5), ["фасады для кухни"])  # другой бриф
+        self.put(f"content/kuhni/topics/{self.days_ago(4)}.json", "{")
+        self.put(f"content/kuhni/topics/{self.days_ago(3)}.json", "[]")
+        sha = hashlib.sha256(BRIEF.encode("utf-8")).hexdigest()
+        self.topics("kuhni", sha, self.days_ago(-300), ["фасады для кухни"])  # опечатка в годе
+        self.topics("kuhni", sha, "nabor", ["фасады для кухни"])
+        self.assertEqual(self.one(self.run_queue())["action"], "topics")
+
+    def test_next_set_respects_human_transfer_and_reject_limit(self):
+        self.written_plan()
+        self.branch("plan/kuhni/2026-12-18")
+        self.assertEqual(self.one(self.run_queue(["plan/kuhni/2026-12-18"]))["reason"], "plan_pr_open")
+        for n in range(3):
+            self.branch(f"rejected/topics/kuhni/{self.stamp(5 + n)}-2026-12-18")
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
 
     def test_ymyl_topic_without_specialist_is_not_pending(self):
         self.client()
@@ -296,7 +413,7 @@ class Queue(Base):
         self.assertIsNone(res["next"])
 
     def test_written_ymyl_topic_does_not_need_specialist(self):
-        self.client()
+        self.topics("kuhni", self.client(), "2023-01-01", ["фасады для кухни"])
         self.plan("kuhni", [ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
         self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
         self.commit()

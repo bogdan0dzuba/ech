@@ -18,8 +18,10 @@
 захват. Такая ветка снимается кодом `merged` без записи в rejected/, от настройки автоудаления веток это не зависит.
 
 Действия (`action`, по порядку важности): `cleanup` (поле `code`: `merged` слитая ветка, только удалить; `abandoned`
-ветка без PR старше ABANDON_H часов и `duplicate` лишний захват: перенести в rejected/, закрыть PR, удалить), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
-(PR набора тем ждет сверки и слияния), `topics` (вход есть, набора по sha256 текущего брифа нет), `articles`
+ветка без PR старше ABANDON_H часов и `duplicate` лишний захват: перенести в rejected/, закрыть PR, удалить;
+`moved` перенос уже сделан: только закрыть PR и удалить), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
+(PR набора тем ждет сверки и слияния), `topics` (вход есть, набора по sha256 текущего брифа нет, либо план написан, а
+сервер не соберет следующий из старого набора: `need_next_set`), `articles`
 (согласованный план не старше брифа, есть темы без статьи). Внутри одного вида первым идет клиент, у которого дольше
 всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных.
 
@@ -27,9 +29,9 @@
 PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос входа человеком), `stuck` (PR без итога старше STUCK_H или
 попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS: нужен человек, клиент пропускается), `plan_stale` (бриф
 менялся позже плана и текст его другой), `plan_error` (план или его история не читается: нужен человек),
-`waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
-брифе), `plan_done` (все статьи уже есть). Клиенты с `stuck`, `needs_specialist` и `plan_error` названы отдельными
-списками; два последних считаются и при открытой ветке клиента.
+`delete_failed` (ветку не удалось удалить, `--skip`: клиент ждет, остальные работают), `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
+брифе), `plan_done` (все статьи уже есть, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist` и `plan_error` названы отдельными
+списками; два последних считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
 
 Вывод только служебный: slug, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
 показывать в Issue и чате (имя папки клиента это slug). Сеть, база и модели не вызываются. Зависимость:
@@ -39,6 +41,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import datetime as dt
 import hashlib
 import json
 import re
@@ -47,6 +50,7 @@ import sys
 import time
 from pathlib import Path
 
+import check_topic_set as cts
 import generate_articles as ga
 
 MARK_PREFIX = "# plan_sha="  # как app/echo_api/content_input.MARK_PREFIX (тест сверяет)
@@ -58,6 +62,7 @@ REJECTED_RE = re.compile(rf"^rejected/(gen|topics)/({SLUG})/(?:({STAMP})-)?({NAM
 ABANDON_H = 6  # ветка автора без PR дольше: автор прервался, захват снимается (3 статьи на Opus укладываются)
 STUCK_H = 24  # PR без итога дольше: проверка не удается, нужен человек
 REJECT_DAYS, MAX_REJECTS = 7, 3  # столько отклоненных попыток вида за неделю: клиент ждет человека
+NEXT_SET_DAYS = 28  # новый набор по тому же брифу не чаще: сервер успевает собрать план из предыдущего
 ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "topics": 3, "articles": 4}
 
 
@@ -75,15 +80,17 @@ def _file(cdir: Path, name: str) -> Path | None:
 
 
 def branches(repo: Path) -> list:
-    """[(ветка без origin/, время вершины)] всех веток origin. Ошибка Git останавливает очередь."""
-    out = _git(repo, "for-each-ref", "--format=%(refname:strip=3) %(committerdate:unix)", "refs/remotes/origin/")
+    """[(ветка без origin/, время вершины, SHA вершины)] всех веток origin. Ошибка Git останавливает очередь."""
+    out = _git(repo, "for-each-ref", "--format=%(objectname) %(refname:strip=3) %(committerdate:unix)",
+               "refs/remotes/origin/")
     if out is None:
         raise RuntimeError("Не удалось прочитать ветки origin")
     res = []
     for line in out.splitlines():
-        name, _, ts = line.rpartition(" ")
+        sha, _, rest = line.partition(" ")
+        name, _, ts = rest.rpartition(" ")
         if name and ts.isdigit():
-            res.append((name, int(ts)))
+            res.append((name, int(ts), sha))
     return res
 
 
@@ -152,6 +159,46 @@ def topic_set_shas(cdir: Path) -> set:
     return out
 
 
+def last_set(cdir: Path, brief_sha: str, today: dt.date | None = None) -> tuple[list, dt.date | None]:
+    """(запросы, дата) набора с самой поздней датой по нынешнему брифу: его же берет доставка. Нет набора: ([], None).
+    Набор с датой позже today (опечатка в имени) сервер не примет, здесь он тоже не в счет."""
+    tdir = cdir / "topics"
+    found: tuple = ([], None)
+    for p in sorted(tdir.glob("*.json")) if tdir.is_dir() and not tdir.is_symlink() else []:
+        if p.is_symlink() or not p.is_file():
+            continue
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            day = dt.date.fromisoformat(p.stem)
+            if data["brief_sha"] == brief_sha and not (today and day > today + dt.timedelta(days=1)):  # +1: пояс автора
+                found = [str(t["query"]) for t in data["topics"]], day
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+    return found
+
+
+def free_topics(queries: list, taken: list) -> int:
+    """Сколько тем набора не занято ни планом, ни статьей: из них сервер соберет следующий план."""
+    used = {cts.st.topic_key(q) for q in taken}
+    return sum(1 for q in queries if cts.st.topic_key(q) not in used)
+
+
+def need_next_set(repo: Path, cdir: Path, brief_sha: str, now: int) -> bool:
+    """План написан: нужен ли новый набор. Да, если свободных тем не хватит на план того же размера, и да, если план не
+    менялся NEXT_SET_DAYS: сервер не собрал следующий, значит, свободные темы ему не годятся (отклонены клиентом, отказ
+    Echo AI, есть своя страница), а очередь этих решений не видит."""
+    today = dt.datetime.fromtimestamp(now, dt.timezone.utc).date()
+    queries, day = last_set(cdir, brief_sha, today)
+    if day and today - day < dt.timedelta(days=NEXT_SET_DAYS):
+        return False
+    planned = last_commit_time(repo, f"content/{cdir.name}/plan.tsv")
+    if day and planned and now - planned >= NEXT_SET_DAYS * 86400:
+        return True
+    plan = [t.query for t in ga.load_plan(cdir)[0]]
+    written = [a.meta["primary_query"] for a in ga.ca.load_client(cdir, []).articles if a.meta.get("primary_query")]
+    return free_topics(queries, plan + written) < len(plan)
+
+
 def plan_state(repo: Path, cdir: Path) -> dict:
     """Смена брифа после плана требует нового согласования до выдачи статей."""
     plan = _file(cdir, "plan.tsv")
@@ -192,7 +239,8 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
     Второе значение: ветки rejected/ старше REJECT_DAYS (срок хранения вышел, запуск их удаляет)."""
     by: dict = {}
     expired = []
-    for name, ts in heads:
+    moved = {(m.group(1), m.group(2), sha) for name, _ts, sha in heads if (m := REJECTED_RE.match(name))}
+    for name, ts, sha in heads:
         m = WORK_RE.match(name) or REJECTED_RE.match(name)
         if not m:
             continue
@@ -212,7 +260,7 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
             continue  # перенос входа человеком без открытого PR (слит или брошен): очередь его не касается
         merged = not pr and kind != "plan" and is_merged(repo, f"refs/remotes/origin/{name}")
         rec["work"].setdefault(kind, []).append({"branch": name, "age_h": (now - ts) / 3600, "pr": pr,
-                                                 "merged": merged})
+                                                 "merged": merged, "moved": (kind, slug, sha) in moved})
     for rec in by.values():
         for lst in rec["work"].values():
             lst.sort(key=lambda w: w["branch"])
@@ -224,6 +272,9 @@ def branch_action(kind: str, lst: list) -> tuple:
     done = [w for w in lst if w["merged"]]
     if done:  # слитая ветка осталась (удаление после слияния не прошло): убрать, это не отказ
         return "cleanup", done[0]["branch"], "merged"
+    moved = [w for w in lst if w["moved"]]
+    if moved:  # вершина уже в rejected/, не прошло только удаление: второй раз не переносить, попыткой не считать
+        return "cleanup", moved[0]["branch"], "moved"
     if not lst:
         return None, None, None
     if len(lst) > 1:  # два захвата одного вида (запуски пересеклись): второй по имени снимается
@@ -265,13 +316,16 @@ def human_marks(repo: Path, cdir: Path) -> dict:
     return {"needs_specialist": plan["needs_specialist"]} if plan.get("needs_specialist") else {}
 
 
-def client_item(repo: Path, cdir: Path, info: dict) -> dict:
+def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = frozenset()) -> dict:
     slug = cdir.name
     item = {"slug": slug, "action": None, "branch": None, "reason": None}
     work, rejected = info.get("work", {}), info.get("rejected", {})
     # 1. Ветки работы: сначала то, что разблокирует (снять брошенное, проверить, слить)
     for kind in ("gen", "topics"):
         act, br, why = branch_action(kind, work.get(kind, []))
+        if act == "cleanup" and br in skip:
+            item.update(branch=br, reason="delete_failed")
+            return item
         if act:
             item.update(action=act, branch=br)
             if why:
@@ -306,10 +360,14 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
         else:
             item["action"] = "articles"
         return item
-    if plan["state"] == "ok":
-        item["reason"] = "needs_specialist" if plan["needs_specialist"] else "plan_done"
+    if plan["state"] == "ok" and plan["needs_specialist"]:
+        item["reason"] = "needs_specialist"
         return item
-    if not has_topics:
+    next_set = plan["state"] == "ok" and need_next_set(repo, cdir, full, now)
+    if plan["state"] == "ok" and not next_set:
+        item["reason"] = "plan_done"
+        return item
+    if next_set or not has_topics:
         if work.get("plan"):
             item["reason"] = "plan_pr_open"  # перенос входа человеком (2б): ждать его слияния, PR не трогать
         elif rejected.get("topics", 0) >= MAX_REJECTS:
@@ -321,27 +379,30 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
     return item
 
 
-def build(repo: Path, prs: list, now: int | None = None) -> dict:
+def build(repo: Path, prs: list, now: int | None = None, skip: tuple = ()) -> dict:
     content = repo / "content"
     if content.is_symlink() or not content.is_dir():
-        return {"clients": [], "next": None, "needs_specialist": [], "plan_error": [], "stuck": [], "expired": []}
+        return {"clients": [], "next": None, "needs_specialist": [], "plan_error": [], "stuck": [], "expired": [], "tips": {}}
     now = int(time.time()) if now is None else now
-    idx, expired = index_branches(repo, branches(repo), set(prs), now)
+    heads = branches(repo)
+    idx, expired = index_branches(repo, heads, set(prs), now)
     items, last = [], {}
     for cdir in sorted(content.iterdir()):
         if cdir.is_symlink() or not cdir.is_dir() or not ga.CLIENT_RE.fullmatch(cdir.name):
             continue
         info = idx.get(cdir.name, {})
-        item = client_item(repo, cdir, info)
+        item = client_item(repo, cdir, info, now, frozenset(skip))
         if item["branch"]:
             item.update(human_marks(repo, cdir))
         items.append(item)
         last[cdir.name] = max(info.get("last", 0), last_commit_time(repo, f"content/{cdir.name}") or 0)
     work = sorted((i for i in items if i["action"]), key=lambda i: (ORDER[i["action"]], last[i["slug"]], i["slug"]))
+    drop = {*expired, *(w["branch"] for w in work if w["action"] == "cleanup")}
     return {"clients": items, "next": work[0] if work else None,
             "needs_specialist": [i["slug"] for i in items if i.get("needs_specialist")],
             "plan_error": [i["slug"] for i in items if i.get("plan") == "error"],
-            "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired}
+            "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired,
+            "tips": {name: sha for name, _ts, sha in heads if name in drop}}
 
 
 def text(res: dict) -> str:
@@ -357,6 +418,7 @@ def text(res: dict) -> str:
     for key in ("stuck", "needs_specialist", "plan_error", "expired"):
         if res.get(key):
             lines.append(f"{key}: " + " ".join(res[key]))
+    lines += [f"tip: {name} {sha}" for name, sha in res.get("tips", {}).items()]
     return "\n".join(lines)
 
 
@@ -364,9 +426,10 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True, type=Path, help="полный клон ech-content (все ветки origin)")
     ap.add_argument("--pr", action="append", default=[], help="головная ветка открытого PR в ech-content")
+    ap.add_argument("--skip", action="append", default=[], help="ветка cleanup, которую этот запуск снять не смог")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
-    res = build(a.repo, a.pr)
+    res = build(a.repo, a.pr, skip=tuple(a.skip))
     print(json.dumps(res, ensure_ascii=False, indent=1) if a.json else text(res))
     return 0
 

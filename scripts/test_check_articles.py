@@ -1293,6 +1293,17 @@ class BannedWords(ContentBase):
             with self.subTest(text):
                 self.assertIn("forbidden-phrase", self.check(text, brief=brief))
 
+    def test_short_words_that_are_not_service_words_keep_endings(self):
+        """Запрет из двух букв и короткая основа вне служебных слов находятся с окончаниями (Issue #1314)."""
+        brief = BRIEF + "\n## Запретные слова и обещания\n\n- яд\n- дом\n"
+        for text in ("Составы с ядами не берем.", "Отделка без яда.", "Ремонт дома под ключ."):
+            with self.subTest(text):
+                self.assertIn("forbidden-phrase", self.check(text, brief=brief))
+
+    def test_two_letter_name_from_brief_in_another_case_is_not_invented(self):
+        brief = BRIEF + "\nОтзыв разрешен: клиентки Ян.\n"
+        self.assertNotIn("invented-claim", self.check("Клиентка Яна заказала ремонт.", brief=brief))
+
     def test_client_name_from_brief_in_another_case_is_not_invented(self):
         brief = BRIEF + "\nОтзыв разрешен: клиента Юрия и клиентки Яны.\n"
         codes_ = self.check("Клиент Юрий заказал ремонт, клиентка Яна выбрала плитку.", brief=brief)

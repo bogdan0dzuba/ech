@@ -412,7 +412,7 @@ def test_constant_progress_failure_is_one_alert_after_24h(web, db, gw, monkeypat
     assert len(box.sent) == 2
 
 
-def test_progress_failure_keeps_open_stalls_and_sorts_before_steps(web, db, gw, monkeypatch):
+def test_progress_failure_keeps_open_stalls(web, db, gw, monkeypatch):
     first, second = fake_clients(db, 2)
     broken = set()
 
@@ -472,3 +472,17 @@ def test_card_survives_failed_since_read(web, db, gw, monkeypatch):
     assert r.status_code == 200, r.text
     steps = {s["key"]: s for s in r.json()["progress"]["steps"]}
     assert steps["package"]["state"] == "blocked" and steps["package"]["since"] is None
+
+
+def test_notify_pass_survives_profile_failure(monkeypatch, capsys):
+    from echo_api.notify import profile
+
+    def broken(*a, **k):
+        raise RuntimeError("секрет")
+
+    monkeypatch.setattr(client_stall, "run", lambda factory: Counter())
+    monkeypatch.setattr(sender.Runner, "run_once", lambda self: Counter({"sent": 1}))
+    monkeypatch.setattr(profile, "sync", broken)
+    assert sender.main() == 0  # описание бота сводкам не мешает
+    out = capsys.readouterr()
+    assert "sent=1" in out.out and "описание бота: ошибка RuntimeError" in out.err and "секрет" not in out.err

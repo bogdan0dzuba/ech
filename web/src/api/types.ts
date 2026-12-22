@@ -1862,8 +1862,27 @@ export interface AdminBlogFile {
 /** approve: файл или удаление выходит со следующей сборкой блога; reject: держится и больше не спрашивается. */
 export type BlogFileOutcome = "approve" | "reject";
 
+/** Пункт очереди оператора (Issue #626): что мешает по клиенту и сколько часов. */
+export interface AdminQueueItem {
+  client_id: string;
+  client_name: string;
+  step: string;
+  title: string;
+  text: string;
+  who: "client" | "team" | "system";
+  hours: number;
+}
+
+/** Письма о том, что по проекту нужно действие (Issue #626). address: почта входа или null. */
+export interface MailNotify {
+  available: boolean;
+  address: string | null;
+  on: boolean;
+}
+
 export interface AdminAttention {
   counts_incomplete?: true;
+  queue?: AdminQueueItem[];
   exhausted?: { client_id: string; client_name: string; title: string; slug: string }[];
   publications: AdminAttentionPublication[];
   articles: AdminAttentionArticle[];
@@ -4179,6 +4198,8 @@ export interface Api {
   /** DELETE /api/admin/telegram-bot/team-chat: отвязать чат. */
   unlinkTeamAlertChat(): Promise<void>;
   /** GET /api/notify/telegram (владелец клиента). */
+  getMailNotify(): Promise<MailNotify>;
+  setMailNotify(on: boolean): Promise<MailNotify>;
   notifyOverview(): Promise<NotifyOverview>;
   /** POST /api/notify/telegram/codes: одноразовый код привязки (30 минут). */
   notifyNewCode(purpose: NotifyPurpose): Promise<NotifyCode>;

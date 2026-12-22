@@ -4,6 +4,7 @@ import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from helpers import sign_in
 from sqlalchemy import func, select, text, update
 from test_strategy_api import client_of, sign_boss
@@ -486,3 +487,102 @@ def test_notify_pass_survives_profile_failure(monkeypatch, capsys):
     assert sender.main() == 0  # описание бота сводкам не мешает
     out = capsys.readouterr()
     assert "sent=1" in out.out and "описание бота: ошибка RuntimeError" in out.err and "секрет" not in out.err
+
+
+# ---------- очередь оператора и суточная сводка (Issue #626) ----------
+def test_queue_shows_event_with_age_and_new_reason(web, db, gw, monkeypatch):
+    cid = new_client(web, db)
+    go(Box(), T0)
+    items = client_stall.queue(db, T0 + timedelta(hours=50, minutes=10))
+    mine = {x["step"]: x for x in items if x["client_id"] == str(cid)}
+    assert set(mine) >= {"site", "company", "package"}
+    assert mine["site"]["hours"] == 50 and mine["site"]["who"] == "client" and mine["site"]["title"] == "Сайт добавлен"
+    assert mine["site"]["since"] == T0.isoformat() and mine["site"]["client_name"] == "Секретная Компания"
+    assert mine["package"]["text"]
+
+
+def test_queue_is_in_admin_attention(web, db, gw, monkeypatch):
+    cid = new_client(web, db)
+    go(Box(), datetime.now(UTC) - timedelta(hours=26))
+    boss = sign_boss(gw, monkeypatch)
+    r = boss.get("/api/admin/publications/attention")
+    assert r.status_code == 200, r.text
+    mine = [x for x in r.json()["queue"] if x["client_id"] == str(cid)]
+    assert mine and all(x["hours"] >= 25 for x in mine)
+
+
+def test_reason_change_before_alert_keeps_age_and_updates_text(web, db, gw, monkeypatch):
+    cid = new_client(web, db)
+    go(Box(), T0)
+    for row in db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.object_id == str(cid),
+                                                         PlatformAuditLog.action == client_stall.SEEN)):
+        row.detail = {**row.detail, "code": "old", "text": "старая причина"}
+    db.commit()
+    go(Box(), T0 + timedelta(hours=1))
+    assert (client_stall.NOTE, "package") in actions(db, cid)
+    mine = {x["step"]: x for x in client_stall.queue(db, T0 + timedelta(hours=2))}
+    assert mine["package"]["hours"] == 2 and mine["package"]["text"] != "старая причина"
+
+
+def daily(box, at, chat=True):
+    return client_stall.daily(session_factory(), notify=box, now=at, ready=lambda: chat)
+
+
+def test_daily_summary_once_a_day_in_moscow_hours(web, db, gw, monkeypatch):
+    cid = new_client(web, db)
+    slug = db.scalar(select(Client.slug).where(Client.id == cid))
+    go(Box(), T0)  # 15:00 по Москве
+    box = Box()
+    daily(box, datetime(2026, 12, 19, 6, 59, tzinfo=UTC))  # 09:59 по Москве
+    daily(box, datetime(2026, 12, 19, 17, 0, tzinfo=UTC))  # 20:00
+    assert box.sent == []
+    daily(box, datetime(2026, 12, 19, 7, 0, tzinfo=UTC))
+    daily(box, datetime(2026, 12, 19, 12, 0, tzinfo=UTC))
+    assert len(box.sent) == 1
+    message = box.sent[0]
+    assert message.startswith("Очередь на сегодня: 3.") and slug in message and "Секретная" not in message
+    daily(box, datetime(2026, 12, 20, 7, 0, tzinfo=UTC))
+    assert len(box.sent) == 2
+
+
+def test_daily_summary_empty_queue_or_no_chat_is_silent(web, db, gw, monkeypatch):
+    box = Box()
+    daily(box, datetime(2026, 12, 19, 8, 0, tzinfo=UTC))
+    new_client(web, db)
+    go(Box(), T0)
+    daily(box, datetime(2026, 12, 19, 8, 0, tzinfo=UTC), chat=False)
+    assert box.sent == []
+
+
+@pytest.mark.parametrize("alerted", [False, True])
+def test_old_stall_without_reason_gets_it_on_next_scan(web, db, gw, monkeypatch, alerted):
+    cid = new_client(web, db)
+    go(Box(), T0)
+    if alerted:
+        go(Box(), T0 + timedelta(hours=72))
+        assert (client_stall.ALERT, "package") in actions(db, cid)
+    for row in db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.object_id == str(cid),
+                                                         PlatformAuditLog.action == client_stall.SEEN)):
+        row.detail = {k: v for k, v in row.detail.items() if k != "text"}  # запись, сделанная до этой версии
+    db.commit()
+    go(Box(), T0 + timedelta(hours=73 if alerted else 1))
+    mine = {x["step"]: x for x in client_stall.queue(db, T0 + timedelta(hours=80)) if x["client_id"] == str(cid)}
+    assert mine["package"]["text"] and mine["package"]["hours"] == 80
+
+
+def test_failed_daily_summary_does_not_silence_stall_alerts(web, db, gw, monkeypatch):
+    new_client(web, db)
+    go(Box(), T0)
+
+    def down(text):
+        raise RuntimeError("секрет")
+
+    at = datetime(2026, 12, 19, 8, 0, tzinfo=UTC)
+    assert daily(down, at) == {"not_sent": 1}
+    assert daily(Box(), at + timedelta(hours=1)) == Counter()  # повтор не раньше чем через RETRY_FAILED
+    box = Box()
+    go(box, T0 + timedelta(hours=72))
+    assert len(box.sent) == 1
+    box = Box()
+    daily(box, at + client_stall.RETRY_FAILED + timedelta(minutes=1))
+    assert len(box.sent) == 1

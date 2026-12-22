@@ -241,6 +241,8 @@ import {
   type NotifyFrequency,
   type NotifyKind,
   type NotifyOverview,
+  type AdminQueueItem,
+  type MailNotify,
   type NotifyPurpose,
   type Project,
   type TeamArticleSummary,
@@ -1810,6 +1812,20 @@ function normalizeBlogFile(raw: unknown): AdminBlogFile | null {
   };
 }
 
+const QUEUE_WHO: readonly AdminQueueItem["who"][] = ["client", "team", "system"];
+
+function normalizeQueueItem(raw: unknown): AdminQueueItem | null {
+  const r = asObj(raw);
+  const who = QUEUE_WHO.find((w) => w === r.who);
+  if (!str(r.client_id) || !str(r.step) || !str(r.title) || !who) return null;
+  return { client_id: str(r.client_id), client_name: str(r.client_name), step: str(r.step), title: str(r.title), text: str(r.text), who, hours: countOr0(r.hours) };
+}
+
+export function normalizeMailNotify(raw: unknown): MailNotify {
+  const r = asObj(raw);
+  return { available: r.available === true, address: str(r.address) || null, on: r.on === true };
+}
+
 export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const r = asObj(raw);
   const c = asObj(r.counts);
@@ -1826,6 +1842,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
     publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
     articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
     exhausted,
+    queue: Array.isArray(r.queue) ? r.queue.map(normalizeQueueItem).filter(nonNull) : [],
     files: Array.isArray(r.files) ? r.files.map(normalizeBlogFile).filter(nonNull) : [],
     counts: {
       unknown: countOr0(c.unknown),
@@ -4090,6 +4107,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     unlinkTeamAlertChat: async () => {
       await call("DELETE", "/api/admin/telegram-bot/team-chat");
     },
+    getMailNotify: async () => normalizeMailNotify(await must<unknown>("GET", "/api/notify/mail")),
+    setMailNotify: async (on: boolean) => normalizeMailNotify(await must<unknown>("PUT", "/api/notify/mail", { on })),
     notifyOverview: async () => normalizeNotifyOverview(await must<unknown>("GET", "/api/notify/telegram")),
     notifyNewCode: async (purpose: NotifyPurpose) => normalizeNotifyCode(await must<unknown>("POST", "/api/notify/telegram/codes", { purpose })),
     notifyPatchChat: async (id: string, patch: NotifyChatPatch) =>

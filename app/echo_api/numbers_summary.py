@@ -36,9 +36,10 @@
   статусам, в `cycle blocked` шаги, которые мешают дальше, и кто действует (client/team/system). Только коды и числа;
   строка длиннее предела ops/echo-ctl (300 знаков) заменяется на `too_long`, а не роняет сводку;
 - строка `cycle auto` (Issue #625): выходят ли статьи без согласования клиентом (решения 1277 и 1364). `mode=on` или
-  `off`, в `hold` сразу все причины, которые держат выпуск, через запятую, `ready` статей на рассмотрении, которые
-  система примет сама, `client` статей, которые ждут человека и при включенном режиме. Нет тарифа, не тот вид тарифа
-  и нет оплаты названы одним кодом `contract`: журнал запуска публичный, долг клиента в него не выводим;
+  `off`, в `hold` причины через запятую: пауза, договор, адрес и выключенный режим называются вместе, лимиты пакета
+  только без них. Нет тарифа, не тот вид, кончился срок и нет оплаты названы одним кодом `contract`: журнал запуска
+  публичный. `ready` статей система вправе принять, когда режим включен и `hold` пуст, `client` ждут человека. Запреты
+  самого публикатора (срез, индекс, восстановление базы, дата выхода) здесь не видны;
 - строка `brief` (Issue #625): было ли подтверждение облачного брифа и к какой версии оно относится. `approval=none`
   не подтверждали ни разу, `current` подтверждена нынешняя версия, `stale` подтверждали прежний текст; времена
   подтверждения, последней правки анкеты, выгрузки и согласования плана. Хешей и текста нет;
@@ -51,10 +52,10 @@ import sys
 from collections import Counter
 from datetime import UTC, datetime
 
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from echo_api import brief, client_analysis, repo_access
+from echo_api import brief, client_analysis, repo_access, service_hold
 from echo_api import client_progress as progress
 from echo_api import connections as conns
 from echo_api import google_oauth as go
@@ -84,6 +85,7 @@ from echo_api.models import (
     now,
 )
 from echo_api.publishing import service_publication
+from echo_api.publishing.live import site_target
 
 SCHEMA = 1
 # внутренние клиенты по имени сайта (решение 99); имена сайта наружу не идут, только метка из этого списка
@@ -424,31 +426,39 @@ def _cycle(db: Session, client: Client) -> dict:
 
 
 def _auto(db: Session, client: Client) -> dict:
-    """Почему статьи клиента не выходят сами: те же правила, что у публикатора (service_activation), но все причины
-    сразу, а не первая. Только чтение и только коды; свой сбой не роняет остальную сводку клиента."""
+    """Почему статьи клиента не выходят сами: правила режима (service_activation), но все причины сразу, а не первая.
+    Лимиты пакета считаются, только когда другого запрета нет. Только чтение и только коды; свой сбой не роняет
+    остальную сводку клиента."""
     try:
-        on = spk.today()
+        moment = now()
+        on = moment.astimezone(spk.MSK).date()
         hold = []
         site = db.scalar(select(Site).where(Site.client_id == client.id))
         pkg = spk.open_package(db, client.id)
-        mode = sa.enabled(db, client.id, on)
         activation = sa.current(db, client.id)
+        if service_hold.service_hold(db, client.id) is not None:
+            hold.append("service_hold")
+        if client.publishing_paused_at is not None:
+            hold.append("publishing_paused")
         if site is None:
             hold.append("no_site")
         elif sa.site_changed(db, client.id, site):
             hold.append("address")
+        if site_target(db, client.id)["reason"] == "manual_section":
+            hold.append("manual_section")
         if sa.client_approves(db, client):
             hold.append("switched_off" if activation is not None else "moved")
         if pkg is not None and on < pkg.started_on:
             hold.append("not_started")
-        why = sa.eligibility(db, client.id, site.id, pkg.id, on) if site is not None and pkg is not None else None
-        if pkg is None or why in ("paid_package_required", "payment_required", "package_ended"):
+        if not sa.contract_ok(db, client, site, pkg, on):
             hold.append("contract")
-        elif why is not None:
-            hold.append(why)
-        review = and_(Article.client_id == client.id, Article.status == "in_review", Article.withdrawn_at.is_(None))
-        total = db.scalar(select(func.count()).select_from(Article).where(review))
-        ready = db.scalar(select(func.count()).select_from(Article).where(review, service_publication.acceptable()))
+        if not hold:
+            why = sa.eligibility(db, client.id, site.id, pkg.id, on)
+            hold += [why] if why is not None else []
+        total = db.scalar(select(func.count()).select_from(Article).where(
+            Article.client_id == client.id, Article.status == "in_review", Article.withdrawn_at.is_(None)))
+        ready = len(service_publication.acceptable_ids(db, client.id))
+        mode = service_publication.releases(db, client.id, moment)
     except Exception as exc:  # noqa: BLE001 - текст ошибки наружу не идет, только имя класса
         db.rollback()
         return {"error": _code(type(exc).__name__.lower())}

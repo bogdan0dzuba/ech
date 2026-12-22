@@ -104,6 +104,13 @@ def _contract(db: Session, client: Client, site: Site, pkg, on: date, *, lock=Fa
     return None
 
 
+def contract_ok(db: Session, client: Client, site: Site | None, pkg, on: date) -> bool:
+    """Вид пакета, срок и оплата в порядке. Какое из условий нарушено, наружу не говорится."""
+    if site is None:
+        return _accepted_kind(client, pkg)
+    return _contract(db, client, site, pkg, on) is None
+
+
 def eligibility(db: Session, client_id, site_id, package_id, on: date, *, lock=False) -> str | None:
     """Причина отказа. После срока разрешена сдача остатка только там, где режим уже действовал."""
     client = db.scalar(select(Client).where(Client.id == client_id))

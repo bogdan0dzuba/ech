@@ -16,7 +16,7 @@ from echo_api import service_hold
 from echo_api import tg_channel as tg
 from echo_api.database import get_db
 
-router = APIRouter(prefix="/access-link/telegram")
+subrouter = APIRouter(prefix="/access-link/telegram")
 # тот же текст, что в кабинете (web/src/tgChannel.ts), версия у них одна: tg_channel.CONSENT_VERSION
 CONSENT_TEXT = ("Вы разрешаете Echo AI публиковать в этом канале анонсы новых статей после их выхода на сайте. "
                 "Отключить можно в любой момент.")
@@ -101,7 +101,7 @@ def _refused(e: tg.ConnectError) -> JSONResponse:
     return _error("invalid_link", 410) if e.code == "owner_only" else _error(e.code, e.status)
 
 
-@router.post("/code")
+@subrouter.post("/code")
 def code(body: Secret, db: Session = Depends(get_db)):
     link, refusal = _open(db, body.token)
     if refusal is not None:
@@ -113,7 +113,7 @@ def code(body: Secret, db: Session = Depends(get_db)):
     return {**page_state(db, link["client_id"]), "code": value}
 
 
-@router.post("/confirm")
+@subrouter.post("/confirm")
 def confirm(body: Confirm, db: Session = Depends(get_db), checker: tg.Checker = Depends(tg.get_checker)):
     link, refusal = _open(db, body.token)
     if refusal is not None:

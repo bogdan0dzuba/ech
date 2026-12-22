@@ -19,6 +19,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from echo_api import alert_channel
 from echo_api.models import AppUser, PlatformAuditLog, TeamAlertChat, now
 
 NAME = "team"
@@ -141,6 +142,7 @@ def drop_blocked(db: Session, tg_chat_id: int, since) -> bool:
                       .values(tg_chat_id=None, chat_type=None, linked_at=None, updated_at=moment)
                       .returning(TeamAlertChat.chat_type)).all()
     if rows:
+        alert_channel.forget_after_commit(db)
         db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action="team_alert.blocked", object_id=NAME,
                                 detail={}))
         fallback = env_chat_id()
@@ -169,6 +171,7 @@ def unlink_returning(db: Session, actor=None) -> tuple[bool, Optional[int]]:
         return False, None
     previous = row.tg_chat_id
     had = previous is not None or row.code_sha256 is not None
+    alert_channel.forget_after_commit(db)  # отвязанный чат не должен получать и запасные оповещения (Issue #628)
     db.delete(row)
     if had:
         _audit(db, actor, "team_alert.unlink")

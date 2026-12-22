@@ -19,7 +19,7 @@ from typing import Optional
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from echo_api import crypto
+from echo_api import alert_channel, crypto
 from echo_api.models import PlatformAuditLog, PlatformSecret, now
 from echo_api.notify import team
 from echo_api.telegram_publisher import OK, REJECTED, TOKEN_RE, TelegramApi, TelegramConfig, redact
@@ -164,6 +164,7 @@ def set_token(db: Session, actor, raw_token, origin: str, transport=None) -> dic
     sealed = row.key_enc
     db.flush()
     _audit(db, actor, "notify_bot.set", row.id, bot=row.model)
+    alert_channel.forget_after_commit(db)  # прежний токен не нужен; новый запишет echo-notify (Issue #628)
     db.commit()  # токен сохранен до сетевого вызова: сбой setWebhook его не откатывает
     reply = TelegramApi(TelegramConfig(token), transport).call("setWebhook", {
         "url": webhook_url(origin), "secret_token": webhook_secret(token), "allowed_updates": ALLOWED_UPDATES,
@@ -198,6 +199,7 @@ def remove(db: Session, actor, transport=None) -> bool:
     except crypto.CryptoError:
         pass
     _audit(db, actor, "notify_bot.remove", row.id, bot=row.model, webhook_deleted=deleted)
+    alert_channel.forget_after_commit(db)
     team.unlink(db, actor)  # без бота оповещения команды не уходят: привязка не нужна
     _channels_wait(db)
     db.delete(row)

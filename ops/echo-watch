@@ -1,0 +1,114 @@
+#!/bin/bash
+# Сторож служб и оповещения команде без базы и ключа шифрования (Issue #628). Ставит и обновляет root-apply.sh.
+#   echo-watch run   раз в 10 минут из echo-watch.timer и сразу по OnFailure суточных служб и API: службы, база, ключ,
+#                    копии, упавшие и остановленные unit
+# Токен бота и чат берутся из запасного канала /var/lib/echo/alert-channel.env (пишет echo_api.alert_channel, пока база и
+# ключ целы). Файл принадлежит echo: root читает его только как данные, строгим разбором, и никогда не исполняет. Токен не
+# попадает ни в аргументы процессов (curl получает его через stdin), ни в журнал. В сообщениях только имена служб.
+# Повторы: пока беда держится, не чаще раза в сутки; после «прошло» та же беда сообщается снова сразу.
+set +x
+set -uo pipefail
+umask 077
+export LC_ALL=C.UTF-8 PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+CHANNEL=/var/lib/echo/alert-channel.env
+STATE=/var/lib/echo-watch
+API_FLAG=/var/lib/echo/api-enabled
+API_HEALTH=http://127.0.0.1:8000/health
+TOKEN_ENV=/etc/echo/token.env
+BACKUP_CONF=/etc/echo/backup.env
+BACKUP_OK=/var/backups/echo/last-ok
+BACKUP_MAX_AGE=129600   # 36 часов, как в scripts/check_backup_status.py
+CONFIRM=540    # база, Caddy, API, таймер: сообщать, если беда держится до следующего планового прохода
+CALM=1800      # «прошло» после получаса порядка: мигающая беда не пишет «прошло» и снова о себе по кругу
+REPEAT=86400
+UNITS="echo-api echo-backup echo-notify echo-token-health echo-audit-retention echo-publisher echo-ai-bots"
+TIMERS="echo-backup echo-notify echo-token-health echo-audit-retention echo-publisher"
+
+log() { printf '%s\n' "$*" >&2; }
+
+send() {  # send ТЕКСТ: код 0, только если Telegram принял сообщение
+  local token="" chat="" data text out
+  if [[ -f $CHANNEL && ! -L $CHANNEL ]]; then
+    data=$(timeout 5 head -c 1024 "$CHANNEL" 2>/dev/null) || data=""
+    token=$(sed -n 's/^TOKEN=\([0-9]\{5,20\}:[A-Za-z0-9_-]\{30,100\}\)$/\1/p' <<< "$data" | head -n 1)
+    chat=$(sed -n 's/^CHAT=\(-\?[0-9]\{1,20\}\|@[A-Za-z0-9_]\{5,32\}\)$/\1/p' <<< "$data" | head -n 1)
+  fi
+  [[ -n $token && -n $chat ]] || { log "не отправлено: запасного канала нет ($CHANNEL). Текст: $1"; return 1; }
+  text=$(printf '%s' "$1" | tr '"\\\n\r\t' '     ')
+  out=$(printf 'url = "https://api.telegram.org/bot%s/sendMessage"\ndata-urlencode = "chat_id=%s"\ndata-urlencode = "text=%s"\n' \
+          "$token" "$chat" "${text:0:3000}" | curl -sS -m 20 -K - 2>/dev/null) || { log "не отправлено: нет связи с Telegram. Текст: $1"; return 1; }
+  [[ $out == *'"ok":true'* ]] || { log "не отправлено: Telegram не принял сообщение. Текст: $1"; return 1; }
+  log "отправлено: $1"
+}
+
+# Состояние одной беды: «плохо_с хорошо_с сообщено последняя_отправка» (время в секундах, 0 значит «нет»).
+# Подтверждение и восстановление считаются по времени, а не по числу проходов: OnFailure запускает проходы когда угодно часто.
+st_read() {
+  bad=0 ok=0 told=0 sent=0
+  [[ -f $STATE/$1 ]] && read -r bad ok told sent < "$STATE/$1"
+  [[ $bad =~ ^[0-9]+$ && $ok =~ ^[0-9]+$ && $told =~ ^[01]$ && $sent =~ ^[0-9]+$ ]] || { bad=0 ok=0 told=0 sent=0; }
+}
+st_write() { printf '%s %s %s %s\n' "$bad" "$ok" "$told" "$sent" > "$STATE/$1.tmp" && mv -f "$STATE/$1.tmp" "$STATE/$1"; }
+
+problem() {  # problem КЛЮЧ ПОДТВЕРЖДЕНИЕ_СЕКУНД ТЕКСТ: сообщить, когда беда держится не меньше заданного
+  local key=$1 need=$2 text=$3 bad ok told sent now
+  st_read "$key"; now=$(date +%s)
+  ok=0; (( bad > 0 )) || bad=$now
+  if (( now - bad >= need && (told == 0 || now - sent >= REPEAT) )) && send "Echo AI, сервер: $text"; then told=1; sent=$now; fi
+  st_write "$key"
+}
+fine() {  # fine КЛЮЧ ТЕКСТ: «прошло», когда после сообщения о беде порядок держится CALM секунд
+  local key=$1 bad ok told sent now
+  [[ -f $STATE/$key ]] || return 0
+  st_read "$key"; now=$(date +%s)
+  bad=0; (( ok > 0 )) || ok=$now
+  if (( told && now - ok >= CALM )) && send "Echo AI, сервер: прошло: $2"; then told=0; fi
+  st_write "$key"
+}
+check() {  # check КЛЮЧ ПОДТВЕРЖДЕНИЕ_СЕКУНД ТЕКСТ_БЕДЫ КОМАНДА...: код 0 порядок, 2 пока неясно (ничего не менять), иначе беда
+  local key=$1 need=$2 text=$3 rc=0; shift 3
+  "$@" || rc=$?
+  case $rc in
+    0) fine "$key" "$text" ;;
+    2) ;;
+    *) problem "$key" "$need" "$text" ;;
+  esac
+}
+
+db_ok() { [[ "$(timeout 20 runuser -u postgres -- psql -XAtq -d echo -c 'SELECT 1' 2>/dev/null)" == 1 ]]; }
+caddy_ok() { systemctl is-active --quiet caddy.service; }
+api_ok() { [[ "$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "$API_HEALTH" 2>/dev/null)" == 200 ]]; }
+key_ok() { [[ -s $TOKEN_ENV ]]; }
+unit_ok() {  # пока служба снова выполняется, прошлый сбой не снят и новый еще не известен
+  case "$(systemctl show -p ActiveState --value "$1" 2>/dev/null)" in
+    failed) return 1 ;;
+    activating|deactivating|reloading) return 2 ;;
+    *) return 0 ;;
+  esac
+}
+timer_ok() { ! systemctl is-enabled --quiet "$1" 2>/dev/null || systemctl is-active --quiet "$1"; }
+backup_ok() {
+  local at=""
+  [[ -f $BACKUP_OK ]] && read -r at _ < "$BACKUP_OK"
+  [[ $at =~ ^[0-9]+$ ]] && (( $(date +%s) - at < BACKUP_MAX_AGE ))
+}
+
+run() {
+  local u
+  check db "$CONFIRM" "база PostgreSQL не отвечает" db_ok
+  check caddy "$CONFIRM" "Caddy (сайты и HTTPS) не работает" caddy_ok
+  [[ ! -f $API_FLAG ]] || check api "$CONFIRM" "API кабинета не отвечает на /health" api_ok
+  check key 0 "нет файла ключа шифрования token.env" key_ok
+  [[ ! -f $BACKUP_CONF ]] || check backup 0 "нет успешной резервной копии за последние 36 часов" backup_ok
+  for u in $UNITS; do check "unit_$u" 0 "служба $u завершилась со сбоем (journalctl -u $u)" unit_ok "$u.service"; done
+  for u in $TIMERS; do check "timer_$u" "$CONFIRM" "таймер $u включен, но остановлен" timer_ok "$u.timer"; done
+  [[ -f $CHANNEL ]] || log "запасной канал еще не записан (его пишет echo-notify после ввода токена бота и чата в админке)"
+}
+
+[[ $# -eq 1 && $1 == run ]] || { log "команда: run"; exit 2; }
+mkdir -p "$STATE" && chmod 0700 "$STATE" || { log "нет каталога $STATE"; exit 1; }
+exec 9> "$STATE/.lock"
+flock -w 90 9 || { log "сторож занят другим запуском"; exit 1; }
+run
+exit 0

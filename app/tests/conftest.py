@@ -10,39 +10,8 @@ from sqlalchemy.engine import Engine
 
 from echo_api.gateway import get_gateway
 from echo_api.main import app
+from echo_api.models import Base
 from echo_api.publishing.restore_guard import IDENTITY_SQL
-
-TABLES = (
-    "access_invite_provider, access_invite, "
-    "audit_proposal, sales_event, "
-    "audit_hit, audit_report, notify_tg_update, notify_report_message, notify_message, notify_link_code, notify_chat, "
-    "publisher_guard, content_import_mark, restore_unaccepted, team_alert_chat, "
-    "email_challenge, password_attempt, user_password, admin_access, access_grant, platform_setting, "
-    "platform_audit_log, platform_secret, "
-    "wp_credential, repo_blob_approval, repo_access, tg_channel, vk_channel, channel_autopost, "
-    "publication, article_variant, article_media, article, audit_log, "
-    "deletion_request, "
-    "brief_export, "
-    "consent, membership, "
-    "user_totp, user_session, oauth_nonce, connection, client_blog, indexnow_submission, "
-    "strategy_topic_note, strategy_topic_pin, strategy_topic_review, strategy_topic_ymyl, strategy_topic_veto, "
-    "strategy, "
-    "strategy_topic_set, "
-    "site_index_page, site_index, "
-    "company_profile_confirm, company_profile_change, company_profile_draft, company_profile_fact, "
-    "company_profile_run, "
-    "site_setup_op, site_setup, "
-    "site_edit_event, site_edit, site_edit_setting, article_search_day, yandex_qa_day, index_gate, "
-    "page_watch, page_watch_page, page_watch_day, page_task, article_result, "
-    "site_traffic_day, site_traffic_state, site_page_window, weekly_report_part, monthly_report_part, weekly_signal, "
-    "site_metric_history, service_package, service_plan, ai_bot_visit, ai_bot_collector, "
-    "article_window_page, article_window, article_reading_page, article_reading_week, article_day_page, article_day, "
-    "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "
-    "wm_snapshot, wm_query, site, site_probe, site_plan, site_metric, wm_sync, site_baseline_item, site_baseline, "
-    "brief, app_user, "
-    "support_session, service_activation, service_package_event, site_speed_run, client"
-)
-
 
 GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_pending, release_note, updated_at) "
              "SELECT 1, %s, '', false, '', now()" % IDENTITY_SQL)
@@ -198,6 +167,12 @@ def mfa_passed(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def alert_channel_file(monkeypatch, tmp_path):
+    """Запасной канал оповещений (Issue #628) в тестах во временном каталоге: настоящий файл не трогаем."""
+    monkeypatch.setenv("ECHO_ALERT_CHANNEL", str(tmp_path / "alert-channel.env"))
+
+
+@pytest.fixture(autouse=True)
 def new_projects(monkeypatch):
     """Проекты в тестах новые: автоматическое принятие статей включено у них по умолчанию (решение 1277). Иначе итог
     зависел бы от даты запуска. Прежних клиентов проверяет test_service_earlier.py, он возвращает настоящую дату."""
@@ -229,17 +204,13 @@ def env(monkeypatch):
     monkeypatch.delenv("ECHO_CONSENT_VERSION", raising=False)
 
 
-# Финансовая схема очищается вместе с public. В alembic_version остаются сведения о миграциях.
-FINANCE_TABLES = (
-    "finance.organization_link, finance.organization, finance.site_cost, finance.lead_credit, "
-    "finance.client_payment, finance.fin_balance_check, finance.fin_transaction, finance.fin_import, "
-    "finance.fin_counterparty_rule, finance.fin_category, finance.fin_account"
-)
-CLEAN_TABLES = tuple(name.strip() for name in (TABLES + ", " + FINANCE_TABLES).split(","))
+# Все таблицы моделей, включая схему finance (импорт main выше загружает модели). alembic_version в моделях нет:
+# сведения о миграциях остаются. Таблицу из миграции без модели ловит test_database_cleanup.py.
+CLEAN_TABLES = tuple(Base.metadata.tables)
 
 
 def _cleanup_sql(tables):
-    """Имена берутся только из констант тестового набора. Один запрос очищает все таблицы."""
+    """Имена берутся только из моделей и констант тестового набора. Один запрос очищает все таблицы."""
     deletes = " ".join("DELETE FROM %s;" % name for name in tables)
     # TRUNCATE сохраняет прежнюю семантику при запуске под ролью без права менять replication_role.
     return ("DO $cleanup$ BEGIN IF current_setting('is_superuser') = 'on' THEN "

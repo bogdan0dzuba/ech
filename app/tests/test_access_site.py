@@ -411,7 +411,8 @@ def test_wordpress_in_a_folder_is_offered_at_its_address(web, owner, phone, wp, 
 
 
 @pytest.mark.parametrize("path, code", [("/shop", None), ("shop", "bad_path"), ("//evil.example", "bad_path"),
-                                        ("/../x", "bad_path"), ("/@evil.example", "bad_path")])
+                                        ("/../x", "bad_path"), ("other.ru/shop", "bad_path"),
+                                        ("/@evil.example", "bad_path")])
 def test_first_access_to_wordpress_in_a_folder(web, owner, phone, wp, db, path, code):  # noqa: F811
     """Прежнего доступа нет: папку называет человек, хост остается наш."""
     token = issue(web, owner, WP_HOST)
@@ -429,6 +430,16 @@ def test_first_access_to_wordpress_in_a_folder(web, owner, phone, wp, db, path, 
     assert allow(phone, state, site_url="https://client.example/shop") == "ok"
     assert row(db).site_url == "https://client.example/shop"
     assert seen(phone, token)["site"]["wordpress"]["settings_url"].startswith("https://client.example/shop/wp-admin/")
+
+
+def test_wordpress_moved_from_a_folder_to_the_root(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    change(db, text("UPDATE wp_credential SET status = 'needs_action', site_url = 'https://client.example/shop'"))
+    token = issue(web, owner, WP_HOST)
+    unlimit(db)
+    resp = phone.post("/access-link/site/wordpress", headers=H, json={"token": token, "path": "/"})
+    assert allow(phone, state_of(resp)) == "ok" and row(db).site_url == "https://client.example"
 
 
 def test_blog_record_is_shown_and_checked(web, owner, phone, db, dns):  # noqa: F811

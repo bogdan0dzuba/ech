@@ -312,39 +312,48 @@ a { color: #2358b8 }
    notice(siteNote = result.soon ? 'Мы только что проверяли. Нажмите еще раз через полминуты.' : siteWait());
  });
  const noPlugin = 'Плагина на сайте нет';
- // WordPress стоит в папке сайта (/blog): снаружи это не видно, папку называет человек. Помним до конца подключения:
- // после отказа на сайте страница открывается заново
+ // WordPress стоит в папке сайта (/blog): снаружи это не видно, папку называет человек. Помним, что он ввел, пока
+ // открыта вкладка: за это время он уходит на свой сайт или в Яндекс и возвращается
  const folderTitle = 'WordPress открывается не на главной, а в папке сайта';
- const inFolder = ['no_plugin', 'no_authorize', 'bad_path'];
- let folder = '';
- try { folder = sessionStorage.getItem(folderKey) || ''; } catch (_) { /* без хранилища папку введут еще раз */ }
- const folderOf = text => { // годится и адрес целиком, и адрес админки
+ const inFolder = ['no_plugin', 'no_authorize', 'redirect', 'bad_path'];
+ let typed = null; // null: поля не касались, папку знает сервер
+ try { typed = sessionStorage.getItem(folderKey) ?? null; } catch (_) { /* без хранилища введут еще раз */ }
+ // годится папка, адрес целиком и адрес админки; чужой домен уходит как есть, его отклонит сервер (bad_path)
+ const folderOf = text => {
    const value = text.trim().replace(/^https?:\\/\\//i, '').replace(/[?#].*$/, '');
-   const path = /^[^/]*\\./.test(value) ? value.replace(/^[^/]*/, '') : '/' + value.replace(/^\\/+/, '');
-   return path.replace(/\\/wp-(admin|login\\.php).*$/, '').replace(/\\/+$/, '');
+   const host = value.split('/')[0].toLowerCase().replace(/^www\\./, '');
+   const ours = [last.name, last.domain].some(name => name && name.replace(/^www\\./, '') === host);
+   if (host.includes('.') && !ours) return value;
+   return ('/' + (ours ? value.slice(value.split('/')[0].length) : value)).replace(/\\/+/g, '/')
+     .replace(/\\/wp-(admin|login\\.php).*$/, '').replace(/\\/$/, '') || '/';
  };
- const uploadUrl = wp => folder ? new URL(folder + '/wp-admin/plugin-install.php?tab=upload', wp.upload_url).href
-   : wp.upload_url;
+ const known = wp => new URL(wp.upload_url).pathname.replace(/\\/wp-admin\\/.*$/, '');
+ const uploadUrl = wp => {
+   const path = typed === null ? '' : folderOf(typed);
+   return /^\\/[\\w.~/-]*$/.test(path) ? new URL(path.replace(/\\/$/, '') + '/wp-admin/plugin-install.php?tab=upload',
+     wp.upload_url).href : wp.upload_url;
+ };
  const folderField = (item, wp) => {
    const box = fold(item, folderTitle);
    add(box, 'p', 'Напишите адрес, по которому открывается WordPress, например ' + siteName() + '/blog. ' +
      'Кнопки на этой странице поведут туда.');
    const field = add(box, 'input', '');
-   field.type = 'text'; field.ariaLabel = 'Адрес WordPress'; field.value = folder;
+   field.type = 'text'; field.maxLength = 200; field.ariaLabel = 'Адрес WordPress';
+   field.value = typed ?? known(wp);
    field.oninput = () => {
-     folder = folderOf(field.value);
+     typed = field.value;
+     try { sessionStorage.setItem(folderKey, typed); } catch (_) { /* помнит только эта страница */ }
      if (admin) admin.href = uploadUrl(wp);
    };
  };
  let admin = null; // ссылка на загрузку плагинов: папку вписали, она меняется на месте
  const siteOpen = () => run(async () => {
-   const result = await siteAsk('site/wordpress', folder ? {token, path: folder} : {token});
+   const result = await siteAsk('site/wordpress', typed === null ? {token} : {token, path: folderOf(typed)});
    if (!result) return;
    const url = new URL(result.url);
    if (url.protocol !== 'https:' || url.username || url.password || url.port ||
      url.hostname !== result.host) throw new Error('url');
-   try { sessionStorage.setItem(key, token); sessionStorage.setItem(folderKey, folder); }
-   catch (_) { throw new Error('storage'); }
+   try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
    history.replaceState(null, '', location.pathname);
    location.assign(url.href);
  });
@@ -658,7 +667,7 @@ a { color: #2358b8 }
  };
  const siteStop = 'Сайт не дает подключиться этой кнопкой. Напишите тому, кто прислал ссылку.';
  const siteTexts = {
-   ...Object.fromEntries(['url', 'resolve', 'tls', 'redirect', 'not_configured', 'oauth_failed', 'site_changed',
+   ...Object.fromEntries(['url', 'resolve', 'tls', 'not_configured', 'oauth_failed', 'site_changed',
      'no_site', 'credentials', 'not_logged_in', 'forbidden', 'excessive_rights',
      'insufficient_rights'].map(c => [c, siteStop])),
    rejected: 'Вы не дали доступ к сайту. Если это случайность, нажмите «Подключить сайт» еще раз.',
@@ -668,7 +677,10 @@ a { color: #2358b8 }
    no_plugin: 'Плагин на сайте не найден или стоит его старая версия. Установите и активируйте новый, затем нажмите ' +
      'кнопку еще раз. Если он уже стоит, очистите кэш сайта. Если WordPress ' +
      'открывается в папке сайта, впишите ее ниже.',
-   bad_path: 'Проверьте адрес WordPress: нужна папка этого сайта латинскими буквами, например /blog.',
+   bad_path: 'Проверьте адрес WordPress: нужна папка этого же сайта, например /blog. Годятся латинские буквы и ' +
+     'цифры, не больше трех папок подряд.',
+   redirect: 'Главная страница сайта ведет на другой адрес. Если WordPress открывается в папке сайта, впишите ее ' +
+     'ниже. Не помогло: напишите тому, кто прислал ссылку.',
    no_authorize: 'На сайте закрыт доступ для приложений. Обычно его выключает плагин защиты: включите «пароли ' +
      'приложений». Если WordPress открывается в папке сайта, впишите ее ниже. Не помогло: напишите тому, кто ' +
      'прислал ссылку.',

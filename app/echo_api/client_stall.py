@@ -46,9 +46,9 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from echo_api import alerts, domain_moves, service_hold
+from echo_api import alerts, domain_moves, service_hold, tg_format
 from echo_api import client_progress as progress
-from echo_api.models import Client, PlatformAuditLog
+from echo_api.models import Client, PlatformAuditLog, Site
 
 log = logging.getLogger("echo_api.client_stall")
 
@@ -202,8 +202,26 @@ def _line(x: dict) -> str:
                                        "" if age.endswith(".") else ".", x["text"])
 
 
+def _by_client(items: list[dict]) -> dict[str, list[dict]]:
+    """Строки по клиентам, порядок клиентов по первой (самой давней) строке."""
+    out: dict[str, list[dict]] = {}
+    for x in items:
+        out.setdefault(x["slug"], []).append(x)
+    return out
+
+
 def message(items: list[dict], more: int) -> str:
-    return "\n".join([HEAD, *(_line(x) for x in items)] + ([MORE % more] if more else []))
+    plain = "\n".join([HEAD, *(_line(x) for x in items)] + ([MORE % more] if more else []))
+    rich = ["<h3>Застой в работе с клиентами</h3>"]
+    for slug, lines in _by_client(items).items():
+        rich.append("<h4>%s</h4><ul>%s</ul>" % (tg_format.esc(slug), "".join(
+            "<li><b>%s</b>: %s, %s. %s</li>" % (
+                tg_format.esc(x["title"]), tg_format.esc(WHO_TEXT.get(x["who"], x["who"])),
+                tg_format.esc(_days(x["age"]).rstrip(".")), tg_format.esc(x["text"])) for x in lines)))
+    if more:
+        rich.append("<p>%s</p>" % tg_format.esc(MORE % more))
+    rich.append("<footer>Подробности: карточка клиента, раздел «Ход работы». Одно сообщение на причину.</footer>")
+    return tg_format.Alert(plain, "".join(rich), ("Открыть клиентов", "/admin/clients"))
 
 
 def pack(due: list[dict], limit: int | None = None) -> tuple[list[dict], int]:
@@ -306,16 +324,32 @@ def queue(db: Session, moment: datetime) -> list[dict]:
     return out
 
 
-def digest_message(items: list[dict]) -> str:
+def digest_message(items: list[dict], no_site: frozenset = frozenset()) -> str:
+    """`no_site`: client_id без сайта. У них вместо имени из адреса сайта случайный slug, об этом и пишем."""
     by_who = Counter(x["who"] for x in items)
-    lines = ["Очередь на сегодня: %d. За Echo AI: %d, ждем клиента: %d, ждем сервер: %d."
-             % (len(items), by_who["team"], by_who["client"], by_who["system"]), "Самое давнее:"]
-    for x in items[:DIGEST_LINES]:
-        age = _days(timedelta(hours=x["hours"]))
-        lines.append("- %s: «%s», %s, %s%s" % (x["slug"], x["title"], WHO_TEXT.get(x["who"], x["who"]), age,
-                                              "" if age.endswith(".") else "."))
+    shown = items[:DIGEST_LINES]
+    head = "Очередь на сегодня: %d. За Echo AI: %d, ждем клиента: %d, ждем сервер: %d." % (
+        len(items), by_who["team"], by_who["client"], by_who["system"])
+    lines = [head]
+    rich = ["<h3>Очередь на сегодня: %d</h3>" % len(items),
+            tg_format.table(["За Echo AI", "Ждем клиента", "Ждем сервер"],
+                            [[by_who["team"], by_who["client"], by_who["system"]]])]
+    for slug, group in _by_client(shown).items():
+        label = slug + (", сайт не добавлен" if group[0].get("client_id") in no_site else "")
+        lines += ["", label]
+        rows = []
+        for x in group:
+            age = _days(timedelta(hours=x["hours"]))
+            who = WHO_TEXT.get(x["who"], x["who"])
+            lines.append("- «%s», %s, %s%s" % (x["title"], who, age, "" if age.endswith(".") else "."))
+            rows.append([x["title"], who, age])
+        rich.append("<h4>%s</h4>%s" % (tg_format.esc(label), tg_format.table(["Не сделано", "Кто", "Срок"], rows)))
+    if len(items) > len(shown):
+        rest = "Показаны %d самых давних, еще пунктов: %d." % (len(shown), len(items) - len(shown))
+        lines += ["", rest]
+        rich.append("<p>%s</p>" % rest)
     lines.append("Все пункты: админка, «Ждет решения».")
-    return "\n".join(lines)
+    return tg_format.Alert("\n".join(lines), "".join(rich), ("Открыть «Ждет решения»", "/admin/attention"))
 
 
 def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_set) -> Counter:
@@ -336,8 +370,10 @@ def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_s
                 items = queue(db, moment)
                 if not items or not ready() or _send_blocked(db, moment, DIGEST_FAILED):
                     return Counter()
+                with_site = {str(c) for c in db.scalars(select(Site.client_id))}
+                no_site = frozenset(x["client_id"] for x in items if x["client_id"] not in with_site)
             try:
-                ok = bool(notify(digest_message(items)))
+                ok = bool(notify(digest_message(items, no_site)))
             except Exception as exc:  # noqa: BLE001 - сбой транспорта: повтор через RETRY_FAILED
                 log.error("Сводка очереди не отправлена: %s", type(exc).__name__)
                 ok = False

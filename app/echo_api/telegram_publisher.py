@@ -363,6 +363,13 @@ class TelegramApi:
             payload["link_preview_options"] = {"url": preview_url}
         return self.call("sendMessage", payload)
 
+    def send_rich(self, chat_id: str, rich_html: str, reply_markup: Optional[dict] = None) -> Reply:
+        """Оформленное сообщение (заголовки, таблицы, списки), Bot API 10.1."""
+        payload = {"chat_id": chat_id, "rich_message": {"html": rich_html}}
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
+        return self.call("sendRichMessage", payload)
+
 
 # ---------- состояния публикации ----------
 

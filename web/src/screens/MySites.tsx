@@ -17,6 +17,7 @@ import { reportNote, SERVICE_STATE, SERVICES, siteStep, siteTariff, visitsChange
 import { SiteReport } from "./SiteReport";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
 import "./MySites.css";
+import { withContact } from "../ui/contact";
 
 export function existingSite(projects: Project[], address: string): Project | undefined {
   const host = siteHost(address);
@@ -238,7 +239,7 @@ function SitesForAccount() {
                   {step
                     ? <>
                       {(host === null || twin) && <span className="small muted">{host === null ? "Адрес не указан" : p.name}</span>}
-                      <span className={`site-next site-${site.group}`}>{step.text}</span>
+                      <span className={`site-next site-${site.group}`}>{withContact(step.text)}</span>
                     </>
                     : <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion].filter(Boolean).join(" · ")}</span>}
                 </div>
@@ -288,7 +289,7 @@ function SitesForAccount() {
         {list && !firstSite && !adding && <button type="button" className="btn" disabled={atLimit || busy} onClick={() => { setAdding(true); setError(null); }}>Добавить сайт</button>}
       </div>
       {!list && !loadError && <p role="status">Загружаем сайты…</p>}
-      {loadError && <div role="alert">{loadError} <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></div>}
+      {loadError && <div role="alert">{withContact(loadError)} <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></div>}
       {list && <>
         {firstSite && <div><Link className="btn primary" to="/connect?step=site&guided=1">Подключить сайт</Link></div>}
         {!firstSite && adding && <form className="stack site-add-form" onSubmit={(e) => void create(e)}>
@@ -320,7 +321,7 @@ function SitesForAccount() {
         {team.length > 0 && group("Общий сайт команды", team)}
         {group(team.length > 0 || member.some((p) => !p.team_shared) ? "Вы владелец" : null, owned.filter((p) => !p.team_shared))}
         {member.some((p) => !p.team_shared) && group("Вы участник", member.filter((p) => !p.team_shared))}
-        {error && <div className="err" role="alert">{error}</div>}
+        {error && <div className="err" role="alert">{withContact(error)}</div>}
         <p className="small muted">Своих сайтов: {owned.length} из {list.limit}.{atLimit ? " Больше добавить нельзя." : ""}</p>
         {me.platform_role === "super_admin" && <TeamSettings projects={list.projects} onChanged={() => setAttempt((n) => n + 1)} />}
       </>}

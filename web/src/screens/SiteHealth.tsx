@@ -4,6 +4,7 @@ import type { HealthSource } from "../api/types";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { errorText } from "../errors";
 import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText } from "./siteHealth";
+import { withContact } from "../ui/contact";
 
 export function SourceCard({ s }: { s: HealthSource }) {
   const st = HEALTH_STATUS[s.status];
@@ -20,7 +21,7 @@ export function SourceCard({ s }: { s: HealthSource }) {
         Источник: {s.origin || "нет данных"}. {s.observed_at ? `Данные на ${fmtDate(s.observed_at)}` : "Данных пока нет"}
         {s.observed_at && period ? `, ${period}` : ""}.
       </p>
-      {why && <p className="small">{why}</p>}
+      {why && <p className="small">{withContact(why)}</p>}
       {s.note && <p className="small muted">{s.note}</p>}
       {s.items.length > 0 && (
         <dl className="health-items">

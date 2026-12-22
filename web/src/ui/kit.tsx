@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { BRAND } from "../brand";
+import { withContact } from "./contact";
 
 export type Tone = "ok" | "warn" | "crit" | "accent";
 
@@ -80,7 +81,7 @@ export function EmptyState({ title, children, action }: { title: string; childre
   return (
     <div className="state" role="status">
       <h3>{title}</h3>
-      {children && <p className="muted">{children}</p>}
+      {children && <p className="muted">{withContact(children)}</p>}
       {action}
     </div>
   );
@@ -90,7 +91,7 @@ export function ErrorState({ title, hint, onRetry }: { title: string; hint?: str
   return (
     <div className="state error" role="alert">
       <h3>{title}</h3>
-      {hint && <p>{hint}</p>}
+      {hint && <p>{withContact(hint)}</p>}
       {onRetry && (
         <button className="btn" onClick={onRetry}>
           Повторить
@@ -103,7 +104,7 @@ export function ErrorState({ title, hint, onRetry }: { title: string; hint?: str
 export function Banner({ kind = "info", children }: { kind?: "info" | "warn" | "crit" | "demo" | "admin"; children: ReactNode }) {
   return (
     <div className={`banner ${kind}`} role={kind === "crit" ? "alert" : undefined}>
-      <span>{children}</span>
+      <span>{withContact(children)}</span>
     </div>
   );
 }

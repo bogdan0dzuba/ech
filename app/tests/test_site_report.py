@@ -62,6 +62,15 @@ def test_report_is_read_without_opening_the_site(web, db, mine):
     assert pdf.headers["content-disposition"] == 'attachment; filename="echo-ai-2026-12-21.pdf"'
 
 
+def test_pdf_keeps_google_out(monkeypatch):
+    """1323-С4: строка Google из текста Telegram в файл не попадает, вместо нее сказано, что этих данных нет."""
+    shown, real = [], site_report.Paragraph
+    monkeypatch.setattr(site_report, "Paragraph", lambda text, style: shown.append(text) or real(text, style))
+    text = "Echo AI: отчет за неделю\nСайт: example.ru\nВизиты без роботов (Метрика): 5\nGoogle: в кабинете"
+    assert site_report.pdf(text, W0).startswith(b"%PDF")
+    assert [x for x in shown if "Google" in x] == ["Данные Google в этот файл не входят."] and "5" in shown
+
+
 def test_no_numbers_no_report(web, db, mine, cid):  # noqa: F811
     client_id, _ = mine
     for part in db.scalars(select(WeeklyReportPart)):
@@ -87,11 +96,11 @@ def test_old_week_is_not_offered_as_the_latest(web, db, mine, monkeypatch):
 def test_send_goes_once_to_this_chat_and_turns_weekly_on(web, db, mine, tgw):  # noqa: F811
     client_id, user = mine
     configure_bot(db, tgw)
-    chat, other = chat_of(db, client_id, 1001, kinds=(), consent=False), chat_of(db, client_id, 1002)
+    chat, other = chat_of(db, client_id, 1001, kinds=("published",), consent=False), chat_of(db, client_id, 1002)
     r = send(web, client_id, chat.id)
     assert r.status_code == 202 and r.json()["now"] is True
     db.expire_all()
-    assert db.get(NotifyChat, chat.id).kinds == [KIND] and db.get(NotifyChat, chat.id).consent_by == user
+    assert db.get(NotifyChat, chat.id).kinds == ["published", KIND] and db.get(NotifyChat, chat.id).consent_by == user
     assert KIND not in db.get(NotifyChat, other.id).kinds
     log = db.scalar(select(AuditLog).where(AuditLog.action == "notify.report_send"))
     assert log.detail == {"week": W0.isoformat(), "enabled": True} and log.actor_user_id == user

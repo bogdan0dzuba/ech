@@ -330,10 +330,8 @@ def hand_queue(db: Session, client: Client, now: datetime) -> str:
         return ""
     if restore_guard.held_readonly(db):
         return "restore_hold"
-    gate = site_baseline.publish_gate(db, client.id)
-    if gate is None:
-        return "manual"
-    return {"seal": "manual", "wait": "baseline_wait"}.get(site_baseline.auto_plan(db, client.id, now)[0], gate)
+    # Срез система снимает при взятии статьи. Если его нет уже после (сменили адрес сайта), текст сервер не выдаст.
+    return site_baseline.publish_gate(db, client.id) or "manual"
 
 
 def queue_state(db: Session, client: Client, now: datetime) -> tuple[str, date | datetime | None]:

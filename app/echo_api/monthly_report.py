@@ -9,8 +9,9 @@
 - отчет сохраняется целиком или не сохраняется: при нашей ошибке в любой части он соберется следующим запуском, а
   команда получит оповещение (раз в сутки из token_health).
 
-Когда собирается месяц с последним днем end: с end + READY_AFTER, как только у всех подключенных источников есть день
-end, и в любом случае с end + WAIT_UNTIL. Пропущенные месяцы досборываются за последние BACKFILL_MONTHS с пометкой late.
+Когда собирается месяц с последним днем end: с end + READY_AFTER, как только ни один подключенный источник не
+отстал (`_lagging`). С end + SILENT_UNTIL не ждем источники, которые за месяц не дали ни одного дня, с end + WAIT_UNTIL
+не ждем никого: собираем с тем, что есть. Пропущенные месяцы досборываются за последние BACKFILL_MONTHS с пометкой late.
 Внешние сервисы и ИИ не вызываются. Точки вызова те же, что у недельного отчета: `notify run` и запасная в token_health.
 """
 import logging
@@ -25,16 +26,30 @@ from sqlalchemy.orm import Session
 
 from echo_api import alerts, search_updates, service_hold
 from echo_api import connections as conns
+from echo_api import metric_days as md
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
 from echo_api import weekly_report as wr
-from echo_api.models import Article, Client, MonthlyReportPart, Publication, ServicePackage
+from echo_api.models import (
+    Article,
+    Client,
+    MonthlyReportPart,
+    Publication,
+    ServicePackage,
+    Site,
+    SiteTrafficDay,
+)
 
 log = logging.getLogger("echo_api.monthly_report")
 
 RULES_VERSION = 1
 SINCE = date(2026, 12, 1)  # первый месяц, за который собирается отчет: месяц включения функции (константа релиза)
-READY_AFTER, WAIT_UNTIL = wr.READY_AFTER, wr.WAIT_UNTIL
+READY_AFTER = wr.READY_AFTER  # дней после конца месяца: последний день месяца вошел в окно сборщиков
+SILENT_UNTIL = wr.WAIT_UNTIL  # столько ждем источник, который за месяц не дал ни одного дня: скорее всего, и не даст
+# столько ждем источник, который в этом месяце работал и отстал. Дольше недели: без последнего дня у месяца нет чисел
+# источника вовсе, готовый отчет не пересобирается, а доступ после праздников клиент обновляет не сразу
+WAIT_UNTIL = 10
+RARE = "google_genai"  # показы в ответах ИИ Google: у малых сайтов редки, дольше SILENT_UNTIL отчет не держат
 BACKFILL_MONTHS = 3
 RUN_BUILDS = 40
 RUN_DEADLINE = 20  # секунд на запуск из notify run (таймер раз в 5 минут)
@@ -83,6 +98,51 @@ def first_month(db: Session, client_id) -> date | None:
     return max(month_of(min(days)), SINCE) if days else None
 
 
+def _lagging(db: Session, client_id, month: date, today: date) -> dict:
+    """Источники, чьи числа за месяц еще могут дойти: {источник: дал ли он хоть один день этого месяца}. Отстал тот, у
+    кого нет дня месяца или день пуст, но сборщик его еще перечитает (metric_days.reread_days): один такой день убирает
+    сумму всего месяца. Истекший доступ Google тоже отставание: до входа ядро не показывает и собранные дни."""
+    end = last_day(month)
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    conn, gconn = wr._connections(db, client_id)
+    sources = wr._open_sources(db, client_id, site, conn, gconn)
+    expired = {}
+    if site is not None and gconn is not None and gconn.status == "needs_action":
+        subjects = {key: sh.subject_of(key, site) for key in wr.GOOGLE_SOURCES}
+        expired = {key: sh.norm_subject(subject) for key, subject in subjects.items() if subject}
+    out = {}
+    for key, subject in (sources | expired).items():
+        # глубина та же, что у сборщика: перечитать ли пустой день января, решают и дни вокруг месяца
+        until = today - timedelta(days=md.DAY_SOURCES[key])
+        have = md._day_rows(db, client_id, key, subject, until - timedelta(days=md.DEPTH_DAYS - 1), until)
+        tail, gaps = md.reread_days(have, until)
+        rows = {d: r for d, r in have.items() if month <= d <= end}
+        if key == RARE:  # тихие последние дни здесь норма; последнего дня ждем, чтобы не обогнать идущий сбор
+            late = end not in rows or not gaps.isdisjoint(rows)
+        else:
+            late = len(rows) < (end - month).days + 1 or not (tail | gaps).isdisjoint(rows)
+        if late or key in expired:
+            out[key] = any(r.data for r in rows.values())
+    if "goals" in sources:
+        # источники визитов пишет отдельный шаг сборщика; ни одной строки у счетчика: шаг не работал, его не ждем
+        mine = (SiteTrafficDay.client_id == client_id, SiteTrafficDay.subject == sh.subject_of("goals", site),
+                SiteTrafficDay.bucket == "total")
+        days = db.scalar(select(func.count()).select_from(SiteTrafficDay).where(
+            *mine, SiteTrafficDay.day.between(month, end)))
+        if days < (end - month).days + 1 and db.scalar(select(func.count()).select_from(SiteTrafficDay).where(*mine)):
+            out["traffic"] = days > 0
+    return out
+
+
+def _ready(db: Session, client_id, month: date, today: date) -> bool:
+    """Пора ли собирать месяц (сроки в начале файла)."""
+    age = (today - last_day(month)).days
+    if age < READY_AFTER or age >= WAIT_UNTIL:
+        return age >= WAIT_UNTIL
+    late = _lagging(db, client_id, month, today)
+    return not late or (age >= SILENT_UNTIL and not any(worked for key, worked in late.items() if key != RARE))
+
+
 def plan_client(db: Session, client_id, today: date) -> list[dict]:
     """Месяцы без отчета за последние BACKFILL_MONTHS: [{month, action: build | wait, late}]. Только чтение."""
     first, last = first_month(db, client_id), last_complete_month(today)
@@ -95,10 +155,9 @@ def plan_client(db: Session, client_id, today: date) -> list[dict]:
     out = []
     while month <= last:
         if month not in have:
-            end = last_day(month)
-            age = (today - end).days
-            ready = age >= WAIT_UNTIL or (age >= READY_AFTER and wr.sources_complete(db, client_id, end)[0])
-            out.append({"month": month, "action": "build" if ready else "wait", "late": age > WAIT_UNTIL})
+            age = (today - last_day(month)).days
+            out.append({"month": month, "action": "build" if _ready(db, client_id, month, today) else "wait",
+                        "late": age > WAIT_UNTIL})
         month = next_month(month)
     return out
 

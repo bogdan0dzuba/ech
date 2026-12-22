@@ -9,12 +9,12 @@ export function demoMonthlyReports(st: MockAnalyticsState): MonthlyReports {
   const months = has(st)
     ? [
         { month: "2027-01", built_at: "2027-02-03T03:10:00+00:00", late: false },
-        { month: "2026-12", built_at: "2027-01-09T03:10:00+00:00", late: true },
+        { month: "2026-12", built_at: "2027-01-14T03:10:00+00:00", late: true },
       ]
     : [];
   const next = has(st)
-    ? { month: "2027-02", state: "later", from: "2027-03-03", to: "2027-03-05" }
-    : { month: "2027-02", state: "no_data", from: "2027-03-03", to: "2027-03-05" };
+    ? { month: "2027-02", state: "later", from: "2027-03-03", to: "2027-03-10" }
+    : { month: "2027-02", state: "no_data", from: "2027-03-03", to: "2027-03-10" };
   return normalizeMonthlyReports({ months, next });
 }
 
@@ -44,13 +44,13 @@ export function demoMonthlyReport(st: MockAnalyticsState, month: string): Monthl
   const closed = (key: string, title: string, origin: string, reason: string) => ({ key, title, origin, status: "no_data", reason, current: null, changes: null });
   return normalizeMonthlyReport({
     month,
-    built_at: first ? "2027-01-09T03:10:00+00:00" : "2027-02-03T03:10:00+00:00",
+    built_at: first ? "2027-01-14T03:10:00+00:00" : "2027-02-03T03:10:00+00:00",
     late: first,
     parts: {
       header: {
         status: "ok",
         body: first
-          ? { month: { from: "2026-12-01", to: "2026-12-31" }, previous_month: { from: "2026-11-01", to: "2026-11-30" }, built_on: "2027-01-09", site: SITE }
+          ? { month: { from: "2026-12-01", to: "2026-12-31" }, previous_month: { from: "2026-11-01", to: "2026-11-30" }, built_on: "2027-01-14", site: SITE }
           : { month: { from: "2027-01-01", to: "2027-01-31" }, previous_month: { from: "2026-12-01", to: "2026-12-31" }, built_on: "2027-02-03", site: SITE },
       },
       materials: {

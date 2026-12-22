@@ -453,6 +453,18 @@ def safe_periods(db: Session, client_id, key: str, period: str, custom: tuple | 
 
 # ---------- задание: догрузка и числа одного дня ----------
 
+def reread_days(have: dict, end: date) -> tuple[set, set]:
+    """Пустые дни («проверено, чисел нет»), которые следующий сбор прочитает снова: последние REFRESH_DAYS дней до end и
+    дни между днями с числами. have: точки дня за всю глубину сбора. По этому же правилу месячный отчет решает, ждать ли
+    источник (monthly_report)."""
+    empty = {d for d, r in have.items() if not r.data}
+    numbered = [d for d, r in have.items() if r.data]
+    tail = {d for d in empty if d >= end - timedelta(days=REFRESH_DAYS - 1)}
+    # пустой день между днями с числами это ноль сервиса (решение 805); записанный до этого правила пустым
+    # перечитывается один раз и ложится нулем, после чего пустых дней внутри больше нет и повтора нет
+    return tail, {d for d in empty if numbered and min(numbered) < d < max(numbered)}
+
+
 def needed_range(db: Session, client_id, source: str, subject: str, today: date) -> tuple | None:
     """(начало, конец, последний известный день или None, дни с наблюденной точкой, дни с числами) диапазона, который
     нужно прочитать, или None: все дни глубины DEPTH_DAYS есть и последние REFRESH_DAYS не пусты."""
@@ -464,16 +476,10 @@ def needed_range(db: Session, client_id, source: str, subject: str, today: date)
         .order_by(SiteMetricHistory.day.desc()).limit(1))
     have = _day_rows(db, client_id, source, subject, first, end)
     need = [first + timedelta(days=i) for i in range(DEPTH_DAYS) if first + timedelta(days=i) not in have]
-    refresh_from = end - timedelta(days=REFRESH_DAYS - 1)
-    need += [d for d, r in have.items() if d >= refresh_from and not r.data]
-    numbered = frozenset(d for d, r in have.items() if r.data)
-    if numbered:
-        # пустой день между днями с числами это ноль сервиса (решение 805); записанный до этого правила пустым
-        # перечитывается один раз и ложится нулем, после чего пустых дней внутри больше нет и повтора нет
-        lo, hi = min(numbered), max(numbered)
-        need += [d for d, r in have.items() if not r.data and lo < d < hi]
+    need += set().union(*reread_days(have, end))
     if not need:
         return None
+    numbered = frozenset(d for d, r in have.items() if r.data)
     observed = frozenset(d for d, r in have.items() if r.origin == "observed")
     return min(need), end, newest, observed, numbered
 

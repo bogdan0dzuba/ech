@@ -2697,7 +2697,7 @@ export interface MonthlyReport {
 }
 export interface MonthlyReports {
   months: { month: string; built_at: string; late: boolean }[];
-  /** Ближайший отчет, которого еще нет; from и to: дни, когда он соберется. */
+  /** Ближайший отчет, которого еще нет; from: обычный день сборки, to: крайний. */
   next: { month: string; state: "later" | "collecting" | "delayed" | "no_data" | "held"; from: string; to: string } | null;
 }
 export interface TrafficSources {

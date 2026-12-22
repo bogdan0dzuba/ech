@@ -82,7 +82,8 @@ def main(argv=None):
         raise SystemExit("PR не открыт: main ушел вперед, сначала git merge origin/main (REVIEW-TIERS §6, У7)")
     opened = api("GET", f"pulls?state=open&base=main&head={REPO.split('/')[1]}:{branch}")
     if opened:  # до push: новый коммит с миграцией или с --draft не должен слиться по прежнему согласию
-        api("DELETE", f"pulls/{opened[0]['number']}/ccr/auto_merge")
+        if opened[0]["auto_merge"]:
+            api("DELETE", f"pulls/{opened[0]['number']}/ccr/auto_merge")
         if o.draft and not opened[0]["draft"]:
             api("POST", f"pulls/{opened[0]['number']}/ccr/convert_to_draft")
     subprocess.run(["git", "push", "-q", "-u", "origin", branch], cwd=ROOT, check=True)

@@ -302,7 +302,8 @@ def execute(jobs, env, cores, logs):
 
 
 def node_modules(jobs):
-    for d in {j[1] for j in jobs} & {"web", "site"}:
+    # проверка доставки сайта собирает его, хотя запускается из scripts/
+    for d in {"site" if "site-live" in j[0] else j[1] for j in jobs} & {"web", "site"}:
         if not (ROOT / d / "node_modules").exists():
             print(f"Ставлю зависимости {d}/ (один раз)", flush=True)
             subprocess.run(["npm", "ci", "--no-audit", "--no-fund", "--silent"], cwd=ROOT / d, check=True)
@@ -337,7 +338,7 @@ def main(argv=None):
             note += " Изменена общая обвязка сервера, отбор неполный: смотри CI."
         print(f"Файлов в правке {len(changed)}, проверок {len(jobs)}")
         if blind:
-            note = f" Без проверки здесь: {len(blind)}, список выше."
+            note += f" Без проверки здесь: {len(blind)}, список выше."
             print("Для этих файлов тестов не нашел (ops/ проверяет только CI, bootstrap: его тесты меняют систему):\n  " + "\n  ".join(blind))
         if o.list or not jobs:
             for name, cwd, cmd, _ in jobs:

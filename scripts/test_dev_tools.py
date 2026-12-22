@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 import dev_check as dc
 import mutate
 import open_pr
@@ -39,6 +41,7 @@ class SelectTests(unittest.TestCase):
         "app/tests/test_package.py": "from echo_api.reports import weekly\n",
         "app/tests/test_route.py": 'def test(client): client.get("/api/clients/1/weekly-report")\n',
         "app/tests/test_other.py": "from echo_api.main import app\n",
+        "app/tests/test_longer.py": 'open("myweekly.py")\n',
         "scripts/a.py": "import json\n",
         "scripts/b.py": "from a import x\n",
         "scripts/test_b.py": "import b\n",
@@ -116,6 +119,34 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.names("site/lib/x.mjs"), ["сайт"])
         self.assertEqual(self.names("ops/deploy-switch"), [])
         self.assertEqual(self.names("api/seo/wordstat.py"), ["api"])
+
+    def test_api_runs_without_root(self):
+        for uid, first in ((0, "runuser"), (1000, sys.executable)):
+            with mock.patch.object(dc.os, "geteuid", return_value=uid):
+                self.assertEqual(dc.plan(["api/seo/x.py"], {})[0][2][0], first)
+
+    def test_api_tests_are_in_required_job(self):
+        """api-tests.yml в обязательные проверки main не входит: рубеж платных запросов держит только этот шаг."""
+        jobs = yaml.safe_load((dc.ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+        steps = [s for s in jobs["backend-check"]["steps"] if s.get("working-directory") == "api"]
+        self.assertEqual([s["run"] for s in steps], ["python3 -I -m unittest discover -s tests"])
+        self.assertFalse({"if", "continue-on-error"} & (set(steps[0]) | {k for k in jobs["backend-check"] if k == "continue-on-error"}))
+        self.assertIn("backend-check", jobs["backend"]["needs"])
+
+    def test_packages_for_site_delivery(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
+                mock.patch.object(dc, "ROOT", Path(tmp)), mock.patch.object(dc.subprocess, "run") as run:
+            dc.node_modules([("scripts: site-live/test-site-live.sh", "scripts", [], 1), ("документы", ".", [], 1)])
+        self.assertEqual([c.kwargs["cwd"].name for c in run.call_args_list], ["site"])
+
+    def test_note_names_files_without_tests(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), \
+                mock.patch.multiple(dc, CACHE=Path(tmp), changed_files=lambda _: ["app/tests/conftest.py", "ops/x"], read_sources=dict,
+                                    plan=lambda *_: [("а", ".", ["true"], 1)], catch_signals=lambda: None, execute=lambda *_: []):
+            dc.main([])
+        self.assertIn("\n  app/tests/conftest.py\n  ops/x\n", out.getvalue())
+        self.assertRegex(out.getvalue().splitlines()[-1], "отбор неполный.*Без проверки здесь: 2")
 
     def test_execute_reports_every_failure(self):
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
@@ -311,7 +342,7 @@ class OpenPrTests(unittest.TestCase):
 
     def test_continues_opened_pr(self):
         off, draft = ("DELETE", "pulls/78/ccr/auto_merge"), ("POST", "pulls/78/ccr/convert_to_draft")
-        ready = [{"number": 78, "draft": False}]
+        ready = [{"number": 78, "draft": False, "auto_merge": {"merge_method": "squash"}}]
         for args, held in ((["app/migrations/versions/1.py"], False), (["site/x", "--draft"], True)):
             calls = self.open(args[:1], *args[1:], opened=ready)
             self.assertLess(calls.index(off), calls.index(("git", "push")))  # прежнее согласие снято до нового кода
@@ -321,6 +352,11 @@ class OpenPrTests(unittest.TestCase):
         self.assertNotIn(("POST", "pulls"), calls)
         self.assertEqual(calls[-1], ("PUT", "pulls/78/ccr/auto_merge"))
         self.assertIn(("PATCH", "pulls/78"), calls)
+        self.assertNotIn(("POST", "pulls/78/ccr/ready_for_review"), calls)
+        # черновик после отказа проверки документов: снимать нечего, а ready нужен
+        calls = self.open(["site/x"], opened=[{"number": 78, "draft": True, "auto_merge": None}])
+        self.assertNotIn(off, calls)
+        self.assertIn(("POST", "pulls/78/ccr/ready_for_review"), calls)
 
     def test_refuses_before_touching_github(self):
         for bad in ({"branch": "main"}, {"branch": "HEAD"}, {"dirty": " M x"}, {"base": "0"}, {"log": "Fixes #5"}):

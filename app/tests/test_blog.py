@@ -756,3 +756,134 @@ def test_export_refused_while_publisher_hold_or_restored_db(db, capsys):
     db.execute(text(GUARD_ROW))
     db.commit()
     assert b.main(["export-all"]) == 0 and len(b.export_all(db)["items"]) == 1
+
+
+# ---------- проверка без кнопки (Issue #499) ----------
+
+
+def test_sweep_points():
+    from echo_api import blog_sweep as s
+
+    t0 = now()
+    m = lambda n: t0 + timedelta(minutes=n)  # noqa: E731
+    assert not s.is_due(t0, None, m(4))
+    assert s.is_due(t0, None, m(5))
+    assert not s.is_due(t0, m(5), m(19))  # после первой точки ждем вторую
+    assert s.is_due(t0, m(5), m(20))
+    assert s.is_due(t0, m(20), m(80))
+    assert not s.is_due(t0, m(80), m(439))
+    assert s.is_due(t0, m(80), m(440))  # дальше раз в 6 часов
+    assert s.is_due(t0, m(2520), m(2880))  # последняя точка на 48 часах
+    assert not s.is_due(t0, m(2880), m(2890))
+    assert not s.is_due(t0, None, m(2941))  # после 48 часов с запасом только кнопка
+
+
+def test_sweep_verifies_without_button(web, db, dns):
+    from echo_api import blog_sweep as s
+
+    ready(web)
+    assert put(web).status_code == 200
+    dns.txt = [txt_of(web)]
+    assert s.sweep_once(resolver=dns) == 0 and dns.asked == []  # пяти минут не прошло
+    later = now() + timedelta(minutes=6)
+    assert s.sweep_once(resolver=dns, now=later) == 1
+    assert row(db).verified_at is not None and row(db).dns_status == "ok"
+    log = db.scalar(select(AuditLog).where(AuditLog.action == "blog_verified"))
+    assert log.actor_user_id is None and log.actor_role == "system"
+    reset_limit(db)
+    assert s.sweep_once(resolver=dns, now=later + timedelta(hours=1)) == 0  # подтвержден и в порядке
+
+
+def test_sweep_skips_path_disabled_and_silent_dns(web, db, dns):
+    from echo_api import blog_sweep as s
+
+    ready(web)
+    assert put(web).status_code == 200
+    later = now() + timedelta(minutes=6)
+    dns.down = True
+    assert s.sweep_once(resolver=dns, now=later) == 1
+    assert row(db).verified_at is None and row(db).dns_status is None  # нет ответа это «нет данных»
+    reset_limit(db)
+    db.execute(text("UPDATE site SET blog_place = 'path', blog_url = 'https://example.ru/blog'"))
+    db.commit()
+    assert s.due(db, later) == []
+    db.execute(text("UPDATE site SET blog_place = NULL, blog_url = NULL"))
+    db.commit()
+    assert len(s.due(db, later)) == 1
+    assert web.delete("/api/blog", headers=H).status_code == 200
+    assert s.due(db, later) == []
+
+
+def test_verified_blog_gets_one_digest_line(web, db, dns):
+    from echo_api import blog_sweep as s
+    from echo_api.notify import digest
+
+    ready(web)
+    assert put(web).status_code == 200
+    dns.txt = [txt_of(web)]
+    assert s.sweep_once(resolver=dns, now=now() + timedelta(minutes=6)) == 1
+    client_id, at = row(db).client_id, row(db).verified_at
+    lines = digest.collect(db, client_id, ["connections"], at - timedelta(hours=1), at + timedelta(hours=2))
+    assert lines == ["Адрес блога подтвержден: %s. Статьи будут выходить там" % HOST]
+    later = at + timedelta(hours=2)
+    assert digest.collect(db, client_id, ["connections"], later, later + timedelta(days=1)) == []
+    assert digest.collect(db, client_id, ["published"], at - timedelta(hours=1), later) == []
+    # не работающий блог выход не обещает: запись ведет не к нам или выбран раздел сайта
+    window = ["connections"], at - timedelta(hours=1), at + timedelta(hours=2)
+    for change in ("UPDATE client_blog SET dns_status = 'problem'",
+                   "UPDATE client_blog SET dns_status = 'ok', enabled = false",
+                   "UPDATE client_blog SET enabled = true; "
+                   "UPDATE site SET blog_place = 'path', blog_url = 'https://example.ru/blog'",
+                   "UPDATE site SET blog_place = NULL, blog_url = NULL, url = 'https://other.ru'",
+                   "UPDATE site SET url = 'https://example.ru', tilda_project_id = '1', "
+                   "tilda_feed_url = 'https://feed.example.ru/?projectid=1'"):
+        for statement in change.split("; "):
+            db.execute(text(statement))
+        db.commit()
+        assert digest.collect(db, client_id, *window) == [], change
+
+
+def test_sweep_restarts_after_host_change_and_retries_address_problems(web, db, dns):
+    from echo_api import blog_sweep as s
+
+    ready(web)
+    assert put(web).status_code == 200
+    db.execute(text("UPDATE audit_log SET created_at = created_at - interval '3 days'"))
+    db.commit()
+    assert s.due(db, now() + timedelta(minutes=6)) == []  # записи выданы давно
+    assert put(web, "news").status_code == 200  # новое имя: отсчет заново
+    later = now() + timedelta(minutes=6)
+    assert len(s.due(db, later)) == 1
+    db.execute(text("UPDATE client_blog SET verified_at = now(), dns_status = 'problem'"))
+    db.commit()
+    assert len(s.due(db, later)) == 1  # владение есть, а адрес не в порядке: проверяем дальше
+
+
+def test_no_digest_promise_when_wordpress_publishes(web, db, dns):
+    from echo_api import wp_credentials
+    from echo_api.notify import digest
+
+    ready(web)
+    assert put(web).status_code == 200
+    dns.txt = [txt_of(web)]
+    assert web.post("/api/blog/check", headers=H).status_code == 200
+    client_id, at = row(db).client_id, row(db).verified_at
+    window = ["connections"], at - timedelta(hours=1), at + timedelta(hours=2)
+    db.execute(text("UPDATE site SET engine = 'wordpress'"))
+    db.commit()
+    assert len(digest.collect(db, client_id, *window)) == 1  # доступа WordPress нет: публикатор берет блог
+    wp_credentials.save(db, client_id, None, "https://example.ru", "echo-ai", "abcd efgh ijkl mnop",
+                        wp_credentials.CheckResult(None))
+    assert digest.collect(db, client_id, *window) == []
+
+
+def test_sweep_skips_held_client(web, db, dns):
+    from echo_api import blog_sweep as s
+
+    ready(web)
+    assert put(web).status_code == 200
+    later = now() + timedelta(minutes=6)
+    assert len(s.due(db, later)) == 1
+    db.execute(text("UPDATE client SET status = 'suspended'"))
+    db.commit()
+    assert s.due(db, later) == []

@@ -270,6 +270,25 @@ def test_client_gets_only_what_is_missing(db, world):  # noqa: F811
     assert code() == {"status": "done"}
 
 
+def test_tag_manager_hides_the_counter_but_not_the_tag(db, world, monkeypatch):  # noqa: F811
+    """Счетчик может стоять в тег-менеджере, второй не предлагаем. Метатега на сайте точно нет: клиент его видит."""
+    client, user = with_counter(db, world, engine="tilda")
+    world.tag_manager = True
+    begin(db, client, user)
+    go(db, client, world)
+    got = access_site.page_state(db, client)["code"]
+    assert (got["status"], got["counter"]) == ("ready", False)
+    assert got["text"] == '<meta name="yandex-verification" content="%s" />' % UIN
+    found = site_setup.Pass._found
+    with monkeypatch.context() as m:  # страница прочитана не вся: есть ли метатег, неизвестно, вставлять не просим
+        m.setattr(site_setup.Pass, "_found", lambda self, block: {} if block == "verification" else found(self, block))
+        go(db, client, world)
+        assert access_site.page_state(db, client) is None
+    world.html_meta = True
+    go(db, client, world, 3)
+    assert access_site.page_state(db, client) is None  # от клиента больше ничего не нужно
+
+
 def test_old_verification_tag_has_to_be_replaced(db, world):  # noqa: F811
     client, user = with_counter(db, world, engine="tilda")
     world.html_ids, world.html_meta = ["555001"], "other"

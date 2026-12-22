@@ -267,7 +267,11 @@ function Recommendation({ card }: { card: Card }) {
       {r.action ? <p className="small"><strong>Что сделать:</strong> {r.action.text}</p> : null}
       {r.competing ? <p className="small muted">Что еще могло повлиять: {r.competing.text}</p> : null}
       {r.limitations.map((l) => <p key={l.code} className="small muted">Ограничение: {l.text}</p>)}
-      <p className="small muted">Echo AI продолжает работу сам, от вас ничего не требуется: правку предложим, когда по числам статьи она будет обоснована.</p>
+      <p className="small muted">
+        {r.action
+          ? "Решение о правке принимает редактор Echo AI, от вас ничего не требуется: сама статья не меняется."
+          : "Echo AI продолжает работу сам, от вас ничего не требуется: правку предложим, когда по числам статьи она будет обоснована."}
+      </p>
     </div>
   );
 }

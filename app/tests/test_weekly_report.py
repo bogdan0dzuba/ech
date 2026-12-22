@@ -7,6 +7,7 @@ from helpers import ORIGIN
 from sqlalchemy import func, select, text
 from test_metrika_collect import make_client
 
+from echo_api import article_days
 from echo_api import site_health as sh
 from echo_api import weekly_report as wr
 from echo_api.database import session_factory
@@ -31,6 +32,7 @@ SEARCH = {"impressions": 100, "clicks": 10, "avg_position": 5.0}
 @pytest.fixture(autouse=True)
 def clock(monkeypatch):
     monkeypatch.setattr(wr, "_moment", lambda: NOW)
+    monkeypatch.setattr(article_days, "now", lambda: NOW)
     monkeypatch.setattr(wr, "SINCE", date(2026, 12, 14))
 
 
@@ -112,7 +114,7 @@ def test_part_names_and_google_flag_are_consistent(db, full):
     build(full)
     rows = parts_of(db, full)
     assert {n for n, r in rows.items() if r.google} == {"header_google", "summary_google", "start_google",
-                                                        "notes_google", "signals_google"}
+                                                        "notes_google", "signals_google", "article_review_google"}
     with pytest.raises(Exception):  # база не принимает часть Google без флага и наоборот
         db.execute(text("INSERT INTO weekly_report_part (client_id, week_start, part, google, status, body, "
                         "rules_version, built_at) VALUES (:c, :w, 'x_google', false, 'ok', '{}', 1, now())"),

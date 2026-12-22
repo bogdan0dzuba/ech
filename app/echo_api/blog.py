@@ -155,8 +155,8 @@ def new_indexnow_key() -> str:
 
 
 def _log(db: Session, client_id, user_id, action: str, host: str):
-    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action=action,
-                    detail={"host": host}))
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client" if user_id else "system",
+                    action=action, detail={"host": host}))
 
 
 def save(db: Session, client: Client, site: Site | None, user_id, *, host, description, metrika_id,

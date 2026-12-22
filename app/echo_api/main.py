@@ -41,6 +41,7 @@ from echo_api import (
     auth_routes,
     author_admission,
     blog_routes,
+    blog_sweep,
     client_analysis_routes,
     client_invite_routes,
     clients_routes,
@@ -112,6 +113,8 @@ async def lifespan(_app):
     site_plan_service.start_sweeper(get_settings())
     # наблюдение настройки сайта под ключ (Issue #1207): проходы по расписанию из базы
     site_setup.start_sweeper()
+    # проверка записи домена блога без кнопки (Issue #499)
+    blog_sweep.start_sweeper()
     yield
 
 

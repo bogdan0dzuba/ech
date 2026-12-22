@@ -3,8 +3,8 @@
 Что решает. По числам одной вышедшей статьи выбрать одно: одна правка с основанием и конкурирующим объяснением,
 «оставить как есть» с причиной, «наблюдение продолжается», «нет данных» или «вне охвата». Детерминированные правила без
 внешней модели и без сетевых вызовов: функция decide получает готовые числа (ArticleInput) и ничего не читает сама.
-Входы из поиска и визиты с целью собирает вклад статей (#864, решение 864), адаптера к нему еще нет; чтение статей ждет
-#858. До адаптера правила проверены на синтетике (EXAMPLES и тесты), реальные данные клиентов модуль не читает.
+Числа клиента подает адаптер article_review (недельный отчет и карточка статьи); сам модуль базу не читает, правила
+проверены на синтетике (EXAMPLES и тесты).
 
 Правила честности (AGENTS.md, «Отчеты клиентам», решения 110 и 805, перечень #856):
 - нет данных не ноль: отсутствующий источник это «нет данных» с причиной, а не нулевая строка;
@@ -618,7 +618,7 @@ def decide(inp: ArticleInput) -> dict:
     small = [res for _s, res in ctr_misses if res["reason"] == "small_sample"]
     if (reading["ok"] and not read_ok) or (small and len(small) == len(ctr_misses) and not read_ok):
         return card("observe", situation="little_data", reason="small_sample", limitations=limitations)
-    if not usable and not reading["ok"] and not goals["ok"]:
+    if not usable and not reading["ok"]:  # одни визиты и цели не основание для «оставить как есть»
         first = next((s["reason"] for s in search if s["reason"]), None) or reading["reason"] or goals["reason"]
         return card("no_data", reason=first if first in REASONS else "not_collected")
     other = next((res["reason"] for _s, res in ctr_misses if res["reason"] in (

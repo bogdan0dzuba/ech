@@ -122,6 +122,25 @@ class ArticleCard(Base):
         self.r.art(meta=card(title="SEO продвижения сайта: цены, состав работ и сроки 2026"))
         self.assertNotIn("title-key", codes(self.r.run()))
 
+    def test_long_query_is_shortened_in_title(self):
+        """Ключ длиннее 60 знаков: целиком он нарушал бы длину title, сокращенный нарушал бы title-key."""
+        query = "Силикатная краска или акриловая штукатурка для кирпичного фасада"
+        for title, bad in (("Силикатная краска или акриловая штукатурка: что выбрать", []),
+                           ("Силикатная краска или акриловая штукатурка для дома и дачи", []),
+                           (query, ["title"]),
+                           ("Акриловая штукатурка или краска для кирпичного фасада дома", ["title-key"]),  # нет первого слова
+                           ("Силикатная краска и фасад: что проверить перед ремонтом", ["title-key"]),
+                           ("Какой материал выбрать для дома: силикатная краска или акриловая", ["title", "title-key"])):
+            with self.subTest(title):
+                self.r.art(meta=card(title=title, primary_query=query))
+                self.assertEqual(sorted(c for c in codes(self.r.run()) if c.startswith("title")), bad)
+
+    def test_query_that_fits_must_stand_whole(self):
+        query = "Силикатная краска или акриловая штукатурка для дачи в Томске"
+        self.assertEqual(len(query), ca.DEFAULTS["title"]["max"])
+        self.r.art(meta=card(title="Силикатная краска или акриловая штукатурка: что выбрать", primary_query=query))
+        self.assertIn("title-key", codes(self.r.run()))
+
     def test_yo_and_h1_blocked(self):
         self.r.art(body=GOOD_BODY + "\nЕщё один абзац.\n\n# Заголовок\n")
         c = codes(self.r.run())

@@ -23,12 +23,15 @@ class KeysTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.calls = []
+        self.calls, self.params = [], []
         self.reply = lambda params: ANSWER
         now = [c.dt.datetime.now(c.dt.timezone.utc).replace(day=10, hour=1)]
 
+        self.slept = []
+
         def transport(url, params, key):
             self.calls.append(params['phrase'])
+            self.params.append(params)
             return self.reply(params)
 
         def client(ledger, folder, key_source):
@@ -38,7 +41,7 @@ class KeysTests(unittest.TestCase):
             return wordstat_client(ledger, folder, key_source, transport=transport, clock=clock)
 
         wordstat_client = wordstat.WordstatClient
-        for patcher in (mock.patch.object(c, 'STATE', Path(tmp.name) / 'state'), mock.patch.object(c.time, 'sleep'),
+        for patcher in (mock.patch.object(c, 'STATE', Path(tmp.name) / 'state'), mock.patch.object(c.time, 'sleep', self.slept.append),
                         mock.patch.object(c, 'secret', return_value='fake'),
                         mock.patch.object(c.wordstat, 'WordstatClient', client)):
             patcher.start()
@@ -65,6 +68,10 @@ class KeysTests(unittest.TestCase):
         _, again = self.run_keys(body(('client-a', ['база компаний'])))
         self.assertEqual((self.calls, again['counts']['cached'], again['items']), (['база компаний'], 1, data['items']))
 
+    def test_same_phrase_of_two_clients_is_paid_once(self):
+        _, data = self.run_keys(body(('client-a', ['раз']), ('client-b', ['раз'])))
+        self.assertEqual((self.calls, data['counts']['paid'], data['counts']['cached'], len(data['items'])), (['раз'], 1, 1, 2))
+
     def test_client_answers_and_name_stay_out_of_public_export(self):
         self.run_keys(body(('client-a', ['база компаний'])))
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -85,10 +92,45 @@ class KeysTests(unittest.TestCase):
         _, data = self.run_keys(body(('client-a', ['раз', 'два', 'три'])))
         self.assertEqual([a['total'] for a in data['items'][0]['answers']], [900, None, 900])
 
-    def test_series_of_rejections_stops_paying(self):
-        self.reply = lambda params: self.fail(400)
-        _, data = self.run_keys(body(('client-a', ['раз', 'два', 'три', 'четыре', 'пять'])))
-        self.assertEqual((len(self.calls), data['items']), (c.KEYS_MAX_REJECTED, []))
+    def test_rejection_is_not_remembered(self):
+        self.reply = lambda params: self.fail(400) if params['phrase'] == 'два' else ANSWER
+        self.run_keys(body(('client-a', ['раз', 'два', 'три'])))
+        self.reply = lambda params: ANSWER
+        _, data = self.run_keys(body(('client-a', ['раз', 'два', 'три'])))
+        self.assertEqual((self.calls[3:], [a['total'] for a in data['items'][0]['answers']]), (['два'], [900] * 3))
+
+    def test_series_of_rejections_skips_only_this_client(self):
+        bad = ['раз', 'два', 'три', 'четыре', 'пять']
+        self.reply = lambda params: self.fail(400) if params['phrase'] in bad else ANSWER
+        _, data = self.run_keys(body(('client-a', bad), ('client-b', ['шесть'])))
+        self.assertEqual((self.calls, [i['slug'] for i in data['items']]), (bad[:c.KEYS_MAX_REJECTED] + ['шесть'], ['client-b']))
+        self.assertIn('клиент пропущен', data['stop'])
+
+    def test_scattered_rejections_do_not_skip(self):
+        self.reply = lambda params: self.fail(400) if params['phrase'].startswith('не') else ANSWER
+        _, data = self.run_keys(body(('client-a', ['не раз', 'не два', 'да', 'не три', 'не четыре'])))
+        self.assertEqual((len(data['items']), data['stop'], data['counts']['rejected']), (1, None, 4))
+
+    def test_call_params_and_pause(self):
+        self.run_keys(body(('client-a', ['раз', 'два'])))
+        self.assertEqual({k: self.params[0][k] for k in ('phrase', 'regions', 'numPhrases')},
+                         {'phrase': 'раз', 'regions': ['225'], 'numPhrases': c.KEYS_PHRASES})
+        self.assertEqual(self.slept, [c.PAUSE] * 2)
+
+    def test_saved_answer_of_other_month_region_or_size_is_not_reused(self):
+        self.run_keys(body(('client-a', ['раз'])))
+        path = next(c.state_dir(c.KEYS_FOLDER).glob('*.json'))
+        good = json.loads(path.read_text(encoding='utf-8'))
+        for change in (lambda r: r.update(fetched_at='2020-01-05T00:00:00+00:00'),
+                       lambda r: r['data']['request'].update(regions=['213']), lambda r: r['data']['request'].update(numPhrases='50')):
+            for p in c.state_dir(c.KEYS_FOLDER).glob('*.json'):
+                p.unlink()
+            record = json.loads(json.dumps(good))
+            change(record)
+            path.write_text(json.dumps(record), encoding='utf-8')
+            before = len(self.calls)
+            self.run_keys(body(('client-a', ['раз'])))
+            self.assertEqual(len(self.calls), before + 1)
 
     def test_month_budget_stops_before_call(self):
         with mock.patch.object(c.spend_guard, 'RUB_CAP_MILLI', 20):
@@ -106,6 +148,7 @@ class KeysTests(unittest.TestCase):
     def test_bad_request_is_refused_without_call(self):
         for bad in ({}, body(), body(('Client', ['раз'])), body(('client-a', [])), body(('client-a', ['раз', 'раз'])),
                     body(('client-a', ['раз']), ('client-a', ['два'])), body(('client-a', ['!раз'])),
+                    body(('client-a', ['купить -бу'])), body(('client-a', ['купить +в'])),
                     body(('client-a', ['фраза %d' % i for i in range(c.KEYS_MAX_SEEDS + 1)]))):
             code, _ = self.run_keys(bad)
             self.assertEqual(code, 1)

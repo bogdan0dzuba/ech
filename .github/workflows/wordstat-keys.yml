@@ -72,10 +72,9 @@ jobs:
         if: ${{ steps.ask.outputs.run == '1' }}
         run: |
           set +x
-          out=$(python3 -I scripts/wordstat_keys.py apply --repo "$RUNNER_TEMP/repo" --json "$RUNNER_TEMP/answer.json") || { echo "$out"; exit 1; }
+          out=$(python3 -I scripts/wordstat_keys.py deliver --repo "$RUNNER_TEMP/repo" --json "$RUNNER_TEMP/answer.json") || { echo "$out"; exit 1; }
           echo "$out"
           echo "### $out" >> "$GITHUB_STEP_SUMMARY"
-          [[ "$out" == "снимков записано: 0;"* ]] || python3 -I scripts/wordstat_keys.py push --repo "$RUNNER_TEMP/repo"
           stop=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["stop"] or "")' "$RUNNER_TEMP/answer.json")
           if [ -n "$stop" ]; then
             echo "::error::Замер остановлен: $stop. Оплаченные ответы сохранены на сервере, повторный запуск в этом месяце продолжит с места остановки"; exit 1

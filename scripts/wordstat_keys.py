@@ -3,13 +3,13 @@
 
 В закрытом репозитории содержимого:
   wordstat-clients.txt                     кому разрешен замер: строка `<slug> once` или `<slug> auto` (docs/CONTENT-REPO.md, 6б)
-  content/<slug>/wordstat/seeds.txt        фразы, до 30: по одной на строку, регион строкой `# region=Россия`
+  content/<slug>/wordstat/seeds.txt        фразы, до 30: по одной на строку, регион строкой `# region=Россия`. Файл это
+                                           заказ одного замера; те же фразы снова: строка `# замер=ГГГГ-ММ-ДД`
   content/<slug>/wordstat/<дата>[-N].tsv   снимок: до 300 запросов Яндекса на каждую фразу с числом показов за 30 дней
 
 Действия работы wordstat-keys.yml (журнал публичный: печатаются только счетчики и фиксированные слова):
-  request --repo R --out F   собрать запрос серверу по клиентам, у которых фразы новые или снимку 28 дней
-  apply   --repo R --json F  записать снимки, по коммиту на клиента
-  push    --repo R           отправить коммиты в main, при сдвиге main перенести их на новую вершину
+  request --repo R --out F   собрать запрос серверу по клиентам, чей файл фраз еще не замерен
+  deliver --repo R --json F  записать снимки, по коммиту на клиента, и отправить в main
 Действия треда (печатают запросы клиента, поэтому только в сессии с закрытым репозиторием):
   check   --dir content/<slug>              проверить seeds.txt до коммита
   top     --dir content/<slug> [--min N]    частые запросы без словоформ и повторов: из них выбирают темы
@@ -31,15 +31,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_public_content import PUBLIC_CLIENTS  # noqa: E402
 
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
-SEED_RE = re.compile(r"[а-яa-z0-9][а-яa-z0-9 .+-]{1,79}")  # без операторов Вордстата и кавычек
-SNAP_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:-([2-9]))?\.tsv")
+# Без операторов Вордстата и кавычек; плюс и минус в начале слова тоже операторы.
+SEED_RE = re.compile(r"(?=.{2,80}\Z)[а-яa-z0-9][а-яa-z0-9.+-]*(?: [а-яa-z0-9][а-яa-z0-9.+-]*)*")
+SNAP_RE = re.compile(r"(\d{4}-\d{2}-\d{2})(?:-([1-9]\d{0,3}))?\.tsv")
 REGIONS = {"Россия": "225", "Москва": "213", "Москва и область": "1", "Санкт-Петербург": "2",
            "Санкт-Петербург и область": "10174"}  # номера регионов Яндекса; другой регион добавляется сюда
 MAX_SEEDS = 30  # на клиента
 RUN_SEEDS = 60  # на запуск, как KEYS_MAX_SEEDS в api/seo/integrations_check.py
 MAX_WORDS = 7  # длиннее Вордстат не принимает
-FRESH_DAYS = 28  # те же фразы раньше не замеряются, как новый набор тем (content_queue.NEXT_SET_DAYS)
-MAX_FILE = 1024 * 1024
+MAX_FILE = 900_000  # байтов в снимке; что не влезло, отбрасывается с самых редких запросов
 KEYS_PER_TOPIC = 8
 AUTHOR = ("Echo AI wordstat-keys", "wordstat-keys@users.noreply.github.com")
 
@@ -74,10 +74,12 @@ def parse_seeds(text: str) -> tuple[str, list[str], list[str]]:
         if line.startswith("#"):
             if line.startswith("# region="):
                 region = line.removeprefix("# region=")
+            elif not re.fullmatch(r"# замер=\d{4}-\d{2}-\d{2}", line):
+                errors.append(f"строка {n}: с решетки только «# region=<регион>» и «# замер=ГГГГ-ММ-ДД»")
             continue
         phrase = line.lower().replace("ё", "е")
         if not SEED_RE.fullmatch(phrase):
-            errors.append(f"строка {n}: только буквы, цифры, пробел, точка, плюс и дефис, до 80 знаков")
+            errors.append(f"строка {n}: слова из букв и цифр, внутри слова точка, плюс и дефис, до 80 знаков")
         elif len(phrase.split()) > MAX_WORDS:
             errors.append(f"строка {n}: больше {MAX_WORDS} слов")
         elif re.search(r"\d{6}", phrase):
@@ -130,9 +132,10 @@ def _seeds_file(cdir: Path) -> bytes | None:
     return data
 
 
-def build_request(repo: Path, today: dt.date) -> tuple[dict, dict]:
-    """Запрос серверу и счетчики. Клиент с ошибкой в файле фраз пропускается, остальных не останавливает."""
-    items, counts = [], {"fresh": 0, "no_seeds": 0, "bad_seeds": 0, "waiting": 0}
+def build_request(repo: Path) -> tuple[dict, dict]:
+    """Запрос серверу и счетчики. Клиент с ошибкой в файле фраз пропускается, остальных не останавливает.
+    Файл фраз, по которому снимок уже есть, второй раз не оплачивается никогда: иначе `once` стал бы регулярным замером."""
+    items, counts = [], {"done": 0, "no_seeds": 0, "bad_seeds": 0, "waiting": 0}
     left = RUN_SEEDS
     for slug in sorted(allowed(repo)):
         cdir = repo / "content" / slug
@@ -147,13 +150,10 @@ def build_request(repo: Path, today: dt.date) -> tuple[dict, dict]:
         if errors:
             counts["bad_seeds"] += 1
             continue
-        last = snapshots(cdir)[-1:]
-        if last:
-            head, _ = read_snapshot(last[0])
-            age = (today - dt.date.fromisoformat(SNAP_RE.fullmatch(last[0].name).group(1))).days
-            if head.get("seeds_sha") == hashlib.sha256(data).hexdigest() and age < FRESH_DAYS:
-                counts["fresh"] += 1
-                continue
+        sha = hashlib.sha256(data).hexdigest()
+        if any(read_snapshot(p)[0].get("seeds_sha") == sha for p in snapshots(cdir)):
+            counts["done"] += 1
+            continue
         if len(seeds) > left:
             counts["waiting"] += 1  # следующий запуск: предел фраз на запуск
             continue
@@ -166,14 +166,13 @@ def _count(value) -> bool:
     return type(value) is int and 0 <= value < 10**12
 
 
-def snapshot_text(item: dict, region: str, seeds_sha: str, date: str) -> str:
-    """Снимок клиента. Один запрос пишется один раз: у первой фразы, где он встретился."""
+def snapshot_text(item: dict, region: str, seeds_sha: str, date: str) -> str | None:
+    """Снимок клиента. Один запрос пишется один раз: у первой фразы, где он встретился. Ни одной строки: None."""
     lines = ["# wordstat_snapshot=1", f"# checked_at={date}", "# period=30 дней", f"# region={region}",
              f"# seeds_sha={seeds_sha}", "# вид<TAB>запрос<TAB>показов: total это сама фраза, top запросы с ее словами, similar похожие"]
-    seen = set()
-    for a in item["answers"]:
-        if a["total"] is not None:
-            lines.append(f"total\t{a['seed']}\t{a['total']}")
+    lines += [f"total\t{a['seed']}\t{a['total']}" for a in item["answers"] if a["total"] is not None]
+    left = MAX_FILE - sum(len(x.encode("utf-8")) + 1 for x in lines)
+    seen, rows = set(), []
     for a in item["answers"]:
         for kind in ("top", "similar"):
             for phrase, count in a[kind]:
@@ -181,8 +180,16 @@ def snapshot_text(item: dict, region: str, seeds_sha: str, date: str) -> str:
                 if not clean or clean.startswith("#") or len(clean) > 200 or clean in seen or re.search(r"\d{6}", clean):
                     continue
                 seen.add(clean)
-                lines.append(f"{kind}\t{clean}\t{count}")
-    return "\n".join(lines) + "\n"
+                rows.append((count, f"{kind}\t{clean}\t{count}"))
+    if not rows and not any(a["total"] is not None for a in item["answers"]):
+        return None
+    keep = set()
+    for i in sorted(range(len(rows)), key=lambda i: -rows[i][0]):
+        left -= len(rows[i][1].encode("utf-8")) + 1
+        if left < 0:
+            break
+        keep.add(i)
+    return "\n".join(lines + [line for i, (_, line) in enumerate(rows) if i in keep]) + "\n"
 
 
 def check_answer(data) -> dict:
@@ -210,38 +217,44 @@ def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProce
     return p
 
 
-def apply(repo: Path, data) -> int:
-    """Снимки по файлам, один коммит на клиента. Возвращает число снимков."""
+def apply(repo: Path, data, today: dt.date) -> dict:
+    """Снимки по файлам, один коммит на клиента. Клиент, чьи фразы или разрешение изменились за время замера (changed), и
+    ответ без единого числа (empty) пропускаются: остальным снимки нужны."""
     names = {v: k for k, v in REGIONS.items()}
-    clients, done = allowed(repo), 0
+    clients, counts = allowed(repo), {"written": 0, "changed": 0, "empty": 0}
     for item in check_answer(data)["items"]:
         cdir = repo / "content" / item["slug"]
         raw = _seeds_file(cdir) if item["slug"] in clients else None
-        if raw is None or [a["seed"] for a in item["answers"]] != parse_seeds(raw.decode("utf-8"))[1]:
-            raise Refuse("ответ сервера не по этому запросу")
-        date = min(a["date"] for a in item["answers"])  # самый старый ответ: дата снимка не обещает лишней свежести
-        text = snapshot_text(item, names[item["region"]], hashlib.sha256(raw).hexdigest(), date)
-        if len(text.encode("utf-8")) > MAX_FILE:
-            raise Refuse("снимок больше предела файла")
-        path = next((p for n in range(1, 10) if not (p := cdir / "wordstat" / (date + (f"-{n}" if n > 1 else "") + ".tsv")).exists()),
-                    None)
-        if path is None or path.is_symlink():
-            raise Refuse("снимков за этот день слишком много")
-        path.write_text(text, encoding="utf-8")
+        region, seeds, _ = parse_seeds(raw.decode("utf-8", "replace")) if raw else ("", [], [])
+        if [a["seed"] for a in item["answers"]] != seeds or names[item["region"]] != region:
+            counts["changed"] += 1
+            continue
+        date = min(a["date"] for a in item["answers"])  # самый старый ответ: дата в шапке не обещает лишней свежести
+        text = snapshot_text(item, region, hashlib.sha256(raw).hexdigest(), date)
+        if text is None:
+            counts["empty"] += 1
+            continue
+        # Имя по дню записи, а не по дате ответов: новый снимок всегда последний по имени.
+        names_now = [m for p in snapshots(cdir) if (m := SNAP_RE.fullmatch(p.name)).group(1) == today.isoformat()]
+        suffix = f"-{max(int(m.group(2) or 1) for m in names_now) + 1}" if names_now else ""
+        path = cdir / "wordstat" / f"{today}{suffix}.tsv"
+        with open(path, "x", encoding="utf-8") as f:  # x: по чужой ссылке с этим именем не пишет
+            f.write(text)
         git(repo, "add", "--", path.relative_to(repo).as_posix())
-        git(repo, "commit", "-q", "-m", f"Вордстат: {item['slug']} {date}")
-        done += 1
-    return done
+        git(repo, "commit", "-q", "-m", f"Вордстат: {item['slug']} {today}")
+        counts["written"] += 1
+    return counts
 
 
-def push(repo: Path) -> None:
+def deliver(repo: Path, data, today: dt.date) -> dict:
+    """Снимки в main. Каждая попытка строится заново от вершины main: пока шел замер, клиента могли удалить с переписанной
+    историей, и перенос прежних коммитов (rebase) вернул бы удаленное."""
     for _ in range(3):
-        if git(repo, "push", "-q", "origin", "HEAD:main", check=False).returncode == 0:
-            return
-        git(repo, "fetch", "-q", "origin", "main")
-        if git(repo, "rebase", "-q", "origin/main", check=False).returncode != 0:
-            git(repo, "rebase", "--abort", check=False)
-            raise Refuse("снимок не лег на новую вершину main")
+        git(repo, "fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+        git(repo, "checkout", "-q", "-f", "-B", "main", "refs/remotes/origin/main")
+        counts = apply(repo, data, today)
+        if not counts["written"] or git(repo, "push", "-q", "origin", "HEAD:main", check=False).returncode == 0:
+            return counts
     raise Refuse("не удалось отправить снимок в main")
 
 
@@ -283,15 +296,21 @@ def client_rows(cdir: Path) -> tuple[dict, list]:
     return read_snapshot(last[0]) if last else ({}, [])
 
 
+def topic_keys(cdir: Path, queries: list[str]) -> list[list[str]]:
+    """Близкие запросы людей к каждой теме из последнего снимка, без чисел."""
+    _, rows = client_rows(cdir)
+    return [[phrase for phrase, _ in related(q, rows)] if rows else [] for q in queries]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("request", "apply", "push"):
+    for name in ("request", "deliver"):
         p = sub.add_parser(name)
         p.add_argument("--repo", required=True, type=Path)
         if name == "request":
             p.add_argument("--out", required=True, type=Path)
-        if name == "apply":
+        if name == "deliver":
             p.add_argument("--json", required=True, type=Path)
     for name in ("check", "top", "related"):
         p = sub.add_parser(name)
@@ -304,18 +323,17 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
     try:
         if args.cmd == "request":
-            body, counts = build_request(args.repo, dt.datetime.now(dt.timezone.utc).date())
+            body, counts = build_request(args.repo)
             args.out.write_text(json.dumps(body), encoding="utf-8")
-            print("клиентов к замеру %d, фраз %d; снимок свежий %d, фраз нет %d, фразы с ошибкой %d, ждут запуска %d" % (
-                len(body["items"]), sum(len(i["seeds"]) for i in body["items"]), counts["fresh"], counts["no_seeds"],
+            print("клиентов к замеру %d, фраз %d; уже замерены %d, фраз нет %d, фразы с ошибкой %d, ждут запуска %d" % (
+                len(body["items"]), sum(len(i["seeds"]) for i in body["items"]), counts["done"], counts["no_seeds"],
                 counts["bad_seeds"], counts["waiting"]))
-        elif args.cmd == "apply":
+        elif args.cmd == "deliver":
             data = json.loads(args.json.read_text(encoding="utf-8"))
-            done = apply(args.repo, data)
-            print("снимков записано: %d; сервер: %s" % (done, ", ".join("%s=%d" % kv for kv in sorted(data["counts"].items()))))
-        elif args.cmd == "push":
-            push(args.repo)
-            print("отправлено")
+            counts = deliver(args.repo, data, dt.datetime.now(dt.timezone.utc).date())
+            print("снимков записано %d, фразы изменились %d, без чисел %d; сервер: %s" % (
+                counts["written"], counts["changed"], counts["empty"],
+                ", ".join("%s=%d" % kv for kv in sorted(data["counts"].items()))))
         elif args.cmd == "check":
             data = _seeds_file(args.dir)
             if data is None:

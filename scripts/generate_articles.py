@@ -282,6 +282,8 @@ def load_plan(cdir: Path) -> tuple[list[Topic], list[str]]:
             topics.append(t)
     if errors:
         raise GenError("план тем с ошибками, модель не вызывалась:\n" + "\n".join(errors))
+    for t, keys in zip(topics, wk.topic_keys(cdir, [t.query for t in topics])):
+        t.keys = keys  # здесь, а не в select_topics: то же задание получает author_cycle.py
     return topics, notes
 
 
@@ -458,9 +460,6 @@ def select_topics(repo: Path, client: str, max_articles: int, cfg_path: Path | N
             continue
         todo.append(t)
     todo = todo[:max_articles]
-    _, rows = wk.client_rows(cdir)
-    for t in todo:
-        t.keys = [phrase for phrase, _ in wk.related(t.query, rows)]
     days = {t.slug: assign_date(t, start, per_day, per_day_limit) for t in todo}  # до вызова модели (З1)
     return Selection(cfg, cdir, brief, brief_sha, todo, notes, days, per_day, today, start)
 

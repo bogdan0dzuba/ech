@@ -208,10 +208,10 @@ KEYS_FOLDER = 'wordstat-clients'  # отдельно от ответов Echo AI
 KEYS_KEEP = dt.timedelta(days=45)  # дольше ответы клиентов на сервере не лежат, рабочая копия в закрытом репозитории
 KEYS_MAX_SEEDS = 60  # на запуск: 60 запросов по 13 секунд это 13 минут и меньше часовой квоты
 KEYS_PHRASES = '300'
-KEYS_MAX_REJECTED = 3
+KEYS_MAX_REJECTED = 3  # отказов подряд у одного клиента: дальше за него не платим
 KEYS_MAX_INPUT = 200_000
 KEYS_SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
-KEYS_SEED = re.compile(r'[а-яa-z0-9][а-яa-z0-9 .+-]{1,79}')
+KEYS_SEED = re.compile(r'(?=.{2,80}\Z)[а-яa-z0-9][а-яa-z0-9.+-]*(?: [а-яa-z0-9][а-яa-z0-9.+-]*)*')  # как SEED_RE в scripts/wordstat_keys.py
 
 
 def keys_request(raw):
@@ -245,8 +245,9 @@ def keys_rows(rows):
 
 def client_keys():
     """Подбор ключей клиента (Issue #769): GetTop на каждую фразу, ответ JSON в stdout. Запускает wordstat-keys.yml, stdout
-    уходит в файл раннера, а не в журнал. Оплаченный в этом месяце ответ берется из файла. При отказе Яндекса или пределе
-    запуск останавливается без повтора: полученное сохранено, следующий запуск продолжит с места остановки."""
+    уходит в файл раннера, а не в журнал. Оплаченный в этом месяце ответ берется из файла. При сбое Яндекса или пределе
+    запуск останавливается без повтора: полученное сохранено, следующий запуск продолжит с места остановки. Отказ принять
+    саму фразу (400) не сохраняется; несколько подряд пропускают этого клиента, остальные замеряются."""
     items = keys_request(sys.stdin.buffer.read(KEYS_MAX_INPUT))
     now = dt.datetime.now(dt.timezone.utc)
     for path in state_dir(KEYS_FOLDER).glob('*.json'):
@@ -259,13 +260,14 @@ def client_keys():
     ledger = open_ledger(state_dir() / 'wordstat.sqlite')
     client = wordstat.WordstatClient(ledger, secret('WORDSTAT_FOLDER_ID'), lambda: key)
     counts = {'paid': 0, 'cached': 0, 'rejected': 0}
-    done, stop = [], None
+    done, stop, skipped = [], None, False
     for item in items:
-        answers = []
+        answers, refused = [], 0
         for seed in item['seeds']:
             record = paid_before.get((seed, item['region']))
             if record:
                 counts['cached'] += 1
+                refused = 0
             else:
                 params = {'phrase': seed, 'regions': [item['region']], 'devices': ['DEVICE_ALL'], 'numPhrases': KEYS_PHRASES}
                 time.sleep(PAUSE)
@@ -280,15 +282,17 @@ def client_keys():
                     if error.status != 400:
                         stop = str(error)
                         break
-                    counts['rejected'] += 1  # Яндекс не принял саму фразу: остальные это не задевает
-                    if counts['rejected'] >= KEYS_MAX_REJECTED:
-                        stop = 'Яндекс отклонил несколько фраз'  # похоже на сбой запроса, а не фраз: дальше не платим
+                    counts['rejected'] += 1
+                    refused += 1
+                    if refused >= KEYS_MAX_REJECTED:
                         break
-                    response = {}
+                    response = None
                 record = {'fetched_at': dt.datetime.now(dt.timezone.utc).isoformat(),
-                          'data': {'request': params, 'response': response}}
-                save(KEYS_FOLDER, 'GetTop', record['data'])
-                paid_before[(seed, item['region'])] = record
+                          'data': {'request': params, 'response': response or {}}}
+                if response is not None:
+                    refused = 0
+                    save(KEYS_FOLDER, 'GetTop', record['data'])
+                    paid_before[(seed, item['region'])] = record
             response = record['data']['response']
             total = str(response.get('totalCount', ''))
             answers.append({'seed': seed, 'date': record['fetched_at'][:10],
@@ -296,8 +300,13 @@ def client_keys():
                             'top': keys_rows(response.get('results')), 'similar': keys_rows(response.get('associations'))})
         if stop:
             break
+        if refused >= KEYS_MAX_REJECTED:
+            skipped = True
+            continue
         done.append({'slug': item['slug'], 'region': item['region'], 'answers': answers})
     counts['spent_kopecks'] = round(spend_guard.spent_rub(ledger, dt.datetime.now(dt.timezone.utc)) * 100)
+    if skipped and not stop:
+        stop = 'Яндекс отклонил несколько фраз подряд, клиент пропущен'
     print(json.dumps({'schema': 1, 'items': done, 'counts': counts, 'stop': stop}))
 
 

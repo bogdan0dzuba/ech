@@ -279,11 +279,11 @@ class MutateTests(unittest.TestCase):
 
 
 class OpenPrTests(unittest.TestCase):
-    BODY = "Refs #931\nКарта: нет\n## Уровень приемки\nполный\n## Как проверено\nтесты\n"
+    BODY = "Refs #931\nКарта: нет\n## Уровень приемки\nполный\n## Как проверено\nтесты\nСамопроверка: раздел 7 пройден\n"
 
     def test_body(self):
         self.assertEqual(open_pr.body_errors(self.BODY), [])
-        self.assertEqual(len(open_pr.body_errors("")), 4)
+        self.assertEqual(len(open_pr.body_errors("")), 5)
         for word in ("Closes #1", "fixes: #1", "Resolved #1", "Fixes bogdan0dzuba/ech#5", "closes GH-5",
                      "Resolves https://github.com/bogdan0dzuba/ech/issues/5"):
             self.assertTrue(open_pr.body_errors(self.BODY + word), word)
@@ -306,8 +306,8 @@ class OpenPrTests(unittest.TestCase):
             (root / "x.py").write_text(mark, encoding="utf-8")
             self.assertEqual(open_pr.fill_number(77, ["x.py"], root), [])
 
-    def open(self, changed, *extra, branch="claude/x", dirty="", opened=(), base="1", log=""):
-        calls = []
+    def open(self, changed, *extra, branch="claude/x", dirty="", opened=(), base="1", log="", docs=0):
+        calls = self.calls = []
 
         def api(method, path, **fields):
             calls.append((method, path))
@@ -323,6 +323,8 @@ class OpenPrTests(unittest.TestCase):
             calls.append((command[0], command[1]))
             if command[0] == "node":
                 self.assertIn(options["env"]["ECHO_PR_NUMBER"], ("77", "78"))
+                self.assertEqual(options["env"]["ECHO_DOCS_BASE"], "origin/main")  # без базы номер решения не сверяется
+                return mock.Mock(returncode=docs)
             return mock.Mock(returncode=0)
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed), \
@@ -357,6 +359,11 @@ class OpenPrTests(unittest.TestCase):
         calls = self.open(["site/x"], opened=[{"number": 78, "draft": True, "auto_merge": None}])
         self.assertNotIn(off, calls)
         self.assertIn(("POST", "pulls/78/ccr/ready_for_review"), calls)
+
+    def test_bad_documents_or_decision_number_stop_merge(self):
+        with self.assertRaisesRegex(SystemExit, "Документы не прошли"):
+            self.open(["site/x"], docs=1)
+        self.assertFalse({("PUT", "pulls/77/ccr/auto_merge"), ("POST", "pulls/77/ccr/ready_for_review")} & set(self.calls))
 
     def test_refuses_before_touching_github(self):
         for bad in ({"branch": "main"}, {"branch": "HEAD"}, {"dirty": " M x"}, {"base": "0"}, {"log": "Fixes #5"}):

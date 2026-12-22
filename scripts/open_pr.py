@@ -34,7 +34,7 @@ def api(method, path, **fields):
 
 def body_errors(body):
     """Чего не хватает описанию: за это PR возвращает приемка (REVIEW.md, п. 4)."""
-    errors = [f"нет «{w}»" for w in ("Refs #", "Карта:", "## Уровень приемки", "## Как проверено") if w not in body]
+    errors = [f"нет «{w}»" for w in ("Refs #", "Карта:", "## Уровень приемки", "## Как проверено", "Самопроверка") if w not in body]
     if FORBIDDEN.search(body):
         errors.append("Closes, Fixes и Resolves закрывают задачу при слиянии: нужно Refs")
     return errors
@@ -93,8 +93,10 @@ def main(argv=None):
         api("PATCH", f"pulls/{number}", title=o.title.replace(MARK, str(number)), body=body.replace(MARK, str(number)))
     changed = changed_files()
     filled = fill_number(number, changed)
-    if subprocess.run(["node", "scripts/check-docs.mjs"], cwd=ROOT, env=dict(os.environ, ECHO_PR_NUMBER=str(number))).returncode:
-        raise SystemExit("Документы не прошли проверку: исправь, закоммить и запусти снова; PR остался черновиком")
+    # с базой сверяется и номер решения: «Проверка документов» в CI слияние не держит
+    if subprocess.run(["node", "scripts/check-docs.mjs"], cwd=ROOT,
+                      env=dict(os.environ, ECHO_PR_NUMBER=str(number), ECHO_DOCS_BASE="origin/main")).returncode:
+        raise SystemExit("Документы не прошли проверку: исправь, закоммить и запусти снова; автослияние не включено")
     if filled:
         message = f"Номер решения {number}"
         trailers = git("log", "-1", "--format=%(trailers:only)").strip()

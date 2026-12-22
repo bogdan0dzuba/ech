@@ -6,8 +6,8 @@
   python3 scripts/dev_check.py --failed     повторить только то, что упало в прошлый раз
   python3 scripts/dev_check.py --env -- pytest -q tests/test_x.py    своя команда в той же среде (каталог app/, база)
 
-Отбор это подсказка, а не доказательство: косвенные связи он видит не все. Полный набор по-прежнему гоняет CI, до зеленого CI
-PR не сливается. Среда: venv по requirements.lock в ~/.cache/echo-dev, одноразовая база PostgreSQL в памяти на свободном
+Отбор это подсказка, а не доказательство: косвенные связи он видит не все. Полный набор по-прежнему гоняет CI. Слияние
+держат только обязательные проверки, остальные красные смотри сам. Среда: venv по requirements.lock в ~/.cache/echo-dev, одноразовая база PostgreSQL в памяти на свободном
 порту. DATABASE_URL окружения не используется: тесты очищают таблицы.
 """
 import argparse
@@ -202,7 +202,7 @@ def python_env():
     if (venv / ".ready").exists():
         return venv
     if not shutil.which("uv"):
-        raise SystemExit("Нет uv: поставь его (pip install uv) или запускай команды из ci.yml сам")
+        raise SystemExit("Нет uv: запускай команды из ci.yml сам")
     CACHE.mkdir(parents=True, exist_ok=True)
     with open(CACHE / "venv.lock", "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)  # соседний запуск мог уже собирать ту же среду

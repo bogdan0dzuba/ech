@@ -2,6 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { SITE_URL } from "../brand";
+import { useTeam } from "../auth/session";
 import type { MetricPeriod, PageGroup, PageNumbers, SitePageRow, SitePages } from "../api/types";
 import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
@@ -45,6 +46,7 @@ export function SitePagesPanel({ period }: { period: MetricPeriod }) {
 }
 
 export function SitePagesBody({ p }: { p: SitePages }) {
+  const team = useTeam();
   const [group, setGroup] = useState<GroupFilter>("all");
   const [all, setAll] = useState(false);
   const blocked = pagesBlocked(p);
@@ -124,7 +126,7 @@ export function SitePagesBody({ p }: { p: SitePages }) {
         {p.notes.map((n) => <p key={n} className="small muted">{n}</p>)}
         {!leads && p.leads_text && <p className="small muted">Заявки: {p.leads_text}.</p>}
       </div>
-      {updates.shown.length > 0 && (
+      {team && updates.shown.length > 0 && (
         <div className="small" data-role="search-updates">
           <div>{p.previous_range && !p.previous_reason ? "За нынешний и прошлый периоды" : "За этот период"} вышли обновления поиска:</div>
           <ul style={{ margin: "2px 0 0", paddingLeft: 18 }}>

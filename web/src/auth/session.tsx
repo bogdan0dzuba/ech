@@ -7,7 +7,7 @@ import { leaveAccount, pageNav } from "./accountSwitch";
 import { activeProject, setActiveProject, setTabView, settleBeforeProjectSwitch } from "../api/project";
 import { ApiRequestError, type Me, type PlatformRole, type Project, type ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
-import { hasSection } from "../roles";
+import { hasSection, isTeam } from "../roles";
 import { errorText } from "../errors";
 import { clearDiscoverCache } from "../discoverCache";
 import { clearBriefDrafts, pruneBriefDrafts } from "../briefDrafts";
@@ -262,6 +262,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 /** Как useSession, но без ошибки вне SessionProvider (уведомления, которые рисуются и в отдельных тестах). */
 export function useSessionOptional(): Ctx | null {
   return useContext(SessionCtx);
+}
+
+/** Показывать ли служебное (roles.ts, isTeam). Экран без сеанса (отдельный показ) ничего не скрывает. */
+export function useTeam(): boolean {
+  const c = useContext(SessionCtx);
+  return c === null || (c.state.status === "ready" && isTeam(c.state.me));
 }
 
 export function useSession(): Ctx {

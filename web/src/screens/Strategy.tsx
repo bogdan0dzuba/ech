@@ -158,7 +158,7 @@ function Body({ data, owner, team, act, busy, held }: {
     <div className="stack-lg">
       {data.stale.length > 0 && (
         <Banner kind="warn">
-          После сборки версии {s.version}: {staleText(data.stale)}.{owner && (auto ? " Соберите стратегию заново, чтобы увидеть актуальный план: согласуем его сами." : " Соберите стратегию заново, чтобы увидеть и согласовать актуальный план.")}
+          После сборки версии {s.version}: {staleText(data.stale)}.{owner && (auto && !team ? " План обновит команда Echo AI, от вас ничего не нужно." : auto ? " Соберите стратегию заново, чтобы увидеть актуальный план: согласуем его сами." : " Соберите стратегию заново, чтобы увидеть и согласовать актуальный план.")}
         </Banner>
       )}
       {noBrief && !held && (
@@ -351,7 +351,8 @@ export default function Strategy() {
                 Сайт: <strong>{data.site}</strong>.{data.topic_set || hold ? "" : " Темы готовит команда Echo AI."}
               </p>
               {!owner && !hold && <Banner kind="info">{data.auto_approve ? "Собирать план и менять темы может только владелец проекта." : "Собирать, отклонять темы и согласовывать план может только владелец проекта."}</Banner>}
-              {owner && !hold && (
+              {/* план собирается и согласуется сам: клиенту собирать нечего */}
+              {owner && !hold && (team || !data.auto_approve) && (
                 <div className="row">
                   <button className="btn primary" disabled={busy || data.builds_left === 0} onClick={() => act(() => api.buildStrategy())}>
                     {data.strategy ? "Собрать заново" : "Собрать стратегию"}
@@ -385,7 +386,7 @@ export default function Strategy() {
                 awaiting_payment: "Сборка стратегии пока недоступна.",
                 completed: "За завершенный период стратегии нет.",
               }[hold]
-              : owner && (data.auto_approve ? "Соберем ее сами, когда будут готовы темы. Можно не ждать и нажать «Собрать стратегию»." : "Нажмите «Собрать стратегию».")}</EmptyState>
+              : owner && (data.auto_approve ? `Соберем ее сами, когда будут готовы темы.${team ? " Можно не ждать и нажать «Собрать стратегию»." : ""}` : "Нажмите «Собрать стратегию».")}</EmptyState>
           )}
           <Body data={data} owner={owner && !hold} held={!!hold} team={team} act={act} busy={busy} />
         </div>

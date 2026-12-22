@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import type { HomeResults } from "../../api/types";
+import { useTeam } from "../../auth/session";
 import { compareSplit, resultTiles, workTiles, type SummaryTile } from "../../home";
 import { Hint, Section } from "../../ui/Hint";
 import { KpiRow } from "../../ui/KpiTile";
@@ -54,6 +55,7 @@ function Skeletons({ n, label }: { n: number; label: string }) {
  * сайта Echo AI не приписывается; рядом сравнение «статьи / остальные страницы» на одной основе (решение 864).
  */
 export function WorkAndResults({ q, google }: { q: Block<HomeResults> & { retry: () => void }; google: boolean }) {
+  const team = useTeam();
   const data = q.status === "ready" || q.status === "loading" ? q.data : undefined;
   const stale = q.status === "loading" && Boolean(data);
   if (q.status === "error") return <BlockError onRetry={q.retry} what="не удалось загрузить результаты" />;
@@ -65,7 +67,7 @@ export function WorkAndResults({ q, google }: { q: Block<HomeResults> & { retry:
       </>
     );
   }
-  const work = workTiles(data, google);
+  const work = workTiles(data, google, team);
   const results = resultTiles(data, google);
   const m = data.results.articles.metrika;
   const split = m?.status === "ok" ? compareSplit(m.values.visits, m.site.visits) : null;

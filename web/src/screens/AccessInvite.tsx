@@ -141,16 +141,17 @@ function InviteQr({ url }: { url: string }) {
   </svg>;
 }
 
-export default function AccessInvite() {
+/** onlyActive: клиенту карточка нужна, пока ссылка действует; показанная раз остается, чтобы итог отзыва было видно. */
+export default function AccessInvite({ onlyActive = false }: { onlyActive?: boolean }) {
   const me = useMe();
   const domain = siteDomain(me.site?.url);
   if (!isOwner(me) || me.support || !domain) return null;
-  return <InviteCard key={`${me.client.id}|${domain}`} project={me.client.id} domain={domain} sender={senderLine(me)} yandexNow={connectionMark(me)}
+  return <InviteCard key={`${me.client.id}|${domain}`} onlyActive={onlyActive} project={me.client.id} domain={domain} sender={senderLine(me)} yandexNow={connectionMark(me)}
     shown={["yandex", "google"].map((p) => me.connections?.some((c) => c.provider === p && c.status === "connected") === true).join("|")} />;
 }
 
 /** shown: что /api/me говорит о Яндексе и Google (подключены ли). */
-function InviteCard({ project, domain, sender, yandexNow, shown }: { project: string; domain: string; sender: string; yandexNow: string; shown: string }) {
+function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: { onlyActive: boolean; project: string; domain: string; sender: string; yandexNow: string; shown: string }) {
   const api = useApi();
   const { refresh: refreshMe } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
@@ -171,6 +172,7 @@ function InviteCard({ project, domain, sender, yandexNow, shown }: { project: st
   shownNow.current = shown;
   const telegram = useRef<AccessLink["telegram"]>(undefined);
   const card = useRef<HTMLElement>(null);
+  const seen = useRef(false);
 
   // Переход по «Запросить доступ» с других экранов (#access-invite): показываем карточку и ставим на нее фокус.
   const { hash } = useLocation();
@@ -334,6 +336,8 @@ function InviteCard({ project, domain, sender, yandexNow, shown }: { project: st
 
   const asks = ["Яндекс", "Google", data?.wordpress && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
 
+  if (!onlyActive || data?.active) seen.current = true;
+  if (!seen.current) return null;
   return <section ref={card} id="access-invite" tabIndex={-1} className="card stack" aria-labelledby="access-invite-title">
     <h2 id="access-invite-title">Запросить доступы у клиента</h2>
     <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подключит {asks.slice(0, -1).join(", ")} и {asks[asks.length - 1]}. Регистрация и пароли не нужны.</p>

@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ConnectionDays } from "./ConnectionDays";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
@@ -8,7 +8,8 @@ import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
 import { badgeOf, connectionsSummary, publishKind, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
 import { errorText } from "../errors";
-import { isOwner } from "../roles";
+import { google, googleVisible } from "../google";
+import { isOwner, isTeam } from "../roles";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Banner, PageHead, type Tone, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
@@ -118,6 +119,7 @@ const YANDEX_ABOUT = "Один доступ на Метрику и Вебмас�
 export function Connections() {
   const api = useApi();
   const me = useMe();
+  const { hash } = useLocation();
   const { refresh } = useSession();
   const skipped = useSkipped(me.client.id);
   const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
@@ -195,8 +197,11 @@ export function Connections() {
     }
   }
 
-  const access = <AccessInvite key="access" />;
-  const days = me.site && <ConnectionDays key="days" folded={staff} />;
+  // Ссылку клиенту отправляет сотрудник. Владелец-клиент видит карточку, когда она ему нужна: ссылка еще действует (решает сама карточка),
+  // доступ по ней уже выдан или он пришел за ней сам (плашка, «Отправить ссылку владельцу»).
+  const invited = Boolean(ya?.delegated || google(me)?.delegated) || hash === "#access-invite";
+  const access = <AccessInvite key="access" onlyActive={!isTeam(me) && !invited} />;
+  const days = isTeam(me) && me.site && <ConnectionDays key="days" folded={staff} />;
   const channels = [
     // ключ: при смене проекта код и найденный канал сбрасываются
     <div key="social" className="cx-social">
@@ -248,9 +253,14 @@ export function Connections() {
       </ol>
     </section>
   );
+  const other = !isTeam(me) && !invited && isOwner(me) && me.site && (ya?.status !== "connected" || (googleVisible(me) && google(me)?.status !== "connected")) && (
+    <p key="other" className="small muted">
+      Яндекс или Google на аккаунте другого человека? <Link to={ACCESS_INVITE_PATH}>Отправить ссылку владельцу</Link>
+    </p>
+  );
   const setup = <SiteSetupCard key="setup" />;
   // Сотрудник начинает со ссылки клиенту, а «Данные по дням» ему нужны редко: строкой внизу (Issue #1316).
-  const order = !staff ? [list, setup, access, days, ...channels]
+  const order = !staff ? [list, other, setup, access, days, ...channels]
     : accessFirst ? [access, list, setup, ...channels, days] : [list, setup, access, ...channels, days];
 
   return (

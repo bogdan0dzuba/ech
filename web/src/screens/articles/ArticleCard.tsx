@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
+import { useTeam } from "../../auth/session";
 import type { ArticleCard as Card, ArticleCardBlock, ArticleCardPeriod } from "../../api/types";
 import { SITE_URL } from "../../brand";
 import { errorText } from "../../errors";
@@ -45,6 +46,7 @@ function Block({ title, hint, children, id }: { title: string; hint?: string; ch
 }
 
 function CardBody({ card, initialSystem, returnToPublished }: { card: Card; initialSystem?: System; returnToPublished?: boolean }) {
+  const team = useTeam();
   const link = safeHttps(card.url);
   const item = card.results.item;
   return (
@@ -72,14 +74,14 @@ function CardBody({ card, initialSystem, returnToPublished }: { card: Card; init
         <Block title="Что менялось" hint="Только действия, записанные в журнале: получение, согласование, правки текста, выход, снятие. Без имен людей и текстов.">
           <History card={card} />
         </Block>
-        <Block title="Что можно улучшить" hint="Правила редактора версии 1: одна правка с основанием или честное «нет данных». Пока они видят возраст и охват статьи; числа поиска, целей и чтения подключаем отдельно, поэтому конкретных правок здесь пока не бывает.">
+        {team && <Block title="Что можно улучшить" hint="Правила редактора версии 1: одна правка с основанием или честное «нет данных». Пока они видят возраст и охват статьи; числа поиска, целей и чтения подключаем отдельно, поэтому конкретных правок здесь пока не бывает.">
           <Recommendation card={card} />
-        </Block>
-        <Block title="После улучшений">
+        </Block>}
+        {team && <Block title="После улучшений">
           <p className="small">
             Улучшений статьи после выхода пока не записано. Когда мы улучшим статью, здесь появится сравнение до и после за равные периоды, с честной оговоркой, если за это время менялся поиск или сайт.
           </p>
-        </Block>
+        </Block>}
       </div>
     </div>
   );

@@ -64,6 +64,8 @@ describe("анкета: несохраненные правки (Issue #694)", (
     expect((await field("Тон текстов")).value).toBe("Спокойно, по делу");
     expect(screen.getAllByText(/Вернули правки, которые вы не сохранили/).length).toBe(2);
     expect(screen.getAllByText("Есть несохраненные правки").length).toBe(2);
+    const opened = (id: string) => (document.querySelector(`details[data-setting="brief-${id}"]`) as HTMLDetailsElement).open;
+    expect([opened("experience"), opened("rules"), opened("channels")]).toEqual([true, true, false]); // вернувшееся не спрятано
   });
 
   it("правка длиннее 4000 знаков (предел поля 5000, PR #796) возвращается целиком; сохраненное длиннее 4000 не дает ложного «сохранили в другом месте»", async () => {

@@ -348,7 +348,7 @@ describe("«О компании»: синхронизация с серверо�
     } as Api;
     mount(api);
     expect(await screen.findByText(/Сведения о компании открыты анкетой/, undefined, SLOW)).toBeTruthy();
-    await waitFor(() => expect(screen.queryAllByRole("button", { name: "Сохранить раздел" }).length).toBeGreaterThan(0), SLOW);
+    await waitFor(() => expect(screen.queryAllByRole("button", { name: "Сохранить" }).length).toBeGreaterThan(0), SLOW);
     expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy();
   });
 

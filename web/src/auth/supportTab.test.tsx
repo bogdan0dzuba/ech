@@ -117,7 +117,7 @@ describe("вкладка и режим поддержки (A10-01, Issue #623)",
     // в другой вкладке админ вошел в режим поддержки клиента X; эта вкладка что-то перечитывает
     s.support = true;
     await userEvent.type(await companyField(), " и правка");
-    await userEvent.click(screen.getAllByRole("button", { name: "Сохранить раздел" })[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: "Сохранить" })[0]);
     // ответ 409 project_mismatch ведет к перечитыванию /api/me: вкладка показывает кабинет X с плашкой поддержки
     expect(await screen.findByText(/режим поддержки: только просмотр/)).toBeTruthy();
     expect(screen.getAllByText(/Клиент Икс/).length).toBeGreaterThan(0);
@@ -125,7 +125,7 @@ describe("вкладка и режим поддержки (A10-01, Issue #623)",
     const field = await companyField();
     await waitFor(() => expect(field.value).toBe("ООО Клиент Икс"));
     expect(field.readOnly).toBe(true);
-    expect(screen.queryByRole("button", { name: "Сохранить раздел" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Сохранить" })).toBeNull();
     expect(s.puts).toEqual([]);
     expect(s.briefs[P1].company).toBe("Свой бриф Echo AI");
     expect(activeProject()).toBeNull(); // в режиме поддержки проекта вкладки нет
@@ -185,7 +185,7 @@ describe("вкладка и режим поддержки (A10-01, Issue #623)",
     s.support = true;
     s.of = P1;
     await userEvent.type(await companyField(), " и правка");
-    await userEvent.click(screen.getAllByRole("button", { name: "Сохранить раздел" })[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: "Сохранить" })[0]);
     expect(await screen.findByText(/режим поддержки: только просмотр/)).toBeTruthy();
     await waitFor(async () => expect((await companyField()).value).toBe("Свой бриф Echo AI"));
     expect((await companyField()).readOnly).toBe(true);

@@ -33,7 +33,7 @@ const draftNote = (s: ArticleStatus) => ({
   revision_requested: "По статье запрошены правки.",
 } as Partial<Record<ArticleStatus, string>>)[s];
 
-const AUTO_NOTE = "Выйдет сама после нашей проверки. До выхода ее можно вернуть на правки.";
+const AUTO_NOTE = "Выйдет сама после автоматической проверки. До выхода ее можно вернуть на правки.";
 
 /** Автоматическое принятие и отказ от него. Обратно режим включает команда: выключить его могла и она. */
 function AutoAccept({ canDecide, onOff }: { canDecide: boolean; onOff: () => void }) {
@@ -54,7 +54,7 @@ function AutoAccept({ canDecide, onOff }: { canDecide: boolean; onOff: () => voi
   }
   return (
     <section className="card stack" aria-label="Автоматическое принятие статей">
-      <p className="small">Статьи выходят на сайт автоматически после нашей проверки, согласовывать каждую не нужно. До выхода статью можно открыть и вернуть на правки. Статьи о медицине, праве, финансах и безопасности ждут вашего решения.</p>
+      <p className="small">Статьи выходят на сайт автоматически после автоматической проверки, согласовывать каждую не нужно. До выхода статью можно открыть и вернуть на правки. Статьи о медицине, праве, финансах и безопасности ждут вашего решения.</p>
       {error && <Banner kind="crit">{error}</Banner>}
       {canDecide && (ask ? (
         <div className="row">

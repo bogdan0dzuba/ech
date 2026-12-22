@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizePackageView, normalizePlans } from "../api/client";
-import type { PackageMonth } from "../api/types";
-import { carryText, countText, planLabel, remainingText } from "./packageText";
+import type { PackageMonth, PackageView } from "../api/types";
+import { carryText, countText, planLabel, remainingText, shortText } from "./packageText";
 
 const month = (over: Partial<PackageMonth> = {}): PackageMonth => ({
   n: 1, from: "2026-10-01", to: "2026-10-31", state: "past", paid: 3, carried_in: 0, due: 3,
@@ -9,6 +9,14 @@ const month = (over: Partial<PackageMonth> = {}): PackageMonth => ({
 });
 
 describe("Пакет услуги: тексты", () => {
+  it("свернутая строка: вышло и всего, без счета числа нет", () => {
+    const totals = { paid: 9, opening_balance: 0, obligation: 9, published: 4, published_in_term: 4, remaining: 5 };
+    const view = (t: unknown) => ({ totals: t }) as PackageView;
+    expect(shortText(view(totals))).toBe("Вышло 4 из 9");
+    expect(shortText(view({ ...totals, published: null }))).toBe("Назначен");
+    expect(shortText(view(null))).toBe("Назначен");
+  });
+
   it("нет данных это не ноль", () => {
     expect(countText(null)).toBe("нет данных");
     expect(countText(0)).toBe("0");

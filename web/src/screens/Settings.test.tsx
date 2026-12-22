@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +42,7 @@ async function show(me: Me, path = "/settings", over: Record<string, unknown> = 
     startAccountEmail: vi.fn().mockResolvedValue({ resend_after: 60, expires_in: 900 }),
     verifyAccountEmail: vi.fn().mockResolvedValue({ merged: false }),
     getDeletionRequest: vi.fn().mockResolvedValue({ request: null, response_working_days: 10, backup_retention_days: 56 }),
+    getVkAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, group: null, group_url: null, checked_at: null, autopost: false, available: true, consent_version: "", problem: null }),
     getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getPublishing: vi.fn().mockResolvedValue({ site: null, paused: null, limits: { site_per_day: 2, channel_per_day: 1 }, channels: [] }),
     ...over,
@@ -110,6 +111,48 @@ describe("настройки: способы входа", () => {
     await show(me);
     const text = document.querySelector('details[data-setting="connections"] > summary')!.textContent!;
     expect(text.includes("Нужно действие: Google")).toBe(warn);
+  });
+
+  it("отозванный Яндекс требует действия, скрытый Google пометки не дает", async () => {
+    const at = { scopes: [], checked_at: null, updated_at: "2026-12-21T10:00:00Z" };
+    await show({ ...yandexUser, google_available: false, connections: [{ provider: "yandex", status: "revoked", ...at }] });
+    expect(document.querySelector('details[data-setting="connections"] > summary')!.textContent).toBe("ЯндексНужно действие: Яндекс");
+  });
+
+  it("возврат с привязки Яндекс ID раскрывает «Способы входа»", async () => {
+    await show(yandexUser, "/settings?linked=yandex");
+    await waitFor(() => expect(document.querySelector<HTMLDetailsElement>('details[data-setting="login-methods"]')!.open).toBe(true));
+  });
+
+  it("отключенный сайт виден строкой, даже когда адреса уже нет", async () => {
+    await show({ ...yandexUser, site: null, client: { ...yandexUser.client, site_off: { at: "2026-12-20T10:00:00Z", reason: null, comment: null } as unknown as NonNullable<Me["client"]["site_off"]> } });
+    expect(document.querySelector('details[data-setting="site-off"] > summary')!.textContent).toBe("Сайт отключенОтключен 20.12.2026");
+  });
+
+  it("число целей в строке, «Правки записей» только у WordPress, «Моих сайтов» в поддержке нет", async () => {
+    const site = (engine: string) => ({ url: "https://ventprom.example", engine, metrika_counter_id: "1", webmaster_host_id: null, lead_goal_ids: [1, 2] }) as unknown as Me["site"];
+    const row = (id: string) => document.querySelector(`[data-setting="${id}"]`);
+    const api = {
+      getProbe: vi.fn().mockResolvedValue(null),
+      getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
+      getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }),
+      getPublishConnection: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)),
+      listLeadGoals: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)),
+    };
+    await show({ ...yandexUser, site: site("wordpress") }, "/settings", api);
+    expect(row("lead-goals")!.querySelector("summary")!.textContent).toContain("Целей: 2");
+    expect(row("site-edits")).toBeTruthy();
+    expect(row("my-sites")).toBeTruthy();
+    cleanup();
+    await show({ ...yandexUser, site: site("tilda"), support: { expires_at: "2030-01-01T00:00:00Z" } as Me["support"] }, "/settings", api);
+    expect(row("site-edits")).toBeNull();
+    expect(row("my-sites")).toBeNull();
+  });
+
+  it("участнику отзыв доступа к Яндексу не показан", async () => {
+    const connected = { provider: "yandex" as const, status: "connected" as const, scopes: [], checked_at: null, updated_at: "2026-12-21T10:00:00Z" };
+    await show({ ...yandexUser, membership_role: "member", connections: [connected] });
+    expect(screen.queryByRole("button", { name: "Отозвать доступ" })).toBeNull();
   });
 
   it("без заявки и сбоев в свернутых строках нет пометок", async () => {

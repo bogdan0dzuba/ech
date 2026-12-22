@@ -3238,6 +3238,25 @@ export interface TelegramConfirm {
   consent_version: string;
 }
 
+/** Сообщество ВКонтакте клиента (GET /api/connections/vk). Ключ сообщества обратно не возвращается никогда. */
+export interface VkAccess {
+  status: "none" | "active" | "needs_action";
+  reason: string | null;
+  group: string | null;
+  group_url: string | null;
+  checked_at: string | null;
+  autopost: boolean;
+  /** Может ли этот человек подключить сообщество: до живой проверки только сотрудники Echo AI (docs/VK.md). */
+  available: boolean;
+  consent_version: string;
+  problem: string | null;
+}
+export interface VkConnect {
+  key: string;
+  consent: boolean;
+  consent_version: string;
+}
+
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
@@ -3624,6 +3643,12 @@ export interface Api {
   checkTelegramAccess(): Promise<TelegramAccess>;
   setTelegramAutopost(enabled: boolean): Promise<TelegramAccess>;
   disconnectTelegram(): Promise<{ disconnected: boolean }>;
+  getVkAccess(): Promise<VkAccess>;
+  /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
+  connectVk(input: VkConnect): Promise<VkAccess>;
+  checkVkAccess(): Promise<VkAccess>;
+  setVkAutopost(enabled: boolean): Promise<VkAccess>;
+  disconnectVk(): Promise<{ disconnected: boolean }>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */

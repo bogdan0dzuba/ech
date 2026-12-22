@@ -85,6 +85,13 @@ describe("Обзор: первый экран без раскрытия", () => 
     expect(outside(row)).toBe(true);
   });
 
+  it("статья, которая выйдет сама, решения на Главной не просит", async () => {
+    const own: ArticleSummary = { id: "r", slug: "r", title: "Ждет клиента", status: "in_review", publish_at: null, updated_at: "2026-12-20T12:00:00Z" };
+    const auto: ArticleSummary = { ...own, id: "s", slug: "s", title: "Выйдет сама", auto_accept: true };
+    await show({ listArticles: vi.fn().mockResolvedValue([own, auto]), getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }), getPublishConnection: vi.fn().mockResolvedValue(pcStub("action_required", "wordpress")) });
+    await waitFor(() => expect(document.querySelector('[data-need-extra="review"]')?.textContent).toContain("Статьи ждут вашего решения: 1"));
+  });
+
   it("без чисел периода свежие числа стоят над раскрытием, с числами внутри", async () => {
     await show();
     await waitFor(() => expect(outside(screen.getByRole("region", { name: "Сейчас на сайте" }))).toBe(true));

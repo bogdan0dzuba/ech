@@ -66,7 +66,7 @@ export function cabinetPage() {
   const body = html`
 <section class="hero hero-small"><div class="wrap">
 <h1>Личный кабинет клиента</h1>
-<p class="lead">В кабинете вы заполняете бриф, подключаете площадки и аналитику, согласуете статьи и смотрите отчет. Кабинет открывается на отдельном адресе.</p>
+<p class="lead">В кабинете вы заполняете бриф, подключаете площадки и аналитику, читаете статьи до выхода и смотрите отчет. Кабинет открывается на отдельном адресе.</p>
 <p class="actions"><a class="btn" href="${SITE.appUrl}">Войти в кабинет</a><a class="btn btn-ghost" href="/demo/">Посмотреть демо на вымышленной компании</a></p>
 </div></section>
 <section class="sec"><div class="wrap prose">

@@ -278,6 +278,9 @@ def test_turning_off_returns_unsent_versions_to_client(owner, db, who):
                                    user_id=db.scalar(text("SELECT user_id FROM membership LIMIT 1")),
                                    role="client", now=T0)
     pub(db, started).status = "unknown"
+    other, _, _ = project(db, "sosed")
+    foreign = imp(db, other.id).article_id
+    assert service_publication.approve(db, db.get(Article, foreign), T0)
     if who == "staff":
         db.execute(text("UPDATE app_user SET platform_role = 'super_admin'"))
     db.commit()
@@ -299,6 +302,7 @@ def test_turning_off_returns_unsent_versions_to_client(owner, db, who):
     assert content.approve_article(db, client.id, accepted, art.content_sha256, user_id=rows[by_client].approved_by,
                                    role="client", now=T0)
     assert service_publication.return_unsent(db, client.id, T0) == 0
+    assert db.get(Article, foreign, populate_existing=True).status == "approved"  # чужой проект не тронут
 
 
 @pytest.mark.parametrize("decline", [content.reject_article, content.request_revision])
@@ -315,6 +319,12 @@ def test_declined_text_is_not_accepted_under_new_name(owner, db, decline):
                     "WHERE object_id = :a"), {"s": sha, "a": str(renamed)})
     db.commit()
     assert service_publication.automatic_ids(db, client.id, T0) == {fresh}
+    other, _, _ = project(db, "sosed")  # отказ клиента другому проекту не мешает
+    same = content.ImportedArticle(slug="tot-zhe", title="Тот же текст", html="<p>v1</p>", content_sha256=sha,
+                                   merge_sha="a" * 40, ymyl="нет")
+    twin = content.import_article(db, other.id, same, now=T0).article_id
+    db.commit()
+    assert service_publication.automatic_ids(db, other.id, T0) == {twin}
 
 
 @pytest.mark.parametrize("ymyl, sensitive", [("медицина", True), ("нет", False), (None, False)])

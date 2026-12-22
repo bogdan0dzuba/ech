@@ -37,7 +37,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import client_rows, github_app, repo_access, tg_channel, wp_credentials
+from echo_api import client_rows, crypto, github_app, repo_access, tg_channel, vk_access, wp_credentials
 from echo_api.blog import blog_channel_for
 from echo_api.config import get_settings
 from echo_api.models import Site
@@ -48,10 +48,12 @@ from echo_api.telegram_publisher import TelegramApi, TelegramConfig, TelegramErr
 from . import live_page
 from .channels import TelegramChannel, WordPressChannel
 from .github_repo import GitHubClient, RepoChannel
+from .vk_channel import VkChannel
 from .wordpress import WordPressAdapter
 
 CHANNEL_SITE = "site"
 CHANNEL_TG = "tg"
+CHANNEL_VK = "vk"
 
 
 def place_conflict(place: str | None, kind: str) -> bool:
@@ -97,7 +99,7 @@ class LiveSource:
     """`get(db, client_id, channel)` для Publisher: адаптер канала или None."""
 
     def __init__(self, marker_secret: bytes, *, adapter_factory=None, github_transport=None, live_check=None,
-                 tilda_factory=None, tilda_notify=None, telegram_transport=None):
+                 tilda_factory=None, tilda_notify=None, telegram_transport=None, vk_transport=None):
         """marker_secret: ECHO_MARKER_SECRET (marker_secret_from_env). adapter_factory(creds) нужен тестам (поддельный сайт),
         github_transport (httpx) и live_check(url) тоже: поддельный GitHub и поддельная страница.
         tilda_factory: вызов без аргументов, дающий TildaChannelFactory или None (нет учетки); по умолчанию настройка из
@@ -108,6 +110,7 @@ class LiveSource:
         self._factory = adapter_factory or (lambda creds: WordPressAdapter(creds, marker_secret=marker_secret))
         self._gh_transport = github_transport
         self._tg_transport = telegram_transport
+        self._vk_transport = vk_transport
         self._tg_bot_ok = None  # отвечает ли общий бот: проверяется один раз на запуск
         self._live_check = live_check or (lambda url: live_page.check(url))
         self._tilda_factory_fn = tilda_factory
@@ -118,6 +121,8 @@ class LiveSource:
     def get(self, db, client_id, channel):
         if channel == CHANNEL_TG:
             return self._telegram(db, client_id)
+        if channel == CHANNEL_VK:
+            return self._vk(db, client_id)
         if channel != CHANNEL_SITE:
             return None
         engine = db.scalar(select(Site.engine).where(Site.client_id == client_id))
@@ -193,6 +198,30 @@ class LiveSource:
                 return None
             return TelegramChannel(api, chat_id, self._secret, on_access_problem=on_access_problem)
         except (ValueError, TelegramError):  # id или секрет не того вида: запросов не будет
+            return None
+
+    def _vk(self, db, client_id):
+        """Канал `vk`: стена сообщества клиента (vk_access, Issue #1131). Нет действующего ключа: None, строки ждут."""
+        row, bind = vk_access.get(db, client_id), db.get_bind()
+        blob = row.token_enc if row is not None else None
+
+        def on_access_problem(reason: str) -> None:
+            with Session(bind=bind) as own:
+                vk_access.mark_problem(own, client_id, blob, reason)
+
+        try:
+            loaded = vk_access.load(row)
+        except crypto.KeyUnavailable:  # нет ключа шифрования: сбой сервера, доступ клиента ни при чем
+            raise
+        except crypto.CryptoError:  # строка не читается: остальные каналы клиента, и прежде всего сайт, работают
+            on_access_problem("key_invalid")
+            return None
+        if loaded is None:
+            return None
+        try:
+            return VkChannel(loaded.group_id, loaded.token, self._secret, transport=self._vk_transport,
+                             on_access_problem=on_access_problem)
+        except ValueError:  # ключ или секрет не того вида: запросов не будет
             return None
 
     def _repo(self, db, client_id):

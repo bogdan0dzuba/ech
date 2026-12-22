@@ -5,7 +5,7 @@
 - Клиент дает разрешение один раз, подтверждая канал, и выключает его переключателем. Каждый анонс отдельно не согласуется.
 - `prepare`: статья вышла на сайте после включения (`since`) и не раньше WINDOW назад, строки канала нет: сервер собирает
   анонс из текста статьи (announce.py) и ставит в очередь. Готовый анонс из репозитория статей (origin import) важнее
-  собранного: он согласуется этим же разрешением.
+  собранного: он согласуется этим же разрешением и уходит сам, пока его текст не выдали человеку для ручной публикации.
 - Срок WINDOW действует и при отправке: канал чинили месяц, старые анонсы не посыплются (`expire`). Анонс, который согласовал
   или вернул в очередь человек, сроком и датой включения не ограничен.
 - Не готовим, если клиент отказался от канала у этой статьи, файла статьи больше нет в main или текст не собрался.
@@ -31,10 +31,10 @@ from echo_api.models import (
 
 from . import announce, restore_guard
 from .base import fit_target
-from .content import PUBLISHED_FILE_REMOVED, audit, lock_client, lock_clients
+from .content import MANUAL_CHANNELS, PUBLISHED_FILE_REMOVED, audit, lock_client, lock_clients
 from .marker import TOKEN_LEN, VariantError, article_link, channel_key, host_belongs, sha256_text
 
-CHANNELS = ("tg",)  # каналы, где анонс уходит сам; ВКонтакте добавится вместе с подключением сообщества
+CHANNELS = ("tg", "vk")  # каналы, где анонс уходит сам
 WINDOW = timedelta(days=7)  # старше: новость устарела, анонс не готовим
 BATCH = 200
 
@@ -88,10 +88,23 @@ def revoke(db: Session, client_id, channel: str, *, user_id, now: datetime, role
 
 
 def _drop_waiting(db: Session, client_id, channel: str, now: datetime) -> None:
-    """Собранные сервером анонсы, которые не начали отправлять: строка и вариант удаляются."""
+    """Собранные сервером анонсы, которые не начали отправлять: строка и вариант удаляются. Готовые анонсы каналов, где
+    возможна ручная публикация (content.MANUAL_CHANNELS), возвращаются человеку."""
+    if channel in MANUAL_CHANNELS:
+        _to_person(db, select(ArticleVariant.id).where(
+            ArticleVariant.client_id == client_id, ArticleVariant.channel == channel,
+            ArticleVariant.origin == "import"), now)
     drop_auto(db, client_id, db.scalars(select(ArticleVariant).where(
         ArticleVariant.client_id == client_id, ArticleVariant.channel == channel,
         ArticleVariant.origin == "auto")).all(), now)
+
+
+def _to_person(db: Session, variant_ids, now: datetime) -> None:
+    """Готовые анонсы, которые сервер взял себе и не начал отправлять, снова ждут человека («Скопировать текст»)."""
+    db.execute(update(Publication).where(
+        Publication.variant_id.in_(variant_ids), Publication.mode == "auto", Publication.status == "pending",
+        Publication.maybe_posted.is_(False), Publication.restore_check.is_(False))
+        .values(mode="manual", target="", not_before=None, updated_at=now))
 
 
 def drop_auto(db: Session, client_id, variants, now: datetime) -> None:
@@ -108,17 +121,21 @@ def drop_auto(db: Session, client_id, variants, now: datetime) -> None:
 
 def expire(db: Session, now: datetime) -> int:
     """Собранные анонсы статей, вышедших раньше WINDOW, которые так и не начали отправлять (канал чинили, стояла пауза,
-    держал суточный предел), удаляются. Анонс, возвращенный в очередь человеком, остается. Коммит делает вызывающий."""
+    держал суточный предел), удаляются, а готовые из репозитория в каналах с ручной публикацией возвращаются человеку.
+    Анонс, возвращенный в очередь человеком, остается. Коммит делает вызывающий."""
     site_pub = aliased(Publication)
     old = (select(ArticleVariant).join(Publication, Publication.variant_id == ArticleVariant.id)
            .join(site_pub, and_(site_pub.article_id == ArticleVariant.article_id, site_pub.channel == "site"))
-           .where(ArticleVariant.origin == "auto", ArticleVariant.approved_by.is_(None), Publication.status == "pending",
+           .where(or_(ArticleVariant.origin == "auto", ArticleVariant.channel.in_(MANUAL_CHANNELS)),
+                  ArticleVariant.approved_by.is_(None), Publication.mode == "auto", Publication.status == "pending",
                   Publication.maybe_posted.is_(False), Publication.restore_check.is_(False),
                   site_pub.published_at < now - WINDOW).limit(BATCH))
     clients = {v.client_id for v in db.scalars(old)}
     lock_clients(db, clients)
     for client_id in clients:
-        drop_auto(db, client_id, db.scalars(old.where(ArticleVariant.client_id == client_id)).all(), now)
+        late = db.scalars(old.where(ArticleVariant.client_id == client_id)).all()
+        _to_person(db, [v.id for v in late if v.origin == "import"], now)
+        drop_auto(db, client_id, [v for v in late if v.origin == "auto"], now)
     return len(clients)
 
 
@@ -169,6 +186,10 @@ def _candidates(now: datetime):
         AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(ArticleVariant.id, String),
         AuditLog.action == "variant_approval_reset", AuditLog.created_at >= ArticleVariant.updated_at,
     ).correlate(Article, ArticleVariant).exists()
+    # текст ручного канала уже выдан человеку: он мог его выложить, сам анонс не уходит
+    shown = select(AuditLog.id).where(
+        AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(own.id, String),
+        AuditLog.action == "manual_text_shown").correlate(Article, own).exists()
     return (
         select(Article.client_id, Article.id, ChannelAutopost.channel)
         .join(ChannelAutopost, ChannelAutopost.client_id == Article.client_id)
@@ -185,8 +206,9 @@ def _candidates(now: datetime):
                Article.approved_sha256 == Article.content_sha256,
                Client.publishing_paused_at.is_(None), service_hold.not_held(Client.id, service_hold.LIGHT, now),
                or_(and_(own.id.is_(None), ArticleVariant.id.is_(None)),
-                   and_(own.status == "pending", own.mode == "auto", own.maybe_posted.is_(False),
-                        ArticleVariant.approved_sha256.is_(None), ~stale)),
+                   and_(own.status == "pending", own.maybe_posted.is_(False), ~stale,
+                        or_(and_(own.mode == "auto", ArticleVariant.approved_sha256.is_(None)),
+                            and_(own.mode == "manual", ~shown)))),
                ~logged("channel_declined", "announce_skipped", by_channel=True),
                ~logged(PUBLISHED_FILE_REMOVED, by_channel=False))
     )
@@ -211,10 +233,14 @@ def prepare(db: Session, client_id, article_id, channel: str, now: datetime) -> 
     if var is not None:
         db.execute(update(ArticleVariant).where(ArticleVariant.id == var.id).values(
             approved_sha256=ArticleVariant.content_sha256, approved_at=now, approved_by=None, updated_at=now))
+        if channel in MANUAL_CHANNELS:
+            site = _site_row(db, article_id)
+            db.execute(update(Publication).where(Publication.variant_id == var.id, Publication.mode == "manual").values(
+                mode="auto", restore_check=_maybe_lost(db, art, site), updated_at=now))
         audit(db, client_id, "variant_auto_approved", role="system", object_id=article_id, now=now, channel=channel,
               sha=var.content_sha256)
         return "approved"
-    site = db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == "site"))
+    site = _site_row(db, article_id)
     try:
         body = compose(art, site.url, _site(db, client_id), channel)
     except (announce.NoText, VariantError, telegram_publisher.PostError) as e:
@@ -235,6 +261,10 @@ def prepare(db: Session, client_id, article_id, channel: str, now: datetime) -> 
     audit(db, client_id, "variant_auto_approved", role="system", object_id=article_id, now=now, channel=channel,
           sha=digest)
     return "created"
+
+
+def _site_row(db: Session, article_id) -> Publication:
+    return db.scalar(select(Publication).where(Publication.article_id == article_id, Publication.channel == "site"))
 
 
 def compose(art: Article, article_url: str, site_url: str, channel: str) -> str:

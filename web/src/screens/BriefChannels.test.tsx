@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, BriefPublic } from "../api/types";
@@ -50,19 +50,28 @@ describe("форма брифа: каналы публикации", () => {
 });
 
 describe("форма брифа: пометка раздела (E2E #558)", () => {
-  it("ни разу не сохраненный раздел помечен «Не заполнено», а не «Сохранено»", async () => {
+  const row = (id: string) => document.querySelector(`details[data-setting="brief-${id}"]`) as HTMLDetailsElement;
+  const state = (id: string) => row(id).querySelector("summary .set-value")!.textContent;
+
+  it("ни разу не сохраненный раздел не назван сохраненным, раздел с пустым обязательным раскрыт", async () => {
     open("tg");
-    const about = await screen.findByRole("region", { name: "О компании" });
-    expect(within(about).getByText("Не заполнено")).toBeTruthy();
-    expect(within(about).queryByText("Сохранено")).toBeNull();
-    const channels = screen.getByRole("region", { name: "Каналы публикации" });
-    expect(within(channels).getByText("Сохранено")).toBeTruthy();
+    await screen.findByRole("region", { name: "О компании" });
+    expect(state("company")).toBe("Нужно заполнить");
+    expect(row("company").open).toBe(true);
+    expect(state("experience")).toBe("Не заполнено");
+    expect(row("experience").open).toBe(false);
+    expect(state("channels")).toBe("Сохранено");
   });
 
   it("пустые каналы это выбор «только сайт», а не пропуск", async () => {
     open("");
-    const channels = await screen.findByRole("region", { name: "Каналы публикации" });
-    expect(within(channels).getByText("Только сайт")).toBeTruthy();
-    expect(within(channels).queryByText("Не заполнено")).toBeNull();
+    await screen.findByRole("region", { name: "Каналы публикации" });
+    expect(state("channels")).toBe("Только сайт");
+  });
+
+  it("несохраненная правка видна в свернутой строке", async () => {
+    open("");
+    fireEvent.click(await screen.findByLabelText("Telegram"));
+    expect(state("channels")).toBe("Есть несохраненные правки");
   });
 });

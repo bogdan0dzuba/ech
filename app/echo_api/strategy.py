@@ -38,10 +38,15 @@ DEMAND_SOURCES = {"wordstat": "Яндекс Вордстат"}
 SOURCES = ("model", "manual")
 MAX_TOPICS = 200
 MAX_BYTES = 256 * 1024
-LIMITS = {"cluster": 100, "query": 200, "asset": 300, "reason": 300, "region": 100, "snapshot": 200}
+LIMITS = {"cluster": 100, "query": 200, "asset": 300, "reason": 300, "region": 100, "snapshot": 200, "segment": 60}
 MAX_DEMAND = 100_000_000
 MAX_TOPIC_PAGES = 5  # своих страниц сайта у одной темы (поле pages)
 MAX_PAGE_URL = 300
+MAX_SEGMENTS = 8  # страниц под отрасль покупателя в одном наборе: много похожих страниц разом поиск не берет (раздел 5а)
+SEGMENT_SHARE = 3  # новые страницы отраслей идут первыми не больше чем на треть плана месяца
+# слова, которые отрасль не называют: по ним одним страницу отрасли не узнать
+_SEGMENT_COMMON = query_norm.query_stemset(
+    "компания фирма организация предприятие бизнес отрасль сфера рынок услуга сайт клиент малый средний крупный b2b")
 _PAGE_URL = re.compile(r"https?://[^\s<>\"|\\]{3,}")
 HIGH, MEDIUM = 4.0, 2.0
 MAX_SITE_ACTIONS = 10
@@ -154,6 +159,49 @@ def _pages(raw, index: int) -> dict:
     return {"pages": list(dict.fromkeys(raw))}
 
 
+def segment_stems(segment, query: str) -> frozenset:
+    """Основы отрасли, которыми она названа в самом запросе. Пусто: запрос не об этой отрасли."""
+    return (stemset(segment) & stemset(query)) - _SEGMENT_COMMON
+
+
+def _segment(raw, index: int, query: str, taken: set) -> dict:
+    """Необязательное поле темы segment: отрасль покупателя, под которую пишется отдельная страница. Отрасль названа в
+    запросе вместе с услугой, одна страница на отрасль. Пустое поле не пишется, как pages: хеш прежних наборов не меняется."""
+    value = _text(raw, "segment", index, False)
+    if not value:
+        return {}
+    stems = segment_stems(value, query)
+    # каждое слово отрасли есть в запросе: иначе спрос доказан для «клиник», а страница пишется для «ветеринарных клиник»
+    whole = stemset(value) - _SEGMENT_COMMON <= stems
+    if not stems or not whole or not stemset(query) - stems or any(stems <= x or x <= stems for x in taken):
+        raise TopicSetError("bad_segment", index, "segment")
+    taken.add(stems)
+    if len(taken) > MAX_SEGMENTS:
+        raise TopicSetError("too_many_segments", index, "segment")
+    return {"segment": value}
+
+
+def close_topics(a: frozenset, a_segment: frozenset, b: frozenset, b_segment: frozenset) -> bool:
+    """Два запроса набора близки: одна это статья или две, решает человек. Страницы разных отраслей («продвижение сайта
+    клиники» и «продвижение сайта магазина») и общая тема без отрасли это разные страницы, хотя слова почти те же."""
+    if (a_segment and not a_segment <= b) or (b_segment and not b_segment <= a):
+        return False
+    return query_norm.jaccard(a, b) >= query_norm.SIMILARITY
+
+
+def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: frozenset = frozenset()) -> bool:
+    """Своя страница уже отвечает на запрос. Для страницы отрасли это любая страница, где названы и отрасль, и хоть что-то
+    еще из запроса («Клиенты для юристов: компании под вашу практику» для «поиск клиентов для юристов»); общая страница
+    услуги без отрасли ее не заменяет. Обратно тоже: наша статья под отрасль (page_segment) общую тему услуги не закрывает.
+    Слова «сайт», «услуга», «компания» сами по себе услугу не называют; но почти тот же
+    заголовок («Сайты для клиник» для «создание сайта клиники») это та же страница, как и у обычной темы."""
+    if segment:
+        return segment <= page and (bool((stems - segment - _SEGMENT_COMMON) & page) or _similar(stems, page))
+    if not page_segment <= stems:
+        return False
+    return _similar(stems, page)
+
+
 def validate_topic_set(body, today: date | None = None) -> dict:
     """Проверить набор тем (формат docs/STRATEGY.md, раздел 4). Возвращает чистый набор; ошибка: TopicSetError.
     Неверное поле отклоняет весь набор: частично загруженный набор выдавал бы пропуски за отказ темы."""
@@ -176,20 +224,24 @@ def validate_topic_set(body, today: date | None = None) -> dict:
     if len(topics) > MAX_TOPICS:
         raise TopicSetError("too_many", None, "topics")
     clean = []
+    segments: set = set()
     for i, raw in enumerate(topics):
-        if not isinstance(raw, dict) or set(raw) - {"cluster", "query", "intent", "asset", "reason", "demand", "pages"}:
+        if not isinstance(raw, dict) or set(raw) - {"cluster", "query", "intent", "asset", "reason", "demand", "pages",
+                                                     "segment"}:
             raise TopicSetError("bad_topic", i)
         intent = raw.get("intent")
         if intent not in INTENTS:
             raise TopicSetError("bad_intent", i, "intent")
+        query = _text(raw.get("query"), "query", i, True)
         clean.append({
             "cluster": _text(raw.get("cluster"), "cluster", i, True),
-            "query": _text(raw.get("query"), "query", i, True),
+            "query": query,
             "intent": intent,
             "asset": _text(raw.get("asset"), "asset", i, False),
             "reason": _text(raw.get("reason"), "reason", i, False),
             "demand": _demand(raw.get("demand"), i, today, source),
             **_pages(raw.get("pages"), i),
+            **_segment(raw.get("segment"), i, query, segments),
         })
     out = {"source": source, "generator": generator, "brief_sha": brief_sha, "topics": clean}
     if len(canonical(out)) > MAX_BYTES:
@@ -422,14 +474,14 @@ def _unanswered(n) -> str:
     return ", не ответили %d" % n if isinstance(n, int) and n > 0 else ""
 
 
-def _decide(card: dict, stems: frozenset, pages: list, page_status: str, why: str | None) -> None:
+def _decide(card: dict, stems: frozenset, segment: frozenset, pages: list, page_status: str, why: str | None) -> None:
     # Генерация использует транслитерацию запроса как slug. Заголовок готовой статьи может отличаться.
     from echo_api.generation_input import translit
 
     slug = translit(card["query"])
     match = next((p for p in pages if slug and p["kind"] == "article" and p["slug"] == slug), None)
     if match is None:
-        match = next((p for p in pages if _similar(stems, p["key"])), None)
+        match = next((p for p in pages if covers(stems, segment, p["key"], p.get("segment", frozenset()))), None)
     if match is not None:
         card["nearest"] = {"url": match["url"], "slug": match["slug"], "title": match["title"], "kind": match["kind"]}
         if match.get("noindex"):
@@ -507,8 +559,14 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     learned = {**by_pages, **by_articles}
     topics_out, clusters = [], {}
     seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
-    kept = []  # (карточка, основы) тем с уникальным ключом: близкие запросы
     raw = list(topic_set.get("topics") or []) if topic_set else []
+    from echo_api.generation_input import translit
+    # статьи, написанные по темам отраслей этого же набора: узнаются по slug, как в _decide
+    by_slug = {translit(t["query"]): segment_stems(t["segment"], t["query"]) for t in raw if t.get("segment")}
+    for p in pages:
+        if p["kind"] == "article" and p["slug"] and p["slug"] in by_slug:
+            p["segment"] = by_slug[p["slug"]]
+    kept: list = []  # (карточка, основы, основы отрасли) тем с уникальным ключом: близкие запросы
     brief_match = bool(topic_set) and topic_set.get("brief_sha") == brief_sha
     # дубль оставляет тему с большим спросом: сначала обходим по спросу (нет данных в конце), порядок набора внутри
     order = sorted(range(len(raw)), key=lambda i: -(raw[i]["demand"]["count"] if raw[i].get("demand") else -1))
@@ -517,6 +575,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
         stems = stemset(t["query"])
         key = topic_key(t["query"])
         t["_stems"] = stems
+        segment = segment_stems(t.get("segment"), t["query"])
         card = {"key": key, "cluster": t["cluster"], "query": t["query"], "intent": t["intent"],
                 "intent_text": INTENTS[t["intent"]], "asset": t["asset"] or None, "reason_external": t["reason"] or None,
                 "demand": t.get("demand"), "nearest": None, "decision": None, "decision_reason": None,
@@ -524,7 +583,11 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 "pages_checked": pages_checked}
         shown = y_keys.get(key) if key else None
         card["yandex"] = None if shown is None else {k: shown.get(k) for k in ("shows", "clicks", "queries", "position")}
+        if t.get("segment"):
+            card["segment"] = t["segment"]  # только у страниц отраслей: карточки и хеш прежних планов не меняются
         score, reasons = _points(t, services, shown, y_meta, learned.get(topic_key(t["cluster"])))
+        if t.get("segment"):
+            reasons.append("отдельная страница для отрасли: %s" % t["segment"])
         card["priority"], card["reasons"], card["_score"] = _level(score), reasons, score
         if not key:
             card["decision"], card["decision_reason"] = "refuse", "в запросе нет значимых слов"
@@ -533,19 +596,19 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
             card["decision"], card["decision_reason"] = "refuse", "дубль темы «%s» (словоформа, город или «цена»)" % first["query"]
         else:
             seen[key] = len(topics_out)
-            similar = next((o for o, o_stems in kept if query_norm.jaccard(stems, o_stems) >= query_norm.SIMILARITY), None)
+            similar = next((o for o, o_stems, o_segment in kept if close_topics(stems, segment, o_stems, o_segment)), None)
             if similar is not None:
                 # как query-similar в проверке статей: близкие запросы разводит человек, а не правило (приемка PR 465)
                 card["decision"] = "check"
                 card["decision_reason"] = "похожа на тему «%s» (сходство запросов): решает человек, одна это статья или две" % similar["query"]
             else:
-                _decide(card, stems, pages, page_status, why)
+                _decide(card, stems, segment, pages, page_status, why)
                 if card["decision"] == "new" and _first_page(shown):
                     # своей страницы в индексе не нашли, но Яндекс уже показывает сайт по этому запросу на первой
                     # странице: страница, вероятно, есть; до решения человека (Issue #624) новая статья не допускается
                     card["decision"] = "check"
                     card["decision_reason"] = FIRST_PAGE_REASON
-            kept.append((card, stems))
+            kept.append((card, stems, segment))
         _apply_review(card, reviews.get(key) if key else None)
         veto = vetoes.get(key) if key else None
         if veto is not None:
@@ -572,6 +635,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     # Обновления не идут в генерацию статей. Явные замены клиента учитывает apply_pins ниже.
     admitted.sort(key=lambda c: (c["decision"] != "new", RANK[c["priority"]], -c["_score"],
                                  -(c["demand"]["count"] if c["demand"] else -1), c["query"]))
+    admitted = _spread_segments(admitted, month_articles)
     if topic_set is None:
         plan = {"status": "no_data", "reason": "набор тем еще не загружен", "month_articles": month_articles, "topics": []}
     elif not brief_match:
@@ -619,6 +683,16 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
             "decisions": DECISIONS, "note": NOTE}
 
 
+def _spread_segments(cards: list, cap: int | None) -> list:
+    """Новые страницы отраслей сверх трети плана месяца ждут за остальными новыми статьями: у запроса с отраслью балл
+    высокий, и без этого весь первый месяц ушел бы на похожие страницы. Других тем нет: порядок прежний."""
+    first = max(1, (cap or 0) // SEGMENT_SHARE)
+    over = {id(c) for c in [c for c in cards if c["decision"] == "new" and c.get("segment")][first:]}
+    new = [c for c in cards if c["decision"] == "new"]
+    return ([c for c in new if id(c) not in over] + [c for c in new if id(c) in over]
+            + [c for c in cards if c["decision"] != "new"])
+
+
 def apply_pins(keys: list, pins: dict, cap: int) -> list:
     """Темы плана месяца: допущенные по порядку важности без закрепленных, закрепленные допущенные темы встают на свое
     место (`slot`, с нуля; дальше конца списка: в конец), затем потолок статей в месяц (закрепленная тема не уходит за потолок: ее место не дальше последнего места плана, пока
@@ -641,6 +715,7 @@ def plan_sha(result: dict) -> str:
     by_key = {t["key"]: t for t in result.get("topics") or []}
     plan = result.get("month_plan") or {}
     cards = [{k: by_key[key].get(k) for k in ("key", "cluster", "query", "intent", "asset", "demand", "nearest",
-                                               "decision")} for key in plan.get("topics") or [] if key in by_key]
+                                               "decision")} | ({"segment": by_key[key]["segment"]} if by_key[key].get("segment")
+                                                               else {}) for key in plan.get("topics") or [] if key in by_key]
     return sha({"month_articles": plan.get("month_articles"), "cards": cards, "site_url": result.get("site_url"),
                 "brief_sha": result.get("brief_sha")})

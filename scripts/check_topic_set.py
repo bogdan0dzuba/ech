@@ -9,7 +9,7 @@
 Ошибки (код выхода 1) это то, на чем сервер откажет при загрузке: формат проверяет та же функция, что
 `POST /api/admin/clients/{id}/strategy-topics` (`app/echo_api/strategy.py::validate_topic_set`), brief_sha сверяется с
 sha256 файла brief-public.md (сервер сверяет с текущим облачным брифом). Сверх сервера: набор треда только `source:
-model`, и в запросе и активе не должно быть похожего на ПДн (тема с ПДн не выгрузится в генерацию, модуль pii).
+model`, и в запросе, активе и отрасли не должно быть похожего на ПДн (тема с ПДн не выгрузится в генерацию, модуль pii).
 Замечания (код выхода 0) предсказывают решение правил сервера: дубль внутри набора, близкие темы, нет актива или он
 короче 10 знаков, похожая своя страница или статья (заголовки статей из каталогов месяцев входа), нет списка страниц. Решает все равно сервер при сборке стратегии, а не скрипт.
 
@@ -27,6 +27,10 @@ sys.path.insert(0, str(APP))
 from echo_api import pii, query_norm  # noqa: E402
 from echo_api import strategy as st  # noqa: E402
 
+import check_articles as ca  # noqa: E402
+import wordstat_keys as wk  # noqa: E402
+
+SEGMENT_SHOWS = 10  # показов в месяц у запроса страницы отрасли: реже людей почти нет (порог предварительный)
 ASSET_MIN = 10  # как generation_input.ASSET_MIN: короче выгрузка для генерации тему пропустит (тест сверяет)
 MONTH_RE = re.compile(r"\d{4}-\d{2}")
 
@@ -37,18 +41,22 @@ CODES = {
     "no_topics": "в наборе нет тем",
     "too_many": "тем больше %d" % st.MAX_TOPICS,
     "too_large": "набор больше %d КБ" % (st.MAX_BYTES // 1024),
-    "bad_topic": "неверная тема: разрешены только cluster, query, intent, asset, reason, demand, pages",
+    "bad_topic": "неверная тема: разрешены только cluster, query, intent, asset, reason, demand, pages, segment",
     "bad_intent": "намерение должно быть одним из: %s" % ", ".join(st.INTENTS),
     "required": "поле обязательно",
     "too_long": "поле длиннее допустимого",
     "bad_demand": "неверный спрос",
     "bad_pages": "pages это список до %d полных адресов страниц сайта (http или https, до %d знаков)" % (
         st.MAX_TOPIC_PAGES, st.MAX_PAGE_URL),
+    "bad_segment": "segment: все слова отрасли должны быть в запросе вместе с услугой, одна тема на отрасль",
+    "too_many_segments": "страниц под отрасли больше %d: оставить отрасли, которые ищут чаще" % st.MAX_SEGMENTS,
+    "no_segment_demand": "отрасль без доказанного спроса: такого запроса нет в снимке Вордстата или его ищут реже %d раз в "
+                         "месяц (словоформа и порядок слов не важны)" % SEGMENT_SHOWS,
     "demand_from_model": "в наборе от модели спрос не принимается: число модели не проверить",
     "not_model": "набор треда пишется с source: model (manual только для набора сотрудника, флаг --manual)",
     "brief_mismatch": "brief_sha не равен sha256 файла brief-public.md входа: набор сделан не по этому брифу",
     "no_brief": "во входе нет brief-public.md",
-    "pii": "в запросе или активе похоже на персональные данные",
+    "pii": "в запросе, активе или отрасли похоже на персональные данные",
     "bad_json": "файл не разбирается как JSON",
 }
 
@@ -94,8 +102,9 @@ def _page(url: str) -> str:
 
 
 def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = False,
-          articles: list = ()) -> tuple[list, list, dict | None]:
-    """(ошибки, замечания, чистый набор или None). Ошибка и замечание: (номер темы с 1 или None, поле или None, текст)."""
+          articles: list = (), keys: list = ()) -> tuple[list, list, dict | None]:
+    """(ошибки, замечания, чистый набор или None). Ошибка и замечание: (номер темы с 1 или None, поле или None, текст).
+    keys: строки последнего снимка Вордстата: ими доказывается спрос на страницу отрасли."""
     if len(body_bytes) > st.MAX_BYTES * 2:  # как маршрут загрузки: тело больше 512 КБ не разбирается
         return [(None, None, CODES["too_large"])], [], None
     try:
@@ -131,11 +140,23 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
     for t in clean["topics"]:
         for url in t.get("pages", ()):
             groups.setdefault(_page(url), set()).add(st.topic_key(t["cluster"]))
+    brief_ymyl = ca.ymyl_hits(ca.brief_section((brief or b"").decode("utf-8", "replace"), "Тематика", "Услуги и товары", "Компания"))
     seen, kept = {}, []
     for i, t in enumerate(clean["topics"], 1):
-        found = sorted(set(pii.kinds(t["query"], names=False) + pii.kinds(t["asset"], names=False)))
-        if found:
-            errors.append((i, "query", "%s (%s)" % (CODES["pii"], ", ".join(found))))
+        for value, name in ((t["query"], "query"), (t["asset"], "query"), (t.get("segment", ""), "segment")):
+            found = sorted(set(pii.kinds(value, names=False)))
+            if found:
+                errors.append((i, name, "%s (%s)" % (CODES["pii"], ", ".join(found))))
+        segment = st.segment_stems(t.get("segment"), t["query"])
+        if segment:
+            shows = t["demand"]["count"] if t["demand"] else wk.asked(t["query"], keys)
+            if shows is None or shows < SEGMENT_SHOWS:
+                errors.append((i, "segment", CODES["no_segment_demand"]))
+            words = set(ca.word_stems(ca.tokens(t["query"])))
+            for name, stems in ca._YMYL_STEMSET.items():
+                if len(words & stems) >= 2 or (words & stems and name in brief_ymyl):
+                    notes.append((i, "query", "слова раздела «%s»: статью с ymyl «нет» остановит проверка, возьмите "
+                                              "другой запрос этой отрасли" % name))
         for url in t.get("pages", ()):
             if "/" not in _page(url):
                 notes.append((i, "pages", "главную страницу сервер не учтет: она не про одну услугу"))
@@ -151,11 +172,11 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
             notes.append((i, "query", "повторяет тему %d (словоформа, город или «цена»): сервер оставит одну" % seen[key]))
             continue
         seen[key] = i
-        near = next((n for n, s in kept if query_norm.jaccard(stems, s) >= query_norm.SIMILARITY), None)
+        near = next((n for n, s, o in kept if st.close_topics(stems, segment, s, o)), None)
         if near is not None:
             notes.append((i, "query", "близка к теме %d: сервер поставит «нужна проверка»" % near))
-        kept.append((i, stems))
-        page = next((u for u, s in page_keys if st._similar(stems, s)), None)
+        kept.append((i, stems, segment))
+        page = next((u for u, s in page_keys if st.covers(stems, segment, s)), None)
         if page is not None:
             notes.append((i, "query", "похожа на свою %s: сервер поставит «обновление», «нужна проверка» "
                                       "или отказ, новой статьи не будет" % page))
@@ -181,7 +202,7 @@ def main(argv=None) -> int:
     brief_path = args.input / "brief-public.md"
     brief = brief_path.read_bytes() if brief_path.is_file() else None
     errors, notes, clean = check(args.set.read_bytes(), brief, read_pages(args.input / "site-pages.tsv"), args.manual,
-                                 read_articles(args.input))
+                                 read_articles(args.input), wk.client_rows(args.input)[1])
     for e in errors:
         print(_line("ошибка", e))
     for n in notes:
@@ -189,7 +210,8 @@ def main(argv=None) -> int:
     if clean is not None:
         clusters = sorted({t["cluster"] for t in clean["topics"]})
         intents = {k: sum(1 for t in clean["topics"] if t["intent"] == k) for k in st.INTENTS}
-        print("тем: %d, кластеров: %d, намерения: %s" % (len(clean["topics"]), len(clusters),
+        print("тем: %d, из них страниц под отрасль: %d, кластеров: %d, намерения: %s" % (
+            len(clean["topics"]), sum("segment" in t for t in clean["topics"]), len(clusters),
                                                        ", ".join("%s %d" % kv for kv in intents.items() if kv[1])))
     print("итог: %s" % ("ошибки, набор не загружать" if errors else "можно загружать"))
     return 1 if errors else 0

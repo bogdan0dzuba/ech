@@ -101,7 +101,8 @@ DATA_DAYS = 7  # за сколько дней смотрим визиты
 RENEWED = "access_renewed"  # в after операции: после нее доступ к Яндексу дали заново, прежний отказ не помеха
 REFUSALS = 2  # отказов записи в плагин за сутки: дальше просим человека, а не повторяем
 # причины install_code, которые говорят о самом счетчике: его работающего кода на сайте сейчас не видно
-COUNTER_REASONS = ("other_site", "inactive", "unread", "truncated", "not_determined", "hidden", "in_template")
+COUNTER_REASONS = ("other_site", "site_unknown", "inactive", "unread", "truncated", "not_determined", "hidden",
+                   "in_template")
 DOMAINS_MAX = 1000  # адресов в отчете общего счетчика; больше бывает только от подделанных визитов
 HIDDEN_AFTER = 3  # проходов подряд код поставлен, а на главной его нет: просим проверить кэш
 JOURNAL_LIMIT = 30
@@ -292,7 +293,10 @@ class Pass:
         self.counter: int | None = site.metrika_counter_id
         self.uin = self.wm_state = None
         self.wm_waiting = False  # код подтверждения еще не получен, но может появиться
-        self.code_seen = self.data_seen = self.other_site = False
+        self.code_seen = self.data_seen = False
+        self.ours = False  # счетчик точно относится к этому сайту: его номер можно ставить
+        self.lacking = False  # проход сам считает, что нашего номера на сайте нет
+        self.stranger: str | None = None  # причина, по которой номер не ставим: other_site или site_unknown
         self.data_known = False  # Метрика ответила: ноль визитов это ноль, а не сбой
         self.no_access = False  # выбранный счетчик аккаунту не виден: на сайт и в блог его номер не несем
         self.hidden = bool(setup.data_seen_at and not setup.code_seen_at)  # визиты шли, а кода на главной не видели
@@ -726,35 +730,44 @@ class Pass:
         self.code_seen = (str(self.counter) in (self._found("counters").get("ids") or ())
                           and not self._inactive())
         today = now().astimezone(MSK).date()
+        visits = None
         try:
             got = self.api.metrika_totals(self.token, self.counter, ["ym:s:visits"],
                                           today - timedelta(days=DATA_DAYS - 1), today)
+            self.data_known, visits = True, got["values"][0] or 0
         except ApiError as e:
             if e.code in ("token_rejected", "not_found"):  # счетчик выбран, но доступа к нему уже нет
                 self.no_access = True
                 self.need("counter_no_access")
-            else:
-                self.soon = True
-            return
-        visits = got["values"][0]
-        if visits is None or visits <= 0 or self._maybe_preview():
-            self.data_known = True
-            return
-        try:
-            here = self._visits_here(today)
-        except ApiError:  # чьи это визиты, пока неизвестно: ни «данные идут», ни «данных нет»
+                return
             self.soon = True
+        if visits and self._maybe_preview():
+            visits = 0
+        if self.code_seen and not visits:
             return
-        self.data_known, self.data_seen = True, here is not False
+        try:  # чей счетчик и чьи визиты, смотрим каждый раз: адрес в Метрике могли сменить после выбора
+            address = self._address()
+            if visits:
+                self.data_seen = address == "own" or self._visits_here(today)
+        except ApiError:  # неизвестно: ни «данные идут», ни «данных нет», и номер никуда не несем
+            self.soon, self.data_known = True, False
+            return
+        self.ours = (address in ("own", "shared") or self.code_seen or self.data_seen or self._created_by_us())
+        if not self.ours:
+            self.stranger = "other_site" if address == "foreign" else "site_unknown"
 
-    def _visits_here(self, today) -> bool | None:
-        """Есть ли среди визитов счетчика визиты этого сайта. Счетчик, который считает только его, спрашивать не нужно.
-        Общий (заведен для другого адреса или с зеркалами) даст визиты и чужие: сверяем адреса страниц входа. None:
-        счетчика нет в списке аккаунта, о его адресах ничего не известно, визитам верим."""
-        mine = next((c for c in self.api.metrika_counters(self.token) if c["id"] == self.counter), None)
-        if mine is None or not any(mine.get("mirrors") or ()) and (
-                not mine["site"] or resource_match.counter_fits(mine, self.url)):
-            return None
+    def _address(self) -> str:
+        """Что счетчик считает по настройкам Метрики. own: только этот сайт; shared: и его, и другие адреса; foreign:
+        другие; unknown: адрес не указан, либо счетчика нет в обрезанном списке, а зеркал в одиночном ответе нет."""
+        found = next((c for c in self.api.metrika_counters(self.token) if c["id"] == self.counter), None)
+        mine = found or self.api.metrika_counter(self.token, self.counter)
+        hosts = {host_of(s) for s in (mine["site"], *(mine.get("mirrors") or ())) if s}
+        if self.host in hosts:
+            return "own" if found and hosts == {self.host} else "shared"
+        return "foreign" if found and hosts else "unknown"
+
+    def _visits_here(self, today) -> bool:
+        """Есть ли среди визитов счетчика те, что начались на этом сайте."""
         got = self.api.metrika_table(self.token, self.counter, ["ym:s:startURLDomain"], ["ym:s:visits"],
                                      today - timedelta(days=DATA_DAYS - 1), today, limit=DOMAINS_MAX, sort="visits")
         if any(host_of(r["dims"][0]["name"] or r["dims"][0]["id"]) == self.host and (r["values"][0] or 0) > 0
@@ -762,7 +775,6 @@ class Pass:
             return True
         if got["total_rows"] > len(got["rows"]):  # адресов больше, чем прочитали: нашего могли не увидеть
             raise ApiError("bad_response")
-        self.other_site = not resource_match.counter_fits(mine, self.url)
         return False
 
     def _inactive(self) -> bool:
@@ -803,8 +815,8 @@ class Pass:
         blind = False
         if self.counter is not None and not self.no_access and not self.code_seen and not self.data_seen:
             unsure = self._found("counters").get("unsure") or ("manager" if found == "not_determined" else None)
-            if self.other_site:
-                self.need("install_code", reason="other_site")
+            if self.stranger:
+                self.need("install_code", reason=self.stranger)
             elif self._inactive():
                 self.need("install_code", reason="inactive")  # вставка уже есть: ни плагином, ни запросом не дублируем
             elif unsure == "number" and not self._created_by_us():  # номер не прочитан: может быть, наш
@@ -816,13 +828,13 @@ class Pass:
             elif self.hidden:
                 self.need("install_code", reason="hidden")
             else:
-                missing["metrika_id"] = str(self.counter)
+                missing["metrika_id"], self.lacking = str(self.counter), True
         if self.uin and self.wm_state != "VERIFIED" and self._found("verification").get("yandex") is not True:
             missing["yandex_verification"] = self.uin
         if blind and (missing or self.checks >= HIDDEN_AFTER):  # разовый сбой без другой работы человеку не показываем
             self.need("install_code", reason="metrika_silent")
-        if (blind or self.no_access) and open_repo:  # нужен ли еще наш запрос, решим, когда счетчик снова ответит
-            self.unsettled = True
+        if (blind or self.no_access or self.stranger == "site_unknown") and open_repo:
+            self.unsettled = True  # нужен ли еще наш запрос, решим, когда счетчик снова ответит
             return
         # запись с неизвестным исходом дочитываем, даже если код уже виден и ставить нечего; непринятый запрос тоже:
         # ненужный нужно закрыть, иначе его позднее принятие поставит второй счетчик
@@ -846,7 +858,7 @@ class Pass:
 
     def install_blog(self) -> None:
         """Блог на нашем поддомене: номер счетчика в настройках блога, на страницы попадает с доставкой."""
-        if self.counter is None or self.no_access or "install_blog" not in self.actions:
+        if self.counter is None or not self.ours or "install_blog" not in self.actions:
             return
         with self.factory() as db:
             row = blog.get(db, self.client_id)
@@ -1100,8 +1112,8 @@ class Pass:
                     if self.code_seen and row.code_seen_at is None:
                         row.code_seen_at, self.progress = moment, True
                     elif (not self.code_seen and self.data_known and not self.data_seen and row.code_seen_at
-                          and self._found("counters").get("status") in ("found", "not_in_html")
-                          and not self._found("counters").get("unsure")):
+                          and (self.lacking or self._found("counters").get("status") in ("found", "not_in_html")
+                               and not self._found("counters").get("unsure"))):
                         # код с главной убрали или выключили, и визитов нет: прежние отметки к сайту больше не относятся
                         row.code_seen_at = row.data_seen_at = None
                     if self.data_seen:
@@ -1740,7 +1752,9 @@ def view(db: Session, client_id) -> dict:
     connected = conn is not None and conn.status == "active"
     needs = _needs_now(db, client_id, setup, conn) if setup is not None and setup.status in ("active", "done") else []
     # просим проверить или поставить счетчик: прежняя отметка о коде уже ничего не доказывает
-    asked = any(n["code"] == "install_code" and n.get("reason") in COUNTER_REASONS for n in needs)
+    was_seen = setup is not None and setup.code_seen_at is not None
+    doubt = (*COUNTER_REASONS, "metrika_silent") if was_seen else COUNTER_REASONS
+    asked = any(n["code"] == "install_code" and n.get("reason") in doubt for n in needs)
     # «данные идут» это последняя проверка, а не «когда-то были»: ноль, сбой и потеря доступа отметку прячут
     flowing = bool(setup is not None and setup.data_seen_at and (
         setup.status == "done" or setup.checked_at is None or setup.data_seen_at >= setup.checked_at))

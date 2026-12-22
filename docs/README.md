@@ -56,6 +56,7 @@
 | Реестр интеграций: методы, права, ограничения (14.12) и сверка с кодом (22.12) | [research/integrations-registry-2026-12.md](research/integrations-registry-2026-12.md) | исследование |
 | Путь от PR до выката: замер этапов 16.12, причины, предложения (поручение владельца) | [research/pr-to-deploy-2026-12.md](research/pr-to-deploy-2026-12.md) | предложение |
 | Упрощение кода и ядра: замер 22.12, что объединить, порядок, части для исполнителей (Issue #1352) | [research/code-simplification-2026-12.md](research/code-simplification-2026-12.md) | предложение |
+| Компоненты и язык: замер версий 22.12, почему язык не меняем | [research/stack-2026-12.md](research/stack-2026-12.md) | исследование |
 | Полный замер тестов сервера: что можно объединить, неприкосновенный набор (Issue #1352, Т1) | [research/test-merge-2026-12.md](research/test-merge-2026-12.md) | замер 22.12 |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
 | Дзен: порядок проверки переноса постов из Telegram через Синхробота | [research/dzen-sync-check.md](research/dzen-sync-check.md) | инструкция |
@@ -73,6 +74,7 @@
 | Анонсы в сообщество ВКонтакте клиента: ключ сообщества, правила, живая проверка (решение 1286) | [VK.md](VK.md) | справка |
 | Публикатор Тильды | [TILDA-PUBLISHER.md](TILDA-PUBLISHER.md) | подключен к публикатору, не выкачен |
 | Сервер: состояние и доступ | [server-setup.md](server-setup.md) | справка |
+| Еженедельное обновление компонентов (задание запланированного запуска) | [DEPS-UPDATE-RUN.md](DEPS-UPDATE-RUN.md) | процедура |
 | DNS через Beget | [dns-beget.md](dns-beget.md) | процедура |
 | Beget API: два API, матрица операций, только чтение (решение 67) | [BEGET-API.md](BEGET-API.md) | процедура |
 | Ввод секретов на сервере | [set-secret.md](set-secret.md) | процедура |

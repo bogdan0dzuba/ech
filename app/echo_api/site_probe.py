@@ -19,6 +19,7 @@ status «no_data» и причина. Счетчик через тег-мене�
 домене), а новый запрос к сайту один: /wp-json/wp/v2/posts у WordPress, через ту же защиту от SSRF.
 """
 import base64
+import collections
 import datetime as dt
 import html.parser
 import http.client
@@ -678,14 +679,23 @@ def _engine_result(name, evidence, static_gens):
 # Кавычка строки JavaScript. Номер в кавычках и window["ym"](...) это те же вставки.
 _Q = r'["\'`]'
 _YM = r'\bym(?:' + _Q + r'\])?\s*(?:\?\.\s*)?\(\s*'
+_YM_VIA = r'\bym(?:' + _Q + r'\])?\s*(?:\?\.|\.)\s*(?:call|apply)\s*\([^,()]{0,80},\s*'
 _COUNTER_PATTERNS = (
     re.compile(_YM + _Q + r'?(\d{5,10})' + _Q + r'?\s*,\s*' + _Q + 'init' + _Q),
+    # ym.call(window, 555001, "init") и ym.apply(window, [555001, "init"])
+    re.compile(_YM_VIA + r'\[?\s*' + _Q + r'?(\d{5,10})' + _Q + r'?\s*,\s*' + _Q + 'init' + _Q),
     re.compile(r'mc\.yandex\.(?:ru|com)/watch/(\d{5,10})'),
     re.compile(r'mc\.yandex\.(?:ru|com)/metrika/tag\.js\?id=(\d{5,10})'),
     re.compile(r'\byaCounter(\d{5,10})\b'),
 )
 # Счетчик включают, а вместо номера переменная или вызов (отчет #1206). Первая группа: чем задан номер.
 _NUMBERLESS = re.compile(_YM + r'(?!' + _Q + r'?\d{5,10}\b)([^\s,;][^,;]{0,80}),\s*' + _Q + 'init' + _Q)
+_NUMBERLESS_VIA = re.compile(_YM_VIA + r'\[?\s*(?!' + _Q + r'?\d{5,10}\b)([^\s,;\[][^,;]{0,80}),\s*' + _Q + 'init' + _Q)
+# Номер и «init» рядом, но вызывают не ym, а короткое имя (track = window.ym). Что это Метрика, не доказано: номер есть,
+# установка не подтверждена
+_LOOSE = re.compile(r'(?<![\w.$])' + _Q + r'?(\d{5,10})' + _Q + r'?\s*,\s*' + _Q + 'init' + _Q)
+# Цели и просмотры без init рядом: счетчик включает другой файл
+_YM_USE = re.compile(_YM + _Q + r'?(\d{5,10})' + _Q + r'?\s*,')
 # Прежний код Метрики: new Ya.Metrika({id: 555001, ...}). Ключ бывает в кавычках, перед ним вложенные параметры.
 _CONSTRUCTOR = re.compile(r'\bYa(?:\.Metrika2?|\[' + _Q + 'Metrika2?' + _Q + r'\])\s*\(\s*')
 _OBJECT_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*+"?|\'(?:[^\'\\]|\\.)*+\'?|[{}\[\]()]|[^"\'{}\[\]()]++', re.S)
@@ -693,7 +703,7 @@ _ID_KEY = re.compile(r'(?:^|[{,])\s*' + _Q + '?id' + _Q + r'?\s*:\s*([^\s,}]{1,1
 _NUMBER = re.compile(_Q + r'?(\d{5,10})' + _Q + '?')
 MAX_OBJECT = 3000  # знаков параметров, среди которых ищем id
 MAX_CONSTRUCTORS = 50  # сколько вызовов разбираем: их число задает чужая страница
-_LOADER = re.compile(r'/metrika/(?:tag|watch)\w*\.js')  # загрузчик Метрики: счетчик есть, даже если номера не видно
+_LOADER = re.compile(r'/(?:metrika|yandex-metrica-watch)/(?:tag|watch)\w*\.js')  # загрузчик Метрики: счетчик есть, даже если номера не видно
 _NAME = re.compile(r'[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*')
 MAX_NAMES = 5  # сколько разных переменных с номером разбираем
 # Тильда: счетчик из настроек проекта. Шаблон по чужому описанию, на живом сайте Тильды не сверен.
@@ -725,6 +735,7 @@ _ATTR_NAME = re.compile(r'=?[^\s/>=]*')
 _UNQUOTED = re.compile(r'[^\s>]*')
 _SPACES = re.compile(r'\s*')
 # атрибуты с текстом для человека и адресами ссылок: их пишут и посетители, о коде сайта они не говорят
+_PRELOAD = re.compile(r'(?<!\S)(?:modulepreload|preload|prefetch)(?!\S)', re.I)
 _TEXT_ATTRS = frozenset(('href', 'title', 'alt', 'placeholder', 'content', 'value', 'cite', 'action', 'label'))
 _MAX_ATTR_NAME = 32
 MAX_NESTED = 100  # глубже вложенные svg не считаем: их число задает чужая страница
@@ -808,15 +819,55 @@ _JS_TOKEN = re.compile(
 
 
 def _split_js(body):
-    """(код без комментариев, комментарии)."""
+    """(код, который выполняется, остальное: комментарии и строки с кодом внутри). Вызов внутри строки это данные."""
     notes = []
 
     def cut(match):
-        if match.lastgroup != 'note':
-            return match.group()
-        notes.append(match.group())
-        return ' '
+        text = match.group()
+        if match.lastgroup == 'note':
+            notes.append(text)
+            return ' '
+        if text[0] in '"\'`' and '(' in text and 'init' in text:
+            notes.append(text)
+            return '""'
+        return text
     return _JS_TOKEN.sub(cut, body), notes
+
+
+# Функция с именем: объявление или присваивание. Свойство объекта (window.onload = function) сюда не входит: его вызывает
+# браузер. Строки названы первыми, чтобы скобки внутри них не считались.
+_JS_BLOCK = re.compile(
+    r'"(?:[^"\\\n\r]|\\.)*+"?|\'(?:[^\'\\\n\r]|\\.)*+\'?|`(?:[^`\\]|\\.)*+`?'
+    r'|\bfunction\s{1,20}([\w$]{1,60})\s{0,20}\([^(){}]{0,300}\)\s{0,20}\{'
+    r'|(?<![.\w$])([\w$]{1,60})\s{0,20}=\s{0,20}(?:async\s{1,20})?(?:function\s{0,20}\([^(){}]{0,300}\)'
+    r'|(?:\([^(){}]{0,300}\)|[\w$]{1,60})\s{0,20}=>)\s{0,20}\{'
+    r'|[{}]', re.S)
+_JS_NAME = re.compile(r'[A-Za-z_$][\w$]*')
+
+
+def _split_idle(active, latent):
+    """(active без функций, которые никто не вызывает, эти функции). Имя встречается на странице один раз, при
+    объявлении: вызвать функцию может только внешний файл, а этого не видно (вставка ждет согласия посетителя)."""
+    if 'init' not in active and 'Metrika' not in active:
+        return active, ''
+    seen = collections.Counter(_JS_NAME.findall(active))
+    stack, keep, idle, at = [], [], [], 0
+    for match in _JS_BLOCK.finditer(active):
+        piece = match.group()
+        if piece == '}':
+            begin = stack.pop() if stack else None
+            if begin is not None:
+                rest = active[match.end():match.end() + 20].lstrip()
+                if not rest.startswith(('(', ')(')):  # объявлена и тут же вызвана
+                    keep.append(active[at:begin])
+                    idle.append(active[begin:match.end()])
+                    at = match.end()
+        elif piece.endswith('{') and piece[0] not in '"\'`':
+            name = match.group(1) or match.group(2)
+            waits = (name is not None and seen[name] == 1 and not name.startswith('on')
+                     and all(b is None for b in stack) and not re.search(r'(?<![\w$])' + re.escape(name) + r'(?![\w$])', latent))
+            stack.append(match.start() if waits else None)
+    return ''.join(keep) + active[at:], '\n'.join(idle)
 
 
 def read_code(text):
@@ -865,6 +916,8 @@ def read_code(text):
         latent.extend(value for key, value in attrs.items()
                       if value and key not in _TEXT_ATTRS and not key.startswith('aria-')
                       and not (key == 'src' and tag in ('script', 'img')))
+        if tag == 'link' and _PRELOAD.search(attrs.get('rel', '')):  # файл браузер загружает, а кто его включит, не видно
+            latent.append(attrs.get('href', ''))
         if tag == 'img' and attrs.get('src'):
             (latent if asleep else active).append(attrs['src'])
         if tag in _FOREIGN:
@@ -944,7 +997,7 @@ def _activations(code):
     доказан). Номер из переменной берем, только если ей везде присвоено одно и то же число; это все равно вывод, а не
     чтение, поэтому включение остается недоказанным."""
     names, numbers, unread = [], [], False
-    calls = [m.group(1).strip() for m in _NUMBERLESS.finditer(code)]
+    calls = [m.group(1).strip() for pattern in (_NUMBERLESS, _NUMBERLESS_VIA) for m in pattern.finditer(code)]
     for count, match in enumerate(_CONSTRUCTOR.finditer(code)):
         if count >= MAX_CONSTRUCTORS:
             unread = True
@@ -975,7 +1028,8 @@ def find_counters(text, truncated=False):
     может стоять еще один счетчик, которого не видно, и второй код сами не ставим: number (Метрика включается, номер не
     прочитан), manager (тег-менеджер), truncated (страница прочитана не вся)."""
     active, latent = read_code(text)
-    every = _unquoted(latent + '\n' + active)
+    active, idle = _split_idle(active, latent)
+    every = _unquoted('\n'.join((latent, idle, active)))
     ids, running, notes = [], set(), []
     unread = False
     for source in (active, every):
@@ -983,6 +1037,8 @@ def find_counters(text, truncated=False):
         named, hidden = _activations(source)
         unread = unread or hidden
         tilda = [m.group(1) for m in _TILDA_ID.finditer(source)]
+        if source is every:
+            numbers += _LOOSE.findall(every) + _YM_USE.findall(every)
         for number in numbers + named + tilda:
             if number not in ids:
                 ids.append(number)

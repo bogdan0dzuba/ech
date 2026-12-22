@@ -116,6 +116,12 @@ describe("Правка страниц", () => {
     await waitFor(() => expect(document.querySelector('[data-role="page-edit-offer"]')).toBeNull());
   });
 
+  it("доступ сломан: причина есть, а разрешать пока нечего", async () => {
+    show(demoPageEdit({ available: false, reason: "needs_action", staff: false }));
+    expect(await screen.findByText(/Доступ к репозиторию перестал работать/)).toBeTruthy();
+    expect(document.querySelector('[data-role="page-edit-offer"]')).toBeNull();
+  });
+
   it("участник видит правки, но не меняет", async () => {
     show(demoPageEdit({ edits: [proposed] }), "member");
     const card = (await screen.findByText("Ждет согласия")).closest("li") as HTMLElement;

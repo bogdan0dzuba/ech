@@ -210,7 +210,7 @@ describe("Страницы и статьи: клиент и команда", () 
   it("прежнее разрешение: просим новое, но и прежнее можно выключить", async () => {
     show(on(), {}, { getPageEdit: vi.fn(async () => demoPageEdit({ staff: false, edits: [] })) });
     const box = await outcome();
-    expect(box.textContent).toContain("Сейчас правки идут на сайт только после вашего согласия на каждую.");
+    expect(box.textContent).toContain("Сейчас без согласия владельца на каждую правку мы ничего не меняем.");
     expect(within(box).getByRole("button", { name: "Выключить правку страниц" })).toBeTruthy();
   });
 

@@ -31,7 +31,7 @@ export function PageEditOffer({ state, onState }: { state: PageEditState; onStat
     <div className="stack" data-role="page-edit-offer">
       <p className="small">
         <b>Разрешите нам улучшать страницы сайта.</b>{" "}
-        {state.enabled ? "Сейчас правки идут на сайт только после вашего согласия на каждую. Разрешите один раз, и их будет проверять и согласовывать сотрудник Echo AI." : "Достаточно одного раза: дальше каждую правку проверяет и согласует сотрудник Echo AI."}
+        {state.enabled ? "Сейчас без согласия владельца на каждую правку мы ничего не меняем. Разрешите один раз, и правки будет проверять и согласовывать сотрудник Echo AI." : "Достаточно одного раза: дальше каждую правку проверяет и согласует сотрудник Echo AI."}
       </p>
       <details><summary className="small">Прочитать и разрешить</summary><div style={{ marginTop: 8 }}><PageEditConsent state={state} onState={onState} /></div></details>
     </div>

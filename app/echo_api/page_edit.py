@@ -1,12 +1,12 @@
 """Правка вышедших страниц сайта через его репозиторий (Issue #1359, docs/PAGE-EDIT.md).
 
 Echo AI сам меняет `title` и `description` в файле уже вышедшей страницы или ставит в ее тексте ссылку на другую
-страницу сайта, которую Google еще не читал: предложение «было / станет», согласие владельца, запрос на слияние (PR) в
+страницу сайта, которую Google еще не читал: предложение «было / станет», согласие человека, запрос на слияние (PR) в
 репозиторий сайта, слияние, проверка живой страницы, откат.
 
 Правила:
 - Разрешение владельца на сайт (page_edit_setting) отдельное от подключения и автослияния статей, по умолчанию
-  выключено; прежняя версия текста не действует. Отключение доступа, другой репозиторий и смена сайта его снимают.
+  выключено; действуют только версии OWNER_VERSIONS. Отключение доступа, другой репозиторий и смена сайта его снимают.
 - Каждую правку согласует человек: владелец проекта или, если владелец разрешил это нынешним текстом, сотрудник Echo AI
   из админки (staff_allowed). Согласие привязано к предпросмотру (preview_sha) и к версии файла (before_blob):
   файл изменился до согласия, до PR или до слияния: ничего не сливается, нужен новый предпросмотр.
@@ -20,10 +20,11 @@ Echo AI сам меняет `title` и `description` в файле уже выш
 - Сливает Echo AI только PR, где один наш коммит, один файл и ровно согласованный текст (RepoChannel.merge_own). Коммит
   владельца в PR, защита ветки или отказ GitHub: сливает он сам, мы только следим.
 - Откат это второй PR с прежними байтами и только если файл все еще такой, каким сделали его мы. Разрешение для отката
-  не нужно: это явное действие владельца, возвращающее прежнее.
+  владельцу не нужно: это его явное действие, возвращающее прежнее. Сотруднику нужно.
 - Состояние двигает `advance` под арендой строки: после согласия, кнопкой «Проверить» и обходом раз в минуту в процессе
   API. Таймер публикатора не участвует. Сети под блокировкой базы нет.
-Журнал клиента (audit_log): действие, код и номер PR, без текстов и адресов.
+Журнал клиента (audit_log), а у действий сотрудника еще и журнал платформы: действие, код и номер PR, без текстов и
+адресов.
 """
 import hashlib
 import json
@@ -1272,7 +1273,7 @@ class _Pass:
             Publication.repo_blob_sha == e.before_blob, Publication.article_id.in_(
                 select(Article.id).where(Article.client_id == e.client_id, Article.slug == e.slug)))
             .values(repo_blob_sha=e.after_blob))
-        # блог, который выкладываем сами (решение 895): этот переход «было -> стало» согласовал владелец, поэтому
+        # блог, который выкладываем сами (решение 895): этот переход «было -> стало» согласовал человек, поэтому
         # выкладка его не держит. Отклоненное человеком не меняется
         row = repo_access.get(self.db, e.client_id)
         if row is None or row.repository_id != site_blog.REPO_ID or not site_blog.blog_path(e.path):
@@ -1336,12 +1337,15 @@ def shows(e: PageEdit, head: live_page.Head) -> bool:
         head.description is not None and same(head.description) == same(e.after_description))
 
 
+AGREED = "Правку проверил и согласовал человек: владелец проекта или, с его разрешения, сотрудник Echo AI."
+
+
 def _pull_text(e: PageEdit) -> tuple[str, str]:
     back = e.kind == "rollback"
     if e.links:
         return _link_pull_text(e, back)
-    lines = ["Echo AI возвращает прежние заголовок и описание страницы по просьбе владельца." if back else
-             "Echo AI меняет заголовок и описание вышедшей страницы. Владелец согласовал правку в кабинете.",
+    lines = ["Echo AI возвращает прежние заголовок и описание страницы." if back else
+             "Echo AI меняет заголовок и описание вышедшей страницы. " + AGREED,
              "", "Страница: %s" % e.url, "Файл: `%s`" % e.path, ""]
     for label, was, becomes in (("Заголовок", e.before_title, e.after_title),
                                 ("Описание", e.before_description, e.after_description)):
@@ -1352,8 +1356,8 @@ def _pull_text(e: PageEdit) -> tuple[str, str]:
 
 
 def _link_pull_text(e: PageEdit, back: bool) -> tuple[str, str]:
-    lines = ["Echo AI убирает ссылку, которую поставил раньше, по просьбе владельца." if back else
-             "Echo AI ставит в тексте страницы ссылку на другую страницу сайта. Владелец согласовал правку в кабинете.",
+    lines = ["Echo AI убирает ссылку, которую поставил раньше." if back else
+             "Echo AI ставит в тексте страницы ссылку на другую страницу сайта. " + AGREED,
              "", "Страница: %s" % e.url, "Файл: `%s`" % e.path, ""]
     for link in e.links or ():
         lines += ["Ссылка ведет на: %s" % link["url"], "Слова ссылки: %s" % _quote(link["text"]), ""]
@@ -1377,12 +1381,14 @@ def _task(db: Session, edit: PageEdit, user_id) -> None:
 
     try:
         kind, address = _queue_item(edit)
-        member = db.scalar(select(Membership.user_id).where(Membership.client_id == edit.client_id,
-                                                            Membership.user_id == user_id))
+        # кем человек согласовал, записано при согласии: до очереди могли пройти дни, а членство смениться
+        role = db.scalar(select(AuditLog.actor_role).where(
+            AuditLog.client_id == edit.client_id, AuditLog.object_id == str(edit.id),
+            AuditLog.action == "page_edit.approved").order_by(AuditLog.id.desc()).limit(1)) or "system"
         for url in _spellings(address):
             try:
                 return page_watch.decide(db, edit.client_id, url, kind, "in_work", user_id,
-                                         role="client" if member is not None else "admin")
+                                         role=role)
             except page_watch.WatchError:  # страницы нет в очереди
                 db.rollback()
     except Exception:  # noqa: BLE001 - отметка в очереди вторична

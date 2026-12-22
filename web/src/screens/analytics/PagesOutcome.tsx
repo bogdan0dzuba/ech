@@ -179,7 +179,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
             )}
             {permission?.enabled && (
               <div className="row" style={{ gap: 8 }}>
-                <span className="small">Правка заголовков, описаний и ссылок на страницах сайта{permission.staff && ", каждую согласует сотрудник Echo AI"}. Выключите, и предложения и ссылки в очереди снимутся.</span>
+                <span className="small">Правка заголовков, описаний и ссылок на страницах сайта{permission.staff && ", каждую согласует сотрудник Echo AI"}. Выключите, и предложения и ссылки в очереди снимутся. Если прежнее нужно вернуть, напишите нам до выключения.</span>
                 <button type="button" className="btn sm" disabled={busy} onClick={() => void run(async () => setPermission(await api.setPageEditPermission(false)))}>Выключить правку страниц</button>
               </div>
             )}

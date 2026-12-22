@@ -84,7 +84,8 @@ def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue)
     setup_state(db, owner, needs=[])
     token = issue(web, owner, WP_HOST)
     assert seen(phone, token)["site"]["wordpress"] == {
-        "status": "pending", "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload"}
+        "status": "pending", "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload",
+        "settings_url": "https://client.example/wp-admin/options-general.php?page=echo-ai-connect"}
     assert status(web, owner)["wordpress"] == "pending"
     assert allow(phone, state_of(press(phone, token))) == "ok"
     saved = row(db)
@@ -230,7 +231,7 @@ def setup_state(db, headers, **values):
     change(db, update(SiteSetup).where(SiteSetup.client_id == client).values(**values))
 
 
-def test_tilda_gets_the_code_only_when_the_setup_asks_for_it(web, owner, phone, db, monkeypatch):  # noqa: F811
+def test_tilda_gets_the_code_only_when_the_setup_asks_for_it(web, owner, phone, db, queue, monkeypatch):  # noqa: F811
     engine(db, owner, "tilda")
     token = issue(web, owner, WP_HOST)
     code = lambda: (seen(phone, token)["site"] or {}).get("code")  # noqa: E731
@@ -253,6 +254,8 @@ def test_tilda_gets_the_code_only_when_the_setup_asks_for_it(web, owner, phone, 
     for reason, check in (("not_determined", "unseen"), ("unread", "unseen"), ("inactive", "off")):
         setup_state(db, owner, needs=[{"code": "install_code", "reason": reason}])
         assert code() == {"status": "check", "check": check, "counter_id": "77"}
+    resp = phone.post("/access-link/site/check", headers=H, json={"token": token})
+    assert resp.status_code == 200 and len(queue.jobs) == 1  # «Проверено, посмотреть еще раз» правда проверяет
 
 
 def test_client_gets_only_what_is_missing(db, world):  # noqa: F811
@@ -316,8 +319,80 @@ def test_check_button_asks_for_a_pass(web, owner, phone, db, queue, monkeypatch)
     resp = phone.post("/access-link/site/check", headers=H, json={"token": token})
     assert resp.status_code == 200 and resp.json()["site"]["code"]["status"] == "ready"
     assert len(queue.jobs) == 1
+    assert resp.json()["soon"] is False
+    change(db, text("UPDATE site_setup SET checked_at = now()"))
     again = phone.post("/access-link/site/check", headers=H, json={"token": token})  # слишком часто: просто состояние
+    assert again.json()["soon"] is True
     assert again.status_code == 200 and again.json()["site"]["code"]["status"] == "ready"
+
+
+def test_page_waits_for_the_answer_of_the_employee(web, owner, phone, db, monkeypatch):  # noqa: F811
+    """Кто дал доступ, подтверждает сотрудник: до этого страница клиента не «готова», а после обновляется сама."""
+    engine(db, owner, "tilda")
+    token = issue(web, owner, WP_HOST)
+    real = site_setup.view
+    monkeypatch.setattr(site_setup, "view", lambda *a, **kw: {**real(*a, **kw), "yandex": True})
+    setup_state(db, owner, needs=[{"code": "check_account", "link": True}])
+    got = seen(phone, token)["site"]
+    assert got["review"] is True and got["code"] is None
+    setup_state(db, owner, needs=[])
+    got = seen(phone, token)["site"]
+    assert got["review"] is False and got["code"] == {"status": "preparing"}
+
+
+def test_page_does_not_promise_when_the_setup_stopped(web, owner, phone, db, monkeypatch):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    setup_state(db, owner, status="expired")
+    real = site_setup.view
+    monkeypatch.setattr(site_setup, "view", lambda *a, **kw: {**real(*a, **kw), "yandex": True})
+    assert seen(phone, token)["site"]["stopped"] is True
+    setup_state(db, owner, status="active")
+    assert seen(phone, token)["site"]["stopped"] is False
+
+
+def test_page_waits_while_the_setup_finds_out_itself(web, owner, phone, db, monkeypatch):  # noqa: F811
+    """`counter_unknown` настройка разберет сама и может попросить плагин: «Готово» рано, страница обновляется."""
+    token = issue(web, owner, WP_HOST)
+    real = site_setup.view
+    monkeypatch.setattr(site_setup, "view", lambda *a, **kw: {**real(*a, **kw), "yandex": True})
+    for needs, want in (([], True), ([{"code": "counter_unknown"}], True), ([{"code": "write_consent"}], False)):
+        setup_state(db, owner, needs=needs)
+        assert seen(phone, token)["site"]["checking"] is want
+
+
+def test_plugin_step_is_shown_when_access_is_given(web, owner, phone, wp, db, queue):  # noqa: F811
+    """Доступ для статей есть, а счетчик ждет плагина: «Подключено» неправда, шаг администратора виден там же."""
+    setup_state(db, owner, needs=[])
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    card = lambda: seen(phone, token)["site"]["wordpress"]  # noqa: E731
+    assert card()["status"] == "connected"
+    queue.jobs.clear()
+    site_setup._queued.clear()  # прошлый проход закончился
+    for need in access_site.PLUGIN_NEEDS:
+        setup_state(db, owner, needs=[{"code": need, "connected": True}])
+        assert card()["status"] == need
+        assert card()["settings_url"] == "https://client.example/wp-admin/options-general.php?page=echo-ai-connect"
+    resp = phone.post("/access-link/site/check", headers=H, json={"token": token})
+    assert resp.status_code == 200 and len(queue.jobs) == 1  # «Сделано, проверить» запускает проход настройки
+    assert status(web, owner)["wordpress"] == "connected"  # у сотрудника шаг плагина назван в карточке настройки
+
+
+def test_wordpress_in_a_folder_is_offered_at_its_address(web, owner, phone, wp, db):  # noqa: F811
+    """Доступ к WordPress в подкаталоге потерян: по ссылке клиента ведем туда же, а не в корень сайта."""
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    change(db, text("UPDATE wp_credential SET status = 'needs_action', site_url = 'https://client.example/shop'"))
+    token = issue(web, owner, WP_HOST)
+    got = seen(phone, token)["site"]["wordpress"]
+    assert got["status"] == "pending"
+    assert got["upload_url"] == "https://client.example/shop/wp-admin/plugin-install.php?tab=upload"
+    unlimit(db)
+    wp.base, wp.endpoint = "/shop", "https://client.example/shop/wp-admin/authorize-application.php"
+    url = press(phone, token).json()["url"]
+    assert url.startswith("https://client.example/shop/wp-admin/")
+    change(db, text("UPDATE wp_credential SET site_url = 'https://other.example/shop'"))  # адрес сайта сменили
+    assert seen(phone, token)["site"]["wordpress"]["upload_url"].startswith("https://client.example/wp-admin/")
 
 
 def test_blog_record_is_shown_and_checked(web, owner, phone, db, dns):  # noqa: F811

@@ -171,15 +171,16 @@ def _choice(name, values, installed):
     return values[0] if len(values) == 1 else None
 
 
-def _proven(db, found, site, values):
+def _proven(db, found, site, values, chosen=True):
     """Аккаунт имеет отношение к самому сайту. Адрес счетчика и потока GA4 владелец аккаунта пишет сам, поэтому они
     ничего не доказывают. Доказывают права на сайт (Вебмастер, Search Console), ресурс, код которого стоит на сайте,
     и счетчик или ресурс GA4, который уже выбран в проекте. Выбранные сайт Вебмастера и свойство Search Console без
-    прав не доказательство: их номер составлен из адреса и одинаков у всех, кто добавил сайт к себе."""
+    прав не доказательство: их номер составлен из адреса и одинаков у всех, кто добавил сайт к себе.
+    chosen=False: без уже выбранного, оно могло попасть в проект из этого же непроверенного аккаунта."""
     if values.get("webmaster_host_id") or values.get("gsc_site_url"):
         return True
-    if any(getattr(site, name) in {i[_KEYS[name]] for i in found.lists.get(name) or ()}
-           for name in ("metrika_counter_id", "ga4_property_id")):
+    if chosen and any(getattr(site, name) in {i[_KEYS[name]] for i in found.lists.get(name) or ()}
+                      for name in ("metrika_counter_id", "ga4_property_id")):
         return True
     counters = match.probe_counter_ids(db, site.client_id, site.url, running=True)
     if any(str(v) in counters for v in values.get("metrika_counter_id", ())):
@@ -189,7 +190,7 @@ def _proven(db, found, site, values):
                if p["property_id"] in values["ga4_property_id"] for s in p["streams"])
 
 
-def save(db, provider, found, client_id, user, existing, site, create_allowed):
+def save(db, provider, found, client_id, user, existing, site, create_allowed, doubt=False):
     """Сверить с сайтом и сохранить в текущей транзакции. existing: строка подключения или None. Блокировки (человек,
     клиент, подключение, сайт) и commit за маршрутом.
 
@@ -198,19 +199,25 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
     прежнего выбора, ни прежнего аккаунта (иначе "saved"). Сотрудник видит причину "unproven": отличить клиента от
     постороннего в таком аккаунте нечем.
     Живое подключение другого аккаунта ссылка не заменяет. Личность в Google не запрашиваем, поэтому свой аккаунт от
-    чужого там не отличить и живое подключение Google не заменяется никогда. Отключенное или потерянное заменяет аккаунт
-    с доказанной связью, прежний выбор, которого он не видит, снимается: так возвращают доступ после подрядчика."""
+    чужого там не отличить и живое подключение Google не заменяется, кроме дозапроса права (`_tops_up`). Отключенное
+    или потерянное заменяет аккаунт с доказанной связью, прежний выбор, которого он не видит, снимается: так
+    возвращают доступ после подрядчика. doubt: прежний доступ по ссылке был "unproven". Уже выбранный ресурс узнает
+    прежний аккаунт, но сомнение снимает только новое доказательство."""
     values, before = _candidates(db, found, client_id, user, site.url), site.metrika_counter_id
     gaps = {name: _gap(name, items) for name, items in found.lists.items()}
     same = (existing is not None and existing.status != "revoked" and bool(existing.provider_uid)
             and hmac.compare_digest(existing.provider_uid.encode(), found.uid.encode()))
     alive = existing is not None and existing.status == "active"
-    if alive and not same and (provider == "google" or existing.provider_uid):
-        raise AccessError("other_account")
     empty, proven = not any(values.values()), _proven(db, found, site, values)
+    if alive and provider == "google" and google_gap(existing):
+        _tops_up(existing, found, site, proven)
+    elif alive and not same and (provider == "google" or existing.provider_uid):
+        raise AccessError("other_account")
     if empty and not proven:
         if gap := next(filter(None, gaps.values()), None):
             raise AccessError(gap)
+        if provider == "google" and g.GSC_SCOPE in set(g.requested_scopes() or ()) - g.granted_set(found.tokens.scope):
+            raise AccessError("scopes")  # Search Console не показали: что сайта там нет, сказать нельзя
         if not create_allowed:
             return "missing", None
     if not proven and (empty or not same):
@@ -248,6 +255,8 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
     if site.metrika_counter_id != before:
         _new_counter(db, client_id)
     db.flush()
+    if doubt and proven:
+        proven = _proven(db, found, site, values, chosen=False)
     return "connected", None if proven else "unproven"
 
 
@@ -295,6 +304,31 @@ def unproven(db, conn, site):
         return False
     return str(site.metrika_counter_id) not in match.probe_counter_ids(
         db, site.client_id, site.url, running=True)
+
+
+def google_gap(conn):
+    """Чего не хватает живому доступу Google, который клиент дал по ссылке: ["gsc", "ga4"]. Google показывает права
+    отдельными отметками, и человек легко пропускает одну. Пусто: выдано все, что просим, доступ дал не клиент или новое
+    согласие отняло бы уже выданное."""
+    if conn is None or conn.status != "active" or not conn.delegated_domain:
+        return []
+    asked, granted = set(g.requested_scopes() or ()), g.granted_set(conn.scopes)
+    if not g.configured() or not granted & set(g.SCOPES) <= asked:
+        return []
+    return [name for name, scope in (("gsc", g.GSC_SCOPE), ("ga4", g.GA4_SCOPE)) if scope in asked - granted]
+
+
+def _tops_up(existing, found, site, proven):
+    """Дозапрос недостающего права. Личность в Google не запрашиваем, поэтому живой доступ заменяет только согласие, где
+    прав больше прежнего, видно все уже выбранное и есть связь с сайтом. Иначе AccessError, прежний доступ остается."""
+    before, after = g.granted_set(existing.scopes) & set(g.SCOPES), g.granted_set(found.tokens.scope)
+    if any(found.lists[name] is None for name in found.lists):
+        raise AccessError("unavailable")
+    if not before < after & set(g.SCOPES):
+        raise AccessError("scopes")
+    if not proven or any(getattr(site, name) not in (None, *(i[_KEYS[name]] for i in items))
+                         for name, items in found.lists.items()):
+        raise AccessError("other_account")
 
 
 def _new_counter(db, client_id):

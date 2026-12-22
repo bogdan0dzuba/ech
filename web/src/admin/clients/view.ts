@@ -1,6 +1,7 @@
 // Подписи и правила показа раздела «Клиенты» (админка, 18.12.2026). Без React и сети.
 // Решает всегда сервер: здесь слова для админа. Нет данных = «нет данных», а не ноль и не «все хорошо».
 import type { AdminClient, AdminClientCard, ClientLoginMethod, ClientSourceDetail, OwnerState, ClientSourceKey, ClientSourceState, ClientStage } from "../../api/types";
+import { setupLine } from "../../siteSetup";
 import type { Tone } from "../../ui/kit";
 
 /** Этапы подключения. «Приглашен» этапом клиента не является: приглашение живет до регистрации (блок приглашений). */
@@ -213,6 +214,10 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
       return { title: "Подключение Метрики требует действия клиента", hint: why ?? "Клиент должен открыть «Подключения» и подключить Яндекс заново." };
     case "fix_webmaster":
       return { title: "Подключение Вебмастера требует действия клиента", hint: why ?? "Клиент должен открыть «Подключения» и проверить права на сайт." };
+    case "site_setup":
+      return { title: setupLine(reason), hint: "Что именно сделать, написано в «Подключениях», карточка «Настройка сайта». После этого настройка продолжится сама." };
+    case "setup_running":
+      return { title: "Настройка сайта идет", hint: "Счетчик и права в Вебмастере проверяем сами. Делать ничего не нужно." };
     case "pick_counter":
       return { title: "Клиент не выбрал счетчик Метрики", hint: "В «Подключениях» нужно выбрать счетчик сайта. Если счетчика нет, его нужно создать в Метрике." };
     case "pick_host":

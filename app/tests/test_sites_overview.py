@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from helpers import sign_in
 from notify_support import make_article, make_published
-from sqlalchemy import event, insert, select
+from sqlalchemy import event, insert, select, update
 from test_client_stage import make, rec
 
 from echo_api import service_hold
@@ -51,6 +51,10 @@ YANDEX = {"code": "connect_yandex", "who": "client"}
 AGAIN = {"code": "reconnect_metrika", "who": "client", "reason": "refresh_rejected"}
 
 
+def setup(reason, urgent=True, by_link=True):
+    return {"code": "site_setup", "who": "client", "reason": reason, "urgent": urgent, "by_link": by_link}
+
+
 @pytest.mark.parametrize(("over", "group", "code", "who"), [
     ({}, "run", "ok", "none"),
     ({"hold": "site_off", "has_site": False}, "stopped", "site_off", "me"),
@@ -71,6 +75,16 @@ AGAIN = {"code": "reconnect_metrika", "who": "client", "reason": "refresh_reject
     ({"analytics": {"code": "fix_webmaster", "who": "client", "reason": "host_mismatch"}},
      "act", "fix_webmaster", "me"),
     ({"analytics": {"code": "pick_counter", "who": "client"}}, "act", "pick_counter", "me"),
+    ({"analytics": setup("check_account")}, "act", "site_setup", "me"),
+    ({"analytics": setup("check_account"), "link": "pending"}, "act", "site_setup", "me"),
+    ({"analytics": setup("write_consent"), "link": "pending"}, "wait", "wait_access", "client"),
+    # право нужно от аккаунта сотрудника: клиент по ссылке его не даст
+    ({"analytics": setup("grant_counter_write", by_link=False), "link": "pending"}, "act", "site_setup", "me"),
+    ({"analytics": setup("write_consent")}, "act", "site_setup", "me"),
+    # счетчик и сайт выбраны: недостающий код не прячет остановку статей
+    ({"analytics": setup("install_code", urgent=False), "publish": "error"}, "act", "publish_error", "me"),
+    ({"analytics": setup("install_code", urgent=False)}, "act", "site_setup", "me"),
+    ({"analytics": {"code": "setup_running", "who": "team"}}, "run", "setup_running", "system"),
     ({"paused": "me", "publish": "error"}, "stopped", "paused", "me"),
     ({"paused": "team"}, "stopped", "paused", "team"),
     ({"publish": "action_required", "brief": "fill_company"}, "act", "publish_action_required", "me"),
@@ -460,6 +474,44 @@ def test_article_facts_come_from_database(web, db, monkeypatch):
     db.add(VkChannelAccess(client_id=cid, status="needs_action", group_id=77, token_enc=b"x"))
     db.commit()
     assert row()["services"]["vk"] == "act"
+
+
+def test_code_on_site_does_not_hide_the_stopped_article(web, db, monkeypatch):
+    """Аналитика работает, на сайте не хватает кода: готовая статья и план месяца важнее. Без аналитики наоборот."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    make_article(db, db.get(Client, cid), "Готова", status="approved")
+    db.commit()
+    monkeypatch.setattr(so, "_queue", lambda *_: ("act", {"code": "manual_ready", "who": "me"}))
+    for urgent, code in ((False, "manual_ready"), (True, "site_setup")):
+        monkeypatch.setattr(so.stage_mod, "next_action", lambda *_, u=urgent: setup("install_code", urgent=u))
+        assert by_id(web)[str(cid)]["next"]["code"] == code
+    monkeypatch.setattr(so, "_queue", lambda *_: None)
+    monkeypatch.setattr(so.strategy_service, "awaits_approval", lambda *_: True)
+    for urgent, code in ((False, "approve_plan"), (True, "site_setup")):
+        monkeypatch.setattr(so.stage_mod, "next_action", lambda *_, u=urgent: setup("install_code", urgent=u))
+        assert by_id(web)[str(cid)]["next"]["code"] == code
+
+
+def test_site_absent_in_google_is_a_step_for_the_employee(web, db, monkeypatch):
+    """Клиент вошел в Google по ссылке, а сайта там нет: сотрудник это видит, группа сайта не меняется."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user, url="https://shop.example.test")
+    make_published(db, db.get(Client, cid), "Вышла", now())
+    link(db, cid, "shop.example.test", expires=timedelta(days=-1))
+    invite = db.scalar(select(access_invite.c.id).where(access_invite.c.client_id == cid))
+    db.execute(insert(access_invite_provider).values(invite_id=invite, client_id=cid, provider="google",
+                                                     status="missing"))
+    db.commit()
+    got = lambda: (lambda r: (r["group"], r["next"]["code"], r["next"].get("reason")))(by_id(web)[str(cid)])  # noqa: E731
+    assert got() == ("run", "ok", "google_missing")
+    db.execute(update(access_invite_provider).values(reason="saved"))  # прежний аккаунт: сайт в Google есть
+    db.commit()
+    assert got()[2] is None
+    db.execute(update(access_invite_provider).values(reason=None))
+    db.get(AppUser, user).platform_role = "client"
+    db.commit()
+    assert got()[2] is None  # самому клиенту такого шага не показываем
 
 
 def test_pr_under_index_hold_is_not_a_merge_for_the_client(web, db, monkeypatch):

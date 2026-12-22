@@ -217,7 +217,10 @@ type DiscoverState =
   | { status: "failed"; message: string; code: string }
   | { status: "ready"; data: GoogleDiscoverResponse; /** Повтор не удался (например 429), показан прежний список. */ staleNote: string | null };
 
-export type GoogleDiscover = { state: DiscoverState; retry: () => void };
+/** Выбор человека на шаге Google. undefined: сам еще не выбирал. */
+export type GooglePicks = { gsc?: string | null; ga4?: string | null };
+
+export type GoogleDiscover = { state: DiscoverState; retry: () => void; picks: GooglePicks; pick: (next: GooglePicks) => void };
 
 /**
  * Последний удачный ответ поиска помнится во вкладке (src/discoverCache.ts): сервер пускает один поиск в 15 секунд (429), и при повторном
@@ -302,8 +305,17 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
     }
   }, [enabled, siteKey, run]);
   const retry = useCallback(() => run(true), [run]);
-  return { state, retry };
+  // Выбор живет здесь, а не в шаге: «Назад» и «Дальше» его не теряют. Он относится к этому клиенту, доступу и сайту.
+  const [chosen, setChosen] = useState<{ key: string; picks: GooglePicks }>({ key: cacheKey, picks: {} });
+  const picks = chosen.key === cacheKey ? chosen.picks : NO_PICKS;
+  const pick = useCallback((next: GooglePicks) => {
+    const key = cacheRef.current;
+    setChosen((c) => ({ key, picks: { ...(c.key === key ? c.picks : NO_PICKS), ...next } }));
+  }, []);
+  return { state, retry, picks, pick };
 }
+
+const NO_PICKS: GooglePicks = {};
 
 /**
  * Что выбрано заранее: уже сохраненное (даже если его нет в списке нового доступа: молча его не снимаем, радио при этом
@@ -343,6 +355,7 @@ function PickBlock<T extends ResourceFlags>({
   onClear,
   clearing,
   checkOnSave = false,
+  undecided = false,
 }: {
   result: GoogleSource<T>;
   legend: string;
@@ -370,6 +383,8 @@ function PickBlock<T extends ResourceFlags>({
   clearing: boolean;
   /** GA4: ресурсы с непрочитанным адресом сайта выбираются, принадлежность сайту сервер проверит при сохранении (Issue #704). */
   checkOnSave?: boolean;
+  /** Подходит несколько, человек еще не выбрал: «Не выбирать» не отмечено, иначе это выглядит принятым решением. */
+  undecided?: boolean;
 }) {
   const [manual, setManual] = useState("");
   const manualDomId = useId();
@@ -518,7 +533,7 @@ function PickBlock<T extends ResourceFlags>({
             </div>
           )}
           <label>
-            <input type="radio" name={name} checked={value === null} onChange={() => onPick(null)} />
+            <input type="radio" name={name} checked={value === null && !undecided} onChange={() => onPick(null)} />
             <span className="grow">Не выбирать</span>
           </label>
         </fieldset>
@@ -581,8 +596,9 @@ export function GoogleStep({
   const connected = g?.status === "connected";
   const connect = useGoogleConnect(back);
   const { state, retry } = discover;
-  const [gscPick, setGscPick] = useState<string | null | undefined>(undefined);
-  const [gaPick, setGaPick] = useState<string | null | undefined>(undefined);
+  const { gsc: gscPick, ga4: gaPick } = discover.picks;
+  const setGscPick = (v: string | null | undefined) => discover.pick({ gsc: v });
+  const setGaPick = (v: string | null | undefined) => discover.pick({ ga4: v });
   const [busy, setBusy] = useState(false);
   const [clearing, setClearing] = useState<"gsc" | "ga4" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -617,8 +633,11 @@ export function GoogleStep({
   }
   const changed = Object.keys(body).length > 0;
   // Заранее выбран единственный подходящий и клиент ничего не менял: одно действие «Все верно». Сохраняется только по нажатию.
+  // Подходит несколько ресурсов, а выбора нет ни сейчас, ни раньше: молча остаться без него нельзя, говорим об этом до сохранения.
+  const gscOpen = gscPick === undefined && savedGsc === null && data?.search_console.status === "ok" && gscValue === null && gscSplit.pickable.length > 1;
+  const gaOpen = gaPick === undefined && savedGa === null && data?.analytics.status === "ok" && gaValue === null && gaSplit.pickable.length > 1;
   const gscAuto = gscPick === undefined && gscValue !== null && gscValue !== savedGsc && data?.search_console.status === "ok";
-  const confirmAll = changed && gscPick === undefined && gaPick === undefined && gscAuto;
+  const confirmAll = changed && !gaOpen && gscPick === undefined && gaPick === undefined && gscAuto;
 
   async function saveAndNext() {
     setBusy(true);
@@ -742,6 +761,7 @@ export function GoogleStep({
             savedLabel={(v) => gscLabel(v).title}
             onClear={() => void clearSaved("gsc")}
             clearing={clearing === "gsc"}
+            undecided={gscOpen}
           />
           {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start(true)} />}
           {googleNoFit && askGa4 && <GoogleUnverifiedNote />}
@@ -815,14 +835,21 @@ export function GoogleStep({
             onClear={() => void clearSaved("ga4")}
             clearing={clearing === "ga4"}
             checkOnSave
+            undecided={gaOpen}
           />
         )}
       </section>
 
       {(error || connect.error) && <Banner kind="crit">{error ?? connect.error}</Banner>}
+      {(gaOpen || gscOpen) && (
+        <Banner kind="info">
+          Сайту подходит несколько {gaOpen && gscOpen ? "сайтов Search Console и ресурсов GA4" : gaOpen ? "ресурсов GA4" : "сайтов Search Console"}. Выберите нужный выше или отметьте «Не выбирать».
+          {" "}{gaOpen && body.gsc_site_url ? "Сейчас сохранится только Search Console." : "Без выбора он не подключится."}
+        </Banner>
+      )}
       <div className="row">
         <button className="btn primary" disabled={busy} onClick={() => void saveAndNext()}>
-          {busy ? "Сохраняем…" : confirmAll ? "Все верно" : guided ? (changed ? "Сохранить и дальше" : "Дальше") : "Сохранить"}
+          {busy ? "Сохраняем…" : confirmAll ? "Все верно" : gaOpen && body.gsc_site_url ? "Сохранить только Search Console" : guided ? (changed ? "Сохранить и дальше" : "Дальше") : "Сохранить"}
         </button>
         <button className="btn ghost" disabled={busy} onClick={onSkip ?? (() => onNext(false))}>
           Пропустить, подключу позже

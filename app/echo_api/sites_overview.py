@@ -57,7 +57,8 @@ log = logging.getLogger("echo_api.sites_overview")
 
 GROUPS = ("act", "wait", "run", "stopped")
 _ASK_ACCESS = ("connect_yandex", "reconnect_metrika", "reconnect_webmaster")  # доступ дает хозяин аккаунта
-_SYSTEM = ("wait_first_data", "visits_delayed", "data_stale", "tech_error_metrika", "tech_error_webmaster")
+_SYSTEM = ("setup_running", "wait_first_data", "visits_delayed", "data_stale", "tech_error_metrika",
+           "tech_error_webmaster")
 _PLAN_AFTER = ("ok", "preparing", "nothing_approved", "scheduled", "queued")
 # Остановки до первой статьи, которые сами не пройдут: код шага client_progress и слово для экрана. Берутся только шаги
 # команды: набор тем, план и передачу делают система и исполнители, их ожидание остановкой не считается.
@@ -66,6 +67,7 @@ _STUCK = {"review_review_left": "topics", "review_waits_pages": "pages", "review
           "slug_random": "folder", "input_slug_random": "folder"}
 RENEW_DAYS = 14  # за столько дней до конца тарифа (но не больше трети срока) пора договариваться о продлении
 _LINK_OPEN = ("pending", "waiting")  # клиент по ссылке еще не ответил
+_BY_LINK = ("write_consent", "grant_counter_write", "grant_webmaster")  # разрешение клиент дает по новой ссылке
 
 
 def _source(states: list[str]) -> str:
@@ -99,6 +101,19 @@ def _links(db: Session, sites: dict) -> dict:
         if same:
             out[cid] = status or "pending"
     return out
+
+
+def _google_missing(db: Session, sites: dict) -> set:
+    """Сайты, где клиент дал доступ к Google по последней ссылке, а сайта в его аккаунте нет: завести его самим Echo AI
+    пока не может, сотруднику нужен следующий шаг. Google необязателен, группу сайта это не меняет."""
+    i, s = access_invite.c, access_invite_provider.c
+    last = {}
+    for cid, domain, status, reason in db.execute(sa.select(i.client_id, i.domain, s.status, s.reason).join(
+            access_invite_provider, sa.and_(s.invite_id == i.id, s.provider == "google"))
+            .where(i.client_id.in_(list(sites))).order_by(i.created_at)):
+        last[cid] = (domain, status, reason)
+    return {cid for cid, (domain, status, reason) in last.items()
+            if status == "missing" and reason is None and _host(sites[cid].url) == _host(domain)}
 
 
 def _holds(db: Session, clients: dict) -> dict:
@@ -245,6 +260,11 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("act", "ask_access" if code == "connect_yandex" else "ask_access_again", "me", reason=link)
     if code in ("fix_metrika", "fix_webmaster", "pick_counter", "pick_host"):
         return step("act", code, "me", reason=analytics.get("reason"))
+    if code == "site_setup" and facts["link"] in _LINK_OPEN and analytics["reason"] in _BY_LINK \
+            and analytics.get("by_link"):
+        return step("wait", "wait_access", "client")
+    if code == "site_setup" and analytics["urgent"]:
+        return step("act", code, "me", reason=analytics["reason"])
     if facts["paused"]:
         return step("stopped", "paused", facts["paused"])
     publish = facts["publish"]
@@ -258,6 +278,8 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step(ours, facts["package"], "team")
     if publish == "developer_pending":
         return step("wait", "wait_helper", "client")
+    if code == "site_setup":  # счетчик и сайт выбраны, но на самом сайте чего-то не хватает
+        return step("act", code, "me", reason=analytics["reason"])
     if code == "check_counter":
         return step("act", "check_counter", "me")
     if facts["merge"]:  # статья отправлена, ее слияние или сборка на стороне сайта клиента
@@ -332,29 +354,37 @@ def build(db: Session, user: AppUser) -> list[dict]:
                 for m in (TgChannel, VkChannelAccess)}
     # Ссылка просит доступ у клиента. Сам клиент подключает сервис кнопкой, ждать ему некого.
     links, holds = _links(db, sites) if staff else {}, _holds(db, clients)
+    no_google = _google_missing(db, sites) if staff else set()
     out = []
     for cid in ids:
         client, info, count = clients[cid], infos[cid], counts[cid]
         sources, publish, plan = info["sources"], info["publish"], packages.get(cid)
         own_limit = client.strategy_month_override is not None  # объем задан вручную: статьи пишутся и без пакета
         access, informed = _access(db, cid), staff or cid in owned
+        analytics = stage_mod.next_action(info["stage"], sources, info["setup"])
         group, step = _next({
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
-            "analytics": stage_mod.next_action(info["stage"], sources), "publish": publish,
+            "analytics": analytics, "publish": publish,
             "paused": _paused(client, user.id),
             "merge": count["pubs"]["awaiting"] > count["page_wait"] + count["index_wait"],
             "brief": _brief(db, cid, briefs.get(cid)),
             "package": _package(plan, own_limit, access, informed), "access": access,
             "starts": plan and plan["started_on"],
         }, staff)
-        if step["code"] == "ok" or step["code"] in _SYSTEM:
+        # недостающий код на сайте подождет: аналитика уже есть, а готовая статья стоит
+        later = step["code"] == "site_setup" and not analytics.get("urgent")
+        if step["code"] == "ok" or step["code"] in _SYSTEM or later:
             queue = _queue(db, client, publish, publisher, "act" if staff else "run")
             # ожидание данных важнее обещания «выйдет такого-то числа», но не важнее остановленной публикации
             if queue and (step["code"] == "ok" or queue[1]["code"] in ("manual_ready", "queue_stopped")):
                 group, step = queue
         # план месяца согласует система; если владелец взял это на себя, без него следующие статьи не напишут
-        if step["code"] in _PLAN_AFTER and strategy_service.awaits_approval(db, cid):
+        before = _PLAN_AFTER + (("site_setup",) if later else ())
+        if step["code"] in before and strategy_service.awaits_approval(db, cid):
             group, step = "act", {"code": "approve_plan", "who": "me"}
+        google = _google(sources)
+        if step["code"] == "ok" and google == "off" and cid in no_google:
+            step = {**step, "reason": "google_missing"}
         if staff and step["code"] == "preparing":
             group, step = _stuck(db, client, info, count, cid in owned) or (group, step)
         renew = not own_limit and _renew(plan)
@@ -364,7 +394,7 @@ def build(db: Session, user: AppUser) -> list[dict]:
             "id": str(cid), "group": group, "next": step,
             "services": {
                 "yandex": _source([sources["metrika"]["state"], sources["webmaster"]["state"]]),
-                "google": _google(sources),
+                "google": google,
                 "site": "off" if cid not in sites else site_connections.PUBLISH.get(publish, "unknown"),
                 "telegram": site_connections.CHANNEL.get(channels[TgChannel].get(cid), "off"),
                 "vk": site_connections.CHANNEL.get(channels[VkChannelAccess].get(cid), "off"),

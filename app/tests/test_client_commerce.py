@@ -12,6 +12,8 @@ from test_strategy_api import client_of
 from echo_api import service_package as sp
 from echo_api.models import Client, PlatformAuditLog, ServicePackageEvent
 
+pytestmark = pytest.mark.usefixtures("dated_tariffs")
+
 H = {"Origin": ORIGIN}
 
 

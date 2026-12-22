@@ -24,6 +24,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
 from echo_api.database import Base
@@ -2785,8 +2786,7 @@ class ServicePackage(Base):
     остаются историей (replaced: заменен новым, ended: снят админом). opening_balance: сколько статей перенесено из
     закрытого пакета при замене по решению админа. Счетчики по месяцам и перенос здесь НЕ хранятся: их считает
     echo_api.service_package по статьям и публикациям клиента, чтобы они не расходились с фактом. Ссылки на оплату
-    (схема finance) здесь нет: доступ к finance только через finance_db. Первая оплата назначает единственный тариф
-    сама (service_package.assign_by_payment), остальное ведет админ."""
+    (схема finance) здесь нет: доступ к finance только через finance_db, связь тарифа с оплатой ведет админ вручную."""
 
     __tablename__ = "service_package"
     __table_args__ = (
@@ -2811,7 +2811,10 @@ class ServicePackage(Base):
     plan_title: Mapped[str] = mapped_column(String(80))
     articles_per_month: Mapped[int] = mapped_column(SmallInteger)
     term_months: Mapped[int] = mapped_column(SmallInteger)
-    started_on: Mapped[date] = mapped_column(Date)
+    # дата, записанная в базе; наружу `started_on` ниже
+    start_day: Mapped[date] = mapped_column("started_on", Date)
+    # платный тариф ждет первой статьи клиента на сайте: срок еще не идет (work_access.start_waiting)
+    awaits_first_article: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     opening_balance: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     # решение 945 (миграция 0092): вид (paid, trial: пробный, free: бесплатно), цена в месяц у этого клиента (копия
     # цены тарифа или индивидуальная, только у paid), последний день обслуживания, если задан датой (null: по сроку
@@ -2825,9 +2828,28 @@ class ServicePackage(Base):
     closed_at: Mapped[datetime | None] = _ts(nullable=True)
     closed_reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
 
+    @hybrid_property
+    def started_on(self) -> date:
+        """Первый день срока. Пока тариф ждет первой статьи, это сегодня: работа уже разрешена, а срок не убывает.
+        В запросах (SQL) это записанная дата: она не позже, для отбора начавшихся пакетов ответ тот же."""
+        if not self.awaits_first_article:
+            return self.start_day
+        from echo_api import service_package
+
+        return max(self.start_day, service_package.today())
+
+    @started_on.inplace.setter
+    def _set_started_on(self, day: date) -> None:
+        self.start_day = day
+
+    @started_on.inplace.expression
+    @classmethod
+    def _started_on_sql(cls):
+        return cls.start_day
+
 
 PACKAGE_EVENT_ACTIONS = ("assign", "replace", "extend", "end", "suspend", "resume", "close", "internal_on",
-                         "internal_off")
+                         "internal_off", "start")
 
 
 class ServicePackageEvent(Base):

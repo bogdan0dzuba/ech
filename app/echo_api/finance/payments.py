@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from echo_api.finance.models import ClientPayment, FinTransaction
-from echo_api.models import AppUser, Client, Membership, Site
+from echo_api.models import AppUser, Client, Membership, ServicePackage, Site
 
 MSK = ZoneInfo("Europe/Moscow")
 STATUSES = ("trial", "active", "suspended", "closed")
@@ -88,9 +88,35 @@ def state_of(periods, on: date) -> dict:
     return {**out, "state": "upcoming", "period_from": start.isoformat(), "period_to": end.isoformat()}
 
 
+def counted_from(start: date, periods) -> list[tuple[date, date]]:
+    """Оплаченные периоды, отсчитанные от дня start вместо первого оплаченного дня: целые месяцы остаются целыми
+    месяцами, остаток днями, разрывы сохраняются."""
+    if not periods:
+        return []
+    first = min(p[0] for p in periods)
+
+    def shift(day: date) -> date:
+        n = 0
+        while add_months(first, n + 1) <= day:
+            n += 1
+        return min(add_months(start, n) + (day - add_months(first, n)), add_months(start, n + 1))
+
+    return [(shift(a), shift(b + ONE_DAY) - ONE_DAY) for a, b in periods]
+
+
+def waiting_starts(db: Session, client_ids=None) -> dict[uuid.UUID, date]:
+    """Тарифы, срок которых начнет первая статья: клиент и условный первый день (сегодня)."""
+    query = select(ServicePackage).where(ServicePackage.closed_at.is_(None),
+                                         ServicePackage.awaits_first_article.is_(True))
+    if client_ids is not None:
+        query = query.where(ServicePackage.client_id.in_(client_ids))
+    return {p.client_id: p.started_on for p in db.scalars(query)}
+
+
 def live_periods(db: Session, client_ids=None, *,
                  paid_by: date | None = None) -> dict[uuid.UUID, list[tuple[date, date]]]:
-    """Действующие периоды. Для проверки покрытия на дату исключаем будущие отметки оплаты."""
+    """Действующие периоды. Для проверки покрытия на дату исключаем будущие отметки оплаты. Пока тариф ждет первой
+    статьи, оплаченные дни не идут: периоды отсчитаны от его условного начала."""
     query = select(ClientPayment.client_id, ClientPayment.period_from, ClientPayment.period_to).where(
         ClientPayment.voided_at.is_(None))
     if paid_by is not None:
@@ -100,6 +126,9 @@ def live_periods(db: Session, client_ids=None, *,
     out: dict[uuid.UUID, list[tuple[date, date]]] = {}
     for cid, start, end in db.execute(query):
         out.setdefault(cid, []).append((start, end))
+    for cid, day in waiting_starts(db, client_ids).items():
+        if cid in out:
+            out[cid] = counted_from(day, out[cid])
     return out
 
 

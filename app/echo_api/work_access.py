@@ -1,15 +1,16 @@
-"""Право на работу по одному проекту. Не выдает членство и не меняет ни тариф, ни платежи."""
+"""Право на работу по одному проекту. Не выдает членство. Меняет только начало срока, когда вышла первая статья
+(start_waiting)."""
 import logging
 import os
-from datetime import date, timedelta
+from datetime import date
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from echo_api import domain_moves, service_hold
+from echo_api import access, domain_moves, service_hold
 from echo_api import service_package as sp
-from echo_api.finance.finance_db import covers_service, has_payment_history, paid_on_day, paid_until
-from echo_api.models import Client, ServicePackage
+from echo_api.finance.finance_db import covers_service, has_payment_history, paid_on_day, start_payments
+from echo_api.models import Client, Publication, ServicePackage
 
 log = logging.getLogger(__name__)
 
@@ -33,17 +34,29 @@ def payment_covers_day(db: Session, pkg: ServicePackage, on: date, *, lock: bool
     return covers_service(db, pkg, through, on, lock=lock)
 
 
-def unpaid_from(db: Session, client_id) -> date | None:
-    """С какого дня срок открытого платного пакета не закрыт оплатами; None: закрыт целиком или такого пакета нет.
-    Аннулирование сравнивает день до и после: пакет само не меняет, снять его или внести верную оплату решает
-    человек."""
-    pkg = sp.open_package(db, client_id)
-    if pkg is None or pkg.kind != "paid":
-        return None
-    until = paid_until(db, pkg, sp.today())
-    if until is None:
-        return pkg.started_on
-    return None if until >= sp.last_day(pkg) else until + timedelta(days=1)
+def start_waiting(db: Session) -> int:
+    """Начать срок тарифов, у которых вышла первая статья на сайте: первый день срока это день ее выхода по Москве.
+    Оплаты вносят до этого дня, поэтому их периоды переносятся вместе со сроком. Проход echo-notify; день берется из
+    публикации, поэтому задержка прохода срок не меняет. Каждый клиент отдельной транзакцией."""
+    waiting = db.scalars(select(ServicePackage.client_id).where(
+        ServicePackage.closed_at.is_(None), ServicePackage.awaits_first_article.is_(True))).all()
+    started = 0
+    for client_id in waiting:
+        db.scalar(select(Client.id).where(Client.id == client_id).with_for_update())  # тот же порядок, что у assign
+        pkg = sp.open_package(db, client_id, lock=True)
+        first = db.scalar(select(func.min(Publication.published_at)).where(
+            Publication.client_id == client_id, Publication.channel == "site"))
+        if pkg is not None and pkg.awaits_first_article and first is not None:
+            day = sp.local_day(first)
+            pkg.awaits_first_article, pkg.started_on = False, day
+            db.flush()
+            moved = start_payments(db, client_id, day)
+            sp.record(db, client_id, "start", None, pkg, "вышла первая статья")
+            access.audit(db, None, "package.start", client_id, package=str(pkg.id), started_on=day.isoformat(),
+                         payments=moved)
+            started += 1
+        db.commit()
+    return started
 
 
 def paid_projects(on: date):

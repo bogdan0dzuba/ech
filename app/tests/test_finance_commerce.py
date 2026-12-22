@@ -16,6 +16,8 @@ from echo_api.finance import payments as pay
 from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinImport, FinTransaction
 from echo_api.models import AuditLog, ServicePackageEvent
 
+pytestmark = pytest.mark.usefixtures("dated_tariffs")
+
 H = {"Origin": ORIGIN}
 ON = date(2026, 12, 11)
 PRICE = 1_230_000

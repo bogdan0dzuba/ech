@@ -614,7 +614,7 @@ def test_ending_tariff_calls_the_employee(web, db, monkeypatch):
     assert (got["group"], got["next"]) == ("act", {"code": "renew_package", "who": "team"})
     # цены и условий словами в ответе нет: сводку читает и тот, у кого нет раздела «Финансы»
     assert got["package"] == {"title": "Старт", "kind": "paid", "started_on": pack.started_on.isoformat(),
-                              "ends_on": last.isoformat(), "days_left": 5, "renew": True}
+                              "ends_on": last.isoformat(), "days_left": 5, "renew": True, "awaits_first_article": False}
     db.get(Client, cid).publishing_paused_at = now()
     db.get(Client, cid).publishing_paused_role = "admin"
     db.commit()

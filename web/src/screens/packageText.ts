@@ -41,6 +41,9 @@ export function shortText(v: PackageView): string {
 }
 
 /** Итог «осталось выпустить» одной фразой; без данных пакет еще не начался. */
+/** Тариф назначен, но его срок начнет первая статья: дат еще нет. */
+export const AWAITS_ARTICLE = "Срок начнется в день выхода первой статьи на сайте.";
+
 export function remainingText(v: PackageView): string {
   const t = v.totals;
   if (!t || t.remaining === null || t.published === null) return "Пакет еще не начался: счет статей пока не ведется.";
@@ -83,6 +86,7 @@ export const PACKAGE_ERROR_TEXT: Record<string, string> = {
   internal_needs_free: "Сначала замените тариф на вид «Бесплатно», затем отметьте внутренним проектом.",
   internal_unchanged: "Отметка уже стоит.",
   bad_extend: "Продление: целое число месяцев от 1 до 36.",
+  awaits_first_article: "Срок еще не начался: он пойдет с первой статьи на сайте, добавлять дни не нужно.",
   extend_not_longer: "Новый срок должен быть позже нынешнего. Сократить срок можно заменой тарифа.",
   extend_too_long: "За один раз можно продлить не больше чем на год.",
   bad_reason: "Укажите причину (до 500 знаков).",

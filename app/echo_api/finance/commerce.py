@@ -92,7 +92,7 @@ def row(pkg: ServicePackage | None, internal: bool, status: str | None, periods,
 def live_contract(pkg, status, internal, site_off_at, on: date) -> bool:
     """Условия включения в сумму договоров одинаковы в общей сводке и по компаниям."""
     return (pkg is not None and pkg.kind == "paid" and not internal and status not in STOPPED
-            and site_off_at is None and pkg.started_on <= on <= sp.last_day(pkg))
+            and site_off_at is None and not pkg.awaits_first_article and pkg.started_on <= on <= sp.last_day(pkg))
 
 
 def _organization_counts(db: Session, covered_ids: set) -> dict:
@@ -236,7 +236,7 @@ def build(db: Session, on: date | None = None, client_ids=None) -> tuple[dict, d
         if cid in unissued or pkg is None or pkg.kind != "paid" or internal or status in CLOSED:
             continue
         paused = status == "suspended" or site_off_at is not None
-        if client_ids is None and pkg.started_on <= on:
+        if client_ids is None and pkg.started_on <= on and not pkg.awaits_first_article:
             pauses = project_pauses(history, client, pkg.started_on, on)
             if pkg.price_minor is None:
                 missing_estimate += 1

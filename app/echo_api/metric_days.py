@@ -300,7 +300,7 @@ def start_date(db: Session, client_id) -> date | None:
                            .order_by(ServicePackage.created_at.desc(), ServicePackage.started_on.desc())))
     if not rows or rows[0].closed_at is not None:
         return None
-    start = rows[0].started_on
+    start = rows[0].start_day  # тариф ждет первой статьи: числа видны со дня назначения
     for pkg in rows[1:]:
         if pkg.closed_reason != "replaced":
             break

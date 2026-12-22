@@ -106,7 +106,8 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     fill_company: () => ({ text: "Не заполнены сведения о компании", action: { label: "Заполнить", to: "/brief" } }),
     fix_company: () => ({ text: "Уберите личные данные из сведений о компании", action: { label: "Исправить", to: "/brief" } }),
     approve_brief: () => ({ text: "Сведения о компании не подтверждены", action: { label: "Проверить", to: "/brief" } }),
-    no_package: () => staff ? tariffStep(me, "Тариф не назначен", "Назначить", card) : { text: "Тариф не подключен, свяжитесь с менеджером" },
+    no_package: () => staff && hasSection(me, "clients") && hasSection(me, "service_packages") ? { text: "Тариф не назначен", action: { label: "Назначить", to: card, account: true } }
+      : staff ? tariffStep(me, "Тариф не назначен", "Назначить", card) : { text: "Тариф не подключен, свяжитесь с менеджером" },
     no_access: () => staff ? tariffStep(me, "Работы стоят: у проекта нет допуска", "Проверить тариф", card) : { text: "Работы приостановлены, свяжитесь с менеджером" },
     approve_plan: () => ({ text: "План статей на месяц ждет согласования", action: { label: "Открыть план", to: "/strategy" } }),
     review_articles: () => ({
@@ -151,6 +152,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
 /** Тариф строкой: название и до какого дня. `warn`: пора продлевать или уже закончился. */
 export function siteTariff(plan: SiteSummary["package"]): { title: string; until: string; warn: boolean } | null {
   if (!plan) return null;
+  if (plan.awaits_first_article) return { title: plan.title, until: "срок начнется с первой статьи", warn: false };
   const day = fmtDate(plan.ends_on);
   const until = plan.days_left <= 0 ? `закончился ${day}`
     : plan.renew ? `до ${day}, осталось ${plan.days_left} дн.`

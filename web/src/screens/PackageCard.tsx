@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import type { PackageHistoryItem, PackageView } from "../api/types";
 import { Badge, Banner, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
-import { carryText, countText, MONTH_STATE_TEXT, PACKAGE_REASON_TEXT, planLabel, remainingText, shortText } from "./packageText";
+import { AWAITS_ARTICLE, carryText, countText, MONTH_STATE_TEXT, PACKAGE_REASON_TEXT, planLabel, remainingText, shortText } from "./packageText";
 
 /** Месяцы пакета таблицей: оплачено, перенесено, подготовлено, согласовано, вышло. Общая для кабинета и админки. */
 export function PackageMonths({ view }: { view: PackageView }) {
@@ -117,7 +117,7 @@ export function PackageCard({ onSummary }: { onSummary?: (text: string | null) =
       {p && v.totals && (
         <>
           <p className="small">
-            {planLabel(p.title, p.articles_per_month, p.term_months)} Начало работы: {fmtDate(p.started_on)}, срок до {fmtDate(v.ends_on)}. Всего оплачено статей: {v.totals.paid}
+            {planLabel(p.title, p.articles_per_month, p.term_months)} {p.awaits_first_article ? AWAITS_ARTICLE : `Начало работы: ${fmtDate(p.started_on)}, срок до ${fmtDate(v.ends_on)}.`} Всего оплачено статей: {v.totals.paid}
             {v.totals.opening_balance > 0 ? `, плюс ${v.totals.opening_balance} перенесено из прежнего тарифа` : ""}.
           </p>
           <p data-testid="package-remaining">{remainingText(v)}</p>
@@ -131,7 +131,7 @@ export function PackageCard({ onSummary }: { onSummary?: (text: string | null) =
               </ul>
             </Banner>
           )}
-          <PackageMonths view={v} />
+          {!p.awaits_first_article && <PackageMonths view={v} />}
           <p className="small muted">Недостающие статьи месяца переносятся на следующий месяц, остаток после срока выпускается без доплаты. Тариф меняет только администратор.</p>
           <h3>Выполненные работы</h3>
           <History />

@@ -132,7 +132,8 @@ def _package_view(db, cid):
         item = sp.plan_view(plan)
         item.pop("price_minor", None)
         plans.append(item)
-    return {"package": row, "plans": plans}
+    # статей на сайте еще не было: срок нового тарифа начнет первая из них, дату начала выбирать не нужно
+    return {"package": row, "plans": plans, "starts_with_article": not sp.site_published(db, cid)}
 
 
 @router.get("/clients/{client_id}/service-package")
@@ -156,7 +157,8 @@ def assign_package(client_id: str, body: PackageBody, admin: Admin = Depends(req
         current = sp.open_package(db, client.id, lock=True)
         if (current.id if current else None) != body.expected_package_id:
             raise HTTPException(409, "assignment_changed")
-        if current and current.plan_id == body.plan_id and current.started_on == started:
+        if current and current.plan_id == body.plan_id and (
+                current.awaits_first_article or current.started_on == started):
             raise HTTPException(409, "package_unchanged")
         pkg, carried = sp.assign(db, client.id, admin.user, body.plan_id, started, body.carry_over)
         if body.auto_publish is not None:

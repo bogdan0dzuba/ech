@@ -17,6 +17,13 @@ GUARD_ROW = ("INSERT INTO publisher_guard (id, db_identity, hold_reason, alert_p
              "SELECT 1, %s, '', false, '', now()" % IDENTITY_SQL)
 
 
+@pytest.fixture
+def dated_tariffs(monkeypatch):
+    """Клиент, у которого статьи уже выходили: срок тарифа идет с выбранной даты, а не с первой статьи (решение
+    __PR__, проверяет test_package_first_article)."""
+    monkeypatch.setattr("echo_api.service_package.site_published", lambda *a: True)
+
+
 def pytest_configure(config):
     config.addinivalue_line("markers", "real_mfa: тест проверяет настоящую проверку кода TOTP админа (Issue #64)")
     _worker_database(config)

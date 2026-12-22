@@ -3,11 +3,12 @@
 для слияния аккаунтов (auth_service), только факт «есть запись про клиента», без сумм и содержимого; правила и два
 шага исполнения удаления данных клиента (deletion_rules, client_delete, Issue #627): число строк и удаление правил
 сопоставления плательщика, без сумм и содержимого. Право на работу получает только признак покрытия."""
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api.database import Base
 from echo_api.finance.models import FinAccount
+from echo_api.models import ServicePackage
 
 # Правило слияния аккаунтов для каждой внешней ссылки на client в схеме finance (Issue #370, A-DB-01). Все они
 # запрещают удалить клиента при слиянии: оплата это учет компании (RESTRICT), метки «чей платеж» и подсказки
@@ -80,30 +81,49 @@ def delete_client_links(db: Session, client_id) -> dict:
 
 def covers_service(db: Session, pkg, through, on, *, lock=False) -> bool:
     """Покрыт ли период от начала пакета до through уже поступившими оплатами этого проекта."""
-    until = paid_until(db, pkg, on, lock=lock)
-    return until is not None and until >= through
-
-
-def paid_until(db: Session, pkg, on, *, lock=False):
-    """Последний день непрерывной оплаты с начала пакета, None: не оплачен и первый день."""
     from echo_api.finance.commerce import covered_until
     from echo_api.finance.models import ClientPayment
+    from echo_api.finance.payments import counted_from
 
     query = select(ClientPayment.period_from, ClientPayment.period_to).where(
         ClientPayment.client_id == pkg.client_id, ClientPayment.voided_at.is_(None),
         ClientPayment.paid_on <= on)
     # Аннулирование платежа ждет окончания выдачи приглашения или первого входа.
     periods = db.execute(query.with_for_update(read=True) if lock else query).all()
-    return covered_until(pkg, periods)
+    if pkg.awaits_first_article:  # срок начнет первая статья, до нее оплаченные дни не идут
+        periods = counted_from(pkg.started_on, periods)
+    until = covered_until(pkg, periods)
+    return until is not None and until >= through
 
 
 def paid_on_day(on):
     """Проекты с поступившей оплатой за этот день: грубый отбор запросом. Непрерывность от начала пакета проверяет
-    covers_service."""
+    covers_service. У тарифа, который ждет первой статьи, оплаченные дни еще не идут: подходит любая оплата."""
     from echo_api.finance.models import ClientPayment
 
-    return select(ClientPayment.client_id).where(ClientPayment.voided_at.is_(None), ClientPayment.paid_on <= on,
-                                                 ClientPayment.period_from <= on, ClientPayment.period_to >= on)
+    waiting = select(ServicePackage.client_id).where(ServicePackage.closed_at.is_(None),
+                                                     ServicePackage.awaits_first_article.is_(True))
+    return select(ClientPayment.client_id).where(
+        ClientPayment.voided_at.is_(None), ClientPayment.paid_on <= on,
+        or_(and_(ClientPayment.period_from <= on, ClientPayment.period_to >= on), ClientPayment.client_id.in_(waiting)))
+
+
+def start_payments(db: Session, client_id, day) -> list[dict]:
+    """Срок тарифа начался в день day: перенести периоды действующих оплат, чтобы первый оплаченный день совпал с
+    ним. Возвращает прежние и новые периоды для журнала, без сумм."""
+    from echo_api.finance.models import ClientPayment
+    from echo_api.finance.payments import counted_from
+
+    rows = list(db.scalars(select(ClientPayment).where(
+        ClientPayment.client_id == client_id, ClientPayment.voided_at.is_(None))
+        .order_by(ClientPayment.period_from, ClientPayment.id).with_for_update()))
+    moved = []
+    for row, (start, end) in zip(rows, counted_from(day, [(r.period_from, r.period_to) for r in rows]), strict=True):
+        moved.append({"id": str(row.id), "was": [row.period_from.isoformat(), row.period_to.isoformat()],
+                      "now": [start.isoformat(), end.isoformat()]})
+        row.period_from, row.period_to = start, end
+    db.flush()
+    return moved
 
 
 def has_payment_history(db: Session, client_id) -> bool:

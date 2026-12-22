@@ -22,6 +22,8 @@ from echo_api.models import (
     ServicePlan,
 )
 
+pytestmark = pytest.mark.usefixtures("dated_tariffs")
+
 H = {"Origin": ORIGIN}
 MSK = sp.MSK
 

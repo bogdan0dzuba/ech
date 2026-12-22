@@ -1,6 +1,6 @@
 import type { HomeResults, PackageView, PublishConnection, PublishingState } from "../../api/types";
 import { fmtDate, plural } from "../../ui/kit";
-import { PACKAGE_REASON_TEXT } from "../packageText";
+import { AWAITS_ARTICLE, PACKAGE_REASON_TEXT } from "../packageText";
 
 /**
  * Блок «Ваш пакет и ход работы» на Главной (приоритет 6 владельца 18.12, docs/HOME-RESULTS.md): за что клиент платит,
@@ -67,7 +67,7 @@ export function planFact(v: PackageView): PackageFact {
     id: "plan",
     label: "Ваш пакет",
     value: `${p.title}: ${arts(p.articles_per_month)} в месяц`,
-    note: `Срок ${plural(p.term_months, "месяц", "месяца", "месяцев")}, с ${fmtDate(p.started_on)}${to}.${carry}`,
+    note: `Срок ${plural(p.term_months, "месяц", "месяца", "месяцев")}${p.awaits_first_article ? `. ${AWAITS_ARTICLE}` : `, с ${fmtDate(p.started_on)}${to}.`}${carry}`,
     link: { to: "/settings", text: "Пакет по месяцам" },
   };
 }

@@ -27,7 +27,6 @@ from sqlalchemy.orm import Session
 
 from echo_api.models import (
     PACKAGE_EVENT_ACTIONS,
-    AccessGrant,
     AppUser,
     Article,
     Client,
@@ -367,6 +366,7 @@ def package_row(pkg: ServicePackage, admin: bool = False) -> dict:
     row = {"title": pkg.plan_title, "articles_per_month": pkg.articles_per_month,
            "term_months": pkg.term_months, "started_on": pkg.started_on.isoformat(),
            "ends_on": last_day(pkg).isoformat(), "kind": pkg.kind,
+           "awaits_first_article": pkg.awaits_first_article,  # срок не начался, даты выше: если бы статья вышла сегодня
            "opening_balance": pkg.opening_balance, "closed": pkg.closed_at is not None,
            "closed_reason": pkg.closed_reason}
     if admin:
@@ -397,6 +397,7 @@ def admin_view(db: Session, client_id) -> dict:
                         .order_by(ServicePackage.started_on.desc(), ServicePackage.created_at.desc())).all()
     out["previous"] = [dict(package_row(p, True), **money_row(p), closed_at=p.closed_at.isoformat()) for p in closed]
     out["plans"] = plans(db)
+    out["starts_with_article"] = not site_published(db, client_id)  # срок нового платного тарифа начнет первая статья
     pkg = open_package(db, client_id)
     if out.get("package") is not None and pkg is not None:
         out["package"].update(money_row(pkg))
@@ -455,7 +456,8 @@ def _note(value) -> str | None:
 
 def snapshot(pkg: ServicePackage) -> dict:
     """Условия пакета на момент события истории (решение 945): копия, справочник и пакет потом меняются."""
-    return {"title": pkg.plan_title, "kind": pkg.kind, "articles_per_month": pkg.articles_per_month,
+    return {"awaits_first_article": pkg.awaits_first_article,
+            "title": pkg.plan_title, "kind": pkg.kind, "articles_per_month": pkg.articles_per_month,
             "term_months": pkg.term_months, "started_on": pkg.started_on.isoformat(),
             "ends_on": last_day(pkg).isoformat(), "price_minor": pkg.price_minor,
             "opening_balance": pkg.opening_balance}
@@ -501,6 +503,8 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
     дня; пакет, который еще не начался, заменяется любой допустимой датой.
     Решение 945: вид пакета (paid, trial, free), цена в месяц (по умолчанию из тарифа; только у paid), срок месяцами
     или датой последнего дня (пробный период только датой), условия словами. Внутреннему клиенту только free.
+    Срок платного тарифа без явного последнего дня начинается в день выхода первой статьи клиента на сайте
+    (work_access.start_waiting); если статья уже выходила, с выбранной даты.
     Назначение оплату не подтверждает. Пишет строку истории (assign или replace).
     Возвращает пакет и перенесенное число. Клиент блокируется, чтобы два назначения не создали два открытых пакета."""
     at = at or today()
@@ -535,13 +539,16 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
         # дата начала при замене начавшегося пакета: от начала прежнего пакета до сегодня. Позже: статьи между заменой
         # и датой начала не принадлежали бы ни одному пакету; раньше: статьи до начала прежнего пакета уже вычтены из
         # его остатка. Пакет, который еще не начался, статей не считал: его можно заменить любой допустимой датой
-        if old.started_on <= at and (started_on > at or started_on < old.started_on):
+        if not old.awaits_first_article and old.started_on <= at and (started_on > at or started_on < old.started_on):
             raise PackageError("bad_start_replace")
         # остаток пробного и бесплатного в платный не переносится: оплаченный месяц не вырастает за счет подарка
         # (приемка «сломай» PR 945, С2); прочие замены переносят, как раньше
         if carry_over:
             carried = remaining_of(db, old, at, until=started_on)
-            if old.kind in ("trial", "free") and kind == "paid":
+            if old.awaits_first_article:
+                # срок не начинался: замена исправляет тариф, а не добавляет к нему объем прежнего
+                carried = old.opening_balance
+            elif old.kind in ("trial", "free") and kind == "paid":
                 # платный остаток, принесенный в пробный раньше, сохраняется (приемка, Н6), подаренный объем нет
                 carried = min(carried, old.opening_balance)
             if carried > MAX_OPENING:  # молча обрезать оплаченное нельзя: админ решает сам (без переноса или иначе)
@@ -550,7 +557,9 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
         db.flush()  # частичный уникальный индекс: старый закрыт до вставки нового
     pkg = ServicePackage(client_id=client_id, plan_id=plan.id, plan_title=plan.title,
                          articles_per_month=plan.articles_per_month, term_months=term,
-                         started_on=started_on, opening_balance=carried, kind=kind, price_minor=cost, ends_on=last,
+                         started_on=started_on, opening_balance=carried,
+                         awaits_first_article=kind == "paid" and ends_on is None and not site_published(db, client_id),
+                         kind=kind, price_minor=cost, ends_on=last,
                          note=text_note, created_by=actor.id if actor else None)
     db.add(pkg)
     db.flush()
@@ -559,73 +568,11 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
     return pkg, carried
 
 
-def only_plan(db: Session) -> ServicePlan | None:
-    """Единственный действующий тариф справочника. Несколько или ни одного: выбирает человек, None."""
-    found = list(db.scalars(select(ServicePlan).where(ServicePlan.active.is_(True)).limit(2)))
-    return found[0] if len(found) == 1 else None
-
-
-def _no_auto_plan(db: Session, client: Client) -> str | None:
-    """Почему оплата не назначит этому проекту тариф сама, какой бы она ни была. Общее для обещания в форме и записи."""
-    from echo_api import domain_moves
-
-    if client.internal:
-        return "internal"
-    if db.scalar(select(ServicePackage.id).where(ServicePackage.client_id == client.id).limit(1)) is not None:
-        return "has_package"  # раньше остановок: клиенту с тарифом нельзя сказать, что тарифа нет
-    if client.status in ("suspended", "closed", "deleted"):
-        return "stopped"
-    move = domain_moves.unissued(db, client.id)
-    if move is not None:
-        return "unissued" if move == "pending" else "move_cancelled"
-    if db.scalar(select(AccessGrant.id).where(
-            AccessGrant.invited_client_id == client.id, AccessGrant.plan_id.is_not(None),
-            AccessGrant.package_applied_at.is_(None)).limit(1)) is not None:
-        return "invite"  # условия уже названы в приглашении, своя цена и срок
-    return None
-
-
-def plan_for_first_payment(db: Session, client: Client) -> ServicePlan | None:
-    """Чем заполнить форму первой оплаты: тариф, который полная оплата назначит сама. Иначе None, обещать нечего."""
-    return only_plan(db) if _no_auto_plan(db, client) is None else None
-
-
-def assign_by_payment(db: Session, client: Client, actor, *, amount_minor: int, currency: str, start: date,
-                      end: date, mismatch: bool = False) -> tuple[ServicePackage | None, str]:
-    """Первая оплата проекта назначает единственный тариф сама, второй раз его выбирать не нужно. Только когда оплата
-    ровно равна тарифу: период на весь срок и, если у тарифа есть цена, та же сумма в рублях. Иначе тариф назначает
-    человек; причина кодом. Запись оплаты от отказа не зависит. mismatch: в связанной операции выписки другая сумма.
-    Вызывающий держит блокировку строки клиента."""
-    from echo_api import work_access  # work_access сам зовет этот модуль
-
-    refusal = _no_auto_plan(db, client)
-    if refusal == "has_package":
-        pkg = open_package(db, client.id)
-        # пробный, закончившийся, с непокрытым началом или начатый позже этой оплаты (дату исправляли назад, срок
-        # пакета остался прежним): об этом надо сказать. Оплата целиком до пакета это ввод истории
-        fits = (pkg is not None and pkg.kind == "paid" and last_day(pkg) >= today()
-                and not start < pkg.started_on <= end
-                and work_access.payment_covers_day(db, pkg, today()))
-        return None, "has_package" if fits else "check_package"
-    if refusal is not None:
-        return None, refusal
-    if mismatch:
-        return None, "statement"  # что оплачено на самом деле, решает человек
-    plan = only_plan(db)
-    if plan is None:
-        return None, "choose"
-    if end != add_months(start, plan.term_months) - timedelta(days=1):
-        return None, "period"
-    if end < today():
-        return None, "past"  # вносят историю: закончившийся тариф только помешал бы следующей оплате
-    if currency != "RUB" or (plan.price_minor is not None and amount_minor != plan.price_minor * plan.term_months):
-        return None, "amount"
-    try:
-        with db.begin_nested():
-            pkg, _ = assign(db, client.id, actor, plan.id, start, reason="первая оплата")
-    except PackageError as exc:
-        return None, exc.code
-    return pkg, "assigned"
+def site_published(db: Session, client_id) -> bool:
+    """Выходила ли на сайте хотя бы одна статья клиента (снятая потом тоже: работа была сдана)."""
+    return db.scalar(select(Publication.id).where(
+        Publication.client_id == client_id, Publication.channel == "site",
+        Publication.published_at.is_not(None)).limit(1)) is not None
 
 
 EXTEND_MAX_DAYS = 366  # продление на дни (после приостановки): больше года это ошибка ввода
@@ -642,6 +589,8 @@ def extend(db: Session, client_id, actor, *, months=None, until=None, days=None,
         raise PackageError("no_package", 404)
     if sum(v is not None for v in (months, until, days)) != 1:
         raise PackageError("bad_extend")
+    if months is None and pkg.awaits_first_article:
+        raise PackageError("awaits_first_article", 409)  # срок не идет: компенсировать дни нечем
     last = last_day(pkg)
     natural = add_months(pkg.started_on, pkg.term_months) - timedelta(days=1)
     term, explicit = pkg.term_months, pkg.ends_on

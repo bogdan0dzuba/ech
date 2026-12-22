@@ -17,6 +17,8 @@ from echo_api import work_access
 from echo_api.finance import commerce, payments
 from echo_api.models import Client
 
+pytestmark = pytest.mark.usefixtures("dated_tariffs")
+
 H = {"Origin": ORIGIN}
 TODAY = date(2026, 12, 11)
 PRICE = 125_000

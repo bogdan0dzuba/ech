@@ -208,7 +208,7 @@ export interface SiteSummary {
   group: SiteGroup;
   next: { code: string; who: string; reason: string | null; count: number | null; date: string | null };
   /** Тариф без цены. renew: пора договариваться о продлении, считает сервер. null: тариф не назначен. */
-  package: { title: string; kind: PackageKind; started_on: string; ends_on: string; days_left: number; renew: boolean } | null;
+  package: { title: string; kind: PackageKind; started_on: string; ends_on: string; days_left: number; renew: boolean; awaits_first_article?: boolean } | null;
   /** Визиты без роботов за последнюю собранную неделю. null: нет данных, а не ноль. */
   visits: { week_start: string; count: number; before: number | null; pct: number | null } | null;
   services: Record<SiteService, SiteServiceState>;
@@ -1478,6 +1478,8 @@ export interface AdminClientPlan {
   ends_on?: string;
   /** Дней до конца включительно; 0 и меньше: срок прошел. */
   days_left?: number;
+  /** Срок начнет первая статья на сайте. */
+  awaits_first_article?: boolean;
 }
 
 /** Список клиентов для админов (GET /api/admin/clients, раздел clients). Нет данных = null, не ноль и не «давно». */
@@ -2014,12 +2016,6 @@ export interface FinTx {
   currency: string;
   deleted: boolean;
 }
-/** Что оплата сделала с тарифом: assigned (назначен сам) или код причины, почему его назначает человек. После
- * аннулирования только check_package: платный тариф остался без оплаты. */
-export interface PaymentTariff {
-  code: string;
-  title: string | null;
-}
 export interface ClientPayment {
   id: string;
   client_id: string;
@@ -2045,8 +2041,6 @@ export interface FinClientCard extends Omit<FinClient, "payment"> {
   payments: ClientPayment[];
   /** Приходы с меткой этого клиента без записи оплаты: их можно привязать. */
   candidates: FinTx[];
-  /** Тариф, который полная первая оплата назначит сама; null: не назначит, форма ничего не обещает. */
-  only_plan?: { title: string; term_months: number; price_minor: number | null } | null;
   today: string;
 }
 export interface PaymentInput {
@@ -3796,8 +3790,10 @@ export interface ServiceActivation {
 }
 
 export interface ServicePackageView {
-  package: { id: string; title: string; articles_per_month: number; term_months: number; started_on: string; ends_on: string | null; kind: PackageKind } | null;
+  package: { id: string; title: string; articles_per_month: number; term_months: number; started_on: string; ends_on: string | null; kind: PackageKind; awaits_first_article?: boolean } | null;
   plans: { id: string; title: string; articles_per_month: number; term_months: number; active: boolean }[];
+  /** Статей на сайте еще не было: срок нового тарифа начнет первая из них. */
+  starts_with_article?: boolean;
 }
 
 export interface ServicePackageBody {
@@ -4474,9 +4470,9 @@ export interface Api {
   /** POST /api/admin/finance/clients/{id}/status. */
   setClientStatus(clientId: string, status: ClientStatus): Promise<void>;
   /** POST /api/admin/finance/clients/{id}/payments. Пересечение без подтверждения: 409 period_overlap. */
-  addClientPayment(clientId: string, input: PaymentInput): Promise<ClientPayment & { tariff?: PaymentTariff }>;
+  addClientPayment(clientId: string, input: PaymentInput): Promise<ClientPayment>;
   /** POST /api/admin/finance/payments/{id}/void: аннулировать с причиной (удаления нет). */
-  voidClientPayment(paymentId: string, reason: string): Promise<ClientPayment & { tariff?: PaymentTariff }>;
+  voidClientPayment(paymentId: string, reason: string): Promise<ClientPayment>;
   /** POST /api/admin/finance/payments/{id}/link: связать с операцией выписки. */
   linkClientPayment(paymentId: string, transactionId: string): Promise<ClientPayment>;
   /** GET /api/admin/finance/reconciliation: очереди сверки. */
@@ -4603,9 +4599,9 @@ export interface AssignPackageBody {
 /** Строка истории изменений тарифа клиента (решение 945), раздел «Финансы». */
 export interface PackageEvent {
   id: string;
-  action: "assign" | "replace" | "extend" | "end" | "suspend" | "resume" | "close" | "internal_on" | "internal_off";
+  action: "assign" | "replace" | "extend" | "end" | "suspend" | "resume" | "close" | "internal_on" | "internal_off" | "start";
   at: string;
-  detail: { title?: string; kind?: PackageKind; started_on?: string; ends_on?: string; price_minor?: number | null; paused_days?: number | null };
+  detail: { title?: string; kind?: PackageKind; awaits_first_article?: boolean; started_on?: string; ends_on?: string; price_minor?: number | null; paused_days?: number | null };
   reason: string | null;
   actor: string | null;
 }
@@ -4643,6 +4639,8 @@ export interface PackageInfo {
   /** Последний день обслуживания и вид пакета (решение 945). */
   ends_on?: string;
   kind?: PackageKind;
+  /** Срок начнет первая статья на сайте; даты до нее условные, на экране их нет. */
+  awaits_first_article?: boolean;
   /** Только в ответе админа с разделом «Финансы». */
   price_minor?: number | null;
   note?: string | null;
@@ -4669,6 +4667,8 @@ export interface PackageView {
   after_term: { from: string; remaining_at_end: number; published_after: number; remaining: number } | null;
   pipeline: { waiting_client: number; revision: number; awaiting_site_merge: number; publish_problem: number; queued: number } | null;
   reasons: PackageReason[];
+  /** Только в ответе админа: статей на сайте еще не было, срок нового платного тарифа начнет первая из них. */
+  starts_with_article?: boolean;
   /** Только в ответе админа: прежние назначения и справочник. */
   previous: PackageInfo[];
   plans: ServicePlan[];

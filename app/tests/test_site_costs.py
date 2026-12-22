@@ -21,6 +21,8 @@ from echo_api.finance.models import ClientPayment, FinTransaction
 from echo_api.finance.org_models import Organization, OrganizationLink
 from echo_api.models import AuditLog, PlatformAuditLog, ServicePackageEvent, now
 
+pytestmark = pytest.mark.usefixtures("dated_tariffs")
+
 ROOT = "/api/admin/finance"
 COST = ROOT + "/costs"
 REPORT = ROOT + "/profitability"

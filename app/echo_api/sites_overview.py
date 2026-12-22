@@ -401,7 +401,8 @@ def build(db: Session, user: AppUser) -> list[dict]:
             },
             "articles": {"published": count["pubs"]["published"], "in_review": count["articles"]["in_review"]},
             "package": {k: plan[k] for k in ("title", "kind", "started_on", "ends_on", "days_left")} | {
-                "renew": renew} if plan and (informed or access == "ok") else None,
+                "renew": renew, "awaits_first_article": plan.get("awaits_first_article", False),
+            } if plan and (informed or access == "ok") else None,
             "visits": visits.get(cid),
             "report": reports[cid] if informed else None,
         })

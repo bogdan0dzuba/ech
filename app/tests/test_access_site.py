@@ -414,7 +414,7 @@ def test_blog_record_is_shown_and_checked(web, owner, phone, db, dns):  # noqa: 
     phone.post("/access-link/site/check", headers=H, json={"token": token})
     assert record()["checked"] is True and dns.asked
     change(db, text("UPDATE client_blog SET verified_at = now()"))
-    assert record() == {"status": "done", "host": "blog.client.example"}
+    assert record() == {"status": "done", "host": "blog.client.example", "name": "blog.client.example"}
     change(db, update(Site).where(Site.client_id == cid(owner)).values(
         blog_place="path", blog_url="https://client.example/blog"))
     assert record() is None  # статьи выходят в разделе сайта, запись не нужна

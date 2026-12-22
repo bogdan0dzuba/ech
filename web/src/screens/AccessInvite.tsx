@@ -7,6 +7,7 @@ import type { AccessLink, AccessLinkReason, AccessLinkStatus, Me } from "../api/
 import { useMe, useSession } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
+import { decodeHost } from "../domain";
 import { qrMatrix, qrPath } from "../qr/matrix";
 import type { SiteSetup } from "../api/types";
 import { common, connectionMark, onSetupChanged, setupChanged } from "../siteSetup";
@@ -37,6 +38,12 @@ const WORDPRESS: Record<NonNullable<AccessLink["wordpress"]>, string> = {
   missing: "доступа нет",
   lost: "сайт перестал принимать доступ, отправьте новую ссылку",
 };
+
+function wordpressText(data: AccessLink): string {
+  // ссылка действует: новая оборвала бы остальные незаконченные шаги
+  if (data.wordpress === "lost" && data.active) return "сайт перестал принимать доступ. Попросите клиента открыть ту же ссылку и нажать «Подключить сайт повторно»";
+  return (data.wordpress && WORDPRESS[data.wordpress]) || "нет данных";
+}
 
 const REASON: Record<AccessLinkReason, string> = {
   denied: "клиент не подтвердил доступ",
@@ -87,6 +94,12 @@ export function endedText(data: AccessLink): string | null {
   return `${data.ended === "revoked" ? "Ссылка отозвана" : "Срок ссылки истек"}, клиент по ней ничего подключить не может. Чего не хватает, запросите новой ссылкой.`;
 }
 
+/** Подключение Google на сервере выключено: клиент его не увидит, ждать от него нечего. Работающий доступ показываем. */
+const noGoogle = (data: AccessLink) => data.google_available === false && data.google !== "connected";
+
+/** Какая ссылка действует: по смене метки видно, что ее заменили или отозвали в другом окне. */
+const linkMark = (data: AccessLink) => (data.active ? (data.id ?? data.expires_at) : null);
+
 export function siteDomain(url: string | undefined): string | null {
   if (!url) return null;
   try {
@@ -113,7 +126,7 @@ export function senderLine(me: Pick<Me, "user" | "platform_role">): string {
 }
 
 export function invitationMessage(sender: string, domain: string, url: string): string {
-  return `Здравствуйте! ${sender} Чтобы мы начали работу с сайтом ${domain}, откройте ссылку и пройдите короткие шаги. Чего у вас нет, пропустите. Регистрация в Echo AI не нужна, пароли мы не просим. Ссылка действует 7 дней. ${url}`;
+  return `Здравствуйте! ${sender} Чтобы мы начали работу с сайтом ${decodeHost(domain)}, откройте ссылку и пройдите короткие шаги. Чего у вас нет, пропустите. Регистрация в Echo AI не нужна, пароли мы не просим. Ссылка действует 7 дней. ${url}`;
 }
 
 function safeInviteUrl(value: string | undefined): string | null {
@@ -153,21 +166,26 @@ export default function AccessInvite({ onlyActive = false }: { onlyActive?: bool
 /** shown: что /api/me говорит о Яндексе и Google (подключены ли). */
 function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: { onlyActive: boolean; project: string; domain: string; sender: string; yandexNow: string; shown: string }) {
   const api = useApi();
-  const { refresh: refreshMe } = useSession();
+  const { refreshQuiet } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"revoke" | "reissue" | "forget" | null>(null);
   const [showQr, setShowQr] = useState(false);
   const [showMessage, setShowMessage] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Сбой чтения снимает следующее удачное чтение, отказ на нажатие остается, пока человек не нажмет снова или не станет
+  // видно, что действие все-таки прошло
+  const [readError, setReadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [setup, setSetup] = useState<SiteSetup | null | "loading" | "failed">("loading");
   const [notice, setNotice] = useState<string | null>(null);
   const alive = useRef(false);
   const sequence = useRef(0);
   const working = useRef(false);
-  const expiry = useRef<string | null>(null);
+  const link = useRef<string | null | undefined>(undefined);
   const known = useRef<string | null>(null);
+  const stale = useRef(false);
+  const reread = useRef<() => Promise<void>>(async () => undefined);
   const shownNow = useRef(shown);
   shownNow.current = shown;
   const telegram = useRef<AccessLink["telegram"]>(undefined);
@@ -195,27 +213,39 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
         const result = await api.getAccessLink();
         if (!validScope() || mine !== sequence.current) return;
         if (result.domain.toLowerCase() !== domain) throw new Error("domain");
-        if (!result.active || expiry.current !== result.expires_at) {
+        const before = link.current;
+        link.current = linkMark(result);
+        if (before !== link.current) {
           setUrl(null);
           setShowQr(false);
           setShowMessage(false);
+          if (before !== undefined) { // подтверждение и слова на экране были о прежней ссылке
+            setConfirm(null);
+            setError(null);
+            setNotice(result.active ? "Действует новая ссылка, ее адреса в этом окне нет. Если он не открыт в другом окне, создайте еще одну: эта перестанет действовать." : null);
+          }
         }
-        expiry.current = result.expires_at;
         // клиент подключил сервис, пока экран открыт: остальные строки «Подключений» берутся из me, перечитываем его
         const services = `${result.yandex === "connected"}|${result.google === "connected"}`;
         const connected = `${services}|${result.wordpress === "connected"}`;
         // первый ответ сверяем с me: клиент мог подтвердить доступ, пока экран загружался
-        if (known.current === null ? services !== shownNow.current : known.current !== connected) void refreshMe().catch(() => undefined);
+        if (known.current === null ? services !== shownNow.current : known.current !== connected) stale.current = true;
         known.current = connected;
+        // без смены экрана: сбой этого чтения не убирает карточку вместе с адресом ссылки, повторим в следующий раз
+        if (stale.current) {
+          stale.current = false;
+          void refreshQuiet().then((done) => { if (!done) stale.current = true; });
+        }
         // карточка «Telegram-канал» стоит на том же экране и сама не опрашивает сервер
         if (telegram.current !== undefined && telegram.current !== result.telegram) window.dispatchEvent(new Event(TELEGRAM_CHANGED));
         telegram.current = result.telegram;
         setData(result);
-        setError(null);
+        setReadError(null);
       } catch {
-        if (validScope() && mine === sequence.current) setError("Не удалось узнать, что подключил клиент. Проверим снова через несколько секунд.");
+        if (validScope() && mine === sequence.current) setReadError("Не удалось узнать, что подключил клиент. Проверим снова через несколько секунд.");
       }
     };
+    reread.current = refresh;
     void refresh();
     const interval = window.setInterval(() => void refresh(), 15000);
     const onVisible = () => { if (document.visibilityState === "visible") void refresh(); };
@@ -258,14 +288,16 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     setBusy(true);
     setError(null);
     setNotice(null);
+    let failed = false;
     try {
-      const result = await api.issueAccessLink(domain, forget, plan ? { version: plan.offer.version, actions: actions.map((a) => a.code) } : undefined);
+      const result = await api.issueAccessLink(domain, data?.id, forget, plan ? { version: plan.offer.version, actions: actions.map((a) => a.code) } : undefined);
       if (!validScope()) return;
-      const link = safeInviteUrl(result.url);
-      if (result.domain.toLowerCase() !== domain || !result.active || !link) throw new Error("invalid");
-      expiry.current = result.expires_at;
+      const address = safeInviteUrl(result.url);
+      if (result.domain.toLowerCase() !== domain || !result.active || !address) throw new Error("invalid");
+      link.current = linkMark(result);
       setData(result);
-      setUrl(link);
+      setReadError(null);
+      setUrl(address);
       setConfirm(null);
       setShowQr(false);
       setShowMessage(false);
@@ -280,10 +312,12 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
           setError("Список действий изменился. Прочитайте его и нажмите кнопку еще раз.");
         }
       } else if (validScope()) setError(e instanceof ApiRequestError ? errorText(e) : "Не удалось создать ссылку. Повторите попытку.");
+      failed = true;
     } finally {
       working.current = false;
       if (validScope()) setBusy(false);
     }
+    if (failed) void reread.current(); // ответ мог потеряться по дороге: сверяем, что вышло, сами не повторяем
   }
 
   async function revoke() {
@@ -292,24 +326,29 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     ++sequence.current;
     setBusy(true);
     setError(null);
+    setNotice(null);
+    let failed = false;
     try {
-      const result = await api.revokeAccessLink(domain);
+      const result = await api.revokeAccessLink(domain, data?.id);
       if (!validScope()) return;
       if (result.domain.toLowerCase() !== domain) throw new Error("domain");
-      expiry.current = result.expires_at;
+      link.current = linkMark(result);
       setData(result);
+      setReadError(null);
       setUrl(null);
       setShowQr(false);
       setShowMessage(false);
       setConfirm(null);
       setupChanged("invite");
       setNotice("Ссылка отозвана. Уже подключенное продолжает работать.");
-    } catch {
-      if (validScope()) setError("Не удалось отозвать ссылку. Повторите попытку.");
+    } catch (e) {
+      if (validScope()) setError(e instanceof ApiRequestError && e.code === "link_changed" ? errorText(e) : "Не удалось отозвать ссылку. Повторите попытку.");
+      failed = true;
     } finally {
       working.current = false;
       if (validScope()) setBusy(false);
     }
+    if (failed) void reread.current();
   }
 
   async function copy(text: string) {
@@ -328,26 +367,34 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   const said = (status: string) => !data?.active && status === "missing";
   const rows = data ? [
     said(data.yandex) && !data.reasons?.yandex ? null : `Яндекс: ${stateText(data, "yandex")}`,
-    said(data.google) && !data.reasons?.google ? null : `Google: ${stateText(data, "google")}`,
-    !data.wordpress || said(data.wordpress) ? null : `Сайт на WordPress: ${WORDPRESS[data.wordpress] ?? "нет данных"}`,
+    noGoogle(data) || said(data.google) && !data.reasons?.google ? null : `Google: ${stateText(data, "google")}`,
+    !data.wordpress || said(data.wordpress) ? null : `Сайт на WordPress: ${wordpressText(data)}`,
     !data.telegram || said(data.telegram) ? null
       : `Telegram-канал: ${TELEGRAM[data.telegram] ?? "нет данных"}${data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}`,
   ].filter((row): row is string => row !== null) : [];
 
-  const asks = ["Яндекс", "Google", data?.wordpress && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
+  const asks = ["Яндекс", !(data && noGoogle(data)) && "Google", data?.wordpress && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
 
   if (!onlyActive || data?.active) seen.current = true;
-  if (!seen.current) return null;
+  if (!seen.current) {
+    // есть ли действующая ссылка, неизвестно: говорим об этом, новую не предлагаем
+    if (!readError || data) return null;
+    return <section id="access-invite" className="card stack" aria-label="Ссылка для подключения">
+      <p role="alert">Не удалось проверить, действует ли ссылка на подключение сайта. Проверим снова через несколько секунд.</p>
+      <div className="row"><button type="button" className="btn" onClick={() => void reread.current()}>Проверить еще раз</button></div>
+    </section>;
+  }
   return <section ref={card} id="access-invite" tabIndex={-1} className="card stack" aria-labelledby="access-invite-title">
     <h2 id="access-invite-title">Запросить доступы у клиента</h2>
-    <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подключит {asks.slice(0, -1).join(", ")} и {asks[asks.length - 1]}. Регистрация и пароли не нужны.</p>
+    <p>Сайт: <strong>{decodeHost(domain)}</strong>. Отправьте клиенту одну ссылку: он подключит {asks.length > 1 ? `${asks.slice(0, -1).join(", ")} и ` : ""}{asks[asks.length - 1]}. Регистрация и пароли не нужны.</p>
     {error && <p role="alert">{error}</p>}
+    {readError && <p role="alert">{readError}</p>}
     {notice && <p role="status">{notice}</p>}
-    {!data && !error && <p role="status">Проверяем…</p>}
+    {!data && !readError && <p role="status">Проверяем…</p>}
     {data && <>
       {rows.length > 0 && <ul>{rows.map((row) => <li key={row}>{row}</li>)}</ul>}
       {endedText(data) && !(notice && data.ended === "revoked") && <p>{endedText(data)}</p>}
-      {data.google_missing && <p className="small" data-google-missing>
+      {data.google_missing && data.google_available !== false && <p className="small" data-google-missing>
         В аккаунте клиента этого сайта нет. Google необязателен, остальное работает и без него. Чтобы видеть запросы из Google, сайт нужно один раз добавить в Search Console: подключите Google своим рабочим аккаунтом, дальше покажем шаги. <Link to="/connect?step=google">Добавить сайт в Google</Link>
       </p>}
       {data.active && data.expires_at && <p className="small muted">Ссылка действует до {new Date(data.expires_at).toLocaleString("ru-RU", { dateStyle: "long", timeStyle: "short" })}.</p>}
@@ -375,7 +422,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
         <p>{CONFIRM[confirm]}</p>
         {confirm !== "revoke" && consent}
         <div className="row">
-          <button type="button" className="btn primary" disabled={busy || setup === "loading"} onClick={() => void (confirm === "revoke" ? revoke() : issue(confirm === "forget"))}>{confirm === "revoke" ? "Да, отозвать" : "Да, создать"}</button>
+          <button type="button" className="btn primary" disabled={busy || (confirm !== "revoke" && setup === "loading")} onClick={() => void (confirm === "revoke" ? revoke() : issue(confirm === "forget"))}>{confirm === "revoke" ? "Да, отозвать" : "Да, создать"}</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>Отмена</button>
         </div>
       </div>}

@@ -215,7 +215,7 @@ def failed(reason):
 def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, goo, db):
     token = issue(web, staff)
     assert phone.get("/access-link").status_code == 200
-    assert seen(phone, token) == {"domain": HOST, "google_available": True, "counter_offered": False,
+    assert seen(phone, token) == {"domain": HOST, "name": HOST, "google_available": True, "counter_offered": False,
                                   "yandex": {"status": "pending", "reason": None}, "yandex_extend": False,
                                   "google": {"status": "pending", "reason": None},
                                   "telegram": {"status": "off"},  # общий бот в этом тесте не настроен
@@ -368,6 +368,42 @@ def test_reissue_and_revoke_stop_the_old_link(web, staff, phone, ya, db):
     assert resp.status_code == 200 and resp.json()["active"] is False
     assert phone.post("/access-link/status", headers=H, json={"token": new}).status_code == 410
     assert conn(db, staff).status == "active"  # отзыв ссылки не отключает подключенное
+
+
+def test_action_is_tied_to_the_link_on_the_screen(web, staff, phone, db):
+    """Другое окно уже заменило ссылку: отзыв и перевыпуск с прежнего экрана новую не трогают."""
+    issue(web, staff)
+    first = status(web, staff)["id"]
+    new = issue(web, staff)
+    second = status(web, staff)["id"]
+    assert first and second and first != second
+    alive = lambda: phone.post("/access-link/status", headers=H, json={"token": new}).status_code  # noqa: E731
+    for path in ("", "/revoke"):
+        for old in (first, None):  # null: на экране ссылки не было
+            resp = web.post("/api/access-link" + path, headers=staff, json={"domain": HOST, "link": old})
+            assert (resp.status_code, resp.json()) == (409, {"error": "link_changed"})
+            assert alive() == 200
+        assert web.post("/api/access-link" + path, headers=staff,
+                        json={"domain": HOST, "link": "x"}).status_code == 422
+    resp = web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST, "link": second})
+    assert resp.status_code == 200 and resp.json()["id"] is None and alive() == 410
+    # ссылка с экрана уже кончилась: новой никто не лишается, выпуск проходит
+    resp = web.post("/api/access-link", headers=staff, json={"domain": HOST, "link": second})
+    assert resp.status_code == 200 and resp.json()["id"] not in (None, first, second)
+
+
+def test_staff_sees_that_google_is_off(web, staff, phone, goo, monkeypatch):
+    token = issue(web, staff)
+    assert status(web, staff)["google_available"] is seen(phone, token)["google_available"] is True
+    monkeypatch.setattr(g, "configured", lambda: False)
+    assert status(web, staff)["google_available"] is seen(phone, token)["google_available"] is False
+
+
+def test_cyrillic_domain_is_shown_in_letters(web, staff, phone):
+    headers = create(web, "окна.рф")
+    got = seen(phone, issue(web, headers, "xn--80atjc.xn--p1ai"))
+    assert (got["domain"], got["name"]) == ("xn--80atjc.xn--p1ai", "окна.рф")
+    assert invites.readable("localhost") == "localhost"
 
 
 def test_link_stops_when_the_site_domain_changes(web, staff, phone):

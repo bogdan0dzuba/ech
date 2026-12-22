@@ -3969,8 +3969,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     chooseLeadGoals: (counterId: string, ids: string[]) => must<Site>("PUT", "/api/site/lead-goals", { counter_id: counterId, goal_ids: ids }),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getAccessLink: () => must<AccessLink>("GET", "/api/access-link"),
-    issueAccessLink: (domain, forget, setup) => must<AccessLink>("POST", "/api/access-link", { domain, ...(forget ? { forget } : {}), ...(setup ? { setup } : {}) }),
-    revokeAccessLink: (domain) => must<AccessLink>("POST", "/api/access-link/revoke", { domain }),
+    issueAccessLink: (domain, link, forget, setup) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}) }),
+    revokeAccessLink: (domain, link) => must<AccessLink>("POST", "/api/access-link/revoke", { domain, ...(link === undefined ? {} : { link }) }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
     getMetricPeriods: async (source: MetricDaySource, period: AnalyticsPeriod, opts?: { range?: DateRange; scope?: MetricScope }) =>

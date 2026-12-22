@@ -114,10 +114,10 @@ describe("Следующий шаг", () => {
     expect(text(probe(), me({ site: ga, google_offered: ["gsc"], connections: [link("yandex"), link("google", "connected", [GSC_SCOPE])] }))).not.toContain("Google Analytics 4");
   });
 
-  it("доступ по ссылке клиента: новую ссылку, а не «подключите заново»", () => {
+  it("доступ по ссылке клиента: вход по ссылке, а не «подключите заново»", () => {
     const byLink = (provider: "yandex" | "google", status: Connection["status"], scopes: string[] = []): Connection => ({ ...link(provider, status, scopes), delegated: true });
     for (const m of [me({ connections: [byLink("yandex", "action_required")] }), team({ connections: [byLink("yandex", "action_required")] }), me({ site: null, connections: [byLink("yandex", "revoked")] })]) {
-      expect(text(probe(), m)).toContain("по ссылке клиента перестал работать. Отправьте клиенту новую ссылку");
+      expect(text(probe(), m)).toContain("по ссылке клиента перестал работать. Попросите клиента войти еще раз по прежней ссылке");
       expect(text(probe(), m)).not.toContain("заново на экране");
     }
     const google = text(probe(), me({ connections: [link("yandex"), byLink("google", "action_required")] }));

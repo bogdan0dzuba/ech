@@ -8,7 +8,7 @@ import { ApiRequestError } from "../api/types";
 
 const mocks = vi.hoisted(() => ({
   me: { client: { id: "p1" }, platform_role: "admin", user: { id: "u1", display_name: "Дарья", yandex_login: "darya-k", email: null, yandex_linked: true }, site: { url: "https://www.example.com/path" }, membership_role: "owner", support: null as null | object },
-  refresh: vi.fn().mockResolvedValue(undefined),
+  refreshQuiet: vi.fn().mockResolvedValue(true),
   api: {
     getAccessLink: vi.fn(),
     issueAccessLink: vi.fn(),
@@ -16,12 +16,12 @@ const mocks = vi.hoisted(() => ({
     getSiteSetup: vi.fn(),
   },
 }));
-vi.mock("../auth/session", () => ({ useMe: () => mocks.me, useSession: () => ({ refresh: mocks.refresh }) }));
+vi.mock("../auth/session", () => ({ useMe: () => mocks.me, useSession: () => ({ refreshQuiet: mocks.refreshQuiet }) }));
 vi.mock("../api/context", () => ({ useApi: () => mocks.api }));
 
 const reasons = { yandex: null, google: null };
-const empty = { active: false, domain: "www.example.com", yandex: "missing" as const, google: "missing" as const, reasons, expires_at: null };
-const issued = { ...empty, active: true, yandex: "pending" as const, google: "waiting" as const, expires_at: "2030-01-01T00:00:00Z", url: "https://api.echo-ai.tech/access-link#token" };
+const empty = { id: null as string | null, active: false, domain: "www.example.com", yandex: "missing" as const, google: "missing" as const, reasons, expires_at: null };
+const issued = { ...empty, id: "a", active: true, yandex: "pending" as const, google: "waiting" as const, expires_at: "2030-01-01T00:00:00Z", url: "https://api.echo-ai.tech/access-link#token" };
 const draw = (at = "/connect") => render(<MemoryRouter initialEntries={[at]}><AccessInvite /></MemoryRouter>);
 
 beforeEach(() => {
@@ -78,7 +78,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     draw();
     fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
     await screen.findByDisplayValue(issued.url);
-    expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", false, undefined);
+    expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", null, false, undefined);
     fireEvent.click(screen.getByText("Показать QR-код"));
     expect(screen.getByRole("img", { name: "QR-код приглашения" }).tagName.toLowerCase()).toBe("svg");
     fireEvent.click(screen.getByText("Текст сообщения"));
@@ -88,7 +88,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     fireEvent.click(screen.getByText("Отозвать ссылку"));
     expect(mocks.api.revokeAccessLink).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Да, отозвать"));
-    await waitFor(() => expect(mocks.api.revokeAccessLink).toHaveBeenCalledWith("www.example.com"));
+    await waitFor(() => expect(mocks.api.revokeAccessLink).toHaveBeenCalledWith("www.example.com", "a"));
     await screen.findByRole("button", { name: "Запросить доступы" });
     expect(screen.queryByDisplayValue(issued.url)).toBeNull();
   });
@@ -104,7 +104,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(screen.queryByText("Счетчик поверх чужого.")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
     await screen.findByDisplayValue(issued.url);
-    expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", false, { version: "v1", actions: ["webmaster_add"] });
+    expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", null, false, { version: "v1", actions: ["webmaster_add"] });
     fireEvent.click(screen.getByText("Создать новую ссылку"));
     expect(screen.queryByText("Добавить сайт в Вебмастер.")).toBeNull();
   });
@@ -119,7 +119,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     await screen.findByText("Добавить сайт в Вебмастер.");
     screen.getByText("Этой же кнопкой вы разрешаете нам:"); // Яндекс уже подключен: начнем сразу, клиента не ждем
     fireEvent.click(screen.getByText("Да, создать"));
-    await waitFor(() => expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", false, { version: "v1", actions: ["webmaster_add"] }));
+    await waitFor(() => expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", "a", false, { version: "v1", actions: ["webmaster_add"] }));
   });
 
   it("пока список не загружен, ссылку не выдаем; не загрузился: говорим, что будет только ссылка", async () => {
@@ -131,7 +131,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     fail(new Error("сеть"));
     await screen.findByText(/Не удалось узнать, запущена ли настройка сайта/);
     fireEvent.click(button);
-    await waitFor(() => expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", false, undefined));
+    await waitFor(() => expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", null, false, undefined));
   });
 
   it("выдача и отзыв ссылки будят карточку настройки, ее запуск перечитывает согласие", async () => {
@@ -155,7 +155,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
       draw();
       fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
       await screen.findByDisplayValue(issued.url);
-      expect(mocks.api.issueAccessLink).toHaveBeenLastCalledWith("www.example.com", false, undefined);
+      expect(mocks.api.issueAccessLink).toHaveBeenLastCalledWith("www.example.com", null, false, undefined);
       cleanup();
     }
   });
@@ -171,7 +171,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(screen.getByRole("alert").textContent).toContain("нажмите кнопку еще раз");
     fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
     await screen.findByDisplayValue(issued.url);
-    expect(mocks.api.issueAccessLink).toHaveBeenLastCalledWith("www.example.com", false, { version: "v2", actions: ["webmaster_add"] });
+    expect(mocks.api.issueAccessLink).toHaveBeenLastCalledWith("www.example.com", null, false, { version: "v2", actions: ["webmaster_add"] });
   });
 
   it("строка WordPress: состояние словами, у другого движка строки нет", async () => {
@@ -255,7 +255,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(mocks.api.issueAccessLink).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("Да, создать"));
     await screen.findByDisplayValue(issued.url);
-    expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", true, undefined);
+    expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", "a", true, undefined);
   });
 
   it.each([
@@ -278,11 +278,11 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     draw();
     await screen.findByRole("button", { name: "Запросить доступы" });
     expect(screen.queryByText(/не подключено/)).toBeNull(); // об этом уже говорит список подключений выше
-    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(mocks.refreshQuiet).not.toHaveBeenCalled();
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, yandex: "connected" });
     await vi.advanceTimersByTimeAsync(15000);
     await screen.findByText("Яндекс: подключено");
-    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    expect(mocks.refreshQuiet).toHaveBeenCalledTimes(1);
   });
 
   it("код сервера показывается словами", async () => {
@@ -318,5 +318,141 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     finish(issued);
     await waitFor(() => expect(mocks.api.issueAccessLink).toHaveBeenCalled());
     expect(screen.queryByDisplayValue(issued.url)).toBeNull();
+  });
+
+  const poll = () => fireEvent(document, new Event("visibilitychange"));
+
+  it("ссылку заменили в другом окне: начатое подтверждение и слова о прежней снимаются (№1206)", async () => {
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+    await screen.findByText(/^Ссылка готова/);
+    fireEvent.click(screen.getByText("Отозвать ссылку"));
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, id: "b", url: undefined }); // срок тот же, ссылка другая
+    poll();
+    await screen.findByText(/^Действует новая ссылка/);
+    for (const gone of ["Да, отозвать", /^Ссылка готова/]) expect(screen.queryByText(gone)).toBeNull();
+    expect(screen.queryByDisplayValue(issued.url)).toBeNull();
+    fireEvent.click(screen.getByText("Отозвать ссылку"));
+    fireEvent.click(screen.getByText("Да, отозвать"));
+    await waitFor(() => expect(mocks.api.revokeAccessLink).toHaveBeenCalledWith("www.example.com", "b"));
+  });
+
+  it("сервер узнал о новой ссылке раньше экрана: отзыва нет, карточка перечитана", async () => {
+    mocks.api.getAccessLink.mockResolvedValueOnce({ ...issued, url: undefined });
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, id: "b", url: undefined });
+    mocks.api.revokeAccessLink.mockRejectedValue(new ApiRequestError("link_changed", 409));
+    draw();
+    fireEvent.click(await screen.findByText("Отозвать ссылку"));
+    fireEvent.click(screen.getByText("Да, отозвать"));
+    await screen.findByText(/^Действует новая ссылка/);
+    expect(screen.queryByText("Да, отозвать")).toBeNull();
+    expect(mocks.api.revokeAccessLink).toHaveBeenCalledTimes(1);
+  });
+
+  it("отзыв не ждет загрузки настроек сайта", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
+    mocks.api.getSiteSetup.mockReturnValue(new Promise(() => undefined));
+    draw();
+    fireEvent.click(await screen.findByText("Создать новую ссылку"));
+    expect(screen.getByText("Да, создать")).toHaveProperty("disabled", true); // список действий еще не показан
+    fireEvent.click(screen.getByText("Отмена"));
+    fireEvent.click(screen.getByText("Отозвать ссылку"));
+    fireEvent.click(screen.getByText("Да, отозвать"));
+    await waitFor(() => expect(mocks.api.revokeAccessLink).toHaveBeenCalledTimes(1));
+  });
+
+  it("ссылка не создалась: удачный опрос этого не стирает, новое нажатие стирает", async () => {
+    mocks.api.issueAccessLink.mockRejectedValueOnce(new Error("сеть"));
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+    await waitFor(() => expect(mocks.api.getAccessLink).toHaveBeenCalledTimes(2)); // сверили, что вышло
+    poll();
+    await waitFor(() => expect(mocks.api.getAccessLink).toHaveBeenCalledTimes(3));
+    await screen.findByText(/^Не удалось создать ссылку/);
+    fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
+    await screen.findByDisplayValue(issued.url);
+    expect(screen.queryByText(/^Не удалось создать ссылку/)).toBeNull();
+  });
+
+  it("ответ на выпуск потерялся, а ссылка создана: говорим об этом, сами не перевыпускаем", async () => {
+    mocks.api.getAccessLink.mockResolvedValueOnce(empty);
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
+    mocks.api.issueAccessLink.mockRejectedValue(new Error("сеть"));
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+    await screen.findByText(/^Действует новая ссылка, ее адреса в этом окне нет/);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(mocks.api.issueAccessLink).toHaveBeenCalledTimes(1);
+  });
+
+  it("сбой чтения снимается следующим удачным чтением, адрес ссылки остается", async () => {
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+    await screen.findByDisplayValue(issued.url);
+    mocks.api.getAccessLink.mockRejectedValueOnce(new Error("сеть"));
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
+    poll();
+    await screen.findByRole("alert");
+    poll();
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    screen.getByDisplayValue(issued.url);
+  });
+
+  it("владельцу-клиенту: неизвестно, есть ли ссылка, это не «ссылок нет»", async () => {
+    const view = () => render(<MemoryRouter><AccessInvite onlyActive /></MemoryRouter>);
+    mocks.api.getAccessLink.mockRejectedValueOnce(new Error("сеть"));
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
+    view();
+    expect((await screen.findByRole("alert")).textContent).toMatch(/^Не удалось проверить, действует ли ссылка/);
+    expect(screen.queryByText(/Запросить доступы|Создать новую/)).toBeNull();
+    fireEvent.click(screen.getByText("Проверить еще раз"));
+    await screen.findByText("Отозвать ссылку");
+    cleanup();
+    mocks.api.getAccessLink.mockResolvedValueOnce(empty);
+    mocks.api.getAccessLink.mockRejectedValue(new Error("сеть"));
+    const quiet = view();
+    await waitFor(() => expect(mocks.api.getAccessLink).toHaveBeenCalledTimes(3));
+    poll();
+    await waitFor(() => expect(mocks.api.getAccessLink).toHaveBeenCalledTimes(4));
+    await new Promise((done) => setTimeout(done, 0));
+    expect(quiet.container.textContent).toBe(""); // уже знаем, что ссылки нет
+  });
+
+  it("Google на сервере выключен: клиента по нему не ждем и не обещаем", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, yandex: "connected", google: "pending", google_missing: true, google_available: false });
+    draw();
+    await screen.findByText("Яндекс: подключено");
+    expect(document.body.textContent).toContain("он подключит Яндекс. Регистрация");
+    expect(document.body.textContent).not.toMatch(/Google/);
+    cleanup();
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, google: "connected", google_available: false });
+    draw();
+    await screen.findByText("Google: подключено"); // работающий доступ виден
+  });
+
+  it("WordPress потерял доступ: пока ссылка действует, зовем по ней же", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, wordpress: "lost" });
+    draw();
+    const row = await screen.findByText(/^Сайт на WordPress:/);
+    expect(row.textContent).toMatch(/ту же ссылку и нажать «Подключить сайт повторно»/);
+    expect(row.textContent).not.toMatch(/новую/);
+  });
+
+  it("кириллический домен: в карточке и сообщении буквами, на сервер уходит прежняя запись", async () => {
+    const url = mocks.me.site.url, domain = "xn--80atjc.xn--p1ai";
+    mocks.me.site.url = "https://окна.рф/";
+    try {
+      mocks.api.getAccessLink.mockResolvedValue({ ...empty, domain });
+      mocks.api.issueAccessLink.mockResolvedValue({ ...issued, domain });
+      draw();
+      fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+      await screen.findByDisplayValue(issued.url);
+      expect(mocks.api.issueAccessLink).toHaveBeenCalledWith(domain, null, false, undefined);
+      fireEvent.click(screen.getByText("Текст сообщения"));
+      expect((screen.getByLabelText("Сообщение клиенту") as HTMLTextAreaElement).value).toContain("с сайтом окна.рф,");
+      expect(document.body.textContent).not.toContain("xn--");
+    } finally {
+      mocks.me.site.url = url;
+    }
   });
 });

@@ -152,12 +152,13 @@ def _dns(db, client_id, data) -> dict | None:
     if row is None or not row.enabled or site.blog_place == "path" or blog.issues(row, site):
         return None
     if row.verified_at is not None:
-        return {"status": "done", "host": row.host}
+        return {"status": "done", "host": row.host, "name": invites.readable(row.host)}
     found = blog.view(row, site)
     kinds = ("cname",) if found["primary_records"] == "cname" else ("a", "txt")
     tail = "." + blog.site_domain(site.url)
     records = [found["records"][k] for k in kinds]
-    return {"status": "pending", "host": row.host, "checked": row.dns_checked_at is not None,
+    return {"status": "pending", "host": row.host, "name": invites.readable(row.host),
+            "checked": row.dns_checked_at is not None,
             "records": [{**r, "short": r["name"].removesuffix(tail)} for r in records]}
 
 

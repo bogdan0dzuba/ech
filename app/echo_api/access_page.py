@@ -145,7 +145,14 @@ a { color: #2358b8 }
      throw error;
    }
  });
+ let warned = false;
  const connect = (id, create) => stepRun(async () => {
+   // шаг Google пропущен, и совета сменить браузер на экране нет: предупреждаем до ухода, второе нажатие ведет дальше
+   if (id === 'google' && inApp && by('inapp').hidden && !warned) {
+     warned = true;
+     return notice('Вы открыли ссылку внутри приложения, Google там обычно не дает войти. Откройте страницу в обычном ' +
+       'браузере или скопируйте ссылку кнопкой внизу.');
+   }
    try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
    const result = await request('start', {token, provider:id, create, counter: create && counter});
    const url = new URL(result.url);
@@ -185,6 +192,9 @@ a { color: #2358b8 }
      tgPoll();
    }, 4000);
  };
+ const tgSkipButton = card => {
+   add(card, 'button', 'Пропустить', 'secondary').onclick = () => { tgSetSkip(true); show(last); };
+ };
  function telegramCard(cards, tg) {
    tgStatus = tg.status === 'waiting' && tgSkipped ? 'none' : tg.status; tgUntil = tg.expires_at;
    if (tgStatus !== 'waiting') tgCode = '';
@@ -200,10 +210,14 @@ a { color: #2358b8 }
      return {open:false, connected:true};
    }
    if (tgStatus === 'found') {
-     add(card, 'p', 'Нашли канал ' + tgName(tg) + '. Это ваш?', 'status');
+     if (tgSkipped) add(card, 'p', labels.skipped, 'status');
+     add(card, 'p', 'Нашли канал ' + tgName(tg) + '. Это ваш?' + (tgSkipped
+       ? ' Подключить его можно и сейчас. Без вашего разрешения анонсов не будет.' : ''), 'status');
      add(card, 'p', 'TGCONSENT', 'muted');
      add(card, 'button', 'Да, разрешить и подключить').onclick = () => tgAccept(tg.found_at);
      add(card, 'button', 'Нет, другой канал', 'secondary').onclick = tgAsk;
+     if (tgSkipped) return {open:false, connected:false}; // найденный канал еще не согласие: пропуск остается в силе
+     tgSkipButton(card);
      return {open:true, connected:false};
    }
    if (tgStatus === 'waiting') {
@@ -228,7 +242,7 @@ a { color: #2358b8 }
      add(card, 'button', 'Подключить Telegram').onclick = tgAsk;
      if (tgSkipped) return {open:false, connected:false};
    }
-   add(card, 'button', 'Пропустить', 'secondary').onclick = () => { tgSetSkip(true); show(last); };
+   tgSkipButton(card);
    return {open:true, connected:false};
  }
  // состояние без действия человека: опрос, возврат на вкладку
@@ -307,6 +321,9 @@ a { color: #2358b8 }
  const techWork = 'Это делает тот, кто ведет сайт. Если это не вы, перешлите ему задание или напишите тому, ' +
    'кто прислал ссылку: он видит то же у себя и поможет.';
  // счетчик на сайте уже есть или может быть: второй код не даем, просим проверить тот, что стоит
+ // специалисту оба написания: в панели домена и в коде сайта бывает любое
+ const bothNames = (name, host) => name && name !== host ? name + ' (' + host + ')' : host;
+ const siteName = () => bothNames(last.name, last.domain);
  const checkText = code => (code.check === 'off'
    ? 'На сайте есть код счетчика № ' + code.counter_id + ', но сам он не включается: так бывает, когда счетчик ждет ' +
      'согласия посетителя или отключен. Проверьте, что он включается.'
@@ -315,7 +332,7 @@ a { color: #2358b8 }
  const counterCheck = (item, code) => {
    add(item, 'p', checkText(code));
    add(item, 'p', techWork);
-   copyButton(item, 'Скопировать задание', 'Проверить счетчик Яндекс Метрики на сайте ' + last.domain + '.\\n\\n' +
+   copyButton(item, 'Скопировать задание', 'Проверить счетчик Яндекс Метрики на сайте ' + siteName() + '.\\n\\n' +
      checkText(code) + ' Другие счетчики и настройки сайта не менять.');
    add(item, 'button', 'Проверено, посмотреть еще раз').onclick = siteCheck;
  };
@@ -390,7 +407,7 @@ a { color: #2358b8 }
          add(item, 'p', 'Смотрим, стоит ли он уже. Если нет, код появится здесь через минуту или две.');
        else {
          add(item, 'p', techWork);
-         copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + last.domain + '.\\n\\n' +
+         copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + siteName() + '.\\n\\n' +
            code.text + '\\n\\n' + code.steps.map((text, i) => (i + 1) + '. ' + text).join('\\n') +
            (code.replace ? '\\n\\nПрежний код yandex-verification заменить этим.' : '') +
            '\\n\\nДругие счетчики и настройки сайта не менять.');
@@ -407,14 +424,14 @@ a { color: #2358b8 }
    }
    if (dns) {
      const item = card('Адрес для статей');
-     if (dns.status === 'done') { add(item, 'p', 'Подключено: ' + dns.host, 'status'); connected += 1; }
+     if (dns.status === 'done') { add(item, 'p', 'Подключено: ' + (dns.name || dns.host), 'status'); connected += 1; }
      else {
        later.push('добавить запись домена');
-       add(item, 'p', 'Статьи будут выходить по адресу ' + dns.host + ', это отдельный адрес внутри вашего домена. ' +
-         'Чтобы он открылся, там, где управляют доменом ' + last.domain + ', нужна новая запись. Сайт и почту она ' +
+       add(item, 'p', 'Статьи будут выходить по адресу ' + (dns.name || dns.host) + ', это отдельный адрес внутри вашего домена. ' +
+         'Чтобы он открылся, там, где управляют доменом ' + (last.name || last.domain) + ', нужна новая запись. Сайт и почту она ' +
          'не меняет.');
        add(item, 'p', techWork);
-       copyButton(item, 'Скопировать задание с записью', 'Добавить запись домена для ' + dns.host + ', другие записи ' +
+       copyButton(item, 'Скопировать задание с записью', 'Добавить запись домена для ' + bothNames(dns.name, dns.host) + ', другие записи ' +
          'не менять.\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short + ' (полное ' + r.name +
          ')\\nЗначение: ' + r.value).join('\\n\\n'));
        const own = fold(item, 'Добавить запись самому');
@@ -452,7 +469,7 @@ a { color: #2358b8 }
    const codeNote = codeGone && (tgCode || tg.status === 'none');
    if (codeGone) tgCode = '';
    last = data;
-   by('domain').textContent = data.domain;
+   by('domain').textContent = data.name || data.domain;
    counter = data.counter_offered === true;
    const cards = by('cards'); cards.replaceChildren(); by('inapp').hidden = true;
    let open = 0, connected = 0, later = [], checking = false, off = false;

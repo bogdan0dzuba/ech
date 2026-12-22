@@ -187,6 +187,20 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const again = setup('', {storage: {...pass.storage, echo_access_token:'secret'}, replies: [{...ready, telegram:tg('waiting')}]});
   await settle();
   assert.match(again.text(2), /Пропущено/);
+  // пропустили, а канал тем временем нашелся: завершить можно, подключить тоже, согласием находка не считается (№1206)
+  const later = setup('', {storage: {...pass.storage, echo_access_token:'secret'}, replies: [{...ready, telegram:found},
+    {status:'connected', channel:'kuhni', channel_title:'Кухни', autopost:true}]});
+  await settle();
+  assert.match(later.text(2), /Пропущено.*Нашли канал «Кухни».*Без вашего разрешения/);
+  assert.equal(later.elements.done.hidden, false);
+  assert.equal(later.calls.length, 1);
+  await later.press(2, 'Да, разрешить и подключить');
+  assert.match(later.text(2), /Подключено/);
+  const passFound = setup('#secret', {replies: [{...ready, telegram:found}]});
+  await settle();
+  assert.equal(passFound.elements.done.hidden, true);
+  await passFound.press(2, 'Пропустить');
+  assert.equal(passFound.elements.done.hidden, false);
   // код догорел, пока ждали
   const late = setup('#secret', {replies: [{...ready, telegram:tg('waiting')}, {...ready, telegram:tg('none')}]});
   await settle();
@@ -580,5 +594,22 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     assert.equal(page.elements.inapp.hidden, hidden);
     assert.ok(buttons(page.card(0)).length);
   }
+  // Google пропущен, передумали во встроенном браузере: предупреждаем до ухода, второе нажатие ведет дальше
+  const inside2 = setup('#secret', {replies: [{...status, google:step('skipped')}, {url:'https://accounts.google.com/o'}], agent: 'Mozilla/5.0 Telegram'});
+  await settle();
+  await inside2.press(1, 'Подключить Google');
+  assert.match(inside2.elements.notice.textContent, /Google там обычно не дает войти/);
+  assert.equal(inside2.calls.length, 1);
+  await inside2.press(1, 'Подключить Google');
+  assert.deepEqual(inside2.visits, ['https://accounts.google.com/o']);
+  // кириллический домен: человеку буквами, специалисту оба написания
+  const latin = 'xn--80atjc.xn--p1ai';
+  const cyr = setup('#secret', {replies: [{...both, domain:latin, name:'окна.рф', site:{wordpress:null, code:null, dns:{status:'pending',
+    host:'blog.' + latin, name:'blog.окна.рф', checked:false, records:[{type:'CNAME', name:'blog.' + latin, short:'blog', value:'x.test'}]}}}]});
+  await settle();
+  assert.equal(cyr.elements.domain.textContent, 'окна.рф');
+  assert.match(cyr.text(2), /по адресу blog\.окна\.рф.*управляют доменом окна\.рф/);
+  await button(cyr.card(2), 'Скопировать задание с записью').onclick();
+  assert.match(cyr.copied[0], /для blog\.окна\.рф \(blog\.xn--80atjc\.xn--p1ai\)/);
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

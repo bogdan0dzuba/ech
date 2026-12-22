@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 import sqlalchemy as sa
 
+from echo_api import domain_names
 from echo_api.models import Base, Client, Connection, Site
 
 _inv = Base.metadata.tables["access_invite"]
@@ -26,6 +27,7 @@ REASONS = ("denied", "scopes", "other_account", "unavailable", "too_many", "save
            "disconnected")
 TTL = MAX_TTL = 7 * 86400
 STATE_TTL = 600
+ANY = object()  # действие без сверки ссылки
 STATE_PREFIX = "access_"
 COUNTER_MARK = ".counter"  # конец state, с которым у Яндекса попросили и право на счетчик; точки в случайной части нет
 
@@ -44,6 +46,14 @@ def domain_of(value):
     if not host:
         raise ValueError("Некорректный домен")
     return host.rstrip(".").encode("idna").decode("ascii").lower()
+
+
+def readable(host):
+    """Имя хоста буквами: «xn--…» владелец сайта за свой адрес не примет. Только для показа."""
+    try:
+        return domain_names.display_domain(host)
+    except ValueError:
+        return host
 
 
 def _site_domain(db, client_id):
@@ -66,9 +76,20 @@ def _lock_client(db, client_id):
     return db.scalar(sa.select(Client.id).where(Client.id == client_id).with_for_update(key_share=True))
 
 
-def issue(db, client_id, domain, actor_id, ttl=TTL, ask=()):
+class Changed(Exception):
+    """Действующая ссылка уже не та, которую человек видел на экране."""
+
+
+def _same(previous, seen):
+    """seen: номер ссылки с экрана, None если действующей не было, ANY если экран номера не прислал. Кончившуюся ссылку
+    действие никому не ломает, поэтому сверяем только действующую."""
+    if seen is not ANY and previous is not None and previous["active"] and str(previous["id"]) != str(seen):
+        raise Changed
+
+
+def issue(db, client_id, domain, actor_id, ttl=TTL, ask=(), seen=ANY):
     """Отозвать прежнюю ссылку и выдать новую. Возвращает id и секрет: секрет показывается один раз. ask: сервисы, где
-    доступ есть, но от клиента ждем разрешения добавить недостающее: шаг остается открытым."""
+    доступ есть, но от клиента ждем разрешения добавить недостающее: шаг остается открытым. seen: `_same`."""
     if actor_id is None:
         raise ValueError("Не указан автор приглашения")
     if not 1 <= ttl <= MAX_TTL:
@@ -79,6 +100,7 @@ def issue(db, client_id, domain, actor_id, ttl=TTL, ask=()):
     if _site_domain(db, client_id) != domain_of(domain):
         raise ValueError("Домен сайта изменился")
     previous = statuses(db, client_id)
+    _same(previous, seen)
     _revoke(db, client_id)
     ident, raw, at = uuid.uuid4(), secrets.token_urlsafe(32), _now()
     db.execute(_inv.insert().values(id=ident, client_id=client_id, domain=domain_of(domain), secret_hash=_hash(raw),
@@ -101,9 +123,10 @@ def _revoke(db, client_id):
                       .values(revoked_at=_now())).rowcount
 
 
-def revoke(db, client_id):
-    """Отозвать ссылки клиента. Уже подключенные сервисы остаются."""
+def revoke(db, client_id, seen=ANY):
+    """Отозвать ссылки клиента. Уже подключенные сервисы остаются. seen: `_same`."""
     _lock_client(db, client_id)
+    _same(statuses(db, client_id), seen)
     return _revoke(db, client_id)
 
 
@@ -273,7 +296,7 @@ def statuses(db, client_id):
                      .order_by(_inv.c.created_at.desc()).limit(1)).one_or_none()
     if row is None:
         return None
-    return {"active": _active(row) and _site_domain(db, client_id) == row.domain, "domain": row.domain,
+    return {"id": row.id, "active": _active(row) and _site_domain(db, client_id) == row.domain, "domain": row.domain,
             "ended": "revoked" if row.revoked_at is not None else "expired" if row.expires_at <= _now() else None,
             "created_at": row.created_at,
             "expires_at": row.expires_at, "steps": _steps(db, row.id)}

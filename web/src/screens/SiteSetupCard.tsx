@@ -24,13 +24,14 @@ type Load = { status: "loading" } | { status: "failed" } | { status: "ready"; da
 export function SiteSetupCard() {
   const api = useApi();
   const me = useMe();
-  const { refresh } = useSession();
+  const { refreshQuiet } = useSession();
   const owner = isOwner(me);
   const [view, setView] = useState<Load>({ status: "loading" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const alive = useRef(true);
   const known = useRef<string | null>(null);
+  const stale = useRef(false);
   const site = me.site ? `${me.client.id}|${me.site.url}|${me.site.engine}|${me.site.metrika_counter_id}` : null;
 
   const status = useRef<string | null>(null);
@@ -50,10 +51,14 @@ export function SiteSetupCard() {
       setView({ status: "ready", data });
       // Сервер нашел счетчик или подтвердил сайт: строки «Подключений» выше берут это из /api/me.
       const mark = data ? `${data.values.counter_id}|${data.steps.webmaster}` : null;
-      if (known.current !== null && mark !== null && known.current !== mark) void refresh();
+      if (known.current !== null && mark !== null && known.current !== mark) stale.current = true;
       known.current = mark;
+      // без смены экрана: сбой /api/me стер бы выданную ссылку клиенту рядом (№1206). Не вышло: повторим при следующем чтении
+      if (!stale.current) return;
+      stale.current = false;
+      void refreshQuiet().then((done) => { if (!done) stale.current = true; });
     },
-    [refresh],
+    [refreshQuiet],
   );
   const read = useCallback(async () => {
     const mine = acts.current;

@@ -1,6 +1,7 @@
 """Ссылка на подключение аналитики одного сайта. Вход в кабинет здесь не выполняется."""
 import logging
 import secrets
+import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -46,7 +47,15 @@ class Setup(BaseModel):
     actions: list[str] = Field(max_length=len(site_setup.CONSENT))
 
 
-class Issue(Target):
+class Seen(Target):
+    # номер действующей ссылки с экрана, null: ее не было. Нет поля: вкладка с прежней версией кабинета, не сверяем
+    link: uuid.UUID | None = None
+
+    def seen(self):
+        return self.link if "link" in self.model_fields_set else invites.ANY
+
+
+class Issue(Seen):
     # настройка начнется сама, как только клиент подтвердит доступ (Issue #1206). null: только ссылка
     setup: Setup | None = None
     # прежний доступ к Яндексу потерян насовсем: снять выбранные счетчик и сайт Вебмастера (`access_providers.forget`)
@@ -99,9 +108,9 @@ def _status(db, cur, domain):
     Ссылка кончилась (`ended`): незавершенные шаги это «не подключено», клиента по ним никто не ждет."""
     last, site = invites.statuses(db, cur.client.id), _site(db, cur.client.id)
     if last is None or last["domain"] != domain:
-        last = {"active": False, "ended": None, "created_at": None, "expires_at": None, "steps": {}}
-    out = {"active": last["active"], "ended": last["ended"], "domain": domain, "expires_at": last["expires_at"],
-           "reasons": {}}
+        last = {"id": None, "active": False, "ended": None, "created_at": None, "expires_at": None, "steps": {}}
+    out = {"id": str(last["id"]) if last["active"] else None, "active": last["active"], "ended": last["ended"], "domain": domain, "expires_at": last["expires_at"],
+           "reasons": {}, "google_available": google_oauth.configured()}
     for provider in invites.PROVIDERS:
         step = last["steps"].get(provider, {"status": "missing" if not last["active"] else "pending", "reason": None})
         conn = connections.get(db, cur.client.id, provider=provider)
@@ -162,7 +171,10 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
     _lock_actor(db, cur)
     try:
         ident, token = invites.issue(db, cur.client.id, domain, cur.user.id,
-                                     ask=("yandex",) if _extendable(db, cur.client.id) else ())
+                                     ask=("yandex",) if _extendable(db, cur.client.id) else (),
+                                     seen=body.seen())
+    except invites.Changed:
+        raise HTTPException(409, "link_changed") from None
     except ValueError:
         raise HTTPException(409, "site_changed") from None
     if body.forget:
@@ -182,10 +194,13 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
 
 
 @router.post("/api/access-link/revoke")
-def revoke(body: Target, cur: Current = Depends(_project), db=Depends(get_db)):
+def revoke(body: Seen, cur: Current = Depends(_project), db=Depends(get_db)):
     domain = _target(db, cur, body.domain)
     _lock_actor(db, cur)
-    invites.revoke(db, cur.client.id)
+    try:
+        invites.revoke(db, cur.client.id, body.seen())
+    except invites.Changed:
+        raise HTTPException(409, "link_changed") from None
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.revoke"))
     db.commit()
@@ -253,7 +268,7 @@ def _opened(db, token):
 def _view(db, token):
     data = _opened(db, token)
     steps = {p: _step(db, data, p) for p in data["steps"]}
-    return {"domain": data["domain"], **steps, "yandex_extend": _extendable(db, data["client_id"]),
+    return {"domain": data["domain"], "name": invites.readable(data["domain"]), **steps, "yandex_extend": _extendable(db, data["client_id"]),
             "google_available": google_oauth.configured(),
             "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"])}

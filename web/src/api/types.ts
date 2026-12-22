@@ -3882,6 +3882,8 @@ export interface SiteSetup {
 export type AccessLinkStatus = "pending" | "connected" | "skipped" | "failed" | "waiting" | "missing" | "lost";
 export type AccessLinkReason = "denied" | "scopes" | "other_account" | "unavailable" | "too_many" | "saved" | "unproven" | "expired" | "disconnected";
 export interface AccessLink {
+  /** Номер действующей ссылки (не секрет): выпуск и отзыв называют ту, что была на экране. */
+  id?: string | null;
   active: boolean;
   /** Почему ссылка больше не действует; null: действует, ссылок не было или сменился домен. */
   ended?: "revoked" | "expired" | null;
@@ -3902,6 +3904,8 @@ export interface AccessLink {
   google_gap_skipped?: boolean;
   /** Клиент дал доступ, а сайта в его аккаунте Google нет: завести его должен сотрудник. */
   google_missing?: boolean;
+  /** false: подключение Google на сервере выключено, на странице клиента его нет. */
+  google_available?: boolean;
   expires_at: string | null;
   /** Возвращается только при выпуске. */
   url?: string;
@@ -3912,9 +3916,10 @@ export interface Api {
   forScreen?(view: { client: string; support: boolean }): Api;
   getAccessLink(): Promise<AccessLink>;
   /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера.
+   * link: действующая ссылка с экрана, null: ее не было. Действует уже другая: 409 `link_changed`.
    * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента. */
-  issueAccessLink(domain: string, forget?: boolean, setup?: { version: string; actions: string[] }): Promise<AccessLink>;
-  revokeAccessLink(domain: string): Promise<AccessLink>;
+  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }): Promise<AccessLink>;
+  revokeAccessLink(domain: string, link: string | null | undefined): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
   createOrganization(label: string): Promise<OrganizationData>;

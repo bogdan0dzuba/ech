@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -67,4 +67,26 @@ it("подтвердил, пока экран загружался: /api/me пр
   const calls = api.me.mock.calls.length;
   await wait(60000);
   expect(api.me.mock.calls.length).toBe(calls); // состояния совпали: лишний раз не спрашиваем
+});
+
+it("сбой /api/me после подтверждения клиента: выданная ссылка остается на экране, чтение повторяется (№1206)", async () => {
+  const api = open();
+  await wait(100);
+  Object.assign(api, { issueAccessLink: vi.fn(async () => ({ id: "a", active: true, domain: "project.tilda.ws", yandex: "pending", google: "pending",
+    reasons: { yandex: null, google: null }, expires_at: "2026-12-29T00:00:00Z", url: "https://api.echo-ai.tech/access-link#token" })) });
+  api.getAccessLink.mockImplementation(async () => ({ id: "a", active: true, domain: "project.tilda.ws", yandex: state.server ? "connected" : "pending", google: "pending",
+    reasons: { yandex: null, google: null }, expires_at: "2026-12-29T00:00:00Z" }));
+  fireEvent.click(screen.getByText("Создать новую ссылку"));
+  fireEvent.click(screen.getByText("Да, создать"));
+  await wait(100);
+  screen.getByDisplayValue("https://api.echo-ai.tech/access-link#token");
+  const calls = api.me.mock.calls.length;
+  api.me.mockRejectedValueOnce(new Error("сеть"));
+  state.me = state.server = true;
+  await wait(15000);
+  expect(api.me.mock.calls.length).toBeGreaterThan(calls);
+  screen.getByDisplayValue("https://api.echo-ai.tech/access-link#token");
+  await wait(30000);
+  screen.getByDisplayValue("https://api.echo-ai.tech/access-link#token");
+  screen.getByRole("button", { name: "Настроить сайт" }); // повтор прошел, экран знает о доступе
 });

@@ -235,9 +235,9 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
         if chosen is None or chosen in fits or _keeps(name, found.lists[name], chosen):
             continue
         if alive:
-            if provider != "google" or chosen not in {i[_KEYS[name]] for i in found.lists[name]}:
+            if provider != "google":
                 raise AccessError("other_account")
-            # аккаунт тот же, прежний выбор в нем виден: меняем только негодный сайт Search Console и только на верный
+            # дозапрос: прежний выбор в аккаунте виден (`_tops_up`), меняем только негодный сайт Search Console и только на верный
             if name != "gsc_site_url" or _choice(name, fits, found, ()) is None:
                 continue
         setattr(site, name, None)

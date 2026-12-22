@@ -51,6 +51,9 @@ jobs:
           (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_shard_distribution test_ci_paths test_deploy_auto_gate test_migration_gate test_review_gate test_ci_same_tree)
           python3 -I scripts/check_workflow_secrets.py
           scripts/test-wait-checks.sh
+      - name: Карта кода (scripts/code_map.py)
+        working-directory: scripts
+        run: python3 -m unittest test_code_map
   # Быстрый путь текстовых страниц (docs/REVIEW-TIERS.md, раздел 1в): файлы site/pages/<имя>.md не считаются кодом, их
   # проверяет задание site-pages (pages=true, входит в обязательную backend).
   # Что изменено в PR (Issue 490). code=false только если база PR это main, КАЖДЫЙ измененный файл это документ .md
@@ -407,6 +410,18 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+      # PR только из документов не запускает backend-check, а это задание обязательное и идет всегда. Отказ только в PR,
+      # который меняет саму карту: на push в main и в чужом PR устаревшая карта предупреждает и не держит выкат.
+      - name: Карта кода свежая (scripts/code_map.py)
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" = pull_request ] && ! git diff --quiet "origin/${BASE_REF}...HEAD" -- docs/CODE-MAP.md docs/code-map scripts/code_map.py; then
+            python3 -I scripts/code_map.py --check
+          else
+            python3 -I scripts/code_map.py --check || echo "::warning::карта кода устарела: запусти python3 -I scripts/code_map.py"
+          fi
       - name: Захват задания автора, бюджет и журнал резервов (без сети и ключей)
         if: ${{ needs.changes.outputs.code != 'false' }}
         # отдельным шагом, чтобы соседние PR с тестами scripts/ не правили одну строку; snowballstemmer ставит шаг выше

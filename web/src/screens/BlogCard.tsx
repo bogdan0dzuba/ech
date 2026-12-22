@@ -55,7 +55,7 @@ function wantedRows(view: BlogView) {
 /**
  * Три шага с записями домена (Issue #669): где открыть, что добавить (поля как в панели, короткое и полное имя, состояние
  * у каждой записи), как проверить и что делать, если не вышло. Сверху блок «Скопировать для ИИ» с тем же содержимым
- * текстом-заданием. Значения только из ответа API; проверка DNS только по кнопке.
+ * текстом-заданием. Значения только из ответа API; проверка DNS по кнопке, а после первой проверки и сама (Issue #499).
  */
 function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; access: ProviderAccess; owner: boolean; busy: string | null; onCheck: () => void }) {
   const wanted = wantedRows(view);
@@ -112,7 +112,7 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
         <StepHead n={3}>Проверьте</StepHead>
         {!ready && owner && (
           <p className="small muted" style={{ margin: 0 }}>
-            Мы проверяем и сами, ждать на странице не нужно.
+            Мы проверяем и сами двое суток после выдачи записей, потом нажмите «Проверить запись».
           </p>
         )}
         <div className="row">
@@ -166,6 +166,7 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
 
 export const AUTO_CHECK_MS = 15_000;
 const AUTO_CHECKS = 20;
+const CHECK_LIMIT_MS = 11_000; // предел сервера: проверка не чаще раза в 10 секунд на клиента, секунда запаса
 
 /**
  * Блог на поддомене клиента (Issue #323): имя, записи домена, подтверждение владения доменом. Для сайтов, куда мы не можем
@@ -229,9 +230,15 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
   }, [api]);
 
   // Пока экран открыт и домен не подтвержден, запись проверяется сама (Issue #499): раз в 15 секунд и не дольше 5 минут,
-  // дальше это делает сервер по расписанию. Поля настроек не трогаем; отказ (частота, сеть) молча ждет следующего раза.
+  // дальше это делает сервер по расписанию. Начинаем только после первой проверки (своей или серверной): ранний вопрос
+  // о еще не добавленной записи открытые резолверы запоминают, и подтверждение задерживается. Поля настроек не трогаем;
+  // отказ (частота, сеть) молча ждет следующего раза.
   const platformSite = view?.site_url ? platformOf(view.site_url) !== null : false;
-  const watching = owner && !platformSite && view?.state === "unverified" && Boolean(view.records) && busy === null;
+  const [asked, setAsked] = useState(false);
+  const watching =
+    owner && !onlyIfEnabled && !platformSite && view?.state === "unverified" && Boolean(view.records) && busy === null &&
+    (asked || Boolean(view.dns.checked_at));
+  const lastAuto = useRef(0);
   const autoLeft = useRef(AUTO_CHECKS);
   useEffect(() => {
     autoLeft.current = AUTO_CHECKS;
@@ -244,6 +251,7 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
       if (running || autoLeft.current <= 0 || document.visibilityState === "hidden") return;
       running = true;
       autoLeft.current -= 1;
+      lastAuto.current = Date.now();
       api
         .checkBlog()
         .then(
@@ -259,6 +267,20 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
       clearInterval(timer);
     };
   }, [api, watching]);
+
+  // Кнопка и автопроверка делят предел частоты сервера. Если отказ вызван нашей же автопроверкой, человеку его не
+  // показываем: ждем, пока предел пройдет, и проверяем за него.
+  async function checkByButton(): Promise<BlogView> {
+    setAsked(true);
+    try {
+      return await api.checkBlog();
+    } catch (e) {
+      const wait = lastAuto.current + CHECK_LIMIT_MS - Date.now();
+      if (!(e instanceof ApiRequestError && e.code === "rate_limited") || wait <= 0) throw e;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+      return api.checkBlog();
+    }
+  }
 
   async function run(name: string, call: () => Promise<BlogView>, done?: string) {
     setBusy(name);
@@ -424,7 +446,7 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
           {access.kind === "platform" && <ProviderGuide access={access} />}
 
           {active && view.records && access.kind !== "platform" && (
-            <DnsSteps view={view} access={access} owner={owner} busy={busy} onCheck={() => void run("check", () => api.checkBlog())} />
+            <DnsSteps view={view} access={access} owner={owner} busy={busy} onCheck={() => void run("check", checkByButton)} />
           )}
 
           {view.state === "disabled" && <Banner kind="info">Блог выключен. Чтобы подключить его снова, нажмите «Подключить блог» и добавьте записи заново.</Banner>}

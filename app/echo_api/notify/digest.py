@@ -125,11 +125,16 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
             lines.extend("- " + clean(t) for t in titles)
     if "connections" in kinds:
         # запись домена блога проверяется и без кнопки (Issue #499): о готовности узнают из сводки
+        # обещаем выход только тогда, когда запись ведет к нам и площадка клиента у публикатора именно блог
         host = db.scalar(select(ClientBlog.host).where(
-            ClientBlog.client_id == client_id, ClientBlog.enabled,
+            ClientBlog.client_id == client_id, ClientBlog.enabled, ClientBlog.dns_status == "ok",
             ClientBlog.verified_at > window_from - PUBLISHED_LAG, ClientBlog.verified_at <= window_to - PUBLISHED_LAG))
         if host:
-            lines.append("Адрес блога подтвержден: %s. Статьи будут выходить там" % clean(host))
+            from echo_api.publishing.live import site_target
+
+            target = site_target(db, client_id)
+            if target["ready"] and target["kind"] == "blog":
+                lines.append("Адрес блога подтвержден: %s. Статьи будут выходить там" % clean(host))
         providers = list(db.scalars(select(Connection.provider)
                                     .where(Connection.client_id == client_id, Connection.status == "needs_action")
                                     .order_by(Connection.provider)))

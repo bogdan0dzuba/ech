@@ -4,10 +4,9 @@
 5 минут, 15 минут и час, затем раз в 6 часов до 48 часов от момента, когда клиент получил записи (создал блог, сменил
 имя или включил заново: время берется из audit_log). Дальше только кнопка «Проверить запись». Проверка та же, что у
 кнопки: тот же предел частоты на клиента и те же слоты одновременных проверок. Клиенты с остановленным обслуживанием
-не проверяются. Выключатель ECHO_BLOG_SWEEP=off.
+не проверяются.
 """
 import logging
-import os
 import sys
 import threading
 import time
@@ -94,8 +93,6 @@ _thread: threading.Thread | None = None
 
 def start_sweeper(interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
     global _thread
-    if os.getenv("ECHO_BLOG_SWEEP", "on").strip().lower() == "off":
-        return False
     with _lock:
         if _thread is not None and _thread.is_alive():
             return False

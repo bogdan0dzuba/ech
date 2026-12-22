@@ -828,3 +828,62 @@ def test_verified_blog_gets_one_digest_line(web, db, dns):
     later = at + timedelta(hours=2)
     assert digest.collect(db, client_id, ["connections"], later, later + timedelta(days=1)) == []
     assert digest.collect(db, client_id, ["published"], at - timedelta(hours=1), later) == []
+    # не работающий блог выход не обещает: запись ведет не к нам или выбран раздел сайта
+    window = ["connections"], at - timedelta(hours=1), at + timedelta(hours=2)
+    for change in ("UPDATE client_blog SET dns_status = 'problem'",
+                   "UPDATE client_blog SET dns_status = 'ok', enabled = false",
+                   "UPDATE client_blog SET enabled = true; "
+                   "UPDATE site SET blog_place = 'path', blog_url = 'https://example.ru/blog'",
+                   "UPDATE site SET blog_place = NULL, blog_url = NULL, url = 'https://other.ru'",
+                   "UPDATE site SET url = 'https://example.ru', tilda_project_id = '1', "
+                   "tilda_feed_url = 'https://feed.example.ru/?projectid=1'"):
+        for statement in change.split("; "):
+            db.execute(text(statement))
+        db.commit()
+        assert digest.collect(db, client_id, *window) == [], change
+
+
+def test_sweep_restarts_after_host_change_and_retries_address_problems(web, db, dns):
+    from echo_api import blog_sweep as s
+
+    ready(web)
+    assert put(web).status_code == 200
+    db.execute(text("UPDATE audit_log SET created_at = created_at - interval '3 days'"))
+    db.commit()
+    assert s.due(db, now() + timedelta(minutes=6)) == []  # записи выданы давно
+    assert put(web, "news").status_code == 200  # новое имя: отсчет заново
+    later = now() + timedelta(minutes=6)
+    assert len(s.due(db, later)) == 1
+    db.execute(text("UPDATE client_blog SET verified_at = now(), dns_status = 'problem'"))
+    db.commit()
+    assert len(s.due(db, later)) == 1  # владение есть, а адрес не в порядке: проверяем дальше
+
+
+def test_no_digest_promise_when_wordpress_publishes(web, db, dns):
+    from echo_api import wp_credentials
+    from echo_api.notify import digest
+
+    ready(web)
+    assert put(web).status_code == 200
+    dns.txt = [txt_of(web)]
+    assert web.post("/api/blog/check", headers=H).status_code == 200
+    client_id, at = row(db).client_id, row(db).verified_at
+    window = ["connections"], at - timedelta(hours=1), at + timedelta(hours=2)
+    db.execute(text("UPDATE site SET engine = 'wordpress'"))
+    db.commit()
+    assert len(digest.collect(db, client_id, *window)) == 1  # доступа WordPress нет: публикатор берет блог
+    wp_credentials.save(db, client_id, None, "https://example.ru", "echo-ai", "abcd efgh ijkl mnop",
+                        wp_credentials.CheckResult(None))
+    assert digest.collect(db, client_id, *window) == []
+
+
+def test_sweep_skips_held_client(web, db, dns):
+    from echo_api import blog_sweep as s
+
+    ready(web)
+    assert put(web).status_code == 200
+    later = now() + timedelta(minutes=6)
+    assert len(s.due(db, later)) == 1
+    db.execute(text("UPDATE client SET status = 'suspended'"))
+    db.commit()
+    assert s.due(db, later) == []

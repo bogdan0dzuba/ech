@@ -24,7 +24,7 @@ from echo_api import crypto, tg_channel
 from echo_api.database import get_db
 from echo_api.models import Client, NotifyChat, NotifyTgUpdate, TeamAlertChat, now
 from echo_api.notify import bot as bot_mod
-from echo_api.notify import digest, link, team
+from echo_api.notify import digest, link, profile, team
 from echo_api.publishing.content import audit as client_audit
 
 MAX_BODY = 64 * 1024
@@ -36,6 +36,7 @@ TEXT_LINKED = ("Чат привязан к кабинету «%s». Что пр�
 TEXT_STOP_OTHER_TOPIC = ("В этой теме сводок нет. Сводки в других темах этой группы остановит /stop, "
                          "написанный в той теме или в общем чате группы.")
 TEXT_TOPIC = " Сводки будут приходить в эту тему."
+TEXT_HELP = "\n\nЧто умеет бот и как подключить канал: /help"
 TEXT_BAD_CODE = "Код не подошел или устарел. Получите новый в кабинете Echo AI: Уведомления"
 TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
 TEXT_TEAM_OK = ("Готово. Сюда будут приходить оповещения команды Echo AI: сбои публикации и сбора данных, заявки "
@@ -273,6 +274,8 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
     thread = _thread(message, chat_type)
     if name == "start":
         reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "", thread)
+    elif name == "help" and chat_type == "private":  # в группе /help чаще зовет другого бота
+        reply = profile.welcome()
     elif name == "stop":
         since = _date(message)
         reply = _stop(db, chat_id, since, thread) if since is not None else None
@@ -285,8 +288,12 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
 
 def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
            thread: Optional[int] = None) -> str:
+    if not code:  # открыл бота сам, без ссылки из кабинета
+        return profile.welcome()
     if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 1228)
-        return TEXT_TEAM_OK if team.redeem(db, code, chat_id, chat_type) else TEXT_TEAM_BAD
+        if not team.redeem(db, code, chat_id, chat_type):
+            return TEXT_TEAM_BAD
+        return TEXT_TEAM_OK + (TEXT_HELP if chat_type == "private" else "")
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "ok":
         return (TEXT_LINKED % digest.clean(result.client_name, 100)) + (TEXT_TOPIC if thread is not None else "")

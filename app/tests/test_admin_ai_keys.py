@@ -851,9 +851,9 @@ STRICT = {("/api/admin/admins/{user_id}/totp/reset", "POST"),  # снимает 
 
 def test_old_session_changes_everything_except_strict(admin, db):
     """Повторный вход нужен только строгим действиям, остальная админка работает всю сессию (решение 1312).
-    Новый маршрут со строгим окном виден здесь: его вносят в STRICT осознанно."""
+    Видны маршруты с проверкой в зависимостях; проверки в теле закрыты тестами разделов."""
     db.execute(text("UPDATE user_session SET created_at = now() - interval '20 days'"))
     db.commit()
-    refused = {r for r in _admin_routes() + [("/api/support/start", "POST")]
+    refused = {r for r in _admin_routes()
                if r[1] != "GET" and _call(admin, r).json() == {"error": "reauth_required"}}
     assert refused == STRICT

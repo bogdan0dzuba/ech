@@ -1719,7 +1719,7 @@ export interface AdminDeletion {
 export interface AdminDeletionList {
   counts: Record<DeletionStatus, number>;
   response_working_days: number;
-  /** Решение по заявке принимает только суперадмин (сервер повторно проверяет роль и свежий вход). */
+  /** Решение по заявке принимает только суперадмин (сервер повторно проверяет роль; одобрение со входом не старше 10 минут). */
   can_decide: boolean;
   items: AdminDeletion[];
 }
@@ -3746,7 +3746,7 @@ export interface Api {
   decideDeletion(id: string, decision: "approve" | "decline", note: string): Promise<AdminDeletion>;
   /** POST /api/admin/deletion-requests/{id}/reopen (только суперадмин): вернуть одобренную заявку в рассмотрение, пока исполнения не было. Доступы, отозванные при одобрении, не возвращаются. */
   reopenDeletion(id: string): Promise<AdminDeletion>;
-  /** POST /api/support/start (админ с разделом «Клиенты»): открыть кабинет клиента на просмотр, 30 минут; причина обязательна, нужен свежий вход. */
+  /** POST /api/support/start (админ с разделом «Клиенты»): открыть кабинет клиента на просмотр, 30 минут; причина обязательна. */
   startSupport(clientId: string, reason: string): Promise<void>;
   /** POST /api/support/end: выйти из режима поддержки. */
   endSupport(): Promise<void>;
@@ -3938,13 +3938,13 @@ export interface Api {
   checkAiKey(id: string): Promise<AiKeyCheck>;
   /** GET /api/admin/telegram-bot (раздел «Ключи ИИ»): имя бота, маска токена, состояние webhook. Токена нет. */
   getNotifyBot(): Promise<NotifyBot>;
-  /** PUT /api/admin/telegram-bot: только super_admin со свежим входом. Токен уходит один раз и обратно не возвращается. */
+  /** PUT /api/admin/telegram-bot: только super_admin. Токен уходит один раз и обратно не возвращается. */
   setNotifyBotToken(token: string): Promise<NotifyBot>;
-  /** DELETE /api/admin/telegram-bot: только super_admin со свежим входом. */
+  /** DELETE /api/admin/telegram-bot: только super_admin. */
   removeNotifyBot(): Promise<void>;
   /** GET /api/admin/telegram-bot/team-chat (раздел «Ключи ИИ»): привязан ли чат оповещений команды. */
   getTeamAlertChat(): Promise<TeamAlertChat>;
-  /** POST /api/admin/telegram-bot/team-chat/code: только super_admin со свежим входом; код на 30 минут. */
+  /** POST /api/admin/telegram-bot/team-chat/code: только super_admin; код на 30 минут. */
   issueTeamAlertCode(): Promise<TeamAlertCode>;
   /** POST /api/admin/telegram-bot/team-chat/test: пробное сообщение в привязанный чат; sent=false: Telegram не принял. */
   testTeamAlertChat(): Promise<{ sent: boolean }>;
@@ -3990,14 +3990,14 @@ export interface Api {
   eraseAuditLeadsByContact(kind: "telegram" | "phone", value: string, receivedOn?: string): Promise<LeadErase>;
   /** GET /api/admin/audit-consent: версия согласия, при которой сбор контактов включен, и чего не хватает. */
   getAuditConsent(): Promise<AuditConsent>;
-  /** PUT /api/admin/audit-consent (только super_admin со свежим входом): включить сбор для версии согласия. */
+  /** PUT /api/admin/audit-consent (только super_admin): включить сбор для версии согласия. */
   setAuditConsent(version: string, confirmed: string[]): Promise<AuditConsent>;
   /** POST /api/admin/audit-consent/off (только super_admin): выключить сбор контактов. */
   disableAuditConsent(): Promise<AuditConsent>;
   /** GET /api/admin/clients (admin с открытым разделом «Клиенты», super_admin). */
   listClients(query?: AdminClientsQuery): Promise<AdminClientList>;
   /** GET /api/admin/clients/{id}/overview (раздел «Клиенты»): карточка клиента. */
-  /** Передача проекта клиента другому сотруднику: только суперадмин, запись со свежим входом. */
+  /** Передача проекта клиента другому сотруднику: только суперадмин. */
   getProjectHandoff(id: string): Promise<ProjectHandoff>;
   handoffProject(id: string, input: ProjectHandoffRequest): Promise<{ id: string; owner_id: string }>;
   getDomainMove(id: string): Promise<{ available: boolean; pending: DomainMoveTarget | null; source_display_url?: string }>;
@@ -4013,13 +4013,13 @@ export interface Api {
   pauseClientPublishing(clientId: string, reason: string): Promise<void>;
   /** POST /api/admin/clients/{id}/publishing/resume: снять паузу (свою, клиента или другого админа). */
   resumeClientPublishing(clientId: string): Promise<void>;
-  /** POST /api/admin/clients/{id}/slug (только super_admin со свежим входом, Issue #457): переименовать slug клиента, пока к нему ничего не привязано. 400 invalid_slug; 409 slug_reserved, slug_taken, slug_unchanged, slug_has_articles, slug_has_blog, slug_has_brief_export, slug_public_repo. */
+  /** POST /api/admin/clients/{id}/slug (только super_admin, Issue #457): переименовать slug клиента, пока к нему ничего не привязано. 400 invalid_slug; 409 slug_reserved, slug_taken, slug_unchanged, slug_has_articles, slug_has_blog, slug_has_brief_export, slug_public_repo. */
   renameClientSlug(clientId: string, slug: string): Promise<{ slug: string; previous: string }>;
   /** GET /api/admin/clients/{id}/brief-public (раздел «Клиенты»): облачный бриф клиента на просмотр. */
   getClientBriefPublic(clientId: string): Promise<BriefPublic>;
   /** POST .../brief-public/approve (только super_admin): версия с полным хешем sha (full_sha) просмотрена. 409: stale, incomplete, pii_found. */
   approveClientBriefPublic(clientId: string, sha: string): Promise<BriefPublic>;
-  /** POST .../brief-public/export (только super_admin со свежим входом): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
+  /** POST .../brief-public/export (только super_admin): текст для content/<клиент>/brief-public.md названному получателю; выгрузка пишется в журнал. 422 bad_recipient, 409 recipient_not_allowed. */
   exportClientBriefPublic(clientId: string, sha: string, recipient: BriefRecipient): Promise<BriefPublic>;
   /** Исходный срез показателей сайта клиента (раздел «Клиенты», решение 85, Issue #625). */
   getClientBaseline(clientId: string): Promise<AdminBaseline>;
@@ -4058,15 +4058,15 @@ export interface Api {
   setClientStrategyYmyl(clientId: string, key: string, ymyl: string | null): Promise<AdminStrategyTopics>;
   /** GET /api/admin/clients/{id}/generation-input (раздел «Клиенты»): что войдет в выгрузку для генерации статей (Issue #514); журнал не пишется. */
   getClientGenerationInput(clientId: string): Promise<GenerationInputPreview>;
-  /** POST .../generation-input (только super_admin со свежим входом): архив content/<slug>/ (plan.tsv, site-pages.tsv, brief-public.md); ymyl по ключу темы и plan_sha просмотра; выгрузка брифа пишется в журнал. 409/422 с кодом и причиной. */
+  /** POST .../generation-input (только super_admin): архив content/<slug>/ (plan.tsv, site-pages.tsv, brief-public.md); ymyl по ключу темы и plan_sha просмотра; выгрузка брифа пишется в журнал. 409/422 с кодом и причиной. */
   exportClientGenerationInput(clientId: string, ymyl: Record<string, string>, planSha: string): Promise<Blob>;
   /** GET /api/admin/clients/{id}/topics-input (раздел «Клиенты»): вход треда набора тем (Issue #516), до плана; журнал не пишется. */
   getClientTopicsInput(clientId: string): Promise<TopicsInputPreview>;
-  /** POST .../topics-input (только super_admin со свежим входом): архив content/<slug>/ (brief-public.md, site-pages.tsv); brief_sha просмотра; выгрузка брифа пишется в журнал. 409 с кодом и причиной. */
+  /** POST .../topics-input (только super_admin): архив content/<slug>/ (brief-public.md, site-pages.tsv); brief_sha просмотра; выгрузка брифа пишется в журнал. 409 с кодом и причиной. */
   exportClientTopicsInput(clientId: string, briefSha: string): Promise<Blob>;
   /** GET /api/admin/clients/{id}/brief-exports (раздел «Клиенты»): журнал выгрузки облачного брифа. */
   getClientBriefExports(clientId: string): Promise<BriefExports>;
-  /** POST /api/admin/brief-exports/{id}/copy-deleted (только super_admin со свежим входом): копия удалена у получателя (эта и более ранние тому же получателю). */
+  /** POST /api/admin/brief-exports/{id}/copy-deleted (только super_admin): копия удалена у получателя (эта и более ранние тому же получателю). */
   markBriefCopyDeleted(exportId: string): Promise<BriefExports>;
   /** GET /api/admin/brief-exports?client_ref= (раздел «Клиенты»): тот же журнал, работает и после удаления клиента. */
   getBriefExportsByRef(clientRef: string): Promise<BriefExports>;
@@ -4074,9 +4074,9 @@ export interface Api {
   listPaymentClients(offset?: number): Promise<FinClientList>;
   /** GET /api/admin/finance/clients/{id}: карточка, история оплат, операции для привязки. */
   getPaymentClient(clientId: string): Promise<FinClientCard>;
-  /** POST /api/admin/finance/clients/{id}/status (свежий вход). */
+  /** POST /api/admin/finance/clients/{id}/status. */
   setClientStatus(clientId: string, status: ClientStatus): Promise<void>;
-  /** POST /api/admin/finance/clients/{id}/payments (свежий вход). Пересечение без подтверждения: 409 period_overlap. */
+  /** POST /api/admin/finance/clients/{id}/payments. Пересечение без подтверждения: 409 period_overlap. */
   addClientPayment(clientId: string, input: PaymentInput): Promise<ClientPayment>;
   /** POST /api/admin/finance/payments/{id}/void: аннулировать с причиной (удаления нет). */
   voidClientPayment(paymentId: string, reason: string): Promise<ClientPayment>;
@@ -4086,7 +4086,7 @@ export interface Api {
   getReconciliation(): Promise<Reconciliation>;
   /** GET /api/admin/finance: счета, остатки на сегодня, ДДС текущего месяца, очередь «Разметить» (Issue #69). */
   getFinanceOverview(): Promise<FinOverview>;
-  /** POST /api/admin/finance/accounts (свежий вход). */
+  /** POST /api/admin/finance/accounts. */
   createFinAccount(input: FinAccountInput): Promise<FinAccount>;
   /** POST /api/admin/finance/accounts/{id}: имя, вид, активность, начальный остаток и его дата. */
   updateFinAccount(accountId: string, patch: FinAccountPatch): Promise<FinAccount>;
@@ -4122,7 +4122,7 @@ export interface Api {
   setAdminSections(userId: string, sections: string[]): Promise<AdminUser>;
   /** DELETE /api/admin/admins/{user_id}: снять права админа. */
   revokeAdmin(userId: string): Promise<void>;
-  /** POST /api/admin/admins/{user_id}/disable|enable: отключить или включить вход админа (свежий вход). */
+  /** POST /api/admin/admins/{user_id}/disable|enable: отключить или включить вход админа. */
   setAdminDisabled(userId: string, disabled: boolean): Promise<AdminUser>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */
   cancelAdminInvite(inviteId: string): Promise<void>;

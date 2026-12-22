@@ -1,7 +1,7 @@
 """Очередь «Ждет решения» (Issue #621; находки A7-01, A9-07 аудита 16.12.2026; решение 150).
 
 Критерии Issue: `unknown` у роли WordPress «Автор» (площадка без автосверки) снимается через маршрут; повтор `failed`
-не дает дубля; запрос доработки виден в очереди. Плюс права, свежий вход, чужой клиент, адрес «вышло» на сайте клиента,
+не дает дубля; запрос доработки виден в очереди. Плюс права, чужой клиент, адрес «вышло» на сайте клиента,
 выгрузка правок без ПДн и команды `python -m echo_api.publishing attention|decide|retry`.
 """
 import io
@@ -236,7 +236,7 @@ def test_export_refused_under_service_hold(db, web, monkeypatch):
     assert a.post("/api/admin/publications/bad/revisions.md", headers=H).status_code == 404
 
 
-# ---------- права, свежий вход, чужой клиент ----------
+# ---------- права, чужой клиент ----------
 
 def test_rights_and_foreign_client(db, web, gw, monkeypatch):
     assert not [p for p in guarded(app) if "/publications" in p]

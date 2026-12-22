@@ -24,7 +24,7 @@ export function botState(b: NotifyBot): BotState {
   if (!w || w.state === "unavailable") return { tone: "warn", label: "Состояние неизвестно", hint: "Telegram не ответил на проверку. Нажмите «Проверить» позже." };
   if (w.state === "ok" && w.url_ours === false) return { tone: "crit", label: "Webhook чужой", hint: "В Telegram указан не наш адрес webhook. Вставьте токен заново: адрес будет подключен." };
   if (w.last_error_at && w.last_error_message) return { tone: "warn", label: "Работает с ошибками", hint: "Telegram сообщает об ошибке доставки на наш адрес." };
-  return { tone: "ok", label: "Бот работает", hint: "Webhook подключен: клиенты могут подключать каналы и чаты." };
+  return { tone: "ok", label: "Бот работает", hint: "Клиенты могут подключать каналы и чаты." };
 }
 
 export const REAUTH_TEXT = "Для изменения токена подтвердите вход кодом из приложения.";

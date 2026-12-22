@@ -11,7 +11,7 @@ const CHAT_LABEL: Record<string, string> = { private: "личный чат", gro
 
 /**
  * Оповещения команды (решение 1228): куда бот пишет нам о сбоях публикации и входах админов. Чат находится сам: суперадмин
- * нажимает «Подключить оповещения», открывает ссылку в Telegram и нажимает Start. Искать id чата не нужно.
+ * нажимает «Подключить оповещения», выбирает личный чат или группу и подтверждает в Telegram. Искать id чата не нужно.
  * Ссылка с одноразовым кодом существует только как адрес кнопки: текстом код не показывается.
  */
 export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onReauth: () => void }) {
@@ -127,14 +127,12 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
         <h2 id="ta-h">Оповещения команды</h2>
         {state && <Badge tone={linked ? "ok" : "warn"}>{linked ? "Подключены" : "Не подключены"}</Badge>}
       </div>
-      <p className="small muted">
-        Сюда бот пишет нам, не клиентам: сбои публикации и сбора данных, заявки на удаление, входы админов. Номера чата искать не нужно: откройте ссылку и нажмите Start.
-      </p>
+      <p className="small muted">Сбои публикаций и сбора данных, заявки на удаление, входы админов. Клиенты этого не видят.</p>
       {loadError && <Banner kind="warn">{loadError}</Banner>}
       {notice && <Banner kind="crit">{notice}</Banner>}
       {state && linked && (
         <p className="small">
-          Подключено: {CHAT_LABEL[state.chat_type ?? ""] ?? "чат"}, {fmtDateTime(state.linked_at)}.
+          Приходят в <b>{CHAT_LABEL[state.chat_type ?? ""] ?? "чат"}</b>, подключено {fmtDateTime(state.linked_at)}.
         </p>
       )}
       {state && !linked && (
@@ -146,15 +144,15 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
       )}
       {code && (
         <Banner kind="info">
-          <b>Осталось два шага.</b>
-          <ol className="small" style={{ margin: "6px 0 0 18px" }}>
-            <li>
-              Нажмите <a href={code.link} target="_blank" rel="noreferrer noopener">«Открыть Telegram и нажать Start»</a>
-              {" "}(оповещения придут вам в личный чат). Для группы нужна{" "}
-              <a href={code.group_link} target="_blank" rel="noreferrer noopener">эта ссылка</a>: выберите группу и добавьте бота.
-            </li>
-            <li>Вернитесь сюда: страница сама увидит чат, обновлять ее не нужно. Ссылка действует до {fmtDateTime(code.expires_at)}.</li>
-          </ol>
+          <b>Куда присылать?</b>
+          <span className="row" style={{ marginTop: 10 }}>
+            <a className="btn sm" href={code.link} target="_blank" rel="noreferrer noopener">В личные сообщения</a>
+            <a className="btn sm" href={code.group_link} target="_blank" rel="noreferrer noopener">В группу</a>
+            <button className="btn ghost sm" type="button" onClick={() => setCode(null)}>Отмена</button>
+          </span>
+          <span className="small" style={{ display: "block", marginTop: 10 }}>
+            В Telegram нажмите Start или выберите группу и вернитесь сюда: чат появится сам.
+          </span>
         </Banner>
       )}
       {canEdit && confirmUnlink && (
@@ -174,10 +172,10 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
           </span>
         </Banner>
       )}
-      {canEdit && !confirmUnlink && (
+      {canEdit && !confirmUnlink && !code && (
         <div className="row">
-          <button className="btn admin sm" onClick={() => void connect()} disabled={busy !== null}>
-            {busy === "code" ? "Готовим ссылку…" : linked ? "Подключить другой чат" : "Подключить оповещения"}
+          <button className={linked ? "btn sm" : "btn admin sm"} onClick={() => void connect()} disabled={busy !== null}>
+            {busy === "code" ? "Готовим ссылку…" : linked ? "Сменить чат" : "Подключить оповещения"}
           </button>
           {linked && (
             <button className="btn sm" onClick={() => void test()} disabled={busy !== null}>

@@ -1760,7 +1760,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     need();
     if (state.scenario !== "admin") throw new ApiRequestError("super_admin_only", 403);
   };
-  /** Менять ключи и команду может только суперадмин со свежим входом. */
+  /** Менять ключи и команду может только суперадмин. */
   const needFresh = () => {
     needSuper();
     if (state.reauth) throw new ApiRequestError("reauth_required", 403);
@@ -1802,7 +1802,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     };
   };
   const freshUntil = () => (state.reauth ? null : new Date(Date.now() + 10 * 60_000).toISOString());
-  const teamFreshUntil = () => (state.reauth ? null : new Date(Date.now() + 12 * 3600_000).toISOString());
+  const teamFreshUntil = () => (state.reauth ? null : new Date(Date.now() + 30 * 86400_000).toISOString());
   // Приглашения клиентов (раздел «Клиенты»): только в памяти вкладки, как настоящий сервер их не хранит в демо.
   let clientInvites: ClientInvite[] = [];
   const keyById = (id: string) => {

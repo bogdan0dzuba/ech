@@ -48,7 +48,7 @@ function useActivePanel() {
   return active;
 }
 
-/** Сбор контактов: чего не хватает, включение для версии согласия (только суперадмин со свежим входом), выключение. */
+/** Сбор контактов: чего не хватает, включение для версии согласия (только суперадмин), выключение. */
 function ConsentCard({ consent, onChanged, onReauth, busy, setBusy, onRejected }: {
   consent: AuditConsent; onChanged: (c: AuditConsent) => void; onReauth: () => void;
   busy: boolean; setBusy: (value: boolean) => void; onRejected: (e: unknown) => void;

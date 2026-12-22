@@ -25,9 +25,10 @@ from notify_support import (
 from sqlalchemy import func, select, text
 
 from echo_api import telegram_publisher as tp
+from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AuditLog, NotifyChat, NotifyLinkCode, NotifyMessage, NotifyTgUpdate, now
-from echo_api.notify import link, webhook
+from echo_api.notify import link, profile, webhook
 from echo_api.notify.link import CODE_RE, code_hash
 from echo_api.notify.webhook import TEXT_BAD_CODE, TEXT_LINKED, TEXT_STOPPED
 
@@ -146,12 +147,31 @@ def test_expired_code_is_rejected(web, db, bot):
     assert chats(db) == []
 
 
-@pytest.mark.parametrize("text_", ["/start", "/start nope", "/start " + "A" * 22, "/start " + "a/b" * 8])
+@pytest.mark.parametrize("text_", ["/start nope", "/start " + "A" * 22, "/start " + "a/b" * 8])
 def test_bad_codes_get_the_same_answer(web, db, bot, text_):
     client, user = make_client(db)
     issue(db, client, user)
     assert say(post_update(web, private_msg(1, text_)))["text"] == TEXT_BAD_CODE
     assert chats(db) == []
+
+
+def test_start_without_code_and_help_send_instruction(web, db, bot):
+    for i, text_ in enumerate(("/start", "/help", "/start@%s" % BOT)):
+        said = say(post_update(web, private_msg(i + 1, text_)))["text"]
+        assert "«Подключить Telegram»" in said and "«Уведомления»" in said and "%s" not in said
+    assert "«Подключить Telegram»" in say(post_update(web, group_msg(9, "/start@%s" % BOT)))["text"]
+    assert say(post_update(web, group_msg(10, "/help"))) == {"ok": True}  # в группе /help может звать другого бота
+    assert chats(db) == []
+
+
+def test_profile_is_sent_once_and_retried_after_failure(db, bot, tg):
+    tg.calls.clear()
+    assert len(profile.SHORT) <= 120 and len(profile.DESCRIPTION) <= 512
+    tg.on("setMyCommands", (500, {"ok": False, "error_code": 500, "description": "x"}))
+    assert profile.sync(session_factory(), tg.transport) == "failed"
+    assert profile.sync(session_factory(), tg.transport) == "ok"
+    assert [m for m, _ in tg.calls] == ["setMyDescription", "setMyShortDescription", "setMyCommands"] * 2
+    assert profile.sync(session_factory(), tg.transport) == "same" and len(tg.calls) == 6
 
 
 def test_group_start_with_bot_name_and_foreign_bot_ignored(web, db, bot):

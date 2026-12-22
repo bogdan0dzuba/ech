@@ -590,6 +590,27 @@ describe("шаг «Вебмастер» при неподтвержденных 
     expect(screen.getByText("Вебмастер: ventprom.example. Доступ к Яндексу отозван: подключите Яндекс заново")).toBeTruthy();
   });
 
+  it.each([["action_required", "нужно действие"], ["error", "ошибка"], ["revoked", "не подключено"]] as const)("Google со статусом %s: шаг не «подключено», даже если сайт или ресурс выбран (№1206)", async (state, label) => {
+    const scopes = ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/analytics.readonly"];
+    const g = (st: string) => [...baseMe.connections, { provider: "google", status: st, scopes, updated_at: null }] as Me["connections"];
+    for (const picked of [{ gsc_site_url: "sc-domain:ventprom.example" }, { ga4_property_id: "123" }]) {
+      const m: Me = { ...baseMe, google_available: true, connections: g(state), site: { ...wm, webmaster_rights: "ok", ...picked } };
+      await show(m, "/connect?step=site&guided=1");
+      expect((await stepper()).getByRole("button", { name: `Google, ${label}` })).toBeTruthy();
+      document.body.innerHTML = "";
+      await show({ ...m, connections: g("connected") }, "/connect?step=site&guided=1");
+      // только GA4 без Search Console: «подключено частично», как в карточке «Подключений»
+      expect((await stepper()).getByRole("button", { name: "gsc_site_url" in picked ? "Google, подключено" : "Google, подключено частично" })).toBeTruthy();
+      document.body.innerHTML = "";
+      if (state === "revoked") continue;
+      // итог мастера говорит то же, что карточка, а не «Search Console: сайт …»
+      await show(m, "/connect?step=done&guided=1");
+      expect(await screen.findByText(/^Google: .*подключит/)).toBeTruthy();
+      expect(screen.queryByText(/^Search Console: /)).toBeNull();
+      document.body.innerHTML = "";
+    }
+  });
+
   it("«Проверить права» в мастере: после подтверждения шаг выполнен", async () => {
     let current: Me = refused;
     const check = vi.fn().mockImplementation(async () => {

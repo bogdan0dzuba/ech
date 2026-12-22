@@ -2909,6 +2909,8 @@ export interface StrategyPlanItem {
   late: boolean;
   article_id: string | null;
   url: string | null;
+  /** Готовая статья ждет решения клиента: сама не выйдет. */
+  needs_client?: boolean;
 }
 export interface StrategyPlanView {
   /** График: нет данных, пока нет плана или потолка статей в месяц; `basis` approved от даты согласования, preview «если согласовать сегодня». */

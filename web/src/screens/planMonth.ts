@@ -49,4 +49,8 @@ export function dateCaption(i: StrategyPlanItem): string {
   return "";
 }
 
+/** Что с темой сейчас. Готовая статья либо выйдет сама, либо ждет решения клиента: это говорит сервер. */
+export const stageText = (i: Pick<StrategyPlanItem, "stage" | "needs_client">): string =>
+  i.stage === "review" && i.needs_client ? "Статья готова и ждет вашего решения в «Статьях»" : STAGE[i.stage].text;
+
 export const NOTE_MAX = 1000;

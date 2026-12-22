@@ -51,10 +51,14 @@ def acceptable():
         AuditLog.detail["merge_sha"].as_string() == Article.merge_sha,
         AuditLog.detail["ymyl"].as_string() == "нет")
     decided = select(AuditLog.id).where(log, AuditLog.action.in_(DECIDED))
-    twin = aliased(Article)  # тот же текст под прежним именем файла клиент уже отклонил или вернул на правки
-    declined = select(twin.id).where(twin.client_id == Article.client_id, twin.id != Article.id,
-                                     twin.content_sha256 == Article.content_sha256,
-                                     twin.status.in_(("rejected", "revision_requested")))
+    # тот же текст под прежним именем файла клиент уже отклонил, вернул на правки или после восстановления базы не решил
+    twin = aliased(Article)
+    waits = select(AuditLog.id).where(AuditLog.client_id == twin.client_id, AuditLog.object_id == cast(twin.id, String),
+                                      AuditLog.action == restore_guard.CLIENT_DECIDES)
+    declined = select(twin.id).where(
+        twin.client_id == Article.client_id, twin.id != Article.id, twin.content_sha256 == Article.content_sha256,
+        twin.status.in_(("rejected", "revision_requested"))
+        | and_(twin.approved_sha256.is_(None), waits.correlate(twin).exists()))
     return and_(
         Article.source == "import", Article.status == "in_review", Article.withdrawn_at.is_(None),
         Article.approved_sha256.is_(None), Article.content_sha256.regexp_match("^[0-9a-f]{64}$"),

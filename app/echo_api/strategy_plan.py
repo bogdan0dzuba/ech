@@ -16,7 +16,7 @@
 (`generate_articles.assign_date`), а настоящая дата статьи видна, когда она появилась.
 
 Статус подготовки темы (`stage`): тема на согласовании, согласована и ждет подготовки, передана в подготовку, статья
-готова и ждет решения клиента, запрошены правки, утверждена и ждет публикации, ждет выхода страницы, публикация
+готова (`needs_client`: ждет решения клиента, иначе выйдет сама), запрошены правки, утверждена и ждет публикации, ждет выхода страницы, публикация
 задерживается, опубликована, отклонена, снята; отдельно «обновление страницы» (статья не пишется). Статья ищется по
 slug темы (транслитерация запроса, `generation_input.translit`): точное совпадение или суффикс `-N`, который генерация
 добавляет при совпадении slug.
@@ -29,7 +29,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import service_package as sp
-from echo_api.models import Article, Publication
+from echo_api.models import Article, Publication, now
+from echo_api.publishing import service_publication
+from echo_api.publishing.content import STARTED
 
 LEAD_DAYS = 7  # подготовка статьи и утверждение клиентом: generate_articles.select_topics, --start по умолчанию
 MAX_RESERVE = 30
@@ -101,7 +103,7 @@ def _stage(card: dict, approved: bool, generation: dict | None, art, pub) -> str
         return "published"
     if art.status == "rejected":
         return "rejected"
-    if art.status == "in_review":
+    if art.status == "in_review" and (pub is None or pub.status not in STARTED):
         return "review"
     if art.status == "revision_requested":
         return "revision"
@@ -121,6 +123,8 @@ def progress(db: Session, client_id, cards: list, approved: bool, generation: di
                         .where(Publication.client_id == client_id, Publication.channel == "site")).all():
         # у статьи одна строка канала site (uq_publication_article_channel)
         pubs[p.article_id] = p
+    automatic = (service_publication.automatic_ids(db, client_id, now())
+                 if any(a.status == "in_review" for a in articles) else set())
     today = sp.today()
     bases = {gen.translit(c.get("query") or "") for c in (all_cards if all_cards is not None else cards)}
     out = []
@@ -139,7 +143,8 @@ def progress(db: Session, client_id, cards: list, approved: bool, generation: di
                     "late": bool(day and kind != "published" and day < today
                                  and stage not in ("page_update", "rejected", "withdrawn", "published")),
                     "article_id": str(art.id) if art is not None else None,
-                    "url": pub.url if stage == "published" and pub is not None else None})
+                    "url": pub.url if stage == "published" and pub is not None else None,
+                    "needs_client": stage == "review" and art.id not in automatic})
     return out
 
 

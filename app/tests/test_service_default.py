@@ -7,9 +7,9 @@ from datetime import date, timedelta
 import pytest
 from helpers import ORIGIN, sign_in
 from notify_support import HEADERS, client_of
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from test_admin_ai_keys import staff_user
-from test_articles_api import add_article
+from test_articles_api import MERGE, add_article
 from test_crosspost import BODY, DESC, World, release
 from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, imp, make_client, pub, publisher
 from test_service_package import make_pkg, plan_of, publish
@@ -543,6 +543,13 @@ def test_after_restore_articles_wait_for_client(owner, db, hold, waits):
     fresh = add_article(db, client, slug="novaya", html="<p>новая</p>")
     ids = service_publication.automatic_ids(db, client.id, T0)
     assert late not in ids and fresh in ids
+    renamed = add_article(db, client, slug="kak-vybrat-kuhnyu")  # тот же текст в файле с другим именем
+    db.execute(update(Article).where(Article.id == renamed).values(
+        content_sha256=select(Article.content_sha256).where(Article.id == old).scalar_subquery()))
+    db.execute(update(AuditLog).where(AuditLog.object_id == str(renamed), AuditLog.action == "article_imported").values(
+        detail={"sha": db.get(Article, old).content_sha256, "merge_sha": MERGE, "ymyl": "нет"}))
+    db.commit()
+    assert (renamed in service_publication.automatic_ids(db, client.id, T0)) is not waits
     if waits:  # решение клиента по-прежнему действует
         art = db.get(Article, old)
         assert content.approve_article(db, client.id, old, art.content_sha256, user_id=None, role="client", now=T0)

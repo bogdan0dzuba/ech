@@ -9,7 +9,7 @@ import { platformOf, providerAccess, type ProviderAccess } from "../found";
 import { probeIsFor } from "../wizard";
 import { ProviderGuide } from "./ProviderGuide";
 import { PROVIDERS } from "../providers";
-import { blogAiTask, guideRecords, parseHostInput, ROW_PROBLEMS, rowHint, rowState, zoneFor } from "../dnsGuide";
+import { blogAiTask, blogBlockedByDns, guideRecords, parseHostInput, ROW_PROBLEMS, rowHint, rowState, zoneFor } from "../dnsGuide";
 import { domainOf } from "../guides-template";
 import { ApiRequestError } from "../api/types";
 import { CopyForAi } from "./CopyForAi";
@@ -68,7 +68,8 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
   const proxyMaybe = access.kind !== "provider" || cloudflare;
   const states = rows.map((r) => rowState(view, r.key));
   const found = states.filter((s) => s === "found").length;
-  const ready = view.state === "ready";
+  const broken = blogBlockedByDns(view);
+  const ready = view.state === "ready" && !broken;
   const checked = Boolean(view.dns.checked_at);
   const other = view.dns.problems.filter((p) => !ROW_PROBLEMS.has(p));
   const trouble = checked && !ready && (states.some((s) => s !== "found") || other.length > 0);
@@ -111,7 +112,7 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
       </li>
       <li className="step">
         <StepHead n={3}>Проверьте</StepHead>
-        {!ready && owner && (
+        {!ready && !broken && owner && (
           <p className="small muted" style={{ margin: 0 }}>
             Мы проверяем и сами двое суток после выдачи записей, потом нажмите «Проверить запись».
           </p>
@@ -156,6 +157,7 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
 
   return (
     <div className="stack">
+      {broken && <Banner kind="warn">Домен подтвержден, но блог пока не откроется. Что мешает и что с этим делать, видно ниже.</Banner>}
       <p className="small" style={{ margin: 0 }}>
         Блог будет на адресе <b>{view.host}</b>. Чтобы адрес заработал, добавьте {n === 1 ? "одну запись" : plural(n, "запись", "записи", "записей")} у компании, где настроен ваш домен.
       </p>

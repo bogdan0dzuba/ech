@@ -231,6 +231,9 @@ describe("состояния сервисов на экране «Подключ
     const ready = by(m, none, { blog: blog("ready", "blog.ventprom.example") }).blog;
     expect(ready.state).toBe("connected");
     expect(ready.note).toMatch(/blog\.ventprom\.example/);
+    // владение подтверждено, а адрес не откроется (раунд 9 №1206)
+    const bad = { status: "ready" as const, data: { ...blog("ready").data, dns: { status: "problem", problems: ["caa_critical"], checked_at: null } } as BlogView };
+    expect(by(m, none, { blog: bad }).blog).toMatchObject({ state: "error", note: expect.stringContaining("пока не откроется") });
   });
 
   it("Google: без настройки на сервере и без подключения нет ни карточки, ни «скоро»", () => {

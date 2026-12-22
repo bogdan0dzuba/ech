@@ -9,6 +9,7 @@ import { GA4_NOT_CONNECTED, google, googleAvailable, googleGrants, googleOffers,
 import { WEBMASTER_RIGHTS, yandex } from "./setup";
 import { webmasterHostName } from "./domain/url";
 import { platformOf } from "./found";
+import { blogBlockedByDns } from "./dnsGuide";
 
 /** Сервисы экрана. Google (Search Console и GA4, Issue #333) есть, только если сервер его настроил или у клиента уже есть подключение. */
 export type ServiceId = "site" | "metrika" | "webmaster" | "google" | "access" | "blog";
@@ -406,6 +407,7 @@ export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state
   if (platform && v.state !== "ready") return { state: "not_connected", note: `Блог не подключен: у сайта на ${platform} нет своего домена` };
   switch (v.state) {
     case "ready":
+      if (blogBlockedByDns(v)) return { state: "error", note: "Домен подтвержден, но блог пока не откроется: что мешает, видно в карточке блога" };
       return { state: "connected", note: v.host ? `Домен ${v.host} подтвержден` : "Домен подтвержден" };
     case "unverified":
       return { state: "in_progress", note: "Ждем подтверждения домена: добавьте запись из кабинета у компании, где управляется ваш домен, и нажмите «Проверить запись»" };

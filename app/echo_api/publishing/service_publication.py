@@ -4,7 +4,7 @@ import hashlib
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import String, and_, cast, select
+from sqlalchemy import String, and_, cast, or_, select
 from sqlalchemy.orm import aliased
 
 from echo_api import service_activation
@@ -15,10 +15,10 @@ from .live import site_target
 
 MSK = ZoneInfo("Europe/Moscow")
 ACTION = "article_service_approved"
-# После этих событий версия ждет человека: клиент уже решил, текст меняли, система уже принимала или базу восстановили
-# из копии, и решение клиента могло пропасть
-DECIDED = ("article_content_changed", "article_revision_requested", "article_rejected", "article_approved", ACTION,
-           restore_guard.CLIENT_DECIDES)
+RETURNED = "article_service_returned"
+# После этих событий статья ждет человека, даже если текст потом обновили: клиент просил правки или отказал, режим
+# выключали или базу восстановили из копии, и решение клиента могло пропасть
+DECIDED = ("article_revision_requested", "article_rejected", RETURNED, restore_guard.CLIENT_DECIDES)
 
 
 def candidate(now: datetime):
@@ -40,17 +40,22 @@ def site_allowed(db, client_id, now: datetime) -> bool:
 
 
 def acceptable():
-    """Версия, которую можно принять без клиента: первичный импорт с записью о происхождении, хеш и коммит на месте,
-    решений клиента и правок не было. Импорт пишет журнал версии, без него автоматического принятия нет.
+    """Версия, которую можно принять без клиента: импорт записал ее происхождение, хеш и коммит на месте, клиент по
+    статье ничего не решал. Текст или дату, которые до выхода обновил наш импорт, клиенту решать не нужно: новая версия
+    прошла ту же проверку до слияния. Импорт пишет журнал версии, без него автоматического принятия нет.
     Медицина, право, финансы и безопасность (ymyl не «нет») и записи без категории ждут клиента: текст проверяет его
     специалист (решение 33)."""
     log = and_(AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(Article.id, String))
-    imported = select(AuditLog.id).where(
-        log, AuditLog.actor_role == "system", AuditLog.action == "article_imported",
-        AuditLog.detail["sha"].as_string() == Article.content_sha256,
-        AuditLog.detail["merge_sha"].as_string() == Article.merge_sha,
-        AuditLog.detail["ymyl"].as_string() == "нет")
-    decided = select(AuditLog.id).where(log, AuditLog.action.in_(DECIDED))
+    imported = select(AuditLog.id).where(content.version_record(), AuditLog.detail["ymyl"].as_string() == "нет")
+    # чувствительную тему, отмеченную хоть раз, клиент смотрит и после правки: так ответил владелец 22.12.2026
+    sensitive = select(AuditLog.id).where(
+        log, AuditLog.actor_role == "system", AuditLog.action.in_(content.VERSION_EVENTS),
+        AuditLog.detail["ymyl"].as_string().not_in(("", "нет")))
+    # согласие человека: дальше решает он. Принятое системой повторно не принимаем, только новый текст
+    decided = select(AuditLog.id).where(log, or_(
+        AuditLog.action.in_(DECIDED),
+        and_(AuditLog.action == "article_approved", AuditLog.actor_role != "system"),
+        and_(AuditLog.action == ACTION, AuditLog.detail["sha"].as_string() == Article.content_sha256)))
     # тот же текст под прежним именем файла клиент уже отклонил, вернул на правки или после восстановления базы не решил
     twin = aliased(Article)
     waits = select(AuditLog.id).where(AuditLog.client_id == twin.client_id, AuditLog.object_id == cast(twin.id, String),
@@ -63,7 +68,7 @@ def acceptable():
         Article.source == "import", Article.status == "in_review", Article.withdrawn_at.is_(None),
         Article.approved_sha256.is_(None), Article.content_sha256.regexp_match("^[0-9a-f]{64}$"),
         Article.merge_sha.regexp_match("^[0-9a-f]{40}$"),
-        imported.correlate(Article).exists(), ~decided.correlate(Article).exists(),
+        imported.correlate(Article).exists(), ~sensitive.correlate(Article).exists(), ~decided.correlate(Article).exists(),
         ~declined.correlate(Article).exists())
 
 
@@ -73,8 +78,9 @@ def topic(db, art) -> str | None:
     чувствительная сохраняется, а прежнее «нет» новую версию не описывает и ответом не служит."""
     known = db.execute(select(AuditLog.action, AuditLog.detail).where(
         AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id), AuditLog.actor_role == "system",
-        AuditLog.action.in_(("article_imported", "article_content_changed"))).order_by(AuditLog.id.desc())).all()
-    rows = [(d.get("sha" if a == "article_imported" else "new_sha"), d.get("ymyl")) for a, d in known if d]
+        AuditLog.action.in_(content.VERSION_EVENTS))
+        .order_by(AuditLog.id.desc())).all()
+    rows = [(d.get("new_sha" if a == "article_content_changed" else "sha"), d.get("ymyl")) for a, d in known if d]
     exact = next((y for sha, y in rows if sha == art.content_sha256 and y), None)
     if exact:
         return exact
@@ -154,7 +160,7 @@ def return_unsent(db, client_id, now: datetime) -> int:
             continue
         art.status, art.updated_at = "in_review", now
         art.approved_sha256, art.approved_at, art.approved_by = None, None, None
-        content.audit(db, client_id, "article_service_returned", role="system", object_id=art.id, now=now,
+        content.audit(db, client_id, RETURNED, role="system", object_id=art.id, now=now,
                       sha=art.content_sha256)
         done += 1
     return done

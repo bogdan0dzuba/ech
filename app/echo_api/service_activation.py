@@ -1,16 +1,12 @@
 """Автоматическое принятие статей для конкретного проекта и адреса сайта (решение 1124, по умолчанию включено
-решением 1277).
+решениями 1277 и 1364).
 
-Строки service_activation нет: у нового проекта режим включен по умолчанию и действует, пока есть подключенный сайт
-и действующий пакет (оплаченный, у внутреннего проекта бесплатный). Первое автоматическое принятие запоминает адрес
-сайта (`remember`). Строка с enabled = false это явное выключение сотрудником или клиентом: само оно не снимается.
-Замена пакета режим не меняет, смена адреса сайта останавливает его до сверки сотрудником.
-
-По умолчанию режим включен только у новых проектов, созданных не раньше NEW_SINCE. Прежние согласуют каждую статью,
-пока режим не включит владелец проекта или сотрудник (выбор владельца Echo AI 22.12.2026)."""
+Строки service_activation нет: режим включен по умолчанию у любого проекта, нового и прежнего, и действует, пока есть
+подключенный сайт и действующий пакет (оплаченный, у внутреннего проекта бесплатный). Первое автоматическое принятие
+запоминает адрес сайта (`remember`). Строка с enabled = false это явное выключение сотрудником или клиентом: само оно
+не снимается. Замена пакета режим не меняет, смена адреса сайта останавливает его до сверки сотрудником."""
 import uuid
 from datetime import date, datetime, time, timedelta
-from zoneinfo import ZoneInfo
 
 from sqlalchemy import Boolean, ForeignKey, String, and_, func, or_, select
 from sqlalchemy.orm import Mapped, Session, mapped_column
@@ -24,7 +20,6 @@ from echo_api.work_access import paid_projects, payment_covers_day
 
 ADDRESS_CHANGED = "site_address_changed"
 SAVED = "service.activation"  # событие журнала платформы: режим включили или выключили
-NEW_SINCE = datetime(2026, 12, 23, tzinfo=ZoneInfo("Europe/Moscow"))  # с этой даты создания проекта режим по умолчанию
 
 
 class ServiceActivation(Base):
@@ -70,11 +65,9 @@ def _address_changed(db: Session, client_id) -> bool:
 
 
 def by_default(db: Session, client: Client) -> bool:
-    """Новый проект: режим включен, пока его не выключили. Прежний клиент подключался при согласовании каждой статьи,
-    и переезд на другой домен (новая карточка) этого не меняет: выдача карточки отмечает, кто согласовал статьи
-    прежнего проекта. Удаление прежнего проекта отметку стирает, тогда согласует клиент."""
-    if client.created_at < NEW_SINCE:
-        return False
+    """Режим включен, пока его не выключили. Переезд на другой домен (новая карточка) выключенный режим не включает:
+    выдача карточки отмечает, кто согласовал статьи прежнего проекта. Удаление прежнего проекта отметку стирает, тогда
+    согласует клиент."""
     moved = dict(db.execute(select(PlatformAuditLog.action, PlatformAuditLog.detail["client_approves"].as_string())
                             .where(PlatformAuditLog.action.in_((PREPARE, ACTIVATE)),
                                    PlatformAuditLog.object_id == str(client.id))).all())
@@ -82,25 +75,19 @@ def by_default(db: Session, client: Client) -> bool:
 
 
 def current(db: Session, client_id) -> ServiceActivation | None:
-    """Строка режима, если она в силе. До решения 1277 включение кончалось вместе с пакетом: строка, чей пакет закрыли
-    до NEW_SINCE, осталась включенной, но режим уже не действовал, и сам он не оживает."""
-    activation = db.get(ServiceActivation, client_id, populate_existing=True)
-    if activation is not None and activation.enabled:
-        closed = db.scalar(select(ServicePackage.closed_at).where(ServicePackage.id == activation.package_id))
-        if closed is not None and closed < NEW_SINCE:
-            return None
-    return activation
+    """Свежая строка режима: ее могли изменить, пока ждали блокировку клиента."""
+    return db.get(ServiceActivation, client_id, populate_existing=True)
 
 
 def client_approves(db: Session, client: Client) -> bool:
-    """Каждую статью проекта согласует клиент: он прежний или режим выключили."""
+    """Каждую статью проекта согласует клиент: режим выключили здесь или в проекте до переезда на другой домен."""
     activation = current(db, client.id)
     return not (activation.enabled if activation is not None else by_default(db, client))
 
 
 def site_changed(db: Session, client_id, site: Site) -> bool:
     """Адрес не тот, для которого режим действовал или писались статьи: нужна сверка сотрудником."""
-    activation = db.get(ServiceActivation, client_id, populate_existing=True)
+    activation = current(db, client_id)
     return not _bound(activation, site) if activation is not None else _address_changed(db, client_id)
 
 
@@ -168,8 +155,8 @@ def enabled(db: Session, client_id, on: date) -> bool:
 
 
 def client_can_enable(db: Session, client_id, on: date) -> bool:
-    """Может ли владелец проекта сам включить режим: это прежний клиент или он сам режим и выключил. Выключенное
-    сотрудником и остановленное сменой адреса включает только сотрудник."""
+    """Может ли владелец проекта сам включить режим: он сам его выключил, здесь или до переезда на другой домен.
+    Выключенное сотрудником и остановленное сменой адреса включает только сотрудник."""
     client, site = db.get(Client, client_id), _site(db, client_id)
     pkg = sp.open_package(db, client_id)
     if client is None or site is None or site_changed(db, client_id, site):
@@ -199,7 +186,6 @@ def candidate(column, on: date):
     known = select(ServiceActivation.client_id)
     default = (select(ServicePackage.client_id).join(Client, Client.id == ServicePackage.client_id)
                .where(ServicePackage.closed_at.is_(None), ServicePackage.started_on <= on,
-                      Client.created_at >= NEW_SINCE,
                       or_(and_(ServicePackage.kind == "paid", ServicePackage.client_id.in_(paid_projects(on))),
                           and_(ServicePackage.kind == "free", Client.internal.is_(True)))))
     return or_(column.in_(known.where(ServiceActivation.enabled.is_(True))),
@@ -225,7 +211,7 @@ def save(db: Session, actor, client_id, site: Site, pkg, on: bool, **detail) -> 
 
 def remember(db: Session, client_id) -> ServiceActivation:
     """После автоматического принятия: запомнить адрес сайта (смена потребует сверки) и действующий пакет."""
-    activation = db.get(ServiceActivation, client_id, populate_existing=True)
+    activation = current(db, client_id)
     pkg = sp.open_package(db, client_id)
     if activation is None:
         save(db, None, client_id, _site(db, client_id), pkg, True, by_default=True)

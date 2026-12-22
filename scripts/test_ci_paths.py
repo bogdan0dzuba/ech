@@ -113,7 +113,7 @@ class TextPagesTests(unittest.TestCase):
         for has, pages, ok in (("true", "success", True), ("true", "failure", False), ("true", "skipped", False),
                                ("true", "cancelled", False), ("", "skipped", True)):
             with tempfile.NamedTemporaryFile() as out:
-                env = dict(os.environ, CHANGES="success", CODE="false", PARTS="skipped", CHECK="skipped", HAS_PAGES=has, PAGES=pages,
+                env = dict(os.environ, CHANGES="success", CODE="false", PARTS="skipped", CHECK="skipped", TYPES="skipped", HAS_PAGES=has, PAGES=pages,
                            GITHUB_OUTPUT=out.name)
                 rc = subprocess.run(SHELLS[0] + [step["run"]], env=env, capture_output=True).returncode
                 self.assertEqual(rc == 0, ok, (has, pages))
@@ -232,20 +232,50 @@ class BackendGateTests(unittest.TestCase):
         self.assertEqual(jobs["backend-check"]["needs"], "changes")
         step = next(s for s in gate["steps"] if s.get("id") == "parts")
         self.assertEqual(step["env"]["CHECK"], "${{ needs.backend-check.result }}")
-        for changes, code, parts, check, ok, run in (
-            ("success", "true", "success", "success", True, "true"),
-            ("failure", "", "success", "success", True, "true"),
-            ("success", "false", "skipped", "skipped", True, "false"),
-            ("success", "true", "success", "failure", False, ""),
-            ("success", "true", "success", "skipped", False, ""),
-            ("failure", "false", "skipped", "skipped", False, ""),
-            ("success", "false", "skipped", "failure", False, ""),
-            ("success", "true", "failure", "success", False, ""),
+        self.assertIn("backend-types", gate["needs"])
+        # защита от послаблений mypy держится на этом наборе тестов
+        self.assertIn("test_mypy_baseline", " ".join(st.get("run", "") for st in jobs["backend-check"]["steps"]))
+        types = jobs["backend-types"]
+        # только PR: на main тип не должен красить backend и держать выкат
+        self.assertEqual(types["if"], jobs["backend-part"]["if"].replace(
+            "!cancelled() && ", "!cancelled() && github.event_name == 'pull_request' && "))
+        self.assertEqual(types["needs"], "changes")
+        self.assertEqual(step["env"]["TYPES"], "${{ needs.backend-types.result }}")
+        self.assertEqual(step["env"]["EVENT"], "${{ github.event_name }}")
+        # база сравнения это первый родитель коммита слияния, он должен быть выгружен
+        self.assertEqual(types["steps"][0]["with"]["fetch-depth"], 2)
+        runs = [st.get("run", "") for st in types["steps"]]
+        self.assertEqual([r for r in runs if "mypy" in r.replace("requirements-types", "")],
+                         ["python -I scripts/mypy_baseline.py HEAD^1"])
+        # без requirements.lock mypy не видит библиотек и сравнивает не то
+        self.assertIn("python -m pip install --require-hashes -r app/requirements.lock -r app/requirements-types.lock", runs)
+        self.assertFalse([st for st in types["steps"] if "if" in st])
+        for job in (types, gate):
+            self.assertFalse(job.get("continue-on-error") or any(st.get("continue-on-error") for st in job["steps"]))
+        for event, changes, code, parts, check, typed, ok, run in (
+            ("pull_request", "success", "true", "success", "success", "success", True, "true"),
+            ("pull_request", "failure", "", "success", "success", "success", True, "true"),
+            ("pull_request", "success", "false", "skipped", "skipped", "skipped", True, "false"),
+            ("push", "success", "true", "success", "success", "skipped", True, "true"),
+            ("push", "success", "false", "skipped", "skipped", "skipped", True, "false"),
+            ("pull_request", "success", "true", "success", "failure", "success", False, ""),
+            ("pull_request", "success", "true", "success", "skipped", "success", False, ""),
+            ("pull_request", "failure", "false", "skipped", "skipped", "skipped", False, ""),
+            ("pull_request", "success", "false", "skipped", "failure", "skipped", False, ""),
+            ("pull_request", "success", "true", "failure", "success", "success", False, ""),
+            ("pull_request", "success", "true", "success", "success", "failure", False, ""),
+            ("pull_request", "success", "true", "success", "success", "cancelled", False, ""),
+            ("pull_request", "success", "true", "success", "success", "skipped", False, ""),
+            ("pull_request", "success", "false", "skipped", "skipped", "failure", False, ""),
+            ("push", "success", "true", "success", "success", "failure", False, ""),
+            ("push", "success", "true", "success", "success", "cancelled", False, ""),
         ):
-            with self.subTest(changes=changes, code=code, parts=parts, check=check), tempfile.TemporaryDirectory() as d:
+            with self.subTest(event=event, changes=changes, code=code, parts=parts, check=check, types=typed), \
+                    tempfile.TemporaryDirectory() as d:
                 out = Path(d) / "out"
                 out.touch()
-                env = dict(os.environ, CHANGES=changes, CODE=code, PARTS=parts, CHECK=check, GITHUB_OUTPUT=str(out))
+                env = dict(os.environ, EVENT=event, CHANGES=changes, CODE=code, PARTS=parts, CHECK=check, TYPES=typed,
+                           GITHUB_OUTPUT=str(out))
                 result = subprocess.run(SHELLS[0] + [step["run"]], env=env, capture_output=True)
                 self.assertEqual(result.returncode == 0, ok, result.stdout)
                 self.assertEqual(out.read_text().strip(), "run=" + run if run else "")

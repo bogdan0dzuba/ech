@@ -345,7 +345,7 @@ class Workflow(unittest.TestCase):
     def test_no_artifacts_no_persisted_credentials(self):
         self.assertNotIn("upload-artifact", self.code)
         self.assertNotIn("cache", self.code)
-        self.assertEqual(self.code.count("uses: actions/checkout@v4"), 1)  # ech-content берется git с ключом, не через checkout
+        self.assertEqual(self.code.count("uses: actions/checkout@"), 1)  # ech-content берется git с ключом, не через checkout
         self.assertIn("persist-credentials: false", self.code)
 
     def test_secrets_only_in_env_and_known_hosts_pinned(self):

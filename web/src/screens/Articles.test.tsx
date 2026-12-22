@@ -117,7 +117,7 @@ describe("список статей", () => {
     expect(setAutoAccept).toHaveBeenCalledWith(false);
     expect(screen.queryByText(/Статьи выходят на сайт сами/)).toBeNull();
   });
-  it.each(["owner", "member"] as const)("прежний клиент, роль %s: статьи согласует сам, владелец включает автоматический выход", async (role) => {
+  it.each(["owner", "member"] as const)("режим выключен до переезда сайта, роль %s: статьи согласует клиент, владелец включает автоматический выход", async (role) => {
     const me: Me = {
       user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
       client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",

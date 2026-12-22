@@ -143,7 +143,7 @@ def test_history_is_limited_to_this_article_and_sorted(web, db, genv, ggw):  # n
     imp(db, cid, "one", "v2")  # текст первой изменился после согласия: согласие сброшено
     h1, h2 = build(db, cid, one)["history"], build(db, cid, two)["history"]
     changed = [h for h in h1 if h["kind"] == "article_content_changed"]
-    assert len(changed) == 1 and "заново" in changed[0]["text"]
+    assert len(changed) == 1 and "согласие сброшено" in changed[0]["text"]
     assert not [h for h in h2 if h["kind"] == "article_content_changed"]
     assert sum(h["kind"] == "article_imported" for h in h1) == 1 == sum(h["kind"] == "article_imported" for h in h2)
     assert [h["at"] for h in h1] == sorted((h["at"] for h in h1), reverse=True)

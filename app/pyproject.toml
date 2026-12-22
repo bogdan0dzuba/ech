@@ -54,3 +54,10 @@ select = ["E", "F", "I"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+# Проверка типов (scripts/mypy_baseline.py, задание CI backend-types): режим по умолчанию, отказ только на ошибках, которых нет в main.
+# Исключений и послаблений здесь не добавлять: scripts/test_mypy_baseline.py сверяет этот раздел целиком.
+[tool.mypy]
+python_version = "3.14"
+platform = "linux"
+files = ["echo_api"]

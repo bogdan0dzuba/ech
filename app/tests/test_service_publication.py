@@ -73,8 +73,8 @@ def test_service_publishes_only_site_one_per_rolling_day(db, monkeypatch):
     assert pub(db, second).status == "published"
 
 
-@pytest.mark.parametrize("decision", ["reject", "revision", "edit", "no_proof", "api"])
-def test_no_automatic_approval_after_decision_or_edit(db, monkeypatch, decision):
+@pytest.mark.parametrize("decision", ["reject", "revision", "no_proof", "api"])
+def test_no_automatic_approval_after_decision(db, monkeypatch, decision):
     cid = make_client(db)
     activate(db, monkeypatch, cid)
     aid = imp(db, cid).article_id
@@ -82,8 +82,6 @@ def test_no_automatic_approval_after_decision_or_edit(db, monkeypatch, decision)
     if decision in ("reject", "revision"):
         fn = content.reject_article if decision == "reject" else content.request_revision
         assert fn(db, cid, aid, "Проверить", user_id=None, role="client", now=T0)
-    elif decision == "edit":
-        imp(db, cid, body="v2")
     elif decision == "no_proof":
         db.execute(delete(AuditLog).where(AuditLog.client_id == cid, AuditLog.action == "article_imported"))
     else:

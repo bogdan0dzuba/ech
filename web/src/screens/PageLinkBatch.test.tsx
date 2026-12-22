@@ -90,7 +90,7 @@ describe("Общий список ссылок", () => {
     await screen.findByText("анкор 1");
     fireEvent.click(screen.getByRole("button", { name: "Выключить правку страниц" }));
     fireEvent.click(await screen.findByRole("checkbox"));
-    fireEvent.click(screen.getByRole("button", { name: "Включить правку страниц" }));
+    fireEvent.click(screen.getByRole("button", { name: "Разрешить правку страниц" }));
     await screen.findByRole("form", { name: "Новая ссылка" });
     await tick(5000);
     expect(autoPageLink).toHaveBeenCalledTimes(1);

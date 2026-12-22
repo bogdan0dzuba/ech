@@ -1257,7 +1257,7 @@ def test_own_blog_delivery_accepts_the_agreed_version(db, monkeypatch):
 def test_queue_item_goes_to_work_and_then_done(st, monkeypatch):
     got = []
 
-    def decide(db, client_id, url, kind, status, user_id):
+    def decide(db, client_id, url, kind, status, user_id, role="client"):
         got.append(url)
         if not url.endswith("vybrat"):
             raise page_watch.WatchError("not_in_queue", 409)
@@ -1367,4 +1367,4 @@ def test_consent_text_is_pinned():
     block = src.split("// page-edit-text:begin\n")[1].split("// page-edit-text:end")[0]
     assert pe.PERMISSION_VERSION in src
     assert (pe.PERMISSION_VERSION, hashlib.sha256(block.encode()).hexdigest()) == (
-        "2026-12-22.2", "7d6ca3e38b8e5ccc602e90987160320234043e7edcef20d81ba0f2024efbbf95")
+        "2026-12-23.1", "98d7fab07615011557edc3eea503a7b08721a1aacf32b2b5ed41dbb44c0cf639")

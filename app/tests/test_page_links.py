@@ -679,7 +679,7 @@ def test_source_google_does_not_hold_is_refused(st):
 # ---------- очередь и кабинет ----------
 
 def test_queue_item_of_the_target_goes_to_work_and_then_done(st, monkeypatch):
-    def decide(db, client_id, url, kind, status, user_id):
+    def decide(db, client_id, url, kind, status, user_id, role="client"):
         db.add(PageTask(client_id=client_id, url=url, kind=kind, status=status, decided_by=user_id))
         db.commit()
     monkeypatch.setattr(page_watch, "decide", decide)

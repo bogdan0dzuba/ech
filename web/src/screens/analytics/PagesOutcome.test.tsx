@@ -7,6 +7,7 @@ import { demoPageEdit } from "../../api/mockPageEdit";
 import { demoPageWatch } from "../../api/mockPageWatch";
 import type { Api, Me, PageEditItem, PageTaskDone, PageWatch } from "../../api/types";
 import { SessionProvider, useSession } from "../../auth/session";
+import { PAGE_EDIT_VERSION } from "../../pageEdit";
 import Analytics from "../Analytics";
 import { pageWorks as works3 } from "./PagesOutcome";
 
@@ -55,7 +56,7 @@ describe("Страницы и статьи: клиент и команда", () 
   });
 
   it("проверка не включена: клиенту не предлагаем ее включать", async () => {
-    show(demoPageWatch(true, undefined), {}, { getPageEdit: vi.fn(async () => demoPageEdit({ enabled: false, edits: [] })) });
+    show(demoPageWatch(true, undefined), {}, { getPageEdit: vi.fn(async () => demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [] })) });
     await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
     expect(screen.queryByRole("region", { name: "Сайт в поиске" })).toBeNull();
     expect(document.body.textContent).not.toMatch(/Включить проверку/);
@@ -178,6 +179,39 @@ describe("Страницы и статьи: клиент и команда", () 
     const box = await outcome();
     expect(within(box).getByRole("button", { name: "Выключить правку страниц" })).toBeTruthy();
     expect(within(box).queryByRole("button", { name: "Выключить проверку" })).toBeNull();
+  });
+
+  it("клиента один раз просим разрешить правку страниц; участника и команду не просим", async () => {
+    const off = () => ({ getPageEdit: vi.fn(async () => demoPageEdit({ enabled: false, edits: [] })), setPageEditPermission: vi.fn(async () => demoPageEdit({ edits: [] })) });
+    const api = show(demoPageWatch(true, undefined), {}, off());
+    const box = await outcome();
+    expect(box.textContent).toContain("Разрешите нам улучшать страницы сайта.");
+    const allow = within(box).getByRole("button", { name: "Разрешить правку страниц", hidden: true }) as HTMLButtonElement;
+    expect(allow.disabled).toBe(true);
+    fireEvent.click(within(box).getByRole("checkbox", { hidden: true }));
+    fireEvent.click(allow);
+    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(true, PAGE_EDIT_VERSION));
+    await waitFor(() => expect(document.querySelector('[data-role="page-edit-offer"]')).toBeNull());
+    expect(screen.getByRole("button", { name: "Выключить правку страниц" })).toBeTruthy();
+    for (const who of [{ membership_role: "member" }, { platform_role: "admin" }] as Partial<Me>[]) {
+      document.body.innerHTML = "";
+      show(on(), who, off());
+      await outcome();
+      expect(document.querySelector('[data-role="page-edit-offer"]')).toBeNull();
+    }
+  });
+
+  it("сайт не в репозитории: разрешить правку страниц не просим", async () => {
+    show(on(), {}, { getPageEdit: vi.fn(async () => demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [] })) });
+    await outcome();
+    expect(document.querySelector('[data-role="page-edit-offer"]')).toBeNull();
+  });
+
+  it("прежнее разрешение: просим новое, но и прежнее можно выключить", async () => {
+    show(on(), {}, { getPageEdit: vi.fn(async () => demoPageEdit({ staff: false, edits: [] })) });
+    const box = await outcome();
+    expect(box.textContent).toContain("Сейчас правки идут на сайт только после вашего согласия на каждую.");
+    expect(within(box).getByRole("button", { name: "Выключить правку страниц" })).toBeTruthy();
   });
 
   it("«Что изменилось» в «Обзоре»: клиенту «Нужно от вас» вместо «Что делать»", async () => {

@@ -62,17 +62,30 @@ CODE_STEPS = {
 }
 
 
+# Причины настройки (`site_setup.needs`), которые закрывает администратор WordPress по той же ссылке
+PLUGIN_NEEDS = ("install_plugin", "allow_plugin")
+
+
 class Secret(BaseModel):
     model_config = ConfigDict(extra="forbid")
     token: str = Field(min_length=32, max_length=80)
 
 
 def page_state(db: Session, client_id) -> dict | None:
-    """Для страницы клиента: {wordpress, code, dns}, каждого может не быть (None). None: показывать нечего."""
+    """Для страницы клиента: {wordpress, code, dns}, каждого может не быть (None). review: сотрудник еще не подтвердил,
+    что доступ дал клиент. checking: настройка идет, что понадобится от человека, пока неизвестно. Оба значат «страница
+    обновится сама». None: показывать нечего."""
     data = site_setup.view(db, client_id)
     if data["site"] is None or data["held"]:
         return None
-    out = {"wordpress": _wordpress(db, client_id, data), "code": _code(data), "dns": _dns(db, client_id, data)}
+    out: dict = {"wordpress": _wordpress(db, client_id, data), "code": _code(data), "dns": _dns(db, client_id, data)}
+    running = data["status"] == "active" and data["yandex"]
+    out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])
+    out["checking"] = (running and data["channel"] not in CODE_STEPS  # остальным скажет _code
+                       and all(n["code"] == "counter_unknown" for n in data["needs"])  # разберемся сами
+                       and not all(data["steps"][k] for k in ("code", "webmaster")))
+    # настройка за 30 дней не закончилась и больше не смотрит: «дальше все сделаем мы» неправда
+    out["stopped"] = data["status"] == "expired" and data["yandex"]
     return out if any(out.values()) else None
 
 
@@ -80,8 +93,19 @@ def _wordpress(db, client_id, data) -> dict | None:
     if data["channel"] != "wordpress":
         return None
     row = wpc.get(db, client_id)
-    return {"status": "connected" if row is not None and row.status == "active" else "pending",
-            "upload_url": data["site"].rstrip("/") + "/wp-admin/plugin-install.php?tab=upload"}
+    base = _install(row, data["site"])
+    status = "connected" if row is not None and row.status == "active" else "pending"
+    if status == "connected":  # доступ для статей есть, а плагин со счетчиком еще ждет администратора сайта
+        status = next((n["code"] for n in data["needs"] if n["code"] in PLUGIN_NEEDS), status)
+    return {"status": status, "upload_url": base + "/wp-admin/plugin-install.php?tab=upload",
+            "settings_url": base + wa.PLUGIN_FILE + "?page=echo-ai-connect"}
+
+
+def _install(row, site_url: str) -> str:
+    """Адрес установки WordPress. Подкаталог известен из прежнего доступа к этому же сайту."""
+    if row is not None and row.site_url and wpc.same_site(row.site_url, site_url):
+        return row.site_url.rstrip("/")
+    return site_url.rstrip("/")
 
 
 STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
@@ -199,7 +223,7 @@ def wordpress(body: Secret, db: Session = Depends(get_db), settings: Settings = 
         return _error("already_connected", 409)
     site = wpc.site_of(db, link["client_id"])
     try:
-        url = wpc.wp_url(site.url)
+        url = wpc.wp_url(site.url, urlsplit(_install(row, site.url)).path)
         address, nonce = begin(db, settings, checker, link["client_id"], url, wa.link_ref(link["id"], url), link["id"],
                                plugin_only=True)
     except wpc.InputError as e:
@@ -220,18 +244,19 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
     if refusal is not None:
         return refusal
     cid = link["client_id"]
-    state = page_state(db, cid) or {}
-    if (state.get("code") or {}).get("status") == "ready":
+    state, soon = page_state(db, cid) or {}, False
+    if (state.get("code") or {}).get("status") in ("ready", "check") or (
+            state.get("wordpress") or {}).get("status") in PLUGIN_NEEDS:
         try:
             if site_setup.check_now(db, cid):
                 site_setup.submit(cid, runner, deps)
-        except site_setup.Refused:
-            pass
+        except site_setup.Refused as e:
+            soon = e.code == "rate_limited"
     if (state.get("dns") or {}).get("status") in ("pending", "wait"):
         publish_connection.check_blog(db, cid, link["created_by"], resolver, blog.get(db, cid),
                                       site_setup.site_of(db, cid))
     db.expire_all()
-    return {"site": page_state(db, cid)}
+    return {"site": page_state(db, cid), "soon": soon}  # soon: только что проверяли, нового прохода не будет
 
 
 def callback(request: Request, db: Session, checker: wpc.Checker, resume) -> RedirectResponse:

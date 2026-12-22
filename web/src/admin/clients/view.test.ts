@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { activityText, whenText } from "./view";
+import { activityText, nextActionText, whenText } from "./view";
 
 // 18.12.2026 12:00 по Москве = 09:00 UTC
 const NOW = Date.parse("2026-12-18T09:00:00Z");
@@ -19,5 +19,13 @@ describe("даты по Москве (решение 945)", () => {
     expect(activityText(null, null, NOW)).toBe("Еще не входил");
     expect(activityText(null, "2026-12-10T10:00:00Z", NOW)).toBe("нет данных");
     expect(activityText("2026-12-18T08:00:00Z", "2026-12-10T10:00:00Z", NOW)).toBe("Сегодня, 11:00");
+  });
+});
+
+describe("следующий шаг: настройка сайта", () => {
+  it("называет причину настройки, а не общий код", () => {
+    expect(nextActionText({ code: "site_setup", who: "team", reason: "check_account" }).title).toBe("Подтвердите, что доступ дал клиент");
+    expect(nextActionText({ code: "site_setup", who: "client", reason: null }).title).toBe("Настройка сайта ждет вас");
+    expect(nextActionText({ code: "setup_running", who: "team" }).title).toBe("Настройка сайта идет");
   });
 });

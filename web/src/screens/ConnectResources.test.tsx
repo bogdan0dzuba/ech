@@ -138,6 +138,13 @@ describe("шаг «Метрика»: подходящие счетчики", () 
     api.saveSite.mockRejectedValue(new ApiRequestError("resource_in_other_project", 409));
     await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("уже подключен к другому вашему сайту"));
+    // отказ остается на своем шаге: ни на другом, ни после возвращения его нет
+    await userEvent.click(screen.getByRole("button", { name: "Назад" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "Яндекс Метрика" })).toBeNull());
+    expect(screen.queryByText(/уже подключен к другому вашему сайту/)).toBeNull();
+    await userEvent.click(within(screen.getByRole("list", { name: "Шаги подключения" })).getByRole("button", { name: /^Метрика/ }));
+    await screen.findByRole("heading", { name: "Яндекс Метрика" });
+    expect(screen.queryByText(/уже подключен к другому вашему сайту/)).toBeNull();
   });
 });
 

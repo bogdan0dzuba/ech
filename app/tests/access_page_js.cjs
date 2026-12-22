@@ -363,5 +363,79 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(last(ours).children[1].textContent, /Делать ничего не нужно/);
   assert.ok(button(last(ours), 'Проверить еще раз'));
   assert.match(ours.elements.done.textContent, /проверяем адрес для статей/);
+  // доступ дан, но кто его дал, подтверждает сотрудник: это не «Готово», и после ответа страница обновляется сама
+  const reviewed = {...both, site:{wordpress:null, code:null, dns:null, review:true}};
+  const waits = setup('#secret', {replies: [reviewed, code('ready', given), code('done')]});
+  await settle();
+  assert.match(waits.elements.done.textContent, /подтвердит, что его дали вы: напишите ему/);
+  assert.doesNotMatch(waits.elements.done.textContent, /Готово|больше ничего не нужно/);
+  assert.equal(await waits.tick(), true);
+  assert.equal(last(waits).children[0].textContent, 'Счетчик на сайте');
+  // сайт еще смотрим, карточки нет: страница тоже ждет сама
+  const looks = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:null, checking:true}}, both]});
+  await settle();
+  assert.match(looks.elements.done.textContent, /^Доступ получен, проверяем сайт/);
+  assert.equal(await looks.tick(), true);
+  assert.match(looks.elements.done.textContent, /^Готово\./);
+  assert.equal(await looks.tick(), false);
+  // WordPress: доступ есть, а плагина или его разрешения нет. Шаг виден, заново подключать не просим
+  const plugin = state => ({...both, site:{code:null, dns:null, wordpress:{status:state,
+    upload_url:'https://example.org/wp-admin/plugin-install.php?tab=upload',
+    settings_url:'https://example.org/wp-admin/options-general.php?page=echo-ai-connect'}}});
+  for (const [state, hrefs] of [
+    ['install_plugin', ['/api/public/echo-ai-connect.zip', 'https://example.org/wp-admin/plugin-install.php?tab=upload',
+      'https://example.org/wp-admin/options-general.php?page=echo-ai-connect']],
+    ['allow_plugin', ['https://example.org/wp-admin/options-general.php?page=echo-ai-connect']]]) {
+    const page = setup('#secret', {replies: [plugin(state), {site:plugin(state).site}, plugin('connected')]});
+    await settle();
+    assert.equal(page.elements.done.hidden, true);
+    const steps = last(page).children.find(c => c.tag === 'ol').children;
+    assert.deepEqual(steps.flatMap(li => li.children).filter(c => c.tag === 'a').map(a => a.href), hrefs);
+    assert.equal(button(last(page), 'Подключить сайт'), undefined);
+    await button(last(page), 'Сделано, проверить').onclick();
+    assert.deepEqual(page.calls.at(-1), ['/access-link/site/check', {token:'secret'}]);
+    assert.match(page.elements.notice.textContent, /Проверяем плагин/);
+    assert.equal(await page.tick(), true);
+    assert.equal(last(page).children[1].textContent, 'Подключено');
+    assert.equal(page.elements.done.hidden, false);
+  }
+  // только что проверяли: минуту не обещаем
+  const soon = setup('#secret', {replies: [plugin('install_plugin'), {site:plugin('install_plugin').site, soon:true}]});
+  await settle();
+  await button(last(soon), 'Сделано, проверить').onclick();
+  assert.match(soon.elements.notice.textContent, /только что проверяли.*через полминуты/);
+  // настройка перестала смотреть сайт: «дальше все сделаем мы» неправда
+  const stopped = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:null, stopped:true}}]});
+  await settle();
+  assert.match(stopped.elements.done.textContent, /настройка сайта остановилась\. Напишите/);
+  // проверку остановили: слова о сайте, а не о Telegram-канале
+  const held = setup('#secret', {replies: [code('ready', given), {error:'service_hold'}]});
+  await settle();
+  await button(last(held), 'Код вставлен, проверить').onclick();
+  assert.match(held.elements.notice.textContent, /Работа с сайтом сейчас приостановлена/);
+  assert.doesNotMatch(held.elements.notice.textContent, /канал/i);
+  // Google дал не все права: просим недостающее, «Пропустить» отпускает, подключенное остается подключенным
+  const gap = (names, extra = {}) => ({...step('connected'), gap:names, gap_skipped:false, ...extra});
+  const partial = setup('#secret', {replies: [{...both, google:gap(['ga4'])}, {...both, google:gap(['ga4'], {gap_skipped:true})}]});
+  await settle();
+  assert.match(partial.text(1), /Подключено.*Не дан доступ: Google Analytics\./);
+  assert.equal(partial.elements.done.hidden, true);
+  await partial.press(1, 'Пропустить');
+  assert.deepEqual(partial.calls.at(-1), ['/access-link/skip', {token:'secret', provider:'google'}]);
+  assert.match(partial.text(1), /Без Google Analytics: этот доступ вы пропустили/);
+  assert.match(partial.text(1), /Дать доступ/); // передумать можно
+  assert.equal(partial.elements.done.hidden, false);
+  const more = setup('#secret', {replies: [{...both, google:gap(['gsc'], {reason:'other_account'})}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});
+  await settle();
+  assert.match(more.text(1), /Войдите в тот же аккаунт Google.*Не дан доступ: Search Console/);
+  await more.press(1, 'Дать недостающий доступ');
+  assert.deepEqual(more.calls.at(-1), ['/access-link/start', {token:'secret', provider:'google', create:false, counter:false}]);
+  assert.equal(more.visits.length, 1);
+  // сайта в Google нет: для клиента это не задача, страница его отпускает
+  const nogoogle = setup('#secret', {replies: [{...both, google:step('missing')}]});
+  await settle();
+  assert.match(nogoogle.text(1), /Создавать ничего не нужно/);
+  assert.equal(nogoogle.elements.done.hidden, false);
+  assert.ok(nogoogle.card(1).children.some(c => c.tag === 'button' && c.textContent === 'Войти в другой аккаунт'));
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

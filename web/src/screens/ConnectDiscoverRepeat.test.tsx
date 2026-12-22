@@ -1,5 +1,5 @@
 // Повторное открытие шагов «Метрика» и «Вебмастер»: найденное не пропадает за сбой 429 (Issue #576, найдено в E2E #558).
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -27,8 +27,10 @@ const found: DiscoverResponse = {
 };
 const failedMetrika: DiscoverResponse = { metrika: { status: "error", error: "unavailable", items: [] }, webmaster: found.webmaster };
 
+let reload: () => Promise<unknown>;
 function Ready() {
-  const { state } = useSession();
+  const { state, refresh } = useSession();
+  reload = refresh;
   if (state.status !== "ready") return null;
   return <Connect />;
 }
@@ -61,6 +63,7 @@ async function show(path: string, discover: ReturnType<typeof vi.fn>) {
     </ApiProvider>,
   );
   await screen.findByRole("button", { name: "открыть шаг заново" });
+  return api;
 }
 const limited = () => new ApiRequestError("rate_limited", 429);
 
@@ -77,6 +80,28 @@ describe("повторное открытие шага подключения", 
     expect(screen.queryByText(/Не удалось найти/)).toBeNull();
     expect(screen.queryByText(/Поиск уже запускали/)).toBeNull();
     expect(discover).toHaveBeenCalledTimes(1);
+  });
+
+  it("сайт сменился, пока мастер открыт: прежний список и поздний ответ не показаны, ищем заново", async () => {
+    let late!: (v: DiscoverResponse) => void;
+    const other: DiscoverResponse = { metrika: { status: "ok", items: [{ id: "333", name: "Второй сайт", site: "second.example", suggested: true, fits: true, in_other_project: null, selected: false }] }, webmaster: found.webmaster };
+    const discover = vi.fn().mockResolvedValueOnce(found).mockResolvedValueOnce(other).mockImplementationOnce(() => new Promise((r) => (late = r))).mockResolvedValue(found);
+    const api = await show("/connect?step=metrika", discover);
+    await screen.findByRole("radio", { name: /Сайт ВентПром/ });
+    const move = async (url: string) => {
+      api.me.mockResolvedValue({ ...me, site: { ...site, url } });
+      await act(async () => void (await reload()));
+    };
+    await move("https://second.example");
+    await screen.findByRole("radio", { name: /Второй сайт/ });
+    expect(screen.queryByRole("radio", { name: /Сайт ВентПром/ })).toBeNull();
+    expect(discover).toHaveBeenCalledTimes(2);
+    await move("https://third.example"); // ответ для третьего сайта задержался
+    expect(screen.queryByRole("radio", { name: /Второй сайт/ })).toBeNull();
+    await move("https://fourth.example");
+    await screen.findByRole("radio", { name: /Сайт ВентПром/ });
+    await act(async () => late(other));
+    expect(screen.queryByRole("radio", { name: /Второй сайт/ })).toBeNull();
   });
 
   it("прошло больше 15 секунд и сервер ответил 429: прежний список с пояснением, а не «Не удалось найти»", async () => {

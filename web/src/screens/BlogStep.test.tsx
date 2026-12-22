@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -237,6 +237,33 @@ describe("шаг «Блог»: экран «Подключение блога»"
     await userEvent.click(await screen.findByRole("button", { name: "Подключить блог на поддомене" }));
     await waitFor(() => expect(api.saveBlogPlace).toHaveBeenCalledWith("subdomain", null));
     expect(api.saveBlogPlace).not.toHaveBeenCalledWith("none", null);
+  });
+
+  it("сайт заведен по адресу и еще не проверен: кабинет сам узнает Тильду, вручную выбирать не нужно (отчет TERO)", async () => {
+    let done = (_: SiteProbe) => {};
+    const probeSite = vi.fn(() => new Promise<SiteProbe>((resolve) => { done = resolve; }));
+    const api = await show(meWith("unknown", null), "/connect?step=access", {
+      probeSite,
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "action_required", tilda_ready: false })),
+    });
+    await screen.findByText(/Смотрим, на чем сделан сайт/);
+    done({ ...astroProbe, engine: "tilda", generator: undefined });
+    await screen.findByRole("button", { name: "Подключить блог на поддомене" });
+    expect(screen.queryByText(/Смотрим, на чем сделан сайт/)).toBeNull();
+    expect(document.querySelector("[data-blog-connect] > [data-engine-chooser]")).toBeNull();
+    expect(api.saveSite).not.toHaveBeenCalled();
+    expect(probeSite).toHaveBeenCalledTimes(1); // проба одна
+  });
+
+  it("режим поддержки: сайт клиента сами не проверяем", async () => {
+    const probeSite = vi.fn();
+    await show({ ...meWith("unknown", null), support: { expires_at: "2027-01-01T00:00:00Z" } } as Me, "/connect?step=access", {
+      probeSite,
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "action_required", tilda_ready: false })),
+    });
+    await act(() => new Promise((done) => setTimeout(done, 20)));
+    expect(document.querySelector("[data-blog-connect]")).toBeTruthy();
+    expect(probeSite).not.toHaveBeenCalled();
   });
 
   it("как echo-ai.tech 18.12: движок «не знаю», блог найден: причина, выбор движка, после «Сайт из репозитория GitHub» главное действие GitHub", async () => {

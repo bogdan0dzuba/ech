@@ -1,0 +1,36 @@
+import type { Api, Site, SiteProbe } from "./api/types";
+import { engineFromProbe, probeIsFor } from "./wizard";
+
+/** Проба без движка старше этого устарела: страницу могли опубликовать после нее. */
+const RETRY_MS = 10 * 60_000;
+
+/** Идущие пробы: ушли с экрана и вернулись, ждем тот же ответ, вторую сервер отклонил бы по частоте. */
+const running = new WeakMap<Api, Map<string, Promise<SiteProbe>>>();
+
+function probeOnce(api: Api, url: string): Promise<SiteProbe> {
+  const mine = running.get(api) ?? new Map<string, Promise<SiteProbe>>();
+  running.set(api, mine);
+  const now = mine.get(url) ?? api.probeSite(url).finally(() => mine.delete(url));
+  mine.set(url, now);
+  return now;
+}
+
+/**
+ * Проба сайта для экрана блога, где нужен движок. На шаге «Сайт» своя кнопка: фоновая проба заняла бы ее предел частоты. Сайт, заведенный в «Моих сайтах», еще не смотрели, и кабинет спрашивал движок
+ * у человека (отчет о проверке TERO, Issue #1206). Движка нет ни у сайта, ни в последней пробе: смотрим сайт сами. Движок,
+ * выбранный человеком, пробу не запускает. show получает последнюю пробу сразу, а новую, когда она готова.
+ */
+export async function loadProbe(api: Api, site: Site | null, canRun: boolean, show: (p: SiteProbe) => void, looking?: (on: boolean) => void): Promise<void> {
+  const last = await api.getProbe().catch(() => undefined);
+  if (last) show(last);
+  if (last === undefined || !canRun || !site || (site.engine && site.engine !== "unknown")) return;
+  if (probeIsFor(last, site.url) && (engineFromProbe(last) || (last.checked_at && Date.now() - Date.parse(last.checked_at) < RETRY_MS))) return;
+  looking?.(true);
+  try {
+    show(await probeOnce(api, site.url));
+  } catch {
+    // частота или сбой: остается вопрос «На чем сделан сайт?»
+  } finally {
+    looking?.(false);
+  }
+}

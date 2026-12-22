@@ -88,7 +88,8 @@ FULL_PREFIXES = (".github/", "ops/", "scripts/", "app/migrations/", "docs/securi
                  "web/src/admin/", "web/src/api/", "web/src/auth/", "web/src/guides/")
 FULL_BASENAMES = frozenset({"conftest.py", "package.json", "package-lock.json", "requirements.txt"})
 # чувствительные файлы web/src (REVIEW-TIERS §1 п. 2); совпадение по имени до первой точки, тесты тех же файлов тоже
-ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors"})
+ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors",
+                            "loadprobe"})  # проба сайта клиента: внешний запрос с сервера
 SCREEN_SENSITIVE = frozenset({
     "accessinvite",  # создание и отзыв ссылки на подключение одного сайта (решение 1241)
     "layout", "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",

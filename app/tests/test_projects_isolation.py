@@ -325,6 +325,7 @@ ISOLATION = {
     "page_watch": ROUTE + " (site/page-watch); запись: " + WORKER,
     "page_watch_page": ROUTE + " (site/page-watch); запись: " + WORKER,
     "page_watch_day": ROUTE + " (site/page-watch); запись: " + WORKER,
+    "page_trial": ROUTE + " (site/page-watch/trial); итог: " + WORKER,
     "page_task": ROUTE + " (site/page-watch/tasks)",
     "page_edit_setting": ROUTE + " (site/page-edit)", "page_edit": ROUTE + " (site/page-edit)",
     "index_gate": ADMIN + "; расчет: " + WORKER,

@@ -1,4 +1,5 @@
-"""Проверка страниц сайта в поиске (решение 1344): GET /api/site/page-watch, PUT .../settings, POST .../tasks.
+"""Проверка страниц сайта в поиске (решение 1344): GET /api/site/page-watch, PUT .../settings, POST .../tasks,
+PUT .../trial (проверка ссылок с контрольной группой, page_trials).
 
 Читают участники проекта. Режим «поддержка» не видит (решение 110: здесь числа Google; пути нет в support.ALLOWED_GET).
 Включает проверку и запрет новых статей только владелец проекта: это согласие хранить числа Google по страницам.
@@ -22,6 +23,11 @@ class SettingsIn(BaseModel):
     hold_new: StrictBool
 
 
+class TrialIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    on: StrictBool
+
+
 class TaskIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: str = Field(min_length=1, max_length=page_watch.MAX_URL)
@@ -39,6 +45,16 @@ def put_settings(body: SettingsIn, cur: Current = Depends(owner), db: Session = 
     try:
         page_watch.configure(db, cur.client.id, body.enabled, body.hold_new, cur.user.id)
     except page_watch.WatchError as e:
+        return JSONResponse({"error": e.code}, status_code=e.status)
+    return page_watch.view(db, cur.client.id)
+
+
+@router.put("/trial")
+def put_trial(body: TrialIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    try:
+        page_watch.set_trial(db, cur.client.id, body.on, cur.user.id)
+    except page_watch.WatchError as e:
+        db.rollback()
         return JSONResponse({"error": e.code}, status_code=e.status)
     return page_watch.view(db, cur.client.id)
 

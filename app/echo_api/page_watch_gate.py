@@ -9,14 +9,15 @@ from datetime import datetime, timedelta
 from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import Session
 
-from echo_api.models import PageWatch, PageWatchDay, PageWatchPage
+from echo_api.models import PageTrial, PageWatch, PageWatchDay, PageWatchPage
 
 HOLD_REASON = "index_share_hold"  # publication.last_reason: PR статьи ждет доли страниц, а не человека
 GATE_FRESH = timedelta(days=3)  # проход суточный; три дня без итога значат, что доля неизвестна
 
 
 def forget(db: Session, client_id, **values) -> None:
-    """Стереть собранное проверкой страниц (без commit): адреса, историю, числа и итог запрета. Зовут при отключении
+    """Стереть собранное проверкой страниц (без commit): адреса, историю, числа, проверки приемов
+    (page_trials) и итог запрета. Зовут при отключении
     Google, выключении проверки, смене адреса сайта и сайта Search Console: доля прежнего сайта не открывает выпуск
     новому. Согласие (enabled) и запрет (hold_new) меняет только вызывающий через values.
     Строка клиента блокируется первой, как у сборщиков (page_watch._write, record_yandex): иначе они держат ее и ждут
@@ -24,6 +25,7 @@ def forget(db: Session, client_id, **values) -> None:
     db.execute(select(PageWatch.client_id).where(PageWatch.client_id == client_id).with_for_update())
     db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == client_id))
     db.execute(delete(PageWatchDay).where(PageWatchDay.client_id == client_id))
+    db.execute(delete(PageTrial).where(PageTrial.client_id == client_id))
     db.execute(update(PageWatch).where(PageWatch.client_id == client_id).values(
         subject=None, run_at=None, run_status=None, run_error=None, total=None, checked=None, indexed=None,
         gate_state=None, gate_reason=None, gate_at=None, numbers_from=None, numbers_to=None, numbers_at=None, **values))

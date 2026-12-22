@@ -327,6 +327,7 @@ MERGE_RULES = {
     "page_watch": BLOCK,
     "page_watch_page": BLOCK,
     "page_watch_day": BLOCK,
+    "page_trial": BLOCK,
     "page_task": BLOCK,
     # правка страниц (Issue #1359): согласие и правки того сайта, чей репозиторий подключен
     "page_edit_setting": BLOCK,

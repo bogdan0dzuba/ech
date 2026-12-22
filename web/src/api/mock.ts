@@ -2952,14 +2952,20 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async savePageWatch(input) {
       need();
       await delay(120);
-      state.pageWatch = { ...input, decided: state.pageWatch?.decided ?? [] };
+      state.pageWatch = { ...input, decided: state.pageWatch?.decided ?? [], trial: input.enabled && state.pageWatch?.trial };
       return demoPageWatch(state.google?.status === "connected", state.pageWatch);
     },
     async decidePage(input) {
       need();
       await delay(120);
       const rest = (state.pageWatch?.decided ?? []).filter((d) => d.url !== input.url || d.kind !== input.kind);
-      state.pageWatch = { enabled: true, hold_new: state.pageWatch?.hold_new ?? true, decided: input.status ? [...rest, { url: input.url, kind: input.kind, status: input.status }] : rest };
+      state.pageWatch = { enabled: true, hold_new: state.pageWatch?.hold_new ?? true, trial: state.pageWatch?.trial, decided: input.status ? [...rest, { url: input.url, kind: input.kind, status: input.status }] : rest };
+      return demoPageWatch(state.google?.status === "connected", state.pageWatch);
+    },
+    async setPageTrial(on) {
+      need();
+      await delay(120);
+      state.pageWatch = { enabled: true, hold_new: state.pageWatch?.hold_new ?? true, decided: state.pageWatch?.decided ?? [], trial: on };
       return demoPageWatch(state.google?.status === "connected", state.pageWatch);
     },
     ...demoPageEditApi(() => repoAccess.status === "active"),

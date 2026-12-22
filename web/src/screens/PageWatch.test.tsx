@@ -125,7 +125,7 @@ describe("Страницы в поиске", () => {
     const w = normalizePageWatch({ enabled: true, gate: {}, groups: [{ kind: "merge", count: 2, rows: [row, { url: "javascript:1" }] }, { kind: "drop", rows: [row] }] });
     expect(w.gate.blocked).toBe(true);
     expect(w.groups).toHaveLength(1);
-    expect(w.groups[0].rows).toEqual([{ url: "https://a.ru/x", title: null, reason: "both", impressions: null, clicks: null, position: null, visits: null, target_url: null }]);
+    expect(w.groups[0].rows).toEqual([{ url: "https://a.ru/x", title: null, reason: "both", impressions: null, clicks: null, position: null, visits: null, target_url: null, trial: null }]);
     expect(() => normalizePageWatch({ enabled: true })).toThrow();
   });
 });

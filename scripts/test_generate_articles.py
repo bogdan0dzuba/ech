@@ -599,6 +599,73 @@ class Thread(Base):
     def tree(self):
         return sorted(p.relative_to(self.repo).as_posix() for p in (self.repo / "content").rglob("*"))
 
+    # --- правила из справочника обновлений поиска ---
+    def updates(self, *recs):
+        base = Path(tempfile.mkdtemp(dir=self.tmp_updates()))
+        for i, rec in enumerate(recs):
+            full = {"id": f"google-{i}", "platform": "google", "event_date": "2026-12-01", "end_date": None,
+                    "importance": "major", "editorial_status": "published", "published_at": "2026-12-02",
+                    "checked_at": "2026-12-02", "article_advice": f"Правило {i}.", **rec}
+            path = base / full["platform"] / f"{i}.json"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(full, ensure_ascii=False), encoding="utf-8")
+        return base
+
+    def tmp_updates(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        return d.name
+
+    def test_search_rules_pick_fresh_published_google_and_yandex(self):
+        base = self.updates(
+            {"article_advice": "Обычное новое.", "importance": "minor", "event_date": "2026-12-03"},
+            {"article_advice": "Существенное старое.", "event_date": "2026-03-01", "platform": "yandex"},
+            {"article_advice": "Существенное новое.", "event_date": "2026-11-01", "end_date": "2026-11-20"},
+            {"article_advice": None}, {"article_advice": "Черновик.", "editorial_status": "draft"},
+            {"article_advice": "Будущее.", "published_at": "2026-12-16"}, {"article_advice": "Чат.", "platform": "chatgpt"},
+            {"article_advice": "Старше года.", "event_date": "2025-12-14"},
+            {"article_advice": "Ровно год.", "event_date": "2025-12-15", "importance": "minor"})
+        (base / "google" / "broken.json").write_text("{", encoding="utf-8")
+        (base / "google" / "list.json").write_text("[]", encoding="utf-8")
+        found = ga.search_rules(TODAY, base)
+        self.assertEqual(found.lines(), ["- Google, 20.11.2026: Существенное новое.", "- Яндекс, 01.03.2026: Существенное старое.",
+                                         "- Google, 03.12.2026: Обычное новое.", "- Google, 15.12.2025: Ровно год."])
+        self.assertIsNone(found.stale(TODAY))
+
+    def test_search_rules_are_limited_and_cleaned(self):
+        base = self.updates(*[{"article_advice": "а" * 300 + "\nб"} for _ in range(ga.UPDATES_MAX + 2)])
+        lines = ga.search_rules(TODAY, base).lines()
+        self.assertEqual(len(lines), ga.UPDATES_MAX)
+        self.assertTrue(all("\n" not in x and len(x) < 300 for x in lines))
+
+    def test_writer_gets_search_rules_and_prepare_accepts_newer_directory(self):
+        base = self.updates({"article_advice": "Отвечать сразу."})
+        system = self.prepare(updates=base)["topics"][0]["messages"][0]["content"]
+        self.assertIn("- Google, 01.12.2026: Отвечать сразу.", system)
+        self.assertIn("в тексте не упоминай", system)
+        self.assertNotIn("Что изменилось в поиске", ga.writer_messages("б", ga.load_plan(self.cdir)[0][0], 40, 60, 160)[0]["content"])
+
+    def test_real_directory_reaches_the_writer_for_both_engines(self):
+        """Настоящий справочник рядом со скриптом: правила обеих поисковых систем доходят до автора без настроек."""
+        text = "\n".join(ga.search_rules(dt.date(2026, 12, 22)).lines())
+        self.assertIn("- Google, ", text)
+        self.assertIn("- Яндекс, ", text)
+
+    def test_stale_or_missing_directory_is_a_note(self):
+        fresh, old = {"checked_at": "2026-11-24"}, {"checked_at": "2026-11-23"}
+        self.assertEqual(self.prepare(updates=self.updates(fresh, old))["notes"], [])
+        task = self.prepare(updates=self.updates(old))
+        self.assertEqual(len([n for n in task["notes"] if "не проверяли с 23.11.2026" in n]), 1)
+        task = self.prepare(updates=self.updates())
+        self.assertEqual(len([n for n in task["notes"] if "справочник обновлений поиска не найден" in n]), 1)
+        ga.load_task(self.task_path)  # заметка проходит проверку формата заметок при приеме
+
+    def test_cli_updates(self):
+        base = self.updates({"article_advice": "Отвечать сразу."})
+        with mock.patch.object(ga, "today_moscow", return_value=TODAY), mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            self.assertEqual(ga.main(["updates", "--updates", str(base)]), 0)
+        self.assertEqual(out.getvalue(), "- Google, 01.12.2026: Отвечать сразу.\n")
+
     # --- prepare ---
     def test_prepare_calls_no_model_no_network_no_key(self):
         with mock.patch.dict("os.environ", {"AI_KEY": ""}), \

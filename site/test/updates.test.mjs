@@ -154,12 +154,21 @@ test('проверка формата: ошибки записи роняют с
     [(r) => ({ ...r, extra: 1 }), /неизвестное поле «extra»/],
     [(r) => { const x = { ...r }; delete x.summary; return x; }, /нет поля «summary»/],
     [(r) => { const x = { ...r }; delete x.published_at; return x; }, /published_at: дата ГГГГ-ММ-ДД обязательна/],
+    [(r) => { const x = { ...r }; delete x.article_advice; return x; }, /нет поля «article_advice»/],
+    [(r) => { const x = { ...r, event_date: '2026-01-01' }; delete x.article_advice; return x; }, /нет поля «article_advice»/],
+    [(r) => ({ ...r, article_advice: 'Коротко.' }), /article_advice: длина 8, нужно 20-250/],
+    [(r) => ({ ...r, article_advice: 7 }), /article_advice: нужна строка или null/],
+    [(r) => ({ ...r, summary: null }), /summary: нужна строка/],
     [(r) => ({ ...r, scope: 'US only' }), /scope: код из taxonomy\.json или текст по-русски/],
   ];
   const ctxDir = copyFixtures();
   const data = loadUpdates(ctxDir, { today: TODAY });
   const base = rec(ctxDir, 'google', 'google-2026-11-core');
   assert.deepEqual(recordErrors(base, { ...data, today: TODAY }), []);
+  assert.deepEqual(recordErrors({ ...base, article_advice: 'Отвечать на запрос в первом абзаце.' }, { ...data, today: TODAY }), []);
+  const old = { ...base, event_date: '2025-12-31' };
+  delete old.article_advice;
+  assert.deepEqual(recordErrors(old, { ...data, today: TODAY }), [], 'до 2026 года поле необязательно');
   for (const [mut, re] of cases) {
     const errs = recordErrors(mut(base), { ...data, today: TODAY }).join('; ');
     assert.match(errs, re, `ожидалась ошибка ${re}, получено: ${errs}`);

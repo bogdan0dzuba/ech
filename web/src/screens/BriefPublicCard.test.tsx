@@ -310,6 +310,13 @@ describe("бриф наверху настроек: свернутая карт�
     expect(approveBriefPublic).not.toHaveBeenCalled();
   });
 
+  it("подтвержденная версия и несохраненные правки: кнопка не называет бриф подтвержденным", async () => {
+    show({ ...base, approved: true, approved_at: "2026-12-14T09:00:00Z" }, true);
+    fireEvent.click(await screen.findByRole("button", { name: "Посмотреть бриф" }));
+    expect(consentButton().disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Бриф подтвержден" })).toBeNull();
+  });
+
   it("участник проекта не видит блока согласия", async () => {
     owner.membership_role = "member";
     try {
@@ -335,6 +342,8 @@ describe("бриф наверху настроек: свернутая карт�
     show({ ...base, deletion_pending: true });
     expect(await screen.findByText(/из-за заявки на удаление данных/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /бриф/ })).toBeNull();
+    // блок согласия не просто спрятан под свернутой карточкой: его нет
+    expect(screen.queryByText(/закрытый репозиторий GitHub/)).toBeNull();
   });
 
   it("заявка на удаление: владелец не может подтвердить и на карточке без раскрытия", async () => {

@@ -39,6 +39,25 @@ describe("способ и адрес блога", () => {
     expect(bestMethod(site({ engine: "wordpress", blog_place: "none" }), null)).toBe("subdomain");
   });
 
+  it("адрес платформы: поддомен не предлагаем ни при каком ответе; Тильда со своим доменом, как раньше (№1206)", () => {
+    const tilda = (url: string, blog_place: Site["blog_place"] = null) => site({ url, engine: "tilda", blog_place });
+    for (const place of [null, "none", "subdomain"] as const) {
+      const s = tilda("https://client.tilda.ws", place);
+      expect(bestMethod(s, null)).toBeNull();
+      expect(bestMethod(s, null, true)).toBe("tilda");
+      expect(bestMethod(site({ url: "https://client.github.io", engine: "static", blog_place: place }), null)).toBe("github_app");
+      expect(bestMethod(tilda("https://client.example", place), null)).toBe("subdomain");
+    }
+    expect(primaryAction(null, "tilda", "tilda.ws")).toBe("later");
+    expect(primaryAction(null, "unknown", "tilda.ws")).toBe("engine");
+    expect(leadText(null, false, "tilda", "tilda.ws")).toMatch(/адресе tilda\.ws.*Отложите подключение/);
+    const st = statusView(pc({ fix: "dns_pending" }), 0, "tilda", "tilda.ws");
+    expect(st).toMatchObject({ title: "Автопубликация не подключена", text: "" });
+    expect(statusView(pc({ state: "manual", fix: null }), 0, "tilda", "tilda.ws").text).toBe("");
+    // подключенное не прячем
+    expect(statusView(pc({ state: "connected", kind: "tilda", fix: null }), 0, "tilda", "tilda.ws").tone).toBe("ok");
+  });
+
   it("одно главное действие по движку (пункт 3): GitHub, WordPress, Тильда, поддомен; неизвестный = выбрать движок", () => {
     expect(primaryAction(bestMethod(site({ engine: "static" }), null), "static")).toBe("auto");
     expect(primaryAction(bestMethod(site({ engine: "tilda", blog_place: "path", blog_url: "https://lida.example/blog/" }), null), "tilda")).toBe("auto");

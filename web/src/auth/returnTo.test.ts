@@ -27,6 +27,24 @@ describe("возврат после повторного входа (решен�
     un();
   });
 
+  it("мастер подключения: возвращает шаг и режим того же проекта, остальную строку запроса не хранит (№1206)", () => {
+    const place = (search: string, project: string | null = "p1") => ({ search, project });
+    const go = (search: string, project: string | null = "p1", now: string | null = "p1") => {
+      rememberReturn("/connect", sessionStorage, NOW, place(search, project));
+      expect(sessionStorage.getItem("echo.returnTo")).not.toMatch(/secret|evil/);
+      return takeReturn(sessionStorage, NOW + 1000, now);
+    };
+    expect(go("?step=metrika&guided=1")).toBe("/connect?step=metrika&guided=1");
+    expect(go("?step=company&code=secret&next=https://evil.example")).toBe("/connect?step=company");
+    expect(go("?step=evil&guided=1")).toBe("/connect");
+    expect(go("?step=metrika&guided=1", "p1", "p2")).toBe("/connect"); // вошли в другой проект
+    expect(go("?step=metrika", null, "p2")).toBe("/connect?step=metrika"); // ссылку открыли без входа
+    rememberReturn("/brief", sessionStorage, NOW, place("?step=metrika"));
+    expect(takeReturn(sessionStorage, NOW, "p1")).toBe("/brief");
+    sessionStorage.setItem("echo.returnTo", JSON.stringify({ path: "/connect", at: NOW, drafts: {}, step: "metrika&x=evil" }));
+    expect(takeReturn(sessionStorage, NOW, "p1")).toBe("/connect");
+  });
+
   it("через 30 минут и из будущего не возвращает", () => {
     rememberReturn("/admin/team", sessionStorage, NOW);
     expect(takeReturn(sessionStorage, NOW + 31 * 60_000)).toBeNull();

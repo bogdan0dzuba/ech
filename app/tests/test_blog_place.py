@@ -111,6 +111,59 @@ def test_subdomain_and_none_drop_section_address(web, db, place):
     assert (s.blog_place, s.blog_url) == (place, None)
 
 
+def test_null_removes_answer_but_not_under_working_blog(web, db):
+    """Ответ можно убрать (№1206): снова «не отвечали». Работающий блог на поддомене ответ держит."""
+    cid = owner_with_site(web, db)
+    assert web.put(URL, json={"place": "none"}, headers=H).status_code == 200
+    r = web.put(URL, json={"place": None}, headers=H)
+    assert r.status_code == 200 and r.json()["blog_place"] is None
+    db.add(ClientBlog(client_id=cid, host="blog.lida-ai.ru", verify_token="t" * 32, enabled=True, verified_at=now()))
+    db.execute(update(Site).where(Site.client_id == cid).values(blog_place="subdomain"))
+    db.commit()
+    r = web.put(URL, json={"place": None}, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "blog_active")
+    assert site_of(db, cid).blog_place == "subdomain"
+
+
+def test_null_stops_unverified_blog_and_allows_kept_repo(web, db, monkeypatch):
+    """Начатый блог без ответа не остается ждать записи домена: иначе он подтвердился бы сам, и статьи пошли бы в него."""
+    cid = owner_with_site(web, db)
+    body = {"host": "blog.lida-ai.ru", "place": "subdomain"}
+    assert web.put("/api/blog", json=body, headers=H).status_code == 200
+    monkeypatch.setattr("echo_api.repo_access.state", lambda *_: "active")
+    assert web.put(URL, json={"place": None}, headers=H).status_code == 200
+    db.expire_all()
+    assert db.scalar(select(ClientBlog.enabled).where(ClientBlog.client_id == cid)) is False
+    assert site_of(db, cid).blog_place is None
+
+
+def test_connect_blog_saves_answer_together(web, db):
+    """Кнопка «Подключить блог»: ответ «на поддомене» и блог одной записью; при отказе прежний ответ остается."""
+    cid = owner_with_site(web, db)
+    web.put(URL, json={"place": "path", "url": "/blog"}, headers=H)
+    body = {"host": "blog.chuzhoy.ru", "place": "subdomain"}
+    assert web.put("/api/blog", json=body, headers=H).status_code == 422
+    assert site_of(db, cid).blog_place == "path"
+    assert web.put("/api/blog", json={"host": "blog.lida-ai.ru"}, headers=H).status_code == 409  # без ответа, как раньше
+    assert web.put("/api/blog", json={**body, "host": "blog.lida-ai.ru"}, headers=H).status_code == 200
+    s = site_of(db, cid)
+    assert (s.blog_place, s.blog_url) == ("subdomain", None)
+
+
+def test_connect_blog_keeps_none_and_respects_repo(web, db, monkeypatch):
+    cid = owner_with_site(web, db)
+    web.put(URL, json={"place": "none"}, headers=H)
+    body = {"host": "blog.lida-ai.ru", "place": "subdomain"}
+    assert web.put("/api/blog", json=body, headers=H).status_code == 200
+    assert site_of(db, cid).blog_place == "none"
+    db.execute(update(Site).where(Site.client_id == cid).values(blog_place=None))
+    db.commit()
+    monkeypatch.setattr("echo_api.repo_access.state", lambda *_: "active")
+    r = web.put("/api/blog", json=body, headers=H)
+    assert (r.status_code, r.json()["error"]) == (409, "repo_active")
+    assert site_of(db, cid).blog_place is None
+
+
 def test_needs_site_first(web, db):
     sign_in(web)
     r = web.put(URL, json={"place": "none"}, headers=H)

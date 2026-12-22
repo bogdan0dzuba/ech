@@ -3833,6 +3833,10 @@ export interface SiteSetupNeed {
   connected: boolean;
   /** Доступ к Яндексу дал клиент по ссылке: шаг за ним, а не за сотрудником. */
   link: boolean;
+  /** Строки Вебмастера на главной точно нет (страница прочитана вся). */
+  tag?: boolean;
+  /** На главной есть строка yandex-verification без кода: ее заменить, а не ставить вторую. */
+  empty_tag?: boolean;
 }
 export interface SiteSetupAction {
   code: string;

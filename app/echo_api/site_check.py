@@ -103,6 +103,7 @@ def _view_of(result: dict, url: str) -> dict:
         "counters": counters_view,
         "ga4": _ga4_view(result.get("ga4")),
         "verification": _verification_view(result.get("verification")),
+        **({"yandex_tag_empty": True} if result.get("yandex_tag_empty") is True else {}),
         "domain": domain_info.clean_view(result.get("domain")),
         "blog": _blog_view(result.get("blog")),
     }

@@ -101,8 +101,8 @@ DATA_DAYS = 7  # за сколько дней смотрим визиты
 RENEWED = "access_renewed"  # в after операции: после нее доступ к Яндексу дали заново, прежний отказ не помеха
 REFUSALS = 2  # отказов записи в плагин за сутки: дальше просим человека, а не повторяем
 # причины install_code, которые говорят о самом счетчике: его работающего кода на сайте сейчас не видно
-COUNTER_REASONS = ("other_site", "site_unknown", "inactive", "unread", "truncated", "not_determined", "hidden",
-                   "in_template")
+COUNTER_REASONS = ("other_site", "site_unknown", "inactive", "unread", "truncated", "not_determined", "hidden")
+PLUGIN_STOPS = ("install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values")  # плагин значения не принял
 DOMAINS_MAX = 1000  # адресов в отчете общего счетчика; больше бывает только от подделанных визитов
 HIDDEN_AFTER = 3  # проходов подряд код поставлен, а на главной его нет: просим проверить кэш
 JOURNAL_LIMIT = 30
@@ -682,7 +682,8 @@ class Pass:
         elif "webmaster_add" not in self.actions:
             self.need("add_webmaster")  # подтверждение прав тоже запись в аккаунт: без согласия его делает человек
         elif result["state"] == "VERIFICATION_FAILED" and self._found("verification").get("yandex") is True:
-            self.need("webmaster_other_code")  # метатег на главной есть, но Яндекс его не принял
+            # метатег на главной есть, но Яндекс его не принял
+            self.need("webmaster_other_code", **self._empty_tag())
 
     def _webmaster_error(self, e: ApiError) -> None:
         if e.code == "token_rejected":
@@ -782,6 +783,19 @@ class Pass:
         выключен). Установкой это не считаем и второй счетчик сами не ставим."""
         return str(self.counter) in (self._found("counters").get("inactive") or ())
 
+    def _ask_tag(self, missing: dict) -> None:
+        """Сами метатег не поставили, а на странице его точно нет (None: прочитана не вся): просим поставить руками,
+        даже если про счетчик еще сомневаемся (он может стоять в тег-менеджере)."""
+        if "yandex_verification" in missing and self._found("verification").get("yandex") is False:
+            for need in self.needs:
+                if need["code"] == "install_code":
+                    need.update({"tag": True, **self._empty_tag()})
+
+    def _empty_tag(self) -> dict:
+        """На главной есть yandex-verification без кода: вместо второго тега просим заполнить или убрать этот."""
+        empty = isinstance(self.view, dict) and self.view.get("yandex_tag_empty")
+        return {"empty_tag": True} if empty else {}
+
     def _maybe_preview(self) -> bool:
         """Визиты мог дать предпросмотр нашего запроса (Vercel, Netlify, ветка на компьютере владельца): счетчик в нем
         работает, а на сайте его еще нет. Пока счетчика не видно на главной, такие визиты установку не доказывают.
@@ -844,13 +858,19 @@ class Pass:
             channel = channel_of(db, self.client_id, site_of(db, self.client_id), self.view)
         if channel == "wordpress" and "install_wordpress" in self.actions and (missing or open_wp):
             self.install_wordpress(missing)
+            if any(n["code"] in PLUGIN_STOPS for n in self.needs):
+                self._ask_tag(missing)
         elif channel == "repo" and "install_repo" in self.actions and (missing or open_repo):
             self.install_repo(missing)
+            open_repo = False
         elif missing:
             self.need("install_code")
-            # счетчик может стоять в тег-менеджере, а метатега на странице нет (None: страница прочитана не вся)
-            if "yandex_verification" in missing and self._found("verification").get("yandex") is False:
-                next(n for n in self.needs if n["code"] == "install_code")["tag"] = True
+            self._ask_tag(missing)
+        # код теперь ставится другим путем (сайт перенесли на Тильду или WordPress): прежний запрос в репозиторий
+        # никто не ждет, а его позднее принятие дало бы второй счетчик
+        if open_repo and channel != "repo":
+            self.install_repo({}, leave=True)
+            self.needs.sort(key=lambda n: n["code"] != "close_repo_pr")  # сначала закрыть запрос, потом ставить код
 
     def _created_by_us(self) -> bool:
         op = self.last_op("counter_create")
@@ -860,16 +880,30 @@ class Pass:
         """Блог на нашем поддомене: номер счетчика в настройках блога, на страницы попадает с доставкой."""
         if self.counter is None or not self.ours or "install_blog" not in self.actions:
             return
+        broken = self.last_op("install_blog")
+        if broken is not None and broken.status in OPEN:  # проход оборвался на записи: что вышло, видно по самому блогу
+            with self.factory() as db:
+                row = blog.get(db, self.client_id)
+                done = row is not None and str(row.metrika_id) == broken.after.get("metrika_id")
+            self.finish_op(broken.id, "done" if done else "failed", error=None if done else "not_applied")
         with self.factory() as db:
             row = blog.get(db, self.client_id)
-            if row is None or not row.enabled or row.verified_at is None or row.metrika_id is not None:
+            if row is None or not row.enabled or row.verified_at is None or row.metrika_id == self.counter:
+                return
+            old = row.metrika_id
+            # другой номер меняем, только если поставили его сами: номер, который вписал человек, остается
+            ours = db.scalar(select(SiteSetupOp).where(
+                SiteSetupOp.site_id == self.site_id, SiteSetupOp.host == self.host,
+                SiteSetupOp.action == "install_blog", SiteSetupOp.status == "done")
+                .order_by(SiteSetupOp.created_at.desc()).limit(1))
+            if old is not None and (ours is None or ours.after.get("metrika_id") != str(old)):
                 return
         self.guard("install_blog")
-        op_id = self.open_op("install_blog", {"metrika_id": ""}, {"metrika_id": str(self.counter)})
+        op_id = self.open_op("install_blog", {"metrika_id": str(old or "")}, {"metrika_id": str(self.counter)})
         if op_id is None:
             return
         with self.factory() as db:
-            done = _set_blog(db, self.client_id, None, self.counter)
+            done = _set_blog(db, self.client_id, old, self.counter)
         self.finish_op(op_id, "done" if done else "failed", error=None if done else "changed_since")
 
     def _hidden(self, missing: dict) -> None:
@@ -950,14 +984,15 @@ class Pass:
                 SiteSetupOp.status == "failed", SiteSetupOp.created_at >= self.consent_at,
                 SiteSetupOp.created_at > func.now() - text("interval '1 day'")))
 
-    def install_repo(self, missing: dict) -> None:
+    def install_repo(self, missing: dict, leave: bool = False) -> None:
+        """leave: репозиторий больше не путь на сайт, свой непринятый запрос закрываем. Нового не открываем."""
         try:
             repo, name = _open_repo(self.factory, self.deps, self.client_id)
         except site_template.TemplateError as e:
             self.unsettled = e.code in ("unavailable", "rate_limited")  # судьбу запроса узнаем в следующий проход
             return self.need("reconnect_repo") if e.code == "no_access" and missing else None
         try:
-            self._install_repo(repo, name, missing)
+            self._install_repo(repo, name, missing, leave)
         except site_template.TemplateError as e:
             op = self.last_op("install_repo")
             self.unsettled = op is not None and op.status in OPEN and e.code in ("unavailable", "rate_limited")
@@ -966,10 +1001,12 @@ class Pass:
                 self.need("close_repo_pr", number=int(op.resource), url=_pull_url(name, int(op.resource)))
             elif missing and e.code not in ("unavailable", "rate_limited"):
                 self.need("install_code", reason=e.code)
+                if e.code not in ("in_template", "template_has_block"):  # там метатег уже может лежать
+                    self._ask_tag(missing)
         finally:
             repo.close()
 
-    def _install_repo(self, repo, name: str, missing: dict) -> None:
+    def _install_repo(self, repo, name: str, missing: dict, leave: bool = False) -> None:
         op, old = self.last_op("install_repo"), ""
         if op is not None and op.after.get("repo") != name:  # репозиторий в кабинете сменили: прежняя запись не о нем
             if op.status in OPEN:
@@ -985,12 +1022,16 @@ class Pass:
         if op is not None and op.status == "done":
             pull = repo.pull(op.id.hex)
             state = "closed" if pull is None else pull.state
-            if (state == "closed" and op.error == "outdated") or (state == "open" and self._outdated(op, missing)):
-                op, state = self._withdraw(repo, op, pull if state == "open" else None)
+            needless = state == "open" and (leave or self._outdated(op, missing))
+            if (state == "closed" and op.error == "outdated") or needless:
+                op, state = self._withdraw(repo, op, pull if state == "open" else None, leave)
             if state == "closed" and op.status == "done":
                 with self.factory() as db:
                     _finish_op(db, op.id, ("done",), "failed", error="pr_closed")
-                return self.need("install_code", reason="pr_closed") if missing else None
+                if missing:
+                    self.need("install_code", reason="pr_closed")
+                    self._ask_tag(missing)
+                return None
             if state == "open":
                 if missing:
                     self.need("approve_repo_pr", number=pull.number, url=_pull_url(name, pull.number))
@@ -1008,7 +1049,10 @@ class Pass:
             return None
         if (op is not None and op.status == "failed" and op.error not in ("outdated", "in_template")
                 and op.created_at >= self.consent_at):
-            return self.need("install_code", reason=op.error)
+            self.need("install_code", reason=op.error)
+            if op.error != "template_has_block":
+                self._ask_tag(missing)
+            return None
         if op is not None and op.status in ("failed", "rolled_back"):  # замена не состоялась: прежняя вставка на месте
             old = op.before.get("code", "")
         if op is None or op.status not in OPEN:
@@ -1055,12 +1099,12 @@ class Pass:
         kept = "metrika_id" in missing or site_template.has_value(old, "metrika_id", counter)
         return site_template.has_counter(code) and not (kept and site_template.has_value(code, "metrika_id", counter))
 
-    def _withdraw(self, repo, op: SiteSetupOp, pull) -> tuple[SiteSetupOp, str]:
+    def _withdraw(self, repo, op: SiteSetupOp, pull, leave: bool = False) -> tuple[SiteSetupOp, str]:
         """Закрыть свой устаревший запрос. Отметка в журнале до вызова: ответ потерян или проход оборвался, следующий
         увидит, что запрос закрыли мы, а не человек. Возвращает запись и судьбу запроса: merged, если его успели
         принять, пока мы закрывали."""
         if pull is not None:
-            self.guard("install_repo")
+            self.guard(None if leave else "install_repo")  # новое согласие для другого пути репозитория уже не содержит
             with self.factory() as db:
                 _finish_op(db, op.id, ("done",), "done", error="outdated")
             repo.close_pull(pull, op.id.hex)
@@ -1534,7 +1578,8 @@ def _undo_blog(factory, deps, op) -> tuple[str | None, dict]:
         row = blog.get(db, op.client_id)
         if row is None or row.metrika_id is None:
             return None, {}  # блога или счетчика в нем уже нет
-        return (None if _set_blog(db, op.client_id, int(op.after["metrika_id"]), None) else "changed_since"), {}
+        old = int(op.before["metrika_id"]) if op.before.get("metrika_id") else None
+        return (None if _set_blog(db, op.client_id, int(op.after["metrika_id"]), old) else "changed_since"), {}
 
 
 def _undo_wordpress(factory, deps, op) -> tuple[str | None, dict]:

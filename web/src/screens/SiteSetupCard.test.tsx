@@ -353,6 +353,20 @@ describe("Настройка сайта: что нужно от человека
     expect(developerTask(waits)).not.toContain(values.counter_code);
   });
 
+  it("пустая строка yandex-verification: просим заменить, а не ставить вторую", async () => {
+    const empty = active({ needs: [need("install_code", { empty_tag: true })], values });
+    show(empty);
+    expect(await screen.findByText(/замените ее, второй такой строки быть не должно/)).toBeTruthy();
+    expect(developerTask(empty)).toContain("двух таких строк быть не должно");
+    expect(developerTask(active({ needs: [need("install_code")], values }))).not.toContain("без кода");
+  });
+
+  it("пустая строка рядом с кодом, который Яндекс не принял: просим убрать пустую", async () => {
+    show(active({ needs: [need("webmaster_other_code", { empty_tag: true })], values }));
+    expect(await screen.findByText("Уберите пустой код подтверждения")).toBeTruthy();
+    expect(screen.queryByText("На сайте стоит другой код подтверждения")).toBeNull();
+  });
+
   it.each([
     ["unread", "Проверьте счетчик, который уже стоит на сайте"],
     ["other_site", "Счетчик заведен для другого адреса"],
@@ -387,6 +401,19 @@ describe("Настройка сайта: что нужно от человека
     const t = needText(s.needs[0], s);
     expect(t.text).toMatch(/тег-менеджер/);
     expect(t.act?.kind).not.toBe("start");
+  });
+
+  it.each(["not_determined", "truncated", "hidden"])("%s: готового скрипта счетчика нет нигде, метатег только если его точно нет (раунд 7 #1206)", async (reason) => {
+    const unsure = active({ needs: [need("install_code", { reason })], values });
+    expect(snippet(unsure)).toBeNull();
+    expect(developerTask(unsure)).toBeNull();
+    expect(pluginValues(unsure).rows.map((r) => r[1])).not.toContain(values.counter_id);
+    const noTag = active({ needs: [need("install_code", { reason, tag: true })], values });
+    show(noTag);
+    expect(await screen.findByText("Проверьте, стоит ли счетчик на сайте")).toBeTruthy();
+    expect(snippet(noTag)).toBe(values.verification_tag);
+    expect(developerTask(noTag)).not.toContain(values.counter_code);
+    expect(snippet(active({ needs: [need("webmaster_other_code"), need("install_code", { reason })], values }))).toBe(values.verification_tag);
   });
 
   it("страница прочитана не вся: причина своя, а не тег-менеджер", async () => {

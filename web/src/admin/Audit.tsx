@@ -52,6 +52,10 @@ export const ACTION_LABEL: Record<string, string> = {
   "client.stall_alert": "Команде отправлено оповещение о застое",
   "client.stall_alert_failed": "Оповещение о застое не отправлено",
   "client.stall_scan": "Последняя проверка застоев",
+  "team_alert.code": "Выдан код для чата оповещений",
+  "team_alert.linked": "Подключен чат оповещений",
+  "team_alert.unlink": "Чат оповещений отключен",
+  "team_alert.blocked": "Бот удален из чата оповещений",
 };
 
 const GROUPS = [
@@ -60,6 +64,7 @@ const GROUPS = [
   { id: "signup", label: "Регистрация" },
   { id: "ai_key", label: "Ключи ИИ" },
   { id: "notify_bot", label: "Бот уведомлений" },
+  { id: "team_alert", label: "Чат оповещений команды" },
   { id: "audit_lead", label: "Заявки аудита" },
   { id: "audit_consent", label: "Согласие на сбор контактов" },
   { id: "ai_probe", label: "Замеры нейросетей" },

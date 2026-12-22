@@ -122,3 +122,41 @@ def test_queue_is_scoped_to_client_channel_and_live_articles(db):
     db.get(Article, gone).withdrawn_at = T0.astimezone(UTC)
     db.commit()
     assert queue(db, mine) == ("", None)
+
+
+def test_restore_check_row_is_not_reported_as_queued(db):
+    """Issue #1271 (1257-Д1): после восстановления базы `Publisher.claim` не берет строку, пока ее не сверили."""
+    cid = make_client(db)
+    aid = imp(db, cid).article_id
+    approve(db, cid, aid)
+    row = pub(db, aid)
+    row.restore_check = True
+    db.commit()
+    assert queue(db, cid) == ("restore_check", None)
+    site = Platform()
+    site.reconcile_error = True  # сверка не удалась: строка остается помеченной и не уходит
+    publisher(Source(site=FakeChannel(site)), FakeClock()).run_once()
+    assert site.calls == 0 and queue(db, cid) == ("restore_check", None)
+    other = imp(db, cid, slug="drugaya").article_id  # обычная строка рядом: очередь есть
+    approve(db, cid, other)
+    assert queue(db, cid) == ("go", None)
+
+
+def test_queue_stops_without_work_access(db, monkeypatch):
+    cid = make_client(db)
+    approve(db, cid, imp(db, cid).article_id)
+    monkeypatch.setattr(client_progress.work_access, "allows", lambda *a: False)
+    assert queue(db, cid) == ("work_access", None)
+
+
+def test_auto_approved_article_needs_its_permission(db, monkeypatch):
+    cid = make_client(db)
+    activate(db, monkeypatch, cid)
+    approve(db, cid, imp(db, cid).article_id)
+    db.commit()
+    monkeypatch.setattr(client_progress.service_publication, "service_approved", lambda *a: True)
+    monkeypatch.setattr(client_progress.service_publication, "authorized", lambda *a: False)
+    assert queue(db, cid) == ("auto_blocked", None)
+    assert taken(db) == 0  # публикатор отказывает той же проверкой
+    monkeypatch.setattr(client_progress.service_publication, "authorized", lambda *a: True)
+    assert queue(db, cid) == ("go", None)

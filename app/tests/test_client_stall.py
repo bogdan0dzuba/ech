@@ -349,7 +349,7 @@ def test_broken_session_of_one_client_does_not_spoil_next(web, db, gw, monkeypat
 
     monkeypatch.setattr(client_stall.progress, "build", build)
     counts = go(Box(), T0)
-    assert (counts["failed"], counts["seen"], counts["clients"]) == (1, 1, 1)
+    assert (counts["failed"], counts["seen"], counts["clients"]) == (1, 2, 1)  # второй seen: progress_failed
 
 
 def test_since_is_per_client_and_only_for_blocked(web, db, gw, monkeypatch):
@@ -378,3 +378,97 @@ def test_card_shows_since_for_blocked_steps(web, db, gw, monkeypatch):
     steps = {s["key"]: s for s in boss.get("/api/admin/clients/%s/overview" % cid).json()["progress"]["steps"]}
     assert steps["package"]["since"].startswith("2026-12-18T12:00")
     assert steps["plan"]["since"] is None  # ждет другого шага: не мешает сам
+
+
+# ---------- хвосты приемок PR #1257 (Issue #1271) ----------
+
+def test_constant_progress_failure_is_one_alert_after_24h(web, db, gw, monkeypatch):
+    cid = fake_clients(db, 1)[0]
+    broken = {"on": True}
+
+    def steps_of(client):
+        if broken["on"]:
+            raise RuntimeError("секрет")
+        return []
+
+    fake_progress(monkeypatch, steps_of)
+    box = Box()
+    go(box, T0)
+    go(box, T0 + timedelta(hours=23))
+    assert box.sent == []
+    go(box, T0 + timedelta(hours=24))
+    assert len(box.sent) == 1 and "«Ход работы не считается», за Echo AI, 24 ч." in box.sent[0]
+    assert "секрет" not in box.sent[0]
+    go(box, T0 + timedelta(hours=100))
+    assert len(box.sent) == 1  # одна причина: одно сообщение
+    broken["on"] = False
+    go(box, T0 + timedelta(hours=101))
+    assert (client_stall.CLEARED, client_stall.PROGRESS_FAILED) in actions(db, cid)
+    broken["on"] = True  # сломалось снова: новая причина, отсчет заново
+    go(box, T0 + timedelta(hours=102))
+    go(box, T0 + timedelta(hours=125))
+    assert len(box.sent) == 1
+    go(box, T0 + timedelta(hours=126))
+    assert len(box.sent) == 2
+
+
+def test_progress_failure_keeps_open_stalls_and_sorts_before_steps(web, db, gw, monkeypatch):
+    first, second = fake_clients(db, 2)
+    broken = set()
+
+    def steps_of(client):
+        if client.id in broken:
+            raise RuntimeError("x")
+        return [("package", "none", "team")] if client.id == second else [("company", "none", "client")]
+
+    fake_progress(monkeypatch, steps_of)
+    box = Box()
+    go(box, T0)  # у первого ждем клиента, у второго команду
+    broken.add(first)
+    go(box, T0 + timedelta(hours=1))
+    assert (client_stall.CLEARED, "company") not in actions(db, first)  # шаг неизвестен, а не сдвинулся
+    go(box, T0 + timedelta(hours=73))  # порог клиента прошел, но шаг при сбое не присылается
+    assert len(box.sent) == 1 and "«company»" not in box.sent[0] and "Ход работы не считается" in box.sent[0]
+    broken.clear()
+    go(box, T0 + timedelta(hours=74))
+    assert "«company», ждем клиента, 3 дн." in box.sent[-1]  # отсчет шага не сброшен сбоем
+
+
+def test_system_threshold_is_24_hours(web, db, gw, monkeypatch):
+    fake_clients(db, 1)
+    fake_progress(monkeypatch, lambda c: [("published", "queued", "system")])
+    box = Box()
+    go(box, T0)
+    go(box, T0 + timedelta(hours=23, minutes=59))
+    assert box.sent == []
+    go(box, T0 + timedelta(hours=24))
+    assert len(box.sent) == 1 and "ждем сервер" in box.sent[0]
+
+
+def test_oldest_stall_comes_first(web, db, gw, monkeypatch):
+    young, old = fake_clients(db, 2)
+    steps = {young: [], old: [("package", "none", "team")]}
+    fake_progress(monkeypatch, lambda c: steps[c.id])
+    box = Box()
+    go(box, T0)
+    steps[young] = [("package", "none", "team")]
+    go(box, T0 + timedelta(hours=10), chat=False)
+    go(box, T0 + timedelta(hours=40))
+    slugs = dict(db.execute(select(Client.id, Client.slug)).all())
+    text = box.sent[0]
+    assert text.index(slugs[old]) < text.index(slugs[young])
+
+
+def test_card_survives_failed_since_read(web, db, gw, monkeypatch):
+    cid = new_client(web, db)
+    go(Box(), T0)
+    boss = sign_boss(gw, monkeypatch)
+
+    def broken(db_, client_id):
+        db_.execute(text("SELECT no_such_column"))
+
+    monkeypatch.setattr(client_stall, "since_of", broken)
+    r = boss.get("/api/admin/clients/%s/overview" % cid)
+    assert r.status_code == 200, r.text
+    steps = {s["key"]: s for s in r.json()["progress"]["steps"]}
+    assert steps["package"]["state"] == "blocked" and steps["package"]["since"] is None

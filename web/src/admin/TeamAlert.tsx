@@ -8,6 +8,7 @@ import { isReauth, notifyBotErrorText } from "./notifyBot";
 const POLL_MS = 3000;
 const CODE_TTL_MS = 30 * 60_000; // срок кода на сервере (notify.team.CODE_TTL)
 const CHAT_LABEL: Record<string, string> = { private: "личный чат", group: "группа", supergroup: "группа" };
+const connectLabel = (linked: boolean) => (linked ? "Подключить другой чат" : "Подключить оповещения");
 
 /**
  * Оповещения команды (решение 1228): куда бот пишет нам о сбоях публикации и входах админов. Чат находится сам: суперадмин
@@ -23,6 +24,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
   const alive = useRef(true);
+  const linkedNow = useRef(false); // для текстов из таймера: он живет дольше одного рендера
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -34,6 +36,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
     try {
       const s = await api.getTeamAlertChat();
       if (!alive.current) return null;
+      linkedNow.current = s.linked;
       setState(s);
       setLoadError(null);
       return s;
@@ -61,7 +64,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
           toast("Чат для оповещений подключен");
         } else if (Date.now() > expires) {
           setCode(null);
-          setNotice("Время кода вышло. Нажмите «Подключить оповещения» еще раз.");
+          setNotice(`Время кода вышло. Нажмите «${connectLabel(linkedNow.current)}» еще раз.`);
         }
       });
     }, POLL_MS);
@@ -93,7 +96,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
       const r = await api.testTeamAlertChat();
       if (!alive.current) return;
       if (r.sent) toast("Проверочное сообщение отправлено: посмотрите в Telegram");
-      else setNotice("Telegram не принял сообщение. Проверьте бота выше; если с ботом все в порядке, подключите чат заново: «Подключить оповещения» и Start.");
+      else setNotice(`Telegram не принял сообщение. Проверьте бота выше; если с ботом все в порядке, подключите чат заново: «${connectLabel(true)}» и Start.`);
     } catch (e) {
       if (alive.current) fail(e);
     } finally {
@@ -177,7 +180,7 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
       {canEdit && !confirmUnlink && (
         <div className="row">
           <button className="btn admin sm" onClick={() => void connect()} disabled={busy !== null}>
-            {busy === "code" ? "Готовим ссылку…" : linked ? "Подключить другой чат" : "Подключить оповещения"}
+            {busy === "code" ? "Готовим ссылку…" : connectLabel(linked)}
           </button>
           {linked && (
             <button className="btn sm" onClick={() => void test()} disabled={busy !== null}>

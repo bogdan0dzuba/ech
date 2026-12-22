@@ -18,6 +18,9 @@
 - сообщение собирается по пределу длины `alerts.MAX_TEXT`: доставленными отмечаются только вошедшие строки (С2).
 Клиент с остановленным обслуживанием (`service_hold`: пауза, закрытие, удаление, сайт отключен) не оповещается: его
 открытые застои закрываются.
+Если ход работы клиента не посчитался (`progress.build` упал), это свой застой `progress_failed` за командой с порогом
+24 часа и одним сообщением (Issue #1271): иначе клиент, у которого расчет падает всегда, молчал бы. Уже открытые
+застои его шагов при этом не меняются и не присылаются; первый удачный расчет закрывает `progress_failed`.
 
 Состояние хранится в журнале платформы (`platform_audit_log`, object_id = id клиента, detail: шаг, код, исполнитель),
 как у оповещений по заявкам на удаление (`deletion_alerts`): новых таблиц и миграции нет. Отметка последнего расчета
@@ -29,7 +32,9 @@
 сутки напоминанием.
 
 Запускается проходом `echo-notify` (каждые 5 минут), но считает не чаще раза в час (`client.stall_scan`), и вручную:
-`python -m echo_api.client_stall`. Сбой здесь сводкам клиентам не мешает.
+`python -m echo_api.client_stall` (по тому же правилу «не чаще раза в час») или с `--force`: расчет сразу, даже если
+предыдущий был только что. `--force` не меняет пороги, «одно сообщение на причину» и паузу `RETRY_FAILED` после
+неудачной отправки. Сбой здесь сводкам клиентам не мешает.
 """
 import logging
 import sys
@@ -54,6 +59,9 @@ RETRY_FAILED = timedelta(hours=6)
 MAX_LINES = 15
 LOCK_KEY = 1257_001  # pg_try_advisory_lock: ручной запуск и таймер не шлют одно сообщение дважды (Н2)
 WHO_TEXT = {"client": "ждем клиента", "team": "за Echo AI", "system": "ждем сервер"}
+PROGRESS_FAILED = "progress_failed"  # ход работы не посчитался: не шаг из `progress.STEPS`
+PROGRESS_FAILED_TITLE = "Ход работы не считается"
+PROGRESS_FAILED_TEXT = "Расчет падает с ошибкой: смотрите журнал службы echo-notify."
 
 
 def _aware(value: datetime) -> datetime:
@@ -101,6 +109,11 @@ def _due(state: dict, moment: datetime) -> bool:
     return limit is not None and moment - state["since"] >= limit
 
 
+def _order(step: str) -> int:
+    """Место шага в пути клиента для сортировки сообщения; сбой расчета раньше шагов."""
+    return progress.STEPS.index(step) if step in progress.STEPS else -1
+
+
 def _days(delta: timedelta) -> str:
     hours = int(delta.total_seconds() // 3600)
     return "%d ч" % hours if hours < 48 else "%d дн." % (hours // 24)
@@ -130,6 +143,15 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
             db.rollback()
             log.error("Ход работы клиента %s не посчитан: %s", slug, type(exc).__name__)
             counts["failed"] += 1
+            state = mine.get(PROGRESS_FAILED)
+            if state is None:
+                _log(db, SEEN, cid, moment, step=PROGRESS_FAILED, code=PROGRESS_FAILED, who="team")
+                db.commit()
+                counts["seen"] += 1
+            elif _due(state, moment):
+                due.append({"client_id": cid, "slug": slug, "step": PROGRESS_FAILED, "code": PROGRESS_FAILED,
+                            "who": "team", "title": PROGRESS_FAILED_TITLE, "text": PROGRESS_FAILED_TEXT,
+                            "age": moment - state["since"]})
             continue
         blocked = {s["key"]: s for s in built["steps"] if s["state"] == "blocked"}
         for step in mine.keys() - blocked.keys():
@@ -223,7 +245,7 @@ def _run(factory, notify, moment: datetime, force: bool, ready) -> Counter:
     if blocked_send:
         counts["send_waiting"] += len(due)
         return counts
-    due.sort(key=lambda x: (-x["age"], x["slug"], progress.STEPS.index(x["step"])))
+    due.sort(key=lambda x: (-x["age"], x["slug"], _order(x["step"])))
     sent, more = pack(due)
     try:
         ok = bool(notify(message(sent, more)))

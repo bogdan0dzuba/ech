@@ -73,12 +73,21 @@ def issue(db: Session, actor) -> Issued:
 
 
 MOVED_TEXT = ("Echo AI: оповещения команды перенесены в другой чат (%s). Сюда они больше приходить не будут. "
-              "Если это были не вы: Админка, Команда, снимите права и закройте сессии.")
+              "Если это были не вы: Админка, Команда, снимите права и закройте сессии. Затем подключите чат заново "
+              "(Админка, Telegram-бот): код, выданный до закрытия сессий, действует до 30 минут, новый его гасит.")
 UNLINKED_TEXT = ("Echo AI: оповещения команды отключены в админке. Если это были не вы: Админка, Команда, "
                  "снимите права и закройте сессии.")
 BOT_CHANGED_TEXT = ("Echo AI: бот оповещений команды заменен или удален в админке. Если это были не вы: Админка, "
                     "Команда, снимите права и закройте сессии.")
+REMOVED_TEXT = ("Echo AI: бот удален из чата оповещений команды или заблокирован в нем, привязка снята. Оповещения "
+                "теперь приходят сюда. Подключить чат заново: Админка, Telegram-бот. Если это были не вы: Админка, "
+                "Команда, снимите права и закройте сессии.")
 TYPE_LABEL = {"private": "личный чат", "group": "группа", "supergroup": "группа"}
+
+
+def env_chat_id() -> str:
+    """Запасной чат оповещений из окружения службы (`TELEGRAM_ALERT_CHAT_ID`); пустая строка: не задан."""
+    return (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip()
 
 
 def effective_chat(db: Session) -> Optional[str]:
@@ -86,7 +95,7 @@ def effective_chat(db: Session) -> Optional[str]:
     linked = chat_id(db)
     if linked is not None:
         return str(linked)
-    return (os.getenv("TELEGRAM_ALERT_CHAT_ID") or "").strip() or None
+    return env_chat_id() or None
 
 
 def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str) -> bool:
@@ -119,7 +128,9 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str) -> bool:
 
 def drop_blocked(db: Session, tg_chat_id: int, since) -> bool:
     """Бот удален из чата или заблокирован (my_chat_member kicked/left): привязка снимается, экран честно покажет
-    «Не подключены». Только привязки, сделанные не позже события (как `_not_newer` у клиентских чатов)."""
+    «Не подключены». Только привязки, сделанные не позже события (как `_not_newer` у клиентских чатов). Запасному
+    чату из окружения, если он задан и это другой чат, после commit уходит сообщение (Issue #1239); нет его: только
+    журнал."""
     _lock(db)
     moment = now()
     rows = db.execute(update(TeamAlertChat)
@@ -130,6 +141,11 @@ def drop_blocked(db: Session, tg_chat_id: int, since) -> bool:
     if rows:
         db.add(PlatformAuditLog(actor_user_id=None, actor_role="system", action="team_alert.blocked", object_id=NAME,
                                 detail={}))
+        fallback = env_chat_id()
+        if fallback and fallback != str(tg_chat_id):
+            from echo_api import alerts
+
+            db.info.setdefault("after_commit", []).append(lambda: alerts.send_async_to(fallback, REMOVED_TEXT))
     return bool(rows)
 
 

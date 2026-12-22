@@ -14,8 +14,10 @@
 
 Шаги (`STEPS`) идут по порядку пути, но не строго друг за другом: у каждого перечислены шаги, без которых он не
 начинается (`NEEDS`). Шаг: done (сделан), blocked (не сделан, а все нужные ему шаги сделаны: он и мешает дальше), wait
-(ждет другого шага). Что мешает (`blockers`) это все blocked шаги: аналитика, стратегия и подключение публикации идут
-параллельно (владелец: анализ не ждет блога), поэтому мешать может больше одного шага сразу.
+(ждет другого шага, тогда `after` называет какого; или ждет даты из календаря, начала пакета: тогда `after` и `who`
+пустые). Что мешает (`blockers`) это все blocked шаги: аналитика, стратегия и подключение публикации идут параллельно
+(владелец: анализ не ждет блога), поэтому мешать может больше одного шага сразу. Шаг, который ждет даты, не мешает:
+несделанные шаги при пустом `blockers` (в строке cycle «blocked -») возможны.
 who: client (ждем клиента), team (действие команды Echo AI: админ или исполнитель), system (сделает сервер сам).
 
 Числа Google и запросы Яндекса сюда не входят (решения 110, 153): только состояние и причина словами. Только чтение:
@@ -231,7 +233,9 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     ("", None): брать нечего (нет согласованной или допустимой к автосогласованию статьи). ("go", None): возьмет.
     ("date", когда): дата по календарю впереди. ("starts", день): оплаченный пакет еще не начался. Остальное без
     человека не выйдет: "manual" (взята на ручную публикацию), "restore_hold", "work_access", "limit_zero",
-    "auto_blocked", "baseline_missing", "baseline_unsealed". Паузу клиента и service_hold проверяют отдельные шаги.
+    "auto_blocked", "baseline_missing", "baseline_unsealed". "restore_check": все наступившие строки помечены после
+    восстановления базы, публикатор сначала сверяет, не вышли ли они, и до этого не отправляет (решение 86).
+    Паузу клиента и service_hold проверяют отдельные шаги.
     Паузы повтора (`not_before`) и суточный предел после вышедших статей не учитываются: они короче порога застоя."""
     rows = db.execute(select(Publication, Article).join(Article, Article.id == Publication.article_id)
                       .where(Publication.client_id == client.id, Article.client_id == client.id,
@@ -260,6 +264,9 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
         return "manual", None
     if restore_guard.held_readonly(db):
         return "restore_hold", None
+    due = [row for row in due if not row[0].restore_check]  # как `Publisher.claim`: такую строку он не захватывает
+    if not due:
+        return "restore_check", None
     if not work_access.allows(db, client.id, "publish"):
         return "work_access", None
     if publish_pace.site_limit(db, client, now) <= 0:
@@ -289,10 +296,10 @@ _QUEUE_STOP = {
     "manual": ("manual_pending", "Статья взята на ручную публикацию: сама она не выйдет, ее нужно выложить и отметить "
                                  "вышедшей в кабинете."),
     "restore_hold": ("restore_hold", "После восстановления базы публикации остановлены до ручной сверки."),
-    "work_access": ("work_access", "Публикация остановлена: нет допуска к работе, проверьте оплату проекта."),
+    "work_access": ("work_access", "Публикация остановлена: у проекта нет допуска к работе."),
     "limit_zero": ("limit_zero", "Дневной предел публикаций на сайт равен нулю: статьи не выходят."),
     "auto_blocked": ("auto_publish_blocked", "Автопубликация по пакету включена, но выпуск сейчас не разрешен: "
-                                             "проверьте пакет, оплату и адрес сайта."),
+                                             "проверьте пакет, допуск к работе и адрес сайта."),
     "baseline_missing": ("baseline_missing", "Нет исходного среза сайта: без него первая статья не выйдет."),
     "baseline_unsealed": ("baseline_unsealed", "Исходный срез сайта не зафиксирован: без этого первая статья не "
                                                "выйдет."),
@@ -357,6 +364,10 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
         return _by_date("Статья выйдет по календарю %s." % day)
     if state == "starts":
         return _by_date("Статья выйдет после начала пакета %s." % when.strftime("%d.%m.%Y"))
+    if state == "restore_check":  # сверку делает сервер; если он с ней не справится, строка уйдет в «Ждет решения»
+        return _step("published", False, "restore_check", "system",
+                     "После восстановления базы сервер сверяет, не вышла ли статья раньше: до этого он ее не "
+                     "отправляет.")
     if state:
         code, text = _QUEUE_STOP[state]
         return _step("published", False, code, "team", text)

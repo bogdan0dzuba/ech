@@ -36,9 +36,34 @@ async function show(user: Me = me, overrides: Record<string, unknown> = {}) {
 const button = (name: string) => screen.getByRole("button", { name });
 const get = (value: Access) => ({ getTelegramAccess: vi.fn().mockResolvedValue(value) });
 
-afterEach(() => { vi.useRealTimers(); setActiveProject(null); });
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  setActiveProject(null);
+});
 
 describe("Telegram-канал", () => {
+  it("ссылка из «Настроек»: карточка остается в виду, пока страница дорастает, и не мешает листать самому", async () => {
+    let grow = () => {};
+    const disconnect = vi.fn();
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: () => void) { grow = cb; }
+      observe() {}
+      disconnect = disconnect;
+    });
+    const scroll = vi.fn();
+    Element.prototype.scrollIntoView = scroll;
+    const api = { me: vi.fn().mockResolvedValue(me), getTelegramAccess: vi.fn().mockResolvedValue(empty) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter initialEntries={["/connect#telegram"]}><Ready project="a" /></MemoryRouter></SessionProvider></ApiProvider>);
+    await waitFor(() => expect(scroll).toHaveBeenCalled());
+    const before = scroll.mock.calls.length;
+    grow(); // карточка выше дочитала свои данные и сдвинула эту
+    expect(scroll.mock.calls.length).toBe(before + 1);
+    window.dispatchEvent(new Event("wheel"));
+    expect(disconnect).toHaveBeenCalled();
+  });
+
   it("участник и поддержка видят состояние без управления и без чужого кода", async () => {
     for (const user of [{ ...me, membership_role: "member" as const }, { ...me, support: { expires_at: "2030-01-01" } }]) {
       for (const state of [waiting, found, connected]) {

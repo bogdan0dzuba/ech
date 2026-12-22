@@ -3,7 +3,9 @@
 // (pending, затем inflight) и накладываются на последний ответ сервера: так 409 у автосохранения клиенту не виден
 // (перечитали черновик, наложили свои операции, отправили снова), а 409 у подтверждения не повторяется сам.
 import { useCallback, useEffect, useRef, useState } from "react";
+import { expectedAccount } from "../../api/account";
 import { useApi } from "../../api/context";
+import { emitLeftUnsaved } from "../../api/events";
 import { activeProject, onBeforeProjectSwitch } from "../../api/project";
 import { ApiRequestError, type CompanyConfirmResult, type CompanyDraftOp, type CompanyProfileState } from "../../api/types";
 import { briefErrorText } from "../../brief-fields";
@@ -108,6 +110,10 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     fails: 0,
     /** Проект вкладки при открытии экрана: правки пишутся только в него (после смены проекта заголовок уже другой). */
     project: null as string | null,
+    /** Чей был экран: вошедшему в этой вкладке другому человеку о чужих правках не говорим. */
+    account: null as string | null,
+    /** Запись кончилась ошибкой уже после смены проекта: об этих правках плашку показал клиент API. */
+    told: false,
     /** Идет подтверждение: автосохранение ждет его, а не шлет PATCH со старой версией. */
     confirming: null as Promise<unknown> | null,
     /** Сервер не умеет сохранять (501 до пакета П2): правки остаются на экране, автосохранение не повторяется. */
@@ -119,6 +125,13 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     heldText: null as string | null,
   });
   const mine = () => activeProject() === r.current.project;
+  /** Проект вкладки сменили раньше, чем правки ушли: в чужой черновик их не пишем, о потере скажет плашка Layout (Issue #1269). */
+  const abandon = () => {
+    const st = r.current;
+    st.inflight = [];
+    st.pending = [];
+    if (st.project && !st.told && expectedAccount() === st.account) emitLeftUnsaved(st.project);
+  };
 
   /** Принять ответ сервера в память. Ответ старше уже известной версии (опрос ушел до сохранения, а пришел после)
    * не принимается: иначе он откатил бы сохраненный ввод на экране и версию для следующего PATCH. */
@@ -193,11 +206,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     const run = (async () => {
       let splitText: string | null = null; // снятая отказом 422 правка: текст остается и после сохранения остальных
       for (;;) {
-        // Проект вкладки сменили: правки этого экрана в чужой черновик не пишем.
-        if (!mine()) {
-          st.inflight = [];
-          return;
-        }
+        if (!mine()) return abandon();
         try {
           const sent = st.inflight;
           const res = await api.patchCompanyDraft(st.version, sent);
@@ -215,6 +224,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
           }
           return;
         } catch (e) {
+          st.told = !mine();
           if (e instanceof ApiRequestError && e.status === 409 && e.code === "version_conflict") {
             // Черновик поменялся (фоновое наложение фактов или другая вкладка): перечитать и наложить свои операции заново.
             // Много раз подряд: пауза перед следующим кругом, клиент видит «Не сохранилось, повторяем».
@@ -222,7 +232,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
             if (st.conflicts > CONFLICT_TRIES) {
               setSaveStatus("retrying");
               await new Promise((res) => setTimeout(res, Math.min(30_000, 2000 * 2 ** Math.min(st.conflicts - CONFLICT_TRIES, 4))));
-              if (!st.alive) return;
+              if (!st.alive && mine()) return;
             }
             try {
               await reload("diff");
@@ -294,7 +304,8 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
       st.flight = null;
       if (!st.pending.length || st.noSave || st.failed) return;
       if (st.alive) st.timer = setTimeout(() => void flush(), SAVE_DELAY_MS);
-      else if (mine()) void flush(); // ушли со страницы, пока шло сохранение: правки, сделанные за это время, тоже уходят
+      else if (!mine()) abandon();
+      else void flush(); // ушли со страницы, пока шло сохранение: правки, сделанные за это время, тоже уходят
     });
     return st.flight;
   }, [api, reload]);
@@ -416,6 +427,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     st.alive = true;
     // Не при отрисовке: проект вкладки меняется вместе с экранами (session.tsx, Issue #623), и во время отрисовки он прежний.
     st.project = activeProject();
+    st.account = expectedAccount();
     (async () => {
       try {
         const s = await fetchState();
@@ -446,7 +458,10 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
       if (st.timer) clearTimeout(st.timer);
       // Уход со страницы с несохраненными правками: отправляем без ожидания (тем же циклом, с 409 и повтором), но только
       // в свой проект; если сохранение уже идет, его finally отправит и эти правки.
-      if (st.pending.length && !st.flight && !st.noSave && mine()) void flush();
+      if (st.pending.length && !st.flight && !st.noSave) {
+        if (mine()) void flush();
+        else abandon();
+      }
     };
     // Повторная загрузка только по смене API (проект): правки текущего проекта не переносятся в другой.
     // eslint-disable-next-line react-hooks/exhaustive-deps

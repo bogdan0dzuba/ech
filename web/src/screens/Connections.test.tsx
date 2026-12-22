@@ -515,6 +515,7 @@ describe("«Подключения» глазами сотрудника (Issue 
 
   it("с подключенным Яндексом первым стоит список; у клиента порядок прежний", async () => {
     await show(staff, "/connect", days);
+    days.getMetricPeriods.mockClear();
     expect(order()[0]).toMatch(/^Подключено/);
     expect(screen.queryByText(/Основные пароли мы не просим/)).toBeNull();
     document.body.innerHTML = "";
@@ -522,6 +523,58 @@ describe("«Подключения» глазами сотрудника (Issue 
     expect(order()[0]).toMatch(/Подключ/);
     expect(screen.getByText(/Основные пароли мы не просим/)).toBeTruthy();
     expect(document.querySelector("details.cx-days")).toBeNull();
+    expect(days.getMetricPeriods).not.toHaveBeenCalled();
+    expect(order()).not.toContain("Запросить доступы у клиента");
+    expect(order()).not.toContain("Данные по дням");
+  });
+
+  it("клиент видит карточку ссылки, только если доступ выдан по ней или к ней ведет плашка", async () => {
+    const client: Me = { ...staff, platform_role: "client" };
+    await show({ ...client, connections: [{ ...ya, delegated: true }] });
+    expect(order()).toContain("Запросить доступы у клиента");
+    document.body.innerHTML = "";
+    await show({ ...client, connections: [ya, { ...ya, provider: "google", delegated: true }] });
+    expect(order()).toContain("Запросить доступы у клиента");
+    document.body.innerHTML = "";
+    await show({ ...client, connections: [ya] }, "/connect#access-invite");
+    expect(order()).toContain("Запросить доступы у клиента");
+    document.body.innerHTML = "";
+    await show({ ...client, connections: [ya] });
+    expect(order()).not.toContain("Запросить доступы у клиента");
+    expect(screen.queryByRole("link", { name: "Отправить ссылку владельцу" })).toBeNull();
+    document.body.innerHTML = "";
+    // свой Яндекс подключен, а Google сервер предлагает и он не подключен: ссылка нужна для него
+    await show({ ...client, connections: [ya], google_available: true });
+    expect(screen.getByRole("link", { name: "Отправить ссылку владельцу" })).toBeTruthy();
+    document.body.innerHTML = "";
+    await show({ ...client, connections: [ya, { ...ya, provider: "google" }], google_available: true });
+    expect(screen.queryByRole("link", { name: "Отправить ссылку владельцу" })).toBeNull();
+    document.body.innerHTML = "";
+    // ссылка, созданная раньше, еще действует: ее можно отозвать
+    await show({ ...client, connections: [] }, "/connect", { getAccessLink: vi.fn(async () => ({ active: true, domain: "ventprom.example", yandex: "pending", google: "pending", expires_at: "2030-01-01T00:00:00Z" })) });
+    await waitFor(() => expect(order()).toContain("Запросить доступы у клиента"));
+    expect(screen.getByRole("button", { name: "Отозвать ссылку" })).toBeTruthy();
+    document.body.innerHTML = "";
+    // после отзыва карточка остается: видно, что ссылка больше не действует
+    let active = true;
+    await show({ ...client, connections: [] }, "/connect", {
+      getAccessLink: vi.fn(async () => ({ active, domain: "ventprom.example", yandex: "pending", google: "pending", expires_at: active ? "2030-01-01T00:00:00Z" : null })),
+      revokeAccessLink: vi.fn(async () => { active = false; }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Отозвать ссылку" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отозвать" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Отозвать ссылку" })).toBeNull());
+    expect(order()).toContain("Запросить доступы у клиента");
+    document.body.innerHTML = "";
+    // участнику карточку не открыть: и ссылки на нее нет
+    await show({ ...client, membership_role: "member", connections: [] });
+    expect(screen.queryByRole("link", { name: "Отправить ссылку владельцу" })).toBeNull();
+    document.body.innerHTML = "";
+    // счетчик у другого человека: карточку открывает сам клиент
+    await show({ ...client, connections: [] });
+    expect(order()).not.toContain("Запросить доступы у клиента");
+    await userEvent.click(screen.getByRole("link", { name: "Отправить ссылку владельцу" }));
+    expect(order()).toContain("Запросить доступы у клиента");
   });
 });
 

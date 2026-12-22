@@ -1,11 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeBlog } from "../api/client";
 import { ApiRequestError, type Api, type BlogView, type Me } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { MemoryRouter } from "react-router-dom";
-import { BlogCard } from "./BlogCard";
+import { AUTO_CHECK_MS, BlogCard } from "./BlogCard";
 
 const none: BlogView = {
   configured: false, state: "not_configured", site_url: "https://a.ru", suggested_host: "blog.a.ru", enabled: false, host: null, description: "", metrika_id: null, indexable: true,
@@ -372,4 +372,73 @@ describe("меньше текста (замечание владельца 16.12
     expect(screen.getByText("Записи домена").closest("details")!.open).toBe(false);
     expect(document.querySelector("[data-ai-task]")).toBeNull();
   });
+});
+
+describe("Проверка записи без кнопки (Issue #499)", () => {
+  const tick = () => act(() => vi.advanceTimersByTimeAsync(AUTO_CHECK_MS));
+  const tried: BlogView = { ...saved, dns: { status: "problem", problems: ["a_missing"], checked_at: "2026-12-22T10:00:00+00:00" } };
+  const timers = async (body: () => Promise<void>) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await body();
+    } finally {
+      vi.useRealTimers();
+    }
+  };
+  const shown = () => screen.findByText("Ждет подтверждения домена");
+
+  it("до первой проверки сам не спрашивает; после нажатия раз в 15 секунд до подтверждения", () =>
+    timers(async () => {
+      const ready: BlogView = { ...tried, state: "ready" };
+      const check = vi.fn().mockResolvedValueOnce(tried).mockRejectedValueOnce(new ApiRequestError("rate_limited", 429)).mockResolvedValue(ready);
+      await open({ getBlog: vi.fn().mockResolvedValue(saved), checkBlog: check });
+      expect(await shown()).toBeTruthy();
+      await tick();
+      expect(check).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByText("Проверить запись"));
+      await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+      await tick();
+      expect(check).toHaveBeenCalledTimes(2);
+      expect(screen.queryByText(/Проверку уже запускали/)).toBeNull(); // отказ по частоте молчит
+      await tick();
+      await tick();
+      await tick();
+      expect(check).toHaveBeenCalledTimes(3);
+    }));
+
+  it("кнопка сразу после автопроверки: ошибки нет, проверка выполнена, когда предел прошел", () =>
+    timers(async () => {
+      const limited = new ApiRequestError("rate_limited", 429);
+      const check = vi.fn().mockResolvedValueOnce(tried).mockRejectedValueOnce(limited).mockResolvedValue({ ...tried, state: "ready" });
+      await open({ getBlog: vi.fn().mockResolvedValue(tried), checkBlog: check });
+      expect(await shown()).toBeTruthy();
+      await tick();
+      expect(check).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByText("Проверить запись"));
+      expect(await screen.findByText("Проверяем запись…")).toBeTruthy();
+      expect(screen.queryByText(/Проверку уже запускали/)).toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(11_000));
+      expect(check).toHaveBeenCalledTimes(3);
+      expect(screen.queryByText(/Проверку уже запускали/)).toBeNull();
+      expect(screen.queryByText("Ждет подтверждения домена")).toBeNull();
+    }));
+
+  it("участник и скрытая вкладка сами ничего не запускают; владелец не дольше 5 минут", () =>
+    timers(async () => {
+      const member = vi.fn().mockResolvedValue(tried);
+      await open({ getBlog: vi.fn().mockResolvedValue(tried), checkBlog: member }, "member");
+      expect(await shown()).toBeTruthy();
+      await tick();
+      expect(member).not.toHaveBeenCalled();
+      cleanup();
+      const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+      const check = vi.fn().mockResolvedValue(tried);
+      await open({ getBlog: vi.fn().mockResolvedValue(tried), checkBlog: check });
+      expect(await shown()).toBeTruthy();
+      await tick();
+      expect(check).not.toHaveBeenCalled();
+      hidden.mockRestore();
+      for (let i = 0; i < 25; i++) await tick();
+      expect(check).toHaveBeenCalledTimes(20);
+    }));
 });

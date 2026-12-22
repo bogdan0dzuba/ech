@@ -2796,7 +2796,7 @@ export interface SitePages {
 
 export type PageTaskKind = "fix" | "title" | "merge" | "rework" | "links";
 export type PageTaskStatus = "in_work" | "done" | "dismissed";
-/** Страница очереди «Страницы в поиске» (решение 1341). null = нет данных, не ноль. */
+/** Страница очереди «Страницы в поиске» (решение 1344). null = нет данных, не ноль. */
 export interface PageWatchRow {
   url: string;
   title: string | null;
@@ -2819,7 +2819,7 @@ export interface PageTaskDone {
   base_to: string | null;
   visits: number | null;
 }
-/** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1341). В режиме поддержки 403. */
+/** Проверка страниц сайта в поиске (GET /api/site/page-watch, решение 1344). В режиме поддержки 403. */
 export interface PageWatch {
   enabled: boolean;
   /** Почему проверку не включить: not_connected, action_required, no_permission, no_site. */
@@ -4022,7 +4022,7 @@ export interface Api {
   getArticlesContribution(period: AnalyticsPeriod, range?: DateRange): Promise<ArticlesContribution>;
   getArticleVisits(period: "28" | "90"): Promise<ArticleVisits>;
   getSitePages(period: MetricPeriod): Promise<SitePages>;
-  /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1341). */
+  /** GET /api/site/page-watch: страницы карты сайта в индексе и очередь работы (решение 1344). */
   getPageWatch(): Promise<PageWatch>;
   /** PUT /api/site/page-watch/settings: только владелец проекта. 409 not_connected, action_required, no_permission, no_site. */
   savePageWatch(input: { enabled: boolean; hold_new: boolean }): Promise<PageWatch>;

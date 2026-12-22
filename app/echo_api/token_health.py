@@ -656,14 +656,14 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
     # чтение статей читателями (Issue #858) последним: недельные отчеты контентной аналитики Метрики, новые недели
     # по квоте на клиента, остальное в следующий запуск
     reading_bad = _collect_reading(session_factory, started, counts)
-    # проверка страниц (решение 1341) после всех: сотни вопросов к Google на сайт, не успевшие адреса спросит следующий
+    # проверка страниц (решение 1344) после всех: сотни вопросов к Google на сайт, не успевшие адреса спросит следующий
     # запуск (давно не проверенные первыми)
     return (_collect_pages(session_factory, started, counts) or reading_bad or contribution_bad or days_bad or bad
             or fresh_bad)
 
 
 def _collect_pages(session_factory, started: float, counts: Counter) -> bool:
-    """Задание page_watch (решение 1341) у проектов с включенной проверкой страниц. True = сбой (ключ шифрования, наша
+    """Задание page_watch (решение 1344) у проектов с включенной проверкой страниц. True = сбой (ключ шифрования, наша
     ошибка). Отказ Google и нехватка времени не сбой: причина видна в кабинете, адреса дойдут в следующий запуск."""
     from echo_api import page_watch
     from echo_api.google_api import GoogleApi

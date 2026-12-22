@@ -403,7 +403,7 @@ class Publisher:
             Article.withdrawn_at.is_(None), or_(Article.publish_after.is_(None), Article.publish_after <= now),
             # анонс без согласования варианта или без разрешения клиента на канал работой не считается
             or_(Publication.channel == "site", and_(variant_ready, crosspost.may_send(now))),
-            # запрет новых статей, пока мало страниц в индексе Google (решение 1341): анонсы вышедших идут
+            # запрет новых статей, пока мало страниц в индексе Google (решение 1344): анонсы вышедших идут
             or_(Publication.channel != "site", not_(page_watch_gate.blocking(Client.id, now))))
         return or_(reconcile, restored, follow, claimable)
 
@@ -883,7 +883,7 @@ class Publisher:
                 return None
             if service_hold.service_hold(db, client_id, now) is not None or restore_guard.is_held(db):
                 return None
-            if page_watch_gate.blocked(db, client_id, now):  # новые статьи стоят (решение 1341): слияние это выпуск
+            if page_watch_gate.blocked(db, client_id, now):  # новые статьи стоят (решение 1344): слияние это выпуск
                 return None
             art = db.get(Article, article_id)
             if (art is None or art.client_id != client_id or art.withdrawn_at is not None or art.status != "approved"
@@ -1114,7 +1114,7 @@ class Publisher:
             service_on = service_enabled and service_publication.site_allowed(db, client_id, now)
             if service_on:
                 site_cap = min(site_cap, 1)
-            index_hold = bool(rows) and page_watch_gate.blocked(db, client_id, now)  # мало страниц в индексе Google (решение 1341)
+            index_hold = bool(rows) and page_watch_gate.blocked(db, client_id, now)  # мало страниц в индексе Google (решение 1344)
             for pub, art, var in rows:
                 if pub.channel == "site" and index_hold:
                     report.add("index_share_hold")

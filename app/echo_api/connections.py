@@ -352,7 +352,7 @@ def erase_google_data(db: Session, client_id) -> None:
     db.execute(delete(ArticleWindow).where(ArticleWindow.client_id == client_id,
                                            ArticleWindow.source == "google_search"))
     db.execute(delete(ArticleDay).where(ArticleDay.client_id == client_id, ArticleDay.source == "google_search"))
-    # проверка страниц (решение 1341): состояния и показы Google стираются, согласие снимается; запрет новых статей
+    # проверка страниц (решение 1344): состояния и показы Google стираются, согласие снимается; запрет новых статей
     # (hold_new) остается, иначе отключение Google молча открыло бы выпуск
     db.execute(delete(PageWatchPage).where(PageWatchPage.client_id == client_id))
     db.execute(delete(PageWatchDay).where(PageWatchDay.client_id == client_id))

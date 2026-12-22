@@ -1,6 +1,6 @@
 # Проверка страниц сайта в поиске
 
-Обновлено: 22.12.2026. Решение 1341, Issue #355, карта B5.19. Код: `app/echo_api/page_watch.py` (сбор, очередь, кабинет), `page_watch_gate.py` (запрет новых статей), `page_watch_routes.py`, `google_api.py` (`gsc_inspect`, `gsc_all_pages`), `web/src/screens/PageWatch.tsx`. Миграция 0111. Тесты: `app/tests/test_page_watch.py`, `web/src/screens/PageWatch.test.tsx`.
+Обновлено: 22.12.2026. Решение 1344, Issue #355, карта B5.19. Код: `app/echo_api/page_watch.py` (сбор, очередь, кабинет), `page_watch_gate.py` (запрет новых статей), `page_watch_routes.py`, `google_api.py` (`gsc_inspect`, `gsc_all_pages`), `web/src/screens/PageWatch.tsx`. Миграция 0111. Тесты: `app/tests/test_page_watch.py`, `web/src/screens/PageWatch.test.tsx`.
 
 ## 1. Зачем
 

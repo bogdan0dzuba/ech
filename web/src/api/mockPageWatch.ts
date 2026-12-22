@@ -21,7 +21,7 @@ const ROWS: Record<PageTaskKind, PageWatchRow[]> = {
 };
 const KINDS: PageTaskKind[] = ["fix", "title", "merge", "rework", "links"];
 
-/** Демонстрация «Страниц в поиске» (решение 1341): доля ниже порога, по одной странице каждого вида работы. */
+/** Демонстрация «Страниц в поиске» (решение 1344): доля ниже порога, по одной странице каждого вида работы. */
 export function demoPageWatch(google: boolean, st: DemoPageWatch | undefined): PageWatch {
   const enabled = google && st?.enabled === true;
   const hold = st?.hold_new === true;

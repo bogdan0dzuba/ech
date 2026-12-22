@@ -227,6 +227,13 @@ def test_connections_agree_with_overview(db, monkeypatch, gsc, ga4, states, opti
                                                 "checked_at": None, "checked": None, "note": None, "optional": False}
 
 
+@pytest.mark.parametrize(("value", "name"), [
+    (None, None), ("", None), ("sc-domain:okna.example", "okna.example"),
+    ("https://okna.example/blog/", "okna.example"), ("https://[bad", None)])
+def test_search_console_name(value, name):
+    assert sc._gsc(value) == name
+
+
 def test_last_report_by_bot(web, db):
     user, _ = me(web, db)
     cid, other = make(db, url="https://one.example.test"), make(db, url="https://two.example.test")
@@ -274,7 +281,16 @@ def test_last_report_by_bot(web, db):
         second.status = status
         db.commit()
         assert row()["problem"] == want, status
-    second.status, lost.error = "blocked", "service_hold"
+    second.status = "active"
+    for error, want in (("paused", None), ("kind_removed", None), ("stopped", None), ("unlinked", None),
+                        ("service_hold", None), (None, "failed"), ("topic_closed", "failed"), ("expired", "failed")):
+        lost.error = error  # человек поставил паузу и снял ее: чат снова слушает, но сбоя не было
+        db.commit()
+        assert row()["problem"] == want, error
+    lost.status, lost.error = "unknown", None
+    db.commit()
+    assert row()["problem"] == "unknown"  # та же неделя: в первый чат ушло, про второй ответа нет
+    lost.status, second.status = "failed", "unlinked"
     db.commit()
     assert row()["problem"] is None
     for field, value in (("paused_at", now()), ("consent_at", None), ("kinds", ["published"]), ("status", "stopped")):

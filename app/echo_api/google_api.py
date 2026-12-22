@@ -10,7 +10,7 @@ Google (прочитано 14.12.2026) и НЕ проверены на живо�
   https://developers.google.com/analytics/devguides/config/admin/v1/rest/v1beta/accountSummaries/list
 - GA4 Data API: POST https://analyticsdata.googleapis.com/v1beta/properties/{id}:runReport.
 - URL Inspection: POST https://searchconsole.googleapis.com/v1/urlInspection/index:inspect (чтение состояния адреса в
-  индексе, права webmasters.readonly достаточно; docs/research/integrations-registry-2026-12.md), решение 1341.
+  индексе, права webmasters.readonly достаточно; docs/research/integrations-registry-2026-12.md), решение 1344.
 Наружу отдаются только нужные поля: без адресов почты владельцев и прочих данных аккаунта.
 
 Коды ошибок (ApiError.code):
@@ -535,7 +535,7 @@ class GoogleApi:
 
     def gsc_all_pages(self, token, site_url, start, end):
         """Показы, клики и средняя позиция ВСЕХ страниц сайта за start..end: разрез dimensions=["page"] без фильтра
-        (проверка страниц, решение 1341). Поисковых фраз нет. Возвращает (строки, полный ли список): строка это
+        (проверка страниц, решение 1344). Поисковых фраз нет. Возвращает (строки, полный ли список): строка это
         (адрес, показы, клики, позиция), страницы без показов Google не присылает. Больше ALL_PAGES_CALLS ответов не
         читаем: список тогда неполный, и отсутствие адреса в нем не ноль показов."""
         if not valid_site_url(site_url):
@@ -562,7 +562,7 @@ class GoogleApi:
         return out, False
 
     def gsc_inspect(self, token, site_url, page_url):
-        """Состояние одного адреса в индексе Google (URL Inspection, решение 1341): что Google знает о странице, а не
+        """Состояние одного адреса в индексе Google (URL Inspection, решение 1344): что Google знает о странице, а не
         живая проверка. Только чтение: переобход этим вызовом не запрашивается. Ответ на английском (languageCode),
         чтобы текст состояния не зависел от языка аккаунта. Возвращает строки verdict, coverage, fetch, robots,
         last_crawl, google_canonical, user_canonical (чего Google не прислал: None). Ответ без indexStatusResult

@@ -41,6 +41,7 @@ from echo_api import (
     auth_routes,
     author_admission,
     blog_routes,
+    blog_sweep,
     client_analysis_routes,
     client_invite_routes,
     clients_routes,
@@ -113,6 +114,8 @@ async def lifespan(_app):
     site_plan_service.start_sweeper(get_settings())
     # наблюдение настройки сайта под ключ (Issue #1207): проходы по расписанию из базы
     site_setup.start_sweeper()
+    # проверка записи домена блога без кнопки (Issue #499)
+    blog_sweep.start_sweeper()
     yield
 
 
@@ -273,7 +276,7 @@ app.include_router(admin_ai_probe_routes.router)  # лимиты расходо�
 app.include_router(publisher_guard_routes.router)  # запрет публикатора после восстановления (Issue #373)
 app.include_router(admin_publication_routes.router)  # «Ждет решения»: unknown, failed, правки клиента (Issue #621)
 app.include_router(author_admission.router)  # /api/author/admission: допуск автора по токену GitHub (Issue #1111)
-app.include_router(page_watch_routes.router)  # проверка страниц сайта в поиске (решение 1341)
+app.include_router(page_watch_routes.router)  # проверка страниц сайта в поиске (решение 1344)
 app.include_router(client_analysis_routes.router)  # этапы анализа бизнеса и сайта в кабинете (решение 958)
 
 # проба, план и аудит пускаются на собственный адрес сервера только с именами echo-ai.tech и подтвержденных блогов

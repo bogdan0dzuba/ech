@@ -325,7 +325,7 @@ class ClientRun:
                          else None)
             from echo_api import page_watch  # здесь, а не наверху: page_watch берет отсюда url_key
 
-            pages_watched = page_watch.watched(db, self.client_id)  # проверка страниц (решение 1341): нужна вся выборка
+            pages_watched = page_watch.watched(db, self.client_id)  # проверка страниц (решение 1344): нужна вся выборка
             # прежняя дата реального наблюдения (тот же сайт): если истории сейчас не получены, она остается
             carry = previous.period_to if previous is not None and previous.subject == self.subject else None
         host = host_of(wm.origin_of(self.host_id) or "")
@@ -407,7 +407,7 @@ class ClientRun:
             self.counts["indexing_articles_error"] += 1
 
     def _page_index(self, present: set, host: str, started: datetime) -> None:
-        """Состояние страниц карты сайта в поиске Яндекса (решение 1341). Сбой записи не отнимает у источника числа."""
+        """Состояние страниц карты сайта в поиске Яндекса (решение 1344). Сбой записи не отнимает у источника числа."""
         from echo_api import page_watch
 
         try:

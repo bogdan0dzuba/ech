@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
 import { useMe } from "../auth/session";
 import { Banner } from "../ui/kit";
@@ -16,7 +16,9 @@ export function EmailNudge() {
   const me = useMe();
   const api = useApi();
   const [emailOn, setEmailOn] = useState<boolean | null>(null);
-  const needed = !me.user.email && !me.support;
+  const { pathname } = useLocation();
+  // сотруднику, который ведет сайты клиентов, о его почте напоминают «Настройки», а не каждый сайт
+  const needed = !me.user.email && !me.support && (me.platform_role === "client" || pathname === "/settings");
   useEffect(() => {
     if (!needed) return;
     let alive = true;

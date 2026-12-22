@@ -63,9 +63,11 @@ def open_ledger(path):
 def save(folder, name, payload):
     now = dt.datetime.now(dt.timezone.utc)
     path = state_dir(folder) / f'{now:%Y%m%dT%H%M%S%fZ}-{name}.json'
-    with open(path, 'x', encoding='utf-8') as stream:
+    part = path.with_suffix('.part')  # обрыв посреди записи не оставляет половину ответа под рабочим именем
+    with open(part, 'x', encoding='utf-8') as stream:
         json.dump({'fetched_at': now.isoformat(), 'data': payload}, stream, ensure_ascii=False)
-    os.chmod(path, 0o600)
+    os.chmod(part, 0o600)
+    os.replace(part, path)
 
 
 def check_limit():
@@ -114,16 +116,22 @@ def seed_ledger():
     print(f'перенесено записей: {added}; расход этого месяца, руб.: {spend_guard.spent_rub(ledger, now):.3f}')
 
 
-def saved_responses():
-    for path in sorted(state_dir('wordstat').glob('*.json')):
-        yield json.loads(path.read_text(encoding='utf-8'))
+def saved_responses(folder='wordstat'):
+    for path in sorted(state_dir(folder).glob('*.json')):
+        try:
+            record = json.loads(path.read_text(encoding='utf-8'))
+        except ValueError:
+            print('поврежденный файл ответа пропущен', file=sys.stderr)  # один файл не останавливает замеры всех
+            continue
+        yield record
 
 
 def export():
-    """Сохраненные ответы Вордстата и журнал расходов (копия вне сервера) одним JSON, без ключей и folderId."""
+    """Сохраненные ответы Вордстата и журнал расходов (копия вне сервера) одним JSON, без ключей и folderId.
+    Итог уходит в артефакт публичного репозитория, поэтому только Echo AI: имен других клиентов и их ответов здесь нет."""
     ledger = open_ledger(state_dir() / 'wordstat.sqlite')
     rows = [{'method': m, 'at': at.isoformat(), 'client_id': c}
-            for m, at, c in ledger.since(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc))]
+            for m, at, c in ledger.since(dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)) if c == CLIENT]
     print(json.dumps({'ledger': rows, 'responses': list(saved_responses())}, ensure_ascii=False, indent=1))
 
 
@@ -201,6 +209,118 @@ def run_wordstat(phrases):
             wordstat_call(client, method, phrase)
     now = dt.datetime.now(dt.timezone.utc)
     print(f'расход этого месяца, руб.: {spend_guard.spent_rub(ledger, now):.3f} из 100')
+
+
+KEYS_FOLDER = 'wordstat-clients'  # отдельно от ответов Echo AI: wordstat-export этот каталог не читает
+KEYS_KEEP = dt.timedelta(days=45)  # дольше ответы клиентов на сервере не лежат, рабочая копия в закрытом репозитории
+KEYS_MAX_SEEDS = 60  # на запуск: 60 запросов по 13 секунд это 13 минут и меньше часовой квоты
+KEYS_PHRASES = '300'
+KEYS_MAX_REJECTED = 3  # отказов подряд у одного клиента: дальше за него не платим
+KEYS_MAX_INPUT = 200_000
+KEYS_SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,63}')
+KEYS_SEED = re.compile(r'(?=.{2,80}\Z)[а-яa-z0-9][а-яa-z0-9.+-]*(?: [а-яa-z0-9][а-яa-z0-9.+-]*)*')  # как SEED_RE в scripts/wordstat_keys.py
+
+
+def forget_keys():
+    """Удалить сохраненные ответы по фразам клиентов сразу, не дожидаясь 45 дней: заявка на удаление данных. Имени клиента в
+    ответах нет, поэтому удаляются все; следующий замер того же месяца заплатит за свои фразы заново."""
+    paths = list(state_dir(KEYS_FOLDER).iterdir())
+    for path in paths:
+        path.unlink()
+    print(f'удалено сохраненных ответов: {len(paths)}')
+
+
+def keys_request(raw):
+    """Запрос с раннера (scripts/wordstat_keys.py request): проверяется заново, каждая фраза это деньги."""
+    try:
+        body = json.loads(raw)
+        items = body['items']
+        ok = body['schema'] == 1 and isinstance(items, list) and items and all(
+            set(i) == {'slug', 'region', 'seeds'} and KEYS_SLUG.fullmatch(i['slug'])
+            and re.fullmatch(r'\d{1,6}', i['region']) and isinstance(i['seeds'], list) and i['seeds']
+            and all(KEYS_SEED.fullmatch(s) for s in i['seeds']) and len(set(i['seeds'])) == len(i['seeds'])
+            for i in items) and len({i['slug'] for i in items}) == len(items)
+    except (ValueError, KeyError, TypeError):
+        ok = False
+    if not ok:
+        raise CheckError('Запрос ключей не по формату')
+    if sum(len(i['seeds']) for i in items) > KEYS_MAX_SEEDS:
+        raise CheckError(f'Фраз больше предела запуска ({KEYS_MAX_SEEDS})')
+    return items
+
+
+def keys_rows(rows):
+    """[[фраза, число]] из ответа. Строка без числа это «нет данных», а не ноль: пропускается."""
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        phrase, count = (row.get('phrase'), row.get('count')) if isinstance(row, dict) else (None, None)
+        if isinstance(phrase, str) and re.fullmatch(r'\d{1,12}', str(count)):
+            out.append([phrase, int(count)])
+    return out
+
+
+def client_keys():
+    """Подбор ключей клиента (Issue #769): GetTop на каждую фразу, ответ JSON в stdout. Запускает wordstat-keys.yml, stdout
+    уходит в файл раннера, а не в журнал. Оплаченный в этом месяце ответ берется из файла. При сбое Яндекса или пределе
+    запуск останавливается без повтора: полученное сохранено, следующий запуск продолжит с места остановки. Отказ принять
+    саму фразу (400) не сохраняется; после нескольких подряд за остальные фразы этого клиента не платим, они идут без чисел."""
+    items = keys_request(sys.stdin.buffer.read(KEYS_MAX_INPUT))
+    now = dt.datetime.now(dt.timezone.utc)
+    for path in state_dir(KEYS_FOLDER).iterdir():
+        if now.timestamp() - path.stat().st_mtime > KEYS_KEEP.total_seconds():
+            path.unlink()
+    paid_before = {(r['data']['request']['phrase'], r['data']['request']['regions'][0]): r
+                   for r in saved_responses(KEYS_FOLDER)
+                   if r['fetched_at'].startswith(f'{now:%Y-%m}') and r['data']['request'].get('numPhrases') == KEYS_PHRASES}
+    key = secret('WORDSTAT_API_KEY')
+    ledger = open_ledger(state_dir() / 'wordstat.sqlite')
+    client = wordstat.WordstatClient(ledger, secret('WORDSTAT_FOLDER_ID'), lambda: key)
+    counts = {'paid': 0, 'cached': 0, 'rejected': 0}
+    done, stop, cut = [], None, False
+    for item in items:
+        answers, refused = [], 0
+        for seed in item['seeds']:
+            record = paid_before.get((seed, item['region']))
+            if record:
+                counts['cached'] += 1
+            elif refused >= KEYS_MAX_REJECTED:
+                record = {'fetched_at': now.isoformat(), 'data': {'response': {}}}
+            else:
+                params = {'phrase': seed, 'regions': [item['region']], 'devices': ['DEVICE_ALL'], 'numPhrases': KEYS_PHRASES}
+                time.sleep(PAUSE)
+                try:
+                    counts['paid'] += 1
+                    response = client.call(item['slug'], 'GetTop', params)
+                except spend_guard.BudgetExceeded as error:
+                    counts['paid'] -= 1  # отказ до вызова
+                    stop = str(error)
+                    break
+                except wordstat.WordstatError as error:
+                    if error.status != 400:
+                        stop = str(error)
+                        break
+                    counts['rejected'] += 1
+                    refused += 1
+                    response = None
+                record = {'fetched_at': dt.datetime.now(dt.timezone.utc).isoformat(),
+                          'data': {'request': params, 'response': response or {}}}
+                if response is not None:
+                    refused = 0
+                    save(KEYS_FOLDER, 'GetTop', record['data'])
+                    paid_before[(seed, item['region'])] = record
+            response = record['data']['response']
+            total = str(response.get('totalCount', ''))
+            answers.append({'seed': seed, 'date': record['fetched_at'][:10],
+                            'total': int(total) if re.fullmatch(r'\d{1,12}', total) else None,
+                            'top': keys_rows(response.get('results')), 'similar': keys_rows(response.get('associations'))})
+        if stop:
+            break
+        cut = cut or refused >= KEYS_MAX_REJECTED
+        done.append({'slug': item['slug'], 'region': item['region'], 'answers': answers})
+    counts['spent_kopecks'] = round(spend_guard.spent_rub(ledger, dt.datetime.now(dt.timezone.utc)) * 100)
+    if cut and not stop:
+        stop = 'Яндекс отклонил несколько фраз подряд, у клиента замерены не все'
+    print(json.dumps({'schema': 1, 'items': done, 'counts': counts, 'stop': stop}))
 
 
 def fetch(url, headers, data=None):
@@ -480,6 +600,8 @@ def main(argv=None):
         'wordstat-smoke': lambda: run_wordstat(['SEO для малого бизнеса']),
         'wordstat-pilot': pilot,
         'wordstat-batch2': batch2,
+        'wordstat-keys': client_keys,
+        'wordstat-forget': forget_keys,
         'psi': psi,
         'yandex-app': yandex_app,
         'yandex-live': yandex_live,

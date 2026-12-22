@@ -23,7 +23,7 @@ ALLOWED_URLS = {
     # Search Console: список сайтов (GET) и поисковая статистика (POST searchAnalytics.query: чтение)
     "https://www.googleapis.com/webmasters/v3/sites",
     "https://www.googleapis.com/webmasters/v3/sites/%s/searchAnalytics/query",
-    # URL Inspection: состояние адреса в индексе (POST index:inspect: чтение, решение 1341)
+    # URL Inspection: состояние адреса в индексе (POST index:inspect: чтение, решение 1344)
     "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
     # GA4: список ресурсов и потоков (GET), отчет (POST runReport: чтение)
     "https://analyticsadmin.googleapis.com/v1beta/accountSummaries",
@@ -50,7 +50,7 @@ ALLOWED_REQUESTS = {  # (метод, имя константы с адресом
 # check: проверка живости токена (#334, token_health)
 # gsc_generative_totals: генеративный поиск, тот же searchAnalytics.query со scope=generativeAi (#605)
 # gsc_daily, gsc_generative_daily, ga4_daily: те же чтения с разрезом по дням (догрузка истории, #643)
-# gsc_all_pages, gsc_inspect: показы всех страниц и состояние адреса в индексе (проверка страниц, решение 1341)
+# gsc_all_pages, gsc_inspect: показы всех страниц и состояние адреса в индексе (проверка страниц, решение 1344)
 # gsc_site_by_page, gsc_pages: то же чтение по страницам, без поисковых фраз (вклад статей, #604)
 ALLOWED_PUBLIC_METHODS = {"gsc_sites", "ga4_properties", "ga4_property", "ga4_streams", "gsc_totals", "gsc_page_totals",
                           "gsc_generative_totals", "ga4_totals", "check", "gsc_daily", "gsc_generative_daily",
@@ -301,7 +301,7 @@ def test_runtime_calls_stay_inside_the_whitelist():
     api.gsc_daily("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")  # разрез по дням (#643)
     api.gsc_generative_daily("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")
     api.ga4_daily("t", "1", "2026-01-01", "2026-01-07")
-    api.gsc_all_pages("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")  # все страницы (1341)
+    api.gsc_all_pages("t", "sc-domain:example.ru", "2026-01-01", "2026-01-07")  # все страницы (1344)
     api.gsc_inspect("t", "sc-domain:example.ru", "https://example.ru/a/")
     api.check("t", " ".join((ga.go.GSC_SCOPE, ga.go.GA4_SCOPE)))  # живость токена (#334): те же GET чтения
     assert calls

@@ -111,7 +111,7 @@ function Decided({ items, decide }: { items: PageTaskDone[]; decide: ((t: PageTa
   );
 }
 
-/** «Страницы в поиске» (решение 1341): доля карты сайта в индексе Google, запрет новых статей и очередь слабых страниц. */
+/** «Страницы в поиске» (решение 1344): доля карты сайта в индексе Google, запрет новых статей и очередь слабых страниц. */
 export function PageWatchPanel() {
   const api = useApi();
   const q = useAsync(() => api.getPageWatch(), [api]);

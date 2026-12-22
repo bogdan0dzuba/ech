@@ -2413,7 +2413,7 @@ const TASK_KINDS: PageTaskKind[] = ["fix", "title", "merge", "rework", "links"];
 const TASK_STATUSES: PageTaskStatus[] = ["in_work", "done", "dismissed"];
 const httpUrl = (v: unknown): string | null => (typeof v === "string" && /^https?:\/\//i.test(v) ? v : null);
 
-/** Проверка страниц в поиске (решение 1341). Битая строка и неизвестный вид работы пропускаются. */
+/** Проверка страниц в поиске (решение 1344). Битая строка и неизвестный вид работы пропускаются. */
 export function normalizePageWatch(raw: unknown): PageWatch {
   const r = asObj(raw);
   if (typeof r.enabled !== "boolean" || !isRec(r.gate) || !Array.isArray(r.groups)) throw new ApiRequestError("bad_response", 502);

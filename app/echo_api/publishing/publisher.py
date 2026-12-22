@@ -416,7 +416,16 @@ class Publisher:
         Курсор сохраняется сразу, до обработки: клиент, на котором запуск упал, не может остановить круг."""
         now = self._clock()
         with self._sessions() as db, db.begin():
-            cursor = db.scalar(select(PublisherGuard.client_cursor).where(PublisherGuard.id == 1))
+            # у скольких клиентов согласованная статья стоит по запрету решения 1344: тем же запросом, что и курсор
+            stands = (select(func.count(distinct(Publication.client_id)))
+                      .join(Article, Article.id == Publication.article_id)
+                      .where(Publication.status == "pending", Publication.mode == "auto",
+                             Publication.channel == "site", Article.status == "approved",
+                             Article.withdrawn_at.is_(None),
+                             or_(Article.publish_after.is_(None), Article.publish_after <= now),
+                             page_watch_gate.blocking(Publication.client_id, now)).scalar_subquery())
+            cursor, waiting = db.execute(select(PublisherGuard.client_cursor, stands)
+                                         .where(PublisherGuard.id == 1)).one_or_none() or (None, 0)
             q = (select(Publication.client_id, func.array_agg(distinct(Publication.channel)))
                  .join(Article, Article.id == Publication.article_id)
                  .join(Client, Client.id == Publication.client_id)
@@ -438,13 +447,6 @@ class Publisher:
                 report.add("clients_batch_full")
             if nxt != cursor:
                 db.execute(update(PublisherGuard).where(PublisherGuard.id == 1).values(client_cursor=nxt))
-            waiting = db.scalar(
-                select(func.count(distinct(Publication.client_id)))
-                .join(Article, Article.id == Publication.article_id)
-                .where(Publication.status == "pending", Publication.mode == "auto", Publication.channel == "site",
-                       Article.status == "approved", Article.withdrawn_at.is_(None),
-                       or_(Article.publish_after.is_(None), Article.publish_after <= now),
-                       page_watch_gate.blocking(Publication.client_id, now)))
             if waiting:  # их статьи стоят по запрету (решение 1344), в выборку они не попали
                 report.add("clients_index_share_hold", waiting)
         report.add("clients_selected", len(rows))

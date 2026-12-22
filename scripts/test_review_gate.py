@@ -537,6 +537,47 @@ class TextPageTest(unittest.TestCase):
         self.assertEqual(page.replace("(-", "(?:-"), g.TEXT_PAGE.pattern)
 
 
+class ScreenTextTest(unittest.TestCase):
+    """REVIEW-TIERS §1г: одни слова на экране вне ядра получают легкий уровень, все остальное в тех же файлах полный."""
+
+    SCREEN = "web/src/screens/Strategy.tsx"
+
+    def screen(self, was="    <p>Тем пока нет.</p>", now="    <p>Темы появятся после разбора сайта.</p>", name=SCREEN, **kw):
+        return {"filename": name, "status": "modified", "patch": "@@ -1 +1 @@\n-%s\n+%s" % (was, now), **kw}
+
+    def gate(self, f, comments=()):
+        return g.Gate(contents_api(f["filename"]), pr_data("Уровень приемки: легкий"), [f],
+                      [{"sha": HEAD, "commit": {"message": "x"}}], list(comments))
+
+    def test_one_verdict_is_enough(self):
+        self.assertEqual(self.gate(self.screen()).level()[0], "легкий")
+        self.assertEqual(self.gate(self.screen()).evaluate().state, "pending")
+        self.assertEqual(self.gate(self.screen(), [verdict_comment(1, "документы")]).evaluate().state, "success")
+
+    def test_anything_but_words_is_full(self):
+        for was, now in (("<p>До 5 тем</p>", "<p>До 7 тем</p>"), ("<p>Тема</p>", "<b>Тема</b>"),
+                         ("{ok && <p>Да</p>}", "{!ok && <p>Да</p>}"), ('if (s === "ждет")', 'if (s === "готово")'),
+                         ('t("Да")', 't("")'), ("<p>Согласовать план</p>", "<p>Принять план</p>"),
+                         ("<p>Оплата позже</p>", "<p>Позже</p>"), ("<p>Старое</p>", "<p>Доступ открыт</p>"),
+                         ("go('a')", "go('b')")):
+            f = self.screen(was, now)
+            self.assertFalse(g.screen_text_change(f), (was, now))
+            self.assertEqual(self.gate(f).level()[0], "полный", (was, now))
+
+    def test_added_line_other_status_and_core_screen(self):
+        for f in (self.screen(patch="@@ -1 +1,2 @@\n <p>\n+Новая строка"), self.screen(patch=None),
+                  self.screen(status="added"), self.screen(name="web/src/screens/Connections.tsx"),
+                  self.screen(name="web/src/screens/PackageCard.tsx"), self.screen(name="web/src/admin/Strategy.tsx")):
+            self.assertFalse(g.screen_text_change(f), f)
+            self.assertEqual(self.gate(f).level()[0], "полный", f)
+
+    def test_listed_screens_exist_and_are_full_by_path(self):
+        for name in g.TEXT_SCREENS:
+            path = "web/src/screens/%s.tsx" % name
+            self.assertTrue((ROOT / path).is_file(), path)
+            self.assertEqual(g.path_floor(path), "полный", path)
+
+
 class EvaluateTest(unittest.TestCase):
     def ev(self, comments, **kw):
         return gate(comments, **kw).evaluate()

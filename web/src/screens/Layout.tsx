@@ -531,7 +531,7 @@ export default function Layout() {
               {/* Ключ проекта перемонтирует экраны при смене проекта: на нем держится и изоляция черновиков анкеты (Issue #694). */}
               {/* Код экрана, который вкладка уже не показывает, запросов в новый сайт не шлет (Issue #1269). */}
               {/* Ошибка одного экрана не уносит меню: можно перейти в другой раздел. */}
-              <CrashGuard resetKey={`${me.client?.id}|${loc.pathname}`}>
+              <CrashGuard resetKey={`${me.client?.id}|${Boolean(me.support)}|${loc.pathname}`}>
                 <ScreenApi client={me.client?.id} support={Boolean(me.support)}>
                   <Outlet key={me.support ? `${me.client?.id}:support` : me.client?.id} />
                 </ScreenApi>

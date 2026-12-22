@@ -27,14 +27,19 @@ describe("боевой клиент API", () => {
       const silent = createHttpApi("https://api.test", ((_: string, init: RequestInit) => abort(init)) as unknown as typeof fetch);
       const half = createHttpApi("https://api.test", (async (_: string, init: RequestInit) => ({ ok: true, status: 200, headers: new Headers(), json: () => abort(init) })) as unknown as typeof fetch);
       for (const api of [silent, half]) {
-        const got = api.me().catch((e: unknown) => e);
+        const got = api.me(undefined, true).catch((e: unknown) => e);
         await vi.advanceTimersByTimeAsync(ME_WAIT_MS);
         const e = await got;
         expect(e).toMatchObject({ code: "timeout", status: 0 });
         expect(errorText(e)).toBe("Сервер не ответил вовремя. Проверьте интернет и повторите.");
       }
+      // кабинет уже открыт: медленный ответ ждем дальше
+      let done = false;
+      void silent.me().catch(() => undefined).finally(() => { done = true; });
+      await vi.advanceTimersByTimeAsync(ME_WAIT_MS * 4);
+      expect(done).toBe(false);
       const down = createHttpApi("https://api.test", (async () => { throw new TypeError("Failed to fetch"); }) as unknown as typeof fetch);
-      await expect(down.me()).rejects.toMatchObject({ code: "network" });
+      await expect(down.me(undefined, true)).rejects.toMatchObject({ code: "network" });
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

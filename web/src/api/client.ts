@@ -303,7 +303,7 @@ import { emitLeftUnsaved, emitProjectChanged, emitProjectLost, emitUnauthorized 
 import { ACCOUNT_HEADER, emitAccountChanged, expectedAccount } from "./account";
 import { CLIENT_HEADER, PROJECT_HEADER, SUPPORT_HEADER, activeProject, leftView, setActiveProject, tabView, type TabView } from "./project";
 
-/** Сколько ждать /api/me: пока его нет, кабинет не показывает ничего, кроме «Проверяем вход». */
+/** Сколько ждать /api/me на первом экране: пока его нет, видно только «Проверяем вход». */
 export const ME_WAIT_MS = 15_000;
 
 /** Переходим только на https-адрес Яндекса: ответ сервера не должен уводить клиента на чужой сайт. */
@@ -3677,10 +3677,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (typeof r.url !== "string" || !isYandexUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },
-    me: async (project?: string) => {
-      // До этого ответа на экране ничего нет, поэтому ждем не бесконечно: зависший запрос дает сообщение и «Повторить»
+    me: async (project?: string, firstScreen = false) => {
+      // На первом экране до этого ответа ничего нет: зависший запрос дает сообщение и «Повторить», а не вечную заставку
       const late = new AbortController();
-      const timer = setTimeout(() => late.abort(), ME_WAIT_MS);
+      const timer = firstScreen ? setTimeout(() => late.abort(), ME_WAIT_MS) : undefined;
       try {
         const raw = await call<unknown>("GET", "/api/me", undefined, { allow401: true, project, signal: late.signal });
         return raw ? normalizeMe(raw) : null;

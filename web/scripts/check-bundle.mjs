@@ -32,4 +32,11 @@ const adminChunks = readdirSync(dir).filter((x) => x.startsWith("AdminApp-") && 
 if (!adminChunks.length) { console.error("нет отдельного чанка AdminApp-*.js"); process.exit(1); }
 const adminText = adminChunks.map((f) => readFileSync(join(dir, f), "utf8")).join("\n");
 for (const m of keyScreen) if (!adminText.includes(m)) { console.error(`строки «${m}» нет в чанке AdminApp: экран админки потерян или проверка устарела`); process.exit(1); }
+// Белая страница (решение 1328): надпись загрузки стоит раньше стилей, в <head> стилей нет, файл стилей один.
+const html = readFileSync(join(dir, "../index.html"), "utf8");
+const styles = [...html.matchAll(/<link rel="stylesheet"/g)].map((m) => m.index);
+const note = html.indexOf("Загружаем кабинет");
+if (note < 0 || styles.length !== 1 || styles[0] < note) { console.error("dist/index.html: стили должны быть одним файлом после надписи «Загружаем кабинет» (stylesAfterRoot)"); process.exit(1); }
+const css = readdirSync(dir).filter((x) => x.endsWith(".css"));
+if (css.length !== 1) { console.error(`dist/assets: файлов стилей ${css.length}, нужен один (порядок стилей админки)`); process.exit(1); }
 console.log("боевая сборка чистая: демо-кода нет, админка в отдельном чанке");

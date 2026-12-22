@@ -120,24 +120,31 @@ export const scenarios = {
     await page.getByText(/не дали доступ/).waitFor();
     await shot("4-login-error");
   },
-  // Файл кабинета завис (22.12.2026, белая страница): надпись видна сразу, через 10 секунд есть что нажать.
+  // Файл кабинета завис (22.12.2026, белая страница): надпись видна сразу, через 10 секунд есть что нажать. В CI кабинет
+  // отдает сервер разработки, отдельного файла стилей там нет: порядок стилей сборки проверяет scripts/check-bundle.mjs.
   async bootStuck({ page, check, noOverflow, noYo, shot }) {
-    for (const [what, file] of [["код", /assets\/index-[^/]*\.js/], ["стили", /assets\/index-[^/]*\.css/]]) {
+    const url = `${process.env.BASE ?? "http://127.0.0.1:5174"}/handoff#v=1`;
+    const built = /assets\/index-/.test(await (await page.request.get(url)).text());
+    const files = built ? [["код", /assets\/index-[^/]*\.js/], ["стили", /assets\/[^/]*\.css/]] : [["код", /src\/main\.tsx/]];
+    for (const [what, file] of files) {
       let stuck = true; // не unroute: он сам отпускает зависший запрос, и кабинет открывается до нажатия
-      await page.route(file, (route) => (stuck ? undefined : route.continue()));
-      await page.goto(`${process.env.BASE ?? "http://127.0.0.1:5174"}/connect`, { waitUntil: "commit" });
+      let caught = 0;
+      await page.route(file, (route) => (stuck ? void caught++ : route.continue()));
+      await page.goto("about:blank");
+      await page.goto(url, { waitUntil: "commit" });
       await page.getByText("Загружаем кабинет…").waitFor();
       const link = page.getByRole("link", { name: "обновите страницу" });
       check(!(await link.isVisible()), `${what}: ссылка не показана сразу`);
       await page.evaluate(() => document.getAnimations().forEach((a) => a.finish())); // не ждем 10 секунд
       check(await visible(link), `${what}: ссылка «обновите страницу» видна`);
+      check(caught === 1, `${what}: файл действительно завис (${caught})`);
       await noOverflow(`${what} завис`);
       await noYo(`${what} завис`);
       if (what === "код") await shot("01", false);
       stuck = false;
       await link.click();
-      check(await visible(page.getByRole("heading").first()), `${what}: после обновления кабинет открылся`);
-      check(!(await page.getByText("Загружаем кабинет…").isVisible()), `${what}: надпись загрузки ушла`);
+      check(await visible(page.getByRole("heading").first()), `${what}: после обновления страница открылась`);
+      check(page.url() === url, `${what}: часть адреса после # на месте (${page.url()})`);
       await page.unroute(file);
     }
   },

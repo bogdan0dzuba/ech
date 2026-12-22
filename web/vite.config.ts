@@ -5,6 +5,7 @@ import react from "@vitejs/plugin-react";
 /**
  * Стили в <head> задерживают показ всей страницы: зависший файл стилей дает белый экран. Ставим их сразу после #root, и
  * надпись «Загружаем кабинет» видна всегда. Код кабинета по-прежнему ждет стилей, без оформления экраны не мелькают.
+ * Стили одним файлом (cssCodeSplit): отдельный файл админки Vite дописывает в <head>, то есть раньше общего, и общий бы его перебивал.
  */
 function stylesAfterRoot(): Plugin {
   return {
@@ -28,6 +29,7 @@ function stylesAfterRoot(): Plugin {
 // В обычной (боевой) сборке демо-код не попадает в бандл: см. src/api/index.ts и тест сборки.
 export default defineConfig({
   plugins: [react(), stylesAfterRoot()],
+  build: { cssCodeSplit: false },
   server: { port: 5174, host: "127.0.0.1" },
   test: { environment: "jsdom", globals: false, setupFiles: ["./src/test-setup.ts"], include: ["src/**/*.test.{ts,tsx}"] },
 });

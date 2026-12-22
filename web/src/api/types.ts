@@ -3836,7 +3836,8 @@ export interface Api {
   /** POST /api/account/yandex/link: адрес Яндекса, на который переводим браузер для привязки Яндекс ID. */
   linkYandex(): Promise<string>;
   /** project: проект для этого запроса вместо проекта вкладки (переключение: сначала данные нового проекта, потом смена вкладки). */
-  me(project?: string): Promise<Me | null>;
+  /** firstScreen: кабинета на экране еще нет, ждем ответ не дольше ME_WAIT_MS. Открытый кабинет медленный ответ не закрывает. */
+  me(project?: string, firstScreen?: boolean): Promise<Me | null>;
   /** GET /api/projects: проекты человека (переключатель в шапке). */
   listProjects(): Promise<ProjectList>;
   /** Сводка по сайтам, где человек состоит. Общего сайта команды без членства в ней нет. */

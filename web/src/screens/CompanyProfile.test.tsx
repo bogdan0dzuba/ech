@@ -207,6 +207,24 @@ describe("«О компании»: экран и шаг мастера (реше
     expect(open.getAttribute("aria-expanded")).toBe("true");
   });
 
+  it("настройки: при несохраненных правках карточка брифа не дает подтвердить и не теряет блок согласия", async () => {
+    const approveBriefPublic = vi.fn();
+    const brief = {
+      text: "# Бриф", sha: "abc123def456", full_sha: "a".repeat(64), findings: [], missing: [], ready: true, approved: false,
+      approved_at: null, exported_sha: null, exported_at: null, deletion_pending: false, schema_version: 2, path: null,
+    };
+    setup("ready", { wrap: () => ({ getBriefPublic: vi.fn().mockResolvedValue(brief), approveBriefPublic }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить и подтвердить бриф" }));
+    const consent = screen.getByRole("button", { name: "Подтвердить бриф для ИИ" }) as HTMLButtonElement;
+    expect(consent.disabled).toBe(false);
+    const list = screen.getByRole("list", { name: "Услуги и товары" });
+    await userEvent.click(within(list).getByRole("button", { name: "Убрать: Расчет воздухообмена" }));
+    expect(screen.getByText("Есть несохраненные правки. Проверить бриф можно после сохранения.")).toBeTruthy();
+    expect(consent.isConnected).toBe(true);
+    expect(consent.disabled).toBe(true);
+    expect(approveBriefPublic).not.toHaveBeenCalled();
+  });
+
   it("пока согласие на бриф отправляется, «Подтвердить изменения» недоступна", async () => {
     const approveBriefPublic = vi.fn().mockReturnValue(new Promise(() => {}));
     const brief = {

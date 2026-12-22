@@ -62,6 +62,7 @@ class SiteWorld:
         self.created = self.added = self.started = 0
         self.create_mode = self.add_mode = None  # ApiError до записи: "no:<код>", после: "yes:<код>"
         self.totals_error = self.table_error = self.domains_total = None
+        self.hidden, self.asked_one = [], 0  # счетчики, которых нет в обрезанном списке
         self.domains = {}  # адрес страницы входа -> визиты общего счетчика
         self.plugin = None  # None: не установлен; иначе dict значений
         self.plugin_can_write = True
@@ -98,6 +99,13 @@ class SiteWorld:
         if self.totals_error:
             raise ApiError(self.totals_error)
         return {"values": [self.visits.get(counter)], "sampled": False}
+
+    def metrika_counter(self, token, counter):
+        self.asked_one += 1
+        found = next((c for c in self.hidden if c["id"] == counter), None)
+        if found is None:
+            raise ApiError("not_found")
+        return {k: found[k] for k in ("id", "name", "site")}
 
     def metrika_table(self, token, counter, dimensions, metrics, date_from, date_to, limit, sort):
         assert (dimensions, metrics, sort) == (["ym:s:startURLDomain"], ["ym:s:visits"], "visits")
@@ -1192,6 +1200,83 @@ def test_visits_of_another_domain_do_not_prove_anything(db, world):
     assert ss.view(db, cid)["steps"]["data"] is True
 
 
+@pytest.mark.parametrize("visits", [12, 0, None])
+def test_counter_of_another_domain_goes_nowhere(db, world, visits):
+    """Отчет #1206: выбранный счетчик заведен для другого адреса, кода на сайте нет. Ни блог, ни плагин его не получают,
+    сколько бы визитов ни было и ответила ли статистика."""
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t" * 32, verified_at=now()))
+    db.commit()
+    world.plugin, world.html_meta = dict(EMPTY), True
+    world.counters[0].update(site="other.example", mirrors=[])
+    world.visits, world.domains = {555001: visits}, {"other.example": visits}
+    world.totals_error = "unavailable" if visits is None else None
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    assert db.scalar(select(ClientBlog.metrika_id)) is None and world.plugin["metrika_id"] == ""
+    assert reasons(db, cid) == ["other_site"] and ss.view(db, cid)["steps"]["code"] is False
+    world.counters[0]["mirrors"], world.totals_error = [world.host], None
+    go(db, cid, world)
+    assert db.scalar(select(ClientBlog.metrika_id)) == 555001 and world.plugin["metrika_id"] == "555001"
+
+
+@pytest.mark.parametrize("cut", [True, False])
+def test_unknown_address_of_the_counter_proves_nothing(db, world, cut):
+    """Список счетчиков обрезан или адрес в нем пуст: общая сумма визитов ничего не говорит об этом сайте."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t" * 32, verified_at=now()))
+    db.commit()
+    world.engine, world.html_meta, world.visits = "tilda", True, {555001: 12}
+    world.domains = {"other.example": 12}
+    mine = {**world.counters.pop(0), "site": "", "mirrors": []}
+    if cut:
+        world.counters = [{"id": i, "name": "", "site": "x%d.example" % i, "mirrors": []} for i in range(1, 101)]
+        world.hidden = [{**mine, "site": "other.example"}]
+    else:
+        world.counters = [mine]
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    view = ss.view(db, cid)
+    assert (view["status"], view["steps"]["code"], view["steps"]["data"]) == ("active", False, False)
+    assert reasons(db, cid) == ["site_unknown"] and db.scalar(select(ClientBlog.metrika_id)) is None
+    assert access_site._code(view) == {"status": "wait"}
+    world.domains[world.host] = 2
+    go(db, cid, world)
+    assert ss.view(db, cid)["status"] == "done"
+
+
+@pytest.mark.parametrize("call", ['window.ym.call(window,555001,"init",{})',
+                                  'window.ym.apply(window,[555001,"init",{}])',
+                                  'const track=window.ym;track(555001,"init",{})',
+                                  "const example='ym(555001, \"init\", {})'"])
+def test_unusual_calls_do_not_bring_a_second_counter(db, world, call):
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin = dict(EMPTY)
+    real_scan(world, ["<script>%s</script>" % call])
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    assert world.plugin["metrika_id"] == "" and world.created == 0
+    assert ss.view(db, cid)["steps"]["code"] is ("ym." in call)
+
+
+def test_code_gone_while_metrika_is_silent(db, world):
+    """Код был виден, его убрали, и Метрика не ответила: «Работает» не пишем и код вслепую не даем."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.html_meta, page = "tilda", True, [CALL]
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    real_scan(world, page)
+    begin(db, cid, uid)
+    go(db, cid, world, 5)
+    assert ss.view(db, cid)["steps"]["code"] is True
+    page[0], world.totals_error = "", "unavailable"
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert (view["steps"]["code"], reasons(db, cid)) == (False, ["metrika_silent"])
+    assert access_site._code(view) == {"status": "wait"}
+
+
 def test_visits_of_the_main_domain_do_not_finish_an_empty_mirror(db, world):
     """Отчет #1206: общий счетчик, все визиты с основного адреса, на подключаемом зеркале кода нет."""
     cid, uid = with_counter(db, world, engine="tilda")
@@ -1260,7 +1345,7 @@ def test_long_metrika_failure_is_told(db, world):
     assert ss.setup_of(db, cid).needs == []
     go(db, cid, world, ss.HIDDEN_AFTER + 1)
     assert reasons(db, cid) == ["metrika_silent"]
-    assert access_site._code(ss.view(db, cid))["status"] == "check"
+    assert access_site._code(ss.view(db, cid)) == {"status": "wait"}  # ждем сами, клиенту искать нечего
 
 
 @pytest.mark.parametrize("page, reason", [
@@ -1317,6 +1402,28 @@ def test_old_visits_do_not_finish_the_setup(db, world, later):
     go(db, cid, world)
     view = ss.view(db, cid)
     assert view["status"] == "done" and all(view["steps"].values())
+
+
+@pytest.mark.parametrize("state", ["VERIFIED", "NONE"])
+def test_removed_code_of_our_own_counter_next_to_a_tag_manager(db, world, write_on, state):
+    """Приемка 1395: счетчик создали мы, код убрали, на странице тег-менеджер. «Работает» не пишем, снова даем код."""
+    gtm = '<script src="https://www.googletagmanager.com/gtm.js?id=GTM-ABC123"></script>'
+    cid, uid = make(db, world, engine="tilda")
+    world.engine, world.html_meta, body = "tilda", True, [""]
+    world.hosts["https:client.example:443"] = state
+    real_scan(world, body)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert world.created == 1
+    body[0] = gtm + CALL.replace("555001", "70001")
+    go(db, cid, world, 2)
+    assert ss.view(db, cid)["steps"]["code"] is True
+    body[0] = gtm
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert view["steps"]["code"] is False and "install_code" in codes(db, cid)
+    code = access_site._code(view)
+    assert code["status"] == "ready" and code["counter"] is True
 
 
 @pytest.mark.parametrize("page", ["", '<script type="text/plain">ym(555001,"init",{})</script>'])

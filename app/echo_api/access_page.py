@@ -331,6 +331,8 @@ a { color: #2358b8 }
    if (code) {
      const item = card(code.status === 'ready' && !code.counter ? 'Подтверждение сайта в Яндексе' : 'Счетчик на сайте');
      if (code.status === 'done') { add(item, 'p', 'Работает', 'status'); connected += 1; }
+     else if (code.status === 'wait') { checking = true;
+       add(item, 'p', 'Счетчик посещений проверяем сами: от вас сейчас ничего не нужно.'); }
      else if (code.status === 'check') { later.push('проверить счетчик на сайте'); counterCheck(item, code); }
      else {
        if (code.status === 'preparing') checking = true; else later.push('поставить код на сайт');
@@ -387,7 +389,7 @@ a { color: #2358b8 }
  const sitePoll = () => {
    clearTimeout(siteTimer);
    const wait = site => Boolean(site && (site.review || site.checking ||
-     (site.code && ['preparing', 'ready', 'check'].includes(site.code.status)) ||
+     (site.code && ['preparing', 'ready', 'check', 'wait'].includes(site.code.status)) ||
      (site.wordpress && pluginNeeds.includes(site.wordpress.status))));
    if (!wait(last && last.site)) return;
    siteTimer = setTimeout(async () => {

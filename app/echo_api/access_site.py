@@ -105,6 +105,9 @@ def _install(row, site_url: str) -> str:
     return site_url.rstrip("/")
 
 
+STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
+
+
 def _code(data) -> dict | None:
     """Код для вставки. Только то, чего ждет настройка сайта: второй счетчик рядом с работающим не предлагаем, а
     работающий счетчик без кода подтверждения Вебмастера это еще не «готово»."""
@@ -122,13 +125,18 @@ def _code(data) -> dict | None:
         no_access = any(n["code"] == "counter_no_access" for n in data["needs"])  # такой счетчик не раздаем
         counter = values["counter_code"] if asked and not any(asked) and not done["code"] and not no_access else None
         # вставка на сайте уже есть или может быть, но работает ли она, не видно: второй код не даем, просим проверить
-        check = None if done["code"] or counter or not any(asked) else "off" if "inactive" in asked else "unseen"
+        # Метрика не ответила или счетчик заведен для другого адреса: это разбирает сотрудник, клиенту искать нечего
+        wait = not done["code"] and any(r in STAFF_REASONS for r in asked)
+        known = done["code"] or counter or wait or not any(asked)
+        check = None if known else "off" if "inactive" in asked else "unseen"
         extra = {"check": check, "counter_id": values["counter_id"]} if check else {}
         if tag or counter:
             return {**extra, "status": "ready", "text": "\n".join(v for v in (tag, counter) if v), "steps": list(steps),
                     "counter": bool(counter), "replace": other}
         if check:
             return {**extra, "status": "check"}
+        if wait:
+            return {"status": "wait"}
         if not data["needs"] and not done["code"]:
             return {"status": "preparing"}
     return {"status": "done"} if data["steps"]["code"] else None

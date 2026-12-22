@@ -9,7 +9,7 @@
   python3 -I scripts/update_deps.py check                 проверить правку файлов версий против origin/main
 
 Версия моложе 14 дней не берется: подмененный выпуск обычно успевают отозвать. Исключение для исправления уязвимости
-называется явно: --now ИМЯ, и снимает только срок. Скрипты установки пакетов не запускаются. Нужны npm и uv; ключей и платных сервисов нет.
+называется явно: --now ИМЯ: снимаются срок и отметка о новом скрипте установки, остальные проверки действуют. Скрипты установки пакетов не запускаются. Нужны npm и uv; ключей и платных сервисов нет.
 """
 import argparse
 import json
@@ -249,7 +249,7 @@ def report(cutoff):
             print(f"{where} | {name} | {have} | {ready} | {last} | {kind}")
     node = [x for x in fetch("https://nodejs.org/dist/index.json") if x["lts"]]
     have = (ROOT / ".nvmrc").read_text().strip()
-    print(f"\nNode.js: стоит ветка {have} (внутри нее CI сам берет последнюю), новейшая долгосрочная {node[0]['version']}")
+    print(f"\nNode.js: стоит ветка {have} (исправления внутри нее приходят с образом runner), новейшая долгосрочная {node[0]['version']}")
     print("\nИзвестные уязвимости:")
     print("\n".join(" | ".join(v) for v in vulnerable()) or "нет")
     print("\nPlaywright закреплен еще и в .github/workflows/ci.yml: менять вместе с app/requirements-tilda.in.")

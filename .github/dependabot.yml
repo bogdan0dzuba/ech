@@ -1,6 +1,6 @@
 # Обновления действий GitHub Actions: они закреплены по SHA (scripts/check_workflow_secrets.py, п. 6), новый SHA предлагает
 # Dependabot одним PR в неделю. cooldown: версия моложе 14 дней не предлагается, чтобы подмененный выпуск успели отозвать.
-# npm и Python обновляет еженедельный запуск scripts/update_deps.py (docs/DEPS-UPDATE-RUN.md, решение __PR__), здесь они не заводятся:
+# npm и Python обновляет еженедельный запуск scripts/update_deps.py (docs/DEPS-UPDATE-RUN.md, решение 1394), здесь они не заводятся:
 # два источника PR на одни файлы мешали бы друг другу.
 version: 2
 updates:

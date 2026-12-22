@@ -7,23 +7,26 @@ State, привязку браузера и права сотрудника пр
 `write_consent_at` выданное право и есть его согласие на счетчик (решение 1284).
 """
 import hmac
+import time
 import urllib.parse
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from sqlalchemy import or_, select
 
-from echo_api import auth_service, connections, lead_goals
+from echo_api import auth_service, connections, lead_goals, site_check
 from echo_api import google_oauth as g
 from echo_api import resource_match as match
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
 from echo_api.google_api import MAX_ITEMS as GOOGLE_MAX_ITEMS
-from echo_api.google_api import MAX_STREAM_LOOKUPS
+from echo_api.google_api import MAX_STREAM_LOOKUPS, gsc_exact, gsc_matches, gsc_order, gsc_part
 from echo_api.google_api import ApiError as GoogleApiError
 from echo_api.models import AppUser, Site, now
 from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
 from echo_api.yandex_api import ApiError as YandexApiError
 from echo_api.yandex_api import host_of
+
+PROBE_WAIT = 15  # секунд ждать чужую или уже идущую проверку сайта: человек ждет страницу
 
 
 class AccessError(y.OAuthError):
@@ -41,6 +44,7 @@ class Found:
     tokens: y.Tokens = field(repr=False)
     uid: str
     lists: dict[str, list | None] = field(repr=False)
+    site_known: bool = True  # False: сайт сейчас проверяется, какой на нем код GA4, пока неизвестно (`look_at_site`)
 
 
 def start(provider, state, counter=False):
@@ -97,15 +101,6 @@ def fetch(provider, code, gateway, api, counter=False) -> Found:
     return Found(tokens, uid, lists)
 
 
-def _gsc_host(site_url):
-    return host_of(site_url.removeprefix("sc-domain:"))
-
-
-def gsc_exact(site_url, domain):
-    """Свойство ровно этого домена. Свойство родительского домена показало бы числа чужих поддоменов."""
-    return bool(domain) and _gsc_host(site_url) == domain
-
-
 def exclusive_ga4(prop, domain):
     streams = prop.get("streams")
     return bool(domain and streams) and all(host_of(s.get("uri")) == domain for s in streams)
@@ -153,21 +148,32 @@ def _candidates(db, found, client_id, user, site_url):
             fits = [h["host_id"] for h in items if h.get("verified") and match.webmaster_fits(h, site_url)]
             out[name] = sorted(fits, key=lambda h: (wm.origin_of(h) != site_url, not h.startswith("https:")))
         elif name == "gsc_site_url":
-            fits = [s["site_url"] for s in items if s.get("verified") and gsc_exact(s["site_url"], domain)]
-            out[name] = sorted(fits, key=lambda s: (not s.startswith("sc-domain:"), not s.startswith("https:")))
+            fits = [s["site_url"] for s in items if s.get("verified") and gsc_exact(s["site_url"], site_url)]
+            out[name] = sorted(fits, key=lambda s: gsc_order(s, site_url))
         else:
             out[name] = [p["property_id"] for p in items
                          if exclusive_ga4(p, domain) and not match.ga4_holder(db, others, p)]
     return out
 
 
-def _choice(name, values, installed):
-    """Что выбрать без вопроса. Вебмастер и Search Console: все варианты про один домен, берется первый. Счетчик и GA4:
-    единственный, а если на сайте уже стоит код, то только тот, что на сайте; иначе решает сотрудник."""
-    if name in ("webmaster_host_id", "gsc_site_url"):
+def _choice(name, values, found, installed):
+    """Что выбрать без вопроса. Вебмастер и Search Console: все варианты про один домен, берется первый, но часть сайта
+    вместо всего сайта не берется. Счетчик и GA4: единственный, а если на сайте уже работает код (installed), то только
+    тот, что на сайте; иначе решает сотрудник."""
+    items = found.lists[name]
+    if name == "gsc_site_url":
+        return values[0] if values and not gsc_part(values[0]) else None
+    if name == "ga4_property_id" and not found.site_known:
+        return None  # какой код сейчас на сайте, неизвестно: наш ли ресурс, сказать нельзя
+    if name == "webmaster_host_id":
         return values[0] if values else None
     if name == "metrika_counter_id" and installed:
         values = [v for v in values if str(v) in installed]
+    elif name == "ga4_property_id" and installed:
+        values = [p["property_id"] for p in items or () if p["property_id"] in values
+                  and any(s.get("measurement_id") in installed for s in p["streams"])]
+    elif name == "ga4_property_id" and any(p.get("streams") is None for p in items or ()):
+        return None  # часть ресурсов не прочитана: единственный ли он, неизвестно
     return values[0] if len(values) == 1 else None
 
 
@@ -231,7 +237,15 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
         if chosen is None or chosen in fits or _keeps(name, found.lists[name], chosen):
             continue
         if alive:
-            raise AccessError("other_account")
+            if provider != "google" or name == "gsc_site_url" and gsc_exact(chosen, site.url):
+                raise AccessError("other_account")  # выбор верный, а прав на него у этого аккаунта нет
+            # дозапрос: прежний выбор в аккаунте виден (`_tops_up`), меняем лишь негодный сайт Search Console на верный
+            if name != "gsc_site_url":
+                continue
+            if _choice(name, fits, found, ()) is None:
+                if any(i["site_url"] == chosen and i.get("verified") for i in found.lists[name]):
+                    continue
+                raise AccessError("other_account")
         setattr(site, name, None)
     conn = connections.save_tokens(db, client_id, user.id, found.uid, found.tokens, provider=provider, commit=False)
     if conn.status != "active":
@@ -239,11 +253,11 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
     conn.delegated_domain = host_of(site.url)
     conn.write_consent_at = now() if create_allowed else None
     db.refresh(site)  # save_tokens при смене аккаунта Яндекса сбрасывает сайт Вебмастера запросом
-    installed = (match.probe_counter_ids(db, client_id, site.url, running=True) if provider == "yandex"
-                 else frozenset())
+    probed = match.probe_counter_ids if provider == "yandex" else match.probe_ga4_ids
+    installed = probed(db, client_id, site.url, running=True)
     for name, fits in values.items():
         if fits and getattr(site, name) is None:
-            value = _choice(name, fits, installed)
+            value = _choice(name, fits, found, installed)
             if value is None:
                 continue
             if name == "metrika_counter_id":
@@ -260,7 +274,38 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
     return "connected", None if proven else "unproven"
 
 
-def choose_google(db, client_id, user_id, tokens, api, used):
+def _checked(view, url):
+    """Проба удалась, свежая и про этот сайт."""
+    return (view is not None and view.get("status") == "ok" and view.get("freshness") == "fresh"
+            and host_of(view.get("url")) == host_of(url))
+
+
+def look_at_site(db, client_id, found, prober):
+    """found с ответом, известен ли код GA4 на сайте: он решает, какой ресурс наш. Доступ могли дать раньше первой
+    проверки сайта, а прошлая могла не удаться или устареть: тогда смотрим сайт сейчас, до выбора. Проверка уже идет:
+    ждем ее. Раньше код был, а сейчас сайт не ответил: какой он теперь, неизвестно. GA4 выбирать незачем: сайт не
+    трогаем."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    view = site_check.last(db, client_id)
+    url = site.url if site is not None and site.ga4_property_id is None and found.lists.get("ga4_property_id") else None
+    db.rollback()
+    if url is None or _checked(view, url):
+        return found
+    for _ in range(PROBE_WAIT):
+        kind = site_check.refresh(db, client_id, host_of(url), url, prober)
+        after = site_check.last(db, client_id)
+        db.rollback()
+        # рано повторять, но недавняя проба могла быть прежнего адреса сайта: тогда ждем своей очереди
+        settled = after is not None and host_of(after.get("url")) == host_of(url)
+        if kind not in ("busy", "limited") or (
+                kind == "limited" and settled and not site_check.running(db, host_of(url))):
+            known = not match.view_ga4_ids(view, url) or _checked(after, url)
+            return replace(found, site_known=known)
+        time.sleep(1)
+    return replace(found, site_known=False)
+
+
+def choose_google(db, client_id, user_id, tokens, api, used, prober):
     """После обычного подключения Google взять то, что подходит сайту однозначно (`_choice`), чтобы человек не выбирал.
     Заполняет только пустое: прежний выбор не трогает. Сначала сеть без строк базы, затем запись под блокировками
     (человек, клиент, подключение, сайт). used: шифртекст токена этого подключения; за время ответа подключение
@@ -270,7 +315,7 @@ def choose_google(db, client_id, user_id, tokens, api, used):
     db.rollback()
     if url is None:
         return
-    found = Found(tokens, "", _google_lists(tokens, api))
+    found = look_at_site(db, client_id, Found(tokens, "", _google_lists(tokens, api)), prober)
     if not auth_service.lock_owner(db, user_id, client_id):
         db.rollback()
         return
@@ -281,17 +326,11 @@ def choose_google(db, client_id, user_id, tokens, api, used):
     if conn is None or conn.status != "active" or conn.access_token_enc != used or site is None or site.url != url:
         db.rollback()
         return
-    installed = match.probe_ga4_ids(db, client_id, url)
-    unread = any(p.get("streams") is None for p in found.lists["ga4_property_id"] or ())
+    installed = match.probe_ga4_ids(db, client_id, url, running=True)
     for name, fits in _candidates(db, found, client_id, user, url).items():
         if getattr(site, name) is not None:
             continue
-        if name == "ga4_property_id" and installed:  # код GA4 уже на сайте: берем только его ресурс
-            fits = [p["property_id"] for p in found.lists[name] or () if p["property_id"] in fits
-                    and any(s.get("measurement_id") in installed for s in p["streams"])]
-        elif name == "ga4_property_id" and unread:  # часть ресурсов не прочитана: единственный ли он, неизвестно
-            fits = []
-        if (value := _choice(name, fits, frozenset())) is not None:
+        if (value := _choice(name, fits, found, installed)) is not None:
             setattr(site, name, value)
             site.updated_at = now()
     db.commit()
@@ -316,6 +355,24 @@ def google_gap(conn):
     if not g.configured() or not granted & set(g.SCOPES) <= asked:
         return []
     return [name for name, scope in (("gsc", g.GSC_SCOPE), ("ga4", g.GA4_SCOPE)) if scope in asked - granted]
+
+
+def google_notes(conn, site, view):
+    """Что в подключенном Google осталось без выбора или выбрано не то: {"gsc": код или None, "ga4": [коды G-...]}.
+    Считается по нынешнему состоянию, поэтому после исправления пропадает само.
+    gsc: "none" сайт не выбран, "part" выбран только раздел сайта, "other" выбран ресурс другого адреса.
+    view: последняя проба сайта. ga4: на сайте работает код GA4, а его ресурс не выбран.
+    Без кода на сайте GA4 не нужен, и мы о нем молчим."""
+    out = {"gsc": None, "ga4": []}
+    if conn is None or conn.status != "active" or site is None:
+        return out
+    granted, chosen = g.granted_set(conn.scopes), site.gsc_site_url
+    if g.GSC_SCOPE in granted:
+        out["gsc"] = ("none" if chosen is None else "other" if not gsc_matches(chosen, site.url)
+                      else "part" if gsc_part(chosen) else None)
+    if g.GA4_SCOPE in granted and site.ga4_property_id is None:
+        out["ga4"] = sorted(match.view_ga4_ids(view, site.url))
+    return out
 
 
 def _tops_up(existing, found, site, proven):
@@ -370,7 +427,7 @@ def restrict_discovery(conn, site_url, **parts):
                 continue
             if kind == "metrika" and host_of(item.get("site")) != domain:
                 continue
-            if kind == "gsc" and not gsc_exact(item["site_url"], domain):
+            if kind == "gsc" and not gsc_exact(item["site_url"], site_url):
                 continue
             if kind == "ga4" and not exclusive_ga4(item, domain):
                 continue

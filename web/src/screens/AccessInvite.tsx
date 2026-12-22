@@ -8,6 +8,7 @@ import { useMe, useSession } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { qrMatrix, qrPath } from "../qr/matrix";
+import { TELEGRAM_CHANGED } from "../tgChannel";
 
 const LABEL: Record<AccessLinkStatus, string> = {
   pending: "ждем клиента",
@@ -17,6 +18,14 @@ const LABEL: Record<AccessLinkStatus, string> = {
   failed: "не подключилось",
   missing: "не подключено",
   lost: "доступ перестал работать, отправьте новую ссылку",
+};
+
+const TELEGRAM: Record<NonNullable<AccessLink["telegram"]>, string> = {
+  pending: "ждем клиента",
+  waiting: "клиент подключает канал",
+  connected: "подключен",
+  missing: "не подключен",
+  lost: "бота убрали из канала или лишили права публиковать, отправьте новую ссылку",
 };
 
 const REASON: Record<AccessLinkReason, string> = {
@@ -57,7 +66,7 @@ export function siteDomain(url: string | undefined): string | null {
 }
 
 export function invitationMessage(domain: string, url: string): string {
-  return `Здравствуйте! Чтобы мы подключили аналитику сайта ${domain}, откройте ссылку и подтвердите доступ в Яндексе и в Google, если он у вас есть. Это одна-две минуты, регистрация в Echo AI не нужна, пароли мы не просим. Ссылка действует 7 дней. ${url}`;
+  return `Здравствуйте! Чтобы мы начали работу с сайтом ${domain}, откройте ссылку и пройдите короткие шаги. Чего у вас нет, пропустите. Регистрация в Echo AI не нужна, пароли мы не просим. Ссылка действует 7 дней. ${url}`;
 }
 
 function safeInviteUrl(value: string | undefined): string | null {
@@ -108,6 +117,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
   const working = useRef(false);
   const expiry = useRef<string | null>(null);
   const known = useRef<string | null>(null);
+  const telegram = useRef<AccessLink["telegram"]>(undefined);
   const card = useRef<HTMLElement>(null);
 
   // Переход по «Запросить доступ» с других экранов (#access-invite): показываем карточку и ставим на нее фокус.
@@ -141,6 +151,9 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
         const connected = `${result.yandex === "connected"}|${result.google === "connected"}`;
         if (known.current !== null && known.current !== connected) void refreshMe().catch(() => undefined);
         known.current = connected;
+        // карточка «Telegram-канал» стоит на том же экране и сама не опрашивает сервер
+        if (telegram.current !== undefined && telegram.current !== result.telegram) window.dispatchEvent(new Event(TELEGRAM_CHANGED));
+        telegram.current = result.telegram;
         setData(result);
         setError(null);
       } catch {
@@ -227,7 +240,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
 
   return <section ref={card} id="access-invite" tabIndex={-1} className="card stack" aria-labelledby="access-invite-title">
     <h2 id="access-invite-title">Запросить доступы у клиента</h2>
-    <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подтвердит доступ к Яндексу и Google со своего телефона, дальше все настроим мы. Регистрация и пароли не нужны.</p>
+    <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подтвердит доступ к Яндексу и Google и подключит Telegram-канал со своего телефона, дальше все настроим мы. Регистрация и пароли не нужны.</p>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {!data && !error && <p role="status">Проверяем…</p>}
@@ -235,6 +248,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
       <ul>
         <li>Яндекс: {stateText(data, "yandex")}</li>
         <li>Google: {stateText(data, "google")}</li>
+        {data.telegram && <li>Telegram-канал: {TELEGRAM[data.telegram] ?? "нет данных"}</li>}
       </ul>
       {data.active && data.expires_at && <p className="small muted">Ссылка действует до {new Date(data.expires_at).toLocaleString("ru-RU", { dateStyle: "long", timeStyle: "short" })}.</p>}
       {data.active && !url && <p className="small muted">Ссылку показываем один раз. Если она потерялась, создайте новую: прежняя перестанет действовать.</p>}

@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 
 function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStorage = false} = {}) {
-  const calls = [], visits = [], replaced = [], copied = [];
+  const calls = [], visits = [], replaced = [], copied = [], timers = [];
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.hidden = true; }
     append(child) { this.children.push(child); }
@@ -33,13 +33,16 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     const reply = replies.shift();
     if (!reply) throw Error('network');
     if (typeof reply === 'number') return {ok: false, status: reply};
+    if (reply.error) return {ok: false, status: 409, json: async () => reply};
     return {ok: true, json: async () => reply};
   };
   const window = {addEventListener: () => {}};
-  vm.runInNewContext(source, {document, sessionStorage, location, history, navigator, window, fetch, URL});
+  vm.runInNewContext(source, {document, sessionStorage, location, history, navigator, window, fetch, URL,
+    setTimeout: run => timers.push(run), clearTimeout: id => { timers[id - 1] = null; }});
   const card = index => elements.cards.children[index];
   return {
-    storage, calls, visits, replaced, copied, elements,
+    storage, calls, visits, replaced, copied, elements, card,
+    tick: async () => { const run = timers.filter(Boolean).at(-1); timers.length = 0; if (run) await run(); return Boolean(run); },
     text: index => card(index).children.map(c => c.textContent).join(' | '),
     press: (index, label) => card(index).children.find(c => c.tag === 'button' && c.textContent === label).onclick()
   };
@@ -125,5 +128,61 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const outside = setup('#secret', {replies: [status], agent: 'Mozilla/5.0 (Linux; Android 15; Pixel) Chrome/140'});
   await settle();
   assert.equal(outside.elements.inapp.hidden, true);
+  // Telegram-канал: блока нет, пока бот не настроен
+  const tg = (status, more = {}) => ({status, bot:'echo_bot', add_url:'https://t.me/echo_bot?startchannel', ...more});
+  const off = setup('#secret', {replies: [{...status, telegram:{status:'off'}}]});
+  await settle();
+  assert.equal(off.elements.cards.children.length, 2);
+  // код, ожидание, найденный канал, разрешение; уход в Яндекс не нужен, страница спрашивает сервер сама
+  const ready = {...status, yandex:step('connected'), google:step('connected')};
+  const found = tg('found', {channel:'kuhni', channel_title:'Кухни', found_at:'2026-12-22T10:00:00Z'});
+  const line = setup('#secret', {replies: [
+    {...ready, telegram:tg('none')}, {...tg('waiting'), code:'kanal-abc'}, {...ready, telegram:tg('waiting')},
+    {...ready, telegram:found}, {error:'no_post_right'}, {status:'connected', channel:'kuhni', channel_title:'Кухни'}]});
+  await settle();
+  assert.equal(line.elements.done.hidden, true); // канал еще не подключен и не пропущен
+  assert.equal(await line.tick(), false); // без выданного кода сервер не опрашиваем
+  await line.press(2, 'Подключить Telegram');
+  assert.deepEqual(line.calls[1], ['/access-link/telegram/code', {token:'secret'}]);
+  const steps = line.card(2).children.find(c => c.tag === 'ol');
+  assert.equal(steps.children[0].children[0].href, 'https://t.me/echo_bot?startchannel');
+  assert.equal(steps.children[1].children[0].textContent, 'kanal-abc');
+  await steps.children[1].children[1].onclick();
+  assert.deepEqual(line.copied, ['kanal-abc']);
+  await line.tick(); // кода в канале еще нет: экран не перерисован, код на месте
+  assert.equal(line.card(2).children.find(c => c.tag === 'ol'), steps);
+  await line.tick();
+  assert.match(line.text(2), /Нашли канал «Кухни» \(@kuhni\)\. Это ваш\?.*Вы разрешаете Echo AI публиковать/);
+  await line.press(2, 'Да, разрешить и подключить');
+  assert.match(line.elements.notice.textContent, /Дайте боту право/);
+  await line.press(2, 'Да, разрешить и подключить');
+  const sent = line.calls.at(-1);
+  assert.equal(sent[0], '/access-link/telegram/confirm');
+  assert.equal(sent[1].consent, true);
+  assert.match(sent[1].consent_version, /^\d{4}-\d{2}-\d{2}/);
+  assert.match(line.text(2), /Подключено/);
+  assert.equal(line.elements.done.hidden, false);
+  assert.equal(await line.tick(), false);
+  // пропуск помнится после возврата из Яндекса, передумать можно
+  const pass = setup('#secret', {replies: [{...ready, telegram:tg('none')}]});
+  await settle();
+  await pass.press(2, 'Пропустить');
+  assert.match(pass.text(2), /Пропущено.*Подключить Telegram/);
+  assert.equal(pass.elements.done.hidden, false);
+  const again = setup('', {storage: {...pass.storage, echo_access_token:'secret'}, replies: [{...ready, telegram:tg('waiting')}]});
+  await settle();
+  assert.match(again.text(2), /Пропущено/);
+  // код догорел, пока ждали
+  const late = setup('#secret', {replies: [{...ready, telegram:tg('waiting')}, {...ready, telegram:tg('none')}]});
+  await settle();
+  assert.match(late.card(2).children.find(c => c.tag === 'ol').children[1].children[0].textContent, /Показать новый код/);
+  await late.tick();
+  assert.match(late.elements.notice.textContent, /Код устарел/);
+  // канал тем временем подключили в кабинете: показываем, как стало
+  const raced = setup('#secret', {replies: [{...ready, telegram:found}, {error:'already_connected'},
+    {...ready, telegram:{status:'connected', channel:null, channel_title:null}}]});
+  await settle();
+  await raced.press(2, 'Да, разрешить и подключить');
+  assert.match(raced.text(2), /Подключено/);
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

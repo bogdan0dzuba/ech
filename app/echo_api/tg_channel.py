@@ -192,12 +192,16 @@ def _platform_token(db: Session) -> str | None:
     return platform_bot.open_token(row) if row is not None else None
 
 
-def _still_owner(db: Session, client_id, user_id) -> None:
+def _still_owner(db: Session, client_id, user_id, link_valid=None) -> None:
     """Проект передали другому сотруднику, пока запрос ждал Telegram или блокировку (решение 1263): прежнему ни кода, ни
-    подключения. Вызывать до блокировки строк tg_channel: передача берет их последними."""
+    подключения. Вызывать до блокировки строк tg_channel: передача берет их последними. link_valid: канал подключает
+    клиент по ссылке этого сотрудника (access_telegram), ссылка тоже должна действовать."""
     if not svc.lock_owner(db, user_id, client_id):
         db.rollback()
         raise ConnectError("owner_only", 403)
+    if link_valid is not None and not link_valid(db):
+        db.rollback()
+        raise ConnectError("invalid_link", 410)
 
 
 def drop_code(db: Session, client_id) -> None:
@@ -207,11 +211,12 @@ def drop_code(db: Session, client_id) -> None:
                .values(**_NO_CODE))
 
 
-def issue_code(db: Session, client_id, user_id) -> str:
-    """Новый одноразовый код. Прежний код и найденный по нему канал гаснут, действующее подключение остается."""
+def issue_code(db: Session, client_id, user_id, link_valid=None) -> str:
+    """Новый одноразовый код. Прежний код и найденный по нему канал гаснут, действующее подключение остается.
+    link_valid: код просит клиент по ссылке сотрудника user_id, в журнале автора нет, есть отметка by_link."""
     if _ready_bot(db) is None:
         raise ConnectError("bot_unavailable", 409)
-    _still_owner(db, client_id, user_id)
+    _still_owner(db, client_id, user_id, link_valid)
     _ensure(db, client_id)
     row = get(db, client_id, lock=True)
     moment = now()
@@ -222,7 +227,8 @@ def issue_code(db: Session, client_id, user_id) -> str:
     code = CODE_PREFIX + secrets.token_urlsafe(16)
     row.code_sha256, row.code_expires_at = _hash(code), moment + CODE_TTL
     row.found_chat_id = row.found_username = row.found_title = row.found_at = None
-    _audit(db, client_id, user_id, "tg.code")
+    by_link = link_valid is not None
+    _audit(db, client_id, None if by_link else user_id, "tg.code", by_link=by_link)
     db.commit()
     return code
 
@@ -259,9 +265,9 @@ def _found(row: TgChannel | None, found_at: str) -> str | None:
 
 
 def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *, consent: bool,
-            consent_version: str) -> TgChannel:
+            consent_version: str, link_valid=None) -> TgChannel:
     """Владелец подтвердил найденный канал: проверить права бота и подключить. Без прав ничего не сохраняется, найденный
-    канал остается до срока кода: клиент выдаст право и подтвердит снова."""
+    канал остается до срока кода: клиент выдаст право и подтвердит снова. link_valid: как у issue_code."""
     if not consent:
         raise ConnectError("consent_required")
     if consent_version != CONSENT_VERSION:
@@ -281,7 +287,10 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise _refusal(report.problem)
-    _still_owner(db, client_id, user_id)
+    _still_owner(db, client_id, user_id, link_valid)
+    by_link = link_valid is not None
+    if by_link:
+        user_id = None  # разрешение дал клиент по ссылке, а не сотрудник, который ее выпустил
     # свою строку и строку, которая держит этот канал, берем одним запросом в порядке id: два клиента, которые меняются
     # каналами одновременно, иначе ждали бы друг друга (взаимная блокировка)
     db.execute(select(TgChannel.id).where((TgChannel.client_id == client_id) | (TgChannel.chat_id == chat_id))
@@ -306,7 +315,7 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
     for name, value in {**_NO_CODE, **_NO_TOKEN}.items():
         setattr(row, name, value)
     _audit(db, client_id, user_id, "tg.connect", replaced=replaced, same_channel=same_channel,
-           consent_version=consent_version)
+           consent_version=consent_version, by_link=by_link)
     try:  # запись строки канала уходит в базу уже на первом запросе grant, поэтому и он под защитой
         crosspost.grant(db, client_id, "tg", chat_id, user_id=user_id, now=now())  # подтверждение и есть разрешение
         db.commit()

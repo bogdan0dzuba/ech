@@ -125,7 +125,7 @@ def lookup(db, raw_secret):
     if not _active(row) or _site_domain(db, row.client_id) != row.domain:
         return None
     return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "expires_at": row.expires_at,
-            "steps": _steps(db, row.id)}
+            "created_by": row.created_by, "steps": _steps(db, row.id)}
 
 
 def begin(db, raw_secret, provider, browser_secret, create_allowed=False, counter=False):

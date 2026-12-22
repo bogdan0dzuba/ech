@@ -2366,6 +2366,7 @@ export const scenarios = {
     await card.getByRole("img", { name: /QR/ }).waitFor();
     await button("Текст сообщения").click();
     check((await card.getByLabel("Сообщение клиенту").inputValue()).includes(await link.inputValue()), "в сообщении есть ссылка");
+    check(await card.getByText("Telegram-канал: ждем клиента").isVisible(), "в списке сервисов есть Telegram-канал");
     await noOverflow("ссылка, QR-код и сообщение");
     await noYo("запрос доступов");
     await shot("access-invite");

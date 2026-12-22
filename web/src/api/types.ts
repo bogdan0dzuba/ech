@@ -3570,6 +3570,8 @@ export interface AccessLink {
   domain: string;
   yandex: AccessLinkStatus;
   google: AccessLinkStatus;
+  /** Telegram-канал по той же ссылке. null: общий бот не настроен, строки нет; старый ответ без поля так же. */
+  telegram?: "pending" | "waiting" | "connected" | "missing" | "lost" | null;
   /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
   reasons: Record<"yandex" | "google", AccessLinkReason | null>;
   expires_at: string | null;

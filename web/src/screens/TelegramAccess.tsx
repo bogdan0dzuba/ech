@@ -4,7 +4,7 @@ import { activeProject } from "../api/project";
 import type { TelegramAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
-import { TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION, telegramError, telegramReason } from "../tgChannel";
+import { TELEGRAM_CHANGED, TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION, telegramError, telegramReason } from "../tgChannel";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { CopyButton } from "./ProviderGuide";
 import { useHashAnchor } from "../ui/useHashAnchor";
@@ -50,6 +50,13 @@ export function TelegramAccess() {
     void load();
     return () => { alive.current = false; };
   }, [load]);
+
+  useEffect(() => {
+    // без индикатора загрузки: экран открыт, сбой не показываем
+    const reread = () => void api.getTelegramAccess().then((r) => { if (alive.current) setData(r); }).catch(() => undefined);
+    window.addEventListener(TELEGRAM_CHANGED, reread);
+    return () => window.removeEventListener(TELEGRAM_CHANGED, reread);
+  }, [api]);
 
   const waiting = owner && !hidden && data?.pending?.state === "waiting";
   useEffect(() => {

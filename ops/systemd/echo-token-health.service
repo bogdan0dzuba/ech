@@ -3,6 +3,8 @@
 # Ставит root-шаг ops/root-apply.sh (unit-файлы принадлежат root); таймер включается параметром --enable-token-health (решение 57).
 [Unit]
 Description=Echo AI: проверка токенов Яндекса клиентов
+# Сбой службы сразу запускает сторожа, он сообщает команде в Telegram (Issue #628, ops/echo-watch).
+OnFailure=echo-watch.service
 After=postgresql.service network-online.target
 Wants=network-online.target postgresql.service
 ConditionPathExists=/var/lib/echo/api-enabled

@@ -5,6 +5,8 @@
 # Второй одновременный запуск выходит сразу (pg_try_advisory_lock). Код выхода 1, если после прогона остались просроченные заявки.
 [Unit]
 Description=Echo AI: очистка заявок бесплатного аудита по сроку хранения
+# Сбой службы сразу запускает сторожа, он сообщает команде в Telegram (Issue #628, ops/echo-watch).
+OnFailure=echo-watch.service
 After=postgresql.service
 Wants=postgresql.service
 ConditionPathExists=/var/lib/echo/api-enabled

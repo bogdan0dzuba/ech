@@ -33,6 +33,15 @@ const QUEUE_STOP: Record<string, string> = {
   restore_hold: "Статьи готовы, публикации остановлены после восстановления базы",
   publisher_off: "Статьи готовы, автоматическая публикация пока выключена",
 };
+/** Подготовка первых статей ждет сотрудника (sites_overview._STUCK). */
+const PREPARE_STUCK: Record<string, string> = {
+  topics: "Темы статей ждут решения команды",
+  no_topics: "Темы для статей закончились, нужен новый набор",
+  pages: "Сайт прочитан не полностью, план статей ждет",
+  limit: "План статей не собрать: нет объема по тарифу",
+  folder: "Папке статей клиента нужно имя, его задает суперадмин",
+  error: "План статей не собрался, нужна помощь разработчика",
+};
 /** Остановки на сервере: карточка клиента их не снимает, вести туда незачем. */
 const SERVER_STOP = ["restore_hold", "publisher_off"];
 
@@ -121,6 +130,11 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     tech_error_metrika: () => ({ text: "Метрика не ответила, повторим сами" }),
     tech_error_webmaster: () => ({ text: "Вебмастер не ответил, повторим сами" }),
     preparing: () => ({ text: "Готовим первые статьи" }),
+    // проверку сайта запускает только владелец проекта
+    prepare_stuck: () => reason === "pages"
+      ? project.role === "owner" ? { text: PREPARE_STUCK.pages, action: { label: "Проверить сайт", to: "/plan" } } : { text: `${PREPARE_STUCK.pages}: проверку сайта запускает владелец` }
+      : reason === "limit" ? tariffStep(me, PREPARE_STUCK.limit, "Проверить тариф", card)
+      : { text: (reason && PREPARE_STUCK[reason]) || "Подготовка статей остановилась", action: inAdmin(me, "clients", "Карточка клиента", card) },
     // Google и соцсети необязательны и группу сайта не меняют, но «все работает» при их сбое неправда.
     ok: () => {
       const broken = SERVICES.find((s) => site.services[s.key] === "act");

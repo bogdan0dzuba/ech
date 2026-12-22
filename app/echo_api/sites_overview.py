@@ -5,7 +5,8 @@
 остановки из `service_hold`, очередь публикатора из `client_progress.queue_state`, визиты из собранного недельного
 отчета. Модуль выбирает из них одно следующее действие и группу сайта. Списки читаются пакетно, по каждому сайту
 отдельно читаются только заполненный бриф, статьи на согласовании, допуск к работе, а также очередь и план месяца
-сайта, где больше ничего не мешает.
+сайта, где больше ничего не мешает. Сотруднику для сайта без статей считается еще весь ход подготовки
+(`client_progress.build`, десятки запросов), чтобы назвать остановку.
 
 Группы (`GROUPS`): act (нужно действие того, кто ведет сайт), wait (ждем клиента или его помощника), run (дальше все
 делает Echo AI), stopped (работа по сайту остановлена). Необязательное (Google, соцсети) группу не меняет: его видно
@@ -17,6 +18,7 @@ off (не подключено), unknown (прочитать не удалось
 Числа только из частей отчета без данных Google, у Google одно состояние (решение 110). Тариф и последний отчет
 бота участник-клиент видит не всегда, остальное одинаково для любой роли в проекте."""
 
+import logging
 from datetime import date, datetime, timedelta
 
 import sqlalchemy as sa
@@ -27,6 +29,7 @@ from echo_api import brief as brief_mod
 from echo_api import (
     client_overview,
     client_progress,
+    client_slug,
     projects,
     service_hold,
     service_package,
@@ -50,10 +53,17 @@ from echo_api.models import (
     now,
 )
 
+log = logging.getLogger("echo_api.sites_overview")
+
 GROUPS = ("act", "wait", "run", "stopped")
 _ASK_ACCESS = ("connect_yandex", "reconnect_metrika", "reconnect_webmaster")  # доступ дает хозяин аккаунта
 _SYSTEM = ("setup_running", "wait_first_data", "visits_delayed", "data_stale", "tech_error_metrika", "tech_error_webmaster")
 _PLAN_AFTER = ("ok", "preparing", "nothing_approved", "scheduled", "queued")
+# Остановки до первой статьи, которые сами не пройдут: код шага client_progress и слово для экрана. Берутся только шаги
+# команды: набор тем, план и передачу делают система и исполнители, их ожидание остановкой не считается.
+_STUCK = {"review_review_left": "topics", "review_waits_pages": "pages", "review_error": "error",
+          "review_no_new_topics": "no_topics", "topics_dropped": "topics", "review_limit": "limit",
+          "slug_random": "folder", "input_slug_random": "folder"}
 RENEW_DAYS = 14  # за столько дней до конца тарифа (но не больше трети срока) пора договариваться о продлении
 _LINK_OPEN = ("pending", "waiting")  # клиент по ссылке еще не ответил
 _BY_LINK = ("write_consent", "grant_counter_write", "grant_webmaster")  # разрешение клиент дает по новой ссылке
@@ -291,6 +301,29 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
     return step("run", "ok", "none")
 
 
+def _stuck(db: Session, client, info: dict, count: dict, owner: bool) -> tuple[str, dict] | None:
+    """Статей еще нет, а подготовка ждет сотрудника: без этого сайт выглядел бы как «готовим первые статьи».
+    Согласованный план уже пишут, поэтому шаг стратегии (темы сверх плана, набор для следующего) его не держит."""
+    try:
+        with db.begin_nested():
+            steps = client_progress.build(db, client, info=info, counts=count,
+                                          publish={"state": info["publish"]} if info["publish"] else None)["steps"]
+            planned = any(s["key"] == "plan" and s["done"] for s in steps)
+            codes = [s["code"] for s in steps if s["state"] == "blocked" and s["who"] == "team"
+                     and not (planned and s["key"] == "strategy")]
+            # без имени папки авторы не получат бриф, и набора тем не будет никогда
+            if client_slug.needs_manual(db, client):
+                codes.append("slug_random")
+    except Exception as exc:  # noqa: BLE001 - одна карточка не роняет список сайтов, в журнале только тип ошибки
+        log.warning("ход подготовки сайта не прочитан (%s)", type(exc).__name__)
+        return None
+    reason = next((_STUCK[c] for c in codes if c in _STUCK), None)
+    if reason is None:
+        return None
+    who = "team" if reason != "pages" else "me" if owner else "client"  # проверку сайта запускает владелец проекта
+    return "act", {"code": "prepare_stuck", "who": who, "reason": reason}
+
+
 def _paused(client, user_id) -> str | None:
     """Кто снимает паузу: сам человек, другой владелец проекта или команда (правило `content.resume_client`)."""
     if client.publishing_paused_at is None:
@@ -346,6 +379,8 @@ def build(db: Session, user: AppUser) -> list[dict]:
         google = _google(sources)
         if step["code"] == "ok" and google == "off" and cid in no_google:
             step = {**step, "reason": "google_missing"}
+        if staff and step["code"] == "preparing":
+            group, step = _stuck(db, client, info, count, cid in owned) or (group, step)
         renew = not own_limit and _renew(plan)
         if staff and renew and group in ("wait", "run"):
             group, step = "act", {"code": "renew_package", "who": "team"}

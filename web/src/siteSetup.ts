@@ -193,7 +193,7 @@ const STEP_LINE: Record<string, string> = {
   webmaster_limit: "В Вебмастере достигнут предел числа сайтов",
   webmaster_other_code: "На сайте стоит другой код подтверждения",
   add_webmaster: "Сайта нет в Яндекс Вебмастере",
-  install_code: "Счетчик не стоит на сайте",
+  install_code: "Счетчик на сайте не поставлен или не работает",
   install_plugin: "На сайте нет плагина Echo AI",
   allow_plugin: "Плагину на сайте не разрешены изменения",
   plugin_blocked: "Сайт не дает записать номера в плагин",

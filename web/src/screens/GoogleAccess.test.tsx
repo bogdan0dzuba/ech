@@ -1061,7 +1061,7 @@ describe("ссылка на политику конфиденциальност�
     check();
   });
   it("на шаге Google в мастере подключений", async () => {
-    await show(<GoogleStep discover={{ state: { status: "idle" } } as never} onNext={vi.fn()} onBack={vi.fn()} />, base);
+    await show(<GoogleStep discover={{ state: { status: "idle" }, picks: {} } as never} onNext={vi.fn()} onBack={vi.fn()} />, base);
     check();
   });
 });

@@ -667,7 +667,7 @@ def test_digest_names_a_plan_approved_by_the_system_once(auto, db):
     cid, row = auto
     other = make_client(db, slug="second-shop", site="https://second-shop.ru", baseline=False)
     [log] = approvals(db, cid)
-    line = "Готов план статей на месяц, 3 темы. Лишние можно убрать: кабинет Echo AI, «Статьи», «План месяца»"
+    line = "Готов план на месяц, новых статей: 3. Лишние темы можно убрать: кабинет Echo AI, «Статьи», «План месяца»"
 
     def lines(client_id, start, end, kinds=("awaiting",)):
         at = log.created_at + timedelta(hours=1)  # окно сдвинуто на час назад
@@ -678,7 +678,7 @@ def test_digest_names_a_plan_approved_by_the_system_once(auto, db):
     assert lines(cid, -30, 30, ("published", "connections")) == [] and lines(other, -30, 30) == []
     svc.reject(db, cid, None, row.result["month_plan"]["topics"][0], "")
     db.commit()
-    assert lines(cid, -30, 30) == [line.replace("3 темы", "2 темы")]
+    assert lines(cid, -30, 30) == [line.replace(": 3.", ": 2.")]
     db.get(Brief, cid).data = {**db.get(Brief, cid).data, "company": "Другая компания"}
     db.commit()
     db.expire_all()
@@ -712,7 +712,7 @@ def test_digest_names_the_latest_plan_of_the_window(auto, db):
     assert len(approvals(db, cid)) == 2
     topics = len(fresh(versions(db, cid)[-1]))
     [line] = digest.collect(db, cid, ["awaiting"], *around(db, cid))
-    assert line.startswith("Готов план статей на месяц, %d тем" % topics)
+    assert line.startswith("Готов план на месяц, новых статей: %d." % topics)
 
 
 def test_digest_after_the_client_took_over_the_approval(auto, db):
@@ -736,7 +736,7 @@ def test_digest_counts_only_topics_for_new_articles(auto, db):
     row.result = {**row.result, "topics": [*cards[:first], {**cards[first], "decision": "new"}, *cards[first + 1:]]}
     db.commit()
     [line] = digest.collect(db, cid, ["awaiting"], *around(db, cid))
-    assert line.startswith("Готов план статей на месяц, 1 тема.")
+    assert line.startswith("Готов план на месяц, новых статей: 1.")
     row.result = {**row.result, "topics": cards}
     db.commit()
     assert digest.collect(db, cid, ["awaiting"], *around(db, cid)) == []

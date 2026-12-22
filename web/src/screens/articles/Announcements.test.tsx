@@ -91,12 +91,12 @@ describe("анонс статьи", () => {
     expect(within(b).queryByRole("button")).toBeNull();
   });
 
-  it("при сломанном подключении не обещает выход и ведет к каналу", async () => {
-    setup([{ ...planned, waits_channel: true }]);
+  it.each([["tg", "/connect#telegram"], ["vk", "/connect#vk"]])("при сломанном подключении %s не обещает выход и ведет к каналу", async (channel, href) => {
+    setup([{ ...planned, channel, waits_channel: true }]);
     const b = await block();
     expect(within(b).getByText("Ждет канала")).toBeTruthy();
     expect(b.textContent).not.toMatch(/Выйдет после статьи/);
-    expect(b.querySelector("a")?.getAttribute("href")).toBe("/connections#telegram");
+    expect(b.querySelector("a")?.getAttribute("href")).toBe(href);
     expect(within(b).getByRole("button", { name: "Не публиковать анонс" })).toBeTruthy();
   });
 

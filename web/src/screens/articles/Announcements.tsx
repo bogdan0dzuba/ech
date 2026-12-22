@@ -74,7 +74,7 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
       <summary>{head}<span className="small muted" style={{ marginLeft: "auto" }}>{open ? "Свернуть" : "Посмотреть"}</span></summary>
       <div className="stack">
         <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{a.body.replaceAll("**", "").replaceAll("{{article_url}}", "[ссылка на статью]")}</p>
-        {a.waits_channel && <p>Канал не принимает посты. <Link to={a.channel === "vk" ? "/connections#vk" : "/connections#telegram"}>Проверить подключение</Link></p>}
+        {a.waits_channel && <p>Канал не принимает посты. <Link to={a.channel === "vk" ? "/connect#vk" : "/connect#telegram"}>Проверить подключение</Link></p>}
         {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
         {error && <Banner kind="crit">{error}</Banner>}
         {a.state === "planned" && isOwner(me) && !me.support && (confirm ? (

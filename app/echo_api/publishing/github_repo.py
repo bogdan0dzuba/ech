@@ -155,7 +155,8 @@ class MergeResult:
     (отказ GitHub или PR не готов к слиянию: mergeable_state не clean), forbidden (у ключа нет права слить), no_method
     (в репозитории выключены все способы слияния), protected (у ветки по умолчанию есть защита или правила: ключ
     администратора слил бы в обход обязательных проверок и одобрения, поэтому не сливаем вовсе), not_allowed (согласие
-    выключили или строку остановили, пока шли проверки PR)."""
+    выключили или строку остановили, пока шли проверки PR), base_changed (правка вышедшей страницы: файл в ветке по
+    умолчанию уже не тот, для которого ее согласовали)."""
     merged: bool
     code: str = ""
 
@@ -340,10 +341,19 @@ class RepoChannel:
             raise ReconcileError("repo: номер PR в строке не годится")
         if not _slug_ok(item.slug):
             raise ReconcileError("repo: slug")
-        number = int(external_id)
-        branch = branch_for(item.slug, item.repo_round)
-        path = self._fmt.path(item.slug)
-        mark = mark_for(self._secret, item.key, item.repo_round)
+        return self.merge_own(int(external_id), branch_for(item.slug, item.repo_round), self._fmt.path(item.slug),
+                              mark_for(self._secret, item.key, item.repo_round), expected_blob,
+                              _one_line(item.title)[:200] or item.slug, allowed)
+
+    def _same_base(self, path: str, base_branch: str, blob: str) -> bool:
+        there = self._contents(path, base_branch)
+        return there is not None and there.get("sha") == blob
+
+    def merge_own(self, number: int, branch: str, path: str, mark: str, expected_blob: str, title: str, allowed=None,
+                  base_blob: str | None = None) -> MergeResult:
+        """Проверки и слияние своего PR: общие для статьи (merge) и правки вышедшей страницы (page_repo, Issue #1359).
+        base_blob: файл в ветке по умолчанию обязан быть этой версии (правка страницы согласована для нее), иначе
+        base_changed."""
         self._gh.restart_budget()
         try:
             base_branch, _ = self._base()
@@ -370,6 +380,8 @@ class RepoChannel:
             current = self._contents(path, head_sha)
             if not SHA_RE.match(expected_blob or "") or not current or current.get("sha") != expected_blob:
                 return MergeResult(False, "edited")  # в вершине не наш текст статьи
+            if base_blob is not None and not self._same_base(path, base_branch, base_blob):
+                return MergeResult(False, "base_changed")  # раньше защиты и конфликта: сливать этот PR уже незачем никому
             if self._base_protected(base_branch):
                 return MergeResult(False, "protected")
             mergeable, state = pr.get("mergeable"), pr.get("mergeable_state")
@@ -387,8 +399,11 @@ class RepoChannel:
                 return MergeResult(False, "no_method")
             body = {"sha": head_sha, "merge_method": method}
             if method == "squash":  # одним коммитом: метка раунда остается в истории ветки по умолчанию (сверка)
-                body["commit_title"] = _one_line(item.title)[:200] or item.slug
+                body["commit_title"] = title
                 body["commit_message"] = mark_line(mark)
+            if base_blob is not None:  # последним чтением: между ним и слиянием остается только один запрос
+                if not self._same_base(path, base_branch, base_blob):
+                    return MergeResult(False, "base_changed")
             if allowed is not None and not allowed():
                 return MergeResult(False, "not_allowed")
             m = self._gh.call("PUT", self._gh.repo_path("/pulls/%d/merge" % number), body=body)
@@ -688,12 +703,18 @@ class RepoChannel:
             raise Rejected("repo: branch_conflict")
 
     def _ensure_file(self, item: Outgoing, branch: str, path: str, data: bytes, mark: str) -> None:
+        self._put_file("Статья: %s" % _one_line(item.title)[:200], branch, path, data, mark)
+
+    def _put_file(self, message: str, branch: str, path: str, data: bytes, mark: str, before: str | None = None) -> None:
+        """before: версия файла, поверх которой можно писать (правка страницы); другая: branch_conflict."""
         current = self._contents(path, branch)
         if current is not None and current.get("type") != "file":
             raise Rejected("repo: путь статьи занят не файлом")
         if current is not None and current.get("sha") == blob_sha(data):
             return
-        body = {"message": "Статья: %s\n\n%s\n" % (_one_line(item.title)[:200], mark_line(mark)),
+        if before is not None and (current is None or current.get("sha") != before):
+            raise Rejected("repo: branch_conflict")
+        body = {"message": "%s\n\n%s\n" % (message, mark_line(mark)),
                 "content": base64.b64encode(data).decode("ascii"), "branch": branch}
         if current is not None:
             body["sha"] = current.get("sha")
@@ -707,8 +728,11 @@ class RepoChannel:
                 "Слейте PR, если статья подходит. Если нет, закройте PR без слияния: Echo AI не будет публиковать ее "
                 "повторно без решения человека. Поля в начале файла проверит сборка сайта: если она упала, напишите "
                 "нам.\n\n%s\n" % (title, path, self._fmt.page_url(item.slug), mark_line(mark)))
+        return self._create_pr("Статья: %s" % title, body, branch, base_branch, path, mark)
+
+    def _create_pr(self, title: str, body: str, branch: str, base_branch: str, path: str, mark: str) -> int:
         r = self._gh.call("POST", self._gh.repo_path("/pulls"),
-                          body={"title": "Статья: %s" % title, "head": branch, "base": base_branch, "body": body,
+                          body={"title": title, "head": branch, "base": base_branch, "body": body,
                                 "maintainer_can_modify": True})
         if r.status == 201 and isinstance(r.data, dict) and isinstance(r.data.get("number"), int):
             return r.data["number"]

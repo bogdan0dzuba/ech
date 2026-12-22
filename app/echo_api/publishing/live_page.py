@@ -13,6 +13,7 @@
 import html.parser
 import re
 import unicodedata
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from echo_api import site_probe
@@ -123,6 +124,8 @@ class _Text(html.parser.HTMLParser):
         self.title = ""
         self.h1 = []
         self.canonical = None
+        self.head_title = None  # первый <title>: следующие бывают у картинок SVG
+        self.description = None  # первый <meta name="description"> (сверка правки страницы, Issue #1359)
         self.chunks = []
         self.paragraphs = []
         self._para = None
@@ -149,6 +152,8 @@ class _Text(html.parser.HTMLParser):
             self.h1.append("")
         elif tag == "link" and "canonical" in data.get("rel", "").lower().split() and self.canonical is None:
             self.canonical = data.get("href", "")
+        elif tag == "meta" and data.get("name", "").strip().lower() == "description" and self.description is None:
+            self.description = data.get("content", "")
         elif tag == "p" and self._want_paragraphs:
             self._para = ""
         elif tag == "br" and self._para is not None:
@@ -163,6 +168,8 @@ class _Text(html.parser.HTMLParser):
             self._skip -= 1
         elif tag == "title":
             self._in_title = False
+            if self.head_title is None:
+                self.head_title = self.title
         elif tag == "h1":
             self._in_h1 = False
         elif tag == "p" and self._para is not None:
@@ -190,24 +197,56 @@ def _same_page(a: str, b: str) -> bool:
             and pa.path.rstrip("/") == pb.path.rstrip("/"))
 
 
-def check(url: str, title: str = "", fragment: str = "", *, fetcher_factory=None) -> str:
-    """Итог одной проверки. fetcher_factory(allowed_hosts) нужен тестам (поддельный сайт)."""
+def _get(url: str, fetcher_factory=None):
+    """(итог, ответ): ответ 200 по адресу статьи без ухода на другую страницу или причина, почему его нет."""
     host = (urlsplit(url or "").hostname or "").lower()
     if urlsplit(url or "").scheme != "https" or not host:
-        return NOT_READY
+        return NOT_READY, None
     factory = fetcher_factory or (lambda hosts: site_probe.Fetcher(allowed_hosts=hosts))
     try:
         response = factory({host}).get(url, LIMIT)
     except site_probe.ProbeError:
-        return NOT_READY
+        return NOT_READY, None
     except Exception:  # noqa: BLE001 - любой сбой проверки это «нет данных»
-        return NOT_READY
+        return NOT_READY, None
     if response.status in (404, 410):
-        return NOT_FOUND
+        return NOT_FOUND, None
     if response.status != 200:
-        return NOT_READY
+        return NOT_READY, None
     if not _same_page(response.url, url):
-        return MISMATCH  # переход увел на другую страницу (например, главную)
+        return MISMATCH, None  # переход увел на другую страницу (например, главную)
+    return OK, response
+
+
+@dataclass(frozen=True)
+class Head:
+    """Что видит поиск в шапке страницы: итог (ok, not_found, not_ready, mismatch), `<title>`, описание (None: его нет)."""
+    state: str
+    title: str = ""
+    description: str | None = None
+
+
+def head(url: str, *, fetcher_factory=None) -> Head:
+    """`<title>` и описание живой страницы для правки заголовка (Issue #1359). Чужой canonical это mismatch."""
+    state, response = _get(url, fetcher_factory)
+    if state != OK:
+        return Head(state)
+    parser = _Text()
+    try:
+        parser.feed(response.text)
+        parser.close()
+    except (ValueError, AssertionError):
+        return Head(MISMATCH)
+    if parser.canonical is not None and not _same_page(parser.canonical, url):
+        return Head(MISMATCH)
+    return Head(OK, (parser.head_title or "").strip(), parser.description)
+
+
+def check(url: str, title: str = "", fragment: str = "", *, fetcher_factory=None) -> str:
+    """Итог одной проверки. fetcher_factory(allowed_hosts) нужен тестам (поддельный сайт)."""
+    state, response = _get(url, fetcher_factory)
+    if state != OK:
+        return state
     if not title:
         return OK
     parser = _Text(fragment=fragment)

@@ -1,6 +1,8 @@
+import { useCallback, useState } from "react";
 import type { MetricPeriod } from "../../api/types";
 import { EmptyState } from "../../ui/kit";
 import { PERIOD_LABEL } from "../analytics";
+import { PageEditPanel, type EditRequest } from "../PageEdit";
 import { PageWatchPanel } from "../PageWatch";
 import { PublishedList } from "../Published";
 import { SitePagesPanel } from "../SitePages";
@@ -11,12 +13,17 @@ import { SitePagesPanel } from "../SitePages";
  * результаты статей нет: /api/published/results вне ALLOWED_GET, сервер ответил бы 403, поэтому не запрашиваем.
  */
 export function Pages({ period, custom = false, week = false, support }: { period: MetricPeriod; custom?: boolean; week?: boolean; support: boolean }) {
+  // кнопка «Предложить текст» в очереди открывает страницу в форме правки (Issue #1359), если правка включена
+  const [canEdit, setCanEdit] = useState(false);
+  const [request, setRequest] = useState<EditRequest | null>(null);
+  const edit = useCallback((url: string) => setRequest((r) => ({ url, n: (r?.n ?? 0) + 1 })), []);
   return (
     <div className="stack-lg">
       {/* /api/site/pages считается за 28, 90 дней и с начала работы: за свои даты страниц нет, показан прежний период */}
       {custom && <p className="small" role="note">Страницы сайта за {week ? "7 дней" : "свои даты"} пока не считаются: показан период «{PERIOD_LABEL[period]}».</p>}
       {/* числа Google по страницам режиму поддержки не показываются (решение 110): маршрут ответил бы 403 */}
-      {!support && <PageWatchPanel />}
+      {!support && <PageWatchPanel onEdit={canEdit ? edit : undefined} />}
+      <PageEditPanel request={request} onReady={setCanEdit} />
       <SitePagesPanel period={period} />
       <section className="stack" aria-label="Статьи Echo AI после выхода">
         <h2 className="an-h">Статьи Echo AI: что стало после выхода</h2>

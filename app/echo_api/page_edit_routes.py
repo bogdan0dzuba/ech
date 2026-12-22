@@ -1,0 +1,104 @@
+"""Правка вышедших страниц (Issue #1359, docs/PAGE-EDIT.md): /api/site/page-edit.
+
+GET видят участники проекта и поддержка (только чтение, чисел Google здесь нет). Остальное только владелец проекта.
+Репозиторий и файл в запросах не принимаются: страница определяется по адресу и формату статей этого проекта. Ошибки
+{"error": код}; согласие привязано к предпросмотру (preview_sha).
+"""
+from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from sqlalchemy.orm import Session
+
+from echo_api import page_edit as pe
+from echo_api.api_routes import Current, current, owner
+from echo_api.database import get_db
+
+router = APIRouter(prefix="/api/site/page-edit")
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class PermissionIn(Strict):
+    enabled: StrictBool
+    version: str | None = Field(default=None, max_length=32)
+
+
+class PageIn(Strict):
+    url: str = Field(min_length=1, max_length=1000)
+
+
+class ProposalIn(PageIn):
+    title: str | None = Field(default=None, max_length=1000)
+    description: str | None = Field(default=None, max_length=2000)
+    file_sha: str = Field(max_length=40)
+
+
+class ApproveIn(Strict):
+    preview_sha: str = Field(max_length=64)
+
+
+def _error(e: pe.Refused) -> JSONResponse:
+    headers = {"Retry-After": str(e.extra["retry_after"])} if "retry_after" in e.extra else None
+    return JSONResponse({"error": e.code, **e.extra}, status_code=e.status, headers=headers)
+
+
+def _run(cur: Current, db: Session, fn, **kw):
+    """Действие, затем весь раздел заново: кабинет показывает состояние, а не догадку о нем."""
+    client_id = cur.client.id
+    try:
+        fn(db, client_id=client_id, **kw)
+    except pe.Refused as e:
+        return _error(e)
+    db.expire_all()
+    return pe.view(db, client_id)
+
+
+@router.get("")
+def get_page_edit(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    return pe.view(db, cur.client.id)
+
+
+@router.put("/permission")
+def put_permission(body: PermissionIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    return _run(cur, db, pe.set_permission, user_id=cur.user.id, on=body.enabled, version=body.version)
+
+
+@router.post("/read")
+def post_read(body: PageIn, cur: Current = Depends(owner), db: Session = Depends(get_db), deps=Depends(pe.get_deps)):
+    try:
+        return pe.read_page(db, client_id=cur.client.id, url=body.url, deps=deps)
+    except pe.Refused as e:
+        return _error(e)
+
+
+@router.post("/proposals")
+def post_proposal(body: ProposalIn, cur: Current = Depends(owner), db: Session = Depends(get_db),
+                  deps=Depends(pe.get_deps)):
+    return _run(cur, db, pe.propose, user_id=cur.user.id, url=body.url, title=body.title,
+                description=body.description, file_sha=body.file_sha, deps=deps)
+
+
+@router.post("/{edit_id}/approve")
+def post_approve(edit_id: str, body: ApproveIn, cur: Current = Depends(owner), db: Session = Depends(get_db),
+                 deps=Depends(pe.get_deps), runner=Depends(pe.get_runner)):
+    return _run(cur, db, pe.approve, user_id=cur.user.id, edit_id=edit_id, sha=body.preview_sha, deps=deps,
+                runner=runner)
+
+
+@router.post("/{edit_id}/reject")
+def post_reject(edit_id: str, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    return _run(cur, db, pe.reject, user_id=cur.user.id, edit_id=edit_id)
+
+
+@router.post("/{edit_id}/rollback")
+def post_rollback(edit_id: str, cur: Current = Depends(owner), db: Session = Depends(get_db),
+                  deps=Depends(pe.get_deps), runner=Depends(pe.get_runner)):
+    return _run(cur, db, pe.start_rollback, user_id=cur.user.id, edit_id=edit_id, deps=deps, runner=runner)
+
+
+@router.post("/{edit_id}/check")
+def post_check(edit_id: str, cur: Current = Depends(owner), db: Session = Depends(get_db),
+               deps=Depends(pe.get_deps), runner=Depends(pe.get_runner)):
+    return _run(cur, db, pe.check, edit_id=edit_id, deps=deps, runner=runner)

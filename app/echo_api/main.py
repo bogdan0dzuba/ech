@@ -18,6 +18,7 @@ from echo_api import (
     blog_sweep,
     crypto,
     own_sites,
+    page_edit,
     site_plan_service,
     site_setup,
 )
@@ -45,6 +46,8 @@ async def lifespan(_app):
     site_setup.start_sweeper()
     # проверка записи домена блога без кнопки (Issue #499)
     blog_sweep.start_sweeper()
+    # правка вышедших страниц (Issue #1359): слияние согласованного и проверка живой страницы
+    page_edit.start_sweeper()
     yield
 
 

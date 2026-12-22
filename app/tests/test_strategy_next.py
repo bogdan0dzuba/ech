@@ -710,7 +710,7 @@ def test_digest_names_the_latest_plan_of_the_window(auto, db):
     write(db, cid, planned(row))
     assert tick(db) == 1
     assert len(approvals(db, cid)) == 2
-    topics = len(svc.approved_plan(db, cid)["topics"])
+    topics = len(fresh(versions(db, cid)[-1]))
     [line] = digest.collect(db, cid, ["awaiting"], *around(db, cid))
     assert line.startswith("Готов план статей на месяц, %d тем" % topics)
 
@@ -727,6 +727,29 @@ def test_digest_after_the_client_took_over_the_approval(auto, db):
     assert line.startswith("Ждет согласования план")
     approve_last(db, cid)
     assert digest.collect(db, cid, ["awaiting"], *window) == []
+
+
+def test_digest_counts_only_topics_for_new_articles(auto, db):
+    cid, row = auto
+    cards = [{**t, "decision": "update"} for t in row.result["topics"]]
+    first = next(i for i, t in enumerate(cards) if t["key"] in row.result["month_plan"]["topics"])
+    row.result = {**row.result, "topics": [*cards[:first], {**cards[first], "decision": "new"}, *cards[first + 1:]]}
+    db.commit()
+    [line] = digest.collect(db, cid, ["awaiting"], *around(db, cid))
+    assert line.startswith("Готов план статей на месяц, 1 тема.")
+    row.result = {**row.result, "topics": cards}
+    db.commit()
+    assert digest.collect(db, cid, ["awaiting"], *around(db, cid)) == []
+
+
+def test_digest_is_silent_without_access_to_work(auto, db, monkeypatch):
+    """Допуска нет: убрать тему в кабинете нельзя, поэтому и не зовем."""
+    cid, _ = auto
+    db.get(Client, cid).internal = False
+    db.commit()
+    assert len(digest.collect(db, cid, ["awaiting"], *around(db, cid))) == 1
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    assert digest.collect(db, cid, ["awaiting"], *around(db, cid)) == []
 
 
 def test_digest_is_silent_when_the_service_is_stopped(auto, db):

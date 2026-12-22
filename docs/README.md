@@ -54,6 +54,7 @@
 | Независимые хранилища копий: сравнение поставщиков (14.12, ChatGPT, основа предложения выше) | [research/backup-storage-2026-12.md](research/backup-storage-2026-12.md) | исследование |
 | Реестр интеграций: методы, права, ограничения (14.12) и сверка с кодом (22.12) | [research/integrations-registry-2026-12.md](research/integrations-registry-2026-12.md) | исследование |
 | Путь от PR до выката: замер этапов 16.12, причины, предложения (поручение владельца) | [research/pr-to-deploy-2026-12.md](research/pr-to-deploy-2026-12.md) | предложение |
+| Упрощение кода и ядра: замер 22.12, что объединить, порядок, части для исполнителей (Issue #1352) | [research/code-simplification-2026-12.md](research/code-simplification-2026-12.md) | предложение |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
 | Дзен: порядок проверки переноса постов из Telegram через Синхробота | [research/dzen-sync-check.md](research/dzen-sync-check.md) | инструкция |
 | Публикация в Дзен: есть ли официальный способ, RSS, предложение (17.12, вторичные источники, проверка первоисточника по #137)  | [research/dzen-publication-2026-12.md](research/dzen-publication-2026-12.md) | предложение |

@@ -1,0 +1,310 @@
+"""Письмо клиенту без Telegram о том, что нужно действие (echo_api.client_mail, Issue #626). SMTP не вызывается."""
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from notify_support import HEADERS, client_of, make_article, make_chat, make_client, web_user
+from sqlalchemy import select
+
+from echo_api import client_mail, client_stall, mail
+from echo_api.database import session_factory
+from echo_api.models import AppUser, AuditLog, Client, Connection, Membership
+from echo_api.notify import sender
+
+DAY = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)  # 12:00 по Москве
+ORIGIN = "https://app.echo-ai.tech/"
+
+
+class Box:
+    def __init__(self, fail=None):
+        self.sent, self.fail = [], fail
+
+    def __call__(self, to, subject, text):
+        if self.fail:
+            raise self.fail
+        self.sent.append((to, subject, text))
+
+
+def go(box, at=DAY):
+    return client_mail.run(session_factory(), send=box, now=at, app_origin=ORIGIN)
+
+
+def subscribe(db, user, client, email="owner@example.ru"):
+    user.email = email
+    member = db.get(Membership, (user.id, client.id))
+    member.mail_notify, member.mail_notify_at = True, DAY - timedelta(days=1)
+    db.commit()
+    return member
+
+
+def world(db, on=True, name="Кухни Иван", owner="ivan", email="owner@example.ru"):
+    client, user = make_client(db, name=name, owner=owner)
+    if on:
+        subscribe(db, user, client, email)
+    return client, user
+
+
+def test_article_awaiting_approval_without_telegram_gives_letter(db):
+    client, _ = world(db)
+    make_article(db, client, "Как выбрать кухню")
+    box = Box()
+    assert go(box)["sent"] == 1
+    to, subject, body = box.sent[0]
+    assert to == "owner@example.ru" and subject == "Echo AI: нужно ваше действие"
+    assert "Статья ждет согласования: «Как выбрать кухню»" in body and "Проект «Кухни Иван»" in body
+    assert ORIGIN in body and "Уведомления" in body
+
+
+def test_no_letter_without_own_choice(db):
+    client, user = world(db, on=False)
+    user.email = "owner@example.ru"
+    db.commit()
+    make_article(db, client)
+    box = Box()
+    go(box)
+    assert box.sent == []
+
+
+def test_telegram_chat_covers_only_its_kinds(db):
+    client, _ = world(db)
+    make_article(db, client, "Статья про мойки")
+    db.add(Connection(client_id=client.id, provider="yandex", provider_uid="1", status="needs_action"))
+    db.commit()
+    make_chat(db, client, kinds=("awaiting",))
+    box = Box()
+    go(box)
+    body = box.sent[0][2]
+    assert "мойки" not in body and "Подключение Яндекса требует действия" in body
+    other, _ = world(db, name="Второй", owner="petr", email="petr@example.ru")
+    make_article(db, other)
+    make_chat(db, other, 1002, kinds=("awaiting", "connections"))
+    box = Box()
+    go(box)
+    assert box.sent == []
+
+
+def test_paused_or_unconsented_chat_does_not_count(db):
+    client, _ = world(db)
+    make_article(db, client)
+    make_chat(db, client, 1001, kinds=("awaiting",), paused=True)
+    make_chat(db, client, 1002, kinds=("awaiting",), consent=False)
+    box = Box()
+    go(box)
+    assert len(box.sent) == 1
+
+
+def test_one_letter_per_item_and_not_more_than_daily(db):
+    client, _ = world(db)
+    make_article(db, client, "Первая")
+    box = Box()
+    go(box)
+    go(box, DAY + timedelta(minutes=5))
+    go(box, DAY + timedelta(days=3))  # статья все еще ждет: второго письма о ней нет
+    assert len(box.sent) == 1
+    make_article(db, client, "Вторая")
+    go(box, DAY + timedelta(days=3, minutes=5))
+    make_article(db, client, "Третья")
+    go(box, DAY + timedelta(days=3, hours=3))  # раньше 20 часов после прошлого письма
+    assert len(box.sent) == 2
+    go(box, DAY + timedelta(days=4))
+    assert len(box.sent) == 3 and "Первая" in box.sent[2][2] and "Третья" in box.sent[2][2]
+
+
+def test_closed_item_is_forgotten_and_counts_again(db):
+    client, _ = world(db)
+    connection = Connection(client_id=client.id, provider="google", provider_uid="1", status="needs_action")
+    db.add(connection)
+    db.commit()
+    box = Box()
+    go(box)
+    connection.status = "active"
+    db.commit()
+    go(box, DAY + timedelta(days=1))
+    connection.status = "needs_action"
+    db.commit()
+    go(box, DAY + timedelta(days=2))
+    assert len(box.sent) == 2
+
+
+def test_only_moscow_day_hours(db):
+    client, _ = world(db)
+    make_article(db, client)
+    box = Box()
+    go(box, datetime(2026, 12, 10, 6, 59, tzinfo=UTC))
+    go(box, datetime(2026, 12, 10, 17, 0, tzinfo=UTC))
+    assert box.sent == []
+    go(box, datetime(2026, 12, 10, 7, 0, tzinfo=UTC))
+    assert len(box.sent) == 1
+
+
+def test_disabled_user_member_role_and_held_client_get_nothing(db):
+    client, user = world(db)
+    make_article(db, client)
+    box = Box()
+    user.disabled_at = DAY
+    db.commit()
+    go(box)
+    user.disabled_at = None
+    db.get(Membership, (user.id, client.id)).role = "member"
+    db.commit()
+    go(box)
+    db.get(Membership, (user.id, client.id)).role = "owner"
+    for status in ("suspended", "closed"):  # любая ступень остановки: приостановленного не просим действовать
+        db.get(Client, client.id).status = status
+        db.commit()
+        go(box)
+    assert box.sent == []
+
+
+def test_rejected_is_retried_later_and_unknown_is_not_repeated(db):
+    client, _ = world(db)
+    make_article(db, client)
+    assert go(Box(mail.MailRejected("x")))["rejected"] == 1
+    box = Box()
+    go(box, DAY + timedelta(minutes=5))
+    assert box.sent == []
+    go(box, DAY + timedelta(days=1))
+    assert len(box.sent) == 1
+    make_article(db, client, "Еще одна")
+    assert go(Box(mail.MailError("x")), DAY + timedelta(days=2))["unknown"] == 1
+    box = Box()
+    go(box, DAY + timedelta(days=3))
+    assert box.sent == []
+
+
+def test_letter_has_only_own_project(db):
+    mine, _ = world(db)
+    other, _ = world(db, on=False, name="Чужой", owner="petr")
+    make_article(db, mine, "Моя статья")
+    make_article(db, other, "Чужая статья")
+    box = Box()
+    go(box)
+    assert len(box.sent) == 1 and "Чужая" not in box.sent[0][2]
+
+
+def test_other_project_connection_and_chat_do_not_leak(db):
+    mine, _ = world(db)
+    other, _ = world(db, on=False, name="Чужой", owner="petr")
+    make_article(db, mine, "Моя статья")
+    db.add(Connection(client_id=other.id, provider="google", provider_uid="1", status="needs_action"))
+    db.commit()
+    make_chat(db, other, 1003, kinds=("awaiting", "connections"))  # чужой чат не глушит мои письма
+    box = Box()
+    go(box)
+    assert len(box.sent) == 1 and "Моя статья" in box.sent[0][2] and "Google" not in box.sent[0][2]
+
+
+def test_stopped_chat_does_not_count(db):
+    client, _ = world(db)
+    make_article(db, client)
+    make_chat(db, client, 1001, kinds=("awaiting",)).status = "stopped"
+    db.commit()
+    box = Box()
+    go(box)
+    assert len(box.sent) == 1
+
+
+@pytest.mark.parametrize("error", [mail.MailUnreachable("x"), mail.MailBlocked("x"), mail.MailDisabled("x")])
+def test_postbox_down_stops_pass_and_is_retried_next_time(db, error):
+    for n, owner in enumerate(("ivan", "petr", "olga")):
+        client, _ = world(db, name="Проект %d" % n, owner=owner, email="%s@example.ru" % owner)
+        make_article(db, client)
+    calls = []
+
+    def down(*a):
+        calls.append(a)
+        raise error
+
+    counts = go(down)
+    assert counts["down"] == 1 and len(calls) == 1
+    box = Box()
+    go(box, DAY + timedelta(minutes=5))
+    assert len(box.sent) == 3
+
+
+def test_slow_postbox_does_not_take_whole_pass(db, monkeypatch):
+    for n, owner in enumerate(("ivan", "petr")):
+        client, _ = world(db, name="Проект %d" % n, owner=owner, email="%s@example.ru" % owner)
+        make_article(db, client)
+    clock = iter([0.0, 0.0, client_mail.RUN_SECONDS])
+    monkeypatch.setattr(client_mail.time, "monotonic", lambda: next(clock))
+    box = Box()
+    assert go(box)["run_limit"] == 1 and len(box.sent) == 1
+
+
+def test_one_broken_client_does_not_stop_others(db, monkeypatch):
+    for n, owner in enumerate(("ivan", "petr")):
+        client, _ = world(db, name="Проект %d" % n, owner=owner, email="%s@example.ru" % owner)
+        make_article(db, client)
+    real, seen = client_mail.items, []
+
+    def flaky(*a):
+        seen.append(a)
+        if len(seen) == 1:
+            raise RuntimeError("секрет")
+        return real(*a)
+
+    monkeypatch.setattr(client_mail, "items", flaky)
+    box = Box()
+    counts = go(box)
+    assert counts["failed"] == 1 and counts["sent"] == 1 and len(box.sent) == 1
+
+
+def test_choice_revoked_after_selection_is_respected(db):
+    client, user = world(db, on=False)
+    user.email = "owner@example.ru"
+    db.commit()
+    make_article(db, client)
+    box = Box()
+    assert client_mail._one(session_factory(), box, user.id, client.id, DAY, ORIGIN) is None and box.sent == []
+
+
+def test_notify_pass_runs_mail_and_queue_summary(monkeypatch, capsys):
+    monkeypatch.setattr(client_stall, "run", lambda factory: Counter())
+    monkeypatch.setattr(client_stall, "daily", lambda factory: Counter({"sent": 1}))
+    monkeypatch.setattr(client_mail, "run", lambda factory: Counter({"sent": 2}))
+    monkeypatch.setattr(sender.Runner, "run_once", lambda self: Counter())
+    assert sender.main() == 0
+    out = capsys.readouterr().out
+    assert "mail_sent=2" in out and "queue_sent=1" in out
+
+
+def test_without_postbox_keys_nothing_is_reserved(db, monkeypatch):
+    for name in ("POSTBOX_KEY_ID", "POSTBOX_KEY_SECRET", "POSTBOX_FROM"):
+        monkeypatch.delenv(name, raising=False)
+    client, user = world(db)
+    make_article(db, client)
+    assert client_mail.run(session_factory(), now=DAY, app_origin=ORIGIN)["mail_off"] == 1
+    db.expire_all()
+    assert db.get(Membership, (user.id, client.id)).mail_sent_keys is None
+
+
+def test_owner_turns_letters_on_and_off(db, gw, monkeypatch):
+    web = web_user(gw, "u1", "ivan")
+    r = web.get("/api/notify/mail")
+    assert r.status_code == 200 and r.json()["on"] is False and r.json()["address"] is None
+    r = web.put("/api/notify/mail", json={"on": True}, headers=HEADERS)
+    assert r.status_code == 409 and r.json() == {"error": "email_required"}
+    client = client_of(db, "ivan")
+    user = db.scalar(select(AppUser).where(AppUser.yandex_login == "ivan"))
+    user.email = "ivan@example.ru"
+    db.commit()
+    r = web.put("/api/notify/mail", json={"on": True}, headers=HEADERS)
+    assert r.status_code == 200 and r.json()["on"] is True and r.json()["address"] == "ivan@example.ru"
+    r = web.put("/api/notify/mail", json={"on": False}, headers=HEADERS)
+    assert r.json()["on"] is False
+    db.expire_all()
+    assert db.get(Membership, (user.id, client.id)).mail_notify is False
+    details = [x.detail for x in db.scalars(select(AuditLog).where(AuditLog.action == "notify.mail")
+                                            .order_by(AuditLog.id))]
+    assert details == [{"on": True}, {"on": False}]
+
+
+def test_member_cannot_read_or_change(db, gw, monkeypatch):
+    web = web_user(gw, "u1", "ivan")
+    client = client_of(db, "ivan")
+    user = db.scalar(select(AppUser).where(AppUser.yandex_login == "ivan"))
+    db.get(Membership, (user.id, client.id)).role = "member"
+    db.commit()
+    assert web.get("/api/notify/mail").status_code == 403
+    assert web.put("/api/notify/mail", json={"on": False}, headers=HEADERS).status_code == 403

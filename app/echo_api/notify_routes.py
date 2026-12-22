@@ -12,9 +12,10 @@ from pydantic import BaseModel, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import client_mail
 from echo_api.api_routes import Current, owner
 from echo_api.database import get_db
-from echo_api.models import NotifyChat, now
+from echo_api.models import Membership, NotifyChat, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import link
 from echo_api.notify.digest import KINDS as DIGEST_KINDS
@@ -153,3 +154,41 @@ def unlink_chat(chat_id: str, cur: Current = Depends(owner), db: Session = Depen
     client_audit(db, cur.client.id, "notify.unlink", role="client", user_id=cur.user.id, object_id=chat.id, now=now())
     db.commit()
     return Response(status_code=204)
+
+
+# ---------- письма на почту (Issue #626, echo_api.client_mail) ----------
+mail_router = APIRouter(prefix="/api/notify/mail")
+
+
+class MailIn(BaseModel):
+    on: StrictBool
+
+
+def _member(db: Session, cur: Current, lock: bool = False) -> Membership:
+    query = select(Membership).where(Membership.user_id == cur.user.id, Membership.client_id == cur.client.id)
+    return db.execute(query.with_for_update() if lock else query).scalar_one()
+
+
+def _mail_view(cur: Current, member: Membership) -> dict:
+    return {"available": client_mail.available(), "address": cur.user.email, "on": member.mail_notify is True}
+
+
+@mail_router.get("")
+def mail_state(cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Выбор самого вошедшего человека по этому проекту. address: почта входа, на нее и уходят письма."""
+    return _mail_view(cur, _member(db, cur))
+
+
+@mail_router.put("")
+def mail_change(body: MailIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    if body.on and not cur.user.email:
+        return _error("email_required", 409)
+    member = _member(db, cur, lock=True)
+    if body.on != (member.mail_notify is True):
+        moment = now()
+        member.mail_notify = body.on
+        if body.on:  # согласие: с этого момента; первое письмо расскажет обо всем, что ждет сейчас
+            member.mail_notify_at, member.mail_sent_keys = moment, None
+        client_audit(db, cur.client.id, "notify.mail", role="client", user_id=cur.user.id, now=moment, on=body.on)
+        db.commit()
+    return _mail_view(cur, member)

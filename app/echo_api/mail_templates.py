@@ -5,11 +5,6 @@ FOOTER = "\n\nЭто письмо отправлено автоматическ�
 
 TEMPLATES = {
     "test": ("Проверка почты Echo AI", "Если вы читаете это письмо, отправка работает."),
-    "connection_needs_action": (
-        "Нужно переподключить Яндекс Метрику и Вебмастер",
-        "Подключение к вашему аккаунту Яндекса перестало работать (права отозваны или истекли).\n"
-        "Откройте кабинет и нажмите «Подключить заново»: {app_origin}/connect",
-    ),
     # коды входа и привязки почты (решение 50): письмо по запросу самого человека, не рассылка
     "login_code": (
         "Код для входа в Echo AI: {code}",
@@ -75,9 +70,12 @@ TEMPLATES = {
         "Дальше кабинет шаг за шагом покажет, что подключить. Приглашение действует до {until}.\n"
         "Сама ссылка не дает доступа. Если вы не ожидали приглашения, ничего не делайте.",
     ),
-    "article_ready": (
-        "Статья ждет вашего согласования",
-        "Готова статья «{title}». Прочитайте и согласуйте или оставьте замечание: {app_origin}/",
+    # письмо о том, что по проекту нужно действие (Issue #626, echo_api.client_mail): только тому, кто сам включил
+    # письма в «Уведомлениях»; items это список строк, каждая приводится к одной строке
+    "client_action": (
+        "Echo AI: нужно ваше действие",
+        "Проект «{project}».\n\n{items}\n\nОткройте кабинет: {app_origin}/\n"
+        "Отключить эти письма: кабинет Echo AI, «Уведомления».",
     ),
 }
 
@@ -95,7 +93,8 @@ def render(name: str, app_origin: str, /, **values) -> tuple[str, str]:
     if name not in TEMPLATES:
         raise UnknownTemplate(name)
     subject, body = TEMPLATES[name]
-    values = {k: _clean(v) for k, v in values.items() if k != "app_origin"}
+    values = {k: "\n".join(map(_clean, v)) if isinstance(v, list) else _clean(v)
+              for k, v in values.items() if k != "app_origin"}
     values["app_origin"] = app_origin.rstrip("/")
     try:
         text = (body + FOOTER).format(**values)

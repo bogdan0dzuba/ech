@@ -165,7 +165,7 @@ def _publish_channel(has_site: bool, publish: dict | None) -> dict:
     text = {
         "blog_dns": "Домен блога подтвержден, но блог пока не откроется: клиенту нужно исправить запись домена.",
         "blog_address": "Домен блога подтвержден, но блог пока не откроется: адрес не готов с нашей стороны.",
-    }.get(nxt.get("reason"), text)
+    }.get(nxt.get("reason") or "", text)
     code = nxt["code"] + ("." + nxt["reason"] if nxt.get("reason") else "")
     return _step("publish_channel", False, code, nxt["who"], text)
 

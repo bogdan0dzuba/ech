@@ -329,7 +329,7 @@ def test_updates_directory_keeps_only_google_and_yandex_before_the_limit(tmp_pat
 
     for i in range(search_updates.MAX_EVENTS):
         rec("max", "max%d" % i, event_date="2026-12-21")
-    for platform in ("yandex-maps", "chatgpt", "telegram"):
+    for platform in ("yandex-maps", "chatgpt", "telegram", "bing"):
         rec(platform, platform + "-news", event_date="2026-12-21")
     rec("google", "g1", importance="minor")
     rec("yandex", "y1", importance="minor")

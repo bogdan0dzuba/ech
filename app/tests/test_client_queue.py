@@ -133,6 +133,11 @@ def test_restore_check_row_is_not_reported_as_queued(db):
     row.restore_check = True
     db.commit()
     assert queue(db, cid) == ("restore_check", None)
+    db.execute(text("UPDATE publisher_guard SET hold_since = now(), hold_reason = 'manual' WHERE id = 1"))
+    db.commit()
+    assert queue(db, cid) == ("restore_hold", None)  # после восстановления стоят оба: главный общий запрет
+    db.execute(text("UPDATE publisher_guard SET hold_since = NULL, hold_reason = '' WHERE id = 1"))
+    db.commit()
     site = Platform()
     site.reconcile_error = True  # сверка не удалась: строка остается помеченной и не уходит
     publisher(Source(site=FakeChannel(site)), FakeClock()).run_once()

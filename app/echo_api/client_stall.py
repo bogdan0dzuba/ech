@@ -61,7 +61,8 @@ LOCK_KEY = 1257_001  # pg_try_advisory_lock: ручной запуск и тай
 WHO_TEXT = {"client": "ждем клиента", "team": "за Echo AI", "system": "ждем сервер"}
 PROGRESS_FAILED = "progress_failed"  # ход работы не посчитался: не шаг из `progress.STEPS`
 PROGRESS_FAILED_TITLE = "Ход работы не считается"
-PROGRESS_FAILED_TEXT = "Расчет падает с ошибкой: смотрите журнал службы echo-notify."
+PROGRESS_FAILED_TEXT = ("Расчет падает с ошибкой, в карточке вместо хода работы «нет данных»: смотрите журнал службы "
+                        "echo-notify.")
 
 
 def _aware(value: datetime) -> datetime:

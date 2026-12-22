@@ -299,7 +299,7 @@ export default function StrategyTopicsPanel({ clientId, name, onClose, onOpenBri
           </p>
         )}
         <details data-testid="month-override-form">
-          <summary className="small">Исключение из тарифа (только раздел «Финансы» или владелец, со свежим входом)</summary>
+          <summary className="small">Исключение из тарифа (только раздел «Финансы» или владелец)</summary>
           <div className="row">
             <label className="small" htmlFor={`st-month-${clientId}`}>
               Исключение из тарифа: статей в месяц

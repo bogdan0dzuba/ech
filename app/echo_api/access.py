@@ -52,7 +52,7 @@ SECTION_KEYS = tuple(x["key"] for x in SECTIONS)
 GRANTABLE = frozenset(x["key"] for x in SECTIONS if x["grantable"])
 ADMIN_DEFAULT = frozenset(x["key"] for x in SECTIONS if x["default_for_admin"])
 # Разделы сверх умолчания (деньги, ключи, интеграции, журнал, заявки, настройки): выдача такого раздела admin требует
-# входа не старше 10 минут, как до решения 112, а не окна «Команды» в 12 часов (team_routes.set_sections).
+# входа не старше 10 минут, а не обычной сессии (team_routes.set_sections).
 SENSITIVE_SECTIONS = GRANTABLE - ADMIN_DEFAULT
 SIGNUP_MODE = "signup_mode"
 INVITE_TTL = timedelta(days=7)

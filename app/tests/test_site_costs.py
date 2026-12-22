@@ -48,7 +48,7 @@ def site(report, client_id):
     return next(s for s in report["sites"] if s["id"] == str(client_id))
 
 
-def test_roles_reauth_and_period(boss, petr, db, gw):  # noqa: F811
+def test_roles_and_period(boss, petr, db, gw):  # noqa: F811
     from test_admin_ai_keys import staff_user
     body = item(cid(petr))
     for user in (petr, staff_user(gw, db, sections=("clients",))):
@@ -57,10 +57,7 @@ def test_roles_reauth_and_period(boss, petr, db, gw):  # noqa: F811
         assert user.post(f"{COST}/{uuid.uuid4()}/void", json={}, headers=H).status_code == 403
     for month in ("2027-01", "2026", "2026-Q4", "2026-13", "2000-01"):
         assert boss.get(REPORT, params={"month": month}).status_code == 400
-    stale(db)
     assert boss.get(REPORT).status_code == 200
-    for path in (COST, f"{COST}/{uuid.uuid4()}/void"):
-        assert boss.post(path, json=body, headers=H).json() == {"error": "reauth_required"}
     assert db.scalar(select(func.count()).select_from(SiteCost)) == 0
 
 
@@ -249,7 +246,7 @@ def test_new_bank_cost_checks_scope_and_active_unlinked_documents(boss, db):  # 
     assert boss.get(REPORT).json()["subscription_minor"] == 125
 
 
-def test_link_cost_requires_finance_freshness_and_matching_operation(boss, petr, db, gw):  # noqa: F811
+def test_link_cost_requires_finance_and_matching_operation(boss, petr, db, gw):  # noqa: F811
     from test_admin_ai_keys import staff_user
 
     client, _ = make_client(db)
@@ -260,9 +257,6 @@ def test_link_cost_requires_finance_freshness_and_matching_operation(boss, petr,
     body["fin_transaction_id"] = tx(db, client.id, amount=125, direction="out")
     for user in (petr, staff_user(gw, db, sections=("clients",))):
         assert user.post(COST, json=body, headers=H).status_code == 403
-    stale(db)
-    response = boss.post(COST, json=body, headers=H)
-    assert response.status_code == 403 and response.json() == {"error": "reauth_required"}
     assert db.get(SiteCost, uuid.UUID(saved["id"])).fin_transaction_id is None
     assert boss.get(REPORT).json()["direct_minor"] == 125
 

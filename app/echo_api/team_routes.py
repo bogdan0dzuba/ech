@@ -5,9 +5,8 @@
 - себе роль не меняют; admin не может ничего здесь, даже читать;
 - раздел «Команда» не выдается: admin не управляет доступами; снятие роли удаляет все его разделы;
 - снятие прав удаляет все сессии человека: он выходит сразу везде;
-- изменения только в первые 12 часов после входа или ввода кода TOTP в этой сессии (reauth_required, Issue #64,
-  решение 112, поручение владельца 15.12.2026); опасные действия (сброс TOTP, разделы сверх умолчания, включение
-  входа такого админа, регистрация open) по-прежнему только в первые 10 минут;
+- обычные изменения доступны, пока действует сессия; опасные действия (сброс TOTP, разделы сверх умолчания, включение
+  входа такого админа, регистрация open) только в первые 10 минут после входа или кода TOTP (reauth_required);
 - каждое изменение пишется в platform_audit_log без логинов и адресов.
 """
 import uuid
@@ -22,13 +21,11 @@ from sqlalchemy.orm import Session
 from echo_api import access, admin_invite_mail, alerts, mail, mfa
 from echo_api import support as support_mod
 from echo_api.admin_routes import (
-    FRESH_LOGIN,
-    TEAM_FRESH_LOGIN,
+    STRICT_LOGIN,
     Admin,
     fresh_until,
+    require_strict,
     require_super,
-    require_super_fresh,
-    require_team_fresh,
 )
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -55,7 +52,7 @@ def _iso(value):
     return value.isoformat() if value else None
 
 
-# Что в «Команде» остается на окне 10 минут, require_strict (решение 112): сброс приложения TOTP админа (снимает его
+# Что в «Команде» требует входа не старше 10 минут, require_strict: сброс приложения TOTP админа (снимает его
 # второй фактор), выдача admin раздела сверх умолчания (access.SENSITIVE_SECTIONS: деньги, ключи, интеграции,
 # журнал), включение входа админа, у которого такой раздел уже выдан (отключение хранит разделы), и режим
 # регистрации «open» (допуск всем). Выдачи роли super_admin в этом API нет вообще: только на
@@ -63,21 +60,15 @@ def _iso(value):
 
 
 def _fresh(admin: Admin):
-    return _iso(fresh_until(admin.session, TEAM_FRESH_LOGIN))
+    return _iso(fresh_until(admin.session))
 
 
 def _strict_fresh(admin: Admin):
-    return _iso(fresh_until(admin.session, FRESH_LOGIN))
+    return _iso(fresh_until(admin.session, STRICT_LOGIN))
 
 
 def _yes_no(value: bool) -> str:
     return "да" if value else "нет"
-
-
-def require_strict(admin: Admin) -> None:
-    """Опасное действие «Команды»: вход или код не старше 10 минут, даже если окно «Команды» (12 часов) открыто."""
-    if fresh_until(admin.session, FRESH_LOGIN) is None:
-        raise HTTPException(403, "reauth_required")
 
 
 def _error(response: Response, code: str, status: int) -> dict:
@@ -142,7 +133,7 @@ def list_admins(admin: Admin = Depends(require_super), db: Session = Depends(get
 
 
 @router.post("/admins")
-def add_admin(body: LoginIn, response: Response, tasks: BackgroundTasks, admin: Admin = Depends(require_team_fresh),
+def add_admin(body: LoginIn, response: Response, tasks: BackgroundTasks, admin: Admin = Depends(require_super),
               db: Session = Depends(get_db), sender=Depends(admin_invite_mail.get_invite_mailer),
               settings: Settings = Depends(get_settings)):
     """Есть такой человек: роль admin сразу. Нет: приглашение на 7 дней, роль при первом входе."""
@@ -167,7 +158,7 @@ def add_admin(body: LoginIn, response: Response, tasks: BackgroundTasks, admin: 
         access.set_sections(db, user, access.ADMIN_DEFAULT, admin.user)
         access.audit(db, admin.user, "admin.grant", user.id, sections=sorted(access.ADMIN_DEFAULT))
         db.commit()
-        stale = fresh_until(admin.session, FRESH_LOGIN) is None
+        stale = fresh_until(admin.session, STRICT_LOGIN) is None
         tasks.add_task(alerts.send, alerts.ADMIN_GRANTED_TEXT % _yes_no(stale))
         return {"result": "granted", "item": _admin_view(db, user, admin.user)}
     old = db.scalar(select(AccessGrant).where(AccessGrant.kind == "admin_invite", AccessGrant.identity == identity)
@@ -204,7 +195,7 @@ def add_admin(body: LoginIn, response: Response, tasks: BackgroundTasks, admin: 
 
 
 @router.delete("/admins/{user_id}", status_code=204)
-def remove_admin(user_id: str, response: Response, admin: Admin = Depends(require_team_fresh),
+def remove_admin(user_id: str, response: Response, admin: Admin = Depends(require_super),
                  db: Session = Depends(get_db)):
     """Снять роль admin. Все сессии человека удаляются: права и вход пропадают сразу."""
     uid = _uuid(user_id)
@@ -248,7 +239,7 @@ def _set_disabled(user_id: str, off: bool, response: Response, admin: Admin, db:
         return _error(response, "already_disabled" if off else "not_disabled", 409)
     extra = set(access.sections_of(db, user)) & access.SENSITIVE_SECTIONS
     if not off and extra:
-        require_strict(admin)  # вход возвращает уже выданные деньги и ключи: окно 10 минут (решение 112)
+        require_strict(admin)  # вход возвращает уже выданные деньги и ключи: вход не старше 10 минут
     user.disabled_at = now() if off else None
     if off:
         support_mod.end_open(db, uid)
@@ -258,26 +249,26 @@ def _set_disabled(user_id: str, off: bool, response: Response, admin: Admin, db:
     if off:
         known_sessions.forget_user(uid)  # приоритет в ограничителях снимается сразу (Issue #715)
     if not off:
-        stale = fresh_until(admin.session, FRESH_LOGIN) is None
+        stale = fresh_until(admin.session, STRICT_LOGIN) is None
         tasks.add_task(alerts.send, alerts.ADMIN_ENABLED_TEXT % (len(extra), _yes_no(stale)))
     return _admin_view(db, user, admin.user)
 
 
 @router.post("/admins/{user_id}/disable")
 def disable_admin(user_id: str, response: Response, tasks: BackgroundTasks,
-                  admin: Admin = Depends(require_team_fresh), db: Session = Depends(get_db)):
+                  admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
     """Отключить вход админа: все его сессии закрываются, войти он не сможет, пока вход не включат."""
     return _set_disabled(user_id, True, response, admin, db, tasks)
 
 
 @router.post("/admins/{user_id}/enable")
 def enable_admin(user_id: str, response: Response, tasks: BackgroundTasks,
-                 admin: Admin = Depends(require_team_fresh), db: Session = Depends(get_db)):
+                 admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
     return _set_disabled(user_id, False, response, admin, db, tasks)
 
 
 @router.post("/admins/{user_id}/totp/reset")
-def reset_totp(user_id: str, response: Response, admin: Admin = Depends(require_super_fresh),
+def reset_totp(user_id: str, response: Response, admin: Admin = Depends(require_strict),
                db: Session = Depends(get_db)):
     """Сбросить приложение TOTP админа (потерял телефон и коды восстановления, Issue #64). Все его сессии
     закрываются: он входит заново без кода (второй фактор добровольный, решение 93) и может подключить новое
@@ -305,7 +296,7 @@ def reset_totp(user_id: str, response: Response, admin: Admin = Depends(require_
 
 
 @router.put("/admins/{user_id}/sections")
-def set_sections(user_id: str, body: SectionsIn, response: Response, admin: Admin = Depends(require_team_fresh),
+def set_sections(user_id: str, body: SectionsIn, response: Response, admin: Admin = Depends(require_super),
                  db: Session = Depends(get_db)):
     """Набор открытых админу разделов целиком. «Команда» не выдается (grantable=False)."""
     uid = _uuid(user_id)
@@ -322,7 +313,7 @@ def set_sections(user_id: str, body: SectionsIn, response: Response, admin: Admi
         return _error(response, "not_admin", 409)
     gained = set(body.sections) - set(access.sections_of(db, user))
     if gained & access.SENSITIVE_SECTIONS:
-        require_strict(admin)  # деньги, ключи, интеграции: окно 10 минут (решение 112)
+        require_strict(admin)  # деньги, ключи, интеграции: вход не старше 10 минут
     added, removed = access.set_sections(db, user, body.sections, admin.user)
     if added or removed:
         access.audit(db, admin.user, "admin.sections", uid, added=added, removed=removed)
@@ -331,7 +322,7 @@ def set_sections(user_id: str, body: SectionsIn, response: Response, admin: Admi
 
 
 @router.delete("/admin-invites/{invite_id}", status_code=204)
-def cancel_invite(invite_id: str, admin: Admin = Depends(require_team_fresh), db: Session = Depends(get_db)):
+def cancel_invite(invite_id: str, admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
     grant = db.scalar(access._active(select(AccessGrant).where(
         AccessGrant.id == _uuid(invite_id), AccessGrant.kind == "admin_invite")).with_for_update())
     if grant is None:
@@ -360,14 +351,14 @@ def get_signup(admin: Admin = Depends(require_super), db: Session = Depends(get_
 
 
 @router.put("/signup")
-def set_signup(body: ModeIn, response: Response, admin: Admin = Depends(require_team_fresh),
+def set_signup(body: ModeIn, response: Response, admin: Admin = Depends(require_super),
                db: Session = Depends(get_db), settings: Settings = Depends(get_settings)):
     if body.mode not in access.MODES:
         return _error(response, "invalid_mode", 400)
     if enforcing() and body.mode == "open":
         return _error(response, "signup_closed", 403)
     if body.mode == "open":
-        require_strict(admin)  # допуск всем: окно 10 минут (решение 112)
+        require_strict(admin)  # допуск всем: вход не старше 10 минут
     before, source = access.signup_mode(db, settings)
     stmt = insert(PlatformSetting).values(key=access.SIGNUP_MODE, value=body.mode, updated_by=admin.user.id,
                                           updated_at=now())
@@ -379,7 +370,7 @@ def set_signup(body: ModeIn, response: Response, admin: Admin = Depends(require_
 
 
 @router.post("/signup/allowlist", status_code=201)
-def allow_login(body: LoginIn, response: Response, admin: Admin = Depends(require_team_fresh),
+def allow_login(body: LoginIn, response: Response, admin: Admin = Depends(require_super),
                 db: Session = Depends(get_db)):
     if enforcing():
         return _error(response, "signup_closed", 403)
@@ -399,7 +390,7 @@ def allow_login(body: LoginIn, response: Response, admin: Admin = Depends(requir
 
 
 @router.delete("/signup/allowlist/{grant_id}", status_code=204)
-def disallow_login(grant_id: str, admin: Admin = Depends(require_team_fresh), db: Session = Depends(get_db)):
+def disallow_login(grant_id: str, admin: Admin = Depends(require_super), db: Session = Depends(get_db)):
     """Убрать из списка. Уже зарегистрированного человека это не отключает: только закрывает новую регистрацию."""
     grant = db.scalar(select(AccessGrant).where(AccessGrant.id == _uuid(grant_id), AccessGrant.kind == "signup")
                       .with_for_update())

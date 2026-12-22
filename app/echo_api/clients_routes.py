@@ -286,7 +286,7 @@ _BRIEF_CODES = {"no_brief": 404, "not_found": 404, "bad_recipient": 422}
 @router.post("/clients/{client_id}/brief-public/export")
 def brief_public_export(client_id: str, body: BriefExportIn, admin: Admin = Depends(require_super_fresh),
                         db: Session = Depends(get_db)):
-    """Только владелец (super_admin) со свежим входом (передача брифа за пределы России). Отдать текст для файла
+    """Только владелец (super_admin) (передача брифа за пределы России). Отдать текст для файла
     content/<клиент>/brief-public.md и записать выгрузку в журнал brief_export (только просмотренная версия, только
     названному получателю)."""
     client = _client(db, client_id)
@@ -336,7 +336,7 @@ def brief_exports_by_ref(client_ref: str = Query(..., max_length=64), admin: Adm
 def brief_export_copy_deleted(export_id: str, admin: Admin = Depends(require_super_fresh),
                               db: Session = Depends(get_db)):
     """Копия удалена у получателя (файл и история): отметка закрывает эту и более ранние выгрузки клиента тому же
-    получателю. Только super_admin со свежим входом: отметка это часть исполнения заявки на удаление (решение 79)."""
+    получателю. Только super_admin: отметка это часть исполнения заявки на удаление (решение 79)."""
     try:
         rows = brief_svc.mark_copy_deleted(db, _uuid(export_id), admin.user.id)
     except brief_svc.BriefError as e:
@@ -355,7 +355,7 @@ class SlugIn(BaseModel):
 @router.post("/clients/{client_id}/slug")
 def rename_slug(client_id: str, body: SlugIn, admin: Admin = Depends(require_super_fresh),
                 db: Session = Depends(get_db)):
-    """Переименовать slug клиента (Issue #457): только super_admin со свежим входом, только пока к slug ничего не
+    """Переименовать slug клиента (Issue #457): только super_admin, только пока к slug ничего не
     привязано (client_slug). Журнал: платформы (старый и новый slug) и клиента. Тексты ошибок: {"error": код}."""
     client = _client(db, client_id)
     try:

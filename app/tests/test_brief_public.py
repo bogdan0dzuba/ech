@@ -386,7 +386,7 @@ def test_invisible_characters_do_not_reach_stored_text(web, db, gw):
     assert r.json()["data"]["facts"] == "abc"
 
 
-def test_approve_allows_valid_older_session_but_export_needs_fresh_login(web, db, gw, monkeypatch):
+def test_approve_and_export_work_in_old_session(web, db, gw, monkeypatch):
     from sqlalchemy import text
 
     admin, petr, cid = admin_and_client(web, gw, monkeypatch)
@@ -399,8 +399,7 @@ def test_approve_allows_valid_older_session_but_export_needs_fresh_login(web, db
     db.expire_all()
     assert db.get(Brief, cid).approved_sha == v["full_sha"]
     r = admin.post(url(cid, "/export"), json=exp(v["full_sha"]), headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert admin.get(url(cid)).status_code == 200
+    assert r.status_code == 200
 
 
 def test_older_session_without_super_admin_cannot_approve(web, db, gw, monkeypatch):

@@ -73,18 +73,15 @@ def test_put_saves_encrypted_sets_webhook_and_hides_token(admin, db, tg, caplog,
     assert actions == ["notify_bot.set", "notify_bot.webhook"]
 
 
-def test_put_requires_fresh_login_and_admin_role(admin, db, gw):
+def test_put_requires_admin_role_and_works_in_old_session(admin, db, gw):
     assert admin.get(URL).json() == {"configured": False}
-    db.execute(text("UPDATE user_session SET created_at = now() - interval '11 minutes'"))
-    db.commit()
-    for method in ("put", "delete"):
-        r = getattr(admin, method)(URL, headers=HEADERS, **({"json": {"token": TOKEN}} if method == "put" else {}))
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert admin.get(URL).status_code == 200  # чтение без свежего входа
     other = web_user(gw, "2002", "petr")
     assert other.get(URL).json() == {"error": "admin_only"}
     assert other.put(URL, json={"token": TOKEN}, headers=HEADERS).status_code == 403
     assert secret_of(db) is None
+    db.execute(text("UPDATE user_session SET created_at = now() - interval '5 days'"))
+    db.commit()
+    assert admin.put(URL, json={"token": TOKEN}, headers=HEADERS).status_code == 200
 
 
 def test_bad_token_never_echoed(admin, db, tg, caplog):

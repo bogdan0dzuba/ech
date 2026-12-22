@@ -1,9 +1,7 @@
 """Приглашения клиентов в разделе «Клиенты» админки (/api/admin/client-invites, миграция 0083).
 
-Доступ: раздел «clients» (super_admin и admin с открытым разделом). Создание, повторная отправка и отмена: вход
-(или код TOTP) не старше 12 часов, как у прежнего пути через «Команда -> Регистрация» (решение 112), который это
-приглашение заменяет. Тариф в приглашении: только тот, кто может назначать тарифы (раздел «finance»), и окно 10 минут,
-как у назначения пакета (package_routes.require_finance_fresh). Каждое действие в журнале платформы без адресов.
+Доступ: раздел «clients» (super_admin и admin с открытым разделом). Тариф в приглашении: только тот,
+кто может назначать тарифы (раздел «finance»). Каждое действие в журнале платформы без адресов.
 """
 import re
 from datetime import UTC, date
@@ -17,7 +15,7 @@ from sqlalchemy.orm import Session
 from echo_api import access, client_invite_mail
 from echo_api import client_invites as ci
 from echo_api import service_package as sp
-from echo_api.admin_routes import FRESH_LOGIN, TEAM_FRESH_LOGIN, Admin, fresh_until, require_admin, require_section
+from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import AppUser, ServicePlan
@@ -65,11 +63,6 @@ def _iso(value):
 
 def _can_plan(db: Session, admin: Admin) -> bool:
     return admin.user.platform_role == "super_admin" or "finance" in access.sections_of(db, admin.user)
-
-
-def _require_fresh(admin: Admin, window) -> None:
-    if fresh_until(admin.session, window) is None:
-        raise HTTPException(403, "reauth_required")
 
 
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
@@ -154,8 +147,8 @@ def list_invites(limit: int = Query(200, ge=1, le=500), admin: Admin = Depends(r
                                      .order_by(ServicePlan.title))]
     return {"items": _views(db, ci.listing(db, limit), can_plan), "can_set_plan": can_plan, "plans": plans,
             "paid_only": enforcing(), "prepared": ci.prepared_clients(db) if can_plan and enforcing() else [],
-            "ttl_days": ci.TTL.days, "fresh_until": _iso(fresh_until(admin.session, TEAM_FRESH_LOGIN)),
-            "strict_fresh_until": _iso(fresh_until(admin.session, FRESH_LOGIN)),
+            "ttl_days": ci.TTL.days, "fresh_until": _iso(fresh_until(admin.session)),
+            "strict_fresh_until": _iso(fresh_until(admin.session)),
             # режим «закрыта»: приглашение этого админа регистрацию не откроет, пока режим не сменят (решение 894)
             "signup_closed": access.signup_mode(db, settings)[0] == "closed"
             and admin.user.platform_role != "super_admin"}
@@ -178,7 +171,6 @@ def _send(db: Session, grant, settings: Settings, sender, renew=None, money: boo
 def _require_paid_admin(db, admin, settings):
     if not _can_plan(db, admin):
         raise HTTPException(403, "section_closed")
-    _require_fresh(admin, FRESH_LOGIN)
     if access.signup_mode(db, settings)[0] == "closed" and admin.user.platform_role != "super_admin":
         raise HTTPException(403, "signup_closed")
 
@@ -216,7 +208,6 @@ def prepare(body: PrepareIn, response: Response, admin: Admin = Depends(require_
 def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(require_clients),
                   db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
                   sender=Depends(client_invite_mail.get_mailer)):
-    _require_fresh(admin, TEAM_FRESH_LOGIN)
     try:
         email, identity = ci.clean_email(body.email)
         company = ci.clean_company(body.company)
@@ -234,7 +225,6 @@ def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(req
         if body.plan_id or body.terms_given():
             if not can_plan:
                 raise HTTPException(403, "section_closed")  # тариф, цену и срок назначает раздел «finance»
-            _require_fresh(admin, FRESH_LOGIN)
         plan = ci.clean_plan(db, body.plan_id)
         terms = ci.clean_terms(plan, kind=body.kind, price_minor=body.price_minor, months=body.months,
                                trial_days=body.trial_days, start_mode=body.start_mode, start_on=_day(body.start_on))
@@ -264,7 +254,6 @@ def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(req
 def resend_invite(invite_id: str, response: Response, admin: Admin = Depends(require_clients),
                   db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
                   sender=Depends(client_invite_mail.get_mailer)):
-    _require_fresh(admin, TEAM_FRESH_LOGIN)
     try:
         grant = ci.prepare_resend(db, admin.user, invite_id)
         if enforcing() or grant.invited_client_id is not None:
@@ -286,7 +275,6 @@ def resend_invite(invite_id: str, response: Response, admin: Admin = Depends(req
 @router.delete("/client-invites/{invite_id}", status_code=204)
 def cancel_invite(invite_id: str, response: Response, admin: Admin = Depends(require_clients),
                   db: Session = Depends(get_db)):
-    _require_fresh(admin, TEAM_FRESH_LOGIN)
     try:
         ci.cancel(db, admin.user, invite_id)
         db.commit()

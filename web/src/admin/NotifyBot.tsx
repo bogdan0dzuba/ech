@@ -11,15 +11,15 @@ import { TotpReauth } from "./Totp";
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };
 
 /**
- * Админка: токен бота уведомлений Telegram (docs/TELEGRAM-NOTIFY.md). Видит раздел «Ключи ИИ» (решение 52), менять токен может
- * только суперадмин в окне 10 минут после входа. Токен живет только в поле формы, пока его вводят: после сохранения форма
+ * Админка: токен общего бота, анонсы в каналы и сводки (docs/TELEGRAM.md, docs/TELEGRAM-NOTIFY.md). Видит раздел «Ключи ИИ» (решение 52), менять токен может
+ * только суперадмин. Токен живет только в поле формы, пока его вводят: после сохранения форма
  * пересоздается, обратно сервер его не отдает (имя бота и последние 4 знака).
  */
 export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
   const api = useApi();
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [bot, setBot] = useState<Bot | null>(null);
-  // Свежесть входа берем у списка ключей ИИ: окно 10 минут общее для всей админки, у ответа бота своего поля нет.
+  // До какого времени доступны изменения, берем у списка ключей ИИ: у ответа бота своего поля нет.
   const [reauth, setReauth] = useState(false);
   const [checking, setChecking] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -121,7 +121,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
       setBot({ configured: false, bot: null, key_hint: "", status: "unchecked", check_error: null, updated_at: null, webhook: null });
       setConfirmRemove(false);
       setReauth(false);
-      toast("Бот удален: сводки остановлены");
+      toast("Бот удален: анонсы и сводки остановлены");
     } catch (e) {
       if (!alive.current) return;
       setConfirmRemove(false);
@@ -149,7 +149,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
   };
 
   const head = (
-    <PageHead title="Telegram-бот" sub="Бот присылает клиентам сводки в чаты, которые клиент сам привязал. Токен хранится на сервере зашифрованным и после сохранения не показывается." />
+    <PageHead title="Telegram-бот" sub="Публикует анонсы статей в каналы клиентов и присылает сводки." />
   );
 
   if (load.status === "loading")
@@ -184,47 +184,18 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
 
       <article className="card stack" aria-labelledby="nb-h">
         <div className="panel-title" style={{ marginBottom: 0 }}>
-          <h2 id="nb-h">{b.configured ? (b.bot ?? "Бот") : "Бот не настроен"}</h2>
+          <h2 id="nb-h">
+            {!b.configured ? "Бот не настроен" : link ? (
+              <a href={link} target="_blank" rel="noreferrer noopener">
+                {b.bot}
+              </a>
+            ) : (
+              (b.bot ?? "Бот")
+            )}
+          </h2>
           <Badge tone={st.tone}>{st.label}</Badge>
         </div>
-        <p className="small muted">{st.hint}</p>
-        {b.configured && (
-          <dl className="kv small">
-            <dt>Бот</dt>
-            <dd>
-              {link ? (
-                <a href={link} target="_blank" rel="noreferrer noopener">
-                  {b.bot}
-                </a>
-              ) : (
-                (b.bot ?? "нет данных")
-              )}
-            </dd>
-            {b.key_hint && (
-              <>
-                <dt>Токен</dt>
-                <dd className="mono">{b.key_hint}</dd>
-              </>
-            )}
-            <dt>Webhook</dt>
-            <dd>{w?.url_ours === true ? "подключен" : w?.url_ours === false ? "указан чужой адрес" : "нет данных"}</dd>
-            <dt>Ждут доставки</dt>
-            <dd>{w?.pending_update_count == null ? "нет данных" : w.pending_update_count}</dd>
-            {w?.last_error_at && (
-              <>
-                <dt>Ошибка Telegram</dt>
-                <dd>
-                  <details>
-                    <summary>{fmtDateTime(w.last_error_at)}</summary>
-                    <span className="small">{w.last_error_message ?? "текст не передан"}</span>
-                  </details>
-                </dd>
-              </>
-            )}
-            <dt>Изменен</dt>
-            <dd>{fmtDateTime(b.updated_at)}</dd>
-          </dl>
-        )}
+        {st.tone !== "ok" && <p className="small muted">{st.hint}</p>}
         {b.configured && confirmRemove ? (
           <Banner kind="warn">
             <b>Удалить бота?</b> Токен будет стерт на сервере, webhook отключен, сводки клиентам и публикации в их каналы остановятся. Вернуть токен нельзя: понадобится вставить его заново.
@@ -240,21 +211,48 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
         ) : (
           b.configured &&
           !editing && (
-            <div className="row">
-              <button className="btn sm" onClick={() => void check()} disabled={checking}>
-                {checking ? "Проверяем…" : "Проверить"}
-              </button>
-              {canEdit && (
-                <button className="btn sm" onClick={openEdit}>
-                  Заменить токен
-                </button>
-              )}
-              {canEdit && (
-                <button className="btn sm danger" onClick={() => setConfirmRemove(true)}>
-                  Удалить бота
-                </button>
-              )}
-            </div>
+            <details key={st.label} open={st.tone !== "ok"}>
+              <summary className="small">Подробности и настройка</summary>
+              <div className="stack" style={{ marginTop: 10 }}>
+                <dl className="kv small">
+                  {b.key_hint && (
+                    <>
+                      <dt>Токен</dt>
+                      <dd className="mono">{b.key_hint}</dd>
+                    </>
+                  )}
+                  <dt>Webhook</dt>
+                  <dd>{w?.url_ours === true ? "подключен" : w?.url_ours === false ? "указан чужой адрес" : "нет данных"}</dd>
+                  <dt>Ждут доставки</dt>
+                  <dd>{w?.pending_update_count == null ? "нет данных" : w.pending_update_count}</dd>
+                  {w?.last_error_at && (
+                    <>
+                      <dt>Ошибка Telegram</dt>
+                      <dd>
+                        {fmtDateTime(w.last_error_at)}: {w.last_error_message ?? "текст не передан"}
+                      </dd>
+                    </>
+                  )}
+                  <dt>Изменен</dt>
+                  <dd>{fmtDateTime(b.updated_at)}</dd>
+                </dl>
+                <div className="row">
+                  <button className="btn sm" onClick={() => void check()} disabled={checking}>
+                    {checking ? "Проверяем…" : "Проверить"}
+                  </button>
+                  {canEdit && (
+                    <button className="btn sm" onClick={openEdit}>
+                      Заменить токен
+                    </button>
+                  )}
+                  {canEdit && (
+                    <button className="btn sm danger" onClick={() => setConfirmRemove(true)}>
+                      Удалить бота
+                    </button>
+                  )}
+                </div>
+              </div>
+            </details>
           )
         )}
       </article>
@@ -284,7 +282,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
                 aria-invalid={tokenError ? true : undefined}
               />
               <span id="nb-token-h" className="hint">
-                Получить токен: @BotFather, команда /newbot. Токен никому не пересылайте и в чат не присылайте: вставьте только сюда. После сохранения останется только имя бота и последние 4 знака.
+                Получить токен: @BotFather, команда /newbot. Токен никому не пересылайте: вставьте только сюда. На сервере он хранится зашифрованным, после сохранения видны только последние 4 знака.
               </span>
               {tokenError && <span className="error-text">{tokenError}</span>}
             </div>

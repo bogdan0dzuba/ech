@@ -288,7 +288,7 @@ describe("Клиенты: список", () => {
       const select = await screen.findByLabelText("Тариф для клиента Клиент 2");
       fireEvent.change(select, { target: { value: "p1" } });
       fireEvent.click(screen.getAllByRole("button", { name: "Назначить" })[1]);
-      expect(await screen.findByText(/нужен свежий вход с кодом/)).toBeTruthy();
+      expect(await screen.findByText(/просит подтвердить вход/)).toBeTruthy();
       expect(assignClientPackage).toHaveBeenCalledWith("2", expect.objectContaining({ kind: "free" }));
     });
 

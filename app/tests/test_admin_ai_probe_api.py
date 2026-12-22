@@ -1,7 +1,7 @@
 """Лимиты расходов на замеры нейросетей в админке: только суперадмин, журнал платформы, предел владельца
 (Issue #661). Сеть и платные запросы не используются."""
 from helpers import ORIGIN, sign_in
-from sqlalchemy import select, text
+from sqlalchemy import select
 from test_ai_probe_runner import approved_panel
 from test_strategy_api import sign_boss
 
@@ -48,19 +48,6 @@ def test_super_admin_reads_and_sets_limits_within_the_owner_cap(web, db, gw, mon
     rows = db.scalars(select(PlatformAuditLog).where(PlatformAuditLog.action.like("ai_probe.%"))).all()
     assert {r.action for r in rows} == {"ai_probe.limit", "ai_probe.live"}
     assert all("key" not in str(r.detail).lower() for r in rows)
-
-
-def test_changes_need_a_fresh_code_but_reading_does_not(web, db, gw, monkeypatch):
-    """Изменение лимитов и флага live только в первые 10 минут после ввода кода (как у ключей ИИ)."""
-    approved_panel(db)
-    boss = sign_boss(gw, monkeypatch)
-    db.execute(text("UPDATE user_session SET created_at = now() - make_interval(mins => 11)"))
-    db.commit()
-    assert boss.get(URL).status_code == 200
-    for r in (boss.put(URL + "/limits", json={"name": "day_total", "kop": 5}, headers=H),
-              boss.put(URL + "/live", json={"enabled": False}, headers=H)):
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert lim.load(db).day_total == 0
 
 
 def test_state_shows_the_mode_from_the_environment(web, db, gw, monkeypatch):

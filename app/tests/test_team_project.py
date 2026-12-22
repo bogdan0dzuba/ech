@@ -80,7 +80,7 @@ def viewer(session, pid):
     return session.get(f"/api/projects/team/{pid}")
 
 
-def test_assignment_requires_fresh_verified_mfa_and_ownership(boss, db, gw):
+def test_assignment_requires_verified_mfa_and_ownership(boss, db, gw):
     pid = project(boss, "Рабочий", "work.example")
     foreign = login(gw, "2002", "petr")
     foreign_id = project(foreign, "Рабочий", "work.example")
@@ -104,8 +104,11 @@ def test_assignment_requires_fresh_verified_mfa_and_ownership(boss, db, gw):
     db.query(UserTotp).filter(UserTotp.user_id == user_id(db, "ivan")).update(
         {"confirmed_at": now() - timedelta(minutes=20)})
     db.commit()
-    assert assign(boss, None).status_code == 403
-    assert boss.get("/api/projects/team").json() == {"project_id": pid}
+    assert assign(boss, None).json() == {"project_id": None}  # код введен давно, но в этой сессии (решение 1312)
+    assert assign(boss, pid).status_code == 200
+    db.query(UserSession).filter(UserSession.user_id == user_id(db, "ivan")).update({"mfa_at": None})
+    db.commit()
+    assert assign(boss, None).status_code == 403  # приложение подключено, код в этой сессии не введен
 
 
 def test_existing_and_new_admin_get_only_safe_view_and_revoke_live(boss, db, gw):

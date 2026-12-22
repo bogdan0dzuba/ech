@@ -110,20 +110,16 @@ def test_snapshot_and_manual_approval_without_contact_or_raw_audit(boss, db, ena
     db.rollback()
 
 
-def test_only_approval_requires_fresh_login(boss, db, enabled):
+def test_approval_works_in_old_session(boss, db, enabled):
     rid = report(db)
     age(db, minutes=11)
     draft = create(boss, rid)
     approve = f"{path(rid)}/{draft['id']}/approve"
-    refused = boss.post(approve, headers=H)
-    assert (refused.status_code, refused.json()) == (403, {"error": "reauth_required"})
     assert boss.get(path(rid)).json()["items"] == [draft]
     approvals = select(func.count()).select_from(PlatformAuditLog).where(
         PlatformAuditLog.action == "audit_proposal.approve",
     )
     assert db.scalar(approvals) == 0
-
-    age(db, minutes=1)
     approved = boss.post(approve, headers=H)
     assert approved.status_code == 200 and approved.json()["approved_by"] == draft["author"]
     assert db.scalar(approvals) == 1

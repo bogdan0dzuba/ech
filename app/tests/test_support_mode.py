@@ -225,15 +225,6 @@ def test_reason_is_required_validated_and_stored(web, db, gw, monkeypatch):
     assert "Вопрос" not in str(db.scalars(select(AuditLog.detail).where(AuditLog.client_id == cid)).all())
 
 
-def test_start_needs_fresh_login(web, db, gw, monkeypatch):
-    admin, petr, cid = setup_two(web, gw, monkeypatch)
-    db.execute(text("UPDATE user_session SET created_at = now() - interval '11 minutes'"))
-    db.commit()
-    r = admin.post("/api/support/start", json={"client_id": cid, "reason": "r"}, headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert db.scalar(select(SupportSession.id)) is None
-
-
 def test_disabling_admin_closes_support_session(web, db, gw, monkeypatch):
     admin, petr, cid = setup_two(web, gw, monkeypatch)
     gw.info = y.YandexUser("3003", "olga", "Ольга")

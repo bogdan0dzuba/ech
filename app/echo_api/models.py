@@ -172,7 +172,7 @@ class UserSession(Base):
     last_seen_at: Mapped[datetime] = _ts(default=now)
     expires_at: Mapped[datetime] = _ts()
     # когда в этой сессии последний раз введен код TOTP (Issue #64, миграция 0030). У админа без него админка
-    # закрыта; «свежий вход» для опасных действий отсчитывается от этого времени (docs/ADMIN.md, правило 5)
+    # закрыта; вход не старше 10 минут для строгих действий отсчитывается от этого времени (docs/ADMIN.md, правило 5)
     mfa_at: Mapped[datetime | None] = _ts(nullable=True)
     # способ, которым открыт сеанс, и грубое название устройства из User-Agent («Chrome, Windows»): только для списка
     # сеансов в настройках (Issue #889, миграция 0085). Сам User-Agent и IP не храним. null: сеанс открыт до 0084

@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 from helpers import ORIGIN
-from sqlalchemy import select, text
+from sqlalchemy import select
 from test_admin_ai_keys import staff_user
 from test_client_payments import boss, petr  # noqa: F401
 from test_finance_commerce import ON, PRICE, paid, setup
@@ -147,7 +147,7 @@ def test_internal_deleted_paused_and_future_do_not_count_as_paying(boss, db):  #
     assert commerce.build(db, ON)[0]["business"]["paid_organizations"] == 0
 
 
-def test_restricted_to_finance_and_fresh_changes(boss, petr, db, gw):  # noqa: F811
+def test_restricted_to_finance(boss, petr, db, gw):  # noqa: F811
     client, _ = setup(db, at=ON)
     group = create(boss, "Лес")
     worker = staff_user(gw, db, sections=("clients",))
@@ -157,12 +157,7 @@ def test_restricted_to_finance_and_fresh_changes(boss, petr, db, gw):  # noqa: F
         assert denied.post(URL, json={"label": "Новая"}, headers=H).status_code == 403
         assert rename(denied, group, "Новая", org(boss, group)["version"]).status_code == 403
         assert change(denied, client, group).status_code == 403
-    db.execute(text("UPDATE user_session SET created_at = now() - interval '20 minutes'"))
-    db.commit()
     assert boss.get(URL).status_code == 200
-    assert change(boss, client, group).json() == {"error": "reauth_required"}
-    assert boss.post(URL, json={"label": "Новая"}, headers=H).json() == {"error": "reauth_required"}
-    assert rename(boss, group, "Новая", org(boss, group)["version"]).json() == {"error": "reauth_required"}
 
 
 def test_rename_checks_version_preserves_links_and_does_not_log_labels(boss, db):  # noqa: F811

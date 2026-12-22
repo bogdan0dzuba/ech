@@ -144,15 +144,13 @@ def test_only_the_owner_changes(boss, db, world):  # noqa: F811
     assert owners(db, client) == ["anna"]
 
 
-def test_only_super_admin_with_fresh_login(boss, db, world, petr):  # noqa: F811
+def test_only_super_admin(boss, db, world, petr):  # noqa: F811
     client = world["client"]
     for who in (world["olga"], world["anna"]):
         assert who.get(path(client)).json() == {"error": "super_admin_only"}
         assert give(who, db, client).json() == {"error": "super_admin_only"}
     assert petr.get(path(client)).json() == {"error": "admin_only"}
-    stale(db)
     assert boss.get(path(client)).status_code == 200
-    refused(boss, db, client, "reauth_required", 403)
 
 
 def test_personal_connection_does_not_move(boss, db, world):  # noqa: F811

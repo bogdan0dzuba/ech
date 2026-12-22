@@ -1388,14 +1388,14 @@ export const scenarios = {
     // Без свежего кода: плашка с полем кода, а изменения дают reauth_required
     await start("admin", "/?mock_reauth=1"); // ждем готовый кабинет: вторая навигация сразу после первой давала гонку (флак)
     await go("/admin/team");
-    await page.getByText("Чтобы менять, подтвердите вход кодом из приложения.").first().waitFor();
+    await page.getByText("Подтвердите вход кодом из приложения.").first().waitFor();
     check(await page.getByLabel("Код из приложения").isVisible(), "есть поле кода");
     await noYo("повторный ввод кода в команде");
     await shot("26-admin-team-reauth");
     await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).fill("new.person");
     await page.getByRole("button", { name: "Добавить админа" }).click();
     check(await page.getByLabel("Код из приложения").isVisible(), "после отказа плашка остается");
-    check(await page.getByRole("alert").filter({ hasText: "Ничего не изменено: с последнего входа или ввода кода" }).isVisible(), "рядом с кнопкой текст отказа, его слышит программа чтения");
+    check(await page.getByRole("alert").filter({ hasText: "Ничего не изменено: сервер просит подтвердить вход" }).isVisible(), "рядом с кнопкой текст отказа, его слышит программа чтения");
     check(await page.getByRole("button", { name: "Добавить админа" }).isVisible(), "кнопка на месте, введенный логин не потерян");
     check((await page.getByLabel("Логин Яндекса или e-mail", { exact: true }).inputValue()) === "new.person", "введенный логин остался в поле");
     const accessBar = page.getByRole("group", { name: "Доступы: anna.sidorova" });
@@ -1864,6 +1864,7 @@ export const scenarios = {
     if (!isMobile) check((await page.locator(".v10-admin-nav a.active").count()) === 1, "пункт «Ключи и боты» подсвечен на вкладке бота");
     const bot = page.getByRole("article");
     await bot.getByText("Бот работает").waitFor();
+    await bot.getByText("Подробности и настройка").click();
     check(await bot.getByText("…a1b2").isVisible(), "видна маска токена");
     await noOverflow("бот уведомлений");
     await noYo("бот уведомлений");
@@ -1880,6 +1881,8 @@ export const scenarios = {
     await page.getByText(/Telegram не принял этот токен/).waitFor();
     await page.getByLabel("Токен бота").fill(TOKEN);
     await page.getByRole("button", { name: "Сохранить" }).click();
+    await bot.getByText("Бот работает").waitFor();
+    await bot.getByText("Подробности и настройка").click();
     await bot.getByText("…ab12").waitFor();
     check(!(await page.content()).includes("e2eSECRET"), "токена нет в DOM после сохранения");
     check(!(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }))).includes("e2eSECRET"), "токена нет в localStorage и sessionStorage");
@@ -1913,6 +1916,7 @@ export const scenarios = {
     await go("/admin/telegram-bot");
     await page.getByText("Бот работает").waitFor();
     check(await page.getByText(/Менять токен бота может только суперадмин/).isVisible(), "подпись про суперадмина");
+    await page.getByText("Подробности и настройка").click();
     check((await page.getByRole("button", { name: "Заменить токен" }).count()) === 0, "нет «Заменить токен»");
     check((await page.getByRole("button", { name: "Удалить бота" }).count()) === 0, "нет «Удалить бота»");
     await page.getByRole("button", { name: "Проверить" }).click();

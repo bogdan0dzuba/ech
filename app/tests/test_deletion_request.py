@@ -342,17 +342,17 @@ def test_decline_needs_reason_and_client_sees_it(boss, petr, db):
     assert petr.get(URL).json()["request"]["status"] == "new"
 
 
-def test_decisions_need_fresh_login_and_valid_id(boss, petr, db):
+def test_approval_needs_fresh_login_and_valid_id(boss, petr, db):
     assert ask(petr).status_code == 201
     rid = str(rows(db)[0].id)
     for bad in ("nope", str(uuid.uuid4())):
         assert boss.post(f"/api/admin/deletion-requests/{bad}/approve", json={}, headers=H).status_code == 404
     stale(db)
-    for act in ("approve", "decline"):
-        r = boss.post(f"/api/admin/deletion-requests/{rid}/{act}", json={"note": "x"}, headers=H)
-        assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert listing(boss).status_code == 200  # чтение без свежего входа
+    r = boss.post(f"/api/admin/deletion-requests/{rid}/approve", json={"note": "x"}, headers=H)
+    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert rows(db)[0].status == "new"
+    r = boss.post(f"/api/admin/deletion-requests/{rid}/decline", json={"note": "x"}, headers=H)
+    assert r.status_code == 200  # отказ ничего не отзывает: повторный вход не нужен
 
 
 def test_withdrawn_request_cannot_be_decided(boss, petr, db):
@@ -519,7 +519,7 @@ def test_reopen_only_for_approved_requests(boss, petr, db):
     assert hold_of(db, cid(petr)) is None
 
 
-def test_reopen_needs_super_admin_with_fresh_login(boss, petr, anna, gw, db):
+def test_reopen_needs_super_admin(boss, petr, anna, gw, db):
     assert ask(petr).status_code == 201
     rid = str(rows(db)[0].id)
     boss.post(f"/api/admin/deletion-requests/{rid}/approve", json={}, headers=H)
@@ -530,10 +530,7 @@ def test_reopen_needs_super_admin_with_fresh_login(boss, petr, anna, gw, db):
     olga = person(gw, "3003", "olga", "code-2")
     boss.post("/api/admin/admins", json={"login": "olga"}, headers=H)
     assert olga.post(url, headers=H).json() == {"error": "super_admin_only"}
-    stale(db)
-    r = boss.post(url, headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    assert hold_of(db, cid(petr)) == "deletion_approved"  # остановка держится, пока вход не обновлен
+    assert hold_of(db, cid(petr)) == "deletion_approved"
 
 
 def test_reopen_of_request_of_vanished_client_is_409(boss, petr, db):

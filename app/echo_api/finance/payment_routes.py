@@ -1,7 +1,7 @@
 """Статусы клиентов и ручные оплаты (/api/admin/finance/clients, /payments, /reconciliation; docs/ADMIN.md, 4а).
 
-Issue #93. Все маршруты только раздела «finance» (у admin закрыт по умолчанию, решение 52); изменения только в
-первые 10 минут после входа (reauth_required). Платежных интеграций и списаний нет: админ вносит факт оплаты руками.
+Issue #93. Все маршруты только раздела «finance» (у admin закрыт по умолчанию, решение 52).
+Платежных интеграций и списаний нет: админ вносит факт оплаты руками.
 Журнал платформы: client.status, payment.create, payment.void, payment.link; только id и флаги, без сумм (журнал
 видит и admin без раздела «finance»).
 """
@@ -39,7 +39,7 @@ _CONTROL_LINE = re.compile(r"[\x00-\x1f\x7f]")
 
 
 def require_finance_fresh(admin: Admin = Depends(require_finance)) -> Admin:
-    """Изменение денег и статусов: свежий код TOTP не старше 10 минут (как у ролей и выписок, ADMIN.md правило 5)."""
+    """Изменение денег и статусов: только с открытым разделом «finance»."""
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin

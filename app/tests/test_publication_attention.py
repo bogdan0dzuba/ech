@@ -1,7 +1,7 @@
 """Очередь «Ждет решения» (Issue #621; находки A7-01, A9-07 аудита 16.12.2026; решение 150).
 
 Критерии Issue: `unknown` у роли WordPress «Автор» (площадка без автосверки) снимается через маршрут; повтор `failed`
-не дает дубля; запрос доработки виден в очереди. Плюс права, свежий вход, чужой клиент, адрес «вышло» на сайте клиента,
+не дает дубля; запрос доработки виден в очереди. Плюс права, чужой клиент, адрес «вышло» на сайте клиента,
 выгрузка правок без ПДн и команды `python -m echo_api.publishing attention|decide|retry`.
 """
 import io
@@ -236,9 +236,9 @@ def test_export_refused_under_service_hold(db, web, monkeypatch):
     assert a.post("/api/admin/publications/bad/revisions.md", headers=H).status_code == 404
 
 
-# ---------- права, свежий вход, чужой клиент ----------
+# ---------- права, чужой клиент ----------
 
-def test_rights_fresh_login_and_foreign_client(db, web, gw, monkeypatch):
+def test_rights_and_foreign_client(db, web, gw, monkeypatch):
     assert not [p for p in guarded(app) if "/publications" in p]
     cid, aid, plat, clock, ch = unknown_on_author_wp(db)
     other = make_client(db, slug="drugoi", site="https://drugoi.ru")
@@ -267,16 +267,7 @@ def test_rights_fresh_login_and_foreign_client(db, web, gw, monkeypatch):
     a.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H)
     assert olga.post(url(cid, p.id, "decision"), json={"outcome": "failed"}, headers=H).json() == {
         "error": "section_closed"}
-    # несвежий вход: список виден, решения закрыты
-    db.execute(text("UPDATE user_session SET created_at = now() - interval '2 hours'"))
-    db.commit()
-    assert a.get("/api/admin/publications/attention", headers=H).status_code == 200
-    r = a.post(url(cid, p.id, "decision"), json={"outcome": "failed"}, headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert pub(db, aid).status == "unknown"
-    # выгрузка правок модели вне России: тоже только свежий вход (как бриф, приемка С3)
-    r = a.post(f"/api/admin/publications/{cid}/revisions.md", headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
     assert a.get(f"/api/admin/publications/{cid}/revisions.md", headers=H).status_code == 405
 
 
@@ -395,12 +386,8 @@ def test_blog_files_listed_and_decided_through_route(db, web, monkeypatch):
     assert a.post("/api/admin/publications/files/bad/decision", json={"outcome": "reject"},
                   headers=H).status_code == 404
     assert a.post(furl, json={"outcome": "approve", "confirmed": True, "x": 1}, headers=H).status_code == 422
-    # несвежий вход: решение закрыто
+    # решение доступно и в давней сессии
     db.execute(text("UPDATE user_session SET created_at = now() - interval '2 hours'"))
-    db.commit()
-    r = a.post(furl, json={"outcome": "approve", "confirmed": True}, headers=H)
-    assert (r.status_code, r.json()) == (403, {"error": "reauth_required"})
-    db.execute(text("UPDATE user_session SET created_at = now()"))
     db.commit()
     r = a.post(furl, json={"outcome": "approve", "confirmed": True}, headers=H)
     assert (r.status_code, r.json()) == (200, {"status": "approved"})

@@ -3,9 +3,11 @@
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { expectedAccount, setExpectedAccount } from "../api/account";
 import { ApiProvider } from "../api/context";
+import { onLeftUnsaved } from "../api/events";
 import { createMockApi } from "../api/mock";
 import { activeProject, setActiveProject } from "../api/project";
 import { ApiRequestError, type Api, type CompanyConfirmBody, type CompanyDraftOp, type CompanyProfileState } from "../api/types";
@@ -14,6 +16,7 @@ import { applyOps } from "../companyForm";
 import CompanyProfileScreen, { CompanyStep } from "./CompanyProfile";
 import { SAVE_DELAY_MS, split422, useCompanyDraft } from "./companyProfile/useCompanyDraft";
 import { resetCompanyOnCache, useCompanyOn } from "./companyProfile/useCompanyOn";
+import Layout from "./Layout";
 
 function memoryStorage(): Storage {
   const m = new Map<string, string>();
@@ -101,6 +104,15 @@ function mount(api: Api) {
     </ApiProvider>,
   );
 }
+/** Чьи правки кабинет назвал несохраненными (плашка Layout, Issue #1269). */
+let leftOff: () => void = () => undefined;
+function watchLeft(): string[] {
+  const seen: string[] = [];
+  leftOff = onLeftUnsaved((client) => void seen.push(client));
+  return seen;
+}
+afterEach(() => leftOff());
+
 // Управляем только временем таймеров. Асинхронные ответы и React остаются в act.
 async function advance(ms: number) {
   await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -192,10 +204,13 @@ describe("«О компании»: синхронизация с серверо�
     const srv = await fakeServer("ready");
     const r = mount(srv.api);
     await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    const left = watchLeft();
+    const own = activeProject();
     await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
     setActiveProject("project-B");
     r.unmount();
     await sleep(50);
+    expect(left).toEqual([own]); // правка не ушла никуда: человек об этом узнает
     expect(srv.log.filter((l) => l.op === "patch" && l.project === "project-B")).toHaveLength(0);
     setActiveProject(null);
   });
@@ -222,6 +237,7 @@ describe("«О компании»: синхронизация с серверо�
     );
     await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
     const before = activeProject();
+    const left = watchLeft();
     await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
     await act(async () => {
       await switchTo("project-B").catch(() => undefined);
@@ -230,6 +246,7 @@ describe("«О компании»: синхронизация с серверо�
     expect(p.length).toBeGreaterThanOrEqual(1);
     expect(p[0].project).toBe(before);
     expect(p.filter((x) => x.project === "project-B")).toHaveLength(0);
+    expect(left).toEqual([]); // все сохранилось: предупреждать не о чем
     setActiveProject(null);
   });
 
@@ -602,6 +619,125 @@ describe("синхронизация: защиты внутри хука", () =>
     expect(srv.patches().filter((p) => p.project === "project-B")).toHaveLength(0);
     r.unmount();
     setActiveProject(null);
+  }, 20000);
+
+  clockIt("связь пропала, сайт сменили до повтора: правки прежнего сайта не уходят никуда, кабинет просит проверить (Issue #1269)", async (srv) => {
+    srv.setPatch(async () => {
+      throw new ApiRequestError("network", 0);
+    });
+    const me = async (project?: string) => {
+      const m = (await srv.api.me())!;
+      return project ? { ...m, client: { ...m.client, id: project } } : m;
+    };
+    const api = { ...srv.api, me, selectProject: async () => undefined, forScreen: undefined } as unknown as Api;
+    let switchTo!: (id: string) => Promise<void>;
+    function Page() {
+      switchTo = useSession().switchProject;
+      return <CompanyProfileScreen />;
+    }
+    render(
+      <ApiProvider api={api}>
+        <SessionProvider>
+          <Ready>
+            <MemoryRouter>
+              <Routes>
+                <Route element={<Layout />}>
+                  <Route index element={<Page />} />
+                </Route>
+              </Routes>
+            </MemoryRouter>
+          </Ready>
+        </SessionProvider>
+      </ApiProvider>,
+    );
+    await until(() => screen.getByLabelText("Чем занимается компания"));
+    const own = activeProject();
+    await clickWithClock(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await until(() => expect(srv.patches()).toHaveLength(1));
+    let switched = false;
+    void switchTo("project-B").then(() => (switched = true));
+    await until(() => expect(switched).toBe(true)); // смена сайта ждет сохранения не дольше трех секунд
+    await until(() => screen.getByText(/Кабинет сменился, пока сохранялись изменения/));
+    expect(srv.patches().every((p) => p.project === own)).toBe(true);
+  }, 20000);
+
+  it("первая правка сохранилась, вторая ждала ее, а сайт уже сменили: вторая никуда не уходит, о ней сказано (Issue #1269)", async () => {
+    const srv = await fakeServer("ready");
+    let gate!: () => void;
+    const slow = new Promise<void>((r) => (gate = r));
+    srv.setPatch(async (v, ops) => {
+      await slow;
+      return srv.doPatch(v, ops);
+    });
+    const r = mount(srv.api);
+    await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
+    const own = activeProject();
+    const left = watchLeft();
+    await userEvent.click(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await waitFor(() => expect(srv.patches()).toHaveLength(1), SLOW);
+    await userEvent.click(screen.getByRole("button", { name: "Узнаваемость компании" }));
+    setActiveProject("project-B");
+    r.unmount();
+    expect(left).toEqual([]); // первая еще в пути
+    gate();
+    await waitFor(() => expect(left).toEqual([own]));
+    await sleep(50);
+    expect(srv.patches()).toHaveLength(1);
+    expect(left).toHaveLength(1);
+    setActiveProject(null);
+  });
+
+  /** Правка не ушла (fail) и ждет повтора, при one = false за ней ждет вторая; затем сайт сменили и экран закрылся. */
+  async function leaveWhileRetrying(srv: Awaited<ReturnType<typeof fakeServer>>, fail: () => Error, tries: number, { one = false, after = () => undefined as void } = {}) {
+    srv.setPatch(async () => {
+      throw fail();
+    });
+    const r = mount(srv.api);
+    await until(() => screen.getByLabelText("Чем занимается компания"));
+    const own = activeProject();
+    const left = watchLeft();
+    await clickWithClock(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await until(() => expect(srv.patches()).toHaveLength(tries));
+    if (!one) await clickWithClock(screen.getByRole("button", { name: "Узнаваемость компании" }));
+    setActiveProject("project-B");
+    after();
+    r.unmount();
+    await advance(40_000);
+    expect(srv.patches()).toHaveLength(tries);
+    return { own, left };
+  }
+
+  clockIt("вторая правка ждала повтора первой: предупреждение одно на обе", async (srv) => {
+    const { own, left } = await leaveWhileRetrying(srv, () => new ApiRequestError("network", 0), 1);
+    expect(left).toEqual([own]);
+  }, 20000);
+
+  clockIt("сайт сменили в паузе после серии конфликтов версий: о правках тоже сказано", async (srv) => {
+    const { own, left } = await leaveWhileRetrying(srv, () => new ApiRequestError("version_conflict", 409), 4, { one: true });
+    expect(left).toEqual([own]);
+  }, 20000);
+
+  clockIt("после смены вошел другой человек: о чужих правках ему не говорим", async (srv) => {
+    const before = expectedAccount();
+    const { left } = await leaveWhileRetrying(srv, () => new ApiRequestError("network", 0), 1, { after: () => setExpectedAccount("другой") });
+    setExpectedAccount(before);
+    expect(left).toEqual([]);
+  }, 20000);
+
+  clockIt("запись оборвалась уже после смены сайта: о ней сказал клиент API, второго предупреждения нет", async (srv) => {
+    let drop!: () => void;
+    srv.setPatch(() => new Promise((_, no) => (drop = () => no(new ApiRequestError("network", 0)))));
+    const r = mount(srv.api);
+    await until(() => screen.getByLabelText("Чем занимается компания"));
+    const left = watchLeft();
+    await clickWithClock(screen.getByRole("button", { name: "Больше заявок с сайта" }));
+    await until(() => expect(srv.patches()).toHaveLength(1));
+    setActiveProject("project-B");
+    r.unmount();
+    drop();
+    await advance(40_000);
+    expect(srv.patches()).toHaveLength(1);
+    expect(left).toEqual([]); // подделка сигнала не дает: его проверяет client.test.ts
   }, 20000);
 
   it("второе подтверждение, пока идет первое, не уходит", async () => {

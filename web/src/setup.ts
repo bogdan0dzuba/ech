@@ -3,6 +3,7 @@ import { google, googleAddAdvice, googleGrants, googleNotOfferedText, googleOffe
 import { webmasterHostName } from "./domain/url";
 import { accessLostText } from "./accessLink";
 import { publishKind } from "./blogPlace";
+import { BLOG_BLOCKED_NOTE, blogBlockedByDns } from "./dnsGuide";
 
 /** unknown: сервер этого не сообщает. Такой шаг не считается ни сделанным, ни оставшимся. */
 export type StepState = "done" | "todo" | "attention" | "unknown" | "skipped" | "not_offered";
@@ -177,7 +178,7 @@ export type BlogLoad = { status: "loading" } | { status: "failed" } | { status: 
  * Шаг «Доступ» у сайта не на WordPress: доступа в сайт нет, статьи выходят в блоге на поддомене, и состояние шага это состояние блога.
  * Нет ответа сервера (не запрашивали, грузится, сбой) = unknown: «нет данных», а не «не сделано».
  */
-function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note" | "manual"> {
+function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<string> | undefined): Pick<SetupStep, "state" | "note" | "manual" | "waitingUs"> {
   if (!me.site) return { state: "todo", note: "Сначала укажите сайт, потом подключите блог" };
   // Пропуск прячет «нет данных» и «ждет подтверждения» так же, как строка «Блог» на «Подключениях» (withSkip); проблему не прячет.
   const isSkipped = Boolean(skipped?.has("blog") || skipped?.has("access"));
@@ -188,6 +189,9 @@ function blogStep(me: Me, blog: BlogLoad | undefined, skipped: ReadonlySet<strin
   if (blog?.status === "failed" && isSkipped) return skippedStep;
   if (!blog || blog.status !== "ready") return { state: "unknown", note: blog?.status === "loading" ? "Проверяем состояние блога" : "Нет данных о состоянии блога" };
   const v = blog.data;
+  const blocked = blogBlockedByDns(v);
+  if (blocked === "client") return { state: "attention", note: BLOG_BLOCKED_NOTE.client };
+  if (blocked === "team") return { state: "done", waitingUs: true, note: BLOG_BLOCKED_NOTE.team };
   if (v.state === "ready") return { state: "done", note: v.host ? `Блог ${v.host}, домен подтвержден` : "Блог подключен, домен подтвержден" };
   if (v.state === "blocked") return { state: "attention", note: "Блог не запускается: нужно исправить записи домена или адрес сайта" };
   if (isSkipped) return skippedStep;
@@ -287,8 +291,10 @@ function accessFromServer(s: SetupStep, pc: Exclude<PublishConnectionLoad, { sta
   const d = pc.data;
   switch (d.state) {
     case "error":
+      if (d.fix === "blog_dns") return { ...plain, state: "attention", note: BLOG_BLOCKED_NOTE.client };
       return { ...plain, state: "attention", note: "Публикация статей остановилась: откройте «Подключение блога», там написано, что исправить" };
     case "team_pending":
+      if (d.reason === "blog_address") return { ...plain, state: "done", waitingUs: true, note: BLOG_BLOCKED_NOTE.team };
       return {
         ...plain,
         state: "done",

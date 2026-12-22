@@ -207,6 +207,8 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   const reread = useRef<() => Promise<void>>(async () => undefined);
   const shownNow = useRef(shown);
   shownNow.current = shown;
+  const urlNow = useRef(url);
+  urlNow.current = url;
   const telegram = useRef<AccessLink["telegram"]>(undefined);
   const card = useRef<HTMLElement>(null);
   const seen = useRef(false);
@@ -371,11 +373,17 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   }
 
   async function copy(text: string) {
+    const from = link.current;
+    // пока браузер копировал, ссылку могли сменить или отозвать: в буфере прежняя, отправлять ее клиенту нельзя
+    const same = () => from !== null && link.current !== null && sameLink(from, link.current);
     try {
       await navigator.clipboard.writeText(text);
-      if (validScope()) setNotice("Скопировано.");
+      if (validScope()) setNotice(same() ? "Скопировано." : `Скопирована прежняя ссылка, она уже не действует. Не отправляйте ее клиенту. ${
+        !link.current?.active ? "Запросите доступы новой ссылкой."
+          : urlNow.current ? "Скопируйте новую в этой карточке."
+            : "Действует новая ссылка, ее адрес в том окне, где ее создали. Нет его, создайте еще одну: эта перестанет действовать."}`);
     } catch {
-      if (validScope()) {
+      if (validScope() && same()) {
         setShowMessage(true);
         setNotice("Копирование недоступно. Выделите текст и скопируйте вручную.");
       }

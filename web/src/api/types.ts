@@ -1440,7 +1440,7 @@ export interface WebmasterStatus {
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
 export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
 /** cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
-export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks" | "cname_target_missing" | "cname_target_wrong" | "target_caa_blocks";
+export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks" | "caa_critical" | "cname_target_missing" | "cname_target_wrong" | "target_caa_blocks";
 export interface BlogRecord {
   type: string;
   name: string;
@@ -3714,7 +3714,7 @@ export interface PublishConnection {
   state: PublishConnectionState;
   kind: "wordpress" | "repo" | "tilda" | "blog" | null;
   reason: string | null;
-  /** Код того, что исправить (no_site, place_unknown, no_access, dns_pending, place_conflict, причины доступа и др.). */
+  /** Код того, что исправить (no_site, place_unknown, no_access, dns_pending, blog_dns, place_conflict, причины доступа и др.). */
   fix: string | null;
   handoff: PublishHandoff | null;
   handoff_at: string | null;

@@ -363,6 +363,51 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     await waitFor(() => expect(mocks.api.revokeAccessLink).toHaveBeenCalledWith("www.example.com", "b"));
   });
 
+  it("ссылку сменили, пока браузер копировал: говорим, что скопирована прежняя (раунд 9 №1206)", async () => {
+    const done: { ok: () => void; no: (e: Error) => void }[] = [];
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: () => new Promise<void>((ok, no) => done.push({ ok, no })) }, configurable: true });
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+    const press = async () => fireEvent.click(await screen.findByRole("button", { name: "Скопировать сообщение" }));
+    await press();
+    done.pop()!.ok();
+    await screen.findByText("Скопировано."); // ссылка та же
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
+    poll(); // опрос без перемен ссылку не меняет
+    await press();
+    // новую выпустили в этом же окне
+    mocks.api.issueAccessLink.mockResolvedValue({ ...issued, id: "b", url: issued.url + "2" });
+    fireEvent.click(screen.getByText("Создать новую ссылку"));
+    fireEvent.click(screen.getByText("Да, создать"));
+    await screen.findByDisplayValue(issued.url + "2");
+    done.pop()!.ok();
+    await screen.findByText(/^Скопирована прежняя ссылка.*Скопируйте новую в этой карточке/);
+    // заменили в другом окне
+    await press();
+    await press();
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, id: "c", url: undefined });
+    poll();
+    await screen.findByText(/^Действует новая ссылка/);
+    done.pop()!.no(new Error("запрет")); // ничего не скопировалось: предупреждение остается
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(screen.queryByText(/^Копирование недоступно/)).toBeNull();
+    done.pop()!.ok();
+    await screen.findByText(/^Скопирована прежняя ссылка, она уже не действует\. Не отправляйте.*Действует новая ссылка/);
+  });
+
+  it("ссылку отозвали, пока браузер копировал: просим новую, а не «Скопировано» (раунд 9 №1206)", async () => {
+    let ok: () => void = () => {};
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: () => new Promise<void>((resolve) => { ok = resolve; }) }, configurable: true });
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Скопировать ссылку" }));
+    mocks.api.getAccessLink.mockResolvedValue({ ...empty, ended: "revoked" });
+    poll();
+    await waitFor(() => expect(screen.queryByDisplayValue(issued.url)).toBeNull());
+    ok();
+    await screen.findByText(/^Скопирована прежняя ссылка.*Запросите доступы новой ссылкой/);
+  });
+
   it("выкат: номер появился у той же ссылки, адрес на экране остается", async () => {
     mocks.api.issueAccessLink.mockResolvedValue({ ...issued, id: undefined });
     draw();

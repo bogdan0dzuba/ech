@@ -316,7 +316,8 @@ def _own_row(db: Session, art: Article, channel: str) -> Publication | None:
 
 def _will_go(db: Session, art: Article, pub: Publication | None, var: ArticleVariant | None, channel: str,
              now: datetime) -> bool:
-    """Уйдет ли анонс статьи по нынешнему разрешению. Паузу и остановку не смотрим: после них анонс уйдет."""
+    """Уйдет ли анонс статьи по нынешнему разрешению. Паузу клиента и остановку
+    обслуживания не смотрим: после них анонс уйдет. Предел канала 0 смотрим."""
     if not enabled(db, art.client_id, channel) or not _site(db, art.client_id) or art.withdrawn_at is not None or art.source != "import" \
             or art.status not in ("in_review", "approved") or _logged(db, art, PUBLISHED_FILE_REMOVED):
         return False

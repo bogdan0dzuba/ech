@@ -1,0 +1,11 @@
+# Раз в 10 минут. Persistent не нужен: пропущенный проход догонит следующий.
+[Unit]
+Description=Echo AI: сторож служб, раз в 10 минут
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=10min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

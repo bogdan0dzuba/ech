@@ -1,0 +1,32 @@
+"""Необработанные ошибки API (ответ 500): счетчик и оповещение команде (Issue #628, аудит A11-06).
+
+Первая ошибка сообщается сразу, дальше не чаще раза в WINDOW с числом накопленных. В сообщении только метод, шаблон
+маршрута и тип исключения: без адреса запроса, параметров и текста ошибки (там бывают данные людей и токены).
+"""
+import threading
+import time
+from typing import Optional
+
+from echo_api import alerts
+
+WINDOW = 15 * 60
+
+
+class ErrorMeter:
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self.total = 0
+        self._unsent = 0
+        self._sent_at: Optional[float] = None
+
+    def note(self, method: str, route: str, kind: str) -> None:
+        with self._lock:
+            self.total += 1
+            self._unsent += 1
+            moment = self._clock()
+            if self._sent_at is not None and moment - self._sent_at < WINDOW:
+                return
+            count, total, self._unsent, self._sent_at = self._unsent, self.total, 0, moment
+        alerts.send_async("Echo AI: внутренняя ошибка API %s на %s %s. Ошибок с прошлого сообщения: %d, с запуска: %d. "
+                          "Подробности в журнале echo-api." % (kind, method, route, count, total))

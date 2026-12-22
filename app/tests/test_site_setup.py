@@ -17,7 +17,7 @@ from helpers import FakeGateway
 from sqlalchemy import func, select, text, update
 from test_publisher import make_client
 
-from echo_api import connections, repo_access, site_check
+from echo_api import connections, repo_access, site_check, site_probe
 from echo_api import github_app as app_gh
 from echo_api import site_setup as ss
 from echo_api import wp_credentials as wpc
@@ -996,6 +996,53 @@ def with_counter(db, world, **kw):
     db.commit()
     world.counters = [{"id": 555001, "name": "Наш", "site": world.host, "mirrors": []}]
     return cid, uid
+
+
+ASKS = {"install_code", "install_plugin"}  # у WordPress без плагина просьба про плагин
+
+
+def real_scan(world, page):
+    """Проба, которая читает настоящую разметку, а не список счетчиков мира."""
+    def probe(url):
+        return {"status": "ok", "checked_at": now().isoformat(), "engine": {"value": world.engine},
+                "metrika": site_probe.find_counters(page[0]), "verification": {"google": False, "yandex": True}}
+    world.probe = probe
+
+
+@pytest.mark.parametrize("engine", ["tilda", "wordpress", "unknown"])
+def test_commented_counter_asks_to_install_and_working_one_does_not(db, world, engine):
+    """Отчет #1206, без визитов: вставка в комментарии не считается установкой, действующая защищает от дубля."""
+    live = '<script>ym(555001,"init",{})</script>'
+    cid, uid = with_counter(db, world, engine=engine)
+    world.engine, page = engine, ["<!-- %s -->" % live]
+    real_scan(world, page)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ASKS & set(codes(db, cid)) and ss.view(db, cid)["steps"]["code"] is False
+    page[0] += live
+    go(db, cid, world)
+    assert not ASKS & set(codes(db, cid)) and ss.view(db, cid)["steps"]["code"] is True
+    page[0] = '<!-- %s --><script>ym(999111,"init",{})</script>' % live  # выключили позже, остался чужой счетчик
+    go(db, cid, world)
+    assert ASKS & set(codes(db, cid)) and ss.view(db, cid)["steps"]["code"] is False
+
+
+@pytest.mark.parametrize("seen_now, kept", [("<script src='https://www.googletagmanager.com/gtm.js'></script>", True),
+                                            (None, True), ("", False)])
+def test_code_mark_is_dropped_only_when_the_page_was_read(db, world, seen_now, kept):
+    """Тег-менеджер (not_determined) и непрочитанный сайт отметку не снимают, пустая прочитанная страница снимает."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, page = "tilda", ['<script>ym(555001,"init",{})</script>']
+    real_scan(world, page)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["code"] is True
+    if seen_now is None:
+        world.probe = lambda url: {"status": "unavailable", "reason": "не открылся"}
+    else:
+        page[0] = seen_now
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["code"] is kept
 
 
 def test_code_is_not_installed_twice(db, world):

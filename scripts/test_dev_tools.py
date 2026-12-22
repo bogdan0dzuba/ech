@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -17,6 +18,7 @@ import yaml
 import dev_check as dc
 import mutate
 import open_pr
+import update_deps as ud
 
 
 def make_repo(tmp, files):
@@ -369,6 +371,139 @@ class OpenPrTests(unittest.TestCase):
         for bad in ({"branch": "main"}, {"branch": "HEAD"}, {"dirty": " M x"}, {"base": "0"}, {"log": "Fixes #5"}):
             with self.assertRaisesRegex(SystemExit, "PR не открыт"):
                 self.open([], **bad)
+
+
+class UpdateDepsTests(unittest.TestCase):
+    """scripts/update_deps.py: какие версии брать нельзя. Реестр поддельный, без сети."""
+    NOW = datetime(2026, 12, 22, tzinfo=timezone.utc)
+    CUT = NOW - timedelta(days=ud.DAYS)
+
+    def times(self, **days):
+        return {v.replace("_", ".").lstrip("v"): self.NOW - timedelta(days=d) for v, d in days.items()}
+
+    def test_newest_is_stable_old_enough_and_numeric(self):
+        times = self.times(v7_9_0=90, v7_10_0=20, v8_0_0=15, v8_1_0=3) | {"9.0.0-rc.1": self.CUT, "9.0rc1": self.CUT}
+        self.assertEqual(ud.newest(times, self.CUT), "8.0.0")
+        self.assertEqual(ud.newest(times, self.CUT, major="7"), "7.10.0")
+        self.assertEqual(ud.newest(times), "8.1.0")
+        self.assertIsNone(ud.newest({"1.0.0": self.NOW}, self.CUT))
+        self.assertGreater(ud.key("1.0"), ud.key("1.0rc1"))
+        self.assertGreater(ud.key("1.0.post1"), ud.key("1.0"))
+
+    def test_problems(self):
+        times = self.times(v1_0_0=90, v1_1_0=14, v1_2_0=13)
+        def bad(before, after, now=()):
+            return ud.problems("npm", {("a", v) for v in before}, {("a", v) for v in after}, lambda n: times, self.CUT, now)
+        self.assertEqual(bad(["1.0.0"], ["1.1.0"]), [])  # ровно 14 дней уже можно
+        self.assertIn("моложе 14 дней", bad(["1.0.0"], ["1.2.0"])[0])
+        self.assertEqual(bad(["1.0.0"], ["1.2.0"], now=["a"]), [])
+        self.assertEqual(bad(["1.2.0"], ["1.2.0"]), [])  # уже стояла: правка ее не вносит
+        self.assertIn("понизилась", bad(["1.1.0"], ["1.0.0"], now=["a"])[0])
+        self.assertIn("не найден", bad(["1.0.0"], ["1.3.0"], now=["a"])[0])  # --now снимает только срок
+        self.assertEqual(bad(["1.0.0", "1.1.0"], ["1.0.0"]), [])  # старшая копия просто ушла
+        self.assertIn("понизилась, 1.1.0 -> 1.0.0", bad(["1.2.0", "1.1.0"], ["1.2.0", "1.0.0"])[0])  # старшая осталась
+        self.assertEqual(bad(["1.1.0"], ["1.1.0", "1.0.0"]), [])  # еще одна копия рядом видна в таблице, но не отказ
+
+    def test_withdrawn_releases_are_not_offered(self):
+        at = "2026-01-01T00:00:00Z"
+        docs = {ud.HOST + "@s%2Fa": {"time": {"1.0.0": at, "1.1.0": at}, "versions": {"1.0.0": {"deprecated": ""}, "1.1.0": {"deprecated": "x"}}},
+                "https://pypi.org/pypi/b/json": {"releases": {"1.0": [{"upload_time_iso_8601": at, "yanked": False}], "2.0": [],
+                                                              "1.1": [{"upload_time_iso_8601": at, "yanked": True}]}}}
+        with mock.patch.object(ud, "fetch", docs.__getitem__):
+            self.assertEqual(set(ud.released("npm", "@s/a")), {"1.0.0"})
+            self.assertEqual(set(ud.released("pypi", "b")), {"1.0"})
+
+    def test_articles_follow_server_lock(self):
+        lock = "pillow==14.0.0 \\\n    --hash=sha256:new\n    # via x\nother==1 \\\n    --hash=sha256:o\n"
+        old = "# pillow\npyyaml==6.0.3 \\\n    --hash=sha256:y\npillow==13.0.0 \\\n    --hash=sha256:a \\\n    --hash=sha256:b\n"
+        self.assertEqual(ud.sync_articles(old, lock),
+                         "# pillow\npyyaml==6.0.3 \\\n    --hash=sha256:y\npillow==14.0.0 \\\n    --hash=sha256:new\n")
+
+    PY = "p==1.0 \\\n    --hash=sha256:" + "a" * 64 + "\n"
+
+    def entry(self, version, **extra):
+        return {"version": version, "resolved": f"{ud.HOST}a/-/a-{version}.tgz", "integrity": f"sha512-{version}", **extra}
+
+    def check(self, npm=None, now=(), inner="1.0.0", **files):
+        """check на подложенном наборе: npm это запись прямого пакета a в web, files меняют остальные файлы; база и реестр одни и те же."""
+        def lock(entry, inner="1.0.0"):
+            return json.dumps({"packages": {"": {"dependencies": {"a": "*"}}, "node_modules/a": entry,
+                                            "node_modules/b/node_modules/a": self.entry(inner)}})
+        old = {**dict.fromkeys(("web/package-lock.json", "site/package-lock.json"), lock(self.entry("1.0.0"))),
+               **dict.fromkeys(ud.PY_LOCKS, self.PY)}
+        if inner != "1.0.0":  # в базе прямой пакет новее, а старая копия лежит глубже
+            old["web/package-lock.json"] = lock(self.entry(inner))
+        names = {"lock": ud.LOCK, "types": ud.TYPES, "tilda": ud.PY_LOCKS[2], "articles": ud.ARTICLES,
+                 "site": "site/package-lock.json", "shrinkwrap": "web/npm-shrinkwrap.json"}
+        head = {**old, "web/package-lock.json": lock(npm or self.entry("1.0.0")),
+                **{names[k]: lock(v) if k == "site" else v for k, v in files.items()}}
+
+        def file(digest, at="2026-01-01T00:00:00Z"):
+            return {"upload_time_iso_8601": at, "yanked": False, "digests": {"sha256": digest * 64}}
+        docs = {ud.HOST + "a": {"time": dict.fromkeys(("1.0.0", "1.1.0"), "2026-01-01T00:00:00Z"),
+                                "versions": {v: {"dist": {"integrity": f"sha512-{v}"}} for v in ("1.0.0", "1.1.0")}},
+                "https://pypi.org/pypi/p/json": {"releases": {"0.9": [file("c")], "1.0": [file("a"), file("e", "2026-12-21T00:00:00Z")],
+                                                              "1.1": [file("b"), file("f", "2026-12-21T00:00:00Z")]}}}
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, text in head.items():
+                (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+                (Path(tmp) / name).write_text(text, encoding="utf-8")
+            with mock.patch.multiple(ud, ROOT=Path(tmp), base=old.__getitem__, fetch=docs.__getitem__), \
+                    contextlib.redirect_stdout(io.StringIO()) as out:
+                ud.check(self.CUT, now)
+        return out.getvalue()
+
+    def refused(self, why, **kw):
+        with self.assertRaisesRegex(SystemExit, why):
+            self.check(**kw)
+
+    def test_check_npm(self):
+        self.assertIn("не менялись", self.check())
+        self.assertIn("пройдена", self.check(self.entry("1.1.0")))
+        for source in ("https://evil.example/a.tgz", ud.HOST + "b/-/b-1.0.0.tgz", "git+ssh://git@github.com/x/a.git", ""):
+            for version in ("1.0.0", "1.1.0"):  # и у той версии, что уже стояла
+                self.refused("источник не registry", npm=self.entry(version, resolved=source))
+        for value in ("sha512-x", ""):
+            self.refused("хеш не тот", npm=self.entry("1.0.0", integrity=value))
+        self.refused("хеш не тот", site=self.entry("1.0.0", integrity="sha512-x"))
+        self.refused("npm-shrinkwrap", shrinkwrap="{}")
+        self.refused("прямая зависимость понизилась, 1.1.0 -> 1.0.0", inner="1.1.0")
+        self.refused("чужое имя", npm=self.entry("1.0.0", name="ms"))
+        self.refused("ссылка", npm={"link": True, "resolved": "../x"})
+        script = self.entry("1.1.0", hasInstallScript=True)
+        self.refused("скрипт установки", npm=script)
+        self.assertIn("пройдена", self.check(script, now=["a"]))
+
+    def test_check_python(self):
+        def pin(version, digest):
+            return self.PY.replace("1.0", version).replace("a" * 64, digest * 64)
+        new = pin("1.1", "b")
+        self.assertIn("пройдена", self.check(lock=new, articles=new))
+        self.refused("расходится", lock=new)
+        for line in ("p @ https://evil.example/p.whl", "--index-url https://evil.example/simple", "q @ git+https://x/q",
+                     "p==1.1 ; python_version > '3' --hash=sha512:" + "0" * 128 + " \\"):
+            self.refused("посторонняя строка", lock=self.PY + line + "\n")
+        self.refused("без хеша", lock="p==1.1 \\\n")
+        self.refused("записан дважды", lock=self.PY + self.PY.replace("p==", "P=="))
+        for name in ("lock", "types", "tilda", "articles"):  # проверяется каждый файл
+            self.refused("хеш не тот", **{name: pin("1.0", "d")})
+        self.refused("понизилась", types=pin("0.9", "c"))
+
+    def test_fresh_file_in_an_old_python_release(self):
+        added = self.PY.rstrip("\n") + " \\\n    --hash=sha256:" + "e" * 64 + "\n"
+        self.refused("файл в выпуске моложе", types=added)  # версия стояла, прибавился хеш
+        self.assertEqual(ud.py_source("x", added, added, self.CUT), [])  # свежий файл уже стоял: правка его не вносит
+        fresh = self.PY.replace("1.0", "1.1").replace("a" * 64, "f" * 64)
+        self.refused("файл в выпуске моложе", types=fresh)
+        both = fresh.rstrip("\n") + " \\\n    --hash=sha256:" + "b" * 64 + "\n"
+        self.refused("файл в выпуске моложе", types=both)  # старый файл рядом свежего не оправдывает
+        self.assertIn("пройдена", self.check(types=fresh, now=["p"]))
+
+    def test_failed_audit_is_not_a_clean_result(self):
+        with mock.patch.object(ud, "PY_LOCKS", ()), mock.patch.object(ud.subprocess, "run") as run:
+            run.return_value = mock.Mock(stdout='{"message": "нет сети"}', stderr="")
+            with self.assertRaisesRegex(SystemExit, "не ответил"):
+                ud.vulnerable()
 
 
 if __name__ == "__main__":

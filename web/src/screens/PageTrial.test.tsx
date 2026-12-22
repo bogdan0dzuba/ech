@@ -30,7 +30,7 @@ const button = (name: string) => screen.findByRole("button", { name, hidden: tru
 describe("Проверка ссылок", () => {
   it("владелец начинает и останавливает, у контрольной страницы кнопок нет", async () => {
     const api = panel(demoPageWatch(true, on));
-    expect(await screen.findByText(/Каждую ссылку вы согласуете отдельно/)).toBeTruthy();
+    expect(await screen.findByText(/согласовать можно весь список сразу/)).toBeTruthy();
     fireEvent.click(await button("Начать проверку ссылок"));
     await waitFor(() => expect(api.setPageTrial).toHaveBeenCalledWith(true));
     expect(await screen.findByText(/готово 0 из 20/)).toBeTruthy();

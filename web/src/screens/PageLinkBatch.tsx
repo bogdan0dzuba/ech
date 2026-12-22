@@ -17,14 +17,13 @@ const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
 const path = (url: string) => { try { return decodeURI(url.replace(/^https?:\/\/[^/]+/i, "")) || "/"; } catch { return url; } };
 
 /** Общий список ссылок (docs/PAGE-EDIT.md, раздел 3б): сервер подбирает места по одной странице, согласие одно на все показанные. */
-export function LinkBatch({ state, request, busy, onState, onApprove }: { state: PageEditState; request: LinkBatchRequest | null; busy: boolean; onState: (s: PageEditState) => void; onApprove: (items: { id: string; preview_sha: string }[]) => void }) {
+export function LinkBatch({ state, request, served, busy, onState, onApprove }: { state: PageEditState; request: LinkBatchRequest | null; served: { current: number }; busy: boolean; onState: (s: PageEditState) => void; onApprove: (items: { id: string; preview_sha: string }[]) => void }) {
   const api = useApi();
   const [at, setAt] = useState<{ done: number; total: number } | null>(null);
   const [missed, setMissed] = useState<{ url: string; why: string }[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [found, setFound] = useState<number | null>(null);
   const alive = useRef(true);
-  const served = useRef(0);
   const running = useRef(false);
   const box = useRef<HTMLDivElement>(null);
   const report = useRef(onState);
@@ -69,16 +68,17 @@ export function LinkBatch({ state, request, busy, onState, onApprove }: { state:
       setAt(null);
     };
     void all().finally(() => { running.current = false; });
-  }, [request, api]);
-  useEffect(() => { if (request) box.current?.scrollIntoView?.({ block: "center" }); }, [request]);
+  }, [request, served, api]);
+  useEffect(() => { if (request && running.current) box.current?.scrollIntoView?.({ block: "center" }); }, [request]);
 
   const links = state.edits.filter((e) => e.link !== null && e.can_approve);
+  const stuck = state.edits.some((e) => (e.status === "open" || e.status === "merged") && e.error !== null);
   const queued = state.edits.filter((e) => e.status === "queued").length;
   if (!at && !missed.length && !problem && found === null && links.length < 2 && !queued) return null;
   return (
     <div ref={box} className="card stack" data-role="link-batch">
       {at && <p className="small" role="status">Подбираем места для ссылок: {fmtValue(at.done)} из {fmtValue(at.total)}. Обычно это несколько минут, не закрывайте страницу. На сайте пока ничего не меняется.</p>}
-      {!at && found === 0 && !problem && <p className="small" role="status">Новых ссылок подобрать не удалось.</p>}
+      {!at && found === 0 && !problem && !missed.length && <p className="small" role="status">Для этих страниц ссылки уже предложены или стоят.</p>}
       {problem && <p className="small" role="alert">Подбор остановился. {problem}</p>}
       {missed.length > 0 && (
         <details>
@@ -88,12 +88,12 @@ export function LinkBatch({ state, request, busy, onState, onApprove }: { state:
       )}
       {!at && links.length > 1 && (
         <>
-          <p className="small"><b>Ссылок ждет согласия: {fmtValue(links.length)}.</b> Просмотрите список ниже и отклоните неподходящие. Согласие относится ко всем остальным.</p>
+          <p className="small"><b>Ссылки ждут согласия: {fmtValue(links.length)}.</b> Просмотрите список ниже и отклоните неподходящие. Согласие относится ко всем остальным.</p>
           <p className="small muted">На сайт они уходят по очереди: не больше трех сразу и {fmtValue(state.limits.per_day)} в сутки. Каждую проверяем на живой странице.</p>
           <div><button type="button" className="btn primary" disabled={busy} onClick={() => onApprove(links.map((e) => ({ id: e.id, preview_sha: e.preview_sha })))}>Согласовать все ({fmtValue(links.length)}) и внести на сайт</button></div>
         </>
       )}
-      {queued > 0 && <p className="small" data-role="link-queue">Согласовано и ждет очереди: {fmtValue(queued)}. Внесем сами, заходить для этого не нужно.</p>}
+      {queued > 0 && <p className="small" data-role="link-queue">Согласовано и ждет очереди: {fmtValue(queued)}. {stuck ? "Сначала нужно закончить прежние правки: причина указана у них в списке ниже." : "Возьмем сами, когда закончим прежние."}</p>}
     </div>
   );
 }

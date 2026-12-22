@@ -93,7 +93,7 @@ LINKS_FROM = 5  # ссылок, поставленных нами с одной 
 MERGE_DELAYS = (30, 120, 600, 1800, 3 * 3600, 12 * 3600)  # секунд до следующей проверки открытого PR
 LIVE_DELAYS = (60, 120, 300, 900, 3600, 3 * 3600, 12 * 3600)  # и живой страницы после слияния
 QUEUED = "queued"  # пометка в error у opening: согласовано списком, к GitHub еще не обращались
-QUEUE_WAIT, QUEUE_PAUSED = 60, 1800  # секунд до следующей попытки: заняты места или исчерпаны сутки; работа остановлена
+QUEUE_WAIT, QUEUE_PAUSED = 60, 1800  # секунд до следующей попытки: заняты места; исчерпаны сутки или работа остановлена
 WRAP_SHARE = 1 / 2  # сами выбираем слова абзаца, только если в них половина темы: иначе анкор слишком общий
 ACTIVE = ("opening", "open")  # есть или вот-вот будет PR
 MOVING = ("opening", "open", "merged")  # состояния, которые двигает advance
@@ -315,7 +315,7 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
 
 def _drop_proposed(db: Session, site_id, reason: str) -> None:
     db.execute(update(PageEdit).where(PageEdit.site_id == site_id, or_(PageEdit.status == "proposed", _queued()))
-               .values(status="rejected", error=reason, next_at=None))
+               .values(status="rejected", error=reason, next_at=None, approved_at=None))
 
 
 def on_access_lost(db: Session, client_id, user_id, reason: str) -> None:
@@ -750,7 +750,7 @@ def auto_link(db: Session, *, client_id, user_id, url: str, deps) -> PageEdit:
     skip = frozenset(slug for slug, links in db.execute(select(PageEdit.slug, PageEdit.links).where(
         PageEdit.site_id == site_id, PageEdit.kind == "edit", PageEdit.status == "rejected",
         PageEdit.error.is_(None), PageEdit.links.is_not(None)))
-        if any(page_links.page_id(link["url"]) == page_links.page_id(target) for link in links))
+        if any(page_links.page_id(link["url"]) == page_links.page_id(target) for link in links or ()))
     found = find_links(db, client_id=client_id, url=target, source=None, deps=deps, reading=_reading_place, skip=skip)
     best = _best_place(found)
     if best is None:
@@ -822,7 +822,8 @@ def reject(db: Session, *, client_id, user_id, edit_id) -> PageEdit:
     if edit.status != "proposed" and not _in_queue(edit):  # из очереди убрать можно: к GitHub еще не обращались
         db.commit()
         raise Refused("not_proposed")
-    edit.status, edit.error, edit.next_at = "rejected", None, None
+    # снятое из очереди на сайт не уходило: в суточный предел не идет
+    edit.status, edit.error, edit.next_at, edit.approved_at = "rejected", None, None, None
     _audit(db, client_id, user_id, "rejected", edit)
     db.commit()
     return edit
@@ -1106,7 +1107,7 @@ class _Pass:
             self._to("expired")
             return False
         _lock(self.db, e.site_id)
-        paused = _stopped(self.db, e.client_id) is not None
+        paused = _stopped(self.db, e.client_id) is not None or _used_today(self.db, e.site_id) >= MAX_PER_DAY
         try:
             _access(self.db, e.client_id)
         except Refused:  # доступ чинят в «Подключениях»: согласие из-за этого не сгорает
@@ -1117,7 +1118,7 @@ class _Pass:
         busy = self.db.scalar(select(func.count()).select_from(PageEdit).where(
             PageEdit.site_id == e.site_id, not_(_queued()),
             or_(PageEdit.status.in_(ACTIVE), and_(PageEdit.status == "merged", PageEdit.next_at.is_not(None))))) or 0
-        if busy >= MAX_ACTIVE or _used_today(self.db, e.site_id) >= MAX_PER_DAY:
+        if busy >= MAX_ACTIVE:
             self._to("opening", QUEUED, delay=QUEUE_WAIT)
             return False
         self._to("opening", delay=0)

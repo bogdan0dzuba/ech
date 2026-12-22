@@ -232,6 +232,26 @@ def test_queue_stops_with_the_permission(st):
     assert states(st) == {"rejected": 4} and st.gh.writes() == []
 
 
+def test_removed_from_the_queue_is_not_counted(st, monkeypatch):
+    monkeypatch.setattr(pe, "MAX_PER_DAY", 2)
+    edits = queue_of(st)
+    for edit in edits[:2]:
+        pe.reject(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id)
+    sweep(st)
+    assert states(st) == {"rejected": 2, "verified": 2}
+
+
+def test_permission_off_drops_the_queue_without_counting(st, monkeypatch):
+    monkeypatch.setattr(pe, "MAX_PER_DAY", 1)
+    queue_of(st, 2)
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=False, version=None)
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+    alone = auto(st, SITE + "/blog/cel-0/")  # снято не человеком: ту же страницу предлагаем снова
+    assert alone.slug == "s0"
+    approve(st, alone)
+    assert fresh(st, alone).status == "verified"
+
+
 def test_queue_waits_for_a_stopped_client_and_broken_access(st, monkeypatch):
     queue_of(st)
     monkeypatch.setattr(pe, "_stopped", lambda db, cid: "service_hold")

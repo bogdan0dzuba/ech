@@ -140,6 +140,7 @@ function Body({ first, request, batch, onReady }: { first: PageEditState; reques
   const [all, setAll] = useState(false);
   const polls = useRef(0);
   const served = useRef(0);
+  const batchServed = useRef(0);
 
   const can = owner && s.available && s.enabled && s.reason === null;
   useEffect(() => { onReady?.(can); }, [can, onReady]);
@@ -157,6 +158,13 @@ function Body({ first, request, batch, onReady }: { first: PageEditState; reques
     try { setS(await fn()); } catch (e) { setProblem(pageEditError(e)); } finally { setBusy(false); }
   };
   const act = (kind: Act, e: PageEditItem) => run(() => (kind === "approve" ? api.approvePageEdit(e.id, e.preview_sha) : api.actPageEdit(e.id, kind)));
+  // отказ по списку: перечитываем, чтобы истекшая или уже решенная ссылка из него ушла
+  const approveLinks = (items: { id: string; preview_sha: string }[]) => run(async () => {
+    try { return await api.approvePageLinks(items); } catch (e) {
+      await api.getPageEdit().then(setS, () => undefined);
+      throw e;
+    }
+  });
   const done = (next: PageEditState) => { polls.current = 0; setS(next); };
   const blocked = pageEditBlocked(s.reason);
   // ссылки, которые согласуют списком, видны все: согласие относится к показанному
@@ -177,13 +185,13 @@ function Body({ first, request, batch, onReady }: { first: PageEditState; reques
       {can && <Form state={s} request={request} served={served} onDone={done} />}
       {can && <LinkForm state={s} request={request} served={served} onDone={done} />}
       {problem && <p className="small" role="alert">{problem}</p>}
-      {can && <LinkBatch state={s} request={batch} busy={busy} onState={done} onApprove={(items) => run(() => api.approvePageLinks(items))} />}
+      {can && <LinkBatch state={s} request={batch} served={batchServed} busy={busy} onState={done} onApprove={approveLinks} />}
       {shown.length > 0 && <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>{shown.map((e) => <EditCard key={e.id} item={e} owner={owner} enabled={s.enabled} busy={busy} act={act} />)}</ul>}
       {s.edits.length > shown.length && <div><button type="button" className="btn sm" onClick={() => setAll(true)}>Показать все ({s.edits.length})</button></div>}
       {owner && s.enabled && (
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className="btn sm" disabled={busy} onClick={() => run(() => api.setPageEditPermission(false))}>Выключить правку страниц</button>
-          <span className="small muted">Предложения без согласия снимутся, вернуть прежнее можно и после.</span>
+          <span className="small muted">Предложения без согласия и ссылки в очереди снимутся, вернуть прежнее можно и после.</span>
         </div>
       )}
     </>

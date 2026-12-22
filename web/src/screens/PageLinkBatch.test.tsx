@@ -83,6 +83,34 @@ describe("Общий список ссылок", () => {
     expect(autoPageLink).toHaveBeenCalledTimes(1);
   });
 
+  it("разрешение выключили и включили: прежнее нажатие подбор не повторяет", async () => {
+    const autoPageLink = vi.fn(async () => demoPageEdit({ edits: many(1) }));
+    const setPageEditPermission = vi.fn(async (enabled: boolean) => demoPageEdit({ enabled, edits: [] }));
+    show(demoPageEdit({ edits: [] }), { autoPageLink, setPageEditPermission }, { urls: ["https://example.ru/a/"], n: 1 });
+    await screen.findByText("анкор 1");
+    fireEvent.click(screen.getByRole("button", { name: "Выключить правку страниц" }));
+    fireEvent.click(await screen.findByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Включить правку страниц" }));
+    await screen.findByRole("form", { name: "Новая ссылка" });
+    await tick(5000);
+    expect(autoPageLink).toHaveBeenCalledTimes(1);
+  });
+
+  it("отказ по списку перечитывает его; очередь, которую держит прежняя правка, этого не скрывает", async () => {
+    const getPageEdit = vi.fn(async () => demoPageEdit({ edits: [demoEdit({ status: "open", error: "protected", can_rollback: false }), link(3, { status: "queued", can_approve: false })] }))
+      .mockResolvedValueOnce(demoPageEdit({ edits: many(2) }));
+    show(demoPageEdit(), { getPageEdit, approvePageLinks: vi.fn(async () => { throw new ApiRequestError("expired", 409); }) });
+    fireEvent.click(await screen.findByRole("button", { name: /Согласовать все \(2\)/ }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Срок согласия вышел");
+    expect(screen.queryByRole("button", { name: /Согласовать все/ })).toBeNull();
+    expect(screen.getByText(/Сначала нужно закончить прежние правки/)).toBeTruthy();
+  });
+
+  it("ссылки уже предложены: так и пишем", async () => {
+    show(demoPageEdit({ edits: many(1) }), { autoPageLink: vi.fn(async () => { throw new ApiRequestError("link_exists", 409); }) }, { urls: ["https://example.ru/a/"], n: 1 });
+    expect(await screen.findByText(/уже предложены или стоят/)).toBeTruthy();
+  });
+
   it("участник списком не согласует", async () => {
     show(demoPageEdit({ edits: many(3) }), {}, null, "member");
     expect(await screen.findByText("анкор 1")).toBeTruthy();

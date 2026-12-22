@@ -38,8 +38,10 @@
 """
 import logging
 import sys
+import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
@@ -52,11 +54,17 @@ log = logging.getLogger("echo_api.client_stall")
 
 SEEN, CLEARED, ALERT, FAILED, SCAN = ("client.stall_seen", "client.stall_cleared", "client.stall_alert",
                                       "client.stall_alert_failed", "client.stall_scan")
-STATE_ACTIONS = (SEEN, CLEARED, ALERT)
+NOTE = "client.stall_note"  # до оповещения сменилась причина: отсчет тот же, в очереди новая причина
+STATE_ACTIONS = (SEEN, CLEARED, ALERT, NOTE)
 THRESHOLD = {"client": timedelta(hours=72), "team": timedelta(hours=24), "system": timedelta(hours=24)}
 SCAN_EVERY = timedelta(minutes=55)  # таймер раз в 5 минут, расчет хода работы раз в час
 RETRY_FAILED = timedelta(hours=6)
 MAX_LINES = 15
+DIGEST = "client.queue_digest"  # суточная сводка очереди ушла
+DIGEST_HOURS = range(10, 20)  # по Москве
+DIGEST_LINES = 10
+MSK = ZoneInfo("Europe/Moscow")
+
 LOCK_KEY = 1257_001  # pg_try_advisory_lock: ручной запуск и таймер не шлют одно сообщение дважды (Н2)
 WHO_TEXT = {"client": "ждем клиента", "team": "за Echo AI", "system": "ждем сервер"}
 PROGRESS_FAILED = "progress_failed"  # ход работы не посчитался: не шаг из `progress.STEPS`
@@ -83,9 +91,13 @@ def open_stalls(db: Session, client_ids=None) -> dict[tuple[str, str], dict]:
             continue
         key = (obj, step)
         if action == SEEN:
-            out[key] = {"code": detail.get("code"), "who": detail.get("who"), "since": _aware(at), "alerted": False}
+            out[key] = {"code": detail.get("code"), "who": detail.get("who"), "text": detail.get("text", ""),
+                        "since": _aware(at), "alerted": False}
         elif action == CLEARED:
             out.pop(key, None)
+        elif action == NOTE:
+            if key in out:
+                out[key].update(code=detail.get("code"), text=detail.get("text", ""))
         elif key in out:  # ALERT: запоминаем, о какой причине сообщили
             out[key]["alerted"] = True
             out[key]["code"] = (detail or {}).get("code")
@@ -146,7 +158,8 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
             counts["failed"] += 1
             state = mine.get(PROGRESS_FAILED)
             if state is None:
-                _log(db, SEEN, cid, moment, step=PROGRESS_FAILED, code=PROGRESS_FAILED, who="team")
+                _log(db, SEEN, cid, moment, step=PROGRESS_FAILED, code=PROGRESS_FAILED, who="team",
+                     text=PROGRESS_FAILED_TEXT)
                 db.commit()
                 counts["seen"] += 1
             elif _due(state, moment):
@@ -162,9 +175,11 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
             state = mine.get(step)
             # смена кода до оповещения не сброс (Н1); после оповещения новая причина считается заново
             if state is None or state["who"] != s["who"] or (state["alerted"] and state["code"] != s["code"]):
-                _log(db, SEEN, cid, moment, step=step, code=s["code"], who=s["who"])
+                _log(db, SEEN, cid, moment, step=step, code=s["code"], who=s["who"], text=s["text"])
                 counts["seen"] += 1
                 continue
+            if not state["alerted"] and state["code"] != s["code"]:
+                _log(db, NOTE, cid, moment, step=step, code=s["code"], text=s["text"])
             if _due(state, moment):
                 due.append({"client_id": cid, "slug": slug, "step": step, "code": s["code"], "who": s["who"],
                             "title": s["title"], "text": s["text"], "age": moment - state["since"]})
@@ -264,6 +279,71 @@ def _run(factory, notify, moment: datetime, force: bool, ready) -> Counter:
     if more > 0:
         counts["deferred"] += more
     return counts
+
+
+def queue(db: Session, moment: datetime) -> list[dict]:
+    """Очередь оператора (Issue #626): все, что сейчас мешает по клиентам, самое давнее первым. Читает только журнал
+    состояния застоя: расчет раз в час ведет `run`, здесь работа по клиентам не пересчитывается."""
+    known = open_stalls(db)
+    if not known:
+        return []
+    ids = {obj for obj, _ in known}
+    clients = {str(cid): (name, slug) for cid, name, slug in db.execute(
+        select(Client.id, Client.name, Client.slug).where(Client.id.in_([uuid.UUID(i) for i in ids])))}
+    out = []
+    for (obj, step), v in known.items():
+        if obj not in clients:
+            continue
+        name, slug = clients[obj]
+        out.append({"client_id": obj, "client_name": name, "slug": slug, "step": step,
+                    "title": progress.TITLES.get(step, PROGRESS_FAILED_TITLE), "text": v["text"], "who": v["who"],
+                    "since": v["since"].isoformat(),
+                    "hours": max(0, int((moment - v["since"]).total_seconds() // 3600))})
+    out.sort(key=lambda x: (x["since"], x["slug"], _order(x["step"])))
+    return out
+
+
+def digest_message(items: list[dict]) -> str:
+    by_who = Counter(x["who"] for x in items)
+    lines = ["Очередь на сегодня: %d. За Echo AI: %d, ждем клиента: %d, ждем сервер: %d."
+             % (len(items), by_who["team"], by_who["client"], by_who["system"]), "Самое давнее:"]
+    for x in items[:DIGEST_LINES]:
+        age = _days(timedelta(hours=x["hours"]))
+        lines.append("- %s: «%s», %s, %s%s" % (x["slug"], x["title"], WHO_TEXT.get(x["who"], x["who"]), age,
+                                              "" if age.endswith(".") else "."))
+    lines.append("Все пункты: админка, «Ждет решения».")
+    return "\n".join(lines)
+
+
+def daily(factory, notify=alerts.send, now: datetime | None = None, ready=chat_set) -> Counter:
+    """Суточная сводка очереди команде: раз в день по Москве, с 10:00 до 20:00, пустая очередь не шлется."""
+    moment = now or datetime.now(UTC)
+    local = moment.astimezone(MSK)
+    if local.hour not in DIGEST_HOURS:
+        return Counter()
+    day_start = local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(UTC)
+    with factory() as lock_db:
+        if not lock_db.scalar(select(func.pg_try_advisory_lock(LOCK_KEY))):
+            return Counter({"skipped_busy": 1})
+        try:
+            with factory() as db:
+                if db.scalar(select(PlatformAuditLog.id).where(
+                        PlatformAuditLog.action == DIGEST, PlatformAuditLog.created_at >= day_start).limit(1)):
+                    return Counter()
+                items = queue(db, moment)
+                if not items or not ready() or _send_blocked(db, moment):
+                    return Counter()
+            try:
+                ok = bool(notify(digest_message(items)))
+            except Exception as exc:  # noqa: BLE001 - сбой транспорта: повтор через RETRY_FAILED
+                log.error("Сводка очереди не отправлена: %s", type(exc).__name__)
+                ok = False
+            with factory() as db:
+                _log(db, DIGEST if ok else FAILED, "", moment)
+                db.commit()
+            return Counter({"sent" if ok else "not_sent": 1})
+        finally:
+            lock_db.scalar(select(func.pg_advisory_unlock(LOCK_KEY)))
 
 
 def main(argv=None) -> int:

@@ -102,12 +102,14 @@ def test_errors_do_not_leak_address_or_secret(error, words):
 
 
 def test_templates_render_one_line_values():
-    subject, text = mail_templates.render("article_ready", "https://app.echo-ai.tech/", title="Как выбрать\nBcc: x")
+    subject, text = mail_templates.render("client_action", "https://app.echo-ai.tech/", project="Как выбрать\nBcc: x",
+                                          items=["Статья\nTo: y", "{app_origin}"])
     assert "\n" not in subject and "Как выбрать Bcc: x" in text
+    assert "Статья To: y\n{app_origin}\n" in text  # каждый пункт своей строкой, скобки из значения не подставляются
     with pytest.raises(mail_templates.UnknownTemplate):
         mail_templates.render("nope", "https://x.ru")
     with pytest.raises(mail_templates.UnknownTemplate):
-        mail_templates.render("article_ready", "https://x.ru")  # нет title
+        mail_templates.render("client_action", "https://x.ru")  # нет project и items
 
 
 def test_sender_and_templates_use_product_name():
@@ -115,7 +117,7 @@ def test_sender_and_templates_use_product_name():
     msg = mail.build(CFG, "a@example.ru", "Тема", "Текст")
     assert msg["From"].startswith("Echo AI <") and "noreply@echo-ai.tech" in msg["From"]
     for name in mail_templates.TEMPLATES:
-        values = dict(title="Т", code="123456", about="ваш сайт", until="01.01.2027")
+        values = dict(project="П", items=["Т"], code="123456", about="ваш сайт", until="01.01.2027")
         subject, text = mail_templates.render(name, "https://app.echo-ai.tech", **values)
         assert "Эхо" not in subject and "Эхо" not in text, name
     subject, _ = mail_templates.render("login_code", "https://app.echo-ai.tech", code="123456")
@@ -124,7 +126,7 @@ def test_sender_and_templates_use_product_name():
 
 def test_all_templates_build_valid_messages():
     for name in mail_templates.TEMPLATES:
-        values = dict(title="Т", code="123456", about="ваш сайт", until="01.01.2027")
+        values = dict(project="П", items=["Т"], code="123456", about="ваш сайт", until="01.01.2027")
         subject, text = mail_templates.render(name, "https://app.echo-ai.tech", **values)
         assert mail.build(CFG, "a@example.ru", subject, text)["Subject"]
 
@@ -163,7 +165,8 @@ def test_quit_failure_after_send_is_not_an_error():
 
 
 def test_template_values_cannot_override_origin_and_bad_template_is_controlled(monkeypatch):
-    _, text = mail_templates.render("article_ready", "https://app.echo-ai.tech", title="T", app_origin="https://evil.ru")
+    _, text = mail_templates.render("client_action", "https://app.echo-ai.tech", project="T", items=[],
+                                    app_origin="https://evil.ru")
     assert "evil.ru" not in text
     monkeypatch.setitem(mail_templates.TEMPLATES, "bad", ("s", "{ oops"))
     with pytest.raises(mail_templates.UnknownTemplate):

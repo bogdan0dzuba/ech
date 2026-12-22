@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
-import type { NotifyChat, NotifyChatPatch, NotifyCode, NotifyFrequency, NotifyKind, NotifyOverview, NotifyPurpose } from "../api/types";
+import type { MailNotify, NotifyChat, NotifyChatPatch, NotifyCode, NotifyFrequency, NotifyKind, NotifyOverview, NotifyPurpose } from "../api/types";
 import { isOwner } from "../roles";
 import { useMe } from "../auth/session";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
@@ -480,6 +481,61 @@ function ProjectNotify({ owner }: { owner: boolean }) {
           )}
         </Group>
       )}
+      <MailRow />
     </div>
+  );
+}
+
+/** Письма о том, что по проекту нужно действие (Issue #626). Нет отправки на сервере: блока нет. */
+function MailRow() {
+  const api = useApi();
+  const [state, setState] = useState<MailNotify | "error" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api.getMailNotify().then(
+      (d) => alive && setState(d),
+      () => alive && setState("error"),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [api]);
+  if (state === null || (state !== "error" && !state.available)) return null;
+
+  async function change(on: boolean) {
+    setBusy(true);
+    setFailed(false);
+    try {
+      setState(await api.setMailNotify(on));
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Group title="Письма на почту">
+      <div className="card stack">
+        {state === "error" ? (
+          <p className="small">Настройка писем не загрузилась. Обновите страницу.</p>
+        ) : !state.address ? (
+          <p className="small">
+            Чтобы получать письма, <Link to="/settings#login-methods">привяжите почту</Link>.
+          </p>
+        ) : (
+          <>
+            <label className="check-row">
+              <input type="checkbox" checked={state.on} disabled={busy} onChange={(e) => void change(e.target.checked)} />
+              <span>Присылать на {state.address}, когда нужно ваше действие</span>
+            </label>
+            <p className="small muted">Статья ждет согласования или подключение перестало работать. Не чаще письма в день.</p>
+          </>
+        )}
+        {failed && <p className="error-text" role="alert">Не сохранилось. Попробуйте еще раз.</p>}
+      </div>
+    </Group>
   );
 }

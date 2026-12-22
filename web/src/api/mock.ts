@@ -1510,6 +1510,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   let state: State;
   // Как на сервере (allow_discover): один поиск Google в 15 секунд.
   let lastGoogleDiscover = 0;
+  let mailOn = false; // письма о действиях (Issue #626): в демо только в памяти
   try {
     state = JSON.parse(storage.getItem(KEY) ?? "null") as State;
   } catch {
@@ -2423,6 +2424,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         articles: demoAttentionArticles,
         files: demoBlogFiles,
         exhausted: [],
+        queue: [
+          { client_id: "demo-queue", client_name: "Кухни на заказ", step: "published", title: "Статьи выходят на сайте", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 },
+        ],
         counts: {
           unknown: c("unknown").length,
           unknown_needs_human: c("unknown").filter((p) => p.needs_human).length,
@@ -4798,6 +4802,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(200);
       state.teamAlert = { linked_at: null, polls: null };
       save();
+    },
+    async getMailNotify() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(100);
+      return { available: true, address: "owner@example.ru", on: mailOn };
+    },
+    async setMailNotify(on: boolean) {
+      need();
+      await delay(150);
+      mailOn = on;
+      return { available: true, address: "owner@example.ru", on };
     },
     async notifyOverview(): Promise<NotifyOverview> {
       need();

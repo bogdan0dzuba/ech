@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
-import type { AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AttentionOutcome, BlogFileOutcome } from "../api/types";
+import type { AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AdminQueueItem, AttentionOutcome, BlogFileOutcome } from "../api/types";
 import { useMe } from "../auth/session";
 import { Badge, Banner, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import {
@@ -22,6 +22,48 @@ import {
 } from "./attention";
 import { saveBlob } from "./ledger";
 import { ActionError } from "./Totp";
+
+const QUEUE_WHO: Record<AdminQueueItem["who"], string> = { client: "Клиент", team: "Мы", system: "Сервер" };
+
+/** Возраст пункта очереди: часы до двух суток, дальше дни. */
+export const queueAge = (hours: number): string => (hours < 1 ? "меньше часа" : hours < 48 ? `${hours} ч` : `${Math.floor(hours / 24)} дн.`);
+
+/** Очередь оператора (Issue #626): что сейчас стоит по клиентам, самое давнее сверху. Только чтение. */
+function Queue({ items }: { items: AdminQueueItem[] }) {
+  return (
+    <section className="card stack" aria-labelledby="att-queue-h">
+      <div className="panel-title">
+        <h2 id="att-queue-h">Очередь: что стоит по клиентам</h2>
+        <Badge tone="warn">{items.length}</Badge>
+      </div>
+      <div className="table-wrap">
+        <table className="t">
+          <thead>
+            <tr>
+              <th>Клиент</th>
+              <th>Какой шаг стоит</th>
+              <th>Кто действует</th>
+              <th>Сколько</th>
+            </tr>
+          </thead>
+          <tbody>
+            {items.map((x) => (
+              <tr key={x.client_id + "/" + x.step}>
+                <td>{x.client_name}</td>
+                <td>
+                  {x.title}
+                  {x.text && <div className="xs muted">{x.text}</div>}
+                </td>
+                <td>{QUEUE_WHO[x.who]}</td>
+                <td className="nowrap">{queueAge(x.hours)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
+}
 
 type Asking = { id: string; kind: "published" | "not_published" | "retry_confirmed" | "blog_approve" | "blog_reject" };
 
@@ -84,7 +126,7 @@ export default function Attention() {
 
   if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем список" />;
   if (q.status === "error") return <Banner kind="crit">Список не загрузился: {attentionErrorText(q.error)}</Banner>;
-  const { publications, articles, files, exhausted = [] } = q.data;
+  const { publications, articles, files, exhausted = [], queue = [] } = q.data;
   // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта
   const urlOk = safeHttpsUrl(url.trim()) !== null;
 
@@ -363,6 +405,7 @@ export default function Attention() {
           </div>
         </section>
       )}
+      {queue.length > 0 && <Queue items={queue} />}
     </div>
   );
 }

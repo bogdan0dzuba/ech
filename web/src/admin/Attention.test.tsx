@@ -55,6 +55,17 @@ describe("экран «Ждет решения»", () => {
     expect(a.getAttribute("target")).toBe("_blank");
   });
 
+  it("очередь показывает пункт с возрастом и кто действует", async () => {
+    const row = { client_id: "c1", client_name: "Кухни на заказ", step: "published", title: "Статьи выходят на сайте", text: "Статьи ждут согласования клиента.", who: "client", hours: 96 };
+    const response = normalizeAdminAttention({ ...data([]), queue: [row, { ...row, client_id: "c2", client_name: "Свежий", hours: 5 }, { step: "broken" }] });
+    expect(response.queue).toHaveLength(2);
+    show({}, response);
+    const section = await screen.findByRole("region", { name: "Очередь: что стоит по клиентам" });
+    expect(section.textContent).toContain("4 дн.");
+    expect(section.textContent).toContain("5 ч");
+    expect(section.textContent).toContain("Клиент");
+  });
+
   it("пусто: «Решений не ждет ничего»", async () => {
     show({}, data([]));
     expect(await screen.findByText("Решений не ждет ничего.")).toBeTruthy();

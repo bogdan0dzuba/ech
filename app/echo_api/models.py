@@ -155,6 +155,12 @@ class Membership(Base):
     # последняя активность человека в кабинете этого клиента (решение 945, миграция 0092): пишет только его собственный
     # запрос к кабинету (api_routes.current), не режим поддержки, не админка и не фоновые процессы
     last_active_at: Mapped[datetime | None] = _ts(nullable=True)
+    # письма о том, что нужно действие по проекту (Issue #626, миграция 0111, echo_api.client_mail): выбор самого
+    # человека (null: не выбирал, писем нет), когда включил, когда ушло последнее и о чем оно было (ключи пунктов)
+    mail_notify: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    mail_notify_at: Mapped[datetime | None] = _ts(nullable=True)
+    mail_sent_at: Mapped[datetime | None] = _ts(nullable=True)
+    mail_sent_keys: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 
 
 class UserSession(Base):

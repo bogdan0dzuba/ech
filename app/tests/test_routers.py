@@ -3,17 +3,24 @@ import re
 from itertools import combinations
 from pathlib import Path
 
+from fastapi import FastAPI
+
 from echo_api import access_site, access_telegram
 from echo_api.admin_routes import api_routes
 from echo_api.main import app
+from echo_api.routers import routers
 
 PACKAGE = Path(__file__).resolve().parents[1] / "echo_api"
 
 
 def _routes():
-    """(метод, путь, модуль обработчика) всех маршрутов приложения."""
-    return [(method, path, dependant.call.__module__)
-            for path, methods, dependant in api_routes(app) for method in methods]
+    """(метод, путь, номер роутера) всех маршрутов, подключенных обходом."""
+    found = []
+    for number, router in enumerate(routers()):
+        single = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+        single.include_router(router)
+        found += [(method, path, number) for path, methods, _ in api_routes(single) for method in methods]
+    return found
 
 
 def _overlap(a, b):
@@ -52,8 +59,8 @@ def test_every_subrouter_is_included():
 
 
 def test_no_route_depends_on_module_order():
-    """Порядок модулей задан именами файлов. Пересечение путей одного метода из разных модулей сделало бы выбор
-    маршрута зависимым от имени файла: такие маршруты держать в одном модуле (там порядок задан явно)."""
+    """Порядок роутеров задан именами файлов. Пересечение путей одного метода из разных роутеров сделало бы выбор
+    маршрута зависимым от имени файла: такие маршруты держать в одном роутере (там порядок задан явно)."""
     bad = [(a, b) for a, b in combinations(_routes(), 2)
            if a[0] == b[0] and _overlap(a[1], b[1]) and (a[2] != b[2] or a[1] == b[1])]
     assert not bad

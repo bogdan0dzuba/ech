@@ -44,7 +44,7 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
   const [error, setError] = useState<string | null>(null);
   const name = nameOf(a.channel);
   const badge = announcementBadge(a, article.status === "published");
-  const head = <><span style={{ marginRight: 8 }}>Анонс: {name}</span><Badge tone={badge.tone}>{badge.label}</Badge></>;
+  const head = <><span>Анонс: {name}</span><Badge tone={badge.tone}>{badge.label}</Badge></>;
 
   async function decline() {
     setBusy(true);
@@ -71,7 +71,7 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
   }
   return (
     <details className="help-q" data-announcement={a.channel} onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>{head}<span className="small muted" style={{ marginLeft: "auto" }}>{open ? "Свернуть" : "Посмотреть"}</span></summary>
+      <summary style={{ flexWrap: "wrap", gap: 8, padding: "8px 0" }}>{head}<span className="small muted" style={{ marginLeft: "auto" }}>{open ? "Свернуть" : "Посмотреть"}</span></summary>
       <div className="stack">
         <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{a.body.replaceAll("**", "").replaceAll("{{article_url}}", "[ссылка на статью]")}</p>
         {a.waits_channel && <p>Канал не принимает посты. <Link to={a.channel === "vk" ? "/connect#vk" : "/connect#telegram"}>Проверить подключение</Link></p>}

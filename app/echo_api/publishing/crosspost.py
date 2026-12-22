@@ -327,9 +327,13 @@ def _will_go(db: Session, art: Article, pub: Publication | None, var: ArticleVar
                 AuditLog.client_id == art.client_id, AuditLog.object_id == str(var.id),
                 AuditLog.action == "variant_approval_reset", AuditLog.created_at >= var.updated_at).limit(1)) is not None:
             return False
+    if db.scalar(select(Client.channel_daily_limit).where(Client.id == art.client_id)) == 0:
+        return False  # предел 0 останавливает канал (publish_pace.channel_limit)
     site = db.scalar(select(Publication).where(Publication.article_id == art.id, Publication.channel == "site"))
     if site is None or site.status != "published":
         return True
+    if not host_belongs(site.url or "", _site(db, art.client_id)):
+        return False  # статья вышла не на сайте клиента: ссылку на чужой адрес публикатор не отправит
     if pub is not None and pub.mode == "auto" and var.approved_by is not None:
         return True
     row = get(db, art.client_id, channel)

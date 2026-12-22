@@ -9,7 +9,9 @@ from sqlalchemy import select
 from test_publisher import (
     SECRET,
     T0,
+    FakeChannel,
     FakeClock,
+    Platform,
     Source,
     c,
     consent,
@@ -79,3 +81,19 @@ def test_publisher_sends_only_verified_telegram_cover(db, case):
         assert "https://kuhni.ru/" in parts["caption"].get_payload(decode=True).decode()
     else:
         assert method == "sendMessage" and "text" in json.loads(body)
+
+
+def test_cover_is_not_passed_to_a_channel_without_pictures(db):
+    """ВКонтакте картинок не берет: обложка статьи не должна превращать анонс в отказ media_unsupported."""
+    cid = make_client(db)
+    aid = new_article(db, cid, variants=[variant("vk", TEMPLATE)])
+    var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
+    user = consent(db, cid, "vk:1", channel="vk")
+    assert c.approve_variant(db, cid, aid, "vk", var.content_sha256, role="client", now=T0, user_id=user)
+    site, row = pub(db, aid), pub(db, aid, "vk")
+    site.status, site.url, row.mode = "published", "https://kuhni.ru/kak-vybrat/", "auto"
+    db.add(media_row(cid, aid, "cover"))
+    db.commit()
+    vk = FakeChannel(Platform(), channel="vk", target="vk:1", auto=False)
+    publisher(Source(vk=vk), FakeClock(), page_ok=lambda url: True).run_once()
+    assert pub(db, aid, "vk").status == "published" and vk.items[0].images == ()

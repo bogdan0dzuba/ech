@@ -36,6 +36,7 @@ ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/traf
                "/api/strategy",  # стратегия сайта: поддержка только читает (docs/STRATEGY.md, раздел 6)
                "/api/package",  # тариф и пакет статей клиента, только чтение (Issue #601; цен в ответе нет)
                "/api/reports/weekly",  # недельный отчет клиенту (Issue #719): части Google без чисел (решение 110)
+               "/api/reports/monthly",  # месячный отчет клиенту (Issue #1315): то же правило
                "/api/home/results",  # результаты Echo AI для Главной (Issue #865): числа Google скрыты (решение 110)
                "/api/analysis",  # этапы анализа (решение 958): у Google только состояния, без чисел (решение 110)
                # «О компании» (решение 935): черновик, предложения и источники (GET /api/company-profile, /changes,

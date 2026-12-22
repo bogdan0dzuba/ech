@@ -366,6 +366,7 @@ ISOLATION = {
     "site_page_window": ROUTE + " (site/pages); запись: " + WORKER,
     # недельный отчет клиенту (Issue #719): кабинет читает по client_id из current, запись только сборка отчета
     "weekly_report_part": ROUTE + " (reports/weekly); запись: " + WORKER,
+    "monthly_report_part": ROUTE + " (reports/monthly); запись: " + WORKER,
     "weekly_signal": ROUTE + " (reports/weekly, сигналы); запись: " + WORKER,
     # снимки вклада статей (Issue #604): пишет задание article_contribution, кабинет читает по client_id из current
     "article_window": ROUTE + " (articles-contribution); запись: " + WORKER,

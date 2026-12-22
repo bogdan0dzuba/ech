@@ -439,7 +439,7 @@ class Runner:
 
 
 def main() -> int:
-    from echo_api import weekly_report
+    from echo_api import monthly_report, weekly_report
     from echo_api.database import session_factory
 
     # Недельный отчет (Issue #719, docs/WEEKLY-REPORT.md, раздел 8): сборка первым шагом, до проверки бота и вне замка
@@ -447,8 +447,9 @@ def main() -> int:
     try:
         factory = session_factory()
         report = weekly_report.safe_run(factory)
+        month = monthly_report.safe_run(factory)  # месячный отчет (Issue #1315): только сборка, без сообщений
     except Exception:  # noqa: BLE001 - база недоступна: сводки скажут об этом сами
-        factory, report = None, Counter({"error": 1})
+        factory, report, month = None, Counter({"error": 1}), Counter()
     rc = 0
     try:
         counts = Runner(factory or session_factory()).run_once()
@@ -459,6 +460,7 @@ def main() -> int:
         print("ошибка: %s" % type(e).__name__, file=sys.stderr)
         counts, rc = Counter(), 1
     counts.update({"report_" + k: v for k, v in report.items()})
+    counts.update({"month_" + k: v for k, v in month.items()})
     # застой в ходе работы клиентов (поручение 18.12, направление 6, решение 1257): раз в час, оповещение команде;
     # считается и при сбое сводок (их сбой не должен глушить застой, приемка PR 964, Н3), свой сбой не меняет код выхода
     try:

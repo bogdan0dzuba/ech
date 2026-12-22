@@ -18,6 +18,7 @@ from echo_api.models import (
     ArticleResult,
     ArticleWindow,
     Connection,
+    MonthlyReportPart,
     Site,
     SiteMetric,
     SiteMetricHistory,
@@ -310,7 +311,7 @@ def allow_discover(db: Session, client_id, provider: str = PROVIDER) -> bool:
 GOOGLE_METRIC_SOURCES = ("google_search", "google_genai", "google_traffic")
 
 
-REPORT_LOCK_NS = 719_001  # блокировка сборки недельного отчета клиента (echo_api.weekly_report, Issue #719)
+REPORT_LOCK_NS = 719_001  # блокировка сборки недельного и месячного отчетов клиента (weekly_report, monthly_report)
 
 
 def report_lock_key(client_id) -> int:
@@ -340,6 +341,8 @@ def erase_google_data(db: Session, client_id) -> None:
     # части недельного отчета, прочитавшие данные Google (Issue #719, решение 110): одно условие по флагу; части Яндекса
     # и общие остаются
     db.execute(delete(WeeklyReportPart).where(WeeklyReportPart.client_id == client_id, WeeklyReportPart.google))
+    # части месячного отчета на данных Google (Issue #1315): тот же флаг
+    db.execute(delete(MonthlyReportPart).where(MonthlyReportPart.client_id == client_id, MonthlyReportPart.google))
     # находки сигналов на данных Google (Issue #720): тоже одно условие по флагу
     db.execute(delete(WeeklySignal).where(WeeklySignal.client_id == client_id, WeeklySignal.google))
     # вклад статей по числам Google (Issue #604): снимки Search Console, строки статей уходят каскадом

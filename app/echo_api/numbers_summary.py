@@ -343,6 +343,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     for group, keys in GROUPS:
         out["groups"].append((group, [_source(k, built.get(k), rows.get(k), wm) for k in keys]))
     out["report"] = _report(db, client.id)
+    out["month_report"] = _month_report(db, client.id)
     out["publish"] = _publish(db, client.id, site)
     out["members"] = _members(db, client.id)
     goals = next(src for g, items in out["groups"] if g == "metrika" for src in items if src["key"] == "goals")
@@ -566,6 +567,20 @@ def _report(db: Session, client_id) -> dict:
             "sent": _code(_report_sent(db, client_id), REPORT_SENT)}
 
 
+MONTH_STATES = frozenset({"collecting", "delayed", "later", "no_data"})
+
+
+def _month_report(db: Session, client_id) -> dict:
+    """Месячный отчет (Issue #1315): последний собранный месяц и ближайший ожидаемый, только коды и даты."""
+    from echo_api import monthly_report
+
+    got = monthly_report.list_months(db, client_id)
+    last = got["months"][0] if got["months"] else None
+    return {"last": _date(last["month"] + "-01") if last else "-", "built": _date(last["built_at"]) if last else "-",
+            "state": "-" if last is None else "late" if last["late"] else "ok",
+            "next": _date(got["next"]["month"] + "-01"), "next_state": _code(got["next"]["state"], MONTH_STATES)}
+
+
 def _report_sent(db: Session, client_id, today=None) -> str:
     """Код отправки текста отчета за последнюю полную неделю проекта по строкам notify_report_message (значений нет)."""
     from echo_api import weekly_report
@@ -643,6 +658,9 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         r = v["report"]
         lines.append("  report: week=%s status=%s code=%s reason=%s built=%s sent=%s" % (
             r["week"], r["state"], r["code"], r["reason"], r["built"], r["sent"]))
+        mr = v["month_report"]
+        lines.append("  month report: last=%s status=%s built=%s next=%s next_status=%s" % (
+            mr["last"], mr["state"], mr["built"], mr["next"], mr["next_state"]))
         for group, sources in v["groups"]:
             for s in sources:
                 lines.append(_line(group, s))

@@ -132,9 +132,9 @@ _lock_key = conns.report_lock_key
 
 # ---------- границы и состояние недель ----------
 
-def first_week(db: Session, client_id) -> date | None:
-    """Первая неделя, которую можно собирать у проекта: не раньше SINCE и начинающаяся не раньше дня первого сбора
-    (самое раннее fetched_at строк site_metric_history по Москве). Нет ни одной строки: None, проект «без источников».
+def first_collected(db: Session, client_id) -> date | None:
+    """День первого сбора чисел проекта (самое раннее fetched_at строк site_metric_history по Москве); нет ни одной
+    строки: None, проект «без источников». Нижняя граница и недель, и месяцев (echo_api.monthly_report).
     Строки Google не берутся (отключение Google стирает их и сдвинуло бы границу вперед), строки догрузки тоже
     (повторная догрузка заменяет их fetched_at, приемка 744, Ж5); если наблюдений нет, то по всем строкам."""
     # оперативные числа (grain fresh, решение 937) заменяются при каждом обновлении: днем первого сбора не считаются
@@ -145,9 +145,14 @@ def first_week(db: Session, client_id) -> date | None:
         first = db.scalar(select(func.min(SiteMetricHistory.fetched_at)).where(mine, *extra))
         if first is not None:
             break
-    if first is None:
+    return None if first is None else _msk(first)
+
+
+def first_week(db: Session, client_id) -> date | None:
+    """Первая неделя, которую можно собирать у проекта: не раньше SINCE и начинающаяся не раньше дня первого сбора."""
+    day = first_collected(db, client_id)
+    if day is None:
         return None
-    day = _msk(first)
     start = monday(day) if monday(day) == day else monday(day) + timedelta(days=7)
     return max(start, SINCE)
 
@@ -289,13 +294,16 @@ def _agg_view(agg: dict) -> dict:
 # ---------- контекст сборки ----------
 
 class Ctx:
-    """Все, что нужно частям одной недели; читается один раз. Построено внутри одной транзакции REPEATABLE READ."""
+    """Все, что нужно частям одной недели; читается один раз. Построено внутри одной транзакции REPEATABLE READ.
+    Окно по умолчанию неделя с `week` и неделя перед ней; месячный отчет (echo_api.monthly_report) задает свой конец
+    окна `end` и начало прошлого периода `prev_start`: числа и правила те же."""
 
-    def __init__(self, db: Session, client_id, week: date, today: date, built_at: datetime, late: bool):
+    def __init__(self, db: Session, client_id, week: date, today: date, built_at: datetime, late: bool,
+                 end: date | None = None, prev_start: date | None = None):
         self.db, self.client_id, self.week, self.today, self.built_at, self.late = (db, client_id, week, today,
                                                                                    built_at, late)
-        self.end = week + timedelta(days=6)
-        self.prev_start, self.prev_end = week - timedelta(days=7), week - timedelta(days=1)
+        self.end = end or week + timedelta(days=6)
+        self.prev_start, self.prev_end = prev_start or week - timedelta(days=7), week - timedelta(days=1)
         self.site = db.scalar(select(Site).where(Site.client_id == client_id))
         self.conn, self.gconn = _connections(db, client_id)
         self.health = {s["key"]: s for s in sh.build(db, client_id, nested=True)["sources"]}
@@ -746,16 +754,18 @@ def build_parts(ctx: Ctx) -> dict:
     return parts
 
 
+def data_as_of(ctx: Ctx, google: bool) -> date | None:
+    """Последний день окна с числами: общие части без источников Google, части Google только по ним."""
+    mine = SiteMetricHistory.source.in_(GOOGLE_SOURCES)
+    return ctx.db.scalar(select(func.max(SiteMetricHistory.day)).where(
+        SiteMetricHistory.client_id == ctx.client_id, SiteMetricHistory.grain == md.GRAIN,
+        SiteMetricHistory.day <= ctx.end, mine if google else ~mine))
+
+
 def _rows(ctx: Ctx, parts: dict) -> list[dict]:
     """Строки частей. «Данные на» общих частей считается без источников Google, у частей Google только по ним: дата
     дня Google это данные Google (решение 110), поддержка ее не видит, отключение Google ее стирает."""
-    def last_day(google: bool):
-        mine = SiteMetricHistory.source.in_(GOOGLE_SOURCES)
-        return ctx.db.scalar(select(func.max(SiteMetricHistory.day)).where(
-            SiteMetricHistory.client_id == ctx.client_id, SiteMetricHistory.grain == md.GRAIN,
-            SiteMetricHistory.day <= ctx.end, mine if google else ~mine))
-
-    as_of = {False: last_day(False), True: last_day(True)}
+    as_of = {False: data_as_of(ctx, False), True: data_as_of(ctx, True)}
     return [{"client_id": ctx.client_id, "week_start": ctx.week, "part": name, "google": name.endswith("_google"),
              "status": p["status"], "body": p["body"], "rules_version": RULES_VERSION, "built_at": ctx.built_at,
              "data_as_of": as_of[name.endswith("_google")], "late": ctx.late}

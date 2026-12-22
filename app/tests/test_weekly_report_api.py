@@ -48,7 +48,8 @@ from echo_api.notify import sender
 
 H = {"Origin": ORIGIN}
 GSC = "sc-domain:site1.example.ru"
-GOOGLE_PARTS = {"header_google", "summary_google", "start_google", "notes_google", "signals_google"}
+GOOGLE_PARTS = {"header_google", "summary_google", "start_google", "notes_google", "signals_google",
+                "article_review_google"}
 TODAY = date(2026, 12, 30)
 
 
@@ -288,7 +289,8 @@ def test_articles_part_counts_week_total_and_skips_withdrawn(db, full):
     build(full)
     body = parts_of(db, full)["articles"].body
     assert (body["published_week"], body["published_total"]) == (2, 3)
-    assert body["contribution"] == {"status": "no_data", "reason": "weekly_contribution_not_available"}
+    contribution = body["contribution"]
+    assert (contribution["status"], contribution["reason"], contribution["values"]) == ("no_data", "days_missing", None)
     assert body["yandex"]["reason"] == "monitoring_not_enabled" and body["package"] is None
 
 

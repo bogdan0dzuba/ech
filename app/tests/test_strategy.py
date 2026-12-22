@@ -125,7 +125,7 @@ def site_plan_row():
 
 
 def build(*topics, plan_row="default", month=5, vetoes=None, articles=(), brief=None, brief_sha=BRIEF_SHA,
-          health=None):
+          health=None, feedback=None):
     ts = st.validate_topic_set(body(*topics), today=TODAY) if topics else None
     if ts:
         ts["imported_at"] = "2026-12-15T09:00:00Z"
@@ -133,7 +133,8 @@ def build(*topics, plan_row="default", month=5, vetoes=None, articles=(), brief=
                                                            "goal": "заявки на ремонт"},
                     site_url="https://shop.ru", health=health,
                     plan_row=site_plan_row() if plan_row == "default" else plan_row, topic_set=ts,
-                    articles=list(articles), vetoes=vetoes or {}, month_articles=month, brief_sha=brief_sha)
+                    articles=list(articles), vetoes=vetoes or {}, month_articles=month, brief_sha=brief_sha,
+                    feedback=feedback)
 
 
 def card(result, query):

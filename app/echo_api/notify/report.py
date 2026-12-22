@@ -7,7 +7,7 @@
 недели сообщения не повторяет.
 
 Правила текста (те же, что у отчета):
-1. числа подписаны «весь сайт»; «наши статьи» только из части «Статьи Echo AI»;
+1. числа подписаны «весь сайт»; «наши статьи» только из частей «Статьи Echo AI» и «Разбор статей» (без Google);
 2. процент только при прошлой неделе не меньше MIN_BASE (решает weekly_report._change, здесь только чтение pct), иначе
    «было N, стало M»;
 3. «нет данных» словами вместо числа, неполный источник помечен «неполно»; числа без всех 7 дней нет (так собрана
@@ -51,6 +51,8 @@ WHY = {
     "host_not_selected": "сайт не выбран в кабинете",
     "counter_not_selected": "счетчик не выбран в кабинете",
     "site_missing": "сайт не указан в кабинете",
+    "no_articles": "к концу недели статей еще не было",
+    "not_collected_yet": "первый сбор еще не закончен",
 }
 
 
@@ -137,6 +139,27 @@ def _source(parts: dict, part: str, key: str) -> Optional[dict]:
     return next((s for s in body.get("sources") or [] if s.get("key") == key), None)
 
 
+# вывод правил по статье -> слова сводки, в порядке строки
+REVIEW_WORDS = (("change", "предлагаем правку"), ("observe", "наблюдаем"), ("keep", "оставить как есть"),
+                ("no_data", "нет данных"))
+
+
+def _article_lines(art: dict, review: dict) -> list[str]:
+    """Что дали наши статьи за неделю (Метрика) и сколько статей с каким выводом разбора. Нет статей: нет строк."""
+    if not art.get("published_total"):
+        return []
+    got = art.get("contribution") or {}
+    label = "Визиты из поиска на наши статьи (Метрика)"
+    out = ["%s: %s" % (label, _change((got.get("changes") or {}).get("visits"))) if got.get("status") == "ok"
+           else "%s: %s%s" % (label, UNAVAILABLE, _why(got))]
+    counts = dict(review.get("counts") or {})
+    counts["change"] = counts.pop("technical", 0) + counts.pop("recommendation", 0)
+    said = ["%s %s" % (words, _num(counts[key])) for key, words in REVIEW_WORDS if counts.get(key)]
+    if said:
+        out.append("Разбор статей: %s" % ", ".join(said))
+    return out
+
+
 def _host(url: Optional[str]) -> str:
     raw = (url or "").strip()
     host = urlsplit(raw if "//" in raw else "//" + raw).hostname if raw else None
@@ -153,8 +176,8 @@ def _has_numbers(*sources: Optional[dict]) -> bool:
 
 def render(parts: dict, week: date, data_as_of: Optional[date] = None) -> Optional[str]:
     """Текст отчета недели или None, если сказать нечего (ни одного числа Яндекса и Метрики). parts: части отчета
-    {имя: {status, body}}; читаются header, summary_yandex, articles и статус summary_google (в Telegram только строка
-    «Google: в кабинете»)."""
+    {имя: {status, body}}; читаются header, summary_yandex, articles, article_review и статус summary_google (в
+    Telegram только строка «Google: в кабинете»)."""
     search, goals = _source(parts, "summary_yandex", "search"), _source(parts, "summary_yandex", "goals")
     if not _has_numbers(search, goals):
         return None
@@ -173,6 +196,7 @@ def render(parts: dict, week: date, data_as_of: Optional[date] = None) -> Option
     if art.get("published_total") is not None:
         lines.append("Наши статьи Echo AI: вышло за неделю %s, всего %s" % (
             _num(art.get("published_week") or 0), _num(art["published_total"])))
+        lines += _article_lines(art, ((parts.get("article_review") or {}).get("body")) or {})
     if (parts.get("summary_google") or {}).get("status") in ("ok", "partial"):
         lines.append("Google: в кабинете")
     lines.append("Числа прошлой недели пересчитаны и могут отличаться от прошлого отчета%s." % (

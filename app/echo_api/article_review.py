@@ -1,0 +1,399 @@
+"""Недельный разбор вышедших статей и обратная связь в выбор тем (Issue #721, B5.9; docs/WEEKLY-REPORT.md, раздел 12).
+
+Что делает. Раз в неделю, вместе с недельным отчетом, по каждой вышедшей статье собирает уже сохраненные числа, отдает
+их правилам улучшения (article_opportunities.decide) и хранит вывод частью отчета: что изменилось и что менять. Те же
+входы получает карточка статьи (article_card). Выводы по группам тем возвращаются в стратегию (topic_feedback): группа,
+статьи которой приводят людей из поиска, поднимается, группа, чьи статьи три месяца никого не привели, опускается.
+
+Откуда числа (сервисы не вызываются, все прочитали суточные сборщики):
+- Яндекс: article_search_day и yandex_qa_day, только окончательные дни (article_results.final_days; порог не задан:
+  источника нет);
+- Google: article_day и article_day_page (показы и клики по адресу за день, позиции там нет);
+- Метрика: те же таблицы, визиты людей из поиска с началом на странице статьи и достижения выбранных целей в них;
+- чтение: article_reading за четыре закрытые недели, только когда граница статьи подтверждена (BOUNDARY_CONFIRMED,
+  #857);
+- обновления поиска: справочник репозитория (search_updates.ranking_updates).
+
+Правила честности (AGENTS.md, «Отчеты клиентам», решения 110, 805, 864, 869):
+- сравниваются два соседних окна по WINDOW_DAYS дней; статья, вышедшая внутри прежнего окна, с ним не сравнивается;
+- нет хотя бы одного дня окна: у источника «нет данных», а не неполная сумма и не ноль;
+- вывод это наблюдение, а не доказанный эффект статьи: контрольной группы нет;
+- достижения целей это не визиты с целью: визитов с целью Метрика по дням не отдает, поэтому они известны, только когда
+  достижений ноль (тогда и визитов с целью ноль);
+- цель считается проверенной, только если за то же окно она сработала на сайте хотя бы раз;
+- Google отдельно: числа и выводы по ним лежат в части `article_review_google` (поддержка их не видит, отключение Google
+  их стирает), общая часть Google не читает;
+- в частях отчета только id публикаций, числа и тексты правил: названий, адресов и запросов нет;
+- в причинах темы стратегии чисел нет, только вывод, источник и даты: стирать при отключении Яндекса нечего.
+Клиенты изолированы по client_id в каждом запросе."""
+from datetime import date, timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from echo_api import article_contribution as ac
+from echo_api import article_days as ad
+from echo_api import article_opportunities as ao
+from echo_api import article_reading, article_results, search_updates
+from echo_api import site_health as sh
+from echo_api import strategy as st
+from echo_api import yandex_api as ya
+from echo_api.models import (
+    Article,
+    ArticleDay,
+    ArticleSearchDay,
+    Publication,
+    Site,
+    StrategyTopicSet,
+    YandexQaDay,
+)
+
+WINDOW_DAYS = 28  # длина окна сравнения; два соседних окна
+READING_WEEKS = 4  # закрытых недель чтения, столько же дней, сколько в окне
+MAX_ITEMS = 50  # статей в части отчета: сначала те, где есть что делать, затем с большими визитами
+MAX_TOPIC_SETS = 40  # последних наборов тем сайта, по которым статья узнает свою группу и намерение
+GENERAL = ("yandex", "metrika", "reading")
+GOOGLE = ("google",)
+
+# обратная связь в выбор тем; пороги предварительные, выбраны до реальных чисел (как у правил улучшения)
+FEEDBACK_DAYS = 90
+FEEDBACK_VISITS = 10  # визитов из поиска на статьи группы за окно: меньше это случайность
+FEEDBACK_OLD_DAYS = 90  # статья старше этого была в поиске все окно
+FEEDBACK_MIN_ARTICLES = 3  # столько старых статей без визитов, чтобы судить о группе, а не об одной статье
+FEEDBACK_SITE_VISITS = 50  # визитов из поиска на весь сайт за окно: меньше, и дело не в группе тем, а в сайте
+LEADS_POINTS, VISITS_POINTS, SILENT_POINTS = 1.0, 0.5, -1.0
+
+_ORDER = {"technical": 0, "recommendation": 1, "observe": 2, "keep": 3, "no_data": 4, "out_of_scope": 5}
+
+
+def windows(last: date) -> tuple[tuple[date, date], tuple[date, date]]:
+    """(прежнее окно, нынешнее окно) по WINDOW_DAYS дней, оба края включены; нынешнее кончается днем last."""
+    first = last - timedelta(days=WINDOW_DAYS - 1)
+    return (first - timedelta(days=WINDOW_DAYS), first - timedelta(days=1)), (first, last)
+
+
+def _whole(view: dict, source: str) -> dict:
+    """Блок источника за диапазон, только если он посчитан до последнего запрошенного дня: диапазон, обрезанный по
+    последний окончательный день, это другой, более короткий диапазон."""
+    block = view.get(source)
+    if block is None:
+        return {"status": "no_data", "reason": view.get("reason")}
+    if view.get("data_to") is not None:
+        return {"status": "no_data", "reason": "range_not_final"}
+    return block
+
+
+class Inputs:
+    """Сохраненные числа всех вышедших статей клиента за окна, которые кончаются днем last; читаются один раз."""
+
+    def __init__(self, db: Session, client_id, last: date, today: date, sources: tuple):
+        self.db, self.client_id, self.last, self.today, self.sources = db, client_id, last, today, sources
+        self.site = db.scalar(select(Site).where(Site.client_id == client_id))
+        self.pages = {pid: (url, day) for pid, url, day in article_results.site_pages(db, client_id)}
+        self.before, self.after = windows(last)
+        self.topics = topics_by_publication(db, client_id, self.site) if "metrika" in sources else {}
+        if "yandex" in sources:
+            self._load_yandex()
+        if "google" in sources or "metrika" in sources:
+            self._load_days()
+        if "reading" in sources:
+            self._load_reading()
+
+    # ---------- чтение ----------
+
+    def _load_yandex(self) -> None:
+        self.final = article_results.final_days()
+        self.host = sh.norm_subject(sh.subject_of("search", self.site) or "") if self.site is not None else ""
+        self.qa, self.shown = {}, {}
+        if self.final is None or not self.host:
+            return
+        span = (self.before[0], self.after[1])
+        self.qa = {r.day: r for r in self.db.scalars(select(YandexQaDay).where(
+            YandexQaDay.client_id == self.client_id, YandexQaDay.day.between(*span)))
+            if r.read_age >= self.final and sh.norm_subject(r.subject or "") == self.host}
+        for r in self.db.scalars(select(ArticleSearchDay).where(
+                ArticleSearchDay.client_id == self.client_id, ArticleSearchDay.day.between(*span))):
+            if sh.norm_subject(r.subject or "") == self.host:
+                self.shown.setdefault(r.publication_id, {})[r.day] = r
+
+    def _load_days(self) -> None:
+        hide = "google" not in self.sources
+        self.day_blocks, self.day_rows = {}, {}
+        for name, span in (("before", self.before), ("after", self.after)):
+            if name == "before" and hide:
+                continue  # целевые действия правила берут за одно окно
+            view = ad.view(self.db, self.client_id, *span, hide_google=hide)
+            self.day_blocks[name] = {s: _whole(view, s) for s in ac.SOURCES}
+            self.day_rows[name] = {(r.source, r.publication_id): r
+                                   for r in ad._page_sums(self.db, self.client_id, *span)}
+
+    def _load_reading(self) -> None:
+        self.reading_ready = article_reading.BOUNDARY_CONFIRMED and self.site is not None
+        if not self.reading_ready:
+            return
+        monday = article_reading.week_monday(self.last)
+        if monday + timedelta(days=6) > self.last:
+            monday -= timedelta(days=7)  # только закрытые недели
+        self.weeks = [monday - timedelta(days=7 * n) for n in range(READING_WEEKS - 1, -1, -1)]
+        self.week_rows, self.week_pages = article_reading._load(self.db, self.client_id, self.weeks)
+        self.hosted = article_reading.hosted_hosts(self.db, self.client_id)
+
+    # ---------- одна статья ----------
+
+    def _yandex(self, pid) -> ao.Search:
+        if not self.qa:
+            return ao.Search("yandex", None, None, reason="not_collected")
+        rows = self.shown.get(pid)
+        if not rows:
+            return ao.Search("yandex", None, None, reason="not_in_collection")
+
+        def one(span) -> tuple[ao.Window, int | None]:
+            days = [span[0] + timedelta(days=i) for i in range(WINDOW_DAYS)]
+            mine = [rows[d] for d in days if d in rows]
+            shows = sum(r.impressions for r in mine)
+            seen = [r for r in mine if r.impressions > 0]
+            position = None
+            if seen and all(r.position is not None for r in seen):
+                position = max(1.0, round(sum(r.impressions * r.position for r in seen) / shows, 2))
+            whole = all(d in self.qa and d in rows for d in days)
+            total = [self.qa[d].clicks if d in self.qa else None for d in days]
+            seg = ao.Segment("all", shows, sum(r.clicks for r in mine), position)
+            return ao.Window(*span, whole, (seg,)), None if None in total else sum(total)
+
+        (before, site_before), (after, site_after) = one(self.before), one(self.after)
+        return ao.Search("yandex", before, after, site_before, site_after,
+                         search_updates.ranking_updates("yandex", self.before[0], self.last, self.today))
+
+    def _google(self, pid) -> ao.Search:
+        blocks = [self.day_blocks[w]["google_search"] for w in ("before", "after")]
+        bad = next((b for b in blocks if b["status"] != "ok"), None)
+        if bad is not None:
+            reason = {"days_missing": "window_incomplete", "range_not_final": "window_incomplete",
+                      "error": "window_incomplete", "no_articles": "window_missing"}.get(bad["reason"], "not_collected")
+            return ao.Search("google", None, None, reason=reason)
+
+        def one(name, span) -> ao.Window:
+            row = self.day_rows[name].get(("google_search", pid))
+            seg = ao.Segment("all", row.impressions if row else 0, row.clicks if row else 0, None)
+            return ao.Window(*span, True, (seg,))
+
+        return ao.Search("google", one("before", self.before), one("after", self.after), blocks[0]["site"]["clicks"],
+                         blocks[1]["site"]["clicks"],
+                         search_updates.ranking_updates("google", self.before[0], self.last, self.today))
+
+    def _goals(self, pid) -> ao.Goals | None:
+        block = self.day_blocks["after"]["metrika"]
+        if block["status"] != "ok":
+            return None
+        row = self.day_rows["after"].get(("metrika", pid))
+        leads = None if block["site"]["leads"] is None else (row.leads if row else 0)
+        return ao.Goals(entries=row.visits if row else 0, goal_visits=0 if leads == 0 else None, goal_reaches=leads,
+                        goal_checked=bool(block["site"]["leads"]))
+
+    def _reading(self, pid) -> ao.Reading | None:
+        if not self.reading_ready:
+            return None
+        url, published = self.pages[pid]
+        counter = str(self.site.metrika_counter_id or "")
+        hosted = ya.host_of(url) in self.hosted
+        items = [article_reading._week_item(w, published, self.week_rows.get(w), self.week_pages.get((w, pid)), counter,
+                                            hosted) for w in self.weeks if w >= article_reading.week_monday(published)]
+        win = article_reading.window(items)
+        if win["views"] is None:
+            return None
+        return ao.Reading(win["views"], win["full_scroll"], win["full_read"], win["seconds"],
+                          complete=win["complete"] and len(items) == READING_WEEKS,
+                          markup_changed=bool(win["other_series"]) or any(i["state"] == "markup_changed"
+                                                                          for i in items))
+
+    def article(self, pid, age_days: int | None = None) -> ao.ArticleInput:
+        """Входы правил по одной статье. Статья, вышедшая после начала прежнего окна, с ним не сравнивается."""
+        published = self.pages[pid][1]
+        search = []
+        for system, make in (("yandex", self._yandex), ("google", self._google)):
+            if system not in self.sources:
+                continue
+            got = make(pid)
+            if got.reason is None and published > self.before[0]:
+                got = ao.Search(system, None, None, reason="window_missing")
+            search.append(got)
+        return ao.ArticleInput(
+            subject=str(pid), age_days=(self.last - published).days if age_days is None else age_days,
+            purpose=(self.topics.get(pid) or {}).get("intent"), search=tuple(search),
+            goals=self._goals(pid) if "metrika" in self.sources else None,
+            reading=self._reading(pid) if "reading" in self.sources else None)
+
+
+def has_numbers(inp: ao.ArticleInput) -> bool:
+    """Видят ли правила хоть одно число статьи, а не только ее возраст."""
+    return inp.goals is not None or inp.reading is not None or any(s.reason is None for s in inp.search)
+
+
+def for_card(db: Session, client_id, pid, age_days: int | None, today: date, hide_google: bool) -> dict | None:
+    """Вывод правил для карточки статьи по последним окончательным дням или None: статья не в сборе чисел. inputs:
+    numbers (правила видели числа) или age_only (только возраст)."""
+    got = Inputs(db, client_id, today - timedelta(days=ac.LAG_DAYS), today,
+                 GENERAL if hide_google else GENERAL + GOOGLE)
+    if pid not in got.pages:
+        return None
+    inp = got.article(pid, age_days)
+    return dict(ao.decide(inp), inputs="numbers" if has_numbers(inp) else "age_only")
+
+
+# ---------- части недельного отчета ----------
+
+def collected(db: Session, client_id, end: date) -> bool:
+    """Можно ли собирать неделю по вкладу статей: у каждого источника, по которому дни статей уже собирались, есть день
+    end. Дни статей читаются позже чисел сайта в том же суточном запуске: без этой проверки неделя собралась бы между
+    ними и навсегда осталась бы без вклада статей."""
+    pages = ac.pages_in(article_results.site_pages(db, client_id), end)
+    if not pages:
+        return True
+    for source in ac.SOURCES:
+        mine = (ArticleDay.client_id == client_id, ArticleDay.source == source, ArticleDay.fetched_at.is_not(None))
+        if db.scalar(select(func.count()).select_from(ArticleDay).where(*mine)) and not db.scalar(
+                select(func.count()).select_from(ArticleDay).where(*mine, ArticleDay.day == end)):
+            return False
+    return True
+
+
+def contribution(ctx, change, google: bool = False) -> dict:
+    """Вклад наших статей за неделю отчета и за прошлую неделю одним источником: Метрика (визиты из поиска, начавшиеся
+    на статье, и достижения выбранных целей) или Google (показы и клики по адресам статей). change: правило сравнения
+    отчета. Прошлой недели нет (статей еще не было, дни не собраны): сравнения нет, число недели остается."""
+    source, keys = ("google_search", ("impressions", "clicks")) if google else ("metrika", ("visits", "leads"))
+
+    def one(first, last) -> dict:
+        return _whole(ad.view(ctx.db, ctx.client_id, first, last, hide_google=not google), source)
+
+    cur = one(ctx.week, ctx.end)
+    out = {"source": ac.ORIGIN[source], "status": cur["status"], "reason": cur["reason"], "values": None, "site": None,
+           "share": None, "previous": None, "changes": None}
+    if cur["status"] != "ok":
+        out["status"] = "no_data"
+        return out
+    prev = one(ctx.prev_start, ctx.prev_end)
+    before = prev["values"] if prev["status"] == "ok" else {k: None for k in keys}
+    out.update(values=cur["values"], site=cur["site"], share=cur["share"],
+               previous=before if prev["status"] == "ok" else None,
+               changes={k: change(k, cur["values"][k], before[k]) for k in keys})
+    if cur.get("leads_reason"):
+        out["leads_reason"] = cur["leads_reason"]
+    return out
+
+
+def part(ctx, change, google: bool = False) -> dict:
+    """Часть отчета `article_review` (Яндекс, Метрика, чтение) или `article_review_google`: вывод правил по каждой
+    статье, вышедшей до конца недели, и ее визиты за неделю и прошлую неделю."""
+    got = Inputs(ctx.db, ctx.client_id, ctx.end, ctx.today, GOOGLE if google else GENERAL)
+    pids = [pid for pid, (_url, day) in got.pages.items() if day <= ctx.end]
+    before, after = got.before, got.after
+    body = {"week": {"from": ctx.week.isoformat(), "to": ctx.end.isoformat()},
+            "windows": {"before": [d.isoformat() for d in before], "after": [d.isoformat() for d in after]},
+            "rules_version": ao.RULES_VERSION, "articles": len(pids), "counts": {}, "items": [], "no_control": True}
+    if google:
+        body["contribution"] = contribution(ctx, change, google=True)
+    if not pids:
+        return {"status": "no_data", "body": dict(body, reason="no_articles")}
+    source, keys = ("google_search", ("impressions", "clicks")) if google else ("metrika", ("visits", "leads"))
+    weeks = []
+    for span in ((ctx.week, ctx.end), (ctx.prev_start, ctx.prev_end)):
+        block = _whole(ad.view(ctx.db, ctx.client_id, *span, hide_google=not google), source)
+        weeks.append((span, block, {r.publication_id: r for r in ad._page_sums(ctx.db, ctx.client_id, *span)
+                                    if r.source == source}))
+
+    def numbers(pid, week) -> dict | None:
+        span, block, rows = week
+        if block["status"] != "ok" or got.pages[pid][1] > span[1]:
+            return None  # дни не собраны или статьи еще не было: не ноль
+        row = rows.get(pid)
+        return {k: None if block["site"][k] is None else getattr(row, k) if row else 0 for k in keys}
+
+    items = []
+    for pid in pids:
+        inp = got.article(pid)
+        card = ao.decide(inp)
+        now_v, was = numbers(pid, weeks[0]), numbers(pid, weeks[1])
+        items.append({
+            "publication_id": str(pid), "published_on": got.pages[pid][1].isoformat(), "age_days": inp.age_days,
+            "week": now_v, "previous_week": was,
+            "changes": None if now_v is None else {k: change(k, now_v[k], (was or {}).get(k)) for k in keys},
+            "inputs": "numbers" if has_numbers(inp) else "age_only",
+            **{k: card[k] for k in ("status", "status_text", "situation", "reason", "action", "competing", "basis",
+                                    "limitations")}})
+    for item in items:
+        body["counts"][item["status"]] = body["counts"].get(item["status"], 0) + 1
+    items.sort(key=lambda i: (_ORDER[i["status"]], -((i["week"] or {}).get(keys[0]) or 0), i["publication_id"]))
+    body["items"] = items[:MAX_ITEMS]
+    known = any(i["inputs"] == "numbers" or i["week"] is not None for i in items)
+    if not known:
+        body["reason"] = "no_numbers"
+    return {"status": "ok" if known else "no_data", "body": body}
+
+
+# ---------- обратная связь в выбор тем ----------
+
+def topics_by_publication(db: Session, client_id, site: Site | None) -> dict:
+    """{id публикации: {"cluster", "intent"}} вышедших статей: тема узнается по slug (выгрузка дает автору slug из
+    запроса темы, generation_input.translit) в наборах тем этого сайта, новые наборы первыми.
+    Статья без темы не попадает."""
+    if site is None:
+        return {}
+    from echo_api.generation_input import translit  # модули ссылаются друг на друга
+
+    by_slug = {}
+    for topics in db.scalars(select(StrategyTopicSet.topics).where(
+            StrategyTopicSet.client_id == client_id, StrategyTopicSet.site_id == site.id)
+            .order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()).limit(MAX_TOPIC_SETS)):
+        for t in topics or []:
+            slug = translit(t["query"]) if isinstance(t, dict) and isinstance(t.get("query"), str) else ""
+            if slug:
+                by_slug.setdefault(slug, {"cluster": t.get("cluster"), "intent": t.get("intent")})
+    rows = db.execute(select(Publication.id, Article.slug).join(Article, Article.id == Publication.article_id).where(
+        Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published"))
+    return {pid: by_slug[slug] for pid, slug in rows if slug in by_slug}
+
+
+def topic_feedback(db: Session, client_id, today: date) -> dict:
+    """Что вышедшие статьи говорят о группах тем за FEEDBACK_DAYS дней: {"status", "reason", "from", "to", "clusters":
+    {ключ группы: {"verdict", "points", "reason"}}}. verdict: leads (статьи группы привели людей из поиска, и цели на
+    сайте сработали), visits (привели людей), silent (не меньше FEEDBACK_MIN_ARTICLES статей старше FEEDBACK_OLD_DAYS
+    дней, ни одного визита, а сайт в целом люди из поиска находят). Только полные дни; группа без вывода не попадает."""
+    last = today - timedelta(days=ac.LAG_DAYS)
+    first = last - timedelta(days=FEEDBACK_DAYS - 1)
+    out = {"status": "no_data", "reason": None, "from": None, "to": None, "clusters": {}}
+    view = ad.view(db, client_id, first, last, hide_google=True)
+    block = _whole(view, "metrika")
+    if block["status"] != "ok":
+        out["reason"] = block["reason"]
+        return out
+    out.update(status="ok", **{"from": block["from"], "to": block["to"]})
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    topics = topics_by_publication(db, client_id, site)
+    rows = {r.publication_id: r for r in ad._page_sums(db, client_id, first, last) if r.source == "metrika"}
+    groups = {}
+    for pid, _url, published in article_results.site_pages(db, client_id):
+        age = (last - published).days
+        key = st.topic_key((topics.get(pid) or {}).get("cluster") or "")
+        if not key or age < ao.MIN_AGE_DAYS:
+            continue
+        g = groups.setdefault(key, {"visits": 0, "leads": 0, "old": 0})
+        row = rows.get(pid)
+        g["visits"] += row.visits if row else 0
+        g["leads"] += (row.leads or 0) if row else 0
+        g["old"] += age >= FEEDBACK_OLD_DAYS
+    period = "Метрика, %s-%s" % tuple(date.fromisoformat(out[k]).strftime("%d.%m.%Y") for k in ("from", "to"))
+    with_leads = block["site"]["leads"] is not None
+    for key, g in groups.items():
+        if with_leads and g["leads"] > 0:
+            got = ("leads", LEADS_POINTS, "вышедшие статьи этой группы приводят людей из поиска, и отмеченные цели на "
+                                          "сайте срабатывают (%s)" % period)
+        elif g["visits"] >= FEEDBACK_VISITS:
+            got = ("visits", VISITS_POINTS, "вышедшие статьи этой группы уже приводят людей из поиска (%s)" % period)
+        elif g["old"] >= FEEDBACK_MIN_ARTICLES and g["visits"] == 0 and block["site"]["visits"] >= FEEDBACK_SITE_VISITS:
+            got = ("silent", SILENT_POINTS, "вышедшие статьи этой группы за три месяца никого не привели из поиска, "
+                                            "хотя сайт люди находят (%s): тема ниже в очереди" % period)
+        else:
+            continue
+        out["clusters"][key] = dict(zip(("verdict", "points", "reason"), got, strict=True))
+    return out

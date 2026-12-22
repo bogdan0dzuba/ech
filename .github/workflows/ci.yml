@@ -48,7 +48,7 @@ jobs:
         # (docs/DEPLOY-SECURITY.md); тест ожидания проверок CI перед выкатом (scripts/wait-checks.sh)
         working-directory: .
         run: |
-          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_shard_distribution test_ci_paths test_deploy_auto_gate test_migration_gate test_review_gate test_ci_same_tree test_dev_tools test_mypy_baseline)
+          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_shard_distribution test_ci_paths test_deploy_auto_gate test_migration_gate test_review_gate test_ci_same_tree test_dev_tools test_mypy_baseline test_on_server)
           python3 -I scripts/check_workflow_secrets.py
           scripts/test-wait-checks.sh
       - name: Платные запросы Вордстата и Search API (api/, без сети и ключей)

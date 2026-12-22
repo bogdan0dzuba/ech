@@ -167,7 +167,8 @@ def test_test_button_sends_through_alert_path_and_unlink_restores_env(admin, db,
     post_update(admin, private_msg(1, "/start " + code, chat_id=321))
     tg.calls.clear()
     r = admin.post(URL + "/test", headers=HEADERS)
-    assert r.json() == {"sent": True} and tg.sent()[0]["chat_id"] == "321"
+    assert r.json() == {"sent": True}
+    assert [(m, b["chat_id"]) for m, b in tg.calls] == [("sendRichMessage", "321")]  # проверка показывает оформление
     assert TOKEN not in r.text
     assert admin.delete(URL, headers=HEADERS).json() == {"linked": False}
     assert admin.get(URL).json()["linked"] is False and db.get(TeamAlertChat, "team") is None

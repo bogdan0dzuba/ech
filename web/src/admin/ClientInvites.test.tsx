@@ -128,6 +128,7 @@ describe("Пригласить клиента (админка)", () => {
   it("строка показывает контакт, комментарий и условия; цену только при поле price_minor", async () => {
     const withTerms = { plan_title: "Старт", kind: "paid", term_months: 6, start_mode: "date", start_on: "2027-01-10", contact_name: "Анна", note: "с вебинара" };
     mount({ listClientInvites: vi.fn().mockResolvedValue(list([inv({ ...withTerms, price_minor: 1_230_000 }), inv({ ...withTerms, id: "i3", email: "b@mail.ru" })])) });
+    await userEvent.click(await screen.findByRole("button", { name: "Приглашения без регистрации: 2" }));
     expect(await screen.findByText(/Тариф: Старт, платный, 12\s300 ₽ в месяц, 6 мес\., с 10\.01\.2027/)).toBeTruthy();
     expect(screen.getByText("Тариф: Старт, платный, 6 мес., с 10.01.2027")).toBeTruthy();
     expect(screen.getAllByText("Комментарий: с вебинара")).toHaveLength(2);
@@ -167,7 +168,8 @@ describe("Пригласить клиента (админка)", () => {
 
   it("повторная отправка и отмена с подтверждением", async () => {
     const api = mount();
-    const row = (await screen.findByText("shop@mail.ru")).closest("tr")!;
+    await userEvent.click(await screen.findByRole("button", { name: "Приглашения без регистрации: 1" }));
+    const row = screen.getByText("shop@mail.ru").closest("tr")!;
     await userEvent.click(within(row).getByRole("button", { name: "Отправить заново" }));
     expect(api.resendClientInvite).toHaveBeenCalledWith("i1");
     await userEvent.click(within(row).getByRole("button", { name: "Отменить" }));
@@ -185,9 +187,15 @@ describe("Пригласить клиента (админка)", () => {
     expect(screen.getByText("Чтобы приглашать клиентов, подтвердите вход.")).toBeTruthy();
   });
 
+  it.each([["письмо не ушло", { mail_status: "failed" }], ["срок истек", { status: "expired" }]] as const)("приглашение видно сразу: %s", async (_why, over) => {
+    mount({ listClientInvites: vi.fn().mockResolvedValue(list([inv(over as never)])) });
+    expect(await screen.findByText("shop@mail.ru")).toBeTruthy();
+  });
+
   it("зарегистрированные отдельно и свернуты", async () => {
     mount({ listClientInvites: vi.fn().mockResolvedValue(list([inv(), inv({ id: "r1", email: "done@mail.ru", status: "registered", registered_at: "2026-12-18T11:00:00Z", client_id: "c1", client_name: "Готово" })])) });
-    expect(await screen.findByText("shop@mail.ru")).toBeTruthy();
+    await screen.findByRole("button", { name: "Приглашения без регистрации: 1" });
+    expect(screen.queryByText("shop@mail.ru")).toBeNull();
     expect(screen.queryByText("done@mail.ru")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Зарегистрированы по приглашению: 1" }));
     expect(screen.getByText("done@mail.ru")).toBeTruthy();

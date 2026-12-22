@@ -2,6 +2,7 @@
 
 Маршруты аккаунта, а не проекта: проект здесь не выбирается заголовком. Идентификатор чужого проекта и несуществующий
 дают одинаковый 404 project_not_found. В режиме «поддержка» маршруты закрыты (403)."""
+from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -9,12 +10,13 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import mfa, projects, site_plan_service, sites_overview, team_project
+from echo_api import mfa, projects, site_plan_service, site_report, sites_overview, team_project
 from echo_api.admin_routes import Admin, require_super, require_super_fresh
 from echo_api.api_routes import Account, account, normalize_site_url
 from echo_api.auth_routes import put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.models import now
 from echo_api.work_access import enforcing, paid_access
 
 router = APIRouter(prefix="/api/projects")
@@ -62,6 +64,52 @@ def list_projects(
 def sites_summary(acc: Account = Depends(account), db: Session = Depends(get_db)):
     """Сводка по всем сайтам человека: что подключено, что мешает и следующее действие (Issue #1316). Без чисел."""
     return JSONResponse({"sites": sites_overview.build(db, acc.user)}, headers=NO_STORE)
+
+
+def _member(db: Session, acc: Account, project_id: UUID) -> tuple:
+    found = projects.find(projects.memberships(db, acc.user), str(project_id))
+    if found is None:
+        raise HTTPException(404, "project_not_found")
+    return found
+
+
+@router.get("/{project_id}/weekly-report")
+def get_site_report(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
+    """Недельный отчет сайта из списка: текст и чаты для отправки (Issue #1316). Вкладку на этот сайт не переключает."""
+    client, role = _member(db, acc, project_id)
+    return JSONResponse(site_report.view(db, client.id, role == "owner"), headers=NO_STORE)
+
+
+@router.get("/{project_id}/weekly-report.pdf")
+def get_site_report_pdf(project_id: UUID, week: date, acc: Account = Depends(account), db: Session = Depends(get_db)):
+    client, _role = _member(db, acc, project_id)
+    found = site_report.latest(db, client.id)
+    if found is None:
+        raise HTTPException(404, "no_report")
+    if found[0] != week:  # пока экран был открыт, собралась новая неделя: файл не должен разойтись с экраном
+        raise HTTPException(409, "report_changed")
+    return Response(site_report.pdf(found[1], week), media_type="application/pdf", headers={
+        **NO_STORE, "Content-Disposition": 'attachment; filename="echo-ai-%s.pdf"' % week.isoformat()})
+
+
+class SendReportBody(BaseModel):
+    chat_id: UUID
+    week_start: date
+
+
+@router.post("/{project_id}/weekly-report/telegram", status_code=202)
+def send_site_report(project_id: UUID, body: SendReportBody, acc: Account = Depends(account),
+                     db: Session = Depends(get_db)):
+    """Отправить отчет в чат этого сайта и включить чату недельный отчет. Только владелец, как и «Уведомления»."""
+    client, role = _member(db, acc, project_id)
+    if role != "owner":
+        raise HTTPException(403, "owner_only")
+    try:
+        done = site_report.send(db, client.id, acc.user, body.chat_id, body.week_start, now())
+    except site_report.SendError as e:
+        db.rollback()
+        raise HTTPException(404 if e.code in ("not_found", "no_report") else 409, e.code) from None
+    return JSONResponse(done, status_code=202, headers=NO_STORE)
 
 
 class CreateBody(BaseModel):

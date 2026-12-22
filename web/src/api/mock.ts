@@ -357,6 +357,8 @@ interface State {
   /** Чат оповещений команды (демо): привязан ли и сколько раз после выдачи кода опрошено состояние (после двух «привязался»). */
   teamAlert?: { linked_at: string | null; polls: number | null };
   notifyChats: NotifyChat[];
+  /** Отправленные из списка отчеты по сайтам. */
+  siteReports?: Record<string, { weekly: boolean; sent: string }>;
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
   /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
@@ -1442,10 +1444,33 @@ function demoSite(group: SiteGroup, code: string, yandex: SiteServiceState, goog
   return {
     group,
     next: { code, who: group === "wait" ? "client" : code === "ok" ? "none" : "me", reason: null, count, date: null },
+    package: null, visits: null,
     services: { yandex, google, site, telegram: group === "run" ? "on" : "off", vk: "off" },
     articles: { published: code === "ok" ? 4 : 0, in_review: count ?? 0 },
   };
 }
+
+/** Тариф и визиты для строки сводки: дни считаются от сегодня, чтобы стенд не устаревал. */
+function demoFacts(site: Omit<SiteSummary, "id">, left: number | null, visits: number | null = null, pct: number | null = null): Omit<SiteSummary, "id"> {
+  const day = (shift: number) => new Date(Date.now() + shift * 86_400_000).toISOString().slice(0, 10);
+  const monday = -((new Date().getUTCDay() + 6) % 7) - 7;
+  return {
+    ...site,
+    package: left === null ? null : { title: "Старт", kind: "paid", started_on: day(left - 90), ends_on: day(left - 1), days_left: left, renew: left <= 14 },
+    visits: visits === null ? null : { week_start: day(monday), count: visits, before: pct === null ? 6 : Math.round(visits / (1 + pct / 100)), pct },
+  };
+}
+
+// Вымышленные состояния по кругу: на стенде видны все виды строк.
+const DEMO_SITES: Omit<SiteSummary, "id">[] = [
+  demoFacts(demoSite("act", "ask_access", "off", "off", "off"), null),
+  demoFacts(demoSite("wait", "wait_access", "off", "off", "off"), 88),
+  demoFacts(demoSite("act", "review_articles", "on", "on", "on", 3), 41, 1240, 12.4),
+  demoFacts(demoSite("act", "publish_action_required", "on", "off", "off"), 63, 9),
+  demoFacts(demoSite("run", "ok", "on", "on", "on"), 57, 486, -8.1),
+  demoFacts(demoSite("act", "renew_package", "on", "on", "on"), 6, 312, 3.6),
+  demoFacts(demoSite("stopped", "paused", "on", "off", "on"), 30, 150, 0),
+];
 
 function demoPromotion(state: string | null, role: Project["role"], current: boolean): Project["promotion"] {
   if (state === "enabled" || state === "finishing") return role === "owner" ? state : undefined;
@@ -2184,7 +2209,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         projects,
         platform_role: state.scenario === "admin" ? "super_admin" : state.scenario === "staff" ? "admin" : "client",
         membership_role: state.scenario === "member" ? "member" : "owner",
-        connections: state.google ? [state.connection, state.google] : [state.connection],
+        // много сайтов сотрудника: «Подключения» показывают то же, что строка сводки
+        connections: params.get("mock_many") === "agency" && now.id !== main.id && DEMO_SITES[(all.indexOf(now) - 1) % DEMO_SITES.length].services.yandex === "off"
+          ? [] : state.google ? [state.connection, state.google] : [state.connection],
         google_available: state.googleMode !== "off",
         google_offered: state.googleMode === "off" ? [] : state.googleMode === "gsc" ? ["gsc"] : ["gsc", "ga4"],
         google_capabilities: googleCapabilities(state.google),
@@ -2240,22 +2267,44 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const me = (await this.me()) as Me;
       const main = me.connections.find((c) => c.provider === "yandex")?.status === "connected";
       const google = me.connections.find((c) => c.provider === "google")?.status === "connected";
-      // Вымышленные состояния по кругу: на стенде видны все виды строк.
-      const samples: Omit<SiteSummary, "id">[] = [
-        demoSite("act", "ask_access", "off", "off", "off"),
-        demoSite("wait", "wait_access", "off", "off", "off"),
-        demoSite("act", "review_articles", "on", "on", "on", 3),
-        demoSite("act", "publish_action_required", "on", "off", "off"),
-        demoSite("run", "ok", "on", "on", "on"),
-        demoSite("act", "pick_counter", "act", "on", "wait"),
-        demoSite("stopped", "paused", "on", "off", "on"),
-      ];
       return (me.projects ?? []).filter((p) => p.role !== "team_viewer").map((p) => {
         const other = state.extraProjects.findIndex((x) => x.id === p.id);
         if (!p.site_url) return { id: p.id, ...demoSite("act", "add_site", "off", "off", "off") };
-        if (other >= 0) return { id: p.id, ...samples[other % samples.length] };
-        return { id: p.id, ...(main ? demoSite("run", "ok", "on", google ? "on" : "off", "on") : demoSite("act", "ask_access", "off", "off", "off")) };
+        if (other >= 0) return { id: p.id, ...DEMO_SITES[other % DEMO_SITES.length] };
+        return { id: p.id, ...(main ? demoFacts(demoSite("run", "ok", "on", google ? "on" : "off", "on"), 71, 820, 5.2) : demoSite("act", "ask_access", "off", "off", "off")) };
       });
+    },
+    async siteReport(id) {
+      need();
+      await delay(150);
+      const site = (await this.sitesOverview()).find((x) => x.id === id);
+      const project = ((await this.me()) as Me).projects?.find((p) => p.id === id);
+      if (!site || !project) throw new ApiRequestError("project_not_found", 404);
+      if (!site.visits) return { week_start: null, week_end: null, lines: [], waiting: "no_sources", bot: true, chats: [] };
+      const v = site.visits, end = new Date(Date.parse(v.week_start) + 6 * 86_400_000).toISOString().slice(0, 10);
+      return {
+        week_start: v.week_start, week_end: end, waiting: null, bot: true,
+        lines: ["Echo AI: отчет за неделю", `Сайт: ${project.site_url}`, "Числа по всему сайту, не только по нашим статьям.",
+          "Показы в поиске Яндекса: 12 480, было 11 020, +13,2 %", "Клики из поиска Яндекса: 386, было 341, +13,2 %",
+          `Визиты без роботов (Метрика): ${v.count}, было ${v.before}${v.pct === null ? " (мало для процентов)" : `, ${v.pct > 0 ? "+" : ""}${v.pct} %`}`,
+          "Наши статьи Echo AI: вышло за неделю 2, всего 14", "Google: в кабинете"],
+        chats: site.group === "stopped" ? [] : [
+          { id: `${id}-chat`, type: "group", title: "Клиент и Echo AI", weekly: false, state: "active", sent: null, ...state.siteReports?.[id] },
+        ],
+      };
+    },
+    async siteReportPdf() {
+      need();
+      await delay(150);
+      return new Blob(["%PDF-1.4 demo"], { type: "application/pdf" });
+    },
+    async sendSiteReport(id) {
+      need();
+      await delay(150);
+      if (state.siteReports?.[id]) throw new ApiRequestError("already_queued", 409);
+      (state.siteReports ??= {})[id] = { weekly: true, sent: "pending" };
+      save();
+      return { now: true };
     },
     async createProject(input) {
       need();
@@ -3936,12 +3985,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async listClientInvites(): Promise<ClientInviteList> {
       need();
-      if (state.scenario !== "admin") throw new ApiRequestError("admin_only", 403);
+      // как на сервере: нужен раздел «Клиенты», тарифы видит только раздел «Финансы»
+      if (state.scenario !== "admin" && state.scenario !== "staff") throw new ApiRequestError("admin_only", 403);
       await delay(120);
       return {
         items: clientInvites.map((i) => ({ ...i })),
-        can_set_plan: true,
-        plans: [{ id: "plan-start", title: "Старт", articles_per_month: 4, term_months: 3, price_minor: 1_230_000 }],
+        can_set_plan: state.scenario === "admin",
+        plans: state.scenario === "admin" ? [{ id: "plan-start", title: "Старт", articles_per_month: 4, term_months: 3, price_minor: 1_230_000 }] : [],
         ttl_days: 14,
         fresh_until: teamFreshUntil(),
         strict_fresh_until: freshUntil(),

@@ -307,17 +307,39 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     return {"seal": "go", "wait": "baseline_wait"}.get(plan, gate), None
 
 
+def unqueued(db: Session, client: Client) -> bool:
+    """У согласованной статьи нет строки публикации или текст изменился после согласования: публикатор ее не возьмет,
+    сколько бы других статей ни вышло и ни стояло в очереди."""
+    known = select(Publication.id).where(
+        Publication.article_id == Article.id, Publication.channel == "site",
+        or_(Publication.status != "pending", Article.approved_sha256 == Article.content_sha256))
+    return db.scalar(select(Article.id).where(
+        Article.client_id == client.id, Article.status == "approved", Article.withdrawn_at.is_(None), ~known.exists())
+        .limit(1)) is not None
+
+
+def hand_queue(db: Session, client: Client, now: datetime) -> str:
+    """Наступившая согласованная статья, взятая на ручную публикацию: "" нет такой, "manual" сервер выдаст ее текст,
+    иначе почему пока не выдаст (те же проверки, что у выдачи: `content.site_ready`). `site_queue` ее не видит,
+    когда рядом есть статья для публикатора."""
+    if db.scalar(select(Publication.id).join(Article, Article.id == Publication.article_id).where(
+            Publication.client_id == client.id, Publication.channel == "site", Publication.status == "pending",
+            Publication.mode == "manual", Article.status == "approved", Article.withdrawn_at.is_(None),
+            Article.approved_sha256 == Article.content_sha256,
+            or_(Article.publish_after.is_(None), Article.publish_after <= now)).limit(1)) is None:
+        return ""
+    if restore_guard.held_readonly(db):
+        return "restore_hold"
+    gate = site_baseline.publish_gate(db, client.id)
+    if gate is None:
+        return "manual"
+    return {"seal": "manual", "wait": "baseline_wait"}.get(site_baseline.auto_plan(db, client.id, now)[0], gate)
+
+
 def queue_state(db: Session, client: Client, now: datetime) -> tuple[str, date | datetime | None]:
-    """`site_queue`, а при пустой очереди еще "no_publication": у согласованной статьи нет строки публикации или текст
-    изменился после согласования. Публикатор такую не возьмет, сколько бы статей ни вышло раньше."""
+    """`site_queue`, а при пустой очереди еще "no_publication" (`unqueued`)."""
     state, when = site_queue(db, client, now)
-    if state:
-        return state, when
-    moving = select(Publication.id).where(Publication.article_id == Article.id, Publication.channel == "site",
-                                          Publication.status != "pending")
-    stuck = select(Article.id).where(Article.client_id == client.id, Article.status == "approved",
-                                     Article.withdrawn_at.is_(None), ~moving.exists()).limit(1)
-    return ("no_publication" if db.scalar(stuck) is not None else ""), None
+    return (state, when) if state or not unqueued(db, client) else ("no_publication", None)
 
 
 QUEUE_STOP = {

@@ -8,6 +8,7 @@ import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
 import { badgeOf, connectionsSummary, publishKind, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
 import { errorText } from "../errors";
+import { isOwner } from "../roles";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Banner, PageHead, type Tone, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
@@ -144,6 +145,9 @@ export function Connections() {
   });
 
   const ya = yandex(me);
+  const staff = me.platform_role !== "client" && !me.support;
+  // Порядок выбираем один раз при открытии: клиент подтвердит доступ, и карточка со ссылкой не уедет из-под рук.
+  const [accessFirst] = useState(() => staff && isOwner(me) && Boolean(me.site) && ya?.status !== "connected");
   const yaStatus = CONNECTION_STATUS[ya?.status ?? "not_connected"];
   // После согласия Яндекса возвращаемся сюда же, а не на «Обзор» (Issue #695).
   const yaConnect = () => void beginConnect(api, CONNECTIONS_PATH).catch((e) => setError(errorText(e)));
@@ -157,6 +161,8 @@ export function Connections() {
   const isBad = (r: RowModel) => r.state === "action_required" || r.state === "error";
   let cur = rows.findIndex(isBad);
   if (cur < 0) cur = rows.findIndex((r) => r.state !== "connected" && r.state !== "configured" && r.state !== "skipped" && r.state !== "no_data" && r.state !== "loading");
+  // Главная кнопка «Подключить Яндекс» подключила бы сотруднику его собственный аккаунт: сначала ссылка клиенту, строка остается со ссылкой.
+  if (accessFirst && rows[cur]?.id === "yandex") cur = -1;
   // Сводка из той же функции, что у «Обзора» (Issue #568): одни числа на обоих экранах.
   const title = connectionsSummary(me, views).title;
 
@@ -189,60 +195,67 @@ export function Connections() {
     }
   }
 
+  const access = <AccessInvite key="access" />;
+  const days = me.site && <ConnectionDays key="days" folded={staff} />;
+  const channels = [
+    // ключ: при смене проекта код и найденный канал сбрасываются
+    <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />,
+    <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />,
+    // каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5)
+    <BriefPartIfMoved key="channels" section="channels" />,
+  ];
+  const list = (
+    <section key="list" className="card stack" aria-labelledby="c-summary">
+      <div className="cx-sum">
+        <h2 id="c-summary">{title}</h2>
+        <div className="progress" aria-hidden="true">
+          {rows.map((r, i) => (
+            <span key={r.id} className={r.state === "connected" || r.state === "configured" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
+          ))}
+        </div>
+      </div>
+      <ol className="list cx-list">
+        {rows.map((r, i) => (
+          <ServiceRow
+            key={r.id}
+            row={r}
+            index={i}
+            open={i === cur}
+            needsHint={r.id === "yandex" && needsYandexHint(me)}
+            byLink={r.id === "yandex" && Boolean(ya?.delegated)}
+            reconnect={Boolean(ya && ya.status !== "not_connected")}
+            confirming={r.v ? confirming === r.v.id : false}
+            busy={r.v ? busy === r.v.id : false}
+            onRetry={r.id === "access" && kind === "repo" && repo.status === "failed" ? repo.retry : r.id === "access" && wordpress.status === "failed" ? wordpress.retry : r.id === "blog" && blog.status === "failed" ? blog.retry : undefined}
+            onYandex={yaConnect}
+            onSiteSaved={() => setFocusReq({ id: "site", act: "heading" })}
+            onSkip={(on) => r.v && mark(r.v, on)}
+            onAskDisconnect={() => {
+              if (!r.v) return;
+              setConfirming(r.v.id);
+              setFocusReq({ id: r.v.id, act: "confirm" });
+            }}
+            onCancel={() => {
+              if (!r.v) return;
+              setConfirming(null);
+              setFocusReq({ id: r.v.id, act: "more" });
+            }}
+            onDisconnect={() => r.v && void disconnect(r.v.id as "metrika" | "webmaster")}
+          />
+        ))}
+      </ol>
+    </section>
+  );
+  const setup = <SiteSetupCard key="setup" />;
+  // Сотрудник начинает со ссылки клиенту, а «Данные по дням» ему нужны редко: строкой внизу (Issue #1316).
+  const order = !staff ? [list, setup, access, days, ...channels]
+    : accessFirst ? [access, list, setup, ...channels, days] : [list, setup, access, ...channels, days];
+
   return (
     <>
-      <PageHead title="Подключения" sub="Основные пароли мы не просим. Данные аналитики только читаем: создать счетчик или подтвердить сайт можем лишь после вашего разрешения." />
+      <PageHead title="Подключения" sub={staff && accessFirst ? "Отправьте клиенту одну ссылку. Когда он подтвердит доступ, ниже появятся данные его сайта. Пароли не нужны." : "Основные пароли мы не просим. Данные аналитики только читаем: создать счетчик или подтвердить сайт можем лишь после вашего разрешения."} />
       {error && <Banner kind="crit">{error}</Banner>}
-      <div className="cx-wrap">
-        <section className="card stack" aria-labelledby="c-summary">
-          <div className="cx-sum">
-            <h2 id="c-summary">{title}</h2>
-            <div className="progress" aria-hidden="true">
-              {rows.map((r, i) => (
-                <span key={r.id} className={r.state === "connected" || r.state === "configured" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
-              ))}
-            </div>
-          </div>
-          <ol className="list cx-list">
-            {rows.map((r, i) => (
-              <ServiceRow
-                key={r.id}
-                row={r}
-                index={i}
-                open={i === cur}
-                needsHint={r.id === "yandex" && needsYandexHint(me)}
-                byLink={r.id === "yandex" && Boolean(ya?.delegated)}
-                reconnect={Boolean(ya && ya.status !== "not_connected")}
-                confirming={r.v ? confirming === r.v.id : false}
-                busy={r.v ? busy === r.v.id : false}
-                onRetry={r.id === "access" && kind === "repo" && repo.status === "failed" ? repo.retry : r.id === "access" && wordpress.status === "failed" ? wordpress.retry : r.id === "blog" && blog.status === "failed" ? blog.retry : undefined}
-                onYandex={yaConnect}
-                onSiteSaved={() => setFocusReq({ id: "site", act: "heading" })}
-                onSkip={(on) => r.v && mark(r.v, on)}
-                onAskDisconnect={() => {
-                  if (!r.v) return;
-                  setConfirming(r.v.id);
-                  setFocusReq({ id: r.v.id, act: "confirm" });
-                }}
-                onCancel={() => {
-                  if (!r.v) return;
-                  setConfirming(null);
-                  setFocusReq({ id: r.v.id, act: "more" });
-                }}
-                onDisconnect={() => r.v && void disconnect(r.v.id as "metrika" | "webmaster")}
-              />
-            ))}
-          </ol>
-        </section>
-        <SiteSetupCard />
-        <AccessInvite />
-        {me.site && <ConnectionDays />}
-        {/* ключ: при смене проекта код и найденный канал сбрасываются */}
-        <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
-        <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
-        {/* каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5) */}
-        <BriefPartIfMoved section="channels" />
-      </div>
+      <div className="cx-wrap">{order}</div>
     </>
   );
 }

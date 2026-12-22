@@ -108,3 +108,6 @@
 .cx-cells { display: flex; gap: 3px; margin-top: 8px; }
 .cx-cells span { flex: 1; min-width: 0; height: 20px; border-radius: 3px; background: var(--surface-2); }
 .cx-cells span[data-ok="true"] { background: var(--ok); }
+.cx-fold { margin-top: 0; }
+.cx-fold > summary { cursor: pointer; overflow-wrap: anywhere; }
+.cx-fold[open] > summary { margin-bottom: 14px; }

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { normalizeSites } from "../api/client";
 import type { Me, Project, SiteSummary } from "../api/types";
-import { sectionFor, siteStep } from "./siteNext";
+import { sectionFor, siteStep, siteTariff, visitsChange } from "./siteNext";
 import { siteMatches } from "./siteSearch";
 
 const project = { id: "p1", name: "Сайт", slug: "s", role: "owner", site_url: "https://example.ru", current: true } as Project;
 const me = (role: Me["platform_role"], sections: string[] = []) => ({ platform_role: role, admin_sections: sections }) as unknown as Me;
-const row = (code: string, next: Partial<SiteSummary["next"]> = {}) => ({ id: "p1", group: "act", next: { code, who: "me", reason: null, count: null, date: null, ...next }, services: { yandex: "on", google: "on", site: "on", telegram: "off", vk: "off" } }) as unknown as SiteSummary;
+const row = (code: string, next: Partial<SiteSummary["next"]> = {}) => ({ id: "p1", group: "act", next: { code, who: "me", reason: null, count: null, date: null, ...next }, package: null, visits: null, services: { yandex: "on", google: "on", site: "on", telegram: "off", vk: "off" } }) as unknown as SiteSummary;
 
 describe("следующее действие по сайту", () => {
   it("незнакомый код не показывается человеку и не дает кнопки", () => {
@@ -22,7 +22,7 @@ describe("следующее действие по сайту", () => {
 
   it("кнопка в управление есть только у того, кому открыт раздел", () => {
     expect(siteStep(row("no_package"), project, me("admin")).action).toBeUndefined();
-    expect(siteStep(row("no_package"), project, me("admin", ["clients"])).action).toEqual({ label: "Открыть карточку", to: "/admin/clients/p1", account: true });
+    expect(siteStep(row("no_package"), project, me("admin", ["clients", "finance"])).action).toEqual({ label: "Назначить", to: "/admin/clients/p1", account: true });
     expect(siteStep(row("publish_problem"), project, me("client")).action).toBeUndefined();
   });
 
@@ -47,11 +47,46 @@ describe("следующее действие по сайту", () => {
   });
 });
 
+describe("тариф и визиты", () => {
+  const plan = { title: "Старт", kind: "paid" as const, started_on: "2026-01-01", ends_on: "2026-12-31", days_left: 40, renew: false };
+  it("говорит, до какого дня тариф, и предупреждает заранее", () => {
+    expect(siteTariff(null)).toBeNull();
+    expect(siteTariff(plan)).toEqual({ title: "Старт", until: "до 31.12.2026", warn: false });
+    expect(siteTariff({ ...plan, days_left: 1, renew: true })?.until).toBe("до 31.12.2026, осталось 1 дн.");
+    expect(siteTariff({ ...plan, days_left: 0, renew: true })).toEqual({ title: "Старт", until: "закончился 31.12.2026", warn: true });
+    expect(siteTariff({ ...plan, started_on: "2099-01-01", ends_on: "2099-03-31" })?.until).toBe("с 01.01.2099 до 31.03.2099");
+  });
+
+  it("без раздела «Финансы» продлить нельзя: кнопки нет, сказано, где это решают", () => {
+    for (const code of ["no_package", "package_ended", "renew_package", "no_access"]) {
+      const got = siteStep(row(code), project, me("admin", ["clients"]));
+      expect(got.action).toBeUndefined();
+      expect(got.text).toContain("решают в «Финансах»");
+      expect(siteStep(row(code), project, me("admin", ["clients", "finance"])).action?.to).toBe("/admin/clients/p1");
+    }
+    expect(siteStep(row("package_ended"), project, me("client")).text).toBe("Срок тарифа закончился, свяжитесь с менеджером");
+  });
+
+  it("без базы для сравнения показывает прошлое число, а не процент", () => {
+    const v = { week_start: "2026-12-14", count: 9, before: 6, pct: null };
+    expect(visitsChange(v)).toBe("было 6");
+    expect(visitsChange({ ...v, before: null })).toBe("");
+    expect(visitsChange({ ...v, pct: -8.1 })).toBe("−8%");
+    expect(visitsChange({ ...v, pct: 12.5 })).toBe("+13%");
+  });
+
+  it("ответ без тарифа и визитов или с мусором это «нет данных»", () => {
+    const base = { group: "run", next: {}, services: {}, articles: {} };
+    const [a, b] = normalizeSites({ sites: [{ ...base, id: "p1", package: null }, { ...base, id: "p2", package: { title: "Старт" }, visits: { count: "5" } }] });
+    expect([a.package, a.visits, b.package, b.visits]).toEqual([null, null, null, null]);
+  });
+});
+
 describe("готовая статья, которая не выходит", () => {
   const stopped = (reason: string) => row("queue_stopped", { who: "team", reason });
   it("сотруднику названа причина, клиенту без внутренних слов", () => {
     expect(siteStep(stopped("limit_zero"), project, me("admin", ["clients"]))).toEqual({ text: "Дневной предел публикаций равен нулю", action: { label: "Разобрать", to: "/admin/clients/p1", account: true } });
-    expect(siteStep(stopped("limit_zero"), project, me("client")).text).toBe("Публикация статьи задержалась, мы разбираемся");
+    expect(siteStep(stopped("limit_zero"), project, me("client")).text).toBe("Публикация статьи задержалась, напишите нам");
     expect(siteStep(stopped("new_reason"), project, me("admin")).text).toBe("Согласованная статья не выходит");
   });
   it("остановку на сервере карточка клиента не снимает: кнопки нет", () => {

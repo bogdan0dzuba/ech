@@ -7,11 +7,13 @@ import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { projectErrorText } from "../errors";
 import { decodeHost } from "../domain";
 import { googleVisible } from "../google";
-import { Badge } from "../ui/kit";
+import { hasSection } from "../roles";
+import { Badge, fmtDate } from "../ui/kit";
 import { Segmented } from "../ui/Segmented";
 import { promotionLabel } from "./ProjectSwitcher";
 import { SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
-import { SERVICE_STATE, SERVICES, siteStep } from "./siteNext";
+import { SERVICE_STATE, SERVICES, siteStep, siteTariff, visitsChange } from "./siteNext";
+import { SiteReport } from "./SiteReport";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
 import "./MySites.css";
 
@@ -54,6 +56,7 @@ function SitesForAccount() {
   const [error, setError] = useState<string | null>(null);
   const [duplicate, setDuplicate] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
+  const [report, setReport] = useState<string | null>(null);
   // При смене проекта оболочка пересоздает экран. Передаем цель фокуса через переход.
   const focused = location.state?.focusSite;
   const cards = useRef(new Map<string, HTMLElement>());
@@ -172,6 +175,27 @@ function SitesForAccount() {
     return key !== "google" || googleVisible(me) || site.services.google !== "off";
   }
 
+  /** Работающее собрано в одно слово: место в строке занимает только то, что требует внимания. */
+  function working(site: SiteSummary) {
+    const all = SERVICES.filter((s) => shownService(s.key, site));
+    const on = all.filter((s) => site.services[s.key] === "on");
+    return on.length === all.length ? "Все подключено" : on.length ? `✓ ${on.map((s) => s.name).join(", ")}` : null;
+  }
+
+  function facts(site: SiteSummary, p: Project) {
+    const plan = siteTariff(site.package);
+    const text = plan ? <>{plan.title} <small>{plan.until}</small></> : <small>{me.platform_role === "client" && site.next.code === "no_access" ? "нет данных" : "не назначен"}</small>;
+    const change = site.visits && visitsChange(site.visits);
+    return <>
+      <div className={`site-fact${plan?.warn ? " warn" : ""}`}><span>Тариф: </span>
+        {me.platform_role !== "client" && hasSection(me, "clients") ? <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{text}</Link> : text}</div>
+      <div className="site-fact site-visits" title={site.visits ? `Неделя с ${fmtDate(site.visits.week_start)}, без роботов` : undefined}><span>Визиты за неделю, без роботов: </span>
+        {site.visits ? <><b>{site.visits.count.toLocaleString("ru-RU")}</b> {change && <small>{change}</small>}</> : <small>нет данных</small>}
+        {site.services.yandex !== "off" && <button type="button" className="site-report-open" aria-label={`Отчет ${decodeHost(siteHost(p.site_url ?? "") ?? p.name)}`} aria-expanded={report === p.id}
+          onClick={() => setReport(report === p.id ? null : p.id)}>Отчет</button>}</div>
+    </>;
+  }
+
   function group(title: string | null, all: Project[]) {
     const projects = all.filter(visible);
     if (all.length > 0 && projects.length === 0) return null;
@@ -180,6 +204,9 @@ function SitesForAccount() {
         {title && <h3>{title}</h3>}
         {projects.length === 0 && <p className="small muted">Сайтов нет.</p>}
         <div className="site-rows">
+          {states && projects.some((p) => states.has(p.id)) && <div className="site-columns" aria-hidden="true">
+            <span>Сайт</span><span>Тариф</span><span>Визиты за неделю, без роботов</span><span>Подключения</span>
+          </div>}
           {projects.map((p) => {
             const promotion = p.role === "owner" && (p.promotion ? promotionLabel[p.promotion] : "Нет данных о продвижении");
             // Крупно сам сайт: имя проекта часто повторяет почту аккаунта. Имя рядом, только если адрес у двух проектов один
@@ -194,7 +221,9 @@ function SitesForAccount() {
                 ref={(el) => { if (el) cards.current.set(p.id, el); else cards.current.delete(p.id); }}
                 aria-label={`Сайт ${shown ?? p.name}`}>
                 <div className="site-row-text">
-                  <span className="site-name"><b>{shown ?? p.name}</b>{p.id === me.client.id && <Badge tone="ok">Выбран</Badge>}</span>
+                  <span className="site-name">{site
+                    ? <button type="button" className="site-open" title="Открыть обзор" disabled={busy} onClick={() => void choose(p)}>{shown ?? p.name}</button>
+                    : <b>{shown ?? p.name}</b>}{p.id === me.client.id && <Badge tone="ok">Выбран</Badge>}</span>
                   {step
                     ? <>
                       {(host === null || twin) && <span className="small muted">{host === null ? "Адрес не указан" : p.name}</span>}
@@ -202,8 +231,10 @@ function SitesForAccount() {
                     </>
                     : <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion].filter(Boolean).join(" · ")}</span>}
                 </div>
+                {site && facts(site, p)}
                 {site && <ul className="site-services" aria-label="Подключения">
-                  {SERVICES.filter((s) => shownService(s.key, site)).map((s) => {
+                  {working(site) && <li className="site-working">{working(site)}</li>}
+                  {SERVICES.filter((s) => shownService(s.key, site) && site.services[s.key] !== "on").map((s) => {
                     const state = SERVICE_STATE[site.services[s.key]];
                     return <li key={s.key}><button type="button" className={`site-service svc-${site.services[s.key]}`} disabled={busy}
                       title={`${s.name}: ${state.text}`} aria-label={`${s.name}: ${state.text}`} onClick={() => void choose(p, false, s.to)}>
@@ -214,10 +245,12 @@ function SitesForAccount() {
                 <div className="site-card-actions">
                   {step?.action && <button type="button" className={`btn sm${site?.group === "act" ? " primary" : ""}`} disabled={busy}
                     onClick={() => { if (step.action?.account) navigate(step.action.to); else void choose(p, false, step.action?.to); }}>{step.action.label}</button>}
-                  <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void choose(p)}>Открыть обзор</button>
+                  {!step?.action && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void choose(p)}>Открыть обзор</button>}
                   {!site && p.role !== "team_viewer" && <Link className="btn ghost sm" to="/connect" aria-disabled={busy}
                     onClick={(e) => { e.preventDefault(); if (!busy) void choose(p, false, "/connect"); }}>Подключения</Link>}
                 </div>
+                {report === p.id && <SiteReport projectId={p.id} host={shown ?? p.name} owner={p.role === "owner"}
+                  onSetup={() => void choose(p, false, "/notifications")} onClose={() => setReport(null)} />}
               </article>
             );
           })}

@@ -65,6 +65,8 @@ import {
   type SiteOff,
   type SiteService,
   type SiteServiceState,
+  type SiteReport,
+  type SiteReportChat,
   type SiteSummary,
   type AiAnswerFlags,
   type AiRunRow,
@@ -371,18 +373,40 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
   const rows = asObj(raw).sites;
   if (!Array.isArray(rows)) throw new ApiRequestError("bad_response", 502);
   const count = (v: unknown) => (typeof v === "number" && v > 0 ? Math.floor(v) : 0);
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
   return rows.flatMap((row) => {
     const r = asObj(row), next = asObj(r.next), services = asObj(r.services), articles = asObj(r.articles);
+    const plan = asObj(r.package ?? {}), visits = asObj(r.visits ?? {}), days = num(plan.days_left), seen = num(visits.count);
     const group = SITE_GROUPS.find((g) => g === r.group);
     if (!group || !str(r.id)) return [];
     const state = (key: SiteService) => SERVICE_STATES.find((s) => s === services[key]) ?? "unknown";
     return [{
       id: str(r.id), group,
       next: { code: str(next.code), who: str(next.who), reason: str(next.reason) || null, count: count(next.count) || null, date: str(next.date) || null },
+      package: str(plan.title) && str(plan.ends_on) && days !== null
+        ? { title: str(plan.title), kind: plan.kind === "trial" || plan.kind === "free" ? plan.kind : "paid", started_on: str(plan.started_on), ends_on: str(plan.ends_on), days_left: days, renew: plan.renew === true }
+        : null,
+      visits: seen !== null && str(visits.week_start) ? { week_start: str(visits.week_start), count: seen, before: num(visits.before), pct: num(visits.pct) } : null,
       services: { yandex: state("yandex"), google: state("google"), site: state("site"), telegram: state("telegram"), vk: state("vk") },
       articles: { published: count(articles.published), in_review: count(articles.in_review) },
     }];
   });
+}
+
+export function normalizeSiteReport(raw: unknown): SiteReport {
+  const r = asObj(raw), week = strOrNull(r.week_start);
+  return {
+    week_start: week, week_end: strOrNull(r.week_end), waiting: strOrNull(r.waiting), bot: r.bot === true,
+    lines: week ? stringList(r.lines) : [],
+    chats: (Array.isArray(r.chats) ? r.chats : []).map((row) => {
+      const c = asObj(row);
+      return {
+        id: reqId(c.id), title: strOrNull(c.title), weekly: c.weekly === true, sent: strOrNull(c.sent),
+        type: (CHAT_TYPES as readonly string[]).includes(c.type as string) ? (c.type as SiteReportChat["type"]) : "private",
+        state: c.state === "active" || c.state === "paused" || c.state === "stopped" ? c.state : "blocked",
+      };
+    }),
+  };
 }
 
 /** Отметка «сайт отключен»: только объект с датой; иначе сайт считается работающим (решение 917). */
@@ -3660,6 +3684,11 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setTeamProject: (project_id) => must<{ project_id: string | null }>("PUT", "/api/projects/team", { project_id }),
     listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),
     sitesOverview: async () => normalizeSites(await must<unknown>("GET", "/api/projects/overview")),
+    siteReport: async (id) => normalizeSiteReport(await must<unknown>("GET", `/api/projects/${encodeURIComponent(id)}/weekly-report`)),
+    siteReportPdf: async (id, week) => (await raw("GET", `/api/projects/${encodeURIComponent(id)}/weekly-report.pdf?week=${encodeURIComponent(week)}`, undefined, undefined, "application/pdf, application/json")).blob(),
+    sendSiteReport: async (id, chatId, week) => ({
+      now: asObj(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/telegram`, { chat_id: chatId, week_start: week })).now === true,
+    }),
     createProject: async (input: ProjectInput) => projectOrFail(await must<unknown>("POST", "/api/projects", input)),
     selectProject: async (id: string) => projectOrFail(await must<unknown>("PUT", "/api/projects/current", { id })),
     renameProject: async (id: string, name: string) => projectOrFail(await must<unknown>("PATCH", `/api/projects/${encodeURIComponent(id)}`, { name })),

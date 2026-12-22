@@ -50,9 +50,17 @@ describe("заявки на удаление данных в админке", ()
     await waitFor(() => expect(listDeletionRequests).toHaveBeenCalledTimes(2));
   });
 
-  it("пустой список: «Заявок нет», не ноль и не пустая таблица", async () => {
-    await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([])) });
-    expect(screen.getByText("Заявок нет.")).toBeTruthy();
+  it("без заявок блока нет; с заявкой он свернут, а новые и просроченные видны в строке", async () => {
+    const empty = vi.fn().mockResolvedValue(list([]));
+    const { container, unmount } = render(<ApiProvider api={{ listDeletionRequests: empty } as unknown as Api}><DeletionRequests /></ApiProvider>);
+    await waitFor(() => expect(empty).toHaveBeenCalled());
+    expect(container.textContent).toBe("");
+    unmount();
+    await show("super_admin", { listDeletionRequests: vi.fn().mockResolvedValue(list([row({ overdue: true })])) });
+    const fold = document.querySelector("details")!;
+    expect(fold.open).toBe(false);
+    expect(within(fold.querySelector("summary")!).getByText("Новых: 1")).toBeTruthy();
+    expect(within(fold.querySelector("summary")!).getByText("Есть просроченные")).toBeTruthy();
   });
 
   it("суперадмин одобряет заявку, список перечитывается; данные не трогаются", async () => {

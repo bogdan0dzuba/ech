@@ -100,11 +100,11 @@ export default function ClientsList() {
       <form className="cl-bar" role="search" onSubmit={(e) => { e.preventDefault(); patch({ q: typed.trim() || null }); }}>
         <label className="cl-search">
           <span className="sr-only">Поиск по названию, домену, имени, почте и телефону</span>
-          <input type="search" value={typed} maxLength={100} placeholder="Поиск: название, домен, имя, почта или телефон" onChange={(e) => setTyped(e.target.value)} />
+          <input className="input" type="search" value={typed} maxLength={100} placeholder="Поиск: название, домен, имя, почта или телефон" onChange={(e) => setTyped(e.target.value)} />
         </label>
         <label className="cl-sort">
           <span className="small muted">Сортировка</span>
-          <select value={sortId} onChange={(e) => patch({ sort: e.target.value === "created:desc" ? null : e.target.value })}>
+          <select className="input" value={sortId} onChange={(e) => patch({ sort: e.target.value === "created:desc" ? null : e.target.value })}>
             {SORTS.map((s) => (
               <option key={s.id} value={s.id}>{s.label}</option>
             ))}

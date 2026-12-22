@@ -197,7 +197,7 @@ describe("Мои сайты", () => {
   });
 
   const site = (id: string, group: SiteSummary["group"], code: string, more: Partial<SiteSummary["next"]> = {}): SiteSummary => ({
-    id, group, next: { code, who: "me", reason: null, count: null, date: null, ...more },
+    id, group, next: { code, who: "me", reason: null, count: null, date: null, ...more }, package: null, visits: null,
     services: { yandex: "act", google: "off", site: "on", telegram: "off", vk: "off" },
     articles: { published: 0, in_review: 0 },
   });
@@ -225,6 +225,30 @@ describe("Мои сайты", () => {
     await userEvent.click(await within(card).findByRole("button", { name: "Telegram: не подключено" }));
     await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/connect#telegram"));
     expect(activeProject()).toBe("p2");
+  });
+
+  it("показывает тариф, визиты и собирает работающее в одну строку", async () => {
+    const api = fixture(10, "admin");
+    const base = site("p2", "act", "renew_package");
+    api.listProjects.mockResolvedValueOnce({ projects: [own, { ...shared, role: "owner" }], current: own.id, limit: 10 });
+    api.sitesOverview.mockResolvedValueOnce([site("p1", "run", "ok"), {
+      ...base, services: { yandex: "on", google: "act", site: "on", telegram: "off", vk: "off" },
+      package: { title: "Старт", kind: "paid", started_on: "2026-10-01", ends_on: "2026-12-27", days_left: 6, renew: true },
+      visits: { week_start: "2026-12-14", count: 312, before: 300, pct: 4 },
+    }]);
+    mount(api, "/sites");
+    const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
+    await within(card).findByText(/^Тариф скоро закончится/);
+    expect(card.textContent).toContain("Старт до 27.12.2026, осталось 6 дн.");
+    expect(card.textContent).toContain("Визиты за неделю, без роботов: 312 +4%");
+    expect(within(card).getByText("✓ Яндекс, Публикация")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: /Яндекс/ })).toBeNull();
+    expect(within(card).getByRole("button", { name: "Google: нужно действие" })).toBeTruthy();
+    const empty = screen.getByRole("article", { name: "Сайт example.ru" });
+    expect(empty.textContent).toContain("Тариф: не назначен");
+    expect(empty.textContent).toContain("Визиты за неделю, без роботов: нет данных");
+    await userEvent.click(within(card).getByRole("button", { name: "shared.ru" }));
+    await waitFor(() => expect(activeProject()).toBe("p2"));
   });
 
   it("клиенту не предлагает ВКонтакте, пока его подключает команда", async () => {

@@ -151,12 +151,24 @@ const ADMIN_GROUPS = [
   { name: "Система", paths: ["/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
 ];
 
+function SystemNav({ name, items, here, onNavigate }: { name: string; items: NavItem[]; here: boolean; onNavigate?: () => void }) {
+  const [open, setOpen] = useState(here);
+  useEffect(() => { if (here) setOpen(true); }, [here]);
+  return <details className="v10-nav-fold" aria-label={name} open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <summary className="v10-caption">{name}</summary>
+    <div>{items.map((item) => <NavigationLink key={item.to} item={item} onNavigate={onNavigate} />)}</div>
+  </details>;
+}
+
 function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
   const me = useMe();
   const items = visibleAdminItems(me);
+  const path = useLocation().pathname;
   return <nav className="v10-admin-nav" aria-label="Управление">
     {ADMIN_GROUPS.map(({ name, paths }) => {
       const group = paths.map((path) => items.find((it) => it.to === path)).filter((it): it is NavItem => Boolean(it));
+      // Редкое свернуто: сотрудник, который ведет сайты, сюда почти не заходит (Issue #1316).
+      if (name === "Система" && group.length > 0) return <SystemNav key={name} name={name} items={group} here={group.some((it) => path.startsWith(it.to) || it.also?.some((p) => path.startsWith(p)))} onNavigate={onNavigate} />;
       return group.length > 0 && <div key={name} role="group" aria-label={name}>
         <div className="v10-caption">{name}</div>
         {group.map((item) => <NavigationLink key={item.to} item={item} onNavigate={onNavigate} />)}

@@ -2472,7 +2472,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
   };
 }
 
-const PAGE_EDIT_STATUSES: PageEditStatus[] = ["proposed", "opening", "open", "merged", "verified", "diverged", "closed", "failed", "stale", "rejected", "expired", "rolled_back"];
+const PAGE_EDIT_STATUSES: PageEditStatus[] = ["proposed", "opening", "open", "merged", "verified", "diverged", "closed", "failed", "stale", "rejected", "expired", "rolled_back", "replaced"];
 const githubUrl = (v: unknown): string | null => (typeof v === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/.test(v) ? v : null);
 
 /** Правка вышедших страниц (Issue #1359). Правка с неизвестным состоянием пропускается: показать ее честно нельзя. */

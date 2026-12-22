@@ -267,8 +267,12 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
     if on:
         if version != PERMISSION_VERSION:
             raise Refused("consent_outdated")
-        _access(db, client_id)
+        repo = _access(db, client_id)[0].repo
     _lock(db, site.id)
+    if on:
+        db.expire_all()
+        if _access(db, client_id)[0].repo != repo:  # пока ждали строку сайта, подключили другой репозиторий
+            raise Refused("wrong_state")
     row = db.get(PageEditSetting, site.id, populate_existing=True)
     if on and row is not None and row.enabled and row.version == PERMISSION_VERSION:
         db.commit()  # уже включено: дату не двигаем, по ней решается, какие согласия действуют
@@ -618,8 +622,10 @@ class _Pass:
 
     def _to(self, status: str, error: str | None = None, *, delay: float | None = None, **values) -> str:
         """Условная запись: только из состояния, с которого начат шаг. Пока шла сеть, правку могли снять (отключили
-        доступ, подключили другой репозиторий): тогда ничего не пишем."""
+        доступ, подключили другой репозиторий): тогда ничего не пишем. Сначала _lock: журнал возьмет строку клиента,
+        а смена адреса и удаление данных идут от клиента к правкам, встречный порядок дал бы взаимную блокировку."""
         e = self.edit
+        _lock(self.db, e.site_id)
         values.update(status=status, error=error,
                       next_at=None if delay is None else func.now() + text("interval '%d seconds'" % delay))
         done = self.db.scalar(update(PageEdit).where(PageEdit.id == self.id, PageEdit.status == e.status)
@@ -789,6 +795,10 @@ class _Pass:
         _lock(self.db, e.site_id)
         if seen.file.blob == e.after_blob:
             self._known_file()
+        # прежнюю правку этого файла на странице уже не увидеть: проверяем только новую
+        self.db.execute(update(PageEdit).where(PageEdit.site_id == e.site_id, PageEdit.path == e.path,
+                                               PageEdit.id != e.id, PageEdit.status == "merged")
+                        .values(status="replaced", error=None, next_at=None))
         if e.rollback_of is not None:
             self.db.execute(update(PageEdit).where(PageEdit.id == e.rollback_of, PageEdit.client_id == e.client_id)
                             .values(status="rolled_back", error=None, next_at=None))

@@ -2814,7 +2814,7 @@ export interface SitePages {
   notes: string[];
 }
 
-export type PageEditStatus = "proposed" | "opening" | "open" | "merged" | "verified" | "diverged" | "closed" | "failed" | "stale" | "rejected" | "expired" | "rolled_back";
+export type PageEditStatus = "proposed" | "opening" | "open" | "merged" | "verified" | "diverged" | "closed" | "failed" | "stale" | "rejected" | "expired" | "rolled_back" | "replaced";
 /** Правка заголовка и описания вышедшей страницы через репозиторий сайта (Issue #1359). */
 export interface PageEditItem {
   id: string;

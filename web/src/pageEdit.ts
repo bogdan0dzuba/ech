@@ -35,6 +35,7 @@ export const PAGE_EDIT_STATUS: Record<PageEditStatus, { label: string; tone?: To
   rejected: { label: "Отклонено" },
   expired: { label: "Срок согласия вышел" },
   rolled_back: { label: "Возвращено прежнее" },
+  replaced: { label: "Заменено следующей правкой" },
 };
 
 const OWNER_MERGES = "Слейте запрос сами или закройте его: дальше мы проверим страницу.";
@@ -105,11 +106,15 @@ const REASON: Record<string, string> = {
   not_live: "Правка слита больше двух суток назад, а страница пока не показывает новый текст. Проверьте, открывается ли она и прошла ли сборка сайта.",
 };
 
+/** Правку сняли, пока ее запрос жил на GitHub: чем он закончился, мы уже не знаем. */
+const LOST = new Set(["disconnected", "repo_changed", "site_changed"]);
+
 /** Пояснение к правке: причина с сервера или null. */
 export function pageEditReason(e: PageEditItem): string | null {
   if (e.status === "diverged") return "В основной ветке другой текст, чем вы согласовали. Мы его не трогаем.";
   if (!e.error) return null;
   if (e.status === "open" && e.error === "permission_off") return "Разрешение выключали после вашего согласия, поэтому сами мы этот запрос не сольем. " + OWNER_MERGES;
+  if (e.status === "failed" && e.pr_url && LOST.has(e.error)) return `${REASON[e.error]} Проверьте запрос на GitHub: он мог остаться открытым или уже слиться.`;
   if (e.status === "failed" && e.error === "forbidden") return "У доступа нет права писать в этот репозиторий. Проверьте его в «Подключениях».";
   if (e.status === "failed" && e.error.startsWith("github_")) return "GitHub не принял правку или долго не отвечал. Сделайте новое предложение.";
   return REASON[e.error] ?? "Не получилось. Если повторится, напишите нам.";

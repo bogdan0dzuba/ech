@@ -1224,7 +1224,7 @@ class SiteEditEvent(Base):
 
 
 PAGE_EDIT_STATUSES = ("proposed", "opening", "open", "merged", "verified", "diverged", "closed", "failed", "stale",
-                      "rejected", "expired", "rolled_back")
+                      "rejected", "expired", "rolled_back", "replaced")
 
 
 class PageEditSetting(Base):

@@ -72,7 +72,8 @@ def upgrade() -> None:
         sa.ForeignKeyConstraint(['site_id', 'client_id'], ['site.id', 'site.client_id'], ondelete='CASCADE',
                                 name='fk_page_edit_site'),
         sa.CheckConstraint("status IN ('proposed', 'opening', 'open', 'merged', 'verified', 'diverged', 'closed', "
-                           "'failed', 'stale', 'rejected', 'expired', 'rolled_back')", name='ck_page_edit_status'),
+                           "'failed', 'stale', 'rejected', 'expired', 'rolled_back', 'replaced')",
+                           name='ck_page_edit_status'),
         sa.CheckConstraint("kind IN ('edit', 'rollback')", name='ck_page_edit_kind'),
         sa.CheckConstraint("(kind = 'rollback') = (rollback_of IS NOT NULL)", name='ck_page_edit_rollback'),
     )

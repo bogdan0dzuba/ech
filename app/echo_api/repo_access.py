@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from echo_api import auth_service as svc
 from echo_api import client_rows, crypto, gh_guard
 from echo_api import github_app as app_gh
-from echo_api.models import AuditLog, RepoAccess, Site, now
+from echo_api.models import AuditLog, Client, RepoAccess, Site, now
 from echo_api.publishing import github_repo as gh
 from echo_api.publishing.repo_format import FormatError, RepoFormat
 
@@ -611,7 +611,8 @@ def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
 
 
 def _hold_site(db: Session, client_id) -> None:
-    """Порядок строк один на все пути: сначала сайт, потом доступ (так берут connect и правка страниц)."""
+    """Порядок строк один на все пути: клиент, сайт, доступ (так берут put_site, connect и правка страниц)."""
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
     db.execute(select(Site.id).where(Site.client_id == client_id).with_for_update(key_share=True))
 
 

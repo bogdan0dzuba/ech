@@ -88,6 +88,9 @@ describe("Правка страниц", () => {
     expect(pageEditReason(demoEdit({ status: "open", error: "forbidden" }))).toContain("Слейте запрос сами");
     expect(pageEditReason(demoEdit({ status: "open", error: "permission_off" }))).toContain("сами мы этот запрос не сольем");
     expect(pageEditReason(demoEdit({ status: "failed", error: "token_invalid" }))).toContain("«Подключениях»");
+    expect(pageEditReason(demoEdit({ status: "failed", error: "disconnected", pr_url: "https://github.com/a/b/pull/1" }))).toContain("Проверьте запрос на GitHub");
+    expect(pageEditReason(demoEdit({ status: "failed", error: "disconnected", pr_url: null }))).not.toContain("GitHub");
+    expect(pageEditReason(demoEdit({ status: "open", error: "pr_old" }))).toContain("нажмите «Проверить»");
   });
 
   it("запрос сливает владелец: причина и ссылка видны", async () => {

@@ -700,6 +700,54 @@ def test_revoke_takes_the_site_first(st):
     assert repo_access.state(st.db, st.cid) == "none"
 
 
+def test_revoke_and_site_change_do_not_deadlock(st):
+    """Смена адреса берет клиента, потом сайт. Отключение в том же порядке: пока ждет клиента, сайт не держит."""
+    with st.deps.factory()() as held:
+        held.execute(select(Client.id).where(Client.id == st.cid).with_for_update())
+
+        def revoke():
+            with st.deps.factory()() as db:
+                repo_access.revoke(db, st.cid, st.uid)
+        t = threading.Thread(target=revoke)
+        t.start()
+        time.sleep(0.4)
+        held.execute(text("SET LOCAL lock_timeout = '2s'"))
+        held.execute(select(Site.id).where(Site.client_id == st.cid).with_for_update())
+        held.rollback()
+        t.join()
+    assert repo_access.state(st.db, st.cid) == "none"
+
+
+def test_permission_is_not_given_to_a_repository_connected_meanwhile(st, monkeypatch):
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=False, version=None)
+    real, second = pe._lock, second_repo()
+
+    def swap(db, site_id):
+        monkeypatch.setattr(pe, "_lock", real)
+        with st.deps.factory()() as other:
+            connect_second(st, second, other)
+            repo_access.set_format(other, st.cid, FORMAT, None)
+            other.commit()
+        real(db, site_id)
+    monkeypatch.setattr(pe, "_lock", swap)
+    refused("wrong_state", pe.set_permission, st.db, client_id=st.cid, user_id=st.uid, on=True,
+            version=pe.PERMISSION_VERSION)
+    st.db.rollback()
+    assert not pe.enabled(st.db, st.site)
+
+
+def test_next_edit_of_the_page_closes_the_previous_one(st):
+    one = propose(st)
+    st.deps.built = False
+    approve(st, one)
+    assert fresh(st, one).status == "merged"
+    st.deps.built = True
+    two = propose(st, title="Еще лучше", description=None)
+    approve(st, two)
+    assert fresh(st, two).status == "verified"
+    assert (fresh(st, one).status, one.error, one.next_at) == ("replaced", None, None)
+
+
 def test_lease_keeps_the_second_pass_out(st):
     edit = propose(st)
     st.runner = Hold()
@@ -715,7 +763,59 @@ def test_file_replaced_between_reading_and_writing(st):
     st.gh.on_request = lambda method, path: st.gh.branches["main"]["files"].update({PATH: FILE + b"x"}) \
         if method == "POST" and path.endswith("/git/refs") else None
     approve(st, edit)
-    assert fresh(st, edit).status in ("failed", "stale") and st.gh.merges == [] and main_file(st) == FILE + b"x"
+    assert fresh(st, edit).status in ("failed", "stale") and st.gh.prs == {} and main_file(st) == FILE + b"x"
+
+
+def test_file_replaced_right_before_the_merge(st):
+    """Все проверки PR прошли, файл в main сменился последним: второе чтение прямо перед слиянием это видит."""
+    edit = propose(st)
+    reached = []
+
+    def hook(method, path):
+        if method == "GET" and path.endswith("/rules/branches/main"):
+            reached.append(path)
+            st.gh.branches["main"]["files"][PATH] = FILE + b"x"
+    st.gh.on_request = hook
+    approve(st, edit)
+    assert reached and (fresh(st, edit).status, edit.error) == ("stale", "changed")
+    assert st.gh.merges == [] and main_file(st) == FILE + b"x"
+
+
+@pytest.mark.parametrize("order", ["site", "erase"])
+def test_pass_and_the_client_row_do_not_deadlock(st, monkeypatch, order):
+    """Смена адреса и удаление данных держат строку клиента и идут к правкам; проход пишет правку и журнал."""
+    edit = propose(st)
+    st.gh.mergeable_state = "blocked"
+    errors, in_pass, real = [], threading.Event(), pe._audit
+
+    def slow(db, client_id, user_id, event, *a, **kw):
+        if event == "open":
+            in_pass.set()
+            time.sleep(0.6)
+        return real(db, client_id, user_id, event, *a, **kw)
+    monkeypatch.setattr(pe, "_audit", slow)
+
+    def other():
+        in_pass.wait(10)
+        try:
+            with st.deps.factory()() as db:
+                db.execute(select(Client.id).where(Client.id == st.cid).with_for_update())
+                if order == "site":
+                    db.execute(select(Site.id).where(Site.client_id == st.cid).with_for_update())
+                    pe.on_access_lost(db, st.cid, st.uid, "site_changed")
+                else:
+                    db.execute(text("DELETE FROM page_edit"))
+                db.commit()
+        except Exception as e:  # noqa: BLE001
+            errors.append(repr(e))
+    t = threading.Thread(target=other)
+    t.start()
+    approve(st, edit)
+    t.join()
+    st.db.expire_all()
+    left = st.db.scalar(select(PageEdit.error).where(PageEdit.kind == "edit"))
+    assert in_pass.is_set() and errors == [] and st.gh.merges == []
+    assert left == ("site_changed" if order == "site" else None)
 
 
 # ---------- PR, который уже есть, а мы о нем не знаем ----------
@@ -1082,6 +1182,15 @@ def test_queue_item_goes_to_work_and_then_done(st, monkeypatch):
     st.db.expire_all()
     task = st.db.scalar(select(PageTask))
     assert got == [URL, URL[:-1]] and (task.url, task.kind, task.status) == (URL[:-1], "title", "done")
+
+
+def test_queue_item_of_another_client_stays(st):
+    other = make_client(st.db, slug="page-edit-queue")
+    edit = propose(st)
+    st.db.add(PageTask(client_id=other, url=URL, kind="title", status="in_work", decided_by=st.uid))
+    st.db.commit()
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified" and st.db.scalar(select(PageTask.status)) == "in_work"
 
 
 def test_rollback_does_not_close_the_queue_item(st):

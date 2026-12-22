@@ -82,7 +82,7 @@ describe("Обзор: источники здоровья сайта", () => {
   };
 
   it("скрывает Google без подключения", async () => {
-    await show(base, { getSiteHealth: vi.fn().mockResolvedValue(health) });
+    await show({ ...base, platform_role: "admin" }, { getSiteHealth: vi.fn().mockResolvedValue(health) });
     const section = await screen.findByRole("region", { name: "Здоровье сайта" });
     expect(await within(section).findByText("Поиск Яндекса")).toBeTruthy();
     expect(within(section).queryByText("Поиск Google")).toBeNull();
@@ -94,7 +94,7 @@ describe("Обзор: источники здоровья сайта", () => {
     { offered: "ga4" as const, scope: GA4_SCOPE, shown: "Визиты Google", hidden: "Поиск Google" },
   ])("показывает только доступный источник Google: $offered", async ({ offered, scope, shown, hidden }) => {
     const partial: Me = {
-      ...withGoogle, google_offered: [offered],
+      ...withGoogle, platform_role: "admin", google_offered: [offered],
       connections: [...base.connections, { provider: "google", status: "connected", scopes: [scope], updated_at: null }],
     };
     await show(partial, { getSiteHealth: vi.fn().mockResolvedValue(health) });
@@ -104,7 +104,7 @@ describe("Обзор: источники здоровья сайта", () => {
   });
 
   it("показывает подключенные источники Google", async () => {
-    await show(withGoogle, { getSiteHealth: vi.fn().mockResolvedValue(health) });
+    await show({ ...withGoogle, platform_role: "admin" }, { getSiteHealth: vi.fn().mockResolvedValue(health) });
     const section = await screen.findByRole("region", { name: "Здоровье сайта" });
     expect(await within(section).findByText("Поиск Google")).toBeTruthy();
     expect(within(section).getByText("Визиты Google")).toBeTruthy();

@@ -25,6 +25,9 @@ function Ready() {
   return state.status === "ready" ? <Home /> : null;
 }
 
+/** «Здоровье сайта» и пункт «Проверить» видит только команда. */
+const team = vi.fn().mockResolvedValue({ ...me, platform_role: "admin" });
+
 async function show(over: Record<string, unknown> = {}) {
   const api = {
     ...homeStubs(),
@@ -97,8 +100,16 @@ describe("Обзор: первый экран без раскрытия", () => 
     await waitFor(() => expect(outside(screen.getByRole("region", { name: "Сейчас на сайте" }))).toBe(true));
   });
 
+  it("клиенту «Здоровья сайта» нет, и оно не запрашивается", async () => {
+    const getSiteHealth = vi.fn();
+    await show({ getSiteHealth });
+    await screen.findByRole("region", { name: "Статьи" });
+    expect(screen.queryByRole("region", { name: "Здоровье сайта" })).toBeNull();
+    expect(getSiteHealth).not.toHaveBeenCalled();
+  });
+
   it("в здоровье сайта сразу видны только сбои", async () => {
-    await show({ getSiteHealth: vi.fn().mockResolvedValue({ generated_at: "2026-12-20T12:00:00Z", site: "https://ventprom.example", sources: [
+    await show({ me: team, getSiteHealth: vi.fn().mockResolvedValue({ generated_at: "2026-12-20T12:00:00Z", site: "https://ventprom.example", sources: [
       { key: "goals", title: "Цели и визиты", status: "error", observed_at: null },
       { key: "speed", title: "Скорость", status: "no_data", observed_at: null },
       { key: "search", title: "Поиск Яндекса", status: "ok", observed_at: null },
@@ -124,7 +135,7 @@ describe("Обзор: замечания приемки «сломай»", () =>
   });
 
   it("фатальные проблемы диагностики видны сразу, даже когда данные свежие", async () => {
-    await show(health([source("diagnostics", "Диагностика сайта", "ok", [{ key: "problems_fatal", label: "Фатальные проблемы", value: 3 }]), source("search", "Поиск Яндекса", "ok")]));
+    await show({ me: team, ...health([source("diagnostics", "Диагностика сайта", "ok", [{ key: "problems_fatal", label: "Фатальные проблемы", value: 3 }]), source("search", "Поиск Яндекса", "ok")]) });
     const section = await screen.findByRole("region", { name: "Здоровье сайта" });
     const details = await within(section).findByTestId("health-ok");
     expect(details.textContent).toContain("Данные свежие: 1");

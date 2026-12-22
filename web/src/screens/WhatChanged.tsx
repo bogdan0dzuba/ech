@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
+import { useTeam } from "../auth/session";
 import type { AnalyticsPeriod, DateRange, InsightChange, Insights } from "../api/types";
 import { errorText } from "../errors";
 import { Hint } from "../ui/Hint";
@@ -60,7 +61,11 @@ function Rest({ items: rest }: { items: InsightChange[] }) {
   );
 }
 
-export function WhatChangedBody({ data }: { data: Insights }) {
+/** Клиенту остается только «Нужно от вас»: пункты «Проверить» это наша работа. */
+export const forClient = (data: Insights): Insights => ({ ...data, actions: data.actions.filter((a) => a.kind === "client") });
+
+export function WhatChangedBody({ data: all, team = true }: { data: Insights; team?: boolean }) {
+  const data = team ? all : forClient(all);
   const lines = data.changes.filter(notable).slice(0, MAX_LINES);
   const rest = data.changes.filter((c) => !lines.includes(c));
   // менять нечего и делать нечего: одна строка вместо двух колонок
@@ -98,17 +103,17 @@ export function WhatChangedBody({ data }: { data: Insights }) {
         {data.context?.text && <p className="small muted" data-role="context">{data.context.text}</p>}
       </div>
       <div className="stack" style={{ gap: 8 }}>
-        <h3 className="wc-h">Что делать</h3>
+        <h3 className="wc-h">{team ? "Что делать" : "Нужно от вас"}</h3>
         {data.actions.length > 0 ? (
           <ol className="wc-list wc-actions">
             {data.actions.slice(0, MAX_ACTIONS).map((a) => (
               <li key={`${a.code}-${a.system}`} data-kind={a.kind}>
-                <span className="wc-kind">{a.kind === "client" ? "Нужно от вас" : "Проверить"}</span>
+                {team && <span className="wc-kind">{a.kind === "client" ? "Нужно от вас" : "Проверить"}</span>}
                 <span>{a.text}{a.link && a.link_text && <> <Link to={a.link}>{a.link_text}</Link></>}</span>
               </li>
             ))}
           </ol>
-        ) : (
+        ) : !team ? <p className="small">От вас ничего не нужно.</p> : (
           <p className="small">
             {data.nothing_to_do
               ? "Ничего делать не нужно: по собранным числам поводов нет."
@@ -134,17 +139,18 @@ export function WhatChangedBody({ data }: { data: Insights }) {
 /** Блок «Что изменилось и что делать» (docs/WHAT-CHANGED.md, решение 871): те же числа и тот же период, что плитки «Обзора». */
 export function WhatChanged({ period, range, system }: { period: AnalyticsPeriod; range?: DateRange | null; system: System }) {
   const api = useApi();
+  const team = useTeam();
   // свои даты (решение 879): диапазон уходит в запрос, ключ дат в зависимостях, чтобы смена дат перезапрашивала
   const r = period === "custom" && range ? range : undefined;
   const rk = r ? `${r.from}/${r.to}` : "";
   const q = useAsync(() => api.getInsights(period, r), [api, period, rk]);
   return (
-    <section className="card stack wc" aria-label="Что изменилось и что делать">
+    <section className="card stack wc" aria-label={team ? "Что изменилось и что делать" : "Что изменилось"}>
       {q.status === "loading" && <LoadingBlock rows={3} label="Загружаем выводы" />}
       {q.status === "error" && <ErrorState title="Не удалось загрузить выводы" hint={errorText(q.error)} onRetry={q.retry} />}
       {q.status === "ready" && (
         <>
-          <WhatChangedBody data={forSystem(q.data, system)} />
+          <WhatChangedBody data={forSystem(q.data, system)} team={team} />
           <p className="small muted wc-foot">Сравнение {q.data.caption}. <Hint label="О выводах">Только наблюдения по числам: причины не угадываем, позиции и трафик не обещаем.</Hint></p>
         </>
       )}

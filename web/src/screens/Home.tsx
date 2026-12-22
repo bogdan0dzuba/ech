@@ -13,7 +13,7 @@ import { google as googleConn, googleActive, googleAvailable, googleConnectError
 import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { needsDecision } from "../ui/status";
-import { isOwner } from "../roles";
+import { isOwner, isTeam } from "../roles";
 import { launchMode, launchProgress, PERIOD_LABEL, planSummary, siteHost, spanText } from "../home";
 import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
@@ -437,7 +437,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={setNoNumbers} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
         {v10 && insights.status === "ready" && (() => {
           const changes = insights.data.changes.filter((c) => c.trend === "up" || c.trend === "down").slice(0, 2);
-          const checks = insights.data.actions.filter((a) => a.kind === "check").slice(0, 1);
+          const checks = insights.data.actions.filter((a) => a.kind === "check" && isTeam(me)).slice(0, 1);
           if (!changes.length && !checks.length) return null;
           return <Section title="Что изменилось">
             <ul className="hm-list">
@@ -462,7 +462,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
               ) : <p className="small muted">Опубликованных статей пока нет.</p>}
           </Section>
           <AiBlock support={support} />
-          <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />
+          {isTeam(me) && <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />}
         </div>}
         {v10 && noNumbers && freshNow}
         <More wrap={v10}>

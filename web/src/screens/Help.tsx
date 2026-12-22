@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import { Link, useSearchParams } from "react-router-dom";
 import { useMe } from "../auth/session";
+import { isTeam } from "../roles";
 import { CONTACT_URL } from "../config";
 import { badgeOf, firstOpenService, publishKind, serviceViews, useSkipped } from "../connections";
 import { attentionFor, buildHelpMessage, nextConnectUrl, resolveTopic, TOPICS, type HelpLink } from "../help";
@@ -58,7 +59,8 @@ export default function Help() {
 
   const back = from ? `${from.pathname}${from.search}` : "/";
   const nextUrl = nextConnectUrl(firstOpenService(views));
-  const others = TOPICS.filter((t) => t.id !== topic.id);
+  // «План оптимизации» и правки сайта ведет команда: клиент увидит эту подсказку, только открыв помощь с самого экрана правок
+  const others = TOPICS.filter((t) => t.id !== topic.id && (t.id !== "sitework" || isTeam(me)));
 
   return (
     <>

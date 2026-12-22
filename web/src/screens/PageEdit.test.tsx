@@ -15,9 +15,9 @@ const proposed = demoEdit({ id: "p1", status: "proposed", pr_url: null, can_appr
 const URL = "https://example.ru/blog/fasady/";
 const URL_SOURCE = "https://example.ru/blog/kak-vybrat-kuhnyu/";
 
-function makeApi(first: PageEditState, role: string, over: Record<string, unknown>) {
+function makeApi(first: PageEditState, role: string, over: Record<string, unknown>, platform = "client") {
   return {
-    me: vi.fn(async () => ({ user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true }, client: { id: "p", name: "Сайт", slug: "site" }, membership_role: role, platform_role: "client", admin_sections: [], connections: [], site: null }) as unknown as Me),
+    me: vi.fn(async () => ({ user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true }, client: { id: "p", name: "Сайт", slug: "site" }, membership_role: role, platform_role: platform, admin_sections: [], connections: [], site: null }) as unknown as Me),
     getPageEdit: vi.fn(async () => first),
     setPageEditPermission: vi.fn(async (enabled: boolean) => demoPageEdit({ enabled })),
     readPageForEdit: vi.fn(async (url: string) => demoReadPage(url)),
@@ -137,8 +137,8 @@ describe("Правка страниц", () => {
   it("кнопка в очереди «Переписать заголовок» открывает страницу в форме", async () => {
     const watch = demoPageWatch(true, { enabled: true, hold_new: false, decided: [] });
     const read = vi.fn(async (url: string) => ({ ...demoReadPage(URL), url }));
-    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), readPageForEdit: read, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) });
-    render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><Pages period="28" support={false} /></SessionProvider></ApiProvider></MemoryRouter>);
+    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), readPageForEdit: read, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) }, "admin");
+    render(<MemoryRouter initialEntries={["/analytics?tab=pages#team-tools"]}><ApiProvider api={api as unknown as Api}><SessionProvider><Pages period="28" support={false} /></SessionProvider></ApiProvider></MemoryRouter>);
     const button = await screen.findByRole("button", { name: "Предложить текст", hidden: true });
     fireEvent.click(button);
     await waitFor(() => expect(read).toHaveBeenCalledWith(watch.groups.find((g) => g.kind === "title")?.rows[0].url));
@@ -149,8 +149,8 @@ describe("Правка страниц", () => {
     const row = { ...demoPageWatch(true, { enabled: true, hold_new: false, decided: [] }).groups.flatMap((g) => g.rows)[0], url: URL };
     const watch = { ...demoPageWatch(true, { enabled: true, hold_new: false, decided: [] }), groups: [{ kind: "links" as const, count: 1, rows: [row] }] };
     const find = vi.fn(async (u: string, s: string | null) => demoLinks(u, s));
-    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), findPageLinks: find, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) });
-    render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><Pages period="28" support={false} /></SessionProvider></ApiProvider></MemoryRouter>);
+    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), findPageLinks: find, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) }, "admin");
+    render(<MemoryRouter initialEntries={["/analytics?tab=pages#team-tools"]}><ApiProvider api={api as unknown as Api}><SessionProvider><Pages period="28" support={false} /></SessionProvider></ApiProvider></MemoryRouter>);
     await screen.findByRole("form", { name: "Новая ссылка" });
     // кнопка в очереди появляется на шаг позже формы: когда панель правки сообщит, что правка включена
     fireEvent.click(await within(document.querySelector("[data-kind=links]") as HTMLElement).findByRole("button", { name: "Подобрать место", hidden: true }));

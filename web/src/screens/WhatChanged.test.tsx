@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -73,6 +73,17 @@ describe("Что изменилось и что делать", () => {
     expect([...items].map((li) => li.getAttribute("data-kind"))).toEqual(["client", "check"]);
     expect(screen.getByText("Нужно от вас")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Выбрать цели-заявки" }).getAttribute("href")).toBe("/settings#lead-goals");
+  });
+
+  it("клиенту только «Нужно от вас»: наши проверки и ссылки на служебные вкладки не показываем", () => {
+    render(<MemoryRouter><WhatChangedBody data={body()} team={false} /></MemoryRouter>);
+    expect(screen.getByRole("heading", { name: "Нужно от вас" })).toBeTruthy();
+    expect(document.querySelectorAll(".wc-actions li").length).toBe(body().actions.filter((a) => a.kind === "client").length);
+    expect(document.querySelector('[data-kind="check"]')).toBeNull();
+    expect(document.body.innerHTML).not.toContain("tab=indexing");
+    cleanup();
+    render(<MemoryRouter><WhatChangedBody data={{ ...body(), actions: body().actions.filter((a) => a.kind === "check") }} team={false} /></MemoryRouter>);
+    expect(screen.getByText("От вас ничего не нужно.")).toBeTruthy();
   });
 
   it("свои даты: пометка «на сегодня» только у шагов не про падение (Х3, Д2)", () => {

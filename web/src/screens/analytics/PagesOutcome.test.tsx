@@ -1,0 +1,141 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../../api/context";
+import { createMockApi } from "../../api/mock";
+import { demoPageEdit } from "../../api/mockPageEdit";
+import { demoPageWatch } from "../../api/mockPageWatch";
+import type { Api, Me, PageEditItem, PageTaskDone, PageWatch } from "../../api/types";
+import { SessionProvider, useSession } from "../../auth/session";
+import Analytics from "../Analytics";
+import { pageWorks } from "./PagesOutcome";
+
+const SITE = "https://example.ru";
+const task = (path: string, over: Partial<PageTaskDone> = {}): PageTaskDone => ({ url: SITE + path, kind: "title", status: "done", target_url: null, base_visits: 4, base_to: "2026-12-01", visits: 9, ...over });
+const edit = (over: Partial<PageEditItem>): PageEditItem => ({ ...demoPageEdit().edits[0], ...over });
+
+function memoryStorage(): Storage {
+  const m = new Map<string, string>();
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => void m.set(k, v), removeItem: (k) => void m.delete(k), clear: () => m.clear(), key: () => null, length: 0 } as Storage;
+}
+function Ready() {
+  return useSession().state.status === "ready" ? <Analytics /> : null;
+}
+function show(watch: PageWatch, who: Partial<Me> = {}, over: Partial<Api> = {}, path = "/analytics?tab=pages") {
+  const base = createMockApi(memoryStorage(), "?mock=connected&mock_login=1");
+  const api: Api = {
+    ...base, me: async () => ({ ...(await base.me())!, ...who }), getPageWatch: vi.fn(async () => watch),
+    getPageEdit: vi.fn(async () => demoPageEdit({ edits: [] })), savePageWatch: vi.fn(async (i) => demoPageWatch(true, { ...i, decided: [] })), ...over,
+  };
+  render(<MemoryRouter initialEntries={[path]}><ApiProvider api={api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);
+  return api;
+}
+const on = (hold_new = false) => demoPageWatch(true, { enabled: true, hold_new, decided: [] });
+const outcome = () => screen.findByRole("region", { name: "Сайт в поиске" });
+const SERVICE = /Переписать заголовок|Переделать текст|Поставить ссылки|Слить с похожей|Исправить адрес|Правка страниц|Выключить проверку|Не выпускать статьи|Что делать дальше|Инструменты команды/;
+
+describe("Страницы и статьи: клиент и команда", () => {
+  it.each(["owner", "member"] as const)("клиент (%s) видит итог без служебных списков, кнопок и правки страниц", async (membership_role) => {
+    const w = on();
+    show({ ...w, decided: [task("/ceny/"), task("/uhod/", { status: "in_work" })] }, { membership_role });
+    const box = await outcome();
+    expect(within(box).getByText("45%")).toBeTruthy();
+    expect(box.textContent).toContain("Улучшили страниц: 1. Визиты из поиска за 28 дней: было 4, сейчас 9.");
+    expect(box.textContent).toContain("Сейчас улучшаем страниц: 1.");
+    await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
+    expect(document.body.textContent).not.toMatch(SERVICE);
+    expect(document.querySelector('[data-role="search-updates"]')).toBeNull();
+  });
+
+  it("проверка не включена: клиенту не предлагаем ее включать", async () => {
+    show(demoPageWatch(true, undefined));
+    await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());
+    expect(screen.queryByRole("region", { name: "Сайт в поиске" })).toBeNull();
+    expect(document.body.textContent).not.toMatch(/Включить проверку/);
+  });
+
+  it.each(["admin", "super_admin"] as const)("команда (%s): тот же итог, а списки в свернутых инструментах", async (platform_role) => {
+    show(on(), { platform_role });
+    await outcome();
+    expect(document.querySelector("[data-kind]")).toBeNull();
+    const tools = document.querySelector("#team-tools") as HTMLDetailsElement;
+    expect(tools.open).toBe(false);
+    expect(tools.textContent).toContain("Клиент этого не видит");
+    tools.open = true;
+    fireEvent(tools, new Event("toggle"));
+    expect(await within(tools).findByText("Переписать заголовок")).toBeTruthy();
+    expect(within(tools).getByRole("heading", { name: "Правка страниц" })).toBeTruthy();
+  });
+
+  it("ссылка с якорем открывает инструменты сразу, но не клиенту", async () => {
+    show(on(), { platform_role: "admin" }, {}, "/analytics?tab=pages#team-tools");
+    expect(await screen.findByText("Переписать заголовок")).toBeTruthy();
+    document.body.innerHTML = "";
+    show(on(), {}, {}, "/analytics?tab=pages#team-tools");
+    await outcome();
+    expect(document.body.textContent).not.toMatch(SERVICE);
+  });
+
+  it("запрет новых статей: клиент видит паузу словами, а владелец может ее снять", async () => {
+    const api = show(on(true));
+    const box = await outcome();
+    expect(box.textContent).toContain("Новые статьи на паузе, пока Google не возьмет в поиск не меньше 60%");
+    fireEvent.click(within(box).getByRole("button", { name: "Возобновить выпуск" }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: false }));
+    await waitFor(() => expect(screen.queryByText(/на паузе/)).toBeNull());
+  });
+
+  it("запрет при выключенной проверке тоже снимается; участнику кнопки нет", async () => {
+    const w = demoPageWatch(true, { enabled: false, hold_new: true, decided: [] });
+    show(w, { membership_role: "member" });
+    expect(within(await outcome()).queryByRole("button", { name: "Возобновить выпуск" })).toBeNull();
+    document.body.innerHTML = "";
+    const api = show(w);
+    fireEvent.click(await screen.findByRole("button", { name: "Возобновить выпуск" }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: false, hold_new: false }));
+  });
+
+  it("вкладка «Индексация» только у команды, прямой адрес клиенту открывает «Обзор»", async () => {
+    show(on(), {}, {}, "/analytics?tab=indexing");
+    expect(await screen.findByRole("tab", { name: "Обзор", selected: true })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Индексация" })).toBeNull();
+    document.body.innerHTML = "";
+    show(on(), { platform_role: "admin" }, {}, "/analytics?tab=indexing");
+    expect(await screen.findByRole("tab", { name: "Индексация", selected: true })).toBeTruthy();
+  });
+
+  it("режим поддержки: числа Google не запрашиваем, правки страниц видны команде", async () => {
+    const api = show(on(), { platform_role: "admin", support: { expires_at: "2027-01-01T00:00:00Z" } });
+    await waitFor(() => expect(document.querySelector("#team-tools")).toBeTruthy());
+    expect(api.getPageWatch).not.toHaveBeenCalled();
+  });
+});
+
+describe("Что сделано со страницами", () => {
+  it("одна страница с двумя работами считается один раз, «было» до первой из них", () => {
+    const works = pageWorks([task("/a/", { kind: "links", base_visits: 7, base_to: "2026-12-10" }), task("/a", { base_visits: 2, base_to: "2026-12-01" })], []);
+    expect(works).toEqual([{ url: `${SITE}/a/`, done: ["поставили ссылки с других страниц сайта", "обновили заголовок и описание"], before: 2, now: 9 }]);
+  });
+
+  it("правка вне очереди засчитана, только если проверена на сайте; ссылка относится к странице, куда ведет", () => {
+    const link = { mode: "wrap" as const, text: "", before: "", after: "", url: `${SITE}/uslugi/`, title: "Услуги" };
+    const works = pageWorks([], [
+      edit({ url: `${SITE}/a/`, status: "verified", link: null }), edit({ url: `${SITE}/b/`, status: "merged", link: null }),
+      edit({ url: `${SITE}/c/`, status: "verified", link }), edit({ url: `${SITE}/d/`, status: "verified", kind: "rollback", link: null }),
+    ]);
+    expect(works.map((x) => [x.url, x.before])).toEqual([[`${SITE}/a/`, null], [`${SITE}/uslugi/`, null]]);
+  });
+
+  it("возвращенную правку не засчитываем, а сделанную заново засчитываем", () => {
+    const back = edit({ url: `${SITE}/a/`, status: "rolled_back", link: null });
+    expect(pageWorks([task("/a/")], [back])).toEqual([]);
+    expect(pageWorks([task("/a/")], [back, edit({ url: `${SITE}/a/`, status: "verified", link: null })])).toHaveLength(1);
+  });
+
+  it("слияние показывает страницу, с которой слили; ненужное и незаконченное не считается, нет данных не ноль", () => {
+    const works = pageWorks([
+      task("/old/", { kind: "merge", target_url: `${SITE}/main/` }), task("/x/", { status: "dismissed" }), task("/y/", { status: "in_work" }), task("/z/", { base_visits: null }),
+    ], []);
+    expect(works.map((x) => [x.url, x.before, x.now])).toEqual([[`${SITE}/main/`, 4, 9], [`${SITE}/z/`, null, null]]);
+  });
+});

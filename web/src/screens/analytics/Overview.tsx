@@ -60,7 +60,7 @@ export function Overview({ period, range, system, scope, google, support, openTa
       )}
       {scope !== "site" && sources}
       {scope !== "site" ? (
-        <p className="small muted" data-role="wc-note">«Что изменилось и что делать» считается по всему сайту: блок виден при «Весь сайт».</p>
+        <p className="small muted" data-role="wc-note">«Что изменилось» считается по всему сайту: блок виден при «Весь сайт».</p>
       ) : (
         <WhatChanged period={period} range={range} system={support ? "yandex" : system} />
       )}

@@ -1,6 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { ConnectionDays } from "./ConnectionDays";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
 import { beginConnect } from "../auth/login";
@@ -8,7 +8,8 @@ import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
 import { badgeOf, connectionsSummary, publishKind, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
 import { errorText } from "../errors";
-import { isOwner } from "../roles";
+import { google } from "../google";
+import { isOwner, isTeam } from "../roles";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Banner, PageHead, type Tone, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
@@ -118,6 +119,7 @@ const YANDEX_ABOUT = "Один доступ на Метрику и Вебмас�
 export function Connections() {
   const api = useApi();
   const me = useMe();
+  const { hash } = useLocation();
   const { refresh } = useSession();
   const skipped = useSkipped(me.client.id);
   const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
@@ -195,8 +197,10 @@ export function Connections() {
     }
   }
 
-  const access = <AccessInvite key="access" />;
-  const days = me.site && <ConnectionDays key="days" folded={staff} />;
+  // Ссылку клиенту отправляет сотрудник. Владельцу-клиенту карточка нужна, только если к ней ведет плашка: доступ по ссылке перестал работать.
+  const invited = Boolean(ya?.delegated || google(me)?.delegated) || hash === "#access-invite";
+  const access = (isTeam(me) || invited) && <AccessInvite key="access" />;
+  const days = isTeam(me) && me.site && <ConnectionDays key="days" folded={staff} />;
   const channels = [
     // ключ: при смене проекта код и найденный канал сбрасываются
     <div key="social" className="cx-social">

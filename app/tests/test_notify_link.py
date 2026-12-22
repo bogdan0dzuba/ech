@@ -28,6 +28,7 @@ from echo_api import telegram_publisher as tp
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AuditLog, NotifyChat, NotifyLinkCode, NotifyMessage, NotifyTgUpdate, now
+from echo_api.notify import bot as bot_mod
 from echo_api.notify import link, profile, webhook
 from echo_api.notify.link import CODE_RE, code_hash
 from echo_api.notify.webhook import TEXT_BAD_CODE, TEXT_LINKED, TEXT_STOPPED
@@ -175,6 +176,15 @@ def test_profile_is_sent_once_and_retried_after_failure(db, bot, tg):
     assert [(p["scope"]["type"], p["commands"][0]["command"]) for m, p in tg.calls[-2:]] == [
         ("all_private_chats", "help"), ("all_group_chats", "status")]
     assert profile.sync(session_factory(), tg.transport) == "same" and len(tg.calls) == 7
+
+
+def test_replaced_bot_gets_its_profile(db, bot, tg):
+    assert profile.sync(session_factory(), tg.transport) == "ok"
+    row = bot_mod.get_row(db)
+    row.model = "@replaced_bot"
+    db.commit()
+    tg.calls.clear()
+    assert profile.sync(session_factory(), tg.transport) == "ok" and len(tg.calls) == 4
 
 
 def test_group_start_with_bot_name_and_foreign_bot_ignored(web, db, bot):

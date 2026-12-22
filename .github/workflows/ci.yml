@@ -407,12 +407,12 @@ jobs:
           else
             python -I scripts/check_public_content.py
           fi
-      # PR только из документов не запускает backend-check, а это задание обязательное и идет всегда
-      - name: Карта кода свежая (scripts/code_map.py)
-        run: python3 -I scripts/code_map.py --check
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+      # PR только из документов не запускает backend-check, а это задание обязательное и идет всегда
+      - name: Карта кода свежая (scripts/code_map.py)
+        run: python3 -I scripts/code_map.py --check
       - name: Захват задания автора, бюджет и журнал резервов (без сети и ключей)
         if: ${{ needs.changes.outputs.code != 'false' }}
         # отдельным шагом, чтобы соседние PR с тестами scripts/ не правили одну строку; snowballstemmer ставит шаг выше

@@ -5,7 +5,8 @@
 остановки из `service_hold`, очередь публикатора из `client_progress.queue_state`, визиты из собранного недельного
 отчета. Модуль выбирает из них одно следующее действие и группу сайта. Списки читаются пакетно, по каждому сайту
 отдельно читаются только заполненный бриф, статьи на согласовании, допуск к работе, а также очередь и план месяца
-сайта, где больше ничего не мешает.
+сайта, где больше ничего не мешает. Сотруднику для сайта без статей считается еще весь ход подготовки
+(`client_progress.build`, десятки запросов), чтобы назвать остановку.
 
 Группы (`GROUPS`): act (нужно действие того, кто ведет сайт), wait (ждем клиента или его помощника), run (дальше все
 делает Echo AI), stopped (работа по сайту остановлена). Необязательное (Google, соцсети) группу не меняет: его видно
@@ -28,6 +29,7 @@ from echo_api import brief as brief_mod
 from echo_api import (
     client_overview,
     client_progress,
+    client_slug,
     projects,
     service_hold,
     service_package,
@@ -279,20 +281,27 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
     return step("run", "ok", "none")
 
 
-def _stuck(db: Session, client, info: dict, count: dict) -> tuple[str, dict] | None:
-    """Статей еще нет, а подготовка ждет сотрудника: без этого сайт выглядел бы как «готовим первые статьи»."""
+def _stuck(db: Session, client, info: dict, count: dict, owner: bool) -> tuple[str, dict] | None:
+    """Статей еще нет, а подготовка ждет сотрудника: без этого сайт выглядел бы как «готовим первые статьи».
+    Согласованный план уже пишут, поэтому шаг стратегии (темы сверх плана, набор для следующего) его не держит."""
     try:
         with db.begin_nested():
             steps = client_progress.build(db, client, info=info, counts=count,
                                           publish={"state": info["publish"]} if info["publish"] else None)["steps"]
+            planned = any(s["key"] == "plan" and s["done"] for s in steps)
+            codes = [s["code"] for s in steps if s["state"] == "blocked" and s["who"] == "team"
+                     and not (planned and s["key"] == "strategy")]
+            # без имени папки авторы не получат бриф, и набора тем не будет никогда
+            if client_slug.needs_manual(db, client):
+                codes.append("slug_random")
     except Exception as exc:  # noqa: BLE001 - одна карточка не роняет список сайтов, в журнале только тип ошибки
         log.warning("ход подготовки сайта не прочитан (%s)", type(exc).__name__)
         return None
-    for s in steps:
-        if s["state"] == "blocked" and s["who"] == "team" and s["code"] in _STUCK:
-            reason = _STUCK[s["code"]]
-            return "act", {"code": "prepare_stuck", "who": "me" if reason == "pages" else "team", "reason": reason}
-    return None
+    reason = next((_STUCK[c] for c in codes if c in _STUCK), None)
+    if reason is None:
+        return None
+    who = "team" if reason != "pages" else "me" if owner else "client"  # проверку сайта запускает владелец проекта
+    return "act", {"code": "prepare_stuck", "who": who, "reason": reason}
 
 
 def _paused(client, user_id) -> str | None:
@@ -343,11 +352,11 @@ def build(db: Session, user: AppUser) -> list[dict]:
             # ожидание данных важнее обещания «выйдет такого-то числа», но не важнее остановленной публикации
             if queue and (step["code"] == "ok" or queue[1]["code"] in ("manual_ready", "queue_stopped")):
                 group, step = queue
-        if staff and step["code"] == "preparing":
-            group, step = _stuck(db, client, info, count) or (group, step)
         # план месяца согласует система; если владелец взял это на себя, без него следующие статьи не напишут
         if step["code"] in _PLAN_AFTER and strategy_service.awaits_approval(db, cid):
             group, step = "act", {"code": "approve_plan", "who": "me"}
+        if staff and step["code"] == "preparing":
+            group, step = _stuck(db, client, info, count, cid in owned) or (group, step)
         renew = not own_limit and _renew(plan)
         if staff and renew and group in ("wait", "run"):
             group, step = "act", {"code": "renew_package", "who": "team"}

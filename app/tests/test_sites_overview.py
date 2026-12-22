@@ -384,8 +384,8 @@ def test_silent_stop_before_first_article(web, db, monkeypatch, code, by, reason
     """Подготовка ждет человека: сотрудник видит причину, клиент прежние слова. Ожидание системы не остановка."""
     user, _ = me(web, db)
     cid = working(db, monkeypatch, user)
-    steps = [{"key": "plan", "state": "wait", "who": "team", "code": "review_error"},
-             {"key": "x", "state": "blocked", "who": by, "code": code}]
+    steps = [{"key": "plan", "done": False, "state": "wait", "who": "team", "code": "review_error"},
+             {"key": "strategy", "done": False, "state": "blocked", "who": by, "code": code}]
     monkeypatch.setattr(so.client_progress, "build", lambda *a, **kw: {"steps": steps})
     row = by_id(web)[str(cid)]
     if reason is None:

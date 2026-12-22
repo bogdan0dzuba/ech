@@ -37,8 +37,8 @@ const PREPARE_STUCK: Record<string, string> = {
   topics: "Темы статей ждут решения команды",
   no_topics: "Темы для статей закончились, нужен новый набор",
   pages: "Сайт прочитан не полностью, план статей ждет",
-  limit: "План статей не собрать: проверьте тариф и число статей в месяц",
-  folder: "Нужно назвать папку статей клиента",
+  limit: "План статей не собрать: нет объема по тарифу",
+  folder: "Папке статей клиента нужно имя, его задает суперадмин",
   error: "План статей не собрался, нужна помощь разработчика",
 };
 /** Остановки на сервере: карточка клиента их не снимает, вести туда незачем. */
@@ -129,6 +129,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     // проверку сайта запускает только владелец проекта
     prepare_stuck: () => reason === "pages"
       ? project.role === "owner" ? { text: PREPARE_STUCK.pages, action: { label: "Проверить сайт", to: "/plan" } } : { text: `${PREPARE_STUCK.pages}: проверку сайта запускает владелец` }
+      : reason === "limit" ? tariffStep(me, PREPARE_STUCK.limit, "Проверить тариф", card)
       : { text: (reason && PREPARE_STUCK[reason]) || "Подготовка статей остановилась", action: inAdmin(me, "clients", "Карточка клиента", card) },
     // Google и соцсети необязательны и группу сайта не меняют, но «все работает» при их сбое неправда.
     ok: () => {

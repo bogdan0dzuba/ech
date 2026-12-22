@@ -92,11 +92,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends age rclone postgresql shellcheck
           sudo systemctl start postgresql
-          shellcheck -S warning ops/echo-backup ops/echo-ctl ops/test-echo-ctl-content-input.sh ops/test-echo-ctl-tokencheck.sh ops/test-echo-backup-protect.sh ops/test-echo-backup-drill.sh ops/test-echo-ctl-content.sh ops/check-import-release.sh ops/test-check-import-release.sh ops/upload-chunks.sh ops/test-upload-chunks.sh ops/launch-setup.sh ops/root-apply.sh ops/check-api.sh ops/redact-status.sh ops/test-redact-status.sh ops/test-echo-ctl-publisher.sh ops/test-systemd-units.sh ops/deploy-switch ops/test-deploy-switch.sh ops/deploy-recover.sh ops/test-deploy-recover.sh ops/test-echo-ctl-content-ext.sh ops/test-echo-ctl-blog.sh ops/test-echo-ctl-sync-env.sh ops/test-echo-ctl-set-public.sh ops/test-echo-ctl-token-health.sh ops/test-echo-ctl-publisher-enable.sh ops/test-echo-ctl-numbers.sh ops/test-echo-ctl-publisher-status.sh ops/test-echo-ctl-metrika-probe.sh ops/test-echo-ctl-site-live.sh
+          shellcheck -S warning ops/echo-backup ops/echo-ctl ops/test-echo-ctl-content-input.sh ops/test-echo-ctl-tokencheck.sh ops/test-echo-backup-protect.sh ops/test-echo-backup-drill.sh ops/test-echo-ctl-content.sh ops/check-import-release.sh ops/test-check-import-release.sh ops/upload-chunks.sh ops/test-upload-chunks.sh ops/launch-setup.sh ops/test-launch-setup.sh ops/test-echo-backup.sh ops/root-apply.sh ops/check-api.sh ops/redact-status.sh ops/test-redact-status.sh ops/test-echo-ctl-publisher.sh ops/test-systemd-units.sh ops/deploy-switch ops/test-deploy-switch.sh ops/deploy-recover.sh ops/test-deploy-recover.sh ops/test-echo-ctl-content-ext.sh ops/test-echo-ctl-blog.sh ops/test-echo-ctl-sync-env.sh ops/test-echo-ctl-set-public.sh ops/test-echo-ctl-token-health.sh ops/test-echo-ctl-publisher-enable.sh ops/test-echo-ctl-numbers.sh ops/test-echo-ctl-publisher-status.sh ops/test-echo-ctl-metrika-probe.sh ops/test-echo-ctl-site-live.sh
           ops/test-redact-status.sh
           sudo ops/test-echo-backup.sh
           sudo ops/test-echo-backup-protect.sh
           sudo ops/test-echo-backup-drill.sh
+          sudo ops/test-launch-setup.sh
           ops/test-echo-ctl-tokencheck.sh
           sudo ops/test-echo-ctl-snapshot.sh
           sudo ops/test-echo-ctl-content.sh

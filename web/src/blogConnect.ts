@@ -4,6 +4,7 @@
 import type { Engine, PublishConnection, PublishConnectionCheck, Site, SiteProbe } from "./api/types";
 import type { ConnectContext, ConnectMethod } from "./connectPrompts";
 import { placeHint } from "./blogPlace";
+import { platformOf } from "./found";
 import { repoReasonText, wordpressReasonText } from "./errors";
 import { engineFromProbe, probeIsFor } from "./wizard";
 
@@ -40,15 +41,18 @@ export function generatorOf(site: Site | null, probe: SiteProbe | null): string 
  * сайт из файлов или сохраненный доступ к репозиторию = приложение GitHub, Тильда при включенной у нас учетной записи
  * (tildaReady, поле tilda_ready статуса) = Тильда, Тильда без нее = блог на поддомене (сами в Тильду мы тогда не ставим,
  * а главная кнопка не должна вести в тупик, решение 911), иначе «section» (подключает помощник).
+ * Сайт на адресе платформы (client.tilda.ws, name.github.io) своего домена не имеет: записи добавить негде, поддомен не
+ * предлагаем при любом ответе (№1206). Другого способа нет: null.
  */
 export function bestMethod(site: Site | null, probe: SiteProbe | null, tildaReady = false): ConnectMethod | null {
   if (!site) return null;
   const engine = effectiveEngine(site, probe);
   const place = site.blog_place ?? null;
-  if (place === "subdomain" || place === "none") return "subdomain";
+  const platform = platformOf(site.url) !== null;
+  if (!platform && (place === "subdomain" || place === "none")) return "subdomain";
   if (engine === "wordpress") return "wordpress";
   if (engine === "static" || site.repo_kept) return "github_app";
-  if (engine === "tilda") return tildaReady ? "tilda" : "subdomain";
+  if (engine === "tilda") return tildaReady ? "tilda" : platform ? null : "subdomain";
   if (place === "path") return "section";
   const hint = placeHint(probe, site.url);
   if (hint?.place === "path") return "section";
@@ -92,11 +96,13 @@ export const AUTO_LABEL: Record<"github_app" | "wordpress" | "subdomain" | "tild
 
 /**
  * Одно главное действие экрана: auto, кнопка способа (AUTO_LABEL); engine, движок неизвестен, спросить его (без ответа
- * способ не выбрать); agent, движок известен, а своего канала у нас нет (Битрикс, «другое»): подключает помощник.
+ * способ не выбрать); agent, движок известен, а своего канала у нас нет (Битрикс, «другое»): подключает помощник;
+ * later, на адресе платформы подключать сейчас нечего ни нам, ни помощнику.
  */
-export function primaryAction(method: ConnectMethod | null, engine: Engine | null): "auto" | "engine" | "agent" {
+export function primaryAction(method: ConnectMethod | null, engine: Engine | null, platform: string | null = null): "auto" | "engine" | "agent" | "later" {
   if (hasAutoConnect(method)) return "auto";
-  return engineUnknown(engine) ? "engine" : "agent";
+  if (engineUnknown(engine)) return "engine";
+  return platform && method === null ? "later" : "agent";
 }
 
 export type Tone = "ok" | "info" | "warn" | "crit" | "neutral";
@@ -160,20 +166,28 @@ export function autoLimits(pc: PublishConnection): string[] {
 /** Статьи выходят сами: канал рабочий и ничто из autoLimits не мешает. */
 export const autoAvailable = (pc: PublishConnection): boolean => pc.state === "connected" && autoLimits(pc).length === 0;
 
+/** Сайт на адресе платформы, и подключить блог сейчас нечем: почему и когда получится. */
+export function noDomainText(engine: Engine | null, platform: string): string {
+  const own = engine === "tilda" ? ", а публиковать в саму Тильду мы пока не можем" : "";
+  const or = engine === "tilda" ? " или мы включим публикацию в Тильду" : "";
+  return `Сайт открывается на адресе ${platform}, своего домена у него нет. Блог на поддомене на таком адресе не подключить${own}. Отложите подключение: вернетесь сюда, когда у сайта появится свой домен${or}. Аналитика работает и без блога.`;
+}
+
 /**
  * Почему автоматического подключения нет и что сделать (пункт 4): только для раздела сайта без нашего канала (state
  * manual). Ручную публикацию здесь не предлагаем: она в «Других способах».
  */
-export function manualReason(engine: Engine | null, tildaReady: boolean): string {
+export function manualReason(engine: Engine | null, tildaReady: boolean, platform: string | null = null): string {
+  const orBlog = platform ? "" : ", или подключите блог на поддомене";
   switch (engine) {
     case "tilda":
       return tildaReady
         ? "Блог Тильды подключает команда Echo AI после вашего приглашения соавтора. Нажмите «Подключить блог Тильды», там два шага."
         : "Публиковать в Тильду сами мы пока не можем: учетная запись Echo AI для Тильды еще не включена. Нажмите «Подключить блог на поддомене»: такой блог выходит сам. Когда включим Тильду, новые статьи можно будет переключить на нее здесь же.";
     case "bitrix":
-      return "Для сайтов на 1С-Битрикс своего канала публикации у нас пока нет. Передайте задачу ИИ-агенту или разработчику: он один раз подготовит сайт, или подключите блог на поддомене.";
+      return `Для сайтов на 1С-Битрикс своего канала публикации у нас пока нет. Передайте задачу ИИ-агенту или разработчику: он один раз подготовит сайт${orBlog}.`;
     case "other":
-      return "Для этого движка своего канала публикации у нас нет. Передайте задачу ИИ-агенту или разработчику: он найдет способ, или подключите блог на поддомене.";
+      return `Для этого движка своего канала публикации у нас нет. Передайте задачу ИИ-агенту или разработчику: он найдет способ${orBlog}.`;
     case "wordpress":
     case "static":
       return "Нажмите кнопку подключения ниже.";
@@ -188,7 +202,10 @@ export function manualReason(engine: Engine | null, tildaReady: boolean): string
  * «Автопубликация доступна». «Задание скопировано» говорит панель задания сразу после копирования. Сохраненный только
  * адрес блога никогда не дает успеха: решает state сервера.
  */
-export function statusView(pc: PublishConnection, now: number = Date.now(), engine: Engine | null = null): StatusView {
+export function statusView(pc: PublishConnection, now: number = Date.now(), engine: Engine | null = null, platform: string | null = null): StatusView {
+  // подключать сейчас нечего: причину говорит ведущая фраза под статусом, действия от человека не требуем
+  const later = platform !== null && engine === "tilda" && pc.tilda_ready !== true && (pc.state === "manual" || pc.state === "action_required");
+  if (later) return { tone: "warn", title: "Автопубликация не подключена", text: "" };
   switch (pc.state) {
     case "connected": {
       const limits = autoLimits(pc);
@@ -208,12 +225,12 @@ export function statusView(pc: PublishConnection, now: number = Date.now(), engi
       return { tone: "info", title: "Ожидается настройка", text: `Вы передали задачу ${who}${when}. ${next}` };
     }
     case "manual":
-      return { tone: "warn", title: "Автопубликация не подключена", text: manualReason(engine, pc.tilda_ready === true) };
+      return { tone: "warn", title: "Автопубликация не подключена", text: manualReason(engine, pc.tilda_ready === true, platform) };
     case "error":
       return { tone: "crit", title: "Ошибка подключения", text: fixText(pc) };
     default:
       // «нажмите кнопку подключения» говорит ведущая фраза под адресом: второй раз не повторяем
-      return { tone: "warn", title: "Требуется ваше действие", text: pc.fix === "place_unknown" || pc.fix === "no_access" ? "" : fixText(pc) };
+      return { tone: "warn", title: "Требуется ваше действие", text: pc.fix === "place_unknown" || pc.fix === "no_access" || (platform && pc.fix === "dns_pending") ? "" : fixText(pc) };
   }
 }
 
@@ -237,7 +254,8 @@ export function checkNote(r: PublishConnectionCheck): string | null {
 }
 
 /** Ведущая фраза под адресом: что мы нашли и что сделать. */
-export function leadText(method: ConnectMethod | null, found: boolean, engine: Engine | null = null): string {
+export function leadText(method: ConnectMethod | null, found: boolean, engine: Engine | null = null, platform: string | null = null): string {
+  if (platform && primaryAction(method, engine, platform) === "later") return noDomainText(engine, platform);
   if (method === "subdomain" && engine === "tilda")
     return `${found ? "Мы нашли блог на вашем сайте, но публиковать" : "Публиковать"} в Тильду сами мы пока не можем: учетная запись Echo AI для Тильды еще не включена. Подключите блог на поддомене: это отдельный адрес внутри вашего домена, например blog.ваш-сайт.ru. Его ведем мы, статьи будут выходить сами.`;
   if (method === "subdomain") return "Блог будет на поддомене, это отдельный адрес внутри вашего домена, например blog.ваш-сайт.ru. Его ведем мы. Подключите его, чтобы статьи публиковались автоматически.";

@@ -1461,6 +1461,8 @@ export interface BlogView {
   issues: string[];
 }
 export interface BlogInput {
+  /** Кнопка «Подключить блог»: ответ «на поддомене» сохраняется вместе с блогом. */
+  place?: "subdomain";
   host: string;
   description: string;
   metrika_id: string | null;
@@ -4125,7 +4127,7 @@ export interface Api {
   revokeGoogle(): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
   /** PUT /api/site/blog-place (только владелец): где выходят статьи. url обязателен у path. 422 bad_blog_url, blog_url_other_site, blog_url_needed; 409 no_site. */
-  saveBlogPlace(place: BlogPlace, url?: string | null): Promise<Site>;
+  saveBlogPlace(place: BlogPlace | null, url?: string | null): Promise<Site>;
   /** POST /api/site/lead-goals/list (только владелец): цели выбранного счетчика Метрики с отметкой «заявка». */
   listLeadGoals(): Promise<LeadGoalsList>;
   /** PUT /api/site/lead-goals (только владелец): цели-заявки счетчика counterId; пустой список снимает выбор. */

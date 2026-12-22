@@ -72,6 +72,9 @@ describe("что показывать по ответу", () => {
   it("короткий итог ответа", () => {
     expect(placeSummary(site({ blog_place: "path", blog_url: "https://lida-ai.ru/blog/" }))).toBe("в разделе вашего сайта https://lida-ai.ru/blog/");
     expect(placeSummary(site({ blog_place: "subdomain" }))).toBe("в блоге на поддомене вашего домена");
+    // «блога нет» не обещает блога, который никто не подключал; работает, значит так и говорим
+    expect(placeSummary(site({ blog_place: "none" }))).toBe("блога на сайте пока нет");
+    expect(placeSummary(site({ blog_place: "none" }), true)).toBe("в блоге на поддомене вашего домена");
     expect(placeSummary(site())).toBeNull();
   });
 });

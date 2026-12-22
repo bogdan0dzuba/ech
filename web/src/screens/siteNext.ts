@@ -164,7 +164,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
 /** Тариф строкой: название и до какого дня. `warn`: пора продлевать или уже закончился. */
 export function siteTariff(plan: SiteSummary["package"]): { title: string; until: string; warn: boolean } | null {
   if (!plan) return null;
-  if (plan.awaits_first_article) return { title: plan.title, until: "срок начнется с первой статьи", warn: false };
+  if (plan.awaits_first_article) return { title: plan.title, until: `срок начнется с первой статьи${Date.parse(plan.started_on) > Date.now() ? `, не раньше ${fmtDate(plan.started_on)}` : ""}`, warn: false };
   const day = fmtDate(plan.ends_on);
   const until = plan.days_left <= 0 ? `закончился ${day}`
     : plan.renew ? `до ${day}, осталось ${plan.days_left} дн.`

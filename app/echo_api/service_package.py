@@ -182,7 +182,17 @@ def update_plan(db: Session, plan_id, **fields) -> ServicePlan:
 
 def open_package(db: Session, client_id, lock: bool = False) -> ServicePackage | None:
     q = select(ServicePackage).where(ServicePackage.client_id == client_id, ServicePackage.closed_at.is_(None))
-    return db.scalar(q.with_for_update() if lock else q)
+    return db.scalar(q.with_for_update().execution_options(populate_existing=True) if lock else q)
+
+
+def lock_package(db: Session, client_id) -> tuple[ServicePackage | None, bool]:
+    """Открытый пакет под блокировкой клиента и пакета (в этом порядке) и признак, что его срок начался сейчас: первая
+    статья могла выйти, а проход echo-notify еще не был. Любое изменение тарифа начинается отсюда."""
+    from echo_api import work_access  # work_access сам зовет этот модуль
+
+    db.scalar(select(Client.id).where(Client.id == client_id).with_for_update())
+    pkg = open_package(db, client_id, lock=True)
+    return pkg, bool(pkg is not None and pkg.awaits_first_article and work_access.start_term(db, pkg))
 
 
 def month_cap(db: Session, client_id, on: date | None = None) -> tuple[int | None, str]:
@@ -534,7 +544,7 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
     term, last = _term(started_on, plan.term_months, months, ends_on, keep_end=kind == "trial")
     text_note = _note(note)
     carried = 0
-    old = open_package(db, client_id, lock=True)
+    old, _ = lock_package(db, client_id)
     if old is not None:
         # дата начала при замене начавшегося пакета: от начала прежнего пакета до сегодня. Позже: статьи между заменой
         # и датой начала не принадлежали бы ни одному пакету; раньше: статьи до начала прежнего пакета уже вычтены из
@@ -584,7 +594,7 @@ def extend(db: Session, client_id, actor, *, months=None, until=None, days=None,
     считается от started_on (как у пакета, сразу назначенного на term+N месяцев; явная дата сдвигается на те же
     месяцы с прежним сдвигом от конца срока). На N дней или до даты (компенсация приостановки): двигается только
     последний день, объем статей не меняется (дни после срока тарифа идут на выпуск остатка). Сократить нельзя."""
-    pkg = open_package(db, client_id, lock=True)
+    pkg, _ = lock_package(db, client_id)
     if pkg is None:
         raise PackageError("no_package", 404)
     if sum(v is not None for v in (months, until, days)) != 1:
@@ -625,7 +635,7 @@ def extend(db: Session, client_id, actor, *, months=None, until=None, days=None,
 
 def end(db: Session, client_id, actor=None, reason=None) -> ServicePackage:
     """Снять тариф (закрыть открытый пакет как ended). Остаток не переносится нигде: это решение админа."""
-    pkg = open_package(db, client_id, lock=True)
+    pkg, _ = lock_package(db, client_id)
     if pkg is None:
         raise PackageError("no_package", 404)
     pkg.closed_at, pkg.closed_reason = now(), "ended"

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiRequestError, type ClientPayment, type PaymentState } from "../api/types";
+import { ApiRequestError, type ClientPayment, type FinCommerce, type PaymentState } from "../api/types";
 import { commerceSummaryText, financeText, fmtDay, fmtMoney, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./paymentsModel";
 
 const st = (over: Partial<PaymentState>): PaymentState => ({ state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null, ...over });
@@ -70,5 +70,18 @@ describe("финансовый статус (решение 945)", () => {
     expect(t).toMatch(/Сайтов с действующим договором: 0/);
     expect(t).not.toMatch(/Платящих клиентов/);
     expect(t).not.toMatch(/цена не задана/);
+  });
+});
+
+describe("тариф ждет первой статьи", () => {
+  const waiting = { finance_status: "paid", paid_until: null, next_payment_on: null, paid_beyond_term_until: null, awaits_first_article: true } as FinCommerce;
+  const paid = st({ state: "paid", period_from: "2026-12-23", period_to: "2027-03-22", days_left: 89 });
+  it("вместо условных дат пишет, что срок начнется с первой статьи", () => {
+    expect(financeText(waiting).label).toBe("Оплачен, срок начнется с первой статьи");
+    expect(stateText(paid, waiting).label).toBe("Оплачен, срок начнется с первой статьи");
+  });
+  it("без оплаты и после начала срока показывает прежнее", () => {
+    expect(financeText({ ...waiting, finance_status: "awaiting_payment" }).label).toBe("Ожидается оплата");
+    expect(stateText(paid, { ...waiting, awaits_first_article: false }).label).toBe("Оплачен до 22.03.2027");
   });
 });

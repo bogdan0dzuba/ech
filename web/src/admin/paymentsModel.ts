@@ -58,7 +58,11 @@ export function overlapping(payments: ClientPayment[], from: string, to: string)
   return payments.filter((p) => !p.voided_at && p.period_from <= to && p.period_to >= from);
 }
 
-export function stateText(s: PaymentState): { label: string; tone?: "ok" | "warn" | "crit" } {
+const WAITS = { label: "Оплачен, срок начнется с первой статьи", tone: "ok" } as const;
+const waits = (c: FinCommerce | null | undefined) => c?.awaits_first_article === true && c.finance_status === "paid";
+
+export function stateText(s: PaymentState, c?: FinCommerce | null): { label: string; tone?: "ok" | "warn" | "crit" } {
+  if (waits(c)) return WAITS;
   switch (s.state) {
     case "paid":
       return { label: `Оплачен до ${fmtDay(s.period_to)}`, tone: "ok" };
@@ -159,6 +163,7 @@ function financeLabel(c: FinCommerce): { label: string; tone?: "ok" | "warn" | "
     case "awaiting_payment":
       return { label: "Ожидается оплата", tone: "warn", next };
     case "paid":
+      if (waits(c)) return WAITS;
       return { label: `Оплачено до ${fmtDay(c.paid_until)}`, tone: "ok", next };
     case "expiring":
       return { label: `Заканчивается ${fmtDay(c.paid_until)}`, tone: "warn", next };

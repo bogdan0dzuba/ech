@@ -448,8 +448,7 @@ def main() -> int:
         from echo_api import work_access
 
         with session_factory()() as db:
-            if n := work_access.start_waiting(db):
-                started["tariff_started"] = n
+            started.update({"tariff_" + k: v for k, v in work_access.start_waiting(db).items()})
     except Exception as e:  # noqa: BLE001 - только тип, без текста; следующий проход повторит
         print("начало срока тарифов: ошибка %s" % type(e).__name__, file=sys.stderr)
         started["tariff_error"] += 1

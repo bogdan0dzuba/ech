@@ -1,4 +1,5 @@
 import type { PackageMonth, PackageReason, PackageView } from "../api/types";
+import { fmtDate } from "../ui/kit";
 
 /** Причина недовыполнения словами; сервер называет ее только из фактов базы (Issue #601). */
 export const PACKAGE_REASON_TEXT: Record<PackageReason, string> = {
@@ -43,6 +44,12 @@ export function shortText(v: PackageView): string {
 /** Итог «осталось выпустить» одной фразой; без данных пакет еще не начался. */
 /** Тариф назначен, но его срок начнет первая статья: дат еще нет. */
 export const AWAITS_ARTICLE = "Срок начнется в день выхода первой статьи на сайте.";
+
+/** То же, когда о дне начала договорились заранее: до него работа не идет. */
+export function awaitsText(startedOn: string): string {
+  const today = new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Moscow" });
+  return startedOn > today ? `Срок начнется в день выхода первой статьи на сайте, не раньше ${fmtDate(startedOn)}.` : AWAITS_ARTICLE;
+}
 
 export function remainingText(v: PackageView): string {
   const t = v.totals;

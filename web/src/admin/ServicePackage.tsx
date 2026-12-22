@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AssignPackageBody, type PackageEvent, type PackageKind, type PackageView, type PendingActivation, type ServicePlan } from "../api/types";
 import { PackageMonths } from "../screens/PackageCard";
-import { AWAITS_ARTICLE, PACKAGE_ERROR_TEXT, planLabel, remainingText } from "../screens/packageText";
+import { AWAITS_ARTICLE, awaitsText, PACKAGE_ERROR_TEXT, planLabel, remainingText } from "../screens/packageText";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText } from "./aiKeysModel";
 import "../styles/clients.css";
@@ -183,7 +183,7 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
       {pkg ? (
         <>
           <p className="small">
-            {planLabel(pkg.title, pkg.articles_per_month, pkg.term_months)} {pkg.awaits_first_article ? AWAITS_ARTICLE : `Начало ${fmtDate(pkg.started_on)}, срок до ${fmtDate(pkg.ends_on ?? v.ends_on)}${left === null ? "" : left >= 0 ? `, осталось дней: ${left + 1}` : ", срок прошел"}.`} Перенесено при назначении: {pkg.opening_balance}.
+            {planLabel(pkg.title, pkg.articles_per_month, pkg.term_months)} {pkg.awaits_first_article ? awaitsText(pkg.started_on) : `Начало ${fmtDate(pkg.started_on)}, срок до ${fmtDate(pkg.ends_on ?? v.ends_on)}${left === null ? "" : left >= 0 ? `, осталось дней: ${left + 1}` : ", срок прошел"}.`} Перенесено при назначении: {pkg.opening_balance}.
           </p>
           <p className="small">
             {pkg.kind === "paid" || !pkg.kind ? `Стоимость в месяц: ${rub(pkg.price_minor)}.` : "Без оплаты, в выручку не входит."}

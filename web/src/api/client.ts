@@ -1394,6 +1394,7 @@ export function normalizeFinCommerce(raw: unknown): FinCommerce | null {
     next_payment_on: strOrNull(o.next_payment_on),
     last_paid_on: strOrNull(o.last_paid_on),
     paid_beyond_term_until: strOrNull(o.paid_beyond_term_until),
+    ...(o.awaits_first_article === true ? { awaits_first_article: true } : {}),
   };
 }
 

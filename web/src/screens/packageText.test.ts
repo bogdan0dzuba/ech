@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizePackageView, normalizePlans } from "../api/client";
 import type { PackageMonth, PackageView } from "../api/types";
-import { carryText, countText, planLabel, remainingText, shortText } from "./packageText";
+import { AWAITS_ARTICLE, awaitsText, carryText, countText, planLabel, remainingText, shortText } from "./packageText";
 
 const month = (over: Partial<PackageMonth> = {}): PackageMonth => ({
   n: 1, from: "2026-10-01", to: "2026-10-31", state: "past", paid: 3, carried_in: 0, due: 3,
@@ -15,6 +15,11 @@ describe("Пакет услуги: тексты", () => {
     expect(shortText(view(totals))).toBe("Вышло 4 из 9");
     expect(shortText(view({ ...totals, published: null }))).toBe("Назначен");
     expect(shortText(view(null))).toBe("Назначен");
+  });
+
+  it("срок ждет первой статьи: будущая договоренная дата названа, прошедшая нет", () => {
+    expect(awaitsText("2026-12-11")).toBe(AWAITS_ARTICLE);
+    expect(awaitsText("2126-01-15")).toBe("Срок начнется в день выхода первой статьи на сайте, не раньше 15.01.2126.");
   });
 
   it("нет данных это не ноль", () => {

@@ -227,14 +227,14 @@ function PlanAssign({ c, tariffs, onAssigned }: { c: Pick<AdminClient, "id" | "n
  * Без тарифа и с разделом «ДДС и финансы» тариф выбирается здесь же (tariffs); без tariffs ячейка только показывает. */
 export function PlanCell({ c, payments, tariffs }: { c: Pick<AdminClient, "id" | "plan"> & Partial<Pick<AdminClient, "name" | "internal" | "commerce">>; payments: PaymentsView; tariffs?: TariffsView }) {
   const fin: FinClient | undefined = payments.status === "ready" ? payments.byId[c.id] : undefined;
-  const pay = fin ? stateText(fin.payment) : null;
+  const pay = fin ? stateText(fin.payment, fin.commerce) : null;
   // только что назначенный тариф показывается сразу, список целиком не перечитывается
   const [assigned, setAssigned] = useState<{ plan: AdminClientPlan; noPrice: boolean } | null>(null);
   const plan = c.plan ?? assigned?.plan ?? null;
   return (
     <span className="stack cl-tight">
       <span>{plan ? plan.title : <span className="muted">Тариф не назначен</span>}</span>
-      {plan?.awaits_first_article ? <span className="xs muted">Срок начнется с первой статьи</span> : plan?.ends_on && (
+      {plan?.awaits_first_article ? <span className="xs muted">Срок начнется с первой статьи{plan.started_on && plan.started_on > todayMsk() ? `, не раньше ${fmtDate(plan.started_on)}` : ""}</span> : plan?.ends_on && (
         <span className="xs muted">
           {plan.kind === "trial" ? "Пробный, " : plan.kind === "free" ? "Бесплатно, " : ""}до {fmtDate(plan.ends_on)}
           {plan.days_left !== undefined && (plan.days_left > 0 ? `, осталось ${plan.days_left} дн.` : ", срок прошел")}

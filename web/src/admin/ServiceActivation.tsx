@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
-import { AWAITS_ARTICLE } from "../screens/packageText";
+import { AWAITS_ARTICLE, awaitsText } from "../screens/packageText";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { aiKeyErrorText, isReauth } from "./aiKeysModel";
 import { todayMsk } from "./ServicePackage";
@@ -99,7 +99,7 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
       <div className="stack">
         <h3>Тариф</h3>
         {pkg ? (
-          <p className="small">{pkg.title} · {pkg.kind === "paid" ? "Платный" : pkg.kind === "trial" ? "Пробный" : "Бесплатный"}. {pkg.awaits_first_article ? AWAITS_ARTICLE : `С ${fmtDate(pkg.started_on)}${pkg.ends_on ? ` по ${fmtDate(pkg.ends_on)}` : ""}.`}</p>
+          <p className="small">{pkg.title} · {pkg.kind === "paid" ? "Платный" : pkg.kind === "trial" ? "Пробный" : "Бесплатный"}. {pkg.awaits_first_article ? awaitsText(pkg.started_on) : `С ${fmtDate(pkg.started_on)}${pkg.ends_on ? ` по ${fmtDate(pkg.ends_on)}` : ""}.`}</p>
         ) : <p className="small muted">Тариф не назначен.</p>}
         <label htmlFor="service-plan">Тариф</label>
         <select id="service-plan" value={planId} disabled={busy} onChange={(e) => { setPlanId(e.target.value); setConfirm(false); }}>

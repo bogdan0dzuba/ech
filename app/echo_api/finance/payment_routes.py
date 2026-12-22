@@ -219,7 +219,6 @@ def client_card(client_id: str, admin: Admin = Depends(require_finance), db: Ses
     on = pay.today()
     history = list(db.scalars(select(ClientPayment).where(ClientPayment.client_id == client.id)
                               .order_by(ClientPayment.period_from.desc(), ClientPayment.created_at.desc())))
-    live = [p for p in history if p.voided_at is None]
     txs = _transactions(db, history)
     last = pay.last_payments(db, [client.id]).get(client.id)
     info = db.execute(select(pay.site_sq(), pay.last_login_sq()).where(Client.id == client.id)).one()
@@ -227,7 +226,7 @@ def client_card(client_id: str, admin: Admin = Depends(require_finance), db: Ses
         "id": str(client.id), "name": client.name, "site_url": info[0], "status": client.status,
         "status_changed_at": client.status_changed_at.isoformat() if client.status_changed_at else None,
         "created_at": client.created_at.isoformat(), "last_login_at": info[1].isoformat() if info[1] else None,
-        "payment": _payment_state([(p.period_from, p.period_to) for p in live], last, on),
+        "payment": _payment_state(pay.live_periods(db, [client.id]).get(client.id, []), last, on),
         "payments": [_payment_view(p, txs.get(p.fin_transaction_id)) for p in history],
         "candidates": [_tx_view(t) for t in pay.candidate_transactions(db, client.id)],
         "commerce": commerce.build(db, on, [client.id])[1].get(client.id),

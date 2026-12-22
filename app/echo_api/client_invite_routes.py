@@ -237,7 +237,7 @@ def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(req
             grant.invited_client_id = client.id
             grant.plan_id, grant.package_kind, grant.price_minor = package.plan_id, "paid", package.price_minor
             grant.term_months, grant.package_applied_at = package.term_months, package.created_at
-            grant.start_mode, grant.start_on = "date", package.started_on
+            grant.start_mode, grant.start_on = "date", package.start_day
             access.audit(db, admin.user, "client.invite_link", grant.id, client_id=str(client.id))
         view = _send(db, grant, settings, sender, money=can_plan)
     except ci.InviteError as e:

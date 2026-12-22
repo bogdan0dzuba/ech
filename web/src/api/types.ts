@@ -1962,6 +1962,8 @@ export interface FinCommerce {
   last_paid_on: string | null;
   /** Оплачено сверх срока пакета до этой даты (оплата на 3 месяца при пакете на 1); null: переплаты нет. */
   paid_beyond_term_until: string | null;
+  /** Срок начнет первая статья на сайте: дат конца и следующего платежа еще нет. */
+  awaits_first_article?: boolean;
 }
 /** Сводка раздела «Финансы». Даты относятся к текущему месяцу по Москве. */
 export interface BusinessSummary {

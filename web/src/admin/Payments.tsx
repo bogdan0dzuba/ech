@@ -22,8 +22,8 @@ function Gatekeeper({ error, title, retry }: { error: unknown; title: string; re
   return <ErrorState title={title} hint={errText(error)} onRetry={retry} />;
 }
 
-function StateBadge({ s }: { s: Parameters<typeof stateText>[0] }) {
-  const t = stateText(s);
+function StateBadge({ s, c }: { s: Parameters<typeof stateText>[0]; c?: Parameters<typeof stateText>[1] }) {
+  const t = stateText(s, c);
   return t.tone ? <Badge tone={t.tone}>{t.label}</Badge> : <Badge plain>{t.label}</Badge>;
 }
 
@@ -84,9 +84,9 @@ function List() {
                   </td>
                   <td data-label="Статус"><StatusBadge status={c.status} /></td>
                   <td className="nowrap" data-label="Последний заход">{c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</td>
-                  <td className="nowrap" data-label="Оплачено с, по">{c.payment.period_from ? `${fmtDay(c.payment.period_from)} – ${fmtDay(c.payment.period_to)}` : "нет данных"}</td>
+                  <td className="nowrap" data-label="Оплачено с, по">{c.commerce?.awaits_first_article ? "с первой статьи" : c.payment.period_from ? `${fmtDay(c.payment.period_from)} – ${fmtDay(c.payment.period_to)}` : "нет данных"}</td>
                   <td data-label="Состояние оплаты">
-                    <StateBadge s={c.payment} />
+                    <StateBadge s={c.payment} c={c.commerce} />
                     <div className="xs muted">Договор:</div>
                     <FinanceCell c={c.commerce} />
                   </td>
@@ -115,7 +115,8 @@ interface Form {
   note: string;
   tx: FinTx | null;
 }
-const emptyForm = (today: string): Form => ({ amount: "", currency: "RUB", paid_on: today, period_from: today, period_to: plusMonthsMinusDay(today, 1) ?? today, product_label: "", note: "", tx: null });
+/** Период с первого неоплаченного дня договора: после первой статьи начало срока выбрал сервер, а не сотрудник. */
+const emptyForm = (today: string, from: string): Form => ({ amount: "", currency: "RUB", paid_on: today, period_from: from, period_to: plusMonthsMinusDay(from, 1) ?? from, product_label: "", note: "", tx: null });
 
 function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard; initial: Form; onDone: () => void; onCancel: () => void }) {
   const api = useApi();
@@ -389,7 +390,7 @@ function Card() {
         </span>
         )}
         <div>Последний заход: {c.last_login_at ? fmtDate(c.last_login_at) : "не входил"}</div>
-        <div>Оплата: <StateBadge s={c.payment} /></div>
+        <div>Оплата: <StateBadge s={c.payment} c={c.commerce} /></div>
         {c.commerce?.finance_status === "unissued" && (
           <Banner kind="warn">
             {financeText(c.commerce).label}. Запись об оплате сама по себе не открывает доступ к работе на этом сайте.
@@ -401,7 +402,7 @@ function Card() {
         <PaymentForm card={c} initial={form} onDone={reload} onCancel={() => setForm(null)} />
       ) : (
         <span className="row">
-          <button className="btn primary" onClick={() => setForm(emptyForm(c.today))}>Внести оплату</button>
+          <button className="btn primary" onClick={() => setForm(emptyForm(c.today, c.commerce?.next_payment_on ?? c.today))}>Внести оплату</button>
         </span>
       )}
       {c.candidates.length > 0 && (
@@ -411,7 +412,7 @@ function Card() {
           {c.candidates.map((t) => (
             <span key={t.id} className="row">
               {fmtDay(t.occurred_on)}, {fmtMoney(t.amount_minor, t.currency)}
-              <button className="btn sm" onClick={() => setForm({ ...emptyForm(c.today), amount: `${Math.floor(t.amount_minor / 100)},${String(t.amount_minor % 100).padStart(2, "0")}`, currency: t.currency, paid_on: t.occurred_on, tx: t })}>
+              <button className="btn sm" onClick={() => setForm({ ...emptyForm(c.today, c.commerce?.next_payment_on ?? c.today), amount: `${Math.floor(t.amount_minor / 100)},${String(t.amount_minor % 100).padStart(2, "0")}`, currency: t.currency, paid_on: t.occurred_on, tx: t })}>
                 Создать запись оплаты
               </button>
             </span>

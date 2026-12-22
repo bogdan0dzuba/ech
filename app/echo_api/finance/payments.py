@@ -88,12 +88,14 @@ def state_of(periods, on: date) -> dict:
     return {**out, "state": "upcoming", "period_from": start.isoformat(), "period_to": end.isoformat()}
 
 
-def counted_from(start: date, periods) -> list[tuple[date, date]]:
+def counted_from(start: date, periods, since: date) -> list[tuple[date, date]]:
     """Оплаченные периоды, отсчитанные от дня start вместо первого оплаченного дня: целые месяцы остаются целыми
-    месяцами, остаток днями, разрывы сохраняются."""
-    if not periods:
-        return []
-    first = min(p[0] for p in periods)
+    месяцами, остаток днями, разрывы сохраняются. Закончившиеся до дня since (дата, записанная в тарифе) относятся к
+    прежнему договору и не двигаются, как и в commerce.covered_until."""
+    current = [p[0] for p in periods if p[1] >= since]
+    if not current:
+        return list(periods)
+    first = min(current)
 
     def shift(day: date) -> date:
         n = 0
@@ -101,16 +103,17 @@ def counted_from(start: date, periods) -> list[tuple[date, date]]:
             n += 1
         return min(add_months(start, n) + (day - add_months(first, n)), add_months(start, n + 1))
 
-    return [(shift(a), shift(b + ONE_DAY) - ONE_DAY) for a, b in periods]
+    # в коротком месяце последние дни сливаются: период не короче одного дня
+    return [(shift(a), max(shift(a), shift(b + ONE_DAY) - ONE_DAY)) if b >= since else (a, b) for a, b in periods]
 
 
-def waiting_starts(db: Session, client_ids=None) -> dict[uuid.UUID, date]:
-    """Тарифы, срок которых начнет первая статья: клиент и условный первый день (сегодня)."""
+def waiting_packages(db: Session, client_ids=None) -> list[ServicePackage]:
+    """Тарифы, срок которых начнет первая статья."""
     query = select(ServicePackage).where(ServicePackage.closed_at.is_(None),
                                          ServicePackage.awaits_first_article.is_(True))
     if client_ids is not None:
         query = query.where(ServicePackage.client_id.in_(client_ids))
-    return {p.client_id: p.started_on for p in db.scalars(query)}
+    return list(db.scalars(query))
 
 
 def live_periods(db: Session, client_ids=None, *,
@@ -126,9 +129,9 @@ def live_periods(db: Session, client_ids=None, *,
     out: dict[uuid.UUID, list[tuple[date, date]]] = {}
     for cid, start, end in db.execute(query):
         out.setdefault(cid, []).append((start, end))
-    for cid, day in waiting_starts(db, client_ids).items():
-        if cid in out:
-            out[cid] = counted_from(day, out[cid])
+    for pkg in waiting_packages(db, client_ids):
+        if pkg.client_id in out:
+            out[pkg.client_id] = counted_from(pkg.started_on, out[pkg.client_id], pkg.start_day)
     return out
 
 

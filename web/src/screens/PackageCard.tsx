@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import type { PackageHistoryItem, PackageView } from "../api/types";
 import { Badge, Banner, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
-import { AWAITS_ARTICLE, carryText, countText, MONTH_STATE_TEXT, PACKAGE_REASON_TEXT, planLabel, remainingText, shortText } from "./packageText";
+import { awaitsText, carryText, countText, MONTH_STATE_TEXT, PACKAGE_REASON_TEXT, planLabel, remainingText, shortText } from "./packageText";
 
 /** Месяцы пакета таблицей: оплачено, перенесено, подготовлено, согласовано, вышло. Общая для кабинета и админки. */
 export function PackageMonths({ view }: { view: PackageView }) {
@@ -117,7 +117,7 @@ export function PackageCard({ onSummary }: { onSummary?: (text: string | null) =
       {p && v.totals && (
         <>
           <p className="small">
-            {planLabel(p.title, p.articles_per_month, p.term_months)} {p.awaits_first_article ? AWAITS_ARTICLE : `Начало работы: ${fmtDate(p.started_on)}, срок до ${fmtDate(v.ends_on)}.`} Всего оплачено статей: {v.totals.paid}
+            {planLabel(p.title, p.articles_per_month, p.term_months)} {p.awaits_first_article ? awaitsText(p.started_on) : `Начало работы: ${fmtDate(p.started_on)}, срок до ${fmtDate(v.ends_on)}.`} Всего оплачено статей: {v.totals.paid}
             {v.totals.opening_balance > 0 ? `, плюс ${v.totals.opening_balance} перенесено из прежнего тарифа` : ""}.
           </p>
           <p data-testid="package-remaining">{remainingText(v)}</p>

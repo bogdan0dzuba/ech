@@ -78,6 +78,10 @@ def row(pkg: ServicePackage | None, internal: bool, status: str | None, periods,
     if pkg is None:
         out["finance_status"] = "no_tariff"
         return out
+    out["awaits_first_article"] = pkg.awaits_first_article
+    if pkg.awaits_first_article and until is not None:  # срок не идет: дат конца и следующего платежа еще нет
+        out.update(finance_status="paid", paid_until=None, days_paid_left=None)
+        return out
     nxt = (until + timedelta(days=1)) if until else pkg.started_on  # не раньше начала пакета
     out["next_payment_on"] = nxt.isoformat() if nxt <= last else None
     if until is not None and until >= on:
@@ -109,6 +113,7 @@ def changed_contracts(db, ids, on):
     start = on.replace(day=1)
     since = datetime.combine(start, time.min, tzinfo=pay.MSK)
     prior = select(ServicePackage).where(ServicePackage.client_id.in_(ids), ServicePackage.closed_at >= since,
+                                         ServicePackage.awaits_first_article.is_(False),
                                          ServicePackage.started_on <= on)
     return {pkg.client_id for pkg in db.scalars(prior) if sp.last_day(pkg) >= start}
 

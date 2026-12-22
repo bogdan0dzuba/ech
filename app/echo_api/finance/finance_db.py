@@ -91,7 +91,7 @@ def covers_service(db: Session, pkg, through, on, *, lock=False) -> bool:
     # Аннулирование платежа ждет окончания выдачи приглашения или первого входа.
     periods = db.execute(query.with_for_update(read=True) if lock else query).all()
     if pkg.awaits_first_article:  # срок начнет первая статья, до нее оплаченные дни не идут
-        periods = counted_from(pkg.started_on, periods)
+        periods = counted_from(pkg.started_on, periods, pkg.start_day)
     until = covered_until(pkg, periods)
     return until is not None and until >= through
 
@@ -108,17 +108,19 @@ def paid_on_day(on):
         or_(and_(ClientPayment.period_from <= on, ClientPayment.period_to >= on), ClientPayment.client_id.in_(waiting)))
 
 
-def start_payments(db: Session, client_id, day) -> list[dict]:
+def start_payments(db: Session, client_id, day, since) -> list[dict]:
     """Срок тарифа начался в день day: перенести периоды действующих оплат, чтобы первый оплаченный день совпал с
-    ним. Возвращает прежние и новые периоды для журнала, без сумм."""
+    ним. Оплаты прежнего договора (закончились до дня since) остаются. Возвращает прежние и новые периоды для журнала,
+    без сумм."""
     from echo_api.finance.models import ClientPayment
     from echo_api.finance.payments import counted_from
 
     rows = list(db.scalars(select(ClientPayment).where(
-        ClientPayment.client_id == client_id, ClientPayment.voided_at.is_(None))
+        ClientPayment.client_id == client_id, ClientPayment.voided_at.is_(None), ClientPayment.period_to >= since)
         .order_by(ClientPayment.period_from, ClientPayment.id).with_for_update()))
     moved = []
-    for row, (start, end) in zip(rows, counted_from(day, [(r.period_from, r.period_to) for r in rows]), strict=True):
+    periods = counted_from(day, [(r.period_from, r.period_to) for r in rows], since)
+    for row, (start, end) in zip(rows, periods, strict=True):
         moved.append({"id": str(row.id), "was": [row.period_from.isoformat(), row.period_to.isoformat()],
                       "now": [start.isoformat(), end.isoformat()]})
         row.period_from, row.period_to = start, end

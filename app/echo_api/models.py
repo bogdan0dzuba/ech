@@ -2833,7 +2833,7 @@ class ServicePackage(Base):
     def started_on(self) -> date:
         """Первый день срока. Пока тариф ждет первой статьи, это сегодня: работа уже разрешена, а срок не убывает.
         В запросах (SQL) это записанная дата: она не позже, для отбора начавшихся пакетов ответ тот же."""
-        if not self.awaits_first_article:
+        if not self.awaits_first_article or self.closed_at is not None:  # закрыт до первой статьи: срок не начинался
             return self.start_day
         from echo_api import service_package
 

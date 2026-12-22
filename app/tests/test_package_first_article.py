@@ -98,15 +98,18 @@ def test_term_and_payment_wait_for_the_first_article(boss, petr, db, clock):  # 
     assert work_access._result(db, client.id, late, delivery=False) is None
     assert client.id in set(db.scalars(work_access.paid_projects(late)))
     row = money(db, client.id, late)
-    assert (row["finance_status"], row["paid_until"], row["next_payment_on"]) == ("paid", "2027-07-09", None)
+    assert (row["finance_status"], row["paid_until"], row["next_payment_on"]) == ("paid", None, None)
+    assert row["awaits_first_article"] is True
+    card = boss.get(f"/api/admin/finance/clients/{client.id}").json()
+    assert (card["payment"]["state"], card["payment"]["period_from"]) == ("paid", "2027-04-10")
     summary = commerce.build(db, late)[0]
     assert summary["mrr_minor"] == 0 and summary["business"]["estimated_debt_minor"] is None
-    assert work_access.start_waiting(db) == 0
+    assert not work_access.start_waiting(db)
 
     first = date(2027, 4, 12)
     publish(db, client.id, msk(first, 1))  # час ночи по Москве, по UTC еще 11 апреля
     clock(first + timedelta(days=2))  # проход опоздал: срок все равно со дня статьи
-    assert work_access.start_waiting(db) == 1 and work_access.start_waiting(db) == 0
+    assert work_access.start_waiting(db) == {"started": 1} and not work_access.start_waiting(db)
     db.expire_all()
     assert (pkg.awaits_first_article, pkg.started_on, sp.last_day(pkg)) == (False, first, date(2027, 7, 11))
     paid = db.scalar(select(ClientPayment))
@@ -133,7 +136,7 @@ def test_announcement_does_not_start_the_term(petr, db):  # noqa: F811
     db.add(Publication(client_id=client, article_id=variant.article_id, variant_id=variant.id, channel="tg",
                        status="published", idempotency_key="tg", published_at=msk(ASSIGNED)))
     db.commit()
-    assert work_access.start_waiting(db) == 0 and pkg.awaits_first_article
+    assert not work_access.start_waiting(db) and pkg.awaits_first_article
 
 
 def test_unpaid_project_stays_unpaid(petr, db):  # noqa: F811
@@ -196,6 +199,85 @@ def test_waiting_term_grows_by_months_only(petr, db):  # noqa: F811
     assert pkg.awaits_first_article and sp.last_day(pkg) == date(2027, 4, 10)
 
 
+OLD, NEW = (date(2026, 6, 1), date(2026, 8, 31)), (date(2026, 12, 11), date(2027, 3, 10))
+
+
+def pay_for(db, client_id, *periods):
+    for start, end in periods:
+        db.add(ClientPayment(client_id=client_id, amount_minor=100, currency="RUB", paid_on=start, period_from=start,
+                             period_to=end))
+    db.commit()
+
+
+def test_past_contract_payment_is_neither_moved_nor_counted(petr, db, clock):  # noqa: F811
+    client = db.scalar(select(Client.id))
+    pay_for(db, client, OLD)
+    assign(db, client)
+    assert work_access._result(db, client, ASSIGNED, delivery=False) == "payment_required"
+    pay_for(db, client, NEW)
+    assert work_access._result(db, client, ASSIGNED, delivery=False) is None
+    first = date(2027, 1, 5)
+    publish(db, client, msk(first))
+    clock(first)
+    assert work_access.start_waiting(db) == {"started": 1}
+    got = db.execute(select(ClientPayment.period_from, ClientPayment.period_to).order_by(ClientPayment.period_from))
+    assert [tuple(r) for r in got] == [OLD, (first, date(2027, 4, 4))]
+    log = db.scalar(select(PlatformAuditLog).where(PlatformAuditLog.action == "package.start"))
+    assert len(log.detail["payments"]) == 1  # прежняя оплата в журнал переноса не попадает
+
+
+def test_one_failed_client_does_not_stop_the_others(petr, db, monkeypatch):  # noqa: F811
+    one = db.scalar(select(Client.id))
+    two = Client(name="Второй", slug="second")
+    db.add(two)
+    db.commit()
+    for client in (one, two.id):
+        assign(db, client)
+        publish(db, client, msk(ASSIGNED))
+    real = work_access.start_payments
+
+    def broken(session, client_id, *args):
+        if client_id == one:
+            raise RuntimeError
+        return real(session, client_id, *args)
+
+    monkeypatch.setattr(work_access, "start_payments", broken)
+    assert work_access.start_waiting(db) == {"error": 1, "started": 1}
+    waits = select(ServicePackage.client_id).where(ServicePackage.awaits_first_article.is_(True))
+    assert db.scalars(waits).all() == [one]
+
+
+@pytest.mark.parametrize("change", ["replace", "extend", "end"])
+def test_change_after_the_article_starts_the_term_first(petr, db, clock, change):  # noqa: F811
+    """Статья вышла, прохода echo-notify еще не было: изменение тарифа не теряет ни статью, ни перенос оплаты."""
+    client = db.scalar(select(Client.id))
+    old, _ = assign(db, client)
+    pay_for(db, client, NEW)
+    first = date(2027, 1, 5)
+    publish(db, client, msk(first))
+    clock(first + timedelta(days=1))
+    if change == "replace":
+        pkg, carried = assign(db, client, first + timedelta(days=1))
+        assert (pkg.awaits_first_article, carried) == (False, 89)  # объем срока без вышедшей статьи
+    elif change == "extend":
+        assert sp.last_day(sp.extend(db, client, None, days=5)) == date(2027, 4, 9)
+    else:
+        sp.end(db, client)
+    db.commit()
+    assert (old.awaits_first_article, old.started_on) == (False, first)
+    assert db.scalar(select(ClientPayment.period_from)) == first
+
+
+def test_closed_before_the_first_article_never_started(petr, db, clock):  # noqa: F811
+    client = db.scalar(select(Client.id))
+    pkg, _ = assign(db, client)
+    sp.end(db, client)
+    db.commit()
+    clock(ASSIGNED + timedelta(days=9))
+    assert pkg.started_on == ASSIGNED
+    assert commerce.changed_contracts(db, [client], sp.today()) == set()
+
+
 @pytest.mark.parametrize("start, periods, want", [
     (date(2027, 3, 1), [(date(2027, 2, 1), date(2027, 4, 30))], [(date(2027, 3, 1), date(2027, 5, 31))]),
     (date(2027, 2, 1), [(date(2027, 3, 1), date(2027, 5, 31))], [(date(2027, 2, 1), date(2027, 4, 30))]),
@@ -204,10 +286,15 @@ def test_waiting_term_grows_by_months_only(petr, db):  # noqa: F811
      [(date(2027, 3, 1), date(2027, 3, 31)), (date(2027, 4, 1), date(2027, 4, 30))]),
     (date(2027, 3, 1), [(date(2027, 1, 10), date(2027, 1, 14)), (date(2027, 1, 20), date(2027, 1, 24))],
      [(date(2027, 3, 1), date(2027, 3, 5)), (date(2027, 3, 11), date(2027, 3, 15))]),
+    # в феврале последние дни января сливаются: период остается не короче дня
+    (date(2027, 2, 1), [(date(2027, 1, 1), date(2027, 1, 30)), (date(2027, 1, 31), date(2027, 1, 31))],
+     [(date(2027, 2, 1), date(2027, 2, 28)), (date(2027, 3, 1), date(2027, 3, 1))]),
+    (date(2027, 3, 1), [OLD], [OLD]),
+    (date(2027, 3, 1), [OLD, NEW], [OLD, (date(2027, 3, 1), date(2027, 5, 31))]),
     (date(2027, 3, 1), [], []),
 ])
 def test_counted_from(start, periods, want):
-    assert pay.counted_from(start, periods) == want
+    assert pay.counted_from(start, periods, date(2026, 12, 11)) == want
 
 
 def test_narrow_role_assigns_without_a_date(petr, db, gw):  # noqa: F811

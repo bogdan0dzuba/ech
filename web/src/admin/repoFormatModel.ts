@@ -1,5 +1,5 @@
 import { ApiRequestError } from "../api/types";
-import { aiKeyErrorText } from "./aiKeys";
+import { aiKeyErrorText } from "./aiKeysModel";
 
 /** Тексты экрана «Формат статьи» (канал «репозиторий сайта», этап 4а, Issue #754; docs/SITE-REPO.md, раздел 3). */
 

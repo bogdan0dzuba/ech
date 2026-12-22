@@ -3,13 +3,13 @@ import { useApi } from "../api/context";
 import { ApiRequestError, type AuditConsent, type AuditLead, type AuditLeadPage, type LeadErase, type LeadStatus } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
-import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
-import { CONSENT_VERSION_RE, daysLeft, KIND_LABEL, leadErrorText, nextStatus, STATUS_LABEL, todayIso } from "./leads";
+import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
+import { CONSENT_VERSION_RE, daysLeft, KIND_LABEL, leadErrorText, nextStatus, STATUS_LABEL, todayIso } from "./leadsModel";
 import LeadsBoard, { STAGES, type LeadRow } from "./LeadsBoard";
-import { saveBlob } from "./ledger";
+import { saveBlob } from "./ledgerModel";
 import SalesPanel, { SalesFilters, SalesSummary } from "./SalesPanel";
 import type { ActiveSales, SalesQuery } from "./salesTypes";
-import { needsReauth, TEAM_REAUTH_TEXT } from "./team";
+import { needsReauth, TEAM_REAUTH_TEXT } from "./teamModel";
 import { TotpReauth } from "./Totp";
 
 const BOARD_KEY = "echo.admin.leads.view";

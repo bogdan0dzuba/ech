@@ -19,8 +19,8 @@ import {
   PII_NOTE,
   publicationStatusView,
   safeHttpsUrl,
-} from "./attention";
-import { saveBlob } from "./ledger";
+} from "./attentionModel";
+import { saveBlob } from "./ledgerModel";
 import { ActionError } from "./Totp";
 
 const QUEUE_WHO: Record<AdminQueueItem["who"], string> = { client: "Клиент", team: "Мы", system: "Сервер" };

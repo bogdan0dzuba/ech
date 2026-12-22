@@ -128,6 +128,8 @@ SCREEN_SENSITIVE = frozenset({
     "sitereport",
     # согласование всех ждущих статей разом (решение 1329)
     "approveall",
+    # логика чувствительных экранов: имя с Model, чтобы не совпадало с файлом экрана на дисках Mac и Windows
+    "notifymodel", "planmonthmodel", "siteeditmodel", "siteplanmodel", "strategymodel",
 })
 SCREEN_PREFIXES = ("connect", "deletion", "brief")
 # Средний уровень по пути в app/echo_api только у явного списка модулей (и их тестов app/tests/test_<модуль>*.py).

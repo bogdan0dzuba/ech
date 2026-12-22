@@ -7,7 +7,7 @@ import { ApiRequestError, type AiKey, type AiKeyCheck, type Api, type Me } from 
 import { RequireAdmin, RequireAuth, SessionProvider } from "../auth/session";
 import AdminApp from "./AdminApp";
 import AiKeys from "./AiKeys";
-import { aiKeyErrorText } from "./aiKeys";
+import { aiKeyErrorText } from "./aiKeysModel";
 
 const SECRET = "sk-TOPSECRET-9876abcd";
 const FUTURE = () => new Date(Date.now() + 10 * 60_000).toISOString();

@@ -4,8 +4,8 @@ import { useApi } from "../api/context";
 import type { StrategyPlanItem, StrategyState, StrategyTopic } from "../api/types";
 import { Badge, fmtDate, plural } from "../ui/kit";
 import { safeHttps } from "./ManualPublishing";
-import { dateCaption, NOTE_MAX, PATH_STEPS, scheduleText, STAGE, stageText } from "./planMonth";
-import { DECISION } from "./strategy";
+import { dateCaption, NOTE_MAX, PATH_STEPS, scheduleText, STAGE, stageText } from "./planMonthModel";
+import { DECISION } from "./strategyModel";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 type Panel = { key: string; kind: "swap" | "note" } | null;

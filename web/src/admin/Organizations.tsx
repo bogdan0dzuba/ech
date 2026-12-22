@@ -3,10 +3,10 @@ import { useApi } from "../api/context";
 import { ApiRequestError, type OrganizationData } from "../api/types";
 import { Banner, EmptyState, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
-import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
-import { fmtDay, fmtMoney, paymentErrorText } from "./payments";
+import { fmtDateTime, isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
+import { fmtDay, fmtMoney, paymentErrorText } from "./paymentsModel";
 import { ActionError } from "./Totp";
-import { REAUTH_TEXT } from "./totp";
+import { REAUTH_TEXT } from "./totpModel";
 
 type Project = OrganizationData["projects"][number];
 type Edit = { project: Project; target: string };

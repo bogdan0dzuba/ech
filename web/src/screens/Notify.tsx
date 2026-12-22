@@ -19,7 +19,7 @@ import {
   PURPOSE_HINT,
   PURPOSE_LABEL,
   sameKinds,
-} from "./notify";
+} from "./notifyModel";
 import { Group, Row } from "./SettingRows";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };

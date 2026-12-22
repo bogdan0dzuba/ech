@@ -6,7 +6,7 @@ import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, sentence } from "../ui/kit";
-import { planErrorText, PRIORITY, ROLE, stopText, whereText } from "./sitePlan";
+import { planErrorText, PRIORITY, ROLE, stopText, whereText } from "./sitePlanModel";
 
 const POLL_MS = 5000;
 

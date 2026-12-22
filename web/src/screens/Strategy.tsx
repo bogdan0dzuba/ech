@@ -9,7 +9,7 @@ import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead 
 import { safeHttps } from "./ManualPublishing";
 import PlanMonth from "./PlanMonth";
 import { promotionHold } from "./home/PromotionHome";
-import { briefEmpty, DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, staleText, strategyErrorText } from "./strategy";
+import { briefEmpty, DECISION, fmtNumber, generationText, nearestMissingText, noDataText, pagesText, planEmptyText, PRIORITY, staleText, strategyErrorText } from "./strategyModel";
 
 type Act = (fn: () => Promise<StrategyState>) => void;
 

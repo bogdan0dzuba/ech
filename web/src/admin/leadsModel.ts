@@ -1,6 +1,6 @@
 // Тексты и правила экрана «Заявки аудита» (Issue #202). Без React и без сети.
 import { ApiRequestError, type LeadStatus } from "../api/types";
-import { aiKeyErrorText } from "./aiKeys";
+import { aiKeyErrorText } from "./aiKeysModel";
 
 export const STATUS_LABEL: Record<LeadStatus, string> = { new: "Новая", in_work: "В работе", done: "Обработана" };
 export const KIND_LABEL: Record<string, string> = { telegram: "Telegram", phone: "Телефон" };

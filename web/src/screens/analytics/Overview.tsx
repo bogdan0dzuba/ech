@@ -10,8 +10,8 @@ import { Hint, Section } from "../../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../../ui/KpiTile";
 import { ErrorState, fmtDate, LoadingBlock, useAsync, type Async } from "../../ui/kit";
 import { SortTable, type SortColumn } from "../../ui/SortTable";
-import { fmtValue, NO_DATA, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analytics";
-import { needsConnectLink } from "../siteHealth";
+import { fmtValue, NO_DATA, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analyticsModel";
+import { needsConnectLink } from "../siteHealthModel";
 import { FreshNow } from "../FreshNow";
 import { WhatChanged } from "../WhatChanged";
 import {

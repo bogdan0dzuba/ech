@@ -2,8 +2,8 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AdminStrategyStep, type AdminStrategyTopics, type GenerationInputPreview, type TopicsInputPreview } from "../api/types";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, plural, useAsync } from "../ui/kit";
-import { aiKeyErrorText } from "./aiKeys";
-import { saveBlob } from "./ledger";
+import { aiKeyErrorText } from "./aiKeysModel";
+import { saveBlob } from "./ledgerModel";
 import { ActionError } from "./Totp";
 import WebmasterQueries from "./WebmasterQueries";
 

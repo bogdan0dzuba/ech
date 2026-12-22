@@ -4,6 +4,7 @@
 // никакого произвольного адреса.
 import type { Me } from "./api/types";
 import { googleReturnNotice } from "./google";
+import { WEBMASTER_RIGHTS } from "./setup";
 
 export type ConnectProvider = "yandex" | "google" | "github";
 
@@ -75,6 +76,9 @@ export function yandexReturnNotice(me: Me, where: ReturnPlace): { ok: boolean; t
   const host = Boolean(me.site?.webmaster_host_id);
   // На самом экране «Подключения» не отправляем «на экран «Подключения»»: выбор в строках ниже.
   const there = where === "list" ? " ниже" : " на экране «Подключения»";
+  const rights = me.site?.webmaster_rights;
+  // сайт выбран, но прав на него нет: «выбирать заново не нужно» звучало бы как «все готово»
+  if (counter && host && rights && rights !== "ok") return { ok: true, text: `Яндекс подключен, счетчик и сайт в Вебмастере выбраны. ${WEBMASTER_RIGHTS[rights].note}.` };
   if (counter && host) return { ok: true, text: "Яндекс подключен. Выбранные счетчик и сайт в Вебмастере сохранены, выбирать их заново не нужно." };
   if (counter || host) return { ok: true, text: `Яндекс подключен. Осталось выбрать ${counter ? "сайт в Вебмастере" : "счетчик Метрики"}${there}.` };
   return { ok: true, text: `Яндекс подключен. Теперь выберите счетчик и сайт${there}.` };

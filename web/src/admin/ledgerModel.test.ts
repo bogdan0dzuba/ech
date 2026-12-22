@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeDds, normalizeLedgerTx, normalizeOverview } from "../api/ledger";
 import { ApiRequestError, type FinCategory } from "../api/types";
-import { assignable, balanceText, coverageText, cumulative, currentKey, filtersFrom, ledgerLink, parseSignedRubles, periodTitle, share, shiftPeriod } from "./ledger";
+import { assignable, balanceText, coverageText, cumulative, currentKey, filtersFrom, ledgerLink, parseSignedRubles, periodTitle, share, shiftPeriod } from "./ledgerModel";
 
 const cat = (id: string, direction: FinCategory["direction"], is_active = true): FinCategory => ({ id, name: id, direction, dds_section: "operating", sort: 0, is_active, used: 0 });
 

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import type { AdminRepoAccess, AdminRepoFormat, AdminRepoFormatSuggestion } from "../api/types";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { PRODUCT_SIGN, repoFormatErrorText, STATUS_TEXT, warningText } from "./repoFormat";
+import { PRODUCT_SIGN, repoFormatErrorText, STATUS_TEXT, warningText } from "./repoFormatModel";
 
 const TONE: Record<AdminRepoAccess["status"], "ok" | "warn" | "crit" | undefined> = {
   active: "ok",

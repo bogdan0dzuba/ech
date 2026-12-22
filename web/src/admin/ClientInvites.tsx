@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { useApi } from "../api/context";
 import type { Api, ClientInvite, ClientInviteList, InviteStartMode, PackageKind } from "../api/types";
 import { Badge, Banner, toast } from "../ui/kit";
-import { fmtDateTime, isReauth } from "./aiKeys";
+import { fmtDateTime, isReauth } from "./aiKeysModel";
 import {
   COMPANY_HINT,
   CONTACT_HINT,
@@ -28,7 +28,7 @@ import {
   SITE_HINT,
   splitInvites,
   STATUS,
-} from "./clientInvites";
+} from "./clientInvitesModel";
 import { rub } from "./ServicePackage";
 import { TotpReauth } from "./Totp";
 

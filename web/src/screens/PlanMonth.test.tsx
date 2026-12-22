@@ -6,7 +6,7 @@ import { normalizeStrategy } from "../api/client";
 import { ApiProvider } from "../api/context";
 import type { Api, Me, StrategyPlanItem, StrategyPlanView, StrategyState, StrategyTopic } from "../api/types";
 import { SessionProvider } from "../auth/session";
-import { paceText, scheduleText, STAGE } from "./planMonth";
+import { paceText, scheduleText, STAGE } from "./planMonthModel";
 import Strategy from "./Strategy";
 
 const topic = (key: string, query: string, over: Partial<StrategyTopic> = {}): StrategyTopic => ({

@@ -7,7 +7,7 @@ import { normalizeSiteEdit } from "../api/client";
 import { ApiRequestError, type Api, type Me, type SiteEditItem, type SiteEditState } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import SiteEdit from "./SiteEdit";
-import { editErrorText, editReason } from "./siteEdit";
+import { editErrorText, editReason } from "./siteEditModel";
 
 const edit = (over: Partial<SiteEditItem> = {}): SiteEditItem => ({
   id: "e1",

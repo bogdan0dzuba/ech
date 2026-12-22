@@ -1,6 +1,6 @@
 /** Тексты и расчеты вкладки «Страницы и статьи» (решение 872): без JSX, чтобы проверять тестами отдельно. */
 import type { MetricChange, PageGroup, SitePages } from "../api/types";
-import { blockedText, fmtValue } from "./analytics";
+import { blockedText, fmtValue } from "./analyticsModel";
 import { updatesBetween, type SearchUpdate } from "./results";
 
 export type GroupFilter = "all" | PageGroup;

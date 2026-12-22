@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { indexingNotes } from "./analytics";
-import { botsEmptyText, BOTS_STATE_TEXT } from "./aiVisibility";
-import { briefEmpty, planEmptyText } from "./strategy";
+import { indexingNotes } from "./analyticsModel";
+import { botsEmptyText, BOTS_STATE_TEXT } from "./aiVisibilityModel";
+import { briefEmpty, planEmptyText } from "./strategyModel";
 
 // Пустые экраны Лиды 18.12: «нет данных» оставляем, но с причиной и следующим шагом (не сбой).
 const d = (iso: string) => iso.split("-").reverse().join(".");

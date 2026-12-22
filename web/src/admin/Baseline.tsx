@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type AdminBaseline, type AdminClientBaseline, type BaselineItem, type BaselineSource } from "../api/types";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { aiKeyErrorText } from "./aiKeys";
+import { aiKeyErrorText } from "./aiKeysModel";
 
 // Исходный срез показателей сайта клиента (решение 85, Issue #625): числа сайта до нашей первой статьи. Без запечатанного
 // среза первая статья на сайт не выходит ни автоматически, ни вручную. Экран делает то же, что админ-API

@@ -8,7 +8,7 @@ import { takeReturn, clearReturn } from "../auth/returnTo";
 import { SessionProvider, useSession } from "../auth/session";
 import AdminApp from "./AdminApp";
 import Team from "./Team";
-import { serverAllowlistText, teamErrorText } from "./team";
+import { serverAllowlistText, teamErrorText } from "./teamModel";
 
 const FUTURE = () => new Date(Date.now() + 10 * 60_000).toISOString();
 

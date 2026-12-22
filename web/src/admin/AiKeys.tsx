@@ -20,7 +20,7 @@ import {
   validateForm,
   type FormErrors,
   type FormValues,
-} from "./aiKeys";
+} from "./aiKeysModel";
 import { TotpReauth } from "./Totp";
 
 type Load = { status: "loading" } | { status: "error"; error: unknown } | { status: "ready" };

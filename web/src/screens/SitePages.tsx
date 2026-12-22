@@ -5,9 +5,9 @@ import { SITE_URL } from "../brand";
 import type { MetricPeriod, PageGroup, PageNumbers, SitePageRow, SitePages } from "../api/types";
 import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { fmtChange, fmtValue, periodRange } from "./analytics";
-import { needsConnectLink } from "./siteHealth";
-import { pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePages";
+import { fmtChange, fmtValue, periodRange } from "./analyticsModel";
+import { needsConnectLink } from "./siteHealthModel";
+import { pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePagesModel";
 
 const FIRST_ROWS = 50;
 const PLATFORM = { google: "Google", yandex: "Яндекс" } as const;

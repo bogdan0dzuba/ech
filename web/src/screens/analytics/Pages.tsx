@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import type { MetricPeriod } from "../../api/types";
 import { EmptyState } from "../../ui/kit";
-import { PERIOD_LABEL } from "../analytics";
+import { PERIOD_LABEL } from "../analyticsModel";
 import { PageEditPanel, type EditRequest } from "../PageEdit";
 import { PageWatchPanel } from "../PageWatch";
 import { PublishedList } from "../Published";

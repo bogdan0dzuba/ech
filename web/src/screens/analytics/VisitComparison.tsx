@@ -1,6 +1,6 @@
 import type { TrafficSources } from "../../api/types";
 import { fmtDate } from "../../ui/kit";
-import { fmtValue, periodRange } from "../analytics";
+import { fmtValue, periodRange } from "../analyticsModel";
 
 export function TrafficWindow({ traffic }: { traffic: TrafficSources }) {
   return (

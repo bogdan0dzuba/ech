@@ -1,6 +1,6 @@
 import type { ChartSeries } from "../ui/LineChart";
 import type { AnalyticsPeriod, DateRange, HealthSource, HealthStatus, MetricChange, MetricDay, MetricPeriod, MetricPeriods, MetricSeries, MetricWindow, TrafficLine, TrafficSources } from "../api/types";
-import { reasonByCode, reasonText } from "./siteHealth";
+import { reasonByCode, reasonText } from "./siteHealthModel";
 import { pctAllowed, smallBase, smallBaseText } from "../change";
 
 /** Чистые функции экрана «Аналитика» (B14.13): форматы, причины, сборка рядов графика. Нет данных = «нет данных», не ноль. */

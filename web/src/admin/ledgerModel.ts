@@ -1,9 +1,9 @@
 // Логика экранов «Финансы» (Issue #69): периоды ДДС, тексты покрытия и остатков, ошибки, разбор фильтров адреса.
 // Без React и сети. Считает и решает сервер: здесь только подписи. Нет данных = «нет данных», не ноль.
 import { ApiRequestError, type FinBalance, type FinCategory, type FinCategoryDirection, type FinCoverage, type LedgerFilters } from "../api/types";
-import { aiKeyErrorText } from "./aiKeys";
-import { REAUTH_TEXT } from "./totp";
-import { fmtDay, fmtMoney } from "./payments";
+import { aiKeyErrorText } from "./aiKeysModel";
+import { REAUTH_TEXT } from "./totpModel";
+import { fmtDay, fmtMoney } from "./paymentsModel";
 
 export const SECTION_LABEL = { operating: "Операционная деятельность", investing: "Инвестиционная деятельность", financing: "Финансовая деятельность" } as const;
 export const DIRECTION_LABEL: Record<FinCategoryDirection, string> = { in: "Поступление", out: "Выплата", transfer: "Перевод между счетами" };

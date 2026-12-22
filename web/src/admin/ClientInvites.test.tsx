@@ -5,7 +5,7 @@ import { normalizeClientInvite, normalizeClientInviteList } from "../api/client"
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type ClientInvite } from "../api/types";
 import ClientInvites from "./ClientInvites";
-import { cabinetLoginUrl, inviteCopyText, inviteErrorText, mailText, resendWait, SIGNUP_CLOSED_NOTE, splitInvites } from "./clientInvites";
+import { cabinetLoginUrl, inviteCopyText, inviteErrorText, mailText, resendWait, SIGNUP_CLOSED_NOTE, splitInvites } from "./clientInvitesModel";
 
 const base = {
   id: "i1", email: "shop@mail.ru", company: "ООО Ромашка", site_url: "https://romashka.ru", plan_title: null, status: "invited",

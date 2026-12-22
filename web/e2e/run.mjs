@@ -38,8 +38,10 @@ async function noYo(page, label) {
   const text = await page.locator("body").innerText();
   check(!/[ёЁ]/.test(text), `${label}: в тексте есть буква «ё»`);
 }
-async function shot(page, name) {
-  if (SHOTS) await page.screenshot({ path: `${OUT}${name}.png`, fullPage: true });
+// Снимок всей страницы в Chrome на миг сжимает окно до 1x1: срабатывают границы ширины, и открытое меню может закрыться.
+// Поэтому открытое меню снимаем с fullPage = false.
+async function shot(page, name, fullPage = true) {
+  if (SHOTS) await page.screenshot({ path: `${OUT}${name}.png`, fullPage });
 }
 
 export async function walk(label, contextOpts, scenarios) {
@@ -66,7 +68,7 @@ export async function walk(label, contextOpts, scenarios) {
         if (m.type() === "error" && !/fonts\.(googleapis|gstatic)|ERR_(TUNNEL|NAME|CONNECTION|PROXY)/.test(m.text())) errors.push(m.text());
       });
       const t = (s) => `${label}/${name}: ${s}`;
-      const h = { page, check: (c, m) => check(c, t(m)), noOverflow: (l) => noOverflow(page, t(l)), noYo: (l) => noYo(page, t(l)), shot: (n) => shot(page, `${label}-${name}-${n}`), go: (path) => page.goto(`${BASE}${path}`),
+      const h = { page, check: (c, m) => check(c, t(m)), noOverflow: (l) => noOverflow(page, t(l)), noYo: (l) => noYo(page, t(l)), shot: (n, full) => shot(page, `${label}-${name}-${n}`, full), go: (path) => page.goto(`${BASE}${path}`),
         // Одна навигация сразу на нужный адрес с демо-входом и ожидание готового экрана. Две навигации подряд без ожидания
         // давали гонку: второй переход мог начаться раньше, чем демо-API сохранил состояние (ломалось под нагрузкой).
         start: async (scenario, path = "/") => {

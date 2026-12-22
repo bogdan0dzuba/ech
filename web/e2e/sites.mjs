@@ -171,7 +171,7 @@ export const siteScenarios = {
     await page.getByRole("searchbox", { name: "Найти сайт" }).fill("avto");
     check(await page.getByRole("menuitemradio").count() === 1, "поиск в переключателе");
     await noOverflow("переключатель с поиском");
-    await shot("02-switcher");
+    await shot("02-switcher", false);
     await page.getByRole("menuitemradio", { name: /avto\.example/ }).click();
     await page.getByRole("button", { name: /Сайт: avto\.example/ }).waitFor();
     check(new URL(page.url()).pathname === "/connect", "смена сайта сохраняет раздел");

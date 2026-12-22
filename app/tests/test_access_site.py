@@ -482,7 +482,8 @@ def test_added_record_is_checked_again_without_the_page(web, owner, phone, db, d
 
 @pytest.mark.parametrize("method, problem, kinds", [
     ("txt", "a_missing", ["A"]), ("txt", "a_wrong", ["A"]), ("cname", "a_missing", ["CNAME"]),
-    ("cname", "cname_present", ["CNAME"]), ("txt", "aaaa_present", []), ("txt", "caa_blocks", [])])
+    ("cname", "cname_present", ["CNAME"]), ("txt", "aaaa_present", []), ("txt", "caa_blocks", []),
+    ("txt", "caa_critical", [])])
 def test_confirmed_domain_without_a_working_record_is_not_connected(web, owner, phone, db, dns, method, problem, kinds):  # noqa: F811
     """Раунд 7 #1206, п. 7: владение подтверждено записью TXT, а адрес не ведет к нам."""
     engine(db, owner, "tilda")

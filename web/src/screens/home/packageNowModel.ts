@@ -26,7 +26,7 @@ const ddmm = (iso: string) => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 
 const arts = (n: number) => plural(n, "статья", "статьи", "статей");
 
 /** Причины остановки выпуска. Сервер отдает `reasons` пакета только при отставании от графика, поэтому остановку берем из данных Главной. */
-export type Stop = "site_off" | "publishing_paused" | "publishing_paused_client" | "no_publish_target" | "tilda_setup_pending" | "manual_section" | "publisher_hold" | "publisher_off";
+export type Stop = "site_off" | "publishing_paused" | "publishing_paused_client" | "no_publish_target" | "tilda_setup_pending" | "manual_section" | "publisher_hold" | "publisher_off" | "blog_dns" | "blog_address";
 const PACKAGE_STOPS: Stop[] = ["publishing_paused", "publishing_paused_client", "no_publish_target", "tilda_setup_pending"];
 
 export const STOP_TEXT: Record<Stop, string> = {
@@ -35,6 +35,8 @@ export const STOP_TEXT: Record<Stop, string> = {
   manual_section: "Статьи в раздел вашего сайта ставите вы сами: автоматически они не выходят.",
   publisher_hold: "Автопубликация остановлена после восстановления базы: статьи сами не выйдут, пока команда Echo AI не снимет запрет. От вас ничего не нужно.",
   publisher_off: "Публикатор Echo AI сейчас не запускается: статьи сами не выйдут, пока он не заработает. От вас ничего не нужно.",
+  blog_dns: "Блог пока не откроется: мешает запись домена. Что исправить, написано на экране «Подключение блога».",
+  blog_address: "Блог пока не откроется: его адрес не готов с нашей стороны. Записи домена менять не нужно.",
 };
 
 /**
@@ -42,10 +44,12 @@ export const STOP_TEXT: Record<Stop, string> = {
  * (единый статус `GET /api/publish-connection`); запасной источник `reasons` пакета. null: причин нет.
  * Неизвестное состояние паузы или места публикации не равно «не стоит»: строка сама говорит, чего не знает.
  */
-export function stopReason(i: { siteOff: boolean; paused: PublishingState["paused"] | undefined; connection: Pick<PublishConnection, "state" | "publisher"> | undefined; reasons: PackageView["reasons"] | undefined }): Stop | null {
+export function stopReason(i: { siteOff: boolean; paused: PublishingState["paused"] | undefined; connection: (Pick<PublishConnection, "state" | "publisher"> & Partial<Pick<PublishConnection, "fix" | "reason">>) | undefined; reasons: PackageView["reasons"] | undefined }): Stop | null {
   if (i.siteOff) return "site_off";
   if (i.paused) return i.paused.by === "client" ? "publishing_paused_client" : "publishing_paused";
   const c = i.connection;
+  if (c?.fix === "blog_dns") return "blog_dns";
+  if (c?.reason === "blog_address") return "blog_address";
   if (c?.state === "team_pending") return "tilda_setup_pending";
   if (c?.state === "manual") return "manual_section"; // раздел сайта без доступа: статью ставит клиент
   if (c?.state === "action_required" || c?.state === "error" || c?.state === "developer_pending") return "no_publish_target";

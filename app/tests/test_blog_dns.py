@@ -268,6 +268,24 @@ def test_aaaa_is_a_problem():
     assert d.check_dns(HOST, IP, TOKEN, r).problems == ["aaaa_present"]
 
 
+def test_unknown_critical_caa_blocks_the_certificate():
+    """Раунд 9 #1206: незнакомый критический тег обязывает центр отказать (RFC 8659, раздел 4.1)."""
+    def got(*records, name=HOST, table=good_table):
+        return d.check_dns(HOST, IP, TOKEN, resolver(table() | {(None, name, "CAA"): list(records)})[0]).problems
+
+    ours = rr_caa("issue", "letsencrypt.org")
+    for flags in (128, 1, 129):
+        assert got(rr_caa("unknown", "restricted", flags)) == ["caa_critical"], flags
+        assert got(ours, rr_caa("unknown", "restricted", flags)) == ["caa_critical"], flags  # разрешение не спасает
+    assert got(rr_caa("unknown", "restricted", 128), name="example.ru") == ["caa_critical"]  # набор родителя
+    assert got(rr_caa("unknown", "x", 128), rr_caa("issue", "digicert.com")) == ["caa_blocks", "caa_critical"]
+    assert got(rr_caa("unknown", "restricted", 0)) == got(rr_caa("unknown", "restricted", 2)) == []
+    for tag in ("issue", "issuewild", "iodef", "issuemail", "issuevmc"):  # эти центр знает
+        assert got(ours, rr_caa(tag, "letsencrypt.org", 128)) == [], tag
+    assert got(rr_caa("unknown", "restricted", 128), name=TARGET, table=cname_table) == ["target_caa_blocks"]
+    assert got(rr_caa("unknown", "restricted", 128), name="example.ru", table=cname_table) == ["caa_critical"]
+
+
 def test_caa_rules_and_parent_climb():
     ok = ["letsencrypt.org", "letsencrypt.org; validationmethods=http-01", " LetsEncrypt.org "]
     bad = ["digicert.com", ";", "letsencrypt.org.evil.com", "evil.com; letsencrypt.org"]

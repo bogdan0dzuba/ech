@@ -10,7 +10,7 @@ export type ConnectProvider = "yandex" | "google" | "github";
 
 const KEY = "echo.connect.return.v1";
 const TTL_MS = 15 * 60 * 1000;
-const STEPS = ["site", "metrika", "webmaster", "google", "access", "done"];
+const STEPS = ["site", "metrika", "webmaster", "google", "company", "access", "done"];
 const PATH = new RegExp(`^/connect(\\?step=(${STEPS.join("|")})(&guided=1)?)?$`);
 /** Экран «Подключения» (список, без шага мастера). */
 export const CONNECTIONS_PATH = "/connect";

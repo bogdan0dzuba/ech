@@ -4,6 +4,7 @@ import type { BlogPlace, SiteProbe } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { initialPathUrl, placeExamples, placeHint, placeSummary } from "../blogPlace";
 import { errorText } from "../errors";
+import { platformOf } from "../found";
 import { isOwner } from "../roles";
 import { BlogCard } from "./BlogCard";
 import { withContact } from "../ui/contact";
@@ -13,7 +14,7 @@ import { withContact } from "../ui/contact";
  * предлагаем. Подсказка берется из последней проверки сайта (блог найден в разделе, на поддомене или не найден) и
  * только отмечает вариант: сохраняет его клиент. Ответ сохранен: короткая строка и «Изменить».
  */
-export function BlogPlaceQuestion() {
+export function BlogPlaceQuestion({ connected = false }: { connected?: boolean } = {}) {
   const api = useApi();
   const me = useMe();
   const { refresh } = useSession();
@@ -29,6 +30,14 @@ export function BlogPlaceQuestion() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const ex = placeExamples(site?.url);
+  // у адреса платформы своего домена нет: поддомен не предлагаем (№1206)
+  const platform = site ? platformOf(site.url) : null;
+
+  // Ответ сменился в другом месте экрана («Подключить блог», GitHub): форма показывает сохраненное, а не прежнее.
+  useEffect(() => {
+    setChoice(saved);
+    setEditing(saved === null);
+  }, [saved]);
 
   useEffect(() => {
     let alive = true;
@@ -54,12 +63,11 @@ export function BlogPlaceQuestion() {
 
   if (!site) return null;
 
-  async function submit() {
-    if (!choice) return;
+  async function store(place: BlogPlace | null) {
     setBusy(true);
     setError(null);
     try {
-      await api.saveBlogPlace(choice, choice === "path" ? url.trim() : null);
+      await api.saveBlogPlace(place, place === "path" ? url.trim() : null);
       await refresh();
       setEditing(false);
     } catch (e) {
@@ -73,7 +81,7 @@ export function BlogPlaceQuestion() {
     return (
       <div className="stack" style={{ gap: 6 }} data-blog-place="saved">
         <p style={{ margin: 0 }}>
-          Статьи выходят: <b>{placeSummary(site)}</b>
+          Статьи выходят: <b>{placeSummary(site, connected)}</b>
         </p>
         {owner && (
           <p style={{ margin: 0 }}>
@@ -88,6 +96,16 @@ export function BlogPlaceQuestion() {
             >
               Изменить
             </button>
+            {!connected && (
+              <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void store(null)}>
+                Убрать ответ
+              </button>
+            )}
+          </p>
+        )}
+        {error && (
+          <p className="error-text" role="alert" style={{ margin: 0 }}>
+            {withContact(error)}
           </p>
         )}
       </div>
@@ -113,7 +131,7 @@ export function BlogPlaceQuestion() {
       data-blog-place="ask"
       onSubmit={(e) => {
         e.preventDefault();
-        void submit();
+        if (choice) void store(choice);
       }}
     >
       <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
@@ -127,18 +145,20 @@ export function BlogPlaceQuestion() {
             <span className="sub"> · например {ex.path}</span>
           </span>
         </label>
-        <label>
-          <input type="radio" name="blog-place" checked={choice === "subdomain"} onChange={() => setChoice("subdomain")} />
-          <span>
-            На поддомене
-            <span className="sub"> · например {ex.subdomain}, отдельный блог ведем мы</span>
-          </span>
-        </label>
+        {(!platform || saved === "subdomain") && (
+          <label>
+            <input type="radio" name="blog-place" checked={choice === "subdomain"} onChange={() => setChoice("subdomain")} />
+            <span>
+              На поддомене
+              <span className="sub">{platform ? " · понадобится свой домен" : ` · например ${ex.subdomain}, отдельный блог ведем мы`}</span>
+            </span>
+          </label>
+        )}
         <label>
           <input type="radio" name="blog-place" checked={choice === "none"} onChange={() => setChoice("none")} />
           <span>
             Блога пока нет
-            <span className="sub"> · подскажем, как начать</span>
+            <span className="sub">{platform ? " · подключите, когда у сайта появится свой домен" : " · подскажем, как начать"}</span>
           </span>
         </label>
       </fieldset>

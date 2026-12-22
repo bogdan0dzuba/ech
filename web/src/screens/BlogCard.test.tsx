@@ -67,7 +67,7 @@ describe("Блог на поддомене", () => {
     expect(await screen.findByText("159.194.252.11")).toBeTruthy();
     expect(screen.getByText("_echo-blog.blog.a.ru")).toBeTruthy();
     expect(screen.getByText("Ждет подтверждения домена")).toBeTruthy();
-    expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true });
+    expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true, place: "subdomain" });
     expect(screen.getByText("Еще не проверяли")).toBeTruthy();
   });
 
@@ -128,7 +128,7 @@ describe("Блог на поддомене", () => {
     expect(input.value).toBe("blog.a.ru");
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Подключить блог" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true, place: "subdomain" }));
   });
 
   it("верное имя в виде адреса сохраняется очищенным", async () => {
@@ -139,7 +139,7 @@ describe("Блог на поддомене", () => {
     fireEvent.change(input, { target: { value: " https://www.blog.a.ru/ " } });
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Подключить блог" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true, place: "subdomain" }));
   });
 
   it("адрес самого сайта: подсказка отдельного имени", async () => {

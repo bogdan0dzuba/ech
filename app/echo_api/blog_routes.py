@@ -4,6 +4,7 @@
 формы {"error": код} (main.py). Проверка DNS идет к открытым резолверам, сайт клиента и Яндекс не вызываются.
 """
 import threading
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -12,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import blog as blog_mod
+from echo_api import repo_access
 from echo_api.api_routes import Current, _site, current, owner
 from echo_api.database import get_db
 from echo_api.publishing.live import place_conflict
@@ -25,6 +27,7 @@ class BlogBody(BaseModel):
     description: StrictStr = Field(default="", max_length=400)
     metrika_id: StrictInt | StrictStr | None = None
     indexable: StrictBool = True
+    place: Literal["subdomain"] | None = None  # кнопка «Подключить блог»: она же ответ «на поддомене» (№1206)
 
 
 def _fail(e: blog_mod.BlogError):
@@ -47,6 +50,13 @@ def _refuse_on_path(site) -> None:
 @router.put("")
 def put_blog(body: BlogBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     site = _site(db, cur.client.id)
+    if site is not None and body.place:
+        db.refresh(site, with_for_update=True)  # порядок блокировок как у PUT /api/site/blog-place: сайт, затем блог
+    if site is not None and body.place and site.blog_place != "none":
+        # ответ и блог сохраняются вместе: отказ (имя занято, чужой домен) прежний ответ не меняет
+        if repo_access.state(db, cur.client.id) != "none":
+            raise HTTPException(409, "repo_active")  # то же правило, что у PUT /api/site/blog-place
+        site.blog_place, site.blog_url, site.updated_at = body.place, None, blog_mod.now()
     _refuse_on_path(site)
     try:
         blog = blog_mod.save(db, cur.client, site, cur.user.id, host=body.host, description=body.description,

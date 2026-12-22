@@ -77,10 +77,10 @@ function Group({ kind, count, rows, decide, onEdit, trial }: { kind: PageTaskKin
               {shown.map((r) => (
                 <tr key={r.url} data-row={path(r.url)}>
                   <td className="card-title"><Page url={r.url} title={r.title} />{r.target_url && <div className="small">Слить с: <a href={r.target_url} target="_blank" rel="noopener noreferrer" style={{ overflowWrap: "anywhere" }}>{path(r.target_url)}</a></div>}</td>
-                  <td data-label="Почему">{REASON[r.reason] ?? "нет данных"}{r.trial && <div className="small muted">{r.trial === "link" ? "в проверке: ставим ссылку" : "контрольная: не трогаем"}</div>}{kind === "title" && <div className="small muted">кликов {fmtValue(r.clicks)}, позиция {fmtValue(r.position, "dec")}</div>}</td>
+                  <td data-label="Почему">{REASON[r.reason] ?? "нет данных"}{r.trial && <div className="small muted">{r.trial === "link" ? "в проверке: нужна ссылка" : "контрольная: не трогаем"}</div>}{kind === "title" && <div className="small muted">кликов {fmtValue(r.clicks)}, позиция {fmtValue(r.position, "dec")}</div>}</td>
                   <td data-label="Показы Google">{fmtValue(r.impressions)}</td>
                   <td data-label="Визиты из поиска">{fmtValue(r.visits)}</td>
-                  {decide && <td className="wide" data-label="Решение">{r.trial !== "control" && <div className="row" style={{ gap: 6 }}>{onEdit && kind === "title" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url, "title")}>Предложить текст</button>}{onEdit && kind === "links" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url, "link")}>Подобрать место</button>}<button type="button" className="btn sm" onClick={() => decide(r, "in_work")}>В работу</button><button type="button" className="btn sm" onClick={() => decide(r, "dismissed")}>Не нужно</button></div>}</td>}
+                  {decide && <td className="wide" data-label="Решение">{r.trial !== "control" && <div className="row" style={{ gap: 6 }}>{onEdit && kind === "title" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url, "title")}>Предложить текст</button>}{onEdit && kind === "links" && <button type="button" className="btn sm primary" onClick={() => onEdit(r.url, "link")}>Подобрать место</button>}{!r.trial && <><button type="button" className="btn sm" onClick={() => decide(r, "in_work")}>В работу</button><button type="button" className="btn sm" onClick={() => decide(r, "dismissed")}>Не нужно</button></>}</div>}</td>}
                 </tr>
               ))}
             </tbody>
@@ -163,7 +163,7 @@ function Body({ first, onEdit }: { first: PageWatch; onEdit?: OnEdit }) {
           <p className="small">{NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>
         ) : owner ? (
           <>
-            <p className="small muted">Для этого Echo AI будет хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем.</p>
+            <p className="small muted">Для этого Echo AI будет хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем вместе с проверкой ссылок.</p>
             <label className="row small" style={{ gap: 8 }}><input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} />Не выпускать новые статьи, пока в индексе Google меньше {w.gate.min_share}% страниц</label>
             <p className="small muted">{HOLD_MEANS}</p>
             <div><button type="button" className="btn primary" disabled={busy} onClick={() => save(true, hold)}>Включить проверку</button></div>
@@ -181,7 +181,7 @@ function Body({ first, onEdit }: { first: PageWatch; onEdit?: OnEdit }) {
   const checked = w.checked ?? 0;
   const all = w.total !== null && checked >= w.total;
   const groups = w.groups.filter((g) => g.count > 0);
-  const trialBlock = (t: PageTrial) => <PageTrialBlock trial={t} busy={busy} onSet={owner ? (on) => run(() => api.setPageTrial(on)) : null} />;
+  const trialBlock = (t: PageTrial) => <PageTrialBlock trial={t} busy={busy} onLink={onEdit ? (url) => onEdit(url, "link") : null} onSet={owner ? (on) => run(() => api.setPageTrial(on)) : null} />;
   return (
     <>
       {w.not_ready && <p className="small" role="status" data-role="not-ready">Проверка стоит, числа ниже прежние. {NOT_READY[w.not_ready] ?? "Проверка пока недоступна."} <Link to="/connect">Открыть «Подключения»</Link></p>}

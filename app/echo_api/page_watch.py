@@ -34,7 +34,7 @@ from datetime import date, datetime, timedelta
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
-from sqlalchemy import delete, or_, select, text, update
+from sqlalchemy import case, delete, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -256,11 +256,13 @@ def _inspect(to: _Target, google: _Google, api, budget: Budget, counts: Counter)
     уходит в конец очереди (tried_at): несколько таких адресов не останавливают проверку остальных навсегда."""
     client_id, subject = to.client_id, to.subject
     with to.factory() as db:
+        trial = page_trials.running(db, client_id)  # ее страницы первыми: у итога есть срок
+        first = case((PageWatchPage.url.in_([p["url"] for p in trial.pages] if trial else []), 0), else_=1)
         todo = list(db.scalars(
             select(PageWatchPage.url).where(
                 PageWatchPage.client_id == client_id,
                 or_(PageWatchPage.inspected_at.is_(None), PageWatchPage.inspected_at < now() - MIN_GAP))
-            .order_by(PageWatchPage.tried_at.asc().nulls_first(), PageWatchPage.url).limit(DAILY_LIMIT + 1)))
+            .order_by(first, PageWatchPage.tried_at.asc().nulls_first(), PageWatchPage.url).limit(DAILY_LIMIT + 1)))
         db.rollback()
     cut, todo = len(todo) > DAILY_LIMIT, todo[:DAILY_LIMIT]
     streak, silent_total = 0, 0
@@ -683,14 +685,13 @@ def view(db: Session, client_id) -> dict:
     visits = _visits(db, client_id, site)
     tasks = {(t.url, t.kind): t for t in db.scalars(select(PageTask).where(PageTask.client_id == client_id))}
     items = queue(db, client_id, site, visits) if row.enabled else []
-    groups, trial_arms, trial = [], page_trials.arms(page_trials.running(db, client_id)), None
+    groups, arms, trial = [], page_trials.arms(page_trials.running(db, client_id)), None
     for kind in KINDS:
-        rows = _undecided(items, kind, tasks)
+        rows = [dict(i, trial=arms.get(i["key"])) for i in _undecided(items, kind, tasks)]
         if kind == "links":
             trial = page_trials.view(db, client_id, rows, now()) if row.enabled else None
             # страницы проверки первыми: их очередь длинная и в ответ целиком может не войти
-            rows = sorted((dict(i, trial=trial_arms.get(i["key"])) for i in rows),
-                          key=lambda i: {"link": 0, "control": 1}.get(i["trial"], 2))
+            rows.sort(key=lambda i: {"link": 0, "control": 1}.get(i["trial"], 2))
         groups.append({"kind": kind, "count": len(rows), "rows": [
             {k: v for k, v in i.items() if k not in ("key", "kind")} for i in rows[:ROWS_MAX]]})
     decided = [{"url": t.url, "kind": t.kind, "status": t.status, "target_url": t.target_url,
@@ -752,6 +753,8 @@ def decide(db: Session, client_id, url: str, kind: str, status: str | None, user
     """Решение по странице. status None: вернуть в очередь. Новое решение только о том, что сейчас в очереди."""
     if kind not in KINDS or (status is not None and status not in STATUSES) or "\x00" in url:
         raise WatchError("bad_request")
+    if status is not None and page_trials.is_control(db, client_id, url):
+        raise WatchError("trial_control", 409)
     row = db.get(PageTask, (client_id, url, kind), with_for_update=True)
     if status is None:
         if row is not None:
@@ -786,11 +789,12 @@ def set_trial(db: Session, client_id, on: bool, user_id) -> None:
     if row is None or not row.enabled or site is None:
         raise WatchError("watch_off", 409)
     if on:
-        if not page_edit.enabled(db, site.id):
+        if not page_edit.ready(db, client_id):
             raise WatchError("edit_off", 409)  # ссылки ставит и проверяет «Правка страниц», без нее итога не будет
         tasks = {(url, kind) for url, kind in db.execute(
             select(PageTask.url, PageTask.kind).where(PageTask.client_id == client_id))}
-        refused = page_trials.begin(db, client_id, _undecided(queue(db, client_id, site), "links", tasks), user_id, now())
+        rows = _undecided(queue(db, client_id, site), "links", tasks)
+        refused = page_trials.begin(db, client_id, rows, user_id, now())
         if refused is not None:
             raise WatchError(refused, 409)
     elif not page_trials.stop(db, client_id, now()):

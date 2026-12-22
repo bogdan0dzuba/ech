@@ -45,8 +45,8 @@ export function demoPageWatch(google: boolean, st: DemoPageWatch | undefined): P
     }),
     decided: taken.map((d) => ({ ...d, target_url: ROWS[d.kind].find((r) => r.url === d.url)?.target_url ?? null, base_visits: 2, base_to: day(1), visits: 2 })),
     trial: enabled ? {
-      running: st?.trial ? { started_at: `${day(0)}T09:00:00Z`, apply_until: `${day(-14)}T09:00:00Z`, check_from: null, linked: 0, pages: 20 } : null,
-      last: null, can_start: !st?.trial, pairs_min: 10, apply_days: 14, watch_days: 14,
+      running: st?.trial ? { started_at: `${day(0)}T09:00:00Z`, apply_until: `${day(-14)}T09:00:00Z`, check_from: null, linked: 0, pages: 20, todo: [url("/uhod-za-stoleshnicej/"), url("/ruchki-dlya-kuhni/")] } : null,
+      last: null, can_start: !st?.trial, apply_days: 14, watch_days: 14,
     } : null,
     history: enabled ? [{ day: day(7), total: 120, checked: 120, indexed: 49, yandex_in_search: 78 }, { day: day(0), total: 120, checked: 120, indexed: 54, yandex_in_search: 71 }] : [],
   };

@@ -15,8 +15,19 @@ from test_publisher import make_client
 from echo_api import page_edit as pe
 from echo_api import page_trials as pt
 from echo_api import page_watch as pw
-from echo_api.models import AuditLog, Membership, PageEdit, PageEditSetting, PageTask, PageTrial, PageWatch
-from echo_api.models import PageWatchPage, Site, now
+from echo_api.models import (
+    AuditLog,
+    Membership,
+    PageEdit,
+    PageEditSetting,
+    PageTask,
+    PageTrial,
+    PageWatch,
+    PageWatchPage,
+    RepoAccess,
+    Site,
+    now,
+)
 
 START = now()
 DAY = timedelta(days=1)
@@ -34,13 +45,13 @@ def queue(db, cid):  # noqa: F811
     return pw._undecided(pw.queue(db, cid, site), "links", {})
 
 
-def link(db, cid, url, status="verified"):  # noqa: F811
+def link(db, cid, url, status="verified", **over):  # noqa: F811
     site_id = db.scalar(select(Site.id).where(Site.client_id == cid))
     mark = uuid.uuid4().hex
     db.add(PageEdit(client_id=cid, site_id=site_id, kind="edit", url=SITE + "/blog/x/", slug="x", repo="a/b",
                     path=mark, before_title="", after_title="", before_tokens={}, after_tokens={},
                     links=[{"url": url}], before_blob="0" * 40, after_blob="1" * 40, preview_sha="2" * 64, mark=mark,
-                    status=status, expires_at=now()))
+                    status=status, **{"expires_at": now() + DAY, **over}))
 
 
 def trial_of(db):
@@ -120,17 +131,18 @@ def test_only_untouched_unread_pages_are_taken(db, cid):  # noqa: F811
     link(db, cid, urls[0], "proposed")
     link(db, cid, urls[1].rstrip("/"))
     link(db, cid, urls[2], "rejected")
-    db.add(PageTrial(client_id=cid, kind="links", status="stopped", started_at=START, apply_until=START,
-                     finished_at=START, pages=[{"url": urls[3], "arm": "control", "pair": 0, "read": None}]))
+    link(db, cid, urls[6], "stale")  # запроса не было
+    link(db, cid, urls[7], "stale", pr_number=5)  # открытый запрос владелец может слить сам
+    link(db, cid, urls[8], "proposed", expires_at=now() - DAY)
     db.execute(update(PageWatchPage).where(PageWatchPage.url == urls[4]).values(inspected_at=START - 8 * DAY))
     db.execute(update(PageWatchPage).where(PageWatchPage.url == urls[5]).values(bucket="indexed"))
     db.commit()
     got = {u for u, _ in pt.candidates(db, cid, queue(db, cid), START)}
-    assert got == set(urls) - {urls[0], urls[1], urls[3], urls[4], urls[5]}
+    assert got == set(urls) - {urls[0], urls[1], urls[4], urls[5], urls[7]}
 
 
 def test_few_pages_are_not_split(db, cid):  # noqa: F811
-    pages(db, cid, 19)
+    pages(db, cid, 23)
     pages(db, cid, 1, prefix="/uslugi/p")  # пары из разных разделов не бывает
     assert pt.begin(db, cid, queue(db, cid), None, START) == "few_pages" and trial_of(db) is None
     pages(db, cid, 1, prefix="/blog/z")
@@ -193,9 +205,45 @@ def test_old_and_unclear_answers_are_waited_for_and_not_counted(db, cid):  # noq
     answer(db, [first[0]["url"]], trial.check_from - DAY)  # ответ до конца наблюдения
     answer(db, [first[2]["url"]], at, "other")
     assert step(db, cid, at).status == "running"
+    db.execute(update(PageWatchPage).values(tried_at=at + 5 * DAY))
+    db.commit()
     trial = step(db, cid, trial.check_from + 7 * DAY)
     assert (trial.status, trial.result) == ("done", "not_proven")
     assert pt.counts(trial) == ({"read": 18, "pages": 18}, {"read": 18, "pages": 18})
+
+
+@pytest.mark.parametrize("bucket, result", [("blocked", "not_proven"), ("redirect", "helped")])
+def test_page_google_could_not_open_is_not_read(db, cid, bucket, result):  # noqa: F811
+    trial, at = watched(db, cid)
+    answer(db, [p["url"] for p in trial.pages], at, "not_crawled")
+    answer(db, arm(trial, "link")[:6], at, bucket)
+    assert step(db, cid, at).result == result
+
+
+def test_broken_pass_does_not_close_the_trial(db, cid):  # noqa: F811
+    """Google был отключен дольше срока: итог ждет прохода, который дошел до страниц проверки."""
+    trial, _ = watched(db, cid)
+    late = trial.check_from + 30 * DAY
+    assert step(db, cid, late).status == "running"
+    db.execute(update(PageWatchPage).values(tried_at=late - 3 * DAY))
+    db.commit()
+    assert step(db, cid, late).status == "running"
+    db.execute(update(PageWatchPage).values(tried_at=late - DAY))
+    db.commit()
+    assert step(db, cid, late).reason == "few_answers"
+
+
+def test_pages_of_the_trial_are_asked_first(cid, db, ggw, monkeypatch):  # noqa: F811
+    urls = ["/blog/p%02d/" % i for i in range(30)]
+    go(cid, ggw, Api(default=UNKNOWN), site_of(*urls))
+    db.add(PageTrial(client_id=cid, kind="links", status="running", started_at=START, apply_until=START + DAY,
+                     pages=[{"url": SITE + p, "arm": "link", "pair": 0, "read": None} for p in urls[-3:]]))
+    db.execute(update(PageWatchPage).values(inspected_at=START - DAY, tried_at=START - DAY))
+    db.commit()
+    monkeypatch.setattr(pw, "DAILY_LIMIT", 3)
+    api = Api(default=UNKNOWN)
+    go(cid, ggw, api, site_of(*urls))
+    assert sorted(api.asked) == [SITE + p for p in urls[-3:]]
 
 
 def test_google_silence_is_no_data_not_failure(db, cid):  # noqa: F811
@@ -203,6 +251,8 @@ def test_google_silence_is_no_data_not_failure(db, cid):  # noqa: F811
     answer(db, arm(trial, "link"), at)
     db.execute(delete(PageWatchPage).where(PageWatchPage.url.in_(arm(trial, "control")[:11])))
     answer(db, arm(trial, "control")[11:], at)
+    db.execute(update(PageWatchPage).values(tried_at=at + 5 * DAY))
+    db.commit()
     trial = step(db, cid, trial.check_from + 7 * DAY)
     assert (trial.result, trial.reason) == ("no_data", "few_answers")
 
@@ -218,7 +268,7 @@ def test_links_removed_while_watching(db, cid):  # noqa: F811
 
 
 def test_daily_pass_moves_the_trial(cid, db, ggw):  # noqa: F811
-    urls = ["/blog/p%02d/" % i for i in range(20)]
+    urls = ["/blog/p%02d/" % i for i in range(24)]
     go(cid, ggw, Api(default=UNKNOWN), site_of(*urls))
     assert pt.begin(db, cid, queue(db, cid), None, now()) is None
     db.commit()
@@ -246,6 +296,7 @@ def test_two_clients_with_the_same_addresses(db, cid):  # noqa: F811
     pages(db, other, 40)
     control = arm(trial, "control")[0]
     assert pt.is_control(db, cid, control.rstrip("/")) and not pt.is_control(db, other, control)
+    assert not pt.is_control(db, cid, "https://[/blog/")
     assert len(pt.candidates(db, other, queue(db, other), START)) == 40
     for url in arm(trial, "link"):
         link(db, other, url)
@@ -280,11 +331,39 @@ def test_control_page_gets_no_link(st):  # noqa: F811
     assert find(st)["sources"]
 
 
+def test_title_of_a_control_page_waits(db, cid):  # noqa: F811
+    trial = begun(db, cid)
+    allow_edits(db, cid)
+    with pytest.raises(pe.Refused) as e:
+        pe.propose(db, client_id=cid, user_id=None, url=arm(trial, "control")[0], title="Новый", description=None,
+                   file_sha="", deps=None)
+    assert e.value.code == "trial_control"
+
+
+def test_ready_needs_permission_and_access(st):  # noqa: F811
+    client_id = st.db.scalar(select(Site.client_id))
+    assert pe.ready(st.db, client_id)
+    st.db.execute(update(PageEditSetting).values(version="2026-12-22.1"))
+    st.db.commit()
+    assert not pe.ready(st.db, client_id)
+    st.db.execute(update(PageEditSetting).values(version=pe.PERMISSION_VERSION))
+    st.db.execute(update(RepoAccess).values(status="needs_action"))
+    st.db.commit()
+    assert not pe.ready(st.db, client_id)
+
+
 # ---------- кабинет ----------
+
+@pytest.fixture
+def repo(monkeypatch):
+    """Доступ к репозиторию есть (его проверяет test_ready_needs_permission_and_access)."""
+    monkeypatch.setattr(pe, "_access", lambda db, client_id: None)
+
 
 def allow_edits(db, cid, **over):  # noqa: F811
     site_id = db.scalar(select(Site.id).where(Site.client_id == cid))
-    db.add(PageEditSetting(site_id=site_id, client_id=cid, **{"enabled": True, "version": pe.PERMISSION_VERSION, **over}))
+    db.add(PageEditSetting(site_id=site_id, client_id=cid, 
+                           **{"enabled": True, "version": pe.PERMISSION_VERSION, **over}))
     db.commit()
 
 
@@ -293,7 +372,7 @@ def put(web, on):
     return r.status_code, r.json()
 
 
-def test_owner_starts_and_stops(cid, web, db):  # noqa: F811
+def test_owner_starts_and_stops(cid, web, db, repo):  # noqa: F811
     pages(db, cid, 24)
     body = web.get("/api/site/page-watch").json()
     assert body["trial"]["can_start"] is True and body["trial"]["running"] is None
@@ -308,19 +387,19 @@ def test_owner_starts_and_stops(cid, web, db):  # noqa: F811
     assert put(web, True) == (409, {"error": "trial_running"})
     code, body = put(web, False)
     assert code == 200 and body["trial"]["running"] is None and body["trial"]["last"] is None
-    assert put(web, True) == (409, {"error": "few_pages"})  # те же страницы второй раз не делим
+    assert put(web, True)[0] == 200  # итога не было, поделить те же страницы заново можно
     assert [a.detail for a in db.scalars(select(AuditLog).where(AuditLog.action == "page_watch.trial")
-                                         .order_by(AuditLog.id))] == [{"on": True}, {"on": False}]
+                                         .order_by(AuditLog.id))] == [{"on": True}, {"on": False}, {"on": True}]
 
 
-def test_old_text_of_permission_is_not_enough(cid, web, db):  # noqa: F811
+def test_old_text_of_permission_is_not_enough(cid, web, db, repo):  # noqa: F811
     pages(db, cid, 24)
     allow_edits(db, cid, version="2026-12-22.1")
     assert put(web, True) == (409, {"error": "edit_off"})
 
 
-def test_decided_pages_are_left_out(cid, web, db):  # noqa: F811
-    pages(db, cid, 21)
+def test_decided_pages_are_left_out(cid, web, db, repo):  # noqa: F811
+    pages(db, cid, 25)
     allow_edits(db, cid)
     for i in range(2):
         db.add(PageTask(client_id=cid, url="%s/blog/p%02d/" % (SITE, i), kind="links", status="dismissed"))
@@ -328,7 +407,7 @@ def test_decided_pages_are_left_out(cid, web, db):  # noqa: F811
     assert put(web, True) == (409, {"error": "few_pages"})
 
 
-def test_member_and_switched_off_check(cid, web, db):  # noqa: F811
+def test_member_and_switched_off_check(cid, web, db, repo):  # noqa: F811
     pages(db, cid, 24)
     allow_edits(db, cid)
     db.execute(update(Membership).values(role="member"))
@@ -339,6 +418,29 @@ def test_member_and_switched_off_check(cid, web, db):  # noqa: F811
     db.commit()
     assert put(web, True) == (409, {"error": "watch_off"})
     assert web.get("/api/site/page-watch").json()["trial"] is None
+
+
+def test_pages_google_read_itself_stay_in_the_trial(cid, web, db, repo):  # noqa: F811
+    """Из очереди ссылок страница ушла: ссылка ей по правилам нужна, а контрольную по-прежнему не трогаем."""
+    pages(db, cid, 24)
+    allow_edits(db, cid)
+    put(web, True)
+    trial = trial_of(db)
+    treated, control = arm(trial, "link"), arm(trial, "control")
+    answer(db, [treated[0], control[0]], now(), "crawled_not_indexed")
+    link(db, cid, treated[1])
+    link(db, cid, treated[2], "open")
+    db.commit()
+    body = web.get("/api/site/page-watch").json()
+    assert sorted(body["trial"]["running"]["todo"]) == sorted([treated[0], *treated[3:]])
+    assert body["trial"]["running"]["linked"] == 1
+    rework = next(g["rows"] for g in body["groups"] if g["kind"] == "rework")
+    assert {r["url"]: r["trial"] for r in rework} == {treated[0]: "link", control[0]: "control"}
+    task = {"url": control[0], "kind": "rework", "status": "in_work"}
+    r = web.post("/api/site/page-watch/tasks", headers=H, json=task)
+    assert (r.status_code, r.json()) == (409, {"error": "trial_control"})
+    put(web, False)
+    assert web.post("/api/site/page-watch/tasks", headers=H, json=task).status_code == 200
 
 
 def test_result_is_shown_and_erased_with_google_data(cid, web, db):  # noqa: F811

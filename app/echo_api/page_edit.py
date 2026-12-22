@@ -411,6 +411,16 @@ def _require_on(db: Session, client_id) -> Site:
     return site
 
 
+def ready(db: Session, client_id) -> bool:
+    """Правку сейчас можно предложить: разрешение действует, доступ к репозиторию есть, работа не остановлена."""
+    try:
+        _require_on(db, client_id)
+        _access(db, client_id)
+    except Refused:
+        return False
+    return True
+
+
 def read_page(db: Session, *, client_id, url: str, deps) -> dict:
     """Нынешние заголовок и описание страницы для формы. Ничего не пишет."""
     _require_on(db, client_id)
@@ -426,6 +436,7 @@ def propose(db: Session, *, client_id, user_id, url: str, title: str | None, des
     """Предпросмотр «было / станет». file_sha: версия файла, которую человек видел в форме."""
     site = _require_on(db, client_id)
     site_id = site.id
+    _not_control(db, client_id, url)
     _limits(db, site_id)
     try:
         want = {name: page_file.normalize(name, raw)
@@ -579,7 +590,8 @@ def _source_read_by_google(db: Session, client_id, address: str) -> None:
 
 
 def _not_control(db: Session, client_id, target: str) -> None:
-    """Контрольной странице идущей проверки ссылок (page_trials) ссылку не ставим: сравнить стало бы не с чем."""
+    """Контрольной странице идущей проверки ссылок (page_trials) ссылку не ставим и саму ее не правим: сравнить
+    стало бы не с чем."""
     if page_trials.is_control(db, client_id, target):
         raise Refused("trial_control")
 
@@ -763,8 +775,7 @@ def approve(db: Session, *, client_id, user_id, edit_id, sha: str, deps, runner)
             raise Refused("preview_changed")
         _require_on(db, client_id)
         _require_repo(db, client_id, edit)
-        for link in edit.links or ():  # проверка могла начаться после предложения
-            _not_control(db, client_id, link["url"])
+        _not_control(db, client_id, _queue_item(edit)[1])  # проверка могла начаться после предложения
         _require_slot(db, edit.site_id)
         used = db.scalar(select(func.count()).select_from(PageEdit).where(
             PageEdit.site_id == edit.site_id, PageEdit.kind == "edit",

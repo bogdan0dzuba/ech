@@ -2892,15 +2892,14 @@ export interface PageWatchRow {
   /** Визиты из поиска по Метрике за 28 дней. */
   visits: number | null;
   target_url: string | null;
-  /** Группа идущей проверки ссылок: link (ставим ссылку) или control (не трогаем). */
+  /** Группа идущей проверки ссылок: link (нужна ссылка) или control (не трогаем). */
   trial?: "link" | "control" | null;
 }
 /** Проверка ссылок с контрольной группой (Issue #861): страницы делит жребий, итог считает сервер. */
 export interface PageTrial {
-  running: { started_at: string; apply_until: string; check_from: string | null; linked: number; pages: number } | null;
+  running: { started_at: string; apply_until: string; check_from: string | null; linked: number; pages: number; todo: string[] } | null;
   last: { result: "helped" | "worse" | "not_proven" | "no_data"; reason: string | null; finished_at: string; link: PageTrialArm; control: PageTrialArm } | null;
   can_start: boolean;
-  pairs_min: number;
   apply_days: number;
   watch_days: number;
 }

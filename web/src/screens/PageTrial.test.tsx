@@ -10,7 +10,7 @@ import { PageTrialBlock } from "./PageTrial";
 import { PageWatchPanel } from "./PageWatch";
 
 const on = { enabled: true, hold_new: false, decided: [] };
-const base: PageTrial = { running: null, last: null, can_start: false, pairs_min: 10, apply_days: 14, watch_days: 14 };
+const base: PageTrial = { running: null, last: null, can_start: false, apply_days: 14, watch_days: 14 };
 const done = (result: NonNullable<PageTrial["last"]>["result"], reason: string | null = null): PageTrial => ({
   ...base, last: { result, reason, finished_at: "2027-01-11T06:00:00Z", link: { read: 7, pages: 20 }, control: { read: 1, pages: 20 } },
 });
@@ -38,8 +38,9 @@ describe("Проверка ссылок", () => {
     expect(control.textContent).toContain("контрольная: не трогаем");
     expect(control.querySelector("button")).toBeNull();
     const linked = document.querySelector('[data-row="/uhod-za-stoleshnicej/"]') as HTMLElement;
-    expect(linked.textContent).toContain("в проверке: ставим ссылку");
-    expect(linked.querySelectorAll("button")).toHaveLength(3);
+    expect(linked.textContent).toContain("в проверке: нужна ссылка");
+    expect(linked.querySelectorAll("button")).toHaveLength(1);
+    expect(document.querySelectorAll('[data-role="trial-todo"] button')).toHaveLength(2);
     fireEvent.click(await button("Остановить без итога"));
     await waitFor(() => expect(api.setPageTrial).toHaveBeenLastCalledWith(false));
   });
@@ -65,10 +66,17 @@ describe("Проверка ссылок", () => {
     const { rerender, container } = render(<PageTrialBlock trial={done("not_proven")} busy={false} onSet={null} />);
     expect(container.textContent).toContain("не доказана");
     rerender(<PageTrialBlock trial={done("no_data", "few_links")} busy={false} onSet={null} />);
-    expect(container.textContent).toContain("меньше 80%");
+    expect(container.textContent).toContain("меньше чем на 80%");
     expect(container.textContent).not.toContain("7 из 20");
     rerender(<PageTrialBlock trial={base} busy={false} onSet={null} />);
     expect(container.textContent).toBe("");
+  });
+
+  it("срок прошел, а ответы собираются: прошедшую дату итога не обещаем", () => {
+    const running = { started_at: "2020-01-01T00:00:00Z", apply_until: "2020-01-15T00:00:00Z", check_from: "2020-01-29T00:00:00Z", linked: 20, pages: 20, todo: [] };
+    const { container } = render(<PageTrialBlock trial={{ ...base, running }} busy={false} onSet={null} />);
+    expect(container.textContent).toContain("собираем последние ответы");
+    expect(container.textContent).not.toContain("итог после");
   });
 
   it("битый ответ: незнакомый итог пропущен, прежний сервер проверки не знает", () => {

@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from math import comb
 from urllib.parse import urlsplit
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api.models import PageEdit, PageTrial, PageWatch, PageWatchPage
@@ -28,14 +28,17 @@ from echo_api.webmaster_collect import url_key
 
 APPLY = timedelta(days=14)  # срок поставить ссылки
 WATCH = timedelta(days=14)  # сколько ждем Google после последней ссылки
-LATE = timedelta(days=7)  # сколько ждем свежих ответов Google обо всех страницах после наблюдения
-PAIRS_MIN, PAIRS_MAX = 10, 20  # при 10 парах разница 5 к 0 еще не случайность (Фишер, 0.033)
+LATE = timedelta(days=7)  # сколько после наблюдения ждем свежих ответов Google обо всех страницах
+ASKED = timedelta(days=2)  # страницу спросили в последнем проходе (он суточный)
+PAIRS_MIN = 10  # меньше пар итога не дают: при 10 разница 5 к 0 еще не случайность (Фишер, 0.033)
+PAIRS_START, PAIRS_MAX = 12, 20  # начинаем с запасом: адрес может уйти из карты
 LINKED_MIN = 80  # процентов первой группы со ссылкой: меньше, и проверяли бы не ссылки
 ALPHA = 0.05
 FRESH = timedelta(days=7)  # состояние старше в отбор не идет
-UNREAD = "not_crawled"
+UNREAD = ("not_crawled", "blocked")  # не читал или не смог открыть
 UNCLEAR = "other"  # Google ответил незнакомым текстом: читал или нет, не знаем
-DEAD = ("rejected", "expired", "closed", "failed", "stale", "rolled_back")  # ссылка не стоит и не появится
+OVER = ("rejected", "expired", "rolled_back")  # ссылки нет и не будет
+LEFT = ("closed", "failed", "stale")  # то же, если запроса не было: открытый запрос владелец может слить и сам
 
 
 def fisher(a: int, b: int, n: int) -> float:
@@ -62,15 +65,20 @@ def arms(trial: PageTrial | None) -> dict:
 
 
 def is_control(db: Session, client_id, url: str) -> bool:
-    return arms(running(db, client_id)).get(url_key(url)) == "control"
+    try:
+        key = url_key(url)
+    except ValueError:  # адрес прислал человек, и он не разбирается: такой страницы в проверке нет
+        return False
+    return arms(running(db, client_id)).get(key) == "control"
 
 
 def _links(db: Session, client_id) -> dict:
-    """{ключ адреса, на который ведет наша ссылка: проверена ли она на живой странице}."""
+    """{ключ адреса, на который ведет или может повести наша ссылка: проверена ли она на живой странице}."""
     out = {}
     for links, status in db.execute(select(PageEdit.links, PageEdit.status).where(
             PageEdit.client_id == client_id, PageEdit.kind == "edit", PageEdit.links.is_not(None),
-            PageEdit.status.not_in(DEAD))):
+            PageEdit.status.not_in(OVER), or_(PageEdit.status.not_in(LEFT), PageEdit.pr_number.is_not(None)),
+            or_(PageEdit.status != "proposed", PageEdit.expires_at > func.now()))):
         for link in links:
             key = url_key(link["url"])
             out[key] = out.get(key, False) or status == "verified"
@@ -79,15 +87,13 @@ def _links(db: Session, client_id) -> dict:
 
 def candidates(db: Session, client_id, rows: list[dict], at: datetime) -> list[tuple[str, tuple]]:
     """(адрес, признаки пары) страниц очереди «Поставить ссылки», которые можно делить: состояние свежее, решения
-    человека и нашей ссылки нет, в прежних проверках не были. rows: строки очереди без решенных."""
+    человека и нашей ссылки нет. rows: строки очереди без решенных."""
     linked = _links(db, client_id)
-    used = {url_key(p["url"]) for pages in db.scalars(select(PageTrial.pages).where(PageTrial.client_id == client_id))
-            for p in pages}
     states = {p.url: p for p in db.scalars(select(PageWatchPage).where(PageWatchPage.client_id == client_id))}
     out = []
     for r in rows:
         key, page = url_key(r["url"]), states.get(r["url"])
-        if (page is None or page.bucket != UNREAD or page.inspected_at < at - FRESH or key in linked or key in used):
+        if page is None or page.bucket != "not_crawled" or page.inspected_at < at - FRESH or key in linked:
             continue
         section = urlsplit(r["url"]).path.strip("/").split("/")[0]
         out.append((r["url"], (page.coverage or "", section)))
@@ -113,7 +119,7 @@ def why_not(pages: list[tuple[str, tuple]]) -> str | None:
     marks = defaultdict(int)
     for _url, mark in pages:
         marks[mark] += 1
-    return None if sum(n // 2 for n in marks.values()) >= PAIRS_MIN else "few_pages"
+    return None if sum(n // 2 for n in marks.values()) >= PAIRS_START else "few_pages"
 
 
 def begin(db: Session, client_id, rows: list[dict], user_id, at: datetime, rng=None) -> str | None:
@@ -174,11 +180,14 @@ def step(db: Session, row: PageWatch, at: datetime) -> None:
         page = states.get(url_key(url))
         if page is None or page.bucket in (None, UNCLEAR) or page.inspected_at < trial.check_from:
             return None
-        return page.bucket != UNREAD
+        return page.bucket not in UNREAD
 
     pages = [dict(p, read=read(p["url"])) for p in trial.pages]
-    if any(p["read"] is None for p in pages) and at < trial.check_from + LATE:
-        return
+    if any(p["read"] is None for p in pages):
+        # Google отключали или проход оборвался: молчание сервиса это не ответ о страницах, ждем прохода до них
+        mine = [states[k] for k in arms(trial) if k in states]
+        if at < trial.check_from + LATE or any(p.tried_at is None or p.tried_at < at - ASKED for p in mine):
+            return
     trial.pages = pages
     link, control = counts(trial)
     if link["pages"] < PAIRS_MIN:
@@ -201,12 +210,15 @@ def view(db: Session, client_id, rows: list[dict], at: datetime) -> dict:
     """Блок «Проверка ссылок» ответа GET /api/site/page-watch."""
     trial, last = running(db, client_id), last_done(db, client_id)
     out = {"running": None, "last": None, "can_start": False,
-           "pairs_min": PAIRS_MIN, "watch_days": WATCH.days, "apply_days": APPLY.days}
+           "watch_days": WATCH.days, "apply_days": APPLY.days}
     if trial is not None:
         done, total = _linked(db, trial)
+        links = _links(db, client_id)
+        # отдельно от очереди: Google мог прочитать страницу сам, и из очереди она ушла, а ссылка ей все равно нужна
+        todo = [p["url"] for p in trial.pages if p["arm"] == "link" and url_key(p["url"]) not in links]
         out["running"] = {"started_at": trial.started_at.isoformat(), "apply_until": trial.apply_until.isoformat(),
                           "check_from": trial.check_from.isoformat() if trial.check_from else None,
-                          "linked": done, "pages": total}
+                          "linked": done, "pages": total, "todo": todo}
     else:
         out["can_start"] = why_not(candidates(db, client_id, rows, at)) is None
     if last is not None:

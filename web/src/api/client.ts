@@ -2445,10 +2445,9 @@ function pageTrial(raw: unknown): PageWatch["trial"] {
   const last = isRec(raw.last) ? raw.last : null;
   const result = TRIAL_RESULTS.find((x) => x === last?.result);
   return {
-    running: run && { started_at: str(run.started_at), apply_until: str(run.apply_until), check_from: strOrNull(run.check_from), linked: finiteOrNull(run.linked) ?? 0, pages: finiteOrNull(run.pages) ?? 0 },
+    running: run && { started_at: str(run.started_at), apply_until: str(run.apply_until), check_from: strOrNull(run.check_from), linked: finiteOrNull(run.linked) ?? 0, pages: finiteOrNull(run.pages) ?? 0, todo: (Array.isArray(run.todo) ? run.todo : []).map(httpUrl).filter((u): u is string => u !== null) },
     last: last && result ? { result, reason: strOrNull(last.reason), finished_at: str(last.finished_at), link: trialArm(last.link), control: trialArm(last.control) } : null,
     can_start: raw.can_start === true,
-    pairs_min: finiteOrNull(raw.pairs_min) ?? 10,
     apply_days: finiteOrNull(raw.apply_days) ?? 14,
     watch_days: finiteOrNull(raw.watch_days) ?? 14,
   };

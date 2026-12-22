@@ -257,7 +257,7 @@ function BaselineBlock({ defs, states, system }: { defs: TileDef[]; states: Reco
         rows.length ? (
           <div key={s} className="stack" style={{ gap: 4 }} data-baseline={s}>
             <p className="small muted">
-              {SOURCE_TITLE[s]}: в среднем за месяц{b!.from && b!.to ? `, срез ${periodRange({ from: b!.from, to: b!.to }, fmtDate)}` : ""}
+              {SOURCE_TITLE[s]}: в среднем за месяц{b!.from && b!.to ? `, срез ${periodRange({ from: b!.from, to: b!.to }, fmtDate)}` : ""}, без контрольного сравнения
             </p>
             <ul className="an-base">
               {rows.map((r) => {

@@ -396,7 +396,7 @@ function PeopleNumbers({ d, total }: { d: TrafficAi; total: TrafficAiRow }) {
 function Robots({ support, blogPlace, blogUrl }: { support: boolean; blogPlace: string | null; blogUrl: string | null }) {
   return (
     <section className="stack" aria-labelledby="ai-robots">
-      <div className="hint-h"><h2 id="ai-robots">Роботы на ваших статьях</h2><Hint>Заходы роботов на статьи блога на нашем поддомене. Визит робота не цитирование и не рекомендация.</Hint></div>
+      <div className="hint-h"><h2 id="ai-robots">Роботы на ваших статьях</h2><Hint>Заходы роботов на статьи блога на нашем поддомене. Считаем по журналу сервера, поэтому только там.</Hint></div>
       {support ? <p className="small muted">В режиме поддержки не показываются.</p> : <RobotsData blogPlace={blogPlace} blogUrl={blogUrl} />}
     </section>
   );
@@ -433,7 +433,7 @@ function RobotsNumbers({ b }: { b: AiBots }) {
         <>
           {ai === 0 && b.fresh !== false && <p className="small">За период заходов роботов нейросетей пока нет.</p>}
           {b.fresh === false && <p className="small">Заходы после последней записи не учтены: числа ниже могут быть неполными.</p>}
-          <p className="small" data-role="robots-total">{[["Роботы нейросетей", ai] as const, ["Поисковые системы", search] as const].filter(([, n]) => n > 0).map(([name, n], i) => <span key={name}>{i > 0 && ", "}{i > 0 ? name.toLowerCase() : name}: <b>{hitsText(n)}</b></span>)}. Числа показывают минимум.</p>
+          <p className="small" data-role="robots-total">{[["Роботы нейросетей", ai] as const, ["Поисковые системы", search] as const].filter(([, n]) => n > 0).map(([name, n], i) => <span key={name}>{i > 0 && ", "}{i > 0 ? name.toLowerCase() : name}: <b>{hitsText(n)}</b></span>)}. Числа показывают минимум. Визит робота не цитирование и не рекомендация.</p>
         </>
       )}
       {b.fake_hits > 0 && <p className="small">Еще {hitsText(b.fake_hits)} выдавали себя за робота, но пришли с чужих адресов. В числа выше они не входят.</p>}

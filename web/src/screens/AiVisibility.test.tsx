@@ -404,9 +404,9 @@ describe("Нейросети: роботы на статьях", () => {
     setup();
     const robots = await section("Роботы на ваших статьях");
     expect(await within(robots).findByText("Кто заходил")).toBeTruthy();
-    expect(robots.querySelector('[data-role="robots-total"]')?.textContent).toBe("Роботы нейросетей: 62 захода, поисковые системы: 120 заходов. Числа показывают минимум.");
+    expect(robots.querySelector('[data-role="robots-total"]')?.textContent).toBe("Роботы нейросетей: 62 захода, поисковые системы: 120 заходов. Числа показывают минимум. Визит робота не цитирование и не рекомендация.");
     await userEvent.click(within(robots).getByRole("button", { name: "Как считаем" }));
-    expect(within(robots).getByRole("tooltip").textContent).toMatch(/Визит робота не цитирование и не рекомендация/);
+    expect(within(robots).getByRole("tooltip").textContent).toMatch(/только там/);
     const training = within(robots).getByText("Обучение нейросетей").closest("tr") as HTMLElement;
     expect(within(training).getByText("41")).toBeTruthy();
     expect(within(training).getByText("30")).toBeTruthy();
@@ -455,7 +455,7 @@ describe("Нейросети: роботы на статьях", () => {
     const robots = await section("Роботы на ваших статьях");
     expect(await within(robots).findByText("За период заходов роботов нейросетей пока нет.")).toBeTruthy();
     expect(within(robots).getByText("Поисковые системы")).toBeTruthy();
-    expect(robots.querySelector('[data-role="robots-total"]')?.textContent).toBe("Поисковые системы: 7 заходов. Числа показывают минимум.");
+    expect(robots.querySelector('[data-role="robots-total"]')?.textContent).toBe("Поисковые системы: 7 заходов. Числа показывают минимум. Визит робота не цитирование и не рекомендация.");
     expect(within(robots).queryByText("Обучение нейросетей")).toBeNull();
   });
 

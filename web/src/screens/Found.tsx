@@ -6,6 +6,7 @@ import { providerHasSteps, UNKNOWN_PROVIDER_HINT, UNKNOWN_PROVIDER_QUESTION } fr
 import { Badge, fmtDate } from "../ui/kit";
 import { ConnectAccessHelp } from "./ConnectAccessHelp";
 import { ProviderGuide } from "./ProviderGuide";
+import { withContact } from "../ui/contact";
 
 /** Статус показан словом (метка) и цветом: цвет не единственный признак. */
 function StatusBadge({ row }: { row: FoundRow }) {
@@ -52,7 +53,7 @@ export function Found({ probe }: { probe: SiteProbe }) {
       </ul>
       {access.kind === "unknown" && (
         <p className="hint" style={{ margin: 0 }}>
-          {UNKNOWN_PROVIDER_QUESTION} {UNKNOWN_PROVIDER_HINT} Если не уверены, напишите нам.
+          {UNKNOWN_PROVIDER_QUESTION} {UNKNOWN_PROVIDER_HINT} {withContact("Если не уверены, напишите нам.")}
         </p>
       )}
       <ConnectAccessHelp key={probe.url} probe={probe} me={me} />

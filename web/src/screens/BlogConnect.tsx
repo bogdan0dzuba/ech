@@ -15,6 +15,7 @@ import { BlogCard } from "./BlogCard";
 import { BlogPlaceQuestion } from "./BlogPlace";
 import { RepoAccess } from "./RepoAccess";
 import { WordPressAccess } from "./WordPressAccess";
+import { withContact } from "../ui/contact";
 
 type Panel = "auto" | "agent" | "developer" | null;
 
@@ -240,7 +241,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           Сайт: {site.url}
         </p>
       )}
-      {loadError && <p className="error-text" role="alert" style={{ margin: 0 }}>{loadError}</p>}
+      {loadError && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(loadError)}</p>}
       {view && view.text && <p style={{ margin: 0 }} data-status-text>{view.text}</p>}
       {!connected && pc && pc.state !== "developer_pending" && pc.state !== "manual" && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found), engine)}</p>}
 
@@ -309,7 +310,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       )}
       {!owner && <p className="small muted" style={{ margin: 0 }}>Подключает блог владелец кабинета.</p>}
       {note && <p className="small" role="status" style={{ margin: 0 }}>{note}</p>}
-      {error && <p className="error-text" role="alert" style={{ margin: 0 }}>{error}</p>}
+      {error && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(error)}</p>}
 
       <details data-blog-more>
         <summary className="small">Другие способы и настройки</summary>

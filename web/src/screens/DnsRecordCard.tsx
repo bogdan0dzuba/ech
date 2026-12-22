@@ -1,6 +1,7 @@
 import { Badge } from "../ui/kit";
 import { PURPOSE, ROW_STATE, type GuideRecord, type RowState } from "../dnsGuide";
 import { CopyButton } from "./ProviderGuide";
+import { withContact } from "../ui/contact";
 
 function Value({ value, what }: { value: string; what: string }) {
   return (
@@ -47,7 +48,7 @@ export function DnsRecordCard({
           </Badge>
         )}
       </div>
-      {hint && <p className={`small dns-hint ${st?.tone ?? ""}`}>{hint}</p>}
+      {hint && <p className={`small dns-hint ${st?.tone ?? ""}`}>{withContact(hint)}</p>}
       <dl className="dns-fields small">
         <dt>Тип</dt>
         <dd>

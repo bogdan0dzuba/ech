@@ -16,6 +16,7 @@ import { SERVICE_STATE, SERVICES, siteStep, siteTariff, visitsChange } from "./s
 import { SiteReport } from "./SiteReport";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
 import "./MySites.css";
+import { withContact } from "../ui/contact";
 
 export function existingSite(projects: Project[], address: string): Project | undefined {
   const host = siteHost(address);
@@ -229,7 +230,7 @@ function SitesForAccount() {
                   {step
                     ? <>
                       {(host === null || twin) && <span className="small muted">{host === null ? "Адрес не указан" : p.name}</span>}
-                      <span className={`site-next site-${site.group}`}>{step.text}</span>
+                      <span className={`site-next site-${site.group}`}>{withContact(step.text)}</span>
                     </>
                     : <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion].filter(Boolean).join(" · ")}</span>}
                 </div>

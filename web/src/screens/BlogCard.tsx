@@ -15,6 +15,7 @@ import { ApiRequestError } from "../api/types";
 import { CopyForAi } from "./CopyForAi";
 import { DnsRecordCard } from "./DnsRecordCard";
 import { StepHead } from "./SetupSteps";
+import { withContact } from "../ui/contact";
 
 const STATE: Record<BlogView["state"], { label: string; tone?: "ok" | "warn" | "crit" }> = {
   not_configured: { label: "Не подключен" },
@@ -127,7 +128,7 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
         ))}
         {trouble && (
           <p className="small" style={{ margin: 0 }} data-trouble>
-            <b>Если не получилось:</b> записи доходят до суток, проверьте позже. Не выходит: отдайте задание ИИ или помощнику (кнопка «Скопировать для ИИ» вверху) или напишите нам.
+            <b>Если не получилось:</b> записи доходят до суток, проверьте позже. Не выходит: отдайте задание ИИ или помощнику (кнопка «Скопировать для ИИ» вверху) {withContact("или напишите нам.")}
           </p>
         )}
       </li>

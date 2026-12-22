@@ -6,6 +6,7 @@ import { checkSiteUrl } from "../domain/url";
 import { errorText } from "../errors";
 import { engineFromProbe } from "../wizard";
 import { Banner, toast } from "../ui/kit";
+import { withContact } from "../ui/contact";
 
 /**
  * Короткая форма адреса сайта прямо в карточке сервиса (Issue #437): Метрике, Вебмастеру и доступу нужен сайт,
@@ -59,7 +60,7 @@ export function QuickSite({ onSaved, autoFocus = false, hint = true }: { onSaved
       </div>
       {error && (
         <p id={`${id}-err`} className="error-text" role="alert">
-          {error}
+          {withContact(error)}
         </p>
       )}
       {busy && <Banner kind="info">Смотрим сайт и сохраняем: до полуминуты.</Banner>}

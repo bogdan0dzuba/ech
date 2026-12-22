@@ -17,6 +17,7 @@ import { hasBriefDrafts } from "../briefDrafts";
 import { authErrorText, errorText } from "../errors";
 import { Banner, DemoTag, LoadingBlock, LogoMark } from "../ui/kit";
 import { Segmented } from "../ui/Segmented";
+import { withContact } from "../ui/contact";
 
 type Mode = "code" | "password";
 const MODE_KEY = "echo.loginMode";
@@ -297,7 +298,9 @@ export default function Login() {
                     else await signedIn();
                   }}
                 >
-                  <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
+                  <p className="small muted">
+                    {withContact("Нет письма за пару минут: проверьте папку «Спам» и адрес. Если вход по этому адресу не открыт, письмо не придет: войдите через Яндекс ID или напишите нам.")}
+                  </p>
                 </EmailCodeForm>
               )}
               <p className="xs muted">Входите тем же способом, что и в первый раз: иначе получится второй аккаунт.</p>

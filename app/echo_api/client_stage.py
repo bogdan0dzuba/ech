@@ -252,7 +252,7 @@ def stage_of(has_site: bool, has_connection: bool, states: dict) -> str:
 
 def stages(db: Session, client_ids, publish_states=None) -> dict[uuid.UUID, dict]:
     """{client_id: {stage, sources, publish, setup}} для списка. `publish_states` (`publish_connection.states`)
-    вызывается один раз для клиентов с сайтом, независимо от аналитики (решение 926): у клиента без сайта `publish` None."""
+    вызывается один раз для клиентов с сайтом, независимо от аналитики (решение 926): без сайта `publish` None."""
     ids = list(client_ids)
     if not ids:
         return {}
@@ -289,7 +289,7 @@ def is_ready(stage: str, publish: str | None, site_off: bool = False) -> bool:
 #
 # Идущая настройка сайта (`setup`, `site_setup.needs`) знает причину точнее состояния источников: «счетчик не выбран» у
 # пустого аккаунта это «подтвердите, что доступ дал клиент», а не поиск счетчика (Issue #1206). Код `site_setup`,
-# причина в `reason`; `urgent`: без этого шага аналитики не будет. `setup_running`: от человека ничего не нужно, работаем мы.
+# причина в `reason`; `urgent`: без этого шага аналитики не будет. `setup_running`: человек не нужен.
 _SETUP_SELF = ("counter_unknown",)  # настройка разберется сама
 _SETUP_PAST = ("connect_yandex", "reconnect_yandex")  # доступ виден по подключению: отметка прошлого прохода устарела
 _SETUP_CLIENT = ("write_consent", "install_code", "webmaster_other_code", "install_plugin", "allow_plugin",

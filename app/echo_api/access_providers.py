@@ -199,7 +199,8 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
     постороннего в таком аккаунте нечем.
     Живое подключение другого аккаунта ссылка не заменяет. Личность в Google не запрашиваем, поэтому свой аккаунт от
     чужого там не отличить и живое подключение Google не заменяется, кроме дозапроса права (`_tops_up`). Отключенное
-    или потерянное заменяет аккаунт с доказанной связью, прежний выбор, которого он не видит, снимается: так возвращают доступ после подрядчика."""
+    или потерянное заменяет аккаунт с доказанной связью, прежний выбор, которого он не видит, снимается: так
+    возвращают доступ после подрядчика."""
     values, before = _candidates(db, found, client_id, user, site.url), site.metrika_counter_id
     gaps = {name: _gap(name, items) for name, items in found.lists.items()}
     same = (existing is not None and existing.status != "revoked" and bool(existing.provider_uid)

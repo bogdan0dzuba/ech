@@ -188,6 +188,7 @@ import {
   type DeletionState,
   type DeletionStatus,
   type ClientPayment,
+  type PaymentTariff,
   type ClientStatus,
   type FinClientCard,
   type FinClientList,
@@ -301,6 +302,7 @@ import {
   type SitePageGroupSum,
   type SitePageRow,
   type SitePages,
+  type PageCycle,
   type PageTaskKind,
   type PageTaskStatus,
   type PageEditItem,
@@ -1490,8 +1492,22 @@ export function normalizeFinClientCard(raw: unknown): FinClientCard {
     ...normalizeFinClientBase(r),
     payments: r.payments.map(normalizeClientPayment),
     candidates: Array.isArray(r.candidates) ? r.candidates.map(normalizeFinTx) : [],
+    only_plan: normalizeOnlyPlan(r.only_plan),
     today: str(r.today),
   };
+}
+
+function normalizeOnlyPlan(raw: unknown): FinClientCard["only_plan"] {
+  const o = asObj(raw ?? {});
+  if (typeof o.title !== "string" || typeof o.term_months !== "number" || o.term_months < 1) return null;
+  return { title: o.title, term_months: o.term_months, price_minor: typeof o.price_minor === "number" ? o.price_minor : null };
+}
+
+/** Ответ на ввод и аннулирование оплаты: сама запись и что стало с тарифом. */
+export function normalizePaymentWithTariff(raw: unknown): ClientPayment & { tariff?: PaymentTariff } {
+  const t = asObj(asObj(raw).tariff ?? {});
+  const row = normalizeClientPayment(raw);
+  return typeof t.code === "string" ? { ...row, tariff: { code: t.code, title: strOrNull(t.title) } } : row;
 }
 
 export function normalizeReconciliation(raw: unknown): Reconciliation {
@@ -2453,6 +2469,22 @@ function pageTrial(raw: unknown): PageWatch["trial"] {
   };
 }
 
+const CYCLE_LINKS = ["links_start", "links_wait", "links_on", "links_stop", "links_unproven", "links_again", "google_back"] as const;
+function pageCycle(raw: unknown): PageCycle | null {
+  if (!isRec(raw) || typeof raw.from !== "string" || typeof raw.to !== "string") return null;
+  const edge = (v: unknown) => {
+    if (!isRec(v)) return null;
+    const read = finiteOrNull(v.read), indexed = finiteOrNull(v.indexed), total = finiteOrNull(v.total), checked = finiteOrNull(v.checked);
+    return read !== null && indexed !== null && total !== null && checked !== null ? { day: str(v.day), read, indexed, checked, total } : null;
+  };
+  const t = isRec(raw.topics) && typeof raw.topics.at === "string" ? raw.topics : null;
+  return {
+    from: raw.from, to: raw.to, before: edge(raw.before), after: edge(raw.after),
+    topics: t && { at: str(t.at), raised: finiteOrNull(t.raised) ?? 0, lowered: finiteOrNull(t.lowered) ?? 0 },
+    links: CYCLE_LINKS.find((x) => x === raw.links) ?? null, pace: finiteOrNull(raw.pace),
+  };
+}
+
 /** Проверка страниц в поиске (решение 1344). Битая строка и неизвестный вид работы пропускаются. */
 export function normalizePageWatch(raw: unknown): PageWatch {
   const r = asObj(raw);
@@ -2487,6 +2519,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
       base_visits: finiteOrNull(t.base_visits), base_to: strOrNull(t.base_to), visits: finiteOrNull(t.visits),
     })),
     trial: pageTrial(r.trial),
+    cycle: pageCycle(r.cycle),
     history: recs(r.history).filter((d) => typeof d.day === "string").map((d) => ({
       day: str(d.day), total: finiteOrNull(d.total) ?? 0, checked: finiteOrNull(d.checked) ?? 0, indexed: finiteOrNull(d.indexed) ?? 0, yandex_in_search: finiteOrNull(d.yandex_in_search),
     })),
@@ -4352,9 +4385,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/status`, { status });
     },
     addClientPayment: async (clientId: string, input: PaymentInput) =>
-      normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/payments`, input)),
+      normalizePaymentWithTariff(await must<unknown>("POST", `/api/admin/finance/clients/${encodeURIComponent(clientId)}/payments`, input)),
     voidClientPayment: async (paymentId: string, reason: string) =>
-      normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/void`, { reason })),
+      normalizePaymentWithTariff(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/void`, { reason })),
     linkClientPayment: async (paymentId: string, transactionId: string) =>
       normalizeClientPayment(await must<unknown>("POST", `/api/admin/finance/payments/${encodeURIComponent(paymentId)}/link`, { transaction_id: transactionId })),
     getReconciliation: async () => normalizeReconciliation(await must<unknown>("GET", "/api/admin/finance/reconciliation")),

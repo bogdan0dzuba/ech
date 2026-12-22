@@ -2012,6 +2012,12 @@ export interface FinTx {
   currency: string;
   deleted: boolean;
 }
+/** Что оплата сделала с тарифом: assigned (назначен сам) или код причины, почему его назначает человек. После
+ * аннулирования только check_package: платный тариф остался без оплаты. */
+export interface PaymentTariff {
+  code: string;
+  title: string | null;
+}
 export interface ClientPayment {
   id: string;
   client_id: string;
@@ -2037,6 +2043,8 @@ export interface FinClientCard extends Omit<FinClient, "payment"> {
   payments: ClientPayment[];
   /** Приходы с меткой этого клиента без записи оплаты: их можно привязать. */
   candidates: FinTx[];
+  /** Тариф, который полная первая оплата назначит сама; null: не назначит, форма ничего не обещает. */
+  only_plan?: { title: string; term_months: number; price_minor: number | null } | null;
   today: string;
 }
 export interface PaymentInput {
@@ -2910,6 +2918,24 @@ export interface PageTrial {
   apply_days: number;
   watch_days: number;
 }
+/** Итог последних закончившихся двух недель (docs/LEARNING-CYCLE.md). before и after null: сравнить не с чем. */
+export interface PageCycle {
+  from: string;
+  to: string;
+  before: PageCycleEdge | null;
+  after: PageCycleEdge | null;
+  topics: { at: string; raised: number; lowered: number } | null;
+  links: "links_start" | "links_wait" | "links_on" | "links_stop" | "links_unproven" | "links_again" | "google_back" | null;
+  /** Сколько новых статей за две недели советуем; null: совета нет. */
+  pace: number | null;
+}
+export interface PageCycleEdge {
+  day: string;
+  read: number;
+  indexed: number;
+  checked: number;
+  total: number;
+}
 export interface PageTrialArm {
   read: number;
   pages: number;
@@ -2942,6 +2968,7 @@ export interface PageWatch {
   decided: PageTaskDone[];
   /** null: проверка страниц выключена или сервер о проверке ссылок не знает. */
   trial: PageTrial | null;
+  cycle: PageCycle | null;
   history: { day: string; total: number; checked: number; indexed: number; yandex_in_search: number | null }[];
 }
 
@@ -4430,9 +4457,9 @@ export interface Api {
   /** POST /api/admin/finance/clients/{id}/status. */
   setClientStatus(clientId: string, status: ClientStatus): Promise<void>;
   /** POST /api/admin/finance/clients/{id}/payments. Пересечение без подтверждения: 409 period_overlap. */
-  addClientPayment(clientId: string, input: PaymentInput): Promise<ClientPayment>;
+  addClientPayment(clientId: string, input: PaymentInput): Promise<ClientPayment & { tariff?: PaymentTariff }>;
   /** POST /api/admin/finance/payments/{id}/void: аннулировать с причиной (удаления нет). */
-  voidClientPayment(paymentId: string, reason: string): Promise<ClientPayment>;
+  voidClientPayment(paymentId: string, reason: string): Promise<ClientPayment & { tariff?: PaymentTariff }>;
   /** POST /api/admin/finance/payments/{id}/link: связать с операцией выписки. */
   linkClientPayment(paymentId: string, transactionId: string): Promise<ClientPayment>;
   /** GET /api/admin/finance/reconciliation: очереди сверки. */

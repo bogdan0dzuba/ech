@@ -39,7 +39,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto, google_metrics, page_trials, service_hold, site_pages
+from echo_api import crypto, google_metrics, learning_cycle, page_trials, service_hold, site_pages
 from echo_api import google_api as ga
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
@@ -632,7 +632,8 @@ def _yandex_reasons(db: Session, client_id) -> dict:
     """{ключ адреса: причина исключения} из последних событий Вебмастера (события читает webmaster_collect)."""
     snap = db.scalar(select(WmSnapshot).where(WmSnapshot.client_id == client_id, WmSnapshot.kind == "events"))
     out = {}
-    for item in (snap.items if snap is not None else None) or ():
+    # снимок событий это {"rows": [...], счетчики} (webmaster_collect._read_events), а не список
+    for item in ((snap.items if snap is not None else None) or {}).get("rows") or ():
         if item.get("url") and item.get("event") == "REMOVED_FROM_SEARCH" and item.get("excluded_url_status"):
             out.setdefault(url_key(item["url"]), item["excluded_url_status"])
     return out
@@ -717,6 +718,7 @@ def view(db: Session, client_id) -> dict:
         "visits": {"search": visits["search"], "previous": visits["previous"], "from": _iso(visits["from"]),
                    "to": _iso(visits["to"])},
         "groups": groups, "decided": decided, "trial": trial,
+        "cycle": learning_cycle.view(db, row, trial, now()) if row.enabled else None,
         "history": [{"day": d.day.isoformat(), "total": d.total, "checked": d.checked, "indexed": d.indexed,
                      "yandex_in_search": d.yandex_in_search} for d in days],
     }

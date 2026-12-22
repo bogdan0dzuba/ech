@@ -168,12 +168,12 @@ jobs:
         run: python -m pip install --require-hashes -r app/requirements.lock -r app/requirements-types.lock
       - name: Новых ошибок типов нет
         run: python -I scripts/mypy_baseline.py HEAD^1
-  # Серверные тесты четырьмя машинами (ECHO_TEST_SHARD=k/4, app/tests/conftest.py): файл тестов целиком в одной части,
+  # Серверные тесты восемью машинами (ECHO_TEST_SHARD=k/8, app/tests/conftest.py): файл тестов целиком в одной части,
   # раскладка по времени файлов с учетом миграций. Внутри части 4 процесса pytest-xdist, у каждого своя база из шаблона.
   # База PostgreSQL в памяти (tmpfs) и без fsync: одноразовая база CI, надежность записи на диск не нужна, а тесты
   # 4000+ раз очищают таблицы (локально полный набор 533 с -> 205 с, тот же состав тестов). Набор тестов не меняется.
   backend-part:
-    name: 'backend: часть ${{ matrix.part }} из 4'
+    name: 'backend: часть ${{ matrix.part }} из 8'
     needs: changes
     # !cancelled(): при сбое задания «changes» части идут (сбой определения файлов = полная проверка)
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
@@ -183,7 +183,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     services:
       postgres:
         # Зеркало Docker Hub: скачивания не считаются в лимит Docker Hub (тот же официальный образ, тот же дайджест, что у postgres:18 на Docker Hub).
@@ -263,7 +263,7 @@ jobs:
         # ECHO_TEST_SHARD: часть набора этой машины; отчет части сверяет итоговое задание backend.
         # Весь набор одной машиной: pytest -q -n 4 --dist loadfile без ECHO_TEST_SHARD.
         env:
-          ECHO_TEST_SHARD: ${{ matrix.part }}/4
+          ECHO_TEST_SHARD: ${{ matrix.part }}/8
           ECHO_TEST_SHARD_REPORT: ${{ runner.temp }}/shard/shard.json
         run: |
           mkdir -p "$(dirname "$ECHO_TEST_SHARD_REPORT")"
@@ -299,7 +299,7 @@ jobs:
           npm test
           npm run build
   # Итоговая проверка с прежним именем «backend»: оно записано в обязательных проверках main и в scripts/wait-checks.sh.
-  # Зеленая, если все четыре части, задания backend-check (проверки workflow и unittest scripts) и backend-types (mypy)
+  # Зеленая, если все восемь частей, задания backend-check (проверки workflow и unittest scripts) и backend-types (mypy)
   # прошли (backend-types только в PR), а части вместе покрыли весь собранный набор (scripts/check_test_shards.py), либо если
   # в PR изменены только документы и эти задания пропущены по решению задания «changes».
   backend:
@@ -344,7 +344,7 @@ jobs:
           path: ${{ runner.temp }}/shards
       - name: Части покрыли весь набор тестов
         if: steps.parts.outputs.run == 'true'
-        run: python3 -I scripts/check_test_shards.py "$RUNNER_TEMP/shards" 4
+        run: python3 -I scripts/check_test_shards.py "$RUNNER_TEMP/shards" 8
       - name: Сводка времени файлов
         if: steps.parts.outputs.run == 'true'
         run: python3 -I scripts/shard_timings.py collect "$RUNNER_TEMP/shards" "$RUNNER_TEMP/file-timings.json"

@@ -2,14 +2,14 @@ import { useState } from "react";
 import { Link, Route, Routes, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
-import type { ClientPayment, ClientStatus, FinClientCard, FinTx, PaymentInput } from "../api/types";
+import type { ClientPayment, ClientStatus, FinClientCard, FinTx, PaymentInput, PaymentTariff } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
 import { ActionError } from "./Totp";
 import { REAUTH_TEXT } from "./totpModel";
 import { BusinessFigures } from "./BusinessFinance";
-import { financeText, fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./paymentsModel";
+import { financeText, fmtDay, fmtMoney, LINK_LABEL, overlapping, parseRubles, paymentErrorText, paymentTariffText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES, voidTariffText } from "./paymentsModel";
 
 // «Оплаты клиентов» (Issue #93, docs/ADMIN.md 4а): раздел «ДДС и финансы». Оплаты вносятся вручную, платежей и
 // списаний здесь нет. Оплата описывает период и в ДДС не входит: деньги считаются только по операциям выписок.
@@ -115,9 +115,9 @@ interface Form {
   note: string;
   tx: FinTx | null;
 }
-const emptyForm = (today: string): Form => ({ amount: "", currency: "RUB", paid_on: today, period_from: today, period_to: plusMonthsMinusDay(today, 1) ?? today, product_label: "", note: "", tx: null });
+const emptyForm = (today: string, months = 1): Form => ({ amount: "", currency: "RUB", paid_on: today, period_from: today, period_to: plusMonthsMinusDay(today, months) ?? today, product_label: "", note: "", tx: null });
 
-function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard; initial: Form; onDone: () => void; onCancel: () => void }) {
+function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard; initial: Form; onDone: (tariff?: PaymentTariff) => void; onCancel: () => void }) {
   const api = useApi();
   const [f, setF] = useState<Form>(initial);
   const [busy, setBusy] = useState(false);
@@ -127,7 +127,8 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
   const amount = parseRubles(f.amount);
   const overlaps = f.period_from && f.period_to ? overlapping(card.payments, f.period_from, f.period_to) : [];
   const periodBad = !f.period_from || !f.period_to || f.period_to < f.period_from;
-  const price = card.commerce?.price_minor;
+  const plan = card.only_plan;
+  const price = card.commerce?.price_minor ?? plan?.price_minor;
   const months = periodBad ? 0 : (Number(f.period_to.slice(0, 4)) - Number(f.period_from.slice(0, 4))) * 12
     + Number(f.period_to.slice(5, 7)) - Number(f.period_from.slice(5, 7));
   const fullMonths = [months, months + 1].find((n) => n > 0 && plusMonthsMinusDay(f.period_from, n) === f.period_to);
@@ -155,8 +156,7 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
       ...(f.tx ? { fin_transaction_id: f.tx.id } : {}),
     };
     try {
-      await api.addClientPayment(card.id, input);
-      onDone();
+      onDone((await api.addClientPayment(card.id, input)).tariff);
     } catch (e) {
       if (e instanceof ApiRequestError && e.code === "similar_project_payment") setSimilar("found");
       else setError(errText(e));
@@ -166,6 +166,11 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
   return (
     <div className="card stack" aria-label="Новая оплата">
       <h3>Внести оплату</h3>
+      {plan && (
+        <Banner kind="info">
+          Тариф «{plan.title}» назначится сам, если оплачен весь срок ({plan.term_months} мес.){plan.price_minor ? ` и сумма ${fmtMoney(plan.price_minor * plan.term_months, "RUB")}` : ""}.
+        </Banner>
+      )}
       {f.tx && (
         <Banner kind="info">
           Запись будет связана с поступлением {fmtDay(f.tx.occurred_on)} на {fmtMoney(f.tx.amount_minor, f.tx.currency)}.
@@ -250,7 +255,7 @@ function PaymentForm({ card, initial, onDone, onCancel }: { card: FinClientCard;
   );
 }
 
-function PaymentRow({ p, candidates, onChanged, onError }: { p: ClientPayment; candidates: FinTx[]; onChanged: () => void; onError: (t: string) => void }) {
+function PaymentRow({ p, candidates, onChanged, onVoided, onError }: { p: ClientPayment; candidates: FinTx[]; onChanged: () => void; onVoided: (tariff?: PaymentTariff) => void; onError: (t: string) => void }) {
   const api = useApi();
   const [voiding, setVoiding] = useState(false);
   const [reason, setReason] = useState("");
@@ -305,7 +310,7 @@ function PaymentRow({ p, candidates, onChanged, onError }: { p: ClientPayment; c
             <label className="xs" htmlFor={`void-${p.id}`}>Причина аннулирования (обязательно)</label>
             <input id={`void-${p.id}`} className="input" value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
             <span className="row">
-              <button className="btn danger sm" disabled={busy || !reason.trim()} onClick={() => void run(() => api.voidClientPayment(p.id, reason))}>
+              <button className="btn danger sm" disabled={busy || !reason.trim()} onClick={() => void run(async () => onVoided((await api.voidClientPayment(p.id, reason)).tariff))}>
                 {busy ? "Аннулируем…" : "Аннулировать"}
               </button>
               <button className="btn ghost sm" disabled={busy} onClick={() => setVoiding(false)}>Отмена</button>
@@ -337,6 +342,7 @@ function Card() {
   const { id = "" } = useParams();
   const q = useAsync(() => api.getPaymentClient(id), [api, id]);
   const [form, setForm] = useState<Form | null>(null);
+  const [tariff, setTariff] = useState<ReturnType<typeof paymentTariffText>>(null);
   const [status, setStatus] = useState<ClientStatus | "">("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -397,11 +403,17 @@ function Card() {
         )}
       </div>
       <ActionError error={error} onReauthDone={() => setError(null)} />
+      {tariff && !form && (
+        <Banner kind={tariff.ok ? "info" : "warn"}>
+          {tariff.text}
+          {!tariff.ok && <> <Link to={`/admin/clients/${encodeURIComponent(c.id)}`}>Карточка клиента</Link></>}
+        </Banner>
+      )}
       {form ? (
-        <PaymentForm card={c} initial={form} onDone={reload} onCancel={() => setForm(null)} />
+        <PaymentForm card={c} initial={form} onDone={(t) => { setTariff(t ? paymentTariffText(t) : null); reload(); }} onCancel={() => setForm(null)} />
       ) : (
         <span className="row">
-          <button className="btn primary" onClick={() => setForm(emptyForm(c.today))}>Внести оплату</button>
+          <button className="btn primary" onClick={() => setForm(emptyForm(c.today, c.only_plan?.term_months))}>Внести оплату</button>
         </span>
       )}
       {c.candidates.length > 0 && (
@@ -411,7 +423,7 @@ function Card() {
           {c.candidates.map((t) => (
             <span key={t.id} className="row">
               {fmtDay(t.occurred_on)}, {fmtMoney(t.amount_minor, t.currency)}
-              <button className="btn sm" onClick={() => setForm({ ...emptyForm(c.today), amount: `${Math.floor(t.amount_minor / 100)},${String(t.amount_minor % 100).padStart(2, "0")}`, currency: t.currency, paid_on: t.occurred_on, tx: t })}>
+              <button className="btn sm" onClick={() => setForm({ ...emptyForm(c.today, c.only_plan?.term_months), amount: `${Math.floor(t.amount_minor / 100)},${String(t.amount_minor % 100).padStart(2, "0")}`, currency: t.currency, paid_on: t.occurred_on, tx: t })}>
                 Создать запись оплаты
               </button>
             </span>
@@ -436,7 +448,7 @@ function Card() {
             </thead>
             <tbody>
               {c.payments.map((p) => (
-                <PaymentRow key={p.id} p={p} candidates={c.candidates} onChanged={reload} onError={setError} />
+                <PaymentRow key={p.id} p={p} candidates={c.candidates} onChanged={reload} onVoided={(t) => { const text = voidTariffText(t); if (text) setTariff(text); }} onError={setError} />
               ))}
             </tbody>
           </table>

@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import access, domain_moves
+from echo_api import access, domain_moves, work_access
 from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
 from echo_api.database import get_db
@@ -231,8 +231,15 @@ def client_card(client_id: str, admin: Admin = Depends(require_finance), db: Ses
         "payments": [_payment_view(p, txs.get(p.fin_transaction_id)) for p in history],
         "candidates": [_tx_view(t) for t in pay.candidate_transactions(db, client.id)],
         "commerce": commerce.build(db, on, [client.id])[1].get(client.id),
+        "only_plan": _only_plan(db, client),
         "today": on.isoformat(),
     }
+
+
+def _only_plan(db: Session, client: Client) -> dict | None:
+    plan = sp.plan_for_first_payment(db, client)
+    return None if plan is None else {"title": plan.title, "term_months": plan.term_months,
+                                      "price_minor": plan.price_minor}
 
 
 @router.post("/clients/{client_id}/status")
@@ -339,14 +346,21 @@ def create_payment(client_id: str, body: PaymentIn, admin: Admin = Depends(requi
     access.audit(db, admin.user, "payment.create", payment.id, client_id=str(client.id), overlap=bool(overlap),
                  linked=tx is not None, mismatch=link.state == "mismatch",
                  **({"other_project_confirmed": True} if similar else {}))
+    pkg, code = sp.assign_by_payment(db, client, admin.user, amount_minor=body.amount_minor, currency=body.currency,
+                                     start=start, end=end, mismatch=link.state == "mismatch")
+    if pkg is not None:
+        access.audit(db, admin.user, "package.assign", object_id=client.id, package=str(pkg.id), plan=str(pkg.plan_id),
+                     started_on=pkg.started_on.isoformat(), carried=0, kind=pkg.kind, payment=str(payment.id))
     db.commit()
-    return {**_payment_view(payment, tx), "overlap": bool(overlap)}
+    return {**_payment_view(payment, tx), "overlap": bool(overlap),
+            "tariff": {"code": code, "title": pkg.plan_title if pkg is not None else None}}
 
 
 @router.post("/payments/{payment_id}/void")
 def void_payment(payment_id: str, body: VoidIn, admin: Admin = Depends(require_finance_fresh),
                  db: Session = Depends(get_db)):
-    """Аннулировать ошибочную запись (удаления нет). Причина обязательна, в журнал платформы она не пишется."""
+    """Аннулировать ошибочную запись (удаления нет). Причина обязательна, в журнал платформы она не пишется.
+    Пакет остается: tariff.code check_package просит сотрудника проверить его."""
     reason = _line(body.reason, 500, "invalid_reason")
     if not reason:
         raise HTTPException(400, "reason_required")
@@ -357,10 +371,13 @@ def void_payment(payment_id: str, body: VoidIn, admin: Admin = Depends(require_f
     if payment.voided_at is not None:
         db.rollback()
         raise HTTPException(409, "already_voided")
+    before = work_access.unpaid_from(db, payment.client_id)
     payment.voided_at, payment.voided_by, payment.void_reason = now(), admin.user.id, reason
     access.audit(db, admin.user, "payment.void", payment.id, client_id=str(payment.client_id))
+    after = work_access.unpaid_from(db, payment.client_id)  # предупреждаем, только если оплаченный срок сократился
     db.commit()
-    return _payment_view(payment, _transactions(db, [payment]).get(payment.fin_transaction_id))
+    return {**_payment_view(payment, _transactions(db, [payment]).get(payment.fin_transaction_id)),
+            "tariff": {"code": "check_package", "title": None} if after not in (None, before) else None}
 
 
 @router.post("/payments/{payment_id}/link")

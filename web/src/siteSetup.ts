@@ -61,12 +61,16 @@ const ASK_CLIENT: NeedAct = { kind: "to", label: "Запросить досту�
 /** Почему запрос в репозиторий не отправлен: коды сервера, остальное общими словами. */
 const REPO_REASON: Record<string, string> = {
   pr_closed: "Запрос с кодом закрыли без принятия, второй раз мы его не отправляем.",
-  not_determined: "На сайте есть тег-менеджер, и счетчик может стоять внутри него: этого снаружи не видно. Если он там уже стоит, второй раз не ставьте, данные мы увидим сами.",
-  hidden: "Раньше посещения по этому счетчику шли, хотя его кода на главной странице не было видно: он мог подключаться отдельным файлом. Сейчас посещений нет. Сначала проверьте, остался ли счетчик на сайте: если он там, второй раз не ставьте.",
-  truncated: "Главная страница очень большая, и целиком мы ее не прочитали: счетчик может стоять в той части, которую мы не видели. Если он там уже стоит, второй раз не ставьте, данные мы увидим сами.",
   template_unclear: "Мы не нашли в репозитории один общий шаблон страниц, поэтому менять файлы не стали.",
   template_has_block: "В шаблоне уже есть вставка Echo AI, второй раз мы ее не добавляем.",
   forbidden: "У доступа к репозиторию нет права предлагать изменения.",
+};
+
+/** Счетчик на сайте может уже стоять там, где его не видно: код не выдаем, пока человек не посмотрит. */
+const MAYBE_THERE: Record<string, string> = {
+  not_determined: "На сайте есть тег-менеджер, и счетчик может стоять внутри него: этого снаружи не видно.",
+  hidden: "Раньше посещения по этому счетчику шли, хотя его кода на главной странице не было видно: он мог подключаться отдельным файлом. Сейчас посещений нет.",
+  truncated: "Главная страница очень большая, и целиком мы ее не прочитали: счетчик может стоять в той части, которую мы не видели.",
 };
 
 /** Слова и действие для одной причины. Незнакомый код: общий текст без выдумок. */
@@ -142,6 +146,10 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
           return { title: "Проверьте счетчик, который уже стоит на сайте", text: `На сайте уже есть код Метрики, но номер счетчика мы прочитать не смогли: он задан не в самом коде. Чтобы не поставить счетчик дважды, сами мы код не добавляем. Посмотрите номер на сайте или спросите того, кто его ведет. Если это № ${s.values.counter_id}, ничего не вставляйте: данные мы увидим сами. Если номер другой, на сайт нужен и счетчик № ${s.values.counter_id}: его код есть в Метрике, раздел «Настройка», вкладка «Счетчик».${tag}`, act: CHECK };
         return { title: "Проверьте, включается ли счетчик", text: `Номер счетчика есть в коде сайта, но работающего скрипта с ним на главной странице не видно: так бывает, когда счетчик включают после согласия посетителя или его первого действия на странице, а также когда он отключен. Второй раз код не вставляйте. Включается позже: данные мы увидим сами после посещения сайта с принятыми cookie. Отключен: включите эту вставку.${tag}`, act: CHECK };
       }
+      if (n.reason && MAYBE_THERE[n.reason]) {
+        const tag = askTag(s);
+        return { title: "Проверьте, стоит ли счетчик на сайте", text: `${MAYBE_THERE[n.reason]} Посмотрите, есть ли на сайте счетчик № ${s.values.counter_id}. Есть: второй раз не ставьте, данные мы увидим сами. Нет: возьмите его код в Метрике, раздел «Настройка», вкладка «Счетчик», и поставьте один раз.${tag ? " Код подтверждения для Вебмастера можно поставить уже сейчас." : ""}${tag && n.empty_tag ? " " + EMPTY_TAG.trim() : ""}`, act: CHECK, code: tag };
+      }
       if (n.reason === "in_template")
         return { title: "Опубликуйте изменения сайта", text: "В репозитории уже есть код Метрики или подтверждения Вебмастера, а на сайте его не видно. Второй раз мы его не добавляем. Проверьте, что последняя сборка сайта опубликована и что этот код не отключен. Дальше мы увидим его сами.", act: CHECK };
       if (n.reason === "metrika_silent" && !s.steps.code)
@@ -166,7 +174,7 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
     case "reconnect_repo":
       return { title: "Верните доступ к репозиторию", text: "GitHub не принял прежний доступ. Подключите его заново, настройка продолжится сама.", act: { kind: "to", label: "Подключить репозиторий", to: ACCESS } };
     case "close_repo_pr":
-      return { title: "Закройте ненужный запрос в репозитории", text: "Код на сайте уже есть, а наш запрос с кодом закрыть не удалось. Если он еще открыт, закройте его без принятия: иначе счетчик может встать второй раз.", act: n.url ? { kind: "href", label: "Открыть запрос", href: n.url } : CHECK };
+      return { title: "Закройте ненужный запрос в репозитории", text: "Наш запрос с кодом больше не нужен: код на сайте уже есть или ставится другим способом. Закрыть его сами мы не смогли. Если он еще открыт, закройте его без принятия: иначе счетчик может встать второй раз.", act: n.url ? { kind: "href", label: "Открыть запрос", href: n.url } : CHECK };
     case "approve_repo_pr":
       return { title: "Примите изменение в репозитории сайта", text: "Мы отправили запрос с кодом счетчика. Проверьте его и примите: на сайт он попадет после вашей сборки.", act: n.url ? { kind: "href", label: "Открыть запрос", href: n.url } : null };
     case "code_not_visible":
@@ -222,12 +230,21 @@ export function pluginSteps(connected: boolean): string[] {
 const TAG_TITLE = "Добавьте на сайт код подтверждения Вебмастера";
 const EMPTY_TAG = "На главной уже есть строка yandex-verification без кода: замените ее, второй такой строки быть не должно. ";
 /** Причины, при которых готовый код счетчика не показываем: вставка на сайте уже есть, второй код даст дубль. */
-const KEEP_COUNTER = ["inactive", "unread", "other_site", "site_unknown", "metrika_silent", "in_template"];
+const KEEP_COUNTER = ["inactive", "unread", "other_site", "site_unknown", "metrika_silent", "in_template", ...Object.keys(MAYBE_THERE)];
+/** Другие причины, которые сами выдают строку Вебмастера. */
+const CODE_NEEDS = ["webmaster_other_code", "install_plugin"];
 /** Выбранный счетчик аккаунту не виден: его код никому не предлагаем, пока доступ не вернут. */
 const noAccess = (s: SiteSetup): boolean => s.needs.some((n) => n.code === "counter_no_access");
 /** Ставить ли еще счетчик. Нет: он работает или вставка уже есть. */
 function counterMissing(s: SiteSetup): boolean {
   return !s.steps.code && !noAccess(s) && !s.needs.some((n) => n.code === "install_code" && KEEP_COUNTER.includes(n.reason ?? ""));
+}
+
+/** Просить ли строку Вебмастера. Счетчик не проверен (тег-менеджер, страница прочитана не вся): только если ее точно нет. */
+function askTag(s: SiteSetup): boolean {
+  if (s.steps.webmaster || !s.values.verification_tag) return false;
+  const maybe = s.needs.find((n) => n.code === "install_code" && MAYBE_THERE[n.reason ?? ""]);
+  return !maybe || maybe.tag === true || s.needs.some((n) => n.code !== "install_code" && CODE_NEEDS.includes(n.code));
 }
 
 /** Чего не хватает плагину: работающий счетчик и подтвержденный сайт второй раз вписывать нельзя, счетчик задвоится. */
@@ -241,7 +258,7 @@ export function pluginValues(s: SiteSetup): { rows: [string, string][]; keep: bo
 
 /** Весь код одним куском: вставляется один раз. null: вставлять пока нечего. */
 export function snippet(s: SiteSetup): string | null {
-  const parts = [s.steps.webmaster ? null : s.values.verification_tag, counterMissing(s) ? s.values.counter_code : null].filter((x): x is string => Boolean(x));
+  const parts = [askTag(s) ? s.values.verification_tag : null, counterMissing(s) ? s.values.counter_code : null].filter((x): x is string => Boolean(x));
   return parts.length ? parts.join("\n") : null;
 }
 
@@ -250,7 +267,7 @@ export function developerTask(s: SiteSetup): string | null {
   const code = snippet(s);
   if (!code) return null;
   const metrika = counterMissing(s) && Boolean(s.values.counter_code);
-  const tag = !s.steps.webmaster && Boolean(s.values.verification_tag);
+  const tag = askTag(s);
   return [
     `Задание: поставить код на сайт ${s.site}`,
     "",

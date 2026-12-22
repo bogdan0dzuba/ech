@@ -852,11 +852,16 @@ class Pass:
             self.install_wordpress(missing)
         elif channel == "repo" and "install_repo" in self.actions and (missing or open_repo):
             self.install_repo(missing)
+            open_repo = False
         elif missing:
             self.need("install_code")
             # счетчик может стоять в тег-менеджере, а метатега на странице нет (None: страница прочитана не вся)
             if "yandex_verification" in missing and self._found("verification").get("yandex") is False:
                 next(n for n in self.needs if n["code"] == "install_code").update({"tag": True, **self._empty_tag()})
+        # код теперь ставится другим путем (сайт перенесли на Тильду или WordPress): прежний запрос в репозиторий никто не
+        # ждет, а его позднее принятие дало бы второй счетчик
+        if open_repo and channel != "repo":
+            self.install_repo({}, leave=True)
 
     def _created_by_us(self) -> bool:
         op = self.last_op("counter_create")
@@ -963,14 +968,15 @@ class Pass:
                 SiteSetupOp.status == "failed", SiteSetupOp.created_at >= self.consent_at,
                 SiteSetupOp.created_at > func.now() - text("interval '1 day'")))
 
-    def install_repo(self, missing: dict) -> None:
+    def install_repo(self, missing: dict, leave: bool = False) -> None:
+        """leave: репозиторий больше не путь на сайт, свой непринятый запрос закрываем. Нового не открываем."""
         try:
             repo, name = _open_repo(self.factory, self.deps, self.client_id)
         except site_template.TemplateError as e:
             self.unsettled = e.code in ("unavailable", "rate_limited")  # судьбу запроса узнаем в следующий проход
             return self.need("reconnect_repo") if e.code == "no_access" and missing else None
         try:
-            self._install_repo(repo, name, missing)
+            self._install_repo(repo, name, missing, leave)
         except site_template.TemplateError as e:
             op = self.last_op("install_repo")
             self.unsettled = op is not None and op.status in OPEN and e.code in ("unavailable", "rate_limited")
@@ -983,7 +989,7 @@ class Pass:
         finally:
             repo.close()
 
-    def _install_repo(self, repo, name: str, missing: dict) -> None:
+    def _install_repo(self, repo, name: str, missing: dict, leave: bool = False) -> None:
         op, old = self.last_op("install_repo"), ""
         if op is not None and op.after.get("repo") != name:  # репозиторий в кабинете сменили: прежняя запись не о нем
             if op.status in OPEN:
@@ -999,8 +1005,8 @@ class Pass:
         if op is not None and op.status == "done":
             pull = repo.pull(op.id.hex)
             state = "closed" if pull is None else pull.state
-            if (state == "closed" and op.error == "outdated") or (state == "open" and self._outdated(op, missing)):
-                op, state = self._withdraw(repo, op, pull if state == "open" else None)
+            if (state == "closed" and op.error == "outdated") or (state == "open" and (leave or self._outdated(op, missing))):
+                op, state = self._withdraw(repo, op, pull if state == "open" else None, leave)
             if state == "closed" and op.status == "done":
                 with self.factory() as db:
                     _finish_op(db, op.id, ("done",), "failed", error="pr_closed")
@@ -1069,12 +1075,12 @@ class Pass:
         kept = "metrika_id" in missing or site_template.has_value(old, "metrika_id", counter)
         return site_template.has_counter(code) and not (kept and site_template.has_value(code, "metrika_id", counter))
 
-    def _withdraw(self, repo, op: SiteSetupOp, pull) -> tuple[SiteSetupOp, str]:
+    def _withdraw(self, repo, op: SiteSetupOp, pull, leave: bool = False) -> tuple[SiteSetupOp, str]:
         """Закрыть свой устаревший запрос. Отметка в журнале до вызова: ответ потерян или проход оборвался, следующий
         увидит, что запрос закрыли мы, а не человек. Возвращает запись и судьбу запроса: merged, если его успели
         принять, пока мы закрывали."""
         if pull is not None:
-            self.guard("install_repo")
+            self.guard(None if leave else "install_repo")  # новое согласие для другого пути репозитория уже не содержит
             with self.factory() as db:
                 _finish_op(db, op.id, ("done",), "done", error="outdated")
             repo.close_pull(pull, op.id.hex)

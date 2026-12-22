@@ -1595,6 +1595,18 @@ def test_blog_counter_written_by_a_person_stays(db, world, before):
     assert in_blog(db) == 777 and len(ops(db, cid, "install_blog")) == (0 if before else 1)
 
 
+def test_blog_counter_written_back_by_a_person_after_undo_stays(db, world):
+    """Нашу запись отменили, тот же номер вписал человек: он больше не наш."""
+    cid, uid = blog_with(db, world)
+    ss.undo(db, cid, ops(db, cid, "install_blog")[0].id, user_id=uid, runner=ss.InlineRunner(), deps=world)
+    db.execute(update(ClientBlog).values(metrika_id=555001))
+    db.commit()
+    choose(db, cid, world, 555002)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert in_blog(db) == 555001
+
+
 def test_empty_verification_tag_is_replaced_not_doubled(db, world):
     """Отчет #1206: пустой метатег не считаем кодом, но просим заменить: второй такой тег рядом с ним мешает."""
     cid, uid = with_counter(db, world, engine="tilda")
@@ -2373,6 +2385,59 @@ def test_open_request_loses_the_counter_that_appeared_on_the_site(db, world):
     assert "ym(" not in asked_to_accept(db, cid) and UIN in asked_to_accept(db, cid)
 
 
+@pytest.mark.parametrize("actions", [[*ALL, "install_repo"], ALL])
+@pytest.mark.parametrize("engine", ["tilda", "wordpress"])
+def test_open_request_is_closed_when_the_site_moves_to_another_channel(db, world, engine, actions):
+    """Раунд 7 #1206, п. 6: сайт перенесли, код поставили там, а старый запрос остался открытым при «Готово»."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    assert world.github.prs[1]["state"] == "open"
+    db.execute(update(Site).where(Site.client_id == cid).values(engine=engine))
+    db.execute(update(SiteSetup).values(consent_actions=actions))  # новое согласие репозитория может не содержать
+    db.commit()
+    world.html_ids, world.html_meta, world.visits[555001] = ["555001"], True, 5
+    go(db, cid, world, 3)
+    assert [pr["state"] for pr in world.github.prs.values()] == ["closed"]
+    assert ss.view(db, cid)["status"] == "done"
+
+
+def test_open_request_is_closed_on_the_move_even_before_the_code_is_there(db, world):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    db.execute(update(Site).where(Site.client_id == cid).values(engine="tilda"))
+    db.commit()
+    go(db, cid, world, 2)
+    assert [pr["state"] for pr in world.github.prs.values()] == ["closed"]
+    assert codes(db, cid) == ["install_code"]
+
+
+def test_open_request_with_the_tag_alone_is_closed_on_the_move(db, world):
+    cid, uid = repo_site(db, world)
+    world.html_ids = ["555001"]
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    assert "ym(" not in asked_to_accept(db, cid)
+    db.execute(update(Site).where(Site.client_id == cid).values(engine="tilda"))
+    db.commit()
+    go(db, cid, world, 2)
+    assert [pr["state"] for pr in world.github.prs.values()] == ["closed"]
+
+
+def test_request_that_could_not_be_closed_on_the_move_is_shown(db, world):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    db.execute(update(Site).where(Site.client_id == cid).values(engine="tilda"))
+    db.commit()
+    world.html_ids, world.html_meta, world.visits[555001] = ["555001"], True, 5
+    world.github.fail = [("PATCH", r"/pulls/1$", 403)]
+    go(db, cid, world, 3)
+    need = next(n for n in ss.setup_of(db, cid).needs if n["code"] == "close_repo_pr")
+    assert need["number"] == 1 and need["url"] and ss.view(db, cid)["status"] == "active"
+
+
 def test_open_request_gets_the_code_that_came_later(db, world):
     """Право Вебмастера дали, пока запрос со счетчиком ждал: один запрос со всем кодом, а не два подряд."""
     cid, uid = repo_site(db, world)
@@ -3007,6 +3072,21 @@ def test_unpublished_tag_does_not_hide_a_working_counter(db, world):
     go(db, cid, world, 2)
     steps = ss.view(db, cid)["steps"]
     assert reasons(db, cid) == ["in_template"] and (steps["code"], steps["data"]) == (True, True)
+
+
+def test_unpublished_counter_is_not_a_working_one(db, world, write_on):
+    """Наш счетчик раньше был виден, теперь его код только в файле, а на сайте тег-менеджер: «код» не выполнен."""
+    cid, uid = make(db, world, engine="static")
+    repo_row(db, cid, uid)
+    world.on_page = lambda: ["70001"]
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world, 2)
+    assert ss.view(db, cid)["steps"]["code"] is True
+    world.on_page, world.tag_manager = lambda: [], True
+    page = PAGE.decode().replace("<title>", '<script>ym(70001,"init",{})</script><title>')
+    world.github.branches["main"]["files"] = {"index.html": page.encode()}
+    go(db, cid, world, 4)
+    assert "in_template" in reasons(db, cid) and ss.view(db, cid)["steps"]["code"] is False
 
 
 def test_code_of_another_counter_in_the_file_does_not_stop_ours(db, world):

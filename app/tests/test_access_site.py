@@ -344,11 +344,49 @@ def test_blog_record_is_shown_and_checked(web, owner, phone, db, dns):  # noqa: 
     assert "blog" in [r["short"] for r in got["records"]]
     phone.post("/access-link/site/check", headers=H, json={"token": token})
     assert record()["checked"] is True and dns.asked
-    change(db, text("UPDATE client_blog SET verified_at = now()"))
+    change(db, text("UPDATE client_blog SET verified_at = now(), dns_status = 'ok', dns_problems = '[]'"))
     assert record() == {"status": "done", "host": "blog.client.example"}
     change(db, update(Site).where(Site.client_id == cid(owner)).values(
         blog_place="path", blog_url="https://client.example/blog"))
     assert record() is None  # статьи выходят в разделе сайта, запись не нужна
+
+
+@pytest.mark.parametrize("method, problem, kinds", [
+    ("txt", "a_missing", ["A"]), ("txt", "a_wrong", ["A"]), ("cname", "a_missing", ["CNAME"]),
+    ("cname", "cname_present", ["CNAME"]), ("txt", "aaaa_present", []), ("txt", "caa_blocks", [])])
+def test_confirmed_domain_without_a_working_record_is_not_connected(web, owner, phone, db, dns, method, problem, kinds):  # noqa: F811
+    """Раунд 7 #1206, п. 7: владение подтверждено записью TXT, а адрес не ведет к нам."""
+    engine(db, owner, "tilda")
+    token = issue(web, owner, WP_HOST)
+    assert web.put("/api/blog", json={"host": "blog"}, headers=owner).status_code == 200
+    change(db, text("UPDATE client_blog SET verified_at = now(), verify_method = '%s', dns_status = 'problem', "
+                    "dns_problems = '[\"%s\"]'" % (method, problem)))
+    got = seen(phone, token)["site"]["dns"]
+    assert (got["status"], got["fix"]) == ("pending", [access_site.DNS_FIX[problem]])
+    assert [r["type"] for r in got["records"]] == kinds  # запись TXT второй раз не просим
+    before = len(dns.asked)
+    phone.post("/access-link/site/check", headers=H, json={"token": token})
+    assert len(dns.asked) > before  # повторная проверка осталась
+
+
+@pytest.mark.parametrize("status, problems", [("problem", '["cname_target_missing"]'), ("problem", '["target_caa_blocks"]'),
+                                              (None, None)])
+def test_confirmed_domain_that_waits_for_us_asks_nothing(web, owner, phone, db, dns, status, problems):  # noqa: F811
+    engine(db, owner, "tilda")
+    token = issue(web, owner, WP_HOST)
+    assert web.put("/api/blog", json={"host": "blog"}, headers=owner).status_code == 200
+    db.execute(text("UPDATE client_blog SET verified_at = now(), dns_status = :s, dns_problems = CAST(:p AS jsonb)"),
+               {"s": status, "p": problems})
+    db.commit()
+    assert seen(phone, token)["site"]["dns"] == {"status": "wait", "host": "blog.client.example"}
+    phone.post("/access-link/site/check", headers=H, json={"token": token})
+    assert dns.asked
+
+
+def test_every_problem_of_the_address_is_answered():
+    known = set(re.findall(r'"(\w+)"', (WEB / "api/types.ts").read_text(encoding="utf-8")
+                           .split("export type BlogDnsProblem =", 1)[1].split(";", 1)[0]))
+    assert known - set(access_site.DNS_FIX) == {"cname_target_missing", "cname_target_wrong", "target_caa_blocks"}
 
 
 def test_code_steps_are_the_words_of_the_cabinet():

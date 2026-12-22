@@ -333,16 +333,24 @@ a { color: #2358b8 }
    if (dns) {
      const item = card('Адрес для статей');
      if (dns.status === 'done') { add(item, 'p', 'Подключено: ' + dns.host, 'status'); connected += 1; }
+     else if (dns.status === 'wait') {
+       add(item, 'p', 'Домен ' + dns.host + ' подтвержден, проверяем, открывается ли он. Делать ничего не нужно.');
+       add(item, 'button', 'Проверить еще раз').onclick = siteCheck;
+     }
      else {
-       later.push('добавить запись домена');
-       add(item, 'p', 'Статьи будут выходить по адресу ' + dns.host + ', это отдельный адрес внутри вашего домена. ' +
+       const fix = (dns.fix || []).join(' ');
+       later.push(fix ? 'исправить запись домена' : 'добавить запись домена');
+       add(item, 'p', fix ? 'Домен ' + dns.host + ' подтвержден, но статьи на нем не откроются. ' + fix +
+         ' Это делают там, где управляют доменом ' + last.domain + '.'
+         : 'Статьи будут выходить по адресу ' + dns.host + ', это отдельный адрес внутри вашего домена. ' +
          'Чтобы он открылся, там, где управляют доменом ' + last.domain + ', нужна новая запись. Сайт и почту она ' +
          'не меняет.');
        add(item, 'p', techWork);
-       copyButton(item, 'Скопировать задание с записью', 'Добавить запись домена для ' + dns.host + ', другие записи ' +
-         'не менять.\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short + ' (полное ' + r.name +
+       copyButton(item, 'Скопировать задание с записью', (fix ? 'Исправить адрес ' + dns.host + '. ' + fix + ' Другие ' +
+         'записи домена не менять.' : 'Добавить запись домена для ' + dns.host + ', другие записи ' +
+         'не менять.') + '\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short + ' (полное ' + r.name +
          ')\\nЗначение: ' + r.value).join('\\n\\n'), () => own);
-       const own = fold(item, 'Добавить запись самому');
+       const own = fold(item, fix ? 'Исправить самому' : 'Добавить запись самому');
        dns.records.forEach(record => {
          const list = add(own, 'ol', '');
          add(list, 'li', 'Тип записи: ' + record.type);
@@ -351,7 +359,7 @@ a { color: #2358b8 }
          const value = add(list, 'li', 'Значение:'); add(value, 'code', record.value);
          copyButton(value, 'Скопировать значение', record.value);
        });
-       add(own, 'button', 'Запись добавлена, проверить').onclick = siteCheck;
+       add(own, 'button', fix ? 'Исправлено, проверить' : 'Запись добавлена, проверить').onclick = siteCheck;
      }
    }
    return {open, connected, later, checking};
@@ -441,7 +449,8 @@ a { color: #2358b8 }
    const rest = later.length ? 'Осталось ' + later.join(' и ') + ': это делает тот, кто ведет сайт. ' : '';
    by('done').textContent = checking ? 'Доступ получен, проверяем сайт. ' + rest + 'Если понадобится код, он ' +
      'появится здесь и у того, кто прислал ссылку.' : rest ? 'От вас здесь больше ничего не нужно. ' + rest +
-     'Страницу можно закрыть.' : 'Готово. Страницу можно закрыть, дальше все сделаем мы.';
+     'Страницу можно закрыть.' : data.site && data.site.dns && data.site.dns.status === 'wait' ?
+     'Доступ получен, проверяем адрес для статей. Страницу можно закрыть.' : 'Готово. Страницу можно закрыть, дальше все сделаем мы.';
    by('done').hidden = open > 0 || !connected;
    by('content').hidden = false; notice('');
  }

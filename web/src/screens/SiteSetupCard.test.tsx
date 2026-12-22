@@ -335,6 +335,19 @@ describe("Настройка сайта: что нужно от человека
     expect(t.act?.kind).not.toBe("start");
   });
 
+  it.each(["not_determined", "truncated", "hidden"])("%s: готового скрипта счетчика нет нигде, метатег только если его точно нет (раунд 7 #1206)", async (reason) => {
+    const unsure = active({ needs: [need("install_code", { reason })], values });
+    expect(snippet(unsure)).toBeNull();
+    expect(developerTask(unsure)).toBeNull();
+    expect(pluginValues(unsure).rows.map((r) => r[1])).not.toContain(values.counter_id);
+    const noTag = active({ needs: [need("install_code", { reason, tag: true })], values });
+    show(noTag);
+    expect(await screen.findByText("Проверьте, стоит ли счетчик на сайте")).toBeTruthy();
+    expect(snippet(noTag)).toBe(values.verification_tag);
+    expect(developerTask(noTag)).not.toContain(values.counter_code);
+    expect(snippet(active({ needs: [need("webmaster_other_code"), need("install_code", { reason })], values }))).toBe(values.verification_tag);
+  });
+
   it("страница прочитана не вся: причина своя, а не тег-менеджер", async () => {
     show(active({ needs: [need("install_code", { reason: "truncated" })], values }));
     expect(await screen.findByText(/целиком мы ее не прочитали/)).toBeTruthy();

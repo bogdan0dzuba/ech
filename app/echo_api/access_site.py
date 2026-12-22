@@ -122,18 +122,37 @@ def _code(data) -> dict | None:
     return {"status": "done"} if data["steps"]["code"] else None
 
 
+# что мешает адресу подтвержденного блога и что с этим сделать. Кодов нет здесь: запись клиента верна, чинить нам
+DNS_FIX = {
+    "a_missing": "Запись, которая ведет на наш сервер, пропала. Добавьте ее снова.",
+    "a_wrong": "Запись ведет не на наш сервер. Оставьте для этого имени одно значение, то, что ниже. Домен в "
+               "Cloudflare: выключите прокси, облако серое.",
+    "cname_present": "Для этого имени есть другая запись CNAME. Замените ее на ту, что ниже.",
+    "aaaa_present": "Для этого имени есть лишняя запись AAAA. Удалите ее.",
+    "caa_blocks": "Запись CAA домена запрещает нам выпустить сертификат. Разрешите в ней letsencrypt.org.",
+}
+DNS_RECORD = ("a_missing", "a_wrong", "cname_present")  # в этих случаях нужна и сама запись
+
+
 def _dns(db, client_id, data) -> dict | None:
     """Запись домена для блога, который сотрудник уже завел в кабинете."""
     row, site = blog.get(db, client_id), site_setup.site_of(db, client_id)
     if row is None or not row.enabled or site.blog_place == "path" or blog.issues(row, site):
         return None
-    if row.verified_at is not None:
-        return {"status": "done", "host": row.host}
-    found = blog.view(row, site)
-    kinds = ("cname",) if found["primary_records"] == "cname" else ("a", "txt")
+    found, extra = blog.view(row, site), {}
+    if row.verified_at is None:
+        kinds = ("cname",) if found["primary_records"] == "cname" else ("a", "txt")
+    else:  # владение подтверждено и второй раз не спрашивается, но без рабочего адреса блог не откроется
+        if row.dns_status == "ok":
+            return {"status": "done", "host": row.host}
+        problems = [p for p in DNS_FIX if p in (row.dns_problems or ())]
+        if not problems:
+            return {"status": "wait", "host": row.host}  # резолверы не ответили или чинить нам
+        extra = {"fix": [DNS_FIX[p] for p in problems]}
+        kinds = ("cname" if row.verify_method == "cname" else "a",) if set(problems) & set(DNS_RECORD) else ()
     tail = "." + blog.site_domain(site.url)
     records = [found["records"][k] for k in kinds]
-    return {"status": "pending", "host": row.host, "checked": row.dns_checked_at is not None,
+    return {"status": "pending", "host": row.host, "checked": row.dns_checked_at is not None, **extra,
             "records": [{**r, "short": r["name"].removesuffix(tail)} for r in records]}
 
 
@@ -207,7 +226,7 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
                 site_setup.submit(cid, runner, deps)
         except site_setup.Refused:
             pass
-    if (state.get("dns") or {}).get("status") == "pending":
+    if (state.get("dns") or {}).get("status") in ("pending", "wait"):
         publish_connection.check_blog(db, cid, link["created_by"], resolver, blog.get(db, cid),
                                       site_setup.site_of(db, cid))
     db.expire_all()

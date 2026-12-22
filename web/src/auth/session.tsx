@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import { onProjectChanged, onProjectLost, onUnauthorized } from "../api/events";
 import { expectedAccount, onAccountChanged, onOtherTabAccountChange, setExpectedAccount } from "../api/account";
 import { leaveAccount, pageNav } from "./accountSwitch";
-import { setActiveProject, setTabView, settleBeforeProjectSwitch } from "../api/project";
+import { activeProject, setActiveProject, setTabView, settleBeforeProjectSwitch } from "../api/project";
 import { ApiRequestError, type Me, type PlatformRole, type Project, type ProjectInput } from "../api/types";
 import { ErrorState, LoadingBlock } from "../ui/kit";
 import { hasSection } from "../roles";
@@ -304,6 +304,12 @@ export function RequireAuth() {
   // Вход в управление не должен перехватывать прямую ссылку, выбор сайта или возврат после подтверждения.
   const startPath = state.status === "ready" && !state.me.support ? staffStartPath(state.me) : null;
   const handled = useRef<string | null>(null);
+  // Проект последнего ответа /api/me: при потере входа состояние его уже не помнит, а шаг мастера относится к нему (№1206).
+  const clientId = state.status === "ready" ? (state.me.client?.id ?? null) : null;
+  // Начальное значение читаем до первого ответа: 401 на перезагруженной странице стирает проект вкладки раньше эффекта ниже.
+  const [openedIn] = useState(activeProject);
+  const lastClient = useRef<string | null>(openedIn);
+  if (clientId) lastClient.current = clientId;
   // Повторный вход из админки (решение 112): после возврата на «/» открываем ту страницу, откуда человек ушел.
   useEffect(() => {
     if (!ready || location.pathname !== "/") {
@@ -318,16 +324,17 @@ export function RequireAuth() {
       navigate({ pathname: "/overview", search: location.search }, { replace: true });
       return;
     }
-    const back = takeReturn();
+    const back = takeReturn(sessionStorage, Date.now(), clientId);
     if (back) navigate(back, { replace: true });
     else if (startPath) navigate(startPath, { replace: true });
-  }, [ready, startPath, location.pathname, location.search, location.key, navigate]);
+  }, [ready, startPath, clientId, location.pathname, location.search, location.key, navigate]);
   // Сеанс закончился посреди работы или страницу открыли без входа: после входа вернем на этот экран (Issue #575).
   // Сам выход человека ничего не запоминает.
   const here = location.pathname;
+  const query = location.search;
   useEffect(() => {
-    if (lostLogin) rememberReturn(here);
-  }, [lostLogin, here]);
+    if (lostLogin) rememberReturn(here, sessionStorage, Date.now(), { search: query, project: lastClient.current });
+  }, [lostLogin, here, query]);
   if (state.status === "loading" || (again && state.status === "error")) {
     return (
       <div className="login">

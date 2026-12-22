@@ -9,6 +9,7 @@ import { agentConnectPrompt, developerSpec, handoffLink, selfSteps } from "../co
 import { githubChoosePending } from "../connectReturn";
 import { loadProbe } from "../loadProbe";
 import { errorText } from "../errors";
+import { platformOf } from "../found";
 import { ENGINE_LABEL } from "../guides";
 import { isOwner } from "../roles";
 import { Badge, toast, type Tone as BadgeTone } from "../ui/kit";
@@ -126,7 +127,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
     if ((method === "github_app" && githubChoosePending()) || (method === "wordpress" && params.get("wordpress"))) setPanel("auto");
   }, [method, params]);
 
-  const shown = site && pc ? statusView(pc, Date.now(), effectiveEngine(site, probe)) : null;
+  const shown = site && pc ? statusView(pc, Date.now(), effectiveEngine(site, probe), platformOf(site.url)) : null;
   const shownTitle = shown?.title ?? (loadError ? "Нет данных" : null);
   const shownTone = shown ? BADGE[shown.tone] : undefined;
   useEffect(() => onStatus?.(shownTitle ? { title: shownTitle, tone: shownTone } : null), [onStatus, shownTitle, shownTone]);
@@ -138,7 +139,10 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const engine = effectiveEngine(site, probe);
   const view = shown;
   const connected = pc?.state === "connected" || pc?.state === "team_pending";
-  const primary = primaryAction(method, engine);
+  const platform = platformOf(site.url);
+  const primary = primaryAction(method, engine, platform);
+  // своего домена нет, а в Тильду публиковать нечем: помощнику передавать тоже нечего
+  const helpers = !(primary === "later" && engine === "tilda");
   const autoLabel = method === "github_app" || method === "wordpress" || method === "subdomain" || method === "tilda" ? AUTO_LABEL[method] : null;
 
   async function run(key: string, fn: () => Promise<void>) {
@@ -171,14 +175,11 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
         await api.saveBlogPlace("path", hint.url);
         changed = true;
       }
-      if (method === "subdomain" && !cur.blog_place) {
-        // блог на сайте найден (Тильда без нашей учетки): ответ «на поддомене», а не неверное «блога пока нет»
-        await api.saveBlogPlace(hint?.place === "path" ? "subdomain" : "none", null);
-        changed = true;
-      }
-      // Тильда без нашей учетной записи: раздел сайта сменяем на поддомен (нажатие и есть ответ), иначе карточка блога не открылась бы
-      if (method === "subdomain" && cur.blog_place === "path") {
-        await api.saveBlogPlace("subdomain", null);
+      // Поддомен: здесь только открываем шаг. Ответ «на поддомене» сохранится вместе с блогом кнопкой «Подключить блог» (№1206).
+      // На адресе платформы прежний ответ «на поддомене» или «блога нет» невыполним и не дал бы подключить GitHub или Тильду.
+      if ((method === "github_app" || method === "tilda") && (cur.blog_place === "subdomain" || cur.blog_place === "none")) {
+        if (hint?.place === "path" && hint.url) await api.saveBlogPlace("path", hint.url);
+        else await api.saveBlogPlace(null);
         changed = true;
       }
       if (changed) await refresh();
@@ -246,7 +247,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       )}
       {loadError && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(loadError)}</p>}
       {view && view.text && <p style={{ margin: 0 }} data-status-text>{withContact(view.text)}</p>}
-      {!connected && pc && pc.state !== "developer_pending" && pc.state !== "manual" && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found), engine)}</p>}
+      {!connected && pc && pc.state !== "developer_pending" && (pc.state !== "manual" || primary === "later") && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found), engine, platform)}</p>}
 
       {owner && !connected && panel === "auto" && (
         <p style={{ margin: 0 }}>
@@ -264,13 +265,17 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
               {busy === "auto" ? "Готовим…" : autoLabel}
             </button>
           )}
-          <button type="button" className={primary === "agent" ? "btn primary" : "btn"} disabled={busy !== null} onClick={() => void toAgent()}>
-            Передать задачу ИИ-агенту
-          </button>
-          <button type="button" className="btn" disabled={busy !== null} onClick={() => void toDeveloper()}>
-            Инструкция для разработчика
-          </button>
-          <button type="button" className="btn ghost" disabled={busy !== null} onClick={() => void later()}>
+          {helpers && (
+            <>
+              <button type="button" className={primary === "agent" ? "btn primary" : "btn"} disabled={busy !== null} onClick={() => void toAgent()}>
+                Передать задачу ИИ-агенту
+              </button>
+              <button type="button" className="btn" disabled={busy !== null} onClick={() => void toDeveloper()}>
+                Инструкция для разработчика
+              </button>
+            </>
+          )}
+          <button type="button" className={primary === "later" ? "btn primary" : "btn ghost"} disabled={busy !== null} onClick={() => void later()}>
             Подключить позже
           </button>
         </div>
@@ -328,7 +333,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
               <EngineChooser busy={busy !== null} current={site.engine === "unknown" ? null : site.engine} onPick={(e) => void pickEngine(e)} />
             </div>
           )}
-          {owner && !connected && (
+          {owner && !connected && primary !== "later" && (
             <div className="stack" style={{ gap: 4 }}>
               <b className="small">Как подключить самому</b>
               <ol className="small" style={{ margin: 0, paddingLeft: 20 }}>
@@ -338,11 +343,12 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
               </ol>
             </div>
           )}
-          <BlogPlaceQuestion />
+          <BlogPlaceQuestion connected={pc?.state === "connected" && pc.kind === "blog"} />
           {(panel !== "auto" || method !== "github_app") && <RepoAccess hideWhenNone={method !== "github_app"} />}
           {(panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess />}
           {site.blog_place === "path" && <BlogCard onlyIfEnabled />}
-          {(panel !== "auto" || method !== "subdomain") && (site.blog_place === "subdomain" || site.blog_place === "none") && <BlogCard />}
+          {/* на адресе платформы карточка нужна, только чтобы выключить начатый раньше блог */}
+          {(panel !== "auto" || method !== "subdomain") && (!platform || (pc?.kind === "blog" && pc.checkable)) && (site.blog_place === "subdomain" || site.blog_place === "none") && <BlogCard />}
           {pc && !autoAvailable(pc) && (
             <div className="stack" style={{ gap: 4 }} data-manual-publishing>
               <b className="small">Ручная публикация</b>
@@ -403,7 +409,7 @@ export function BlogStatusLine() {
     };
   }, [api, me.site]);
   if (!me.site || !pc || autoAvailable(pc) || pc.state === "team_pending") return null;
-  const view = statusView(pc, Date.now(), me.site.engine);
+  const view = statusView(pc, Date.now(), me.site.engine, platformOf(me.site.url));
   return (
     <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }} data-blog-status-line={pc.state}>
       <span className="small">

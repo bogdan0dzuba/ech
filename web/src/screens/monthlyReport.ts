@@ -16,21 +16,17 @@ export function monthLabel(month: string): string {
 }
 export const capital = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
-/** «с 3 по 5 февраля 2027»; дни разных месяцев: «с 30 января по 1 февраля 2027». */
-export function readyRange(from: string, to: string): string {
-  const part = (iso: string) => ({ d: Number(iso.slice(8, 10)), m: MONTHS_GEN[Number(iso.slice(5, 7)) - 1] ?? "", y: iso.slice(0, 4) });
-  const a = part(from);
-  const b = part(to);
-  return `с ${a.d}${a.m === b.m ? "" : ` ${a.m}`} по ${b.d} ${b.m} ${b.y}`;
+/** «2027-02-03» -> «3 февраля 2027». */
+export function dayWords(iso: string): string {
+  return `${Number(iso.slice(8, 10))} ${MONTHS_GEN[Number(iso.slice(5, 7)) - 1] ?? ""} ${iso.slice(0, 4)}`;
 }
 
 /** Когда будет ближайший отчет. */
 export function nextText(next: NonNullable<MonthlyReports["next"]>): string {
   const month = monthLabel(next.month);
-  const when = readyRange(next.from, next.to);
   switch (next.state) {
     case "collecting":
-      return `Отчет за ${month} собирается: ждем числа Яндекса и Google за последние дни месяца. Будет готов ${when}.`;
+      return `Отчет за ${month} собирается: ждем числа Яндекса и Google за последние дни месяца. Он появится здесь, как только они придут, не позже ${dayWords(next.to)}. Если в «Подключениях» просят войти заново, сделайте это: без доступа чисел этого сервиса в отчете не будет.`;
     case "delayed":
       return `Отчет за ${month} задерживается. Он появится здесь, как только соберется. Если его нет дольше недели, напишите нам.`;
     case "no_data":
@@ -38,7 +34,7 @@ export function nextText(next: NonNullable<MonthlyReports["next"]>): string {
     case "held":
       return "Обслуживание этого сайта остановлено, поэтому новые отчеты не собираются. Готовые отчеты остаются здесь.";
     default:
-      return `Отчет за ${month} соберется ${when}: последние дни месяца Яндекс и Google отдают не сразу.`;
+      return `Отчет за ${month} соберется ${dayWords(next.from)}, а если Яндекс или Google задержат числа за последние дни месяца, то не позже ${dayWords(next.to)}.`;
   }
 }
 

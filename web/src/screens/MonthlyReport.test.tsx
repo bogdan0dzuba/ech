@@ -5,11 +5,11 @@ import { normalizeMonthlyReport, normalizeMonthlyReports } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { demoMonthlyReport, demoMonthlyReports } from "../api/mockMonthly";
 import type { MockAnalyticsState } from "../api/mockAnalytics";
-import { ApiRequestError, type Api, type Connection, type Me, type MonthChange, type MonthlyReport, type MonthlyReports, type Site } from "../api/types";
+import { ApiRequestError, type Api, type Connection, type Me, type MonthChange, type MonthlyReport, type MonthlyReports, type MonthSource, type MonthTrafficLine, type Site } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import Analytics from "./Analytics";
 import MonthlyReportPage from "./MonthlyReport";
-import { materialRows, monthBlock, monthDelta, monthLabel, monthScale, nextText, readyRange } from "./monthlyReport";
+import { lineDelta, materialRows, monthBlock, monthDelta, monthLabel, monthScale, nextText } from "./monthlyReport";
 
 afterEach(cleanup);
 
@@ -36,10 +36,8 @@ describe("тексты отчета за месяц", () => {
   it("месяц и срок словами", () => {
     expect(monthLabel("2027-01")).toBe("январь 2027");
     expect(monthLabel("2027-13")).toBe("");
-    expect(readyRange("2027-02-03", "2027-02-05")).toBe("с 3 по 5 февраля 2027");
-    expect(readyRange("2027-01-30", "2027-02-01")).toBe("с 30 января по 1 февраля 2027");
-    for (const [state, text] of [["later", /соберется с 3 по 5 февраля/], ["collecting", /собирается/], ["delayed", /задерживается/], ["no_data", /Отчитываться пока не о чем/], ["held", /новые отчеты не собираются/]] as const) {
-      expect(nextText({ month: "2027-01", state, from: "2027-02-03", to: "2027-02-05" })).toMatch(text);
+    for (const [state, text] of [["later", /соберется 3 февраля 2027, .*не позже 10 февраля 2027/], ["collecting", /как только они придут, не позже 10 февраля 2027\. Если в «Подключениях» просят войти заново/], ["delayed", /задерживается/], ["no_data", /Отчитываться пока не о чем/], ["held", /новые отчеты не собираются/]] as const) {
+      expect(nextText({ month: "2027-01", state, from: "2027-02-03", to: "2027-02-10" })).toMatch(text);
     }
   });
   it("процент берется у сервера (по среднему за день), а не из сумм", () => {
@@ -76,6 +74,17 @@ describe("тексты отчета за месяц", () => {
       { channel: "site", title: "А", url: "https://a.ru/2", day: "2027-01-04" },
     ]);
     expect(rows.map((r) => [r.title, r.places.map((p) => p.label).join("+")])).toEqual([["А", "Сайт+Telegram"], ["Б", "Другая площадка"], ["А", "Сайт"]]);
+  });
+  it("оба месяца по нулям: плашки в таблице нет; прошлый месяц не ноль: есть", () => {
+    const l = (now: number, before: number) => ({ key: "ads", label: "Реклама", visits: now, leads: null, change: { visits: c({ now, before, delta: now - before, reason: "small_base" }), leads: null } }) as unknown as MonthTrafficLine;
+    expect(lineDelta(l(0, 0), "visits")).toBeNull();
+    expect(lineDelta(l(0, 3), "visits")?.text).toBe("было 3");
+  });
+  it("генеративный поиск без чисел: молчим, если нет и основного Google; есть основной: причина видна", () => {
+    const src = (key: string, values: object | null) => ({ key, title: key, origin: key, status: values ? "ok" : "no_data", reason: values ? null : "days_missing", values, changes: {} }) as unknown as MonthSource;
+    const main = { impressions: 10, clicks: 1, avg_position: 5 };
+    expect(monthBlock([src("google_search", null), src("google_genai", null)], "google").notes.map((n) => n.source)).toEqual(["google_search"]);
+    expect(monthBlock([src("google_search", main), src("google_genai", null)], "google").notes.map((n) => n.source)).toEqual(["google_genai"]);
   });
   it("необязательные источники Google без подключения не упоминаются, основной с причиной", () => {
     const b = monthBlock(demo("2027-01", { google: null }).google, "google");
@@ -128,12 +137,12 @@ describe("вкладка «Отчеты по месяцам»", () => {
     const link = await screen.findByRole("link", { name: "Январь 2027" });
     expect(link.getAttribute("href")).toBe("/analytics/months/2027-01");
     expect(screen.getByText(/собран позже срока/)).toBeTruthy();
-    expect(document.querySelector('[data-role="next-report"]')?.textContent).toMatch(/февраль 2027 соберется с 3 по 5 марта 2027/);
+    expect(document.querySelector('[data-role="next-report"]')?.textContent).toMatch(/февраль 2027 соберется 3 марта 2027, .*не позже 10 марта 2027/);
     expect(screen.queryByRole("toolbar", { name: "Фильтры аналитики" })).toBeNull();
   });
   it("отчетов еще нет: сказано, когда появится", async () => {
-    list({ months: [], next: { month: "2027-01", state: "later", from: "2027-02-03", to: "2027-02-05" } });
-    expect(await screen.findByText(/соберется с 3 по 5 февраля 2027/)).toBeTruthy();
+    list({ months: [], next: { month: "2027-01", state: "later", from: "2027-02-03", to: "2027-02-10" } });
+    expect(await screen.findByText(/соберется 3 февраля 2027/)).toBeTruthy();
   });
   it("сбой загрузки с повтором", async () => {
     list(new Error("500"));
@@ -175,6 +184,16 @@ describe("страница отчета", () => {
     const t = await screen.findByRole("region", { name: "Откуда пришли люди" });
     expect(within(t).queryByRole("columnheader", { name: "Заявки" })).toBeNull();
     expect(t.textContent).toContain("не выбраны цели Метрики");
+  });
+  it("визиты есть не с начала месяца; материалы без даты выхода названы", async () => {
+    const r = demo();
+    page({ ...r, traffic: { ...r.traffic, data_from: "2027-01-12" }, materials: { ...r.materials, date_unknown: 2 } });
+    expect((await screen.findByRole("region", { name: "Откуда пришли люди" })).textContent).toMatch(/Визиты есть с 12/);
+    expect(screen.getByRole("region", { name: "Что вышло" }).textContent).toMatch(/Еще у 2 материалов дата выхода неизвестна/);
+    cleanup();
+    page(r);
+    expect((await screen.findByRole("region", { name: "Откуда пришли люди" })).textContent).not.toContain("Визиты есть с");
+    expect(screen.getByRole("region", { name: "Что вышло" }).textContent).not.toContain("неизвестна");
   });
   it("поддержка: чисел Google нет, сказано почему", async () => {
     page({ ...demo(), google: [], google_hidden: true });

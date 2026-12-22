@@ -1,0 +1,23 @@
+{
+  "id": "google-2027-01-core",
+  "platform": "google",
+  "category": "core",
+  "event_date": "2026-12-16",
+  "end_date": null,
+  "status": "announced",
+  "scope": "global",
+  "importance": "major",
+  "title": "Google анонсировал январское обновление основного алгоритма",
+  "summary": "Google сообщил 16 декабря об обновлении, запланированном на январь 2027 года: оценка содержания, в том числе свежести, особенно для длинных и сложных запросов. На момент проверки запуск не начался.",
+  "echo_advice": "Сохранить показатели до начала обновления. Дату запуска и завершения брать только с панели статуса Google.",
+  "article_advice": null,
+  "what_to_measure": "Показы, клики, средняя позиция и конверсии по стабильным группам страниц и запросов",
+  "interpretation_limit": "Дата обновления не доказывает причину изменения конкретного сайта.",
+  "audience": "Владельцы сайтов, SEO-специалисты, редакторы",
+  "guide_id": "diagnose",
+  "source_url": "https://status.search.google.com/incidents/fU879N8NogSGvAqh2dqp",
+  "date_basis": "Дата события или официального сообщения; Google Dashboard использует Pacific Time.",
+  "checked_at": "2026-12-22",
+  "editorial_status": "published",
+  "published_at": "2026-12-22"
+}

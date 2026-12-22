@@ -37,7 +37,7 @@ afterEach(() => vi.useRealTimers());
 describe("Правка страниц", () => {
   it("выключено: включается только после галочки, с версией прочитанного текста", async () => {
     const api = show(demoPageEdit({ enabled: false, edits: [] }));
-    const button = (await screen.findByRole("button", { name: "Включить правку страниц" })) as HTMLButtonElement;
+    const button = (await screen.findByRole("button", { name: "Разрешить правку страниц" })) as HTMLButtonElement;
     expect(button.disabled).toBe(true);
     expect(screen.getByText(/сам сольет его в основную ветку, если в нем только эта правка/)).toBeTruthy();
     expect(screen.queryByRole("form", { name: "Новая правка" })).toBeNull();
@@ -86,7 +86,7 @@ describe("Правка страниц", () => {
 
   it("причина зависит от состояния: слить нечего, если запроса нет; выключенное разрешение прежний запрос не возвращает", () => {
     expect(pageEditReason(demoEdit({ status: "failed", error: "forbidden" }))).toContain("нет права писать");
-    expect(pageEditReason(demoEdit({ status: "open", error: "forbidden" }))).toContain("Слейте запрос сами");
+    expect(pageEditReason(demoEdit({ status: "open", error: "forbidden" }))).toContain("Слить запрос или закрыть");
     expect(pageEditReason(demoEdit({ status: "open", error: "permission_off" }))).toContain("сами мы этот запрос не сольем");
     expect(pageEditReason(demoEdit({ status: "failed", error: "token_invalid" }))).toContain("«Подключениях»");
     expect(pageEditReason(demoEdit({ status: "failed", error: "disconnected", pr_url: "https://github.com/a/b/pull/1" }))).toContain("Проверьте запрос на GitHub");
@@ -96,7 +96,7 @@ describe("Правка страниц", () => {
 
   it("запрос сливает владелец: причина и ссылка видны", async () => {
     show(demoPageEdit({ edits: [demoEdit({ status: "open", error: "protected", can_check: true, can_rollback: false })] }));
-    expect(await screen.findByText(/Основная ветка защищена.*Слейте запрос сами/)).toBeTruthy();
+    expect(await screen.findByText(/Основная ветка защищена.*Слить запрос или закрыть/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Запрос на GitHub" }).getAttribute("href")).toBe("https://github.com/example/site/pull/12");
     expect(screen.getByRole("button", { name: "Проверить" })).toBeTruthy();
   });
@@ -107,9 +107,24 @@ describe("Правка страниц", () => {
     await waitFor(() => expect(api.actPageEdit).toHaveBeenCalledWith("e1", "rollback"));
   });
 
+  it("прежнее разрешение: владелец согласует сам и может передать это сотруднику", async () => {
+    const api = show(demoPageEdit({ staff: false, edits: [proposed] }), "owner", { setPageEditPermission: vi.fn(async () => demoPageEdit({ edits: [proposed] })) });
+    expect(await screen.findByRole("button", { name: "Согласовать и внести на сайт" })).toBeTruthy();
+    fireEvent.click(screen.getByLabelText(PAGE_EDIT_LABEL));
+    fireEvent.click(screen.getByRole("button", { name: "Разрешить правку страниц", hidden: true }));
+    await waitFor(() => expect(api.setPageEditPermission).toHaveBeenCalledWith(true, PAGE_EDIT_VERSION));
+    await waitFor(() => expect(document.querySelector('[data-role="page-edit-offer"]')).toBeNull());
+  });
+
+  it("доступ сломан: причина есть, а разрешать пока нечего", async () => {
+    show(demoPageEdit({ available: false, reason: "needs_action", staff: false }));
+    expect(await screen.findByText(/Доступ к репозиторию перестал работать/)).toBeTruthy();
+    expect(document.querySelector('[data-role="page-edit-offer"]')).toBeNull();
+  });
+
   it("участник видит правки, но не меняет", async () => {
     show(demoPageEdit({ edits: [proposed] }), "member");
-    const card = (await screen.findByText("Ждет вашего согласия")).closest("li") as HTMLElement;
+    const card = (await screen.findByText("Ждет согласия")).closest("li") as HTMLElement;
     expect(within(card).queryAllByRole("button")).toHaveLength(0);
     expect(screen.queryByRole("form", { name: "Новая правка" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Выключить правку страниц" })).toBeNull();
@@ -157,6 +172,15 @@ describe("Правка страниц", () => {
     await waitFor(() => expect(find).toHaveBeenCalledWith(URL, null));
     expect(await screen.findByRole("button", { name: "Поставить здесь" })).toBeTruthy();
     expect(api.readPageForEdit).not.toHaveBeenCalled();
+  });
+
+  it("«Подобрать ссылки на все страницы» в проверке ссылок запускает подбор в форме", async () => {
+    const watch = demoPageWatch(true, { enabled: true, hold_new: false, decided: [], trial: true });
+    const auto = vi.fn(async () => demoPageEdit({ edits: [] }));
+    const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), autoPageLink: auto, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) }, "admin");
+    render(<MemoryRouter initialEntries={["/analytics?tab=pages#team-tools"]}><ApiProvider api={api as unknown as Api}><SessionProvider><Pages period="28" support={false} /></SessionProvider></ApiProvider></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: /Подобрать ссылки на все страницы/, hidden: true }));
+    await waitFor(() => expect(auto).toHaveBeenCalledWith(watch.trial?.running?.todo[0]));
   });
 
   it("битый ответ: чужая ссылка и неизвестное состояние не показываются", () => {
@@ -216,7 +240,7 @@ describe("Внутренние ссылки", () => {
     expect(screen.queryByRole("button", { name: "Поставить здесь" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Выключить правку страниц" }));
     fireEvent.click(await screen.findByLabelText(PAGE_EDIT_LABEL));
-    fireEvent.click(screen.getByRole("button", { name: "Включить правку страниц" }));
+    fireEvent.click(screen.getByRole("button", { name: "Разрешить правку страниц" }));
     expect(await screen.findByRole("form", { name: "Новая ссылка" })).toBeTruthy();
     expect(find).toHaveBeenCalledTimes(1);
   });

@@ -2883,6 +2883,8 @@ export interface PageEditState {
   available: boolean;
   reason: string | null;
   enabled: boolean;
+  /** Владелец принял нынешний текст: правки согласует сотрудник Echo AI. false при enabled: согласует только владелец. */
+  staff: boolean;
   /** Включали с прежним текстом разрешения: нужно прочитать новый и включить заново. */
   renew: boolean;
   version: string | null;
@@ -2890,6 +2892,7 @@ export interface PageEditState {
   limits: { per_day: number; title_max: number; description_max: number };
   edits: PageEditItem[];
 }
+export type PageEditApi = Pick<Api, "getPageEdit" | "setPageEditPermission" | "readPageForEdit" | "proposePageEdit" | "findPageLinks" | "proposePageLink" | "autoPageLink" | "approvePageLinks" | "approvePageEdit" | "actPageEdit">;
 /** Страница, прочитанная для формы: file_sha это версия файла, которую видел человек. */
 export interface PageEditPage {
   url: string;
@@ -4201,6 +4204,8 @@ export interface Api {
   /** POST /api/site/page-edit/links/approve: одно согласие на все показанные ссылки или ни на одну. */
   approvePageLinks(items: { id: string; preview_sha: string }[]): Promise<PageEditState>;
   approvePageEdit(id: string, previewSha: string): Promise<PageEditState>;
+  /** Те же действия сотрудника над сайтом клиента: /api/admin/clients/{id}/page-edit, раздел «Клиенты». Разрешение включает только владелец. */
+  clientPageEdit(clientId: string): PageEditApi;
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;

@@ -3,8 +3,10 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
+import { demoPageEdit } from "../api/mockPageEdit";
 import { ApiRequestError, type Api, type Me, type RepoAccess as Access, type RepoFormatProposal } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
+import { PAGE_EDIT_LABEL, PAGE_EDIT_VERSION } from "../pageEdit";
 import { AUTO_MERGE_LABEL, AUTO_MERGE_VERSION, CONSENT_LABEL, CONSENT_RISKS, CONSENT_VERSION } from "../repoAccess";
 import { RepoAccess } from "./RepoAccess";
 
@@ -32,7 +34,7 @@ function Ready({ hide = false }: { hide?: boolean }) {
   return state.status === "ready" ? <RepoAccess hideWhenNone={hide} /> : null;
 }
 async function show(me: Me, over: Record<string, unknown> = {}, hide = false) {
-  const api = { me: vi.fn().mockResolvedValue(me), getRepoAccess: vi.fn().mockResolvedValue(none), detectRepoFormat: vi.fn().mockResolvedValue(none), ...over };
+  const api = { me: vi.fn().mockResolvedValue(me), getRepoAccess: vi.fn().mockResolvedValue(none), getPageEdit: vi.fn().mockRejectedValue(new Error("нет")), detectRepoFormat: vi.fn().mockResolvedValue(none), ...over };
   const view = render(
     <ApiProvider api={api as unknown as Api}>
       <SessionProvider>
@@ -154,6 +156,23 @@ describe("доступ к репозиторию сайта", () => {
     expect(screen.queryByLabelText("Токен")).toBeNull();
     await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
     await screen.findByText("Подключено");
+  });
+
+  it("подключено: владельца-клиента тут же просим разрешить правку страниц, участника и сотрудника нет", async () => {
+    const over = () => ({ getRepoAccess: vi.fn().mockResolvedValue(active), getPageEdit: vi.fn(async () => demoPageEdit({ enabled: false, edits: [] })), setPageEditPermission: vi.fn(async () => demoPageEdit({ edits: [] })) });
+    const { api, view } = await show(owner, over());
+    await userEvent.click(await screen.findByText("Прочитать и разрешить"));
+    await userEvent.click(screen.getByLabelText(PAGE_EDIT_LABEL));
+    await userEvent.click(screen.getByRole("button", { name: "Разрешить правку страниц" }));
+    expect(await screen.findByText(/Правка страниц разрешена/)).toBeTruthy();
+    expect((api as unknown as Record<string, unknown>).setPageEditPermission).toHaveBeenCalledWith(true, PAGE_EDIT_VERSION);
+    view.unmount();
+    for (const who of [member, { ...owner, platform_role: "admin" as const }]) {
+      const next = await show(who, over());
+      await screen.findByText("acme/site");
+      expect(next.api.getPageEdit).not.toHaveBeenCalled();
+      next.view.unmount();
+    }
   });
 
   it("подключено: репозиторий, маска, формат, срок; токена на экране нет", async () => {

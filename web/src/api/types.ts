@@ -3714,7 +3714,7 @@ export interface PublishConnection {
   state: PublishConnectionState;
   kind: "wordpress" | "repo" | "tilda" | "blog" | null;
   reason: string | null;
-  /** Код того, что исправить (no_site, place_unknown, no_access, dns_pending, place_conflict, причины доступа и др.). */
+  /** Код того, что исправить (no_site, place_unknown, no_access, dns_pending, blog_dns, place_conflict, причины доступа и др.). */
   fix: string | null;
   handoff: PublishHandoff | null;
   handoff_at: string | null;

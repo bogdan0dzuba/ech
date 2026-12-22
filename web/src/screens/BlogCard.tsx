@@ -157,11 +157,15 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
 
   return (
     <div className="stack">
-      {broken && <Banner kind="warn">Домен подтвержден, но блог пока не откроется. Что мешает и что с этим делать, видно ниже.</Banner>}
+      {broken && (
+        <Banner kind="warn">
+          Домен подтвержден, но блог пока не откроется. {broken === "team" ? "Адрес не готов с нашей стороны: записи домена менять не нужно." : "Что мешает и что с этим делать, видно ниже."}
+        </Banner>
+      )}
       <p className="small" style={{ margin: 0 }}>
-        Блог будет на адресе <b>{view.host}</b>. Чтобы адрес заработал, добавьте {n === 1 ? "одну запись" : plural(n, "запись", "записи", "записей")} у компании, где настроен ваш домен.
+        Блог будет на адресе <b>{view.host}</b>.{broken !== "team" && <> Чтобы адрес заработал, добавьте {n === 1 ? "одну запись" : plural(n, "запись", "записи", "записей")} у компании, где настроен ваш домен.</>}
       </p>
-      <CopyForAi text={aiText} />
+      {broken !== "team" && <CopyForAi text={aiText} />}
       {steps}
     </div>
   );
@@ -182,8 +186,9 @@ const CHECK_LIMIT_MS = 11_000; // предел сервера: проверка 
  * свернутый пункт «Дополнительно» без статуса и записей домена, с кнопкой выключения (решение 804). Блог работает или
  * подтвержден с ошибками (ready, blocked): полная карточка с предупреждением и открытыми настройками; работающий блог
  * публикатор ждет (place_conflict), а не ставит статью на два адреса.
+ * onChange: карточка сохранила или проверила блог, статус подключения над ней надо перечитать.
  */
-export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } = {}) {
+export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: boolean; onChange?: () => void } = {}) {
   const api = useApi();
   const me = useMe();
   const { refreshQuiet } = useSession();
@@ -293,6 +298,7 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
     try {
       fill(await call());
       setConfirmOff(false);
+      onChange?.();
       if (done) toast(done);
     } catch (e) {
       if (name === "save" && e instanceof ApiRequestError && HOST_ERRORS.has(e.code)) {

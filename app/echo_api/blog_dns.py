@@ -288,6 +288,10 @@ def caa_allows(records):
 CAA_KNOWN = ("issue", "issuewild", "iodef", "issuemail", "issuevmc")  # теги, которые понимает Let's Encrypt
 
 
+# чинить нам, а не клиенту (решение 129): запись клиента на месте, а наше имя не готово
+TEAM_PROBLEMS = frozenset({"cname_target_missing", "cname_target_wrong", "target_caa_blocks"})
+
+
 def caa_problems(records):
     """Что в наборе CAA не даст выпустить сертификат. caa_critical: тег центру незнаком и помечен критическим, тогда он
     обязан отказать (RFC 8659, раздел 4.1). Кроме 128 Let's Encrypt считает пометкой и 1 (boulder, va/caa.go)."""

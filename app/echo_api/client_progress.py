@@ -162,6 +162,10 @@ def _publish_channel(has_site: bool, publish: dict | None) -> dict:
         "publish_team_pending": "Доступ клиент дал, подключение публикации за командой Echo AI.",
         "publish_error": "Доступ к сайту для публикации перестал работать: клиенту нужно обновить доступ.",
     }.get(nxt["code"], "Публикация статей не подключена.")
+    text = {
+        "blog_dns": "Домен блога подтвержден, но блог пока не откроется: клиенту нужно исправить запись домена.",
+        "blog_address": "Домен блога подтвержден, но блог пока не откроется: адрес не готов с нашей стороны.",
+    }.get(nxt.get("reason"), text)
     code = nxt["code"] + ("." + nxt["reason"] if nxt.get("reason") else "")
     return _step("publish_channel", False, code, nxt["who"], text)
 

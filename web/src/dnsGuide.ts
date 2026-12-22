@@ -108,10 +108,26 @@ export const ROW_STATE: Record<RowState, { label: string; tone?: "ok" | "warn" |
 };
 
 /** Замечания проверки, которые относятся к строке записи (остальные, например про сертификат, показываются под проверкой). */
-/** Владение доменом подтверждено, но адрес блога еще не откроется: последняя проверка нашла помеху (раунд 9, №1206). */
-export const blogBlockedByDns = (v: { state: BlogView["state"]; dns?: BlogView["dns"] }) => v.state === "ready" && v.dns?.status === "problem";
-
 export const ROW_PROBLEMS = new Set(["a_missing", "a_wrong", "aaaa_present", "cname_present"]);
+
+/** Запись клиента на месте, а наше имя не готово: чинить нам (blog_dns.TEAM_PROBLEMS). Бывают только при нашей записи CNAME. */
+const TEAM_PROBLEMS = new Set<string>(["cname_target_missing", "cname_target_wrong", "target_caa_blocks"]);
+
+/**
+ * Владение доменом подтверждено, но адрес блога не откроется: последняя проверка нашла помеху (раунд 9, №1206).
+ * client: исправить может клиент; team: только мы; null: помехи нет. То же правило, что publish_connection._blog_problem.
+ */
+export function blogBlockedByDns(v: { state: BlogView["state"]; dns?: BlogView["dns"] }): "client" | "team" | null {
+  if (v.state !== "ready" || v.dns?.status !== "problem") return null;
+  const found = v.dns.problems;
+  return found.length > 0 && found.every((p) => TEAM_PROBLEMS.has(p)) ? "team" : "client";
+}
+
+/** Одни слова о помехе у подтвержденного блога: шаг мастера, строка «Блог», статус подключения. */
+export const BLOG_BLOCKED_NOTE = {
+  client: "Домен подтвержден, но блог пока не откроется: что мешает, видно в карточке блога",
+  team: "Домен подтвержден, но блог пока не откроется: адрес не готов с нашей стороны, записи домена менять не нужно",
+} as const;
 
 /**
  * Состояние строки по ответу проверки (docs/CLIENT-BLOG.md, blog_dns.check_dns). Подтверждение владения запоминается
@@ -128,8 +144,7 @@ export function rowState(view: Pick<BlogView, "ownership" | "dns">, key: RecordK
     return view.dns.status === null ? "no_data" : "missing";
   }
   const verifiedHere = key === "cname" ? own.verified && own.method === "cname" : false;
-  // Эти замечания бывают только при нашей записи CNAME (blog_dns.check_dns): запись клиента на месте, чинить нам.
-  const ourSide = p.has("cname_target_missing") || p.has("cname_target_wrong") || p.has("target_caa_blocks");
+  const ourSide = view.dns.problems.some((x) => TEAM_PROBLEMS.has(x));
   if (!checked) return verifiedHere ? "found" : "unchecked";
   if (view.dns.status === null) return verifiedHere ? "found" : "no_data";
   if (key === "cname") {

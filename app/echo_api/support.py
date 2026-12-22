@@ -30,6 +30,7 @@ ADMIN_ROLES = ("admin", "super_admin")
 # /api/site/setup (Issue #1207): ход настройки и журнал без токенов; код подтверждения Вебмастера поддержке скрыт.
 ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/traffic-sources", "/api/site/plan",
                "/api/site/pages",  # страницы сайта по данным Метрики (решение 872): числа Метрики, не Google
+               "/api/site/page-edit",  # правка вышедших страниц (Issue #1359): заголовки и состояния, чисел Google нет
                "/api/site/edit", "/api/site/setup", "/api/brief",
                "/api/articles", "/api/connections/wordpress",  # статус доступа WordPress без пароля (решение 76)
                "/api/publish-connection",  # единый статус подключения публикации: коды причин без секретов

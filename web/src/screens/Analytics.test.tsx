@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { demoContribution, demoFresh, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
+import { demoPageEdit } from "../api/mockPageEdit";
 import { demoPageWatch } from "../api/mockPageWatch";
 import { ApiRequestError, type AnalyticsPeriod, type Api, type Connection, type DateRange, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
 import Analytics from "./Analytics";
@@ -24,6 +25,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
     getArticlesContribution: vi.fn(async (p, r) => demoContribution(state, p, r)),
     getSitePages: vi.fn(async (p) => demoSitePages(state, p)),
     getPageWatch: vi.fn(async () => demoPageWatch(true, undefined)),
+    getPageEdit: vi.fn(async () => demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [] })),
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
     listPublished: vi.fn(async () => ({ items: [] })),
     listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),
@@ -886,7 +888,7 @@ describe("Аналитика в режиме поддержки", () => {
       support: { expires_at: new Date(Date.now() + 600_000).toISOString() },
     } as unknown as Me;
     const pages = vi.fn(async (p: MetricPeriod) => demoSitePages(st(), p));
-    const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(), listPublishedResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages };
+    const api = { me: vi.fn().mockResolvedValue(who), getTrafficSources: vi.fn(), listPublishedResults: vi.fn(), listPublished: vi.fn(), getSitePages: pages, getPageEdit: vi.fn(async () => demoPageEdit()) };
     for (const tab of ["sources", "pages"]) {
       const { unmount } = render(
         <MemoryRouter initialEntries={[`/analytics?tab=${tab}`]}>

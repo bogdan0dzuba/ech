@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from echo_api import auth_service as svc
 from echo_api import client_rows, crypto, gh_guard
 from echo_api import github_app as app_gh
-from echo_api.models import AuditLog, RepoAccess, Site, now
+from echo_api.models import AuditLog, Client, RepoAccess, Site, now
 from echo_api.publishing import github_repo as gh
 from echo_api.publishing.repo_format import FormatError, RepoFormat
 
@@ -286,6 +286,8 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
            consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
     _nudge_setup(db, client_id)
+    if not same_repo:
+        _page_edits_lost(db, client_id, user_id, "repo_changed")
     db.commit()
     return row
 
@@ -356,6 +358,8 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
            consent_version=consent_version)
     _nudge_setup(db, client_id)
     try:
+        if not same_repo:
+            _page_edits_lost(db, client_id, user_id, "repo_changed")
         db.commit()
     except IntegrityError:  # другой клиент подключил тот же репозиторий в ту же секунду (uq_repo_access_repository)
         db.rollback()
@@ -563,6 +567,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | Non
 
 def _revoke(db: Session, client_id, user_id, reason: str) -> tuple[bool, str | None, str | None]:
     """(был ли доступ, токен, способ). «Был ли» решается под блокировкой строки: два отключения подряд дают одно."""
+    _hold_site(db, client_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
@@ -605,7 +610,20 @@ def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
     return {"disconnected": True, "remote_revoked": remote}
 
 
+def _hold_site(db: Session, client_id) -> None:
+    """Порядок строк один на все пути: клиент, сайт, доступ (так берут put_site, connect и правка страниц)."""
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
+    db.execute(select(Site.id).where(Site.client_id == client_id).with_for_update(key_share=True))
+
+
+def _page_edits_lost(db: Session, client_id, user_id, reason: str) -> None:
+    from echo_api import page_edit  # page_edit -> repo_access: импорт на месте, без цикла
+
+    page_edit.on_access_lost(db, client_id, user_id, reason)  # разрешение на правку страниц было к этому репозиторию
+
+
 def _erase(db: Session, row: RepoAccess, reason: str) -> None:
+    _page_edits_lost(db, row.client_id, None, "site_changed" if reason == "site_changed" else "disconnected")
     db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(
         status="revoked", reason=reason, repo=None, token_enc=None, token_last4=None, token_expires_at=None,
         installation_id=None, repository_id=None,
@@ -616,6 +634,7 @@ def _erase(db: Session, row: RepoAccess, reason: str) -> None:
 def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
     """Хост сайта в кабинете изменился: доступ и формат относятся к прежнему сайту и стираются.
     Вызывается до сохранения нового адреса и без commit, как у WordPress: сайт и стирание в одной транзакции."""
+    _hold_site(db, client_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         return False

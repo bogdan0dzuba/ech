@@ -1,0 +1,1018 @@
+"""Правка вышедших страниц сайта через его репозиторий: заголовок и описание (Issue #1359, docs/PAGE-EDIT.md).
+
+Echo AI сам меняет `title` и `description` в файле уже вышедшей страницы: предложение «было / станет», согласие
+владельца, запрос на слияние (PR) в репозиторий сайта, слияние, проверка живой страницы, откат.
+
+Правила:
+- Разрешение владельца на сайт (page_edit_setting) отдельное от подключения и автослияния статей, по умолчанию
+  выключено; прежняя версия текста не действует. Отключение доступа, другой репозиторий и смена сайта его снимают.
+- Каждую правку согласует владелец. Согласие привязано к предпросмотру (preview_sha) и к версии файла (before_blob):
+  файл изменился до согласия, до PR или до слияния: ничего не сливается, нужен новый предпросмотр.
+- Править можно только страницу по адресу формата статей (`format.url`), файл которой есть в каталоге формата. Главная,
+  другие страницы, чужой хост и другие файлы невозможны. Живая страница должна показывать то же, что в файле: иначе
+  правка файла не изменила бы то, что видит поиск.
+- Сливает Echo AI только PR, где один наш коммит, один файл и ровно согласованный текст (RepoChannel.merge_own). Коммит
+  владельца в PR, защита ветки или отказ GitHub: сливает он сам, мы только следим.
+- Откат это второй PR с прежними байтами и только если файл все еще такой, каким сделали его мы. Разрешение для отката
+  не нужно: это явное действие владельца, возвращающее прежнее.
+- Состояние двигает `advance` под арендой строки: после согласия, кнопкой «Проверить» и обходом раз в минуту в процессе
+  API. Таймер публикатора не участвует. Сети под блокировкой базы нет.
+Журнал клиента (audit_log): действие, код и номер PR, без текстов и адресов.
+"""
+import hashlib
+import json
+import logging
+import os
+import sys
+import threading
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
+from typing import Any
+from urllib.parse import urlsplit
+
+from sqlalchemy import func, or_, select, text, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from echo_api import crypto, github_app, repo_access, service_hold, site_blog, work_access
+from echo_api.models import (
+    Article,
+    AuditLog,
+    Client,
+    PageEdit,
+    PageEditSetting,
+    PageTask,
+    Publication,
+    RepoBlobApproval,
+    Site,
+    now,
+)
+from echo_api.publishing import live_page, page_file, restore_guard
+from echo_api.publishing.github_repo import GitHubClient, blob_sha
+from echo_api.publishing.page_file import PageFileError
+from echo_api.publishing.page_repo import PageRepo, PageRepoError
+from echo_api.publishing.repo_format import RepoFormat
+
+log = logging.getLogger("echo_api.page_edit")
+
+# версия текста разрешения (блок page-edit-text в web/src/pageEdit.ts): меняется вместе с текстом
+PERMISSION_VERSION = "2026-12-22.1"
+PROPOSAL_TTL = timedelta(hours=72)
+MAX_PER_DAY = 10  # согласованных правок на сайт за 24 часа
+MAX_PER_HOUR = 30  # предпросмотров на сайт в час: каждый читает репозиторий и страницу
+MAX_OPEN = 20  # предложений, ждущих согласия
+MAX_ACTIVE = 3  # одновременно открытых PR правок
+LIST_LIMIT = 30
+GITHUB_BUDGET = 40.0  # секунд на один шаг с GitHub; в проходе их не больше шести, поэтому аренда с запасом
+LEASE = timedelta(minutes=6)
+OPEN_TRIES = 8  # временных сбоев подряд при открытии PR, дальше failed
+PR_MAX_AGE = timedelta(days=14)  # старше: сами не сливаем и не проверяем, только кнопка
+READ_LAG = timedelta(hours=1)  # столько после слияния прежний файл в ветке считаем отставшим чтением
+LIVE_ALERT = timedelta(hours=48)  # слито, а страница прежняя: говорим, что могла упасть сборка
+LIVE_MAX = timedelta(days=14)
+MAX_READS = 4  # одновременных чтений для предпросмотра на процесс: поток запроса ждет GitHub и сайт
+CHECK_INTERVAL = 10  # секунд между нажатиями «Проверить»
+MERGE_DELAYS = (30, 120, 600, 1800, 3 * 3600, 12 * 3600)  # секунд до следующей проверки открытого PR
+LIVE_DELAYS = (60, 120, 300, 900, 3600, 3 * 3600, 12 * 3600)  # и живой страницы после слияния
+ACTIVE = ("opening", "open")  # есть или вот-вот будет PR
+MOVING = ("opening", "open", "merged")  # состояния, которые двигает advance
+SWEEP_INTERVAL, SWEEP_FIRST, SWEEP_BATCH, WORKERS = 60, 75, 20, 2
+
+
+class Refused(Exception):
+    """Действие отклонено. code для кабинета, status HTTP."""
+
+    def __init__(self, code: str, status: int = 409, **extra):
+        super().__init__(code)
+        self.code, self.status, self.extra = code, status, extra
+
+
+class Deps:
+    """Внешние вызовы: GitHub и живая страница. Тесты подменяют (настоящих запросов нет)."""
+
+    transport = None
+
+    def factory(self):
+        from echo_api.database import session_factory
+
+        return session_factory()
+
+    def repo(self, token: str, repo: str, fmt: RepoFormat, **kw) -> PageRepo:
+        return PageRepo(GitHubClient(token, repo, transport=self.transport, budget=GITHUB_BUDGET), fmt, **kw)
+
+    def gateway(self):
+        return github_app.get_gateway()
+
+    def head(self, url: str) -> live_page.Head:
+        return live_page.head(url)
+
+
+class Runner:
+    def __init__(self, workers: int = WORKERS):
+        self._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="page-edit")
+
+    def submit(self, fn) -> None:
+        self._pool.submit(fn)
+
+
+class InlineRunner:
+    """Для тестов: выполняет сразу."""
+
+    def submit(self, fn) -> None:
+        fn()
+
+
+_runner, _deps = Runner(), Deps()
+_READS = threading.BoundedSemaphore(MAX_READS)
+
+
+def get_runner():
+    return _runner
+
+
+def get_deps():
+    return _deps
+
+
+# ---------- служебное ----------
+
+def site_of(db: Session, client_id) -> Site | None:
+    return db.scalar(select(Site).where(Site.client_id == client_id))
+
+
+def _audit(db: Session, client_id, user_id, action: str, edit: PageEdit | None = None, **detail) -> None:
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client" if user_id else "system",
+                    action="page_edit." + action, object_id=str(edit.id) if edit is not None else "", detail=detail))
+
+
+def _lock(db: Session, site_id) -> None:
+    """Пределы, согласия и разрешение сайта решаются по одному. Держим строку сайта, а не отдельный замок: ее же первой
+    берут подключение репозитория и смена адреса, поэтому встречных ожиданий нет. Клиент раньше сайта, как в put_site:
+    вставка правки все равно возьмет его строку. key_share: чужие вставки со ссылкой на сайт не ждут."""
+    db.execute(select(Client.id).join(Site, Site.client_id == Client.id).where(Site.id == site_id)
+               .with_for_update(read=True, key_share=True, of=Client))
+    db.execute(select(Site.id).where(Site.id == site_id).with_for_update(key_share=True))
+
+
+def _seconds(value: timedelta):
+    return text("interval '%d seconds'" % value.total_seconds())
+
+
+def _keys(fmt: RepoFormat) -> dict[str, str]:
+    return {ours: key for ours, key in fmt.fields if ours in page_file.LIMITS}
+
+
+def enabled(db: Session, site_id) -> bool:
+    row = db.get(PageEditSetting, site_id, populate_existing=True)
+    return row is not None and row.enabled and row.version == PERMISSION_VERSION
+
+
+def _still_allowed(db: Session, edit: PageEdit) -> bool:
+    """Разрешение, при котором правку согласовали, действует без перерыва: выключенное и включенное заново прежние
+    согласия не возвращает (так обещает текст разрешения)."""
+    row = db.get(PageEditSetting, edit.site_id, populate_existing=True)
+    return (row is not None and row.enabled and row.version == PERMISSION_VERSION
+            and edit.approved_at is not None and row.changed_at <= edit.approved_at)
+
+
+def _access(db: Session, client_id):
+    """(строка доступа, формат) действующего доступа к репозиторию нынешнего сайта. Refused: no_site, no_access,
+    needs_action, no_format."""
+    site = site_of(db, client_id)
+    if site is None:
+        raise Refused("no_site")
+    state = repo_access.state(db, client_id)
+    if state != "active":
+        raise Refused("no_access" if state == "none" else state)
+    row = repo_access.get(db, client_id)
+    if row is None:
+        raise Refused("no_access")
+    return row, RepoFormat.parse(row.format, site.url)
+
+
+def _open(db: Session, client_id, deps, write: bool) -> tuple[PageRepo, str, RepoFormat]:
+    """Репозиторий сайта клиента ключом на чтение или запись. Транзакция закрывается: дальше идет сеть."""
+    row, fmt = _access(db, client_id)
+    repo, installation = row.repo, row.installation_id
+    try:
+        token = repo_access.token_for(row, write=write, gateway=deps.gateway())
+    except crypto.KeyUnavailable:
+        raise Refused("storage_unavailable", 503) from None
+    except crypto.CryptoError:
+        raise Refused("needs_action") from None
+    except github_app.AppError as e:
+        if e.permanent:
+            repo_access.mark_problem(db, client_id, repo, e.code)
+            raise Refused("needs_action") from None
+        raise Refused("github_unavailable", 502) from None
+    db.rollback()
+
+    def problem(reason: str) -> None:
+        if installation is not None:
+            deps.gateway().forget(int(installation))
+        with deps.factory()() as own:
+            repo_access.mark_problem(own, client_id, repo, reason)
+
+    return deps.repo(token, repo, fmt, on_access_problem=problem, app_rules=installation is not None), repo, fmt
+
+
+def _stopped(db: Session, client_id) -> str | None:
+    """Остановка, при которой в репозиторий клиента ничего не пишем: обслуживание, оплата, восстановление базы."""
+    if service_hold.service_hold(db, client_id) is not None:
+        return "service_hold"
+    if not work_access.allows(db, client_id, "edit"):
+        return "work_unavailable"
+    if restore_guard.held_readonly(db):
+        return "restore_hold"  # база из копии: уже слитое могло быть записано позже копии
+    return None
+
+
+def slug_of(fmt: RepoFormat, url: str) -> str:
+    """Имя страницы по адресу. Только адрес формата статей на хосте сайта; косая в конце необязательна."""
+    try:
+        got, want = urlsplit((url or "").strip()), urlsplit(fmt.url)
+        same = got.scheme == "https" and _netloc(got) == _netloc(want) and not got.query
+    except ValueError:
+        raise Refused("not_in_format", 422) from None
+    before, _, after = want.path.partition("{slug}")
+    path, tail = got.path.rstrip("/"), after.rstrip("/")
+    slug = path[len(before):len(path) - len(tail)] if len(path) > len(before) + len(tail) else ""
+    if not same or not slug or not path.startswith(before) or not path.endswith(tail) or not _plain(slug):
+        raise Refused("not_in_format", 422)
+    return slug
+
+
+def _netloc(parts) -> str:
+    """Хост для сравнения: кириллица и punycode это один сайт. Порт и логин остаются и дают несовпадение."""
+    return parts.netloc.encode("idna").decode().lower() if len(parts.netloc) <= 253 else ""
+
+
+def _plain(slug: str) -> bool:
+    from echo_api.publishing.github_repo import _slug_ok
+
+    return _slug_ok(slug)
+
+
+# ---------- разрешение ----------
+
+def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | None) -> None:
+    """Включить (с версией текста из кабинета) или выключить. Выключение снимает предложения; открытый PR Echo AI
+    больше не сливает."""
+    site = site_of(db, client_id)
+    if site is None:
+        raise Refused("no_site")
+    if on:
+        if version != PERMISSION_VERSION:
+            raise Refused("consent_outdated")
+        repo = _access(db, client_id)[0].repo
+    _lock(db, site.id)
+    if on:
+        db.expire_all()
+        if _access(db, client_id)[0].repo != repo:  # пока ждали строку сайта, подключили другой репозиторий
+            raise Refused("wrong_state")
+    row = db.get(PageEditSetting, site.id, populate_existing=True)
+    if on and row is not None and row.enabled and row.version == PERMISSION_VERSION:
+        db.commit()  # уже включено: дату не двигаем, по ней решается, какие согласия действуют
+        return
+    if row is None:
+        row = PageEditSetting(site_id=site.id, client_id=client_id)
+        db.add(row)
+    row.enabled, row.version = on, PERMISSION_VERSION if on else None
+    row.changed_by, row.changed_at = user_id, now()
+    _audit(db, client_id, user_id, "permission", enabled=on, version=row.version)
+    if not on:
+        _drop_proposed(db, site.id, "permission_off")
+    db.commit()
+
+
+def _drop_proposed(db: Session, site_id, reason: str) -> None:
+    db.execute(update(PageEdit).where(PageEdit.site_id == site_id, PageEdit.status == "proposed")
+               .values(status="rejected", error=reason))
+
+
+def on_access_lost(db: Session, client_id, user_id, reason: str) -> None:
+    """Доступ отключен, подключен другой репозиторий или сменился сайт: разрешение относилось к прежнему. Без commit:
+    вызывающий (repo_access) сохраняет все одной транзакцией. Слитую правку можно проверить и без доступа."""
+    site = site_of(db, client_id)
+    if site is None:
+        return
+    _lock(db, site.id)
+    row = db.get(PageEditSetting, site.id, populate_existing=True)
+    if row is not None and row.enabled:
+        row.enabled, row.version, row.changed_by, row.changed_at = False, None, user_id, now()
+        _audit(db, client_id, user_id, "permission", enabled=False, reason=reason)
+    _drop_proposed(db, site.id, reason)
+    db.execute(update(PageEdit).where(PageEdit.site_id == site.id, PageEdit.status.in_(ACTIVE))
+               .values(status="failed", error=reason, next_at=None))
+
+
+# ---------- чтение страницы и предложение ----------
+
+def _read(db: Session, client_id, url: str, deps):
+    """Чтение для предпросмотра: не чаще раза в CHECK_INTERVAL секунд на клиента и не больше MAX_READS сразу."""
+    slug_of(_access(db, client_id)[1], url)  # чужой адрес отклоняем до обращения к GitHub и расхода лимита
+    if not repo_access.allow_call(db, client_id):
+        raise Refused("rate_limited", 429, retry_after=repo_access.CHECK_INTERVAL)
+    if not _READS.acquire(blocking=False):
+        raise Refused("busy", 503, retry_after=5)
+    try:
+        return _read_now(db, client_id, url, deps)
+    finally:
+        _READS.release()
+
+
+def _read_now(db: Session, client_id, url: str, deps):
+    """Файл страницы и то, что она показывает сейчас: (формат, имя репозитория, адрес, slug, файл, поля, шапка).
+    Refused, если правка файла не меняла бы то, что видит поиск."""
+    _, fmt = _access(db, client_id)
+    slug = slug_of(fmt, url)
+    repo, name, fmt = _open(db, client_id, deps, write=False)
+    try:
+        page = repo.read(slug)
+        fields = page_file.read(page.data, _keys(fmt))
+    except PageRepoError as e:
+        raise Refused(e.code, 502 if e.transient else 409) from None
+    except PageFileError as e:
+        raise Refused(e.code) from None
+    finally:
+        repo.close()
+    if "title" not in fields:
+        raise Refused("no_key")
+    address = fmt.page_url(slug)
+    head = deps.head(address)
+    if head.state != live_page.OK:
+        raise Refused("page_" + head.state, 502 if head.state == live_page.NOT_READY else 409)
+    if live_page.norm_text(fields["title"].value) not in live_page.norm_text(head.title):
+        raise Refused("title_not_used")
+    return fmt, name, address, slug, page, fields, head
+
+
+def _description_works(fields, head) -> bool:
+    """Описание можно менять: оно есть в файле, и страница отдает именно его."""
+    return ("description" in fields and head.description is not None
+            and live_page.norm_text(fields["description"].value) == live_page.norm_text(head.description))
+
+
+def _require_on(db: Session, client_id) -> Site:
+    site = site_of(db, client_id)
+    if site is None:
+        raise Refused("no_site")
+    stopped = _stopped(db, client_id)
+    if stopped is not None:
+        raise Refused(stopped)
+    if not enabled(db, site.id):
+        raise Refused("permission_off")
+    return site
+
+
+def read_page(db: Session, *, client_id, url: str, deps) -> dict:
+    """Нынешние заголовок и описание страницы для формы. Ничего не пишет."""
+    _require_on(db, client_id)
+    _, _, address, _, page, fields, head = _read(db, client_id, url, deps)
+    works = _description_works(fields, head)
+    return {"url": address, "file_sha": page.blob, "title": fields["title"].value, "page_title": head.title[:500],
+            "description": fields["description"].value if "description" in fields else None,
+            "description_editable": works}
+
+
+def propose(db: Session, *, client_id, user_id, url: str, title: str | None, description: str | None, file_sha: str,
+            deps) -> PageEdit:
+    """Предпросмотр «было / станет». file_sha: версия файла, которую человек видел в форме."""
+    site = _require_on(db, client_id)
+    site_id = site.id
+    _limits(db, site_id)
+    try:
+        want = {name: page_file.normalize(name, raw)
+                for name, raw in (("title", title), ("description", description)) if raw is not None}
+    except PageFileError as e:
+        raise Refused(e.code, 422) from None
+    fmt, repo, address, slug, page, fields, head = _read(db, client_id, url, deps)
+    if page.blob != file_sha:
+        raise Refused("stale")
+    same = live_page.norm_text
+    want = {name: value for name, value in want.items()
+            if name not in fields or same(value) != same(fields[name].value)}
+    if not want:
+        raise Refused("no_change")
+    if "description" in want and not _description_works(fields, head):
+        raise Refused("description_not_used")
+    if "title" in want and same(want["title"]) in same(head.title) and same(want["title"]) not in same(
+            fields["title"].value):
+        raise Refused("title_not_used")  # страница уже показывает новый заголовок: он берется не из этого поля
+    tokens = {name: page_file.token_of(value) for name, value in want.items()}
+    try:
+        after = page_file.replace(page.data, _keys(fmt), tokens)
+    except PageFileError as e:
+        raise Refused(e.code) from None
+    before = {name: f.value for name, f in fields.items()}
+    edit = PageEdit(
+        id=uuid.uuid4(), client_id=client_id, site_id=site_id, kind="edit", url=address, slug=slug, repo=repo,
+        path=page.path, before_title=before["title"], after_title=want.get("title", before["title"]),
+        before_description=before.get("description"),
+        after_description=want.get("description", before.get("description")),
+        before_tokens={name: fields[name].token for name in want}, after_tokens=tokens, before_blob=page.blob,
+        after_blob=blob_sha(after), mark=uuid.uuid4().hex, status="proposed", proposed_by=user_id, preview_sha="",
+        expires_at=now() + PROPOSAL_TTL)
+    edit.preview_sha = preview_sha(edit)
+    _lock(db, site_id)
+    try:
+        _require_on(db, client_id)  # выключили или остановили, пока читали
+        _limits(db, site_id)
+        _sweep_expired(db, site_id)
+        if (_access(db, client_id)[0].repo or "").lower() != repo.lower():
+            raise Refused("needs_action")
+        db.add(edit)
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise Refused("already_open") from None
+    except Refused:
+        db.rollback()
+        raise
+    _audit(db, client_id, user_id, "proposed", edit, fields=sorted(want))
+    db.commit()
+    return edit
+
+
+def preview_sha(e: PageEdit) -> str:
+    """Что именно видел владелец: страница, файл, версии и тексты."""
+    return hashlib.sha256(json.dumps(
+        [e.url, e.repo.lower(), e.path, e.before_blob, e.after_blob, e.before_title, e.after_title,
+         e.before_description, e.after_description], ensure_ascii=False).encode()).hexdigest()
+
+
+def _limits(db: Session, site_id) -> None:
+    mine = select(func.count()).select_from(PageEdit).where(PageEdit.site_id == site_id, PageEdit.kind == "edit")
+    if (db.scalar(mine.where(PageEdit.created_at > func.now() - text("interval '1 hour'"))) or 0) >= MAX_PER_HOUR:
+        raise Refused("hourly_limit", 429, retry_after=600)
+    if (db.scalar(mine.where(PageEdit.status == "proposed", PageEdit.expires_at > func.now())) or 0) >= MAX_OPEN:
+        raise Refused("too_many_open")
+
+
+def _sweep_expired(db: Session, site_id) -> None:
+    db.execute(update(PageEdit).where(PageEdit.site_id == site_id, PageEdit.status == "proposed",
+                                      PageEdit.expires_at < func.now()).values(status="expired"))
+
+
+def _own(db: Session, client_id, edit_id) -> PageEdit:
+    """Правка этого проекта под блокировкой строки и сайта."""
+    try:
+        eid = uuid.UUID(str(edit_id))
+    except ValueError:
+        raise Refused("not_found", 404) from None
+    site_id = db.scalar(select(PageEdit.site_id).where(PageEdit.id == eid, PageEdit.client_id == client_id))
+    if site_id is None:
+        raise Refused("not_found", 404)
+    _lock(db, site_id)
+    _sweep_expired(db, site_id)
+    return db.scalars(select(PageEdit).where(PageEdit.id == eid, PageEdit.client_id == client_id).with_for_update()
+                      .execution_options(populate_existing=True)).one()
+
+
+def reject(db: Session, *, client_id, user_id, edit_id) -> PageEdit:
+    edit = _own(db, client_id, edit_id)
+    if edit.status != "proposed":
+        db.commit()
+        raise Refused("not_proposed")
+    edit.status = "rejected"
+    _audit(db, client_id, user_id, "rejected", edit)
+    db.commit()
+    return edit
+
+
+def approve(db: Session, *, client_id, user_id, edit_id, sha: str, deps, runner) -> PageEdit:
+    """Согласие владельца на именно этот предпросмотр. PR открывает поток, файл перед этим читается заново."""
+    edit = _own(db, client_id, edit_id)
+    try:
+        if edit.status == "expired":
+            raise Refused("expired")
+        if edit.status != "proposed":
+            raise Refused("not_proposed")
+        if sha != edit.preview_sha:
+            raise Refused("preview_changed")
+        _require_on(db, client_id)
+        _require_repo(db, client_id, edit)
+        _require_slot(db, edit.site_id)
+        used = db.scalar(select(func.count()).select_from(PageEdit).where(
+            PageEdit.site_id == edit.site_id, PageEdit.kind == "edit",
+            PageEdit.approved_at > func.now() - text("interval '24 hours'")))
+        if (used or 0) >= MAX_PER_DAY:
+            raise Refused("daily_limit", 429, retry_after=3600)
+    except Refused:
+        db.commit()  # отметки expired сохраняются
+        raise
+    edit.status, edit.approved_by, edit.approved_at, edit.next_at = "opening", user_id, now(), now()
+    _audit(db, client_id, user_id, "approved", edit)
+    db.commit()
+    _task(db, edit, user_id)
+    _submit(edit.id, runner, deps)
+    return edit
+
+
+def _require_repo(db: Session, client_id, edit: PageEdit) -> None:
+    if (_access(db, client_id)[0].repo or "").lower() != edit.repo.lower():
+        raise Refused("repo_changed")
+
+
+def _require_slot(db: Session, site_id) -> None:
+    moving = db.scalar(select(func.count()).select_from(PageEdit).where(
+        PageEdit.site_id == site_id, PageEdit.status.in_(ACTIVE)))
+    if (moving or 0) >= MAX_ACTIVE:
+        raise Refused("in_progress")
+
+
+def start_rollback(db: Session, *, client_id, user_id, edit_id, deps, runner) -> PageEdit:
+    """Вернуть прежние заголовок и описание вторым PR. Само нажатие и есть согласие."""
+    edit = _own(db, client_id, edit_id)
+    try:
+        if edit.kind != "edit" or edit.status not in ("merged", "verified"):
+            raise Refused("wrong_state")
+        stopped = _stopped(db, client_id)
+        if stopped is not None:
+            raise Refused(stopped)
+        _require_repo(db, client_id, edit)
+        _require_slot(db, edit.site_id)
+        back = PageEdit(
+            id=uuid.uuid4(), client_id=client_id, site_id=edit.site_id, kind="rollback", rollback_of=edit.id,
+            url=edit.url, slug=edit.slug, repo=edit.repo, path=edit.path, before_title=edit.after_title,
+            after_title=edit.before_title, before_description=edit.after_description,
+            after_description=edit.before_description, before_tokens=edit.after_tokens, after_tokens=edit.before_tokens,
+            before_blob=edit.after_blob, after_blob=edit.before_blob, mark=uuid.uuid4().hex, status="opening",
+            proposed_by=user_id, approved_by=user_id, approved_at=now(), next_at=now(), preview_sha="",
+            expires_at=now() + PROPOSAL_TTL)
+        back.preview_sha = preview_sha(back)
+        db.add(back)
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        raise Refused("already_open") from None
+    except Refused:
+        db.commit()
+        raise
+    _audit(db, client_id, user_id, "rollback", back)
+    db.commit()
+    _submit(back.id, runner, deps)
+    return back
+
+
+def check(db: Session, *, client_id, edit_id, deps, runner) -> PageEdit:
+    """Проверить сейчас: PR и живую страницу."""
+    edit = _own(db, client_id, edit_id)
+    try:
+        if edit.status not in MOVING:
+            raise Refused("wrong_state")
+        if edit.checked_at is not None and now() - edit.checked_at < timedelta(seconds=CHECK_INTERVAL):
+            raise Refused("rate_limited", 429, retry_after=CHECK_INTERVAL)
+    except Refused:
+        db.commit()
+        raise
+    edit.next_at = now()
+    db.commit()
+    _submit(edit.id, runner, deps)
+    return edit
+
+
+def _submit(edit_id, runner, deps) -> None:
+    try:
+        runner.submit(lambda: advance(edit_id, deps))
+    except Exception:  # noqa: BLE001 - пул не принял: правку возьмет обход, next_at уже стоит
+        log.warning("правка страниц: проход не поставлен в очередь")
+
+
+# ---------- проход ----------
+
+def advance(edit_id, deps) -> str:
+    """Один проход: открыть PR, слить, проверить страницу. Возвращает состояние после него. Исключений нет: сбой
+    оставляет состояние, следующий проход повторит (все шаги находят уже сделанное)."""
+    try:
+        with deps.factory()() as db:
+            got = db.scalar(update(PageEdit).where(
+                PageEdit.id == edit_id, PageEdit.status.in_(MOVING),
+                or_(PageEdit.lease_until.is_(None), PageEdit.lease_until < func.now()))
+                .values(lease_until=func.now() + _seconds(LEASE), checked_at=func.now()).returning(PageEdit.id))
+            db.commit()
+            if got is None:
+                return "busy"
+            try:
+                return _Pass(db, edit_id, deps).run()
+            finally:
+                db.rollback()
+                db.execute(update(PageEdit).where(PageEdit.id == edit_id).values(lease_until=None))
+                db.commit()
+    except Exception:  # noqa: BLE001 - база или ошибка в коде: аренда истечет, обход повторит
+        log.warning("правка страниц: сбой прохода (%s)", type(sys.exc_info()[1]).__name__)
+        return "error"
+
+
+class _Pass:
+    """Один проход под арендой. self.edit это копия строки вне сессии: сеть идет без открытой транзакции."""
+
+    def __init__(self, db: Session, edit_id, deps):
+        self.db, self.id, self.deps = db, edit_id, deps
+        self._load()
+
+    def _load(self) -> None:
+        self.db.expire_all()
+        self.edit = self.db.scalars(select(PageEdit).where(PageEdit.id == self.id)).one()
+        self.db.expunge(self.edit)
+        self.db.rollback()
+
+    def _to(self, status: str, error: str | None = None, *, delay: float | None = None, **values) -> str:
+        """Условная запись: только из состояния, с которого начат шаг. Пока шла сеть, правку могли снять (отключили
+        доступ, подключили другой репозиторий): тогда ничего не пишем. Сначала _lock: журнал возьмет строку клиента,
+        а смена адреса и удаление данных идут от клиента к правкам, встречный порядок дал бы взаимную блокировку."""
+        e = self.edit
+        _lock(self.db, e.site_id)
+        values.update(status=status, error=error,
+                      next_at=None if delay is None else func.now() + text("interval '%d seconds'" % delay))
+        done = self.db.scalar(update(PageEdit).where(PageEdit.id == self.id, PageEdit.status == e.status)
+                              .values(**values).returning(PageEdit.id))
+        if done is None:
+            self.db.rollback()
+        elif status != e.status:
+            _audit(self.db, e.client_id, None, status, e, error=error, pr=values.get("pr_number") or e.pr_number)
+        self.db.commit()
+        self._load()
+        return self.edit.status
+
+    def _write_stop(self) -> str | None:
+        """Почему сейчас нельзя писать в репозиторий: перечитывается перед каждой записью."""
+        e = self.edit
+        self.db.rollback()
+        stopped: str | None
+        if self.db.scalar(select(PageEdit.status).where(PageEdit.id == self.id)) != e.status:
+            stopped = "cancelled"
+        else:
+            stopped = _stopped(self.db, e.client_id)
+        if stopped is None and e.kind == "edit" and not _still_allowed(self.db, e):
+            stopped = "permission_off"
+        if stopped is None:
+            try:
+                _require_repo(self.db, e.client_id, e)
+            except Refused as r:
+                stopped = r.code
+        self.db.rollback()
+        return stopped
+
+    def run(self) -> str:
+        if self.edit.status == "opening" and self._opening() != "open":
+            return self.edit.status
+        if self.edit.status == "open" and self._following() != "merged":
+            return self.edit.status
+        return self._live() if self.edit.status == "merged" else self.edit.status
+
+    def _repo(self) -> PageRepo:
+        """Репозиторий, для которого согласовали правку. Подключили другой: к нему с чужим номером PR не обращаемся."""
+        repo, name, _ = _open(self.db, self.edit.client_id, self.deps, write=True)
+        if name.lower() != self.edit.repo.lower():
+            repo.close()
+            raise Refused("repo_changed")
+        return repo
+
+    # PR
+    def _opening(self) -> str:
+        e = self.edit
+        stop = self._write_stop()
+        if stop == "cancelled":
+            return e.status
+        try:
+            repo = self._repo()
+        except Refused as r:
+            return self._retry(r.code) if r.status >= 500 else self._to("failed", stop or r.code)
+        try:
+            if stop is None:
+                page = repo.read(e.slug)
+                data = self._ours(page, _keys(repo._fmt))
+                if data is None and page.blob != e.after_blob:  # равна after_blob: PR мог успеть слиться
+                    return self._outdated(repo)
+                stop = self._write_stop()  # пока читали, могли выключить
+            if stop is not None:
+                return self._stop_opening(repo, stop)
+            title, body = _pull_text(e)
+            number, _ = repo.propose(mark=e.mark, path=e.path, before_blob=e.before_blob, data=data or b"",
+                                     title=title, body=body)
+            return self._to("open", pr_number=number, tries=0, delay=0)
+        except PageRepoError as err:
+            if err.transient:
+                return self._retry(err.code)
+            if err.code != "stale":
+                return self._to("failed", err.code)
+            try:
+                return self._outdated(repo)
+            except PageRepoError as again:
+                return self._retry(again.code)
+        finally:
+            repo.close()
+
+    def _ours(self, page, keys) -> bytes | None:
+        """Новый файл, если нынешний ровно тот, что был в предпросмотре, и правка дает согласованную версию."""
+        e = self.edit
+        if page.path != e.path or page.blob != e.before_blob:
+            return None
+        try:
+            data = page_file.replace(page.data, keys, e.after_tokens)
+        except PageFileError:
+            return None
+        return data if blob_sha(data) == e.after_blob else None
+
+    def _outdated(self, repo) -> str:
+        """Файл уже не тот. PR мог появиться, а ответ GitHub потеряться: свой открытый PR закрываем, слитый ведем."""
+        e = self.edit
+        found = repo.find(e.mark, e.path)
+        if found is not None and found[1] == "merged":
+            return self._to("open", pr_number=found[0], tries=0, delay=0)
+        if found is not None and found[1] == "open":
+            repo.withdraw(found[0], e.mark)
+        return self._to("stale", "changed_since" if e.kind == "rollback" else "changed",
+                        **({} if found is None else {"pr_number": found[0]}))
+
+    def _stop_opening(self, repo, stop: str) -> str:
+        """Писать нельзя. Если PR уже есть, показываем его владельцу: решает он, мы не сливаем."""
+        if stop == "cancelled":
+            return self.edit.status
+        found = repo.find(self.edit.mark, self.edit.path)
+        if found is None:
+            return self._to("failed", stop)
+        return self._to("open", stop, pr_number=found[0], tries=0, delay=MERGE_DELAYS[0])
+
+    def _retry(self, code: str) -> str:
+        tries = self.edit.tries + 1
+        if tries >= OPEN_TRIES:
+            return self._to("failed", code, tries=tries)
+        return self._to("opening", code, tries=tries, delay=min(60 * 2 ** tries, 3600))
+
+    def _wait(self, code: str | None) -> str:
+        """PR открыт, ждем: слияния владельцем, проверок сборки или ответа GitHub."""
+        n = min(self.edit.tries, len(MERGE_DELAYS) - 1)
+        return self._to("open", code, tries=min(self.edit.tries + 1, 1000), delay=MERGE_DELAYS[n])
+
+    def _following(self) -> str:
+        e = self.edit
+        try:
+            repo = self._repo()
+        except Refused as r:
+            return self._wait(r.code)
+        number = e.pr_number or 0  # у открытой правки номер есть всегда, номера 0 на GitHub нет
+        try:
+            seen = repo.pull(number, e.mark, e.path)
+            if seen.state == "open":
+                if now() - (e.approved_at or e.created_at) > PR_MAX_AGE:
+                    return self._to("open", "pr_old")
+                stop = self._write_stop()
+                if stop is not None:
+                    return self._wait(stop)
+                res = repo.merge_edit(number, mark=e.mark, path=e.path, before_blob=e.before_blob,
+                                      after_blob=e.after_blob, title=_pull_text(e)[0],
+                                      allowed=lambda: self._write_stop() is None)
+                if res.code == "base_changed":  # согласие было для прежней версии файла
+                    return self._outdated(repo)
+                if not res.merged:
+                    # GitHub еще считает или PR только что изменился: решит следующий проход
+                    return self._wait(None if res.code in ("not_open", "pending", "sha_changed") else res.code)
+                seen = repo.pull(number, e.mark, e.path)
+            if seen.state == "closed":
+                return self._to("closed")
+            if seen.state != "merged":  # слито, а чтение отстало: решит следующий проход
+                return self._wait(None)
+            return self._merged(seen, _keys(repo._fmt))
+        except PageRepoError as err:
+            return self._wait(err.code)
+        finally:
+            repo.close()
+
+    def _merged(self, seen, keys) -> str:
+        """Слито. Файл другой, но заголовок и описание те, что согласованы (владелец потом поправил текст): живую
+        страницу проверяем. Значения не те: владелец изменил правку сам, проверять нечего."""
+        e = self.edit
+        at = seen.merged_at or now()
+        if seen.file is not None and seen.file.blob == e.before_blob and now() - at < READ_LAG:
+            return self._to("open", delay=MERGE_DELAYS[0])  # чтение ветки могло отстать от слияния: прочитаем еще раз
+        if seen.file is None or not _holds(seen.file, e, keys):
+            return self._to("diverged", "edited", merged_at=at)
+        _lock(self.db, e.site_id)
+        if seen.file.blob == e.after_blob:
+            self._known_file()
+        # прежнюю правку этого файла на странице уже не увидеть: проверяем только новую
+        self.db.execute(update(PageEdit).where(PageEdit.site_id == e.site_id, PageEdit.path == e.path,
+                                               PageEdit.id != e.id, PageEdit.status == "merged")
+                        .values(status="replaced", error=None, next_at=None))
+        if e.rollback_of is not None:
+            self.db.execute(update(PageEdit).where(PageEdit.id == e.rollback_of, PageEdit.client_id == e.client_id)
+                            .values(status="rolled_back", error=None, next_at=None))
+        return self._to("merged", merged_at=at, tries=0, delay=LIVE_DELAYS[0])
+
+    def _known_file(self) -> None:
+        """Версия файла после правки известна тем, кто сверяет файлы сайта с нашими публикациями."""
+        e = self.edit
+        self.db.execute(update(Publication).where(
+            Publication.client_id == e.client_id, Publication.channel == "site",
+            Publication.repo_blob_sha == e.before_blob, Publication.article_id.in_(
+                select(Article.id).where(Article.client_id == e.client_id, Article.slug == e.slug)))
+            .values(repo_blob_sha=e.after_blob))
+        # блог, который выкладываем сами (решение 895): этот переход «было -> стало» согласовал владелец, поэтому
+        # выкладка его не держит. Отклоненное человеком не меняется
+        row = repo_access.get(self.db, e.client_id)
+        if row is None or row.repository_id != site_blog.REPO_ID or not site_blog.blog_path(e.path):
+            return
+        decided = {"state": "approved", "decided_at": now(), "decided_by": e.approved_by}
+        self.db.execute(insert(RepoBlobApproval).values(
+            id=uuid.uuid4(), client_id=e.client_id, repository_id=row.repository_id, path=e.path,
+            base_sha=e.before_blob, blob_sha=e.after_blob, first_seen_at=now(), last_seen_at=now(), **decided)
+            .on_conflict_do_update(constraint="uq_repo_blob_approval", set_=decided,
+                                   where=RepoBlobApproval.state == "pending"))
+
+    # живая страница
+    def _live(self) -> str:
+        e = self.edit
+        site = site_of(self.db, e.client_id)
+        here = site is not None and _host(site.url) == _host(e.url)
+        self.db.rollback()
+        if not here:  # адрес сайта сменили: страницы прежнего больше не читаем
+            return self._to("failed", "site_changed")
+        head = self.deps.head(e.url)
+        if head.state == live_page.OK and shows(e, head):
+            done = self._to("verified", verified_at=now())
+            _task_done(self.db, e.id)
+            return done
+        age = now() - (e.merged_at or e.created_at)
+        if age > LIVE_MAX:
+            return self._to("merged", "not_live")
+        n = min(e.tries, len(LIVE_DELAYS) - 1)
+        return self._to("merged", "not_live" if age > LIVE_ALERT else None, tries=min(e.tries + 1, 1000),
+                        delay=LIVE_DELAYS[n])
+
+
+def _host(url: str) -> str:
+    return _netloc(urlsplit(url or "")).removeprefix("www.")
+
+
+def _holds(file, e: PageEdit, keys) -> bool:
+    if file.blob == e.after_blob:
+        return True
+    try:
+        fields = page_file.read(file.data, keys)
+    except PageFileError:
+        return False
+    return all(name in fields and fields[name].token == token for name, token in e.after_tokens.items())
+
+
+def shows(e: PageEdit, head: live_page.Head) -> bool:
+    """Страница отдает новые значения. Новый заголовок бывает частью прежнего («SDR» и «SDR: обязанности»): тогда
+    прежнего на странице быть не должно."""
+    same = live_page.norm_text
+    title, old, new = same(head.title), same(e.before_title), same(e.after_title)
+    if new not in title or (old != new and new in old and old in title):
+        return False
+    return e.after_description == e.before_description or (
+        head.description is not None and same(head.description) == same(e.after_description or ""))
+
+
+def _pull_text(e: PageEdit) -> tuple[str, str]:
+    back = e.kind == "rollback"
+    lines = ["Echo AI возвращает прежние заголовок и описание страницы по просьбе владельца." if back else
+             "Echo AI меняет заголовок и описание вышедшей страницы. Владелец согласовал правку в кабинете.",
+             "", "Страница: %s" % e.url, "Файл: `%s`" % e.path, ""]
+    for label, was, becomes in (("Заголовок", e.before_title, e.after_title),
+                                ("Описание", e.before_description, e.after_description)):
+        if was != becomes:
+            lines += ["%s, было: %s" % (label, _quote(was)), "%s, станет: %s" % (label, _quote(becomes)), ""]
+    lines.append("Остальной текст файла не меняется. Если правка не нужна, закройте запрос без слияния.")
+    return ("Возврат заголовка: %s" if back else "Заголовок страницы: %s") % e.slug, "\n".join(lines)
+
+
+def _quote(value: str | None) -> str:
+    """Текст страницы внутри описания PR как код: упоминания и ссылки в нем GitHub не разбирает."""
+    return "`%s`" % " ".join((value or "").replace("`", "'").split())
+
+
+# ---------- очередь «Страницы в поиске» ----------
+
+def _task(db: Session, edit: PageEdit, user_id) -> None:
+    """Правку согласовали: пункт очереди «Переписать заголовок» взят в работу, визиты «до» запомнены (решение 1344)."""
+    from echo_api import page_watch
+
+    try:
+        for url in _spellings(edit.url):
+            try:
+                return page_watch.decide(db, edit.client_id, url, "title", "in_work", user_id)
+            except page_watch.WatchError:  # страницы нет в очереди
+                db.rollback()
+    except Exception:  # noqa: BLE001 - отметка в очереди вторична
+        db.rollback()
+        log.warning("правка страниц: пункт очереди не отмечен (%s)", type(sys.exc_info()[1]).__name__)
+
+
+def _spellings(url: str) -> tuple[str, str]:
+    """Карта сайта могла назвать страницу с косой чертой в конце или без."""
+    return url, url[:-1] if url.endswith("/") else url + "/"
+
+
+def _task_done(db: Session, edit_id) -> None:
+    edit = db.get(PageEdit, edit_id, populate_existing=True)
+    if edit is None or edit.kind != "edit" or edit.status != "verified":
+        return
+    db.execute(update(PageTask).where(PageTask.client_id == edit.client_id, PageTask.url.in_(_spellings(edit.url)),
+                                      PageTask.kind == "title", PageTask.status == "in_work").values(status="done"))
+    db.commit()
+
+
+# ---------- обход ----------
+
+def due(db: Session, limit: int = SWEEP_BATCH) -> list:
+    return list(db.scalars(select(PageEdit.id).where(
+        PageEdit.status.in_(MOVING), PageEdit.next_at <= func.now(),
+        or_(PageEdit.lease_until.is_(None), PageEdit.lease_until < func.now()))
+        .order_by(PageEdit.next_at).limit(limit)))
+
+
+def sweep_once(deps=None) -> int:
+    """Проходы по очереди в потоке обхода: одна медленная страница задерживает только этот обход."""
+    deps = deps or _deps
+    with deps.factory()() as db:
+        ids = due(db)
+        db.rollback()
+    for edit_id in ids:
+        advance(edit_id, deps)
+    return len(ids)
+
+
+def _sweep_loop(interval: int, first: int) -> None:
+    time.sleep(first)
+    while True:
+        try:
+            sweep_once()
+        except Exception:  # noqa: BLE001 - база недоступна: следующий обход
+            log.warning("правка страниц: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
+        time.sleep(interval)
+
+
+_sweeper_lock = threading.Lock()
+_sweeper: threading.Thread | None = None
+
+
+def start_sweeper(interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
+    """Поток обхода в процессе API (служба одна). Выключатель ECHO_PAGE_EDIT_SWEEP=off."""
+    global _sweeper
+    if os.getenv("ECHO_PAGE_EDIT_SWEEP", "on").strip().lower() == "off":
+        return False
+    with _sweeper_lock:
+        if _sweeper is not None and _sweeper.is_alive():
+            return False
+        _sweeper = threading.Thread(target=_sweep_loop, args=(interval, first), name="page-edit-sweep", daemon=True)
+        _sweeper.start()
+    return True
+
+
+# ---------- кабинет ----------
+
+def _iso(value):
+    return value.isoformat() if value else None
+
+
+def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
+    here = current_repo is not None and current_repo.lower() == e.repo.lower()
+    status = "expired" if e.status == "proposed" and e.expires_at < now() else e.status
+    return {"id": str(e.id), "kind": e.kind, "url": e.url, "status": status, "error": e.error,
+            "before_title": e.before_title, "after_title": e.after_title,
+            "before_description": e.before_description, "after_description": e.after_description,
+            "preview_sha": e.preview_sha,
+            "pr_url": "https://github.com/%s/pull/%d" % (e.repo, e.pr_number) if e.pr_number else None,
+            "created_at": _iso(e.created_at), "expires_at": _iso(e.expires_at), "approved_at": _iso(e.approved_at),
+            "merged_at": _iso(e.merged_at), "verified_at": _iso(e.verified_at), "checked_at": _iso(e.checked_at),
+            "can_approve": status == "proposed" and here, "can_reject": status == "proposed",
+            "can_check": e.status in MOVING,
+            "can_rollback": e.kind == "edit" and e.status in ("merged", "verified") and here}
+
+
+def view(db: Session, client_id) -> dict:
+    """GET /api/site/page-edit. Ни сайт, ни GitHub не вызываются."""
+    out: dict[str, Any] = {"available": False, "reason": None, "enabled": False, "version": PERMISSION_VERSION,
+                           "url_pattern": None,
+                           "limits": {"per_day": MAX_PER_DAY, **{k + "_max": v for k, v in page_file.LIMITS.items()}},
+                           "edits": []}
+    site, repo = site_of(db, client_id), None
+    try:
+        row, fmt = _access(db, client_id)
+        out["available"], out["url_pattern"], repo = True, fmt.url, row.repo
+        out["reason"] = _stopped(db, client_id)
+    except Refused as e:
+        out["reason"] = e.code
+    if site is None:
+        return out
+    out["enabled"] = enabled(db, site.id)
+    # незаконченное первым: оно ждет человека или держит место на странице
+    rows = db.scalars(select(PageEdit).where(PageEdit.site_id == site.id, PageEdit.client_id == client_id)
+                      .order_by(PageEdit.status.in_(("proposed", *MOVING)).desc(), PageEdit.created_at.desc())
+                      .limit(LIST_LIMIT).execution_options(populate_existing=True)).all()
+    last: dict[str, PageEdit] = {}  # файл -> последняя слитая правка: вернуть можно только ее
+    for edit in rows:
+        if edit.kind == "edit" and edit.status in ("merged", "verified"):
+            last[edit.path] = max(last.get(edit.path, edit), edit, key=lambda x: x.created_at)
+    for edit in rows:
+        item = edit_view(edit, current_repo=repo)
+        item["can_rollback"] = item["can_rollback"] and last.get(edit.path) is edit
+        out["edits"].append(item)
+    return out

@@ -1027,6 +1027,24 @@ def test_commented_counter_asks_to_install_and_working_one_does_not(db, world, e
     assert ASKS & set(codes(db, cid)) and ss.view(db, cid)["steps"]["code"] is False
 
 
+@pytest.mark.parametrize("seen_now, kept", [("<script src='https://www.googletagmanager.com/gtm.js'></script>", True),
+                                            (None, True), ("", False)])
+def test_code_mark_is_dropped_only_when_the_page_was_read(db, world, seen_now, kept):
+    """Тег-менеджер (not_determined) и непрочитанный сайт отметку не снимают, пустая прочитанная страница снимает."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, page = "tilda", ['<script>ym(555001,"init",{})</script>']
+    real_scan(world, page)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["code"] is True
+    if seen_now is None:
+        world.probe = lambda url: {"status": "unavailable", "reason": "не открылся"}
+    else:
+        page[0] = seen_now
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["code"] is kept
+
+
 def test_code_is_not_installed_twice(db, world):
     """Счетчик уже на главной или визиты уже идут (код внутри тег-менеджера): второй раз не ставим."""
     cid, uid = with_counter(db, world)

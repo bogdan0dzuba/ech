@@ -667,7 +667,7 @@ _TAG_MANAGERS = (
 # Комментарии HTML. Браузер не выполняет код внутри них, значит и установкой он не считается (отчет #1206). Внутри
 # этих элементов разметки нет: там «<!--» это часть кода или текста, а не комментарий.
 _RAW_TEXT = frozenset(('script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes'))
-_FOREIGN = frozenset(('svg', 'math'))  # внутри них сырого текста нет и «/>» закрывает элемент
+_FOREIGN = frozenset(('svg', 'math'))  # внутри них «/>» закрывает элемент, а <noscript> не особый
 _MARKUP = re.compile(r'<(?:!--|!|\?|/(?![A-Za-z])|/?(?=[A-Za-z]))')
 _COMMENT_END = re.compile(r'--!?>')
 _NOSCRIPT_END = re.compile(r'</noscript(?=[\s/>])', re.I)
@@ -733,8 +733,9 @@ def without_comments(text):
                     foreign = max(foreign - 1, 0)
                 elif not closed:
                     foreign += 1
-            elif mark == '<' and not foreign:
-                if tag == 'noscript':
+            elif mark == '<' and not (foreign and closed):
+                # script и style сырые и внутри svg: из незакрытого svg браузер выходит сам, а счет этого не видит
+                if tag == 'noscript' and not foreign:
                     if closing < at:
                         end = _NOSCRIPT_END.search(text, at)
                         closing = end.start() if end else len(text)

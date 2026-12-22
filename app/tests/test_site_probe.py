@@ -327,6 +327,13 @@ class CommentedCodeTests(ProbeCase):
                      '<noscript><!--</noscript>' + _LIVE):
             self.assertEqual(sp.find_counters(code)['ids'], ['12345678'], code)
 
+    def test_working_code_in_old_wrapper_survives_broken_svg_and_noscript(self):
+        wrapped = '<script><!--\nym(12345678,"init",{})\n//--></script>'
+        for before in ('<div><svg><path d=""></div><p>x</p>', '<noscript><svg></noscript>',
+                       '<svg></svg><noscript><!--</noscript>', '<svg/><noscript><!--</noscript>',
+                       '<noscript><!--</noscript>'):
+            self.assertEqual(sp.find_counters(before + wrapped + '<!-- конец -->')['ids'], ['12345678'], before)
+
     def test_commented_in_other_forms_is_not_found(self):
         for code in ('<!--' + _LIVE, '<!--[if IE]>' + _LIVE + '<![endif]-->', '<a title=">"><!--' + _LIVE + '-->',
                      '<noscript><!-- <img src="https://mc.yandex.ru/watch/12345678"> --></noscript>',

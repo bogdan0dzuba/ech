@@ -25,7 +25,7 @@ def diff_script(wf=CI, job="changes"):
     return [s for s in jobs[job]["steps"] if s.get("id") == "diff"][0]["run"]
 
 
-def decide(files, event="pull_request", git_fails=False, base="main", shell=SHELLS[0], wf=CI, key="code"):
+def decide(files, event="pull_request", git_fails=False, base="main", shell=SHELLS[0], wf=CI, key="code", absent=False):
     """Запуск шага с поддельным git; возвращает значение code (или ops) из GITHUB_OUTPUT."""
     with tempfile.TemporaryDirectory() as d:
         fake = Path(d) / "git"
@@ -39,6 +39,8 @@ def decide(files, event="pull_request", git_fails=False, base="main", shell=SHEL
                    BASE_REF=base)
         subprocess.run(shell + [diff_script(wf)], env=env, check=True, capture_output=True)
         vals = re.findall(r"^%s=(\w+)$" % key, out.read_text(encoding="utf-8"), re.M)
+        if absent and not vals:
+            return ""
         assert len(vals) == 1, vals
         return vals[0]
 
@@ -80,6 +82,49 @@ class DecideTests(unittest.TestCase):
     def test_docs_decision_same_under_pipefail(self):
         for files in (["docs/STATUS.md"], ["docs/ADMIN.md"], ["docs/STATUS.md", "app/x.py"]):
             self.assertEqual(decide(files, shell=SHELLS[0]), decide(files, shell=SHELLS[1]), files)
+
+
+class TextPagesTests(unittest.TestCase):
+    """Текстовые страницы сайта (REVIEW-TIERS §1в): без тестов кабинета и сервера, но с проверкой сайта."""
+
+    def test_pages_skip_app_tests_and_run_site(self):
+        for shell in SHELLS:
+            for files in (["site/pages/oferta.md"], ["site/pages/a-b.md", "docs/STATUS.md"]):
+                self.assertEqual(decide(files, shell=shell), "false", files)
+                self.assertEqual(decide(files, shell=shell, key="pages"), "true", files)
+            self.assertEqual(decide(["docs/STATUS.md"], shell=shell, key="pages", absent=True), "")
+
+    def test_other_files_run_everything(self):
+        for f in ("site/lib/layout.mjs", "site/pages/a.html", "site/pages/A.md", "site/pages/x/a.md", "app/echo_api/main.py", "docs/ADMIN.md"):
+            self.assertEqual(decide(["site/pages/oferta.md", f]), "true", f)
+            self.assertEqual(decide(["site/pages/oferta.md", f], key="pages"), "true", f)
+        # не main и не PR: полная проверка, задание страниц не требуется
+        self.assertEqual(decide(["site/pages/oferta.md"], base="claude/other"), "true")
+        self.assertEqual(decide(["site/pages/oferta.md"], event="push"), "true")
+
+    def test_backend_requires_site_pages(self):
+        jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+        self.assertIn("site-pages", jobs["backend"]["needs"])
+        self.assertIn("needs.changes.outputs.pages == 'true'", jobs["site-pages"]["if"])
+        runs = "\n".join(s.get("run", "") for s in jobs["site-pages"]["steps"])
+        self.assertIn("npm test", runs)
+        self.assertIn("npm run build", runs)
+        step = next(s for s in jobs["backend"]["steps"] if s.get("id") == "parts")
+        for has, pages, ok in (("true", "success", True), ("true", "failure", False), ("true", "skipped", False),
+                               ("true", "cancelled", False), ("", "skipped", True)):
+            with tempfile.NamedTemporaryFile() as out:
+                env = dict(os.environ, CHANGES="success", CODE="false", PARTS="skipped", CHECK="skipped", HAS_PAGES=has, PAGES=pages,
+                           GITHUB_OUTPUT=out.name)
+                rc = subprocess.run(SHELLS[0] + [step["run"]], env=env, capture_output=True).returncode
+                self.assertEqual(rc == 0, ok, (has, pages))
+
+    def test_public_content_check_always_runs(self):
+        """Тесты скриптов при быстром пути пропускаются, сама проверка на содержимое внешних клиентов нет."""
+        job = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["public-content"]
+        self.assertEqual(job["if"].replace(" ", ""), "${{!cancelled()}}")
+        check = [s for s in job["steps"] if "check_public_content.py" in s.get("run", "")]
+        self.assertEqual(len(check), 1)
+        self.assertNotIn("if", check[0])
 
 
 class BootstrapDecideTests(unittest.TestCase):

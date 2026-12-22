@@ -48,7 +48,7 @@ CLAUDE_BRANCH = "claude/"
 ROLES = ("сломай", "документы")
 CARRY_ROLE = "координатор"  # перенос вердиктов на head, где изменился только номер решения (У4, раздел 8)
 BOTH = "обе"  # составная роль «документы»+«сломай» легкого и среднего уровней (REVIEW-TIERS §1, §1а)
-LEVELS = ("легкий", "средний", "полный")
+LEVELS = ("быстрый", "легкий", "средний", "полный")  # быстрый: только текстовые страницы сайта, без вердиктов (§1в)
 RANK = {name: i for i, name in enumerate(LEVELS)}
 APPROVED, CHANGES, INCOMPLETE = "APPROVED", "CHANGES REQUESTED", "INCOMPLETE"
 MAX_CARRY_DEPTH = 4
@@ -145,6 +145,11 @@ ASSET_VERSION = re.compile(
     r"(['\"(])(/?[A-Za-z0-9_\-][A-Za-z0-9_\-./]*\.(?:png|jpe?g|webp|gif|ico|svg|css|js|mjs|webmanifest|woff2?)\?v=)"
     r"(\d{1,6})(?=['\"&#)\s>]|$)")
 MAX_VERSION_LINES = 20
+# Быстрый путь (REVIEW-TIERS §1в): PR целиком из текстовых страниц сайта `site/pages/<slug>.md`. Это данные со строгим
+# разбором (site/lib/text-pages.mjs: без HTML и картинок), их проверяет обязательный CI (ci.yml, site-pages).
+# Удаление и переименование страницы ломают ссылки на нее и идут обычным порядком, как и любой другой файл в PR.
+TEXT_PAGE = re.compile(r"^site/pages/[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+MAX_TEXT_PAGES = 10
 MAX_REGULAR_CHECKS = 30  # проверок режима файла (запросов к API) на один PR; больше файлов: полный уровень
 # Правка обычного теста в дельте (У9, test_only_change): тест не попадает на сервер и в кабинет, риск у него один, ослабить
 # проверку. Поэтому прежние проверки и объявления тестов должны остаться нетронутыми строка в строку, а тесты тем раздела 2
@@ -189,12 +194,13 @@ def path_floor(path: str) -> str:
     return "полный"
 
 
-def floor_level(paths: list[str], light: frozenset | set = frozenset()) -> str:
+def floor_level(paths: list[str], light: frozenset | set = frozenset(), fast: frozenset | set = frozenset()) -> str:
     """Нижняя граница по всем файлам PR; пустой список (список файлов не получен) это полный. light: пути, которые по
-    содержанию изменения признаны статическими ресурсами (static_asset_change) и получают легкий уровень."""
+    содержанию изменения признаны статическими ресурсами (static_asset_change) и получают легкий уровень; fast: текстовые
+    страницы сайта (text_page_change), быстрый уровень остается, только если в PR нет ничего другого."""
     if not paths:
         return "полный"
-    return max(("легкий" if p in light else path_floor(p) for p in paths), key=RANK.__getitem__)
+    return max(("быстрый" if p in fast else "легкий" if p in light else path_floor(p) for p in paths), key=RANK.__getitem__)
 
 
 def _split_versions(line: str) -> tuple[list[str], list[int]] | None:
@@ -270,6 +276,13 @@ def static_asset_change(f: dict) -> bool:
             and version_bump_only(f["patch"]))
 
 
+def text_page_change(f: dict) -> bool:
+    """Один файл PR (запись API pulls/files) это новая или измененная текстовая страница сайта с видимой правкой. Режим
+    файла (не симлинк) проверяет вызывающий, см. Gate.regular_file."""
+    return (bool(TEXT_PAGE.fullmatch(f.get("filename") or "")) and f.get("status") in ("added", "modified")
+            and not f.get("previous_filename") and isinstance(f.get("patch"), str) and bool(f["patch"]))
+
+
 def test_only_change(f: dict) -> bool:
     """Один файл дельты (запись API compare) это правка обычного теста, которая не трогает прежние проверки: файл добавлен
     или изменен, patch есть, ни одна убранная строка не содержит проверку или объявление теста, в добавленных нет
@@ -290,6 +303,7 @@ def _t(value: str) -> str:
 
 
 _LEVEL_WORDS = {
+    "быстрый": "быстрый", "быстрая": "быстрый", "быстрого": "быстрый",
     "легкий": "легкий", "легкая": "легкий", "легкого": "легкий", "облегченный": "легкий", "облегченного": "легкий",
     "средний": "средний", "средняя": "средний", "среднего": "средний",
     "полный": "полный", "полная": "полный", "полного": "полный",
@@ -512,6 +526,9 @@ class Gate:
         cand = [f["filename"] for f in files if static_asset_change(f)]
         self.light_paths = frozenset(cand) if len(cand) <= MAX_REGULAR_CHECKS and all(
             self.regular_file(n) for n in cand) else frozenset()
+        pages = [f["filename"] for f in files if text_page_change(f)]
+        self.fast_paths = frozenset(pages) if len(pages) <= MAX_TEXT_PAGES and all(
+            self.regular_file(n) for n in pages) else frozenset()
         # API отдает не больше 3000 файлов: если список короче числа файлов PR, часть путей не видна, уровень полный
         self.files_complete = len(files) == pr.get("changed_files", len(files))
         self.commits = commits
@@ -568,7 +585,7 @@ class Gate:
 
     # --- уровень
     def level(self) -> tuple[str, list[str]]:
-        floor = floor_level(self.paths, self.light_paths) if self.files_complete else "полный"
+        floor = floor_level(self.paths, self.light_paths, self.fast_paths) if self.files_complete else "полный"
         declared = body_level(self.pr.get("body"))
         heads = set(self.lineage(self.head))
         raised = [v.level for v in self.verdicts if v.head in heads and v.level]
@@ -726,7 +743,7 @@ class Gate:
             return "изменение не сверено, нужны обе роли"
         if len(paths) > MAX_CARRY_FILES:
             return "изменилось больше %d файлов" % MAX_CARRY_FILES
-        if floor_level(self.paths, self.light_paths) != "полный" and (body_level(self.pr.get("body")) == "полный" or any(
+        if floor_level(self.paths, self.light_paths, self.fast_paths) != "полный" and (body_level(self.pr.get("body")) == "полный" or any(
                 v.level == "полный" for v in self.verdicts)):
             return "полный уровень назван по содержанию, а не по путям: путь файла его не показывает, нужны обе роли"
         if role != "сломай" and not all(p.endswith(".md") for p in paths):
@@ -744,7 +761,7 @@ class Gate:
                 return "%s: правка не видна в сравнении head или файл переименован, нужны обе роли" % p
             if path_floor(p) == "легкий":
                 continue
-            if not ((static_asset_change(f) or test_only_change(f)) and self.regular_file(p)):
+            if not ((static_asset_change(f) or text_page_change(f) or test_only_change(f)) and self.regular_file(p)):
                 return "%s относится к полному уровню, нужны обе роли" % p
         return None
 
@@ -883,6 +900,8 @@ class Gate:
         # Codex принимает не больше одной роли: на любом уровне хотя бы одну роль PR целиком смотрела сессия Claude
         pairs = [(a, b) for a in approved["сломай"].options() for b in approved["документы"].options()
                  if not (a.codex and b.codex)] if len(approved) == 2 else []
+        if level == "быстрый":  # отказ любой роли, если его все же написали, остановил PR строкой выше
+            return Result("success", "приемка не нужна: только текстовые страницы сайта (уровень «быстрый»)", lines)
         if level == "легкий":
             ok = any(not x.codex for role in approved.values() for x in role.options())
             need = "нужен один APPROVED (любая роль) на head %s" % self.head[:7]

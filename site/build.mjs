@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { SITE, requireForIndexing, requireForAudit } from './config.mjs';
 import { layout, abs } from './lib/layout.mjs';
 import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
-import { OFFER_PATH, offerPage } from './lib/offer.mjs';
+import { loadTextPages } from './lib/text-pages.mjs';
 import { loadPosts, blogIndexPage, postPage } from './lib/blog.mjs';
 import { loadUpdates, updatesPages } from './lib/updates.mjs';
 
@@ -14,13 +14,26 @@ const out = resolve(process.env.SITE_OUT || join(root, 'dist'));
 const blogDir = resolve(process.env.BLOG_DIR || join(root, '..', 'content', 'echo-ai', 'blog'));
 const updatesDir = resolve(process.env.UPDATES_DIR || join(root, '..', 'content', 'echo-ai', 'updates'));
 
+// Текстовые страницы: свои или свежие из main (scripts/site-live/build.sh, быстрый путь docs/REVIEW-TIERS.md, раздел 1в)
+const pagesDir = resolve(process.env.PAGES_DIR || join(root, 'pages'));
+
 requireForIndexing();
 requireForAudit();
 const posts = loadPosts(blogDir, { today: process.env.BUILD_DATE });
 const updates = loadUpdates(updatesDir, { today: process.env.BUILD_DATE });
 const updPages = updatesPages(updates);
 
-const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), ...updPages, cabinetPage(), contactsPage(), offerPage(), privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const textPages = loadTextPages(pagesDir);
+
+const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), ...updPages, cabinetPage(), contactsPage(), ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+
+// Текстовая страница не занимает адрес страницы из кода и не ложится поверх файлов сайта
+for (const t of textPages) {
+  if (pages.filter((p) => p.path === t.path).length > 1 || [root + '/assets', root + '/static'].some((d) => existsSync(join(d, t.path)))) {
+    throw new Error(`site/pages: адрес ${t.path} уже занят другой страницей сайта`);
+  }
+}
+const footer = textPages.filter((p) => p.footer);
 
 rmSync(out, { recursive: true, force: true });
 mkdirSync(out, { recursive: true });
@@ -30,7 +43,7 @@ cpSync(join(root, 'static'), out, { recursive: true });
 for (const p of pages) {
   const file = p.path.endsWith('.html') ? join(out, p.path) : join(out, p.path, 'index.html');
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, layout(p));
+  writeFileSync(file, layout(p, { footer }));
 }
 
 // sitemap.xml: только индексируемые страницы
@@ -55,8 +68,7 @@ writeFileSync(join(out, 'llms.txt'), `# Echo AI
 - [Кейс lida-ai.ru](${abs('/kejs/lida/')}): собственный сайт основателя, данные на ${SITE.caseDate}, источники и оговорки
 - [Блог](${abs('/blog/')}): статьи о SEO и GEO
 ${updPages.filter((p) => !p.noindex).map((p) => `- [${p.title}](${abs(p.path)}): ${p.description}\n`).join('')}- [Контакты](${abs('/kontakty/')})
-- [Публичная оферта](${abs(OFFER_PATH)}): условия услуг, срок подключения, оплата, отчеты
-- [Политика конфиденциальности](${abs('/politika-konfidencialnosti/')})
+${textPages.map((p) => `- [${p.short}](${abs(p.path)}): ${p.description}\n`).join('')}- [Политика конфиденциальности](${abs('/politika-konfidencialnosti/')})
 
 ## Статьи
 ${postLines}

@@ -1,0 +1,75 @@
+// Текстовые страницы site/pages/*.md: разбор строгий, потому что они выходят без отдельной приемки (REVIEW-TIERS, 1в).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadTextPages, parseTextPage } from '../lib/text-pages.mjs';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const base = {
+  title: 'Условия доставки статей Echo AI: сроки и порядок работы', heading: 'Условия доставки', short: 'Доставка', updated: '2026-12-22',
+  description: 'Как Echo AI передает готовые статьи: сроки, порядок согласования и что делать, если статья не подошла.',
+};
+const md = (over = {}, body = '## Сроки\n\nТекст.\n') => `---\n${Object.entries({ ...base, ...over }).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}: "${v}"`).join('\n')}\n---\n${body}`;
+const bad = (re, over, body, name = 'dostavka.md') => assert.throws(() => parseTextPage(name, md(over, body)), re);
+function build(files) {
+  const dir = mkdtempSync(join(tmpdir(), 'echo-pages-')); const out = mkdtempSync(join(tmpdir(), 'echo-out-'));
+  for (const [f, t] of Object.entries(files)) writeFileSync(join(dir, f), t);
+  execFileSync('node', [join(root, 'build.mjs')], { stdio: 'pipe', env: { PATH: process.env.PATH, SITE_OUT: out, PAGES_DIR: dir, BLOG_DIR: join(dir, 'net') } });
+  return (p) => readFileSync(join(out, p), 'utf8');
+}
+
+test('текстовая страница: адрес из имени, карта сайта, llms.txt, подвал по footer', () => {
+  const read = build({ 'dostavka.md': md({ footer: 'yes', updated_label: 'Редакция от' }, '## Сроки\n\n- раз;\n- два.\n'), 'tihaya.md': md({ short: 'Тихая' }) });
+  const h = read('dostavka/index.html');
+  assert.match(h, /<h1>Условия доставки<\/h1>/);
+  assert.match(h, /Редакция от 22\.12\.2026\./);
+  assert.match(h, /<ul class="check">\s*<li>раз;<\/li>/);
+  assert.ok(!read('tihaya/index.html').includes('Редакция'));
+  assert.match(read('sitemap.xml'), /\/dostavka\/<\/loc><lastmod>2026-12-22</);
+  assert.match(read('llms.txt'), /\[Доставка\]\(https:\/\/echo-ai\.tech\/dostavka\/\)/);
+  assert.match(read('index.html'), /<a href="\/dostavka\/">Доставка<\/a>/);
+  assert.ok(!read('index.html').includes('/tihaya/'));
+});
+
+test('в тексте нет HTML, скрипта, картинок и опасных ссылок', () => {
+  for (const x of ['<script>alert(1)</script>', 'a <b>b</b>', '<!-- x -->', '<https://a.ru>', '<?php ?>', '</p>']) bad(/HTML в тексте/, {}, x);
+  bad(/картинки/, {}, '![x](https://a.ru/x.png)');
+  bad(/картинки/, {}, '![x][r]\n\n[r]: https://a.ru/x.png');
+  const p = parseTextPage('dostavka.md', md({}, '[a](javascript:alert(1)) [b](//a.ru) [c](/kontakty/)'));
+  assert.ok(!/javascript|\/\/a\.ru/.test(String(p.body)));
+  assert.match(String(p.body), /<a href="\/kontakty\/">c<\/a>/);
+  const e = String(parseTextPage('dostavka.md', md({ heading: 'A & <i>', updated_label: '<img>' })).body);
+  assert.match(e, /<h1>A &amp; &lt;i&gt;<\/h1>/);
+  assert.ok(!e.includes('<img>'));
+});
+
+test('поля и имя файла проверяются', () => {
+  for (const k of ['title', 'description', 'heading', 'short', 'updated']) bad(new RegExp(`нет ${k}`), { [k]: undefined });
+  bad(/неизвестное поле noindex/, { noindex: 'yes' });
+  bad(/updated: существующая дата/, { updated: '2026-02-30' });
+  bad(/footer/, { footer: 'da' });
+  bad(/title 5 символов/, { title: 'Мало.' });
+  bad(/description/, { description: 'Мало' });
+  bad(/нет текста/, {}, '  \n');
+  bad(/заголовок первого уровня/, {}, '# Раз');
+  bad(/заголовок первого уровня/, {}, 'Раз\n===');
+  bad(/«ё»/, {}, 'ещё');
+  for (const n of ['Dostavka.md', 'a_b.md', '-a.md', '.md', 'a.html', 'a.b.md']) bad(/имя файла/, {}, undefined, n);
+});
+
+test('ссылка вместо файла, каталог и занятый адрес останавливают сборку', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'echo-pages-'));
+  symlinkSync('/etc/passwd', join(dir, 'a.md'));
+  assert.throws(() => loadTextPages(dir), /только обычные файлы/);
+  const d2 = mkdtempSync(join(tmpdir(), 'echo-pages-')); mkdirSync(join(d2, 'a.md'));
+  assert.throws(() => loadTextPages(d2), /только обычные файлы/);
+  // страницы из кода (в том числе политика и согласие) и каталоги сайта текстовым файлом не подменить
+  for (const f of ['politika-konfidencialnosti', 'soglasie', 'kabinet', 'kontakty', 'blog', 'obnovleniya', 'demo', 'fonts']) {
+    assert.throws(() => build({ [`${f}.md`]: md() }), /уже занят/, f);
+  }
+  assert.deepEqual(loadTextPages(join(dir, 'net')), []);
+});

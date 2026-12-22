@@ -23,12 +23,27 @@ code=${name%-*}; hash=${name#*-}
 # 1. каталог сборки: распаковка в свой временный каталог (mktemp: выкат и синхронизация могут одновременно доставлять одно
 # имя, общий $d.tmp один запуск удалял бы у другого посреди распаковки) и переименование. Уже доставленная сборка не
 # перезаписывается: если другой запуск успел первым, mv -T не заменит непустой каталог, свой временный удаляется.
+# Исключение: имя то же (код и статьи прежние), а текстовые страницы (site/pages) другие. Тогда под своей блокировкой
+# заменяются только отличающиеся файлы, каждый одним переименованием, site-version.txt последним: посетитель не видит
+# половины файла, а прерванную замену следующий запуск повторит (отпечаток pages= еще прежний).
+pages=$(sed -n 's/^pages=//p' "$b/site/site-version.txt")
+[[ "$pages" == none || "$pages" =~ ^[0-9a-f]{40}$ ]] || fail "сборка без отпечатка текстовых страниц"
 tar --sort=name --owner=0 --group=0 --numeric-owner -cf - -C "$b/site" . | remote "set -e; d=/opt/echo/site-builds/$name
-if [ -d \$d ]; then cat >/dev/null; echo 'сборка уже на сервере'; exit 0; fi
+if [ -d \$d ] && grep -qx 'pages=$pages' \$d/site-version.txt; then cat >/dev/null; echo 'сборка уже на сервере'; exit 0; fi
 t=\$(mktemp -d \$d.tmp.XXXXXX); trap 'rm -rf -- \"\$t\"' EXIT
 tar -xf - -C \$t --no-same-owner --no-same-permissions; chmod -R a+rX \$t; chmod 0755 \$t
 if mv -T \$t \$d 2>/dev/null; then trap - EXIT; exit 0; fi
-[ -d \$d ] || exit 1; echo 'сборка уже на сервере'" \
+[ -d \$d ] || exit 1
+exec 8>/opt/echo/site-builds/.pages.lock; flock -w 60 8
+if grep -qx 'pages=$pages' \$d/site-version.txt; then echo 'сборка уже на сервере'; exit 0; fi
+cmp -s \$t/blog.list \$d/blog.list
+cd \$t; find . -type f ! -path ./site-version.txt | while IFS= read -r f; do
+  cmp -s \"\$f\" \"\$d/\$f\" && continue
+  p=\"\$d/\${f%/*}\"; [ -d \"\$p\" ] || { mkdir -p \"\$p\"; chmod 0755 \"\$p\"; }
+  mv -T \"\$f\" \"\$d/\$f\"; : > \"\$f\"
+done
+cd \$d; find . -type f | while IFS= read -r f; do [ -e \"\$t/\$f\" ] || rm -f -- \"\$f\"; done
+mv -T \$t/site-version.txt \$d/site-version.txt; echo 'текстовые страницы обновлены'" \
   || fail "сборка не доставлена"
 # 2. исходник статей (по нему следующие сборки берут удержанное и выложенное, если репозиторий не читается); свой
 # временный файл, замена атомарная (одно имя = один перечень)
@@ -52,7 +67,7 @@ esac
 ok=0
 for ((i = 1; i <= RETRIES; i++)); do
   got=$("$CURL_BIN" --fail --silent --show-error --max-time 15 --proto '=https,http' "$BASE_URL/site-version.txt" 2>/dev/null || true)
-  if grep -qx "code=$code" <<< "$got" && grep -qx "blog=$hash" <<< "$got"; then ok=1; break; fi
+  if grep -qx "code=$code" <<< "$got" && grep -qx "blog=$hash" <<< "$got" && grep -qx "pages=$pages" <<< "$got"; then ok=1; break; fi
   (( i < RETRIES )) && sleep "$DELAY"
 done
 (( ok )) || fail "после выкладки $BASE_URL/site-version.txt не называет сборку $name"

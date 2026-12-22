@@ -100,7 +100,7 @@ def first_month(db: Session, client_id) -> date | None:
 
 def _lagging(db: Session, client_id, month: date, today: date) -> dict:
     """Источники, чьи числа за месяц еще могут дойти: {источник: дал ли он хоть один день этого месяца}. Отстал тот, у
-    кого нет дня месяца или день пуст, но сборщик его еще перечитает (metric_days.REFRESH_DAYS): один такой день убирает
+    кого нет дня месяца или день пуст, но сборщик его еще перечитает (metric_days.reread_days): один такой день убирает
     сумму всего месяца. Истекший доступ Google тоже отставание: до входа ядро не показывает и собранные дни."""
     end = last_day(month)
     site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -112,12 +112,15 @@ def _lagging(db: Session, client_id, month: date, today: date) -> dict:
         expired = {key: sh.norm_subject(subject) for key, subject in subjects.items() if subject}
     out = {}
     for key, subject in (sources | expired).items():
-        rows = md._day_rows(db, client_id, key, subject, month, end)
-        reread = today - timedelta(days=md.DAY_SOURCES[key] + md.REFRESH_DAYS - 1)
-        if key == RARE:  # тихие дни здесь норма: ждем только последний день, чтобы не обогнать идущий сбор
-            late = end not in rows
+        # глубина та же, что у сборщика: перечитать ли пустой день января, решают и дни вокруг месяца
+        until = today - timedelta(days=md.DAY_SOURCES[key])
+        have = md._day_rows(db, client_id, key, subject, until - timedelta(days=md.DEPTH_DAYS - 1), until)
+        tail, gaps = md.reread_days(have, until)
+        rows = {d: r for d, r in have.items() if month <= d <= end}
+        if key == RARE:  # тихие последние дни здесь норма; последнего дня ждем, чтобы не обогнать идущий сбор
+            late = end not in rows or not gaps.isdisjoint(rows)
         else:
-            late = len(rows) < (end - month).days + 1 or any(d >= reread and not r.data for d, r in rows.items())
+            late = len(rows) < (end - month).days + 1 or not (tail | gaps).isdisjoint(rows)
         if late or key in expired:
             out[key] = any(r.data for r in rows.values())
     if "goals" in sources:

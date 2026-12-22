@@ -2919,6 +2919,8 @@ export interface StrategyReview {
 /** Индекс страниц сайта по карте сайта (Issue #624): полный, когда карта прочитана целиком и по каждому адресу есть ответ. */
 export interface StrategyPageIndex {
   complete: boolean;
+  /** Неполный, но почти: карта сайта прочитана целиком, пробелов не больше малой доли. Новые темы разрешены. */
+  near?: boolean;
   total: number;
   read: number;
   unreadable: number;

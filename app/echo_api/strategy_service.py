@@ -184,6 +184,11 @@ def page_index(db: Session, client_id, site: Site) -> dict | None:
     return out
 
 
+def pages_state(db: Session, client_id, site: Site) -> str:
+    """Полнота списка страниц кодом (`strategy.pages_state`) по тем же данным, что у сборки."""
+    return st.pages_state(_plan_row(db, client_id, site), page_index(db, client_id, site))
+
+
 def _index_ref(index: dict | None) -> str | None:
     """Признак версии индекса для «устарела»: новый список адресов (запуск плана) или конец прохода дочитывания."""
     return None if not index else "%s/%s" % (index.get("updated_at"), index.get("finished_at"))
@@ -336,6 +341,59 @@ def _check_first_draft(db: Session, site: Site, delivery: StrategyTopicSet) -> N
         raise StrategyError("draft_not_ready")
 
 
+def calculate(db: Session, client_id, site: Site, ts: StrategyTopicSet | None, *, health: dict | None = None,
+              writable: frozenset | None = None, lock: bool = True) -> tuple[dict, list, str]:
+    """Расчет стратегии по сохраненным данным без записи: (результат, входы, хеш отклонений). Им пользуются сборка и
+    проверка `strategy_next.missing`; она ничего не сохранит и идет без блокировки строк (`lock=False`)."""
+    brief_row = db.get(Brief, client_id)
+    brief = dict(brief_row.data or {}) if brief_row else {}
+    if health is not None and health.get("site") != site.url:
+        health = None  # здоровье собрано по прежнему адресу: числа чужого сайта в стратегию не идут
+    plan_row = _plan_row(db, client_id, site)
+    topic_set = None
+    if ts is not None:
+        topic_set = {"source": ts.source, "generator": ts.generator, "brief_sha": ts.brief_sha,
+                     "topics": ts.topics, "imported_at": _iso(ts.imported_at)}
+    vetoes = _vetoes(db, client_id, site)
+    pins = _pins(db, client_id, site)
+    reviews = _reviews(db, client_id, site)
+    index = page_index(db, client_id, site)
+    cap = month_cap_view(db, client_id)
+    month = cap["value"]
+    tariff = cap["tariff"]
+    month_note = None  # тариф назначен, но не начался: клиенту это не «нет тарифа» (честность: своя причина)
+    if month is None and tariff is not None and not tariff["started"]:
+        month_note = "тариф начнется %s: потолок статей в месяц берется из тарифа клиента" % ".".join(
+            reversed(tariff["started_on"].split("-")))
+    yandex = webmaster_queries.by_key(db, client_id, lock=lock)
+    result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
+                      articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
+                      brief_sha=cloud_brief_sha(db, client_id),
+                      google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
+                      page_index=index, reviews=reviews, yandex=yandex, month_note=month_note,
+                      pins=_open_pins(db, client_id, site),
+                      writable=writable)
+    inputs = [
+        {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
+         "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
+        {"name": "month_articles", "status": "ok" if month else "no_data", "value": month},
+        {"name": "health", "status": "ok" if health else "no_data", "at": (health or {}).get("generated_at")},
+        {"name": "site_plan", "status": "ok" if plan_row["plan"] else "no_data", "at": plan_row["finished_at"],
+         "reason": plan_row["reason"]},
+        {"name": "topic_set", "status": "ok" if ts else "no_data", "at": _iso(ts.imported_at) if ts else None,
+         "ref": ts.sha256 if ts else None},
+        {"name": "vetoes", "status": "ok", "count": len(vetoes), "pins": len(pins)},
+        {"name": "page_index", "status": "ok" if index else "no_data", "at": (index or {}).get("finished_at"),
+         "ref": _index_ref(index)},
+        {"name": "reviews", "status": "ok", "count": len(reviews), "ref": _review_sha(reviews)},
+        # популярные запросы Вебмастера (Issue #679): как числа «Здоровья сайта», снимок на момент сборки; новый
+        # снимок версию устаревшей не делает (иначе согласование срывалось бы каждые сутки)
+        {"name": "yandex_queries", "status": "ok" if yandex else "no_data",
+         "at": (yandex or {}).get("meta", {}).get("fetched_at")},
+    ]
+    return result, inputs, _veto_sha(vetoes, pins)
+
+
 def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None = None,
           follow_up: bool = False) -> Strategy:
     """Ручная сборка читает здоровье до блокировки. При доставке блокировка уже взята вместе с записью набора.
@@ -366,40 +424,15 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
         raise StrategyError("work_unavailable")
     if _today_count(db, Strategy, Strategy.built_at, client_id, site.id) >= BUILDS_PER_DAY:
         raise StrategyError("rate_limited", 429)
-    brief_row = db.get(Brief, client_id)
-    brief = dict(brief_row.data or {}) if brief_row else {}
-    if health is not None and health.get("site") != site.url:
-        health = None  # здоровье собрано по прежнему адресу: числа чужого сайта в стратегию не идут
-    plan_row = _plan_row(db, client_id, site)
     ts = topic_set_of(db, client_id, site)
     if delivery is not None:
         _check_first_draft(db, site, delivery)
         if ts is None or ts.id != delivery.id:
             raise StrategyError("draft_not_ready")
     known = strategy_next.check(db, client_id, site, ts) if follow_up else None
-    topic_set = None
-    if ts is not None:
-        topic_set = {"source": ts.source, "generator": ts.generator, "brief_sha": ts.brief_sha,
-                     "topics": ts.topics, "imported_at": _iso(ts.imported_at)}
-    vetoes = _vetoes(db, client_id, site)
-    pins = _pins(db, client_id, site)
-    reviews = _reviews(db, client_id, site)
-    index = page_index(db, client_id, site)
-    cap = month_cap_view(db, client_id)
-    month = cap["value"]
-    tariff = cap["tariff"]
-    month_note = None  # тариф назначен, но не начался: клиенту это не «нет тарифа» (честность: своя причина)
-    if month is None and tariff is not None and not tariff["started"]:
-        month_note = "тариф начнется %s: потолок статей в месяц берется из тарифа клиента" % ".".join(
-            reversed(tariff["started_on"].split("-")))
-    yandex = webmaster_queries.by_key(db, client_id)
-    result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
-                      articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
-                      brief_sha=cloud_brief_sha(db, client_id),
-                      google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
-                      page_index=index, reviews=reviews, yandex=yandex, month_note=month_note,
-                      pins=_open_pins(db, client_id, site),
-                      writable=strategy_next.writable(db, client_id, ts) if follow_up else None)
+    result, inputs, veto_sha = calculate(
+        db, client_id, site, ts, health=health,
+        writable=strategy_next.writable(db, client_id, ts) if follow_up else None)
     if delivery is not None:
         # Обновления не идут в генерацию. Новая тема в резерве за пределом месяца тоже не дает задания автору.
         chosen = set(result["month_plan"]["topics"])
@@ -408,27 +441,9 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
             raise StrategyError("draft_not_ready")
     if follow_up:
         strategy_next.accept(db, client_id, result, known)
-    inputs = [
-        {"name": "brief", "status": "ok" if brief_row and brief_row.data else "no_data",
-         "at": _iso(brief_row.updated_at) if brief_row else None, "ref": result["brief_sha"]},
-        {"name": "month_articles", "status": "ok" if month else "no_data", "value": month},
-        {"name": "health", "status": "ok" if health else "no_data", "at": (health or {}).get("generated_at")},
-        {"name": "site_plan", "status": "ok" if plan_row["plan"] else "no_data", "at": plan_row["finished_at"],
-         "reason": plan_row["reason"]},
-        {"name": "topic_set", "status": "ok" if ts else "no_data", "at": _iso(ts.imported_at) if ts else None,
-         "ref": ts.sha256 if ts else None},
-        {"name": "vetoes", "status": "ok", "count": len(vetoes), "pins": len(pins)},
-        {"name": "page_index", "status": "ok" if index else "no_data", "at": (index or {}).get("finished_at"),
-         "ref": _index_ref(index)},
-        {"name": "reviews", "status": "ok", "count": len(reviews), "ref": _review_sha(reviews)},
-        # популярные запросы Вебмастера (Issue #679): как числа «Здоровья сайта», снимок на момент сборки; новый
-        # снимок версию устаревшей не делает (иначе согласование срывалось бы каждые сутки)
-        {"name": "yandex_queries", "status": "ok" if yandex else "no_data",
-         "at": (yandex or {}).get("meta", {}).get("fetched_at")},
-    ]
     version = (db.scalar(select(func.max(Strategy.version)).where(Strategy.site_id == site.id)) or 0) + 1
     row = Strategy(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url, version=version,
-                   topic_set_id=ts.id if ts else None, veto_sha=_veto_sha(vetoes, pins), inputs=inputs, result=result,
+                   topic_set_id=ts.id if ts else None, veto_sha=veto_sha, inputs=inputs, result=result,
                    plan_sha=st.plan_sha(result), built_at=now(), built_by=user_id)
     db.add(row)
     role = "system" if system else "client"

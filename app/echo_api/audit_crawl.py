@@ -202,7 +202,7 @@ class PageParser(html.parser.HTMLParser):
         self._ld = None
         self.microdata = False
         self.links = []
-        self.links_cut = False  # ссылок больше MAX_LINKS_PER_PAGE: остальные не прочитаны
+        self.links_cut = 0  # разных ссылок сверх MAX_LINKS_PER_PAGE: они не прочитаны
         self._seen_links = set()
         self.base = None  # <base href>: от него браузер и поисковик разрешают относительные ссылки
         self.tel = self.mail = False
@@ -272,7 +272,8 @@ class PageParser(html.parser.HTMLParser):
                 self._seen_links.add(href)
                 self.links.append(href)
             else:
-                self.links_cut = True
+                self._seen_links.add(href)
+                self.links_cut += 1
         if tag == "script" and "ld+json" in a.get("type", "").lower():
             self._ld = []
         if "itemscope" in a or a.get("itemtype", "").startswith(("http://schema.org", "https://schema.org")):
@@ -429,11 +430,13 @@ def parse_page(url, response):
         "heading_skip": any(b > a + 1 for a, b in zip(parser.levels, parser.levels[1:])),
         "canonical": parser.canonical, "canonical_header": header_canonical(response),
         "noindex": "noindex" in robots_meta or "noindex" in x_robots,
+        # непрочитанные ссылки: сколько их сверх предела и одна за обрезанный хвост страницы (сколько их там, не известно)
+        "links_unread": parser.links_cut + (1 if response.truncated else 0),
         "viewport": "viewport" in parser.meta, "imgs": parser.imgs, "imgs_no_alt": parser.imgs_no_alt,
         "words": parser.words, "ld_types": types, "microdata": parser.microdata, "ld_invalid": _ld_invalid(parser.ld_raw),
         "js_shell": parser.js_shell, "content_hash": parser.content_hash,
         "lang": (parser.lang or "").strip()[:35] or None,
-        "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links, "links_cut": parser.links_cut,
+        "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links,
         "links_base": parser.base, "anchors": parser.anchors,
     }
 
@@ -784,7 +787,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             link_base = urllib.parse.urljoin(response.url, link_base) if link_base else response.url
         except ValueError:
             link_base = response.url
-        partial = bool(page.pop("links_cut") or response.truncated)
+        unread = page.pop("links_unread")
+        partial = bool(unread)
         if partial and response.status < 400:
             dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
         anchors = page.pop("anchors")
@@ -807,7 +811,7 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
             page["links_hidden"] = bool(cut) or partial
             # своих ссылок не видно (индекс страниц, Issue #624): глубже предела пути и часть страницы или ссылок за
             # пределом чтения; ссылки с запросом это варианты страниц, индекс их не берет
-            page["links_lost"] = (sum(1 for c in cut if "?" not in c) + (1 if partial and response.status < 400 else 0)
+            page["links_lost"] = (sum(1 for c in cut if "?" not in c) + (unread if response.status < 400 else 0)
                                   + max(0, len(targets) - MAX_DETAIL_LINKS))
             page["redirects"] = len(response.chain)
             if response.url != url:

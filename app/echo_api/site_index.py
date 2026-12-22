@@ -26,6 +26,10 @@ TITLE, H1 = 300, 120
 FINAL = frozenset({"page", "gone", "file", "offsite", "robots"})
 KINDS = FINAL | {"unreadable"}
 _UNREADABLE = frozenset({401, 403, 408, 429})
+# «почти полный» индекс (решение 1287): пробелов (ссылок не видно, адресов без ответа) не больше доли 1/NEAR_SHARE
+# списка; один невидимый хвост страницы допустим и на маленьком сайте, если это не главная (на ней ссылки всего
+# сайта); адрес без ответа на маленьком сайте недопустим
+NEAR_SHARE = 20
 
 
 def key(url):
@@ -215,20 +219,22 @@ class Reader:
         except ValueError:
             base = r.url
         links, lost = own_links(base, page.get("links"), self.home_host)
-        if page.get("links_cut") or r.truncated:
-            lost += 1  # страница прочитана не вся или ссылок больше предела: часть своих ссылок не видна
+        lost += page.get("links_unread") or 0  # страница прочитана не вся или ссылок больше предела
         return page_row(r.status, None, r.url, page.get("title"), page.get("h1_text"), page.get("noindex"), links, lost)
 
 
 def summary(state: dict | None, rows: dict) -> dict | None:
     """Полнота индекса. state: {urls, sitemap_count, sitemap_state, cut}; rows: {адрес: строка}. Полный: карта сайта
     есть и прочитана целиком, список не обрезан, по каждому адресу списка окончательный ответ. Страницы индекса:
-    строки «page» адресов списка (с noindex тоже: дубль темы со своей страницей от noindex не зависит)."""
+    строки «page» адресов списка (с noindex тоже: дубль темы со своей страницей от noindex не зависит).
+    near: индекс неполный, но карта сайта прочитана целиком, список не обрезан, каждый адрес прочитан или спрошен, а
+    пробелов мало (NEAR_SHARE)."""
     if not state:
         return None
     urls = list(state.get("urls") or [])
     listed = {key(u) for u in urls}
     done = unreadable = lost = outside = 0
+    home_cut = False
     pages, seen = [], set()
     for url in urls:
         row = rows.get(url)
@@ -239,6 +245,7 @@ def summary(state: dict | None, rows: dict) -> dict | None:
             unreadable += 1
         if kind == "page":
             lost += int(row.get("lost") or 0)
+            home_cut = home_cut or (bool(row.get("lost")) and key(url).endswith("/"))  # слеш в конце только у главной
             outside += sum(1 for u in _links(row) if key(u) not in listed)
             address = row.get("final_url") or url
             k = key(address)
@@ -250,6 +257,10 @@ def summary(state: dict | None, rows: dict) -> dict | None:
     cut = bool(state.get("cut")) or outside > 0  # ссылка вне списка: список пополнится только до предела
     complete = (state.get("sitemap_state") == "complete" and sitemap > 0 and not cut and lost == 0
                 and done == len(urls))
-    return {"complete": complete, "total": len(urls), "sitemap": sitemap, "sitemap_state": state.get("sitemap_state"),
-            "cut": cut, "read": done, "unreadable": unreadable, "lost": lost,
-            "pending": len(urls) - done - unreadable, "pages": pages}
+    share = len(urls) // NEAR_SHARE
+    near = (not complete and state.get("sitemap_state") == "complete" and sitemap > 0 and not cut
+            and done + unreadable == len(urls) and unreadable <= share and lost + unreadable <= max(1, share)
+            and not (home_cut and not share))
+    return {"complete": complete, "near": near, "total": len(urls), "sitemap": sitemap,
+            "sitemap_state": state.get("sitemap_state"), "cut": cut, "read": done, "unreadable": unreadable,
+            "lost": lost, "pending": len(urls) - done - unreadable, "pages": pages}

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
 import type { TelegramAccess as Access } from "../api/types";
@@ -8,6 +7,7 @@ import { isOwner } from "../roles";
 import { TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION, telegramError, telegramReason } from "../tgChannel";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { CopyButton } from "./ProviderGuide";
+import { useHashAnchor } from "../ui/useHashAnchor";
 
 /** Как часто спрашивать сервер, появился ли в канале пост с кодом. */
 export const POLL_MS = 4000;
@@ -30,14 +30,7 @@ export function TelegramAccess() {
   const [confirm, setConfirm] = useState(false);
   const alive = useRef(false);
   const root = useRef<HTMLElement>(null);
-  const { hash } = useLocation();
-
-  // Ссылка из «Настроек» (/connect#telegram): оболочка после смены маршрута прокручивает страницу в начало, поэтому кадром позже.
-  useEffect(() => {
-    if (hash !== "#telegram" || loading) return;
-    const frame = requestAnimationFrame(() => root.current?.scrollIntoView?.({ block: "start" }));
-    return () => cancelAnimationFrame(frame);
-  }, [hash, loading]);
+  useHashAnchor("#telegram", root, !loading);
 
   const load = useCallback(async () => {
     setLoading(true);

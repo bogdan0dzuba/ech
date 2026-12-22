@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
 import type { VkAccess as Access } from "../api/types";
@@ -7,6 +6,7 @@ import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
 import { Badge, Banner, fmtDate } from "../ui/kit";
 import { VK_CONSENT_TEXT, VK_CONSENT_VERSION, vkError, vkHidden, vkReason } from "../vkChannel";
+import { useHashAnchor } from "../ui/useHashAnchor";
 
 /** Сообщество ВКонтакте клиента: ключ сообщества вставляют один раз. Ключ живет только в поле ввода до отправки. */
 export function VkAccess() {
@@ -23,13 +23,7 @@ export function VkAccess() {
   const [confirm, setConfirm] = useState(false);
   const alive = useRef(false);
   const root = useRef<HTMLElement>(null);
-  const { hash } = useLocation();
-
-  useEffect(() => {
-    if (hash !== "#vk" || loading) return;
-    const frame = requestAnimationFrame(() => root.current?.scrollIntoView?.({ block: "start" }));
-    return () => cancelAnimationFrame(frame);
-  }, [hash, loading]);
+  useHashAnchor("#vk", root, !loading);
 
   const load = useCallback(async () => {
     setLoading(true);

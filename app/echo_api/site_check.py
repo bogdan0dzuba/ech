@@ -245,7 +245,7 @@ def refresh(db: Session, client_id, host: str, url: str, prober: Prober) -> str:
         return "busy"
     try:
         slot = claim(db, client_id, host, url)
-        if slot.kind != "run":
+        if slot.kind != "run" or slot.slot is None:
             return slot.kind
         try:
             view = view_of(prober(url), url)

@@ -40,7 +40,8 @@ NONE = {"code": "none", "who": "none"}
 def facts(**over):
     """Сайт, у которого все готово: каждый тест портит одно."""
     counts = {"articles": Counter(over.pop("articles", {"approved": 1})), "pubs": Counter(over.pop("pubs", {})),
-              "needs_human": over.pop("human", 0), "page_wait": over.pop("page", 0)}
+              "needs_human": over.pop("human", 0), "page_wait": over.pop("page", 0),
+              "index_wait": over.pop("index", 0)}
     return {"hold": None, "has_site": True, "counts": counts, "link": None, "analytics": NONE, "publish": "connected",
             "paused": None, "brief": None, "package": "ok", "merge": False, "access": "ok",
             "starts": "2026-12-28", **over}
@@ -57,6 +58,8 @@ AGAIN = {"code": "reconnect_metrika", "who": "client", "reason": "refresh_reject
     ({"has_site": False, "analytics": {"code": "add_site", "who": "client"}}, "act", "add_site", "me"),
     ({"pubs": {"failed": 1}, "analytics": YANDEX}, "act", "publish_problem", "team"),
     ({"pubs": {"unknown": 1}}, "act", "publish_problem", "team"),
+    ({"pubs": {"awaiting": 1}, "index": 1}, "run", "queue_stopped", "team"),
+    ({"pubs": {"awaiting": 2}, "index": 1, "merge": True}, "wait", "wait_merge", "client"),
     ({"pubs": {"pending": 1}, "human": 1}, "act", "publish_problem", "team"),
     ({"analytics": YANDEX}, "act", "ask_access", "me"),
     ({"analytics": YANDEX, "link": "pending"}, "wait", "wait_access", "client"),
@@ -423,6 +426,20 @@ def test_article_facts_come_from_database(web, db, monkeypatch):
     assert row()["services"]["vk"] == "act"
 
 
+def test_pr_under_index_hold_is_not_a_merge_for_the_client(web, db, monkeypatch):
+    """PR, который держит запрет новых статей (решение 1344), сольем сами: клиента о слиянии не просим."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    sent = make_published(db, db.get(Client, cid), "Ждет", now())
+    pub = db.scalar(select(Publication).where(Publication.article_id == sent.id))
+    pub.status, pub.target, pub.last_reason = "awaiting", "repo:github:o/r/blog", "awaiting_merge"
+    db.commit()
+    assert by_id(web)[str(cid)]["next"]["code"] == "wait_merge"
+    pub.last_reason = "index_share_hold"
+    db.commit()
+    assert by_id(web)[str(cid)]["next"]["code"] != "wait_merge"
+
+
 def test_approved_article_that_will_not_go_out_is_not_ok(web, db, monkeypatch):
     """1320-Д1: согласованная статья стоит, строка называет причину, как карточка клиента, а не «Все работает»."""
     user, _ = me(web, db)
@@ -470,7 +487,8 @@ def test_approved_article_that_will_not_go_out_is_not_ok(web, db, monkeypatch):
     publisher("on")
     assert row() == ("run", {"code": "starts", "who": "none", "date": sp.today().isoformat()})
     for state, want in (("go", ("run", "queued")), ("baseline_wait", ("run", "queued")),
-                        ("limit_zero", ("act", "queue_stopped")), ("restore_hold", ("run", "queue_stopped"))):
+                        ("limit_zero", ("act", "queue_stopped")), ("restore_hold", ("run", "queue_stopped")),
+                        ("index_share_hold", ("run", "queue_stopped"))):
         monkeypatch.setattr(so.client_progress, "queue_state", lambda *_, s=state: (s, None))
         group, step = row()
         assert (group, step["code"]) == want

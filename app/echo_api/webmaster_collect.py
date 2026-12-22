@@ -323,6 +323,9 @@ class ClientRun:
             prev_late = ((previous.data or {}).get("articles_not_in_search_14d")
                          if previous is not None and previous.status == "ok" and previous.subject == self.subject
                          else None)
+            from echo_api import page_watch  # здесь, а не наверху: page_watch берет отсюда url_key
+
+            pages_watched = page_watch.watched(db, self.client_id)  # проверка страниц (решение 1344): нужна вся выборка
             # прежняя дата реального наблюдения (тот же сайт): если истории сейчас не получены, она остается
             carry = previous.period_to if previous is not None and previous.subject == self.subject else None
         host = host_of(wm.origin_of(self.host_id) or "")
@@ -333,7 +336,7 @@ class ClientRun:
                 if key not in mine or (at is not None and (mine[key] is None or at < mine[key])):
                     mine[key] = at
         in_search = late = None
-        if mine:
+        if mine or pages_watched:
             try:
                 listing = self.api.webmaster_in_search_urls(token, self.host_id, check=self.budget.check)
             except ApiError as e:
@@ -344,6 +347,9 @@ class ClientRun:
                 listing = {"urls": [], "total": None, "complete": False}
             if listing["complete"]:  # неполная выборка отсутствие адреса не доказывает: «нет данных»
                 present = {url_key(u) for u in listing["urls"]}
+                if pages_watched:
+                    self._page_index(present, host, started)
+            if listing["complete"] and mine:
                 self._article_index(present, host, started)
                 in_search = sum(1 for k in mine if k in present)
                 limit = timedelta(days=sh.LATE_DAYS)
@@ -399,6 +405,17 @@ class ClientRun:
         except Exception as e:  # noqa: BLE001 - числа сайта важнее; значения в журнал не пишем
             log.error("Вебмастер, индексация статей: запись состояния упала (%s)", type(e).__name__)
             self.counts["indexing_articles_error"] += 1
+
+    def _page_index(self, present: set, host: str, started: datetime) -> None:
+        """Состояние страниц карты сайта в поиске Яндекса (решение 1344). Сбой записи не отнимает у источника числа."""
+        from echo_api import page_watch
+
+        try:
+            with self.factory() as db:
+                page_watch.record_yandex(db, self.client_id, present, host, started)
+        except Exception as e:  # noqa: BLE001 - числа сайта важнее; значения в журнал не пишем
+            log.error("Вебмастер, страницы в поиске: запись состояния упала (%s)", type(e).__name__)
+            self.counts["indexing_pages_error"] += 1
 
     def _journal(self, action: str, detail: dict, object_id: str = "") -> None:
         """Журнал клиента (роль system): без токенов, адресов и текстов."""

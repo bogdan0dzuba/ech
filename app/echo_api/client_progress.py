@@ -30,7 +30,15 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import client_stage as stage_mod
-from echo_api import publish_pace, service_activation, service_hold, site_baseline, strategy_steps, work_access
+from echo_api import (
+    page_watch_gate,
+    publish_pace,
+    service_activation,
+    service_hold,
+    site_baseline,
+    strategy_steps,
+    work_access,
+)
 from echo_api import service_package as sp
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
@@ -205,8 +213,12 @@ def article_counts(db: Session, client_ids) -> dict:
     два запроса на любое число клиентов и проверка режима у тех, у кого есть статьи на
     рассмотрении. Нет строк: пустые счетчики (у клиента статей нет, это не «нет данных»)."""
     ids = list(client_ids)
-    out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0} for cid in ids}
+    out = {cid: {"articles": Counter(), "pubs": Counter(), "needs_human": 0, "page_wait": 0, "index_wait": 0}
+           for cid in ids}
     page = and_(Publication.status == "awaiting", or_(*(Publication.target.startswith(p) for p in PAGE_WAIT_PREFIXES)))
+    # PR держим мы сами: запрет новых статей по доле страниц в индексе (решение 1344)
+    held = and_(Publication.status == "awaiting", func.coalesce(Publication.last_reason, "") == "index_share_hold")
+    held = held.label("held")
     page = func.coalesce(page, False).label("page")  # ждет страницу (Тильда, блог на поддомене), а не слияния у клиента
     if not ids:
         return out
@@ -221,14 +233,16 @@ def article_counts(db: Session, client_ids) -> dict:
         if auto:
             a["automatic"], a["in_review"] = auto, a["in_review"] - auto
             out[cid]["articles"] = +a  # без нулей: сводка печатает каждый статус
-    for cid, status, human, waits, n in db.execute(
-            select(Publication.client_id, Publication.status, Publication.needs_human, page, func.count())
+    for cid, status, human, waits, stands, n in db.execute(
+            select(Publication.client_id, Publication.status, Publication.needs_human, page, held, func.count())
             .join(Article, Article.id == Publication.article_id)
             .where(Publication.client_id.in_(ids), Publication.channel == "site", Article.withdrawn_at.is_(None))
-            .group_by(Publication.client_id, Publication.status, Publication.needs_human, page)):
+            .group_by(Publication.client_id, Publication.status, Publication.needs_human, page, held)):
         out[cid]["pubs"][status] += n
         if waits:
             out[cid]["page_wait"] += n
+        if stands:
+            out[cid]["index_wait"] += n
         if human:
             out[cid]["needs_human"] += n
     return out
@@ -241,8 +255,9 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     ("", None): брать нечего (нет согласованной или допустимой к автосогласованию статьи). ("go", None): возьмет.
     ("date", когда): дата по календарю впереди. ("starts", день): оплаченный пакет еще не начался. Остальное без
     человека не выйдет: "manual" (взята на ручную публикацию), "restore_hold", "work_access", "limit_zero",
-    "auto_blocked", "baseline_missing", "baseline_unsealed". "restore_check": все наступившие строки помечены после
-    восстановления базы, публикатор сначала сверяет, не вышли ли они, и до этого не отправляет (решение 86).
+    "auto_blocked", "index_share_hold" (решение 1344: снимется само по доле страниц), "baseline_missing",
+    "baseline_unsealed". "restore_check": все наступившие строки помечены после восстановления базы, публикатор сначала
+    сверяет, не вышли ли они, и до этого не отправляет (решение 86).
     ("baseline_wait", None): первая статья ждет чисел для среза (site_baseline.auto_plan). Паузу клиента и
     service_hold проверяют отдельные шаги.
     Паузы повтора (`not_before`) и суточный предел после вышедших статей не учитываются: они короче порога застоя."""
@@ -283,6 +298,8 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
         return "work_access", None
     if publish_pace.site_limit(db, client, now) <= 0:
         return "limit_zero", None
+    if page_watch_gate.blocked(db, client.id, now):
+        return "index_share_hold", None
     enabled = service_publication.enabled(db, client.id, now)
     if enabled and not service_publication.site_allowed(db, client.id, now):
         # при включенной автопубликации публикатор пропускает и статьи, согласованные клиентом
@@ -353,6 +370,9 @@ QUEUE_STOP = {
     "limit_zero": ("limit_zero", "Дневной предел публикаций на сайт равен нулю: статьи не выходят."),
     "auto_blocked": ("auto_publish_blocked", "Статью приняла система, но выпуск сейчас не разрешен: проверьте, "
                                              "включена ли автопубликация, пакет, допуск к работе и адрес сайта."),
+    "index_share_hold": ("index_share_hold", "Новые статьи стоят: доля страниц сайта в индексе Google ниже порога или "
+                                             "пока неизвестна. Запрет включил владелец проекта, причина в "
+                                             "«Аналитика», «Страницы и статьи»."),
     "baseline_missing": ("baseline_missing", "Исходный срез сайта система снять не смогла: снимите его кнопкой "
                                              "«Срез», без него первая статья не выйдет."),
     "baseline_unsealed": ("baseline_unsealed", "Исходный срез сайта не зафиксирован: без этого первая статья не "
@@ -410,6 +430,8 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
     if p["awaiting"] and p["awaiting"] == counts.get("page_wait", 0):
         return _step("published", False, "waiting_page", "system",
                      "Статья передана в блог, ждем, когда откроется ее страница: проверяем сами.")
+    if p["awaiting"] and p["awaiting"] == counts.get("index_wait", 0):
+        return _step("published", False, "index_share_hold", None, QUEUE_STOP["index_share_hold"][1])
     if p["awaiting"]:
         return _step("published", False, "waiting_site_merge", "client",
                      "Статья отправлена на сайт клиента и ждет слияния или сборки на его стороне.")
@@ -426,6 +448,8 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
         return _step("published", False, "restore_check", "system",
                      "После восстановления базы сервер сверяет, не вышла ли статья раньше: до этого он ее не "
                      "отправляет.")
+    if state == "index_share_hold":  # запрет поставил владелец проекта, снимется сам по доле: не застой
+        return _step("published", False, state, None, QUEUE_STOP[state][1])
     if state:
         code, text = QUEUE_STOP[state]
         return _step("published", False, code, "team", text)

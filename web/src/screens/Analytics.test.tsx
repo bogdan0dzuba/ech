@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { demoContribution, demoFresh, demoInsights, demoMarkers, demoPeriods, demoSeries, demoSitePages, demoTrafficSources, type MockAnalyticsState } from "../api/mockAnalytics";
+import { demoPageWatch } from "../api/mockPageWatch";
 import { ApiRequestError, type AnalyticsPeriod, type Api, type Connection, type DateRange, type MetricPeriod, type MetricPeriods, type Site } from "../api/types";
 import Analytics from "./Analytics";
 import { homeRangeError as rangeError, weekEnd } from "./home/V10Period";
@@ -22,6 +23,7 @@ function show(opts: { state?: MockAnalyticsState; path?: string; api?: Partial<R
     getChartMarkers: vi.fn(async (p, r) => demoMarkers(state, p, r)),
     getArticlesContribution: vi.fn(async (p, r) => demoContribution(state, p, r)),
     getSitePages: vi.fn(async (p) => demoSitePages(state, p)),
+    getPageWatch: vi.fn(async () => demoPageWatch(true, undefined)),
     getSiteHealth: vi.fn(async () => ({ generated_at: "2026-12-16T10:00:00Z", site: "https://example.ru", sources: [] })),
     listPublished: vi.fn(async () => ({ items: [] })),
     listPublishedResults: vi.fn(async () => ({ google: "not_connected", min_age_days: 7, items: [] })),

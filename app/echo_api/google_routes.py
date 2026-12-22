@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import connections, crypto, first_collect, resource_match
+from echo_api import connections, crypto, first_collect, page_watch_gate, resource_match
 from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
@@ -412,6 +412,8 @@ def put_site_google(
     fresh = (("gsc_site_url" in fields and gsc_value is not None and gsc_value != site.gsc_site_url)
              or ("ga4_property_id" in fields and ga4_value is not None and ga4_value != site.ga4_property_id))
     if "gsc_site_url" in fields:
+        if gsc_value != site.gsc_site_url:
+            page_watch_gate.forget(db, cur.client.id)  # состояния страниц относились к прежнему сайту Search Console
         site.gsc_site_url = gsc_value
     if "ga4_property_id" in fields:
         site.ga4_property_id = ga4_value

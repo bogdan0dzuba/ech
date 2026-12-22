@@ -154,6 +154,13 @@ class BootstrapGateTests(unittest.TestCase):
     def test_gate_covers_every_part(self):
         gate, parts = self.jobs["bootstrap"], sorted(set(self.jobs) - {"changes", "bootstrap"})
         self.assertEqual(sorted(gate["needs"]), sorted(["changes"] + parts))
+        self.assertNotIn("name", gate)
+        # условие у шага молча убрало бы проверку: разрешено одно, у подписи обновлений
+        ifs = [(st["if"], "ops/test-sysupdate-oidc.sh" in st["run"]) for job in self.jobs if job != "changes"
+               for st in self.jobs[job]["steps"] if "if" in st]
+        self.assertEqual(ifs, [("${{ matrix.part == 1 }}", True)])
+        # без этого права test-sysupdate-oidc.sh выходит с кодом 0 и только предупреждением
+        self.assertEqual(self.jobs["ops-sysupdate"]["permissions"]["id-token"], "write")
         for job in parts + ["bootstrap"]:
             # пропуск засчитывается обязательной проверкой: условие у частей и у итога одно и то же
             self.assertEqual(self.jobs[job]["if"].replace(" ", ""),
@@ -174,15 +181,20 @@ class BootstrapGateTests(unittest.TestCase):
         """Каждый ops/test-* назван в проверке, песочница обновлений идет всеми своими частями."""
         runs = "\n".join(s.get("run", "") for j in self.jobs.values() for s in j["steps"])
         for f in sorted((ROOT / "ops").glob("test[-_]*")):
-            self.assertRegex(runs, r"(?m)^ *(sudo |[A-Z]+=\S+ |/usr/bin/python3 )*ops/%s( |$)" % re.escape(f.name))
+            tail = r" \$\{\{ matrix\.part \}\}" if f.name == "test-echo-sysupdate.sh" else ""
+            self.assertRegex(runs, r"(?m)^ *(sudo |[A-Z]+=\S+ |/usr/bin/python3 )*ops/%s%s$" % (re.escape(f.name), tail))
+        for line in ("caddy validate --config /etc/caddy/Caddyfile", 'docker run -d --name "$name" --privileged',
+                     "bash /work/ops/bootstrap.sh", "shellcheck -S warning ops/echo-sysupdate ", "shellcheck -S warning ops/echo-backup "):
+            self.assertIn(line, runs)
         job = self.jobs["ops-sysupdate"]
         self.assertFalse(job["strategy"]["fail-fast"])
         self.assertEqual(job["strategy"]["matrix"], {"part": [1, 2]})
-        self.assertIn("sudo ops/test-echo-sysupdate.sh ${{ matrix.part }}", runs)
 
     def test_sandbox_parts_split_every_scenario(self):
         """Сценарии песочницы: 1 и 2 в обеих частях, остальные ровно в одной."""
         text = (ROOT / "ops" / "test-echo-sysupdate.sh").read_text(encoding="utf-8")
+        for line in ("part=${1:-all}\n", 'unshare -m "$0" inner "$part"\n', 'echo "echo-sysupdate: ПРОВАЛОВ: $fails"; exit 1; }\n'):
+            self.assertEqual(text.count(line), 1, line)
         a, b = "\nif [[ $part != 2 ]]; then\n", "\nif [[ $part != 1 ]]; then\n"
         self.assertEqual((text.count(a), text.count(b)), (1, 1))
         common, rest = text.split(a)

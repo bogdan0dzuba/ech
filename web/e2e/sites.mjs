@@ -8,11 +8,11 @@ const heading = (page, name) => page.getByRole("heading", { name, exact: true })
 async function teamJourney(h, account) {
   const { page, start, check, go, noOverflow, noYo, shot } = h;
   await start(account + "&mock_team=1", "/sites");
-  const team = card(page, "Общий проект");
+  const team = card(page, "team.example");
   await team.waitFor();
   await sites(page).getByRole("heading", { name: "Общий сайт команды" }).waitFor();
   check(await team.getByText(/team\.example/).isVisible(), "домен общего сайта виден");
-  check(await sites(page).getByText(/Сайтов в собственности:/).isVisible(), "предел собственных сайтов виден");
+  check(await sites(page).getByText(/Своих сайтов:/).isVisible(), "предел собственных сайтов виден");
   await noOverflow("список сайтов команды");
   await noYo("список сайтов команды");
   await shot("01-team-sites");
@@ -115,17 +115,17 @@ export const siteScenarios = {
     await page.getByRole("button", { name: "Дальше" }).click();
     await heading(page, "Яндекс Метрика").waitFor();
     await page.goto(new URL("/sites", page.url()).href);
-    await card(page, "ВентПром").getByText(/ventprom\.example/).waitFor();
+    await card(page, "ventprom.example").waitFor();
     check(await sites(page).getByRole("article").count() === 1, "первый адрес сохранен без второго проекта");
     await shot("03-connected");
   },
   async clientOneSite({ page, start, check, noOverflow, shot }) {
     await start("connected", "/sites");
     const list = sites(page);
-    await card(page, "ВентПром").waitFor();
+    await card(page, "ventprom.example").waitFor();
     check(await list.getByRole("article").count() === 1, "один сайт");
     await list.getByRole("button", { name: "Добавить сайт" }).waitFor();
-    await card(page, "ВентПром").getByRole("link", { name: "Подключения" }).waitFor();
+    await card(page, "ventprom.example").getByRole("link", { name: "Подключения" }).waitFor();
     await noOverflow("один сайт");
     await shot("01-one");
     await list.getByRole("button", { name: "Добавить сайт" }).click();
@@ -137,8 +137,8 @@ export const siteScenarios = {
   },
   async clientManySites({ page, start, check, noOverflow, shot }) {
     await start("connected&mock_many=1", "/sites");
-    await card(page, "ВентПром").waitFor();
-    const second = card(page, "Второй сайт");
+    await card(page, "ventprom.example").waitFor();
+    const second = card(page, "second.example");
     await second.waitFor();
     check(await sites(page).getByRole("article").count() === 2, "два сайта");
     await sites(page).getByRole("button", { name: "Добавить сайт" }).waitFor();

@@ -205,7 +205,7 @@ def failed(reason):
 def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, goo, db):
     token = issue(web, staff)
     assert phone.get("/access-link").status_code == 200
-    assert seen(phone, token) == {"domain": HOST, "google_available": True,
+    assert seen(phone, token) == {"domain": HOST, "google_available": True, "counter_offered": False,
                                   "yandex": {"status": "pending", "reason": None},
                                   "google": {"status": "pending", "reason": None}}
     assert give(phone, token) == OK and give(phone, token, "google") == OK
@@ -232,6 +232,55 @@ def test_asked_rights_are_the_usual_ones(web, staff, phone, ya, goo):
     asked = begin(phone, token, "google")
     assert asked["scope"][0].split() == [g.GSC_SCOPE, g.GA4_SCOPE]  # ни почты, ни личности
     assert asked["access_type"] == ["offline"] and asked["include_granted_scopes"] == ["false"]
+
+
+def allow_counter(phone, token, **over):
+    """Нажатие «Подключить и добавить недостающее»: адрес Яндекса."""
+    resp = phone.post("/access-link/start", headers=H, json={
+        "token": token, "provider": "yandex", "create": True, "counter": True, **over})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["url"]
+
+
+@pytest.mark.parametrize("switch, create, counter, asked", [
+    ("on", True, True, True),
+    ("on", True, False, False),   # страница открыта до включения: слов про счетчик человек не видел
+    ("on", False, True, False),   # «Только чтение»
+    ("off", True, True, False),   # права в приложении Яндекса нет: иначе invalid_scope у всех
+])
+def test_counter_right_is_asked_and_recorded_only_with_its_words(web, staff, phone, ya, gw, db, monkeypatch, switch,
+                                                                  create, counter, asked):
+    """Полная выдача: Яндекс scope не присылает, и право записано, только если его просили."""
+    monkeypatch.setenv("ECHO_METRIKA_WRITE", switch)
+    token = issue(web, staff)
+    assert seen(phone, token)["counter_offered"] is (switch == "on")
+    url = allow_counter(phone, token, create=create, counter=counter)
+    query = parse_qs(urlsplit(url).query)
+    assert query["scope"] == [" ".join(y.SCOPES)]  # обязательный набор прежний
+    assert ("optional_scope" in url) is asked and query.get("optional_scope", [y.WRITE_SCOPE]) == [y.WRITE_SCOPE]
+    gw.scope = None
+    back(phone, query["state"][0])
+    got = conn(db, staff)
+    assert got.status == "active" and (y.WRITE_SCOPE in got.scopes.split()) is asked
+    assert (got.write_consent_at is not None) is create
+    detail = db.scalar(select(AuditLog.detail).where(AuditLog.action == "access.callback"))
+    assert (detail["create_allowed"], detail["counter"]) == (create, asked)
+
+
+def test_unticked_counter_right_does_not_break_the_connection(web, staff, phone, ya, gw, db, monkeypatch):
+    monkeypatch.setenv("ECHO_METRIKA_WRITE", "on")
+    gw.scope = " ".join(y.SCOPES)  # выдано меньше, чем просили: Яндекс перечисляет выданное
+    token = issue(web, staff)
+    back(phone, parse_qs(urlsplit(allow_counter(phone, token)).query)["state"][0])
+    assert seen(phone, token)["yandex"] == OK and y.WRITE_SCOPE not in conn(db, staff).scopes.split()
+
+
+def test_counter_mark_of_the_state_cannot_be_added(web, staff, phone, ya, db, monkeypatch):
+    monkeypatch.setenv("ECHO_METRIKA_WRITE", "on")
+    token = issue(web, staff)
+    state = begin(phone, token, create=True)["state"][0]
+    back(phone, state + invites.COUNTER_MARK)
+    assert conn(db, staff) is None and seen(phone, token)["yandex"]["status"] == "waiting"
 
 
 def test_database_and_journal_keep_no_secret(web, staff, phone, ya, db):

@@ -8,7 +8,7 @@ export const FREQUENCY_LABEL: Record<NotifyFrequency, string> = {
   daily3: "Три раза в день, в 9:00, 14:00 и 19:00",
   weekly: "Раз в неделю, в понедельник в 10:00",
 };
-export const FREQUENCY_NOTE = "Время московское.";
+export const FREQUENCY_NOTE = "время московское";
 
 export const KIND_LABEL: Record<NotifyKind, string> = {
   published: "Опубликованные статьи",
@@ -17,24 +17,20 @@ export const KIND_LABEL: Record<NotifyKind, string> = {
   weekly_report: "Недельный отчет по сайту",
   positions: "Позиции в поиске",
 };
-export const KIND_HINT: Record<NotifyKind, string> = {
-  published: "Название и адрес статьи, когда она вышла.",
-  awaiting: "Названия статей, пока вы их не согласовали, и план на месяц, если вы согласуете планы сами.",
-  connections: "Если Яндекс просит войти заново.",
+/** Пояснение только там, где из названия не видно, что придет. */
+export const KIND_HINT: Partial<Record<NotifyKind, string>> = {
+  awaiting: "План на месяц приходит, если вы согласуете планы сами.",
   weekly_report:
-    "Раз в неделю, со среды по пятницу, с 10:00 до 20:00 по Москве. Числа всего сайта: показы и клики Яндекса, визиты, заявки, сколько наших статей вышло. Не зависит от выбора «Как часто». Числа видят все участники чата.",
-  positions: "Пока не присылаем: этой сводки еще нет, выбрать ее нельзя.",
+    "Со среды по пятницу, независимо от выбора «Как часто». Показы и клики Яндекса, визиты, заявки, вышедшие статьи. Числа видят все участники чата.",
 };
 
 export const PURPOSE_LABEL: Record<NotifyPurpose, string> = { private: "Личный чат", group: "Группа", channel: "Канал" };
-export const PURPOSE_HINT: Record<NotifyPurpose, string> = {
-  private: "Бот напишет вам в личные сообщения.",
-  group: "Бот будет писать в группу, где вы с командой.",
-  channel: "Бот должен быть администратором канала с правом публикации.",
+export const PURPOSE_HINT: Partial<Record<NotifyPurpose, string>> = {
+  channel: "Сначала добавьте бота администратором канала с правом публикации.",
 };
 
 export const CONSENT_TEXT =
-  "Сохранив выбор, вы разрешаете Echo AI присылать выбранные сводки в этот чат. В сводке названия статей, адреса страниц и статусы, без имен и логинов. Сводку и отчет увидят все, кто есть в этом чате. В недельном отчете числа вашего сайта: показы, клики, визиты и заявки. Остановить можно в любой момент: кнопка «Пауза» здесь или команда /stop в чате.";
+  "Сохранив выбор, вы разрешаете Echo AI присылать выбранные сводки в этот чат: названия и адреса статей, статусы, а в недельном отчете показы, клики, визиты и заявки сайта. Имен и логинов в них нет. Сводки увидят все участники чата. Остановить: «Пауза» здесь или /stop в чате.";
 
 export function chatTitle(c: NotifyChat): string {
   if (c.chat_type === "private") return "Личный чат с ботом";
@@ -49,8 +45,8 @@ export function chatState(c: NotifyChat): ChatState {
   if (c.status === "blocked")
     return { tone: "crit", label: "Бот не может писать", hint: "Бота удалили из чата или заблокировали. Привяжите чат заново новым кодом." };
   if (c.status === "stopped") return { tone: "warn", label: "Остановлен в Telegram", hint: "В чате отправили /stop. Вернуть можно только новым кодом." };
-  if (c.paused) return { tone: "warn", label: "На паузе", hint: "Сводки не отправляются, пока вы не включите их." };
-  if (!c.consent_at || c.kinds.length === 0) return { tone: undefined, label: "Ждет вашего выбора", hint: "Выберите, что присылать, и сохраните: без этого бот в чат ничего не шлет." };
+  if (c.paused) return { tone: "warn", label: "На паузе", hint: "" };
+  if (!c.consent_at || c.kinds.length === 0) return { tone: undefined, label: "Ждет вашего выбора", hint: "Выберите, что присылать, и сохраните." };
   return { tone: "ok", label: "Работает", hint: "" };
 }
 

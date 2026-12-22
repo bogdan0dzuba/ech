@@ -35,7 +35,7 @@ describe("пределы длины полей брифа", () => {
     const area = (await screen.findByLabelText(/Чем занимается компания/)) as HTMLTextAreaElement;
     fireEvent.change(area, { target: { value: text } });
     const section = screen.getByRole("region", { name: "О компании" });
-    fireEvent.click(within(section).getByRole("button", { name: "Сохранить раздел" }));
+    fireEvent.click(within(section).getByRole("button", { name: "Сохранить" }));
     await waitFor(() => expect(save).toHaveBeenCalled());
     expect(save.mock.calls[0][0].company).toBe(text.trim());
     expect(area.maxLength).toBe(-1); // вставленный текст не обрезается молча
@@ -48,7 +48,7 @@ describe("пределы длины полей брифа", () => {
     fireEvent.change(area, { target: { value: "я".repeat(5005) } });
     expect(await screen.findByText(/5005 знаков, можно не больше 5000\. Сократите на 5/)).toBeTruthy();
     const section = screen.getByRole("region", { name: "О компании" });
-    expect((within(section).getByRole("button", { name: "Сохранить раздел" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((within(section).getByRole("button", { name: "Сохранить" }) as HTMLButtonElement).disabled).toBe(true);
     expect(save).not.toHaveBeenCalled();
   });
 
@@ -57,7 +57,7 @@ describe("пределы длины полей брифа", () => {
     open(save);
     fireEvent.change(await screen.findByLabelText(/Цены и как о них говорить/), { target: { value: "ок" } });
     const section = screen.getByRole("region", { name: "О компании" });
-    fireEvent.click(within(section).getByRole("button", { name: "Сохранить раздел" }));
+    fireEvent.click(within(section).getByRole("button", { name: "Сохранить" }));
     const msg = await screen.findByText(/Поле «Цены и как о них говорить»: слишком длинный текст, можно не больше 2000 знаков/);
     expect(msg.textContent).not.toMatch(/Проверьте введенные данные/);
   });

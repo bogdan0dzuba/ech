@@ -12,7 +12,7 @@
 .set-row + .set-row { border-top: 1px solid var(--line); }
 .set .set-row > .set-head {
   display: grid;
-  grid-template-columns: minmax(0, auto) minmax(0, 1fr) 16px;
+  grid-template-columns: minmax(0, auto) minmax(min-content, 1fr) 16px;
   align-items: center;
   gap: 16px;
   min-height: 52px;
@@ -39,8 +39,10 @@ details.set-row[open] > .set-head::after { transform: rotate(45deg); }
 .set-row:last-child:not([open]) > .set-head { border-radius: 0 0 15px 15px; }
 .set-row:only-child:not([open]) > .set-head { border-radius: 15px; }
 .set-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.set-name { font-size: 15px; font-weight: 500; }
+.set-name { min-width: 0; font-size: 15px; font-weight: 500; overflow-wrap: anywhere; }
 .set-value { min-width: 0; justify-self: end; text-align: right; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+.set .set-plain > .set-head { grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
+.set-clip { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .set-body { padding: 4px 18px 20px; }
 /* три класса: сильнее, чем `.v10-shell .card` из v10.css */
 .set .set-body > .card { border: 0; padding: 0; box-shadow: none; background: none; }
@@ -70,4 +72,7 @@ details.set-row[open] > .set-head::after { transform: rotate(45deg); }
   .settings-kinds, .settings-dl > div { grid-template-columns: 1fr; }
   .set .set-row > .set-head { padding: 12px 14px; gap: 12px; }
   .set-body { padding: 4px 14px 18px; }
+  /* сводка сведений: длинное значение под названием */
+  .set-long .set-row > .set-head { grid-template-columns: 1fr; gap: 2px; }
+  .set-long .set-value { justify-self: start; text-align: left; }
 }

@@ -59,10 +59,19 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     assert.equal(first.elements.domain.textContent, 'example.org');
     assert.equal(first.elements.done.hidden, true);
     await first.press(0, label);
-    assert.deepEqual(first.calls[1], ['/access-link/start', {token:'secret', provider:'yandex', create}]);
+    assert.deepEqual(first.calls[1], ['/access-link/start', {token:'secret', provider:'yandex', create, counter:false}]);
+    assert.doesNotMatch(first.text(0), /счетчик/);
     assert.equal(first.storage.echo_access_token, 'secret');
     assert.deepEqual(first.replaced, ['/access-link']);
     assert.deepEqual(first.visits, ['https://oauth.yandex.ru/authorize']);
+  }
+  // счетчик Метрики: право просим только с кнопки, рядом с которой о нем сказано
+  for (const [label, create] of [['Подключить и добавить недостающее', true], [READ, false]]) {
+    const offered = setup('#secret', {replies: [{...status, counter_offered:true}, {url:'https://oauth.yandex.ru/authorize'}]});
+    await settle();
+    assert.match(offered.text(0), /разрешить нам создать счетчик и добавить сайт/);
+    await offered.press(0, label);
+    assert.deepEqual(offered.calls[1], ['/access-link/start', {token:'secret', provider:'yandex', create, counter:create}]);
   }
   // возврат из Яндекса: ссылка берется из памяти вкладки, Google можно пропустить, затем «Готово»
   const half = {...status, yandex:step('connected')};

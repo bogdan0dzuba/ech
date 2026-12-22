@@ -71,7 +71,7 @@ describe("заявки на сайте: выбор целей Метрики", (
     const api = show(base);
     await screen.findByRole("heading", { name: "Заявки на сайте" });
     expect(screen.getByText("Цели не выбраны")).toBeTruthy();
-    expect(screen.getByText(/число заявок в кабинете не показывается/)).toBeTruthy();
+    expect(screen.getByText(/Пока цели не выбраны, число заявок не показываем/)).toBeTruthy();
     expect(api.listLeadGoals).not.toHaveBeenCalled();
   });
 

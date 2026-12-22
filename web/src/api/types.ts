@@ -2007,6 +2007,12 @@ export interface FinTx {
   currency: string;
   deleted: boolean;
 }
+/** Что оплата сделала с тарифом: assigned (назначен сам) или код причины, почему его назначает человек. После
+ * аннулирования только check_package: платный тариф остался без оплаты. */
+export interface PaymentTariff {
+  code: string;
+  title: string | null;
+}
 export interface ClientPayment {
   id: string;
   client_id: string;
@@ -2032,6 +2038,8 @@ export interface FinClientCard extends Omit<FinClient, "payment"> {
   payments: ClientPayment[];
   /** Приходы с меткой этого клиента без записи оплаты: их можно привязать. */
   candidates: FinTx[];
+  /** Тариф, который полная первая оплата назначит сама; null: не назначит, форма ничего не обещает. */
+  only_plan?: { title: string; term_months: number; price_minor: number | null } | null;
   today: string;
 }
 export interface PaymentInput {
@@ -4444,9 +4452,9 @@ export interface Api {
   /** POST /api/admin/finance/clients/{id}/status. */
   setClientStatus(clientId: string, status: ClientStatus): Promise<void>;
   /** POST /api/admin/finance/clients/{id}/payments. Пересечение без подтверждения: 409 period_overlap. */
-  addClientPayment(clientId: string, input: PaymentInput): Promise<ClientPayment>;
+  addClientPayment(clientId: string, input: PaymentInput): Promise<ClientPayment & { tariff?: PaymentTariff }>;
   /** POST /api/admin/finance/payments/{id}/void: аннулировать с причиной (удаления нет). */
-  voidClientPayment(paymentId: string, reason: string): Promise<ClientPayment>;
+  voidClientPayment(paymentId: string, reason: string): Promise<ClientPayment & { tariff?: PaymentTariff }>;
   /** POST /api/admin/finance/payments/{id}/link: связать с операцией выписки. */
   linkClientPayment(paymentId: string, transactionId: string): Promise<ClientPayment>;
   /** GET /api/admin/finance/reconciliation: очереди сверки. */

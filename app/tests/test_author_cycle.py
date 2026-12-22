@@ -55,7 +55,8 @@ def test_approved_plan_to_fake_publication(web, db, gw, monkeypatch, tmp_path):
     brief_sha = hashlib.sha256(item["files"]["brief-public.md"].encode()).hexdigest()
     topics = directory / "topics"
     topics.mkdir()
-    (topics / "2026-12-17.json").write_text(json.dumps({"brief_sha": brief_sha, "topics": [{"query": q} for q in QUERIES]}), encoding="utf-8")
+    topic_set = {"brief_sha": brief_sha, "topics": [{"query": q} for q in QUERIES]}
+    (topics / "2026-12-17.json").write_text(json.dumps(topic_set), encoding="utf-8")
     commit()
     assert queue.build(repo, [])["clients"][0]["reason"] == "waiting_plan"
     (directory / "plan.tsv").write_text(item["files"]["plan.tsv"], encoding="utf-8")

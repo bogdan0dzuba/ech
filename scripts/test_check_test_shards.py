@@ -93,6 +93,8 @@ class CheckTests(unittest.TestCase):
             cmd = [sys.executable, "-I", str(HERE / "check_test_shards.py"), d]
             self.assertEqual(subprocess.run(cmd + ["4"], capture_output=True).returncode, 0)
             self.assertEqual(subprocess.run(cmd + ["bad"], capture_output=True).returncode, 2)
+            (root / "full.json-artifact" / "shard.json").write_text('{"full": ["tests/test_new.py::test_a"]}', encoding="utf-8")
+            self.assertEqual(subprocess.run(cmd + ["4"], capture_output=True).returncode, 1)
             (root / "bad.json").write_text("{", encoding="utf-8")
             self.assertEqual(subprocess.run(cmd + ["4"], capture_output=True).returncode, 1)
 

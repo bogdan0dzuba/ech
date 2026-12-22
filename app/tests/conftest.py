@@ -89,7 +89,10 @@ def pytest_ignore_collect(collection_path, config):
     return None
 
 
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
+    # до отбора -k, -m, --deselect: полный список обязан помнить и отобранное, иначе сверка его не заметит
+    config._echo_collected = sorted(it.nodeid for it in items)
     shard = _my_shard(config)
     if not shard:
         return
@@ -102,7 +105,8 @@ def pytest_collection_modifyitems(config, items):
 
 
 def pytest_collection_finish(session):
-    """Отчет части пишется по окончательному списку тестов (после всех хуков отбора), а не по раскладке. Полный список
+    """Отчет части пишется по окончательному списку тестов (после всех хуков отбора), а полный список по собранному до
+    отбора: если что-то отберет тесты и там, и там, итог backend будет красным. Полный список
     пишет отдельный запуск с --collect-only без ECHO_TEST_SHARD (ECHO_TEST_FULL_REPORT, задание backend-check).
     Итоговое задание backend сверяет, что части вместе дали ровно полный список (scripts/check_test_shards.py)."""
     if getattr(session.config, "workerinput", {}).get("workerid", "gw0") != "gw0":
@@ -114,7 +118,7 @@ def pytest_collection_finish(session):
     full = os.getenv("ECHO_TEST_FULL_REPORT")
     if full and not shard:
         with open(full, "w", encoding="utf-8") as fh:
-            json.dump({"full": ids}, fh, ensure_ascii=False)
+            json.dump({"full": session.config._echo_collected}, fh, ensure_ascii=False)
     report = os.getenv("ECHO_TEST_SHARD_REPORT")
     if not shard or not report:
         return

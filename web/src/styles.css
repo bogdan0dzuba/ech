@@ -660,6 +660,9 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .sec-aside { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* Подсказка «?» */
+/* заголовок с подсказкой: кнопка рядом с h2, а не внутри, чтобы не попасть в имя заголовка */
+.hint-h { display: flex; align-items: center; gap: 8px; }
+.hint-h h2 { margin: 0; }
 .hint { position: relative; display: inline-flex; vertical-align: middle; }
 .hint-btn { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
 .hint-btn:hover, .hint-btn[aria-expanded="true"] { color: var(--fg); border-color: var(--muted); }

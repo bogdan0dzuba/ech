@@ -135,7 +135,8 @@ async function journey(width, height, scenario) {
       await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
       await siteAccess("third.example");
       await snap("switcher-create");
-      await header.getByRole("link", { name: "В управление" }).click();
+      // на широком экране разделы управления в боковой панели, кнопка в шапке только на узком
+      await page.getByRole("link", { name: width > 1050 ? "Обзор бизнеса" : "В управление" }).first().click();
       await heading("Обзор бизнеса");
     } else {
       await heading("ventprom.example");

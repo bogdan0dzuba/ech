@@ -483,7 +483,8 @@ export default function Layout() {
           {!inAdmin && hasProject && !selected.team && <ClientNav />}
           {inAdmin && <div className="v10-crumb"><span>Управление</span> / <b>{visibleAdminItems(me).find((item) => loc.pathname === item.to || item.also?.includes(loc.pathname))?.label ?? "Обзор бизнеса"}</b></div>}
           <div className="v10-header-actions">
-            {admin && !inAdmin && <Link className="btn sm" to={adminHome}>В управление</Link>}
+            {/* на широком экране разделы управления уже в боковой панели */}
+            {admin && !inAdmin && !wide && <Link className="btn sm" to={adminHome}>В управление</Link>}
             {/* На широком экране «Мои сайты» уже в боковой панели. Вторая кнопка вытесняла «Настройки» из меню. */}
             {admin && hasProject && !sideSwitcher && <Link className="btn sm v10-sites-button" to="/sites">
               <span>Мои сайты<small>{selected.url ? siteUrl : selected.name}</small></span>

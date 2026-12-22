@@ -23,7 +23,7 @@ function Ready({ children }: { children: React.ReactNode }) {
 function setup(scenario = "connected", wrap?: (api: Api) => Api) {
   const base = createMockApi(memoryStorage(), `?mock=${scenario}&mock_login=1`);
   const api = wrap ? wrap(base) : base;
-  render(
+  const { unmount } = render(
     <ApiProvider api={api}>
       <SessionProvider>
         <Ready>
@@ -34,20 +34,23 @@ function setup(scenario = "connected", wrap?: (api: Api) => Api) {
       </SessionProvider>
     </ApiProvider>,
   );
-  return api;
+  return { ...api, unmount };
 }
 
+/** Строка таблицы замеров по названию системы. */
+const probe = async (name: string) => (await screen.findByText(name, { selector: "td b" })).closest("tr") as HTMLElement;
 const withResults = (data: AiResults) => (api: Api): Api => ({ ...api, getAiResults: () => Promise.resolve(data) });
 
 describe("Нейросети: экран", () => {
   it("замеры по системам: доля, ссылка, дата и модель; малая выборка без доли", async () => {
     setup();
-    const alice = await screen.findByRole("article", { name: "Алиса AI" });
+    const alice = await probe("Алиса AI");
     expect(within(alice).getByText("43%")).toBeTruthy();
     expect(within(alice).getByText("14%")).toBeTruthy();
     expect(within(alice).getByText(/Замер 16\.12\.2026, модель demo-model, регион Москва/)).toBeTruthy();
-    expect(within(alice).getByText("Прошлые замеры")).toBeTruthy();
-    const pp = screen.getByRole("article", { name: "Perplexity" });
+    expect(screen.getByText("Прошлые замеры: Алиса AI")).toBeTruthy();
+    expect(screen.queryByText("Прошлые замеры: Perplexity")).toBeNull();
+    const pp = await probe("Perplexity");
     expect(within(pp).getAllByText("вывода нет")).toHaveLength(2);
     expect(within(pp).getByText(/Ответов 9 из 15/)).toBeTruthy();
     expect(screen.getByText(/Следующий замер: около 01\.01\.2027/)).toBeTruthy();
@@ -65,16 +68,35 @@ describe("Нейросети: экран", () => {
     expect(link.getAttribute("target")).toBe("_blank");
   });
 
-  it("генеративный поиск Google своей карточкой, Алиса в поиске Яндекса: нет данных", async () => {
+  it("генеративный поиск: Google без подключения и Алиса строками без чисел", async () => {
     setup();
     await screen.findByRole("heading", { name: "Ответы ИИ в поиске" });
-    expect(await screen.findByRole("article", { name: "Показы и клики в генеративном поиске Google" })).toBeTruthy();
+    await screen.findByText("Алиса AI в поиске Яндекса");
+    const google = document.querySelector('[data-source="google_genai"]') as HTMLElement;
+    expect(google.textContent).toContain("Google не подключен, это по желанию");
+    expect(within(google).getByRole("link", { name: "Подключить" }).getAttribute("href")).toBe("/connect?step=google");
+    expect(within(google).queryByText(/\d/)).toBeNull();
     expect(screen.getByText("Алиса AI в поиске Яндекса")).toBeTruthy();
     // источника нет: подписано «Готовим», с причиной и следующим шагом, не как работающее
     const alice = document.querySelector('[data-source="yandex_alice"]') as HTMLElement;
     expect(alice.textContent).toContain("Готовим");
-    expect(alice.textContent).toContain("Нет данных");
+    expect(alice.textContent).not.toMatch(/\d/);
     expect(alice.textContent).toContain("когда появится доступ");
+  });
+
+  it("Google подключен: карточка с числами; скрыт в поддержке или ресурс не выбран: карточка с причиной, а не «подключить»", async () => {
+    const health = (over: object) => (api: Api): Api => ({ ...api, getSiteHealth: async () => {
+      const h = await api.getSiteHealth();
+      return { ...h, sources: h.sources.map((s) => (s.key === "google_genai" ? { ...s, ...over } : s)) };
+    } });
+    const item = { key: "impressions", label: "Показы в генеративном поиске", value: 180, unit: "шт." };
+    for (const [over, text] of [[{ status: "ok", reason: null, items: [item] }, /180/], [{ status: "no_data", reason: "support_hidden", items: [] }, /поддержки/], [{ status: "no_data", reason: "gsc_not_selected", items: [] }, /Search Console/]] as const) {
+      const { unmount } = setup("connected", health(over));
+      const card = await screen.findByRole("article", { name: "Показы и клики в генеративном поиске Google" });
+      expect(card.textContent).toMatch(text);
+      expect(document.querySelector('.ai-lines [data-source="google_genai"]')).toBeNull();
+      unmount();
+    }
   });
 
   it("вопросы не составлены: одна фраза, без нулей", async () => {
@@ -101,10 +123,10 @@ describe("Нейросети: экран", () => {
         { ...row, planned_for: "2026-12-01", measured_on: "2026-12-01", panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
       ] }],
     }));
-    const card = await screen.findByRole("article", { name: "neuro_x без поиска" });
-    expect(within(card).getByText("(другие вопросы)")).toBeTruthy();
+    const card = await probe("neuro_x без поиска");
+    expect(within(screen.getByText("Прошлые замеры: neuro_x без поиска").closest("details") as HTMLElement).getByText("(другие вопросы)")).toBeTruthy();
     expect(within(card).queryByText(/модель/)).toBeNull();
-    expect(within(card).queryByText("Замер по прежнему списку вопросов.")).toBeNull();
+    expect(within(card).queryByText(/Замер по прежнему списку вопросов\./)).toBeNull();
     expect(screen.queryByText(/Следующий замер/)).toBeNull();
   });
 
@@ -117,8 +139,8 @@ describe("Нейросети: экран", () => {
         { planned_for: "2026-12-01", measured_on: "2026-12-01", status: "done", conclusion: true, note: null, general_total: 15, general_answered: 15, branded: { total: 0, answered: 0, linked: 0 }, panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
       ] }],
     }));
-    const card = await screen.findByRole("article", { name: "Алиса AI" });
-    expect(within(card).getByText("Замер по прежнему списку вопросов.")).toBeTruthy();
+    const card = await probe("Алиса AI");
+    expect(within(card).getByText(/Замер по прежнему списку вопросов\./)).toBeTruthy();
     expect(within(card).queryByText(/ru-RU/)).toBeNull();
   });
 
@@ -131,7 +153,7 @@ describe("Нейросети: экран", () => {
         { planned_for: "2026-12-07", measured_on: "2026-12-28", status: "done", conclusion: true, note: null, general_total: 15, general_answered: 15, branded: { total: 0, answered: 0, linked: 0 }, panel_version: 1, mention_share: 0.2, link_share: 0, series_break: false },
       ] }],
     }));
-    const card = await screen.findByRole("article", { name: "Алиса AI" });
+    const card = await probe("Алиса AI");
     expect(within(card).getByText(/Замер 28\.12\.2026/)).toBeTruthy();
     expect(within(card).queryByText(/07\.12\.2026/)).toBeNull();
   });
@@ -244,11 +266,12 @@ describe("Нейросети: люди из нейросетей", () => {
     const people = await section("Люди из нейросетей");
     expect(await within(people).findByText("Переходов из нейросетей")).toBeTruthy();
     expect(within(people).getByText("37")).toBeTruthy();
-    expect(within(people).getByText(/Прежний период \(22\.10\.2026 - 18\.11\.2026\)/)).toBeTruthy();
+    expect(within(people).getByText("было 22 за 22.10.2026 - 18.11.2026")).toBeTruthy();
     expect(within(people).getByText("Заявок после таких переходов")).toBeTruthy();
     const chat = within(people).getByText("ChatGPT").closest("tr") as HTMLElement;
     expect(within(chat).getByText("25")).toBeTruthy();
-    expect(within(people).getByText("Сравнение двух периодов не доказывает, что изменение вызвала наша работа.")).toBeTruthy();
+    await userEvent.click(within(people).getByRole("button", { name: "Как считаем" }));
+    expect(within(people).getByRole("tooltip").textContent).toMatch(/Сравнение двух периодов не доказывает, что изменение вызвала наша работа/);
     expect(within(people).queryByText(/рост|вырос|выросл/i)).toBeNull();
   });
 
@@ -328,7 +351,7 @@ describe("Нейросети: люди из нейросетей", () => {
     expect(within(people).getByRole("link", { name: "«Настройках»" }).getAttribute("href")).toBe("/settings#lead-goals");
     expect(within(people).getByText("нет данных")).toBeTruthy();
     expect(within(people).queryByRole("columnheader", { name: "Заявок" })).toBeNull();
-    expect(within(people).queryByRole("columnheader", { name: "Прежний период" })).toBeNull();
+    expect(within(people).queryByRole("columnheader", { name: "Было" })).toBeNull();
   });
 
   it("устаревшие данные помечены, числа остаются с датой", async () => {
@@ -358,7 +381,7 @@ describe("Нейросети: люди из нейросетей", () => {
     setup("connected", withTraffic({ previous_period: null, total: { key: "ai", label: "Нейросети", visits: 5, leads: 0, previous: null }, systems: [] }));
     const people = await section("Люди из нейросетей");
     expect(await within(people).findByText("Переходов из нейросетей")).toBeTruthy();
-    expect(within(people).queryByText(/Сравнение двух периодов/)).toBeNull();
+    expect(within(people).queryByText(/^было /)).toBeNull();
   });
 
   it("ошибка запроса переходов: повтор загружает снова", async () => {
@@ -381,16 +404,17 @@ describe("Нейросети: роботы на статьях", () => {
     setup();
     const robots = await section("Роботы на ваших статьях");
     expect(await within(robots).findByText("Кто заходил")).toBeTruthy();
-    expect(within(robots).getByText(/Визит робота не цитирование и не рекомендация/)).toBeTruthy();
+    expect(robots.querySelector('[data-role="robots-total"]')?.textContent).toBe("Роботы нейросетей: 62 захода, поисковые системы: 120 заходов. Числа показывают минимум.");
+    await userEvent.click(within(robots).getByRole("button", { name: "Как считаем" }));
+    expect(within(robots).getByRole("tooltip").textContent).toMatch(/Визит робота не цитирование и не рекомендация/);
     const training = within(robots).getByText("Обучение нейросетей").closest("tr") as HTMLElement;
     expect(within(training).getByText("41")).toBeTruthy();
     expect(within(training).getByText("30")).toBeTruthy();
     expect(within(robots).getByText("Поисковые системы")).toBeTruthy();
     expect(within(robots).getByText(/Еще 2 захода выдавали себя за робота/)).toBeTruthy();
     expect(within(robots).getByText(/Блог ventprom\.b\.echo-ai\.tech\. Период: 17\.11\.2026 - 16\.12\.2026/)).toBeTruthy();
-    await userEvent.click(within(robots).getByText("По роботам"));
+    await userEvent.click(within(robots).getByText("Кто заходил и что читал"));
     expect(within(robots).getByText("GPTBot (OpenAI): 41 заход")).toBeTruthy();
-    await userEvent.click(within(robots).getByText("Какие страницы читали роботы нейросетей"));
     expect(within(robots).getByText("/montazh-ventilyacii-ofisa/: 14 заходов")).toBeTruthy();
   });
 
@@ -431,6 +455,7 @@ describe("Нейросети: роботы на статьях", () => {
     const robots = await section("Роботы на ваших статьях");
     expect(await within(robots).findByText("За период заходов роботов нейросетей пока нет.")).toBeTruthy();
     expect(within(robots).getByText("Поисковые системы")).toBeTruthy();
+    expect(robots.querySelector('[data-role="robots-total"]')?.textContent).toBe("Поисковые системы: 7 заходов. Числа показывают минимум.");
     expect(within(robots).queryByText("Обучение нейросетей")).toBeNull();
   });
 

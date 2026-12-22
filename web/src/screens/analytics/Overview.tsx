@@ -65,7 +65,7 @@ export function Overview({ period, range, system, scope, google, support, openTa
         <WhatChanged period={period} range={range} system={support ? "yandex" : system} />
       )}
       {scope === "site" && (
-        <Section title="Сейчас на сайте: сегодня, вчера, 7 дней" label="Сейчас на сайте">
+        <Section title="Сейчас на сайте">
           <FreshNow system={system} google={google} />
         </Section>
       )}
@@ -102,6 +102,8 @@ function Notes({ notes: raw }: { notes: SourceNote[] }) {
   );
 }
 
+const googleIsOff = (st: Load<MetricPeriods | null>) => st.status === "ready" && st.data?.reason === "google_not_connected";
+
 const MARKS_TRUNCATED = "Отметок за период слишком много: на графике показаны не все.";
 
 const SOURCE_TITLE: Record<SiteSource, string> = { search: "Поиск Яндекса", goals: "Яндекс Метрика", google_search: "Поиск Google", google_traffic: "Google Analytics 4" };
@@ -132,10 +134,12 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
   const hasPrev = period !== "start" && Boolean(ser?.previous.some((v) => v !== null));
   const markers = ser && marks ? chartMarkers(marks.markers, ser.days) : [];
   const fmt = sel?.def.kind === "dec" ? (v: number) => fmtValue(v, "dec") : undefined;
+  // Google по желанию: пока он не подключен, плитки нет, о нем говорит строка под плитками
+  const tiles = models.filter(({ def, state }) => !(def.source.startsWith("google_") && googleIsOff(state)));
   return (
     <>
-      <KpiRow label="Показатели за период">
-        {models.map(({ def, m, state }, i) =>
+      {tiles.length > 0 && <KpiRow label="Показатели за период">
+        {tiles.map(({ def, m, state }, i) =>
           // закрытый источник одной плиткой, а не тремя «нет данных» подряд; только если закрыты все его плитки, иначе
           // плитка без дней остается на месте с «нет данных» (неполный период: часть показателей с числами)
           m?.blocked && models.every((x) => x.def.source !== def.source || x.m?.blocked) ? (
@@ -161,7 +165,7 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
             />
           ),
         )}
-      </KpiRow>
+      </KpiRow>}
       {failed.length > 0 && <ErrorState title="Часть чисел не загрузилась" hint={`Не загрузилось: ${failed.map((s) => SOURCE_TITLE[s]).join(", ")}.`} onRetry={() => failed.forEach((s) => states[s].retry())} />}
       <Notes notes={notes} />
       {used.flatMap((source) => {
@@ -183,7 +187,7 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
           <Hint>
             Точка: число одного дня из того же источника, что и плитка. Пунктир: прошлый период той же длины, день к дню.
             Штриховка: дни без данных, это не ноль. Плашка зеленая или красная только при заметном изменении вне обычных
-            колебаний; при малой базе вместо процента «было N». {sel?.def.lowerIsBetter ? "Позиция: чем меньше число, тем выше страница в выдаче." : ""}
+            колебаний; при малой базе вместо процента «было N». {period === "start" ? "" : compareLine(period)} {sel?.def.lowerIsBetter ? "Позиция: чем меньше число, тем выше страница в выдаче." : ""}
           </Hint>
         }
       >
@@ -204,8 +208,8 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
               renderMarkerLink={(mk) => <Link to={mk.href!}>{mk.label}</Link>}
             />
             <p className="small muted an-foot" data-role="chart-note">
-              {sel.def.origin}. {data?.current ? `${periodRange(data.current, fmtDate)}. ` : ""}
-              {compareLine(period)}
+              {sel.def.origin}{data?.current ? `, ${periodRange(data.current, fmtDate)}` : ""}.
+              {period === "start" ? ` ${compareLine(period)}` : ""}
               {marks?.truncated ? ` ${MARKS_TRUNCATED}` : ""}
             </p>
           </>
@@ -248,6 +252,7 @@ function BaselineBlock({ defs, states, system }: { defs: TileDef[]; states: Reco
       label="Сравнение с исходным срезом"
       aside={<Hint>Исходный срез сделан до начала работы. Числа периода приведены к среднему месяцу (30 дней), как срез. Без контрольной группы: изменение не доказывает, что причина в нашей работе.</Hint>}
     >
+      <div className="an-base-pair">
       {groups.map(({ s, b, rows }) =>
         rows.length ? (
           <div key={s} className="stack" style={{ gap: 4 }} data-baseline={s}>
@@ -279,6 +284,7 @@ function BaselineBlock({ defs, states, system }: { defs: TileDef[]; states: Reco
           </p>
         ),
       )}
+      </div>
     </Section>
   );
 }
@@ -353,6 +359,7 @@ function ScopeOverview({ scope, period, system, google, support, contrib, yandex
             />
             <p className="small muted an-foot" data-role="chart-note">
               {sel.d.origin}. Дни до выхода первой статьи не наши (пропуск, не ноль). Метрика и Google по статьям считаются итогом за период, их дней здесь нет.
+              {period === "start" ? ` ${compareLine(period)}` : ""}
               {marks?.truncated ? ` ${MARKS_TRUNCATED}` : ""}
             </p>
           </>

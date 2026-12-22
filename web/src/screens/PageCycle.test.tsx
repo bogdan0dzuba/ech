@@ -27,7 +27,8 @@ describe("Итог за две недели", () => {
       topics: { at: "2026-12-18T09:00:00Z", raised: 2, lowered: 1 }, links: "links_on", pace: 4,
     });
     for (const part of ["было 165, стало 171", "было 160, стало 166", "поднято: 2, опущено: 1", "подтвердила контрольная группа", "не больше 4"]) expect(t).toContain(part);
-    expect(text({ pace: 0 })).toContain("лучше не выпускать");
+    expect(text({ pace: 0 })).toContain("доля страниц в индексе Google пока мала");
+    for (const links of ["links_start", "links_wait", "links_again"] as const) expect(text({ pace: 0, links })).toContain("До итога проверки ссылок новых статей лучше не выпускать");
   });
 
   it("битый и старый ответ сервера", () => {

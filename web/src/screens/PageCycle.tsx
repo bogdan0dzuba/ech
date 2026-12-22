@@ -9,17 +9,20 @@ const LINKS: Record<NonNullable<PageCycle["links"]>, string> = {
   links_stop: "Новых ссылок пока не ставьте: со ссылками Google прочитал меньше страниц.",
   links_unproven: "Польза ссылок не подтверждена: беритесь за короткие и похожие статьи.",
   links_again: "Проверка ссылок закончилась без итога: ее можно начать заново.",
-  google_back: "Google читает и страницы без новых ссылок: ждать их для новых статей не нужно.",
+  google_back: "Google читает и страницы без новых ссылок: новые статьи могут выходить, не дожидаясь ссылок.",
 };
 
-const pace = (n: number) => n === 0
-  ? "Новых статей в ближайшие две недели лучше не выпускать: Google не успевает читать вышедшие."
-  : `Новых статей за следующие две недели: не больше ${fmtValue(n)}. Быстрее Google их не прочитает.`;
+const NO_RESULT: PageCycle["links"][] = ["links_start", "links_wait", "links_again"];
+const pace = (n: number, links: PageCycle["links"]) => n > 0
+  ? `Новых статей за следующие две недели: не больше ${fmtValue(n)}, пока доля страниц в индексе Google мала.`
+  : NO_RESULT.includes(links)
+    ? "До итога проверки ссылок новых статей лучше не выпускать."
+    : "Новых статей в ближайшие две недели лучше не выпускать: доля страниц в индексе Google пока мала.";
 
 /** Итог за две недели (Issue #861, #862): что изменилось и что делать дальше. Считает сервер, сам ничего не включает. */
 export function PageCycleBlock({ cycle }: { cycle: PageCycle }) {
   const { before, after, topics, links } = cycle;
-  const steps = [links && LINKS[links], cycle.pace !== null && pace(cycle.pace)].filter((s): s is string => !!s);
+  const steps = [links && LINKS[links], cycle.pace !== null && pace(cycle.pace, links)].filter((s): s is string => !!s);
   return (
     <section className="stack" data-role="page-cycle" style={{ gap: 6 }}>
       <h3>Итог за две недели, {fmtDate(cycle.from)} – {fmtDate(cycle.to)}</h3>

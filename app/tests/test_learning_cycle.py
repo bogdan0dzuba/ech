@@ -69,7 +69,7 @@ def test_missing_or_partial_edge_is_no_data(db, on, before, after):
     (None, None, 4), (trial(), None, 4), (trial(can_start=True), "links_start", 0),
     (trial("helped", running={}), "links_wait", 0), (trial("helped"), "links_on", 4),
     (trial("worse"), "links_stop", 4), (trial("not_proven", control=9), "links_unproven", 4),
-    (trial("not_proven", control=10), "google_back", 4), (trial("no_data", can_start=True), "links_again", 4),
+    (trial("not_proven", control=10), "google_back", 4), (trial("no_data", can_start=True), "links_again", 0),
     (trial("no_data"), None, 4)])
 def test_next_step_follows_the_trial(db, on, block, links, pace):
     day(db, on, START - DAY)

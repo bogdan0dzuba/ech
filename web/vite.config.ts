@@ -29,7 +29,8 @@ function stylesAfterRoot(): Plugin {
 // В обычной (боевой) сборке демо-код не попадает в бандл: см. src/api/index.ts и тест сборки.
 export default defineConfig({
   plugins: [react(), stylesAfterRoot()],
-  build: { cssCodeSplit: false },
+  // Браузеры прежние (умолчание Vite 7): Vite 8 поднял бы порог до Safari 16.4 и Chrome 111.
+  build: { cssCodeSplit: false, target: ["chrome107", "edge107", "firefox104", "safari16"] },
   server: { port: 5174, host: "127.0.0.1" },
   test: { environment: "jsdom", globals: false, setupFiles: ["./src/test-setup.ts"], include: ["src/**/*.test.{ts,tsx}"] },
 });

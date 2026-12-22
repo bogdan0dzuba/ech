@@ -32,8 +32,9 @@ ARTICLES = "scripts/requirements-articles.txt"
 PY_LOCKS = (LOCK, TYPES, "app/requirements-tilda.lock", ARTICLES)
 PIN = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?==([^\s;\\]+)", re.M)
 STABLE = re.compile(r"^\d+(\.\d+)*(\.post(\d+))?$")
-# строки requirements*.lock: все остальное (адрес, --index-url, git) увело бы установку мимо PyPI
-LOCK_LINE = re.compile(r"^(\s*(#.*)?|[A-Za-z0-9_.-]+(\[[^\]]*\])?==[^\s;\\]+( ;((?!--)[^\\])*)? \\|\s+--hash=sha256:[0-9a-f]{64}( \\)?)$")
+# строки requirements*.lock: все остальное (адрес, --index-url, git) увело бы установку мимо PyPI; дефис в условии после «;»
+# запрещен целиком: pip склеил бы -"-"hash в свой ключ
+LOCK_LINE = re.compile(r"^(\s*(#.*)?|[A-Za-z0-9_.-]+(\[[^\]]*\])?==[^\s;\\]+( ;[^\\-]*)? \\|\s+--hash=sha256:[0-9a-f]{64}( \\)?)$")
 HASH = re.compile(r"sha256:(\S+)")
 HOST = "https://registry.npmjs.org/"
 
@@ -111,7 +112,10 @@ def py_source(path, old, new, cutoff, now=()):
     before = blocks(old)
     for name, block in blocks(new).items():
         version = PIN.match(block).group(2)
-        fresh = set(HASH.findall(block)) - set(HASH.findall(before.get(name, "")))
+        was = before.get(name, "")
+        # у сменившейся версии сверяются все хеши: старый от прежней версии ей не подходит
+        same = was and PIN.match(was).group(2) == version
+        fresh = set(HASH.findall(block)) - set(HASH.findall(was) if same else ())
         if not fresh:
             continue
         files = {f["digests"]["sha256"]: when(f["upload_time_iso_8601"])
@@ -282,9 +286,12 @@ def check(cutoff, now):
         bad += problems("npm", a, b, lambda n: released("npm", n), cutoff, now)
         for entry in sorted({e[:4] for e in new.values()} - {e[:4] for e in old.values()}):
             bad += npm_source(*entry)
-        # прямой пакет могли подменить старой копией, которая уже была в глубине дерева
-        bad += [f"npm {p[13:]}: прямая зависимость понизилась, {old[p][1]} -> {new[p][1]} ({path})" for p in direct(ROOT / path)
-                if p in old and p in new and key(new[p][1]) < key(old[p][1])]
+        # прямой пакет могли подменить старой копией, которая уже была в глубине дерева; остальным копиям npm вправе
+        # сменить место, поэтому у них отказ только на версию, которой в дереве не было
+        top = direct(ROOT / path)
+        bad += [f"npm {p[13:]}: {'прямая зависимость' if p in top else 'копия'} понизилась, {old[p][1]} -> {new[p][1]} ({path})"
+                for p in sorted(old.keys() & new.keys())
+                if key(new[p][1]) < key(old[p][1]) and (p in top or new[p][:2] not in a)]
         scripts = {n for n, *_, s in old.values() if s}
         bad += [f"npm {n} {v}: появился скрипт установки, прочитать и назвать в PR (--now {n})" for n, v, *_, s in new.values()
                 if s and n not in scripts and n not in now]

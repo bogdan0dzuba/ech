@@ -424,7 +424,7 @@ class UpdateDepsTests(unittest.TestCase):
     def entry(self, version, **extra):
         return {"version": version, "resolved": f"{ud.HOST}a/-/a-{version}.tgz", "integrity": f"sha512-{version}", **extra}
 
-    def check(self, npm=None, now=(), inner="1.0.0", **files):
+    def check(self, npm=None, now=(), inner="1.0.0", deep="1.0.0", **files):
         """check на подложенном наборе: npm это запись прямого пакета a в web, files меняют остальные файлы; база и реестр одни и те же."""
         def lock(entry, inner="1.0.0"):
             return json.dumps({"packages": {"": {"dependencies": {"a": "*"}}, "node_modules/a": entry,
@@ -435,13 +435,13 @@ class UpdateDepsTests(unittest.TestCase):
             old["web/package-lock.json"] = lock(self.entry(inner))
         names = {"lock": ud.LOCK, "types": ud.TYPES, "tilda": ud.PY_LOCKS[2], "articles": ud.ARTICLES,
                  "site": "site/package-lock.json", "shrinkwrap": "web/npm-shrinkwrap.json"}
-        head = {**old, "web/package-lock.json": lock(npm or self.entry("1.0.0")),
+        head = {**old, "web/package-lock.json": lock(npm or self.entry("1.0.0"), deep),
                 **{names[k]: lock(v) if k == "site" else v for k, v in files.items()}}
 
         def file(digest, at="2026-01-01T00:00:00Z"):
             return {"upload_time_iso_8601": at, "yanked": False, "digests": {"sha256": digest * 64}}
-        docs = {ud.HOST + "a": {"time": dict.fromkeys(("1.0.0", "1.1.0"), "2026-01-01T00:00:00Z"),
-                                "versions": {v: {"dist": {"integrity": f"sha512-{v}"}} for v in ("1.0.0", "1.1.0")}},
+        docs = {ud.HOST + "a": {"time": dict.fromkeys(("0.9.0", "1.0.0", "1.1.0"), "2026-01-01T00:00:00Z"),
+                                "versions": {v: {"dist": {"integrity": f"sha512-{v}"}} for v in ("0.9.0", "1.0.0", "1.1.0")}},
                 "https://pypi.org/pypi/p/json": {"releases": {"0.9": [file("c")], "1.0": [file("a"), file("e", "2026-12-21T00:00:00Z")],
                                                               "1.1": [file("b"), file("f", "2026-12-21T00:00:00Z")]}}}
         with tempfile.TemporaryDirectory() as tmp:
@@ -468,6 +468,8 @@ class UpdateDepsTests(unittest.TestCase):
         self.refused("хеш не тот", site=self.entry("1.0.0", integrity="sha512-x"))
         self.refused("npm-shrinkwrap", shrinkwrap="{}")
         self.refused("прямая зависимость понизилась, 1.1.0 -> 1.0.0", inner="1.1.0")
+        self.refused("копия понизилась, 1.0.0 -> 0.9.0", npm=self.entry("1.1.0"), deep="0.9.0")  # другая копия выросла
+        self.assertIn("не менялись", self.check(inner="0.9.0", deep="0.9.0"))  # npm поменял те же копии местами
         self.refused("чужое имя", npm=self.entry("1.0.0", name="ms"))
         self.refused("ссылка", npm={"link": True, "resolved": "../x"})
         script = self.entry("1.1.0", hasInstallScript=True)
@@ -481,13 +483,15 @@ class UpdateDepsTests(unittest.TestCase):
         self.assertIn("пройдена", self.check(lock=new, articles=new))
         self.refused("расходится", lock=new)
         for line in ("p @ https://evil.example/p.whl", "--index-url https://evil.example/simple", "q @ git+https://x/q",
-                     "p==1.1 ; python_version > '3' --hash=sha512:" + "0" * 128 + " \\"):
+                     "p==1.1 ; python_version > '3' --hash=sha512:" + "0" * 128 + " \\",
+                     "p==1.1 ; python_version > '3' -\"-\"hash=sha512:" + "0" * 128 + " \\"):
             self.refused("посторонняя строка", lock=self.PY + line + "\n")
         self.refused("без хеша", lock="p==1.1 \\\n")
         self.refused("записан дважды", lock=self.PY + self.PY.replace("p==", "P=="))
         for name in ("lock", "types", "tilda", "articles"):  # проверяется каждый файл
             self.refused("хеш не тот", **{name: pin("1.0", "d")})
         self.refused("понизилась", types=pin("0.9", "c"))
+        self.refused("хеш не тот", types=pin("1.1", "a"))  # версия новая, а хеш остался от прежней
 
     def test_fresh_file_in_an_old_python_release(self):
         added = self.PY.rstrip("\n") + " \\\n    --hash=sha256:" + "e" * 64 + "\n"

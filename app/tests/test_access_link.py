@@ -527,6 +527,27 @@ def test_failed_top_up_keeps_the_working_access(web, staff, phone, goo, db, case
     assert (got["google"], got["google_gap"]) == ("connected", ["ga4"])
 
 
+def test_unconnected_account_does_not_take_over_the_partial_access(web, staff, phone, goo, db):
+    """Выбора в проекте нет, у нового аккаунта прав больше, но с сайтом он не связан: адрес в GA4 пишут руками."""
+    goo.scope = g.GSC_SCOPE
+    token = issue(web, staff)
+    give(phone, token, "google")
+    change(db, update(Site).where(Site.client_id == cid(staff)).values(gsc_site_url=None))
+    before = conn(db, staff, "google").refresh_token_enc
+    goo.scope, goo.sites = g.GSC_SCOPE + " " + g.GA4_SCOPE, []
+    assert give(phone, token, "google") == gap("ga4", reason="other_account")
+    assert conn(db, staff, "google").refresh_token_enc == before and site(db, staff).ga4_property_id is None
+
+
+def test_refused_top_up_keeps_the_warning_about_the_account(web, staff, phone, goo, db):
+    goo.scope, goo.sites = g.GA4_SCOPE, []
+    token = issue(web, staff)
+    assert give(phone, token, "google") == gap("gsc", reason="unproven")
+    assert give(phone, token, "google", error="access_denied") == gap("gsc", reason="unproven")
+    phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "google"})
+    assert status(web, staff)["reasons"]["google"] == "unproven"
+
+
 def test_unread_list_does_not_replace_the_partial_access(web, staff, phone, goo, db, monkeypatch):
     goo.scope = g.GSC_SCOPE
     token = issue(web, staff)
@@ -553,8 +574,9 @@ def test_own_partial_google_is_not_asked_of_the_client(web, staff, phone, goo, d
 
 
 def test_staff_learns_that_the_site_is_not_in_google(web, staff, phone, goo, db):
+    assert status(web, staff)["google_missing"] is False  # ссылки еще не было
     token = issue(web, staff)
-    assert status(web, staff)["google_missing"] is False  # клиента еще не спросили
+    assert status(web, staff)["google_missing"] is False  # клиент еще не ответил
     goo.sites, goo.props = [], []
     assert give(phone, token, "google") == {"status": "missing", "reason": None}
     assert status(web, staff)["google_missing"] is True

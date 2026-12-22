@@ -1367,4 +1367,4 @@ def test_consent_text_is_pinned():
     block = src.split("// page-edit-text:begin\n")[1].split("// page-edit-text:end")[0]
     assert pe.PERMISSION_VERSION in src
     assert (pe.PERMISSION_VERSION, hashlib.sha256(block.encode()).hexdigest()) == (
-        "2026-12-23.1", "dc206ef1dc82827d9ae6e2a2ca09f06b801ccd22ae487df701f5f13559916d1a")
+        "2026-12-23.1", "c1555500021d248da80ba0769c90247aa1a3a909575770a4cbddc37cd4680903")

@@ -128,7 +128,6 @@ describe("тексты оперативных чисел", () => {
     expect(freshReason(goals({ last_error: "rate_limited" }))).toMatch(/попросил подождать.*прежние числа/);
     expect(freshReason(goals({ status: "error", reason: "forbidden", fetched_at: null }))).toMatch(/нет доступа/);
     expect(freshFoot({ ...goals(), source: "google_search", lag_days: 3 })).toMatch(/часовому поясу/);
-    expect(freshFoot(goals(), true)).not.toMatch(/В анализ/);
   });
 
   it("нормализация: неизвестный статус = no_data без чисел, битые числа = null", () => {

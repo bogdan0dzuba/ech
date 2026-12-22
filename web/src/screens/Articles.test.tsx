@@ -215,6 +215,21 @@ describe("список статей", () => {
     expect(onDone).not.toHaveBeenCalled();
     host.unmount();
   });
+  it("«Согласовать все»: ушли на последней статье, и она согласовалась: сказано «Согласовано», проверять нечего", async () => {
+    const one = a("one", "in_review", "Первая");
+    let release: () => void = () => {};
+    const decideArticle = vi.fn(() => new Promise<void>((ok) => { release = ok; }));
+    const api = { getArticle: vi.fn().mockResolvedValue({ ...one, content_sha256: "s" }), decideArticle };
+    const { unmount } = render(<ApiProvider api={api as unknown as Api}><MemoryRouter><ApproveAll items={[one]} onDone={vi.fn()} /></MemoryRouter></ApiProvider>);
+    const host = render(<ToastHost />);
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать все (1)" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Да, согласовать" }));
+    unmount();
+    release();
+    expect(await screen.findByText("Согласовано: 1 статья")).toBeTruthy();
+    expect(screen.queryByText(/остальные проверьте/)).toBeNull();
+    host.unmount();
+  });
   it("«Согласовать все»: статьи уже решены в другом окне, список обновляется", async () => {
     const onDone = vi.fn(), one = a("one", "in_review", "Первая");
     const api = { getArticle: vi.fn().mockResolvedValue({ ...one, status: "approved" }) };

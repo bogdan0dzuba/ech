@@ -41,7 +41,7 @@ jobs:
           fi
           echo "Изменены файлы:"; echo "$files"
           # Без grep -q: при pipefail досрочный выход дал бы SIGPIPE и ложный пропуск проверки.
-          opsfiles=$(printf '%s\n' "$files" | grep -E '^(ops/|\.github/workflows/(bootstrap-check|sysupdate|ops-upload|deploy)\.yml$)' || true)
+          opsfiles=$(printf '%s\n' "$files" | grep -E '^(ops/|\.github/workflows/(bootstrap-check|sysupdate|ops-upload|deploy|launch-api)\.yml$)' || true)
           if [ -n "$opsfiles" ]; then
             echo "ops=true" >> "$GITHUB_OUTPUT"
           else

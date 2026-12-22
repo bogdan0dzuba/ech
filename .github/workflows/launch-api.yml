@@ -10,7 +10,7 @@ on:
         description: 'Что сделать'
         type: choice
         required: true
-        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, publisher-run, publisher-enable, publisher-disable, token-health-run, set-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide, metrika-probe]
+        options: [status, backup-run, backup-verify, backup-protect, backup-token-check, backup-drill, backup-drill-enable, backup-drill-disable, install-api, sync-env, publisher-init, publisher-run, publisher-enable, publisher-disable, token-health-run, set-public, unset-public, migrate, start-api, api-stop, verify-api, import-content, publisher-status, publication-decide, metrika-probe]
       release:
         description: 'install-api, migrate, start-api, import-content: sha релиза (40 hex). Пусто: текущий релиз сервера (import-content только текущий)'
         type: string
@@ -34,14 +34,14 @@ on:
         options: [lida]
         required: false
       public_name:
-        description: 'set-public: только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES, ECHO_ADMIN_INVITE_MAIL, ECHO_METRIKA_WRITE, ECHO_COMPANY_PROFILE, ECHO_GH_PROTECTED_REPO_IDS или ECHO_MAX_OWNED (логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
+        description: 'set-public, unset-public: выключатель из перечня PUBLIC_SWITCHES (ops/echo-ctl); только set-public: ECHO_SIGNUP, ECHO_COMPANY_PROFILE, ECHO_GH_PROTECTED_REPO_IDS (логины списка допуска задаются только в консоли root: значения входов и env видны в публичном журнале)'
         type: choice
-        options: [ECHO_SIGNUP, ECHO_GOOGLE_SCOPES, ECHO_ADMIN_INVITE_MAIL, ECHO_METRIKA_WRITE, ECHO_COMPANY_PROFILE, ECHO_GH_PROTECTED_REPO_IDS, ECHO_MAX_OWNED]
+        options: [ECHO_SIGNUP, ECHO_COMPANY_PROFILE, ECHO_GH_PROTECTED_REPO_IDS, ECHO_ADMIN_INVITE_MAIL, ECHO_AI_PROBE_MODE, ECHO_BLOG_CNAME, ECHO_CLIENT_DELETE_APPLY, ECHO_EMAIL_LOGIN, ECHO_FIRST_COLLECT, ECHO_FRESH_NUMBERS, ECHO_GOOGLE_SCOPES, ECHO_INDEXNOW, ECHO_MAX_OWNED, ECHO_METRIKA_WRITE, ECHO_SITE_AUTO_PLAN, ECHO_SITE_PLAN_SWEEP, ECHO_SITE_SETUP_SWEEP, ECHO_WM_DETAILS, ECHO_WM_QUERIES, ECHO_YANDEX_ARTICLE_SEARCH]
         required: false
       public_value:
-        description: 'set-public: для ECHO_SIGNUP allowlist или closed (open запрещен); для ECHO_GOOGLE_SCOPES gsc или gsc,ga4; для ECHO_ADMIN_INVITE_MAIL и ECHO_METRIKA_WRITE on или off; для ECHO_COMPANY_PROFILE off, all или clients (id клиентов во входе company_clients); для ECHO_MAX_OWNED число из списка (предел своих проектов у владельца). Список выбора, чтобы логин нельзя было ввести в публичный вход'
+        description: 'set-public: ECHO_SIGNUP allowlist или closed (open запрещен); ECHO_GOOGLE_SCOPES gsc или gsc,ga4; ECHO_INDEXNOW и ECHO_WM_QUERIES 1 или 0; ECHO_AI_PROBE_MODE только off; ECHO_CLIENT_DELETE_APPLY только 0; ECHO_MAX_OWNED число из списка; ECHO_COMPANY_PROFILE off, all или clients (id клиентов во входе company_clients); ECHO_GH_PROTECTED_REPO_IDS repo_ids; прочие выключатели on или off. Список выбора, чтобы логин нельзя было ввести в публичный вход'
         type: choice
-        options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off', all, clients, repo_ids, '10', '50', '100', '500', '1000']
+        options: [allowlist, closed, gsc, 'gsc,ga4', 'on', 'off', '1', '0', all, clients, repo_ids, '10', '50', '100', '500', '1000']
         required: false
       repo_ids:
         description: 'set-public ECHO_GH_PROTECTED_REPO_IDS=repo_ids: номера репозиториев продукта Echo AI под запретом (решение 895 (1), например ech-content) через запятую, от 1 до 10. Это номера наших репозиториев, не клиентов: они видны в публичном журнале запуска. Номера репозиториев клиентов сюда не вводить (решение 83)'
@@ -144,9 +144,6 @@ jobs:
               # Список допуска (логины) через workflow не задается: значение входа workflow_dispatch и env шагов видны в публичном журнале (Issue 180); только консоль root
               case "$PUBLIC_NAME" in
                 ECHO_SIGNUP) [[ "$PUBLIC_VALUE" == allowlist || "$PUBLIC_VALUE" == closed ]] || { echo "::error::ECHO_SIGNUP: только allowlist или closed"; exit 1; } ;;
-                ECHO_GOOGLE_SCOPES) [[ "$PUBLIC_VALUE" == gsc || "$PUBLIC_VALUE" == gsc,ga4 ]] || { echo "::error::ECHO_GOOGLE_SCOPES: только gsc или gsc,ga4"; exit 1; } ;;
-                ECHO_ADMIN_INVITE_MAIL) [[ "$PUBLIC_VALUE" == on || "$PUBLIC_VALUE" == off ]] || { echo "::error::ECHO_ADMIN_INVITE_MAIL: только on или off"; exit 1; } ;;
-                ECHO_METRIKA_WRITE) [[ "$PUBLIC_VALUE" == on || "$PUBLIC_VALUE" == off ]] || { echo "::error::ECHO_METRIKA_WRITE: только on или off"; exit 1; } ;;
                 ECHO_COMPANY_PROFILE)
                   # «О компании» (решение 935): off, all или clients + id клиентов из company_clients (echo-ctl проверяет значение еще раз)
                   case "$PUBLIC_VALUE" in
@@ -162,10 +159,20 @@ jobs:
                   [[ "$PUBLIC_VALUE" == repo_ids ]] || { echo "::error::ECHO_GH_PROTECTED_REPO_IDS: значение repo_ids, номера во входе repo_ids"; exit 1; }
                   [[ "$REPO_IDS" =~ ^[1-9][0-9]{0,11}(,[1-9][0-9]{0,11}){0,9}$ ]] || { echo "::error::repo_ids: от 1 до 10 номеров через запятую, без пробелов"; exit 1; }
                   PUBLIC_VALUE=$REPO_IDS ;;
-                ECHO_MAX_OWNED) [[ "$PUBLIC_VALUE" =~ ^[1-9][0-9]{0,4}$ ]] || { echo "::error::ECHO_MAX_OWNED: число от 1 до 99999"; exit 1; } ;;
-                *) echo "::error::через workflow задаются только ECHO_SIGNUP, ECHO_GOOGLE_SCOPES, ECHO_ADMIN_INVITE_MAIL, ECHO_METRIKA_WRITE, ECHO_COMPANY_PROFILE, ECHO_GH_PROTECTED_REPO_IDS и ECHO_MAX_OWNED; ECHO_SIGNUP_ALLOWLIST (логины) только в консоли root: echo-ctl set-public"; exit 1 ;;
+                ECHO_PAID_ACCESS|ECHO_SALES_WORKSPACE|ECHO_SIGNUP_ALLOWLIST|ECHO_SUPERADMIN_YANDEX_LOGIN) echo "::error::$PUBLIC_NAME через workflow не задается: только консоль root (echo-ctl set-public)"; exit 1 ;;
+                # выключатели из перечня: имя и значение из списков выбора, точное правило значения проверяет echo-ctl
+                ECHO_*) [[ "$PUBLIC_NAME" =~ ^ECHO_[A-Z0-9_]+$ ]] || { echo "::error::имя выключателя: только ECHO_[A-Z0-9_]"; exit 1; } ;;
+                *) echo "::error::через workflow задаются только ECHO_SIGNUP, ECHO_COMPANY_PROFILE, ECHO_GH_PROTECTED_REPO_IDS и выключатели из перечня"; exit 1 ;;
               esac
               printf '%s\n' "$PUBLIC_VALUE" | ssh $SSH_OPTS echo "$ctl set-public $PUBLIC_NAME" ;;
+            # убрать строку выключателя из api-public.env (служба возьмет значение по умолчанию из кода или из api.env)
+            unset-public)
+              case "$PUBLIC_NAME" in
+                ECHO_SIGNUP|ECHO_SIGNUP_ALLOWLIST|ECHO_PAID_ACCESS|ECHO_SALES_WORKSPACE|ECHO_COMPANY_PROFILE|ECHO_GH_PROTECTED_REPO_IDS) echo "::error::unset-public: только выключатели из перечня"; exit 1 ;;
+                ECHO_*) [[ "$PUBLIC_NAME" =~ ^ECHO_[A-Z0-9_]+$ ]] || { echo "::error::имя выключателя: только ECHO_[A-Z0-9_]"; exit 1; } ;;
+                *) echo "::error::unset-public: только выключатели из перечня"; exit 1 ;;
+              esac
+              ssh $SSH_OPTS echo "$ctl unset-public $PUBLIC_NAME" ;;
             migrate)       ssh $SSH_OPTS echo "$ctl api-install $REL && $ctl migrate $REL" ;;
             start-api)     ssh $SSH_OPTS echo "$ctl api-start $REL" ;;
             api-stop)      ssh $SSH_OPTS echo "$ctl api-stop" ;;

@@ -905,6 +905,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(push, {"branches": ["main"], "paths": ["site/pages/**"]})
         src = [s for s in wf["jobs"]["fetch"]["steps"] if (s.get("with") or {}).get("path") == "pages-src"]
         self.assertEqual(src[0]["with"]["ref"], "main")
+        self.assertEqual([s["env"].get("PAGES_SRC") for s in wf["jobs"]["fetch"]["steps"] if "fetch.sh" in s.get("run", "")],
+                         ["pages-src/site/pages"])
         self.assertFalse(wf["concurrency"]["cancel-in-progress"])
         jobs = wf["jobs"]
         self.assertEqual(jobs["fetch"]["environment"], "production")
@@ -919,10 +921,15 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('"$CODE"', run[0])
 
     def test_pages_catchup_after_deploy(self):
-        """Правка текстовой страницы, вышедшая во время выката: задание без секретов сверяет сайт с main."""
+        """Правка текстовой страницы, вышедшая во время выката, и откат: задание без секретов сверяет сайт с main."""
         j = self.jobs["pages-catchup"]
-        self.assertEqual(j["needs"], "deploy")
-        self.assertIn("needs.deploy.outputs.switched == 'true'", j["if"])
+        self.assertEqual(j["needs"], ["deploy", "rollback"])
+        # без !cancelled() неявный success() пропустил бы сверку при сбое blog-fetch, автооткате и ручном откате
+        self.assertEqual(j["if"], "${{ !cancelled() && (needs.deploy.outputs.switched == 'true' || needs.deploy.result == 'failure' "
+                                  "|| needs.rollback.result == 'success' || needs.rollback.result == 'failure') }}")
+        self.assertIn("bash scripts/site-live/pages-catchup.sh site/pages", [s.get("run") for s in j["steps"]])
+        self.assertEqual([s["env"].get("PAGES_SRC") for s in self.jobs["blog-fetch"]["steps"] if "fetch.sh" in s.get("run", "")],
+                         ["pages-src/site/pages"])
         self.assertNotIn("environment", j)
         self.assertNotIn("secrets.", yaml.safe_dump(j, allow_unicode=True))
         self.assertEqual(j["permissions"], {"contents": "read", "actions": "write"})

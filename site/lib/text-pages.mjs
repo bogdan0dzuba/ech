@@ -10,7 +10,7 @@ import { parseFrontMatter, renderMarkdown, validDate } from './blog.mjs';
 const NAME = /^([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 const REQUIRED = ['title', 'description', 'heading', 'short', 'updated'];
 const OPTIONAL = ['updated_label', 'footer'];
-// Согласие и политика о персональных данных меняются только с приемкой; страница согласия собирается не при всех
+// Согласие и политика о персональных данных меняются только с приемкой полного уровня; страница согласия собирается не при всех
 // настройках, поэтому проверки занятых адресов в build.mjs мало.
 const RESERVED = ['soglasie', 'politika-konfidencialnosti'];
 
@@ -19,7 +19,7 @@ export function parseTextPage(name, text) {
   const errors = [];
   const slug = (name.match(NAME) || [])[1];
   if (!slug) errors.push('имя файла: латиница, цифры, дефисы и .md');
-  if (RESERVED.includes(slug)) errors.push('адрес уже занят страницей о персональных данных, она меняется только с приемкой');
+  if (RESERVED.includes(slug)) errors.push('адрес уже занят страницей о персональных данных, она меняется только с приемкой полного уровня');
   for (const k of REQUIRED) if (!meta[k]) errors.push(`нет ${k}`);
   for (const k of Object.keys(meta)) if (!REQUIRED.includes(k) && !OPTIONAL.includes(k)) errors.push(`неизвестное поле ${k}`);
   if (meta.updated && !validDate(meta.updated)) errors.push('updated: существующая дата в формате ГГГГ-ММ-ДД');
@@ -32,6 +32,7 @@ export function parseTextPage(name, text) {
   if (/<[a-z!/?]/i.test(body)) errors.push('HTML в тексте не допускается');
   const content = renderMarkdown(body);
   if (content.includes('<img')) errors.push('картинки на текстовой странице не допускаются');
+  if (/<(h1|input)\b/.test(content)) errors.push('заголовок первого уровня и флажки на текстовой странице не допускаются');
   if (errors.length) throw new Error(`site/pages/${name}: ${errors.join('; ')}`);
   const path = `/${slug}/`;
   const page = html`

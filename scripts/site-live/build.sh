@@ -5,7 +5,8 @@
 #   IN    вывод fetch.sh (tree/blog/*.md, deployed/blog/*.md, meta)
 #         и pages/*.md: текстовые страницы из вершины main (нет каталога: берутся из SITE)
 #   CODE  sha кода, под который идет сборка (40 hex)
-#   OUT   сюда: site/ (готовые страницы с site-version.txt и blog.list), blog.tar (исходник статей), name, expect;
+#   OUT   сюда: site/ (готовые страницы с site-version.txt и blog.list), blog.tar (исходник статей), name, expect,
+#         expect-pages (отпечаток текстовых страниц, который был на сайте при чтении; unknown: свежих страниц не было);
 #         fallback (одна строка причины), если собран выложенный перечень вместо вершины
 # Дерево сверяется с перечнем, решенным сервером (sha1 «blob путь»), каждый файл разбирается site/lib/blog.mjs того же кода.
 # Вершина не прошла (разбор, сборка, дерево не то): собирается выложенный перечень под тот же код (страницы не пропадают,
@@ -42,6 +43,8 @@ fi
 if [[ -d "$in/pages" && "${pagesbad:-0}" == 0 ]]; then phash=$(meta pages); else phash=$(bash "$here/pages-hash.sh" "$site/pages"); fi
 [[ "$phash" == none || "$phash" =~ ^[0-9a-f]{40}$ ]] || fail "meta без отпечатка текстовых страниц"
 
+pexpect=unknown; [[ ! -d "$in/pages" ]] || pexpect=$(meta pages_live)
+
 attempt() {  # attempt КАТАЛОГ_ДЕРЕВА ПЕРЕЧЕНЬ КОММИТ: сборка в $out; 0 готово, 1 нет (причина в журнале)
   local tree=$1 want=$2 cm=$3 got
   rm -rf "$out"; mkdir -p "$out" "$tree/blog"
@@ -62,7 +65,7 @@ attempt() {  # attempt КАТАЛОГ_ДЕРЕВА ПЕРЕЧЕНЬ КОММИТ
   mkdir -p "$out/src/blog"
   cp -p "$tree"/blog/*.md "$out/src/blog/" 2>/dev/null || true
   tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu -cf "$out/blog.tar" -C "$out/src" blog \
-    && rm -rf "$out/src" && echo "$code-$want" > "$out/name" && echo "$live" > "$out/expect" \
+    && rm -rf "$out/src" && echo "$code-$want" > "$out/name" && echo "$live" > "$out/expect" && echo "$pexpect" > "$out/expect-pages" \
     || { err "исходник статей не записан"; return 1; }
 }
 

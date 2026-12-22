@@ -61,7 +61,9 @@ fi
 # 2а. Текстовые страницы: свежие из main и отпечаток тех, что на сайте (docs/REVIEW-TIERS.md, раздел 1в)
 pages="" pages_live=""
 if [[ -n "${PAGES_SRC:-}" && -d "$PAGES_SRC" ]]; then
-  cp -RP "$PAGES_SRC" "$out/pages"; pages=$(bash "$here/pages-hash.sh" "$out/pages")
+  # только обычные файлы .md: ссылка из репозитория не должна попасть в артефакт из задания с ключами
+  mkdir "$out/pages"; find "$PAGES_SRC" -mindepth 1 -maxdepth 1 -type f -name '*.md' -exec cp -t "$out/pages" -- {} +
+  pages=$(bash "$here/pages-hash.sh" "$out/pages")
   pages_live=$(remote "cat /opt/echo/site-live/site-version.txt 2>/dev/null || true" | sed -n 's/^pages=//p' | head -n1) || pages_live=""
   [[ "$pages_live" == none || "$pages_live" =~ ^[0-9a-f]{40}$ ]] || pages_live=""
 fi

@@ -956,6 +956,14 @@ class DeltaTest(unittest.TestCase):
             self.assertEqual(res.state, "success", (path, res))
         self.assertTrue(any("дельта с %s" % OLD[:7] in x for x in res.lines))
 
+    def test_text_page_delta(self):
+        """Текстовая страница сайта в дельте (§1в) легкая; рядом с кодом сайта прежние вердикты не переносятся."""
+        page = "site/pages/oferta.md"
+        kw = dict(path=page, api=pr_api({OLD: (FORK, {self.SRC: "v1", page: "p1"}), HEAD: (FORK, {self.SRC: "v1", page: "p2"})},
+                                        {(OLD, HEAD): [self.entry(page)]}, files_at_head=(page,)))
+        self.assertEqual(self.run_gate(self.comments(), **kw).state, "success")
+        self.assertEqual(self.run_gate(self.comments(), path="site/lib/pages.mjs").state, "pending")
+
     def test_without_delta_line_nothing_is_carried(self):
         self.assertEqual(self.run_gate(self.comments(extra="")).state, "pending")
 

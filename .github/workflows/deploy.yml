@@ -613,11 +613,13 @@ jobs:
           echo "### $SHA не выкатывался (причина в повторной проверке выше). На сервере $PREV." >> "$GITHUB_STEP_SUMMARY"
 
   # Правка текстовой страницы, вышедшая, пока шел этот выкат, осталась в сборке прежнего кода: сразу запускаем синхронизацию
-  # (расписание GitHub срабатывает раз в несколько часов). Секретов и окружения нет, право только на запуск workflow.
+  # (расписание GitHub срабатывает раз в несколько часов). То же после отката, ручного и автоматического: сборка прежнего
+  # кода хранит тексты своего времени. !cancelled(): сбой blog-fetch при успешном выкате сверку не пропускает.
+  # Секретов и окружения нет, право только на запуск workflow.
   pages-catchup:
     name: Текстовые страницы после выката
-    needs: deploy
-    if: ${{ needs.deploy.outputs.switched == 'true' }}
+    needs: [deploy, rollback]
+    if: ${{ !cancelled() && (needs.deploy.outputs.switched == 'true' || needs.deploy.result == 'failure' || needs.rollback.result == 'success' || needs.rollback.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

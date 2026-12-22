@@ -1,11 +1,13 @@
-"""Линия mypy (scripts/mypy_baseline.py): падает на новых ошибках, не на старых, и не зеленеет, когда mypy не отработал.
+"""mypy только на новых ошибках (scripts/mypy_baseline.py): база это main, старые ошибки проходят, новые нет, и проверка не
+зеленеет, когда mypy или git не отработали.
 
-Без mypy и зависимостей: вывод подставной, сам mypy гоняет задание CI backend-types.
+Без mypy и зависимостей: настоящий временный репозиторий git, а вместо mypy подставной разбор строк `ERR <текст>` в файлах.
+Сам mypy гоняет задание CI `backend: типы`.
 """
-import collections
 import contextlib
 import io
 import re
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -16,106 +18,177 @@ from unittest import mock
 import mypy_baseline as b
 
 ROOT = Path(__file__).resolve().parent.parent
-OLD = 'echo_api/a.py:10: error: Item "None" of "Client | None" has no attribute "id"  [union-attr]'
-NOTE = "echo_api/a.py:11: note: See https://example.invalid/mypy"
-OTHER = "echo_api/b.py:3: error: Need type annotation for \"x\"  [var-annotated]"
+OLD = 'Item "None" of "Client | None" has no attribute "id"  [union-attr]'
+OTHER = 'Need type annotation for "x"  [var-annotated]'
 
 
-def out(*lines):
-    n = sum(": error: " in s for s in lines)
-    tail = "Found %d errors in 1 file (checked 2 source files)" % n if n else "Success: no issues found in 2 source files"
-    return (1 if n else 0), "\n".join((*lines, tail)) + "\n"
+def fake_mypy(app, cache):
+    """Ошибка на каждую строку `ERR <текст>` в app/echo_api, вывод той же формы, что у mypy. SYNTAX: mypy не дошел до конца."""
+    out = []
+    for p in sorted((app / "echo_api").rglob("*.py")):
+        for n, line in enumerate(p.read_text().splitlines(), 1):
+            if line == "SYNTAX":
+                return 2, "echo_api/x.py:1: error: invalid syntax  [syntax]\nFound 1 error in 1 file (errors prevented further checking)\n"
+            if line.startswith("ERR "):
+                out.append("%s:%d: error: %s" % (p.relative_to(app).as_posix(), n, line[4:]))
+    n = len(out)
+    out.append("Found %d errors in 1 file (checked 2 source files)" % n if n else "Success: no issues found in 2 source files")
+    return (1 if n else 0), "\n".join(out) + "\n"
 
 
-class BaselineTest(unittest.TestCase):
+class CompareTest(unittest.TestCase):
     def setUp(self):
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
-        self.file = Path(d.name) / "baseline.txt"
-        patch = mock.patch.object(b, "BASELINE", self.file)
-        patch.start()
-        self.addCleanup(patch.stop)
+        self.repo = Path(d.name)
+        for patch in (mock.patch.object(b, "ROOT", self.repo), mock.patch.object(b, "run_mypy", fake_mypy)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.git("init", "-q", "-b", "main")
 
-    def run_main(self, result, *argv):
+    def git(self, *args):
+        cmd = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", *args]
+        return subprocess.run(cmd, cwd=self.repo, check=True, capture_output=True, text=True).stdout.strip()
+
+    def put(self, name, *lines):
+        p = self.repo / "app" / "echo_api" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("".join(s + "\n" for s in lines))
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "--allow-empty", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def base(self, **files):
+        for name, lines in files.items():
+            self.put(name + ".py", *lines)
+        return self.commit()
+
+    def check(self, *argv):
         buf = io.StringIO()
-        with mock.patch.object(b, "run_mypy", return_value=result), contextlib.redirect_stdout(buf):
+        with contextlib.redirect_stdout(buf):
             code = b.main(list(argv))
         return code, buf.getvalue()
 
-    def record(self, *lines):
-        self.assertEqual(self.run_main(out(*lines), "--reset")[0], 0)
-
-    def keys(self):
-        return b.read_baseline()
-
-    def test_known_errors_pass_even_when_line_moves(self):
-        self.record(OLD, NOTE, OTHER)
-        self.assertEqual(sum(self.keys().values()), 2)
-        self.assertEqual(self.run_main(out(OLD.replace(":10:", ":999:"), NOTE, OTHER))[0], 0)
+    def test_old_errors_pass_even_when_line_moves(self):
+        base = self.base(a=["ERR " + OLD, "ERR " + OTHER])
+        self.put("a.py", "# new", "# new", "ERR " + OLD, "ERR " + OTHER)
+        code, text = self.check(base)
+        self.assertEqual(code, 0, text)
+        self.assertIn("в дереве 2, в базе %s было 2" % base[:12], text)
 
     def test_new_error_fails_and_is_named(self):
-        self.record(OLD)
-        for new in (OTHER, OLD.replace("a.py", "c.py"), OLD.replace('"id"', '"slug"'), OLD.replace("union-attr", "misc")):
-            code, text = self.run_main(out(OLD, new))
-            self.assertEqual(code, 1, new)
-            self.assertIn(new, text)
+        base = self.base(a=["ERR " + OLD])
+        for name, line in (("a.py", OTHER), ("new.py", OLD), ("a.py", OLD.replace('"id"', '"slug"')),
+                           ("a.py", OLD.replace("union-attr", "misc"))):
+            self.put("a.py", "ERR " + OLD)
+            (self.repo / "app/echo_api/new.py").unlink(missing_ok=True)
+            self.put(name, *(["ERR " + OLD] if name == "a.py" else []), "ERR " + line)
+            code, text = self.check(base)
+            self.assertEqual(code, 1, (name, line, text))
+            self.assertIn("Новые ошибки типов: 1 (база ", text)
+            self.assertIn("echo_api/%s:%d: error: %s" % (name, 2 if name == "a.py" else 1, line), text)
 
-    def test_second_identical_error_is_new(self):
-        self.record(OLD)
-        code, text = self.run_main(out(OLD, OLD.replace(":10:", ":20:")))
-        self.assertEqual(code, 1)
-        self.assertIn("Новые ошибки типов: 1.", text)
+    def test_second_identical_and_swapped_errors_are_new(self):
+        base = self.base(a=["ERR " + OLD])
+        self.put("a.py", "ERR " + OLD, "ERR " + OLD)
+        self.assertEqual(self.check(base)[0], 1)
+        self.put("a.py", "ERR " + OTHER)
+        self.assertEqual(self.check(base)[0], 1)
 
-    def test_swap_of_errors_is_new(self):
-        self.record(OLD)
-        self.assertEqual(self.run_main(out(OTHER))[0], 1)
+    def test_errors_already_in_base_are_not_blamed_on_the_branch(self):
+        """Чужая ошибка, уже попавшая в main, не красит PR: в этом смысл сравнения с базой, а не с файлом."""
+        self.base(a=["x = 1"])
+        base = self.base(b=["ERR " + OLD])
+        self.put("a.py", "x = 2")
+        self.commit()
+        self.assertEqual(self.check(base)[0], 0)
+        self.assertEqual(self.check("HEAD^1")[0], 0)
+        self.assertEqual(self.check("HEAD~2")[0], 1)  # а относительно базы без нее она новая
 
     def test_line_reference_inside_message_is_ignored(self):
-        msg = 'echo_api/a.py:40: error: Name "x" already defined on line 12  [no-redef]'
-        self.record(msg)
-        self.assertEqual(self.run_main(out(msg.replace("line 12", "line 13")))[0], 0)
+        msg = 'ERR Name "x" already defined on line 12  [no-redef]'
+        base = self.base(a=[msg])
+        self.put("a.py", msg.replace("line 12", "line 13"))
+        self.assertEqual(self.check(base)[0], 0)
 
-    def test_fixed_error_passes_and_update_only_removes(self):
-        self.record(OLD, OTHER)
-        code, text = self.run_main(out(OLD))
-        self.assertEqual(code, 0)
-        self.assertIn("--update", text)
-        new = OLD.replace("a.py", "new.py")
-        self.assertEqual(self.run_main(out(OLD, new), "--update")[0], 1)
-        self.assertEqual(list(self.keys().elements()), [b.parse(*out(OLD))[0][0]])
+    def test_renamed_file_keeps_its_old_errors(self):
+        body = ["value_%d = %d" % (i, i) for i in range(40)]
+        base = self.base(a=body + ["ERR " + OLD])
+        (self.repo / "app/echo_api/pkg").mkdir()
+        self.git("mv", "app/echo_api/a.py", "app/echo_api/pkg/moved.py")
+        self.commit()
+        code, text = self.check(base)
+        self.assertEqual(code, 0, text)
+        self.put("pkg/moved.py", *body, "ERR " + OLD, "ERR " + OTHER)
+        self.commit()
+        code, text = self.check(base)
+        self.assertEqual(code, 1)
+        self.assertIn("Новые ошибки типов: 1 (база ", text)
 
-    def test_clean_run_and_empty_baseline(self):
-        self.record()
-        self.assertEqual(self.keys(), collections.Counter())
-        self.assertEqual(self.run_main(out())[0], 0)
-        self.assertEqual(self.run_main(out(OLD))[0], 1)
+    def test_default_base_is_merge_base_with_origin_main(self):
+        start = self.base(a=["x = 1"])
+        self.base(b=["ERR " + OLD])  # ушедший вперед main: его ошибки в общий предок не входят
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "-b", "feature", start)
+        self.put("c.py", "ERR " + OLD)
+        self.commit()
+        code, text = self.check()
+        self.assertEqual(code, 1, text)
+        self.assertIn(start[:12], self.check(start)[1])
 
-    def test_broken_mypy_is_not_green_and_keeps_baseline(self):
-        self.record(OLD)
-        before = self.file.read_bytes()
+    def test_broken_head_or_git_is_not_green(self):
+        base = self.base(a=["ERR " + OLD])
+        self.assertEqual(self.check()[0], 2)  # origin/main нет
+        for ref in ("nosuch", "0" * 40):
+            self.assertEqual(self.check(ref)[0], 2, ref)
+        for argv in (("--reset",), (base, base)):
+            self.assertEqual(self.check(*argv)[0], 2, argv)
+        real = b.git
+        for name in ("archive", "diff"):
+            def failing(*args, name=name):
+                if args[0] == name:
+                    raise b.Broken(name)
+                return real(*args)
+            with mock.patch.object(b, "git", failing):
+                self.assertEqual(self.check(base)[0], 2, name)
+        self.put("a.py", "SYNTAX")
+        self.assertEqual(self.check(base)[0], 2)
+
+    def test_broken_base_only_warns(self):
+        base = self.base(a=["SYNTAX"])
+        self.put("a.py", "ERR " + OLD)
+        code, text = self.check(base)
+        self.assertEqual(code, 0, text)
+        self.assertIn("::warning::База %s не проверяется mypy" % base[:12], text)
+
+
+class ParseTest(unittest.TestCase):
+    def test_notes_are_not_errors(self):
+        out = 'echo_api/a.py:1: error: X  [misc]\necho_api/a.py:1: note: See docs\nFound 1 error in 1 file (checked 2 source files)\n'
+        self.assertEqual([key for key, _ in b.parse(1, out)], [("echo_api/a.py", "[misc] X")])
+        self.assertEqual(b.parse(0, "Success: no issues found in 2 source files\n"), [])
+
+    def test_unclear_output_is_broken(self):
+        old = "echo_api/a.py:1: error: " + OLD
         tail = "Found 1 errors in 1 file (checked 2 source files)"
-        for result in (
+        for code, out in (
             (2, "echo_api/a.py:1: error: invalid syntax  [syntax]\nFound 1 error in 1 file (errors prevented further checking)\n"),
             (1, "/usr/bin/python: No module named mypy\n"),
             (-9, ""),
+            (0, ""),
             (2, "Success: no issues found in 2 source files\n"),
             (-9, "Success: no issues found in 2 source files\n"),
-            (2, OLD + "\nFound 1 error in 1 file (checked 2 source files)\n"),
-            (0, ""),
-            (1, OLD + "\n"),
-            (1, OLD + "\n" + OTHER + "\n" + tail),
-            (1, "Traceback (most recent call last):\n" + OLD + "\n" + tail),
-            (0, OLD + "\n" + tail),
+            (2, old + "\n" + tail),
+            (1, old + "\n"),
+            (1, old + "\n" + old.replace("a.py", "b.py") + "\n" + tail),
+            (1, "Traceback (most recent call last):\n" + old + "\n" + tail),
+            (0, old + "\n" + tail),
             (1, "Success: no issues found in 2 source files"),
         ):
-            for argv in ((), ("--update",), ("--reset",)):
-                self.assertEqual(self.run_main(result, *argv)[0], 2, (result, argv))
-                self.assertEqual(self.file.read_bytes(), before, (result, argv))
-
-    def test_no_baseline_file_and_unknown_argument(self):
-        self.assertEqual(self.run_main(out(OLD))[0], 2)
-        self.assertFalse(self.file.exists())
-        self.assertEqual(self.run_main(out(OLD), "--upadte")[0], 2)
+            with self.assertRaises(b.Broken, msg=(code, out)):
+                b.parse(code, out)
 
 
 class CommandTest(unittest.TestCase):
@@ -123,12 +196,12 @@ class CommandTest(unittest.TestCase):
         done = mock.Mock(returncode=1, stdout="out\n", stderr="err\n")
         env = {"MYPYPATH": "x", "MYPY_FORCE_COLOR": "1", "FORCE_COLOR": "1", "KEEP": "y"}
         with mock.patch.dict(b.os.environ, env), mock.patch.object(b.subprocess, "run", return_value=done) as run:
-            self.assertEqual(b.run_mypy(), (1, "out\nerr\n"))
+            self.assertEqual(b.run_mypy(Path("/base/app"), Path("/c")), (1, "out\nerr\n"))
         args, kwargs = run.call_args
-        self.assertEqual(args[0], [sys.executable, "-m", "mypy", "--config-file", "pyproject.toml", "--no-pretty",
-                                   "--no-color-output", "--show-error-codes", "--hide-column-numbers",
-                                   "--hide-error-context", "--error-summary"])
-        self.assertEqual(kwargs["cwd"], ROOT / "app")
+        self.assertEqual(args[0], [sys.executable, "-m", "mypy", "--config-file", str(ROOT / "app" / "pyproject.toml"),
+                                   "--cache-dir", "/c", "--no-pretty", "--no-color-output", "--show-error-codes",
+                                   "--hide-column-numbers", "--hide-error-context", "--error-summary"])
+        self.assertEqual(kwargs["cwd"], Path("/base/app"))  # и база, и дерево проверяются настройками дерева
         self.assertEqual(kwargs["env"]["KEEP"], "y")
         self.assertFalse({"MYPYPATH", "MYPY_FORCE_COLOR", "FORCE_COLOR"} & set(kwargs["env"]))
 

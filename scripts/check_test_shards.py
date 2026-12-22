@@ -1,19 +1,15 @@
 #!/usr/bin/env python3
 """Проверка полноты частей серверных тестов CI.
 
-Каждая часть сообщает идентификаторы выбранных тестов и хеш полного списка
-до распределения. Проверяются состав, отсутствие повторов и номера частей.
+Каждая часть собирает только свои файлы и сообщает идентификаторы своих тестов.
+Полный список собирает отдельное задание, не знающее о частях ({"full": [...]}).
+Проверяется, что части вместе дают ровно его, без повторов и с верными номерами.
 Запуск: python3 -I scripts/check_test_shards.py <каталог с отчетами> <n>
 """
-import hashlib
 import json
 import sys
 from collections import Counter
 from pathlib import Path
-
-
-def collection_digest(ids):
-    return hashlib.sha256(json.dumps(sorted(ids), separators=(",", ":")).encode()).hexdigest()
 
 
 def check(reports, n):
@@ -22,23 +18,25 @@ def check(reports, n):
         return ["число частей должно быть положительным целым"]
     errors = []
     seen = set()
-    totals = set()
-    digests = set()
+    full = None
     all_ids = set()
     file_owner = {}
     for name, r in reports:
-        if not isinstance(r, dict) or not all(
-            key in r for key in ("shard", "of", "total", "files", "nodeids", "collection_sha256")
-        ):
+        if isinstance(r, dict) and "full" in r:
+            ids = r["full"]
+            if full is not None or set(r) != {"full"} or not isinstance(ids, list) or not ids \
+                    or not all(isinstance(i, str) and i for i in ids) or len(set(ids)) != len(ids):
+                errors.append("%s: полный список повторяется или неверен" % name)
+                continue
+            full = set(ids)
+            continue
+        if not isinstance(r, dict) or not all(key in r for key in ("shard", "of", "files", "nodeids")):
             errors.append("%s: неполный отчет" % name)
             continue
-        k, of, total = r["shard"], r["of"], r["total"]
-        files, ids, digest = r["files"], r["nodeids"], r["collection_sha256"]
-        if (type(k) is not int or type(of) is not int or type(total) is not int or total < 1
+        k, of, files, ids = r["shard"], r["of"], r["files"], r["nodeids"]
+        if (type(k) is not int or type(of) is not int
                 or not isinstance(files, dict) or not isinstance(ids, list)
                 or not ids or not all(isinstance(i, str) and i for i in ids)
-                or not isinstance(digest, str) or len(digest) != 64
-                or any(c not in "0123456789abcdef" for c in digest)
                 or not all(isinstance(f, str) and type(c) is int and c > 0 for f, c in files.items())):
             errors.append("%s: неверный формат отчета" % name)
             continue
@@ -49,8 +47,6 @@ def check(reports, n):
             errors.append("%s: часть %s уже была" % (name, k))
             continue
         seen.add(k)
-        totals.add(total)
-        digests.add(digest)
         actual_files = Counter(i.split("::", 1)[0] for i in ids)
         for f in actual_files:
             if f in file_owner and file_owner[f] != k:
@@ -64,12 +60,12 @@ def check(reports, n):
     missing = sorted(set(range(1, n + 1)) - seen)
     if missing:
         errors.append("нет отчета частей: %s" % ", ".join(map(str, missing)))
-    if len(totals) > 1 or len(digests) > 1:
-        errors.append("части собрали разный набор тестов")
-    if len(totals) == 1 and len(all_ids) != next(iter(totals)):
-        errors.append("части вместе покрыли %d тестов из %d собранных" % (len(all_ids), next(iter(totals))))
-    if len(digests) == 1 and collection_digest(all_ids) != next(iter(digests)):
-        errors.append("идентификаторы частей не совпадают с полным набором")
+    if full is None:
+        errors.append("нет полного списка тестов")
+        return errors
+    for title, ids in (("не достались ни одной части", full - all_ids), ("есть у частей, но не в полном списке", all_ids - full)):
+        if ids:
+            errors.append("%d тестов %s, например %s" % (len(ids), title, min(ids)))
     return errors
 
 
@@ -94,7 +90,7 @@ def main(argv):
         print("::error::%s" % e)
     if errors:
         return 1
-    print("Части серверных тестов покрыли весь набор: %d тестов в %d частях" % (reports[0][1]["total"], n))
+    print("Части серверных тестов покрыли весь набор: %d тестов в %d частях" % (sum(len(r.get("nodeids", ())) for _, r in reports), n))
     return 0
 
 

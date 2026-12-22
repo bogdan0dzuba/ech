@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app" / "tests"))
 
-from shard_distribution import MIGRATION_SECONDS, WORKERS_PER_PART, load_weights, shard_files
+from shard_distribution import MIGRATION_SECONDS, WORKERS_PER_PART, load_weights, shard_files, test_counts
 from shard_timing import ShardTimings
 from shard_timings import summarize, weights
 from check_test_shards import check
@@ -64,6 +64,14 @@ class DistributionTests(unittest.TestCase):
         errors = check(duplicate, 4)
         self.assertTrue(any("сразу в частях" in error for error in errors))
         self.assertTrue(any("повторяющиеся" in error for error in errors))
+
+    def test_counts_from_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "tests/sub").mkdir(parents=True)
+            (Path(d) / "tests/test_a.py").write_text("def test_1():\n    pass\nclass T:\n    async def test_2(self): pass\n")
+            (Path(d) / "tests/sub/test_b.py").write_text("for x in []: pass\n")
+            (Path(d) / "tests/helpers.py").write_text("def test_3(): pass\n")
+            self.assertEqual(test_counts(d, "tests"), {"tests/test_a.py": 2, "tests/sub/test_b.py": 1})
 
     def test_repository_weights_readable(self):
         seconds, bounds = load_weights()

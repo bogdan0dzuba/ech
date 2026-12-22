@@ -1,6 +1,7 @@
 # Зависимости scripts/check_articles.py (CI: .github/workflows/content-ci.yml, установка с --require-hashes)
 # pillow, markdown-it-py, mdurl: проверка картинок статьи (app/echo_api/publishing/media.py, Issue #806), те же версии и хеши, что в app/requirements.lock
 snowballstemmer==2.2.0 \
+    --hash=sha256:09b16deb8547d3412ad7b590689584cd0fe25ec8db3be37788be3810cbf19cb1 \
     --hash=sha256:c8e1716e83cc398ae16824e5572ae04e0d9fc2c6b985fb0f900f5f0c96ecba1a
 pyyaml==6.0.3 \
     --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc \

@@ -1058,6 +1058,17 @@ def test_queue_item_goes_to_work_and_then_done(st, monkeypatch):
     assert got == [URL, URL[:-1]] and (task.url, task.kind, task.status) == (URL[:-1], "title", "done")
 
 
+def test_rollback_does_not_close_the_queue_item(st):
+    """Вернули прежний заголовок: пункт очереди «переписать» этим не выполнен."""
+    edit = propose(st)
+    approve(st, edit)
+    st.db.add(PageTask(client_id=st.cid, url=URL, kind="title", status="in_work", decided_by=st.uid))
+    st.db.commit()
+    back = rollback(st, edit)
+    assert fresh(st, back).status == "verified"
+    assert st.db.scalar(select(PageTask.status)) == "in_work"
+
+
 # ---------- кабинет ----------
 
 @pytest.fixture

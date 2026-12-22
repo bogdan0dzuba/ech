@@ -388,6 +388,7 @@ class UpdateDepsTests(unittest.TestCase):
         self.assertEqual(ud.newest(times), "8.1.0")
         self.assertIsNone(ud.newest({"1.0.0": self.NOW}, self.CUT))
         self.assertGreater(ud.key("1.0"), ud.key("1.0rc1"))
+        self.assertGreater(ud.key("1.0.post1"), ud.key("1.0"))
 
     def test_problems(self):
         times = self.times(v1_0_0=90, v1_1_0=14, v1_2_0=13)
@@ -398,8 +399,8 @@ class UpdateDepsTests(unittest.TestCase):
         self.assertEqual(bad(["1.0.0"], ["1.2.0"], now=["a"]), [])
         self.assertEqual(bad(["1.2.0"], ["1.2.0"]), [])  # уже стояла: правка ее не вносит
         self.assertIn("понизилась", bad(["1.1.0"], ["1.0.0"], now=["a"])[0])
-        self.assertIn("не найден", bad(["1.0.0"], ["1.3.0"])[0])
-        self.assertEqual(bad(["1.0.0", "1.1.0"], ["1.1.0"]), [])  # лишняя копия убрана
+        self.assertIn("не найден", bad(["1.0.0"], ["1.3.0"], now=["a"])[0])  # --now снимает только срок
+        self.assertEqual(bad(["1.0.0", "1.1.0"], ["1.0.0"]), [])  # старшая копия просто ушла
 
     def test_withdrawn_releases_are_not_offered(self):
         at = "2026-01-01T00:00:00Z"
@@ -416,36 +417,61 @@ class UpdateDepsTests(unittest.TestCase):
         self.assertEqual(ud.sync_articles(old, lock),
                          "# pillow\npyyaml==6.0.3 \\\n    --hash=sha256:y\npillow==14.0.0 \\\n    --hash=sha256:new\n")
 
-    def check(self, npm=(), articles="p==1.0", now=()):
-        """check на подложенном наборе: npm задает строки lock-файла web, база одна и та же."""
-        def lock(*items):
-            return json.dumps({"packages": {"": {}, **{"node_modules/" + n: dict(version=v, **x) for n, v, x in items}}})
-        ok = {"resolved": ud.HOST + "a.tgz"}
-        head = {"web/package-lock.json": lock(*npm), "site/package-lock.json": lock(), ud.ARTICLES: articles, ud.LOCK: "p==1.0"}
-        old = {**head, "web/package-lock.json": lock(("a", "1.0.0", ok)), ud.ARTICLES: "p==1.0"}
+    PY = "p==1.0 \\\n    --hash=sha256:" + "a" * 64 + "\n"
+
+    def entry(self, version, **extra):
+        return {"version": version, "resolved": f"{ud.HOST}a/-/a-{version}.tgz", "integrity": f"sha512-{version}", **extra}
+
+    def check(self, npm=None, python=PY, articles=PY, now=()):
+        """check на подложенном наборе: npm это запись пакета a в web, база и реестр одни и те же."""
+        def lock(entry):
+            return json.dumps({"packages": {"": {}, "node_modules/a": entry}})
+        head = {"web/package-lock.json": lock(npm or self.entry("1.0.0")), "site/package-lock.json": lock(self.entry("1.0.0")),
+                ud.LOCK: python, ud.ARTICLES: articles}
+        old = {**dict.fromkeys(("web/package-lock.json", "site/package-lock.json"), lock(self.entry("1.0.0"))),
+               ud.LOCK: self.PY, ud.ARTICLES: self.PY}
+        def files(digest):
+            return [{"upload_time_iso_8601": "2026-01-01T00:00:00Z", "yanked": False, "digests": {"sha256": digest * 64}}]
+        docs = {ud.HOST + "a": {"time": dict.fromkeys(("1.0.0", "1.1.0"), "2026-01-01T00:00:00Z"),
+                                "versions": {v: {"dist": {"integrity": f"sha512-{v}"}} for v in ("1.0.0", "1.1.0")}},
+                "https://pypi.org/pypi/p/json": {"releases": {"0.9": files("c"), "1.0": files("a"), "1.1": files("b")}}}
         with tempfile.TemporaryDirectory() as tmp:
             for name in {*head, *ud.PY_LOCKS}:
                 (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
                 (Path(tmp) / name).write_text(head.get(name, ""), encoding="utf-8")
-            times = self.times(v1_0_0=90, v1_1_0=20) | {"1.0": self.CUT, "0.9": self.CUT}
-            with mock.patch.multiple(ud, ROOT=Path(tmp), base=lambda p: old.get(p, ""), released=lambda eco, n: times), \
+            with mock.patch.multiple(ud, ROOT=Path(tmp), base=lambda p: old.get(p, ""), fetch=docs.__getitem__), \
                     contextlib.redirect_stdout(io.StringIO()) as out:
                 ud.check(self.CUT, now)
         return out.getvalue()
 
-    def test_check_refuses_foreign_source_install_script_and_drift(self):
-        ok = {"resolved": ud.HOST + "a.tgz"}
-        self.assertIn("пройдена", self.check([("a", "1.1.0", ok)]))
-        self.assertIn("не менялись", self.check([("a", "1.0.0", ok)]))
-        for source in ("https://evil.example/a.tgz", "https://registry.npmjs.org.evil/a.tgz", ""):
-            with self.assertRaisesRegex(SystemExit, "источник не registry"):
-                self.check([("a", "1.1.0", {"resolved": source})])
-        script = [("a", "1.1.0", {**ok, "hasInstallScript": True})]
-        with self.assertRaisesRegex(SystemExit, "скрипт установки"):
-            self.check(script)
+    def refused(self, why, **kw):
+        with self.assertRaisesRegex(SystemExit, why):
+            self.check(**kw)
+
+    def test_check_npm(self):
+        self.assertIn("не менялись", self.check())
+        self.assertIn("пройдена", self.check(self.entry("1.1.0")))
+        for source in ("https://evil.example/a.tgz", ud.HOST + "b/-/b-1.0.0.tgz", "git+ssh://git@github.com/x/a.git", ""):
+            for version in ("1.0.0", "1.1.0"):  # и у той версии, что уже стояла
+                self.refused("источник не registry", npm=self.entry(version, resolved=source))
+        for value in ("sha512-x", ""):
+            self.refused("хеш не тот", npm=self.entry("1.0.0", integrity=value))
+        self.refused("чужое имя", npm=self.entry("1.0.0", name="ms"))
+        self.refused("ссылка", npm={"link": True, "resolved": "../x"})
+        script = self.entry("1.1.0", hasInstallScript=True)
+        self.refused("скрипт установки", npm=script)
         self.assertIn("пройдена", self.check(script, now=["a"]))
-        with self.assertRaisesRegex(SystemExit, "расходится"):
-            self.check([("a", "1.0.0", ok)], articles="p==0.9")
+
+    def test_check_python(self):
+        new = self.PY.replace("1.0", "1.1").replace("a" * 64, "b" * 64)
+        self.assertIn("пройдена", self.check(python=new, articles=new))
+        self.refused("расходится", python=new)
+        for line in ("p @ https://evil.example/p.whl", "--index-url https://evil.example/simple", "q @ git+https://x/q"):
+            self.refused("посторонняя строка", python=self.PY + line + "\n")
+        self.refused("без хеша", python="p==1.1 \\\n")
+        self.refused("хеш не тот", python=self.PY.replace("a" * 64, "d" * 64))
+        old = self.PY.replace("1.0", "0.9").replace("a" * 64, "c" * 64)
+        self.refused("понизилась", python=old, articles=old)
 
     def test_failed_audit_is_not_a_clean_result(self):
         with mock.patch.object(ud, "PY_LOCKS", ()), mock.patch.object(ud.subprocess, "run") as run:

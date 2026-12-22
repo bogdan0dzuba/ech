@@ -3,12 +3,13 @@
 
   python3 -I scripts/update_deps.py report                что устарело, что уязвимо, какие крупные версии вышли
   python3 -I scripts/update_deps.py web                   web/ и site/: свежие версии в пределах текущих крупных
-  python3 -I scripts/update_deps.py python                app/requirements*.lock и scripts/requirements-articles.txt
+  python3 -I scripts/update_deps.py python                requirements.lock и requirements-types.lock в app/, scripts/requirements-articles.txt
+  python3 -I scripts/update_deps.py python cryptography   только названные пакеты, остальное не менять (web тоже так умеет)
   python3 -I scripts/update_deps.py major web vite @vitejs/plugin-react    крупная версия npm, по одной теме за PR
   python3 -I scripts/update_deps.py check                 проверить правку файлов версий против origin/main
 
 Версия моложе 14 дней не берется: подмененный выпуск обычно успевают отозвать. Исключение для исправления уязвимости
-называется явно: --now ИМЯ. Скрипты установки пакетов не запускаются. Нужны npm и uv; ключей и платных сервисов нет.
+называется явно: --now ИМЯ, и снимает только срок. Скрипты установки пакетов не запускаются. Нужны npm и uv; ключей и платных сервисов нет.
 """
 import argparse
 import json
@@ -30,7 +31,9 @@ TYPES = "app/requirements-types.lock"
 ARTICLES = "scripts/requirements-articles.txt"
 PY_LOCKS = (LOCK, TYPES, "app/requirements-tilda.lock", ARTICLES)
 PIN = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?==([^\s;\\]+)", re.M)
-STABLE = re.compile(r"^\d+(\.\d+)*$")
+STABLE = re.compile(r"^\d+(\.\d+)*(\.post(\d+))?$")
+# строки requirements*.lock: все остальное (адрес, --index-url, git) увело бы установку мимо PyPI
+LOCK_LINE = re.compile(r"^(\s*(#.*)?|[A-Za-z0-9_.-]+(\[[^\]]*\])?==[^\s;\\]+( ;[^\\]*)? \\|\s+--hash=sha256:[0-9a-f]{64}( \\)?)$")
 HOST = "https://registry.npmjs.org/"
 
 
@@ -46,7 +49,8 @@ def key(version):
     nums = [int(x) for x in main.group().split(".")] if main else []
     while nums and nums[-1] == 0:
         nums.pop()
-    return nums, bool(STABLE.match(version)), version
+    ready = STABLE.match(version)
+    return nums, bool(ready), int(ready.group(3) or 0) if ready else 0, version
 
 
 def when(text):
@@ -71,13 +75,38 @@ def newest(times, cutoff=None, major=None):
 
 
 def npm_lock(text):
-    """{путь в node_modules: (имя, версия, источник, есть ли скрипт установки)}."""
+    """{путь в node_modules: (имя, версия, источник, хеш, есть ли скрипт установки)}."""
     out = {}
     for path, p in json.loads(text)["packages"].items():
-        if path and not p.get("link"):
-            out[path] = (p.get("name") or path.rpartition("node_modules/")[2], p["version"],
-                         p.get("resolved", ""), bool(p.get("hasInstallScript")))
+        if path:
+            name = path.rpartition("node_modules/")[2]
+            if p.get("link") or p.get("name", name) != name:
+                raise SystemExit(f"npm {path}: ссылка или чужое имя ({p.get('name') or p.get('resolved')}), такие записи не принимаются")
+            out[path] = (name, p["version"], p.get("resolved", ""), p.get("integrity", ""), bool(p.get("hasInstallScript")))
     return out
+
+
+def npm_source(name, version, resolved, integrity):
+    """Пакет ставится из реестра npm, и хеш в lock-файле тот же, что назвал реестр."""
+    if resolved != f"{HOST}{name}/-/{name.rpartition('/')[2]}-{version}.tgz":
+        return [f"npm {name} {version}: источник не registry.npmjs.org ({resolved or 'пусто'})"]
+    dist = fetch(HOST + urllib.parse.quote(name, safe="@"))["versions"].get(version, {}).get("dist", {})
+    return [] if integrity and integrity == dist.get("integrity") else [f"npm {name} {version}: хеш не тот, что в реестре"]
+
+
+def py_source(path, old, new):
+    """В lock-файле только закрепленные версии с хешами, и хеши новых записей известны PyPI."""
+    bad = [f"{path}: посторонняя строка «{line}»" for line in new.splitlines() if not LOCK_LINE.match(line)]
+    if len(PIN.findall(new)) != len(blocks(new)):
+        bad.append(f"{path}: есть версия без хеша")
+    before = blocks(old)
+    for name, block in blocks(new).items():
+        if block != before.get(name):
+            version = PIN.match(block).group(2)
+            files = fetch(f"https://pypi.org/pypi/{name}/json")["releases"].get(version, [])
+            if not set(re.findall(r"sha256:(\S+)", block)) <= {f["digests"]["sha256"] for f in files}:
+                bad.append(f"pypi {name} {version}: хеш не тот, что в реестре ({path})")
+    return bad
 
 
 def pins(text):
@@ -88,21 +117,16 @@ def problems(eco, before, after, times, cutoff, now=()):
     """Почему набор версий брать нельзя. before и after: наборы (имя, версия), times(имя) -> {версия: время}."""
     bad = []
     for name, version in sorted(after - before):
-        if name in now:
-            continue
         at = times(name).get(version)
         if at is None:
             bad.append(f"{eco} {name} {version}: выпуск отозван, помечен устаревшим или не найден в реестре")
-        elif at > cutoff:
+        elif at > cutoff and name not in now:
             bad.append(f"{eco} {name} {version}: вышла {at:%d.%m.%Y}, моложе {DAYS} дней")
-    old = {}
-    for name, version in before:
-        old[name] = max(old.get(name, version), version, key=key)
-    new = {}
-    for name, version in after:
-        new[name] = max(new.get(name, version), version, key=key)
-    bad += [f"{eco} {n}: версия понизилась, {old[n]} -> {v}" for n, v in sorted(new.items())
-            if n in old and key(v) < key(old[n])]
+    for name in sorted({n for n, _ in after - before} & {n for n, _ in before}):
+        had, has = ({v for n, v in side if n == name} for side in (before, after))
+        top = max(had, key=key)
+        if key(max(has, key=key)) < key(top):
+            bad.append(f"{eco} {name}: версия понизилась, {top} -> {max(has, key=key)}")
     return bad
 
 
@@ -127,10 +151,12 @@ def run(*cmd, cwd):
 NPM = ("--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund")
 
 
-def update_web(cutoff, now):
+def update_web(cutoff, now, only=()):
     for d in NPM_DIRS:
         lock = npm_lock((ROOT / d / "package-lock.json").read_text(encoding="utf-8"))
         names = {n for n, *_ in lock.values()}
+        if only:
+            names &= set(only)
         warm("npm", names)
         # уже стоящие версии моложе срока не трогаем: npm заменил бы их старыми
         young = {n for n, v, *_ in lock.values() if released("npm", n).get(v, cutoff) > cutoff}
@@ -151,7 +177,7 @@ def update_major(where, packages, cutoff, now):
     run("npm", "install", *want, *NPM, *(() if now else (f"--before={cutoff.isoformat()}",)), cwd=ROOT / where)
 
 
-def update_python(cutoff, now):
+def update_python(cutoff, now, only=()):
     for source, target, extra in (("requirements.in", LOCK, ()), ("requirements-types.in", TYPES, ("-c", "requirements.lock"))):
         locked = pins((ROOT / target).read_text(encoding="utf-8"))
         warm("pypi", locked)
@@ -163,7 +189,8 @@ def update_python(cutoff, now):
             elif at and at > cutoff:  # уже стоит: не понижать и не брать новее
                 limits += ["--exclude-newer-package", f"{name}={(at + timedelta(hours=1)).isoformat()}"]
         out = Path(target).name
-        run("uv", "pip", "compile", "--python-version", "3.14", "--generate-hashes", *extra, source, "-o", out, "--upgrade",
+        upgrade = [w for n in only for w in ("--upgrade-package", n)] or ["--upgrade"]
+        run("uv", "pip", "compile", "--python-version", "3.14", "--generate-hashes", *extra, source, "-o", out, *upgrade,
             "--exclude-newer", cutoff.isoformat(), *limits,
             "--custom-compile-command", " ".join(("uv pip compile --python-version 3.14 --generate-hashes", *extra, source, "-o", out)),
             cwd=ROOT / "app")
@@ -173,7 +200,7 @@ def update_python(cutoff, now):
 
 def blocks(text):
     """{имя: запись целиком вместе с хешами}."""
-    return {m.group(1).lower(): m.group() for m in re.finditer(r"^([A-Za-z0-9_.-]+)==\S+(?: \\\n +--hash=\S+)+", text, re.M)}
+    return {m.group(1).lower(): m.group() for m in re.finditer(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]*\])?==\S+(?: ;[^\\\n]*)?(?: \\\n +--hash=\S+)+", text, re.M)}
 
 
 def sync_articles(articles, lock):
@@ -192,7 +219,7 @@ def vulnerable():
         for name, version in pins((ROOT / path).read_text(encoding="utf-8")).items():
             for v in fetch(f"https://pypi.org/pypi/{name}/{version}/json").get("vulnerabilities") or []:
                 if not v.get("withdrawn"):
-                    found[name, version, v["id"]] = (path, name, version, v["id"], ", ".join(v["fixed_in"]) or "исправления нет")
+                    found[path, name, version, v["id"]] = (path, name, version, v["id"], ", ".join(v["fixed_in"]) or "исправления нет")
     out = list(found.values())
     for d in NPM_DIRS:
         done = subprocess.run(["npm", "audit", "--json", "--package-lock-only"], cwd=ROOT / d, capture_output=True, text=True)
@@ -236,15 +263,17 @@ def check(cutoff, now):
         a, b = {(n, v) for n, v, *_ in old.values()}, {(n, v) for n, v, *_ in new.values()}
         warm("npm", {n for n, _ in b - a})
         bad += problems("npm", a, b, lambda n: released("npm", n), cutoff, now)
-        bad += [f"npm {n} {v}: источник не registry.npmjs.org ({src or 'пусто'})" for n, v, src, _ in new.values()
-                if (n, v) not in a and not src.startswith(HOST)]
-        scripts = {n for n, _, _, s in old.values() if s}
-        bad += [f"npm {n} {v}: появился скрипт установки, прочитать и назвать в PR (--now {n})" for n, v, _, s in new.values()
+        for entry in sorted({e[:4] for e in new.values()} - {e[:4] for e in old.values()}):
+            bad += npm_source(*entry)
+        scripts = {n for n, *_, s in old.values() if s}
+        bad += [f"npm {n} {v}: появился скрипт установки, прочитать и назвать в PR (--now {n})" for n, v, *_, s in new.values()
                 if s and n not in scripts and n not in now]
         changes += [(path, a, b)]
     for path in PY_LOCKS:
-        a, b = set(pins(base(path)).items()), set(pins((ROOT / path).read_text(encoding="utf-8")).items())
+        old, new = base(path), (ROOT / path).read_text(encoding="utf-8")
+        a, b = set(pins(old).items()), set(pins(new).items())
         warm("pypi", {n for n, _ in b - a})
+        bad += py_source(path, old, new)
         bad += problems("pypi", a, b, lambda n: released("pypi", n), cutoff, now)
         changes += [(path, a, b)]
     for path, a, b in changes:
@@ -262,18 +291,20 @@ def check(cutoff, now):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("action", choices=("report", "web", "python", "major", "check"))
-    p.add_argument("names", nargs="*", help="для major: web или site, затем пакеты")
+    p.add_argument("names", nargs="*", help="major: web или site, затем пакеты; web и python: только эти пакеты")
     p.add_argument("--now", action="append", default=[], metavar="ИМЯ", help="взять без ожидания 14 дней (исправление уязвимости)")
     o = p.parse_args(argv)
-    if (o.action == "major") != bool(o.names) or o.names and (o.names[0] not in NPM_DIRS or len(o.names) < 2):
-        p.error("пакеты называются только для major: major web ПАКЕТ...")
+    if o.action == "major" and (len(o.names) < 2 or o.names[0] not in NPM_DIRS):
+        p.error("нужно: major web ПАКЕТ...")
+    if o.action in ("report", "check") and o.names:
+        p.error(f"{o.action} пакетов не принимает")
     cutoff = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=DAYS)
     if o.action == "report":
         report(cutoff)
     elif o.action == "web":
-        update_web(cutoff, o.now)
+        update_web(cutoff, o.now, o.names)
     elif o.action == "python":
-        update_python(cutoff, o.now)
+        update_python(cutoff, o.now, o.names)
     elif o.action == "major":
         update_major(o.names[0], o.names[1:], cutoff, o.now)
     else:

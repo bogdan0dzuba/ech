@@ -24,6 +24,7 @@ MAX_WINDOW = timedelta(days=8)
 # Публикатор пишет published_at = время начала шага, а фиксирует строку позже (сверка, сеть). Без запаса статья,
 # зафиксированная после создания слота с published_at до слота, не попала бы ни в одну сводку. Поэтому опубликованные
 # берутся из окна, сдвинутого на час назад; у каждой строки свое время, заголовок сводки без диапазона.
+# Согласование плана системой берется из того же сдвинутого окна: время записи журнала тоже раньше ее фиксации.
 PUBLISHED_LAG = timedelta(hours=1)
 TEXT_LIMIT = 4096
 SLOTS = {  # частота -> часы по Москве
@@ -105,6 +106,10 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
     if "awaiting" in kinds:
         if strategy_service.awaits_approval(db, client_id):
             lines.append("Ждет согласования план статей на месяц: кабинет Echo AI, «Статьи», «План месяца»")
+        elif topics := strategy_service.system_plan(db, client_id, window_from - PUBLISHED_LAG,
+                                                    window_to - PUBLISHED_LAG):
+            lines.append("Готов план на месяц, новых статей: %d. Лишние темы можно убрать: кабинет Echo AI, "
+                         "«Статьи», «План месяца»" % topics)
         published = select(Publication.article_id).where(Publication.client_id == client_id,
                                                          Publication.status == "published")
         titles = list(db.scalars(

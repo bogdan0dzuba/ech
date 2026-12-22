@@ -662,6 +662,122 @@ def test_digest_is_silent_when_the_system_approves(cycle, db):
     assert digest.collect(db, cid, ["awaiting"], *window) == []
 
 
+def test_digest_names_a_plan_approved_by_the_system_once(auto, db):
+    """Issue #1276: строка о готовом плане приходит в одной сводке, соседние окна ее не повторяют и не теряют."""
+    cid, row = auto
+    other = make_client(db, slug="second-shop", site="https://second-shop.ru", baseline=False)
+    [log] = approvals(db, cid)
+    line = "Готов план на месяц, новых статей: 3. Лишние темы можно убрать: кабинет Echo AI, «Статьи», «План месяца»"
+
+    def lines(client_id, start, end, kinds=("awaiting",)):
+        at = log.created_at + timedelta(hours=1)  # окно сдвинуто на час назад
+        return digest.collect(db, client_id, list(kinds), at + timedelta(minutes=start), at + timedelta(minutes=end))
+
+    assert lines(cid, -30, 0) == [line]
+    assert lines(cid, 0, 30) == [] and lines(cid, -60, -1) == []
+    assert lines(cid, -30, 30, ("published", "connections")) == [] and lines(other, -30, 30) == []
+    svc.reject(db, cid, None, row.result["month_plan"]["topics"][0], "")
+    db.commit()
+    assert lines(cid, -30, 30) == [line.replace(": 3.", ": 2.")]
+    db.get(Brief, cid).data = {**db.get(Brief, cid).data, "company": "Другая компания"}
+    db.commit()
+    db.expire_all()
+    assert lines(cid, -30, 30) == []  # план уже не действует
+
+
+def around(db, cid):
+    """Окно сводки, в которое попали все согласования системой."""
+    logs = approvals(db, cid)
+    return (logs[0].created_at + timedelta(minutes=59), logs[-1].created_at + timedelta(minutes=61))
+
+
+def test_digest_tells_only_the_owner_of_the_plan(auto, db):
+    """У соседа свой действующий план той же версии, но согласовал его не сервер: чужая запись журнала не считается."""
+    cid, row = auto
+    other = make_client(db, slug="second-shop", site="https://second-shop.ru", baseline=False)
+    site = svc.site_of(db, other)
+    db.add(Strategy(client_id=other, site_id=site.id, site_url=site.url, version=row.version, veto_sha=row.veto_sha,
+                    inputs=[], result={**row.result, "brief_sha": svc.cloud_brief_sha(db, other)},
+                    plan_sha=row.plan_sha, approved_sha=row.plan_sha, approved_at=row.approved_at))
+    db.commit()
+    assert svc.approved_plan(db, other)["status"] == "ok"
+    assert len(digest.collect(db, cid, ["awaiting"], *around(db, cid))) == 1
+    assert digest.collect(db, other, ["awaiting"], *around(db, cid)) == []
+
+
+def test_digest_names_the_latest_plan_of_the_window(auto, db):
+    cid, row = auto
+    write(db, cid, planned(row))
+    assert tick(db) == 1
+    assert len(approvals(db, cid)) == 2
+    topics = len(fresh(versions(db, cid)[-1]))
+    [line] = digest.collect(db, cid, ["awaiting"], *around(db, cid))
+    assert line.startswith("Готов план на месяц, новых статей: %d." % topics)
+
+
+def test_digest_after_the_client_took_over_the_approval(auto, db):
+    """Первый план согласовала система, второй ждет клиента: одна строка о том, что ждет. Согласовал сам: ни одной."""
+    cid, row = auto
+    window = around(db, cid)
+    svc.set_approval_mode(db, cid, None, False)
+    db.commit()
+    write(db, cid, planned(row))
+    assert tick(db) == 1
+    [line] = digest.collect(db, cid, ["awaiting"], *window)
+    assert line.startswith("Ждет согласования план")
+    approve_last(db, cid)
+    assert digest.collect(db, cid, ["awaiting"], *window) == []
+
+
+def test_digest_counts_only_topics_for_new_articles(auto, db):
+    cid, row = auto
+    cards = [{**t, "decision": "update"} for t in row.result["topics"]]
+    first = next(i for i, t in enumerate(cards) if t["key"] in row.result["month_plan"]["topics"])
+    row.result = {**row.result, "topics": [*cards[:first], {**cards[first], "decision": "new"}, *cards[first + 1:]]}
+    db.commit()
+    [line] = digest.collect(db, cid, ["awaiting"], *around(db, cid))
+    assert line.startswith("Готов план на месяц, новых статей: 1.")
+    row.result = {**row.result, "topics": cards}
+    db.commit()
+    assert digest.collect(db, cid, ["awaiting"], *around(db, cid)) == []
+
+
+def test_digest_is_silent_without_access_to_work(auto, db, monkeypatch):
+    """Допуска нет: убрать тему в кабинете нельзя, поэтому и не зовем."""
+    cid, _ = auto
+    db.get(Client, cid).internal = False
+    db.commit()
+    assert len(digest.collect(db, cid, ["awaiting"], *around(db, cid))) == 1
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    assert digest.collect(db, cid, ["awaiting"], *around(db, cid)) == []
+
+
+def test_digest_is_silent_when_the_service_is_stopped(auto, db):
+    cid, _ = auto
+    db.get(Client, cid).status = "suspended"
+    db.commit()
+    assert digest.collect(db, cid, ["awaiting"], *around(db, cid)) == []
+
+
+def test_digest_does_not_call_a_plan_ready_when_the_client_approved_it(cycle, db):
+    cid, _ = cycle
+    window = (datetime.now(UTC) - timedelta(days=1), datetime.now(UTC) + timedelta(hours=2))
+    assert digest.collect(db, cid, ["awaiting"], *window) == []
+
+
+def test_client_who_approves_may_swap_a_written_topic(auto, db):
+    """Приемка 1267: запрет замены написанной темы действует, только когда планы согласует система."""
+    cid, row = auto
+    site = svc.site_of(db, cid)
+    write(db, cid, planned(row)[:1], published=False)
+    svc.set_approval_mode(db, cid, None, False)
+    row.approved_sha = row.approved_at = None
+    db.commit()
+    done, spare = svc.st.topic_key(planned(row)[0]), svc.plan_mod.reserve(row.result, {})[0]
+    svc.swap(db, cid, None, done, spare)
+    assert done in svc._vetoes(db, cid, site)
+
+
 @pytest.mark.parametrize("mode", [True, False])
 def test_team_sees_who_acts(cycle, db, mode):
     cid, first = cycle
@@ -723,7 +839,7 @@ def test_missing_pages_are_named_and_do_not_build(web, db, gw, monkeypatch, tmp_
     monkeypatch.undo()
     got = step(db, cid)
     assert (got["code"], got["who"]) == ("waits_pages", "admin") and "еще не прочитана" in got["text"]
-    assert "соберет ее" not in got["text"]
+    assert "система соберет" not in got["text"]
     db.get(SiteIndex, cid).running, db.get(SiteIndex, cid).heartbeat_at = True, datetime.now(UTC)
     db.commit()
     assert (step(db, cid)["code"], step(db, cid)["who"]) == ("waits_pages", "system")
@@ -832,6 +948,29 @@ def test_topics_waiting_for_a_decision_are_not_a_reason_for_a_new_set(web, db, g
     db.commit()
     got = counts(db)["counts"]
     assert (got["next_draft"], got["plan_approved"]) == (1, 1) and planned(versions(db, cid)[-1]) == [QUERIES[0]]
+
+
+def test_topic_rejected_by_the_client_does_not_wait_for_a_decision(web, db, gw, monkeypatch, tmp_path):
+    """Одна тема закрыта своей страницей, вторую («нужна проверка») клиент отклонил: решать нечего, нужен новый набор."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid)
+    pages = db.scalars(select(SiteIndexPage).where(SiteIndexPage.client_id == cid).limit(2)).all()
+    pages[0].title, pages[1].title = QUERIES[:2]
+    db.add(StrategyTopicVeto(client_id=cid, site_id=svc.site_of(db, cid).id, topic_key=svc.st.topic_key(QUERIES[1]),
+                             query=QUERIES[1], reason=""))
+    db.commit()
+    decide = svc.st._decide
+
+    def mixed(card, *args):
+        decide(card, *args)
+        if card["query"] == QUERIES[1]:
+            card["decision"] = "check"
+    monkeypatch.setattr(svc.st, "_decide", mixed)
+    deliver(db, tmp_path, cid, QUERIES[:2])
+    assert counts(db)["counts"]["no_draft_empty"] == 1
+    db.execute(delete(StrategyTopicVeto).where(StrategyTopicVeto.client_id == cid))
+    db.commit()
+    assert counts(db)["counts"]["no_draft_review"] == 1
 
 
 def test_limit_is_named_only_when_a_plan_is_needed(auto, db):

@@ -291,6 +291,50 @@ class MetrikaTests(ProbeCase):
         self.assertEqual(self.run_probe()['metrika']['ids'], [])
 
 
+# Отчет #1206: код в HTML-комментарии браузер не выполняет. Три вида сайта, вставка выключена, работает и смешанно.
+_LIVE = '<script>ym(12345678,"init",{})</script>'
+_OFF = '<!-- <script>ym(87654321,"init",{})</script> -->'
+_SITES = {'tilda': TILDA_HOME, 'wordpress': WP_HOME, 'unknown': '<html><head></head><body>Свой сайт</body></html>'}
+
+
+class CommentedCodeTests(ProbeCase):
+    def metrika(self, home, code):
+        self.home(html(home.replace('</head>', code + '</head>')))
+        return self.run_probe()
+
+    def test_commented_counter_is_not_installed(self):
+        for engine, home in _SITES.items():
+            for code, ids in ((_OFF, []), (_LIVE, ['12345678']), (_OFF + _LIVE + _OFF, ['12345678'])):
+                result = self.metrika(home, code)
+                self.assertEqual((result['engine']['value'], result['metrika']['ids']), (engine, ids), code)
+                self.assertEqual(result['metrika']['status'], 'found' if ids else 'not_found_in_html', code)
+
+    def test_commented_tag_manager_and_ga4_are_absent_too(self):
+        code = ('<!-- <script src="https://www.googletagmanager.com/gtm.js?id=GTM-ABC"></script>'
+                '<script>gtag("config","G-ABCD1234")</script> -->')
+        result = self.metrika(_SITES['unknown'], code)
+        self.assertEqual(result['metrika']['status'], 'not_found_in_html')
+        self.assertEqual(result['ga4']['status'], 'not_found_in_html')
+
+    def test_working_code_next_to_comment_marks_stays_found(self):
+        for code in ('<script>\n<!--\n' + 'ym(12345678,"init",{})' + '\n//-->\n</script>',
+                     '<script>var mark = "<!--";</script>' + _LIVE,
+                     '<div data-a="<!--"></div>' + _LIVE + '<!-- конец -->',
+                     '<!--[if !IE]><!-->' + _LIVE + '<!--<![endif]-->',
+                     '<!-->' + _LIVE, '<!--->' + _LIVE, '<!-- a --!>' + _LIVE,
+                     '<noscript><div><img src="https://mc.yandex.ru/watch/12345678"></div></noscript>',
+                     '<a href=/s?q="x>l</a><script>var a=">", m="<!--";ym(12345678,"init",{})</script>',
+                     '<noscript><!--</noscript>' + _LIVE):
+            self.assertEqual(sp.find_counters(code)['ids'], ['12345678'], code)
+
+    def test_commented_in_other_forms_is_not_found(self):
+        for code in ('<!--' + _LIVE, '<!--[if IE]>' + _LIVE + '<![endif]-->', '<a title=">"><!--' + _LIVE + '-->',
+                     '<noscript><!-- <img src="https://mc.yandex.ru/watch/12345678"> --></noscript>',
+                     '<a href=/s?q="x>l</a><!-- ' + _LIVE + ' -->', '<svg><title/></svg><!-- ' + _LIVE + ' -->',
+                     '<svg><style></style><style/></svg><!-- ' + _LIVE + ' -->'):
+            self.assertEqual(sp.find_counters(code)['ids'], [], code)
+
+
 class GoogleTests(ProbeCase):
     """GA4 и метатеги подтверждения прав (Issue #338)."""
 

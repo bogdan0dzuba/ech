@@ -664,9 +664,95 @@ _TAG_MANAGERS = (
 )
 
 
+# Комментарии HTML. Браузер не выполняет код внутри них, значит и установкой он не считается (отчет #1206). Внутри
+# этих элементов разметки нет: там «<!--» это часть кода или текста, а не комментарий.
+_RAW_TEXT = frozenset(('script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes'))
+_FOREIGN = frozenset(('svg', 'math'))  # внутри них сырого текста нет и «/>» закрывает элемент
+_MARKUP = re.compile(r'<(?:!--|!|\?|/(?![A-Za-z])|/?(?=[A-Za-z]))')
+_COMMENT_END = re.compile(r'--!?>')
+_NOSCRIPT_END = re.compile(r'</noscript(?=[\s/>])', re.I)
+_TAG_NAME = re.compile(r'[^\s/>]*')
+_BETWEEN = re.compile(r'[\s/]*')
+_ATTR_NAME = re.compile(r'=?[^\s/>=]*')
+_UNQUOTED = re.compile(r'[^\s>]*')
+_SPACES = re.compile(r'\s*')
+
+
+def _tag_end(text, at):
+    """Позиция за «>» тега. Кавычка открывает значение только сразу после «=»: внутри значения без кавычек это обычный
+    знак. «>» и «<!--» внутри значения в кавычках тег не заканчивают и комментарий не начинают."""
+    while True:
+        at = _BETWEEN.match(text, at).end()
+        if at >= len(text):
+            return at
+        if text[at] == '>':
+            return at + 1
+        at = _SPACES.match(text, _ATTR_NAME.match(text, at).end()).end()
+        if text[at:at + 1] != '=':
+            continue
+        at = _SPACES.match(text, at + 1).end()
+        if text[at:at + 1] in ('"', "'"):
+            end = text.find(text[at], at + 1)
+            if end < 0:
+                return len(text)
+            at = end + 1
+        else:
+            at = _UNQUOTED.match(text, at).end()
+
+
+def without_comments(text):
+    """Страница без комментариев HTML, остальное дословно. Один проход: время растет вместе с размером страницы."""
+    out, kept, at = [], 0, 0
+    foreign = 0  # глубина <svg> и <math>
+    noscript = None  # внутри <noscript>: где он закрывается; дальше комментарий не заходит
+    closing = -1  # найденный </noscript>: повторно с того же места не ищем
+    while True:
+        found = _MARKUP.search(text, at)
+        if found is None:
+            break
+        start, mark = found.start(), found.group()
+        if noscript is not None and start >= noscript:
+            noscript = None
+        limit = len(text) if noscript is None else noscript
+        if mark == '<!--':
+            if text.startswith(('>', '->'), start + 4):  # «<!-->» и «<!--->» это законченные комментарии
+                at = text.index('>', start + 4) + 1
+            else:
+                end = _COMMENT_END.search(text, start + 4, limit)
+                at = end.end() if end else limit
+        elif mark in ('<!', '<?') or (mark == '</' and not text[found.end():found.end() + 1].isalpha()):
+            end = text.find('>', found.end(), limit)  # «<!x», «<?x», «</ x» браузер тоже читает как комментарий
+            at = end + 1 if end >= 0 else limit
+        else:
+            name = _TAG_NAME.match(text, found.end())
+            at = _tag_end(text, name.end())
+            tag = name.group().lower()
+            closed = text[at - 2:at] == '/>'
+            if tag in _FOREIGN:
+                if mark == '</':
+                    foreign = max(foreign - 1, 0)
+                elif not closed:
+                    foreign += 1
+            elif mark == '<' and not foreign:
+                if tag == 'noscript':
+                    if closing < at:
+                        end = _NOSCRIPT_END.search(text, at)
+                        closing = end.start() if end else len(text)
+                    noscript = closing
+                elif tag in _RAW_TEXT and noscript is None:
+                    close = re.compile(r'</%s(?=[\s/>])' % tag, re.I).search(text, at)
+                    at = close.start() if close else len(text)
+            continue
+        out.append(text[kept:start])
+        kept = at
+    out.append(text[kept:])
+    return ' '.join(out)
+
+
 def find_counters(text, truncated=False):
     """Счетчики Метрики в коде. status: found, not_determined (тег-менеджер или страница прочитана не полностью),
     not_found_in_html (в коде главной нет, внешние скрипты не проверялись)."""
+    text = without_comments(text)
     ids = []
     for pattern in _COUNTER_PATTERNS:
         for match in pattern.finditer(text):
@@ -709,6 +795,7 @@ MAX_GA4 = 5
 def find_ga4(text, truncated=False):
     """Потоки GA4 в коде главной. status как у find_counters: found, not_determined (тег-менеджер или страница
     прочитана не полностью), not_found_in_html (в коде главной нет, внешние скрипты не проверялись)."""
+    text = without_comments(text)
     ids = []
     for pattern in _GA4_PATTERNS:
         for match in pattern.finditer(text):

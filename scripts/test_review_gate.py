@@ -540,9 +540,9 @@ class TextPageTest(unittest.TestCase):
 class ScreenTextTest(unittest.TestCase):
     """REVIEW-TIERS §1г: одни слова на экране вне ядра получают легкий уровень, все остальное в тех же файлах полный."""
 
-    SCREEN = "web/src/screens/Strategy.tsx"
+    SCREEN = "web/src/screens/SitePlan.tsx"
 
-    def screen(self, was="    <p>Тем пока нет.</p>", now="    <p>Темы появятся после разбора сайта.</p>", name=SCREEN, **kw):
+    def screen(self, was="    <p>Пунктов пока нет.</p>", now="    <p>Пункты появятся после проверки.</p>", name=SCREEN, **kw):
         return {"filename": name, "status": "modified", "patch": "@@ -1 +1 @@\n-%s\n+%s" % (was, now), **kw}
 
     def gate(self, f, comments=()):
@@ -559,7 +559,15 @@ class ScreenTextTest(unittest.TestCase):
                          ("{ok && <p>Да</p>}", "{!ok && <p>Да</p>}"), ('if (s === "ждет")', 'if (s === "готово")'),
                          ('t("Да")', 't("")'), ("<p>Согласовать план</p>", "<p>Принять план</p>"),
                          ("<p>Оплата позже</p>", "<p>Позже</p>"), ("<p>Старое</p>", "<p>Доступ открыт</p>"),
-                         ("go('a')", "go('b')")):
+                         ("go('a')", "go('b')"), ('KEYS.has("ждет")', 'KEYS.has("готово")'), ('x.indexOf("ждет")', 'x.indexOf("да")'),
+                         ('{ "ждет": 1 }', '{ "готово": 1 }'),
+                         # строки из приемки PR 1376
+                         ("<p>О медицине и праве ждут решения владельца</p>", "<p>Ни одна тема не ждет решения владельца</p>"),
+                         ("<p>Вы утверждаете статью, потом она выходит по расписанию</p>", "<p>Статья выходит по расписанию без вашего решения</p>"),
+                         ("<p>До выхода ее можно вернуть на правки</p>", "<p>После выхода ее можно снять</p>"),
+                         ("<p>Сайт только читается, ничего на нем не меняется</p>", "<p>Найденное мы сразу исправляем на сайте</p>"),
+                         ("<p>Цена не изменится</p>", "<p>Цена изменится</p>"),
+                         ("<p>Списываем деньги раз в месяц</p>", "<p>Деньги не списываем</p>")):
             f = self.screen(was, now)
             self.assertFalse(g.screen_text_change(f), (was, now))
             self.assertEqual(self.gate(f).level()[0], "полный", (was, now))
@@ -567,6 +575,8 @@ class ScreenTextTest(unittest.TestCase):
     def test_added_line_other_status_and_core_screen(self):
         for f in (self.screen(patch="@@ -1 +1,2 @@\n <p>\n+Новая строка"), self.screen(patch=None),
                   self.screen(status="added"), self.screen(name="web/src/screens/Connections.tsx"),
+                  self.screen(name="web/src/screens/Articles.tsx"), self.screen(name="web/src/screens/MySites.tsx"),
+                  self.screen(name="web/src/screens/Strategy.tsx"),
                   self.screen(name="web/src/screens/PackageCard.tsx"), self.screen(name="web/src/admin/Strategy.tsx")):
             self.assertFalse(g.screen_text_change(f), f)
             self.assertEqual(self.gate(f).level()[0], "полный", f)

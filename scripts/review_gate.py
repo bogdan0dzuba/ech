@@ -159,13 +159,16 @@ TEXT_PAGE = re.compile(r"^site/pages/[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
 MAX_REGULAR_CHECKS = 30  # проверок режима файла (запросов к API) на один PR; больше файлов: полный уровень
 # Только русский текст на экране вне ядра (решение владельца 22.12.2026, REVIEW-TIERS §1г): эти чувствительные экраны по
 # пути остаются полными, но правка одних слов получает легкий уровень. Экраны денег, доступов, данных клиентов, записи на
-# сайты и сообщений людям сюда не входят; сомнение решается в пользу двух приемок.
-TEXT_SCREENS = ("Strategy", "Articles", "ArticleView", "articles/ArticleCard", "PlanMonth",
-                "articles/ApproveAll", "SitePlan", "FirstDiagnostics", "ProjectName", "MySites")
+# сайты и сообщений людям сюда не входят, как и согласование плана и статей (Strategy, PlanMonth, Articles) и общий доступ
+# команды (MySites); сомнение решается в пользу двух приемок.
+TEXT_SCREENS = ("SitePlan", "FirstDiagnostics", "ProjectName")
 TEXT_SCREEN = re.compile(r"^web/src/screens/(?:%s)\.tsx$" % "|".join(TEXT_SCREENS))
 RU_TEXT = re.compile(r"[А-Яа-яЁё]+(?:[ \u00a0,.:;!?«»—–\-]+[А-Яа-яЁё]+)*[.!?…]*")
 CORE_LINE = re.compile(
-    r"===|!==|==|!=|\bcase\b|includes\(|startsWith|endsWith|\.match\(|RegExp"  # русская строка участвует в логике
+    r"===|!==|==|!=|\bcase\b|includes\(|indexOf\(|\.has\(|startsWith|endsWith|\.match\(|RegExp"  # русская строка в логике
+    r"|[{,]\s*[\"'][^\"']*[\"']\s*:"  # ключ объекта
+    r"|публик|выход|выйд|выйт|вышл|вышед|выпуск|утвер|решени|реша|меня|измен|исправ|запис|снят|снима"  # запись на сайт
+    r"|цен|деньг|денег|спис|стоим|стоит|плат|счет|покуп"  # деньги
     r"|соглас|оплат|руб|₽|ндс|тариф|удал|отозв|отзыв|отзов|парол|ключ|токен|доступ|персональн|оферт|возврат|договор|письм"
     r"|отправ|telegram|разреш|подтвер", re.IGNORECASE)
 MAX_TEXT_LINES = 60

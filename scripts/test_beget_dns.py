@@ -133,6 +133,30 @@ class Wildcard(unittest.TestCase):
         self.assertIn("MX", out)
         self.assertIn("apply остановится", out)
 
+    def test_beget_default_records_do_not_stop_wildcard(self):
+        defaults = {"A": ["87.236.19.118"], "MX": ["mx1.beget.com.", "mx2.beget.com"], "TXT": ["v=spf1 redirect=beget.com"]}
+        f = Fake({"b.echo-ai.tech": dict(defaults)})
+        rc, out = self._out(f, "--action", "apply", "--names", "*.b")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual([d["fqdn"] for d in f.changes()], ["*.b.echo-ai.tech"])
+        self.assertIn("mx1.beget.com", out)  # прежние значения в журнале до записи
+        self.assertEqual(f.subs["b.echo-ai.tech"], defaults)
+
+    def test_parent_with_anything_but_beget_defaults_stops(self):
+        for extra in ({"MX": ["mx1.beget.com", "mail.example.com"]}, {"MX": ["beget.com.example.org"]},
+                      {"MX": ["mx.notbeget.com"]}, {"TXT": ["google-site-verification=abc"]},
+                      {"TXT": ["v=spf1 redirect=beget.com", "token=1"]}, {"TXT": ["v=spf1 include:example.com ~all"]},
+                      {"CNAME": ["x.beget.com"]}, {"NS": ["ns1.beget.com"]}, {"CAA": ['0 issue "letsencrypt.org"']}):
+            f = Fake({"b.echo-ai.tech": {"A": [IP], **extra}})
+            rc, out = self._out(f, "--action", "apply", "--names", "*.b")
+            self.assertEqual(rc, 1, extra)
+            self.assertEqual(f.changes(), [], extra)
+
+    def test_value_reads_beget_field_names(self):
+        st = b.norm_records({"records": {"MX": [{"exchange": "mx1.beget.com", "preference": 10}],
+                                         "TXT": [{"txtdata": "v=spf1 redirect=beget.com", "ttl": 300}]}})
+        self.assertFalse(b.parent_conflict(st))
+
     def test_parent_outside_subdomain_list_stops(self):
         f = Fake(dns_only={"b.echo-ai.tech": {"A": [IP]}})
         rc, out = self._out(f, "--action", "apply", "--names", "*.b")

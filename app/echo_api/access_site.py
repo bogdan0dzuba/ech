@@ -213,7 +213,7 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
         return refusal
     cid = link["client_id"]
     state = page_state(db, cid) or {}
-    if (state.get("code") or {}).get("status") == "ready" or (
+    if (state.get("code") or {}).get("status") in ("ready", "check") or (
             state.get("wordpress") or {}).get("status") in PLUGIN_NEEDS:
         try:
             if site_setup.check_now(db, cid):

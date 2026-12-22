@@ -50,6 +50,19 @@ describe("следующее действие по сайту", () => {
     expect(siteStep(row("pick_counter"), { ...project, role: "member" }, me("client"))).toEqual({ text: "Не выбран счетчик Метрики" });
   });
 
+  it("настройка сайта: слова причины и кнопка к ее карточке, а не поиск несуществующего счетчика", () => {
+    expect(siteStep(row("site_setup", { reason: "check_account" }), project, me("admin"))).toEqual({ text: "Подтвердите, что доступ дал клиент", action: { label: "Что сделать", to: "/connect#site-setup" } });
+    expect(siteStep(row("site_setup", { reason: "install_plugin" }), project, me("admin")).text).toBe("На сайте нет плагина Echo AI");
+    expect(siteStep(row("site_setup", { reason: "constructor" }), project, me("admin")).text).toBe("Настройка сайта ждет вас");
+    expect(siteStep(row("setup_running"), project, me("admin"))).toEqual({ text: "Настраиваем счетчик и Вебмастер сами" });
+  });
+
+  it("сайта нет в Google: сотрудник видит шаг, но сбой подключенного сервиса важнее", () => {
+    const missing = row("ok", { reason: "google_missing" });
+    expect(siteStep(missing, project, me("admin"))).toEqual({ text: "Все работает, но сайта нет в Google Search Console", action: { label: "Как добавить", to: "/connect#access-invite" } });
+    expect(siteStep({ ...missing, services: { ...missing.services, telegram: "act" as const } }, project, me("admin")).text).toBe("Telegram: нужно действие");
+  });
+
   it("число статей согласовано со словом", () => {
     expect(siteStep(row("review_articles", { count: 3 }), project, me("admin")).text).toBe("3 статьи на согласовании");
   });

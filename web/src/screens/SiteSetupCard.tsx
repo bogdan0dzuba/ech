@@ -31,7 +31,6 @@ export function SiteSetupCard() {
   const [error, setError] = useState<string | null>(null);
   const alive = useRef(true);
   const known = useRef<string | null>(null);
-  const stale = useRef(false);
   const site = me.site ? `${me.client.id}|${me.site.url}|${me.site.engine}|${me.site.metrika_counter_id}` : null;
 
   const status = useRef<string | null>(null);
@@ -42,6 +41,17 @@ export function SiteSetupCard() {
   const acts = useRef(0);
   const missed = useRef(false);
 
+  // Без смены экрана: сбой /api/me стер бы выданную ссылку клиенту рядом (№1206). Не вышло: повторяем сами, карточка
+  // законченной настройки сервер больше не опрашивает.
+  const again = useRef<number | undefined>(undefined);
+  const sync = useCallback(() => {
+    window.clearTimeout(again.current);
+    void refreshQuiet().then((done) => {
+      if (!done && alive.current) again.current = window.setTimeout(sync, 15000);
+    });
+  }, [refreshQuiet]);
+  useEffect(() => () => window.clearTimeout(again.current), []);
+
   const accept = useCallback(
     (data: SiteSetup | null) => {
       if (!alive.current) return;
@@ -51,14 +61,10 @@ export function SiteSetupCard() {
       setView({ status: "ready", data });
       // Сервер нашел счетчик или подтвердил сайт: строки «Подключений» выше берут это из /api/me.
       const mark = data ? `${data.values.counter_id}|${data.steps.webmaster}` : null;
-      if (known.current !== null && mark !== null && known.current !== mark) stale.current = true;
+      if (known.current !== null && mark !== null && known.current !== mark) sync();
       known.current = mark;
-      // без смены экрана: сбой /api/me стер бы выданную ссылку клиенту рядом (№1206). Не вышло: повторим при следующем чтении
-      if (!stale.current) return;
-      stale.current = false;
-      void refreshQuiet().then((done) => { if (!done) stale.current = true; });
     },
-    [refreshQuiet],
+    [sync],
   );
   const read = useCallback(async () => {
     const mine = acts.current;

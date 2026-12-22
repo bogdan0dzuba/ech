@@ -5,6 +5,7 @@ export const ACCESS_INVITE_PATH = "/connect#access-invite";
 
 /** Доступ давал клиент по ссылке, и он перестал работать: сотрудник не подключает свой аккаунт, а зовет клиента. Действующая
  * ссылка годится: новая оборвала бы остальные незаконченные шаги (№1206). */
-export function accessLostText(service: "Яндексу" | "Google", owner: boolean): string {
+export function accessLostText(service: "Яндексу" | "Google", owner: boolean, available = true): string {
+  if (!available) return `Доступ к ${service} по ссылке клиента перестал работать. Подключить его заново сейчас нельзя: подключение ${service} временно выключено.`;
   return `Доступ к ${service} по ссылке клиента перестал работать. ${owner ? "Попросите клиента войти еще раз по прежней ссылке. Если она уже не действует, отправьте новую." : "Клиента об этом просит владелец проекта."}`;
 }

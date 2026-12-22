@@ -116,10 +116,13 @@ describe("Следующий шаг", () => {
 
   it("доступ по ссылке клиента: вход по ссылке, а не «подключите заново»", () => {
     const byLink = (provider: "yandex" | "google", status: Connection["status"], scopes: string[] = []): Connection => ({ ...link(provider, status, scopes), delegated: true });
-    for (const m of [me({ connections: [byLink("yandex", "action_required")] }), team({ connections: [byLink("yandex", "action_required")] }), me({ site: null, connections: [byLink("yandex", "revoked")] })]) {
+    for (const m of [me({ connections: [byLink("yandex", "action_required")] }), team({ connections: [byLink("yandex", "action_required")] })]) {
       expect(text(probe(), m)).toContain("по ссылке клиента перестал работать. Попросите клиента войти еще раз по прежней ссылке");
       expect(text(probe(), m)).not.toContain("заново на экране");
     }
+    const off = text(probe(), me({ site: null, connections: [byLink("yandex", "revoked")] }));
+    expect(off).toContain("Прежняя ссылка его не вернет, отправьте клиенту новую");
+    expect(off).not.toContain("заново на экране");
     const google = text(probe(), me({ connections: [link("yandex"), byLink("google", "action_required")] }));
     expect(google).toContain("Доступ к Google по ссылке клиента");
     const locked = text(probe(), me({ site: site({ ga4_property_id: "123" }), connections: [link("yandex"), byLink("google", "connected", [GSC_SCOPE])] }));

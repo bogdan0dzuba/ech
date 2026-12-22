@@ -150,8 +150,8 @@ a { color: #2358b8 }
    // шаг Google пропущен, и совета сменить браузер на экране нет: предупреждаем до ухода, второе нажатие ведет дальше
    if (id === 'google' && inApp && by('inapp').hidden && !warned) {
      warned = true;
-     return notice('Вы открыли ссылку внутри приложения, Google там обычно не дает войти. Откройте страницу в обычном ' +
-       'браузере или скопируйте ссылку кнопкой внизу.');
+     return notice('Вы открыли ссылку внутри приложения, Google там обычно не дает войти. Откройте страницу в ' +
+       'обычном браузере или скопируйте ссылку кнопкой внизу.');
    }
    try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
    const result = await request('start', {token, provider:id, create, counter: create && counter});
@@ -427,11 +427,13 @@ a { color: #2358b8 }
      if (dns.status === 'done') { add(item, 'p', 'Подключено: ' + (dns.name || dns.host), 'status'); connected += 1; }
      else {
        later.push('добавить запись домена');
-       add(item, 'p', 'Статьи будут выходить по адресу ' + (dns.name || dns.host) + ', это отдельный адрес внутри вашего домена. ' +
-         'Чтобы он открылся, там, где управляют доменом ' + (last.name || last.domain) + ', нужна новая запись. Сайт и почту она ' +
+       add(item, 'p', 'Статьи будут выходить по адресу ' + (dns.name || dns.host) + ', это отдельный адрес внутри ' +
+         'вашего домена. Чтобы он открылся, там, где управляют доменом ' + (last.name || last.domain) +
+         ', нужна новая запись. Сайт и почту она ' +
          'не меняет.');
        add(item, 'p', techWork);
-       copyButton(item, 'Скопировать задание с записью', 'Добавить запись домена для ' + bothNames(dns.name, dns.host) + ', другие записи ' +
+       copyButton(item, 'Скопировать задание с записью', 'Добавить запись домена для ' +
+         bothNames(dns.name, dns.host) + ', другие записи ' +
          'не менять.\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short + ' (полное ' + r.name +
          ')\\nЗначение: ' + r.value).join('\\n\\n'));
        const own = fold(item, 'Добавить запись самому');

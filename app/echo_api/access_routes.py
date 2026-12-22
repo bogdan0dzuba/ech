@@ -109,7 +109,8 @@ def _status(db, cur, domain):
     last, site = invites.statuses(db, cur.client.id), _site(db, cur.client.id)
     if last is None or last["domain"] != domain:
         last = {"id": None, "active": False, "ended": None, "created_at": None, "expires_at": None, "steps": {}}
-    out = {"id": str(last["id"]) if last["active"] else None, "active": last["active"], "ended": last["ended"], "domain": domain, "expires_at": last["expires_at"],
+    out = {"id": str(last["id"]) if last["active"] else None, "active": last["active"],
+           "ended": last["ended"], "domain": domain, "expires_at": last["expires_at"],
            "reasons": {}, "google_available": google_oauth.configured()}
     for provider in invites.PROVIDERS:
         step = last["steps"].get(provider, {"status": "missing" if not last["active"] else "pending", "reason": None})
@@ -268,7 +269,8 @@ def _opened(db, token):
 def _view(db, token):
     data = _opened(db, token)
     steps = {p: _step(db, data, p) for p in data["steps"]}
-    return {"domain": data["domain"], "name": invites.readable(data["domain"]), **steps, "yandex_extend": _extendable(db, data["client_id"]),
+    return {"domain": data["domain"], "name": invites.readable(data["domain"]), **steps,
+            "yandex_extend": _extendable(db, data["client_id"]),
             "google_available": google_oauth.configured(),
             "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"])}

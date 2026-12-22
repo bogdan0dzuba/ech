@@ -337,6 +337,18 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     await waitFor(() => expect(mocks.api.revokeAccessLink).toHaveBeenCalledWith("www.example.com", "b"));
   });
 
+  it("выкат: номер появился у той же ссылки, адрес на экране остается", async () => {
+    mocks.api.issueAccessLink.mockResolvedValue({ ...issued, id: undefined });
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+    await screen.findByDisplayValue(issued.url);
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, yandex: "connected" });
+    poll();
+    await screen.findByText("Яндекс: подключено");
+    screen.getByDisplayValue(issued.url);
+    expect(screen.queryByText(/^Действует новая/)).toBeNull();
+  });
+
   it("сервер узнал о новой ссылке раньше экрана: отзыва нет, карточка перечитана", async () => {
     mocks.api.getAccessLink.mockResolvedValueOnce({ ...issued, url: undefined });
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, id: "b", url: undefined });
@@ -428,6 +440,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, google: "connected", google_available: false });
     draw();
     await screen.findByText("Google: подключено"); // работающий доступ виден
+    expect(document.body.textContent).toContain("он подключит Яндекс. Регистрация");
   });
 
   it("WordPress потерял доступ: пока ссылка действует, зовем по ней же", async () => {

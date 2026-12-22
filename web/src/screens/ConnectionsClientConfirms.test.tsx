@@ -90,3 +90,19 @@ it("сбой /api/me после подтверждения клиента: вы�
   screen.getByDisplayValue("https://api.echo-ai.tech/access-link#token");
   screen.getByRole("button", { name: "Настроить сайт" }); // повтор прошел, экран знает о доступе
 });
+
+it("настройка закончилась, а /api/me не ответил: строки «Подключений» дочитываются сами", async () => {
+  const api = open();
+  state.me = state.server = true;
+  const setup = (status: string, webmaster: boolean) => ({ status, held: false, busy: false, channel: "tilda", site: "project.tilda.ws", yandex: true, steps: { webmaster }, needs: [],
+    journal: [], values: { counter_id: 1 }, consent: null, offer: { version: "1", actions: [] } });
+  api.getSiteSetup.mockImplementation(async () => setup("active", false) as never);
+  await wait(100);
+  const before = api.me.mock.calls.length;
+  api.getSiteSetup.mockImplementation(async () => setup("done", true) as never);
+  api.me.mockRejectedValueOnce(new Error("сеть"));
+  await wait(60000);
+  expect(api.me.mock.calls.length).toBe(before + 2); // сбой и один удачный повтор
+  await wait(60000);
+  expect(api.me.mock.calls.length).toBe(before + 2);
+});

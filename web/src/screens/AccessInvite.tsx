@@ -97,8 +97,11 @@ export function endedText(data: AccessLink): string | null {
 /** Подключение Google на сервере выключено: клиент его не увидит, ждать от него нечего. Работающий доступ показываем. */
 const noGoogle = (data: AccessLink) => data.google_available === false && data.google !== "connected";
 
-/** Какая ссылка действует: по смене метки видно, что ее заменили или отозвали в другом окне. */
-const linkMark = (data: AccessLink) => (data.active ? (data.id ?? data.expires_at) : null);
+/** Та же ли ссылка действует. Во время выката один из двух ответов бывает без номера: тогда сверяем срок. */
+function sameLink(a: AccessLink, b: AccessLink): boolean {
+  if (!a.active || !b.active) return a.active === b.active;
+  return a.id && b.id ? a.id === b.id : a.expires_at === b.expires_at;
+}
 
 export function siteDomain(url: string | undefined): string | null {
   if (!url) return null;
@@ -182,7 +185,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   const alive = useRef(false);
   const sequence = useRef(0);
   const working = useRef(false);
-  const link = useRef<string | null | undefined>(undefined);
+  const link = useRef<AccessLink | null>(null);
   const known = useRef<string | null>(null);
   const stale = useRef(false);
   const reread = useRef<() => Promise<void>>(async () => undefined);
@@ -214,12 +217,12 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
         if (!validScope() || mine !== sequence.current) return;
         if (result.domain.toLowerCase() !== domain) throw new Error("domain");
         const before = link.current;
-        link.current = linkMark(result);
-        if (before !== link.current) {
+        link.current = result;
+        if (!before || !sameLink(before, result)) {
           setUrl(null);
           setShowQr(false);
           setShowMessage(false);
-          if (before !== undefined) { // подтверждение и слова на экране были о прежней ссылке
+          if (before) { // подтверждение и слова на экране были о прежней ссылке
             setConfirm(null);
             setError(null);
             setNotice(result.active ? "Действует новая ссылка, ее адреса в этом окне нет. Если он не открыт в другом окне, создайте еще одну: эта перестанет действовать." : null);
@@ -294,7 +297,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
       if (!validScope()) return;
       const address = safeInviteUrl(result.url);
       if (result.domain.toLowerCase() !== domain || !result.active || !address) throw new Error("invalid");
-      link.current = linkMark(result);
+      link.current = result;
       setData(result);
       setReadError(null);
       setUrl(address);
@@ -332,7 +335,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
       const result = await api.revokeAccessLink(domain, data?.id);
       if (!validScope()) return;
       if (result.domain.toLowerCase() !== domain) throw new Error("domain");
-      link.current = linkMark(result);
+      link.current = result;
       setData(result);
       setReadError(null);
       setUrl(null);
@@ -373,7 +376,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
       : `Telegram-канал: ${TELEGRAM[data.telegram] ?? "нет данных"}${data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}`,
   ].filter((row): row is string => row !== null) : [];
 
-  const asks = ["Яндекс", !(data && noGoogle(data)) && "Google", data?.wordpress && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
+  const asks = ["Яндекс", data?.google_available !== false && "Google", data?.wordpress && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
 
   if (!onlyActive || data?.active) seen.current = true;
   if (!seen.current) {

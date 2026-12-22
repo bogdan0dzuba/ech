@@ -288,6 +288,9 @@ rm -f "$F"; unsetpub ECHO_BLOG_CNAME >/dev/null || fail "unset-public без ф�
 printf 'ECHO_BLOG_CNAME=off\n' > "$T/target2"; ln -s "$T/target2" "$F"
 unsetpub ECHO_BLOG_CNAME >/dev/null && fail "unset-public принял ссылку"
 [[ -L "$F" && "$(cat "$T/target2")" == ECHO_BLOG_CNAME=off ]] || fail "ссылка заменена"
+rm -f "$F"; ln -s "$T/no-such-file" "$F"
+unsetpub ECHO_BLOG_CNAME >/dev/null && fail "unset-public принял битую ссылку"
+[[ -L "$F" ]] || fail "битая ссылка заменена"
 rm -f "$F"; echo "$base" > "$F"
 ( awk() { [[ $1 != -v ]] || return 2; command awk "$@"; }; unsetpub ECHO_BLOG_CNAME >/dev/null ) && fail "unset-public прошел при сбое чтения"
 [[ "$(cat "$F")" == "$base" ]] || fail "unset-public при сбое чтения изменил файл"
@@ -302,6 +305,23 @@ if [[ -f $wf ]]; then
   wfopt() { sed -n "/^      $1:\$/,/^        required:/{s/^ *options: \[\(.*\)\]\$/\1/p}" "$wf" | sed "s/', /'\n/g; s/, /\n/g" | tr -d "' "; }
   [[ "$(wfopt public_name | sort)" == "$(printf '%s\n' ECHO_SIGNUP ECHO_COMPANY_PROFILE ECHO_GH_PROTECTED_REPO_IDS $names | sort)" ]] ||
     fail "public_name в launch-api.yml не совпадает с перечнем: $(wfopt public_name)"
+  # ветки set-public и unset-public из workflow выполняются как есть, ssh подменен: чужие имена не доходят до сервера
+  WFC=$(sed -n '/^            set-public)$/,/^            migrate) /p' "$wf" | sed '$d')
+  [[ -n "$WFC" ]] || fail "ветки set-public и unset-public в launch-api.yml не найдены"
+  wfrun() {  # wfrun ДЕЙСТВИЕ ИМЯ ЗНАЧЕНИЕ: печатает команду, ушедшую на сервер
+    # shellcheck disable=SC2034,SC2329
+    ( ssh() { echo "ssh: ${*: -1}"; }; ACTION=$1 PUBLIC_NAME=$2 PUBLIC_VALUE=$3 SSH_OPTS='' ctl=echo-ctl COMPANY_CLIENTS='' REPO_IDS=''
+      eval "case \"\$ACTION\" in"$'\n'"$WFC"$'\n'"esac" ) 2>&1; }
+  [[ "$(wfrun set-public ECHO_BLOG_CNAME on)" == 'ssh: echo-ctl set-public ECHO_BLOG_CNAME' ]] || fail "workflow: set-public не дошел до сервера"
+  [[ "$(wfrun unset-public ECHO_BLOG_CNAME '')" == 'ssh: echo-ctl unset-public ECHO_BLOG_CNAME' ]] || fail "workflow: unset-public не дошел до сервера"
+  for n in ECHO_PAID_ACCESS ECHO_SALES_WORKSPACE ECHO_SIGNUP_ALLOWLIST ECHO_SUPERADMIN_YANDEX_LOGIN 'ECHO_X;id' TOKEN_ENC_KEY; do
+    out=$(wfrun set-public "$n" on) && fail "workflow: set-public принял «$n»"
+    [[ "$out" != *'ssh: '* ]] || fail "workflow: «$n» ушло на сервер: $out"
+  done
+  for n in ECHO_SIGNUP ECHO_SIGNUP_ALLOWLIST ECHO_PAID_ACCESS ECHO_SALES_WORKSPACE ECHO_COMPANY_PROFILE ECHO_GH_PROTECTED_REPO_IDS 'ECHO_X;id' TOKEN_ENC_KEY; do
+    out=$(wfrun unset-public "$n" '') && fail "workflow: unset-public принял «$n»"
+    [[ "$out" != *'ssh: '* ]] || fail "workflow: «$n» ушло на сервер: $out"
+  done
   values=$(wfopt public_value)
   for n in $names; do
     [[ $n == ECHO_MAX_OWNED ]] && continue

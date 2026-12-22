@@ -7,7 +7,7 @@
 
 Откуда числа (сервисы не вызываются, все прочитали суточные сборщики):
 - Яндекс: article_search_day и yandex_qa_day, только окончательные дни (article_results.final_days; порог не задан:
-  источника нет);
+  источника нет). Его окна кончаются последним окончательным днем, не раньше чем за YANDEX_SHIFT_MAX дней до остальных;
 - Google: article_day и article_day_page (показы и клики по адресу за день, позиции там нет);
 - Метрика: те же таблицы, визиты людей из поиска с началом на странице статьи и достижения выбранных целей в них;
 - чтение: article_reading за четыре закрытые недели, только когда граница статьи подтверждена (BOUNDARY_CONFIRMED,
@@ -35,6 +35,7 @@ from echo_api import article_contribution as ac
 from echo_api import article_days as ad
 from echo_api import article_opportunities as ao
 from echo_api import article_reading, article_results, search_updates
+from echo_api import connections as conns
 from echo_api import site_health as sh
 from echo_api import strategy as st
 from echo_api import yandex_api as ya
@@ -49,6 +50,7 @@ from echo_api.models import (
 )
 
 WINDOW_DAYS = 28  # длина окна сравнения; два соседних окна
+YANDEX_SHIFT_MAX = 7  # на столько дней раньше могут кончаться окна Яндекса: его дни окончательны позже
 READING_WEEKS = 4  # закрытых недель чтения, столько же дней, сколько в окне
 MAX_ITEMS = 50  # статей в части отчета: сначала те, где есть что делать, затем с большими визитами
 MAX_TOPIC_SETS = 40  # последних наборов тем сайта, по которым статья узнает свою группу и намерение
@@ -91,6 +93,9 @@ class Inputs:
         self.site = db.scalar(select(Site).where(Site.client_id == client_id))
         self.pages = {pid: (url, day) for pid, url, day in article_results.site_pages(db, client_id)}
         self.before, self.after = windows(last)
+        # справочник обновлений читается с диска: один раз на систему, а не на каждую статью
+        since = self.before[0] - timedelta(days=YANDEX_SHIFT_MAX)
+        self.updates = {s: search_updates.ranking_updates(s, since, last, today) for s in ao.SYSTEMS if s in sources}
         self.topics = topics_by_publication(db, client_id, self.site) if "metrika" in sources else {}
         if "yandex" in sources:
             self._load_yandex()
@@ -104,10 +109,10 @@ class Inputs:
     def _load_yandex(self) -> None:
         self.final = article_results.final_days()
         self.host = sh.norm_subject(sh.subject_of("search", self.site) or "") if self.site is not None else ""
-        self.qa, self.shown = {}, {}
+        self.qa, self.shown, self.yandex_windows = {}, {}, None
         if self.final is None or not self.host:
             return
-        span = (self.before[0], self.after[1])
+        span = (self.before[0] - timedelta(days=YANDEX_SHIFT_MAX), self.last)
         self.qa = {r.day: r for r in self.db.scalars(select(YandexQaDay).where(
             YandexQaDay.client_id == self.client_id, YandexQaDay.day.between(*span)))
             if r.read_age >= self.final and sh.norm_subject(r.subject or "") == self.host}
@@ -115,6 +120,9 @@ class Inputs:
                 ArticleSearchDay.client_id == self.client_id, ArticleSearchDay.day.between(*span))):
             if sh.norm_subject(r.subject or "") == self.host:
                 self.shown.setdefault(r.publication_id, {})[r.day] = r
+        # день Яндекса окончателен позже дня Метрики: окна Яндекса кончаются последним окончательным днем
+        if self.qa and max(self.qa) >= self.last - timedelta(days=YANDEX_SHIFT_MAX):
+            self.yandex_windows = windows(max(self.qa))
 
     def _load_days(self) -> None:
         hide = "google" not in self.sources
@@ -146,6 +154,11 @@ class Inputs:
         rows = self.shown.get(pid)
         if not rows:
             return ao.Search("yandex", None, None, reason="not_in_collection")
+        if self.yandex_windows is None:
+            return ao.Search("yandex", None, None, reason="window_incomplete")
+        first, second = self.yandex_windows
+        if self.pages[pid][1] > first[0]:
+            return ao.Search("yandex", None, None, reason="window_missing")
 
         def one(span) -> tuple[ao.Window, int | None]:
             days = [span[0] + timedelta(days=i) for i in range(WINDOW_DAYS)]
@@ -160,9 +173,8 @@ class Inputs:
             seg = ao.Segment("all", shows, sum(r.clicks for r in mine), position)
             return ao.Window(*span, whole, (seg,)), None if None in total else sum(total)
 
-        (before, site_before), (after, site_after) = one(self.before), one(self.after)
-        return ao.Search("yandex", before, after, site_before, site_after,
-                         search_updates.ranking_updates("yandex", self.before[0], self.last, self.today))
+        (before, site_before), (after, site_after) = one(first), one(second)
+        return ao.Search("yandex", before, after, site_before, site_after, self.updates["yandex"])
 
     def _google(self, pid) -> ao.Search:
         blocks = [self.day_blocks[w]["google_search"] for w in ("before", "after")]
@@ -171,6 +183,8 @@ class Inputs:
             reason = {"days_missing": "window_incomplete", "range_not_final": "window_incomplete",
                       "error": "window_incomplete", "no_articles": "window_missing"}.get(bad["reason"], "not_collected")
             return ao.Search("google", None, None, reason=reason)
+        if self.pages[pid][1] > self.before[0]:
+            return ao.Search("google", None, None, reason="window_missing")
 
         def one(name, span) -> ao.Window:
             row = self.day_rows[name].get(("google_search", pid))
@@ -178,8 +192,7 @@ class Inputs:
             return ao.Window(*span, True, (seg,))
 
         return ao.Search("google", one("before", self.before), one("after", self.after), blocks[0]["site"]["clicks"],
-                         blocks[1]["site"]["clicks"],
-                         search_updates.ranking_updates("google", self.before[0], self.last, self.today))
+                         blocks[1]["site"]["clicks"], self.updates["google"])
 
     def _goals(self, pid) -> ao.Goals | None:
         block = self.day_blocks["after"]["metrika"]
@@ -209,14 +222,8 @@ class Inputs:
     def article(self, pid, age_days: int | None = None) -> ao.ArticleInput:
         """Входы правил по одной статье. Статья, вышедшая после начала прежнего окна, с ним не сравнивается."""
         published = self.pages[pid][1]
-        search = []
-        for system, make in (("yandex", self._yandex), ("google", self._google)):
-            if system not in self.sources:
-                continue
-            got = make(pid)
-            if got.reason is None and published > self.before[0]:
-                got = ao.Search(system, None, None, reason="window_missing")
-            search.append(got)
+        search = [make(pid) for system, make in (("yandex", self._yandex), ("google", self._google))
+                  if system in self.sources]
         return ao.ArticleInput(
             subject=str(pid), age_days=(self.last - published).days if age_days is None else age_days,
             purpose=(self.topics.get(pid) or {}).get("intent"), search=tuple(search),
@@ -224,9 +231,17 @@ class Inputs:
             reading=self._reading(pid) if "reading" in self.sources else None)
 
 
-def has_numbers(inp: ao.ArticleInput) -> bool:
-    """Видят ли правила хоть одно число статьи, а не только ее возраст."""
-    return inp.goals is not None or inp.reading is not None or any(s.reason is None for s in inp.search)
+def judge(inp: ao.ArticleInput) -> dict:
+    """Вывод правил и поле inputs: numbers, если правила видели хоть одно годное число статьи, иначе age_only (только
+    возраст). Оговорка «по другой системе нет данных» снимается, когда вторую систему сюда не подавали: она в своей
+    части или скрыта, а не отсутствует."""
+    card = ao.decide(inp)
+    seen = card["signals"] or {"search": [], "goals": {"entries_from_search": None}, "reading": {"state": "no_data"}}
+    numbers = (any(s["state"] == "ok" for s in seen["search"]) or seen["goals"]["entries_from_search"] is not None
+               or seen["reading"]["state"] == "ok")
+    if len(inp.search) < len(ao.SYSTEMS):
+        card["limitations"] = [x for x in card["limitations"] if x["code"] != "other_system_no_data"]
+    return dict(card, inputs="numbers" if numbers else "age_only")
 
 
 def for_card(db: Session, client_id, pid, age_days: int | None, today: date, hide_google: bool) -> dict | None:
@@ -236,23 +251,36 @@ def for_card(db: Session, client_id, pid, age_days: int | None, today: date, hid
                  GENERAL if hide_google else GENERAL + GOOGLE)
     if pid not in got.pages:
         return None
-    inp = got.article(pid, age_days)
-    return dict(ao.decide(inp), inputs="numbers" if has_numbers(inp) else "age_only")
+    return judge(got.article(pid, age_days))
 
 
 # ---------- части недельного отчета ----------
 
 def collected(db: Session, client_id, end: date) -> bool:
-    """Можно ли собирать неделю по вкладу статей: у каждого источника, по которому дни статей уже собирались, есть день
-    end. Дни статей читаются позже чисел сайта в том же суточном запуске: без этой проверки неделя собралась бы между
-    ними и навсегда осталась бы без вклада статей."""
-    pages = ac.pages_in(article_results.site_pages(db, client_id), end)
-    if not pages:
+    """Можно ли собирать неделю, которая кончается днем end, по вкладу статей. Дни статей читаются позже чисел сайта в
+    том же суточном запуске: без этой проверки неделя собралась бы между ними и навсегда осталась бы без вклада. Ждем
+    только открытый источник, дни которого для нынешнего сайта или счетчика уже собирались: каждый день недели прочитан
+    с нынешним набором статей (снятая или новая статья требует перечитать дни)."""
+    pages = article_results.site_pages(db, client_id)
+    win = ac.pages_in(pages, end)
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if not win or site is None:
         return True
-    for source in ac.SOURCES:
-        mine = (ArticleDay.client_id == client_id, ArticleDay.source == source, ArticleDay.fetched_at.is_not(None))
-        if db.scalar(select(func.count()).select_from(ArticleDay).where(*mine)) and not db.scalar(
-                select(func.count()).select_from(ArticleDay).where(*mine, ArticleDay.day == end)):
+    first = max(end - timedelta(days=6), min(p[2] for p in win))
+    open_sources = {}
+    if ac._metrika_gate(site, conns.get(db, client_id)) is None:
+        open_sources["metrika"] = str(site.metrika_counter_id or "")
+    if ac._google_gate(site, conns.get(db, client_id, provider=conns.GOOGLE)) is None:
+        open_sources["google_search"] = site.gsc_site_url
+    for source, subject in open_sources.items():
+        mine = (ArticleDay.client_id == client_id, ArticleDay.source == source, ArticleDay.subject == subject[:300],
+                ArticleDay.fetched_at.is_not(None))
+        if not db.scalar(select(func.count()).select_from(ArticleDay).where(*mine)):
+            continue
+        have = dict(db.execute(select(ArticleDay.day, ArticleDay.pages_fp).where(
+            *mine, ArticleDay.day.between(first, end))).all())
+        days = [first + timedelta(days=i) for i in range((end - first).days + 1)]
+        if any(have.get(d) != ac.fingerprint(ac.pages_in(pages, d)) for d in days):
             return False
     return True
 
@@ -260,23 +288,27 @@ def collected(db: Session, client_id, end: date) -> bool:
 def contribution(ctx, change, google: bool = False) -> dict:
     """Вклад наших статей за неделю отчета и за прошлую неделю одним источником: Метрика (визиты из поиска, начавшиеся
     на статье, и достижения выбранных целей) или Google (показы и клики по адресам статей). change: правило сравнения
-    отчета. Прошлой недели нет (статей еще не было, дни не собраны): сравнения нет, число недели остается."""
+    отчета. Прошлой недели нет (дни не собраны): сравнения нет, число недели остается. Первые статьи вышли на прошлой
+    неделе или позже: сравнения тоже нет (articles_started), иначе неполная неделя дала бы ложный рост. from и to: дни,
+    за которые посчитаны число, итог сайта и доля (неделя выхода первой статьи начинается с дня выхода)."""
     source, keys = ("google_search", ("impressions", "clicks")) if google else ("metrika", ("visits", "leads"))
 
-    def one(first, last) -> dict:
-        return _whole(ad.view(ctx.db, ctx.client_id, first, last, hide_google=not google), source)
-
-    cur = one(ctx.week, ctx.end)
-    out = {"source": ac.ORIGIN[source], "status": cur["status"], "reason": cur["reason"], "values": None, "site": None,
-           "share": None, "previous": None, "changes": None}
+    cur = _whole(ad.view(ctx.db, ctx.client_id, ctx.week, ctx.end, hide_google=not google), source)
+    out = {"source": ac.ORIGIN[source], "status": cur["status"], "reason": cur["reason"], "from": None, "to": None,
+           "values": None, "site": None, "share": None, "previous": None, "changes": None}
     if cur["status"] != "ok":
         out["status"] = "no_data"
         return out
-    prev = one(ctx.prev_start, ctx.prev_end)
-    before = prev["values"] if prev["status"] == "ok" else {k: None for k in keys}
-    out.update(values=cur["values"], site=cur["site"], share=cur["share"],
-               previous=before if prev["status"] == "ok" else None,
-               changes={k: change(k, cur["values"][k], before[k]) for k in keys})
+    view = ad.view(ctx.db, ctx.client_id, ctx.prev_start, ctx.prev_end, hide_google=not google)
+    prev = _whole(view, source)
+    started = view["reason"] == "no_articles" or view["data_from"] is not None
+    before = prev["values"] if prev["status"] == "ok" and not started else None
+    out.update(values=cur["values"], site=cur["site"], share=cur["share"], previous=before,
+               changes={k: change(k, cur["values"][k], (before or {}).get(k)) for k in keys},
+               **{"from": cur["from"], "to": cur["to"]})
+    if started:
+        for item in out["changes"].values():
+            item["reason"] = "articles_started" if item["now"] is not None else item["reason"]
     if cur.get("leads_reason"):
         out["leads_reason"] = cur["leads_reason"]
     return out
@@ -286,13 +318,22 @@ def part(ctx, change, google: bool = False) -> dict:
     """Часть отчета `article_review` (Яндекс, Метрика, чтение) или `article_review_google`: вывод правил по каждой
     статье, вышедшей до конца недели, и ее визиты за неделю и прошлую неделю."""
     got = Inputs(ctx.db, ctx.client_id, ctx.end, ctx.today, GOOGLE if google else GENERAL)
-    pids = [pid for pid, (_url, day) in got.pages.items() if day <= ctx.end]
-    before, after = got.before, got.after
+    # день выхода по Москве, как «вышло за неделю» в части articles и дни Метрики
+    born = {pid: sh._aware(at).astimezone(sh.MSK).date() for pid, at in ctx.db.execute(
+        select(Publication.id, Publication.published_at).where(Publication.client_id == ctx.client_id,
+                                                               Publication.id.in_(list(got.pages))))}
+    pids = [pid for pid in got.pages if born[pid] <= ctx.end]
+
+    def dates(pair) -> dict:
+        return {name: [d.isoformat() for d in span] for name, span in zip(("before", "after"), pair, strict=True)}
+
     body = {"week": {"from": ctx.week.isoformat(), "to": ctx.end.isoformat()},
-            "windows": {"before": [d.isoformat() for d in before], "after": [d.isoformat() for d in after]},
+            "windows": dates((got.before, got.after)),
             "rules_version": ao.RULES_VERSION, "articles": len(pids), "counts": {}, "items": [], "no_control": True}
     if google:
         body["contribution"] = contribution(ctx, change, google=True)
+    elif got.yandex_windows is not None:
+        body["yandex_windows"] = dates(got.yandex_windows)
     if not pids:
         return {"status": "no_data", "body": dict(body, reason="no_articles")}
     source, keys = ("google_search", ("impressions", "clicks")) if google else ("metrika", ("visits", "leads"))
@@ -303,24 +344,24 @@ def part(ctx, change, google: bool = False) -> dict:
                                     if r.source == source}))
 
     def numbers(pid, week) -> dict | None:
-        span, block, rows = week
-        if block["status"] != "ok" or got.pages[pid][1] > span[1]:
-            return None  # дни не собраны или статьи еще не было: не ноль
+        _span, block, rows = week
+        if block["status"] != "ok":
+            return None  # дни не собраны: не ноль
         row = rows.get(pid)
         return {k: None if block["site"][k] is None else getattr(row, k) if row else 0 for k in keys}
 
     items = []
     for pid in pids:
         inp = got.article(pid)
-        card = ao.decide(inp)
-        now_v, was = numbers(pid, weeks[0]), numbers(pid, weeks[1])
+        card = judge(inp)
+        # прошлая неделя только у статьи, которая была на сайте все ее дни: иначе ложный рост
+        now_v, was = numbers(pid, weeks[0]), numbers(pid, weeks[1]) if born[pid] <= ctx.prev_start else None
         items.append({
-            "publication_id": str(pid), "published_on": got.pages[pid][1].isoformat(), "age_days": inp.age_days,
+            "publication_id": str(pid), "published_on": born[pid].isoformat(), "age_days": inp.age_days,
             "week": now_v, "previous_week": was,
             "changes": None if now_v is None else {k: change(k, now_v[k], (was or {}).get(k)) for k in keys},
-            "inputs": "numbers" if has_numbers(inp) else "age_only",
-            **{k: card[k] for k in ("status", "status_text", "situation", "reason", "action", "competing", "basis",
-                                    "limitations")}})
+            **{k: card[k] for k in ("inputs", "status", "status_text", "situation", "reason", "action", "competing",
+                                    "basis", "limitations")}})
     for item in items:
         body["counts"][item["status"]] = body["counts"].get(item["status"], 0) + 1
     items.sort(key=lambda i: (_ORDER[i["status"]], -((i["week"] or {}).get(keys[0]) or 0), i["publication_id"]))

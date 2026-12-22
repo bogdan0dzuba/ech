@@ -53,6 +53,9 @@ WHY = {
     "site_missing": "сайт не указан в кабинете",
     "no_articles": "к концу недели статей еще не было",
     "not_collected_yet": "первый сбор еще не закончен",
+    "range_not_final": "дни недели еще не окончательные",
+    "action_required": "источник требует действия в кабинете",
+    "error": "сбой чтения, повторим сами",
 }
 
 
@@ -104,6 +107,8 @@ def _change(item: Optional[dict]) -> str:
     if item.get("pct") is not None:
         return "%s, было %s, %s" % (now, _num(before), _pct(item["pct"]))
     reason = item.get("reason")
+    if reason == "articles_started":
+        return "%s, сравнивать не с чем: первые статьи вышли недавно" % now
     if before is None or reason in ("no_data_previous", "no_data_week"):
         return "%s, за прошлую неделю нет данных" % now
     if reason == "small_base":
@@ -140,8 +145,8 @@ def _source(parts: dict, part: str, key: str) -> Optional[dict]:
 
 
 # вывод правил по статье -> слова сводки, в порядке строки
-REVIEW_WORDS = (("change", "предлагаем правку"), ("observe", "наблюдаем"), ("keep", "оставить как есть"),
-                ("no_data", "нет данных"))
+REVIEW_WORDS = (("technical", "нужна техническая проверка"), ("recommendation", "есть что уточнить"),
+                ("observe", "наблюдаем"), ("keep", "оставляем как есть"), ("no_data", "нет данных"))
 
 
 def _article_lines(art: dict, review: dict) -> list[str]:
@@ -152,8 +157,7 @@ def _article_lines(art: dict, review: dict) -> list[str]:
     label = "Визиты из поиска на наши статьи (Метрика)"
     out = ["%s: %s" % (label, _change((got.get("changes") or {}).get("visits"))) if got.get("status") == "ok"
            else "%s: %s%s" % (label, UNAVAILABLE, _why(got))]
-    counts = dict(review.get("counts") or {})
-    counts["change"] = counts.pop("technical", 0) + counts.pop("recommendation", 0)
+    counts = review.get("counts") or {}
     said = ["%s %s" % (words, _num(counts[key])) for key, words in REVIEW_WORDS if counts.get(key)]
     if said:
         out.append("Разбор статей: %s" % ", ".join(said))

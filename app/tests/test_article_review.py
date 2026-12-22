@@ -24,13 +24,22 @@ from test_weekly_report import (  # noqa: F401  (фикстуры и помощ�
 )
 from test_weekly_report_api import GSC, connect_google
 
-from echo_api import article_card, article_contribution, article_reading, article_results, lead_goals, search_updates
+from echo_api import (
+    article_card,
+    article_contribution,
+    article_days,
+    article_reading,
+    article_results,
+    lead_goals,
+    search_updates,
+)
 from echo_api import article_review as rv
 from echo_api import connections as conns
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api import weekly_report as wr
 from echo_api.models import (
+    Article,
     ArticleDay,
     ArticleDayPage,
     ArticleSearchDay,
@@ -75,9 +84,11 @@ def put_days(db, cid, source, first, last, site, pages=None, leads_set=None, ski
     db.commit()
 
 
-def put_yandex(db, cid, pid, first, last, shows, clicks, position=3.0, site_clicks=500, skip=(), age=10):  # noqa: F811
+def put_yandex(db, cid, pid, first, last, shows, clicks, position=3.0, site_clicks=500, skip=()):  # noqa: F811
+    """Дни Яндекса, как их оставляет сборщик: день перечитывается 13 дней, поэтому read_age = min(13, возраст дня)."""
     for i in range((last - first).days + 1):
         day = first + i * DAY
+        age = min(13, (TODAY - day).days)
         if db.get(YandexQaDay, (cid, day)) is None:
             db.add(YandexQaDay(client_id=cid, day=day, subject=HOST, read_at=NOW, read_age=age, impressions=9000,
                                clicks=site_clicks))
@@ -120,7 +131,7 @@ def test_yandex_threshold_unset_is_no_data_not_zero(db, full, old):  # noqa: F81
 
 
 def test_yandex_ctr_drop_reaches_the_rule(db, full, old, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(article_results, "FINAL_DAYS", 7)
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
     monkeypatch.setattr(search_updates, "ranking_updates", lambda *a, **k: ())
     put_yandex(db, full, old, *BEFORE, 40, 4)
     put_yandex(db, full, old, *AFTER, 40, 1, position=3.2)
@@ -131,25 +142,47 @@ def test_yandex_ctr_drop_reaches_the_rule(db, full, old, monkeypatch):  # noqa: 
     assert (basis["before"]["position"], basis["after"]["position"]) == (3.0, 3.2)
 
 
-@pytest.mark.parametrize("skip,age", [((AFTER[0] + 3 * DAY,), 10), ((), 3)])
-def test_yandex_missing_or_not_final_day_is_not_a_partial_sum(db, full, old, monkeypatch, skip, age):  # noqa: F811
-    monkeypatch.setattr(article_results, "FINAL_DAYS", 7)
+def test_yandex_missing_day_is_not_a_partial_sum(db, full, old, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
     put_yandex(db, full, old, *BEFORE, 40, 4)
-    put_yandex(db, full, old, *AFTER, 40, 1, skip=skip, age=age)
-    got = inputs(db, full)
-    state = rv.ao._search_state(got.article(old).search[0])
+    put_yandex(db, full, old, *AFTER, 40, 1, skip=(AFTER[0] + 3 * DAY,))
+    inp = inputs(db, full).article(old)
+    state = rv.ao._search_state(inp.search[0])
     assert (state["ok"], state["reason"], state["after"]) == (False, "window_incomplete", None)
+    assert rv.judge(inp)["inputs"] == "age_only"  # годного числа правила не видели
+
+
+@pytest.mark.parametrize("final,shift", [(3, 0), (5, 2), (10, 7), (11, None)])
+def test_yandex_windows_end_on_the_last_final_day(db, full, monkeypatch, final, shift):  # noqa: F811
+    monkeypatch.setattr(article_results, "FINAL_DAYS", final)
+    pid = published(db, full, "davno", BEFORE[0] - 20 * DAY)
+    put_yandex(db, full, pid, BEFORE[0] - 10 * DAY, END, 40, 4)
+    got = inputs(db, full)
+    search = got.article(pid).search[0]
+    if shift is None:  # последний окончательный день слишком давно
+        assert (got.yandex_windows, search.reason) == (None, "window_incomplete")
+        return
+    assert (search.after.last, search.after.complete, search.before.complete) == (END - shift * DAY, True, True)
+    assert search.before.last + DAY == search.after.first and search.site_clicks_after == 28 * 500
+
+
+def test_yandex_days_of_another_site_do_not_count(db, full, old, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    put_yandex(db, full, old, BEFORE[0], END, 40, 4)
+    db.execute(Site.__table__.update().values(webmaster_host_id="https:new.example.ru:443"))
+    db.commit()
+    assert inputs(db, full).article(old).search[0].reason == "not_collected"
 
 
 def test_article_published_inside_previous_window_is_not_compared(db, full, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(article_results, "FINAL_DAYS", 7)
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
     pid = published(db, full, "vnutri", BEFORE[0] + 3 * DAY)
     put_yandex(db, full, pid, BEFORE[0], END, 40, 4)
     assert inputs(db, full).article(pid).search[0].reason == "window_missing"
 
 
 def test_article_without_rows_is_out_of_yandex_collection(db, full, old, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(article_results, "FINAL_DAYS", 7)
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
     other = published(db, full, "drugaya", BEFORE[0] - 9 * DAY)
     put_yandex(db, full, other, BEFORE[0], END, 40, 4)
     assert inputs(db, full).article(old).search[0].reason == "not_in_collection"
@@ -277,24 +310,98 @@ def test_part_has_no_titles_and_no_addresses_and_is_capped(db, full, monkeypatch
     assert "example.ru" not in json.dumps(body) and "tema-" not in json.dumps(body)
 
 
-def test_two_clients_do_not_see_each_other(db, full, old):  # noqa: F811
-    other = make_client(db, n=2, counter=222, webmaster_host_id="https:site2.example.ru:443", wm_state="VERIFIED")
+def test_two_clients_with_the_same_site_do_not_see_each_other(db, full, old, monkeypatch):  # noqa: F811
+    """Один и тот же сайт Вебмастера и счетчик у двух клиентов: разводит только client_id."""
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    other = make_client(db, n=2, counter=COUNTER, webmaster_host_id=HOST, wm_state="VERIFIED")
     foreign = published(db, other, "chuzhaya", BEFORE[0] - 5 * DAY)
-    put_days(db, other, "metrika", *AFTER, (99, None), {foreign: (77, None)})
-    topic_set(db, other, topic("чужая", cluster="Чужое"))
+    put_days(db, other, "metrika", *AFTER, (99, None), {foreign: (77, None)}, skip=(END,))
+    put_yandex(db, other, foreign, BEFORE[0], END, 40, 4)
+    topic_set(db, other, topic("ремонт котла", cluster="Чужое"))
     got = inputs(db, full)
-    assert foreign not in got.pages and got.article(old).goals is None
+    assert foreign not in got.pages and got.article(old).goals is None and got.qa == {} and got.shown == {}
+    assert got.topics == {} and rv.collected(db, full, END) is True  # чужие неполные дни нас не держат
     build(full)
     assert str(foreign) not in json.dumps([r.body for r in parts_of(db, full).values()])
     assert rv.topic_feedback(db, full, TODAY)["clusters"] == {}
 
 
-def test_week_waits_for_article_days_only_if_they_were_collected(db, full, old):  # noqa: F811
-    assert "articles" not in wr.sources_complete(db, full, END)[1]  # дни статей еще не собирались: не ждем
+def test_week_waits_for_article_days_of_open_sources_only(db, full, old):  # noqa: F811
+    def waits():
+        db.expire_all()
+        return "articles" in wr.sources_complete(db, full, END)[1]
+
+    assert not waits()  # дни статей еще не собирались: не ждем
     put_days(db, full, "metrika", *AFTER, (10, None), skip=(END,))
-    assert "articles" in wr.sources_complete(db, full, END)[1]
+    assert waits()
     put_days(db, full, "metrika", END, END, (10, None))
-    assert "articles" not in wr.sources_complete(db, full, END)[1]
+    assert not waits()
+    other = published(db, full, "eshe", BEFORE[0] - 9 * DAY)
+    assert waits()  # набор статей другой: дни перечитает следующий запуск
+    db.get(Article, db.get(Publication, other).article_id).withdrawn_at = NOW
+    db.execute(ArticleDay.__table__.delete().where(ArticleDay.day == END))
+    db.commit()
+    assert waits()
+    conns.revoke(db, full)
+    db.commit()
+    assert not waits()  # источник закрыт: новых дней не будет
+
+
+def test_week_is_not_compared_with_the_week_when_articles_started(db, full):  # noqa: F811
+    first = published(db, full, "pervaya", W0 - 2 * DAY)  # суббота прошлой недели
+    put_days(db, full, "metrika", W0 - 2 * DAY, END, (100, None), {first: (10, None)})
+    chat = tick(db, full)
+    build(full)
+    rows = parts_of(db, full)
+    got, (item,) = rows["articles"].body["contribution"], rows["article_review"].body["items"]
+    assert got["values"]["visits"] == 70 and got["previous"] is None
+    assert (got["changes"]["visits"]["pct"], got["changes"]["visits"]["reason"]) == (None, "articles_started")
+    assert (item["previous_week"], item["changes"]["visits"]["pct"]) == (None, None)
+    assert "статьи (Метрика): 70, сравнивать не с чем: первые статьи вышли недавно" in text_of(db, chat)
+
+
+def test_contribution_names_the_days_it_covers(db, full):  # noqa: F811
+    first = published(db, full, "pervaya", END - DAY)
+    put_days(db, full, "metrika", END - DAY, END, (100, None), {first: (10, None)})
+    build(full)
+    got = parts_of(db, full)["articles"].body["contribution"]
+    assert (got["from"], got["to"], got["site"]["visits"]) == ((END - DAY).isoformat(), END.isoformat(), 200)
+
+
+def test_article_day_is_moscow_day(db, full):  # noqa: F811
+    pid = published(db, full, "polnoch", END)
+    db.get(Publication, pid).published_at = datetime(2026, 12, 27, 22, 30, tzinfo=UTC)  # 28.12 01:30 по Москве
+    db.commit()
+    build(full)
+    rows = parts_of(db, full)
+    assert (rows["articles"].body["published_week"], rows["article_review"].body["articles"]) == (0, 0)
+
+
+def test_last_days_not_final_yet_give_no_number(db, full, old, monkeypatch):  # noqa: F811
+    put_days(db, full, "metrika", *AFTER, (10, None), {old: (4, None)})
+    monkeypatch.setattr(article_days, "now", lambda: NOW - DAY)  # воскресенье еще не окончательное
+    assert inputs(db, full).article(old).goals is None
+    build(full)
+    assert parts_of(db, full)["articles"].body["contribution"]["reason"] == "range_not_final"
+
+
+def test_other_system_note_is_not_claimed_when_it_lives_in_its_own_part(db, full, old, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    put_yandex(db, full, old, BEFORE[0], END, 40, 4)
+    build(full)
+    (item,) = parts_of(db, full)["article_review"].body["items"]
+    assert item["inputs"] == "numbers"
+    assert "other_system_no_data" not in [x["code"] for x in item["limitations"]]
+
+
+def test_updates_directory_is_read_once_per_system(db, full, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3)
+    calls = []
+    monkeypatch.setattr(search_updates, "ranking_updates", lambda system, *a, **k: calls.append(system) or ())
+    for i in range(5):
+        put_yandex(db, full, published(db, full, "t-%d" % i, BEFORE[0] - DAY), BEFORE[0], END, 40, 4)
+    build(full)
+    assert sorted(calls) == ["google", "yandex"]
 
 
 def test_telegram_names_visits_and_review_totals_without_google(db, full, old):  # noqa: F811
@@ -370,6 +477,26 @@ def test_silent_group_needs_enough_old_articles_and_a_visible_site(db, full):  #
     assert got["status"] == "ok" and got["clusters"] == {}  # сайт никто не находит: дело не в группе тем
 
 
+def test_feedback_ignores_young_articles_and_leads_without_goals(db, full):  # noqa: F811
+    topic_set(db, full, topic("novaya a", cluster="Новое"), topic("vybor a", cluster="Выбор"))
+    young = published(db, full, "novaya-a", END - 10 * DAY)
+    old_one = published(db, full, "vybor-a", END - 40 * DAY)
+    put_days(db, full, "metrika", END - 40 * DAY, END, (100, None), {old_one: (1, 5)}, leads_set=None)
+    db.execute(ArticleDayPage.__table__.insert(), [
+        {"client_id": full, "source": "metrika", "day": END, "publication_id": young, "impressions": 0, "clicks": 0,
+         "visits": 50, "leads": None}])
+    db.commit()
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Выбор"): "visits"}
+
+
+def test_silent_group_keeps_a_named_priority():
+    lonely = topic("вход в кабинет", cluster="Вход", intent="навигация")
+    fb = {"status": "ok", "clusters": {st.topic_key("Вход"): {"verdict": "silent", "points": -1.0, "reason": "никого"}}}
+    (cluster,) = build_strategy(lonely, feedback=fb)["clusters"]
+    assert (cluster["admitted"], cluster["priority"]) == (1, "low")
+
+
 def test_feedback_without_whole_period_is_no_data(db, full, old):  # noqa: F811
     put_days(db, full, "metrika", *AFTER, (10, None), {old: (4, None)})
     got = rv.topic_feedback(db, full, TODAY)
@@ -400,3 +527,13 @@ def test_strategy_reads_feedback_and_names_the_input(db, full, old, monkeypatch)
         "name": "article_feedback", "status": "ok", "at": END.isoformat(), "reason": None}
     assert result["article_feedback"]["groups"] == {"leads": 0, "visits": 1, "silent": 0}
     assert any("приводят людей из поиска" in r for r in card(result, "котел шумит")["reasons"])
+
+
+def test_telegram_does_not_call_a_technical_check_an_edit():
+    from echo_api.notify import report
+
+    lines = report._article_lines({"published_total": 3, "contribution": {"status": "no_data", "reason": "days_missing"}},
+                                  {"counts": {"technical": 2, "keep": 1}})
+    assert lines == ["Визиты из поиска на наши статьи (Метрика): нет данных (неполно: не хватает данных за дни недели)",
+                     "Разбор статей: нужна техническая проверка 2, оставляем как есть 1"]
+    assert report._article_lines({"published_total": 0}, {"counts": {}}) == []

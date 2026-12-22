@@ -535,7 +535,8 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
         c["topics"].append(card["key"] or card["query"])
         if card["decision"] in ("new", "update") and not card["vetoed"]:
             c["admitted"] += 1
-            if card["_score"] > c["_score"]:
+            # балл темы бывает отрицательным (поправка группы): первая допущенная тема задает приоритет при любом балле
+            if c["priority"] is None or card["_score"] > c["_score"]:
                 c["_score"], c["priority"] = card["_score"], card["priority"]
     cluster_list = sorted(clusters.values(), key=lambda c: (c["priority"] is None, RANK.get(c["priority"], 3),
                                                             -c["_score"], c["name"]))

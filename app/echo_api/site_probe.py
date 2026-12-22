@@ -678,34 +678,63 @@ _UNQUOTED = re.compile(r'[^\s>]*')
 _SPACES = re.compile(r'\s*')
 
 
+# Типы, с которыми браузер выполняет script. Любой другой тип это блок данных: так менеджеры согласия и отложенной
+# загрузки держат код выключенным (text/plain, rocketlazyloadscript). nomodule нынешние браузеры тоже не выполняют.
+_JS_TYPES = frozenset(('', 'module', 'text/javascript', 'application/javascript', 'application/ecmascript',
+                       'application/x-ecmascript', 'application/x-javascript', 'text/ecmascript', 'text/javascript1.0',
+                       'text/javascript1.1', 'text/javascript1.2', 'text/javascript1.3', 'text/javascript1.4',
+                       'text/javascript1.5', 'text/jscript', 'text/livescript', 'text/x-ecmascript', 'text/x-javascript'))
+
+
 def _tag_end(text, at):
-    """Позиция за «>» тега. Кавычка открывает значение только сразу после «=»: внутри значения без кавычек это обычный
-    знак. «>» и «<!--» внутри значения в кавычках тег не заканчивают и комментарий не начинают."""
+    """(позиция за «>» тега, его атрибуты: имя -> значение). Кавычка открывает значение только сразу после «=»: внутри
+    значения без кавычек это обычный знак. «>» и «<!--» внутри значения в кавычках тег не заканчивают и комментарий не
+    начинают. Из повторных атрибутов действует первый. Нужны только type и nomodule, остальные значения не копируем."""
+    attrs = {}
     while True:
         at = _BETWEEN.match(text, at).end()
         if at >= len(text):
-            return at
+            return at, attrs
         if text[at] == '>':
-            return at + 1
-        at = _SPACES.match(text, _ATTR_NAME.match(text, at).end()).end()
-        if text[at:at + 1] != '=':
-            continue
-        at = _SPACES.match(text, at + 1).end()
-        if text[at:at + 1] in ('"', "'"):
-            end = text.find(text[at], at + 1)
-            if end < 0:
-                return len(text)
-            at = end + 1
-        else:
-            at = _UNQUOTED.match(text, at).end()
+            return at + 1, attrs
+        name = _ATTR_NAME.match(text, at)
+        at = _SPACES.match(text, name.end()).end()
+        key = name.group().lower() if name.end() - name.start() <= 8 else ''
+        value = (0, 0)
+        if text[at:at + 1] == '=':
+            at = _SPACES.match(text, at + 1).end()
+            if text[at:at + 1] in ('"', "'"):
+                end = text.find(text[at], at + 1)
+                if end < 0:
+                    return len(text), attrs
+                value, at = (at + 1, end), end + 1
+            else:
+                end = _UNQUOTED.match(text, at).end()
+                value, at = (at, end), end
+        if key in ('type', 'nomodule') and key not in attrs:
+            attrs[key] = text[value[0]:value[1]]
 
 
-def without_comments(text):
-    """Страница без комментариев HTML, остальное дословно. Один проход: время растет вместе с размером страницы."""
-    out, kept, at = [], 0, 0
+# Cloudflare Rocket Loader переписывает обычные скрипты в «<метка>-text/javascript» и сам выполняет у каждого посетителя
+_ROCKET_LOADER = re.compile(r'\A[0-9a-f]{8,64}-(?=.)')  # только начало значения: иначе разбор квадратичный
+
+
+def _runs(attrs):
+    """Выполнит ли браузер такой script сразу."""
+    kind = html.unescape(attrs.get('type', '')).strip(' \t\r\n\f').lower()
+    return 'nomodule' not in attrs and _ROCKET_LOADER.sub('', kind, count=1) in _JS_TYPES
+
+
+def split_code(text):
+    """(страница без комментариев HTML, ее часть, которую браузер выполняет или показывает). Из второй убраны script с
+    чужим type и nomodule, содержимое <template> и <noscript>. Остальное дословно. Один проход: время растет вместе с
+    размером страницы."""
+    removed, inert = [], []  # отрезки: комментарии и невыполняемое
+    at = 0
     foreign = 0  # глубина <svg> и <math>
     noscript = None  # внутри <noscript>: где он закрывается; дальше комментарий не заходит
     closing = -1  # найденный </noscript>: повторно с того же места не ищем
+    template, template_at = 0, 0
     while True:
         found = _MARKUP.search(text, at)
         if found is None:
@@ -725,7 +754,7 @@ def without_comments(text):
             at = end + 1 if end >= 0 else limit
         else:
             name = _TAG_NAME.match(text, found.end())
-            at = _tag_end(text, name.end())
+            at, attrs = _tag_end(text, name.end())
             tag = name.group().lower()
             closed = text[at - 2:at] == '/>'
             if tag in _FOREIGN:
@@ -733,6 +762,14 @@ def without_comments(text):
                     foreign = max(foreign - 1, 0)
                 elif not closed:
                     foreign += 1
+            elif tag == 'template':
+                if mark == '<':
+                    template_at = template_at if template else start
+                    template += 1
+                elif template:
+                    template -= 1
+                    if not template:
+                        inert.append((template_at, at))
             elif mark == '<' and not (foreign and closed):
                 # script и style сырые и внутри svg: из незакрытого svg браузер выходит сам, а счет этого не видит
                 if tag == 'noscript' and not foreign:
@@ -740,30 +777,57 @@ def without_comments(text):
                         end = _NOSCRIPT_END.search(text, at)
                         closing = end.start() if end else len(text)
                     noscript = closing
+                    inert.append((at, closing))
                 elif tag in _RAW_TEXT and noscript is None:
                     close = re.compile(r'</%s(?=[\s/>])' % tag, re.I).search(text, at)
                     at = close.start() if close else len(text)
+                    if tag == 'script' and not _runs(attrs):
+                        inert.append((start, at))
             continue
-        out.append(text[kept:start])
-        kept = at
+        removed.append((start, at))
+    if template:
+        inert.append((template_at, len(text)))
+    return _without(text, removed), _without(text, sorted(removed + inert))
+
+
+def _without(text, spans):
+    """Текст без отрезков (по возрастанию начала, могут перекрываться)."""
+    out, kept = [], 0
+    for start, end in spans:
+        if start >= kept:
+            out.append(text[kept:start])
+        kept = max(kept, end)
     out.append(text[kept:])
     return ' '.join(out)
 
 
+def without_comments(text):
+    return split_code(text)[0]
+
+
 def find_counters(text, truncated=False):
     """Счетчики Метрики в коде. status: found, not_determined (тег-менеджер или страница прочитана не полностью),
-    not_found_in_html (в коде главной нет, внешние скрипты не проверялись)."""
-    text = without_comments(text)
-    ids = []
-    for pattern in _COUNTER_PATTERNS:
-        for match in pattern.finditer(text):
+    not_found_in_html (в коде главной нет, внешние скрипты не проверялись). ids это все номера в коде; inactive те из них,
+    что встретились только там, где браузер ничего не выполняет: номер обнаружен, установка не подтверждена."""
+    text, live = split_code(text)
+    ids, active = [], set()
+    for source in (live, text):
+        for pattern in _COUNTER_PATTERNS:
+            for match in pattern.finditer(source):
+                if match.group(1) not in ids:
+                    ids.append(match.group(1))
+                if source is live:
+                    active.add(match.group(1))
+    notes = []
+    for source in (live, text):
+        for match in _TILDA_ID.finditer(source):
             if match.group(1) not in ids:
                 ids.append(match.group(1))
-    notes = []
-    for match in _TILDA_ID.finditer(text):
-        if match.group(1) not in ids:
-            ids.append(match.group(1))
-        notes.append('Номер ' + match.group(1) + ' из mainMetrikaId (Тильда): шаблон не сверен на живом сайте')
+            if source is live:
+                active.add(match.group(1))
+            note = 'Номер ' + match.group(1) + ' из mainMetrikaId (Тильда): шаблон не сверен на живом сайте'
+            if note not in notes:
+                notes.append(note)
     low = text.lower()
     managers = sorted({label for needle, label in _TAG_MANAGERS if needle in low})
     if ids:
@@ -776,6 +840,9 @@ def find_counters(text, truncated=False):
     else:
         result = {'status': 'not_found_in_html', 'ids': [],
                   'reason': 'В коде главной не найден; загрузка из внешних скриптов не проверялась'}
+    inactive = [i for i in ids if i not in active]
+    if inactive:
+        result['inactive'] = inactive
     if managers:
         result['tag_managers'] = managers
     if notes:

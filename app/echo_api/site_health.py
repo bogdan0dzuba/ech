@@ -486,7 +486,9 @@ def _probe_source(site: Site | None, db: Session, client_id) -> dict:
     counters = view.get("counters") or {}
     chosen = str(site.metrika_counter_id) if site.metrika_counter_id else None
     kind = counters.get("status")
-    if kind == "found":
+    if kind == "found" and chosen in (counters.get("inactive") or []):
+        match = "Номер выбранного счетчика есть в коде, но скрипт не выполняется сразу: установка не подтверждена"
+    elif kind == "found":
         match = "Счетчик в коде главной совпадает с выбранным" if chosen in (counters.get("ids") or []) else (
             "В коде главной другой счетчик" if chosen else "Счетчик найден, в кабинете не выбран")
     elif kind == "not_in_html":

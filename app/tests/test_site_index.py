@@ -17,7 +17,7 @@ from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api.main import app
 from echo_api.models import PlatformAuditLog, SiteIndex, SiteIndexPage
-from echo_api.site_probe import ProbeError, Response
+from echo_api.site_probe import ProbeError
 
 H = {"Origin": ORIGIN}
 ROBOTS = "https://shop.ru/robots.txt"
@@ -664,27 +664,22 @@ def _big(nofollow):
     return page.replace("<head>", "<head><meta name=robots content='noindex, nofollow'>") if nofollow else page
 
 
-@pytest.mark.parametrize("nofollow,lost", [(False, 1), (True, 0)])
-def test_page_over_the_limit(nofollow, lost):
+@pytest.mark.parametrize("nofollow", [False, True])
+def test_page_over_the_limit(nofollow):
+    """Непрочитанный хвост это одна потеря и у страницы с nofollow: пробел остается виден в карточке темы."""
     r, site = _reader({"https://shop.ru/demo": (200, _big(nofollow))})
     r.open()
     got = r.read("https://shop.ru/demo")
-    assert (got["kind"], got["lost"], got["links"], got["noindex"]) == ("page", lost, ["https://shop.ru/a"], nofollow)
+    assert (got["kind"], got["lost"], got["links"], got["noindex"]) == ("page", 1, ["https://shop.ru/a"], nofollow)
     crawl = audit_crawl.crawl(probe(), fetch=Site({ROBOTS: (200, "", "text/plain"), HOME: (200, _big(nofollow)),
                                                    MAP: (200, sitemap(HOME), "application/xml")}),
                               sleep=lambda s: None, detail=True)
     home = next(p for p in crawl["pages"] if p["url"] == HOME)
-    assert home["links_lost"] == lost and home["links_hidden"] is True  # анкоры и входящие ссылки по-прежнему неполны
-    assert "links_unread" not in home and "links_cut" not in home
-    assert crawl["links_dropped"] == lost  # nofollow не делает неполным и сам обход
+    assert home["links_lost"] == 1 and home["links_hidden"] is True
+    assert "links_unread" not in home and crawl["links_dropped"] == 1
 
 
-def test_nofollow_header_and_error_page():
-    def parse(status, headers):
-        page = Response("https://shop.ru/x", status, headers, b"<a href='/a'>x</a>", True, [], 1)
-        return audit_crawl.parse_page(page.url, page)["links_unread"]
-
-    assert parse(200, []) == 1 and parse(200, [("x-robots-tag", "noindex, nofollow")]) == 0
+def test_error_page_over_the_limit_loses_no_links():
     missing = "https://shop.ru/gone"
     crawl = audit_crawl.crawl(probe(), fetch=Site({ROBOTS: (200, "", "text/plain"), HOME: (200, html(links=["/gone"])),
                                                    MAP: (200, sitemap(HOME), "application/xml"),

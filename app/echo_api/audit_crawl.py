@@ -430,15 +430,13 @@ def parse_page(url, response):
         "heading_skip": any(b > a + 1 for a, b in zip(parser.levels, parser.levels[1:])),
         "canonical": parser.canonical, "canonical_header": header_canonical(response),
         "noindex": "noindex" in robots_meta or "noindex" in x_robots,
-        # непрочитанные ссылки: сколько их сверх предела и еще одна за обрезанный хвост страницы (сколько их там, не
-        # известно). Страница с nofollow сама просит роботов не идти по ее ссылкам: ее хвост потерей не считается
-        "links_unread": 0 if "nofollow" in robots_meta or "nofollow" in x_robots
-        else parser.links_cut + (1 if response.truncated else 0),
+        # непрочитанные ссылки: сколько их сверх предела и одна за обрезанный хвост страницы (сколько их там, не известно)
+        "links_unread": parser.links_cut + (1 if response.truncated else 0),
         "viewport": "viewport" in parser.meta, "imgs": parser.imgs, "imgs_no_alt": parser.imgs_no_alt,
         "words": parser.words, "ld_types": types, "microdata": parser.microdata, "ld_invalid": _ld_invalid(parser.ld_raw),
         "js_shell": parser.js_shell, "content_hash": parser.content_hash,
         "lang": (parser.lang or "").strip()[:35] or None,
-        "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links, "links_cut": parser.links_cut,
+        "contacts": bool(parser.tel or parser.mail or ld_contacts), "links": parser.links,
         "links_base": parser.base, "anchors": parser.anchors,
     }
 
@@ -790,8 +788,8 @@ def _crawl(probe_result, fetch, hosts, home_host, home, clock, sleep, progress, 
         except ValueError:
             link_base = response.url
         unread = page.pop("links_unread")
-        partial = bool(page.pop("links_cut") or response.truncated)
-        if unread and response.status < 400:
+        partial = bool(unread)
+        if partial and response.status < 400:
             dropped += 1  # страница прочитана не вся (обрез по PAGE_LIMIT) или ссылок больше предела: часть ссылок не видна
         anchors = page.pop("anchors")
         targets, cut, target_anchors = [], set(), {}

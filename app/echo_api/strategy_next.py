@@ -37,7 +37,7 @@ class Step(NamedTuple):
 
 # Почему нового плана нет, хотя он нужен. Коды уходят счетчиками `no_draft_*` в публичный журнал канала входа:
 # обслуживание, объем и допуск к работам сложены в один `limit`, чтобы по журналу не узнавалось состояние оплаты.
-WHY = ("topics", "brief", "limit", "no_new_topics", "pages", "empty")
+WHY = ("topics", "brief", "limit", "no_new_topics", "pages", "review", "empty")
 FULL_PAGES = ("full", "near")  # коды strategy.pages_state, при которых правила допускают новую тему
 
 
@@ -76,16 +76,15 @@ def due(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> tupl
     if row is not None and row.approved_sha is None and not _outdated(db, row, site, ts):
         return None, None  # план ждет согласования
     cap = service_package.month_cap(db, client_id)[0]
-    if service_hold.service_hold(db, client_id) is not None or not cap:
-        return None, "limit"
     plan = svc.approved_plan(db, client_id)
     known, unwritten = frozenset(), 0  # плана не было или он по прежнему брифу или адресу: его никто уже не пишет
     if plan["status"] == "ok":
         known, unwritten = frozenset(t["key"] for t in plan["topics"]), len(gen.rows_of(db, client_id, plan["topics"])[0])
-    if unwritten * MONTH_DAYS > cap * UNWRITTEN_DAYS:
-        return None, None
-    if (unwritten + _waiting_articles(db, client_id)) * MONTH_DAYS > cap * AHEAD_DAYS:
-        return None, None
+    ahead = unwritten + _waiting_articles(db, client_id)
+    if unwritten * MONTH_DAYS > (cap or 0) * UNWRITTEN_DAYS or ahead * MONTH_DAYS > (cap or 0) * AHEAD_DAYS:
+        return None, None  # работы хватает; без потолка следующий план не нужен, пока осталась хоть какая-то
+    if service_hold.service_hold(db, client_id) is not None or not cap:
+        return None, "limit"
     if ts is None or ts.site_url != site.url:
         return None, "topics"
     gap = _brief_gap(db, client_id, ts)
@@ -128,7 +127,9 @@ def accept(db: Session, client_id, result: dict, known: frozenset) -> None:
         raise svc.StrategyError("draft_not_ready", why="pages")
     if result["month_plan"]["status"] != "ok" or all(
             r["key"] in known for r in gen.rows_of(db, client_id, cards)[0]):
-        raise svc.StrategyError("draft_not_ready", why="empty")
+        # тем для статей нет, но часть набора ждет решения человека: новый набор пока не нужен
+        waits = any(t["decision"] == "check" and not t["vetoed"] and t["key"] not in known for t in result["topics"])
+        raise svc.StrategyError("draft_not_ready", why="review" if waits else "empty")
 
 
 def missing(db: Session, client_id, site: Site, ts: StrategyTopicSet | None) -> str | None:

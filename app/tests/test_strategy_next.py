@@ -797,6 +797,39 @@ def test_topics_covered_by_own_pages_are_not_promised(web, db, gw, monkeypatch, 
     assert versions(db, cid) == []  # проверка для экрана ничего не записала
 
 
+def test_topics_waiting_for_a_decision_are_not_a_reason_for_a_new_set(web, db, gw, monkeypatch, tmp_path):
+    """Похожие страницы есть, но намерение другое: решает человек. После решения план собирается сам."""
+    cid = prepare(web, db, gw, monkeypatch)
+    set_index(db, cid)
+    page = db.scalar(select(SiteIndexPage).where(SiteIndexPage.client_id == cid).limit(1))
+    page.title = QUERIES[0]
+    db.commit()
+    monkeypatch.setattr(svc.st, "PAGE_UPDATE_INTENTS", ())
+    deliver(db, tmp_path, cid, QUERIES[:1])
+    assert versions(db, cid) == [] and counts(db)["counts"]["no_draft_review"] == 1
+    got = step(db, cid)
+    assert (got["code"], got["who"], got["action"]) == ("review_left", "admin", None)
+    row = svc.build(db, cid, None)  # кнопка в кабинете: тема появилась на экране команды
+    db.add(StrategyTopicReview(client_id=cid, site_id=row.site_id, topic_key=svc.st.topic_key(QUERIES[0]),
+                               query=QUERIES[0], decision="new"))
+    db.commit()
+    got = counts(db)["counts"]
+    assert (got["next_draft"], got["plan_approved"]) == (1, 1) and planned(versions(db, cid)[-1]) == [QUERIES[0]]
+
+
+def test_limit_is_named_only_when_a_plan_is_needed(auto, db):
+    cid, row = auto
+    svc.set_month(db, cid, None)
+    db.commit()
+    assert not [k for k in counts(db)["counts"] if k.startswith("no_draft")]  # план еще не написан
+    write(db, cid, planned(row), published=False)
+    assert not [k for k in counts(db)["counts"] if k.startswith("no_draft")]  # статьи ждут выхода
+    for a in db.scalars(select(Article).where(Article.client_id == cid)):
+        a.withdrawn_at = PAST
+    db.commit()
+    assert counts(db)["counts"]["no_draft_limit"] == 1
+
+
 def test_steps_for_a_stale_version_and_without_topics(web, db, gw, monkeypatch, tmp_path):
     cid = prepare(web, db, gw, monkeypatch)
     assert step(db, cid)["code"] == "not_built" and "бриф и набор тем" in step(db, cid)["text"]

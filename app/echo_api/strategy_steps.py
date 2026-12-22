@@ -118,6 +118,9 @@ def _no_draft(db: Session, cid) -> dict | None:
             return _step("review", False, "system", text, code="waits_pages")
         return _step("review", False, "admin", text + " Обновите план оптимизации. Если не помогло, соберите стратегию "
                      "в кабинете клиента и решите темы «нужна проверка» вручную.", code="waits_pages")
+    if why == "review":
+        return _step("review", False, "admin", "Система не соберет новый план: темы набора ждут решения «нужна "
+                     "проверка». Соберите стратегию в кабинете клиента и решите темы ниже.", code="review_left")
     if why in ("no_new_topics", "empty"):
         return _step("review", False, "admin", "Система не соберет новый план: в наборе не осталось тем для новых "
                      "статей. Нужен новый набор.", "topics_input", code="no_new_topics")

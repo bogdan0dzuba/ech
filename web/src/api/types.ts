@@ -635,6 +635,15 @@ export interface ArticleDetail extends ArticleSummary {
   client_comment: string | null;
   /** Версия текста, которую видит клиент. Решение уходит с ней (сервер: 400 version_required без нее). */
   content_sha256: string;
+  /** Анонсы статьи в каналах клиента (Issue #1131): что уйдет само, вышло или снято. Нет поля: прежний сервер. */
+  announcements?: Announcement[];
+}
+/** state planned: уйдет после выхода статьи, до этого владелец может его снять. body: текст с меткой {{article_url}}. */
+export interface Announcement {
+  channel: string;
+  state: "planned" | "declined" | "no_text" | "publishing" | "published" | "failed" | "unknown";
+  body: string | null;
+  url: string | null;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
@@ -3858,6 +3867,8 @@ export interface Api {
   /** Файл картинки версии статьи (Issue #806): с выбранным проектом вкладки, поэтому не адрес для img. */
   getArticleMedia(id: string, name: string): Promise<Blob>;
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
+  /** POST /api/articles/{id}/announcements/{channel}/decline (только владелец): анонс этой статьи в канал не уйдет. */
+  declineAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
   getManualState(articleId: string): Promise<ManualState>;
   /** POST .../manual/site/take (только владелец): публиковать статью на сайт вручную, автоматика строку не берет. */

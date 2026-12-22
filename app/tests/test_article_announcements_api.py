@@ -1,0 +1,210 @@
+"""Анонс статьи в карточке: клиент видит текст до выхода и может его не публиковать (Issue #1131). Без сети."""
+import uuid
+from datetime import timedelta
+
+import pytest
+from helpers import sign_in
+from notify_support import HEADERS, client_of, web_user
+from sqlalchemy import select, text, update
+from test_announce import BODY, DESC
+from test_articles_api import MERGE, URL, actions, sha
+from test_crosspost import CHAT, World, article
+from test_publisher import T0, consent, pub, variant
+
+from echo_api.models import Article, ArticleVariant, Publication, Site, now
+from echo_api.publishing import content, crosspost, restore_guard
+
+
+def packet(html="<p>Кухня</p>", body=BODY, variants=()):
+    return content.ImportedArticle(slug="kitchen", title="Как выбрать кухню", html=html, content_sha256=sha(html),
+                                   merge_sha=MERGE, meta_description=DESC, body_md=body, variants=tuple(variants))
+
+
+@pytest.fixture
+def sample(web, gw, db):
+    sign_in(web)
+    client = client_of(db, "ivan")
+    db.add(Site(client_id=client.id, url="https://kuhni.ru"))
+    aid = content.import_article(db, client.id, packet(), now=T0).article_id
+    consent(db, client.id, CHAT, now=now() - timedelta(days=1))
+    db.commit()
+    return web, client, aid
+
+
+def shown(web, aid):
+    return web.get(f"{URL}/{aid}").json()["announcements"]
+
+
+def decline(web, aid, channel="tg"):
+    return web.post(f"{URL}/{aid}/announcements/{channel}/decline", headers=HEADERS)
+
+
+def row(db, client, aid, channel="tg", **over):
+    """Строка анонса, как после импорта готового варианта."""
+    content.import_article(db, client.id, packet(variants=[variant(channel)]), now=T0)
+    if over:
+        db.execute(update(Publication).where(Publication.article_id == aid, Publication.channel == channel)
+                   .values(**over))
+    db.commit()
+
+
+def test_preview_is_the_text_the_server_will_send(sample, db):
+    web, _, aid = sample
+    [a] = shown(web, aid)
+    assert (a["channel"], a["state"], a["url"]) == ("tg", "planned", None)
+    assert a["body"].startswith("**Как выбрать кухню**") and DESC in a["body"]
+    assert a["body"].count("{{article_url}}") == 1
+    assert db.scalar(select(Publication.id).where(Publication.channel == "tg")) is None  # просмотр ничего не создает
+
+
+def test_decline_before_anything_is_queued(sample, db):
+    web, client, aid = sample
+    card = decline(web, aid).json()
+    assert card["announcements"] == [{"channel": "tg", "state": "declined", "body": None, "url": None}]
+    assert decline(web, aid).status_code == 200  # повтор нажатия
+    assert actions(db, client).count("channel_declined") == 1
+    assert db.get(Article, aid, populate_existing=True).status == "in_review"  # статья остается
+    # готовый анонс из репозитория пришел позже: отказ в силе
+    row(db, client, aid)
+    assert shown(web, aid)[0]["state"] == "declined"
+
+
+def test_decline_of_a_ready_announcement_removes_the_row(sample, db):
+    web, client, aid = sample
+    row(db, client, aid)
+    assert "{{article_url}}" in shown(web, aid)[0]["body"]
+    assert decline(web, aid).json()["announcements"][0]["state"] == "declined"
+    assert db.scalar(select(Publication.id).where(Publication.channel == "tg")) is None
+
+
+def test_without_permission_there_is_nothing_to_show_or_decline(sample, db):
+    web, client, aid = sample
+    crosspost.revoke(db, client.id, "tg", user_id=None, now=now())
+    db.commit()
+    assert shown(web, aid) == [] and decline(web, aid).status_code == 409
+    row(db, client, aid)  # анонс из репозитория без разрешения тоже никуда не уйдет
+    assert shown(web, aid) == [] and "channel_declined" not in actions(db, client)
+
+
+@pytest.mark.parametrize("over,state", [
+    (dict(status="publishing", attempt_id=uuid.uuid4(), attempt_started_at=T0, heartbeat_at=T0), "publishing"),
+    (dict(status="unknown"), "unknown"), (dict(status="failed"), "failed"),
+    (dict(maybe_posted=True), "unknown"), (dict(restore_check=True), "unknown")])
+def test_started_announcement_cannot_be_declined(sample, db, over, state):
+    web, client, aid = sample
+    row(db, client, aid, **over)
+    assert shown(web, aid)[0]["state"] == state
+    r = decline(web, aid)
+    assert (r.status_code, r.json()) == (409, {"error": "not_decidable"})
+    assert "channel_declined" not in actions(db, client)
+
+
+@pytest.mark.parametrize("url,out", [("https://t.me/kuhni/5", "https://t.me/kuhni/5"), (None, None),
+                                     ("javascript:alert(1)", None)])
+def test_published_announcement_links_to_the_post(sample, db, url, out):
+    web, client, aid = sample
+    row(db, client, aid, status="published", url=url, published_at=now())
+    [a] = shown(web, aid)
+    assert (a["state"], a["url"]) == ("published", out)
+
+
+def test_article_without_suitable_text_says_so(sample, db):
+    web, client, aid = sample
+    content.import_article(db, client.id, content.ImportedArticle(
+        slug="kitchen", title="Цены", html="<p>2</p>", content_sha256=sha("2"), merge_sha=MERGE,
+        meta_description="", body_md="- 1000 руб."), now=T0)
+    db.commit()
+    assert shown(web, aid) == [{"channel": "tg", "state": "no_text", "body": None, "url": None}]
+    assert decline(web, aid).status_code == 409
+
+
+def test_project_without_a_site_promises_nothing(web, gw, db):
+    sign_in(web)
+    client = client_of(db, "ivan")
+    aid = content.import_article(db, client.id, packet(), now=T0).article_id
+    consent(db, client.id, CHAT, now=T0)
+    db.commit()
+    assert shown(web, aid) == []
+
+
+@pytest.mark.parametrize("case", ["withdrawn", "rejected", "site_moved", "manual_shown", "stale_brief", "old",
+                                  "before"])
+def test_announcement_that_will_not_go_is_not_promised(sample, db, case):
+    web, client, aid = sample
+    if case == "withdrawn":
+        db.get(Article, aid).withdrawn_at = T0
+    elif case == "rejected":
+        db.get(Article, aid).status = "rejected"
+    elif case == "site_moved":
+        db.execute(update(Site).where(Site.client_id == client.id).values(url="https://drugoy.ru"))
+    elif case == "manual_shown":
+        row(db, client, aid, mode="manual")
+        assert shown(web, aid)[0]["state"] == "planned"
+        content.audit(db, client.id, "manual_text_shown", role="client", now=now(),
+                      object_id=db.scalar(select(Publication.id).where(Publication.channel == "tg")))
+    elif case == "stale_brief":
+        row(db, client, aid)
+        content.audit(db, client.id, "variant_approval_reset", role="system", now=now(),
+                      object_id=db.scalar(select(ArticleVariant.id)))
+    else:
+        moment = now() - timedelta(days=8 if case == "old" else 2)
+        if case == "old":
+            crosspost.revoke(db, client.id, "tg", user_id=None, now=T0)
+            consent(db, client.id, CHAT, now=now() - timedelta(days=30))
+        db.execute(update(Publication).where(Publication.article_id == aid, Publication.channel == "site").values(
+            status="published", url="https://kuhni.ru/kitchen/", published_at=moment))
+    db.commit()
+    assert shown(web, aid) == []
+    assert decline(web, aid).status_code == 409
+
+
+def test_only_the_owner_of_this_project_declines(sample, db, gw):
+    web, _, aid = sample
+    other = web_user(gw, "2002", "petr")
+    assert decline(other, aid).status_code == 404
+    assert decline(web, aid, "site").status_code == decline(web, aid, "tg%00").status_code == 404
+    db.execute(text("UPDATE membership SET role = 'member'"))
+    db.commit()
+    assert shown(web, aid)[0]["state"] == "planned"  # участник читает
+    assert decline(web, aid).status_code == 403
+
+
+def test_decline_works_while_publishing_is_paused(sample, db):
+    web, client, aid = sample
+    content.set_pause(db, client.id, user_id=None, role="admin", reason="Пауза", now=T0)
+    db.commit()
+    assert decline(web, aid).json()["announcements"][0]["state"] == "declined"
+
+
+def test_declined_article_is_published_without_announcement(db):
+    """Отказ до выхода: статья вышла, анонса нет; следующая статья анонсируется."""
+    w = World(db)
+    user = w.allow()
+    first = article(db, w.cid)
+    assert crosspost.decline(db, db.get(Article, first), "tg", user_id=user, now=w.clock())
+    db.commit()
+    w.run(times=4)
+    assert pub(db, first).status == "published" and w.tg_row(first) is None and w.tg_platform.calls == 0
+    w.clock.advance(days=1)
+    second = article(db, w.cid, slug="stoleshnitsa", title="Столешница: что учесть")
+    w.run(times=4)
+    assert w.tg_row(second).status == "published" and w.tg_platform.calls == 1
+
+
+def test_preview_matches_the_sent_text(db):
+    w = World(db)
+    w.allow()
+    aid = article(db, w.cid)
+    [before] = crosspost.for_article(db, db.get(Article, aid), w.clock())
+    w.run(times=4)
+    assert before["body"] == db.scalar(select(ArticleVariant.body))
+    [after] = crosspost.for_article(db, db.get(Article, aid, populate_existing=True), w.clock())
+    assert after["state"] == "published" and after["body"] == before["body"]
+
+
+def test_restore_guard_blocks_nothing_in_the_card(sample, db):
+    """Запрет после восстановления базы держит отправку, но снять анонс можно."""
+    web, _, aid = sample
+    restore_guard.hold(db, now(), window_from=T0)
+    db.commit()
+    assert decline(web, aid).status_code == 200

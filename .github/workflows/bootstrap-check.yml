@@ -48,16 +48,16 @@ jobs:
             echo "ops=false" >> "$GITHUB_OUTPUT"
             echo "ops/ и workflow root-кода не менялись: проверка bootstrap пропущена"
           fi
-  bootstrap:
+  # Проверка идет четырьмя параллельными частями, итог сводит задание bootstrap: одно имя для набора правил main.
+  # Одним заданием она шла 16-17 минут, из них 10 песочница обновлений и 5 копии базы (замер 22.12.2026, docs/CI-SPEED.md).
+  # !cancelled(): иначе при сбое задания «changes» (checkout, раннер) части были бы пропущены.
+  # Сбой определения файлов = полная проверка.
+  ops-server:
+    name: Скрипты, Caddy и чистая Ubuntu
     needs: changes
-    # !cancelled(): иначе при сбое задания «changes» (checkout, раннер) bootstrap был бы пропущен, а пропуск
-    # засчитывается обязательной проверкой. Сбой определения файлов = полная проверка.
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ops == 'true') }}
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write   # живая проверка подписи системных обновлений настоящим токеном GitHub (решение 62); на форках токена нет
-    timeout-minutes: 18
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -87,37 +87,6 @@ jobs:
           ops/test-upload-chunks.sh
           ops/test-systemd-units.sh
           ops/test-echo-api-unit.sh
-      - name: 'Копии базы: шифрование, восстановление, сверка (echo-backup)'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends age rclone postgresql shellcheck
-          sudo systemctl start postgresql
-          shellcheck -S warning ops/echo-backup ops/echo-ctl ops/test-echo-ctl-content-input.sh ops/test-echo-ctl-tokencheck.sh ops/test-echo-backup-protect.sh ops/test-echo-backup-drill.sh ops/test-echo-ctl-content.sh ops/check-import-release.sh ops/test-check-import-release.sh ops/upload-chunks.sh ops/test-upload-chunks.sh ops/launch-setup.sh ops/root-apply.sh ops/check-api.sh ops/redact-status.sh ops/test-redact-status.sh ops/test-echo-ctl-publisher.sh ops/test-systemd-units.sh ops/deploy-switch ops/test-deploy-switch.sh ops/deploy-recover.sh ops/test-deploy-recover.sh ops/test-echo-ctl-content-ext.sh ops/test-echo-ctl-blog.sh ops/test-echo-ctl-sync-env.sh ops/test-echo-ctl-set-public.sh ops/test-echo-ctl-token-health.sh ops/test-echo-ctl-publisher-enable.sh ops/test-echo-ctl-numbers.sh ops/test-echo-ctl-publisher-status.sh ops/test-echo-ctl-metrika-probe.sh ops/test-echo-ctl-site-live.sh
-          ops/test-redact-status.sh
-          sudo ops/test-echo-backup.sh
-          sudo ops/test-echo-backup-protect.sh
-          sudo ops/test-echo-backup-drill.sh
-          ops/test-echo-ctl-tokencheck.sh
-          sudo ops/test-echo-ctl-snapshot.sh
-          sudo ops/test-echo-ctl-content.sh
-          sudo ops/test-echo-ctl-content-ext.sh
-          sudo ops/test-echo-ctl-publisher.sh
-          ops/test-echo-ctl-blog.sh
-          ops/test-echo-ctl-content-input.sh
-          ops/test-echo-ctl-set-public.sh
-          ops/test-echo-ctl-sync-env.sh
-          ops/test-echo-ctl-token-health.sh
-          ops/test-echo-ctl-publisher-enable.sh
-          ops/test-echo-ctl-numbers.sh
-          ops/test-echo-ctl-metrika-probe.sh
-          ops/test-echo-ctl-publisher-status.sh
-          sudo ops/test-echo-ctl-site-live.sh
-      - name: 'Системные обновления (решение 62): проверка подписи, песочница применения и отката, настоящий токен GitHub'
-        run: |
-          shellcheck -S warning ops/echo-sysupdate ops/pack-ops.sh ops/test-echo-sysupdate.sh ops/test-sysupdate-oidc.sh ops/test-pack-ops.sh
-          sudo /usr/bin/python3 ops/test_sysupdate_verify.py
-          sudo ops/test-echo-sysupdate.sh
-          ops/test-sysupdate-oidc.sh
       - name: Проверить Caddyfile (caddy validate)
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE/ops/Caddyfile:/etc/caddy/Caddyfile:ro" mirror.gcr.io/library/caddy:2 \
@@ -246,3 +215,79 @@ jobs:
             cmp /work/ops/sudoers-echo-deploy /etc/sudoers.d/echo-deploy
             echo "Два запуска и проверки прошли; содержимое файла доступа не выводилось"
           '
+  ops-backup:
+    name: 'Копии базы и echo-ctl'
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ops == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 'Копии базы: шифрование, восстановление, сверка (echo-backup)'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends age rclone postgresql shellcheck
+          sudo systemctl start postgresql
+          shellcheck -S warning ops/echo-backup ops/echo-ctl ops/test-echo-ctl-content-input.sh ops/test-echo-ctl-tokencheck.sh ops/test-echo-backup-protect.sh ops/test-echo-backup-drill.sh ops/test-echo-ctl-content.sh ops/check-import-release.sh ops/test-check-import-release.sh ops/upload-chunks.sh ops/test-upload-chunks.sh ops/launch-setup.sh ops/root-apply.sh ops/check-api.sh ops/redact-status.sh ops/test-redact-status.sh ops/test-echo-ctl-publisher.sh ops/test-systemd-units.sh ops/deploy-switch ops/test-deploy-switch.sh ops/deploy-recover.sh ops/test-deploy-recover.sh ops/test-echo-ctl-content-ext.sh ops/test-echo-ctl-blog.sh ops/test-echo-ctl-sync-env.sh ops/test-echo-ctl-set-public.sh ops/test-echo-ctl-token-health.sh ops/test-echo-ctl-publisher-enable.sh ops/test-echo-ctl-numbers.sh ops/test-echo-ctl-publisher-status.sh ops/test-echo-ctl-metrika-probe.sh ops/test-echo-ctl-site-live.sh
+          ops/test-redact-status.sh
+          sudo ops/test-echo-backup.sh
+          sudo ops/test-echo-backup-protect.sh
+          sudo ops/test-echo-backup-drill.sh
+          ops/test-echo-ctl-tokencheck.sh
+          sudo ops/test-echo-ctl-snapshot.sh
+          sudo ops/test-echo-ctl-content.sh
+          sudo ops/test-echo-ctl-content-ext.sh
+          sudo ops/test-echo-ctl-publisher.sh
+          ops/test-echo-ctl-blog.sh
+          ops/test-echo-ctl-content-input.sh
+          ops/test-echo-ctl-set-public.sh
+          ops/test-echo-ctl-sync-env.sh
+          ops/test-echo-ctl-token-health.sh
+          ops/test-echo-ctl-publisher-enable.sh
+          ops/test-echo-ctl-numbers.sh
+          ops/test-echo-ctl-metrika-probe.sh
+          ops/test-echo-ctl-publisher-status.sh
+          sudo ops/test-echo-ctl-site-live.sh
+  ops-sysupdate:
+    name: 'Системные обновления, часть ${{ matrix.part }}'
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ops == 'true') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write   # живая проверка подписи системных обновлений настоящим токеном GitHub (решение 62); на форках токена нет
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]   # части песочницы ops/test-echo-sysupdate.sh; состав сверяет scripts/test_ci_paths.py
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 'Системные обновления (решение 62): проверка подписи и настоящий токен GitHub'
+        if: ${{ matrix.part == 1 }}
+        run: |
+          shellcheck -S warning ops/echo-sysupdate ops/pack-ops.sh ops/test-echo-sysupdate.sh ops/test-sysupdate-oidc.sh ops/test-pack-ops.sh
+          sudo /usr/bin/python3 ops/test_sysupdate_verify.py
+          ops/test-sysupdate-oidc.sh
+      - name: 'Системные обновления (решение 62): песочница применения и отката'
+        run: sudo ops/test-echo-sysupdate.sh ${{ matrix.part }}
+  bootstrap:
+    needs: [changes, ops-server, ops-backup, ops-sysupdate]
+    # Обязательная проверка main. Пропуск засчитывается обязательной проверкой, поэтому условие то же, что у частей:
+    # пропущена она только тогда, когда изменения точно не касаются ops/. Любой итог части, кроме success, это отказ.
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.ops == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - id: parts
+        env:
+          SERVER: ${{ needs.ops-server.result }}
+          BACKUP: ${{ needs.ops-backup.result }}
+          SYSUPDATE: ${{ needs.ops-sysupdate.result }}
+        run: |
+          echo "Скрипты и Ubuntu: $SERVER, копии: $BACKUP, обновления: $SYSUPDATE"
+          [ "$SERVER" = success ] && [ "$BACKUP" = success ] && [ "$SYSUPDATE" = success ]

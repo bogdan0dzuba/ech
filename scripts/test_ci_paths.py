@@ -145,6 +145,54 @@ class BootstrapDecideTests(unittest.TestCase):
             self.assertEqual(self.ops(files, shell=shell), "true", shell)
 
 
+class BootstrapGateTests(unittest.TestCase):
+    """Обязательная проверка bootstrap сводит параллельные части: ни одна не выпадает и не засчитывается без success."""
+
+    def setUp(self):
+        self.jobs = yaml.safe_load(BOOTSTRAP.read_text(encoding="utf-8"))["jobs"]
+
+    def test_gate_covers_every_part(self):
+        gate, parts = self.jobs["bootstrap"], sorted(set(self.jobs) - {"changes", "bootstrap"})
+        self.assertEqual(sorted(gate["needs"]), sorted(["changes"] + parts))
+        for job in parts + ["bootstrap"]:
+            # пропуск засчитывается обязательной проверкой: условие у частей и у итога одно и то же
+            self.assertEqual(self.jobs[job]["if"].replace(" ", ""),
+                             "${{!cancelled()&&(needs.changes.result!='success'||needs.changes.outputs.ops=='true')}}", job)
+            self.assertNotIn("continue-on-error", self.jobs[job])
+            for step in self.jobs[job]["steps"]:
+                self.assertNotIn("continue-on-error", step)
+        step = gate["steps"][0]
+        self.assertEqual(sorted(step["env"].values()), sorted("${{ needs.%s.result }}" % p for p in parts))
+        names = sorted(step["env"])
+        cases = [dict.fromkeys(names, "success")]
+        cases += [dict(cases[0], **{n: bad}) for n in names for bad in ("failure", "cancelled", "skipped", "")]
+        for env in cases:
+            rc = subprocess.run(SHELLS[0] + [step["run"]], env=dict(os.environ, **env), capture_output=True).returncode
+            self.assertEqual(rc == 0, env == cases[0], env)
+
+    def test_all_ops_tests_run(self):
+        """Каждый ops/test-* назван в проверке, песочница обновлений идет всеми своими частями."""
+        runs = "\n".join(s.get("run", "") for j in self.jobs.values() for s in j["steps"])
+        for f in sorted((ROOT / "ops").glob("test[-_]*")):
+            self.assertRegex(runs, r"(?m)^ *(sudo |[A-Z]+=\S+ |/usr/bin/python3 )*ops/%s( |$)" % re.escape(f.name))
+        job = self.jobs["ops-sysupdate"]
+        self.assertFalse(job["strategy"]["fail-fast"])
+        self.assertEqual(job["strategy"]["matrix"], {"part": [1, 2]})
+        self.assertIn("sudo ops/test-echo-sysupdate.sh ${{ matrix.part }}", runs)
+
+    def test_sandbox_parts_split_every_scenario(self):
+        """Сценарии песочницы: 1 и 2 в обеих частях, остальные ровно в одной."""
+        text = (ROOT / "ops" / "test-echo-sysupdate.sh").read_text(encoding="utf-8")
+        a, b = "\nif [[ $part != 2 ]]; then\n", "\nif [[ $part != 1 ]]; then\n"
+        self.assertEqual((text.count(a), text.count(b)), (1, 1))
+        common, rest = text.split(a)
+        first, second = rest.split("\nfi\n" + b)
+        second, tail = second.split("\nfi\n\n(( fails == 0 ))")
+        num = lambda t: sorted(int(n) for n in re.findall(r'(?m)^echo "== (\d+)', t))
+        self.assertEqual([num(t) for t in (common, first, second, tail)],
+                         [[1, 2], list(range(3, 23)), [23, 24, 25, 26], []])
+
+
 class MatrixTests(unittest.TestCase):
     """Число частей в ECHO_TEST_SHARD, E2E_SHARD и в сверке backend совпадает с матрицей: при «part: [1, 2]» и «/3»
     треть набора молча не шла бы."""

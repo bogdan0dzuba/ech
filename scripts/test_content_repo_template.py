@@ -176,7 +176,7 @@ class BranchDelete(unittest.TestCase):
 
     def test_queue_branches_are_deleted_and_namesakes_stay(self):
         rejected = "rejected/gen/shop-a/20261222T101500Z-2026-12-22-1"
-        mine = ("gen/shop-a/2026-12-22-1", "topics/shop-a/2026-12-22", rejected)
+        mine = ("gen/shop-a/2026-12-22-1", "topics/shop-a/2026-12-22", "seeds/shop-a/2026-12-22", rejected)
         for b in ("main", "gen/shop-a/2026-12-22-10", "x/gen/shop-a/2026-12-22-1", *mine):
             self.git("update-ref", f"refs/heads/{b}", self.old)
         for b in mine:

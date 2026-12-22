@@ -17,6 +17,7 @@ off (не подключено), unknown (прочитать не удалось
 Числа только из частей отчета без данных Google, у Google одно состояние (решение 110). Тариф и последний отчет
 бота участник-клиент видит не всегда, остальное одинаково для любой роли в проекте."""
 
+import logging
 from datetime import date, datetime, timedelta
 
 import sqlalchemy as sa
@@ -50,10 +51,16 @@ from echo_api.models import (
     now,
 )
 
+log = logging.getLogger("echo_api.sites_overview")
+
 GROUPS = ("act", "wait", "run", "stopped")
 _ASK_ACCESS = ("connect_yandex", "reconnect_metrika", "reconnect_webmaster")  # доступ дает хозяин аккаунта
 _SYSTEM = ("wait_first_data", "visits_delayed", "data_stale", "tech_error_metrika", "tech_error_webmaster")
 _PLAN_AFTER = ("ok", "preparing", "nothing_approved", "scheduled", "queued")
+# Остановки до первой статьи, которые сами не пройдут: код шага client_progress и слово для экрана. Набор тем, план и
+# передачу делают система и исполнители, их ожидание остановкой не считается.
+_STUCK = {"review_review_left": "topics", "review_waits_pages": "pages", "review_error": "error",
+          "topics_dropped": "topics", "input_slug_random": "folder"}
 RENEW_DAYS = 14  # за столько дней до конца тарифа (но не больше трети срока) пора договариваться о продлении
 _LINK_OPEN = ("pending", "waiting")  # клиент по ссылке еще не ответил
 
@@ -271,6 +278,22 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
     return step("run", "ok", "none")
 
 
+def _stuck(db: Session, client, info: dict, count: dict) -> tuple[str, dict] | None:
+    """Статей еще нет, а подготовка ждет сотрудника: без этого сайт выглядел бы как «готовим первые статьи»."""
+    try:
+        with db.begin_nested():
+            steps = client_progress.build(db, client, info=info, counts=count,
+                                          publish={"state": info["publish"]} if info["publish"] else None)["steps"]
+    except Exception as exc:  # noqa: BLE001 - одна карточка не роняет список сайтов, в журнале только тип ошибки
+        log.warning("ход подготовки сайта не прочитан (%s)", type(exc).__name__)
+        return None
+    for s in steps:
+        if s["state"] == "blocked" and s["code"] in _STUCK:
+            reason = _STUCK[s["code"]]
+            return "act", {"code": "prepare_stuck", "who": "me" if reason == "pages" else "team", "reason": reason}
+    return None
+
+
 def _paused(client, user_id) -> str | None:
     """Кто снимает паузу: сам человек, другой владелец проекта или команда (правило `content.resume_client`)."""
     if client.publishing_paused_at is None:
@@ -319,6 +342,8 @@ def build(db: Session, user: AppUser) -> list[dict]:
             # ожидание данных важнее обещания «выйдет такого-то числа», но не важнее остановленной публикации
             if queue and (step["code"] == "ok" or queue[1]["code"] in ("manual_ready", "queue_stopped")):
                 group, step = queue
+        if staff and step["code"] == "preparing":
+            group, step = _stuck(db, client, info, count) or (group, step)
         # план месяца согласует система; если владелец взял это на себя, без него следующие статьи не напишут
         if step["code"] in _PLAN_AFTER and strategy_service.awaits_approval(db, cid):
             group, step = "act", {"code": "approve_plan", "who": "me"}

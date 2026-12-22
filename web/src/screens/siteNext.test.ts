@@ -26,6 +26,12 @@ describe("следующее действие по сайту", () => {
     expect(siteStep(row("publish_problem"), project, me("client")).action).toBeUndefined();
   });
 
+  it("остановка до первой статьи названа, а не «Готовим первые статьи»", () => {
+    expect(siteStep(row("prepare_stuck", { reason: "pages" }), project, me("admin"))).toEqual({ text: "Сайт прочитан не полностью, план статей ждет", action: { label: "Проверить сайт", to: "/plan" } });
+    expect(siteStep(row("prepare_stuck", { reason: "topics" }), project, me("admin", ["clients"]))).toEqual({ text: "Темы статей ждут решения команды", action: { label: "Карточка клиента", to: "/admin/clients/p1", account: true } });
+    expect(siteStep(row("prepare_stuck", { reason: "constructor2" }), project, me("admin"))).toEqual({ text: "Подготовка статей остановилась", action: undefined });
+  });
+
   it("«Все работает» не говорит, если Google или соцсеть требует внимания", () => {
     expect(siteStep(row("ok"), project, me("admin")).text).toBe("Все работает");
     const broken = { ...row("ok"), services: { ...row("ok").services, telegram: "act" as const } };

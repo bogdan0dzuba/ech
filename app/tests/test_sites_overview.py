@@ -375,6 +375,39 @@ def working(db, monkeypatch, user, role="admin", **site):
     return cid
 
 
+@pytest.mark.parametrize(("code", "reason", "who"), [
+    ("review_review_left", "topics", "team"), ("review_waits_pages", "pages", "me"), ("topics_none", None, None),
+    ("awaiting_delivery", None, None), ("input_slug_random", "folder", "team")])
+def test_silent_stop_before_first_article(web, db, monkeypatch, code, reason, who):
+    """Подготовка ждет человека: сотрудник видит причину, клиент прежние слова. Ожидание системы не остановка."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    steps = [{"key": "plan", "state": "wait", "code": "review_error"}, {"key": "x", "state": "blocked", "code": code}]
+    monkeypatch.setattr(so.client_progress, "build", lambda *a, **kw: {"steps": steps})
+    row = by_id(web)[str(cid)]
+    if reason is None:
+        assert (row["group"], row["next"]["code"]) == ("run", "preparing")
+    else:
+        assert row["group"] == "act" and row["next"] == {"code": "prepare_stuck", "who": who, "reason": reason}
+    db.get(AppUser, user).platform_role = "client"
+    db.commit()
+    assert by_id(web)[str(cid)]["next"]["code"] == "preparing"
+
+
+def test_real_progress_codes_and_failure(web, db, monkeypatch):
+    """Коды остановок настоящие, а сбой расчета не роняет список."""
+    source = Path(so.__file__).parent
+    text = (source / "strategy_steps.py").read_text() + (source / "topics_input.py").read_text()
+    for code in so._STUCK:
+        bare = code.removeprefix("input_") if code.startswith("input_") else code.replace("review_", "", 1)
+        assert '"%s"' % bare in text, code
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user)
+    assert by_id(web)[str(cid)]["next"]["code"] == "preparing"  # настоящий расчет: ждем бриф и темы
+    monkeypatch.setattr(so.client_progress, "build", lambda *a, **kw: 1 / 0)
+    assert by_id(web)[str(cid)]["next"]["code"] == "preparing"
+
+
 def test_stopped_sites_name_the_reason(web, db, monkeypatch):
     user, _ = me(web, db)
     cid = working(db, monkeypatch, user)

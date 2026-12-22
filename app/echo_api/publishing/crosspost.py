@@ -253,12 +253,13 @@ def _maybe_lost(db: Session, art: Article, site: Publication) -> bool:
     """Базу восстанавливали из копии: анонс статьи, отправленной на сайт до снятия запрета, мог уже уйти, а строка о нем
     пропала. Смотрим начало отправки, а не дату выхода: ее человек мог проставить и через несколько дней после запрета.
     Время записи о статье не смотрим: статью, которую импорт не принял во время запрета, возвращают уже после снятия, а
-    начало отправки у ее строки сверка ставит на окно копии (решение 1259).
+    начало отправки у ее строки сверка ставит на окно копии (решение 1259). У ручной публикации начало отправки это
+    нажатие «Вышло», его после восстановления повторяют, поэтому она судится по времени записи и дате статьи.
     Такая строка помечается на сверку (restore_check), дубль без человека не уходит."""
     released = db.scalar(select(PublisherGuard.released_at).where(PublisherGuard.id == 1))
     if released is None:
         return False
-    if site.attempt_started_at is not None:
+    if site.mode == "auto" and site.attempt_started_at is not None:
         return site.attempt_started_at <= released
     return art.created_at <= released or restore_guard.new_rows_need_check(db, art.client_id, art.slug,
                                                                            art.publish_after)

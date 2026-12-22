@@ -572,6 +572,34 @@ def test_announcement_of_article_returned_after_release_goes_to_human(db):
     assert w.tg_platform.calls == 0 and row.status == "unknown" and row.needs_human
 
 
+@pytest.mark.parametrize("restored", [False, True])
+def test_announcement_of_manual_article_after_restore_goes_to_human(db, restored):
+    """Ручная статья: копия снята, пока она ждала; потом ее вставили на сайт, ушел анонс, случилась авария. Человек
+    снова отмечает «Вышло» уже после снятия запрета: второй анонс сам не уходит. Без восстановления
+    уходит, как обычно."""
+    w = World(db)
+    w.allow()
+    aid, user = article(db, w.cid), make_user(db)
+    assert c.take_manual(db, w.cid, pub(db, aid).id, user_id=user, role="admin", now=w.clock())
+    db.commit()
+    w.clock.advance(hours=1)
+    if restored:
+        restore_guard.check(db, w.clock())
+        restore_guard.hold(db, w.clock(), window_from=T0)
+        db.commit()
+        w.run()
+        release(db, w.clock(), user)
+        db.commit()
+    w.clock.advance(hours=1)
+    assert c.mark_manual_published(db, w.cid, pub(db, aid).id, url="https://kuhni.ru/kak-vybrat/", user_id=user,
+                                   role="admin", now=w.clock())
+    db.commit()
+    w.run(times=4)
+    row = w.tg_row(aid)
+    assert (w.tg_platform.calls, row.status, row.needs_human) == ((0, "unknown", True) if restored
+                                                                  else (1, "published", False))
+
+
 def test_article_of_paid_package_is_announced_too(db):
     """Статья, согласованная автопубликацией пакета, анонсируется по разрешению клиента на канал."""
     w = World(db)

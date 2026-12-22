@@ -155,8 +155,10 @@ def _article_lines(art: dict, review: dict) -> list[str]:
         return []
     got = art.get("contribution") or {}
     label = "Визиты из поиска на наши статьи (Метрика)"
-    out = ["%s: %s" % (label, _change((got.get("changes") or {}).get("visits"))) if got.get("status") == "ok"
-           else "%s: %s%s" % (label, UNAVAILABLE, _why(got))]
+    said = _change((got.get("changes") or {}).get("visits"))
+    if ", было " in said:  # рост может дать сам выход новой статьи: нашим результатом сравнение не называем
+        said += ", без контрольного сравнения"
+    out = ["%s: %s" % (label, said) if got.get("status") == "ok" else "%s: %s%s" % (label, UNAVAILABLE, _why(got))]
     counts = review.get("counts") or {}
     said = ["%s %s" % (words, _num(counts[key])) for key, words in REVIEW_WORDS if counts.get(key)]
     if said:

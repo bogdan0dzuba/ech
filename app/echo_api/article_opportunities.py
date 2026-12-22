@@ -618,7 +618,7 @@ def decide(inp: ArticleInput) -> dict:
     small = [res for _s, res in ctr_misses if res["reason"] == "small_sample"]
     if (reading["ok"] and not read_ok) or (small and len(small) == len(ctr_misses) and not read_ok):
         return card("observe", situation="little_data", reason="small_sample", limitations=limitations)
-    if not usable and not reading["ok"] and not goals["ok"]:
+    if not usable and not reading["ok"]:  # одни визиты и цели не основание для «оставить как есть»
         first = next((s["reason"] for s in search if s["reason"]), None) or reading["reason"] or goals["reason"]
         return card("no_data", reason=first if first in REASONS else "not_collected")
     other = next((res["reason"] for _s, res in ctr_misses if res["reason"] in (

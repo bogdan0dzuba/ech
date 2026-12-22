@@ -198,6 +198,21 @@ def test_goal_visits_known_only_when_no_goal_reached_and_goal_checked_by_the_sit
     assert (b.entries, b.goal_visits, b.goal_reaches) == (168, None, 28)  # достижения это не визиты с целью
 
 
+@pytest.mark.parametrize("age, day_of_article", [(None, (0, 0)), (None, (4, 1)), (40, (4, 1))])
+def test_visits_and_goals_alone_are_not_a_reason_to_keep(db, full, monkeypatch, age, day_of_article):  # noqa: F811
+    """Чисел поиска и чтения нет: ответ «нет данных», а не «оставить как есть», сколько бы ни было визитов."""
+    first = TODAY - timedelta(days=age) if age else BEFORE[0] - 5 * DAY
+    monkeypatch.setattr(article_results, "FINAL_DAYS", 3 if age else None)
+    pid = published(db, full, "bez-chisel", first)
+    if age:
+        put_yandex(db, full, pid, first, END, 40, 4)
+    put_days(db, full, "metrika", *AFTER, (20, 1), {pid: day_of_article}, leads_set=pick_goals(db, full))
+    inp = inputs(db, full).article(pid)
+    assert inp.goals.entries == 28 * day_of_article[0]
+    card = rv.judge(inp)
+    assert (card["status"], card["reason"]["code"]) == ("no_data", "window_missing" if age else "not_collected")
+
+
 def test_goals_not_chosen_or_missing_day_give_no_goal_numbers(db, full, old):  # noqa: F811
     put_days(db, full, "metrika", *AFTER, (20, None), {old: (4, None)})
     g = inputs(db, full).article(old).goals
@@ -409,7 +424,7 @@ def test_telegram_names_visits_and_review_totals_without_google(db, full, old): 
     chat = tick(db, full)
     build(full)
     t = text_of(db, chat)
-    assert "Визиты из поиска на наши статьи (Метрика): 28, было 28, без изменений" in t
+    assert "Визиты из поиска на наши статьи (Метрика): 28, было 28, без изменений, без контрольного сравнения" in t
     assert "Разбор статей: " in t and "ё" not in t
 
 
@@ -535,6 +550,7 @@ def test_telegram_does_not_call_a_technical_check_an_edit():
     lines = report._article_lines(
         {"published_total": 3, "contribution": {"status": "no_data", "reason": "days_missing"}},
         {"counts": {"technical": 2, "keep": 1}})
-    assert lines == ["Визиты из поиска на наши статьи (Метрика): нет данных (неполно: не хватает данных за дни недели)",
+    assert lines == ["Визиты из поиска на наши статьи (Метрика): "
+                     "нет данных (неполно: не хватает данных за дни недели)",
                      "Разбор статей: нужна техническая проверка 2, оставляем как есть 1"]
     assert report._article_lines({"published_total": 0}, {"counts": {}}) == []

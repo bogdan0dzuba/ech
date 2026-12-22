@@ -542,6 +542,17 @@ def test_cname_caa_unanswered_is_no_data_not_ok():
     assert res.status is None and res.problems is None and res.ownership is True
 
 
+def test_address_problem_is_not_lost_when_caa_is_silent():
+    """Решение 1403: записи A нет, а запрос CAA не ответил: клиенту все равно говорим, что записи нет."""
+    silent = {(s, name, "CAA"): TimeoutError("t") for s in SERVERS for name in (HOST, "example.ru")}
+    t = {k: v for k, v in good_table().items() if k[2] != "CAA"} | silent
+    r, _ = resolver(t)
+    assert d.check_dns(HOST, IP, TOKEN, r).problems is None  # адрес верный: нет данных, а не «в порядке»
+    r, _ = resolver(t | {(None, HOST, "A"): []})
+    res = d.check_dns(HOST, IP, TOKEN, r)
+    assert res.status == "problem" and "a_missing" in res.problems
+
+
 def test_delivery_check_without_token_accepts_one_hop_into_our_zone_only():
     r, net = resolver(cname_table())
     res = d.check_dns(HOST, IP, None, r)

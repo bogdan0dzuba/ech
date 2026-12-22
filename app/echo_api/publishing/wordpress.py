@@ -64,6 +64,7 @@ from .base import (
 TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=5.0)
 RECONCILE_DEADLINE = 120.0  # секунд на всю сверку (обычно 6 запросов)
 TOTAL_DEADLINE = 110.0       # секунд на один вызов: меньше 2 минут правила 3
+LEARN_DEADLINE = 20.0       # секунд на оба чтения корней: зависший корень не съедает срок самой записи
 MAX_BODY = 4 * 1024 * 1024   # байт ответа, который мы готовы читать (после распаковки: предел один и тот же)
 SMALL_BODY = 1024 * 1024     # ответы «кто я», проверка пароля, отзыв пароля: в них нет списков и текстов записей
 MAX_PAGES = 5                # страниц по 100 записей при сверке; больше значит, что что-то не так
@@ -270,6 +271,7 @@ class WordPressAdapter:
         self._clock = clock
         self._base = self._parse_site(creds.site_url)
         self._auth = httpx.BasicAuth(creds.username, creds.app_password.strip())
+        self._plain = None  # простые постоянные ссылки: REST API живет по /?rest_route=, а не по /wp-json/. None: не знаем
         # trust_env=False: переменные HTTP(S)_PROXY сервера не должны менять путь, по которому уходит пароль
         self._client = httpx.Client(transport=transport, timeout=TIMEOUT, follow_redirects=False, trust_env=False,
                                     headers={"User-Agent": USER_AGENT, "Accept": "application/json",
@@ -334,8 +336,55 @@ class WordPressAdapter:
 
     # --- транспорт -------------------------------------------------------------------------------------------------
 
-    def _request(self, method, route, *, params=None, payload=None, deadline=None, api="/wp-json/wp/v2", auth=True,
-                 abs_path=None, max_body=MAX_BODY, content=None, extra_headers=None):
+    def _request(self, method, route, *, params=None, deadline=None, api="/wp-json/wp/v2", auth=True, **kw):
+        """Вызов REST API в том виде адреса, который понимает сайт (отчет #1206): /wp-json/ или, при простых постоянных
+        ссылках, /?rest_route=. Перед первой записью вид узнаем чтением корней, сама запись уходит ровно один раз, что бы
+        ни ответил сайт: страница в ответ не доказывает, что запись не прошла. Чтение, на которое ответила страница,
+        узнает вид и повторяется. Поиск страницы «Разрешить» (auth=False) перебирает виды сам."""
+        def send():
+            if self._plain and auth:
+                return self._send(method, "/", params={"rest_route": api[len("/wp-json"):] + route, **(params or {})},
+                                  deadline=deadline, api="", **kw)
+            return self._send(method, route, params=params, deadline=deadline, api=api, auth=auth, **kw)
+
+        deadline = deadline if deadline is not None else self._clock() + TOTAL_DEADLINE
+        if auth and self._plain is None and method != "GET":
+            self._learn(deadline)
+            return send()
+        got = send()
+        if not auth or self._plain is not None or got[0] not in (200, 404):
+            return got
+        if _is_json(got[2]):
+            self._plain = False
+            return got
+        self._learn(deadline)
+        return send() if self._plain else got
+
+    def _learn(self, deadline):
+        """Узнать вид адреса по корням. Простой: по /wp-json/ страница сайта, а по /?rest_route= REST API. Не поняли
+        (отказ, предел частоты, сбой): остается неизвестным, запросы идут по /wp-json/, как всегда."""
+        deadline = min(deadline, self._clock() + LEARN_DEADLINE)
+        try:
+            pretty = self._rest_root("/wp-json", None, deadline)
+            plain = pretty is False and self._rest_root("", {"rest_route": "/"}, deadline)
+        except Exception:
+            return
+        if pretty is not None and plain is not None:
+            self._plain = plain
+
+    def _rest_root(self, api, params, deadline):
+        """Отвечает ли по этому виду адреса корень REST API. Без пароля. False: ответила страница сайта, REST API там
+        нет. None: по ответу не понять."""
+        status, _, raw = self._send("GET", "/", params=params, deadline=deadline, api=api, auth=False)
+        if status not in (200, 404):
+            return None
+        if not _is_json(raw):
+            return False
+        root = _loads(raw)
+        return True if status == 200 and isinstance(root, dict) and isinstance(root.get("namespaces"), list) else None
+
+    def _send(self, method, route, *, params=None, payload=None, deadline=None, api="/wp-json/wp/v2", auth=True,
+              abs_path=None, max_body=MAX_BODY, content=None, extra_headers=None):
         """Один HTTP-вызов. Возвращает (status, headers, body). Исключения httpx и _Blocked/_NoResolve идут наружу;
         порядок адресов: к следующему IP переходим только если соединение не установлено (запрос не ушел).
         auth=False: без заголовка Authorization (поиск страницы «Разрешить», пароля еще нет). abs_path: полный путь
@@ -863,6 +912,14 @@ def _has_key(post, token):
 def _published(post):
     link = post.get("link")
     return Published(str(post["id"]), link if isinstance(link, str) else "", str(post.get("status", "")))
+
+
+def _is_json(raw):
+    try:
+        _loads(raw)
+    except ValueError:
+        return False
+    return True
 
 
 def _code(raw):

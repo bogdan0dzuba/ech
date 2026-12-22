@@ -2887,6 +2887,8 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       url: pullLink(n.url),
       connected: n.connected === true,
       link: n.link === true,
+      ...(n.tag === true ? { tag: true } : {}),
+      ...(n.empty_tag === true ? { empty_tag: true } : {}),
     })),
     values: {
       counter_id: strOrNull(values.counter_id),

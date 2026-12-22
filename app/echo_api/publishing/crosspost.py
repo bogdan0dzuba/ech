@@ -231,7 +231,7 @@ def prepare(db: Session, client_id, article_id, channel: str, now: datetime) -> 
     db.add(Publication(client_id=client_id, article_id=article_id, variant_id=var.id, channel=channel, mode="auto",
                        idempotency_key=channel_key(client_id, article_id, channel), status="pending", attempts=0,
                        auto_retries_from_unknown=0, last_reason="", needs_human=False, alert_pending=False,
-                       restore_check=_maybe_lost(db, art, site), created_at=now, updated_at=now))
+                       restore_check=_maybe_lost(db, art), created_at=now, updated_at=now))
     audit(db, client_id, "variant_auto_approved", role="system", object_id=article_id, now=now, channel=channel,
           sha=digest)
     return "created"
@@ -249,17 +249,11 @@ def compose(art: Article, article_url: str, site_url: str, channel: str) -> str:
     return body
 
 
-def _maybe_lost(db: Session, art: Article, site: Publication) -> bool:
-    """Базу восстанавливали из копии: анонс статьи, отправленной на сайт до снятия запрета, мог уже уйти, а строка о нем
-    пропала. Смотрим начало отправки, а не дату выхода: ее человек мог проставить и через несколько дней после запрета.
-    Время записи о статье не смотрим: статью, которую импорт не принял во время запрета, возвращают уже после снятия, а
-    начало отправки у ее строки сверка ставит на окно копии (решение 1259). У ручной публикации начало отправки это
-    нажатие «Вышло», его после восстановления повторяют, поэтому она судится по времени записи и дате статьи.
-    Такая строка помечается на сверку (restore_check), дубль без человека не уходит."""
+def _maybe_lost(db: Session, art: Article) -> bool:
+    """Базу восстанавливали из копии: анонс статьи мог уйти до аварии, а строка о нем пропала. Такая строка помечается на
+    сверку (restore_check), дубль без человека не уходит. Помечаются анонсы статей, которые были в базе к снятию
+    запрета, и тех, чьи новые строки помечает импорт (решение 1259). Время отправки на сайт пометку не отменяет: блог
+    после сверки отправляет статью заново, у ручной публикации это нажатие «Вышло», и оба позже снятия."""
     released = db.scalar(select(PublisherGuard.released_at).where(PublisherGuard.id == 1))
-    if released is None:
-        return False
-    if site.mode == "auto" and site.attempt_started_at is not None:
-        return site.attempt_started_at <= released
-    return art.created_at <= released or restore_guard.new_rows_need_check(db, art.client_id, art.slug,
-                                                                           art.publish_after)
+    return released is not None and (art.created_at <= released or restore_guard.new_rows_need_check(
+        db, art.client_id, art.slug, art.publish_after))

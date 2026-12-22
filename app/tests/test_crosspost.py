@@ -34,21 +34,25 @@ from echo_api.models import (
     AuditLog,
     ChannelAutopost,
     Client,
+    ClientBlog,
     Publication,
     PublisherGuard,
     Site,
 )
-from echo_api.publishing import attention, crosspost, restore_guard
+from echo_api.publishing import attention, crosspost, live_page, restore_guard
 from echo_api.publishing import content as c
+from echo_api.publishing.channels import BlogChannel
 
 CHAT = "-1001234567890"
 DAY = timedelta(days=1)
 
 
-def article(db, cid, slug="kak-vybrat", body=BODY, desc=DESC, title="Как выбрать кухню: таблица размеров", variants=()):
+def article(db, cid, slug="kak-vybrat", body=BODY, desc=DESC, title="Как выбрать кухню: таблица размеров", variants=(),
+            publish_after=None, now=T0):
     item = c.ImportedArticle(slug=slug, title=title, html="<p>%s</p>" % slug, content_sha256=sha(slug + body + title),
-                             merge_sha=MERGE, meta_description=desc, body_md=body, variants=tuple(variants))
-    r = c.import_article(db, cid, item, now=T0)
+                             merge_sha=MERGE, meta_description=desc, body_md=body, variants=tuple(variants),
+                             publish_after=publish_after)
+    r = c.import_article(db, cid, item, now=now)
     db.commit()
     approve(db, cid, r.article_id)
     return r.article_id
@@ -535,7 +539,7 @@ def test_nothing_is_prepared_under_restore_hold_and_lost_row_goes_to_human(db):
     row = w.tg_row(aid)
     assert w.tg_platform.calls == 0 and row.status == "unknown" and row.needs_human
     w.clock.advance(days=3)
-    fresh = article(db, w.cid, slug="novaya")
+    fresh = article(db, w.cid, slug="novaya", publish_after=w.clock(), now=w.clock())
     w.run(times=3)
     assert w.tg_row(fresh).status in ("pending", "published") and not w.tg_row(fresh).restore_check
 
@@ -554,12 +558,7 @@ def test_announcement_of_article_returned_after_release_goes_to_human(db):
     release(db, w.clock(), user)
     db.commit()
     w.clock.advance(days=1)
-    item = c.ImportedArticle(slug="kak-vybrat", title="Как выбрать кухню: таблица размеров", html="<p>текст</p>",
-                             content_sha256=sha("novaya data"), merge_sha=MERGE, meta_description=DESC, body_md=BODY,
-                             publish_after=w.clock() - timedelta(hours=1))
-    aid = c.import_article(db, w.cid, item, now=w.clock()).article_id
-    db.commit()
-    approve(db, w.cid, aid)
+    aid = article(db, w.cid, publish_after=w.clock(), now=w.clock())
     w.site.similar = True
     w.run(times=2)
     site = pub(db, aid)
@@ -569,6 +568,43 @@ def test_announcement_of_article_returned_after_release_goes_to_human(db):
     db.commit()
     w.run(times=4)
     row = w.tg_row(aid)
+    assert w.tg_platform.calls == 0 and row.status == "unknown" and row.needs_human
+
+
+@pytest.mark.parametrize("case", ["in_copy", "returned"])
+def test_announcement_of_blog_article_sent_again_after_release_goes_to_human(db, case):
+    """Блог на сверку всегда отвечает «не найдено», и статья уходит на сайт заново уже после снятия. Страница та же, а
+    анонс мог уйти до аварии: ждет человека. in_copy: статья ждала в копии, после снятия дату сдвинули вперед; returned:
+    импорт при запрете ее не принял, вернули после снятия."""
+    w = World(db)
+    db.add(ClientBlog(client_id=w.cid, host="blog.kuhni.ru", verify_token="b" * 32, verified_at=w.clock(),
+                      enabled=True))
+    db.commit()
+    w.allow()
+    aid = article(db, w.cid, publish_after=T0 + DAY) if case == "in_copy" else None
+
+    def run(times):
+        for _ in range(times):
+            publisher(Source(site=BlogChannel("blog.kuhni.ru"), tg=w.tg), w.clock, w.alerts, page_ok=lambda url: True,
+                      live_check=lambda *a: live_page.OK).run_once()
+            w.clock.advance(minutes=20)
+
+    restore_guard.check(db, w.clock())
+    restore_guard.hold(db, w.clock(), window_from=T0)
+    restore_guard.record_unaccepted(db, {("kuhni", "kak-vybrat")} if case == "returned" else set(), w.clock())
+    db.commit()
+    run(2)
+    release(db, w.clock(), make_user(db))
+    db.commit()
+    w.clock.advance(days=3)
+    if case == "returned":
+        aid = article(db, w.cid, publish_after=w.clock(), now=w.clock())
+    else:
+        db.execute(update(Article).values(publish_after=w.clock()))
+        db.commit()
+    run(6)
+    row = w.tg_row(aid)
+    assert pub(db, aid).status == "published" and pub(db, aid).attempt_started_at > w.clock() - DAY
     assert w.tg_platform.calls == 0 and row.status == "unknown" and row.needs_human
 
 

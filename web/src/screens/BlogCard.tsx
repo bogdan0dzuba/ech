@@ -291,7 +291,7 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
       />
       {(hostHint || hostError) && (
         <div id="blog-host-note" className="field-note warn small" role={hostTried || hostError ? "alert" : undefined}>
-          <span>{hostHint ? hostHint.text : hostError}</span>
+          <span>{hostHint ? hostHint.text : withContact(hostError)}</span>
           {hostHint && (
             <button
               type="button"

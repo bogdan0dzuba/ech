@@ -242,7 +242,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
         </p>
       )}
       {loadError && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(loadError)}</p>}
-      {view && view.text && <p style={{ margin: 0 }} data-status-text>{view.text}</p>}
+      {view && view.text && <p style={{ margin: 0 }} data-status-text>{withContact(view.text)}</p>}
       {!connected && pc && pc.state !== "developer_pending" && pc.state !== "manual" && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found), engine)}</p>}
 
       {owner && !connected && panel === "auto" && (

@@ -144,6 +144,7 @@ describe("экран входа", () => {
 
   it("шаги: адрес, потом код; «Изменить почту» возвращает к адресу, отсчет блокирует повтор", async () => {
     await setup();
+    expect(screen.queryByText(/проверьте папку «Спам»/)).toBeNull();
     await toCodeStep();
     // письмо уходит не на любой адрес (закрытая регистрация), поэтому не «отправили», а «если можно войти»
     expect(screen.getByRole("status").textContent).toMatch(/^Если по адресу ivan@example\.ru можно войти, код придет/);
@@ -160,7 +161,7 @@ describe("экран входа", () => {
     // Issue 891: причина, по которой письма может не быть, и куда идти; ответ для всех адресов один и тот же
     const hint = screen.getByText(/проверьте папку «Спам»/);
     expect(hint.textContent).toContain("Если вход по этому адресу не открыт, письмо не придет");
-    expect(hint.textContent).toContain("войдите через Яндекс ID");
+    expect(hint.textContent).toContain("Раньше входили через Яндекс ID: войдите им");
     expect((screen.getByRole("link", { name: "напишите нам" }) as HTMLAnchorElement).href).toBe(CONTACT_URL);
     await userEvent.click(screen.getByRole("button", { name: "Изменить почту" }));
     expect((screen.getByLabelText("Почта") as HTMLInputElement).value).toBe("ivan@example.ru");

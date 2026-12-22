@@ -1,5 +1,7 @@
 """Telegram-канал клиента по ссылке сотрудника (решение 1317): клиент без входа добавляет бота, публикует код и сам
 разрешает анонсы. Поддельные Bot API и webhook из test_tg_channel, ссылка и люди из test_access_link."""
+import threading
+import time
 from datetime import timedelta
 from pathlib import Path
 
@@ -10,7 +12,8 @@ from test_access_link import H, browser, cid, issue, seen, staff, status  # noqa
 from test_tg_channel import CHAT, VERSION, bot, deliver, post_code  # noqa: F401
 
 from echo_api import access_invites, access_telegram, service_hold, tg_channel
-from echo_api.models import AuditLog, ChannelAutopost, Membership, TgChannel, now
+from echo_api.database import session_factory
+from echo_api.models import AuditLog, ChannelAutopost, Client, Membership, TgChannel, now
 
 
 @pytest.fixture
@@ -107,6 +110,76 @@ def test_link_revoked_while_telegram_answers(web, db, staff, link, bot, monkeypa
     monkeypatch.setattr(tg_channel.Checker, "check", slow)
     assert confirm(link).status_code == 410
     assert row(db, staff).chat_id is None and db.get(ChannelAutopost, (cid(staff), "tg")) is None
+
+
+def test_link_revoked_before_code_is_written(web, db, staff, link, monkeypatch):  # noqa: F811
+    real = tg_channel._ready_bot
+
+    def slow(session):  # ссылка уже прочитана, блокировка еще не взята
+        with session_factory()() as other:
+            access_invites.revoke(other, cid(staff))
+            other.commit()
+        return real(session)
+
+    monkeypatch.setattr(tg_channel, "_ready_bot", slow)
+    assert call(link, "code").status_code == 410
+    assert row(db, staff) is None
+
+
+@pytest.mark.parametrize("change, error", [
+    (lambda c: update(Client).where(Client.id == c).values(status="closed"), "service_hold"),
+    # кабинетная «Проверить» вернула прежний канал
+    (lambda c: update(TgChannel).where(TgChannel.client_id == c).values(status="active", reason=None),
+     "already_connected")])
+def test_project_changed_while_telegram_answers(web, db, staff, link, bot, monkeypatch, change, error):  # noqa: F811
+    post_code(web, code(link))
+    assert confirm(link).status_code == 200
+    db.execute(update(TgChannel).values(status="needs_action", reason="no_post_right", last_check_at=None))
+    db.commit()
+    post_code(web, code(link), chat_id=CHAT - 5, title="Другой")
+    real = tg_channel.Checker.check
+
+    def slow(self, token, chat_id):
+        with session_factory()() as other:
+            other.execute(change(cid(staff)))
+            other.commit()
+        return real(self, token, chat_id)
+
+    monkeypatch.setattr(tg_channel.Checker, "check", slow)
+    resp = confirm(link)
+    assert (resp.status_code, resp.json()["error"]) == (409, error)
+    assert row(db, staff).chat_id == str(CHAT)
+
+
+def test_webhook_and_link_do_not_block_each_other(web, db, staff, link, monkeypatch):  # noqa: F811
+    """Webhook держит строку канала и пишет журнал (ключ клиента), а по ссылке в это время просят новый код."""
+    value = code(link)
+    db.execute(update(TgChannel).values(code_expires_at=TgChannel.code_expires_at - timedelta(seconds=10)))
+    db.commit()
+    held, go, real, result = threading.Event(), threading.Event(), tg_channel._audit, []
+
+    def audit(session, client_id, user_id, action, **kw):
+        if action == "tg.found":
+            held.set()
+            assert go.wait(10)
+        return real(session, client_id, user_id, action, **kw)
+
+    def webhook():
+        with session_factory()() as other:
+            result.append(tg_channel.redeem(other, value, CHAT, "Кухни", None))
+            other.commit()
+
+    monkeypatch.setattr(tg_channel, "_audit", audit)
+    first = threading.Thread(target=webhook)
+    second = threading.Thread(target=lambda: result.append(call(link, "code").status_code))
+    first.start()
+    assert held.wait(10)
+    second.start()
+    time.sleep(1)  # запрос по ссылке взял клиента и ждет строку канала
+    go.set()
+    first.join(10)
+    second.join(10)
+    assert sorted(result) in ([True, 200], [True, 429])
 
 
 def test_refusals_have_codes(web, db, staff, link, bot, monkeypatch):  # noqa: F811

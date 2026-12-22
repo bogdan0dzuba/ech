@@ -60,7 +60,9 @@ def _active(row):
 
 
 def _lock_client(db, client_id):
-    return db.scalar(sa.select(Client.id).where(Client.id == client_id).with_for_update())
+    # key_share: вставки с внешним ключом на клиента (журнал) не ждут, иначе webhook, который держит tg_channel и пишет
+    # журнал, и подключение канала по ссылке ждали бы друг друга
+    return db.scalar(sa.select(Client.id).where(Client.id == client_id).with_for_update(key_share=True))
 
 
 def issue(db, client_id, domain, actor_id, ttl=TTL):

@@ -62,7 +62,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
   it("строка Telegram: состояние словами, без бота строки нет", async () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, telegram: "waiting" });
     draw();
-    await screen.findByText("Telegram-канал: клиент подключает канал");
+    await screen.findByText("Telegram-канал: ждем код в канале или подтверждение");
     const changed = vi.fn();
     window.addEventListener("echo-telegram-changed", changed);
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, telegram: "connected" });

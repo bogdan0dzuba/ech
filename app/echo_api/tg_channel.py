@@ -204,6 +204,13 @@ def _still_owner(db: Session, client_id, user_id, link_valid=None) -> None:
         raise ConnectError("invalid_link", 410)
 
 
+def _keep_active(db: Session, row: TgChannel, link_valid) -> None:
+    """По ссылке работающий канал не меняют: он мог ожить, пока отвечал Telegram. row под блокировкой."""
+    if link_valid is not None and row.status == "active":
+        db.rollback()
+        raise ConnectError("already_connected", 409)
+
+
 def drop_code(db: Session, client_id) -> None:
     """Проект передали: выданный код и найденный, но не подтвержденный канал гаснут, подключенный остается. Фиксирует
     вызывающий."""
@@ -219,6 +226,7 @@ def issue_code(db: Session, client_id, user_id, link_valid=None) -> str:
     _still_owner(db, client_id, user_id, link_valid)
     _ensure(db, client_id)
     row = get(db, client_id, lock=True)
+    _keep_active(db, row, link_valid)
     moment = now()
     if row.code_expires_at is not None and row.code_sha256 is not None \
             and row.code_expires_at > moment + CODE_TTL - CODE_INTERVAL:
@@ -302,6 +310,7 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
         db.rollback()
         raise ConnectError("channel_taken", 409)
     row = get(db, client_id, lock=True)
+    _keep_active(db, row, link_valid)
     if _found(row, found_at) != chat_id:  # пока шла проверка, выдали новый код или подтвердили в другой вкладке
         db.rollback()
         raise ConnectError("code_expired", 409)

@@ -106,7 +106,7 @@ a { color: #2358b8 }
    if (response.status === 410) throw new Error('gone');
    if (!response.ok) {
      const failure = await response.json().catch(() => ({}));
-     throw new Error(Object.hasOwn(texts, failure.error) ? failure.error : 'request');
+     throw new Error(typeof texts[failure.error] === 'string' ? failure.error : 'request');
    }
    return response.json();
  }
@@ -135,29 +135,34 @@ a { color: #2358b8 }
  };
  const tgName = tg => tg.channel_title ? '«' + tg.channel_title + '»' + (tg.channel ? ' (@' + tg.channel + ')' : '')
    : tg.channel ? '@' + tg.channel : 'без названия';
- const tgAsk = () => run(async () => {
-   const {code, ...tg} = await request('telegram/code', {token});
-   tgSetSkip(false); tgCode = code; show({...last, telegram: tg});
- });
- const tgAccept = found_at => run(async () => {
-   try {
-     show({...last, telegram: await request('telegram/confirm',
-       {token, found_at, consent:true, consent_version:'TGVERSION'})});
-   } catch (error) {
+ const tgRun = action => run(async () => {
+   try { await action(); }
+   catch (error) {
      // код устарел или канал подключили в кабинете: показываем, как стало
      if (['code_expired', 'already_connected'].includes(error.message)) show(await request('status', {token}));
      throw error;
    }
  });
+ const tgAsk = () => tgRun(async () => {
+   const {code, ...tg} = await request('telegram/code', {token});
+   tgSetSkip(false); tgCode = code; show({...last, telegram: tg});
+ });
+ const tgAccept = found_at => tgRun(async () => show({...last, telegram: await request('telegram/confirm',
+   {token, found_at, consent:true, consent_version:'TGVERSION'})}));
  const tgPoll = () => {
    clearTimeout(tgTimer);
    if (tgStatus !== 'waiting') return;
    tgTimer = setTimeout(async () => {
      if (!busy && !document.hidden) {
-       const data = await request('status', {token}).catch(() => null); // сбой опроса не показываем: повторим
-       if (!busy && data && data.telegram && data.telegram.status !== tgStatus) {
-         show(data);
-         if (tgStatus === 'none') notice(texts.code_expired);
+       let gone = false; // остальные сбои опроса не показываем: повторим
+       const data = await request('status', {token}).catch(error => { gone = error.message === 'gone'; });
+       if (gone) return refuse('gone');
+       // пока шел ответ, человек мог нажать «Пропустить» или другую кнопку; код могли перевыпустить в кабинете
+       const now = data && data.telegram, was = last.telegram;
+       if (!busy && tgStatus === 'waiting' && now &&
+           (now.status !== 'waiting' || now.expires_at !== was.expires_at)) {
+         tgCode = ''; show(data);
+         if (['none', 'waiting'].includes(tgStatus)) notice(texts.code_expired);
        }
      }
      tgPoll();
@@ -275,15 +280,16 @@ a { color: #2358b8 }
    consent_outdated:'Страница обновилась. Откройте ссылку еще раз.',
    storage:'Браузер не дает сохранить данные страницы. Отключите режим инкогнито или откройте другой браузер.'
  };
+ function refuse(code) {
+   if (code === 'gone') by('content').hidden = true;
+   notice(texts[code] || 'Не удалось продолжить. Проверьте интернет и попробуйте снова.');
+ }
  async function run(action) {
    if (busy) return;
    busy = true;
    document.querySelectorAll('button').forEach(b => b.disabled = true);
    try { await action(); }
-   catch (error) {
-     if (error.message === 'gone') by('content').hidden = true;
-     notice(texts[error.message] || 'Не удалось продолжить. Проверьте интернет и попробуйте снова.');
-   }
+   catch (error) { refuse(error.message); }
    finally { busy = false; document.querySelectorAll('button').forEach(b => b.disabled = false); }
  }
  by('copy').onclick = () => run(async () => {

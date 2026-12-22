@@ -22,10 +22,10 @@ const LABEL: Record<AccessLinkStatus, string> = {
 
 const TELEGRAM: Record<NonNullable<AccessLink["telegram"]>, string> = {
   pending: "ждем клиента",
-  waiting: "клиент подключает канал",
+  waiting: "ждем код в канале или подтверждение",
   connected: "подключен",
   missing: "не подключен",
-  lost: "бота убрали из канала или лишили права публиковать, отправьте новую ссылку",
+  lost: "доступ к каналу потерян, причина в карточке «Telegram-канал»",
 };
 
 const REASON: Record<AccessLinkReason, string> = {

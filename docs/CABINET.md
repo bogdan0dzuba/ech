@@ -419,7 +419,7 @@ Telegram-канал (решение 1317): блок после Google, если 
 
 | Маршрут | Что делает |
 |---|---|
-| GET /api/access-link | состояние для сотрудника: `{active, domain, expires_at, yandex, google, telegram, reasons}`; `telegram`: `pending`, `waiting`, `connected`, `missing`, `lost` или null (бот не настроен); состояния `pending`, `waiting`, `connected`, `skipped`, `failed`, `missing`, `lost`; `reasons`: у `failed` `denied`, `scopes`, `other_account`, `unavailable`, `too_many` (список аккаунта обрезан пределом, сайта среди прочитанного нет), у `missing` `saved`, у `connected` `unproven`, иначе null |
+| GET /api/access-link | состояние для сотрудника: `{active, domain, expires_at, yandex, google, telegram, reasons}`; `telegram`: `pending`, `waiting`, `connected`, `missing`, `lost` или null (бот не настроен или работа по проекту остановлена); состояния `pending`, `waiting`, `connected`, `skipped`, `failed`, `missing`, `lost`; `reasons`: у `failed` `denied`, `scopes`, `other_account`, `unavailable`, `too_many` (список аккаунта обрезан пределом, сайта среди прочитанного нет), у `missing` `saved`, у `connected` `unproven`, иначе null |
 | POST /api/access-link, тело `{domain, forget?}` (`forget`: снять выбор потерянного аккаунта Яндекса, 409 `still_connected`, если он работает) | выпустить ссылку, прежняя отзывается; ответ как у GET и `url` (единственный раз); 409 `site_changed` (домен не тот или сайта нет), `service_hold` (работа остановлена) |
 | POST /api/access-link/revoke, тело `{domain}` | отозвать ссылку |
 | GET /access-link | страница клиента: одна на всех, секрет в адрес запроса не попадает |

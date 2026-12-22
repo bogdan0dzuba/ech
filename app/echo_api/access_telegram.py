@@ -42,16 +42,16 @@ def page_state(db: Session, client_id) -> dict:
         return {"status": "off"}
     pending = data["pending"] or {}
     return {"status": pending.get("state", "none"), "bot": data["bot"], "add_url": data["add_url"],
-            "found_at": pending.get("found_at"), "channel": pending.get("channel"),
-            "channel_title": pending.get("channel_title")}
+            "expires_at": pending.get("expires_at"), "found_at": pending.get("found_at"),
+            "channel": pending.get("channel"), "channel_title": pending.get("channel_title")}
 
 
 def staff_state(db: Session, client_id, active: bool) -> str | None:
-    """Для карточки сотрудника, слова те же, что у сервисов. None: бот не настроен, строки нет."""
+    """Для карточки сотрудника, слова те же, что у сервисов. None: у клиента блока нет, строки тоже."""
     data = tg.view(db, tg.get(db, client_id))
     if data["status"] == "active":
         return "connected"
-    if data["bot"] is None:
+    if data["bot"] is None or service_hold.is_held(db, client_id, service_hold.FULL):
         return None
     if data["pending"] is not None:
         return "waiting"
@@ -78,8 +78,16 @@ def _open(db: Session, token: str) -> tuple[dict | None, JSONResponse | None]:
 
 
 def _guard(link: dict):
-    """Ссылку могли отозвать, пока отвечал Telegram: проверяется еще раз под блокировкой, до записи."""
-    return lambda db: invites.confirm(db, link["id"], link["client_id"])
+    """Ссылку могли отозвать, а работу по проекту остановить, пока отвечал Telegram: проверяется еще раз под
+    блокировкой клиента, до записи. Работающий канал под своей блокировкой проверяет сам `tg_channel`."""
+    def valid(db: Session) -> bool:
+        if not invites.confirm(db, link["id"], link["client_id"]):
+            return False
+        if service_hold.is_held(db, link["client_id"], service_hold.FULL):
+            db.rollback()
+            raise tg.ConnectError("service_hold", 409)
+        return True
+    return valid
 
 
 def _refused(e: tg.ConnectError) -> JSONResponse:

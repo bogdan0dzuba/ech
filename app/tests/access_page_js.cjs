@@ -184,5 +184,33 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   await raced.press(2, 'Да, разрешить и подключить');
   assert.match(raced.text(2), /Подключено/);
+  // то же при запросе кода
+  const asked = setup('#secret', {replies: [{...ready, telegram:tg('none')}, {error:'already_connected'},
+    {...ready, telegram:{status:'connected', channel:'kuhni', channel_title:null}}]});
+  await settle();
+  await asked.press(2, 'Подключить Telegram');
+  assert.match(asked.text(2), /Подключено/);
+  // ссылку отозвали, пока страница ждала код: опрос прекращается
+  const dead = setup('#secret', {replies: [{...ready, telegram:tg('waiting')}, 410]});
+  await settle();
+  await dead.tick();
+  assert.match(dead.elements.notice.textContent, /Ссылка больше не действует/);
+  assert.equal(dead.elements.content.hidden, true);
+  assert.equal(await dead.tick(), false);
+  // «Пропустить», пока шел ответ опроса: про устаревший код не говорим
+  const left = setup('#secret', {replies: [{...ready, telegram:tg('waiting')}, {...ready, telegram:tg('waiting')}]});
+  await settle();
+  const answer = left.tick();
+  left.press(2, 'Пропустить');
+  await answer;
+  assert.equal(left.elements.notice.textContent, '');
+  // код перевыпустили в кабинете: погашенный код с экрана убираем
+  const other = setup('#secret', {replies: [{...ready, telegram:tg('none')},
+    {...tg('waiting', {expires_at:'1'}), code:'kanal-old'}, {...ready, telegram:tg('waiting', {expires_at:'2'})}]});
+  await settle();
+  await other.press(2, 'Подключить Telegram');
+  await other.tick();
+  assert.match(other.elements.notice.textContent, /Код устарел/);
+  assert.match(other.card(2).children.find(c => c.tag === 'ol').children[1].children[0].textContent, /Показать новый код/);
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

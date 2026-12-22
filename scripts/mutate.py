@@ -11,9 +11,10 @@ mutations.json: [["файл", "было", "стало"], ...]; «было» вс
 
 Для pytest без -n мутации функций идут быстрым путем (scripts/mutate_fork.py): среда и импорт один раз на копию, на мутацию только
 тесты, исполняющие испорченный оператор. «Выжила» ставит лишь полная команда: сначала на всех непойманных разом, при отказе
-на каждой отдельно. --slow: без быстрого пути.
+на каждой отдельно. Разом они изредка гасят друг друга: выжившую, которой не ждал, перепроверь с --slow. --slow: без быстрого пути.
 """
 import argparse
+import ast
 import contextlib
 import json
 import os
@@ -85,14 +86,19 @@ def fast_command(command, place, answers):
 
 
 def together(mutations, root):
-    """Все мутации в одной копии: ({файл: испорченный текст}, вошедшие). Пересекающиеся и негодные не входят."""
+    """Мутации в одной копии: ({файл: испорченный текст}, вошедшие). На функцию не больше одной: в одной функции они чаще всего
+    гасят друг друга. Пересекающиеся и негодные не входят."""
     texts, taken = {}, []
     for name in dict.fromkeys(m[0] for m in mutations):
         text = (Path(root) / name).read_text(encoding="utf-8")
         spots = sorted((text.index(m[1]), m) for m in mutations if m[0] == name)
-        out, done = "", 0
+        spans = [(n.lineno, n.end_lineno) for n in ast.walk(ast.parse(text)) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        out, done, used = "", 0, set()
         for at, m in spots:
-            if at >= done and not problem(text, *m):
+            line = text.count("\n", 0, at + len(m[1]) - len(m[1].lstrip())) + 1
+            place = min((s for s in spans if s[0] <= line <= s[1]), default=None)
+            if at >= done and place not in used and not problem(text, *m):
+                used.add(place)
                 out, done = out + text[done:at] + m[2], at + len(m[1])
                 taken.append(m)
         texts[name] = out + text[done:]
@@ -145,11 +151,11 @@ def check(mutations, command, jobs, limit, root=ROOT, slow=False):
                     ready[m] = "поймана"
                     say("поймана", m, test)
 
-        def all_quiet():
+        def group_run(group):
             """Мутации, которых отбор не поймал, разом через полную команду: прошла, значит выжила каждая."""
             with lock:
                 place = free.pop()
-            texts, taken = together(quiet, root)
+            texts, taken = group
             for name, text in texts.items():
                 shutil.rmtree((place / name).parent / "__pycache__", ignore_errors=True)
                 (place / name).write_text(text, encoding="utf-8")
@@ -194,9 +200,14 @@ def check(mutations, command, jobs, limit, root=ROOT, slow=False):
             return m, verdict
 
         with ThreadPoolExecutor(len(free)) as pool:
-            group = pool.submit(all_quiet)
+            groups, left = [], quiet
+            while left:
+                groups.append(together(left, root))
+                left = [m for m in left if m not in groups[-1][1]] if groups[-1][1] else []
+            joined = [pool.submit(group_run, g) for g in groups if g[1]]
             rest = pool.map(one, [m for m in mutations if m not in ready and m not in quiet])
-            group.result()
+            for j in joined:
+                j.result()
             ready.update(rest)
             return list(pool.map(one, mutations))
 

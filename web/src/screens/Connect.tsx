@@ -11,7 +11,7 @@ import { connectErrorText, errorText, githubConnectErrorText, sourceErrorText } 
 import { type CheckOutcome, WebmasterVerify } from "./WebmasterVerify";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
-import { badgeOf, STATE_LABEL, publishingLine, publishKind, serviceViews, setSkipped, useSkipped, webmasterLine, type Extras, type ServiceId } from "../connections";
+import { badgeOf, metrikaLine, publishingLine, publishKind, serviceViews, setSkipped, useSkipped, webmasterLine, type Extras, type ServiceId } from "../connections";
 import { BlogConnect } from "./BlogConnect";
 import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
@@ -258,7 +258,7 @@ export default function Connect() {
         <section className="card stack">
           <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
             <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
-            <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : "не подключена"}</li>
+            <li>Метрика: {metrikaLine(me) ?? "не подключена"}</li>
             <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {webmasterLine(me) ?? "не подключен"}</li>
             {googleVisible(me) && <GoogleLines me={me} />}
           </ul>
@@ -519,8 +519,6 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const savedHost = me.site?.webmaster_host_id ?? null;
   const counterSplit = metrikaRes?.status === "ok" ? splitResources(metrikaRes.items, (x) => x.id === savedCounter) : null;
   const webmasterRes = disc.status === "ready" ? disc.data.webmaster : null;
-  // О правах данных у сервера еще нет, а в списке Яндекса выбранный сайт не подтвержден или пропал: шаг не выполнен.
-  if (savedHost && !rights && (wv.kind === "absent" || (wv.kind === "unverified" && wv.hostId === savedHost)) && done.delete("webmaster")) trouble.set("webmaster", STATE_LABEL.action_required.label.toLowerCase());
   const hostSplit = webmasterRes?.status === "ok" ? splitResources(webmasterRes.items, (x) => x.id === savedHost, (x) => x.verified) : null;
   // Из нескольких подходящих заранее берем тот, что нашли в коде сайта.
   const foundInCode = mv.kind === "match" ? counterSplit?.pickable.find((x) => x.id === mv.counterId)?.id : undefined;
@@ -803,10 +801,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <WebmasterVerify
                 byLink={Boolean(ya?.delegated)}
                 primary={Boolean(rightsProblem)}
-                onChecked={(r) => {
-                  setRightsCheck(r);
-                  if (r && r.tone !== "ok") void refreshQuiet(); // права пропали: шаг и «Подключения» узнают об этом сразу
-                }}
+                onChecked={setRightsCheck}
+                onChanged={() => void refreshQuiet()}
                 onStatus={setWmStatus}
                 onVerified={() => {
                   void refresh();
@@ -869,7 +865,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             </h2>
             <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
               <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
-              <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : skipped.has("metrika") ? "пропущена, можно подключить позже" : "не подключена"}</li>
+              <li>Метрика: {metrikaLine(me) ?? (skipped.has("metrika") ? "пропущена, можно подключить позже" : "не подключена")}</li>
               <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {webmasterLine(me) ?? (skipped.has("webmaster") ? "пропущен, можно подключить позже" : "не подключен")}</li>
               {showGoogle && <GoogleLines me={me} />}
               <li>{publishing}</li>

@@ -178,13 +178,17 @@ export function webmasterState(me: Me, base: { state: ConnState; note: string })
   return { state: "action_required", note };
 }
 
-/** Строка «Вебмастер» в перечнях подключенного: один выбранный сайт не значит, что права на него есть. */
+/** Строки «Метрика» и «Вебмастер» в перечнях подключенного: выбранное, а если доступа или прав нет, то и это. null: не выбрано. */
+export function metrikaLine(me: Me): string | null {
+  const id = me.site?.metrika_counter_id;
+  return id ? [`счетчик ${id}`, viaYandex(me, true, "").note].filter(Boolean).join(". ") : null;
+}
 export function webmasterLine(me: Me): string | null {
   const id = me.site?.webmaster_host_id;
   if (!id) return null;
-  const host = webmasterHostName(id) ?? "сайт выбран";
   const rights = me.site?.webmaster_rights;
-  return !rights || rights === "ok" ? host : `${host}. ${WEBMASTER_RIGHTS[rights].what}`;
+  const problem = viaYandex(me, true, "").note || (rights && rights !== "ok" ? WEBMASTER_RIGHTS[rights].what : "");
+  return [webmasterHostName(id) ?? "сайт выбран", problem].filter(Boolean).join(". ");
 }
 
 /** Клиент отложил сервис: так показываем только то, что еще не подключено (подключенное и проблемное не прячем). */

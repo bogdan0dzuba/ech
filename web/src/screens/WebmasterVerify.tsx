@@ -110,11 +110,12 @@ function Instruction({ st, method }: { st: WebmasterStatus; method: WebmasterMet
  * onVerified: сайт подтвержден, мастеру нужно перечитать сайты и данные клиента.
  * onChecked: итог кнопки «Проверить права» для экрана шага (он остается видимым, даже когда этот блок исчез); null в начале
  * каждого нажатия: итог прошлого нажатия рядом со свежей ошибкой не остается.
+ * onChanged: нажатие кончилось не подтверждением: состояние прав на сервере могло смениться, экраны перечитывают его.
  * onStatus: что сервер знает о подтверждении (экран шага не говорит «подтвержден, но не читается» про неподтвержденный сайт).
  * primary: «Проверить права» главное действие шага.
  * byLink: Вебмастер клиента, доступ дан по ссылке.
  */
-export function WebmasterVerify({ onVerified, onChecked, onStatus, primary = false, byLink = false }: { onVerified: () => void; onChecked?: (r: CheckOutcome | null) => void; onStatus?: (s: WebmasterStatus) => void; primary?: boolean; byLink?: boolean }) {
+export function WebmasterVerify({ onVerified, onChecked, onChanged, onStatus, primary = false, byLink = false }: { onVerified: () => void; onChecked?: (r: CheckOutcome | null) => void; onChanged?: () => void; onStatus?: (s: WebmasterStatus) => void; primary?: boolean; byLink?: boolean }) {
   const api = useApi();
   const [st, setSt] = useState<WebmasterStatus | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -150,15 +151,17 @@ export function WebmasterVerify({ onVerified, onChecked, onStatus, primary = fal
           if (out) onChecked?.(out);
         }
         if (next.state === "verified") onVerified();
+        else onChanged?.();
       } catch (e) {
         const out = name === "check" ? checkOutcome({ error: e }) : null;
         if (out) onChecked?.(out);
         else setError(errorText(e));
+        onChanged?.();
       } finally {
         setBusy(null);
       }
     },
-    [onVerified, onChecked],
+    [onVerified, onChecked, onChanged],
   );
 
   if (loadError) return <Banner kind="warn">Нет данных о подтверждении прав: {loadError}</Banner>;

@@ -559,7 +559,7 @@ describe("шаг «Вебмастер» при неподтвержденных 
 
   const wizard = "/connect?step=webmaster&guided=1";
   const stepper = async () => within(await screen.findByRole("list", { name: "Шаги подключения" }));
-  const listed = (verified: boolean) => vi.fn().mockResolvedValue({ metrika: { status: "none", items: [] }, webmaster: { status: "ok", items: [{ id: "https:ventprom.example:443", url: "https://ventprom.example", verified, suggested: true, fits: true, selected: true }] } });
+  const listed = vi.fn().mockResolvedValue({ metrika: { status: "none", items: [] }, webmaster: { status: "ok", items: [{ id: "https:ventprom.example:443", url: "https://ventprom.example", verified: true, suggested: true, fits: true, selected: true }] } });
 
   it.each([["needs_confirm", "нужно действие"], ["host_missing", "нужно действие"], ["checking", "в процессе"], ["unavailable", "нет данных"]] as const)("полоса мастера при правах %s: не «подключено», а то же, что в «Подключениях»", async (webmaster_rights, label) => {
     const m: Me = { ...baseMe, site: { ...wm, webmaster_rights } };
@@ -575,21 +575,19 @@ describe("шаг «Вебмастер» при неподтвержденных 
   it("полоса мастера: права подтверждены или о них нет данных, шаг выполнен", async () => {
     for (const webmaster_rights of ["ok", null] as const) {
       document.body.innerHTML = "";
-      await show({ ...baseMe, site: { ...wm, webmaster_rights } }, wizard, { discover: listed(true), webmasterStatus: vi.fn().mockResolvedValue(status) });
+      await show({ ...baseMe, site: { ...wm, webmaster_rights } }, wizard, { discover: listed, webmasterStatus: vi.fn().mockResolvedValue(status) });
       await screen.findByText("Ваш сайт есть в Вебмастере и подтвержден.");
       expect((await stepper()).getByRole("button", { name: "Вебмастер, подключено" })).toBeTruthy();
     }
   });
 
-  it("сервер о правах еще не знает, а в списке Яндекса сайт не подтвержден: шаг не выполнен", async () => {
-    await show({ ...baseMe, site: { ...wm, webmaster_rights: null } }, wizard, { discover: listed(false), webmasterStatus: vi.fn().mockResolvedValue(status) });
-    await screen.findByText("Сайт еще не подтвержден в Вебмастере");
-    expect((await stepper()).getByRole("button", { name: "Вебмастер, нужно действие" })).toBeTruthy();
-  });
-
   it("доступ к Яндексу отозван: ни Метрика, ни Вебмастер в полосе не «подключено»", async () => {
     await show({ ...baseMe, connections: [{ provider: "yandex", status: "revoked", scopes: [], updated_at: null }], site: { ...wm, webmaster_rights: "ok" } }, "/connect?step=site&guided=1");
     for (const name of ["Метрика", "Вебмастер"]) expect((await stepper()).getByRole("button", { name: `${name}, нужно действие` })).toBeTruthy();
+    document.body.innerHTML = "";
+    await show({ ...baseMe, membership_role: "member", connections: [{ provider: "yandex", status: "revoked", scopes: [], updated_at: null }], site: { ...wm, webmaster_rights: "ok" } });
+    expect(await screen.findByText("Метрика: счетчик 111. Доступ к Яндексу отозван: подключите Яндекс заново")).toBeTruthy();
+    expect(screen.getByText("Вебмастер: ventprom.example. Доступ к Яндексу отозван: подключите Яндекс заново")).toBeTruthy();
   });
 
   it("«Проверить права» в мастере: после подтверждения шаг выполнен", async () => {
@@ -614,6 +612,17 @@ describe("шаг «Вебмастер» при неподтвержденных 
     expect((await stepper()).getByRole("button", { name: "Вебмастер, нет данных" })).toBeTruthy();
     await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
     await waitFor(async () => expect((await stepper()).getByRole("button", { name: "Вебмастер, нужно действие" })).toBeTruthy());
+  });
+
+  it("проверка прав еще идет: шаг говорит то же, что блок проверки", async () => {
+    let current: Me = refused;
+    const check = vi.fn().mockImplementation(async () => {
+      current = { ...baseMe, site: { ...wm, webmaster_rights: "checking" } };
+      return { ...status, state: "checking" };
+    });
+    await show(refused, wizard, { me: vi.fn().mockImplementation(async () => current), webmasterStatus: vi.fn().mockResolvedValue(status), webmasterCheck: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить права" }));
+    await waitFor(async () => expect((await stepper()).getByRole("button", { name: "Вебмастер, в процессе" })).toBeTruthy());
   });
 
   it("итог мастера и перечень участника говорят о правах рядом с адресом", async () => {

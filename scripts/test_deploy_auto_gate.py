@@ -549,7 +549,7 @@ class DeployStageNewerTests(unittest.TestCase):
 
 
 class OpsAppliedTests(unittest.TestCase):
-    """Правка ops/ не держит автовыкат, только если sysupdate.yml уже применил ее на сервере (решение __PR__)."""
+    """Правка ops/ не держит автовыкат, только если sysupdate.yml уже применил ее на сервере (docs/SYSUPDATE.md)."""
 
     def setUp(self):
         self.files = [{"filename": "web/src/App.tsx", "status": "modified"}, {"filename": "ops/echo-ctl", "status": "modified"}]

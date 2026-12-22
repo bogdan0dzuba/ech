@@ -230,4 +230,29 @@ describe("отчет #1206: инструкция и выбор говорят о
     await screen.findByRole("heading", { name: "Яндекс Вебмастер" });
     expect((screen.getByRole("button", { name: "Дальше" }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("«Проверить еще раз» перечитывает главную страницу и список счетчиков", async () => {
+    const found = { url: "https://ventprom.example", status: "ok", reason: null, checked_at: null, engine: "wordpress", counters: { status: "found", ids: ["111"] } };
+    const probeSite = vi.fn().mockResolvedValue(found);
+    const discover = vi.fn().mockResolvedValueOnce(metrika([foreignCounter])).mockResolvedValue(metrika([counter()]));
+    await show(meWith(), "/connect?step=metrika", metrika([]), { ...missing, probeSite, discover });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить еще раз" }));
+    expect(await screen.findByRole("radio", { name: /Сайт ВентПром/ })).toBeTruthy();
+    expect(probeSite).toHaveBeenCalledWith("https://ventprom.example");
+    expect(discover.mock.calls.length).toBeGreaterThan(1);
+    expect(screen.queryByRole("button", { name: "Проверить еще раз" })).toBeNull(); // счетчик найден, проверять больше нечего
+  });
+
+  it("проверку ограничили по частоте: старый ответ за новый не выдаем, список счетчиков все равно перечитан", async () => {
+    const getProbe = vi.fn().mockResolvedValue(await missing.getProbe());
+    const discover = vi.fn().mockResolvedValueOnce(metrika([foreignCounter])).mockResolvedValue(metrika([counter()]));
+    await show(meWith(), "/connect?step=metrika", metrika([]), { getProbe, discover, probeSite: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429)) });
+    const button = await screen.findByRole("button", { name: "Проверить еще раз" });
+    const before = getProbe.mock.calls.length;
+    await userEvent.click(button);
+    expect(await screen.findByText(/раз в полминуты/)).toBeTruthy();
+    expect(getProbe.mock.calls.length).toBe(before);
+    expect(await screen.findByRole("radio", { name: /Сайт ВентПром/ })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Проверить еще раз" }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });

@@ -127,6 +127,7 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
     case "webmaster_limit":
       return { title: "В Вебмастере достигнут предел числа сайтов", text: "Уберите лишний сайт в Яндекс Вебмастере, затем вернитесь сюда.", act: CHECK };
     case "webmaster_other_code":
+      if (n.empty_tag) return { title: "Уберите пустой код подтверждения", text: "На главной странице есть строка yandex-verification без кода, из-за нее Яндекс может не увидеть нужную. Удалите пустую строку. Если кода ниже на странице нет, вставьте его вместо нее.", act: CHECK, code: true };
       return { title: "На сайте стоит другой код подтверждения", text: "Яндекс ждет новый код, а на главной странице остался прежний. Замените его на этот.", act: CHECK, code: true };
     case "add_webmaster":
       return { title: "Добавьте сайт в Яндекс Вебмастер", text: "Подтвержденного сайта в вашем аккаунте нет. Добавьте его по инструкции, мы увидим это сами.", act: { kind: "to", label: "Открыть инструкцию", to: guideUrl(GUIDE.webmasterVerify) } };
@@ -150,8 +151,8 @@ export function needText(n: SiteSetupNeed, s: SiteSetup): NeedText {
       if (s.channel === "repo" && offered(INSTALL_REPO) && !agreed(INSTALL_REPO) && !(n.reason && REPO_REASON[n.reason]))
         return { title: onlyTag ? TAG_TITLE : "Поставьте счетчик на сайт", text: (onlyTag ? (noAccess(s) ? "" : "Счетчик на сайте уже есть, ") + (noAccess(s) ? "Не" : "не") + " хватает только кода подтверждения для Яндекс Вебмастера. " : "") + "Мы можем предложить изменение в репозитории сайта: на сайт оно попадет, только когда вы его примете. Или вставьте код сами.", act: { kind: "start", label: "Отправить запрос в репозиторий", add: INSTALL_REPO }, code: true };
       if (onlyTag)
-        return { title: TAG_TITLE, text: (noAccess(s) ? "" : "Счетчик на сайте уже есть, второй раз его не вставляйте. ") + "Не хватает только метатега: по этой невидимой строке Яндекс Вебмастер поймет, что сайт ваш. Это работа того, кто ведет сайт. Есть вход в сайт: вставьте строку сами. Нет: отправьте задание. Установку мы заметим сами.", act: CHECK, code: true };
-      return { title: "Поставьте счетчик на сайт", text: [n.reason && REPO_REASON[n.reason], "Это работа того, кто ведет сайт. Есть вход в сайт: вставьте готовый код сами. Нет: отправьте задание. Установку мы заметим сами."].filter(Boolean).join(" "), act: CHECK, code: true };
+        return { title: TAG_TITLE, text: (noAccess(s) ? "" : "Счетчик на сайте уже есть, второй раз его не вставляйте. ") + (n.empty_tag ? EMPTY_TAG : "") + "Не хватает только метатега: по этой невидимой строке Яндекс Вебмастер поймет, что сайт ваш. Это работа того, кто ведет сайт. Есть вход в сайт: вставьте строку сами. Нет: отправьте задание. Установку мы заметим сами.", act: CHECK, code: true };
+      return { title: "Поставьте счетчик на сайт", text: [n.reason && REPO_REASON[n.reason], n.empty_tag && EMPTY_TAG.trim(), "Это работа того, кто ведет сайт. Есть вход в сайт: вставьте готовый код сами. Нет: отправьте задание. Установку мы заметим сами."].filter(Boolean).join(" "), act: CHECK, code: true };
     case "install_plugin":
       return { title: "Поставьте плагин Echo AI на WordPress", text: n.connected ? "Доступ к сайту есть, не хватает только плагина. Номер счетчика мы передадим ему сами." : "Плагин поставит на сайт счетчик и код подтверждения, менять тему не придется.", act: { kind: "plugin", label: "Скачать плагин" }, plugin: true, fields: !n.connected, code: !n.connected };
     case "allow_plugin":
@@ -219,6 +220,7 @@ export function pluginSteps(connected: boolean): string[] {
 }
 
 const TAG_TITLE = "Добавьте на сайт код подтверждения Вебмастера";
+const EMPTY_TAG = "На главной уже есть строка yandex-verification без кода: замените ее, второй такой строки быть не должно. ";
 /** Причины, при которых готовый код счетчика не показываем: вставка на сайте уже есть, второй код даст дубль. */
 const KEEP_COUNTER = ["inactive", "unread", "other_site", "site_unknown", "metrika_silent", "in_template"];
 /** Выбранный счетчик аккаунту не виден: его код никому не предлагаем, пока доступ не вернут. */
@@ -262,6 +264,7 @@ export function developerTask(s: SiteSetup): string | null {
     "Чего не делать:",
     "- не удаляй и не меняй другие счетчики, метатеги и настройки сайта;",
     ...(metrika ? [`- если счетчик Яндекс Метрики № ${s.values.counter_id} уже стоит на сайте, второй раз его не ставь;`] : []),
+    ...(tag && s.needs.some((n) => n.empty_tag) ? ["- не оставляй на странице строку yandex-verification без кода: замени ее новой, двух таких строк быть не должно;"] : []),
     "- не проси у владельца пароли от Яндекса и Echo AI: для этой работы они не нужны.",
     "",
     "Как проверить:",

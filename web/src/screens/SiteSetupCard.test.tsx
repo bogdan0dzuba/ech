@@ -285,6 +285,20 @@ describe("Настройка сайта: что нужно от человека
     expect(developerTask(waits)).not.toContain(values.counter_code);
   });
 
+  it("пустая строка yandex-verification: просим заменить, а не ставить вторую", async () => {
+    const empty = active({ needs: [need("install_code", { empty_tag: true })], values });
+    show(empty);
+    expect(await screen.findByText(/замените ее, второй такой строки быть не должно/)).toBeTruthy();
+    expect(developerTask(empty)).toContain("двух таких строк быть не должно");
+    expect(developerTask(active({ needs: [need("install_code")], values }))).not.toContain("без кода");
+  });
+
+  it("пустая строка рядом с кодом, который Яндекс не принял: просим убрать пустую", async () => {
+    show(active({ needs: [need("webmaster_other_code", { empty_tag: true })], values }));
+    expect(await screen.findByText("Уберите пустой код подтверждения")).toBeTruthy();
+    expect(screen.queryByText("На сайте стоит другой код подтверждения")).toBeNull();
+  });
+
   it.each([
     ["unread", "Проверьте счетчик, который уже стоит на сайте"],
     ["other_site", "Счетчик заведен для другого адреса"],

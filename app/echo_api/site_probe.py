@@ -1283,6 +1283,8 @@ def _probe(url, result, fetcher, discovery=None):
         result['metrika'] = find_counters(text, page.truncated)
         result['ga4'] = find_ga4(text, page.truncated)
         result['verification'] = find_verification(meta, page.truncated)
+        if any(name == 'yandex-verification' and not content.strip() for name, content in meta.metas):
+            result['yandex_tag_empty'] = True  # рядом с нашим кодом останется конкурирующий пустой тег: просим убрать
         reasons = find_noindex(page.headers, meta)
         result['noindex'] = {'status': 'ok', 'noindex': bool(reasons), 'reasons': reasons}
     result['https'] = _https(fetcher, page)

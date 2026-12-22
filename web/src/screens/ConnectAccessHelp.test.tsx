@@ -157,6 +157,9 @@ describe("Следующий шаг", () => {
     const m = me({ site: site({ metrika_counter_id: null }) });
     expect(text(probe(), m)).toContain("у прежнего подрядчика");
     expect(developerCase(probe(), m)).toBe("contractor");
+    // Вставка выключена: о чужом аккаунте она не говорит. Работает хотя бы одна: говорит.
+    expect(developerCase(probe({ counters: { status: "found", ids: ["1", "2"], inactive: ["1", "2"] } }), m)).toBe("analytics");
+    expect(developerCase(probe({ counters: { status: "found", ids: ["1", "2"], inactive: ["1"] } }), m)).toBe("contractor");
   });
 
   it("ни одного счетчика: сказано только при «не нашли», не при «не определили» и «нет данных»", () => {

@@ -1550,6 +1550,65 @@ def test_blog_counter_set_and_undone(db, world):
     assert ops(db, cid, "install_blog")[0].status == "rolled_back"
 
 
+def blog_with(db, world, number=None):
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.counters.append({"id": 555002, "name": "Новый", "site": "client.example", "mirrors": []})
+    db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t" * 32, verified_at=now(),
+                      metrika_id=number))
+    db.commit()
+    begin(db, cid, uid)
+    go(db, cid, world)
+    return cid, uid
+
+
+def in_blog(db):
+    db.expire_all()
+    return db.scalar(select(ClientBlog.metrika_id))
+
+
+def test_blog_follows_the_counter_we_have_put_there(db, world):
+    """Отчет #1206: счетчик проекта сменили, а блог остался на прежнем номере, хотя поставили его мы."""
+    cid, uid = blog_with(db, world)
+    assert in_blog(db) == 555001
+    choose(db, cid, world, 555002)
+    go(db, cid, world)
+    assert in_blog(db) == 555002
+    first, second = ops(db, cid, "install_blog")
+    assert (second.before, second.after) == ({"metrika_id": "555001"}, {"metrika_id": "555002"})
+    go(db, cid, world)
+    assert len(ops(db, cid, "install_blog")) == 2  # второй раз не пишем
+    ss.undo(db, cid, second.id, user_id=uid, runner=ss.InlineRunner(), deps=world)
+    assert in_blog(db) == 555001  # отмена возвращает прежний номер, а не пустое место
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert in_blog(db) == 555002  # прежний номер по-прежнему наш: настройка снова его меняет
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_blog_counter_written_by_a_person_stays(db, world, before):
+    cid, uid = blog_with(db, world, 777 if before else None)
+    if not before:
+        db.execute(update(ClientBlog).values(metrika_id=777))
+        db.commit()
+    choose(db, cid, world, 555002)
+    go(db, cid, world, 2)
+    assert in_blog(db) == 777 and len(ops(db, cid, "install_blog")) == (0 if before else 1)
+
+
+def test_empty_verification_tag_is_replaced_not_doubled(db, world):
+    """Отчет #1206: пустой метатег не считаем кодом, но просим заменить: второй такой тег рядом с ним мешает."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    scan = world.probe
+    world.probe = lambda url: {**scan(url), "yandex_tag_empty": True}
+    begin(db, cid, uid)
+    go(db, cid, world)
+    need = ss.setup_of(db, cid).needs[0]
+    assert (need["code"], need["tag"], need["empty_tag"], world.started) == ("install_code", True, True, 0)
+    world.html_meta = "other"  # рядом с пустым поставили второй, Яндекс его не принял
+    go(db, cid, world)
+    assert next(n for n in ss.setup_of(db, cid).needs if n["code"] == "webmaster_other_code")["empty_tag"] is True
+
+
 # ---------- репозиторий ----------
 
 PAGE = b"<!doctype html>\n<html>\n  <head>\n    <title>x</title>\n  </head>\n  <body></body>\n</html>\n"
@@ -2368,6 +2427,32 @@ def test_visits_count_when_the_merged_code_waits_for_consent(db, world):
     assert len(world.github.prs) == 1
 
 
+@pytest.mark.parametrize("merged", [True, False])
+@pytest.mark.parametrize("on_page", [True, False])
+def test_visits_with_a_sleeping_code_need_both_the_merge_and_the_page(db, world, merged, on_page):
+    """Код не выполняется на главной. Визитам верим, только если запрос принят и номер на главной уже есть."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.on_page = lambda: ["555001"] if on_page else []
+    if merged:
+        world.github.merge(1)
+        go(db, cid, world)  # отметка о принятии появляется в этом проходе
+    scan = world.probe
+
+    def waiting(url):
+        found = scan(url)
+        found["metrika"]["inactive"] = list(found["metrika"]["ids"])
+        return found
+
+    world.probe = waiting
+    db.execute(update(SiteSetup).values(code_seen_at=None))
+    db.commit()
+    world.visits[555001] = 4
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["data"] is (merged and on_page)
+
+
 @pytest.mark.parametrize("days, host, data", [(1, "client.example", False), (8, "client.example", True),
                                               (1, "old.example", True)])
 def test_visits_after_a_declined_request_count_when_the_preview_is_out_of_the_window(db, world, days, host, data):
@@ -2910,6 +2995,18 @@ def test_code_already_in_the_file_is_not_added_again(db, world, inside):
     cid = repo_pass(db, world, {"index.html": page})
     assert world.github.prs == {} and reasons(db, cid) == ["in_template"]
     assert ops(db, cid, "install_repo") == [] and ss.view(db, cid)["steps"]["code"] is False
+
+
+def test_unpublished_tag_does_not_hide_a_working_counter(db, world):
+    """В файле лежит неопубликованный метатег, а счетчик на сайте работает: шаг «код» остается выполненным."""
+    cid, uid = repo_site(db, world)
+    world.html_ids, world.visits[555001] = ["555001"], 5
+    page = PAGE.decode().replace("<title>", '<meta name="yandex-verification" content="fedcba9876543210"><title>')
+    world.github.branches["main"]["files"] = {"index.html": page.encode()}
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world, 2)
+    steps = ss.view(db, cid)["steps"]
+    assert reasons(db, cid) == ["in_template"] and (steps["code"], steps["data"]) == (True, True)
 
 
 def test_code_of_another_counter_in_the_file_does_not_stop_ours(db, world):

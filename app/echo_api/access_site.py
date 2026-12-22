@@ -97,6 +97,7 @@ def _code(data) -> dict | None:
         code_needs = [n for n in data["needs"] if n["code"] == "install_code"]
         asked = [n.get("reason") for n in code_needs]
         other = any(n["code"] == "webmaster_other_code" for n in data["needs"])  # на главной прежний код, нужен новый
+        empty = any(n.get("empty_tag") for n in data["needs"])  # тег без кода: заменить его, а не ставить второй
         values, done = data["values"], data["steps"]
         no_tag = None in asked or other or any(n.get("tag") for n in code_needs)
         tag = values["verification_tag"] if no_tag and not done["webmaster"] else None
@@ -111,7 +112,7 @@ def _code(data) -> dict | None:
         extra = {"check": check, "counter_id": values["counter_id"]} if check else {}
         if tag or counter:
             return {**extra, "status": "ready", "text": "\n".join(v for v in (tag, counter) if v), "steps": list(steps),
-                    "counter": bool(counter), "replace": other}
+                    "counter": bool(counter), "replace": other or bool(tag and empty)}
         if check:
             return {**extra, "status": "check"}
         if wait:

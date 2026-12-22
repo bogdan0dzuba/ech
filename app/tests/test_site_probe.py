@@ -130,6 +130,21 @@ class EngineTests(ProbeCase):
         self.assertEqual(result['engine']['value'], 'tilda')
         self.assertGreaterEqual(len(result['engine']['evidence']), 2)
 
+    def test_article_about_an_engine_does_not_change_the_engine(self):
+        """Отчет #1206: движок узнаем по тегам и выполняемым скриптам, а не по тексту и примерам кода на странице."""
+        quoted = ('<article>Обзор tildamode и tildacdn. для начинающих, /wp-content/, /wp-includes/, /bitrix/js/</article>'
+                  '<pre>&lt;div id="allrecords" data-tilda-project-id="123"&gt;</pre>'
+                  '<!-- <div data-tilda-page-id="1"></div> --><textarea><div data-tilda-page-id="1"></div></textarea>'
+                  '<template><div id="allrecords" data-tilda-project-id="1"></div></template>'
+                  '<script type="application/ld+json">{"articleBody": "var tildamode"}</script>')
+        for page, engine in (('<html><head></head><body>%s</body></html>' % quoted, 'unknown'),
+                             (WP_HOME + quoted, 'wordpress'), (BITRIX_HOME + quoted, 'bitrix'),
+                             (TILDA_HOME + quoted, 'tilda'),
+                             ('<script>var tildamode = "published";</script>', 'tilda'),
+                             ('<template></template><div data-tilda-page-id="7"></div>', 'tilda')):
+            self.home(html(page))
+            self.assertEqual(self.run_probe()['engine']['value'], engine, page)
+
     def test_bitrix_by_two_weak_signs(self):
         self.home(html(BITRIX_HOME))
         self.assertEqual(self.run_probe()['engine']['value'], 'bitrix')
@@ -552,6 +567,20 @@ class GoogleTests(ProbeCase):
         result = self.run_probe()
         self.assertEqual(result['verification'], {'google': True, 'yandex': False})
         self.assertNotIn('abcDEF123', str(result))
+        self.assertNotIn('yandex_tag_empty', result)
+
+    def test_empty_or_inert_verification_tag_is_not_a_tag(self):
+        real = '<meta name="yandex-verification" content="1234567890abcdef">'
+        for page, found, empty in (('<meta name="yandex-verification" content="">', False, True),
+                                   ('<meta name="yandex-verification" content=" ">' + real, True, True),
+                                   ('<meta name="Yandex-Verification">', False, True),
+                                   ('<template>%s</template>' % real, False, False),
+                                   ('<template><template></template>%s</template>' % real, False, False),
+                                   ('</template><template></template>' + real, True, False),
+                                   ('<!-- %s -->' % real, False, False)):
+            self.home(html(page))
+            result = self.run_probe()
+            self.assertEqual((result['verification']['yandex'], result.get('yandex_tag_empty', False)), (found, empty), page)
 
 
 class PageChecksTests(ProbeCase):

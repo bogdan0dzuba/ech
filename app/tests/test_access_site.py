@@ -306,6 +306,16 @@ def test_old_verification_tag_has_to_be_replaced(db, world):  # noqa: F811
     assert got["replace"] and not got["counter"] and "ym(" not in got["text"] and UIN in got["text"]
 
 
+def test_empty_verification_tag_has_to_be_replaced(db, world):  # noqa: F811
+    client, user = with_counter(db, world, engine="tilda")
+    scan = world.probe
+    world.probe = lambda url: {**scan(url), "yandex_tag_empty": True}
+    begin(db, client, user)
+    go(db, client, world)
+    got = access_site.page_state(db, client)["code"]
+    assert got["replace"] is True and UIN in got["text"]
+
+
 def test_check_button_asks_for_a_pass(web, owner, phone, db, queue, monkeypatch):  # noqa: F811
     engine(db, owner, "tilda")
     token = issue(web, owner, WP_HOST)

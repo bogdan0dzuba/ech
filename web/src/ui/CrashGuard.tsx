@@ -32,7 +32,7 @@ export class CrashGuard extends Component<Props, { error: unknown; failed: boole
     const card = (
       <div className="state error" role="alert" data-crash>
         <h3>Экран не открылся</h3>
-        <p>В кабинете случилась ошибка. Ваши данные и подключения на месте. Обновите страницу. Если не поможет, пришлите нам текст ошибки.</p>
+        <p>В кабинете случилась ошибка. Сохраненные данные и подключения на месте. Обновите страницу. Если не поможет, пришлите нам текст ошибки.</p>
         <div className="row">
           <button type="button" className="btn primary" onClick={() => window.location.reload()}>
             Обновить страницу

@@ -296,6 +296,7 @@ export function staffStartPath(me: Me): string | null {
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */
 export function RequireAuth() {
   const { state, refresh } = useSession();
+  const [again, setAgain] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const ready = state.status === "ready";
@@ -327,7 +328,7 @@ export function RequireAuth() {
   useEffect(() => {
     if (lostLogin) rememberReturn(here);
   }, [lostLogin, here]);
-  if (state.status === "loading") {
+  if (state.status === "loading" || (again && state.status === "error")) {
     return (
       <div className="login">
         <LoadingBlock rows={3} label="Проверяем вход" visible />
@@ -337,7 +338,7 @@ export function RequireAuth() {
   if (state.status === "error") {
     return (
       <div className="login">
-        <ErrorState title="Не удалось проверить вход" hint={state.message} onRetry={() => void refresh()} />
+        <ErrorState title="Не удалось проверить вход" hint={state.message} onRetry={() => { setAgain(true); void refresh().finally(() => setAgain(false)); }} />
       </div>
     );
   }

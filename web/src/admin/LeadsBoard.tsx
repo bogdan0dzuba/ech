@@ -1,7 +1,7 @@
 import { useRef, useState, type PointerEvent, type ReactNode } from "react";
 import type { AuditLead, AuditLeadCounts, LeadStatus } from "../api/types";
-import { fmtDateTime } from "./aiKeys";
-import { nextStatus } from "./leads";
+import { fmtDateTime } from "./aiKeysModel";
+import { nextStatus } from "./leadsModel";
 import "./LeadsBoard.css";
 
 export const STAGES: { id: LeadStatus; label: string }[] = [

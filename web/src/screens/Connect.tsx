@@ -5,13 +5,13 @@ import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { DiscoverResponse, Engine, Me, SiteProbe, SourceResult, WebmasterStatus } from "../api/types";
 import { siteOverviewPath, useMe, useSession } from "../auth/session";
-import { checkSiteUrl, webmasterHostName } from "../domain/url";
+import { checkSiteUrl } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { connectErrorText, errorText, githubConnectErrorText, sourceErrorText } from "../errors";
 import { type CheckOutcome, WebmasterVerify } from "./WebmasterVerify";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
-import { publishingLine, publishKind, setSkipped, useSkipped, type Extras, type ServiceId } from "../connections";
+import { badgeOf, STATE_LABEL, publishingLine, publishKind, serviceViews, setSkipped, useSkipped, webmasterLine, type Extras, type ServiceId } from "../connections";
 import { BlogConnect } from "./BlogConnect";
 import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
@@ -135,18 +135,18 @@ function useStoredProbe(site: Me["site"]) {
 }
 
 /** Полоса шагов помощника: любой шаг открывается по клику, порядок не обязателен (Issue #437). */
-function Stepper({ current, done, skipped, steps, accessKey, onGo }: { current: StepId; done: Set<StepId>; skipped: ReadonlySet<ServiceId>; steps: readonly { id: StepId; title: string }[]; accessKey: ServiceId; onGo: (s: StepId) => void }) {
+function Stepper({ current, done, trouble, skipped, steps, accessKey, onGo }: { current: StepId; done: Set<StepId>; trouble: ReadonlyMap<StepId, string>; skipped: ReadonlySet<ServiceId>; steps: readonly { id: StepId; title: string }[]; accessKey: ServiceId; onGo: (s: StepId) => void }) {
   const isSkipped = (id: StepId) => skipped.has((id === "access" ? accessKey : id) as ServiceId);
   return (
     <ol className="wiz-steps" aria-label="Шаги подключения">
       {steps.map((s) => (
-        <li key={s.id} className={s.id === current ? "cur" : done.has(s.id) ? "done" : isSkipped(s.id) ? "skip" : ""}>
+        <li key={s.id} className={s.id === current ? "cur" : done.has(s.id) ? "done" : trouble.has(s.id) ? "warn" : isSkipped(s.id) ? "skip" : ""}>
           <button
             type="button"
             className="wiz-step-btn"
             onClick={() => onGo(s.id)}
             aria-current={s.id === current ? "step" : undefined}
-            aria-label={`${s.title}${done.has(s.id) ? ", подключено" : isSkipped(s.id) ? ", пропущено" : ""}`}
+            aria-label={`${s.title}${done.has(s.id) ? ", подключено" : trouble.has(s.id) ? `, ${trouble.get(s.id)}` : isSkipped(s.id) ? ", пропущено" : ""}`}
           >
             <span>{s.title}</span>
           </button>
@@ -259,7 +259,7 @@ export default function Connect() {
           <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
             <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
             <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : "не подключена"}</li>
-            <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {me.site?.webmaster_host_id ? (webmasterHostName(me.site.webmaster_host_id) ?? "сайт выбран") : "не подключен"}</li>
+            <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {webmasterLine(me) ?? "не подключен"}</li>
             {googleVisible(me) && <GoogleLines me={me} />}
           </ul>
         </section>
@@ -321,7 +321,7 @@ function GoogleLines({ me }: { me: Me }) {
 function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | null }) {
   const api = useApi();
   const me = useMe();
-  const { refresh } = useSession();
+  const { refresh, refreshQuiet } = useSession();
   const nav = useNavigate();
   const [params, setParams] = useSearchParams();
   const showGoogle = googleVisible(me);
@@ -421,8 +421,13 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
 
   const done = new Set<StepId>();
   if (me.site) done.add("site");
-  if (me.site?.metrika_counter_id) done.add("metrika");
-  if (me.site?.webmaster_host_id) done.add("webmaster");
+  // Метрика и Вебмастер: то же состояние и те же слова, что в строке «Подключений». Одного выбранного счетчика или сайта мало.
+  const trouble = new Map<StepId, string>();
+  for (const v of serviceViews(me, skipped)) {
+    if (v.id !== "metrika" && v.id !== "webmaster") continue;
+    if (v.state === "connected") done.add(v.id);
+    else if (v.canDisconnect && v.state !== "skipped") trouble.set(v.id, badgeOf(v).label.toLowerCase());
+  }
   const grants = googleGrants(google(me));
   if ((me.site?.gsc_site_url && grants.gsc !== false) || (me.site?.ga4_property_id && grants.ga4 !== false)) done.add("google");
   if (company.confirmed) done.add("company");
@@ -514,6 +519,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const savedHost = me.site?.webmaster_host_id ?? null;
   const counterSplit = metrikaRes?.status === "ok" ? splitResources(metrikaRes.items, (x) => x.id === savedCounter) : null;
   const webmasterRes = disc.status === "ready" ? disc.data.webmaster : null;
+  // О правах данных у сервера еще нет, а в списке Яндекса выбранный сайт не подтвержден или пропал: шаг не выполнен.
+  if (savedHost && !rights && (wv.kind === "absent" || (wv.kind === "unverified" && wv.hostId === savedHost)) && done.delete("webmaster")) trouble.set("webmaster", STATE_LABEL.action_required.label.toLowerCase());
   const hostSplit = webmasterRes?.status === "ok" ? splitResources(webmasterRes.items, (x) => x.id === savedHost, (x) => x.verified) : null;
   // Из нескольких подходящих заранее берем тот, что нашли в коде сайта.
   const foundInCode = mv.kind === "match" ? counterSplit?.pickable.find((x) => x.id === mv.counterId)?.id : undefined;
@@ -537,7 +544,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
       </PageHead>
       {notice && <Banner kind={notice.ok ? "info" : "crit"}>{notice.text}</Banner>}
       <div className="wizard">
-        {guided && <Stepper current={step} done={done} skipped={skipped} steps={steps} accessKey={otherEngine ? "blog" : "access"} onGo={go} />}
+        {guided && <Stepper current={step} done={done} trouble={trouble} skipped={skipped} steps={steps} accessKey={otherEngine ? "blog" : "access"} onGo={go} />}
 
         {!yaOk && (step === "metrika" || step === "webmaster") && (
           <Banner kind="warn">
@@ -796,7 +803,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <WebmasterVerify
                 byLink={Boolean(ya?.delegated)}
                 primary={Boolean(rightsProblem)}
-                onChecked={setRightsCheck}
+                onChecked={(r) => {
+                  setRightsCheck(r);
+                  if (r && r.tone !== "ok") void refreshQuiet(); // права пропали: шаг и «Подключения» узнают об этом сразу
+                }}
                 onStatus={setWmStatus}
                 onVerified={() => {
                   void refresh();
@@ -860,7 +870,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
               <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
               <li>Метрика: {me.site?.metrika_counter_id ? `счетчик ${me.site.metrika_counter_id}` : skipped.has("metrika") ? "пропущена, можно подключить позже" : "не подключена"}</li>
-              <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {me.site?.webmaster_host_id ? (webmasterHostName(me.site.webmaster_host_id) ?? "сайт выбран") : skipped.has("webmaster") ? "пропущен, можно подключить позже" : "не подключен"}</li>
+              <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {webmasterLine(me) ?? (skipped.has("webmaster") ? "пропущен, можно подключить позже" : "не подключен")}</li>
               {showGoogle && <GoogleLines me={me} />}
               <li>{publishing}</li>
             </ul>

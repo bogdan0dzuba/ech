@@ -4,7 +4,7 @@ import { useApi } from "../api/context";
 import type { DdsCurrency, DdsReport, FinAccount, FinAccountKind, FinCategory, FinCategoryDirection, FinImportPreview, LedgerFilters, LedgerTx } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
-import { isAdminOnly, isSectionClosed } from "./aiKeys";
+import { isAdminOnly, isSectionClosed } from "./aiKeysModel";
 import { ActionError } from "./Totp";
 import {
   assignable,
@@ -30,8 +30,8 @@ import {
   shiftPeriod,
   STATUS_LABEL,
   type PeriodKind,
-} from "./ledger";
-import { fmtDay, fmtMoney } from "./payments";
+} from "./ledgerModel";
+import { fmtDay, fmtMoney } from "./paymentsModel";
 
 // Экраны «Финансы» (Issue #69, docs/ADMIN.md, разделы 5-7): обзор, ДДС, приходы по клиентам, операции и разметка,
 // загрузка выписок, настройки счетов и статей. Раздел «ДДС и финансы»; деньги считаются только по выпискам.

@@ -1,6 +1,6 @@
 import type { PageTrial } from "../api/types";
 import { fmtDate } from "../ui/kit";
-import { fmtValue } from "./analytics";
+import { fmtValue } from "./analyticsModel";
 
 /** Отказы PUT /api/site/page-watch/trial словами. */
 export const TRIAL_ERROR: Record<string, string> = {

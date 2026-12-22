@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiRequestError, type ClientPayment, type PaymentState } from "../api/types";
-import { commerceSummaryText, financeText, fmtDay, fmtMoney, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./payments";
+import { commerceSummaryText, financeText, fmtDay, fmtMoney, overlapping, parseRubles, paymentErrorText, plusMonthsMinusDay, stateText, STATUS_LABEL, STATUSES } from "./paymentsModel";
 
 const st = (over: Partial<PaymentState>): PaymentState => ({ state: "no_data", period_from: null, period_to: null, days_left: null, days_overdue: null, next_from: null, next_to: null, last: null, ...over });
 

@@ -1,8 +1,8 @@
 import type { AnalyticsPeriod, ArticlesContribution, ChartMarker, ContributionBlock, MetricBaseline, MetricDaySource, MetricPeriods } from "../../api/types";
 import { deltaView, type DeltaView } from "../../change";
 import type { DayMarker } from "../../ui/DayChart";
-import { fmtValue, NO_DATA, periodNotes, windowValue, type MetricKind, type System } from "../analytics";
-import { needsConnectLink, reasonByCode } from "../siteHealth";
+import { fmtValue, NO_DATA, periodNotes, windowValue, type MetricKind, type System } from "../analyticsModel";
+import { needsConnectLink, reasonByCode } from "../siteHealthModel";
 
 /**
  * Модель Обзора «Аналитики» после редизайна (Issue 865): плитки, ряд графика выбранной плитки, метки публикаций.

@@ -4,7 +4,7 @@ import { ApiRequestError, type AssignPackageBody, type PackageEvent, type Packag
 import { PackageMonths } from "../screens/PackageCard";
 import { PACKAGE_ERROR_TEXT, planLabel, remainingText } from "../screens/packageText";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { aiKeyErrorText } from "./aiKeys";
+import { aiKeyErrorText } from "./aiKeysModel";
 import "../styles/clients.css";
 
 export function packageErrorText(e: unknown): string {

@@ -3,11 +3,11 @@ import { useApi } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import { Banner, EmptyState, ErrorState, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
-import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeys";
-import { fmtDay, fmtMoney, parseRubles, paymentErrorText } from "./payments";
+import { isAdminOnly, isReauth, isSectionClosed } from "./aiKeysModel";
+import { fmtDay, fmtMoney, parseRubles, paymentErrorText } from "./paymentsModel";
 import type { CostEntry, CostInput, CostKind, ProfitabilityReport, ProfitOrganization, ProfitSite } from "./profitabilityTypes";
 import { ActionError } from "./Totp";
-import { REAUTH_TEXT } from "./totp";
+import { REAUTH_TEXT } from "./totpModel";
 
 const kinds: Record<CostKind, string> = {
   generation: "Модель · генерация статей", revision: "Модель · доработка", planning: "Модель · планирование",

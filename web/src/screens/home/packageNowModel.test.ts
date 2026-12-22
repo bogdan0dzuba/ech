@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HomeResults, PackageView } from "../../api/types";
-import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, stopReason } from "./packageFacts";
+import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, stopReason } from "./packageNowModel";
 
 const month = (over: Partial<PackageView["months"][number]> = {}) => ({ n: 1, from: "2026-12-04", to: "2027-01-03", state: "current" as const, paid: 4, carried_in: 0, due: 4, prepared: 3, approved: 3, published: 2, shortfall: 2, carried_out: null, ...over });
 const view = (over: Partial<PackageView> = {}): PackageView => ({

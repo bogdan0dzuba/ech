@@ -1,7 +1,7 @@
 // Тексты и правила экрана «Ждет решения» (Issue #621, решение 150). Без React и без сети.
 import { ApiRequestError, type AdminAttentionArticle, type AdminAttentionPublication, type AttentionChannel, type BlogFileKind } from "../api/types";
-import { aiKeyErrorText } from "./aiKeys";
-import { REAUTH_TEXT } from "./totp";
+import { aiKeyErrorText } from "./aiKeysModel";
+import { REAUTH_TEXT } from "./totpModel";
 
 export const CHANNEL_LABEL: Record<AttentionChannel, string> = {
   site: "Сайт",

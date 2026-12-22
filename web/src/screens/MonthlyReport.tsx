@@ -10,8 +10,8 @@ import { googleVisible } from "../google";
 import { Section } from "../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../ui/KpiTile";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
-import { fmtValue, periodRange } from "./analytics";
-import { capital, isMonthKey, lineDelta, materialRows, monthBlock, monthLabel, monthReason, monthScale, nextText } from "./monthlyReport";
+import { fmtValue, periodRange } from "./analyticsModel";
+import { capital, isMonthKey, lineDelta, materialRows, monthBlock, monthLabel, monthReason, monthScale, nextText } from "./monthlyReportModel";
 import { withContact } from "../ui/contact";
 
 const LIST = "/analytics?tab=months";

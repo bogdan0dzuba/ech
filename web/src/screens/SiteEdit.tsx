@@ -6,7 +6,7 @@ import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
-import { editErrorText, editReason, EVENT, FIELD, isBusy, STATUS } from "./siteEdit";
+import { editErrorText, editReason, EVENT, FIELD, isBusy, STATUS } from "./siteEditModel";
 
 const POLL_MS = 4000;
 

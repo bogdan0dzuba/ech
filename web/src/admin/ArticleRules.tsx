@@ -14,7 +14,7 @@ import {
   type Tone,
   useAsync,
 } from "../ui/kit";
-import { aiKeyErrorText } from "./aiKeys";
+import { aiKeyErrorText } from "./aiKeysModel";
 
 const TONE: Record<CardStatus, Tone | undefined> = {
   recommendation: "accent",

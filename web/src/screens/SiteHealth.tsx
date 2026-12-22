@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import type { HealthSource } from "../api/types";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { errorText } from "../errors";
-import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText } from "./siteHealth";
+import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText } from "./siteHealthModel";
 import { withContact } from "../ui/contact";
 
 export function SourceCard({ s }: { s: HealthSource }) {

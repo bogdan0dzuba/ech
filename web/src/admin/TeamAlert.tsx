@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { TeamAlertChat, TeamAlertCode } from "../api/types";
 import { Badge, Banner, toast } from "../ui/kit";
-import { fmtDateTime } from "./aiKeys";
-import { isReauth, notifyBotErrorText } from "./notifyBot";
+import { fmtDateTime } from "./aiKeysModel";
+import { isReauth, notifyBotErrorText } from "./notifyBotModel";
 
 const POLL_MS = 3000;
 const CODE_TTL_MS = 30 * 60_000; // срок кода на сервере (notify.team.CODE_TTL)

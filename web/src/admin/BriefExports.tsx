@@ -3,8 +3,8 @@ import { useApi } from "../api/context";
 import type { BriefExports } from "../api/types";
 import { ApiRequestError } from "../api/types";
 import { Banner, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
-import { aiKeyErrorText } from "./aiKeys";
-import { REAUTH_TEXT } from "./totp";
+import { aiKeyErrorText } from "./aiKeysModel";
+import { REAUTH_TEXT } from "./totpModel";
 import { ActionError } from "./Totp";
 
 /** Отказы отметки копии словами. */

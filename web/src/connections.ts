@@ -178,6 +178,15 @@ export function webmasterState(me: Me, base: { state: ConnState; note: string })
   return { state: "action_required", note };
 }
 
+/** Строка «Вебмастер» в перечнях подключенного: один выбранный сайт не значит, что права на него есть. */
+export function webmasterLine(me: Me): string | null {
+  const id = me.site?.webmaster_host_id;
+  if (!id) return null;
+  const host = webmasterHostName(id) ?? "сайт выбран";
+  const rights = me.site?.webmaster_rights;
+  return !rights || rights === "ok" ? host : `${host}. ${WEBMASTER_RIGHTS[rights].what}`;
+}
+
 /** Клиент отложил сервис: так показываем только то, что еще не подключено (подключенное и проблемное не прячем). */
 function withSkip(id: ServiceId, v: { state: ConnState; note: string }, skipped: ReadonlySet<ServiceId>) {
   if (skipped.has(id) && (v.state === "not_connected" || v.state === "no_data" || v.state === "in_progress")) {

@@ -9,7 +9,7 @@ import { ApiRequestError, type Api, type Connection, type Me, type MonthChange, 
 import { SessionProvider, useSession } from "../auth/session";
 import Analytics from "./Analytics";
 import MonthlyReportPage from "./MonthlyReport";
-import { lineDelta, materialRows, monthBlock, monthDelta, monthLabel, monthScale, nextText } from "./monthlyReport";
+import { lineDelta, materialRows, monthBlock, monthDelta, monthLabel, monthScale, nextText } from "./monthlyReportModel";
 
 afterEach(cleanup);
 

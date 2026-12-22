@@ -10,7 +10,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, ubuntu-latest]
-        ref: [e5a417ec4820fb0d2916349f996095dfd2df8fa8, "${{ github.sha }}"]
+        ref: ["${{ github.sha }}"]
+        include:
+          - {os: macos-latest, ref: e5a417ec4820fb0d2916349f996095dfd2df8fa8}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -28,6 +30,6 @@ jobs:
       - if: always()
         run: npx tsc --noEmit
       - if: always()
-        run: npx vitest run --reporter=json --outputFile=/tmp/r.json > /dev/null 2>&1; node -e 'const r=require("/tmp/r.json");console.log("ИТОГ",r.numPassedTests,r.numFailedTests,r.numTotalTests);for(const f of r.testResults){const n=f.assertionResults.filter(a=>a.status=="failed").length;if(n||f.status=="failed")console.log("ПАДАЕТ",f.name.split("/web/")[1],n,"из",f.assertionResults.length)}'
+        run: npx vitest run --reporter=json --outputFile=/tmp/r.json > /dev/null 2>&1 || true; node -e 'const r=require("/tmp/r.json");console.log("ИТОГ",r.numPassedTests,r.numFailedTests,r.numTotalTests);for(const f of r.testResults){const n=f.assertionResults.filter(a=>a.status=="failed").length;if(n||f.status=="failed")console.log("ПАДАЕТ",f.name.split("/web/")[1],n,"из",f.assertionResults.length)}'
       - if: always()
-        run: npx vite build 2>&1 | tail -15
+        run: npx vite build 2>&1 | tail -4

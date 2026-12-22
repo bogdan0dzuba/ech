@@ -3,7 +3,7 @@ import { normalizeSitePages } from "../api/client";
 import { demoSitePages, type MockAnalyticsState } from "../api/mockAnalytics";
 import type { Site } from "../api/types";
 import type { SearchUpdate } from "./results";
-import { pageChange, pagesBlocked, pagesNotes, pagesUpdates } from "./sitePages";
+import { pageChange, pagesBlocked, pagesNotes, pagesUpdates } from "./sitePagesModel";
 
 const st: MockAnalyticsState = { scenario: "connected", site: { url: "https://lida.example" } as Site, connection: "connected", google: null };
 const fmt = (s: string) => s;

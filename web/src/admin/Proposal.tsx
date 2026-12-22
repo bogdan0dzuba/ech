@@ -9,7 +9,7 @@ import {
   type AuditProposalSource,
 } from "../api/types";
 import { Banner, LoadingBlock } from "../ui/kit";
-import { fmtDateTime, isReauth } from "./aiKeys";
+import { fmtDateTime, isReauth } from "./aiKeysModel";
 import { TotpReauth } from "./Totp";
 
 const EMPTY: AuditProposalContent = {

@@ -7,7 +7,7 @@ import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
 import { PageTrialBlock, TRIAL_ERROR } from "./PageTrial";
-import { fmtValue } from "./analytics";
+import { fmtValue } from "./analyticsModel";
 
 const FIRST_ROWS = 10;
 

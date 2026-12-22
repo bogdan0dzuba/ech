@@ -8,7 +8,7 @@ import { createMockApi } from "../api/mock";
 import type { AiBots, AiResults, Api, TrafficAi } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import AiVisibility from "./AiVisibility";
-import { botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibility";
+import { botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
 
 function memoryStorage(): Storage {
   const m = new Map<string, string>();

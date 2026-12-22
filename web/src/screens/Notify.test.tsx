@@ -7,7 +7,7 @@ import { normalizeNotifyChat, normalizeNotifyCode, normalizeNotifyOverview } fro
 import { ApiRequestError, type Api, type Me, type NotifyChat, type NotifyOverview } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import Notify from "./Notify";
-import { chatState, leftText } from "./notify";
+import { chatState, leftText } from "./notifyModel";
 
 const owner: Me = {
   user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
@@ -351,7 +351,7 @@ describe("экран «Уведомления»", () => {
   });
 });
 
-describe("notify.ts и разбор ответов", () => {
+describe("notifyModel.ts и разбор ответов", () => {
   it("chatState: недоставляемое главнее настроек", () => {
     expect(chatState(chat({ status: "blocked" })).label).toBe("Бот не может писать");
     expect(chatState(chat({ status: "stopped" })).label).toBe("Остановлен в Telegram");

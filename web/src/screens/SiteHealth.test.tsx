@@ -5,7 +5,7 @@ import { ApiProvider } from "../api/context";
 import { normalizeSiteHealth } from "../api/client";
 import { ApiRequestError, type Api, type HealthSource, type SiteHealth } from "../api/types";
 import SiteHealthScreen from "./SiteHealth";
-import { HEALTH_STATUS, itemValue, needsConnectLink, reasonText, setupReason } from "./siteHealth";
+import { HEALTH_STATUS, itemValue, needsConnectLink, reasonText, setupReason } from "./siteHealthModel";
 
 const src = (over: Partial<HealthSource> = {}): HealthSource => ({
   key: "search",

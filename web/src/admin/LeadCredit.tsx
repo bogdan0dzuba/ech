@@ -3,9 +3,9 @@ import { useApi } from "../api/context";
 import { ApiRequestError, type LeadAttribution } from "../api/types";
 import { Banner, EmptyState, ErrorState, LoadingBlock, useAsync } from "../ui/kit";
 import { SectionClosedNotice } from "./AdminOnly";
-import { isReauth, isAdminOnly, isSectionClosed, fmtDateTime } from "./aiKeys";
-import { fmtDay, paymentErrorText } from "./payments";
-import { REAUTH_TEXT } from "./totp";
+import { isReauth, isAdminOnly, isSectionClosed, fmtDateTime } from "./aiKeysModel";
+import { fmtDay, paymentErrorText } from "./paymentsModel";
+import { REAUTH_TEXT } from "./totpModel";
 import { ActionError } from "./Totp";
 
 type Item = LeadAttribution["items"][number];

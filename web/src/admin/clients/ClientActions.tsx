@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useApi } from "../../api/context";
 import type { AdminClient } from "../../api/types";
 import { Badge, Banner } from "../../ui/kit";
-import { aiKeyErrorText, isReauth } from "../aiKeys";
+import { aiKeyErrorText, isReauth } from "../aiKeysModel";
 import BaselinePanel, { baselineBadge } from "../Baseline";
 import BriefPublicPanel from "../BriefPublic";
 import RepoFormatPanel from "../RepoFormat";

@@ -8,7 +8,7 @@ import { KpiRow, KpiTile } from "../../ui/KpiTile";
 import { periodReason } from "../../home";
 import { SumTile } from "./Summary";
 import { fmtDate } from "../../ui/kit";
-import { periodNotes, periodRange } from "../analytics";
+import { periodNotes, periodRange } from "../analyticsModel";
 import { chartMarkers, seriesOf, siteTile, siteTileDefs, type GoogleShown, type SiteSource } from "../analytics/overviewModel";
 import { V10Traffic } from "./V10Traffic";
 import { BlockError, useBlock } from "./block";

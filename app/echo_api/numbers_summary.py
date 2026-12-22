@@ -35,11 +35,13 @@
   план, ymyl, передача в подготовку статей), в `cycle articles` и `cycle pubs` статьи и публикации канала site по
   статусам, в `cycle blocked` шаги, которые мешают дальше, и кто действует (client/team/system). Только коды и числа;
   строка длиннее предела ops/echo-ctl (300 знаков) заменяется на `too_long`, а не роняет сводку;
-- строка `cycle auto` (Issue #625): выходят ли статьи без согласования клиентом (решения 1277 и 1364). `mode=on` или
-  `off`, в `hold` причины через запятую: пауза, договор, адрес и выключенный режим называются вместе, лимиты пакета
-  только без них. Нет тарифа, не тот вид, кончился срок и нет оплаты названы одним кодом `contract`: журнал запуска
-  публичный. `ready` статей система вправе принять, когда режим включен и `hold` пуст, `client` ждут человека. Запреты
-  самого публикатора (срез, индекс, восстановление базы, дата выхода) здесь не видны;
+- строка `cycle auto` (Issue #625): выходят ли статьи внутреннего проекта без согласования (решения 1277 и 1364).
+  `mode=on` или `off`, в `hold` причины через запятую: пауза, тариф, адрес и выключенный режим называются вместе,
+  лимиты пакета только без них. `ready` статей система вправе принять, когда режим включен и `hold` пуст, `client`
+  ждут человека. Запреты самого публикатора (срез, индекс, восстановление базы, допуск, темп и дата выхода) здесь не
+  видны. У клиента без отметки «Внутренний проект компании» всегда `external`: журнал запуска публичный, а режим
+  выдал бы оплату. По той же причине `cycle articles` складывает принятое системой с ожидающим согласования, а
+  `cycle blocked` у внешнего клиента называет `published` только при паузе, сбое и ожидании страницы или слияния;
 - строка `brief` (Issue #625): было ли подтверждение облачного брифа и к какой версии оно относится. `approval=none`
   не подтверждали ни разу, `current` подтверждена нынешняя версия, `stale` подтверждали прежний текст; времена
   подтверждения, последней правки анкеты, выгрузки и согласования плана. Хешей и текста нет;
@@ -428,7 +430,10 @@ def _cycle(db: Session, client: Client) -> dict:
 def _auto(db: Session, client: Client) -> dict:
     """Почему статьи клиента не выходят сами: правила режима (service_activation), но все причины сразу, а не первая.
     Лимиты пакета считаются, только когда другого запрета нет. Только чтение и только коды; свой сбой не роняет
-    остальную сводку клиента."""
+    остальную сводку клиента. Журнал запуска публичный, а режим внешнего клиента зависит от оплаты: о нем одно
+    постоянное слово. У внутреннего проекта оплаты нет."""
+    if not client.internal:
+        return {"external": True}
     try:
         moment = now()
         on = moment.astimezone(spk.MSK).date()
@@ -453,10 +458,11 @@ def _auto(db: Session, client: Client) -> dict:
         if not sa.contract_ok(db, client, site, pkg, on):
             hold.append("contract")
         if not hold:
+            assert site is not None and pkg is not None  # иначе уже есть no_site или contract
             why = sa.eligibility(db, client.id, site.id, pkg.id, on)
             hold += [why] if why is not None else []
         total = db.scalar(select(func.count()).select_from(Article).where(
-            Article.client_id == client.id, Article.status == "in_review", Article.withdrawn_at.is_(None)))
+            Article.client_id == client.id, Article.status == "in_review", Article.withdrawn_at.is_(None))) or 0
         ready = len(service_publication.acceptable_ids(db, client.id))
         mode = service_publication.releases(db, client.id, moment)
     except Exception as exc:  # noqa: BLE001 - текст ошибки наружу не идет, только имя класса
@@ -745,6 +751,8 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         a = v.get("auto")
         if a is not None and "error" in a:
             lines.append("  cycle auto: failed (%s)" % a["error"])
+        elif a is not None and "external" in a:
+            lines.append("  cycle auto: external")
         elif a is not None:
             lines.append(_fit("  cycle auto: mode=%s hold=%s ready=%d client=%d" % (
                 a["mode"], a["hold"], a["ready"], a["client"])))

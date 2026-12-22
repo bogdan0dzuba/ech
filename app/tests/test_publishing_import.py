@@ -463,6 +463,18 @@ def test_live_brief_other_variant_in_main_loses_approval(db, cid, tmp_path):
     assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "variant_approval_reset")) == 1
 
 
+def test_live_brief_change_ignores_announcement_built_by_server(db, cid, tmp_path):
+    """Анонса, собранного сервером (решение 1272), в main нет: импорт не краснеет из-за него при каждом запуске."""
+    _approved_then_new_brief(db, cid, tmp_path)
+    a = art(db)
+    db.add(ArticleVariant(client_id=cid, article_id=a.id, channel="tg", body="Анонс {{article_url}}", origin="auto",
+                          body_sha256="a" * 64, content_sha256="a" * 64, approved_sha256="a" * 64))
+    db.commit()
+    assert [(r.status, r.reason) for r in run_import(tmp_path)] == [("skipped", "brief_stale_unchanged")]
+    db.expire_all()
+    assert db.scalar(select(ArticleVariant.approved_sha256)) == "a" * 64
+
+
 def test_live_brief_changed_variant_does_not_touch_the_other_channel(db, cid, tmp_path):
     """Приемка PR 1256, Н2: другой в main только анонс tg, согласование анонса vk остается."""
     old = _save_live_brief(db, cid, "Старый профиль")

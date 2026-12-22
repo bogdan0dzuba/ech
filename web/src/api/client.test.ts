@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
+import { LOOKUP_PATHS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
-import { onProjectChanged, onProjectLost, onUnauthorized } from "./events";
+import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject, setTabView } from "./project";
 import { ApiRequestError } from "./types";
 
@@ -837,6 +837,98 @@ describe("клиент ответа и режим поддержки (A10-01, A1
     expect(errorText(refused)).toMatch(/Ничего не сохранено/);
     setTabView(null);
     setActiveProject(null);
+  });
+
+  it("forScreen: оставленный экран запросов кабинета не шлет, о прерванной записи есть сигнал (Issue #1269)", async () => {
+    const unsaved = vi.fn();
+    const off = onLeftUnsaved(unsaved);
+    const f = vi.fn().mockImplementation(async () => json({ data: {}, updated_at: null }));
+    const own = createHttpApi("https://api.test", f as unknown as typeof fetch).forScreen!({ client: "p1", support: false });
+    setTabView({ client: "p1", support: false });
+    setActiveProject("p1");
+    await own.getBrief();
+    await own.saveBrief({} as never);
+    expect(f).toHaveBeenCalledTimes(2);
+    // экран еще на месте, а сервер ответил по другому клиенту: об ошибке скажет сам экран
+    f.mockImplementationOnce(async () => served({ data: {} }, "x", false));
+    await expect(own.saveBrief({} as never)).rejects.toMatchObject({ code: "project_changed_done" });
+    expect(unsaved).not.toHaveBeenCalled();
+    f.mockClear();
+    // другой сайт, поддержка того же клиента, выход из аккаунта: экран прежний
+    for (const now of [{ client: "p2", support: false }, { client: "p1", support: true }, null]) {
+      unsaved.mockClear();
+      setTabView(now);
+      await expect(own.getBrief()).rejects.toMatchObject({ code: "project_changed", status: 409 });
+      expect(unsaved).not.toHaveBeenCalled(); // чтение ничего не теряет
+      await expect(own.saveBrief({} as never)).rejects.toMatchObject({ code: "project_changed", status: 409 });
+      expect(unsaved.mock.calls).toEqual([["p1"]]);
+      await expect(own.getArticleMedia("a", "b.webp")).rejects.toMatchObject({ code: "project_changed" });
+    }
+    expect(f).not.toHaveBeenCalled();
+    // первая запись цепочки ушла до смены, ответила после: вторую экран не начнет, об этом тот же сигнал
+    unsaved.mockClear();
+    setTabView({ client: "p1", support: false });
+    f.mockImplementationOnce(async () => {
+      setTabView({ client: "p2", support: false });
+      return served({ data: {} }, "p1", false);
+    });
+    await expect(own.saveBrief({} as never)).rejects.toMatchObject({ code: "project_changed_done" });
+    expect(unsaved.mock.calls).toEqual([["p1"]]);
+    f.mockClear();
+    // то же при обрыве сети и ошибке прокси без заголовка клиента
+    for (const fail of [() => Promise.reject(new TypeError("network")), async () => json({ error: "bad_gateway" }, 502)]) {
+      unsaved.mockClear();
+      setTabView({ client: "p1", support: false });
+      f.mockImplementationOnce(() => {
+        setTabView({ client: "p2", support: false });
+        return fail();
+      });
+      await expect(own.saveBrief({} as never)).rejects.toBeTruthy();
+      expect(unsaved.mock.calls).toEqual([["p1"]]);
+    }
+    f.mockClear();
+    unsaved.mockClear();
+    // маршрутам без проекта вкладки смена сайта не мешает
+    setTabView({ client: "p2", support: false });
+    await own.linkYandex().catch(() => undefined);
+    await own.logout();
+    expect(f).toHaveBeenCalledTimes(2);
+    setTabView({ client: "p1", support: false });
+    f.mockImplementationOnce(async () => {
+      setTabView({ client: "p2", support: false });
+      return served({ url: "https://oauth.yandex.ru/" }, "p1", false);
+    });
+    await own.linkYandex().catch(() => undefined);
+    expect(unsaved).not.toHaveBeenCalled();
+    off();
+    setTabView(null);
+    setActiveProject(null);
+  });
+
+  it("прерванный поиск, проверка или начало входа и экран поддержки о несохраненном не говорят (Issue #1269)", async () => {
+    const unsaved = vi.fn();
+    const off = onLeftUnsaved(unsaved);
+    const f = vi.fn();
+    const base = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    setTabView({ client: "p2", support: false });
+    const own = base.forScreen!({ client: "p1", support: false });
+    const lookups: (() => Promise<unknown>)[] = [
+      () => own.discover(), () => own.discoverGoogle(), () => own.probeSite("a.ru"), () => own.checkPublishConnection(), () => own.checkRepoAccess(),
+      () => own.detectRepoFormat(), () => own.checkWordPressAccess(), () => own.checkAuditClaim("k"), () => own.webmasterCheck(), () => own.checkBlog(),
+      () => own.startCompanyProfile(), () => own.listLeadGoals(), () => own.startConnect(), () => own.startGoogleConnect(), () => own.authorizeWordPress(),
+      () => own.refreshCompanyProfile(), () => own.startGithubApp("install", "v1"), () => own.runSitePlan(), () => own.autoSitePlan(), () => own.notifyNewCode("private"),
+    ];
+    expect(lookups).toHaveLength(LOOKUP_PATHS.size);
+    lookups.push(() => own.checkSiteEdit("e1"), () => own.getManualText("a1", "vk")); // пути с id
+    for (const run of lookups) await expect(run()).rejects.toMatchObject({ code: "project_changed" });
+    await expect(own.rollbackSiteEdit("e1")).rejects.toMatchObject({ code: "project_changed" }); // решение человека по той же правке
+    expect(unsaved).toHaveBeenCalledTimes(1);
+    unsaved.mockClear();
+    await expect(base.forScreen!({ client: "x", support: true }).saveBrief({} as never)).rejects.toMatchObject({ code: "project_changed" });
+    expect(unsaved).not.toHaveBeenCalled();
+    expect(f).not.toHaveBeenCalled();
+    off();
+    setTabView(null);
   });
 
   it("me(project) читает кабинет с явным проектом, не трогая проект вкладки", async () => {

@@ -25,7 +25,8 @@
 доступа не прошла, возможно временно) блог НЕ заменяет: адаптера нет, строки ждут, а не уходят молча в другую площадку;
 блогу канал отдает только отключение WordPress (статус `revoked`: клиент отключил доступ в кабинете или сменился адрес сайта). Смену площадки у
 строки с попыткой решает человек (`target_changed`, `target_changed_since_attempt`): назначения `wordpress:...` и `blog:...`
-разные. Канал `tg` (Telegram) идет отдельной веткой: бот клиента в его канале (`tg_channel`, Issue #109), нет подключения: `None`.
+разные. Канал `tg` (Telegram) идет отдельной веткой: общий бот Echo AI в канале клиента (`tg_channel`, Issue #109).
+Нет подключения или Telegram не принял токен бота (`getMe`, один раз на запуск): `None`, строки ждут.
 
 Правила:
 - Ошибки ключа (`CryptoError`, `KeyUnavailable`) не превращаются в «нет доступа»: публикатор записывает сбой клиента в журнал
@@ -36,11 +37,12 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import github_app, repo_access, tg_channel, wp_credentials
+from echo_api import client_rows, github_app, repo_access, tg_channel, wp_credentials
 from echo_api.blog import blog_channel_for
 from echo_api.config import get_settings
 from echo_api.models import Site
 from echo_api.publishers.tilda_config import TildaConfigError
+from echo_api.telegram_publisher import OK as TELEGRAM_OK
 from echo_api.telegram_publisher import TelegramApi, TelegramConfig, TelegramError
 
 from . import live_page
@@ -106,6 +108,7 @@ class LiveSource:
         self._factory = adapter_factory or (lambda creds: WordPressAdapter(creds, marker_secret=marker_secret))
         self._gh_transport = github_transport
         self._tg_transport = telegram_transport
+        self._tg_bot_ok = None  # отвечает ли общий бот: проверяется один раз на запуск
         self._live_check = live_check or (lambda url: live_page.check(url))
         self._tilda_factory_fn = tilda_factory
         self._tilda_notify = tilda_notify
@@ -169,8 +172,9 @@ class LiveSource:
             return None
 
     def _telegram(self, db, client_id):
-        """Канал `tg`: бот клиента в его канале (tg_channel, Issue #109). Нет действующего подключения: None, строки
-        канала ждут (pending), а не уходят куда-то еще. Сбой ключа идет наружу, как у остальных каналов."""
+        """Канал `tg`: общий бот в канале клиента (tg_channel, Issue #109). Нет действующего подключения: None, строки
+        канала ждут (pending), а не уходят куда-то еще. Токен бота один на всех: отозванный токен дал бы отказ каждому
+        клиенту, поэтому до первой отправки `getMe`. Сбой ключа идет наружу, как у остальных каналов."""
         loaded = tg_channel.load(db, client_id)
         if loaded is None:
             return None
@@ -183,6 +187,10 @@ class LiveSource:
 
         try:
             api = TelegramApi(TelegramConfig(loaded.token), self._tg_transport)
+            if self._tg_bot_ok is None:
+                self._tg_bot_ok = api.call("getMe", {}).kind == TELEGRAM_OK
+            if not self._tg_bot_ok:
+                return None
             return TelegramChannel(api, chat_id, self._secret, on_access_problem=on_access_problem)
         except (ValueError, TelegramError):  # id или секрет не того вида: запросов не будет
             return None
@@ -249,7 +257,7 @@ def site_target(db, client_id) -> dict:
     клиент не ответил, где выходят статьи; manual_section: статьи выходят в разделе сайта, куда ставит их сам клиент;
     place_conflict: подключенный канал kind спорит с ответом клиента, `place_conflict`, публикатор ждет; server_pending: у Тильды
     учетка на сервере еще не объявлена выключателем ECHO_TILDA_SERVER=on, кабинет выход не обещает)."""
-    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    site = client_rows.one(db, Site, client_id)
     engine = site.engine if site is not None else None
     row = wp_credentials.get(db, client_id)
     if row is not None and row.status != "revoked":

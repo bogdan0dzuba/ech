@@ -1,8 +1,10 @@
 """Канал Telegram клиента в кабинете (Issue #109, docs/TELEGRAM.md, раздел «Канал клиента»): /api/connections/telegram.
 
 Клиент берется из сессии (api_routes.current), менять доступ может только владелец клиента; режим «поддержка» только
-читает. Токен бота приходит в теле запроса, проверяется запросами к api.telegram.org и сохраняется зашифрованным; в
-ответы, журналы и сообщения об ошибках он не попадает (ответы Telegram в причины не копируются). Ответы не кэшируются.
+читает. Порядок: POST /code (одноразовый код), клиент публикует код в своем канале, webhook бота запоминает канал, GET
+показывает его в `pending`, POST /confirm подключает и разрешает анонсы, PUT /autopost включает и выключает их.
+Код отдается один раз, в ответе на свою выдачу. Токена бота и id
+канала в ответах нет. Ответы не кэшируются.
 """
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
@@ -27,47 +29,80 @@ def _error(code: str, status: int = 422) -> JSONResponse:
     return _reply({"error": code}, status, extra)
 
 
-class ChannelBody(BaseModel):
+def _held(db: Session, client_id) -> JSONResponse | None:
+    """Заявка на удаление, закрытый клиент (#627): под остановкой не подключаем и к Telegram не ходим."""
+    if not service_hold.is_held(db, client_id, service_hold.FULL):
+        return None
+    db.rollback()
+    return _error("service_hold", 409)
+
+
+class ConfirmBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    # repr=False: тело запроса с токеном не печатается в отладочных выводах pydantic
-    token: StrictStr = Field(max_length=200, repr=False)
-    channel: StrictStr = Field(max_length=200)
+    found_at: StrictStr = Field(max_length=64)  # какой именно найденный канал видел владелец (pending.found_at)
     consent: StrictBool
     consent_version: StrictStr = Field(max_length=32)
 
 
 @router.get("")
 def get_channel(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    return _reply(tg.view(tg.get(db, cur.client.id)))
+    return _reply(tg.view(db, tg.get(db, cur.client.id)))
 
 
-@router.put("")
-def put_channel(body: ChannelBody, cur: Current = Depends(owner), db: Session = Depends(get_db),
-                checker: tg.Checker = Depends(tg.get_checker)):
-    """Проверить бота и канал и сохранить. Непроверенное не сохраняется, прежний доступ остается как был."""
-    if service_hold.is_held(db, cur.client.id, service_hold.FULL):  # заявка на удаление, закрытый клиент (#627)
-        db.rollback()
-        return _error("service_hold", 409)
+@router.post("/code")
+def issue_code(cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Одноразовый код для публикации в канале. Действующее подключение работает до подтверждения нового канала."""
+    if (held := _held(db, cur.client.id)) is not None:
+        return held
     try:
-        row = tg.connect(db, checker, cur.client.id, cur.user.id, body.token, body.channel, consent=body.consent,
+        code = tg.issue_code(db, cur.client.id, cur.user.id)
+    except tg.ConnectError as e:
+        return _error(e.code, e.status)
+    return _reply({**tg.view(db, tg.get(db, cur.client.id)), "code": code})
+
+
+@router.post("/confirm")
+def confirm_channel(body: ConfirmBody, cur: Current = Depends(owner), db: Session = Depends(get_db),
+                    checker: tg.Checker = Depends(tg.get_checker)):
+    """Подключить найденный по коду канал. Непроверенное не сохраняется, прежний канал остается как был."""
+    if (held := _held(db, cur.client.id)) is not None:
+        return held
+    try:
+        row = tg.confirm(db, checker, cur.client.id, cur.user.id, body.found_at, consent=body.consent,
                          consent_version=body.consent_version)
     except tg.ConnectError as e:
         return _error(e.code, e.status)
-    return _reply(tg.view(row))
+    return _reply(tg.view(db, row))
+
+
+class AutopostBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: StrictBool
+
+
+@router.put("/autopost")
+def set_autopost(body: AutopostBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Автоматические анонсы новых статей в подключенном канале. Выключить можно и под остановкой."""
+    if body.enabled and (held := _held(db, cur.client.id)) is not None:
+        return held
+    try:
+        row = tg.set_autopost(db, cur.client.id, cur.user.id, body.enabled)
+    except tg.ConnectError as e:
+        return _error(e.code, e.status)
+    return _reply(tg.view(db, row))
 
 
 @router.post("/check")
 def check_channel(cur: Current = Depends(owner), db: Session = Depends(get_db),
                   checker: tg.Checker = Depends(tg.get_checker)):
-    """Проверить сохраненный доступ заново. Временный сбой Telegram: статус не меняется, в ответе поле problem."""
-    if service_hold.is_held(db, cur.client.id, service_hold.FULL):  # как у PUT: под остановкой к Telegram не ходим
-        db.rollback()
-        return _error("service_hold", 409)
+    """Проверить подключение заново. Временный сбой Telegram: статус не меняется, в ответе поле problem."""
+    if (held := _held(db, cur.client.id)) is not None:
+        return held
     try:
         row, transient = tg.recheck(db, checker, cur.client.id, cur.user.id)
     except tg.ConnectError as e:
         return _error(e.code, e.status)
-    body = tg.view(row)
+    body = tg.view(db, row)
     if transient is not None:
         body["problem"] = transient
     return _reply(body)
@@ -75,7 +110,7 @@ def check_channel(cur: Current = Depends(owner), db: Session = Depends(get_db),
 
 @router.delete("")
 def delete_channel(cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Отключить: стереть токен и канал у нас. Токен у Telegram отзывает клиент сам (@BotFather, /revoke)."""
+    """Отключить: стереть канал у нас. Бота из канала убирает клиент."""
     if not tg.revoke(db, cur.client.id, cur.user.id):
         return _error("not_connected", 409)
     return _reply({"disconnected": True})

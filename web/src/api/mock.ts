@@ -15,6 +15,8 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
+import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
@@ -122,6 +124,8 @@ import {
   type SiteEditItem,
   type SiteEditProposal,
   type SiteEditState,
+  type SiteSetup,
+  type SiteSetupOp,
   type SitePlanState,
   type AdminStrategyStep,
   type AdminStrategyTopics,
@@ -261,6 +265,51 @@ const setEdit = (id: string, patch: Partial<SiteEditItem>): SiteEditItem => {
   editItems = editItems.map((e) => (e.id === id ? next : e));
   return next;
 };
+
+/** Демо настройки сайта (Issue #1207): в памяти, сайт и Яндекс не вызываются. Запуск создает счетчик, первая проверка ждет код или плагин, вторая видит данные. */
+interface SetupDemo { status: SiteSetup["status"]; actions: string[]; checks: number; journal: SiteSetupOp[]; }
+let setupDemo: SetupDemo = { status: "off", actions: [], checks: 0, journal: [] };
+const SETUP_VERSION = "demo.1";
+const SETUP_TEXT: Record<string, string> = {
+  counter_create: "Создать счетчик Яндекс Метрики в вашем аккаунте, если подходящего нет. Вебвизор будет выключен.",
+  webmaster_add: "Добавить сайт в Яндекс Вебмастер вашего аккаунта и подтвердить права на него.",
+  install_wordpress: "Передать номер счетчика и код подтверждения плагину Echo AI на вашем WordPress.",
+};
+const setupOp = (action: string, status: SiteSetupOp["status"], resource: string | null = null): SiteSetupOp => ({
+  id: `setup-${setupDemo.journal.length + 1}`, action, status, error: null, resource, url: null, undo_pull: null, at: "2026-12-08T12:00:00Z", undone_at: null, can_undo: action.startsWith("install_") && status === "done",
+});
+function setupView(site: Site | null, yandex: boolean): SiteSetup | null {
+  if (!site) return null;
+  const wp = site.engine === "wordpress";
+  const on = setupDemo.status !== "off";
+  const data = setupDemo.status === "done";
+  const code = data || (on && setupDemo.checks > 0);
+  const actions = ["counter_create", "webmaster_add", ...(wp ? ["install_wordpress"] : [])].filter((a) => a !== "counter_create" || !site.metrika_counter_id);
+  const need = (c: string): SiteSetup["needs"][number] => ({ code: c, reason: null, counters: [], url: null, connected: false, link: false });
+  return {
+    site: site.url,
+    host: googleHost(site.url),
+    status: setupDemo.status,
+    busy: false,
+    held: false,
+    yandex,
+    channel: site.engine === "wordpress" || site.engine === "tilda" || site.engine === "bitrix" || site.engine === "static" ? site.engine : "other",
+    consent: on ? { at: "2026-12-08T12:00:00Z", version: SETUP_VERSION, actions: setupDemo.actions, source: "owner" } : null,
+    offer: { version: SETUP_VERSION, actions: actions.map((a) => ({ code: a, text: SETUP_TEXT[a], separate: false })) },
+    steps: { counter: Boolean(site.metrika_counter_id), webmaster: data || Boolean(site.webmaster_host_id), code, data },
+    needs: on && !code ? [need(wp ? "install_plugin" : "install_code")] : [],
+    values: {
+      counter_id: site.metrika_counter_id,
+      counter_code: site.metrika_counter_id ? `<script>/* счетчик ${site.metrika_counter_id} */</script>` : null,
+      verification_code: "a1b2c3d4e5f60718",
+      verification_tag: '<meta name="yandex-verification" content="a1b2c3d4e5f60718" />',
+    },
+    checked_at: on ? "2026-12-08T12:00:00Z" : null,
+    next_at: null,
+    deadline_at: on ? "2027-01-07T12:00:00Z" : null,
+    journal: setupDemo.journal,
+  };
+}
 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
@@ -807,7 +856,8 @@ function demoPlan(url: string): OptimizationPlan {
 }
 
 /** Демо-стратегия (Issue #452): в памяти, как доступ WordPress; темы набора заданы заранее, сборка считает только отклонения. */
-let strategyDemo: { version: number; approvedVersion: number | null; vetoes: Record<string, string>; builtVetoes: string; notes: Record<string, string> } = {
+let strategyDemo: { auto: boolean; version: number; approvedVersion: number | null; vetoes: Record<string, string>; builtVetoes: string; notes: Record<string, string> } = {
+  auto: true,
   version: 0,
   approvedVersion: null,
   vetoes: {},
@@ -897,7 +947,7 @@ function withDemoSteps(v: AdminStrategyTopics): AdminStrategyTopics {
     left
       ? { key: "review", title: "Темы «нужна проверка»", done: false, who: "admin", text: `Тем без решения: ${left}. Решите по каждой ниже.`, action: "review", at: null }
       : { key: "review", title: "Темы «нужна проверка»", done: true, who: null, text: "По всем темам «нужна проверка» есть решение.", action: null, at: null },
-    { key: "plan", title: "План месяца согласован клиентом", done: true, who: null, text: "План версии 1 согласован.", action: null, at: null },
+    { key: "plan", title: "План месяца согласован", done: true, who: null, text: "План версии 1 согласован.", action: null, at: null },
     { key: "ymyl", title: "Передача плана в генерацию", done: true, who: null, text: "Темы готовы к передаче в генерацию.", action: null, at: null },
   ];
   const current = raw.find((x) => !x.done)?.key ?? null;
@@ -951,7 +1001,7 @@ function demoStrategy(site: string | null): StrategyState {
   const d = strategyDemo;
   const vetoes = Object.entries(d.vetoes).map(([key, reason]) => ({ key, query: demoTopics().find((t) => t.key === key)?.query ?? key, reason: reason || null, rejected_at: NOW }));
   if (!site || d.version === 0) {
-    return { site, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30 };
+    return { site, auto_approve: d.auto, strategy: null, versions: [], topic_set: site ? { source: "manual", count: 4, imported_at: NOW } : null, vetoes, stale: [], builds_left: 30 };
   }
   const topics = demoTopics().map((t) => ({ ...t, vetoed_now: t.key in d.vetoes ? { reason: d.vetoes[t.key] || null, at: NOW } : null, note: t.key in d.notes ? { text: d.notes[t.key], at: NOW } : null }));
   const built = JSON.parse(d.builtVetoes || "{}") as Record<string, string>;
@@ -959,6 +1009,7 @@ function demoStrategy(site: string | null): StrategyState {
   const versions = Array.from({ length: d.version }, (_, i) => ({ version: d.version - i, built_at: NOW, approved_at: d.approvedVersion === d.version - i ? NOW : null }));
   return {
     site,
+    auto_approve: d.auto,
     strategy: {
       version: d.version,
       built_at: NOW,
@@ -1391,6 +1442,14 @@ function demoPromotion(state: string | null, role: Project["role"], current: boo
 }
 
 export function createMockApi(storage: Storage = sessionStorage, search: string = location.search): Api {
+  const telegramStates = new Map<string, import("./types").TelegramAccess>();
+  const TELEGRAM_BOT = "echo_ai_demo_bot";
+  const telegramEmpty = (): import("./types").TelegramAccess => ({
+    status: "none", reason: null, bot: TELEGRAM_BOT, add_url: `https://t.me/${TELEGRAM_BOT}?startchannel&admin=post_messages`,
+    channel: null, channel_title: null, checked_at: null, pending: null, autopost: false, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
+  });
+  const telegramKey = () => activeProject() ?? "default";
+  const handedOver = new Set<string>();
   const accessLinks = new Map<string, import("./types").AccessLink>();
   const params = new URLSearchParams(search);
   const asked = params.get("mock") as MockScenario | null;
@@ -3006,6 +3065,57 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       strategyDemo = { ...strategyDemo, approvedVersion: version };
       return demoStrategy(state.site?.url ?? null);
     },
+    async setStrategyApprovalMode(auto: boolean): Promise<StrategyState> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(120);
+      strategyDemo = { ...strategyDemo, auto };
+      return demoStrategy(state.site?.url ?? null);
+    },
+    sitePluginUrl: () => "#",
+    async getSiteSetup(): Promise<SiteSetup | null> {
+      need();
+      await delay(80);
+      return setupView(state.site, state.connection.status === "connected");
+    },
+    async startSiteSetup(_version: string, actions: string[]): Promise<SiteSetup | null> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!state.site) throw new ApiRequestError("no_site", 409);
+      await delay(200);
+      setupDemo = { ...setupDemo, status: "active", actions, checks: 0 };
+      if (!state.site.metrika_counter_id) {
+        state.site = { ...state.site, metrika_counter_id: "98765432" };
+        setupDemo.journal = [setupOp("counter_create", "done", "98765432"), ...setupDemo.journal];
+        save();
+      }
+      return setupView(state.site, true);
+    },
+    async checkSiteSetup(): Promise<SiteSetup | null> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (setupDemo.status !== "active") throw new ApiRequestError("not_active", 409);
+      await delay(200);
+      if (setupDemo.checks === 0 && state.site?.engine === "wordpress") setupDemo.journal = [setupOp("install_wordpress", "done"), ...setupDemo.journal];
+      setupDemo = { ...setupDemo, checks: setupDemo.checks + 1, status: setupDemo.checks > 0 ? "done" : "active" };
+      return setupView(state.site, true);
+    },
+    async stopSiteSetup(): Promise<SiteSetup | null> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(120);
+      setupDemo = { ...setupDemo, status: "off", actions: [], checks: 0 };
+      return setupView(state.site, state.connection.status === "connected");
+    },
+    async undoSiteSetup(id: string): Promise<SiteSetup | null> {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (!setupDemo.journal.some((o) => o.id === id && o.can_undo)) throw new ApiRequestError("wrong_state", 409);
+      await delay(150);
+      const journal = setupDemo.journal.map((o) => (o.id === id ? { ...o, status: "rolled_back" as const, can_undo: false, undone_at: "2026-12-08T12:00:00Z" } : o));
+      setupDemo = { status: "off", actions: [], checks: 0, journal };
+      return setupView(state.site, state.connection.status === "connected");
+    },
     async getSiteEdit(): Promise<SiteEditState> {
       need();
       await delay(100);
@@ -3203,6 +3313,58 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       repoAccess = { ...repoAccess, auto_merge: enabled, auto_merge_outdated: false };
       return withApp(repoAccess);
+    },
+    async getTelegramAccess() {
+      need();
+      const key = telegramKey();
+      const now = telegramStates.get(key) ?? telegramEmpty();
+      if (now.pending?.state === "waiting") {
+        // в демо пост с кодом «появляется» в канале к следующему опросу
+        telegramStates.set(key, { ...now, pending: { state: "found", expires_at: now.pending.expires_at, found_at: new Date().toISOString(), channel: "ventprom", channel_title: "ВентПром: вентиляция" } });
+      }
+      return { ...now };
+    },
+    async issueTelegramCode() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const next: import("./types").TelegramAccess = {
+        ...(telegramStates.get(telegramKey()) ?? telegramEmpty()),
+        pending: { state: "waiting", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() },
+      };
+      telegramStates.set(telegramKey(), next);
+      return { ...next, code: "kanal-DemoCodeDemoCodeDemo12" };
+    },
+    async confirmTelegram(input) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const found = telegramStates.get(telegramKey())?.pending;
+      if (!input.consent || input.consent_version !== TELEGRAM_CONSENT_VERSION) throw new ApiRequestError("consent_required", 422);
+      if (found?.state !== "found" || found.found_at !== input.found_at) throw new ApiRequestError("code_expired", 409);
+      const result: import("./types").TelegramAccess = {
+        ...telegramEmpty(), status: "active", channel: found.channel, channel_title: found.channel_title, checked_at: new Date().toISOString(), autopost: true,
+      };
+      telegramStates.set(telegramKey(), result);
+      return { ...result };
+    },
+    async checkTelegramAccess() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      return { ...(telegramStates.get(telegramKey()) ?? telegramEmpty()) };
+    },
+    async setTelegramAutopost(enabled) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      const now = telegramStates.get(telegramKey());
+      if (!now || now.status === "none") throw new ApiRequestError("not_connected", 409);
+      const next = { ...now, autopost: enabled };
+      telegramStates.set(telegramKey(), next);
+      return { ...next };
+    },
+    async disconnectTelegram() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      telegramStates.delete(telegramKey());
+      return { disconnected: true };
     },
     async getWordPressAccess(): Promise<WordPressAccess> {
       need();
@@ -4131,6 +4293,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         facts: demoAdminFacts(s),
       };
     },
+    async getProjectHandoff(id) {
+      needSuper();
+      const done = handedOver.has(id);
+      const people = [{ id: "u-olga", name: "Ольга", login: "olga" }, { id: "u-anna", name: "Анна", login: "anna" }];
+      const [owner, other] = done ? [people[1], people[0]] : people;
+      return { reason: null, owner, personal: [], staff: [{ ...other, problem: null }] };
+    },
+    async handoffProject(id, body) {
+      needSuper();
+      handedOver.add(id);
+      return { id, owner_id: body.to_user_id };
+    },
     async getDomainMove(id) {
       needAdmin();
       return moveExample && id === "c2" ? { available: true, pending: moveTarget } : { available: false, pending: null };
@@ -4528,7 +4702,7 @@ function demoProgress(hasSite: boolean, analytics: boolean): ClientProgress {
   const steps: ClientProgressStep[] = [
     step("service", "Работа по клиенту не остановлена", "done", null, ""),
     hasSite ? step("site", "Сайт добавлен", "done", null, "") : step("site", "Сайт добавлен", "blocked", "client", "Клиент еще не сохранил адрес сайта в «Подключениях»."),
-    analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Клиент не подключил Яндекс.", hasSite ? [] : ["Сайт добавлен"]),
+    analytics ? step("yandex", "Яндекс подключен", "done", null, "Счетчик Метрики и сайт Вебмастера выбраны.") : step("yandex", "Яндекс подключен", hasSite ? "blocked" : "wait", hasSite ? "client" : null, "Яндекс не подключен.", hasSite ? [] : ["Сайт добавлен"]),
     step("company", "Информация о компании подтверждена", "blocked", "client", "Владельцу проекта нужно подтвердить облачный бриф в «О компании» (блок «Бриф для ИИ-автора»). При прежней анкете это «Бриф о компании». Команда также может одобрить бриф в карточке клиента."),
     step("package", "Пакет назначен", "done", null, "30 статей в месяц по тарифу «Демо»."),
     step("plan", "План месяца согласован", "wait", null, "", ["Стратегия готова"]),

@@ -33,6 +33,7 @@ function Ready() {
 async function show(me: Me, path: string, d: DiscoverResponse, over: Record<string, unknown> = {}) {
   const api = {
     me: vi.fn().mockResolvedValue(me),
+    getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getProbe: vi.fn().mockResolvedValue(null),
     discover: vi.fn().mockResolvedValue(d),
     saveSite: vi.fn().mockResolvedValue(me.site),

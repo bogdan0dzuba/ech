@@ -59,6 +59,7 @@ from echo_api import (
     notify_routes,
     own_sites,
     package_routes,
+    project_handoff_routes,
     projects_routes,
     proposal_routes,
     publish_connection_routes,
@@ -73,6 +74,8 @@ from echo_api import (
     site_pages_routes,
     site_plan_routes,
     site_plan_service,
+    site_setup,
+    site_setup_routes,
     strategy_routes,
     support_routes,
     team_routes,
@@ -105,6 +108,8 @@ async def lifespan(_app):
         logging.getLogger("echo_api").warning("набор сессий ограничителя не загружен (база недоступна?)")
     # досылка первой диагностики сайта, если автозапуск при сохранении не прошел (решение 958)
     site_plan_service.start_sweeper(get_settings())
+    # наблюдение настройки сайта под ключ (Issue #1207): проходы по расписанию из базы
+    site_setup.start_sweeper()
     yield
 
 
@@ -221,6 +226,7 @@ app.include_router(site_plan_routes.router)  # /api/site/plan: план опти
 app.include_router(ai_bots_routes.router)  # /api/ai-bots: роботы нейросетей на блоге клиента (Issue #611)
 app.include_router(ai_panel_routes.router)  # /api/ai-panel: панель контрольных вопросов к нейросетям (Issue #658)
 app.include_router(strategy_routes.router)  # /api/strategy: стратегия продвижения сайта (Issue #452)
+app.include_router(site_setup_routes.router)  # /api/site/setup: настройка сайта под ключ (Issue #1207)
 app.include_router(site_edit_routes.router)  # /api/site/edit: безопасная правка сайта клиента (Issue #365)
 app.include_router(notify_routes.router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
@@ -237,6 +243,7 @@ app.include_router(credit_routes.router)
 app.include_router(org_routes.router)
 app.include_router(sales_routes.router)
 app.include_router(domain_move_routes.router)
+app.include_router(project_handoff_routes.router)
 app.include_router(proposal_routes.router)
 app.include_router(finance_payment_routes.router)  # статусы и оплаты клиентов (Issue #93)
 app.include_router(finance_ledger_routes.router)  # ДДС, приходы по клиентам, операции, статьи (Issue #69)

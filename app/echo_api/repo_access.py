@@ -29,7 +29,8 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, gh_guard
+from echo_api import auth_service as svc
+from echo_api import client_rows, crypto, gh_guard
 from echo_api import github_app as app_gh
 from echo_api.models import AuditLog, RepoAccess, Site, now
 from echo_api.publishing import github_repo as gh
@@ -121,14 +122,14 @@ def token_for(row: RepoAccess, write: bool, gateway: app_gh.Gateway | None = Non
 
 
 def get(db: Session, client_id, lock: bool = False) -> RepoAccess | None:
-    query = select(RepoAccess).where(RepoAccess.client_id == client_id)
-    if lock:
-        query = query.with_for_update().execution_options(populate_existing=True)
-    return db.scalar(query)
+    if not lock:
+        return client_rows.one(db, RepoAccess, client_id)
+    return db.scalar(select(RepoAccess).where(RepoAccess.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
 
 
 def site_of(db: Session, client_id) -> Site | None:
-    return db.scalar(select(Site).where(Site.client_id == client_id))
+    return client_rows.one(db, Site, client_id)
 
 
 def _host(url: str) -> str:
@@ -139,6 +140,12 @@ def _host(url: str) -> str:
 def _audit(db: Session, client_id, user_id, action: str, role: str = "client", **detail) -> None:
     """Журнал клиента: без токена и маски."""
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role=role, action=action, detail=detail))
+
+
+def _nudge_setup(db: Session, client_id) -> None:
+    from echo_api import site_setup  # site_setup -> repo_access: импорт на месте, без цикла
+
+    site_setup.nudge(db, client_id)  # настройка сайта могла ждать доступа к репозиторию (Issue #1207)
 
 
 def consent_version(db: Session, client_id) -> str | None:
@@ -215,6 +222,13 @@ def _directory(row: RepoAccess | None, repo: str) -> str | None:
     return d if isinstance(d, str) else None
 
 
+def _still_owner(db: Session, client_id, user_id) -> None:
+    """Проект передали другому сотруднику, пока GitHub отвечал: доступ прежнего не сохраняется."""
+    if user_id is not None and not svc.lock_owner(db, user_id, client_id):
+        db.rollback()
+        raise ConnectError("owner_only", 403)
+
+
 def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, token_raw: str, *, consent: bool,
             limit: bool = True, consent_version: str | None = None) -> RepoAccess:
     """Проверить доступ чтением и сохранить зашифрованным. Непроверенный доступ не сохраняется. ConnectError при отказе.
@@ -239,6 +253,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise ConnectError(report.problem)
+    _still_owner(db, client_id, user_id)
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                      .execution_options(populate_existing=True))
     if site is None or not _host(site.url):
@@ -270,6 +285,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     _audit(db, client_id, user_id, "repo.connect", method=METHOD_TOKEN, replaced=replaced, same_repo=same_repo,
            consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
+    _nudge_setup(db, client_id)
     db.commit()
     return row
 
@@ -301,6 +317,7 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise ConnectError(report.problem)
+    _still_owner(db, client_id, user_id)
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                      .execution_options(populate_existing=True))
     if site is None or not _host(site.url):
@@ -337,6 +354,7 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     _audit(db, client_id, user_id, "repo.connect", method=METHOD_APP, replaced=replaced, same_repo=same_repo,
            installation_id=cand.installation_id, repository_id=cand.repository_id, account=cand.account,
            consent_version=consent_version)
+    _nudge_setup(db, client_id)
     try:
         db.commit()
     except IntegrityError:  # другой клиент подключил тот же репозиторий в ту же секунду (uq_repo_access_repository)

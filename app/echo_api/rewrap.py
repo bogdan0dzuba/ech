@@ -1,5 +1,5 @@
 """Разовая перешифровка токенов после смены ключа: `python -m echo_api.rewrap` (с теми же переменными, что у службы)."""
-from echo_api import ai_keys, audit_service, connections, mfa, passwords, repo_access, tg_channel, wp_credentials
+from echo_api import ai_keys, audit_service, connections, mfa, passwords, repo_access, wp_credentials
 from echo_api.database import session_factory
 from echo_api.notify import bot as notify_bot
 
@@ -13,11 +13,10 @@ def main() -> int:
         totp_done, totp_unreadable = mfa.rewrap_all(db)  # секреты TOTP админов (Issue #64)
         wp_done, wp_unreadable = wp_credentials.rewrap_all(db)  # пароли приложений WordPress (решение 76)
         repo_done, repo_unreadable = repo_access.rewrap_all(db)  # токены репозиториев сайтов (решение 131)
-        tg_done, tg_unreadable = tg_channel.rewrap_all(db)  # токены ботов клиентов для каналов Telegram (#109)
         pw_done, pw_unreadable = passwords.rewrap_all(db)  # строки хеша паролей входа (Issue #889)
-    done = done + keys_done + bot_done + lead_done + totp_done + wp_done + repo_done + tg_done + pw_done
+    done = done + keys_done + bot_done + lead_done + totp_done + wp_done + repo_done + pw_done
     unreadable = (unreadable + keys_unreadable + bot_unreadable + lead_unreadable + totp_unreadable + wp_unreadable
-                  + repo_unreadable + tg_unreadable + pw_unreadable)
+                  + repo_unreadable + pw_unreadable)
     print(f"перешифровано полей: {done}, нечитаемых: {unreadable}")  # значения токенов не печатаются
     return 1 if unreadable else 0
 

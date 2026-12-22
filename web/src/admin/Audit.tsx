@@ -46,6 +46,7 @@ export const ACTION_LABEL: Record<string, string> = {
   "domain_move.prepare": "Подготовлена карточка для нового домена",
   "domain_move.activate": "Выдан доступ к новому домену",
   "domain_move.cancel": "Подготовка нового домена отменена",
+  "project.handoff": "Проект передан другому сотруднику",
   "client.stall_seen": "Замечен застой в ходе работы клиента",
   "client.stall_cleared": "Застой клиента снят",
   "client.stall_alert": "Команде отправлено оповещение о застое",
@@ -64,6 +65,7 @@ const GROUPS = [
   { id: "ai_probe", label: "Замеры нейросетей" },
   { id: "team_project", label: "Общий сайт команды" },
   { id: "domain_move", label: "Переходы на другой домен" },
+  { id: "project", label: "Передача проектов сотрудникам" },
   { id: "role", label: "Роли" },
 ];
 

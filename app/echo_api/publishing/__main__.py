@@ -50,7 +50,7 @@ from sqlalchemy import func, select
 from echo_api.database import session_factory
 from echo_api.models import IndexnowSubmission, Publication
 
-from . import attention, restore_guard
+from . import attention, live_page, restore_guard
 from .live import LiveSource
 from .marker import MarkerSecretMissing, marker_secret_from_env
 from .publisher import Publisher, telegram_notifier, utcnow
@@ -189,7 +189,7 @@ def run() -> int:
         print(str(e), file=sys.stderr)
         return 2
     report = Publisher(session_factory(), LiveSource(secret, tilda_notify=telegram_notifier), telegram_notifier,
-                       secret=secret).run_once()
+                       secret=secret, page_ok=lambda url: live_page.check(url) == live_page.OK).run_once()
     for name, n in sorted(report.counts.items()):
         print("%s %d" % (name, n))
     # IndexNow (Issue #39, решение 128): независимая операция после прохода, по умолчанию выключена (ECHO_INDEXNOW=1);

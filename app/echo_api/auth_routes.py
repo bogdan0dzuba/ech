@@ -163,7 +163,8 @@ def _store_login_tokens(db, user, info, tokens) -> bool:
         if found is None:
             return False
         client, role = found
-        if role != "owner":
+        if role != "owner" or not svc.lock_owner(db, user.id, client.id):
+            db.rollback()
             return True
         # строка блокируется и перечитывается: «Отключить» между проверкой и записью не должно оживать
         existing = connections.get(db, client.id, lock=True)
@@ -209,10 +210,14 @@ def _finish_connect(request, query, nonce, db, settings, gateway, connected=None
         # не выданное право не отменяет подключение, его добирает кнопка статистики (решение 838)
         required = y.STATISTICS_SCOPES if statistics else y.BASE_SCOPES
         tokens = gateway.exchange_code(query["code"], required=required)
-        if statistics and tokens.scope is None:
-            # При полной выдаче Яндекс может опустить scope. Состав известен из подписанного режима.
-            tokens.scope = " ".join(required)
+        if tokens.scope is None:
+            # При полной выдаче Яндекс может опустить scope: выдано все, что просит connect_start. Право создавать
+            # счетчик (Issue #1207) просит только подключение, вход его не просит и выданным не считает.
+            tokens.scope = " ".join((*y.SCOPES, *y.write_scopes()))
         info = gateway.user_info(tokens.access_token)
+        if not svc.lock_owner(db, user.id, client.id):  # проект передали, пока отвечал Яндекс
+            db.rollback()
+            return _back_connect(settings, "oauth_failed")
         connections.save_tokens(db, client.id, user.id, info.uid, tokens)
     except y.ScopesMissing:
         return _back_connect(settings, "scopes_missing")

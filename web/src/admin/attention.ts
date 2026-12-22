@@ -83,6 +83,8 @@ export function attentionErrorText(e: unknown): string {
         return "Такого решения для этой публикации нет.";
       case "confirm_required":
         return "Нужно подтверждение: отметьте, что проверили площадку.";
+      case "autopost_off":
+        return "Анонсы в этом канале выключены: клиент включает их в «Подключениях», после этого повторите решение.";
       case "invalid_url":
         return "Адрес: полный, с https://, без логина, до 400 знаков, без # и utm_ (адрес сайта станет ссылкой в анонсах).";
       case "foreign_host":

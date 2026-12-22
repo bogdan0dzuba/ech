@@ -56,6 +56,12 @@ def lock_client(db: Session, client_id) -> None:
     db.execute(text("SELECT pg_advisory_xact_lock(:cls, hashtext(:cid))"), {"cls": LOCK_CLASS, "cid": str(client_id)})
 
 
+def lock_clients(db: Session, client_ids) -> None:
+    """Несколько клиентов в одной транзакции: всегда по возрастанию id, иначе встречные транзакции ждут друг друга."""
+    for client_id in sorted({str(c) for c in client_ids}):
+        lock_client(db, client_id)
+
+
 def audit(db: Session, client_id, action: str, *, role: str, user_id=None, object_id="", now: datetime,
           **detail) -> None:
     if role not in ROLES:
@@ -302,7 +308,7 @@ def reset_stale_variants(db: Session, client_id, article_id, wanted: dict, *, no
     started = []
     for var in db.scalars(select(ArticleVariant).where(ArticleVariant.client_id == client_id,
                                                        ArticleVariant.article_id == article_id)):
-        if wanted.get(var.channel) == var.content_sha256:
+        if wanted.get(var.channel) == var.content_sha256 or var.origin == "auto":  # собранного анонса в main нет
             continue
         if _started(_pub(db, article_id, var.channel)):
             started.append(var.channel)
@@ -343,6 +349,19 @@ def _sync_variants(db, client_id, art, item, now, *, article_changed, need_check
     for channel, var in current.items():
         pub = _pub(db, art.id, channel)
         started = _started(pub)
+        if var.origin == "auto":
+            # анонс собрал сервер (crosspost.py), в репозитории статей его нет. Пока он ждет, готовый анонс из репозитория
+            # его заменяет, а новый текст статьи снимает; отправленный не меняется, и это не отказ импорта
+            if channel in wanted and not started:
+                new = wanted[channel]
+                var.origin, var.body, var.body_sha256 = "import", new.body, sha256_text(new.body)
+                var.content_sha256, var.updated_at = new.content_sha256, now
+                var.approved_sha256, var.approved_at, var.approved_by = None, None, None
+                audit(db, client_id, "variant_imported", role="system", object_id=var.id, now=now, channel=channel)
+            elif article_changed and not started:
+                db.execute(delete(Publication).where(Publication.variant_id == var.id))
+                db.delete(var)
+            continue
         if channel not in wanted:
             if started:
                 refused.append(channel)

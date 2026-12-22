@@ -58,6 +58,7 @@ NO_PROJECT = {
     "/api/account/totp/recovery": "то же",
     "/api/support/start": "режим «поддержка»: проект выбирает админ в теле запроса, право раздела «Клиенты»",
     "/api/support/end": "то же",
+    "/api/public/echo-ai-connect.zip": "архив плагина WordPress: один для всех, данных проекта нет (Issue 1207)",
     "/api/connections/wordpress/callback": (
         "возврат со страницы «Разрешить» WordPress: проект берется из подписанного state, выданного при старте "
         "(привязан к проекту и сессии, одноразовый), а не из заголовка (решения 107, 125)"
@@ -388,11 +389,14 @@ ISOLATION = {
     "indexnow_submission": WORKER + " (уведомитель IndexNow после прохода публикатора), в кабинете не показывается",
     "site_edit_setting": ROUTE + " (безопасная правка)", "site_edit": ROUTE + " (безопасная правка)",
     "site_edit_event": ROUTE + " (журнал безопасной правки)",
+    "site_setup": ROUTE + " (настройка сайта, Issue 1207); запись: " + WORKER,
+    "site_setup_op": ROUTE + " (журнал настройки сайта); запись: " + WORKER,
     # репозиторий сайта (решение 131): формат подтверждает админка, токен читает публикатор; кабинет этапом 3 (ROUTE)
     "repo_access": ADMIN + "; " + WORKER,
     # решения по файлам блога echo-ai.tech (решение 895, часть 5а): пишет сверка выкладки (echo-ctl), решает админка
     "repo_blob_approval": WORKER + " (сверка выкладки блога echo-ai.tech, echo-ctl site-blog-decide)",
     # бот и канал Telegram клиента (Issue #109): кабинет по client_id из current, токен читает публикатор
+    "channel_autopost": ROUTE + " (переключатель анонсов канала); чтение: " + WORKER,
     "tg_channel": ROUTE + " (подключение Telegram); чтение токена: " + WORKER,
 }
 

@@ -41,3 +41,18 @@ export function onProjectChanged(cb: Listener): () => void {
 export function emitProjectChanged() {
   for (const l of [...changedListeners]) l();
 }
+
+// Сигнал «экран прежнего кабинета мог не досохранить»: человек открыл другой сайт посреди действия, следующая запись не
+// отправлена (Issue #1269). Самого экрана уже нет, поэтому о неполном сохранении говорит Layout. client: чей был экран.
+type LeftListener = (client: string) => void;
+const leftListeners = new Set<LeftListener>();
+
+export function onLeftUnsaved(cb: LeftListener): () => void {
+  leftListeners.add(cb);
+  return () => {
+    leftListeners.delete(cb);
+  };
+}
+export function emitLeftUnsaved(client: string) {
+  for (const l of [...leftListeners]) l(client);
+}

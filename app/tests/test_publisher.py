@@ -16,6 +16,7 @@ from echo_api import publish_pace
 from echo_api.database import session_factory
 from echo_api.models import AppUser, Article, ArticleVariant, AuditLog, Client, Publication, ServicePackage, Site
 from echo_api.publishing import content as c
+from echo_api.publishing import crosspost
 from echo_api.publishing.base import (
     AMBIGUOUS,
     FOUND,
@@ -204,6 +205,13 @@ def make_user(db, uid="u1"):
     db.add(u)
     db.commit()
     return u.id
+
+
+def consent(db, client_id, target="kuhni.ru", channel="tg", now=T0):
+    """Владелец разрешил анонсы в канале target; возвращает его id: он же согласует анонс."""
+    user = db.scalar(select(AppUser.id).where(AppUser.yandex_uid == "owner")) or make_user(db, "owner")
+    crosspost.grant(db, client_id, channel, target, user_id=user, now=now)
+    return user
 
 
 def imp(db, client_id, slug="kak-vybrat", body="v1", variants=(), now=T0):
@@ -778,7 +786,8 @@ def test_variant_waits_for_site_then_goes_with_token_link(db):
     source = Source(site=FakeChannel(plat_site), tg=tg)
     publisher(source, clock, page_ok=lambda url: True).run_once()
     assert plat_tg.calls == 0  # вариант не согласован
-    assert c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
+    assert c.approve_variant(db, cid, aid, "tg", var.content_sha256,
+                             user_id=consent(db, cid, "-1001234567"), role="client", now=T0)
     db.commit()
     publisher(source, clock, page_ok=lambda url: True).run_once()
     assert plat_tg.calls == 1 and pub(db, aid).status == "published" and pub(db, aid, "tg").status == "published"
@@ -794,7 +803,7 @@ def test_variant_needs_page_ok_and_is_not_published_before_site(db):
     cid = make_client(db)
     aid = new_article(db, cid, variants=[variant("tg")])
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
-    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
+    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=consent(db, cid), role="client", now=T0)
     db.commit()
     plat_tg, clock = Platform(), FakeClock()
     source = Source(site=FakeChannel(Platform(["reject"])), tg=FakeChannel(plat_tg, channel="tg", auto=False))
@@ -812,7 +821,7 @@ def test_variant_with_foreign_article_host_fails_without_call(db):
     cid = make_client(db)
     aid = new_article(db, cid, variants=[variant("tg")])
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
-    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
+    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=consent(db, cid), role="client", now=T0)
     p = pub(db, aid)
     p.status, p.url, p.attempt_started_at = "published", "https://konkurent.ru/kak-vybrat/", T0 - timedelta(days=2)
     db.commit()
@@ -844,7 +853,7 @@ def test_channel_limit_is_separate_from_site_limit(db):
     ids = [new_article(db, cid, slug="st-%d" % i, variants=[variant("tg")]) for i in range(3)]
     for aid in ids:
         v = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
-        c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=None, role="client", now=T0)
+        c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=consent(db, cid), role="client", now=T0)
     db.commit()
     plat_site, plat_tg, clock = Platform(), Platform(), FakeClock()
     source = Source(site=FakeChannel(plat_site), tg=FakeChannel(plat_tg, channel="tg", auto=False))
@@ -1071,7 +1080,7 @@ def test_page_never_ok_fails_after_a_day_with_one_alert(db):
     cid = make_client(db, channel_daily_limit=2)
     aid = new_article(db, cid, variants=[variant("tg")])
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
-    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
+    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=consent(db, cid), role="client", now=T0)
     p = pub(db, aid)
     p.status, p.url = "published", "https://kuhni.ru/kak-vybrat/"
     db.commit()
@@ -1104,7 +1113,8 @@ def _tg_setup(db, script=()):
 
     cid = make_client(db, channel_daily_limit=2)
     aid = new_article(db, cid, variants=[c.ImportedVariant("tg", TEMPLATE, sha("tg" + TEMPLATE))])
-    c.approve_variant(db, cid, aid, "tg", sha("tg" + TEMPLATE), user_id=None, role="client", now=T0)
+    c.approve_variant(db, cid, aid, "tg", sha("tg" + TEMPLATE),
+                      user_id=consent(db, cid, "-1001234567890"), role="client", now=T0)
     p = pub(db, aid)
     p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/kak-vybrat/", T0 - timedelta(days=2)
     db.commit()
@@ -1299,7 +1309,7 @@ def test_site_url_with_query_gets_marks_with_ampersand(db):
     cid = make_client(db)
     aid = new_article(db, cid, variants=[variant("tg")])
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
-    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=None, role="client", now=T0)
+    c.approve_variant(db, cid, aid, "tg", var.content_sha256, user_id=consent(db, cid), role="client", now=T0)
     p = pub(db, aid)
     p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/?p=123", T0 - timedelta(days=2)
     db.commit()
@@ -1779,7 +1789,7 @@ def test_variant_body_changed_in_db_without_import_is_not_published(db):
     cid = make_client(db)
     aid = new_article(db, cid, variants=[variant("tg")])
     v = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == aid))
-    assert c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=None, role="client", now=T0)
+    assert c.approve_variant(db, cid, aid, "tg", v.content_sha256, user_id=consent(db, cid), role="client", now=T0)
     p = pub(db, aid)
     p.status, p.url, p.attempt_started_at = "published", "https://kuhni.ru/kak-vybrat/", T0 - timedelta(days=2)
     db.execute(text("UPDATE article_variant SET body = 'НЕ СОГЛАСОВАНО {{article_url}}' WHERE id = :id"), {"id": v.id})

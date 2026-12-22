@@ -718,7 +718,7 @@ def test_foreign_files_fail_after_7_days(db):
 
 def test_open_pr_limit_does_not_hold_channel_variants(db):
     """Ж2 и M16: предел открытых PR держит только строки сайта, анонс вышедшей статьи в канал идет."""
-    from test_publisher import FakeChannel, Platform, variant
+    from test_publisher import FakeChannel, Platform, consent, variant
 
     from echo_api.models import Article
     cid, gh = setup_client(db)
@@ -745,7 +745,8 @@ def test_open_pr_limit_does_not_hold_channel_variants(db):
     db.commit()
     from echo_api.models import ArticleVariant
     var = db.scalar(select(ArticleVariant).where(ArticleVariant.article_id == first))
-    assert c.approve_variant(db, cid, first, "tg", var.content_sha256, user_id=None, role="client", now=env.clock())
+    assert c.approve_variant(db, cid, first, "tg", var.content_sha256, role="client", now=env.clock(),
+                             user_id=consent(db, cid, "tg:@acme"))
     db.commit()
     assert pub(db, first, channel="tg").status == "pending"
     env.run(minutes=1)

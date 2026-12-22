@@ -100,7 +100,7 @@ describe("planSummary", () => {
       stale: [],
       strategy: { approved: false, approved_at: null, result: { month_plan: { status: "ok", reason: null, topics: ["a", "b", "пропала"] }, topics: [{ key: "a" }, { key: "b" }] } },
     } as unknown as Parameters<typeof planSummary>[0];
-    expect(planSummary(st)).toEqual({ kind: "ok", topics: 2, approved: false, approvedAt: null, stale: false });
+    expect(planSummary(st)).toEqual({ kind: "ok", topics: 2, approved: false, approvedAt: null, stale: false, auto: false });
   });
 });
 

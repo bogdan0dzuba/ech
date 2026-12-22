@@ -607,14 +607,14 @@ def test_a4_downgrade_refused_while_hold_or_marks(db):
         subprocess.run([*alembic, "upgrade", "head"], cwd=app_dir, capture_output=True, text=True)
 
 
-def test_migration_0105_forgets_only_idle_time_of_this_database(db):
+def test_migration_0108_forgets_only_idle_time_of_this_database(db):
     """Миграция стирает время последнего запуска старше часа только без запрета и только в опознанной базе: в копии с
     чужим опознанием по нему ставится начало окна (приемка PR 1259)."""
     import importlib.util
     import pathlib
 
-    path = pathlib.Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0105_content_import_mark.py"
-    spec = importlib.util.spec_from_file_location("m0105", path)
+    path = pathlib.Path(__file__).resolve().parents[1] / "migrations" / "versions" / "0108_content_import_mark.py"
+    spec = importlib.util.spec_from_file_location("m0108", path)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     assert m.IDENTITY_SQL == rg.IDENTITY_SQL

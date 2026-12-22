@@ -27,9 +27,10 @@ ADMIN_ROLES = ("admin", "super_admin")
 # вызывает. Данных Google (Search Console, GA4) в ответе нет: `report` их не читает. Добавление GA4 в этот ответ требует
 # скрытия для поддержки (решение 110), как `hide_google_numbers` у /api/site/health.
 # /api/site/edit (Issue #365) только состояние: разрешение, предложения, журнал; согласие и откат поддержка не дает.
+# /api/site/setup (Issue #1207): ход настройки и журнал без токенов; код подтверждения Вебмастера поддержке скрыт.
 ALLOWED_GET = ("/api/me", "/api/site/probe", "/api/site/health", "/api/site/traffic-sources", "/api/site/plan",
                "/api/site/pages",  # страницы сайта по данным Метрики (решение 872): числа Метрики, не Google
-               "/api/site/edit", "/api/brief",
+               "/api/site/edit", "/api/site/setup", "/api/brief",
                "/api/articles", "/api/connections/wordpress",  # статус доступа WordPress без пароля (решение 76)
                "/api/publish-connection",  # единый статус подключения публикации: коды причин без секретов
                "/api/strategy",  # стратегия сайта: поддержка только читает (docs/STRATEGY.md, раздел 6)
@@ -120,12 +121,15 @@ def restrict(db: Session, request: Request, sess: SupportSession, admin: AppUser
     db.commit()
 
 
-def end_open(db: Session, admin_user_id, reason: str = "logout") -> int:
+def end_open(db: Session, admin_user_id, reason: str = "logout", client_id=None) -> int:
     """Закрывает все незавершенные сессии поддержки админа (выход из аккаунта, смена аккаунта в браузере: reason
-    account_switch) и пишет support.end. Без commit."""
+    account_switch) и пишет support.end. client_id: только у этого клиента (передача проекта). Без commit."""
     admin = db.get(AppUser, admin_user_id)
-    rows = db.scalars(select(SupportSession).where(SupportSession.admin_user_id == admin_user_id,
-                                                   SupportSession.ended_at.is_(None))).all()
+    query = select(SupportSession).where(SupportSession.admin_user_id == admin_user_id,
+                                         SupportSession.ended_at.is_(None))
+    if client_id is not None:
+        query = query.where(SupportSession.client_id == client_id)
+    rows = db.scalars(query).all()
     for sess in rows:
         sess.ended_at = now()
         db.add(PlatformAuditLog(actor_user_id=admin_user_id, actor_role=admin.platform_role if admin else "admin",

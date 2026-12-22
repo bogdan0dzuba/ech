@@ -890,7 +890,7 @@ export const scenarios = {
     check((await page.getByText(/Вернули правки/).count()) === 0, "после сохранения и отмены плашек нет");
   },
 
-  // Поручение владельца 21.12.2026: короткие «Настройки», все строки свернуты.
+  // Поручение владельца 21.12.2026: короткие «Настройки».
   async settingsGroups({ page, check, noOverflow, noYo, shot, start }) {
     await start("connected", "/settings");
     await page.locator('details[data-setting="login-methods"]').waitFor();
@@ -898,6 +898,37 @@ export const scenarios = {
     await noOverflow("настройки группами");
     await noYo("настройки группами");
     await shot("settings-groups");
+  },
+
+  // Канал через общего бота Echo AI: из «Настроек» в «Подключения», код, найденный канал, подтверждение.
+  async telegramChannel({ page, check, noOverflow, noYo, shot, start }) {
+    await start("connected", "/settings");
+    const row = page.locator('[data-setting="telegram"]');
+    await row.getByText("Не подключен").waitFor();
+    await row.getByRole("link").click();
+    const card = page.getByRole("region", { name: "Telegram-канал" });
+    await card.getByRole("button", { name: "Подключить Telegram" }).click();
+    await card.getByText("kanal-DemoCodeDemoCodeDemo12").waitFor();
+    check((await card.getByRole("link", { name: "Добавить в Telegram" }).getAttribute("href"))?.startsWith("https://t.me/"), "ссылка на бота ведет в Telegram");
+    await noOverflow("код Telegram-канала");
+    await noYo("код Telegram-канала");
+    await shot("telegram-code");
+    await card.getByText("Это ваш?").waitFor({ timeout: 20_000 });
+    check(await card.getByText("Не подключен").isVisible(), "найденный канал сам не подключается");
+    await noOverflow("найденный Telegram-канал");
+    await shot("telegram-found");
+    await card.getByRole("button", { name: "Да, разрешить и подключить" }).click();
+    await card.getByText("Канал подключен, анонсы новых статей включены.").waitFor();
+    const auto = card.getByRole("checkbox", { name: "Публиковать анонсы новых статей автоматически" });
+    check(await auto.isChecked(), "подтверждение канала включает анонсы");
+    await noYo("подключенный Telegram-канал");
+    await noOverflow("подключенный Telegram-канал");
+    await shot("telegram-connected");
+    await auto.click();
+    await card.getByText(/Анонсы выключены/).waitFor();
+    check(!(await auto.isChecked()), "анонсы выключаются одним нажатием");
+    await clientNav(page).getByRole("link", { name: "Настройки" }).click();
+    await row.getByText("ВентПром: вентиляция").waitFor();
   },
 
   async revoke({ page, check, go, shot, start }) {
@@ -2264,6 +2295,48 @@ export const scenarios = {
     await button("Подтвердить отмену").click();
     await panel.getByText(/Подготовка отменена/).waitFor();
     await noOverflow("отмена перехода");
+  },
+
+  async accessInvite({ page, check, start, noOverflow, noYo, shot }) {
+    await start("connected", "/connect");
+    const card = page.getByRole("region", { name: "Запросить доступы у клиента" });
+    const button = (name) => card.getByRole("button", { name, exact: true });
+    await button("Запросить доступы").click();
+    const link = card.getByLabel("Ссылка для клиента");
+    await link.waitFor();
+    check(/\/access-link#.+/.test(await link.inputValue()), "секрет ссылки стоит после #: на сервер и в журналы он не попадает");
+    await button("Показать QR-код").click();
+    await card.getByRole("img", { name: /QR/ }).waitFor();
+    await button("Текст сообщения").click();
+    check((await card.getByLabel("Сообщение клиенту").inputValue()).includes(await link.inputValue()), "в сообщении есть ссылка");
+    await noOverflow("ссылка, QR-код и сообщение");
+    await noYo("запрос доступов");
+    await shot("access-invite");
+    await button("Создать новую ссылку").click();
+    await button("Да, создать").click();
+    await card.getByText("Да, создать").waitFor({ state: "detached" });
+    await link.waitFor();
+    await button("Отозвать ссылку").click();
+    await button("Да, отозвать").click();
+    await card.getByText(/Ссылка отозвана/).waitFor();
+    check(await link.count() === 0 && await button("Запросить доступы").isVisible(), "после отзыва ссылки на экране нет");
+  },
+
+  async projectHandoff({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/admin/clients/c2?mock=admin&mock_login=1");
+    const panel = page.getByRole("region", { name: "Передача проекта" });
+    const button = (name) => panel.getByRole("button", { name, exact: true });
+    await panel.getByText("Проект ведет Ольга (olga)").waitFor();
+    await button("Передать другому сотруднику").click();
+    check(await button("Проверить и передать").isDisabled(), "без выбора сотрудника передать нельзя");
+    await panel.getByLabel("Кому передать").selectOption({ label: "Анна (anna)" });
+    await button("Проверить и передать").click();
+    await panel.getByText(/сразу пропадет из/).waitFor();
+    await noOverflow("подтверждение передачи проекта");
+    await noYo("передача проекта");
+    await shot("project-handoff");
+    await button("Передать проект").click();
+    await panel.getByText("Проект ведет Анна (anna)").waitFor();
   },
 
   async proposalPrint({ page, check, go, noOverflow, noYo, shot }) {

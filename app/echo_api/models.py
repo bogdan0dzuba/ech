@@ -571,38 +571,52 @@ class RepoBlobApproval(Base):
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
 
 
-TG_REASONS =("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
-              "unexpected", "client", "bot_removed", "channel_released")
+TG_REASONS = ("token_invalid", "channel_not_found", "not_channel", "bot_not_admin", "no_post_right", "network",
+              "unexpected", "client", "bot_removed", "channel_released", "bot_changed")
 
 
 class TgChannel(Base):
-    """Telegram-канал клиента и бот клиента (Issue #109, docs/TELEGRAM.md, раздел «Канал клиента»): токен бота,
-    который клиент создал у BotFather, только зашифрованным (crypto.py, TOKEN_ENC_KEY, в AAD клиент, провайдер и
-    числовой id канала), и канал, где бот администратор с правом публикации. Один на клиента. Отключенный доступ
-    хранит только статус и причину: токен, имя бота и канал стираются."""
+    """Telegram-канал клиента, куда публикует общий бот Echo AI (Issue #109, docs/TELEGRAM.md, раздел «Канал клиента»):
+    числовой id канала, владение которым клиент доказал одноразовым кодом. Один на клиента, один канал у одного клиента.
+    Токена здесь нет: бот платформы хранится в platform_secret. Отключенный доступ хранит только статус и причину.
+    Подключение в работе: code_sha256 (код выдан, ждем пост в канале) или found_* (код пришел из канала, ждем
+    подтверждения владельца); code_expires_at срок и того, и другого. Действующий канал при этом работает дальше."""
 
     __tablename__ = "tg_channel"
     __table_args__ = (
         UniqueConstraint("client_id", name="uq_tg_channel_client"),
         CheckConstraint("status IN ('active', 'needs_action', 'revoked')", name="ck_tg_channel_status"),
         CheckConstraint(
-            "(status = 'revoked' AND token_enc IS NULL AND token_last4 IS NULL AND chat_id IS NULL) OR "
-            "(status <> 'revoked' AND token_enc IS NOT NULL AND token_last4 IS NOT NULL AND chat_id IS NOT NULL)",
-            name="ck_tg_channel_secret",
+            "(status = 'revoked') = (chat_id IS NULL) AND "
+            "(status <> 'revoked' OR (token_enc IS NULL AND token_last4 IS NULL))",
+            name="ck_tg_channel_chat",
+        ),
+        CheckConstraint(
+            "(found_chat_id IS NULL) = (found_at IS NULL) AND (code_sha256 IS NULL OR found_chat_id IS NULL) AND "
+            "(code_expires_at IS NULL) = (code_sha256 IS NULL AND found_chat_id IS NULL)",
+            name="ck_tg_channel_code",
         ),
         CheckConstraint("reason IS NULL OR reason IN (%s)" % ", ".join("'%s'" % r for r in TG_REASONS),
                         name="ck_tg_channel_reason"),
         # один канал у одного клиента: у отключенного доступа chat_id пуст и индекс его не держит
         Index("ux_tg_channel_chat", "chat_id", unique=True, postgresql_where=text("chat_id IS NOT NULL")),
+        Index("ux_tg_channel_code", "code_sha256", unique=True, postgresql_where=text("code_sha256 IS NOT NULL")),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    # остаток решения 810 (токен бота клиента): код их только стирает, колонки удаляет отдельная миграция после выката
     token_enc: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     token_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
-    bot_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bot_username: Mapped[str | None] = mapped_column(String(64), nullable=True)  # бот, которым подключали
     chat_id: Mapped[str | None] = mapped_column(String(24), nullable=True)  # числовой -100...: имя канала переходит
     chat_username: Mapped[str | None] = mapped_column(String(64), nullable=True)  # публичное имя, если есть
     chat_title: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    code_sha256: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)  # сам код не хранится
+    code_expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    found_chat_id: Mapped[str | None] = mapped_column(String(24), nullable=True)
+    found_username: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    found_title: Mapped[str | None] = mapped_column(String(256), nullable=True)
+    found_at: Mapped[datetime | None] = _ts(nullable=True)
     status: Mapped[str] = mapped_column(String(16))
     reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
@@ -1173,6 +1187,88 @@ class SiteEditEvent(Base):
     detail: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
 
 
+SETUP_STATUSES = ("off", "active", "done", "expired")
+SETUP_ACTIONS = ("counter_create", "webmaster_add", "install_blog", "install_wordpress", "install_repo")
+SETUP_OP_STATUSES = ("sent", "unknown", "done", "failed", "rolling_back", "rolled_back")
+
+
+class SiteSetup(Base):
+    """Настройка сайта под ключ (Issue #1207, echo_api.site_setup): одна строка на сайт. Согласие владельца на список
+    действий для этого хоста, состояние наблюдения и аренда прохода (один проход на сайт за раз). Нет строки или
+    status off: сервер ничего не создает, не ставит и сайт ради настройки не читает."""
+
+    __tablename__ = "site_setup"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_setup_site"),
+        CheckConstraint("status IN %s" % (SETUP_STATUSES,), name="ck_site_setup_status"),
+        CheckConstraint("status <> 'active' OR consent_at IS NOT NULL", name="ck_site_setup_consent"),
+        CheckConstraint("consent_source IS NULL OR consent_source IN ('owner', 'link')", name="ck_site_setup_source"),
+        Index("ix_site_setup_due", "next_at", postgresql_where=text("status = 'active'")),
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    host: Mapped[str] = mapped_column(String(253))  # для какого сайта дано согласие (host_of, без www)
+    status: Mapped[str] = mapped_column(String(8), default="off", server_default="off")
+    consent_at: Mapped[datetime | None] = _ts(nullable=True)
+    consent_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    consent_version: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    consent_source: Mapped[str | None] = mapped_column(String(8), nullable=True)  # owner (кнопка), link (ссылка)
+    consent_actions: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
+                                                  server_default=text("'[]'::jsonb"))
+    # чей аккаунт Яндекса сотрудник подтвердил при доступе по ссылке (site_setup._account_mark, сам номер не хранится)
+    account_mark: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # что нужно от человека по итогам последнего прохода: [{"code": ..., подробности без текста}]
+    needs: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
+                                        server_default=text("'[]'::jsonb"))
+    checks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")  # проходов подряд без продвижения
+    next_at: Mapped[datetime | None] = _ts(nullable=True)
+    deadline_at: Mapped[datetime | None] = _ts(nullable=True)
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    lease_until: Mapped[datetime | None] = _ts(nullable=True)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)  # последний завершенный проход
+    code_seen_at: Mapped[datetime | None] = _ts(nullable=True)  # счетчик проекта найден в коде главной
+    data_seen_at: Mapped[datetime | None] = _ts(nullable=True)  # Метрика отдала визиты больше нуля
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class SiteSetupOp(Base):
+    """Журнал изменений настройки сайта (Issue #1207): строка фиксируется до внешней записи (sent), итог после.
+    before и after: прежнее и новое значение (номер счетчика, код подтверждения, номер PR), без токенов и паролей.
+    Не больше одной незаконченной операции каждого вида на сайт (частичный уникальный индекс): вторую запись при
+    неизвестном исходе первой не сделать."""
+
+    __tablename__ = "site_setup_op"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_site_setup_op_site"),
+        CheckConstraint("action IN %s" % (SETUP_ACTIONS,), name="ck_site_setup_op_action"),
+        CheckConstraint("status IN %s" % (SETUP_OP_STATUSES,), name="ck_site_setup_op_status"),
+        Index("ux_site_setup_op_open", "site_id", "host", "action", unique=True,
+              postgresql_where=text("status IN ('sent', 'unknown', 'rolling_back')")),
+        Index("ix_site_setup_op_site", "site_id", "created_at"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    host: Mapped[str] = mapped_column(String(253))
+    action: Mapped[str] = mapped_column(String(20))
+    status: Mapped[str] = mapped_column(String(12))
+    resource: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    before: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    after: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=dict)
+    error: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    actor_role: Mapped[str] = mapped_column(String(8))  # client (кнопка владельца), link (согласие по ссылке)
+    actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                             nullable=True)
+    undone_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)
+    undone_at: Mapped[datetime | None] = _ts(nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 class SiteMetric(Base):
     """Последние числа для страницы «Здоровье сайта» (Issue #114): одна строка на клиента и источник.
 
@@ -1577,6 +1673,7 @@ class ArticleVariant(Base):
         ForeignKeyConstraint(["article_id", "client_id"], ["article.id", "article.client_id"], ondelete="CASCADE",
                              name="fk_article_variant_article"),
         CheckConstraint("channel IN %s AND channel <> 'site'" % CHANNELS, name="ck_article_variant_channel"),
+        CheckConstraint("origin IN ('import', 'auto')", name="ck_article_variant_origin"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -1585,10 +1682,31 @@ class ArticleVariant(Base):
     body: Mapped[str] = mapped_column(Text)
     body_sha256: Mapped[str] = mapped_column(String(64))  # хеш body при импорте: публикатор сверяет перед отправкой
     content_sha256: Mapped[str] = mapped_column(String(64))
+    # import: анонс из репозитория статей; auto: сервер собрал его из вышедшей статьи (publishing/announce.py)
+    origin: Mapped[str] = mapped_column(String(8), default="import", server_default="import")
     approved_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
     approved_at: Mapped[datetime | None] = _ts(nullable=True)
     approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
+class ChannelAutopost(Base):
+    """Разрешение клиента публиковать анонсы в его канал без согласования каждого (Issue #1131). Дается один раз при
+    подтверждении канала, выключается переключателем. Действует только для площадки target и сайта site_url: сменили
+    канал или сайт, нужно новое.
+    since: с какого момента; статьи, вышедшие на сайте раньше, сами в канал не уходят."""
+
+    __tablename__ = "channel_autopost"
+    __table_args__ = (CheckConstraint("channel IN ('tg', 'vk')", name="ck_channel_autopost_channel"),
+                      CheckConstraint("target <> ''", name="ck_channel_autopost_target"))
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    channel: Mapped[str] = mapped_column(String(8), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    target: Mapped[str] = mapped_column(String(255))
+    site_url: Mapped[str] = mapped_column(String(255))  # адрес сайта на момент разрешения
+    since: Mapped[datetime] = _ts()
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     updated_at: Mapped[datetime] = _ts(default=now)
 
 

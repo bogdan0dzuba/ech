@@ -302,11 +302,15 @@ MERGE_RULES = {
     "wp_credential": BLOCK,  # зашифрованные доступы WordPress (решение 76)
     "repo_access": BLOCK,  # зашифрованный токен репозитория сайта и формат статьи (решение 131)
     "repo_blob_approval": BLOCK,  # решения по файлам репозитория статей (решение 895, часть 5а): как repo_access
-    "tg_channel": BLOCK,  # зашифрованный токен бота клиента и его канал Telegram (Issue #109)
+    "channel_autopost": BLOCK,  # разрешение анонсов в канале (Issue #1131): живет вместе с каналом
+    "tg_channel": BLOCK,  # канал Telegram клиента для анонсов (Issue #109): владение доказано кодом
     # безопасная правка сайта (решение 109): разрешение, правки и журнал; каскад стер бы доказательство
     "site_edit_setting": BLOCK,
     "site_edit": BLOCK,
     "site_edit_event": BLOCK,
+    # настройка сайта под ключ (Issue #1207): согласие, журнал и отмена установленного на сайт
+    "site_setup": BLOCK,
+    "site_setup_op": BLOCK,
     "client_blog": BLOCK,  # поддомен блога, подтвержденный TXT-записью, и настройки (решение 90)
     "brief": BLOCK,
     "article": BLOCK,
@@ -653,6 +657,18 @@ def end_session(db: Session, raw: str | None):
         db.execute(delete(UserSession).where(UserSession.token_hash == hash_token(raw)))
         db.commit()
         known_sessions.forget(raw)
+
+
+def lock_owner(db: Session, user_id, client_id) -> bool:
+    """Человек все еще владелец проекта и не отключен. Пока отвечал внешний сервис, проект могли передать другому
+    сотруднику (project_handoff_routes). Строки человека и клиента держим до конца транзакции в том же порядке, что
+    и передача, поэтому после проверки владелец уже не сменится. key_share: чужие вставки со ссылкой на эти строки
+    не ждут, иначе сборщик, держащий подключение, и мы ждали бы друг друга."""
+    user = db.scalar(select(AppUser).where(AppUser.id == user_id).with_for_update(key_share=True)
+                     .execution_options(populate_existing=True))
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(key_share=True))
+    return user is not None and user.disabled_at is None and db.scalar(select(Membership.user_id).where(
+        Membership.user_id == user_id, Membership.client_id == client_id, Membership.role == "owner")) is not None
 
 
 def client_for_user(db: Session, user: AppUser, requested=None):

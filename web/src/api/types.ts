@@ -2905,6 +2905,24 @@ export interface PageTrial {
   apply_days: number;
   watch_days: number;
 }
+/** Итог последних закончившихся двух недель (docs/LEARNING-CYCLE.md). before и after null: сравнить не с чем. */
+export interface PageCycle {
+  from: string;
+  to: string;
+  before: PageCycleEdge | null;
+  after: PageCycleEdge | null;
+  topics: { at: string; raised: number; lowered: number } | null;
+  links: "links_start" | "links_wait" | "links_on" | "links_stop" | "links_unproven" | "links_again" | "google_back" | null;
+  /** Сколько новых статей за две недели советуем; null: совета нет. */
+  pace: number | null;
+}
+export interface PageCycleEdge {
+  day: string;
+  read: number;
+  indexed: number;
+  checked: number;
+  total: number;
+}
 export interface PageTrialArm {
   read: number;
   pages: number;
@@ -2937,6 +2955,7 @@ export interface PageWatch {
   decided: PageTaskDone[];
   /** null: проверка страниц выключена или сервер о проверке ссылок не знает. */
   trial: PageTrial | null;
+  cycle: PageCycle | null;
   history: { day: string; total: number; checked: number; indexed: number; yandex_in_search: number | null }[];
 }
 

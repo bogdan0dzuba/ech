@@ -51,9 +51,11 @@ def post_start(body: StartBody, cur: Current = Depends(owner), db: Session = Dep
 def post_check(cur: Current = Depends(owner), db: Session = Depends(get_db), runner=Depends(ss.get_runner),
                deps=Depends(ss.get_deps)):
     try:
-        ss.check_now(db, cur.client.id)
+        going = ss.check_now(db, cur.client.id)
     except ss.Refused as e:
         return _error(e)
+    if not going:
+        return ss.view(db, cur.client.id)
     ss.submit(cur.client.id, runner, deps)
     return JSONResponse(ss.view(db, cur.client.id), status_code=202)
 

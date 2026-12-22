@@ -99,6 +99,19 @@ def test_start_check_stop_and_undo_through_the_cabinet(web, db, world):
     assert sorted(actions) == ["site_setup.counter", "site_setup.start", "site_setup.stop"]
 
 
+def test_check_after_the_setup_is_finished_is_not_a_refusal(web, db, world):
+    """Обход закончил настройку, пока кнопка была на экране: отвечаем «готово», а не «не запущена»."""
+    enter(web, db)
+    web.post("/api/site/setup", json=START, headers=H)
+    old = now() - timedelta(hours=1)
+    db.execute(update(SiteSetup).values(status="done", checked_at=old))
+    db.commit()
+    r = web.post("/api/site/setup/check", headers=H)
+    assert (r.status_code, r.json()["status"]) == (200, "done")
+    db.expire_all()
+    assert db.scalar(select(SiteSetup.checked_at)) == old  # проход не запускали
+
+
 @pytest.mark.parametrize("body, status, error", [
     ({"version": "2020-01-01.1", "actions": ALL}, 409, "consent_outdated"),
     ({"version": ss.CONSENT_VERSION, "actions": ["delete_site"]}, 422, "bad_action"),

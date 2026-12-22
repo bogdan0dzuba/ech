@@ -3231,6 +3231,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async checkSiteSetup(): Promise<SiteSetup | null> {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (setupDemo.status === "done") return setupView(state.site, true);
       if (setupDemo.status !== "active") throw new ApiRequestError("not_active", 409);
       await delay(200);
       if (setupDemo.checks === 0 && state.site?.engine === "wordpress") setupDemo.journal = [setupOp("install_wordpress", "done"), ...setupDemo.journal];

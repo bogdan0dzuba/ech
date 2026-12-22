@@ -1,0 +1,131 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { normalizePageWatch } from "../api/client";
+import { ApiProvider } from "../api/context";
+import { demoPageWatch } from "../api/mockPageWatch";
+import { ApiRequestError, type Api, type Me, type PageWatch } from "../api/types";
+import { SessionProvider } from "../auth/session";
+import { PageWatchPanel, sharePct } from "./PageWatch";
+
+const on = { enabled: true, hold_new: true, decided: [] };
+
+function show(first: PageWatch, role: "owner" | "member" = "owner", over: Record<string, unknown> = {}) {
+  const api = {
+    me: vi.fn(async () => ({ user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true }, client: { id: "p", name: "Сайт", slug: "site" }, membership_role: role, platform_role: "client", admin_sections: [], connections: [], site: null }) as unknown as Me),
+    getPageWatch: vi.fn(async () => first),
+    savePageWatch: vi.fn(async (i) => demoPageWatch(true, { ...i, decided: [] })),
+    decidePage: vi.fn(async (i) => demoPageWatch(true, { ...on, decided: i.status ? [i] : [] })),
+    ...over,
+  };
+  render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><PageWatchPanel /></SessionProvider></ApiProvider></MemoryRouter>);
+  return api;
+}
+
+describe("Страницы в поиске", () => {
+  it("выключено: владелец включает проверку вместе с запретом новых статей", async () => {
+    const api = show(demoPageWatch(true, undefined));
+    const button = await screen.findByRole("button", { name: "Включить проверку" });
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/статьи стоят и тогда, когда доля неизвестна/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("checkbox"));
+    expect(screen.getByText(/будет хранить состояние, показы и клики Google по всем страницам/)).toBeTruthy();
+    fireEvent.click(button);
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: true }));
+    expect(await screen.findByText("45%")).toBeTruthy();
+    expect(document.querySelector('[data-role="hold"]')?.textContent).toContain("Новые статьи не выходят");
+  });
+
+  it("без Google и не владельцу кнопки нет", async () => {
+    show(demoPageWatch(false, undefined));
+    expect(await screen.findByText(/Подключите Google Search Console/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Включить проверку" })).toBeNull();
+  });
+
+  it("участник видит очередь, но настройки не меняет", async () => {
+    show(demoPageWatch(true, on), "member");
+    expect(await screen.findByText("Слить с похожей")).toBeTruthy();
+    expect((await screen.findAllByRole("button", { name: "В работу", hidden: true })).length).toBe(5);
+    expect(screen.queryByRole("button", { name: "Выключить проверку" })).toBeNull();
+  });
+
+  it("запрет остается виден и снимается, когда проверка выключена", async () => {
+    const api = show(demoPageWatch(false, { ...on, enabled: false }));
+    fireEvent.click(await screen.findByRole("button", { name: "Снять запрет" }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: false, hold_new: false }));
+  });
+
+  it("запрет при уже включенной проверке: рядом сказано, что он значит", async () => {
+    const api = show(demoPageWatch(true, { ...on, hold_new: false }));
+    const button = await screen.findByRole("button", { name: /^Не выпускать статьи, пока/ });
+    expect(screen.getByText(/статьи стоят и тогда, когда доля неизвестна.*переносятся на следующий месяц/)).toBeTruthy();
+    fireEvent.click(button);
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: true }));
+    await waitFor(() => expect(screen.queryByText(/статьи стоят и тогда, когда доля неизвестна/)).toBeNull());
+  });
+
+  it("Google ответил не обо всех адресах: проход не выглядит успешным", async () => {
+    const w = demoPageWatch(true, on);
+    show({ ...w, run: { ...w.run, status: "partial", error: "unanswered" } });
+    expect(await screen.findByText(/на часть адресов Google не ответил/)).toBeTruthy();
+  });
+
+  it("решение убирает страницу из очереди и показывает визиты до и сейчас", async () => {
+    const api = show(demoPageWatch(true, on));
+    await screen.findAllByRole("button", { name: "В работу", hidden: true });
+    const group = document.querySelector('[data-kind="merge"]') as HTMLElement;
+    expect(within(group).getByText("/kak-vybrat-fasad/")).toBeTruthy();
+    fireEvent.click(within(group).getByRole("button", { name: "В работу", hidden: true }));
+    await waitFor(() => expect(api.decidePage).toHaveBeenCalledWith({ url: "https://example.ru/kak-vybrat-fasad-2/", kind: "merge", status: "in_work" }));
+    await waitFor(() => expect(document.querySelector('[data-kind="merge"]')).toBeNull());
+    expect(document.querySelector('[data-decided="/kak-vybrat-fasad-2/"]')?.textContent).toContain("В работе");
+  });
+
+  it("отказ сервера виден словами", async () => {
+    show(demoPageWatch(true, on), "owner", { decidePage: vi.fn(async () => { throw new ApiRequestError("not_in_queue", 409); }) });
+    await screen.findAllByRole("button", { name: "В работу", hidden: true });
+    fireEvent.click(screen.getAllByRole("button", { name: "В работу", hidden: true })[0]);
+    expect((await screen.findByRole("alert")).textContent).toContain("уже нет в списке");
+  });
+
+  it("ничего не проверено: нет данных, а не ноль и не «все в порядке»", async () => {
+    const w = demoPageWatch(true, on);
+    show({ ...w, indexed: null, checked: 0, groups: [], history: [], run: { ...w.run, error: "rate_limited" } });
+    expect(await screen.findByText(/адресов в карте 120, проверенных пока нет/)).toBeTruthy();
+    expect(document.querySelector(".an-tile .an-val")?.textContent).toBe("нет данных");
+    expect(screen.queryByText(/что-то делать/)).toBeNull();
+  });
+
+  it("проверена часть: вывод только о проверенных", async () => {
+    show({ ...demoPageWatch(true, on), indexed: 10, checked: 40, groups: [] });
+    expect(await screen.findByText(/Среди проверенных страниц нет тех/)).toBeTruthy();
+    expect(screen.getByText(/10 из 120 адресов карты, проверено 40/)).toBeTruthy();
+  });
+
+  it("карту ни разу не прочитали: о прежнем списке не говорим", async () => {
+    const w = demoPageWatch(true, on);
+    show({ ...w, total: null, checked: null, indexed: null, groups: [], history: [], run: { ...w.run, error: "sitemap_not_found" } });
+    expect((await screen.findByText(/карта сайта не прочиталась/)).textContent).not.toContain("прежний");
+  });
+
+  it("включено, но доступ Google пропал: причина и ссылка видны", async () => {
+    show({ ...demoPageWatch(true, on), not_ready: "action_required" });
+    const note = await screen.findByText(/Google просит подключить доступ заново/);
+    expect(within(note).getByRole("link").getAttribute("href")).toBe("/connect");
+  });
+
+  it("доля вниз, без округления до порога; нет данных это не ноль", () => {
+    expect(sharePct({ indexed: 599, total: 1000 })).toBe(59);
+    expect(sharePct({ indexed: null, total: 10 })).toBeNull();
+    expect(sharePct({ indexed: 0, total: 0 })).toBeNull();
+  });
+
+  it("битый ответ: чужая схема адреса и неизвестный вид пропущены, запрет по умолчанию действует", () => {
+    const row = { url: "https://a.ru/x", reason: "both", visits: null, target_url: "javascript:1" };
+    const w = normalizePageWatch({ enabled: true, gate: {}, groups: [{ kind: "merge", count: 2, rows: [row, { url: "javascript:1" }] }, { kind: "drop", rows: [row] }] });
+    expect(w.gate.blocked).toBe(true);
+    expect(w.groups).toHaveLength(1);
+    expect(w.groups[0].rows).toEqual([{ url: "https://a.ru/x", title: null, reason: "both", impressions: null, clicks: null, position: null, visits: null, target_url: null }]);
+    expect(() => normalizePageWatch({ enabled: true })).toThrow();
+  });
+});

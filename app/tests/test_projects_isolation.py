@@ -322,6 +322,10 @@ ISOLATION = {
     "article_search_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет видит только итог в article_result",
     "yandex_qa_day": WORKER + " (сборщик Вебмастера, Issue #608); кабинет не читает",
     # калитка индексации (Issue #609): только админка и суточный расчет, кабинету клиента не отдается
+    "page_watch": ROUTE + " (site/page-watch); запись: " + WORKER,
+    "page_watch_page": ROUTE + " (site/page-watch); запись: " + WORKER,
+    "page_watch_day": ROUTE + " (site/page-watch); запись: " + WORKER,
+    "page_task": ROUTE + " (site/page-watch/tasks)",
     "index_gate": ADMIN + "; расчет: " + WORKER,
     "notify_chat": ROUTE, "notify_message": WORKER, "notify_report_message": WORKER, "notify_link_code": ROUTE,
     "sales_event": ADMIN + " (переговоры, связь с проектом не дает членства)",

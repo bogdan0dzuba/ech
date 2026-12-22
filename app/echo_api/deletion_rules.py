@@ -88,6 +88,11 @@ DELETION_RULES: dict[str, Rule] = {
     "company_profile_change": Rule(DELETE, "В", "предложения изменений «О компании» и решения по ним"),
     "company_profile_confirm": Rule(DELETE, "В", "журнал подтверждений «О компании»: поля и источники, без значений"),
     "index_gate": Rule(DELETE, "Б", "калитка выпуска статей по индексации: пороги и итог расчета (#609)"),
+    # проверка страниц в поиске (решение 1344)
+    "page_watch": Rule(DELETE, "Б", "проверка страниц: согласие, запрет новых статей, итог последнего прохода"),
+    "page_watch_page": Rule(DELETE, "Д", "состояние и показы страниц сайта в Google и Яндексе"),
+    "page_watch_day": Rule(DELETE, "Д", "история долей страниц в индексе по дням"),
+    "page_task": Rule(DELETE, "Б", "решения по слабым страницам"),
     # контрольные вопросы к нейросетям (Issue #658): панель, замеры, ответы, расходы клиента. Расходы замеров клиента
     # уходят вместе с замерами (составной ключ на замер, каскад); итог расходов месяца по платформе их больше не видит
     "ai_panel": Rule(DELETE, "Б", "панель вопросов к нейросетям"),
@@ -177,7 +182,8 @@ DELETE_ORDER: tuple[str, ...] = (
     "audit_proposal", "sales_event", "audit_report",
     "brief", "client_blog", "company_profile_fact", "company_profile_run", "company_profile_draft",
     "company_profile_change", "company_profile_confirm",
-    "connection", "index_gate", "indexnow_submission", "membership",
+    "connection", "index_gate", "page_watch", "page_watch_page", "page_watch_day", "page_task",
+    "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "repo_blob_approval",
     "access_invite_provider", "access_invite", "service_activation", "service_package_event",
     "service_package", "tg_channel", "vk_channel", "channel_autopost",

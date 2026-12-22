@@ -262,16 +262,21 @@ def _stems(text: str) -> frozenset:
     return ca.query_stemset(text, {"query": {}})
 
 
-def related(query: str, rows: list, limit: int = KEYS_PER_TOPIC) -> list[tuple[str, int]]:
+def related(query: str, rows: list, limit: int = KEYS_PER_TOPIC, segment: str = "") -> list[tuple[str, int]]:
     """Запросы людей, близкие к теме: общих слов не меньше двух, это большая часть слов запроса и заметная часть темы
     (иначе «сайт» и «Яндекс» роднят разные темы). Сначала больше общих слов, затем частота. Словоформы, города и «цена»
     одного запроса дают одну строку, самую частую. Похожие (similar) не входят, как и в top: на первом живом замере
-    22.12.2026 они давали «проверить сайт» и вопросы не по теме."""
+    22.12.2026 они давали «проверить сайт» и вопросы не по теме.
+    segment: отрасль страницы. Запрос без нее берется, только если в нем нет слов сверх темы: иначе автор страницы для
+    клиник получал бы запросы магазинов."""
     topic, best = _stems(query), {}
+    own = _stems(segment) & topic
     for kind, phrase, count in rows:
         if kind == "similar":
             continue
         stems = _stems(phrase)
+        if own and not own <= stems and not stems <= topic:
+            continue
         common = len(stems & topic)
         if common < 2 or common / len(stems) < 0.6 or common / len(topic) < 0.4:
             continue
@@ -307,10 +312,10 @@ def client_rows(cdir: Path) -> tuple[dict, list]:
     return {}, []
 
 
-def topic_keys(cdir: Path, queries: list[str]) -> list[list[str]]:
-    """Близкие запросы людей к каждой теме из последнего снимка, без чисел."""
+def topic_keys(cdir: Path, queries: list[tuple[str, str]]) -> list[list[str]]:
+    """Близкие запросы людей к каждой теме (запрос, отрасль или пусто) из последнего снимка, без чисел."""
     _, rows = client_rows(cdir)
-    return [[phrase for phrase, _ in related(q, rows)] if rows else [] for q in queries]
+    return [[phrase for phrase, _ in related(q, rows, segment=s)] if rows else [] for q, s in queries]
 
 
 def main(argv=None) -> int:

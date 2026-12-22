@@ -79,6 +79,14 @@ class Check(unittest.TestCase):
         self.assertEqual(codes([], {**t, "demand": demand}, source="manual")[0], [])
         self.assertEqual(codes([], {**t, "demand": {**demand, "count": 9}}, source="manual")[0], [(1, "segment")])
 
+    def test_segment_note_when_brief_is_about_the_same_ymyl(self):
+        brief = "# Облачный бриф\n\n## Услуги и товары\n\nМебель для клиник\n".encode()
+        raw = body(topic("мебель для клиник", segment="клиники"), sha=hashlib.sha256(brief).hexdigest())
+        rows = [("top", "мебель для клиники", 50)]
+        errors, notes, _ = cts.check(raw, brief, list(PAGES), False, [], rows)
+        self.assertEqual((errors, [n for n, _, _ in notes]), ([], [1]))
+        self.assertEqual(cts.check(body(topic("мебель для клиник", segment="клиники")), BRIEF, list(PAGES), False, [], rows)[:2], ([], []))
+
     def test_segment_notes_follow_server_rules(self):
         rows = [("top", q, 50) for q in ("срочная доставка диванов гостиницам", "срочная доставка диванов школам",
                                          "мебель для клиник врачей")]

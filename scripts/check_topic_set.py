@@ -140,6 +140,7 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
     for t in clean["topics"]:
         for url in t.get("pages", ()):
             groups.setdefault(_page(url), set()).add(st.topic_key(t["cluster"]))
+    brief_ymyl = ca.ymyl_hits(ca.brief_section((brief or b"").decode("utf-8", "replace"), "Тематика", "Услуги и товары", "Компания"))
     seen, kept = {}, []
     for i, t in enumerate(clean["topics"], 1):
         found = sorted(set(pii.kinds(t["query"], names=False) + pii.kinds(t["asset"], names=False)
@@ -153,8 +154,8 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
                 errors.append((i, "segment", CODES["no_segment_demand"]))
             words = set(ca.word_stems(ca.tokens(t["query"])))
             for name, stems in ca._YMYL_STEMSET.items():
-                if len(words & stems) >= 2:
-                    notes.append((i, "query", "два слова раздела «%s»: статью с ymyl «нет» остановит проверка, возьмите "
+                if len(words & stems) >= 2 or (words & stems and name in brief_ymyl):
+                    notes.append((i, "query", "слова раздела «%s»: статью с ymyl «нет» остановит проверка, возьмите "
                                               "другой запрос этой отрасли" % name))
         for url in t.get("pages", ()):
             if "/" not in _page(url):

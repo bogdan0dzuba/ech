@@ -293,7 +293,7 @@ def load_plan(cdir: Path) -> tuple[list[Topic], list[str]]:
             topics.append(t)
     if errors:
         raise GenError("план тем с ошибками, модель не вызывалась:\n" + "\n".join(errors))
-    for t, keys in zip(topics, wk.topic_keys(cdir, [t.query for t in topics])):
+    for t, keys in zip(topics, wk.topic_keys(cdir, [(t.query, t.segment) for t in topics])):
         t.keys = keys  # здесь, а не в select_topics: то же задание получает author_cycle.py
     return topics, notes
 

@@ -171,7 +171,7 @@ def _segment(raw, index: int, query: str, taken: set) -> dict:
     if not value:
         return {}
     stems = segment_stems(value, query)
-    if not stems or not stemset(query) - stems or stems in taken:
+    if not stems or not stemset(query) - stems or any(stems <= x or x <= stems for x in taken):
         raise TopicSetError("bad_segment", index, "segment")
     taken.add(stems)
     if len(taken) > MAX_SEGMENTS:
@@ -187,12 +187,16 @@ def close_topics(a: frozenset, a_segment: frozenset, b: frozenset, b_segment: fr
     return query_norm.jaccard(a, b) >= query_norm.SIMILARITY
 
 
-def covers(stems: frozenset, segment: frozenset, page: frozenset) -> bool:
+def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: frozenset = frozenset()) -> bool:
     """Своя страница уже отвечает на запрос. Для страницы отрасли это любая страница, где названы и отрасль, и хоть что-то
     еще из запроса («Клиенты для юристов: компании под вашу практику» для «поиск клиентов для юристов»); общая страница
-    услуги без отрасли ее не заменяет."""
+    услуги без отрасли ее не заменяет. Обратно тоже: наша статья под отрасль (page_segment) общую тему услуги не закрывает.
+    Слова «сайт», «услуга», «компания» сами по себе услугу не называют, если в запросе есть другие."""
     if segment:
-        return segment <= page and bool((stems - segment) & page)
+        rest = stems - segment
+        return segment <= page and bool(((rest - _SEGMENT_COMMON) or rest) & page)
+    if not page_segment <= stems:
+        return False
     return _similar(stems, page)
 
 
@@ -475,7 +479,7 @@ def _decide(card: dict, stems: frozenset, segment: frozenset, pages: list, page_
     slug = translit(card["query"])
     match = next((p for p in pages if slug and p["kind"] == "article" and p["slug"] == slug), None)
     if match is None:
-        match = next((p for p in pages if covers(stems, segment, p["key"])), None)
+        match = next((p for p in pages if covers(stems, segment, p["key"], p.get("segment", frozenset()))), None)
     if match is not None:
         card["nearest"] = {"url": match["url"], "slug": match["slug"], "title": match["title"], "kind": match["kind"]}
         if match.get("noindex"):
@@ -553,8 +557,14 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     learned = {**by_pages, **by_articles}
     topics_out, clusters = [], {}
     seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
-    kept: list = []  # (карточка, основы, основы отрасли) тем с уникальным ключом: близкие запросы
     raw = list(topic_set.get("topics") or []) if topic_set else []
+    from echo_api.generation_input import translit
+    # статьи, написанные по темам отраслей этого же набора: узнаются по slug, как в _decide
+    by_slug = {translit(t["query"]): segment_stems(t["segment"], t["query"]) for t in raw if t.get("segment")}
+    for p in pages:
+        if p["kind"] == "article" and p["slug"] and p["slug"] in by_slug:
+            p["segment"] = by_slug[p["slug"]]
+    kept: list = []  # (карточка, основы, основы отрасли) тем с уникальным ключом: близкие запросы
     brief_match = bool(topic_set) and topic_set.get("brief_sha") == brief_sha
     # дубль оставляет тему с большим спросом: сначала обходим по спросу (нет данных в конце), порядок набора внутри
     order = sorted(range(len(raw)), key=lambda i: -(raw[i]["demand"]["count"] if raw[i].get("demand") else -1))

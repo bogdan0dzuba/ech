@@ -303,6 +303,7 @@ def test_segment_field_is_checked():
         assert code(body(bad)) == ("bad_segment", "segment")
     # одна страница на отрасль, в любой словоформе
     assert code(body(seg("ремонт котла", "пекарни"), seg("монтаж котла", "пекарня"))) == ("bad_segment", "segment")
+    assert code(body(seg("ремонт котла", "пекарни"), seg("", "частные пекарни", "монтаж котла частной пекарни"))) == ("bad_segment", "segment")
     names = ["пекарни", "гостиницы", "теплицы", "школы", "склады", "прачечные", "бассейны", "мойки", "гаражи"]
     assert len(names) == st.MAX_SEGMENTS + 1
     st.validate_topic_set(body(*[seg("ремонт котла", n) for n in names[:-1]]), today=TODAY)
@@ -333,6 +334,17 @@ def test_existing_segment_page_blocks_second_one():
     assert one("Срочный ремонт котла") == "new"  # общая страница услуги отрасль не закрывает
     assert one("Срочный ремонт котла", None) == "update"
     assert one("Сколько печей в пекарне") == "new"  # только отрасль, без услуги
+    res = build(seg("", "клиники", "продвижение сайта клиники"),
+                articles=[{"title": "Как клинике ответить на отзыв на сайте", "url": None, "slug": "b"}])
+    assert res["topics"][0]["decision"] == "new"  # общее слово «сайт» услугу не называет
+
+
+def test_own_segment_article_does_not_close_general_topic():
+    q, general = "ремонт газового котла пекарни", "ремонт газового котла"
+    arts = [{"title": "Ремонт газового котла пекарни: порядок", "url": None, "slug": "remont-gazovogo-kotla-pekarni"}]
+    res = build(seg("", "пекарни", q), topic(general), articles=arts)
+    assert (card(res, q)["decision"], card(res, general)["decision"]) == ("update", "new")
+    assert card(build(topic(q), topic(general), articles=arts), general)["decision"] == "check"  # без отрасли как раньше
 
 
 def test_segment_pages_take_a_third_of_month_plan_first():

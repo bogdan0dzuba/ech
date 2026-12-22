@@ -1251,9 +1251,15 @@ def test_abandoned_login_keeps_the_warning_for_the_next_link(web, staff, phone, 
     with monkeypatch.context() as m:
         later(m, seconds=601)
         token = issue(web, staff)
-    row = db.execute(invites._step.select().where(invites._step.c.provider == "yandex",
-                                                  invites._step.c.invite_id == invites.lookup(db, token)["id"])).one()
-    assert (row.status, row.reason) == ("pending", "unproven")
+
+    def step(token):
+        return db.execute(select(invites._step.c.status, invites._step.c.reason).where(
+            invites._step.c.provider == "yandex",
+            invites._step.c.invite_id == invites.lookup(db, token)["id"])).one()
+
+    assert step(token) == ("pending", "unproven")
+    lose(db)  # предупреждение относится к работающему доступу: новый вход может быть другим аккаунтом
+    assert step(issue(web, staff)) == ("pending", None)
 
 
 def test_hidden_proof_is_not_a_refusal(web, staff, phone, ya, gw, db):

@@ -245,6 +245,70 @@ describe("Настройка сайта: что нужно от человека
     expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "install_blog"]);
   });
 
+  const closed = { status: "done" as const, steps: { counter: true, webmaster: true, code: true, data: true } };
+
+  it("настройка закончилась, пока кнопка была на экране: «Готово» без «не запущена»", async () => {
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockResolvedValue(active(closed));
+    show(null, { getSiteSetup, checkSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("not_active", 409)) });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить сейчас" }));
+    expect(await screen.findByText("Готово")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("«только что проверяли» пропадает, когда обновление показало новый статус", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockResolvedValueOnce(active()).mockResolvedValue(active(closed));
+    show(null, { getSiteSetup, checkSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429, { retry_after: 20 })) });
+    fireEvent.click(await screen.findByRole("button", { name: "Проверить сейчас" }));
+    await screen.findByRole("alert");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(15000)));
+    expect(screen.getByText("Готово")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("поздний ответ прежнего чтения не возвращает «Идет настройка» после «Готово»", async () => {
+    let late: (s: SiteSetup) => void = () => {};
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockImplementationOnce(() => new Promise<SiteSetup>((r) => (late = r)));
+    show(null, { getSiteSetup, checkSiteSetup: vi.fn().mockResolvedValue(active(closed)) });
+    const check = await screen.findByRole("button", { name: "Проверить сейчас" });
+    act(() => setupChanged("invite")); // чтение ушло до нажатия
+    await userEvent.click(check);
+    await screen.findByText("Готово");
+    await act(async () => late(active()));
+    expect(screen.getByText("Готово")).toBeTruthy();
+    expect(screen.queryByText("Идет настройка")).toBeNull();
+  });
+
+  it("просьба обновиться во время нажатия не теряется", async () => {
+    let answer: (s: SiteSetup) => void = () => {};
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockResolvedValue(active(closed));
+    show(null, { getSiteSetup, checkSiteSetup: vi.fn(() => new Promise<SiteSetup>((r) => (answer = r))) });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить сейчас" }));
+    act(() => setupChanged("invite"));
+    expect(getSiteSetup).toHaveBeenCalledTimes(1);
+    await act(async () => answer(active()));
+    expect(await screen.findByText("Готово")).toBeTruthy();
+  });
+
+  it("отказ отмены остается, даже если статус сменился", async () => {
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active({ ...closed, journal: [op] })).mockResolvedValue(setup({ journal: [op] }));
+    show(null, { getSiteSetup, undoSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("site_changed", 409)) });
+    await userEvent.click(await screen.findByText(/Журнал изменений/));
+    await userEvent.click(screen.getByRole("button", { name: "Отменить изменение" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отменить" }));
+    expect(await screen.findByText("Не запущено")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("Адрес сайта с тех пор сменился");
+  });
+
+  it("нажатие зависло: карточка все равно обновляется", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockResolvedValue(active(closed));
+    show(null, { getSiteSetup, checkSiteSetup: vi.fn(() => new Promise<SiteSetup>(() => {})) });
+    fireEvent.click(await screen.findByRole("button", { name: "Проверить сейчас" }));
+    await act(async () => void (await vi.advanceTimersByTimeAsync(31000)));
+    expect(screen.getByText("Готово")).toBeTruthy();
+  });
+
   it("проверка слишком часто: понятная причина, а не код", async () => {
     show(active(), { checkSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("rate_limited", 429, { retry_after: 20 })) });
     await userEvent.click(await screen.findByRole("button", { name: "Проверить сейчас" }));

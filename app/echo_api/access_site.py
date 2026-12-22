@@ -188,8 +188,8 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
     state = page_state(db, cid) or {}
     if (state.get("code") or {}).get("status") == "ready":
         try:
-            site_setup.check_now(db, cid)
-            site_setup.submit(cid, runner, deps)
+            if site_setup.check_now(db, cid):
+                site_setup.submit(cid, runner, deps)
         except site_setup.Refused:
             pass
     if (state.get("dns") or {}).get("status") == "pending":

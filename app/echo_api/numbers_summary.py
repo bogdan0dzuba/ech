@@ -35,6 +35,13 @@
   план, ymyl, передача в подготовку статей), в `cycle articles` и `cycle pubs` статьи и публикации канала site по
   статусам, в `cycle blocked` шаги, которые мешают дальше, и кто действует (client/team/system). Только коды и числа;
   строка длиннее предела ops/echo-ctl (300 знаков) заменяется на `too_long`, а не роняет сводку;
+- строка `cycle auto` (Issue #625): выходят ли статьи внутреннего проекта без согласования (решения 1277 и 1364).
+  `mode=on` или `off`, в `hold` причины через запятую: пауза, тариф, адрес и выключенный режим называются вместе,
+  лимиты пакета только без них. `ready` статей система вправе принять, когда режим включен и `hold` пуст, `client`
+  ждут человека. Запреты самого публикатора (срез, индекс, восстановление базы, допуск, темп и дата выхода) здесь не
+  видны. У клиента без отметки «Внутренний проект компании» всегда `external`: журнал запуска публичный, а режим
+  выдал бы оплату. По той же причине `cycle articles` складывает принятое системой с ожидающим согласования, а
+  `cycle blocked` у внешнего клиента называет `published` только при паузе, сбое и ожидании страницы или слияния;
 - строка `brief` (Issue #625): было ли подтверждение облачного брифа и к какой версии оно относится. `approval=none`
   не подтверждали ни разу, `current` подтверждена нынешняя версия, `stale` подтверждали прежний текст; времена
   подтверждения, последней правки анкеты, выгрузки и согласования плана. Хешей и текста нет;
@@ -50,11 +57,13 @@ from datetime import UTC, datetime
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
-from echo_api import brief, client_analysis, repo_access
+from echo_api import brief, client_analysis, repo_access, service_hold
 from echo_api import client_progress as progress
 from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import publish_connection as pc
+from echo_api import service_activation as sa
+from echo_api import service_package as spk
 from echo_api import site_baseline as sb
 from echo_api import site_health as sh
 from echo_api import site_pages as sp
@@ -63,6 +72,7 @@ from echo_api import webmaster_sitemap as wms
 from echo_api.database import get_engine
 from echo_api.models import (
     AppUser,
+    Article,
     Brief,
     Client,
     Connection,
@@ -76,6 +86,8 @@ from echo_api.models import (
     WmSync,
     now,
 )
+from echo_api.publishing import service_publication
+from echo_api.publishing.live import site_target
 
 SCHEMA = 1
 # внутренние клиенты по имени сайта (решение 99); имена сайта наружу не идут, только метка из этого списка
@@ -353,6 +365,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["fresh"] = _fresh(db, client.id)
     out["analysis"] = _analysis(db, client.id)
     out["cycle"] = _cycle(db, client)
+    out["auto"] = _auto(db, client)
     out["brief"] = _brief(db, client.id)
     out["baseline"] = _baseline(db, client.id)
     return out
@@ -412,6 +425,51 @@ def _cycle(db: Session, client: Client) -> dict:
             "topics": _code(codes["topics"], ("none", "loaded", "stale")), "review_left": int(codes["review_left"]),
             "plan": _code(codes["plan"]), "ymyl_left": int(codes["ymyl_left"]), "handoff": _compound(codes["handoff"]),
             "articles": counts(codes["articles"]), "pubs": counts(codes["pubs"])}
+
+
+def _auto(db: Session, client: Client) -> dict:
+    """Почему статьи клиента не выходят сами: правила режима (service_activation), но все причины сразу, а не первая.
+    Лимиты пакета считаются, только когда другого запрета нет. Только чтение и только коды; свой сбой не роняет
+    остальную сводку клиента. Журнал запуска публичный, а режим внешнего клиента зависит от оплаты: о нем одно
+    постоянное слово. У внутреннего проекта оплаты нет."""
+    if not client.internal:
+        return {"external": True}
+    try:
+        moment = now()
+        on = moment.astimezone(spk.MSK).date()
+        hold = []
+        site = db.scalar(select(Site).where(Site.client_id == client.id))
+        pkg = spk.open_package(db, client.id)
+        activation = sa.current(db, client.id)
+        if service_hold.service_hold(db, client.id) is not None:
+            hold.append("service_hold")
+        if client.publishing_paused_at is not None:
+            hold.append("publishing_paused")
+        if site is None:
+            hold.append("no_site")
+        elif sa.site_changed(db, client.id, site):
+            hold.append("address")
+        if site_target(db, client.id)["reason"] == "manual_section":
+            hold.append("manual_section")
+        if sa.client_approves(db, client):
+            hold.append("switched_off" if activation is not None else "moved")
+        if pkg is not None and on < pkg.started_on:
+            hold.append("not_started")
+        if not sa.contract_ok(db, client, site, pkg, on):
+            hold.append("contract")
+        if not hold:
+            assert site is not None and pkg is not None  # иначе уже есть no_site или contract
+            why = sa.eligibility(db, client.id, site.id, pkg.id, on)
+            hold += [why] if why is not None else []
+        total = db.scalar(select(func.count()).select_from(Article).where(
+            Article.client_id == client.id, Article.status == "in_review", Article.withdrawn_at.is_(None))) or 0
+        ready = len(service_publication.acceptable_ids(db, client.id))
+        mode = service_publication.releases(db, client.id, moment)
+    except Exception as exc:  # noqa: BLE001 - текст ошибки наружу не идет, только имя класса
+        db.rollback()
+        return {"error": _code(type(exc).__name__.lower())}
+    return {"mode": "on" if mode else "off", "hold": ",".join(_code(x) for x in hold) or "-",
+            "ready": ready, "client": total - ready}
 
 
 def _brief(db: Session, client_id) -> dict:
@@ -681,7 +739,7 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         if c is not None and "error" in c:
             lines.append("  cycle: failed (%s)" % c["error"])
         elif c is not None:
-            # четыре строки: ни одна не подходит к пределу 300 знаков ops/echo-ctl (приемка PR 950, Д1)
+            # несколько строк: ни одна не подходит к пределу 300 знаков ops/echo-ctl (приемка PR 950, Д1)
             lines.append(_fit("  cycle: service=%s package=%s cap=%s per_month=%s brief=%s pages=%s index=%s topics=%s "
                               "review_left=%d plan=%s ymyl_left=%d handoff=%s" % (
                                   c["service"], c["package"], c["cap"], c["per_month"], c["brief"], c["pages"],
@@ -690,6 +748,14 @@ def render(views: list[dict], moment: datetime) -> list[str]:
             lines.append(_fit("  cycle articles: %s" % c["articles"]))
             lines.append(_fit("  cycle pubs: %s" % c["pubs"]))
             lines.append(_fit("  cycle blocked: %s" % c["blocked"]))
+        a = v.get("auto")
+        if a is not None and "error" in a:
+            lines.append("  cycle auto: failed (%s)" % a["error"])
+        elif a is not None and "external" in a:
+            lines.append("  cycle auto: external")
+        elif a is not None:
+            lines.append(_fit("  cycle auto: mode=%s hold=%s ready=%d client=%d" % (
+                a["mode"], a["hold"], a["ready"], a["client"])))
         b = v.get("brief")
         if b is not None and "error" in b:
             lines.append("  brief: failed (%s)" % b["error"])

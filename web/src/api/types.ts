@@ -3572,6 +3572,8 @@ export interface AccessLink {
   google: AccessLinkStatus;
   /** Telegram-канал по той же ссылке. null: общий бот не настроен, строки нет; старый ответ без поля так же. */
   telegram?: "pending" | "waiting" | "connected" | "missing" | "lost" | null;
+  /** Название или имя подключенного канала: по нему сотрудник заметит чужой. */
+  telegram_channel?: string | null;
   /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
   reasons: Record<"yandex" | "google", AccessLinkReason | null>;
   expires_at: string | null;

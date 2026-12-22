@@ -47,7 +47,8 @@ def test_client_connects_channel_and_allows_posts_without_sign_in(web, db, staff
     assert status(web, staff)["telegram"] == "pending"
     value = code(link)
     assert "code" not in seen(browser(), link)["telegram"]  # код отдается один раз
-    assert status(web, staff)["telegram"] == "waiting"
+    shown = status(web, staff)
+    assert (shown["telegram"], shown["telegram_channel"]) == ("waiting", None)
     post_code(web, value)
     found = seen(browser(), link)["telegram"]
     assert (found["status"], found["channel_title"]) == ("found", "Кухни: заметки")
@@ -55,7 +56,8 @@ def test_client_connects_channel_and_allows_posts_without_sign_in(web, db, staff
     done = confirm(link)
     assert done.status_code == 200 and done.json()["status"] == "connected"
     assert str(CHAT) not in done.text
-    assert status(web, staff)["telegram"] == "connected"
+    shown = status(web, staff)
+    assert (shown["telegram"], shown["telegram_channel"]) == ("connected", "Кухни: заметки")
     allowed = db.get(ChannelAutopost, (cid(staff), "tg"))
     assert allowed.enabled and allowed.target == str(CHAT) and allowed.updated_by is None
     for action in ("tg.code", "tg.connect"):  # разрешение дал клиент, а не сотрудник, выпустивший ссылку

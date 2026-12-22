@@ -240,7 +240,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
 
   return <section ref={card} id="access-invite" tabIndex={-1} className="card stack" aria-labelledby="access-invite-title">
     <h2 id="access-invite-title">Запросить доступы у клиента</h2>
-    <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подтвердит доступ к Яндексу и Google и подключит Telegram-канал со своего телефона, дальше все настроим мы. Регистрация и пароли не нужны.</p>
+    <p>Сайт: <strong>{domain}</strong>. Отправьте клиенту одну ссылку: он подтвердит доступ к Яндексу и Google{data?.telegram ? " и подключит Telegram-канал" : ""} со своего телефона, дальше все настроим мы. Регистрация и пароли не нужны.</p>
     {error && <p role="alert">{error}</p>}
     {notice && <p role="status">{notice}</p>}
     {!data && !error && <p role="status">Проверяем…</p>}
@@ -248,7 +248,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
       <ul>
         <li>Яндекс: {stateText(data, "yandex")}</li>
         <li>Google: {stateText(data, "google")}</li>
-        {data.telegram && <li>Telegram-канал: {TELEGRAM[data.telegram] ?? "нет данных"}</li>}
+        {data.telegram && <li>Telegram-канал: {TELEGRAM[data.telegram] ?? "нет данных"}{data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}</li>}
       </ul>
       {data.active && data.expires_at && <p className="small muted">Ссылка действует до {new Date(data.expires_at).toLocaleString("ru-RU", { dateStyle: "long", timeStyle: "short" })}.</p>}
       {data.active && !url && <p className="small muted">Ссылку показываем один раз. Если она потерялась, создайте новую: прежняя перестанет действовать.</p>}

@@ -46,9 +46,15 @@ def page_state(db: Session, client_id) -> dict:
             "channel": pending.get("channel"), "channel_title": pending.get("channel_title")}
 
 
-def staff_state(db: Session, client_id, active: bool) -> str | None:
-    """Для карточки сотрудника, слова те же, что у сервисов. None: у клиента блока нет, строки тоже."""
+def staff_state(db: Session, client_id, active: bool) -> dict:
+    """Поля карточки сотрудника. Название подключенного канала: по нему видно, что клиент подключил чужой."""
     data = tg.view(db, tg.get(db, client_id))
+    name = data["channel_title"] or data["channel"] if data["status"] == "active" else None
+    return {"telegram": _staff_status(db, client_id, data, active), "telegram_channel": name}
+
+
+def _staff_status(db: Session, client_id, data: dict, active: bool) -> str | None:
+    """Для карточки сотрудника, слова те же, что у сервисов. None: у клиента блока нет, строки тоже."""
     if data["status"] == "active":
         return "connected"
     if data["bot"] is None or service_hold.is_held(db, client_id, service_hold.FULL):

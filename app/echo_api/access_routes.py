@@ -103,7 +103,7 @@ def _status(db, cur, domain):
         elif state == "connected" and not conn.delegated_domain:
             reason = None  # сотрудник подключил сервис сам, предупреждение о ссылке устарело
         out[provider], out["reasons"][provider] = state, reason
-    out["telegram"] = access_telegram.staff_state(db, cur.client.id, last["active"])
+    out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
     return out
 
 

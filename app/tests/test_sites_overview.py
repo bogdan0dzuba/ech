@@ -411,6 +411,34 @@ def test_visits_come_from_the_last_built_week(web, db):
     assert by_id(web)[own]["visits"] == {"week_start": last.isoformat(), "count": 340, "before": 100, "pct": 12.5}
 
 
+def test_visits_of_the_former_address_are_not_shown(web, db):
+    """1323-С2: адрес сайта сменили, собранная неделя о прежнем. www, путь и порт адрес не меняют."""
+    user, _ = me(web, db)
+    cid = make(db, url="https://www.new.example.test:8443/shop")
+    join(db, user, cid)
+    last = so.weekly_report.last_complete_week(sp.today())
+    header = WeeklyReportPart(client_id=cid, week_start=last, part="header", google=False, status="ok",
+                              rules_version=1, built_at=now(), body={"site": "https://old.example.test"})
+    db.add_all([header, WeeklyReportPart(
+        client_id=cid, week_start=last, part="summary_yandex", google=False, status="ok", rules_version=1,
+        built_at=now(), body={"sources": [{"key": "goals", "changes": {"visits_no_robots": {"now": 5}}}]})])
+    db.commit()
+    visits = lambda: by_id(web)[str(cid)]["visits"]  # noqa: E731
+    assert visits() is None
+    for same in ("https://new.example.test/", None, "https://[битый"):  # не с чем сравнить: число не прячем
+        header.body = {"site": same}
+        db.commit()
+        assert visits()["count"] == 5
+    header.week_start = last - timedelta(days=7)  # прошлая неделя о прежнем адресе свежую не прячет
+    header.body = {"site": "https://old.example.test"}
+    db.commit()
+    assert visits()["count"] == 5
+    header.week_start, header.body = last, {"site": "https://xn--e1afmkfd.example.test"}
+    db.scalar(select(Site).where(Site.client_id == cid)).url = "https://пример.example.test"
+    db.commit()
+    assert visits()["count"] == 5
+
+
 def test_article_for_a_person_is_not_hidden_by_the_queue(web, db, monkeypatch):
     """1320-Д7, Д8: ручная статья рядом с автоматической видна, а пока сервер ее не выдаст, названа причина."""
     user, _ = me(web, db)
@@ -438,8 +466,16 @@ def test_article_for_a_person_is_not_hidden_by_the_queue(web, db, monkeypatch):
     db.query(so.client_progress.Article).filter_by(title="Без строки").delete()
     db.commit()
     monkeypatch.setattr(so.client_progress.site_baseline, "publish_gate", lambda *_: "baseline_missing")
-    monkeypatch.setattr(so.client_progress.site_baseline, "auto_plan", lambda *_: ("manual", {}))
+    for plan in ("manual", "seal", "wait"):  # 1323-С3: взятой статье система срез уже не снимет, что бы ни решил план
+        monkeypatch.setattr(so.client_progress.site_baseline, "auto_plan", lambda *_, p=plan: (p, {}))
+        assert row() == ("act", "queue_stopped", "baseline_missing")
+    pubs[0].mode = "auto"  # рядом статья публикатора: причина взятой не теряется, пока он сам не снимет срез
+    db.commit()
+    assert row() == ("act", "queue_stopped", "baseline_missing")  # ждет чисел для среза
+    monkeypatch.setattr(so.client_progress.site_baseline, "auto_plan", lambda *_: ("seal", {}))
     assert row() == ("act", "queue_stopped", "baseline_missing")
+    monkeypatch.setattr(so.pc, "publisher_state", lambda _db: "on")
+    assert row() == ("run", "queued", None)
     monkeypatch.setattr(so.client_progress.restore_guard, "held_readonly", lambda _db: True)
     assert row() == ("run", "queue_stopped", "restore_hold")
 

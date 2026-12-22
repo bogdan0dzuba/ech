@@ -549,7 +549,7 @@ function GscRow({ s }: { s: GscSite }) {
   const label = gscLabel(s.site_url);
   return (
     <>
-      <b>{label.title}</b> {s.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Search Console</Badge>} {resourceKind(s) !== "foreign" && (s.fits === true || s.suggested) && sameDomain}
+      <b>{label.title}</b> {s.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Search Console</Badge>} {resourceKind(s) !== "foreign" && (s.fits === true || s.suggested) && (s.part ? <Badge tone="warn">Только раздел сайта</Badge> : sameDomain)}
       <div className="sub">{label.kind}</div>
       {!s.verified && resourceKind(s) !== "foreign" && <div className="sub">Выбрать нельзя, пока сайт не подтвержден в Search Console.</div>}
     </>
@@ -560,7 +560,7 @@ function Ga4Row({ p }: { p: Ga4Property }) {
   const hosts = p.streams?.map((x) => hostOf(x.uri)).filter(Boolean) ?? [];
   return (
     <>
-      <b>{p.name || "Без названия"}</b> <span className="mono xs muted">№ {p.property_id}</span> {resourceKind(p) !== "foreign" && (p.fits === true || p.suggested) && sameDomain}
+      <b>{p.name || "Без названия"}</b> <span className="mono xs muted">№ {p.property_id}</span> {resourceKind(p) !== "foreign" && (p.on_site === true ? <Badge tone="ok">Код стоит на сайте</Badge> : p.on_site === false && p.fits ? <Badge tone="warn">На сайте другой код</Badge> : (p.fits === true || p.suggested) && sameDomain)}
       <div className="sub">
         {p.account ? `Аккаунт: ${p.account}. ` : ""}
         {p.streams === null ? "Адрес сайта в этом ресурсе не смотрели: совпадение с вашим сайтом неизвестно." : hosts.length > 0 ? `Адрес сайта в ресурсе: ${hosts.join(", ")}` : "Адрес сайта в ресурсе не указан."}
@@ -612,9 +612,12 @@ export function GoogleStep({
   const fresh = savedGsc === null && savedGa === null;
   const gscSplit = splitResources(gscItems, (x) => x.site_url === savedGsc, (x) => x.verified);
   const gaSplit = splitResources(gaItems, (x) => x.property_id === savedGa, () => true, { checkUncheckedOnSave: true });
-  const gscValue = gscPick !== undefined ? gscPick : initialPick(gscSplit.pickable, savedGsc, (x) => x.site_url, () => true, () => fresh);
+  // Раздел сайта и ресурс, код которого на сайте не стоит, сами не предлагаем: числа были бы не о всем сайте или не о нем.
+  const gscWhole = gscSplit.pickable.filter((x) => !x.part);
+  const gaMatch = gaSplit.pickable.filter((x) => x.on_site !== false);
+  const gscValue = gscPick !== undefined ? gscPick : initialPick(gscWhole, savedGsc, (x) => x.site_url, () => true, () => fresh);
   // GA4 (решение владельца 19.12): доступ просится при подключении, подходящий уже установленный ресурс выбирается заранее, как Search Console.
-  const gaValue = gaPick !== undefined ? gaPick : initialPick(gaSplit.pickable, savedGa, (x) => x.property_id, () => true, () => fresh);
+  const gaValue = gaPick !== undefined ? gaPick : initialPick(gaMatch, savedGa, (x) => x.property_id, () => true, () => fresh);
   const ga4Open = true;
 
   // Подходящего нет ни в Search Console, ни в GA4: возможно, вошли не в тот аккаунт Google (Issue #578). Сбой и «не выдано» сюда не относятся.
@@ -634,8 +637,10 @@ export function GoogleStep({
   const changed = Object.keys(body).length > 0;
   // Заранее выбран единственный подходящий и клиент ничего не менял: одно действие «Все верно». Сохраняется только по нажатию.
   // Подходит несколько ресурсов, а выбора нет ни сейчас, ни раньше: молча остаться без него нельзя, говорим об этом до сохранения.
-  const gscOpen = gscPick === undefined && savedGsc === null && data?.search_console.status === "ok" && gscValue === null && gscSplit.pickable.length > 1;
-  const gaOpen = gaPick === undefined && savedGa === null && data?.analytics.status === "ok" && gaValue === null && gaSplit.pickable.length > 1;
+  const gscOpen = gscPick === undefined && savedGsc === null && data?.search_console.status === "ok" && gscValue === null && gscWhole.length > 1;
+  const gaOpen = gaPick === undefined && savedGa === null && data?.analytics.status === "ok" && gaValue === null && gaMatch.length > 1;
+  const gscPartOnly = gscSplit.pickable.length > 0 && gscWhole.length === 0;
+  const gaOtherCode = gaValue === null && gaMatch.length === 0 && gaSplit.pickable.length > 0;
   const gscAuto = gscPick === undefined && gscValue !== null && gscValue !== savedGsc && data?.search_console.status === "ok";
   const confirmAll = changed && !gaOpen && gscPick === undefined && gaPick === undefined && gscAuto;
 
@@ -763,6 +768,14 @@ export function GoogleStep({
             clearing={clearing === "gsc"}
             undecided={gscOpen}
           />
+          {gscPartOnly && (
+            <Banner kind="warn">
+              В этом аккаунте Google открыт только раздел сайта: числа будут по нему, а не по всему сайту. Попросите владельца открыть этому же аккаунту доступ ко всему сайту в Search Console, затем нажмите «Проверить снова». Раздел выбирайте, только если нужен именно он.{" "}
+              <button type="button" className="btn sm" onClick={retry}>
+                Проверить снова
+              </button>
+            </Banner>
+          )}
           {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start(true)} />}
           {googleNoFit && askGa4 && <GoogleUnverifiedNote />}
           {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} ga4={ga4Open} />}
@@ -837,6 +850,14 @@ export function GoogleStep({
             checkOnSave
             undecided={gaOpen}
           />
+        )}
+        {gaPickShown && gaOtherCode && (
+          <Banner kind="warn">
+            На сайте работает код другого ресурса GA4, в этом списке его нет. Попросите владельца открыть этому же аккаунту Google доступ к нужному ресурсу, затем нажмите «Проверить снова».{" "}
+            <button type="button" className="btn sm" onClick={retry}>
+              Проверить снова
+            </button>
+          </Banner>
         )}
       </section>
 

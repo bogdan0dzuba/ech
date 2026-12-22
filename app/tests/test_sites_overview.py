@@ -11,10 +11,11 @@ from notify_support import make_article, make_published
 from sqlalchemy import event, insert, select, update
 from test_client_stage import make, rec
 
-from echo_api import service_hold
+from echo_api import connections, service_hold
 from echo_api import service_package as sp
 from echo_api import site_connections as sc
 from echo_api import sites_overview as so
+from echo_api.google_oauth import SCOPES as GOOGLE_SCOPES
 from echo_api.models import (
     AppUser,
     Brief,
@@ -33,6 +34,7 @@ from echo_api.models import (
     access_invite_provider,
     now,
 )
+from echo_api.yandex_oauth import Tokens
 
 NONE = {"code": "none", "who": "none"}
 
@@ -491,6 +493,24 @@ def test_code_on_site_does_not_hide_the_stopped_article(web, db, monkeypatch):
     for urgent, code in ((False, "approve_plan"), (True, "site_setup")):
         monkeypatch.setattr(so.stage_mod, "next_action", lambda *_, u=urgent: setup("install_code", urgent=u))
         assert by_id(web)[str(cid)]["next"]["code"] == code
+
+
+def test_open_google_choice_is_a_step_for_the_employee(web, db, monkeypatch):
+    """Google работает, но что-то выбрать не удалось: «Все работает» без оговорки было бы неправдой."""
+    user, _ = me(web, db)
+    cid = working(db, monkeypatch, user, url="https://shop.example.test")
+    make_published(db, db.get(Client, cid), "Вышла", now())
+    connections.save_tokens(db, cid, user, "", Tokens("a", "r", 9999999999, " ".join(GOOGLE_SCOPES)), provider="google")
+    row = db.scalar(select(Site).where(Site.client_id == cid))
+    got = lambda: (lambda r: (r["group"], r["next"]["code"], r["next"].get("reason")))(by_id(web)[str(cid)])  # noqa: E731
+    for gsc, reason in (("sc-domain:shop.example.test", None), ("https://shop.example.test/a/", "google_choice"),
+                        (None, "google_choice")):
+        row.gsc_site_url, row.ga4_property_id = gsc, "111"
+        db.commit()
+        assert got() == ("run", "ok", reason)
+    db.get(AppUser, user).platform_role = "client"
+    db.commit()
+    assert got()[2] is None
 
 
 def test_site_absent_in_google_is_a_step_for_the_employee(web, db, monkeypatch):

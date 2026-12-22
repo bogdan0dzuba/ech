@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import AccessInvite, { invitationMessage, senderLine, siteDomain, stateText } from "./AccessInvite";
+import AccessInvite, { googleNotes, invitationMessage, senderLine, siteDomain, stateText } from "./AccessInvite";
 import { onSetupChanged, setupChanged } from "../siteSetup";
 import { setActiveProject } from "../api/project";
 import { ApiRequestError } from "../api/types";
@@ -224,6 +224,20 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     draw();
     await screen.findByRole("button", { name: "Запросить доступы" });
     expect(screen.queryByRole("link", { name: "Добавить сайт в Google" })).toBeNull();
+  });
+
+  it("Google подключен, а выбрать ресурс не удалось: сотрудник видит какой и куда идти", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...empty, google: "connected", google_notes: { gsc: "none", ga4: ["G-LIVE123456"] } });
+    draw();
+    expect((await screen.findByRole("link", { name: "Открыть выбор Google" })).getAttribute("href")).toBe("/connect?step=google");
+    expect(screen.getByText(/работает код GA4 G-LIVE123456, а его ресурс не выбран/)).toBeTruthy();
+    expect(screen.getByText(/сайт в Search Console не выбран/)).toBeTruthy();
+    const said = (gsc: "part" | "other" | null, ga4: string[] = []) => googleNotes({ ...empty, google_notes: { gsc, ga4 } });
+    expect(said("part")[0]).toContain("только раздел сайта");
+    expect(said("other")[0]).toContain("другого адреса");
+    expect(said(null, ["G-A", "G-B"])).toHaveLength(1);
+    expect(said(null, ["G-A", "G-B"])[0]).toContain("G-A, G-B");
+    expect([said(null), googleNotes(empty)]).toEqual([[], []]);
   });
 
   it("прежнего аккаунта больше нет: выбор снимается только после подтверждения", async () => {

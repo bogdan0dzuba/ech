@@ -17,11 +17,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import connections, crypto, first_collect, page_watch_gate, resource_match
+from echo_api import connections, crypto, first_collect, page_watch_gate, resource_match, site_check
 from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
-from echo_api.access_providers import choose_google, exclusive_ga4, gsc_exact, restrict_discovery
+from echo_api.access_providers import choose_google, exclusive_ga4, restrict_discovery
 from echo_api.api_routes import Current, _site, _site_view, owner
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
@@ -80,13 +80,14 @@ def callback(
     api: GoogleApi = Depends(get_google_api),
     collector=Depends(first_collect.get_runner),
     collect_deps=Depends(first_collect.get_deps),
+    prober: site_check.Prober = Depends(site_check.get_prober),
 ):
     if request.query_params.get("state", "").startswith("access_"):
         from echo_api import access_routes
 
-        return access_routes.callback(request, db, "google", gateway, api, collector, collect_deps)
+        return access_routes.callback(request, db, "google", gateway, api, collector, collect_deps, prober=prober)
     result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway,
-                     api, lambda cid: first_collect.safely(cid, first_collect.GOOGLE, collector, collect_deps))
+                     api, prober, lambda cid: first_collect.safely(cid, first_collect.GOOGLE, collector, collect_deps))
     result.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
     return result
 
@@ -99,8 +100,8 @@ def _peek_project(state: str):
     return ref[len(g.REF_PREFIX):]
 
 
-def _finish(request, query, nonce, db, settings, gateway, api, connected=None) -> Response:
-    """api: после сохранения выбираем подходящее сайту сами (choose_google).
+def _finish(request, query, nonce, db, settings, gateway, api, prober, connected=None) -> Response:
+    """api, prober: после сохранения выбираем подходящее сайту сами (choose_google).
     connected(client_id): после сохранения токенов (первый сбор того, что уже выбрано, first_collect)."""
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
@@ -138,7 +139,7 @@ def _finish(request, query, nonce, db, settings, gateway, api, connected=None) -
     client_id, user_id, used = client.id, user.id, conn.access_token_enc
     if conn.status == "active":
         try:
-            choose_google(db, client_id, user_id, tokens, api, used)
+            choose_google(db, client_id, user_id, tokens, api, used, prober)
         except Exception as e:  # noqa: BLE001 - доступ уже сохранен, не выбралось: человек выберет сам
             db.rollback()
             log.warning("google: выбор после подключения не сделан (%s)", type(e).__name__)
@@ -223,15 +224,20 @@ def discover(
     url = site.url if site else None
     others = resource_match.other_projects(db, cur.user, cur.client.id)
     probe_ids = resource_match.probe_ga4_ids(db, cur.client.id, url)
+    running = resource_match.probe_ga4_ids(db, cur.client.id, url, running=True)
     for s in gsc["items"]:
         s["suggested"] = s["verified"] and site is not None and ga.gsc_matches(s["site_url"], site.url)
         s["fits"] = resource_match.gsc_fits(s, url)
+        s["part"] = ga.gsc_part(s["site_url"])  # только раздел сайта: сами не предлагаем, человеку говорим
         s["selected"] = site is not None and s["site_url"] == site.gsc_site_url
     for p in ga4["items"]:
         streams = p["streams"] or []
         p["suggested"] = bool(wanted) and any(host_of(st["uri"]) == wanted for st in streams if st["uri"])
         # fits: единое правило resource_match; null у ресурса, чьи потоки не читались (нет данных, не «не подходит»)
         p["fits"] = resource_match.ga4_fits(p, url, probe_ids)
+        # на сайте работает код этого ресурса; null: работающего кода GA4 не видно или потоки не читались
+        p["on_site"] = (any(st["measurement_id"] in running for st in streams)
+                        if running and p["streams"] is not None else None)
         p["in_other_project"] = resource_match.ga4_holder(db, others, p)  # занят, если подходит сайту того проекта
         p["selected"] = site is not None and p["property_id"] == site.ga4_property_id
     restrict_discovery(conn, url, gsc=gsc, ga4=ga4)
@@ -330,11 +336,11 @@ class GoogleSiteBody(BaseModel):
     ga4_consent: StrictBool = False
 
 
-def _check_delegated_gsc(db, client_id, value):
+def _check_delegated_gsc(db, client_id, value, site_url):
     """Доступ по ссылке дан для одного домена: свойство родительского домена показало бы и чужие поддомены."""
     conn = connections.get(db, client_id, provider=PROVIDER)
-    if conn is not None and conn.status != "revoked" and conn.delegated_domain and not gsc_exact(
-            value, conn.delegated_domain):
+    if conn is not None and conn.status != "revoked" and conn.delegated_domain and (
+            conn.delegated_domain != host_of(site_url) or not ga.gsc_exact(value, site_url)):
         raise HTTPException(422, "host_mismatch")
 
 
@@ -368,7 +374,7 @@ def put_site_google(
                 raise HTTPException(422, "bad_gsc_site")
             if not ga.gsc_matches(gsc_value, site.url):
                 raise HTTPException(422, "host_mismatch")
-            _check_delegated_gsc(db, cur.client.id, gsc_value)
+            _check_delegated_gsc(db, cur.client.id, gsc_value, site.url)
     if "ga4_property_id" in fields:
         ga4_value = body.ga4_property_id or None
         if ga4_value is not None and not ga.valid_property(ga4_value):
@@ -392,7 +398,7 @@ def put_site_google(
         db.rollback()
         raise HTTPException(422, "host_mismatch")
     if gsc_value is not None:
-        _check_delegated_gsc(db, cur.client.id, gsc_value)
+        _check_delegated_gsc(db, cur.client.id, gsc_value, site.url)
     # поле, которое запрос оставляет как было (то же значение), не должно молча вернуть старое, если за время
     # ожидания блокировки его или адрес сайта изменили; явная смена или снятие значения пишется как есть
     kept_ga4 = "ga4_property_id" in fields and ga4_value == snapshot[1]

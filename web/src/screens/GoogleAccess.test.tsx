@@ -1102,3 +1102,41 @@ describe("ссылка на политику конфиденциальност�
     check();
   });
 });
+
+describe("шаг Google: часть сайта и код GA4 на сайте (Issue #1206, раунд 7)", () => {
+  const gsc = (path: string, part = false) => ({ site_url: `https://ventprom.example/${path}`, permission: "siteOwner", verified: true, suggested: true, fits: true, part, selected: false });
+  const ga = (id: string, on_site: boolean | null) => ({ property_id: id, name: `Ресурс ${id}`, account: "", streams: [{ measurement_id: `G-${id}`, uri: "https://ventprom.example" }], suggested: true, fits: true, on_site, in_other_project: null, selected: false });
+  function Step({ onNext }: { onNext: () => void }) {
+    return <GoogleStep onNext={onNext} onBack={vi.fn()} discover={useGoogleDiscover(true)} />;
+  }
+  const open = (items: ReturnType<typeof gsc>[], props: ReturnType<typeof ga>[]) =>
+    show(<Step onNext={vi.fn()} />, withConn(), { discoverGoogle: vi.fn().mockResolvedValue({ search_console: { status: "ok", items }, analytics: { status: "ok", items: props } }) });
+  const radio = (name: RegExp) => screen.getByRole("radio", { name }) as HTMLInputElement;
+
+  it("весь сайт выбран заранее, раздел помечен; из двух ресурсов GA4 выбран тот, чей код на сайте", async () => {
+    const api = await open([gsc("archive/", true), gsc("")], [ga("111", false), ga("222", true)]);
+    expect((await screen.findByRole("radio", { name: /archive.*Только раздел сайта/ }) as HTMLInputElement).checked).toBe(false);
+    expect(radio(/222.*Код стоит на сайте/).checked).toBe(true);
+    expect(radio(/111.*На сайте другой код/).checked).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith(expect.objectContaining({ gsc_site_url: "https://ventprom.example/", ga4_property_id: "222" })));
+  });
+
+  it("открыт только раздел, а код GA4 на сайте другой: ничего не выбрано, сказано, какой доступ попросить", async () => {
+    const api = await open([gsc("archive/", true)], [ga("111", false)]);
+    expect(await screen.findByText(/открыт только раздел сайта/)).toBeTruthy();
+    expect(screen.getByText(/работает код другого ресурса GA4/)).toBeTruthy();
+    expect(radio(/archive/).checked || radio(/Ресурс 111/).checked).toBe(false);
+    await userEvent.click(screen.getAllByRole("button", { name: "Проверить снова" })[0]);
+    await waitFor(() => expect(api.discoverGoogle).toHaveBeenCalledTimes(2));
+    await userEvent.click(radio(/archive/)); // осознанно раздел выбрать можно
+    await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "https://ventprom.example/archive/" }));
+  });
+
+  it("старый сервер без новых полей: единственный ресурс выбран заранее, как раньше", async () => {
+    await open([{ ...gsc(""), part: undefined as unknown as boolean }], [ga("111", undefined as unknown as null)]);
+    expect((await screen.findByRole("radio", { name: /Ресурс 111/ }) as HTMLInputElement).checked).toBe(true);
+    expect(screen.queryByText(/только раздел сайта/i)).toBeNull();
+  });
+});

@@ -233,6 +233,14 @@ def skip(db, raw_secret, provider, again=False):
     return row is not None and finish(db, row.id, row.client_id, provider, "skipped", again=again)
 
 
+def doubted(db, client_id, provider):
+    """Последний доступ, данный по любой ссылке, был «аккаунт с сайтом не связан». Новая ссылка этого не забывает."""
+    reason = db.scalar(sa.select(sa.func.coalesce(_step.c.reason, "")).join(_inv, _inv.c.id == _step.c.invite_id).where(
+        _step.c.client_id == client_id, _step.c.provider == provider,
+        sa.or_(_step.c.status == "connected", _step.c.reason.in_(_DOUBT))).order_by(_inv.c.created_at.desc()).limit(1))
+    return reason in _DOUBT
+
+
 def statuses(db, client_id):
     """Последнее приглашение клиента, включая истекшее или отозванное. None: ссылок не было."""
     row = db.execute(sa.select(_inv).where(_inv.c.client_id == client_id)

@@ -17,7 +17,16 @@ from sqlalchemy.exc import OperationalError
 
 from echo_api import access_invites as invites
 from echo_api import access_providers as providers
-from echo_api import connections, crypto, deletion_revoke, first_collect, projects, service_hold, site_setup
+from echo_api import (
+    connections,
+    crypto,
+    deletion_revoke,
+    first_collect,
+    projects,
+    service_hold,
+    site_check,
+    site_setup,
+)
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
@@ -550,6 +559,21 @@ def test_refused_top_up_keeps_the_warning_about_the_account(web, staff, phone, g
 
 
 @pytest.mark.parametrize("sites", [[], [{"site_url": "https://example.org/", "verified": True}]])
+def test_lost_access_given_again_keeps_the_warning(web, staff, phone, goo, db, sites):
+    """Доступ пропал и дан заново по третьей ссылке: GA4 выбран из этого же аккаунта и сам себя не доказывает."""
+    goo.sites = []
+    assert give(phone, issue(web, staff), "google") == UNPROVEN
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    issue(web, staff)  # эту ссылку клиент не открыл
+    token, goo.sites = issue(web, staff), sites
+    assert give(phone, token, "google") == (OK if sites else UNPROVEN)
+    assert status(web, staff)["reasons"]["google"] == (None if sites else "unproven")
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    goo.sites = []  # сомнение, снятое доказательством, не возвращается
+    assert give(phone, issue(web, staff), "google") == (OK if sites else UNPROVEN)
+
+
+@pytest.mark.parametrize("sites", [[], [{"site_url": "https://example.org/", "verified": True}]])
 def test_top_up_lifts_the_warning_only_with_a_new_proof(web, staff, phone, goo, db, sites):
     """GA4 выбран по этому же непроверенному доступу: сам себя он не доказывает, подтвержденный Search Console может."""
     goo.scope, goo.sites = g.GA4_SCOPE, []
@@ -892,6 +916,15 @@ def test_own_connection_has_no_link_warning(web, staff, phone, ya, goo, db):
     assert web.get("/api/site/webmaster", headers=staff).json().get("unproven") is None
 
 
+def test_own_connection_ends_the_doubt_of_the_link(web, staff, phone, goo, db):
+    """Между ссылками сотрудник подключил Google сам: выбор из прежнего аккаунта он уже видел и оставил."""
+    goo.sites = []
+    assert give(phone, issue(web, staff), "google") == UNPROVEN
+    connections.save_tokens(db, cid(staff), None, "", y.Tokens("own", "own-r", 9999999999, goo.scope), provider="google")
+    change(db, update(Connection).values(status="needs_action", reason="refresh_rejected"))
+    assert give(phone, issue(web, staff), "google") == OK
+
+
 def test_first_unproven_access_warns_until_the_site_is_added(web, staff, phone, ya, goo, db):
     ya.hosts, goo.sites = [], []
     ya.counters, goo.props = typed()
@@ -925,6 +958,149 @@ def test_google_of_another_project_does_not_mark_the_step(web, staff, phone, goo
     other = create(web, "second.org")
     connections.save_tokens(db, cid(other), None, "", y.Tokens("a", "r", 9999999999, g.GSC_SCOPE), provider="google")
     assert seen(phone, issue(web, staff))["google"]["status"] == "pending"
+
+
+# ---- раунд 7 (Issue #1206): какой ресурс Google наш -------------------------------------------------------------------
+
+ROOT, SECTION, DOMAIN = "https://example.org/", "https://example.org/archive/", "sc-domain:example.org"
+WWW_DOMAIN, WWW = "sc-domain:www.example.org", "https://www.example.org/"
+
+
+@pytest.mark.parametrize("back_order", [False, True])
+@pytest.mark.parametrize("have, want", [
+    ([WWW_DOMAIN, DOMAIN], DOMAIN),
+    ([WWW_DOMAIN, ROOT], ROOT),       # домен только для www проекту без www не подходит
+    ([WWW_DOMAIN], None),
+    (["sc-domain:shop.example.org", "sc-domain:org"], None),
+    ([SECTION, ROOT], ROOT),          # весь сайт важнее раздела при любом порядке
+    ([SECTION, WWW], WWW),
+    (["http://example.org/", ROOT], ROOT),
+    ([WWW, ROOT], ROOT),              # точный адрес важнее похожего
+    ([ROOT, DOMAIN], DOMAIN),
+    ([SECTION], None),                # часть вместо всего сайта сами не берем
+    (["https://example.org:8443/"], None),
+])
+def test_search_console_is_chosen_by_rule_not_by_order(web, staff, phone, goo, db, have, want, back_order):
+    goo.sites = [{"site_url": u, "verified": True} for u in (reversed(have) if back_order else have)]
+    assert give(phone, issue(web, staff), "google")["status"] == "connected"
+    assert site(db, staff).gsc_site_url == want
+    assert status(web, staff)["google_notes"]["gsc"] == (None if want else "none")
+    # кабинет видит выбранное по ссылке: правило одно
+    items = web.post("/api/connections/google/discover", headers=staff).json()["search_console"]["items"]
+    assert want is None or [i["site_url"] for i in items if i["selected"]] == [want]
+    assert all(i["part"] == (i["site_url"] == SECTION or ":8443" in i["site_url"]) for i in items)
+    assert not {WWW_DOMAIN, "sc-domain:shop.example.org", "sc-domain:org"} & {i["site_url"] for i in items}
+
+
+@pytest.mark.parametrize("back_order", [False, True])
+def test_site_on_www_keeps_both_domain_properties(web, staff, phone, goo, db, back_order):
+    change(db, update(Site).values(url="https://www.example.org"))
+    have = [WWW_DOMAIN, DOMAIN]
+    goo.sites = [{"site_url": u, "verified": True} for u in (reversed(have) if back_order else have)]
+    assert give(phone, issue(web, staff, "www.example.org"), "google") == OK
+    assert site(db, staff).gsc_site_url == DOMAIN
+    items = web.post("/api/connections/google/discover", headers=staff).json()["search_console"]["items"]
+    assert {i["site_url"] for i in items} == set(have)
+    assert web.put("/api/site/google", headers=staff, json={"gsc_site_url": WWW_DOMAIN}).status_code == 200
+
+
+def test_wrong_search_console_choice_is_named(web, staff, phone, goo, db):
+    """Раздел можно выбрать осознанно, но сотрудник видит, что это не весь сайт. Прежний неверный выбор тоже виден."""
+    goo.sites = [{"site_url": SECTION, "verified": True}]
+    assert give(phone, issue(web, staff), "google") == OK
+    assert web.put("/api/site/google", headers=staff, json={"gsc_site_url": SECTION}).status_code == 200
+    assert status(web, staff)["google_notes"]["gsc"] == "part"
+    change(db, update(Site).values(gsc_site_url=WWW_DOMAIN))
+    assert status(web, staff)["google_notes"]["gsc"] == "other"
+    assert web.put("/api/site/google", headers=staff, json={"gsc_site_url": WWW_DOMAIN}).status_code == 422
+    change(db, update(Connection).values(status="needs_action"))
+    assert status(web, staff)["google_notes"] == {"gsc": None, "ga4": []}  # доступ потерян: шаг другой
+
+
+def stream(number, code, host=HOST):
+    return {"property_id": number, "streams": code and [{"uri": "https://" + host, "measurement_id": code}]}
+
+
+LIVE, OLD, THIRD = "G-LIVE123456", "G-OLD1234567", "G-THIRD12345"
+
+
+@pytest.mark.parametrize("back_order", [False, True])
+@pytest.mark.parametrize("props, codes, want", [
+    ([stream("111", OLD)], [LIVE], None),
+    ([stream("111", OLD), stream("222", None)], [LIVE], None),  # потоки второго ресурса не прочитаны
+    ([stream("222", LIVE), stream("333", None)], [LIVE], "222"),
+    ([stream("111", OLD), stream("222", LIVE)], [LIVE], "222"),
+    ([stream("111", OLD), stream("222", LIVE)], [LIVE, OLD], None),
+    ([stream("111", OLD), stream("222", LIVE)], [], None),
+    ([stream("111", OLD), stream("222", None)], [], None),
+    ([stream("111", OLD)], [], "111"),
+    ([stream("222", LIVE, "other.org")], [LIVE], None),
+])
+def test_ga4_by_link_is_the_one_on_the_site(web, staff, phone, goo, db, props, codes, want, back_order):
+    """На сайте работает код GA4: берем только его ресурс. Расхождение: GA4 не привязан, Search Console остается."""
+    goo.props = list(reversed(props)) if back_order else props
+    probe(db, staff, ga4=codes)
+    assert give(phone, issue(web, staff), "google") == OK
+    row = site(db, staff)
+    assert (row.gsc_site_url, row.ga4_property_id) == (DOMAIN, want)
+    assert status(web, staff)["google_notes"] == {"gsc": None, "ga4": [] if want else sorted(codes)}
+
+
+def test_sleeping_ga4_code_decides_nothing(web, staff, phone, goo, db):
+    goo.props = [stream("111", OLD)]
+    probe(db, staff, asleep=True, ga4=[LIVE])
+    assert give(phone, issue(web, staff), "google") == OK
+    assert site(db, staff).ga4_property_id == "111"
+
+
+class Prober:
+    def __init__(self, codes, status="ok"):
+        self.asked, self.codes, self.status = [], codes, status
+
+    def __call__(self, url):
+        self.asked.append(url)
+        return {"status": self.status, "ga4": {"status": "found", "ids": self.codes}}
+
+
+def test_access_given_before_the_site_was_checked(web, staff, phone, goo, db):
+    """Доступ раньше пробы: сайт смотрим до выбора, старый поток не привязывается."""
+    goo.props = [stream("111", OLD), stream("222", None)]
+    look = Prober([LIVE])
+    app.dependency_overrides[site_check.get_prober] = lambda: look
+    assert give(phone, issue(web, staff), "google") == OK
+    assert look.asked == ["https://example.org"] and site(db, staff).ga4_property_id is None
+    assert status(web, staff)["google_notes"]["ga4"] == [LIVE]
+    change(db, update(Connection).values(status="needs_action"),
+           update(SiteProbe).values(probed_at=now() - timedelta(hours=1)))
+    goo.props = [stream("111", OLD), stream("222", LIVE)]
+    assert give(phone, issue(web, staff), "google") == OK
+    assert site(db, staff).ga4_property_id == "222" and len(look.asked) == 1  # готовую проверку не повторяем
+
+
+def test_silent_site_does_not_break_the_connection(web, staff, phone, goo, db):
+    def broken(url):
+        raise RuntimeError("сеть")
+
+    app.dependency_overrides[site_check.get_prober] = lambda: broken
+    assert give(phone, issue(web, staff), "google") == OK
+    assert site(db, staff).ga4_property_id == "111"
+    assert site_check.last(db, cid(staff))["status"] == "no_data"
+
+
+def test_cabinet_marks_the_property_of_the_site(web, staff, goo, db):
+    goo.props = [stream("111", OLD), stream("222", LIVE), stream("333", None)]
+    connections.save_tokens(db, cid(staff), None, "", y.Tokens("a", "r", 9999999999, goo.scope), provider="google")
+
+    def marks():
+        change(db, update(Connection).values(last_discover_at=None))
+        got = web.post("/api/connections/google/discover", headers=staff).json()["analytics"]["items"]
+        return [i["on_site"] for i in got]
+
+    assert marks() == [None, None, None]
+    probe(db, staff, ga4=[LIVE])
+    assert marks() == [False, True, None]
+    probe(db, staff, asleep=True, ga4=[LIVE])
+    assert marks() == [None, None, None]
 
 
 # ---- «не прочитали» это не «нет» -------------------------------------------------------------------------------------

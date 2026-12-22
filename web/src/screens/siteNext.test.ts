@@ -63,6 +63,10 @@ describe("следующее действие по сайту", () => {
     expect(siteStep({ ...missing, services: { ...missing.services, telegram: "act" as const } }, project, me("admin")).text).toBe("Telegram: нужно действие");
   });
 
+  it("в Google выбрано не все: сотрудника ведем на шаг Google", () => {
+    expect(siteStep(row("ok", { reason: "google_choice" }), project, me("admin"))).toEqual({ text: "Все работает, но в Google выбрано не все", action: { label: "Проверить", to: "/connect?step=google" } });
+  });
+
   it("число статей согласовано со словом", () => {
     expect(siteStep(row("review_articles", { count: 3 }), project, me("admin")).text).toBe("3 статьи на согласовании");
   });

@@ -65,6 +65,22 @@ function gapText(data: AccessLink, gap: ("gsc" | "ga4")[]): string {
   return `подключено не полностью, нет доступа к ${names}${last}. ${next}`;
 }
 
+const SAME_ACCOUNT = "тому же аккаунту Google: входить заново не нужно";
+const GSC_NOTE = {
+  none: `Google подключен, но сайт в Search Console не выбран. Если на шаге Google его нет или есть только раздел, попросите владельца открыть доступ ко всему сайту ${SAME_ACCOUNT}.`,
+  part: `В Search Console выбран только раздел сайта: числа будут по нему, а не по всему сайту. Попросите владельца открыть доступ ко всему сайту ${SAME_ACCOUNT}.`,
+  other: "В Search Console выбран ресурс другого адреса: чисел этого сайта он не покажет. Выберите другой.",
+};
+/** Что в подключенном Google осталось без выбора или выбрано не то: шаг сотрудника. */
+export function googleNotes(data: AccessLink): string[] {
+  const { gsc = null, ga4 = [] } = data.google_notes ?? {};
+  const codes = ga4.length > 1 ? `работают коды GA4 ${ga4.join(", ")}, а их ресурс` : `работает код GA4 ${ga4[0]}, а его ресурс`;
+  return [
+    ...(gsc ? [GSC_NOTE[gsc]] : []),
+    ...(ga4.length ? [`На сайте ${codes} не выбран. Если на шаге Google его нет, попросите владельца открыть доступ к нему ${SAME_ACCOUNT}. Остальное работает.`] : []),
+  ];
+}
+
 /** Строка состояния сервиса: причина отказа, если сервер ее назвал. */
 export function stateText(data: AccessLink, service: "yandex" | "google"): string {
   const reason = data.reasons?.[service];
@@ -338,6 +354,10 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
       {data.google_missing && <p className="small" data-google-missing>
         В аккаунте клиента этого сайта нет. Google необязателен, остальное работает и без него. Чтобы видеть запросы из Google, сайт нужно один раз добавить в Search Console: подключите Google своим рабочим аккаунтом, дальше покажем шаги. <Link to="/connect?step=google">Добавить сайт в Google</Link>
       </p>}
+      {googleNotes(data).length > 0 && <div className="stack small" data-google-notes>
+        {googleNotes(data).map((note) => <p key={note}>{note}</p>)}
+        <p><Link to="/connect?step=google">Открыть выбор Google</Link></p>
+      </div>}
       {data.active && data.expires_at && <p className="small muted">Ссылка действует до {new Date(data.expires_at).toLocaleString("ru-RU", { dateStyle: "long", timeStyle: "short" })}.</p>}
       {data.active && !url && <p className="small muted">Ссылку показываем один раз. Если она потерялась, создайте новую: прежняя перестанет действовать.</p>}
       {url && data.active && <>

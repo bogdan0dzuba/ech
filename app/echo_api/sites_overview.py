@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from echo_api import access_invites as invites
 from echo_api import brief as brief_mod
 from echo_api import (
+    access_providers,
     client_overview,
     client_progress,
     client_slug,
@@ -43,8 +44,10 @@ from echo_api import publish_connection as pc
 from echo_api.models import (
     AppUser,
     Brief,
+    Connection,
     DeletionRequest,
     Site,
+    SiteProbe,
     TgChannel,
     VkChannelAccess,
     WeeklyReportPart,
@@ -114,6 +117,16 @@ def _google_missing(db: Session, sites: dict) -> set:
         last[cid] = (domain, status, reason)
     return {cid for cid, (domain, status, reason) in last.items()
             if status == "missing" and reason is None and _host(sites[cid].url) == _host(domain)}
+
+
+def _google_unsettled(db: Session, sites: dict) -> set:
+    """Сайты, где Google подключен, а ресурс сайта выбрать не удалось или выбран не тот (`google_notes`)."""
+    conns = db.scalars(sa.select(Connection).where(Connection.client_id.in_(list(sites)),
+                                                   Connection.provider == "google", Connection.status == "active")).all()
+    views = dict(db.execute(sa.select(SiteProbe.client_id, SiteProbe.result).where(
+        SiteProbe.client_id.in_([c.client_id for c in conns]))).all())
+    return {c.client_id for c in conns
+            if any(access_providers.google_notes(c, sites[c.client_id], views.get(c.client_id)).values())}
 
 
 def _holds(db: Session, clients: dict) -> dict:
@@ -355,6 +368,7 @@ def build(db: Session, user: AppUser) -> list[dict]:
     # Ссылка просит доступ у клиента. Сам клиент подключает сервис кнопкой, ждать ему некого.
     links, holds = _links(db, sites) if staff else {}, _holds(db, clients)
     no_google = _google_missing(db, sites) if staff else set()
+    unsettled = _google_unsettled(db, sites) if staff else set()
     out = []
     for cid in ids:
         client, info, count = clients[cid], infos[cid], counts[cid]
@@ -385,6 +399,8 @@ def build(db: Session, user: AppUser) -> list[dict]:
         google = _google(sources)
         if step["code"] == "ok" and google == "off" and cid in no_google:
             step = {**step, "reason": "google_missing"}
+        elif step["code"] == "ok" and cid in unsettled:
+            step = {**step, "reason": "google_choice"}
         if staff and step["code"] == "preparing":
             group, step = _stuck(db, client, info, count, cid in owned) or (group, step)
         renew = not own_limit and _renew(plan)

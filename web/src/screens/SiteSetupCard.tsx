@@ -29,6 +29,10 @@ export function SiteSetupCard() {
   const [view, setView] = useState<Load>({ status: "loading" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Счетчик записан, а карточка после записи не прочиталась: показываем это и повторяем только чтение.
+  const place = `${me.client.id}|${me.site?.url}`;
+  const [written, setWritten] = useState<{ place: string; id: string } | null>(null);
+  const saved = written?.place === place ? written.id : null;
   const alive = useRef(true);
   const known = useRef<string | null>(null);
   const site = me.site ? `${me.client.id}|${me.site.url}|${me.site.engine}|${me.site.metrika_counter_id}` : null;
@@ -46,6 +50,7 @@ export function SiteSetupCard() {
       if (!alive.current) return;
       // «Не запущена» или «только что проверяли» рядом с «Готово» спорят. Отказы остальных кнопок остаются.
       if (passing.current && status.current !== null && data !== null && status.current !== data.status) setError(null);
+      setWritten(null);
       status.current = data?.status ?? null;
       setView({ status: "ready", data });
       // Сервер нашел счетчик или подтвердил сайт: строки «Подключений» выше берут это из /api/me.
@@ -110,13 +115,22 @@ export function SiteSetupCard() {
     return () => clearInterval(timer);
   }, [pause, load]);
 
-  async function act(fn: () => Promise<SiteSetup | null>, done?: string): Promise<boolean> {
+  // Сеть вернулась: дочитываем сами, не дожидаясь нажатия.
+  useEffect(() => {
+    if (saved === null) return;
+    const back = () => void load();
+    window.addEventListener("online", back);
+    return () => window.removeEventListener("online", back);
+  }, [saved, load]);
+
+  async function act(fn: () => Promise<SiteSetup | null | undefined>, done?: string): Promise<boolean> {
     setBusy(true);
     setError(null);
     acting.current = Date.now();
     acts.current += 1;
     try {
-      accept(await fn());
+      const fresh = await fn();
+      if (fresh !== undefined) accept(fresh);
       if (done) toast(done);
       return true;
     } catch (e) {
@@ -159,12 +173,16 @@ export function SiteSetupCard() {
   // Согласие и доступ одним нажатием: настройка запущена и продолжится сама, когда Яндекс вернет доступ.
   const connectAndStart = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add))).then((ok) => ok && (setupChanged("setup"), yandex()));
   const check = () => void act(() => api.checkSiteSetup());
+  // Сбой чтения после записи не ошибка записи: undefined значит «свежего ответа нет», карточка остается прежней.
+  const reread = () => api.getSiteSetup().catch(() => undefined);
   const choose = (id: string) =>
     void act(async () => {
       const s = me.site!;
       await api.saveSite({ url: s.url, engine: s.engine, metrika_counter_id: id, webmaster_host_id: s.webmaster_host_id });
-      return api.getSiteSetup();
-    }, "Счетчик выбран");
+      if (alive.current) setWritten({ place, id });
+      toast("Счетчик выбран");
+      return reread();
+    });
   const lock = busy || data.busy || !owner;
 
   return (
@@ -174,6 +192,14 @@ export function SiteSetupCard() {
         <Badge tone={mark.tone}>{mark.label}</Badge>
       </div>
       {error && <Banner kind="crit">{error}</Banner>}
+      {saved !== null && !busy && (
+        <Banner kind="warn">
+          Счетчик № {saved} выбран и сохранен. Обновить карточку не получилось, выбирать заново не нужно.{" "}
+          <button type="button" className="btn sm" onClick={() => void act(reread)}>
+            Обновить
+          </button>
+        </Banner>
+      )}
       <ol className="ss-steps" aria-label="Ход настройки">
         {STEPS.map((step) => (
           <li key={step.id} className={data.steps[step.id] ? "ok" : ""}>
@@ -212,7 +238,7 @@ export function SiteSetupCard() {
           </div>
         </div>
       ) : (
-        <Active data={data} plugin={api.sitePluginUrl()} lock={lock} onYandex={yandex} onStart={start} onCheck={check} onChoose={choose} />
+        <Active key={place} saved={saved !== null} data={data} plugin={api.sitePluginUrl()} lock={lock} onYandex={yandex} onStart={start} onCheck={check} onChoose={choose} />
       )}
       {!owner && <p className="small muted">Запускает и отменяет настройку владелец проекта.</p>}
       <Journal rows={data.journal} lock={lock || data.held} onUndo={(id) => void act(() => api.undoSiteSetup(id), "Отменяем изменение")} />
@@ -303,7 +329,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
   );
 }
 
-function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { data: SiteSetup; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: () => void; onChoose: (id: string) => void }) {
+function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoose }: { data: SiteSetup; saved: boolean; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: () => void; onChoose: (id: string) => void }) {
   const needs = data.needs.map((n) => ({ need: n, text: needText(n, data) }));
   // Главная кнопка одна: у первой причины, где человек может что-то сделать; остальные причины строками ниже.
   const main = needs.find((x) => x.text.act !== null) ?? needs[0];
@@ -312,6 +338,11 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
   const stale = consentStale(data); // сначала согласие на новый текст (список ниже), затем кнопки с отдельным действием
   const [chosen, setChosen] = useState<string | null>(null);
   const a = main?.text.act ?? null;
+  // Отмеченного счетчика в новой выдаче нет: выбор снят, а не спрятан.
+  const gone = chosen !== null && !(a?.kind === "choose" && main?.need.counters.some((c) => c.id === chosen));
+  useEffect(() => {
+    if (gone) setChosen(null);
+  }, [gone]);
   // список пуст, а действие кнопки отдельное: согласие на него это сама кнопка, прятать ее нельзя, иначе тупик
   const startable = a?.kind === "start" && (!stale || (extra.length === 0 && Boolean(a.add)));
   return (
@@ -331,7 +362,7 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
             </ol>
           )}
           {main.text.fields && <PluginFields data={data} />}
-          {a?.kind === "choose" && (
+          {a?.kind === "choose" && !saved && (
             <fieldset className="stack" style={{ gap: 6, border: 0, padding: 0, margin: 0 }}>
               <legend className="sr-only">Счетчики в подключенном аккаунте</legend>
               {main.need.counters.map((c) => (
@@ -379,8 +410,8 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
                 {a.label}
               </button>
             )}
-            {a?.kind === "choose" && (
-              <button type="button" className="btn primary" disabled={lock || !chosen} onClick={() => chosen && onChoose(chosen)}>
+            {a?.kind === "choose" && !saved && (
+              <button type="button" className="btn primary" disabled={lock || !chosen || gone} onClick={() => chosen && onChoose(chosen)}>
                 Использовать этот счетчик
               </button>
             )}

@@ -140,6 +140,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
       const broken = SERVICES.find((s) => site.services[s.key] === "act");
       return broken ? { text: `${broken.name}: нужно действие`, action: { label: "Проверить", to: broken.to } }
         : reason === "google_missing" ? { text: "Все работает, но сайта нет в Google Search Console", action: { label: "Как добавить", to: ACCESS_INVITE_PATH } }
+        : reason === "google_choice" ? { text: "Все работает, но в Google выбрано не все", action: { label: "Проверить", to: "/connect?step=google" } }
           : { text: "Все работает" };
     },
   };

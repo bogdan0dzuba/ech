@@ -237,6 +237,23 @@ def store(db: Session, client_id, claimed_at: datetime, view: dict) -> None:
     db.commit()
 
 
+def refresh(db: Session, client_id, host: str, url: str, prober: Prober) -> None:
+    """Проверить сайт сейчас в общих пределах. Занято, рано или сайт не ответил: остается то, что было, без ошибки."""
+    if not try_acquire():
+        return
+    try:
+        slot = claim(db, client_id, host, url)
+        if slot.kind != "run":
+            return
+        try:
+            view = view_of(prober(url), url)
+        except Exception:  # noqa: BLE001 - проба не роняет вызвавшего: нет данных
+            view = view_of({"status": "unavailable", "reason": "Внутренняя ошибка пробы"}, url)
+        store(db, client_id, slot.slot, view)
+    finally:
+        release()
+
+
 def last(db: Session, client_id) -> dict | None:
     row = db.scalar(select(SiteProbe).where(SiteProbe.client_id == client_id))
     return None if row is None or row.result is None else site_diagnostics.with_freshness(row.result)

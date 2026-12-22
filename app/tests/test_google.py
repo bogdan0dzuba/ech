@@ -10,7 +10,7 @@ from helpers import ORIGIN, count, sign_in, state_of
 from notify_support import web_user
 from sqlalchemy import delete, func, select, text, update
 
-from echo_api import backup_check, connections, crypto, token_health
+from echo_api import backup_check, connections, crypto, site_check, token_health
 from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
@@ -462,6 +462,23 @@ def test_gsc_matching():
     assert not ga.gsc_matches("https://example.ru.evil.com/", "https://example.ru")
     assert not ga.gsc_matches("sc-domain:example.ru", "")
     assert ga.gsc_matches("sc-domain:xn--e1afmkfd.xn--p1ai", "https://пример.рф")
+
+
+def test_exact_property_is_never_wider_or_narrower_than_the_site():
+    assert ga.gsc_exact("sc-domain:example.ru", "https://www.example.ru")
+    assert ga.gsc_exact("https://www.example.ru/", "https://example.ru")
+    assert not ga.gsc_exact("sc-domain:www.example.ru", "https://example.ru")
+    assert not ga.gsc_exact("sc-domain:example.ru", "https://shop.example.ru")
+    assert not ga.gsc_exact("sc-domain:shop.example.ru", "https://example.ru")
+    assert ga.gsc_exact("sc-domain:xn--e1afmkfd.xn--p1ai", "https://пример.рф")
+
+
+@pytest.mark.parametrize("site_url", ["https://zeta.ru", "https://www.zeta.ru"])
+def test_order_of_properties_is_the_rule(site_url):
+    """Алфавит подсказать не может: «www» здесь раньше имени сайта."""
+    near = {"https://zeta.ru": "https://www.zeta.ru/", "https://www.zeta.ru": "https://zeta.ru/"}[site_url]
+    want = ["sc-domain:zeta.ru", "sc-domain:www.zeta.ru", site_url + "/", near, "http://zeta.ru/", near + "a/"]
+    assert sorted(reversed(want), key=lambda u: ga.gsc_order(u, site_url)) == want
 
 
 # ---- маршруты -------------------------------------------------------------------------------------
@@ -1841,8 +1858,19 @@ def test_code_on_the_site_settles_the_doubt(genv, web, db, gw, ggw, gapi):
     assert chosen(db) == ("sc-domain:example.ru", "333")
 
 
+def test_connect_looks_at_the_site_first(genv, web, db, gw, ggw, gapi):
+    """Кнопка в кабинете до первой проверки сайта: код на сайте важнее единственного ресурса."""
+    sign_in(web)
+    put_site(web)
+    gapi.props = gapi.props[:1]
+    app.dependency_overrides[site_check.get_prober] = lambda: lambda url: {
+        "status": "ok", "ga4": {"status": "found", "ids": ["G-OTHER99"]}}
+    connect(web)
+    assert chosen(db) == ("sc-domain:example.ru", None)
+
+
 @pytest.mark.parametrize("case", ["two", "unread", "other_code", "parent", "error", "code_and_error", "crash",
-                                  "unverified"])
+                                  "unverified", "section"])
 def test_connect_leaves_doubts_to_the_person(genv, web, db, gw, ggw, gapi, case):
     sign_in(web)
     put_site(web)
@@ -1865,6 +1893,9 @@ def test_connect_leaves_doubts_to_the_person(genv, web, db, gw, ggw, gapi, case)
     elif case == "crash":
         gapi.gsc_sites = lambda token: 1 / 0
         want = (None, None)
+    elif case == "section":
+        gapi.sites = [{**gapi.sites[0], "site_url": "https://example.ru/archive/"}]
+        want = (None, "111")
     else:
         gapi.sites = gapi.sites[1:]
         want = (None, "111")

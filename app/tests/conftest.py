@@ -8,6 +8,7 @@ from shard_timing import ShardTimings
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
 
+from echo_api import site_check
 from echo_api.gateway import get_gateway
 from echo_api.main import app
 from echo_api.models import Base
@@ -261,6 +262,8 @@ def gw():
 
 @pytest.fixture
 def web(db, gw):
+    # возврат из Google может сам проверить сайт: в тестах наружу не ходим, сайт «не ответил»
+    app.dependency_overrides[site_check.get_prober] = lambda: lambda url: {"status": "unavailable", "reason": "тест"}
     return TestClient(app, follow_redirects=False)
 
 

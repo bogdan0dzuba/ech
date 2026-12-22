@@ -525,7 +525,7 @@ function otherProject(v: unknown): { name: string } | null | undefined {
 function gscSite(raw: unknown): GscSite | null {
   const r = asObj(raw);
   if (typeof r.site_url !== "string" || r.site_url === "") return null;
-  return { site_url: r.site_url, permission: strOrNull(r.permission), verified: r.verified === true, suggested: optBool(r.suggested), fits: optBool(r.fits), selected: optBool(r.selected) };
+  return { site_url: r.site_url, permission: strOrNull(r.permission), verified: r.verified === true, suggested: optBool(r.suggested), fits: optBool(r.fits), part: optBool(r.part), selected: optBool(r.selected) };
 }
 function ga4Property(raw: unknown): Ga4Property | null {
   const r = asObj(raw);
@@ -535,7 +535,7 @@ function ga4Property(raw: unknown): Ga4Property | null {
   const streams = Array.isArray(r.streams)
     ? r.streams.map((x) => asObj(x)).map((x) => ({ measurement_id: strOrNull(x.measurement_id), uri: typeof x.uri === "string" ? x.uri : "" }))
     : null;
-  return { property_id: pid, name: typeof r.name === "string" ? r.name : "", account: typeof r.account === "string" ? r.account : "", streams, suggested: optBool(r.suggested), fits: optFits(r.fits), in_other_project: otherProject(r.in_other_project), selected: optBool(r.selected) };
+  return { property_id: pid, name: typeof r.name === "string" ? r.name : "", account: typeof r.account === "string" ? r.account : "", streams, suggested: optBool(r.suggested), fits: optFits(r.fits), on_site: optFits(r.on_site), in_other_project: otherProject(r.in_other_project), selected: optBool(r.selected) };
 }
 /** POST /api/connections/google/discover к типу экрана: каждый сервис отвечает отдельно, сбой одного не прячет другой. */
 export function normalizeGoogleDiscover(raw: unknown): GoogleDiscoverResponse {

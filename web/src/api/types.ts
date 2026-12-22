@@ -333,6 +333,8 @@ export interface GscSite {
   suggested?: boolean;
   /** Подходит к сайту клиента (Issue #494). false: другой сайт. */
   fits?: boolean;
+  /** Только часть сайта (раздел): сами не предлагаем, показываем с пометкой. */
+  part?: boolean;
   /** Это сайт, уже выбранный клиентом. */
   selected?: boolean;
 }
@@ -349,6 +351,8 @@ export interface Ga4Property {
   suggested?: boolean;
   /** Подходит к сайту клиента (Issue #494). false: другой сайт; null: проверить не удалось (потоки не прочитались). */
   fits?: boolean | null;
+  /** На сайте работает код этого ресурса. false: работает код другого; null: кода не видно или потоки не прочитались. */
+  on_site?: boolean | null;
   /** Ресурс уже подключен в другом проекте этого же аккаунта. */
   in_other_project?: OtherProject | null;
   selected?: boolean;
@@ -3900,6 +3904,9 @@ export interface AccessLink {
   google_gap_skipped?: boolean;
   /** Клиент дал доступ, а сайта в его аккаунте Google нет: завести его должен сотрудник. */
   google_missing?: boolean;
+  /** Google подключен, а ресурс не выбран или выбран не тот. gsc: не выбран, выбран раздел, выбран чужой адрес. ga4: коды
+   *  G-..., которые работают на сайте, если их ресурс не выбран. */
+  google_notes?: { gsc: "none" | "part" | "other" | null; ga4: string[] };
   expires_at: string | null;
   /** Возвращается только при выпуске. */
   url?: string;

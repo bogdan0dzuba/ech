@@ -30,7 +30,10 @@ def _probe_ids(db: Session, client_id, site_url: str | None, block: str, value_o
     wanted = host_of(site_url)
     if not wanted:
         return frozenset()
-    view = site_check.last(db, client_id)
+    return _view_ids(site_check.last(db, client_id), wanted, block, value_ok, running)
+
+
+def _view_ids(view, wanted, block, value_ok, running) -> frozenset[str]:
     if not isinstance(view, dict) or view.get("status") != "ok" or host_of(view.get("url")) != wanted:
         return frozenset()
     found = view.get("counters" if block == "metrika" else "ga4")
@@ -40,6 +43,10 @@ def _probe_ids(db: Session, client_id, site_url: str | None, block: str, value_o
     return frozenset(i for i in found.get("ids") or [] if isinstance(i, str) and value_ok(i) and i not in asleep)
 
 
+def _is_ga4(value: str) -> bool:
+    return value.startswith("G-")
+
+
 def probe_counter_ids(db: Session, client_id, site_url: str | None, running=False) -> frozenset[str]:
     """Номера счетчиков Метрики, найденные в коде главной последней пробой этого сайта."""
     return _probe_ids(db, client_id, site_url, "metrika", lambda i: True, running)
@@ -47,7 +54,13 @@ def probe_counter_ids(db: Session, client_id, site_url: str | None, running=Fals
 
 def probe_ga4_ids(db: Session, client_id, site_url: str | None, running=False) -> frozenset[str]:
     """Идентификаторы потоков GA4 (G-...), найденные в коде главной последней пробой этого сайта."""
-    return _probe_ids(db, client_id, site_url, "ga4", lambda i: i.startswith("G-"), running)
+    return _probe_ids(db, client_id, site_url, "ga4", _is_ga4, running)
+
+
+def view_ga4_ids(view: dict | None, site_url: str | None) -> frozenset[str]:
+    """Коды GA4, работающие на сайте, по готовому результату пробы (сводка читает пробы всех сайтов одним запросом)."""
+    wanted = host_of(site_url)
+    return _view_ids(view, wanted, "ga4", _is_ga4, True) if wanted else frozenset()
 
 
 def counter_fits(counter: dict, site_url: str | None, probe_ids=frozenset()) -> bool:

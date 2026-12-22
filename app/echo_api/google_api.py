@@ -175,6 +175,28 @@ def gsc_matches(site_url, client_url):
     return host_of(site_url) == host_of(host)
 
 
+def gsc_part(site_url):
+    """Свойство показывает только часть сайта: адрес-префикс с разделом (https://имя/archive/) или своим портом."""
+    if site_url.startswith("sc-domain:"):
+        return False
+    netloc, _, path = site_url.partition("//")[2].partition("/")
+    return bool(path) or ":" in netloc
+
+
+def gsc_exact(site_url, client_url):
+    """Свойство самого сайта: подходит (gsc_matches) и не шире его домена. Свойство родительского домена показало бы
+    числа чужих поддоменов. Правило одно для ссылки клиенту и для кабинета (Issue #1206, раунд 7)."""
+    return gsc_matches(site_url, client_url) and host_of(site_url.removeprefix("sc-domain:")) == host_of(client_url)
+
+
+def gsc_order(site_url, client_url):
+    """Ключ сортировки «лучшее первым», от порядка выдачи Google не зависит: весь сайт раньше его части, домен (основной
+    раньше www) раньше адреса, точный адрес раньше похожего, https раньше http."""
+    domain = site_url.startswith("sc-domain:")
+    return (gsc_part(site_url), not domain, domain and site_url != "sc-domain:" + host_of(client_url),
+            site_url != "https://" + site_host(client_url) + "/", not site_url.startswith("https:"), site_url)
+
+
 _PAGE_URL = re.compile(r"https?://[^\s<>\"'#]{1,400}", re.IGNORECASE)
 _INSPECT_URL = re.compile(r"https?://[^\s<>\"#]{1,2000}", re.IGNORECASE)  # адрес уходит в теле запроса, а не в фильтре
 _PCT = re.compile(r"%[0-9a-fA-F]{2}")

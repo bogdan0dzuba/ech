@@ -393,6 +393,7 @@ export const TOPICS: readonly HelpTopic[] = [
       "Откройте «Статьи», вкладку «Опубликованы»: у каждой статьи ссылка, дата, показы и переходы.",
       "Нажмите «Подробнее» у статьи: показы и переходы до и после выхода, визиты и цели, что менялось и что можно улучшить.",
       "В «Аналитике» выберите период, например 7 дней. Здесь видны числа Метрики, Вебмастера, Search Console и Google Analytics, если они подключены.",
+      "В «Аналитике» на вкладке «Отчеты по месяцам» каждый месяц появляется отчет: что вышло, сколько было визитов и заявок и откуда пришли люди. Он собирается через 3-5 дней после конца месяца.",
       "Откройте «Нейросети»: ответы ИИ в поиске Google и ответы нейросетей на постоянный список вопросов о вашей нише, с датой замера.",
       "В «Нейросетях» сначала показаны переходы людей из ответов, ниже видно, заходили ли роботы нейросетей читать статьи вашего блога. Заход робота не цитирование и не рекомендация.",
     ],
@@ -516,7 +517,7 @@ export function topicForLocation(pathname: string, search: string): TopicId {
   if (p === "/brief") return "brief";
   if (p === "/strategy") return "strategy";
   if (p === "/articles" || p.startsWith("/articles/")) return "articles";
-  if (p === "/published" || p === "/health" || p === "/ai" || p === "/analytics") return "results";
+  if (p === "/published" || p === "/health" || p === "/ai" || p === "/analytics" || p.startsWith("/analytics/")) return "results";
   if (p === "/plan" || p === "/edit") return "sitework";
   if (p.startsWith("/guides/")) {
     const g = p.slice("/guides/".length);

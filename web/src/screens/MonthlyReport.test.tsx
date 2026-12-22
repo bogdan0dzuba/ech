@@ -1,0 +1,207 @@
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { normalizeMonthlyReport, normalizeMonthlyReports } from "../api/client";
+import { ApiProvider } from "../api/context";
+import { demoMonthlyReport, demoMonthlyReports } from "../api/mockMonthly";
+import type { MockAnalyticsState } from "../api/mockAnalytics";
+import { ApiRequestError, type Api, type Connection, type Me, type MonthChange, type MonthlyReport, type MonthlyReports, type Site } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
+import Analytics from "./Analytics";
+import MonthlyReportPage from "./MonthlyReport";
+import { materialRows, monthBlock, monthDelta, monthLabel, monthScale, nextText, readyRange } from "./monthlyReport";
+
+afterEach(cleanup);
+
+const st = (over: Partial<MockAnalyticsState> = {}): MockAnalyticsState => ({ scenario: "connected", site: {} as Site, connection: "connected", google: { status: "connected" } as Connection, ...over });
+const demo = (month = "2027-01", over: Partial<MockAnalyticsState> = {}) => demoMonthlyReport(st(over), month)!;
+
+function show(path: string, api: Partial<Record<keyof Api, unknown>>) {
+  render(
+    <MemoryRouter initialEntries={[path]}>
+      <ApiProvider api={api as unknown as Api}>
+        <Routes>
+          <Route path="/analytics" element={<Analytics />} />
+          <Route path="/analytics/months/:month" element={<MonthlyReportPage />} />
+        </Routes>
+      </ApiProvider>
+    </MemoryRouter>,
+  );
+}
+const page = (r: MonthlyReport) => show(`/analytics/months/${r.month}`, { getMonthlyReport: vi.fn(async () => r) });
+const tile = (source: string, metric: string) => document.querySelector(`[data-source="${source}"][data-metric="${metric}"]`);
+const c = (over: Partial<MonthChange>): MonthChange => ({ now: null, before: null, delta: null, pct: null, reason: null, ...over });
+
+describe("тексты отчета за месяц", () => {
+  it("месяц и срок словами", () => {
+    expect(monthLabel("2027-01")).toBe("январь 2027");
+    expect(monthLabel("2027-13")).toBe("");
+    expect(readyRange("2027-02-03", "2027-02-05")).toBe("с 3 по 5 февраля 2027");
+    expect(readyRange("2027-01-30", "2027-02-01")).toBe("с 30 января по 1 февраля 2027");
+    for (const [state, text] of [["later", /соберется с 3 по 5 февраля/], ["collecting", /собирается/], ["delayed", /задерживается/], ["no_data", /Отчитываться пока не о чем/], ["held", /новые отчеты не собираются/]] as const) {
+      expect(nextText({ month: "2027-01", state, from: "2027-02-03", to: "2027-02-05" })).toMatch(text);
+    }
+  });
+  it("процент берется у сервера (по среднему за день), а не из сумм", () => {
+    // 1000 за 31 день против 903,2 за 28 дней: суммы +10,7%, по среднему за день 0
+    expect(monthDelta("visits", "int", c({ now: 1000, before: 903, delta: 97, pct: 0 })).text).toBe("без изменений");
+    const up = monthDelta("visits", "int", c({ now: 2000, before: 1000, delta: 1000, pct: 80.6 }));
+    expect([up.text, up.trend]).toEqual(["+80,6%", "good"]);
+    expect(up.title).toContain("по среднему за день");
+    expect(monthDelta("visits", "int", c({ now: 105, before: 100, delta: 5, pct: 5 })).trend).toBe("neutral");
+    // падение до нуля и почти до нуля: красное, не «обычные колебания»
+    for (const now of [0, 1]) {
+      const down = monthDelta("visits", "int", c({ now, before: 3100, delta: now - 3100, pct: -100 }));
+      expect([down.text, down.trend]).toEqual(["\u2212100%", "bad"]);
+      expect(down.title).not.toContain("колебаний");
+    }
+    // колебания считаются от прошлого месяца, приведенного к длине этого
+    expect(monthScale({ from: "2027-02-01", to: "2027-02-28" }, { from: "2027-01-01", to: "2027-01-31" })).toBeCloseTo(28 / 31);
+    const feb = c({ now: 460, before: 440, delta: 20, pct: 15.7 });
+    expect([monthDelta("visits", "int", feb).trend, monthDelta("visits", "int", feb, 28 / 31).trend]).toEqual(["neutral", "good"]);
+  });
+  it("нет данных не ноль; малая база без процента; позиция только разницей", () => {
+    expect(monthDelta("leads", "int", c({ reason: "no_data_month" })).text).toBe("нет данных");
+    expect(monthDelta("leads", "int", c({ now: 5, reason: "no_data_previous" })).text).toBe("нет сравнения");
+    expect(monthDelta("leads", "int", c({ now: 5, before: 2, delta: 3, reason: "small_base" })).text).toBe("было 2");
+    expect(monthDelta("leads", "int", c({ now: 5, reason: "leads_not_comparable" })).title).toMatch(/Набор целей/);
+    expect(monthDelta("avg_position", "dec", c({ now: 14.2, before: 16.9, delta: -2.7 }))).toMatchObject({ text: "\u22122,7", trend: "good" });
+    expect(monthDelta("avg_position", "dec", c({ now: 3, before: 9, reason: "small_base" })).text).toBe("мало показов");
+  });
+  it("материал на нескольких площадках одной строкой; незнакомая площадка не ломает список", () => {
+    const rows = materialRows([
+      { channel: "site", title: "А", url: "https://a.ru/", day: "2027-01-01" },
+      { channel: "tg", title: "А", url: null, day: "2027-01-02" },
+      { channel: "new", title: "Б", url: null, day: "2027-01-03" },
+      { channel: "site", title: "А", url: "https://a.ru/2", day: "2027-01-04" },
+    ]);
+    expect(rows.map((r) => [r.title, r.places.map((p) => p.label).join("+")])).toEqual([["А", "Сайт+Telegram"], ["Б", "Другая площадка"], ["А", "Сайт"]]);
+  });
+  it("необязательные источники Google без подключения не упоминаются, основной с причиной", () => {
+    const b = monthBlock(demo("2027-01", { google: null }).google, "google");
+    expect(b.tiles).toEqual([]);
+    expect(b.notes).toHaveLength(1);
+    expect(b.notes[0].text).toMatch(/Google не подключен/);
+  });
+});
+
+describe("часть чисел источника пуста", () => {
+  const src = (over: object) => ({ key: "search", title: "", origin: "Яндекс Вебмастер", status: "partial" as const, reason: "no_numbers", values: null, changes: {}, ...over });
+  it("ноль показов: нет позиции, а не «источник не передал ни одного числа»", () => {
+    const b = monthBlock([src({ values: { impressions: 0, clicks: 0, avg_position: null } })], "yandex");
+    expect(b.tiles.map((t) => t.value)).toEqual(["0", "0", "нет данных"]);
+    expect(b.notes).toEqual([{ source: "Средняя позиция", text: "показов за месяц не было, поэтому позиции нет." }]);
+  });
+  it("заявки не посчитаны; цели не выбраны: одна причина, не две", () => {
+    const goals = { key: "goals", origin: "Яндекс Метрика", values: { visits_no_robots: 1500, visits: 1600, leads: null } };
+    expect(monthBlock([src(goals)], "yandex").notes.map((n) => n.text)).toEqual([expect.stringMatching(/не посчитаны по выбранным целям/)]);
+    const none = monthBlock([src({ ...goals, changes: { leads: c({ reason: "leads_not_chosen" }) } })], "yandex").notes;
+    expect(none.map((n) => n.text)).toEqual([expect.stringMatching(/не выбраны цели/)]);
+  });
+});
+
+describe("разбор ответа сервера", () => {
+  it("битое число = null, опасная ссылка убрана, чужой адрес обновления заменен", () => {
+    const r = normalizeMonthlyReport({
+      month: "2027-01", built_at: "x", late: "да",
+      parts: {
+        materials: { body: { items: [{ channel: "site", title: "Т", url: "javascript:alert(1)", day: "2027-01-01" }, { title: "без дня" }] } },
+        summary_yandex: { body: { sources: [{ key: "search", status: "partial", current: { values: { clicks: "12", impressions: 0 } }, changes: { clicks: { now: "1" } } }, null] } },
+        summary_google: { status: "no_data", reason: "support_hidden", body: null },
+        traffic: { body: { status: "ok", lines: [{ key: "direct", label: "Прямые", visits: null }, 5], total: null } },
+        notes: { body: { notes: [{ text: "Т" }, {}], updates: { events: [{ id: "u", link: "https://evil.example/" }] } } },
+      },
+    });
+    expect(r.materials.items).toEqual([{ channel: "site", title: "Т", url: null, day: "2027-01-01" }]);
+    expect(r.yandex[0].values).toEqual({ clicks: null, impressions: 0 });
+    expect([r.late, r.google_hidden, r.yandex.length, r.traffic.lines[0].visits, r.updates[0].link]).toEqual([false, true, 1, null, "/obnovleniya/"]);
+    expect(() => normalizeMonthlyReport({ month: "2027-1", parts: {} })).toThrow();
+    expect(() => normalizeMonthlyReports({})).toThrow();
+    expect(normalizeMonthlyReports({ months: [{ month: "bad" }], next: { month: "2027-01", state: "odd" } })).toEqual({ months: [], next: null });
+  });
+});
+
+describe("вкладка «Отчеты по месяцам»", () => {
+  const list = (v: MonthlyReports | Error) => show("/analytics?tab=months", { listMonthlyReports: v instanceof Error ? vi.fn().mockRejectedValue(v) : vi.fn(async () => v) });
+  it("список со ссылками, пометка опоздания и срок следующего; фильтров периода нет", async () => {
+    list(demoMonthlyReports(st()));
+    const link = await screen.findByRole("link", { name: "Январь 2027" });
+    expect(link.getAttribute("href")).toBe("/analytics/months/2027-01");
+    expect(screen.getByText(/собран позже срока/)).toBeTruthy();
+    expect(document.querySelector('[data-role="next-report"]')?.textContent).toMatch(/февраль 2027 соберется с 3 по 5 марта 2027/);
+    expect(screen.queryByRole("toolbar", { name: "Фильтры аналитики" })).toBeNull();
+  });
+  it("отчетов еще нет: сказано, когда появится", async () => {
+    list({ months: [], next: { month: "2027-01", state: "later", from: "2027-02-03", to: "2027-02-05" } });
+    expect(await screen.findByText(/соберется с 3 по 5 февраля 2027/)).toBeTruthy();
+  });
+  it("сбой загрузки с повтором", async () => {
+    list(new Error("500"));
+    expect(await screen.findByRole("button", { name: "Повторить" })).toBeTruthy();
+  });
+});
+
+describe("страница отчета", () => {
+  it("материалы, числа, источники, оговорки", async () => {
+    page(demo());
+    expect(await screen.findByRole("heading", { level: 1, name: "Отчет за январь 2027" })).toBeTruthy();
+    const out = screen.getByRole("region", { name: "Что вышло" });
+    expect(within(out).getByText("2 материала")).toBeTruthy();
+    const tg = within(out).getByRole("link", { name: /^Telegram: Как выбрать/ });
+    expect([tg.getAttribute("href"), tg.getAttribute("rel")]).toEqual(["https://t.me/example/12", "noopener noreferrer"]);
+    expect(out.querySelector('[data-channel="dzen"] a')).toBeNull();
+    expect(out.textContent).toContain("вышло 2 из 24");
+    expect(tile("goals", "visits_no_robots")?.textContent).toContain("1");
+    expect(tile("goals", "visits")).toBeNull(); // визиты с роботами в отчет не выносим
+    expect(tile("google_search", "clicks")?.textContent).toContain("148");
+    const rows = screen.getByRole("region", { name: "Откуда пришли люди" });
+    expect(rows.querySelector('[data-row="total"] [data-col="leads"]')?.textContent).toContain("26");
+    expect(rows.textContent).toContain("Из нейросетей: ChatGPT 6, Perplexity 3");
+    expect(screen.getByRole("link", { name: "Пример обновления поиска" }).getAttribute("href")).toBe("https://echo-ai.tech/obnovleniya/google/#demo-update");
+  });
+  it("первый месяц: сравнения нет, и это сказано", async () => {
+    page(demo("2026-12"));
+    await screen.findByText("В этом месяце материалы не выходили.");
+    expect(document.querySelectorAll(".delta")).toHaveLength(0);
+    expect(screen.getAllByText("сравнить с прошлым месяцем пока нельзя").length).toBeGreaterThan(0);
+    expect(screen.getByText(/Чисел за прошлый месяц нет/)).toBeTruthy();
+  });
+  it("источники визитов не собраны за весь месяц: причина, не ноль; цели не выбраны: столбца заявок нет", async () => {
+    const r = demo();
+    page({ ...r, traffic: { ...r.traffic, status: "no_data", reason: "incomplete_month", total: null, lines: [] } });
+    expect((await screen.findByRole("region", { name: "Откуда пришли люди" })).textContent).toMatch(/неполная сумма была бы занижена/);
+    cleanup();
+    page({ ...r, traffic: { ...r.traffic, leads: "not_chosen" } });
+    const t = await screen.findByRole("region", { name: "Откуда пришли люди" });
+    expect(within(t).queryByRole("columnheader", { name: "Заявки" })).toBeNull();
+    expect(t.textContent).toContain("не выбраны цели Метрики");
+  });
+  it("поддержка: чисел Google нет, сказано почему", async () => {
+    page({ ...demo(), google: [], google_hidden: true });
+    expect(await screen.findByText("В режиме поддержки числа Google не показываются.")).toBeTruthy();
+    expect(document.querySelector('[data-source^="google"]')).toBeNull();
+  });
+  it("сервер Google не предлагает: блока Google нет; предлагает: причина видна", async () => {
+    const WhenReady = () => (useSession().state.status === "ready" ? <Routes><Route path="/analytics/months/:month" element={<MonthlyReportPage />} /></Routes> : null);
+    for (const offered of [false, true]) {
+      const who = { user: { id: "u" }, client: { id: "c", name: "В", slug: "v" }, platform_role: null, google_available: offered, connections: [] } as unknown as Me;
+      const api = { me: vi.fn().mockResolvedValue(who), getMonthlyReport: vi.fn(async () => demo("2027-01", { google: null })) };
+      render(<MemoryRouter initialEntries={["/analytics/months/2027-01"]}><ApiProvider api={api as unknown as Api}><SessionProvider><WhenReady /></SessionProvider></ApiProvider></MemoryRouter>);
+      await screen.findByRole("region", { name: "Откуда пришли люди" });
+      expect(Boolean(screen.queryByRole("region", { name: "Поиск Google" }))).toBe(offered);
+      cleanup();
+    }
+  });
+  it("404 и неверный адрес: отчета нет, без кнопки повтора; иной сбой с повтором", async () => {
+    show("/analytics/months/2027-01", { getMonthlyReport: vi.fn().mockRejectedValue(new ApiRequestError("report_not_found", 404)) });
+    expect(await screen.findByText("Такого отчета нет")).toBeTruthy();
+    cleanup();
+    const api = { getMonthlyReport: vi.fn() };
+    show("/analytics/months/2027-13", api);
+    expect(await screen.findByText("Такого отчета нет")).toBeTruthy();
+    expect(api.getMonthlyReport).not.toHaveBeenCalled();
+    cleanup();
+    show("/analytics/months/2027-01", { getMonthlyReport: vi.fn().mockRejectedValue(new Error("сеть")) });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy());
+  });
+});

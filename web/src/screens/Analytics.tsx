@@ -14,6 +14,7 @@ import { Overview } from "./analytics/Overview";
 import { Pages } from "./analytics/Pages";
 import { TrafficWindow, VisitComparison } from "./analytics/VisitComparison";
 import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analytics/overviewModel";
+import { MonthlyReportList } from "./MonthlyReport";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealth";
 import {
@@ -21,12 +22,13 @@ import {
   type System,
 } from "./analytics";
 
-type Tab = "overview" | "sources" | "pages" | "indexing";
+type Tab = "overview" | "sources" | "pages" | "indexing" | "months";
 const TABS: { id: Tab; label: string }[] = [
   { id: "overview", label: "Обзор" },
   { id: "sources", label: "Сравнить визиты" },
   { id: "pages", label: "Страницы и статьи" },
   { id: "indexing", label: "Индексация" },
+  { id: "months", label: "Отчеты по месяцам" },
 ];
 const isTab = (v: string | null): v is Tab => TABS.some((t) => t.id === v);
 
@@ -211,6 +213,7 @@ export default function Analytics() {
           {tab === "sources" && (support ? <SupportClosed /> : <Sources period={shownPeriod} range={range} system={system} />)}
           {tab === "pages" && <Pages period={shownPeriod === "custom" ? lastFixed : shownPeriod} custom={shownPeriod === "custom"} week={selection.choice === "7"} support={support} />}
           {tab === "indexing" && <Indexing />}
+          {tab === "months" && <MonthlyReportList />}
         </div>
       </div>
     </>

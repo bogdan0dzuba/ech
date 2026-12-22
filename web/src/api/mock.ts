@@ -23,6 +23,7 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
+import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
 import { demoHomeResults } from "./mockHome";
 import { companyDemoMode, demoAdminFacts, demoCompanyProfile, demoCompanySource, demoConfirmed, demoDecide, demoGet, demoPendingChanges, demoWrite, isCompanyDemoMode, setCompanyDemoKind } from "./mockCompanyProfile";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
@@ -2808,6 +2809,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getArticleVisits(period) {
       need();
       return { period, from: "", to: "", status: "no_data", reason: "not_collected_yet", items: [] };
+    },
+    async listMonthlyReports() {
+      need();
+      await delay(120);
+      return demoMonthlyReports({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google });
+    },
+    async getMonthlyReport(month) {
+      need();
+      await delay(140);
+      const found = demoMonthlyReport({ scenario: state.scenario, site: state.site, connection: state.connection.status, google: state.google }, month);
+      if (!found) throw new ApiRequestError("report_not_found", 404);
+      return found;
     },
     async getSitePages(period) {
       need();

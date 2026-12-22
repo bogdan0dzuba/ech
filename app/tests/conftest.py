@@ -33,7 +33,7 @@ TABLES = (
     "company_profile_run, "
     "site_setup_op, site_setup, "
     "site_edit_event, site_edit, site_edit_setting, article_search_day, yandex_qa_day, index_gate, article_result, "
-    "site_traffic_day, site_traffic_state, site_page_window, weekly_report_part, weekly_signal, "
+    "site_traffic_day, site_traffic_state, site_page_window, weekly_report_part, monthly_report_part, weekly_signal, "
     "site_metric_history, service_package, service_plan, ai_bot_visit, ai_bot_collector, "
     "article_window_page, article_window, article_reading_page, article_reading_week, article_day_page, article_day, "
     "ai_probe_spend, ai_probe_answer, ai_probe_run, ai_brand_alias, ai_panel_question, ai_panel, "

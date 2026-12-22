@@ -59,3 +59,27 @@
 
 .an-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px 24px; margin-bottom: 16px; }
 .an-head h1 { margin: 0; overflow-wrap: anywhere; }
+
+/* Отчет за месяц (Issue 1315): список месяцев, материалы, таблица источников */
+.mr-months, .mr-items { list-style: none; margin: 0; padding: 0; display: grid; }
+.mr-months { margin-top: 10px; }
+.mr-months li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; padding: 12px 0; border-top: 1px solid var(--line); }
+.mr-months li > a { font-weight: 500; }
+.mr-items li { display: grid; gap: 4px; padding: 10px 0; border-top: 1px solid var(--line); }
+.mr-items li:first-child { border-top: 0; padding-top: 0; }
+.mr-title { overflow-wrap: anywhere; }
+.mr-places { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.mr-notes { margin-top: 10px; }
+.mr-table .mr-num { display: inline-block; }
+table.mr-table .mr-total td { font-weight: 600; }
+.mr-table .delta { margin-left: 6px; font-weight: 400; }
+/* телефон: источник строкой, под ним визиты и заявки с подписями; таблица не прокручивается вбок */
+@media (max-width: 560px) {
+  table.mr-table.t, table.mr-table.t tbody { display: block; }
+  table.mr-table.t thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.mr-table.t tr { display: flex; flex-wrap: wrap; gap: 2px 18px; padding: 10px 12px; border-top: 1px solid var(--line); }
+  table.mr-table.t tbody tr:first-child { border-top: 0; }
+  table.mr-table.t tr > td { display: block; border: 0; padding: 0; text-align: left; }
+  table.mr-table.t tr > td:first-child { flex: 1 1 100%; overflow-wrap: anywhere; }
+  table.mr-table.t td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-weight: 400; }
+}

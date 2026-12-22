@@ -59,7 +59,7 @@ describe("Аналитика", () => {
   it("шапка, фильтры и вкладки", async () => {
     show();
     expect(screen.getByRole("heading", { name: "Аналитика" })).toBeTruthy();
-    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Обзор", "Сравнить визиты", "Страницы и статьи", "Индексация"]);
+    expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Обзор", "Сравнить визиты", "Страницы и статьи", "Индексация", "Отчеты по месяцам"]);
     for (const g of ["Период", "Система", "Страницы"]) expect(screen.getByRole("group", { name: g })).toBeTruthy();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
   });

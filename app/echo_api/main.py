@@ -56,6 +56,7 @@ from echo_api import (
     lead_goals_routes,
     manual_routes,
     mfa_routes,
+    monthly_report_routes,
     notify_routes,
     own_sites,
     package_routes,
@@ -219,6 +220,7 @@ app.include_router(article_reading_routes.router)  # /api/site/articles-reading:
 app.include_router(article_reading_routes.by_article)  # /api/articles/{id}/reading: чтение для карточки статьи
 app.include_router(echo_results_routes.router)  # /api/home/results: результаты Echo AI для Главной (Issue #865)
 app.include_router(lead_goals_routes.router)  # /api/site/lead-goals: цели Метрики как заявки (Issue #603)
+app.include_router(monthly_report_routes.router)  # /api/reports/monthly: месячный отчет клиенту (Issue #1315)
 app.include_router(weekly_report_routes.router)  # /api/reports/weekly: недельный отчет клиенту (Issue #719)
 app.include_router(traffic_sources_routes.router)  # /api/site/traffic-sources: заявки по источнику (Issue #613)
 app.include_router(site_pages_routes.router)  # /api/site/pages: страницы сайта по Метрике (решение 872)

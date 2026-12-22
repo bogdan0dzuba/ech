@@ -2905,6 +2905,36 @@ class WeeklyReportPart(Base):
     late: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
+class MonthlyReportPart(Base):
+    """Часть месячного отчета клиенту (Issue #1315, docs/MONTHLY-REPORT.md, миграция 0110): сохраненный снимок одного
+    календарного месяца (по Москве) одного проекта. Строка на клиента, месяц и часть: header, materials (вышедшие
+    материалы), summary_yandex, traffic, notes и части Google summary_google, notes_google.
+
+    Числа считает ядро недельного отчета (echo_api.weekly_report), правила те же, что у WeeklyReportPart: части Google
+    отдельными строками с google = true (стирает connections.erase_google_data, поддержка не видит, решение 110), после
+    сборки строки не меняются. Отчет сохраняется целиком или не сохраняется: части, не собранной по нашей ошибке, в нем
+    нет. materials хранит названия и адреса материалов на дату сборки. Срок хранения site_health.HISTORY_DAYS."""
+
+    __tablename__ = "monthly_report_part"
+    __table_args__ = (
+        CheckConstraint("EXTRACT(DAY FROM month_start) = 1", name="ck_monthly_report_part_first_day"),
+        CheckConstraint("status IN ('ok', 'partial', 'no_data')", name="ck_monthly_report_part_status"),
+        CheckConstraint("part ~ '^[a-z][a-z_]{0,30}$'", name="ck_monthly_report_part_name"),
+        CheckConstraint("google = (part ~ '_google$')", name="ck_monthly_report_part_google"),
+        CheckConstraint("rules_version >= 1", name="ck_monthly_report_part_version"),
+    )
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"), primary_key=True)
+    month_start: Mapped[date] = mapped_column(Date, primary_key=True)  # первое число месяца
+    part: Mapped[str] = mapped_column(String(31), primary_key=True)
+    google: Mapped[bool] = mapped_column(Boolean)
+    status: Mapped[str] = mapped_column(String(8))
+    body: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    rules_version: Mapped[int] = mapped_column(SmallInteger)
+    built_at: Mapped[datetime] = _ts()
+    data_as_of: Mapped[date | None] = mapped_column(Date, nullable=True)
+    late: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+
+
 class WeeklySignal(Base):
     """Сигнал недельного отчета (Issue #720, B5.9, docs/WEEKLY-REPORT.md, разделы 5 и 6, решение 786,
     миграция 0071): находка правила за неделю. Ключ: клиент, неделя (понедельник по Москве), правило, система, место

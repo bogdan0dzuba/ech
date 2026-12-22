@@ -531,6 +531,7 @@ def _main() -> int:
 
     started = time.monotonic()
     _weekly_report(session_factory)  # запасная точка сборки недельного отчета (Issue #719), первым шагом
+    _monthly_report(session_factory)  # и месячного (Issue #1315)
     try:
         counts = run(session_factory(), YandexGateway(), YandexApi(), google=(g.GoogleGateway(), GoogleApi()))
     except Exception as e:  # база недоступна и т. п.: без этого прогон падал бы молча
@@ -582,6 +583,19 @@ def _weekly_report(session_factory) -> None:
         log.error("Недельный отчет: запуск не удался (%s)", type(e).__name__)
         return
     print("итог недельного отчета: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "нечего собирать"))
+
+
+def _monthly_report(session_factory) -> None:
+    """Месячный отчет (Issue #1315): та же запасная точка и то же оповещение о сбое, что у недельного."""
+    from echo_api import monthly_report
+
+    try:
+        counts = monthly_report.safe_run(session_factory(), alerts.send, alert_errors=True,
+                                         deadline=time.monotonic() + WEEKLY_REPORT_LIMIT)
+    except Exception as e:  # noqa: BLE001 - база недоступна: проверка подключений скажет об этом сама
+        log.error("Месячный отчет: запуск не удался (%s)", type(e).__name__)
+        return
+    print("итог месячного отчета: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "нечего собирать"))
 
 
 def _index_gate(session_factory) -> bool:

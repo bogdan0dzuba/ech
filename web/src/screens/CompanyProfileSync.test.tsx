@@ -688,7 +688,7 @@ describe("синхронизация: защиты внутри хука", () =>
   });
 
   /** Правка не ушла (fail) и ждет повтора, при one = false за ней ждет вторая; затем сайт сменили и экран закрылся. */
-  async function leaveWhileRetrying(srv: Awaited<ReturnType<typeof fakeServer>>, fail: () => Error, tries: number, { one = false, after = () => undefined as void } = {}) {
+  async function leaveWhileRetrying(srv: Awaited<ReturnType<typeof fakeServer>>, fail: () => Error, tries: number, { one = false, project = "project-B" as string | null, after = () => undefined as void } = {}) {
     srv.setPatch(async () => {
       throw fail();
     });
@@ -699,7 +699,7 @@ describe("синхронизация: защиты внутри хука", () =>
     await clickWithClock(screen.getByRole("button", { name: "Больше заявок с сайта" }));
     await until(() => expect(srv.patches()).toHaveLength(tries));
     if (!one) await clickWithClock(screen.getByRole("button", { name: "Узнаваемость компании" }));
-    setActiveProject("project-B");
+    if (project) setActiveProject(project);
     after();
     r.unmount();
     await advance(40_000);
@@ -720,6 +720,13 @@ describe("синхронизация: защиты внутри хука", () =>
   clockIt("после смены вошел другой человек: о чужих правках ему не говорим", async (srv) => {
     const before = expectedAccount();
     const { left } = await leaveWhileRetrying(srv, () => new ApiRequestError("network", 0), 1, { after: () => setExpectedAccount("другой") });
+    setExpectedAccount(before);
+    expect(left).toEqual([]);
+  }, 20000);
+
+  clockIt("в той же вкладке на том же сайте вошел другой человек: правка прежнего от его имени не уходит", async (srv) => {
+    const before = expectedAccount();
+    const { left } = await leaveWhileRetrying(srv, () => new ApiRequestError("network", 0), 1, { project: null, after: () => setExpectedAccount("другой") });
     setExpectedAccount(before);
     expect(left).toEqual([]);
   }, 20000);

@@ -110,7 +110,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     fails: 0,
     /** Проект вкладки при открытии экрана: правки пишутся только в него (после смены проекта заголовок уже другой). */
     project: null as string | null,
-    /** Чей был экран: вошедшему в этой вкладке другому человеку о чужих правках не говорим. */
+    /** Чей был экран: от имени другого человека, вошедшего в этой вкладке, правки не пишем и ему о них не говорим. */
     account: null as string | null,
     /** Запись кончилась ошибкой уже после смены проекта: об этих правках плашку показал клиент API. */
     told: false,
@@ -124,7 +124,7 @@ export function useCompanyDraft({ canWrite }: { canWrite: boolean }) {
     held: [] as CompanyDraftOp[],
     heldText: null as string | null,
   });
-  const mine = () => activeProject() === r.current.project;
+  const mine = () => activeProject() === r.current.project && expectedAccount() === r.current.account;
   /** Проект вкладки сменили раньше, чем правки ушли: в чужой черновик их не пишем, о потере скажет плашка Layout (Issue #1269). */
   const abandon = () => {
     const st = r.current;

@@ -13,6 +13,7 @@ from test_client_stage import make, rec
 
 from echo_api import service_hold
 from echo_api import service_package as sp
+from echo_api import site_connections as sc
 from echo_api import sites_overview as so
 from echo_api.models import (
     AppUser,
@@ -20,6 +21,8 @@ from echo_api.models import (
     Client,
     DeletionRequest,
     Membership,
+    NotifyChat,
+    NotifyReportMessage,
     Publication,
     ServicePackage,
     Site,
@@ -167,8 +170,136 @@ def test_overview_lists_only_memberships_with_state(web, db):
     assert row["next"]["code"] == "pick_host" and row["articles"] == {"published": 0, "in_review": 0}
     assert got[str(asked)]["group"] == "wait" and got[str(asked)]["next"] == {"code": "wait_access", "who": "client"}
     # ни адреса доступа, ни имен ресурсов в ответе нет
-    assert set(row) == {"id", "group", "next", "services", "articles", "package", "visits"}
+    assert set(row) == {"id", "group", "next", "services", "articles", "package", "visits", "report"}
     assert row["package"] is None and row["visits"] is None
+
+
+def test_connections_name_what_is_connected(web, db):
+    user, own = me(web, db)
+    foreign = make(db, url="https://foreign.example.test")
+    cid = make(db, yandex="active", google="active", url="https://ready.example.test", metrika_counter_id="11",
+               webmaster_host_id="https:ready.example.test:443", gsc_site_url="sc-domain:ready.example.test")
+    join(db, user, cid, "member")
+    rec(db, cid, "goals", {"visits": 5})
+    db.add_all([TgChannel(client_id=cid, chat_id="-1001", status="active", chat_title="Новости", checked_at=now()),
+                TgChannel(client_id=foreign, chat_id="-1002", status="active", chat_title="Чужой канал"),
+                VkChannelAccess(client_id=cid, status="needs_action", group_id=77, group_name="Окна", token_enc=b"x")])
+    db.commit()
+    r = web.get("/api/projects/%s/connections" % cid)
+    assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
+    items = r.json()["items"]
+    assert [x["key"] for x in items] == ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk"]
+    assert all(set(x) == {"key", "state", "name", "kind", "checked_at", "checked", "note", "optional"} for x in items)
+    got = {x["key"]: x for x in items}
+    assert (got["metrika"]["state"], got["metrika"]["name"], got["metrika"]["checked"]) == ("on", "11", "data")
+    assert got["webmaster"]["name"] == got["gsc"]["name"] == "ready.example.test"
+    assert got["gsc"]["checked"] != "data"  # свежесть чисел Google не отдаем (решение 110)
+    named = lambda key: (got[key]["state"], got[key]["name"], got[key]["checked"])  # noqa: E731
+    assert named("telegram") == ("on", "Новости", "access") and named("vk") == ("act", "Окна", None)
+    assert (got["site"]["state"], got["site"]["kind"]) == ("off", None)  # ожидаемый канал не выдаем за подключенный
+    # пустой проект без сайта: ничего не подключено и имен нет
+    empty = web.get("/api/projects/%s/connections" % own).json()["items"]
+    assert {(x["state"], x["name"]) for x in empty} == {("off", None)}
+    assert web.get("/api/projects/%s/connections" % foreign).status_code == 404
+    assert web.get("/api/projects/%s/connections" % uuid.uuid4()).status_code == 404
+
+
+@pytest.mark.parametrize(("gsc", "ga4", "states", "optional"), [
+    ("ok", "todo", ("on", "off"), (False, True)), ("off", "ok", ("off", "on"), (True, False)),
+    ("todo", "todo", ("act", "act"), (False, False)), ("off", "off", ("off", "off"), (False, False)),
+    ("ok", "problem", ("on", "act"), (False, False)), ("stale", "off", ("on", "off"), (False, True)),
+])
+def test_connections_agree_with_overview(db, monkeypatch, gsc, ga4, states, optional):
+    """«Все подключено» и раскрытый список считают пару Google одинаково."""
+    cid = make(db, url="https://ready.example.test")
+    one = lambda s: {"state": s, "reason": None, "checked_at": None, "checked": None}  # noqa: E731
+    sources = {"metrika": one("no_visits"), "webmaster": one("stale"), "gsc": one(gsc), "ga4": one(ga4)}
+    monkeypatch.setattr(sc.client_stage, "source_states", lambda _db, ids: dict.fromkeys(ids, sources))
+    got = {x["key"]: x for x in sc.view(db, cid)}
+    assert (got["gsc"]["state"], got["ga4"]["state"]) == states
+    assert (got["gsc"]["optional"], got["ga4"]["optional"]) == optional
+    total = so._google(sources)
+    assert (total == "on") == ("on" in states and "act" not in states) and (total == "act") == ("act" in states)
+    assert (got["metrika"]["note"], got["webmaster"]["note"]) == ("no_visits", "stale")
+    assert got["gsc"]["note"] is None  # давность чисел Google не отдаем (решение 110)
+    monkeypatch.setattr(sc.publish_connection, "states", lambda _db, ids: dict.fromkeys(ids))
+    assert sc.view(db, cid)[4] | {"key": ""} == {"key": "", "state": "unknown", "name": None, "kind": None,
+                                                "checked_at": None, "checked": None, "note": None, "optional": False}
+
+
+@pytest.mark.parametrize(("value", "name"), [
+    (None, None), ("", None), ("sc-domain:okna.example", "okna.example"),
+    ("https://okna.example/blog/", "okna.example"), ("https://[bad", None)])
+def test_search_console_name(value, name):
+    assert sc._gsc(value) == name
+
+
+def test_last_report_by_bot(web, db):
+    user, _ = me(web, db)
+    cid, other = make(db, url="https://one.example.test"), make(db, url="https://two.example.test")
+    join(db, user, cid)
+    join(db, user, other, "member")
+    chats = {}
+    for client in (cid, other):
+        chats[client] = NotifyChat(client_id=client, tg_chat_id=len(chats) + 9, chat_type="private", status="active",
+                                   kinds=["weekly_report"], consent_at=now())
+        db.add(chats[client])
+    db.commit()
+    monday = sp.today() - timedelta(days=sp.today().weekday())
+
+    def sent(client, weeks_ago, status, at=None):
+        db.add(NotifyReportMessage(client_id=client, chat_id=chats[client].id, text="т", text_sha256="0" * 64,
+                                   week_start=monday - timedelta(weeks=weeks_ago), status=status, send_started_at=at,
+                                   expires_at=now()))
+        db.commit()
+    row = lambda: by_id(web)[str(cid)]["report"]  # noqa: E731
+    week = lambda n: (monday - timedelta(weeks=n)).isoformat()  # noqa: E731
+    assert row() == {"auto": True, "sent_at": None, "week_start": None, "problem": None}
+    at = now() - timedelta(days=9)
+    sent(cid, 3, "sent", at - timedelta(days=7))
+    sent(cid, 2, "sent", at)
+    sent(other, 1, "failed", now())
+    assert row() == {"auto": True, "sent_at": at.isoformat(), "week_start": week(2), "problem": None}
+    assert by_id(web)[str(other)]["report"] is None  # участнику переписку бота с владельцем не показываем
+    db.get(AppUser, user).platform_role = "admin"  # сотруднику дата нужна и там, где он участник
+    db.commit()
+    assert by_id(web)[str(other)]["report"]["problem"] == "failed"
+    sent(cid, 1, "unknown", now())
+    assert (row()["problem"], row()["week_start"]) == ("unknown", week(2))  # могло дойти: «не дошел» не говорим
+    sent(cid, 0, "sent", now())
+    assert (row()["problem"], row()["week_start"]) == (None, week(0))
+    second = NotifyChat(client_id=cid, tg_chat_id=77, chat_type="group", status="active", kinds=["weekly_report"],
+                        consent_at=now())
+    db.add(second)
+    db.commit()
+    lost = NotifyReportMessage(client_id=cid, chat_id=second.id, text="т", text_sha256="0" * 64, week_start=monday,
+                               status="cancelled", error="expired", expires_at=now())
+    db.add(lost)
+    db.commit()
+    assert (row()["problem"], row()["week_start"]) == ("failed", week(0))  # во второй чат та же неделя не ушла
+    for status, want in (("blocked", "failed"), ("unlinked", None), ("stopped", None)):
+        second.status = status
+        db.commit()
+        assert row()["problem"] == want, status
+    second.status = "active"
+    for error, want in (("paused", None), ("kind_removed", None), ("stopped", None), ("unlinked", None),
+                        ("service_hold", None), (None, "failed"), ("topic_closed", "failed"), ("expired", "failed")):
+        lost.error = error  # человек поставил паузу и снял ее: чат снова слушает, но сбоя не было
+        db.commit()
+        assert row()["problem"] == want, error
+    lost.status, lost.error = "unknown", None
+    db.commit()
+    assert row()["problem"] == "unknown"  # та же неделя: в первый чат ушло, про второй ответа нет
+    lost.status, second.status = "failed", "unlinked"
+    db.commit()
+    assert row()["problem"] is None
+    for field, value in (("paused_at", now()), ("consent_at", None), ("kinds", ["published"]), ("status", "stopped")):
+        before = getattr(chats[cid], field)
+        setattr(chats[cid], field, value)
+        db.commit()
+        assert row()["auto"] is False, field
+        setattr(chats[cid], field, before)
+        db.commit()
 
 
 @pytest.mark.parametrize("case", [

@@ -379,6 +379,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 
 /* ============ Вход: сплит ============ */
 .login { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; }
+.login > .card, .login > .state { width: min(440px, 100%); }
 .login-split { min-height: 100vh; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 .login-brand { --logo-a: #ffffff; --logo-b: #ffffff; color: #fff; display: flex; flex-direction: column; justify-content: space-between; gap: 40px; padding: clamp(32px, 6vw, 80px); background: radial-gradient(ellipse 90% 70% at 0% 0%, var(--brand-1) 0%, rgba(33, 70, 224, 0) 70%), linear-gradient(180deg, #14267f 0%, var(--brand-2) 55%, #091650 100%); }
 .login-brand .logo { color: #fff; }
@@ -659,8 +660,12 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .sec-aside { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 
 /* Подсказка «?» */
+/* заголовок с подсказкой: кнопка рядом с h2, а не внутри, чтобы не попасть в имя заголовка */
+.hint-h { display: flex; align-items: center; gap: 8px; }
+.hint-h h2 { margin: 0; }
 .hint { position: relative; display: inline-flex; vertical-align: middle; }
-.hint-btn { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
+.hint-btn::after { content: ""; position: absolute; inset: -3px; } /* область нажатия 24 px при кружке 18 px */
+.hint-btn { position: relative; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line-strong); background: var(--surface); color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1; cursor: pointer; display: grid; place-items: center; padding: 0; }
 .hint-btn:hover, .hint-btn[aria-expanded="true"] { color: var(--fg); border-color: var(--muted); }
 .hint-pop { position: absolute; z-index: 30; top: calc(100% + 6px); left: 50%; transform: translateX(-50%); width: max-content; max-width: min(300px, 80vw); padding: 10px 12px; border-radius: var(--r-sm); background: var(--surface); box-shadow: var(--shadow-pop); color: var(--fg); font-size: 13px; font-weight: 400; line-height: 1.45; text-align: left; white-space: normal; letter-spacing: 0; text-transform: none; }
 

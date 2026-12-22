@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 /**
  * Подсказка «?» рядом с названием: методика расчета и сложные определения уходят сюда, а не в текст экрана (Issue 865).
@@ -9,6 +9,22 @@ export function Hint({ children, label = "Как считаем" }: { children: 
   const id = useId();
   const ref = useRef<HTMLSpanElement>(null);
   const hovered = useRef(false);
+  const pop = useRef<HTMLSpanElement>(null);
+  // подсказка по центру кнопки, но целиком на экране. Мерим ее у левого края: у правого телефон на миг расширил бы
+  // страницу, и она прокрутилась бы под пальцем
+  useLayoutEffect(() => {
+    const el = pop.current, host = ref.current;
+    if (!open || !el || !host) return;
+    el.style.display = "none";
+    const at = host.getBoundingClientRect();
+    const place = (x: number) => { el.style.marginLeft = `${x - at.left}px`; };
+    el.style.left = "0";
+    el.style.transform = "none";
+    place(8);
+    el.style.display = "";
+    const w = el.offsetWidth;
+    place(Math.max(8, Math.min(at.left + at.width / 2 - w / 2, document.documentElement.clientWidth - 8 - w)));
+  }, [open]);
   useEffect(() => {
     if (!open) return;
     const off = (e: Event) => {
@@ -42,7 +58,7 @@ export function Hint({ children, label = "Как считаем" }: { children: 
         ?
       </button>
       {open && (
-        <span role="tooltip" id={id} className="hint-pop">
+        <span role="tooltip" ref={pop} id={id} className="hint-pop">
           {children}
         </span>
       )}

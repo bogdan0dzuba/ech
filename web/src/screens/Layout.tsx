@@ -18,6 +18,7 @@ import { AccountSwitchItems } from "./AccountSwitcher";
 import { ProjectSwitcher, viewedSite } from "./ProjectSwitcher";
 import { currentPromotion } from "./home/PromotionHome";
 import { SiteOffBanner } from "./SiteOff";
+import { CrashGuard } from "../ui/CrashGuard";
 import { Banner, DemoTag, LoadingBlock, toast } from "../ui/kit";
 import "../styles/v10-nav.css";
 import "./MySites.css";
@@ -482,7 +483,8 @@ export default function Layout() {
           {!inAdmin && hasProject && !selected.team && <ClientNav />}
           {inAdmin && <div className="v10-crumb"><span>Управление</span> / <b>{visibleAdminItems(me).find((item) => loc.pathname === item.to || item.also?.includes(loc.pathname))?.label ?? "Обзор бизнеса"}</b></div>}
           <div className="v10-header-actions">
-            {admin && !inAdmin && <Link className="btn sm" to={adminHome}>В управление</Link>}
+            {/* на широком экране разделы управления уже в боковой панели */}
+            {admin && !inAdmin && !wide && <Link className="btn sm" to={adminHome}>В управление</Link>}
             {/* На широком экране «Мои сайты» уже в боковой панели. Вторая кнопка вытесняла «Настройки» из меню. */}
             {admin && hasProject && !sideSwitcher && <Link className="btn sm v10-sites-button" to="/sites">
               <span>Мои сайты<small>{selected.url ? siteUrl : selected.name}</small></span>
@@ -529,9 +531,12 @@ export default function Layout() {
                   кабинета не остаются на странице (решение 107, Issue #623) */}
               {/* Ключ проекта перемонтирует экраны при смене проекта: на нем держится и изоляция черновиков анкеты (Issue #694). */}
               {/* Код экрана, который вкладка уже не показывает, запросов в новый сайт не шлет (Issue #1269). */}
-              <ScreenApi client={me.client?.id} support={Boolean(me.support)}>
-                <Outlet key={me.support ? `${me.client?.id}:support` : me.client?.id} />
-              </ScreenApi>
+              {/* Ошибка одного экрана не уносит меню: можно перейти в другой раздел. */}
+              <CrashGuard resetKey={`${me.client?.id}|${Boolean(me.support)}|${loc.pathname}`}>
+                <ScreenApi client={me.client?.id} support={Boolean(me.support)}>
+                  <Outlet key={me.support ? `${me.client?.id}:support` : me.client?.id} />
+                </ScreenApi>
+              </CrashGuard>
             </>
         </div>
       </div>

@@ -6,7 +6,9 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError } from "../api/types";
 import type { Api, ArticleSummary, Me } from "../api/types";
 import { SessionProvider } from "../auth/session";
+import { ApproveAll } from "./articles/ApproveAll";
 import { card } from "./articles/cardFixture";
+import { ToastHost } from "../ui/kit";
 import Articles from "./Articles";
 import Published from "./Published";
 import { ArticlesSection } from "./Sections";
@@ -140,6 +142,88 @@ describe("список статей", () => {
     expect(await screen.findByText("Решение не нужно")).toBeTruthy();
     expect(setAutoAccept).toHaveBeenLastCalledWith(true);
     expect(await screen.findByRole("button", { name: "Согласовывать статьи самому" })).toBeTruthy();
+  });
+  it("«Согласовать все»: после вопроса, по версии каждой статьи, чувствительные и сбои не прячем", async () => {
+    const me: Me = {
+      user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
+      client: { id: "p", name: "Сайт", slug: "site" }, platform_role: "client",
+      admin_sections: [], connections: [], site: null, membership_role: "owner",
+    };
+    const list = [a("ok", "in_review", "Обычная"), a("med", "in_review", "О лечении"), a("bad", "in_review", "Сменился текст"), a("gone", "in_review", "Решена рядом"), a("old", "in_review", "Старая"), a("d", "draft", "Черновик")];
+    const getArticle = vi.fn(async (id: string) => ({ ...list.find((x) => x.id === id)!, status: id === "gone" ? "approved" : "in_review", content_sha256: `sha-${id}`, sensitive: id === "med", topic_unmarked: id === "old" }));
+    const decideArticle = vi.fn(async (id: string) => { if (id === "bad") throw new ApiRequestError("stale_version", 409); return {}; });
+    // задержка важна: пока список грузится, кнопка снимается с экрана, а сообщение о сбое должно остаться
+    const listArticles = vi.fn().mockResolvedValueOnce(list).mockImplementation(() => new Promise((ok) => setTimeout(() => ok(list.map((x) => (["ok", "gone", "old"].includes(x.id) ? { ...x, status: "approved" } : x))), 50)));
+    const api = { me: vi.fn().mockResolvedValue(me), getAutoAccept: vi.fn().mockResolvedValue({ enabled: false }), listArticles, getArticle, decideArticle };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Articles /></MemoryRouter></SessionProvider></ApiProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "Согласовать все (5)" }));
+    expect(await screen.findByText(/Вы согласуете 3 статьи, не открывая/)).toBeTruthy();
+    expect(screen.getByText(/Тема не отмечена/).textContent).toMatch(/: Старая\.$/);
+    expect(screen.getByText(/откройте и согласуйте отдельно/).textContent).toMatch(/: О лечении\.$/);
+    expect(decideArticle).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Да, согласовать" }));
+    expect(await screen.findByRole("button", { name: "Согласовать все (2)" })).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toBe("Согласовано 2 из 3. «Сменился текст»: текст изменился, прочитайте новую версию.");
+    expect(decideArticle.mock.calls).toEqual(["ok", "bad", "old"].map((id) => [id, { decision: "approve", content_sha256: `sha-${id}` }]));
+  });
+  it.each([
+    [new ApiRequestError("work_unavailable", 409), 1, /согласование сейчас недоступно/],
+    [new ApiRequestError("network", 0), 2, /ответа нет, проверьте статус в списке/],
+    [new ApiRequestError("not_decidable", 409), 2, /решения уже не ждет/],
+    [new ApiRequestError("server_error", 500), 2, /ответа нет, проверьте статус в списке/],
+    [new ApiRequestError("not_authenticated", 401), 1, /[^.]\.$/],
+    [new ApiRequestError("forbidden", 403), 1, /[^.]\.$/],
+  ])("«Согласовать все»: %s", async (error, calls, text) => {
+    const list = [a("one", "in_review", "Первая"), a("two", "in_review", "Вторая")];
+    const decideArticle = vi.fn().mockRejectedValue(error), onDone = vi.fn();
+    const api = { getArticle: vi.fn(async (id: string) => ({ ...list.find((x) => x.id === id)!, content_sha256: "s" })), decideArticle };
+    render(<ApiProvider api={api as unknown as Api}><MemoryRouter><ApproveAll items={list} onDone={onDone} /></MemoryRouter></ApiProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать все (2)" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Да, согласовать" }));
+    await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith(expect.stringMatching(text)));
+    expect(decideArticle).toHaveBeenCalledTimes(calls);
+  });
+  it.each([false, true])("«Согласовать все»: сайт сменили посреди работы, остальные статьи не трогаем (ответ пришел уже другому сайту: %s)", async (elsewhere) => {
+    const list = [a("one", "in_review", "Первая"), a("two", "in_review", "Вторая")];
+    let release: () => void = () => {};
+    const decideArticle = vi.fn(() => new Promise<void>((ok, no) => { release = () => (elsewhere ? no(new ApiRequestError("project_changed_done", 409)) : ok()); })), onDone = vi.fn();
+    const api = { getArticle: vi.fn(async (id: string) => ({ ...list.find((x) => x.id === id)!, content_sha256: "s" })), decideArticle };
+    const { unmount } = render(<ApiProvider api={api as unknown as Api}><MemoryRouter><ApproveAll items={list} onDone={onDone} /></MemoryRouter></ApiProvider>);
+    const host = render(<ToastHost />);
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать все (2)" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Да, согласовать" }));
+    unmount();
+    release();
+    expect(await screen.findByText("Согласовано 1 из 2, остальные проверьте в «Статьях»")).toBeTruthy();
+    expect(decideArticle).toHaveBeenCalledTimes(1);
+    expect(onDone).not.toHaveBeenCalled();
+    host.unmount();
+  });
+  it("«Согласовать все»: ушли на последней статье, и она не согласовалась: об этом сказано", async () => {
+    const one = a("one", "in_review", "Первая");
+    let fail: () => void = () => {};
+    const decideArticle = vi.fn(() => new Promise<void>((_, no) => { fail = () => no(new ApiRequestError("stale_version", 409)); })), onDone = vi.fn();
+    const api = { getArticle: vi.fn().mockResolvedValue({ ...one, content_sha256: "s" }), decideArticle };
+    const { unmount } = render(<ApiProvider api={api as unknown as Api}><MemoryRouter><ApproveAll items={[one]} onDone={onDone} /></MemoryRouter></ApiProvider>);
+    const host = render(<ToastHost />);
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать все (1)" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Да, согласовать" }));
+    expect(screen.getByText(/Не закрывайте «Статьи»/)).toBeTruthy();
+    unmount();
+    fail();
+    expect(await screen.findByText("Согласовано 0 из 1, остальные проверьте в «Статьях»")).toBeTruthy();
+    expect(onDone).not.toHaveBeenCalled();
+    host.unmount();
+  });
+  it("«Согласовать все»: статьи уже решены в другом окне, список обновляется", async () => {
+    const onDone = vi.fn(), one = a("one", "in_review", "Первая");
+    const api = { getArticle: vi.fn().mockResolvedValue({ ...one, status: "approved" }) };
+    render(<ApiProvider api={api as unknown as Api}><MemoryRouter><ApproveAll items={[one]} onDone={onDone} /></MemoryRouter></ApiProvider>);
+    await userEvent.click(screen.getByRole("button", { name: "Согласовать все (1)" }));
+    expect(await screen.findByText("Статьи уже не ждут решения.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Да, согласовать" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Закрыть" }));
+    expect(onDone).toHaveBeenCalledWith(null);
   });
   it.each([[true, 1], [false, 0]])("обещаем «без вашего согласия» только при явном отказе от автоматического выхода: %s", async (turned_off, n) => {
     const me: Me = {

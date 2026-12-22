@@ -73,6 +73,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     else if (state.status === "anon") rememberProject(null);
   }, [state]);
 
+  // Кабинет уже на экране: предел ожидания /api/me его не закрывает, введенное в полях не пропадает.
+  const shown = useRef(false);
+  shown.current = state.status === "ready";
+
   // Номер последнего чтения /api/me для смены кабинета: ответ чтения, начатого раньше, его итог не заменяет.
   const epoch = useRef(0);
   // Цель переключения, пока /api/me нового проекта не показан: ее читает и refresh() экрана прежнего сайта, начатый во
@@ -85,7 +89,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const target = project ?? wanted.current?.id;
       wanted.current = target ? { id: target, reading: true } : null;
       try {
-        const me = await api.me(target);
+        const me = await (shown.current ? api.me(target) : api.me(target, true));
         // Правки, введенные до ответа, дописываются в прежний проект: заголовок вкладки еще прежний
         if (target) await settleBeforeProjectSwitch();
         if (epoch.current !== mine) return;
@@ -292,6 +296,7 @@ export function staffStartPath(me: Me): string | null {
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */
 export function RequireAuth() {
   const { state, refresh } = useSession();
+  const [again, setAgain] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
   const ready = state.status === "ready";
@@ -323,17 +328,17 @@ export function RequireAuth() {
   useEffect(() => {
     if (lostLogin) rememberReturn(here);
   }, [lostLogin, here]);
-  if (state.status === "loading") {
+  if (state.status === "loading" || (again && state.status === "error")) {
     return (
       <div className="login">
-        <LoadingBlock rows={3} label="Проверяем вход" />
+        <LoadingBlock rows={3} label="Проверяем вход" visible />
       </div>
     );
   }
   if (state.status === "error") {
     return (
       <div className="login">
-        <ErrorState title="Не удалось проверить вход" hint={state.message} onRetry={() => void refresh()} />
+        <ErrorState title="Не удалось проверить вход" hint={state.message} onRetry={() => { setAgain(true); void refresh().finally(() => setAgain(false)); }} />
       </div>
     );
   }

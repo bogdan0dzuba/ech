@@ -363,7 +363,8 @@ def _shown_text(y: dict, meta: dict) -> str:
         head, "{:,}".format(y["shows"]).replace(",", " "), clicks, position, period, y["queries"])
 
 
-def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: dict | None = None) -> tuple[float, list]:
+def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: dict | None = None,
+            learned: dict | None = None) -> tuple[float, list]:
     reasons, score = [], 0.0
     d = topic.get("demand")
     if d is not None:
@@ -385,6 +386,9 @@ def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: 
         if not _first_page(yandex):
             score += YANDEX_POINTS
         reasons.append(_shown_text(yandex, meta or {}))
+    if learned is not None:  # что дали уже вышедшие статьи той же группы тем (article_review.topic_feedback)
+        score += learned["points"]
+        reasons.append(learned["reason"])
     return score, reasons
 
 
@@ -456,7 +460,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
           articles: list, vetoes: dict, month_articles: int | None, brief_sha: str | None,
           google: dict | None = None, now: datetime | None = None, page_index: dict | None = None,
           reviews: dict | None = None, yandex: dict | None = None, month_note: str | None = None,
-          pins: dict | None = None, writable: frozenset | None = None) -> dict:
+          pins: dict | None = None, writable: frozenset | None = None, feedback: dict | None = None) -> dict:
     """Собрать стратегию. brief: данные анкеты; brief_sha: полный sha256 текущего облачного брифа; plan_row: {"plan":
     result плана того же адреса} или {"plan": None, "reason"}; topic_set: проверенный набор (validate_topic_set) с
     imported_at или None; articles: [{"title", "url"}] статей клиента; vetoes: ключ темы -> {"reason", "rejected_at"};
@@ -468,6 +472,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     резерва, приоритет 3 владельца 18.12.2026): закрепленная допущенная тема встает на свое место в плане.
     writable: ключи тем, по которым выгрузка даст задание автору (`strategy_next.writable`); новая тема вне них место в
     плане не занимает. None: без этой проверки (сборка клиента).
+    feedback: выводы по группам тем из вышедших статей (article_review.topic_feedback) или None: меняют только очередность.
     Не бросает исключений на неожиданный вид входных данных плана и чисел."""
     stamp = (now or datetime.now(UTC)).strftime("%Y-%m-%dT%H:%M:%SZ")
     brief = brief if isinstance(brief, dict) else {}
@@ -476,6 +481,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     reviews = reviews or {}
     y_keys = (yandex or {}).get("keys") or {}
     y_meta = (yandex or {}).get("meta") or {}
+    learned = (feedback or {}).get("clusters") or {}
     topics_out, clusters = [], {}
     seen = {}  # ключ темы -> индекс в topics_out (дубли внутри набора)
     kept = []  # (карточка, основы) тем с уникальным ключом: близкие запросы
@@ -495,7 +501,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 "pages_checked": pages_checked}
         shown = y_keys.get(key) if key else None
         card["yandex"] = None if shown is None else {k: shown.get(k) for k in ("shows", "clicks", "queries", "position")}
-        score, reasons = _points(t, services, shown, y_meta)
+        score, reasons = _points(t, services, shown, y_meta, learned.get(topic_key(t["cluster"])))
         card["priority"], card["reasons"], card["_score"] = _level(score), reasons, score
         if not key:
             card["decision"], card["decision_reason"] = "refuse", "в запросе нет значимых слов"
@@ -529,7 +535,8 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
         c["topics"].append(card["key"] or card["query"])
         if card["decision"] in ("new", "update") and not card["vetoed"]:
             c["admitted"] += 1
-            if card["_score"] > c["_score"]:
+            # балл темы бывает отрицательным (поправка группы): первая допущенная тема задает приоритет при любом балле
+            if c["priority"] is None or card["_score"] > c["_score"]:
                 c["_score"], c["priority"] = card["_score"], card["priority"]
     cluster_list = sorted(clusters.values(), key=lambda c: (c["priority"] is None, RANK.get(c["priority"], 3),
                                                             -c["_score"], c["name"]))
@@ -573,6 +580,9 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 "status": y_meta.get("status"), "period_from": y_meta.get("period_from"),
                 "period_to": y_meta.get("period_to"), "fetched_at": y_meta.get("fetched_at"),
                 "count": y_meta.get("count"), "matched": sum(1 for c in topics_out if c.get("yandex"))},
+            "article_feedback": {k: (feedback or {}).get(k) for k in ("reason", "from", "to")} | {
+                "status": (feedback or {}).get("status") or "no_data",
+                "groups": {v: sum(1 for c in learned.values() if c["verdict"] == v) for v in ("leads", "visits", "silent")}},
             "clusters": cluster_list, "topics": topics_out,
             "month_plan": plan, "brief_sha": brief_sha, "topic_set": None if topic_set is None else {
                 "source": topic_set.get("source"), "generator": topic_set.get("generator") or None,

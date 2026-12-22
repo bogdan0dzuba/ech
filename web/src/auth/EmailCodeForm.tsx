@@ -27,6 +27,7 @@ interface Props {
   googleHint?: boolean;
   /** Адрес, уже введенный на другом шаге (переход «Забыли пароль?»). */
   initialEmail?: string;
+  /** Подсказка под шагом кода: до запроса кода она не нужна. */
   children?: ReactNode;
 }
 
@@ -106,7 +107,6 @@ export function EmailCodeForm({ idp, startLabel, submitLabel, onStart, onVerify,
             </button>
           )}
         </div>
-        {children}
       </form>
     );
   }

@@ -55,7 +55,7 @@ export function FreshNow({ compact = false, system = "all", google = { gsc: true
     if (s.source === "goals") return system === "all";
     return system !== "google";
   });
-  if (!sources.length) return null;
+  if (!sources.length) return compact ? null : <p className="small muted">По выбранной системе свежих чисел нет, причина выше на странице.</p>;
   return (
     <div className="stack fresh-now" data-role="fresh-now">
       {sources.map((s) => (
@@ -68,11 +68,14 @@ export function FreshNow({ compact = false, system = "all", google = { gsc: true
 }
 
 function FreshSourceBlock({ s, today, compact }: { s: FreshSource; today: string; compact: boolean }) {
-  const rows = (FRESH_ROWS[s.source] ?? []).filter((r) => s.metrics.some((m) => m.key === r.key));
+  const all = (FRESH_ROWS[s.source] ?? []).filter((r) => s.metrics.some((m) => m.key === r.key));
+  // роботов не было: «все» и «без роботов» совпали, вторая одинаковая строка ничего не добавляет
+  const cells = (key: string) => [dayValue(s.today, key).text, dayValue(s.yesterday, key).text, weekValue(s, key).text].join();
+  const rows = all.filter((r) => r.key !== "visits" || !all.some((x) => x.key === "visits_no_robots") || cells("visits") !== cells("visits_no_robots"));
   const why = freshReason(s);
   const hasNumbers = s.status === "ok";
   return (
-    <div className="stack fresh-src" data-fresh-source={s.source} data-status={s.status} style={{ gap: 6 }}>
+    <div className={`stack fresh-src${hasNumbers ? "" : " fresh-line"}`} data-fresh-source={s.source} data-status={s.status} style={{ gap: 6 }}>
       <strong>{s.origin}</strong>
       {hasNumbers && rows.length > 0 && (
         <div className="table-wrap">

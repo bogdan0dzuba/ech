@@ -10,6 +10,7 @@ import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, mi
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
+import { withContact } from "../ui/contact";
 
 const POLL_MS = 5000;
 const WAIT_MS = 15000; // ждем клиента (Яндекс еще не подключен) или обхода сервера (настройка идет сама)
@@ -190,7 +191,7 @@ export function Consent({ title, list }: { title: string; list: SiteSetupAction[
       <b>{title}</b>
       <ul style={{ margin: 0, paddingLeft: 18 }}>
         {list.map((a) => (
-          <li key={a.code}>{a.text}</li>
+          <li key={a.code}>{withContact(a.text)}</li>
         ))}
       </ul>
     </div>
@@ -200,20 +201,33 @@ export function Consent({ title, list }: { title: string; list: SiteSetupAction[
 /** До запуска: что именно сделаем и на что человек соглашается. Запрос в репозиторий отмечается отдельно. */
 function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup; owner: boolean; lock: boolean; onYandex: (add: string[]) => void; onStart: (add: string[]) => void }) {
   const [repo, setRepo] = useState(false);
+  const [asking, setAsking] = useState(false); // список согласия открывает кнопка: такой же уже стоит у «Запросить доступы»
   const separate = data.offer.actions.find((a) => a.code === INSTALL_REPO);
   const list = common(data);
   return (
     <div className="stack">
-      <p>Найдем счетчик и сайт в вашем Яндексе, поставим счетчик на сайт и проверим, что данные идут. Если понадобитесь вы, скажем, что сделать.</p>
+      <p>После запуска работаем сами. Если понадобитесь вы, скажем, что сделать.</p>
       {!data.yandex ? (
         <>
-          <p className="small muted">Начнем с доступа к Яндексу: без него не видно ни счетчика, ни сайта в Вебмастере. Если сайт не ваш, отправьте его владельцу ссылку из карточки «Запросить доступы у клиента».</p>
-          <Consent title="Нажимая «Подключить Яндекс и настроить сайт», вы разрешаете нам:" list={list} />
-          {owner && (
+          <p className="small muted">Если сайт не ваш, создайте для клиента ссылку в карточке «Запросить доступы у клиента»: вместе с ней начнется и настройка.</p>
+          {owner && !asking && (
             <div className="row">
-              <button type="button" className="btn primary" disabled={lock} onClick={() => onYandex(list.map((a) => a.code))}>
+              <button type="button" className="btn" disabled={lock} onClick={() => (list.length ? setAsking(true) : onYandex([]))}>
                 Подключить Яндекс и настроить сайт
               </button>
+            </div>
+          )}
+          {owner && asking && (
+            <div className="stack" role="group" aria-label="Согласие на настройку">
+              <Consent title="Нажимая «Разрешить и перейти в Яндекс», вы разрешаете нам:" list={list} />
+              <div className="row">
+                <button type="button" className="btn primary" disabled={lock} onClick={() => onYandex(list.map((a) => a.code))}>
+                  Разрешить и перейти в Яндекс
+                </button>
+                <button type="button" className="btn ghost" disabled={lock} onClick={() => setAsking(false)}>
+                  Отмена
+                </button>
+              </div>
             </div>
           )}
         </>
@@ -223,7 +237,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
           {separate && owner && (
             <label className="row small" style={{ alignItems: "flex-start", flexWrap: "nowrap" }}>
               <input type="checkbox" checked={repo} onChange={(e) => setRepo(e.target.checked)} />
-              <span>{separate.text}</span>
+              <span>{withContact(separate.text)}</span>
             </label>
           )}
           {owner && (
@@ -258,7 +272,7 @@ function Active({ data, plugin, lock, onYandex, onStart, onCheck, onChoose }: { 
       {main && (
         <div className="stack ss-need" data-need={main.need.code}>
           <h3>{main.text.title}</h3>
-          <p>{main.text.text}</p>
+          <p>{withContact(main.text.text)}</p>
           {main.text.plugin && (
             <ol className="small" style={{ margin: 0, paddingLeft: 18 }}>
               {pluginSteps(main.need.connected).map((x) => (

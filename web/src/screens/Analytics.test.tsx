@@ -118,14 +118,18 @@ describe("Аналитика", () => {
     expect(val("search", "avg_position")).toBe("нет данных");
   });
 
-  it("Google без подключения: одна плитка без чисел, причина словами и ссылка", async () => {
+  it("Google без подключения: плитки нет, причина словами и ссылка", async () => {
     show();
-    await waitFor(() => expect(tile("google_search")).toBeTruthy());
-    expect(tile("google_search")!.getAttribute("data-blocked")).toBe("true");
-    expect(document.querySelectorAll('[data-source="google_search"]')).toHaveLength(1);
-    expect(val("google_search", "clicks")).toBeNull();
-    expect(notes()).toMatch(/Google не подключен/);
+    await waitFor(() => expect(notes()).toMatch(/Google не подключен/));
+    expect(tile("google_search")).toBeNull();
+    expect(tile("google_traffic")).toBeNull();
     expect(screen.getAllByRole("link", { name: "Открыть «Подключения»" }).length).toBeGreaterThan(0);
+    fireEvent.click(within(chart()).getByRole("button", { name: "Как считаем" }));
+    expect(within(chart()).getByRole("tooltip").textContent).toMatch(/Плашки: к прошлому периоду той же длины/);
+    fireEvent.click(screen.getByRole("button", { name: "Google" }));
+    await waitFor(() => expect(tile("search")).toBeNull());
+    expect(screen.queryByLabelText("Показатели за период")).toBeNull();
+    expect(notes()).toMatch(/Google не подключен/);
   });
 
   it("режим поддержки: числа Google скрыты с причиной", async () => {
@@ -134,6 +138,14 @@ describe("Аналитика", () => {
     await waitFor(() => expect(notes()).toMatch(/режиме поддержки/));
     expect(val("google_search", "clicks")).toBeNull();
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
+  });
+
+  it("Google подключен, а сайт в Search Console не выбран: плитка остается с причиной", async () => {
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly"] } as unknown as Connection;
+    const state = st({ google });
+    show({ state, api: { getMetricPeriods: vi.fn(async (s, p) => ({ ...demoPeriods(state, s, p), ...(s === "google_search" ? { status: "no_data", reason: "gsc_not_selected", current: null, previous: null, changes: null, days: [], previous_days: [] } : {}) }) as MetricPeriods) } });
+    await waitFor(() => expect(tile("google_search")?.getAttribute("data-blocked")).toBe("true"));
+    expect(notes()).toMatch(/Не выбран сайт в Google/);
   });
 
   it("«С начала работы»: средний месяц к срезу, без пунктира", async () => {
@@ -705,7 +717,7 @@ describe("Аналитика", () => {
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
     const panel = document.getElementById("an-panel")!;
     const summary = panel.querySelector(".wc")!;
-    await waitFor(() => expect(summary.textContent).toMatch(/Что изменилось/));
+    await waitFor(() => expect(summary.textContent).toMatch(/Заметных изменений нет, делать ничего не нужно/));
     const tiles = panel.querySelector('[data-source="search"]')!;
     expect(tiles.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Материалы Echo AI" }));
@@ -925,7 +937,7 @@ describe("Аналитика в режиме поддержки", () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(val("search", "clicks")).toBeTruthy());
-    await screen.findByRole("heading", { name: "Что изменилось" });
+    await screen.findByText("Заметных изменений нет, делать ничего не нужно.");
     expect(screen.queryByText("Google 987654")).toBeNull();
     expect(api.getMetricPeriods.mock.calls.map((c) => c[0]).filter((k) => String(k).startsWith("google"))).toEqual([]);
     // Google в переключателе выключен с причиной, разделение по материалам тоже
@@ -993,7 +1005,8 @@ describe("Аналитика: GA4 только при выбранном рес�
       ],
     }) as unknown as Me;
   async function render802(ga4: string | null) {
-    const state = st();
+    const google = { status: "connected", scopes: ["https://www.googleapis.com/auth/webmasters.readonly", "https://www.googleapis.com/auth/analytics.readonly"] } as unknown as Connection;
+    const state = st({ google });
     const api = {
       me: vi.fn().mockResolvedValue(who(ga4)),
       getMetricPeriods: vi.fn(async (s, p) => demoPeriods(state, s, p)),

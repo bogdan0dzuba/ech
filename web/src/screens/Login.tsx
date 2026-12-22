@@ -15,8 +15,9 @@ import type { BrowserAccount } from "../api/types";
 import { accountDetail, accountLabel } from "./AccountSwitcher";
 import { hasBriefDrafts } from "../briefDrafts";
 import { authErrorText, errorText } from "../errors";
-import { Banner, DemoTag, LoadingBlock, LogoMark } from "../ui/kit";
+import { Banner, DemoTag, ErrorState, LoadingBlock, LogoMark } from "../ui/kit";
 import { Segmented } from "../ui/Segmented";
+import { withContact } from "../ui/contact";
 
 type Mode = "code" | "password";
 const MODE_KEY = "echo.loginMode";
@@ -90,11 +91,18 @@ export default function Login() {
       alive = false;
     };
   }, [api, anon]);
+  // Код или пароль принят: форму больше не показываем. Пока ждем /api/me, видно «Проверяем вход…», сбой назван;
+  // вернувшаяся без слов форма похожа на неверный пароль, хотя вход уже выполнен.
+  const [accepted, setAccepted] = useState<"no" | "checking" | "checked">("no");
   const signedIn = async () => {
     if (adding) {
       leaveAccount();
       pageNav.home();
-    } else await refresh();
+      return;
+    }
+    setAccepted("checking");
+    await refresh();
+    setAccepted("checked");
   };
   const resume = async (a: BrowserAccount) => {
     setSwitching(true);
@@ -109,10 +117,17 @@ export default function Login() {
   };
 
   if (state.status === "ready" && offer === null && !adding) return <Navigate to="/" replace />;
-  if (state.status === "loading") {
+  if (accepted === "checked" && state.status === "error") {
     return (
       <main className="login">
-        <LoadingBlock rows={3} label="Проверяем вход" />
+        <ErrorState title="Не удалось проверить вход" hint={state.message} onRetry={() => void signedIn()} />
+      </main>
+    );
+  }
+  if (state.status === "loading" || accepted === "checking") {
+    return (
+      <main className="login">
+        <LoadingBlock rows={3} label="Проверяем вход" visible />
       </main>
     );
   }
@@ -210,6 +225,10 @@ export default function Login() {
             </Banner>
           )}
           {startError && <Banner kind="crit">{startError}</Banner>}
+          {/* Сервер вход принял, а следующий запрос ушел без него: браузер не сохранил cookie */}
+          {accepted === "checked" && state.status === "anon" && (
+            <Banner kind="crit">Вход принят, но браузер его не сохранил. Разрешите cookie для этого сайта или откройте кабинет в обычном окне, затем войдите снова.</Banner>
+          )}
           <label className="check-row">
             <input
               type="checkbox"
@@ -297,7 +316,9 @@ export default function Login() {
                     else await signedIn();
                   }}
                 >
-                  <p className="xs faint">Если письмо не пришло за пару минут, проверьте папку «Спам». Новый код можно запросить через минуту.</p>
+                  <p className="small muted">
+                    {withContact("Нет письма за пару минут: проверьте папку «Спам» и адрес. Если вход по этому адресу не открыт, письмо не придет. Раньше входили через Яндекс ID: войдите им. Иначе напишите нам.")}
+                  </p>
                 </EmailCodeForm>
               )}
               <p className="xs muted">Входите тем же способом, что и в первый раз: иначе получится второй аккаунт.</p>

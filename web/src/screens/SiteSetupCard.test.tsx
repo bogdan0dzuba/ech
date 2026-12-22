@@ -100,17 +100,27 @@ describe("Настройка сайта: запуск", () => {
     expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "install_repo"]);
   });
 
-  it("без Яндекса одна кнопка: согласие на показанный список, затем вход в Яндекс", async () => {
+  it("без Яндекса: кнопка сначала показывает список, согласие и вход в Яндекс только второй кнопкой", async () => {
     const calls: string[] = [];
     const startSiteSetup = vi.fn(async () => (calls.push("setup"), active({ yandex: false })));
     const startConnect = vi.fn(async () => (calls.push("yandex"), new Promise<never>(() => {})));
     show(setup({ yandex: false }), { startSiteSetup, startConnect });
     const button = await screen.findByRole("button", { name: "Подключить Яндекс и настроить сайт" });
-    expect(screen.getByText("Создать счетчик в вашем аккаунте.")).toBeTruthy();
+    expect(screen.queryByText("Создать счетчик в вашем аккаунте.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Настроить сайт" })).toBeNull();
     await userEvent.click(button);
+    expect(screen.getByText("Создать счетчик в вашем аккаунте.")).toBeTruthy();
+    expect(calls).toEqual([]);
+    await userEvent.click(screen.getByRole("button", { name: "Разрешить и перейти в Яндекс" }));
     expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add"]);
     await waitFor(() => expect(calls).toEqual(["setup", "yandex"]));
+  });
+
+  it("разрешать нечего: кнопка сразу ведет в Яндекс, пустого списка нет", async () => {
+    const startConnect = vi.fn(() => new Promise<never>(() => {}));
+    show(setup({ yandex: false, offer: { version: "v1", actions: [] } }), { startSiteSetup: vi.fn().mockResolvedValue(active({ yandex: false })), startConnect });
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить Яндекс и настроить сайт" }));
+    await waitFor(() => expect(startConnect).toHaveBeenCalled());
   });
 
   it("клиент подтвердил Яндекс, пока экран открыт: карточка сама предлагает запуск", async () => {
@@ -152,6 +162,7 @@ describe("Настройка сайта: запуск", () => {
     const startConnect = vi.fn();
     show(setup({ yandex: false }), { startSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("consent_outdated", 409)), startConnect });
     await userEvent.click(await screen.findByRole("button", { name: "Подключить Яндекс и настроить сайт" }));
+    await userEvent.click(screen.getByRole("button", { name: "Разрешить и перейти в Яндекс" }));
     expect(await screen.findByText(/Список действий изменился/)).toBeTruthy();
     expect(startConnect).not.toHaveBeenCalled();
   });

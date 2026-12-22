@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { AnalyticsPeriod, DateRange, InsightChange, Insights } from "../api/types";
 import { errorText } from "../errors";
+import { Hint } from "../ui/Hint";
 import { ErrorState, LoadingBlock, useAsync } from "../ui/kit";
 
 type System = "all" | "yandex" | "google";
@@ -39,9 +40,37 @@ export function forSystem(body: Insights, system: System): Insights {
   };
 }
 
+function Rest({ items: rest }: { items: InsightChange[] }) {
+  if (!rest.length) return null;
+  return (
+    <details className="small muted" data-role="rest">
+      {/* С3 «сломай»: сверх трех строк могут остаться заметные изменения, их нельзя называть «без заметных» */}
+      <summary>
+        {rest.some(notable) ? `Еще изменения и остальное (${rest.length})` : `Остальное без заметных изменений (${rest.length})`}
+      </summary>
+      <ul className="wc-list">
+        {rest.map((c) => (
+          <li key={`${c.code}-${c.source}-${c.metric}`} data-trend={c.trend}>
+            {notable(c) && <span className={`wc-mark ${MARK[c.trend].cls}`} aria-label={MARK[c.trend].label}>{MARK[c.trend].sign}</span>}
+            <span>{c.text}</span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
 export function WhatChangedBody({ data }: { data: Insights }) {
   const lines = data.changes.filter(notable).slice(0, MAX_LINES);
   const rest = data.changes.filter((c) => !lines.includes(c));
+  // менять нечего и делать нечего: одна строка вместо двух колонок
+  if (data.nothing_to_do && data.changes.length > 0 && !lines.length && !data.not_compared.length) return (
+    <div className="wc-quiet" data-role="quiet">
+      <p><b>Заметных изменений нет, делать ничего не нужно.</b></p>
+      <Rest items={rest} />
+      {data.context?.text && <p className="small muted" data-role="context">{data.context.text}</p>}
+    </div>
+  );
   return (
     <div className="wc-grid">
       <div className="stack" style={{ gap: 8 }}>
@@ -60,22 +89,7 @@ export function WhatChangedBody({ data }: { data: Insights }) {
           </ul>
         )}
         {lines.length === 0 && rest.length > 0 && <p className="small">Заметных изменений нет.</p>}
-        {rest.length > 0 && (
-          <details className="small muted" data-role="rest">
-            {/* С3 «сломай»: сверх трех строк могут остаться заметные изменения, их нельзя называть «без заметных» */}
-            <summary>
-              {rest.some(notable) ? `Еще изменения и остальное (${rest.length})` : `Остальное без заметных изменений (${rest.length})`}
-            </summary>
-            <ul className="wc-list">
-              {rest.map((c) => (
-                <li key={`${c.code}-${c.source}-${c.metric}`} data-trend={c.trend}>
-                  {notable(c) && <span className={`wc-mark ${MARK[c.trend].cls}`} aria-label={MARK[c.trend].label}>{MARK[c.trend].sign}</span>}
-                  <span>{c.text}</span>
-                </li>
-              ))}
-            </ul>
-          </details>
-        )}
+        <Rest items={rest} />
         {data.not_compared.length > 0 && (
           <p className="small muted" data-role="not-compared">
             Не сравнивали: {data.not_compared.map((m) => `${m.title} (${m.text})`).join("; ")}.
@@ -131,7 +145,7 @@ export function WhatChanged({ period, range, system }: { period: AnalyticsPeriod
       {q.status === "ready" && (
         <>
           <WhatChangedBody data={forSystem(q.data, system)} />
-          <p className="small muted">Сравнение {q.data.caption}. Только наблюдения по числам: причины не угадываем, позиции и трафик не обещаем.</p>
+          <p className="small muted wc-foot">Сравнение {q.data.caption}. <Hint label="О выводах">Только наблюдения по числам: причины не угадываем, позиции и трафик не обещаем.</Hint></p>
         </>
       )}
     </section>

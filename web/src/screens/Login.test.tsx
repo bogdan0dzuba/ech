@@ -6,6 +6,7 @@ import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Me } from "../api/types";
 import { SessionProvider } from "../auth/session";
 import Login from "./Login";
+import { CONTACT_URL } from "../config";
 
 const emailMe: Me = {
   user: { id: "u", display_name: "Иван", yandex_login: null, email: "ivan@example.ru", yandex_linked: false },
@@ -59,6 +60,61 @@ describe("экран входа", () => {
   beforeEach(() => {
     assign.mockReset();
     Object.defineProperty(window, "location", { value: { ...window.location, assign }, writable: true });
+  });
+
+  // Решение 1331: после верного кода или пароля форма без слов похожа на отказ, хотя вход уже выполнен.
+  const answers = () => {
+    const wait: { ok: (m: Me | null) => void; no: (e: unknown) => void }[] = [];
+    const me = vi.fn().mockResolvedValueOnce(null).mockImplementation(() => new Promise<Me | null>((ok, no) => wait.push({ ok, no })));
+    return { me, wait };
+  };
+  const slowCheck = async (user: ReturnType<typeof userEvent.setup>, wait: ReturnType<typeof answers>["wait"]) => {
+    expect(await screen.findByText("Проверяем вход…")).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Вход в кабинет" })).toBeNull();
+    await act(async () => wait[0].no(new ApiRequestError("timeout", 0)));
+    expect(screen.getByRole("alert").textContent).toContain("Не удалось проверить вход");
+    expect(screen.queryByRole("heading", { name: "Вход в кабинет" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Повторить" }));
+    expect(screen.getByText("Проверяем вход…")).toBeTruthy();
+    await act(async () => wait[1].ok(emailMe));
+    expect(await screen.findByText("главная")).toBeTruthy();
+    expect(api.verifyEmailLogin).toHaveBeenCalledTimes(1);
+  };
+
+  it("код принят, /api/me молчит: видно проверку входа, затем сбой с «Повторить», а не пустая форма", async () => {
+    const { me, wait } = answers();
+    await setup("/login", { me });
+    const user = userEvent.setup();
+    await toCodeStep(user);
+    await user.type(screen.getByLabelText("Код из письма"), "123456");
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+    await slowCheck(user, wait);
+  });
+
+  it("то же после шага «Задать пароль» нового аккаунта", async () => {
+    const { me, wait } = answers();
+    await setup("/login", { me, verifyEmailLogin: vi.fn().mockResolvedValue({ created: true, password_offer: true }) });
+    const user = userEvent.setup();
+    await toCodeStep(user);
+    await user.type(screen.getByLabelText("Код из письма"), "123456");
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+    await user.click(await screen.findByRole("button", { name: /Пропустить|Не сейчас|Позже/ }));
+    await slowCheck(user, wait);
+  });
+
+  it("код принят, а браузер вход не сохранил: форма объясняет это", async () => {
+    await setup("/login", {});
+    const user = userEvent.setup();
+    await toCodeStep(user);
+    expect(screen.queryByText(/браузер его не сохранил/)).toBeNull();
+    await user.type(screen.getByLabelText("Код из письма"), "123456");
+    await user.click(screen.getByRole("button", { name: "Войти" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Разрешите cookie");
+  });
+
+  it("первая проверка упала, входа еще не было: форма на месте", async () => {
+    await setup("/login", { me: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
+    expect(screen.queryByText("Не удалось проверить вход")).toBeNull();
   });
 
   it("сплит: слева блок бренда с одной фразой без списка, справа форма", async () => {
@@ -143,6 +199,7 @@ describe("экран входа", () => {
 
   it("шаги: адрес, потом код; «Изменить почту» возвращает к адресу, отсчет блокирует повтор", async () => {
     await setup();
+    expect(screen.queryByText(/проверьте папку «Спам»/)).toBeNull();
     await toCodeStep();
     // письмо уходит не на любой адрес (закрытая регистрация), поэтому не «отправили», а «если можно войти»
     expect(screen.getByRole("status").textContent).toMatch(/^Если по адресу ivan@example\.ru можно войти, код придет/);
@@ -156,6 +213,11 @@ describe("экран входа", () => {
     expect(again.disabled).toBe(true);
     expect(again.textContent).toContain("60 с");
     expect(screen.getByText(/проверьте папку «Спам»/)).toBeTruthy();
+    // Issue 891: причина, по которой письма может не быть, и куда идти; ответ для всех адресов один и тот же
+    const hint = screen.getByText(/проверьте папку «Спам»/);
+    expect(hint.textContent).toContain("Если вход по этому адресу не открыт, письмо не придет");
+    expect(hint.textContent).toContain("Раньше входили через Яндекс ID: войдите им");
+    expect((screen.getByRole("link", { name: "напишите нам" }) as HTMLAnchorElement).href).toBe(CONTACT_URL);
     await userEvent.click(screen.getByRole("button", { name: "Изменить почту" }));
     expect((screen.getByLabelText("Почта") as HTMLInputElement).value).toBe("ivan@example.ru");
     expect(screen.queryByLabelText("Код из письма")).toBeNull();

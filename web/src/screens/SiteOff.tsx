@@ -4,6 +4,7 @@ import { useMe, useSession } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
+import { withContact } from "../ui/contact";
 
 /**
  * Отключение сайта владельцем проекта (решение 917, просьба владельца 18.12.2026).
@@ -133,7 +134,7 @@ export function SiteOffBanner() {
       ) : (
         <span>Включить может владелец проекта.</span>
       )}
-      {error && <p className="small">{error}</p>}
+      {error && <p className="small">{withContact(error)}</p>}
     </Banner>
   );
 }

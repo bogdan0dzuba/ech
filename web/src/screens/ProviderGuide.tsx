@@ -14,6 +14,7 @@ import {
   type HelpLink,
 } from "../providers";
 import { Banner, toast } from "../ui/kit";
+import { withContact } from "../ui/contact";
 
 /** Копирование значения по месту. Буфер недоступен: говорим прямо, значение остается на экране. */
 export function CopyButton({ value, what }: { value: string; what: string }) {
@@ -151,7 +152,7 @@ export function ProviderGuide({ access, fallback, mode = "full", recordCount }: 
           {info.unconfirmed && <Banner kind="warn">Не подтверждено. {info.unconfirmed}</Banner>}
           {info.cautions.map((c) => (
             <p key={c} className="small" style={{ margin: 0 }}>
-              <b>Важно:</b> {c}
+              <b>Важно:</b> {withContact(c)}
             </p>
           ))}
           <Help links={variant.help} />

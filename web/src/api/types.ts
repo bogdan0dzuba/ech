@@ -212,7 +212,23 @@ export interface SiteSummary {
   /** Визиты без роботов за последнюю собранную неделю. null: нет данных, а не ноль. */
   visits: { week_start: string; count: number; before: number | null; pct: number | null } | null;
   services: Record<SiteService, SiteServiceState>;
+  /** Недельный отчет в Telegram. auto: приходит сам; sent_at: когда бот отправил последний; problem: что с последней неделей, unknown: отправка не подтверждена. null: участнику не показываем. */
+  report: { auto: boolean; sent_at: string | null; problem: "failed" | "unknown" | null } | null;
   articles: { published: number; in_review: number };
+}
+/** GET /api/projects/{id}/connections: что именно подключено. name null: не подключено или имени нет. */
+export interface SiteConnection {
+  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk";
+  state: SiteServiceState;
+  name: string | null;
+  kind: string | null;
+  checked_at: string | null;
+  /** data: дата сбора чисел, access: дата проверки доступа. */
+  checked: "data" | "access" | null;
+  /** no_visits: счетчик отвечает, но посещений нет; stale: числа давно не обновлялись. Только у источников Яндекса. */
+  note: "no_visits" | "stale" | null;
+  /** Не подключено, но и не обязательно: второй источник Google уже работает. */
+  optional: boolean;
 }
 export interface SiteReportChat {
   id: string;
@@ -678,6 +694,8 @@ export interface ArticleDetail extends ArticleSummary {
   client_comment: string | null;
   /** Медицина, право, финансы или безопасность: сама статья не выйдет, решает клиент. */
   sensitive?: boolean;
+  /** Тема статьи не записана (импорт до решения 1277): нельзя сказать, что она не о медицине, праве, финансах или безопасности. */
+  topic_unmarked?: boolean;
   /** Версия текста, которую видит клиент. Решение уходит с ней (сервер: 400 version_required без нее). */
   content_sha256: string;
   /** Анонсы статьи в каналах клиента (Issue #1131): что уйдет само, вышло или снято. Нет поля: прежний сервер. */
@@ -840,8 +858,8 @@ export interface ArticleHistoryItem {
   text: string;
 }
 export interface ArticleRecommendation {
-  /** age_only: правила видят только возраст и охват статьи; числа поиска, целей и чтения к ним еще не подключены. */
-  inputs: "age_only";
+  /** numbers: правила видели сохраненные числа статьи; age_only: только возраст и охват (чисел нет или статья не вышла). */
+  inputs: "numbers" | "age_only";
   rules_version: number;
   status: "recommendation" | "technical" | "keep" | "observe" | "no_data" | "out_of_scope";
   status_text: string;
@@ -3836,11 +3854,14 @@ export interface Api {
   /** POST /api/account/yandex/link: адрес Яндекса, на который переводим браузер для привязки Яндекс ID. */
   linkYandex(): Promise<string>;
   /** project: проект для этого запроса вместо проекта вкладки (переключение: сначала данные нового проекта, потом смена вкладки). */
-  me(project?: string): Promise<Me | null>;
+  /** firstScreen: кабинета на экране еще нет, ждем ответ не дольше ME_WAIT_MS. Открытый кабинет медленный ответ не закрывает. */
+  me(project?: string, firstScreen?: boolean): Promise<Me | null>;
   /** GET /api/projects: проекты человека (переключатель в шапке). */
   listProjects(): Promise<ProjectList>;
   /** Сводка по сайтам, где человек состоит. Общего сайта команды без членства в ней нет. */
   sitesOverview(): Promise<SiteSummary[]>;
+  /** Подключения любого своего сайта с названиями, вкладка на него не переключается. */
+  siteConnections(id: string): Promise<SiteConnection[]>;
   /** Недельный отчет любого своего сайта, вкладка на него не переключается. */
   siteReport(id: string): Promise<SiteReport>;
   /** week: понедельник недели на экране. Собралась новая: 409 report_changed. */

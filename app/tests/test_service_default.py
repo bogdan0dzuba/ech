@@ -333,7 +333,44 @@ def test_card_says_why_sensitive_article_waits(owner, db, ymyl, sensitive):
     log = db.scalar(select(AuditLog).where(AuditLog.action == "article_imported"))
     log.detail = {**{k: v for k, v in log.detail.items() if k != "ymyl"}, **({"ymyl": ymyl} if ymyl else {})}
     db.commit()
-    assert web.get("/api/articles/" + aid).json()["sensitive"] is sensitive
+    card = web.get("/api/articles/" + aid).json()
+    assert card["sensitive"] is sensitive and card["topic_unmarked"] is (ymyl is None)
+
+
+@pytest.mark.parametrize("before, after, logged, sensitive, unmarked", [
+    ("медицина", "медицина", True, True, False),
+    ("нет", "право", True, True, False),
+    ("медицина", "нет", True, False, False),    # категорию сменили в карточке вместе с текстом
+    ("медицина", "медицина", False, True, False),  # обновление до решения 1329: категории в журнале нет
+    ("медицина", "", True, True, False),        # отметку убрали: прежняя чувствительная действует
+    ("нет", "нет", False, False, True),         # прежнее «нет» новую версию не описывает
+])
+def test_changed_text_keeps_sensitive_topic(owner, db, before, after, logged, sensitive, unmarked):
+    web, client = owner
+    first = content.ImportedArticle(slug="tema", title="Тема", html="<p>v1</p>", content_sha256="b" * 64,
+                                    merge_sha=MERGE, ymyl=before)
+    aid = content.import_article(db, client.id, first, now=T0).article_id
+    second = content.ImportedArticle(slug="tema", title="Тема", html="<p>v2</p>", content_sha256="c" * 64,
+                                     merge_sha=MERGE, ymyl=after)
+    assert content.import_article(db, client.id, second, now=T0).status == "updated"
+    if not logged:
+        log = db.scalar(select(AuditLog).where(AuditLog.action == "article_content_changed"))
+        log.detail = {k: v for k, v in log.detail.items() if k != "ymyl"}
+    db.commit()
+    card = web.get("/api/articles/%s" % aid).json()
+    assert (card["sensitive"], card["topic_unmarked"]) == (sensitive, unmarked)
+    assert service_publication.automatic_ids(db, client.id, T0) == set()  # после правки решает человек
+
+
+def test_topic_of_returned_text_is_the_latest_one(db):
+    """Вернулись к прежнему тексту: действует последняя запись о нем, а не первая."""
+    client, _, _ = project(db)
+    item = lambda n, ymyl: content.ImportedArticle(slug="tema", title="Тема", html="<p>%s</p>" % n,  # noqa: E731
+                                                   content_sha256=n * 64, merge_sha=MERGE, ymyl=ymyl)
+    for n, ymyl in (("b", "нет"), ("c", "нет"), ("b", "право")):
+        aid = content.import_article(db, client.id, item(n, ymyl), now=T0).article_id
+    db.commit()
+    assert service_publication.topic(db, db.get(Article, aid)) == "право"
 
 
 @pytest.mark.parametrize("waits", [None, "off", "ymyl"])

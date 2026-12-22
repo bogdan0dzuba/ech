@@ -11,3 +11,7 @@
 .tg-steps { margin: 0; padding-left: 20px; display: grid; gap: 14px; }
 .tg-steps .row { margin-top: 8px; }
 .tg-code code { font-size: 15px; overflow-wrap: anywhere; user-select: all; }
+
+/* Соцсети рядом: пока канал не подключен, в карточке только название, строка и кнопка */
+.cx-social { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 16px; align-items: stretch; }
+.cx-social > .card { min-width: 0; align-content: start; }

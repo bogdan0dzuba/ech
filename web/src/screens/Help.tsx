@@ -8,6 +8,7 @@ import { attentionFor, buildHelpMessage, nextConnectUrl, resolveTopic, TOPICS, t
 import { GUIDE, guideUrl } from "../guides";
 import { Banner, PageHead, toast } from "../ui/kit";
 import { useLoadable } from "./Connections";
+import { withContact } from "../ui/contact";
 
 /** Ссылка помощи: инструкция или страница кабинета (внутри приложения) либо страница сервиса (новая вкладка, только https). */
 function LinkItem({ l }: { l: HelpLink }) {
@@ -105,7 +106,7 @@ export default function Help() {
             {topic.problems.map((p) => (
               <details key={p.q} className="help-q">
                 <summary>{p.q}</summary>
-                <p>{p.a}</p>
+                <p>{withContact(p.a)}</p>
                 {p.link && (
                   <p>
                     <LinkItem l={p.link} />

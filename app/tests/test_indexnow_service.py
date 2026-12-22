@@ -6,7 +6,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import func, select
-from test_publisher import FakeClock, make_client, new_article, publisher
+from test_publisher import FakeClock, make_client, new_article, pub, publisher
 from test_publishing_blog import HOST, SITE, blog_client, confirm, live
 
 from echo_api import blog as b
@@ -96,6 +96,18 @@ def test_disabled_by_default_sends_nothing(db, monkeypatch):
     published(db)
     counts, site, sender = run()
     assert dict(counts) == {"disabled": 1} and sender.sent == [] and site.calls == [] and rows(db) == []
+
+
+def test_awaiting_blog_row_is_not_sent(db):
+    """Статья передана в блог, страница еще не подтверждена (awaiting): поисковику о ней не сообщаем (Issue #1244)."""
+    cid = blog_client(db)
+    db.scalar(select(ClientBlog).where(ClientBlog.client_id == cid)).indexnow_key = KEY
+    db.commit()
+    aid = new_article(db, cid)
+    publisher(live(), FakeClock(now())).run_once()
+    assert pub(db, aid).status == "awaiting"
+    counts, site, sender = run()
+    assert sender.sent == [] and rows(db) == []
 
 
 def test_happy_path_sends_once_and_records(db):

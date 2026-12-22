@@ -26,6 +26,7 @@ run_py_as_echo() {  # run_py_as_echo VID API args...
     "-m alembic current") echo "${HEADS:-0037 (head)}"; return 0 ;;
     "-m echo_api.blog export-all")
       case "$MODE" in
+        TERM|HUP|INT) echo '{"text":"client"}'; kill -"$MODE" "$BASHPID" ;;
         ok) echo '{"items":[{"client_id":"kuhni","host":"blog.kuhni.ru","state":"ready"}],"schema":2}' ;;
         three) echo '{"items":[],"schema":2}'; return 3 ;;
         crash) echo "Traceback: postgresql+psycopg://echo_app:TOPSECRET@127.0.0.1:5432/echo" >&2; return 1 ;;
@@ -37,6 +38,7 @@ run_py_as_echo() {  # run_py_as_echo VID API args...
       esac ;;
     "-m echo_api.blog articles "*)
       case "$MODE" in
+        TERM|HUP|INT) echo '{"text":"client"}'; kill -"$MODE" "$BASHPID" ;;
         ok) echo '{"client_id":"kuhni","items":[],"schema":1,"skipped":0,"state":"ready"}' ;;
         three) echo '{"reason":"disabled","schema":1,"state":"not_ready"}'; return 3 ;;
         old) echo "использование: python -m echo_api.blog export-all | export <slug клиента>" >&2; return 2 ;;
@@ -115,6 +117,20 @@ done
 [[ "$(grep -c 'articles' "$T/calls" || true)" == 0 ]] || fail "python вызван с неверным именем клиента"
 # у выгрузки всех клиентов код 3 по-прежнему отказ (проверено в п. 2), а у статей это ответ
 [[ "$(find /var/tmp -maxdepth 1 -name 'echo-blog.*' 2>/dev/null | wc -l)" == "$tmp_before" ]] || fail "статьи: остался временный каталог"
+# 8б. сигнал во время выгрузки (обрыв SSH, остановка): каталог с текстами клиента не остается. Ловушки берутся из самих
+# веток echo-ctl и выполняются в подоболочке, как в боевом вызове; python-заглушка шлет сигнал своей оболочке
+for b in blog-export blog-articles; do
+  traps=$(sed -n "/^  $b)/,/exit \"\$rc\" ;;/p" "$here/echo-ctl" | grep "trap " || true)
+  [[ -n "$traps" ]] || fail "$b: в ветке нет ловушек очистки"
+  [[ $b == blog-export ]] && arg=() || arg=(kuhni)
+  for MODE in TERM HUP INT; do
+    : > "$T/calls"
+    set +e; ( set -e; eval "$traps"; rc=0; blog_export "${arg[@]}" || rc=$?; exit "$rc" ) >"$T/o" 2>"$T/e"; rc=$?; set -e
+    grep -q "py: -m echo_api.blog " "$T/calls" || fail "$b, $MODE: выгрузка не дошла до python"
+    [[ $rc -eq 1 && ! -s "$T/o" ]] || fail "$b, $MODE: сигнал не прервал выгрузку (rc=$rc)"
+    [[ "$(find /var/tmp -maxdepth 1 -name 'echo-blog.*' 2>/dev/null | wc -l)" == "$tmp_before" ]] || fail "$b, $MODE: остался временный каталог"
+  done
+done
 # 9. ветка в echo-ctl: аргументы и код
 grep -qE '^  blog-export\)' "$here/echo-ctl" && grep -q 'blog-export без аргументов' "$here/echo-ctl" || fail "в echo-ctl нет ветки blog-export"
 sed -n '/^  blog-export)/,/exit "\$rc" ;;/p' "$here/echo-ctl" | grep -q 'blog_export || rc=\$?' || fail "вызов blog_export не в контексте || rc=\$?, как в echo-ctl (тест выше его моделирует)"

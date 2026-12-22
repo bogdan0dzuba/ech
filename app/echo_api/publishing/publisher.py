@@ -153,8 +153,11 @@ AWAITING_ALERTS = {
     "auto_merge_failed": "GitHub %d раза отказал в автослиянии PR статьи (правила ветки, проверки, конфликт или права): "
                          "слейте вручную или разберитесь с правилами" % MERGE_TRIES,
     "blog_not_live_48h": "статья передана в блог 48 часов назад, страницы на поддомене нет: проверьте доставку блогов",
+    "blog_mismatch_48h": "статья передана в блог 48 часов назад, страница открывается, но заголовок или начало текста не "
+                         "совпали с нашей статьей: проверьте страницу",
     "blog_target_gone": "статья ждала страницы в блоге, но блог выключен, не подтвержден или сменил имя: решите судьбу статьи",
 }  # строки awaiting с открытым PR (предел одновременно открытых)
+BLOG_LATE = ("blog_not_live_48h", "blog_mismatch_48h")  # страница блога не подтверждена за 48 часов
 
 
 def utcnow() -> datetime:
@@ -819,13 +822,16 @@ class Publisher:
         step = LIVE_FAST if age < LIVE_FAST_FOR else (LIVE_SLOW if age < LIVE_MAX else LIVE_RARE)
         # блог вернули: прежняя причина («блог выключен») больше не верна, ожидание страницы идет заново по общим правилам
         human = pub.needs_human and pub.last_reason != "blog_target_gone"
+        late = "blog_mismatch_48h" if live == live_page.MISMATCH else "blog_not_live_48h"
         if age >= LIVE_ALERT and not human:
-            self._awaiting_to(pub, now, report, "awaiting", "blog_not_live_48h", needs_human=True,
-                              reconcile_after=now + step)
+            self._awaiting_to(pub, now, report, "awaiting", late, needs_human=True, reconcile_after=now + step)
             return
         reason = "blog_page_mismatch" if live == live_page.MISMATCH else "blog_export"
-        self._set_awaiting(pub, now, reconcile_after=now + step, needs_human=human,
-                           last_reason=pub.last_reason if human else reason)
+        if human:  # второго оповещения нет, но причина (и текст еще не ушедшего) идет за ответом страницы
+            reason = pub.last_reason
+            if reason in BLOG_LATE and live in (live_page.NOT_FOUND, live_page.MISMATCH):
+                reason = late
+        self._set_awaiting(pub, now, reconcile_after=now + step, needs_human=human, last_reason=reason)
         report.add("follow_blog_" + live)
 
     def _follow_address_only(self, pub, art, now, report) -> None:

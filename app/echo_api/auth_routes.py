@@ -9,7 +9,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import account_switch, connections, crypto, first_collect
+from echo_api import account_switch, connections, crypto, first_collect, site_setup
 from echo_api import auth_service as svc
 from echo_api import support as support_mod
 from echo_api import yandex_oauth as y
@@ -101,20 +101,27 @@ def callback(
     api=Depends(get_api),
     collector=Depends(first_collect.get_runner),
     collect_deps=Depends(first_collect.get_deps),
+    setup_runner=Depends(site_setup.get_runner),
+    setup_deps=Depends(site_setup.get_deps),
 ):
+    def resume(client_id):
+        site_setup.resume(db, client_id, setup_runner, setup_deps)
+
     if request.query_params.get("state", "").startswith("access_"):
         from echo_api import access_routes
 
-        return access_routes.callback(request, db, "yandex", gateway, api, collector, collect_deps)
+        return access_routes.callback(request, db, "yandex", gateway, api, collector, collect_deps, resume)
     query = dict(request.query_params)
     nonce = request.cookies.get(NONCE_COOKIE, "")
     ref = _peek_ref(query.get("state", ""))
     if ref is not None and ref.startswith(LINK_REF):
         result = _finish_link(request, query, nonce, db, settings, gateway)
     elif ref is not None and not ref.startswith("login|"):
-        result = _finish_connect(request, query, nonce, db, settings, gateway,
-                                 lambda client_id: first_collect.safely(client_id, first_collect.YANDEX, collector,
-                                                                        collect_deps))
+        def connected(client_id):
+            first_collect.safely(client_id, first_collect.YANDEX, collector, collect_deps)
+            resume(client_id)
+
+        result = _finish_connect(request, query, nonce, db, settings, gateway, connected)
     else:
         result = _finish_login(query, request.cookies.get(FLOW_COOKIE, ""), nonce, db, settings, gateway,
                                svc.device_label(request.headers.get("user-agent")), request)

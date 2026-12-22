@@ -17,7 +17,7 @@ from sqlalchemy.exc import OperationalError
 
 from echo_api import access_invites as invites
 from echo_api import access_providers as providers
-from echo_api import connections, crypto, deletion_revoke, first_collect, projects, service_hold
+from echo_api import connections, crypto, deletion_revoke, first_collect, projects, service_hold, site_setup
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
@@ -25,7 +25,7 @@ from echo_api.google_api import ApiError as GoogleApiError
 from echo_api.google_api import GoogleApi, get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
-from echo_api.models import AppUser, AuditLog, Client, Connection, Membership, Site, SiteProbe, now
+from echo_api.models import AppUser, AuditLog, Client, Connection, Membership, Site, SiteProbe, SiteSetup, now
 from echo_api.yandex_api import ApiError, get_api
 
 API = "https://api.echo-ai.tech"
@@ -979,3 +979,144 @@ def test_staff_row_is_locked_before_the_client(web, staff, db, path):
         db.rollback()
         worker.join(30)
     assert got[0].status_code == 200
+
+
+# ---- согласие на настройку вместе со ссылкой ------------------------------------------------------------------------
+
+class Queue:
+    """Проходы настройки сайта: запоминаем, не выполняем."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, fn):
+        self.jobs.append(fn)
+
+
+@pytest.fixture
+def queue(web, monkeypatch):
+    fake = Queue()
+    monkeypatch.setattr(site_setup, "_queued", set())
+    app.dependency_overrides[site_setup.get_runner] = lambda: fake
+    return fake
+
+
+def offer(web, headers):
+    data = web.get("/api/site/setup", headers=headers).json()
+    return {"version": data["offer"]["version"], "actions": [a["code"] for a in data["offer"]["actions"]
+                                                             if not a["separate"]]}
+
+
+def ask(web, headers, consent):
+    return web.post("/api/access-link", headers=headers, json={"domain": HOST, "setup": consent})
+
+
+def row(db, headers):
+    db.rollback()
+    return db.scalar(select(SiteSetup).where(SiteSetup.client_id == cid(headers))
+                     .execution_options(populate_existing=True))
+
+
+def test_link_with_consent_starts_the_setup(web, staff, phone, ya, db, queue):
+    consent = offer(web, staff)
+    assert consent["actions"]
+    resp = ask(web, staff, consent)
+    assert resp.status_code == 200 and "#" in resp.json()["url"]
+    setup = row(db, staff)
+    assert len(queue.jobs) == 1  # первый проход сразу: карточка скажет, чего ждем
+    assert (setup.status, setup.consent_source, setup.consent_actions) == ("active", "owner", consent["actions"])
+    db.execute(update(SiteSetup).values(next_at=now() + timedelta(days=1)))
+    db.commit()
+    assert give(phone, urlsplit(resp.json()["url"]).fragment, create=True)["status"] == "connected"
+    assert row(db, staff).next_at <= now()  # клиент подтвердил доступ: ближайший обход продолжит сам
+
+
+def test_setup_waits_for_the_client_while_the_link_is_alive(web, staff, phone, ya, db, queue):
+    def needs():
+        return web.get("/api/site/setup", headers=staff).json()["needs"]
+
+    token = urlsplit(ask(web, staff, offer(web, staff)).json()["url"]).fragment
+    db.execute(update(SiteSetup).values(needs=[{"code": "connect_yandex"}]))
+    db.commit()
+    assert needs() == [{"code": "connect_yandex", "link": True}]
+    phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "yandex"})
+    assert needs() == [{"code": "connect_yandex"}]  # клиент отказался: подключает сотрудник
+    issue(web, staff)
+    web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST})
+    assert needs() == [{"code": "connect_yandex"}]
+    assert give(phone, issue(web, staff), create=True)["status"] == "connected"
+    assert web.delete("/api/connections/yandex", headers=staff).status_code == 204
+    db.execute(update(SiteSetup).values(needs=[{"code": "connect_yandex"}]))
+    db.commit()
+    assert needs() == [{"code": "connect_yandex"}]  # ссылка действует, но использована: ждать клиента нечего
+
+
+class NoNetwork(site_setup.Deps):
+    """Настоящий проход без обращений наружу: Яндекса нет, сайт не читается."""
+
+    @staticmethod
+    def yandex():
+        return None, None  # любое обращение уронит проход
+
+    @staticmethod
+    def probe(url):
+        raise AssertionError("сайт не читаем")
+
+
+def test_confirmed_access_clears_the_request_before_the_next_pass(web, staff, phone, ya, gw, db, queue):
+    """Живая проверка 22.12.2026, шаг 10: первый проход настоящий, клиент подтвердил, проход еще не прошел заново."""
+    app.dependency_overrides[site_setup.get_deps] = NoNetwork
+
+    def card():
+        return web.get("/api/site/setup", headers=staff).json()
+
+    token = urlsplit(ask(web, staff, offer(web, staff)).json()["url"]).fragment
+    queue.jobs.pop()()
+    assert [(n["code"], n.get("link")) for n in card()["needs"]] == [("connect_yandex", True)]
+    assert give(phone, token, create=True)["status"] == "connected"
+    now_ = card()
+    assert (now_["yandex"], now_["needs"]) == (True, []) and len(queue.jobs) == 1  # новый проход уже поставлен
+    # причину дописал проход, начатый до подтверждения: подключенный Яндекс подключать не просим
+    db.execute(update(SiteSetup).values(needs=[{"code": "connect_yandex"}, {"code": "site_closed"}]))
+    db.commit()
+    assert card()["needs"] == [{"code": "site_closed"}]
+
+
+def test_own_yandex_continues_the_setup_at_once(web, staff, ya, gw, db, queue):
+    body = offer(web, staff)
+    assert web.post("/api/site/setup", headers=staff, json=body).status_code == 202
+    db.execute(update(SiteSetup).values(needs=[{"code": "connect_yandex"}]))
+    db.commit()
+    queue.jobs.clear()
+    site_setup._queued.clear()
+    start = web.post("/api/connections/yandex/start", headers=staff)
+    assert start.status_code == 200, start.text
+    state = parse_qs(urlsplit(start.json()["url"]).query)["state"][0]
+    done = web.get("/auth/yandex/callback", params={"code": "own", "state": state})
+    assert "connected=1" in done.headers["location"]
+    assert row(db, staff).needs == [] and len(queue.jobs) == 1
+
+
+def test_refused_link_does_not_start_the_setup(web, staff, phone, ya, db, queue):
+    assert give(phone, issue(web, staff), create=True)["status"] == "connected"
+    body = {"domain": HOST, "forget": True, "setup": offer(web, staff)}
+    assert web.post("/api/access-link", headers=staff, json=body).json() == {"error": "still_connected"}
+    assert row(db, staff) is None and queue.jobs == []
+
+
+def test_link_does_not_touch_a_running_setup(web, staff, db, queue):
+    consent = offer(web, staff)
+    ask(web, staff, {**consent, "actions": ["webmaster_add"]})
+    first = row(db, staff).consent_at
+    assert ask(web, staff, consent).status_code == 200
+    setup = row(db, staff)
+    assert setup.consent_actions == ["webmaster_add"] and setup.consent_at == first
+
+
+@pytest.mark.parametrize("change, status, code", [
+    ({"version": "old"}, 409, "consent_outdated"), ({"actions": ["nope"]}, 422, "bad_action"),
+    ({"actions": ["account_checked"]}, 422, "bad_action"), ({"actions": ["counter_new"]}, 422, "bad_action")])
+def test_bad_consent_issues_no_link(web, staff, db, queue, change, status, code):
+    resp = ask(web, staff, {**offer(web, staff), **change})
+    assert (resp.status_code, resp.json()["error"]) == (status, code)
+    assert row(db, staff) is None and invites.statuses(db, cid(staff)) is None

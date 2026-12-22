@@ -8,6 +8,9 @@ import { useMe, useSession } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { qrMatrix, qrPath } from "../qr/matrix";
+import type { SiteSetup } from "../api/types";
+import { common, connectionMark, onSetupChanged, setupChanged } from "../siteSetup";
+import { Consent } from "./SiteSetupCard";
 import { TELEGRAM_CHANGED } from "../tgChannel";
 
 const LABEL: Record<AccessLinkStatus, string> = {
@@ -98,10 +101,10 @@ export default function AccessInvite() {
   const me = useMe();
   const domain = siteDomain(me.site?.url);
   if (!isOwner(me) || me.support || !domain) return null;
-  return <InviteCard key={`${me.client.id}|${domain}`} project={me.client.id} domain={domain} />;
+  return <InviteCard key={`${me.client.id}|${domain}`} project={me.client.id} domain={domain} yandexNow={connectionMark(me)} />;
 }
 
-function InviteCard({ project, domain }: { project: string; domain: string }) {
+function InviteCard({ project, domain, yandexNow }: { project: string; domain: string; yandexNow: string }) {
   const api = useApi();
   const { refresh: refreshMe } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
@@ -111,6 +114,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
   const [showMessage, setShowMessage] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [setup, setSetup] = useState<SiteSetup | null | "loading" | "failed">("loading");
   const [notice, setNotice] = useState<string | null>(null);
   const alive = useRef(false);
   const sequence = useRef(0);
@@ -174,6 +178,27 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, project, domain]);
 
+  // Настройка еще не запущена: согласие на нее дает эта же кнопка, список действий показан рядом. Не загрузилось:
+  // выдаем только ссылку и говорим об этом.
+  useEffect(() => {
+    let live = true;
+    const load = async () => {
+      const got = await Promise.resolve().then(() => api.getSiteSetup()).catch(() => "failed" as const);
+      if (live) setSetup(got);
+    };
+    void load();
+    const off = onSetupChanged("setup", () => void load());
+    return () => {
+      live = false;
+      off();
+    };
+  }, [api, project, domain, yandexNow]);
+  const plan = setup && typeof setup === "object" && setup.status === "off" && !setup.held ? setup : null;
+  const actions = plan ? common(plan) : [];
+  const consent = setup === "failed"
+    ? <p className="small muted">Не удалось узнать, запущена ли настройка сайта. Ссылку можно выдать, а настройку запустите на этой же странице, в карточке «Настройка сайта».</p>
+    : <Consent title={plan?.yandex ? "Этой же кнопкой вы разрешаете нам:" : "Этой же кнопкой вы разрешаете нам, как только появится доступ к Яндексу:"} list={actions} />;
+
   async function issue(forget = false) {
     if (!validScope() || working.current) return;
     working.current = true;
@@ -182,7 +207,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
     setError(null);
     setNotice(null);
     try {
-      const result = await api.issueAccessLink(domain, forget);
+      const result = await api.issueAccessLink(domain, forget, plan ? { version: plan.offer.version, actions: actions.map((a) => a.code) } : undefined);
       if (!validScope()) return;
       const link = safeInviteUrl(result.url);
       if (result.domain.toLowerCase() !== domain || !result.active || !link) throw new Error("invalid");
@@ -192,9 +217,17 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
       setConfirm(null);
       setShowQr(false);
       setShowMessage(false);
+      if (plan) setSetup(null); // настройка запущена, второй раз согласие не нужно
+      setupChanged("invite");
       setNotice("Ссылка готова. Скопируйте ее сейчас: после закрытия страницы понадобится новая.");
     } catch (e) {
-      if (validScope()) setError(e instanceof ApiRequestError ? errorText(e) : "Не удалось создать ссылку. Повторите попытку.");
+      if (e instanceof ApiRequestError && e.code === "consent_outdated") {
+        const fresh = await api.getSiteSetup().catch(() => "failed" as const); // список действий изменился: показываем новый
+        if (validScope()) {
+          setSetup(fresh);
+          setError("Список действий изменился. Прочитайте его и нажмите кнопку еще раз.");
+        }
+      } else if (validScope()) setError(e instanceof ApiRequestError ? errorText(e) : "Не удалось создать ссылку. Повторите попытку.");
     } finally {
       working.current = false;
       if (validScope()) setBusy(false);
@@ -217,6 +250,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
       setShowQr(false);
       setShowMessage(false);
       setConfirm(null);
+      setupChanged("invite");
       setNotice("Ссылка отозвана. Уже подключенное продолжает работать.");
     } catch {
       if (validScope()) setError("Не удалось отозвать ссылку. Повторите попытку.");
@@ -263,17 +297,19 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
         {showQr && <InviteQr url={url} />}
         {showMessage && <textarea readOnly rows={5} aria-label="Сообщение клиенту" value={invitationMessage(domain, url)} onFocus={(event) => event.currentTarget.select()} />}
       </>}
+      {!confirm && !data.active && consent}
       {!confirm && <div className="row">
         {data.active
           ? <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("reissue")}>Создать новую ссылку</button>
-          : <button type="button" className="btn" disabled={busy} onClick={() => void issue()}>{busy ? "Создаем…" : "Запросить доступы"}</button>}
+          : <button type="button" className="btn" disabled={busy || setup === "loading"} onClick={() => void issue()}>{busy ? "Создаем…" : "Запросить доступы"}</button>}
         {data.active && data.reasons?.yandex === "saved" && <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("forget")}>Прежнего аккаунта больше нет</button>}
         {data.active && <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("revoke")}>Отозвать ссылку</button>}
       </div>}
       {confirm && <div className="stack" role="group" aria-label="Подтверждение">
         <p>{CONFIRM[confirm]}</p>
+        {confirm !== "revoke" && consent}
         <div className="row">
-          <button type="button" className="btn primary" disabled={busy} onClick={() => void (confirm === "revoke" ? revoke() : issue(confirm === "forget"))}>{confirm === "revoke" ? "Да, отозвать" : "Да, создать"}</button>
+          <button type="button" className="btn primary" disabled={busy || setup === "loading"} onClick={() => void (confirm === "revoke" ? revoke() : issue(confirm === "forget"))}>{confirm === "revoke" ? "Да, отозвать" : "Да, создать"}</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>Отмена</button>
         </div>
       </div>}

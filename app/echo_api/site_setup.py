@@ -45,6 +45,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import (
+    access_invites,
     access_providers,
     blog,
     connections,
@@ -1193,10 +1194,13 @@ def submit(client_id, runner=None, deps=None) -> None:
 
 # ---------- действия человека ----------
 
-def start(db: Session, client_id, *, user_id, actions, version: str, source: str = "owner") -> SiteSetup:
+def start(db: Session, client_id, *, user_id, actions, version: str, source: str = "owner",
+          with_link: bool = False) -> SiteSetup | None:
     """Согласие на список действий для текущего сайта и запуск. Повторное нажатие заменяет список и срок.
     source link: согласие дал владелец сайта по персональной ссылке (вызывает обработчик ссылки).
-    account_checked относится к подключенному сейчас аккаунту и держится, пока аккаунт и сайт те же."""
+    account_checked относится к подключенному сейчас аккаунту и держится, пока аккаунт и сайт те же.
+    with_link: вместе с выпуском ссылки (решение 1322). Только из состояния «не запущена», иначе None: у идущей свое
+    согласие. Фиксирует транзакцию вызвавший: отказ в ссылке не оставляет запущенную настройку."""
     if version != CONSENT_VERSION:
         raise Refused("consent_outdated")
     chosen = set(actions)
@@ -1223,6 +1227,8 @@ def start(db: Session, client_id, *, user_id, actions, version: str, source: str
         raise Refused("service_hold")
     setup = setup_of(db, client_id, lock=True)
     host = host_of(site.url)
+    if with_link and setup is not None and setup.host == host and setup.status != "off":
+        return None
     if setup is None:
         setup = SiteSetup(site_id=site.id, client_id=client_id, host=host)
         db.add(setup)
@@ -1244,7 +1250,8 @@ def start(db: Session, client_id, *, user_id, actions, version: str, source: str
     setup.updated_at = moment
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.start",
                     detail={"actions": setup.consent_actions, "consent_version": version, "source": source}))
-    db.commit()
+    if not with_link:
+        db.commit()
     return setup
 
 
@@ -1290,6 +1297,8 @@ def nudge(db: Session, client_id, *, counter_changed: bool = False, account_chan
     """Человек сделал свою часть (подключил Яндекс, выбрал счетчик, подключил WordPress или репозиторий): ближайший
     обход пройдет сразу. Без commit. Настройка не запущена: ничего не меняется."""
     values = {"next_at": func.now(), "checks": 0, "updated_at": func.now()}
+    if access_renewed:  # причины прошлого прохода относились к прежнему доступу: не просим подключить уже подключенное
+        values["needs"] = []
     if counter_changed or account_changed:  # «код найден» и «данные идут» относились к прежнему счетчику; код на сайте
         # от аккаунта не зависит, а данные и права в Вебмастере видны не каждому: законченную настройку проверяем снова
         db.execute(update(SiteSetup).where(SiteSetup.client_id == client_id).values(
@@ -1302,6 +1311,15 @@ def nudge(db: Session, client_id, *, counter_changed: bool = False, account_chan
             SiteSetupOp.client_id == client_id, SiteSetupOp.action == "counter_create",
             SiteSetupOp.status.in_(("sent", "failed")))
             .values(after=SiteSetupOp.after.op("||")(cast({RENEWED: True}, JSONB))))
+
+
+def resume(db: Session, client_id, runner=None, deps=None) -> None:
+    """После возврата из Яндекса: запущенная настройка продолжается сразу, не дожидаясь обхода."""
+    setup = setup_of(db, client_id)
+    active = setup is not None and setup.status == "active"
+    db.rollback()
+    if active:
+        submit(client_id, runner, deps)
 
 
 def on_site_changed(db: Session, client_id, new_url: str) -> None:
@@ -1583,6 +1601,20 @@ def _op_view(db: Session, op: SiteSetupOp, host: str) -> dict:
             "can_undo": _undo_problem(db, op, host) is None}
 
 
+def _needs_now(db: Session, client_id, setup: SiteSetup, connected: bool) -> list[dict]:
+    """Причины последнего прохода. Яндекс уже подключен: подключать не просим, даже если проход еще не прошел заново.
+    Клиент еще может подтвердить его по действующей ссылке: ждем клиента, сотрудника подключать не просим. После
+    «Пропустить», отключения и отказа `missing` нужен сотрудник."""
+    if not any(n["code"] == "connect_yandex" for n in setup.needs):
+        return setup.needs
+    if connected:
+        return [n for n in setup.needs if n["code"] != "connect_yandex"]
+    link = access_invites.statuses(db, client_id)
+    waits = link is not None and link["active"] and (
+        link["steps"]["yandex"]["status"] in ("pending", "waiting", "failed"))
+    return [{**n, "link": True} if waits and n["code"] == "connect_yandex" else n for n in setup.needs]
+
+
 def view(db: Session, client_id) -> dict:
     """Карточка «Настройка сайта». Только база, внешних вызовов нет."""
     site, setup = site_of(db, client_id), setup_of(db, client_id)
@@ -1617,7 +1649,8 @@ def view(db: Session, client_id) -> dict:
             "code": bool(same and (setup.code_seen_at or setup.data_seen_at)),
             "data": bool(same and setup.data_seen_at),
         },
-        "needs": setup.needs if same and setup.status == "active" else [],
+        "needs": _needs_now(db, client_id, setup, conn is not None and conn.status == "active") if (
+            same and setup.status == "active") else [],
         "values": values_of(site),
         "checked_at": _iso(setup.checked_at) if same else None,
         "next_at": _iso(setup.next_at) if same else None,

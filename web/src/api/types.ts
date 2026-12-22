@@ -3679,8 +3679,9 @@ export interface Api {
   /** Клиент API для экрана одного кабинета: когда вкладка покажет другой, новых запросов он не шлет (Issue #1269). */
   forScreen?(view: { client: string; support: boolean }): Api;
   getAccessLink(): Promise<AccessLink>;
-  /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера. */
-  issueAccessLink(domain: string, forget?: boolean): Promise<AccessLink>;
+  /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера.
+   * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента. */
+  issueAccessLink(domain: string, forget?: boolean, setup?: { version: string; actions: string[] }): Promise<AccessLink>;
   revokeAccessLink(domain: string): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;

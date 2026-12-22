@@ -18,6 +18,7 @@ from echo_api import (
     google_oauth,
     projects,
     service_hold,
+    site_setup,
 )
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, _site, owner
@@ -36,7 +37,16 @@ class Target(BaseModel):
     domain: str = Field(min_length=1, max_length=255)
 
 
+class Setup(BaseModel):
+    """Согласие сотрудника на показанный у кнопки список действий настройки сайта (`site_setup.CONSENT`)."""
+    model_config = ConfigDict(extra="forbid")
+    version: str = Field(max_length=20)
+    actions: list[str] = Field(max_length=len(site_setup.CONSENT))
+
+
 class Issue(Target):
+    # настройка начнется сама, как только клиент подтвердит доступ (Issue #1206). null: только ссылка
+    setup: Setup | None = None
     # прежний доступ к Яндексу потерян насовсем: снять выбранные счетчик и сайт Вебмастера (`access_providers.forget`)
     forget: StrictBool = False
 
@@ -112,11 +122,25 @@ def status(cur: Current = Depends(_project), db=Depends(get_db)):
     return _status(db, cur, _target(db, cur))
 
 
+def _begin_setup(db, cur, consent):
+    """Запустить настройку сайта в той же транзакции, что и ссылка (решение 1322). Идущую или законченную не трогаем.
+    Возвращает, запущена ли."""
+    try:
+        return site_setup.start(db, cur.client.id, user_id=cur.user.id, actions=consent.actions,
+                                version=consent.version, with_link=True) is not None
+    except site_setup.Refused as e:
+        db.rollback()
+        raise HTTPException(e.status, e.code) from None
+
+
 @router.post("/api/access-link")
-def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db)):
+def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
+          runner=Depends(site_setup.get_runner), deps=Depends(site_setup.get_deps)):
     domain = _target(db, cur, body.domain)
     if service_hold.is_held(db, cur.client.id):
         raise HTTPException(409, "service_hold")
+    if body.setup is not None and set(body.setup.actions) & set(site_setup.SEPARATE):
+        raise HTTPException(422, "bad_action")  # эти действия спрашивают отдельной кнопкой
     _lock_actor(db, cur)
     try:
         ident, token = invites.issue(db, cur.client.id, domain, cur.user.id)
@@ -128,9 +152,12 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db)):
                          .execution_options(populate_existing=True))
         if not access_providers.forget(db, site, conn):
             raise HTTPException(409, "still_connected")
+    started = body.setup is not None and _begin_setup(db, cur, body.setup)
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.issue", object_id=str(ident), detail={"forget": body.forget}))
     db.commit()
+    if started:
+        site_setup.submit(cur.client.id, runner, deps)
     return {**_status(db, cur, domain), "url": get_settings().api_origin + "/access-link#" + token}
 
 
@@ -208,8 +235,9 @@ def _save(db, data, provider, found):
     return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"])
 
 
-def callback(request, db, provider, gateway, api, collector, deps):
-    """Возврат из сервиса по ссылке. Сеансы кабинета этого браузера не читаются и не меняются."""
+def callback(request, db, provider, gateway, api, collector, deps, resume=None):
+    """Возврат из сервиса по ссылке. Сеансы кабинета этого браузера не читаются и не меняются.
+    resume(client_id): продолжить настройку сайта после Яндекса."""
     response = RedirectResponse("/access-link", status_code=303, headers={"Referrer-Policy": "no-referrer"})
     query = request.query_params
     data = invites.claim(db, query.get("state", ""), provider, request.cookies.get(_cookie(provider), ""))
@@ -239,4 +267,6 @@ def callback(request, db, provider, gateway, api, collector, deps):
     if result == "connected":
         sources = first_collect.YANDEX if provider == "yandex" else first_collect.GOOGLE
         first_collect.safely(cid, sources, collector, deps)
+        if resume is not None:
+            resume(cid)
     return response

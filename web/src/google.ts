@@ -176,11 +176,12 @@ export function googleReturnNotice(me: Me): { ok: boolean; text: string } {
   if (me.site?.ga4_property_id && googleGrants(g).ga4 === false && offers.ga4) {
     return { ok: true, text: "Google подключен частично. Ресурс GA4 у вас выбран, но доступ к GA4 в этот раз не выдан, поэтому числа GA4 не собираются. Подключите Google еще раз и отметьте доступ к GA4 или снимите выбор GA4 в мастере подключения." };
   }
-  // Просим выбрать только то, чего еще не выбрано: после переподключения прежний выбор остается (Issue #577).
+  // Подходящее сервер выбирает сам сразу после подключения (решение 1322), поэтому называем, что именно берем. Просим
+  // выбрать только то, чего нет: после переподключения прежний выбор остается (Issue #577).
   // Ресурс GA4 выбрать не зовем: счетчик GA4 есть не у всех сайтов, подходящий ресурс шаг Google выбирает сам.
   // Исключение: сервер предлагает только GA4, Search Console нет.
   const left = [offers.gsc && !me.site?.gsc_site_url ? "сайт Search Console" : null, !offers.gsc && offers.ga4 && !me.site?.ga4_property_id ? "ресурс GA4" : null].filter((x): x is string => x !== null);
-  if (left.length === 0) return { ok: true, text: me.site?.gsc_site_url || me.site?.ga4_property_id ? "Google подключен. Выбранное раньше сохранено, выбирать его заново не нужно." : "Google подключен." };
+  if (left.length === 0) return { ok: true, text: me.site?.gsc_site_url || me.site?.ga4_property_id ? `Google подключен. Выбрано: ${[me.site.gsc_site_url && `Search Console ${gscLabel(me.site.gsc_site_url).title}`, me.site.ga4_property_id && `GA4 №${me.site.ga4_property_id}`].filter(Boolean).join(", ")}. Изменить выбор можно на шаге Google.` : "Google подключен." };
   return { ok: true, text: `Google подключен. Теперь выберите ${left.join(" и ")} в мастере подключения.` };
 }
 

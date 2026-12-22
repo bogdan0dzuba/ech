@@ -6,6 +6,7 @@ state подписан, привязан к сессии и одноразовы
 сообщает google_available = false (кабинет не показывает кнопку как работающую). То же при недопустимой настройке
 ECHO_GOOGLE_SCOPES (google_oauth.offered). Подробности: docs/oauth-google.md.
 """
+import logging
 from typing import Annotated
 from urllib.parse import urlencode
 
@@ -20,7 +21,7 @@ from echo_api import connections, crypto, first_collect, resource_match
 from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
-from echo_api.access_providers import exclusive_ga4, gsc_exact, restrict_discovery
+from echo_api.access_providers import choose_google, exclusive_ga4, gsc_exact, restrict_discovery
 from echo_api.api_routes import Current, _site, _site_view, owner
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
@@ -30,6 +31,7 @@ from echo_api.google_oauth import GoogleGateway, get_google_gateway
 from echo_api.models import AppUser, Site, now
 from echo_api.yandex_api import host_of
 
+log = logging.getLogger("echo_api.google")
 router = APIRouter()
 NONCE_COOKIE = "echo_google_nonce"
 OAUTH_PATH = "/auth/google"
@@ -84,7 +86,7 @@ def callback(
 
         return access_routes.callback(request, db, "google", gateway, api, collector, collect_deps)
     result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway,
-                     lambda client_id: first_collect.safely(client_id, first_collect.GOOGLE, collector, collect_deps))
+                     api, lambda cid: first_collect.safely(cid, first_collect.GOOGLE, collector, collect_deps))
     result.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
     return result
 
@@ -97,8 +99,9 @@ def _peek_project(state: str):
     return ref[len(g.REF_PREFIX):]
 
 
-def _finish(request, query, nonce, db, settings, gateway, connected=None) -> Response:
-    """connected(client_id): после сохранения токенов (первый сбор того, что уже выбрано, first_collect)."""
+def _finish(request, query, nonce, db, settings, gateway, api, connected=None) -> Response:
+    """api: после сохранения выбираем подходящее сайту сами (choose_google).
+    connected(client_id): после сохранения токенов (первый сбор того, что уже выбрано, first_collect)."""
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
     found = svc.user_for_session(db, request.cookies.get(SESSION_COOKIE), settings)
@@ -124,7 +127,7 @@ def _finish(request, query, nonce, db, settings, gateway, connected=None) -> Res
             db.rollback()
             return _back(settings, "oauth_failed")
         # личность в Google не запрашиваем (google_oauth.py): provider_uid пустой
-        connections.save_tokens(db, client.id, user.id, "", tokens, provider=PROVIDER)
+        conn = connections.save_tokens(db, client.id, user.id, "", tokens, provider=PROVIDER)
     except y.ScopesMissing:
         return _back(settings, "scopes_missing")
     except crypto.CryptoError:
@@ -132,8 +135,15 @@ def _finish(request, query, nonce, db, settings, gateway, connected=None) -> Res
         return _back(settings, "storage")
     except y.OAuthError:
         return _back(settings, "oauth_failed")
+    client_id, user_id, used = client.id, user.id, conn.access_token_enc
+    if conn.status == "active":
+        try:
+            choose_google(db, client_id, user_id, tokens, api, used)
+        except Exception as e:  # noqa: BLE001 - доступ уже сохранен, не выбралось: человек выберет сам
+            db.rollback()
+            log.warning("google: выбор после подключения не сделан (%s)", type(e).__name__)
     if connected is not None:
-        connected(client.id)
+        connected(client_id)
     return _back(settings)
 
 

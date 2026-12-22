@@ -2386,9 +2386,14 @@ export const scenarios = {
     await start("connected", "/connect");
     const card = page.getByRole("region", { name: "Запросить доступы у клиента" });
     const button = (name) => card.getByRole("button", { name, exact: true });
+    const consent = card.getByText("Этой же кнопкой вы разрешаете нам:");
+    await consent.waitFor();
+    await noOverflow("список согласия у кнопки ссылки");
     await button("Запросить доступы").click();
     const link = card.getByLabel("Ссылка для клиента");
     await link.waitFor();
+    await consent.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "Остановить", exact: true }).waitFor(); // настройка запущена вместе со ссылкой
     check(/\/access-link#.+/.test(await link.inputValue()), "секрет ссылки стоит после #: на сервер и в журналы он не попадает");
     await button("Показать QR-код").click();
     await card.getByRole("img", { name: /QR/ }).waitFor();

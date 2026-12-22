@@ -18,6 +18,7 @@ import random
 from collections import defaultdict
 from datetime import datetime, timedelta
 from math import comb
+from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, or_, select
@@ -37,6 +38,7 @@ ALPHA = 0.05
 FRESH = timedelta(days=7)  # состояние старше в отбор не идет
 UNREAD = ("not_crawled", "blocked")  # не читал или не смог открыть
 UNCLEAR = "other"  # Google ответил незнакомым текстом: читал или нет, не знаем
+OPEN = ("proposed", "opening", "open")  # правка самой страницы еще может дойти до сайта
 OVER = ("rejected", "expired", "rolled_back")  # ссылки нет и не будет
 LEFT = ("closed", "failed", "stale")  # то же, если запроса не было: открытый запрос владелец может слить и сам
 
@@ -73,27 +75,33 @@ def is_control(db: Session, client_id, url: str) -> bool:
 
 
 def _links(db: Session, client_id) -> dict:
-    """{ключ адреса, на который ведет или может повести наша ссылка: проверена ли она на живой странице}."""
-    out = {}
+    """{ключ адреса, на который ведет или может повести наша ссылка: True проверена на живой странице, False в
+    работе, None брошена на открытом запросе или слита с другим текстом}."""
+    out: dict[tuple, bool | None] = {}
     for links, status in db.execute(select(PageEdit.links, PageEdit.status).where(
             PageEdit.client_id == client_id, PageEdit.kind == "edit", PageEdit.links.is_not(None),
             PageEdit.status.not_in(OVER), or_(PageEdit.status.not_in(LEFT), PageEdit.pr_number.is_not(None)),
             or_(PageEdit.status != "proposed", PageEdit.expires_at > func.now()))):
-        for link in links:
+        for link in links or ():
             key = url_key(link["url"])
-            out[key] = out.get(key, False) or status == "verified"
+            state = True if status == "verified" else None if status in (*LEFT, "diverged") else False
+            out[key] = max((out.get(key), state), key=(None, False, True).index)
     return out
 
 
 def candidates(db: Session, client_id, rows: list[dict], at: datetime) -> list[tuple[str, tuple]]:
     """(адрес, признаки пары) страниц очереди «Поставить ссылки», которые можно делить: состояние свежее, решения
-    человека и нашей ссылки нет. rows: строки очереди без решенных."""
+    человека, нашей ссылки и незаконченной правки нет. rows: строки очереди без решенных."""
     linked = _links(db, client_id)
+    busy = {url_key(u) for u in db.scalars(select(PageEdit.url).where(
+        PageEdit.client_id == client_id, PageEdit.status.in_(OPEN)))}
     states = {p.url: p for p in db.scalars(select(PageWatchPage).where(PageWatchPage.client_id == client_id))}
     out = []
     for r in rows:
         key, page = url_key(r["url"]), states.get(r["url"])
-        if page is None or page.bucket != "not_crawled" or page.inspected_at < at - FRESH or key in linked:
+        if page is None or page.inspected_at is None or page.inspected_at < at - FRESH:
+            continue
+        if page.bucket != "not_crawled" or key in linked or key in busy:
             continue
         section = urlsplit(r["url"]).path.strip("/").split("/")[0]
         out.append((r["url"], (page.coverage or "", section)))
@@ -105,7 +113,7 @@ def split(pages: list[tuple[str, tuple]], rng) -> list[dict]:
     alike = defaultdict(list)
     for url, mark in sorted(pages):
         alike[mark].append(url)
-    pairs = []
+    pairs: list[tuple[str, str]] = []
     for _mark, urls in sorted(alike.items()):
         rng.shuffle(urls)
         pairs.extend(zip(urls[::2], urls[1::2], strict=False))
@@ -116,7 +124,7 @@ def split(pages: list[tuple[str, tuple]], rng) -> list[dict]:
 
 def why_not(pages: list[tuple[str, tuple]]) -> str | None:
     """Почему проверку сейчас не начать: в очереди мало похожих друг на друга страниц."""
-    marks = defaultdict(int)
+    marks: dict[tuple, int] = defaultdict(int)
     for _url, mark in pages:
         marks[mark] += 1
     return None if sum(n // 2 for n in marks.values()) >= PAIRS_START else "few_pages"
@@ -169,7 +177,8 @@ def step(db: Session, row: PageWatch, at: datetime) -> None:
             return _finish(trial, at, "no_data", "few_links")
         trial.check_from = at + WATCH
         return
-    if at < trial.check_from:
+    since = trial.check_from
+    if at < since:
         return
     if not enough:  # ссылки сняли во время наблюдения
         return _finish(trial, at, "no_data", "few_links")
@@ -178,15 +187,15 @@ def step(db: Session, row: PageWatch, at: datetime) -> None:
 
     def read(url) -> bool | None:
         page = states.get(url_key(url))
-        if page is None or page.bucket in (None, UNCLEAR) or page.inspected_at < trial.check_from:
+        if page is None or page.inspected_at is None or page.inspected_at < since or page.bucket in (None, UNCLEAR):
             return None
         return page.bucket not in UNREAD
 
     pages = [dict(p, read=read(p["url"])) for p in trial.pages]
     if any(p["read"] is None for p in pages):
-        # Google отключали или проход оборвался: молчание сервиса это не ответ о страницах, ждем прохода до них
+        # доступ к Google временно пропадал или проход оборвался: молчание сервиса это не ответ о страницах, ждем прохода до них
         mine = [states[k] for k in arms(trial) if k in states]
-        if at < trial.check_from + LATE or any(p.tried_at is None or p.tried_at < at - ASKED for p in mine):
+        if at < since + LATE or any(p.tried_at is None or p.tried_at < at - ASKED for p in mine):
             return
     trial.pages = pages
     link, control = counts(trial)
@@ -199,23 +208,27 @@ def step(db: Session, row: PageWatch, at: datetime) -> None:
 
 def counts(trial: PageTrial) -> tuple[dict, dict]:
     """Прочитано и всего в группах по парам, где известны обе страницы."""
-    known = defaultdict(int)
+    known: dict[int, int] = defaultdict(int)
     for p in trial.pages:
         known[p["pair"]] += p["read"] is not None
-    return tuple({"read": sum(1 for p in trial.pages if p["arm"] == arm and known[p["pair"]] == 2 and p["read"]),
-                  "pages": sum(1 for n in known.values() if n == 2)} for arm in ("link", "control"))
+
+    def one(arm: str) -> dict:
+        return {"read": sum(1 for p in trial.pages if p["arm"] == arm and known[p["pair"]] == 2 and p["read"]),
+                "pages": sum(1 for n in known.values() if n == 2)}
+
+    return one("link"), one("control")
 
 
 def view(db: Session, client_id, rows: list[dict], at: datetime) -> dict:
     """Блок «Проверка ссылок» ответа GET /api/site/page-watch."""
     trial, last = running(db, client_id), last_done(db, client_id)
-    out = {"running": None, "last": None, "can_start": False,
+    out: dict[str, Any] = {"running": None, "last": None, "can_start": False,
            "watch_days": WATCH.days, "apply_days": APPLY.days}
     if trial is not None:
         done, total = _linked(db, trial)
         links = _links(db, client_id)
         # отдельно от очереди: Google мог прочитать страницу сам, и из очереди она ушла, а ссылка ей все равно нужна
-        todo = [p["url"] for p in trial.pages if p["arm"] == "link" and url_key(p["url"]) not in links]
+        todo = [p["url"] for p in trial.pages if p["arm"] == "link" and links.get(url_key(p["url"])) is None]
         out["running"] = {"started_at": trial.started_at.isoformat(), "apply_until": trial.apply_until.isoformat(),
                           "check_from": trial.check_from.isoformat() if trial.check_from else None,
                           "linked": done, "pages": total, "todo": todo}
@@ -223,6 +236,7 @@ def view(db: Session, client_id, rows: list[dict], at: datetime) -> dict:
         out["can_start"] = why_not(candidates(db, client_id, rows, at)) is None
     if last is not None:
         link, control = counts(last)
-        out["last"] = {"result": last.result, "reason": last.reason, "finished_at": last.finished_at.isoformat(),
+        out["last"] = {"result": last.result, "reason": last.reason,
+                       "finished_at": last.finished_at.isoformat() if last.finished_at else None,
                        "link": link, "control": control}
     return out

@@ -691,7 +691,7 @@ def view(db: Session, client_id) -> dict:
         if kind == "links":
             trial = page_trials.view(db, client_id, rows, now()) if row.enabled else None
             # страницы проверки первыми: их очередь длинная и в ответ целиком может не войти
-            rows.sort(key=lambda i: {"link": 0, "control": 1}.get(i["trial"], 2))
+            rows.sort(key=lambda i: ("link", "control", None).index(i["trial"]))
         groups.append({"kind": kind, "count": len(rows), "rows": [
             {k: v for k, v in i.items() if k not in ("key", "kind")} for i in rows[:ROWS_MAX]]})
     decided = [{"url": t.url, "kind": t.kind, "status": t.status, "target_url": t.target_url,

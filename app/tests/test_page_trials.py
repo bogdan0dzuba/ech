@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 from sqlalchemy import delete, func, select, update
 from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
-from test_page_links import TARGET, find, propose, st  # noqa: F401
+from test_page_links import SOURCE, TARGET, find, propose, st, watch  # noqa: F401
 from test_page_links import refused as refuses
 from test_page_watch import NOT_TAKEN, SITE, UNKNOWN, Api, H, cid, go, site_of  # noqa: F401
 from test_publisher import make_client
@@ -45,12 +45,12 @@ def queue(db, cid):  # noqa: F811
     return pw._undecided(pw.queue(db, cid, site), "links", {})
 
 
-def link(db, cid, url, status="verified", **over):  # noqa: F811
+def link(db, cid, target, status="verified", url=SITE + "/blog/x/", **over):  # noqa: F811
     site_id = db.scalar(select(Site.id).where(Site.client_id == cid))
     mark = uuid.uuid4().hex
-    db.add(PageEdit(client_id=cid, site_id=site_id, kind="edit", url=SITE + "/blog/x/", slug="x", repo="a/b",
+    db.add(PageEdit(client_id=cid, site_id=site_id, kind="edit", url=url, slug="x", repo="a/b",
                     path=mark, before_title="", after_title="", before_tokens={}, after_tokens={},
-                    links=[{"url": url}], before_blob="0" * 40, after_blob="1" * 40, preview_sha="2" * 64, mark=mark,
+                    links=[{"url": target}], before_blob="0" * 40, after_blob="1" * 40, preview_sha="2" * 64, mark=mark,
                     status=status, **{"expires_at": now() + DAY, **over}))
 
 
@@ -134,11 +134,12 @@ def test_only_untouched_unread_pages_are_taken(db, cid):  # noqa: F811
     link(db, cid, urls[6], "stale")  # запроса не было
     link(db, cid, urls[7], "stale", pr_number=5)  # открытый запрос владелец может слить сам
     link(db, cid, urls[8], "proposed", expires_at=now() - DAY)
+    link(db, cid, SITE + "/blog/other/", "open", url=urls[9])  # правка самой страницы еще идет
     db.execute(update(PageWatchPage).where(PageWatchPage.url == urls[4]).values(inspected_at=START - 8 * DAY))
     db.execute(update(PageWatchPage).where(PageWatchPage.url == urls[5]).values(bucket="indexed"))
     db.commit()
     got = {u for u, _ in pt.candidates(db, cid, queue(db, cid), START)}
-    assert got == set(urls) - {urls[0], urls[1], urls[4], urls[5], urls[7]}
+    assert got == set(urls) - {urls[0], urls[1], urls[4], urls[5], urls[7], urls[9]}
 
 
 def test_few_pages_are_not_split(db, cid):  # noqa: F811
@@ -314,10 +315,10 @@ def test_control_page_gets_no_link(st):  # noqa: F811
     edit = propose(st)
     client_id = st.db.scalar(select(PageEdit.client_id))
 
-    def group(name):
+    def group(name, url=TARGET):
         st.db.execute(delete(PageTrial))
         st.db.add(PageTrial(client_id=client_id, kind="links", status="running", started_at=START, apply_until=START,
-                            pages=[{"url": TARGET.rstrip("/"), "arm": name, "pair": 0, "read": None}]))
+                            pages=[{"url": url.rstrip("/"), "arm": name, "pair": 0, "read": None}]))
         st.db.commit()
 
     group("control")
@@ -329,6 +330,20 @@ def test_control_page_gets_no_link(st):  # noqa: F811
     assert e.value.code == "trial_control"
     group("link")
     assert find(st)["sources"]
+    group("control", SOURCE)  # Google прочитал контрольную сам: источником ссылки она тоже не будет
+    watch(st, "kak-vybrat", "Письмо поставщику")
+    refuses("trial_control", find, st)
+    refuses("trial_control", propose, st)
+    with pytest.raises(pe.Refused) as e:
+        pe.approve(st.db, client_id=client_id, user_id=None, edit_id=edit.id, sha=edit.preview_sha, deps=None,
+                   runner=None)
+    assert e.value.code == "trial_control"
+    st.db.execute(delete(PageEdit))
+    st.db.commit()
+    assert find(st, source=None)["sources"] == []
+    st.db.execute(delete(PageTrial))
+    st.db.commit()
+    assert len(find(st, source=None)["sources"]) == 1
 
 
 def test_title_of_a_control_page_waits(db, cid):  # noqa: F811
@@ -429,7 +444,10 @@ def test_pages_google_read_itself_stay_in_the_trial(cid, web, db, repo):  # noqa
     treated, control = arm(trial, "link"), arm(trial, "control")
     answer(db, [treated[0], control[0]], now(), "crawled_not_indexed")
     link(db, cid, treated[1])
+    link(db, cid, treated[1], "open")  # вторая ссылка в работе проверенную не отменяет
     link(db, cid, treated[2], "open")
+    link(db, cid, treated[3], "closed", pr_number=7)  # ссылки нет, место нужно подобрать снова
+    link(db, cid, treated[4], "diverged", pr_number=8)
     db.commit()
     body = web.get("/api/site/page-watch").json()
     assert sorted(body["trial"]["running"]["todo"]) == sorted([treated[0], *treated[3:]])
@@ -439,6 +457,7 @@ def test_pages_google_read_itself_stay_in_the_trial(cid, web, db, repo):  # noqa
     task = {"url": control[0], "kind": "rework", "status": "in_work"}
     r = web.post("/api/site/page-watch/tasks", headers=H, json=task)
     assert (r.status_code, r.json()) == (409, {"error": "trial_control"})
+    assert web.post("/api/site/page-watch/tasks", headers=H, json={**task, "status": None}).status_code == 200
     put(web, False)
     assert web.post("/api/site/page-watch/tasks", headers=H, json=task).status_code == 200
 

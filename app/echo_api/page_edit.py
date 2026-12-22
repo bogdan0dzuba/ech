@@ -552,7 +552,7 @@ def _source_file(repo: PageRepo, slug: str):
 def _sources(db: Session, client_id, site_id, fmt: RepoFormat, target: str, topic: str) -> list[tuple[str, str]]:
     """[(slug, заголовок)] страниц раздела статей, которые Google уже держит в индексе («Страницы в поиске»), ближе по
     теме первыми. Редкое на сайте слово весит больше. Страница с незаконченной правкой или с LINKS_FROM нашими ссылками
-    не предлагается."""
+    не предлагается, как и контрольная страница идущей проверки ссылок."""
     from echo_api import page_watch
 
     titles = page_watch._titles(db, client_id)
@@ -561,11 +561,13 @@ def _sources(db: Session, client_id, site_id, fmt: RepoFormat, target: str, topi
             PageEdit.site_id == site_id, PageEdit.kind == "edit",
             PageEdit.status.in_(("proposed", "opening", "open", "merged", "verified")))):
         taken[path_slug] += LINKS_FROM if status in ("proposed", "opening", "open") else 1 if links else 0
-    found = {}
+    found, arms = {}, page_trials.arms(page_trials.running(db, client_id))
     for url in db.scalars(select(PageWatchPage.url).where(
             PageWatchPage.client_id == client_id, PageWatchPage.bucket == page_watch.INDEXED)
             .order_by(PageWatchPage.url)):
         title = titles.get(page_watch.url_key(url))
+        if arms.get(page_watch.url_key(url)) == "control":
+            continue
         try:
             slug = slug_of(fmt, url)
         except Refused:
@@ -590,7 +592,7 @@ def _source_read_by_google(db: Session, client_id, address: str) -> None:
 
 
 def _not_control(db: Session, client_id, target: str) -> None:
-    """Контрольной странице идущей проверки ссылок (page_trials) ссылку не ставим и саму ее не правим: сравнить
+    """Контрольную страницу идущей проверки ссылок (page_trials) не правим, и ссылку на нее не ставим: сравнить
     стало бы не с чем."""
     if page_trials.is_control(db, client_id, target):
         raise Refused("trial_control")
@@ -608,6 +610,7 @@ def find_links(db: Session, *, client_id, url: str, source: str | None, deps) ->
         if page_links.page_id(fmt.page_url(chosen)) == page_links.page_id(target):
             raise Refused("same_page", 422)
         _source_read_by_google(db, client_id, fmt.page_url(chosen))
+        _not_control(db, client_id, fmt.page_url(chosen))
     with _reading(db, client_id):
         topic = _target_topic(deps, target)
         slugs = [(chosen, "")] if chosen else _sources(db, client_id, site_id, fmt, target, topic)
@@ -677,7 +680,8 @@ def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file
     if page_links.page_id(address) == page_links.page_id(target):
         raise Refused("same_page", 422)
     _source_read_by_google(db, client_id, address)
-    _not_control(db, client_id, target)
+    for page in (target, address):
+        _not_control(db, client_id, page)
     with _reading_place(db, client_id):
         topic = _target_topic(deps, target)
         repo, name, fmt = _open(db, client_id, deps, write=False)
@@ -775,7 +779,8 @@ def approve(db: Session, *, client_id, user_id, edit_id, sha: str, deps, runner)
             raise Refused("preview_changed")
         _require_on(db, client_id)
         _require_repo(db, client_id, edit)
-        _not_control(db, client_id, _queue_item(edit)[1])  # проверка могла начаться после предложения
+        for page in (edit.url, _queue_item(edit)[1]):
+            _not_control(db, client_id, page)  # проверка могла начаться после предложения
         _require_slot(db, edit.site_id)
         used = db.scalar(select(func.count()).select_from(PageEdit).where(
             PageEdit.site_id == edit.site_id, PageEdit.kind == "edit",

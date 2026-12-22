@@ -152,7 +152,8 @@ describe("Правка страниц", () => {
     const api = makeApi(demoPageEdit({ edits: [] }), "owner", { getPageWatch: vi.fn(async () => watch), findPageLinks: find, getSitePages: vi.fn(() => new Promise(() => {})), listPublishedResults: vi.fn(() => new Promise(() => {})), listPublished: vi.fn(() => new Promise(() => {})) });
     render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><Pages period="28" support={false} /></SessionProvider></ApiProvider></MemoryRouter>);
     await screen.findByRole("form", { name: "Новая ссылка" });
-    fireEvent.click(within(document.querySelector("[data-kind=links]") as HTMLElement).getByRole("button", { name: "Подобрать место", hidden: true }));
+    // кнопка в очереди появляется на шаг позже формы: когда панель правки сообщит, что правка включена
+    fireEvent.click(await within(document.querySelector("[data-kind=links]") as HTMLElement).findByRole("button", { name: "Подобрать место", hidden: true }));
     await waitFor(() => expect(find).toHaveBeenCalledWith(URL, null));
     expect(await screen.findByRole("button", { name: "Поставить здесь" })).toBeTruthy();
     expect(api.readPageForEdit).not.toHaveBeenCalled();

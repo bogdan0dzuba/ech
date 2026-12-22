@@ -525,7 +525,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
     blockers = [s["key"] for s in steps if s["state"] == "blocked"]
     return {"steps": steps, "blockers": blockers, "done": sum(1 for s in steps if s["done"]), "total": len(steps),
             "articles": dict(counts["articles"]), "pubs": dict(counts["pubs"]),
-            "codes": _codes(db, cid, steps, view, counts)}
+            "codes": _codes(db, client, steps, view, counts)}
 
 
 def _handoff(db: Session, client: Client, ymyl: dict, plan_topics: list) -> dict:
@@ -554,21 +554,36 @@ def _handoff(db: Session, client: Client, ymyl: dict, plan_topics: list) -> dict
     return _step("handoff", True, "ok", text="План передан в подготовку статей.", at=handed)
 
 
-def _codes(db: Session, cid, steps: list[dict], view: dict, counts: dict) -> dict:
-    """Короткие коды для строки `cycle` в numbers: только закрытые наборы и числа, без имен, адресов и текста тем."""
+# Состояния шага «Статьи выходят», которые от оплаты не зависят
+_PUBLIC_PUBLISHED = ("paused_client", "paused_admin", "publish_problem", "waiting_page", "waiting_site_merge")
+
+
+def _named_blocked(client: Client, steps: list[dict]) -> list[dict]:
+    """Шаги, которые мешают, без признака оплаты внешнего клиента: у него кто и почему ждет статью, зависит от нее."""
+    return [s for s in steps if s["state"] == "blocked"
+            and (client.internal or s["key"] != "published" or s["code"] in _PUBLIC_PUBLISHED)]
+
+
+def _codes(db: Session, client: Client, steps: list[dict], view: dict, counts: dict) -> dict:
+    """Короткие коды для строки `cycle` в numbers: только закрытые наборы и числа, без имен, адресов и текста тем.
+    Журнал запуска публичный, поэтому признака оплаты внешнего клиента здесь нет: принятое системой считается вместе с
+    ожидающим согласования, а шаг «Статьи выходят» назван, только когда его причина от оплаты не зависит."""
+    cid = client.id
     by = {s["key"]: s for s in steps}
+    articles = Counter(counts["articles"])
+    articles["in_review"] += articles["automatic"]
     review = view["review"]
     left = sum(1 for t in review.get("topics") or [] if t["rule_decision"] == "check" and t["review"] is None)
     ymyl_left = sum(1 for t in view.get("plan_topics") or [] if not t["ymyl"])
     ts = view["topic_set"]
     return {
         "service": by["service"]["code"],
-        "blocked": ",".join("%s/%s" % (s["key"], s["who"]) for s in steps if s["state"] == "blocked") or "-",
+        "blocked": ",".join("%s/%s" % (s["key"], s["who"]) for s in _named_blocked(client, steps)) or "-",
         "package": package_state(db, cid), "cap": by["package"]["code"], "articles_per_month": view["month_articles"],
         "brief": by["company"]["code"], "pages": by["site_study"]["code"], "index": _index(db, cid),
         "topics": "none" if ts is None else ("stale" if ts["brief_sha"] != view["brief_sha"] else "loaded"),
         "review_left": left, "plan": by["plan"]["code"], "ymyl_left": ymyl_left, "handoff": by["handoff"]["code"],
-        "articles": ",".join("%s:%d" % (k, counts["articles"][k]) for k in ARTICLE_STATUSES if counts["articles"][k])
+        "articles": ",".join("%s:%d" % (k, articles[k]) for k in ARTICLE_STATUSES if articles[k])
         or "0",
         "pubs": ",".join("%s:%d" % (k, counts["pubs"][k]) for k in PUB_STATUSES if counts["pubs"][k]) or "0",
     }

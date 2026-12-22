@@ -99,14 +99,19 @@ def client_can_enable(db, client_id, now: datetime) -> bool:
             and site_target(db, client_id)["reason"] != "manual_section")
 
 
-def automatic_ids(db, client_id, now: datetime) -> set:
-    """Статьи на рассмотрении, которые выйдут без решения клиента: для кабинета, сводки и учета пакета. Уже вышедшие и
-    начатые (найдены сверкой после восстановления базы) сюда не входят."""
+def acceptable_ids(db, client_id) -> set:
+    """Статьи на рассмотрении, которые режим вправе принять, включен он или нет. Уже вышедшие и начатые (найдены сверкой
+    после восстановления базы) сюда не входят."""
     begun = select(Publication.id).where(
         Publication.article_id == Article.id, Publication.channel == "site",
         Publication.status.in_(content.STARTED) | Publication.maybe_posted.is_(True))
-    ids = set(db.scalars(select(Article.id).where(Article.client_id == client_id, acceptable(),
-                                                  ~begun.correlate(Article).exists())))
+    return set(db.scalars(select(Article.id).where(Article.client_id == client_id, acceptable(),
+                                                   ~begun.correlate(Article).exists())))
+
+
+def automatic_ids(db, client_id, now: datetime) -> set:
+    """Статьи на рассмотрении, которые выйдут без решения клиента: для кабинета, сводки и учета пакета."""
+    ids = acceptable_ids(db, client_id)
     return ids if ids and releases(db, client_id, now) else set()
 
 

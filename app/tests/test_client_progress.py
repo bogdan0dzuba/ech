@@ -337,7 +337,7 @@ def test_numbers_cycle_worst_case_fits(web, db, gw, monkeypatch):
     client_of(db)
     monkeypatch.setattr(client_progress, "build", lambda db_, client: {"codes": dict(WORST)})
     got = cycle_lines(numbers(db))
-    assert len(got) == 4 and all(len(x) <= 250 for x in got), [len(x) for x in got]
+    assert len(got) == 5 and all(len(x) <= 250 for x in got), [len(x) for x in got]
     assert not any("too_long" in x for x in got)
     assert all(re.fullmatch(r"[A-Za-z0-9 _=:.,()/+-]{0,300}", x) for x in got)
     # код длиннее любого настоящего: строка не роняет сводку, а заменяется пометкой
@@ -345,7 +345,7 @@ def test_numbers_cycle_worst_case_fits(web, db, gw, monkeypatch):
         **WORST, **{k: "x" * 40 for k in ("service", "cap", "brief", "pages", "plan")},
         "handoff": ".".join(["y" * 40] * 3)}})
     got = cycle_lines(numbers(db))
-    assert "  cycle: too_long" in got and len(got) == 4
+    assert "  cycle: too_long" in got and len(got) == 5
 
 
 def test_progress_failure_does_not_break_card_or_numbers(web, db, gw, monkeypatch):

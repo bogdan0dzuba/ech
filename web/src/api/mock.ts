@@ -279,7 +279,7 @@ const SETUP_TEXT: Record<string, string> = {
 const setupOp = (action: string, status: SiteSetupOp["status"], resource: string | null = null): SiteSetupOp => ({
   id: `setup-${setupDemo.journal.length + 1}`, action, status, error: null, resource, url: null, undo_pull: null, at: "2026-12-08T12:00:00Z", undone_at: null, can_undo: action.startsWith("install_") && status === "done",
 });
-function setupView(site: Site | null, yandex: boolean): SiteSetup | null {
+function setupView(site: Site | null, yandex: boolean, link = false): SiteSetup | null {
   if (!site) return null;
   const wp = site.engine === "wordpress";
   const on = setupDemo.status !== "off";
@@ -298,7 +298,7 @@ function setupView(site: Site | null, yandex: boolean): SiteSetup | null {
     consent: on ? { at: "2026-12-08T12:00:00Z", version: SETUP_VERSION, actions: setupDemo.actions, source: "owner" } : null,
     offer: { version: SETUP_VERSION, actions: actions.map((a) => ({ code: a, text: SETUP_TEXT[a], separate: false })) },
     steps: { counter: Boolean(site.metrika_counter_id), webmaster: data || Boolean(site.webmaster_host_id), code, data },
-    needs: on && !code ? [need(wp ? "install_plugin" : "install_code")] : [],
+    needs: !on || code ? [] : yandex ? [need(wp ? "install_plugin" : "install_code")] : [{ ...need("connect_yandex"), link }],
     values: {
       counter_id: site.metrika_counter_id,
       counter_code: site.metrika_counter_id ? `<script>/* счетчик ${site.metrika_counter_id} */</script>` : null,
@@ -2678,12 +2678,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const domain = siteUrl ? new URL(siteUrl).hostname : "";
       return accessLinks.get(state.currentProject ?? "c1") ?? { active: false, domain, yandex: "missing", google: "missing", reasons: { yandex: null, google: null }, expires_at: null };
     },
-    async issueAccessLink(domain) {
+    async issueAccessLink(domain, _forget, setup) {
       need();
       const siteUrl = state.currentProject && state.currentProject !== "c1" ? state.extraProjects.find((p) => p.id === state.currentProject)?.site_url : state.site?.url;
       if (!siteUrl || new URL(siteUrl).hostname !== domain) throw new ApiRequestError("site_changed", 409);
       const result: import("./types").AccessLink = { active: true, domain, yandex: "pending", google: "pending", reasons: { yandex: null, google: null }, expires_at: new Date(Date.now() + 7 * 86400000).toISOString() };
       accessLinks.set(state.currentProject ?? "c1", result);
+      if (setup && setupDemo.status === "off") setupDemo = { ...setupDemo, status: "active", actions: setup.actions, checks: 0 };
       return { ...result, url: `https://api.echo-ai.tech/access-link#demo-${encodeURIComponent(state.currentProject ?? "c1")}` };
     },
     async revokeAccessLink(domain) {
@@ -3089,7 +3090,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async getSiteSetup(): Promise<SiteSetup | null> {
       need();
       await delay(80);
-      return setupView(state.site, state.connection.status === "connected");
+      return setupView(state.site, state.connection.status === "connected", accessLinks.get(state.currentProject ?? "c1")?.active === true);
     },
     async startSiteSetup(_version: string, actions: string[]): Promise<SiteSetup | null> {
       need();
@@ -3097,12 +3098,13 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!state.site) throw new ApiRequestError("no_site", 409);
       await delay(200);
       setupDemo = { ...setupDemo, status: "active", actions, checks: 0 };
-      if (!state.site.metrika_counter_id) {
+      const yandex = state.connection.status === "connected";
+      if (yandex && !state.site.metrika_counter_id) {
         state.site = { ...state.site, metrika_counter_id: "98765432" };
         setupDemo.journal = [setupOp("counter_create", "done", "98765432"), ...setupDemo.journal];
         save();
       }
-      return setupView(state.site, true);
+      return setupView(state.site, yandex);
     },
     async checkSiteSetup(): Promise<SiteSetup | null> {
       need();

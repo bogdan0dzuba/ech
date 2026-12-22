@@ -6,7 +6,7 @@ import { beginConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { isOwner } from "../roles";
-import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, opView, pluginSteps, setupErrorText, snippet, startActions, STEPS } from "../siteSetup";
+import { badge, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, onSetupChanged, opView, pluginSteps, setupChanged, setupErrorText, snippet, startActions, STEPS } from "../siteSetup";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
@@ -58,6 +58,11 @@ export function SiteSetupCard() {
     };
   }, [load, site]);
 
+  useEffect(() => {
+    if (!site) return;
+    return onSetupChanged("invite", () => void load());
+  }, [load, site]);
+
   const data = view.status === "ready" ? view.data : null;
   const working = data?.busy === true;
   useEffect(() => {
@@ -66,15 +71,17 @@ export function SiteSetupCard() {
     return () => clearTimeout(timer);
   }, [working, view, load]);
 
-  async function act(fn: () => Promise<SiteSetup | null>, done?: string) {
+  async function act(fn: () => Promise<SiteSetup | null>, done?: string): Promise<boolean> {
     setBusy(true);
     setError(null);
     try {
       accept(await fn());
       if (done) toast(done);
+      return true;
     } catch (e) {
       if (alive.current) setError(setupErrorText(e));
       await load();
+      return false;
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -98,7 +105,9 @@ export function SiteSetupCard() {
 
   const mark = badge(data);
   const yandex = () => void beginConnect(api, CONNECTIONS_PATH).catch((e) => setError(setupErrorText(e)));
-  const start = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add)), "Начали: работаем дальше сами");
+  const start = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add)), "Начали: работаем дальше сами").then((ok) => ok && setupChanged("setup"));
+  // Согласие и доступ одним нажатием: настройка запущена и продолжится сама, когда Яндекс вернет доступ.
+  const connectAndStart = (add: string[]) => void act(() => api.startSiteSetup(data.offer.version, startActions(data, add))).then((ok) => ok && (setupChanged("setup"), yandex()));
   const check = () => void act(() => api.checkSiteSetup());
   const choose = (id: string) =>
     void act(async () => {
@@ -131,7 +140,7 @@ export function SiteSetupCard() {
       {data.held ? (
         <Banner kind="info">Обслуживание сайта остановлено, поэтому сейчас мы ничего на нем не меняем.</Banner>
       ) : data.status === "off" ? (
-        <StartBlock data={data} owner={owner} lock={lock} onYandex={yandex} onStart={start} />
+        <StartBlock data={data} owner={owner} lock={lock} onYandex={connectAndStart} onStart={start} />
       ) : data.status === "expired" ? (
         <div className="stack">
           <p>За 30 дней настройка не завершилась, и мы перестали проверять сайт. Нажмите «Продолжить», когда будете готовы.</p>
@@ -153,7 +162,7 @@ export function SiteSetupCard() {
             {data.checked_at ? `Последняя проверка ${fmtDate(data.checked_at)}. ` : ""}Проверяем сами{data.deadline_at ? ` до ${fmtDate(data.deadline_at)}` : ""}.
           </span>
           {owner && (
-            <button type="button" className="btn sm ghost" disabled={lock} onClick={() => void act(() => api.stopSiteSetup(), "Настройка остановлена")}>
+            <button type="button" className="btn sm ghost" disabled={lock} onClick={() => void act(() => api.stopSiteSetup(), "Настройка остановлена").then((ok) => ok && setupChanged("setup"))}>
               Остановить
             </button>
           )}
@@ -164,7 +173,7 @@ export function SiteSetupCard() {
 }
 
 /** Показанный список: кнопка рядом отправляет ровно его. */
-function Consent({ title, list }: { title: string; list: SiteSetupAction[] }) {
+export function Consent({ title, list }: { title: string; list: SiteSetupAction[] }) {
   if (!list.length) return null;
   return (
     <div className="stack small" style={{ gap: 6 }}>
@@ -179,7 +188,7 @@ function Consent({ title, list }: { title: string; list: SiteSetupAction[] }) {
 }
 
 /** До запуска: что именно сделаем и на что человек соглашается. Запрос в репозиторий отмечается отдельно. */
-function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup; owner: boolean; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void }) {
+function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup; owner: boolean; lock: boolean; onYandex: (add: string[]) => void; onStart: (add: string[]) => void }) {
   const [repo, setRepo] = useState(false);
   const separate = data.offer.actions.find((a) => a.code === INSTALL_REPO);
   const list = common(data);
@@ -189,10 +198,11 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
       {!data.yandex ? (
         <>
           <p className="small muted">Начнем с доступа к Яндексу: без него не видно ни счетчика, ни сайта в Вебмастере. Если сайт не ваш, отправьте его владельцу ссылку из карточки «Запросить доступы у клиента».</p>
+          <Consent title="Нажимая «Подключить Яндекс и настроить сайт», вы разрешаете нам:" list={list} />
           {owner && (
             <div className="row">
-              <button type="button" className="btn primary" disabled={lock} onClick={onYandex}>
-                Подключить Яндекс
+              <button type="button" className="btn primary" disabled={lock} onClick={() => onYandex(list.map((a) => a.code))}>
+                Подключить Яндекс и настроить сайт
               </button>
             </div>
           )}

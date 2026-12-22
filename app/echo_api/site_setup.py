@@ -45,6 +45,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import (
+    access_invites,
     access_providers,
     blog,
     connections,
@@ -1583,6 +1584,15 @@ def _op_view(db: Session, op: SiteSetupOp, host: str) -> dict:
             "can_undo": _undo_problem(db, op, host) is None}
 
 
+def _needs_now(db: Session, client_id, setup: SiteSetup) -> list[dict]:
+    """Причины последнего прохода. Яндекс ждем от клиента: ему отправлена ссылка, сотрудника подключать не просим."""
+    if not any(n["code"] == "connect_yandex" for n in setup.needs):
+        return setup.needs
+    link = access_invites.statuses(db, client_id)
+    waits = link is not None and link["active"] and link["steps"]["yandex"]["status"] != "skipped"
+    return [{**n, "link": True} if waits and n["code"] == "connect_yandex" else n for n in setup.needs]
+
+
 def view(db: Session, client_id) -> dict:
     """Карточка «Настройка сайта». Только база, внешних вызовов нет."""
     site, setup = site_of(db, client_id), setup_of(db, client_id)
@@ -1617,7 +1627,7 @@ def view(db: Session, client_id) -> dict:
             "code": bool(same and (setup.code_seen_at or setup.data_seen_at)),
             "data": bool(same and setup.data_seen_at),
         },
-        "needs": setup.needs if same and setup.status == "active" else [],
+        "needs": _needs_now(db, client_id, setup) if same and setup.status == "active" else [],
         "values": values_of(site),
         "checked_at": _iso(setup.checked_at) if same else None,
         "next_at": _iso(setup.next_at) if same else None,

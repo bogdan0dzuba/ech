@@ -8,6 +8,9 @@ import { useMe, useSession } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { qrMatrix, qrPath } from "../qr/matrix";
+import type { SiteSetup } from "../api/types";
+import { common, onSetupChanged, setupChanged } from "../siteSetup";
+import { Consent } from "./SiteSetupCard";
 
 const LABEL: Record<AccessLinkStatus, string> = {
   pending: "ждем клиента",
@@ -102,6 +105,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
   const [showMessage, setShowMessage] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [setup, setSetup] = useState<SiteSetup | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const alive = useRef(false);
   const sequence = useRef(0);
@@ -161,6 +165,23 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, project, domain]);
 
+  // Настройка еще не запущена: согласие на нее дает эта же кнопка, список действий показан рядом. Не загрузилось: только ссылка.
+  useEffect(() => {
+    let live = true;
+    const load = async () => {
+      const got = await Promise.resolve().then(() => api.getSiteSetup()).catch(() => null);
+      if (live) setSetup(got);
+    };
+    void load();
+    const off = onSetupChanged("setup", () => void load());
+    return () => {
+      live = false;
+      off();
+    };
+  }, [api, project, domain]);
+  const actions = setup && setup.status === "off" && !setup.held ? common(setup) : [];
+  const consent = <Consent title="Этой же кнопкой вы разрешаете нам, как только клиент подтвердит доступ:" list={actions} />;
+
   async function issue(forget = false) {
     if (!validScope() || working.current) return;
     working.current = true;
@@ -169,7 +190,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
     setError(null);
     setNotice(null);
     try {
-      const result = await api.issueAccessLink(domain, forget);
+      const result = await api.issueAccessLink(domain, forget, setup && actions.length ? { version: setup.offer.version, actions: actions.map((a) => a.code) } : undefined);
       if (!validScope()) return;
       const link = safeInviteUrl(result.url);
       if (result.domain.toLowerCase() !== domain || !result.active || !link) throw new Error("invalid");
@@ -179,9 +200,17 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
       setConfirm(null);
       setShowQr(false);
       setShowMessage(false);
+      if (actions.length) setSetup(null); // настройка запущена, второй раз согласие не нужно
+      setupChanged("invite");
       setNotice("Ссылка готова. Скопируйте ее сейчас: после закрытия страницы понадобится новая.");
     } catch (e) {
-      if (validScope()) setError(e instanceof ApiRequestError ? errorText(e) : "Не удалось создать ссылку. Повторите попытку.");
+      if (e instanceof ApiRequestError && e.code === "consent_outdated") {
+        const fresh = await api.getSiteSetup().catch(() => null); // список действий изменился: показываем новый
+        if (validScope()) {
+          setSetup(fresh);
+          setError("Список действий изменился. Прочитайте его и нажмите кнопку еще раз.");
+        }
+      } else if (validScope()) setError(e instanceof ApiRequestError ? errorText(e) : "Не удалось создать ссылку. Повторите попытку.");
     } finally {
       working.current = false;
       if (validScope()) setBusy(false);
@@ -204,6 +233,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
       setShowQr(false);
       setShowMessage(false);
       setConfirm(null);
+      setupChanged("invite");
       setNotice("Ссылка отозвана. Уже подключенное продолжает работать.");
     } catch {
       if (validScope()) setError("Не удалось отозвать ссылку. Повторите попытку.");
@@ -249,6 +279,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
         {showQr && <InviteQr url={url} />}
         {showMessage && <textarea readOnly rows={5} aria-label="Сообщение клиенту" value={invitationMessage(domain, url)} onFocus={(event) => event.currentTarget.select()} />}
       </>}
+      {!confirm && !data.active && consent}
       {!confirm && <div className="row">
         {data.active
           ? <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("reissue")}>Создать новую ссылку</button>
@@ -258,6 +289,7 @@ function InviteCard({ project, domain }: { project: string; domain: string }) {
       </div>}
       {confirm && <div className="stack" role="group" aria-label="Подтверждение">
         <p>{CONFIRM[confirm]}</p>
+        {confirm !== "revoke" && consent}
         <div className="row">
           <button type="button" className="btn primary" disabled={busy} onClick={() => void (confirm === "revoke" ? revoke() : issue(confirm === "forget"))}>{confirm === "revoke" ? "Да, отозвать" : "Да, создать"}</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>Отмена</button>

@@ -10,7 +10,9 @@ import hmac
 import urllib.parse
 from dataclasses import dataclass, field
 
-from echo_api import connections, lead_goals
+from sqlalchemy import or_, select
+
+from echo_api import auth_service, connections, lead_goals
 from echo_api import google_oauth as g
 from echo_api import resource_match as match
 from echo_api import webmaster as wm
@@ -18,7 +20,7 @@ from echo_api import yandex_oauth as y
 from echo_api.google_api import MAX_ITEMS as GOOGLE_MAX_ITEMS
 from echo_api.google_api import MAX_STREAM_LOOKUPS
 from echo_api.google_api import ApiError as GoogleApiError
-from echo_api.models import now
+from echo_api.models import AppUser, Site, now
 from echo_api.yandex_api import MAX_ITEMS as YANDEX_MAX_ITEMS
 from echo_api.yandex_api import ApiError as YandexApiError
 from echo_api.yandex_api import host_of
@@ -66,6 +68,12 @@ def _read(call, token):
         return None
 
 
+def _google_lists(tokens, api):
+    granted = g.granted_set(tokens.scope) if tokens.scope is not None else set(g.SCOPES)
+    return {name: _read(call, tokens.access_token) if scope in granted else [] for name, call, scope in (
+        ("gsc_site_url", api.gsc_sites, g.GSC_SCOPE), ("ga4_property_id", api.ga4_properties, g.GA4_SCOPE))}
+
+
 def fetch(provider, code, gateway, api, counter=False) -> Found:
     """Обменять код и прочитать списки ресурсов. База не нужна. counter: право на счетчик просили (`start`)."""
     try:
@@ -79,9 +87,7 @@ def fetch(provider, code, gateway, api, counter=False) -> Found:
         else:
             # пустое согласие не отзываем: у этого аккаунта могут быть подключены другие сайты (google_oauth)
             tokens, uid = gateway.exchange_code(code, revoke_missing=False), ""
-            granted = g.granted_set(tokens.scope) if tokens.scope is not None else set(g.SCOPES)
-            lists = {name: _read(call, tokens.access_token) if scope in granted else [] for name, call, scope in (
-                ("gsc_site_url", api.gsc_sites, g.GSC_SCOPE), ("ga4_property_id", api.ga4_properties, g.GA4_SCOPE))}
+            lists = _google_lists(tokens, api)
     except y.ScopesMissing:
         raise AccessError("scopes") from None
     except y.OAuthError:
@@ -242,6 +248,40 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed):
         _new_counter(db, client_id)
     db.flush()
     return "connected", None if proven else "unproven"
+
+
+def choose_google(db, client_id, user_id, tokens, api, used):
+    """После обычного подключения Google взять то, что подходит сайту однозначно (`_choice`), чтобы человек не выбирал.
+    Заполняет только пустое: прежний выбор не трогает. Сначала сеть без строк базы, затем запись под блокировками
+    (человек, клиент, подключение, сайт). used: шифртекст токена этого подключения; за время ответа подключение
+    заменили, отключили, передали проект или сменили адрес сайта: ничего не выбираем."""
+    url = db.scalar(select(Site.url).where(Site.client_id == client_id, or_(
+        Site.gsc_site_url.is_(None), Site.ga4_property_id.is_(None))))
+    db.rollback()
+    if url is None:
+        return
+    found = Found(tokens, "", _google_lists(tokens, api))
+    if not auth_service.lock_owner(db, user_id, client_id):
+        db.rollback()
+        return
+    user = db.get(AppUser, user_id)
+    conn = connections.get(db, client_id, lock=True, provider="google")
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
+    if conn is None or conn.status != "active" or conn.access_token_enc != used or site is None or site.url != url:
+        db.rollback()
+        return
+    installed = match.probe_ga4_ids(db, client_id, url)
+    for name, fits in _candidates(db, found, client_id, user, url).items():
+        if getattr(site, name) is not None:
+            continue
+        if name == "ga4_property_id" and installed:  # код GA4 уже на сайте: берем только его ресурс
+            fits = [p["property_id"] for p in found.lists[name] if p["property_id"] in fits
+                    and any(s.get("measurement_id") in installed for s in p["streams"])]
+        if (value := _choice(name, fits, frozenset())) is not None:
+            setattr(site, name, value)
+            site.updated_at = now()
+    db.commit()
 
 
 def unproven(db, conn, site):

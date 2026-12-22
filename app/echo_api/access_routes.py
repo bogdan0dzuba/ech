@@ -9,7 +9,16 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
 
 from echo_api import access_invites as invites
-from echo_api import access_page, access_providers, connections, first_collect, google_oauth, projects, service_hold
+from echo_api import (
+    access_page,
+    access_providers,
+    connections,
+    first_collect,
+    google_oauth,
+    projects,
+    service_hold,
+    site_setup,
+)
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, _site, owner
 from echo_api.config import get_settings
@@ -26,7 +35,16 @@ class Target(BaseModel):
     domain: str = Field(min_length=1, max_length=255)
 
 
+class Setup(BaseModel):
+    """Согласие сотрудника на показанный у кнопки список действий настройки сайта (`site_setup.CONSENT`)."""
+    model_config = ConfigDict(extra="forbid")
+    version: str = Field(max_length=20)
+    actions: list[str] = Field(max_length=len(site_setup.CONSENT))
+
+
 class Issue(Target):
+    # настройка начнется сама, как только клиент подтвердит доступ (Issue #1206). null: только ссылка
+    setup: Setup | None = None
     # прежний доступ к Яндексу потерян насовсем: снять выбранные счетчик и сайт Вебмастера (`access_providers.forget`)
     forget: StrictBool = False
 
@@ -101,11 +119,26 @@ def status(cur: Current = Depends(_project), db=Depends(get_db)):
     return _status(db, cur, _target(db, cur))
 
 
+def _prepare(db, cur, consent):
+    """Запустить настройку сайта до выпуска ссылки. Идущую или законченную не трогаем: у нее свое согласие. Действия,
+    которые спрашивают отдельно, этой кнопкой не принимаются."""
+    if set(consent.actions) & set(site_setup.SEPARATE):
+        raise HTTPException(422, "bad_action")
+    if site_setup.view(db, cur.client.id).get("status") != "off":
+        return
+    try:
+        site_setup.start(db, cur.client.id, user_id=cur.user.id, actions=consent.actions, version=consent.version)
+    except site_setup.Refused as e:
+        raise HTTPException(e.status, e.code) from None
+
+
 @router.post("/api/access-link")
 def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db)):
     domain = _target(db, cur, body.domain)
     if service_hold.is_held(db, cur.client.id):
         raise HTTPException(409, "service_hold")
+    if body.setup is not None:
+        _prepare(db, cur, body.setup)
     _lock_actor(db, cur)
     try:
         ident, token = invites.issue(db, cur.client.id, domain, cur.user.id)

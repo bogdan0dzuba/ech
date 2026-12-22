@@ -98,10 +98,31 @@ describe("Настройка сайта: запуск", () => {
     expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "install_repo"]);
   });
 
-  it("без Яндекса главная кнопка подключает Яндекс", async () => {
-    show(setup({ yandex: false }));
-    expect(await screen.findByRole("button", { name: "Подключить Яндекс" })).toBeTruthy();
+  it("без Яндекса одна кнопка: согласие на показанный список, затем вход в Яндекс", async () => {
+    const calls: string[] = [];
+    const startSiteSetup = vi.fn(async () => (calls.push("setup"), active({ yandex: false })));
+    const startConnect = vi.fn(async () => (calls.push("yandex"), new Promise<never>(() => {})));
+    show(setup({ yandex: false }), { startSiteSetup, startConnect });
+    const button = await screen.findByRole("button", { name: "Подключить Яндекс и настроить сайт" });
+    expect(screen.getByText("Создать счетчик в вашем аккаунте.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Настроить сайт" })).toBeNull();
+    await userEvent.click(button);
+    expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add"]);
+    await waitFor(() => expect(calls).toEqual(["setup", "yandex"]));
+  });
+
+  it("согласие не принято: в Яндекс не уводим", async () => {
+    const startConnect = vi.fn();
+    show(setup({ yandex: false }), { startSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("consent_outdated", 409)), startConnect });
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить Яндекс и настроить сайт" }));
+    expect(await screen.findByText(/Список действий изменился/)).toBeTruthy();
+    expect(startConnect).not.toHaveBeenCalled();
+  });
+
+  it("ссылка у клиента: ждем его, сотрудника подключать Яндекс не просим", async () => {
+    show(active({ yandex: false, needs: [need("connect_yandex", { link: true })] }));
+    expect(await screen.findByText("Ждем, когда клиент подтвердит доступ")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /Подключить Яндекс/ })).toBeNull();
   });
 
   it("участник видит ход, но кнопок нет", async () => {

@@ -25,7 +25,7 @@ from echo_api.google_api import ApiError as GoogleApiError
 from echo_api.google_api import GoogleApi, get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
-from echo_api.models import AppUser, AuditLog, Client, Connection, Membership, Site, SiteProbe, now
+from echo_api.models import AppUser, AuditLog, Client, Connection, Membership, Site, SiteProbe, SiteSetup, now
 from echo_api.yandex_api import ApiError, get_api
 
 API = "https://api.echo-ai.tech"
@@ -978,3 +978,67 @@ def test_staff_row_is_locked_before_the_client(web, staff, db, path):
         db.rollback()
         worker.join(30)
     assert got[0].status_code == 200
+
+
+# ---- согласие на настройку вместе со ссылкой ------------------------------------------------------------------------
+
+def offer(web, headers):
+    data = web.get("/api/site/setup", headers=headers).json()
+    return {"version": data["offer"]["version"], "actions": [a["code"] for a in data["offer"]["actions"]
+                                                             if not a["separate"]]}
+
+
+def ask(web, headers, consent):
+    return web.post("/api/access-link", headers=headers, json={"domain": HOST, "setup": consent})
+
+
+def row(db, headers):
+    db.rollback()
+    return db.scalar(select(SiteSetup).where(SiteSetup.client_id == cid(headers))
+                     .execution_options(populate_existing=True))
+
+
+def test_link_with_consent_starts_the_setup(web, staff, phone, ya, db):
+    consent = offer(web, staff)
+    assert consent["actions"]
+    resp = ask(web, staff, consent)
+    assert resp.status_code == 200 and "#" in resp.json()["url"]
+    setup = row(db, staff)
+    assert (setup.status, setup.consent_source, setup.consent_actions) == ("active", "owner", consent["actions"])
+    db.execute(update(SiteSetup).values(next_at=now() + timedelta(days=1)))
+    db.commit()
+    assert give(phone, urlsplit(resp.json()["url"]).fragment, create=True)["status"] == "connected"
+    assert row(db, staff).next_at <= now()  # клиент подтвердил доступ: ближайший обход продолжит сам
+
+
+def test_setup_waits_for_the_client_while_the_link_is_alive(web, staff, phone, db):
+    def needs():
+        return web.get("/api/site/setup", headers=staff).json()["needs"]
+
+    token = urlsplit(ask(web, staff, offer(web, staff)).json()["url"]).fragment
+    db.execute(update(SiteSetup).values(needs=[{"code": "connect_yandex"}]))
+    db.commit()
+    assert needs() == [{"code": "connect_yandex", "link": True}]
+    phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "yandex"})
+    assert needs() == [{"code": "connect_yandex"}]  # клиент отказался: подключает сотрудник
+    issue(web, staff)
+    web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST})
+    assert needs() == [{"code": "connect_yandex"}]
+
+
+def test_link_does_not_touch_a_running_setup(web, staff, db):
+    consent = offer(web, staff)
+    ask(web, staff, {**consent, "actions": ["webmaster_add"]})
+    first = row(db, staff).consent_at
+    assert ask(web, staff, consent).status_code == 200
+    setup = row(db, staff)
+    assert setup.consent_actions == ["webmaster_add"] and setup.consent_at == first
+
+
+@pytest.mark.parametrize("change, status, code", [
+    ({"version": "old"}, 409, "consent_outdated"), ({"actions": ["nope"]}, 422, "bad_action"),
+    ({"actions": ["account_checked"]}, 422, "bad_action"), ({"actions": ["counter_new"]}, 422, "bad_action")])
+def test_bad_consent_issues_no_link(web, staff, db, change, status, code):
+    resp = ask(web, staff, {**offer(web, staff), **change})
+    assert (resp.status_code, resp.json()["error"]) == (status, code)
+    assert row(db, staff) is None and invites.statuses(db, cid(staff)) is None

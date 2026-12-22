@@ -272,6 +272,10 @@ class Path1(Base):
         self.assertEqual(self.model.roles(), ["author", "author", "editor", "author", "editor"])
         self.assertIn("[price]", self.model.calls[1]["messages"][1]["content"])
         self.assertIn("Убрать повтор.", self.model.calls[3]["messages"][1]["content"])
+        # автор и доработка: рассуждение сокращено, предел ответа с запасом; редактор думает как раньше
+        self.assertEqual([(c.get("reasoning"), c["max_tokens"]) for c in self.model.calls[:4]],
+                         [({"effort": "low"}, ac.AUTHOR_MAX_TOKENS)] * 2 + [(None, ac.ae.EDITOR_MAX_TOKENS)]
+                         + [({"effort": "low"}, ac.AUTHOR_MAX_TOKENS)])
         self.assertEqual(len(self.articles()), 1)
 
     def test_not_written_after_two_revisions_or_block(self):

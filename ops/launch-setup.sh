@@ -87,21 +87,25 @@ token_write() {  # token_write КЛЮЧ [ПРЕЖНИЙ]: файл заменя�
 }
 new_token_key() { head -c 32 /dev/urandom | base64 -w0 | tr '+/' '-_' | tr -d '='; }
 set_epoch() { date -u -d "${1:0:4}-${1:4:2}-${1:6:2} ${1:9:2}:${1:11:2}:${1:13:2}" +%s; }
-release_py() {  # release_py БАЗА аргументы...: python текущего релиза от пользователя echo; ключи и пароль базы только в окружении процесса
-  local db=$1 cur api bin url line; shift
+rel_api=""; rel_bin=""; rel_url=""
+release_ready() {  # каталог api, python и адрес базы текущего релиза; вызывать до release_py и не в подоболочке, чтобы отказ остановил скрипт
+  local cur
   cur=$(basename "$(readlink -f /opt/echo/current 2>/dev/null || true)")
   [[ "$cur" =~ ^[0-9a-f]{40}$ ]] || fail "нет текущего релиза: сначала выкат"
-  api=/opt/echo/releases/$cur/api
-  [[ -f "$api/requirements.lock" ]] || fail "в релизе $cur нет api"
-  bin=/opt/echo/venvs/$(sha256sum "$api/requirements.lock" | cut -c1-40)/bin/python
-  [[ -x "$bin" ]] || fail "нет окружения Python релиза $cur: сначала «Запуск API», действие install"
-  url=$(sed -n 's/^DATABASE_URL=//p' /etc/echo/database.env)
-  [[ "$url" =~ ^postgresql\+psycopg://echo_app:[a-f0-9]{64}@127\.0\.0\.1:5432/echo$ ]] || fail "неожиданный формат /etc/echo/database.env"
+  rel_api=/opt/echo/releases/$cur/api
+  [[ -f "$rel_api/requirements.lock" ]] || fail "в релизе $cur нет api"
+  rel_bin=/opt/echo/venvs/$(sha256sum "$rel_api/requirements.lock" | cut -c1-40)/bin/python
+  [[ -x "$rel_bin" ]] || fail "нет окружения Python релиза $cur: сначала «Запуск API», действие install"
+  rel_url=$(sed -n 's/^DATABASE_URL=//p' /etc/echo/database.env)
+  [[ "$rel_url" =~ ^postgresql\+psycopg://echo_app:[a-f0-9]{64}@127\.0\.0\.1:5432/echo$ ]] || fail "неожиданный формат /etc/echo/database.env"
+}
+release_py() {  # release_py БАЗА аргументы...: python текущего релиза от пользователя echo; ключи и пароль базы только в окружении процесса
+  local db=$1 line; shift
   ( while IFS= read -r line || [[ -n "$line" ]]; do
       [[ ! "$line" =~ ^TOKEN_ENC_KEY(_PREV)?=[A-Za-z0-9_+/=-]{43,88}$ ]] || export "${line?}"
     done < "$tok"
-    export DATABASE_URL="${url%/echo}/$db" PYTHONPATH="$api" PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo
-    exec runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$api" "$bin" "$@" 8>&- 9>&- )
+    export DATABASE_URL="${rel_url%/echo}/$db" PYTHONPATH="$rel_api" PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo
+    exec runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$rel_api" "$rel_bin" "$@" 8>&- 9>&- )
 }
 unreadable=""; fields=""
 count_unreadable() {  # count_unreadable БАЗА: в fields сколько зашифрованных полей прочитано или нет, в unreadable сколько не читается ключами token.env; проверка не выполнена: остановка
@@ -296,6 +300,7 @@ finish_restore() {  # --restore-finish: проверка ключа, перек�
   local set_done n old
   [[ -f "$mark" && ! -L "$mark" && "$(mark_get restored)" == 1 ]] || fail "нечего заканчивать: сначала --restore"
   set_done=$(mark_get set); set_epoch "$set_done" >/dev/null || fail "в $mark нет метки комплекта"
+  release_ready
   ctl_lock
   if [[ "$(mark_get switched)" != 1 ]]; then
     if db_exists "$restored_db"; then
@@ -357,6 +362,7 @@ wait_old_jobs() {  # разовые службы, начатые с прежни
 rotate_token_key() {  # --rotate-token-key: новый ключ, перешифровка, копия, прежний ключ убирается с сервера; прерванную смену повторный запуск продолжает
   local old new base out rc=0 left
   [[ -f "$tok" && ! -L "$tok" && $(stat -c '%U:%G:%a' "$tok") == root:echo:640 ]] || fail "нет $tok (root:echo, 0640)"
+  release_ready
   ctl_lock
   ! systemctl is-active -q echo-backup.service || fail "идет копия: повторите через несколько минут"
   old=$(token_line TOKEN_ENC_KEY_PREV); new=$(token_line TOKEN_ENC_KEY)

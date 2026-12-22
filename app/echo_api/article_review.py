@@ -59,7 +59,7 @@ GOOGLE = ("google",)
 
 # обратная связь в выбор тем; пороги предварительные, выбраны до реальных чисел (как у правил улучшения)
 FEEDBACK_DAYS = 90
-FEEDBACK_VISITS = 10  # визитов из поиска на статьи группы за окно: меньше это случайность
+FEEDBACK_VISITS = 10  # визитов из поиска на статьи группы за окно, и с целями тоже: меньше это случайность
 FEEDBACK_OLD_DAYS = 90  # статья старше этого была в поиске все окно
 FEEDBACK_MIN_ARTICLES = 3  # столько старых статей без визитов, чтобы судить о группе, а не об одной статье
 FEEDBACK_SITE_VISITS = 50  # визитов из поиска на весь сайт за окно: меньше, и дело не в группе тем, а в сайте
@@ -285,12 +285,20 @@ def collected(db: Session, client_id, end: date) -> bool:
     return True
 
 
+def _born(db: Session, client_id, pids) -> dict:
+    """{id публикации: день выхода по Москве}, как «вышло за неделю» в части articles и дни Метрики."""
+    return {pid: sh._aware(at).astimezone(sh.MSK).date() for pid, at in db.execute(
+        select(Publication.id, Publication.published_at).where(Publication.client_id == client_id,
+                                                               Publication.id.in_(list(pids))))}
+
+
 def contribution(ctx, change, google: bool = False) -> dict:
     """Вклад наших статей за неделю отчета и за прошлую неделю одним источником: Метрика (визиты из поиска, начавшиеся
     на статье, и достижения выбранных целей) или Google (показы и клики по адресам статей). change: правило сравнения
     отчета. Прошлой недели нет (дни не собраны): сравнения нет, число недели остается. Первые статьи вышли на прошлой
-    неделе или позже: сравнения тоже нет (articles_started), иначе неполная неделя дала бы ложный рост. from и to: дни,
-    за которые посчитаны число, итог сайта и доля (неделя выхода первой статьи начинается с дня выхода)."""
+    неделе или позже: сравнения тоже нет (articles_started), иначе неполная неделя дала бы ложный рост. Среди прошлой
+    недели вышла еще одна статья: числа обеих недель есть, процента нет (articles_added). from и to: дни, за которые
+    посчитаны число, итог сайта и доля (неделя выхода первой статьи начинается с дня выхода)."""
     source, keys = ("google_search", ("impressions", "clicks")) if google else ("metrika", ("visits", "leads"))
 
     cur = _whole(ad.view(ctx.db, ctx.client_id, ctx.week, ctx.end, hide_google=not google), source)
@@ -309,6 +317,12 @@ def contribution(ctx, change, google: bool = False) -> dict:
     if started:
         for item in out["changes"].values():
             item["reason"] = "articles_started" if item["now"] is not None else item["reason"]
+    elif before is not None:
+        known = [pid for pid, _url, _day in article_results.site_pages(ctx.db, ctx.client_id)]
+        if any(ctx.prev_start < day <= ctx.prev_end for day in _born(ctx.db, ctx.client_id, known).values()):
+            for item in out["changes"].values():
+                if item["pct"] is not None:
+                    item.update(pct=None, reason="articles_added")
     if cur.get("leads_reason"):
         out["leads_reason"] = cur["leads_reason"]
     return out
@@ -318,10 +332,7 @@ def part(ctx, change, google: bool = False) -> dict:
     """Часть отчета `article_review` (Яндекс, Метрика, чтение) или `article_review_google`: вывод правил по каждой
     статье, вышедшей до конца недели, и ее визиты за неделю и прошлую неделю."""
     got = Inputs(ctx.db, ctx.client_id, ctx.end, ctx.today, GOOGLE if google else GENERAL)
-    # день выхода по Москве, как «вышло за неделю» в части articles и дни Метрики
-    born = {pid: sh._aware(at).astimezone(sh.MSK).date() for pid, at in ctx.db.execute(
-        select(Publication.id, Publication.published_at).where(Publication.client_id == ctx.client_id,
-                                                               Publication.id.in_(list(got.pages))))}
+    born = _born(ctx.db, ctx.client_id, got.pages)
     pids = [pid for pid in got.pages if born[pid] <= ctx.end]
 
     def dates(pair) -> dict:
@@ -399,7 +410,9 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     """Что вышедшие статьи говорят о группах тем за FEEDBACK_DAYS дней: {"status", "reason", "from", "to", "clusters":
     {ключ группы: {"verdict", "points", "reason"}}}. verdict: leads (статьи группы привели людей из поиска, и цели на
     сайте сработали), visits (привели людей), silent (не меньше FEEDBACK_MIN_ARTICLES статей старше FEEDBACK_OLD_DAYS
-    дней, ни одного визита, а сайт в целом люди из поиска находят). Только полные дни; группа без вывода не попадает."""
+    дней, ни одного визита, а сайт в целом люди из поиска находят). Статья считается молчащей, только если счетчик за
+    это время видел хоть один визит на какую-нибудь статью того же адреса: иначе счетчика там может не быть вовсе.
+    Только полные дни; группа без вывода не попадает."""
     last = today - timedelta(days=ac.LAG_DAYS)
     first = last - timedelta(days=FEEDBACK_DAYS - 1)
     out = {"status": "no_data", "reason": None, "from": None, "to": None, "clusters": {}}
@@ -412,8 +425,10 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     topics = topics_by_publication(db, client_id, site)
     rows = {r.publication_id: r for r in ad._page_sums(db, client_id, first, last) if r.source == "metrika"}
+    pages = article_results.site_pages(db, client_id)
+    seen_hosts = {ya.host_of(url) for pid, url, _day in pages if pid in rows and rows[pid].visits}
     groups = {}
-    for pid, _url, published in article_results.site_pages(db, client_id):
+    for pid, url, published in pages:
         age = (last - published).days
         key = st.topic_key((topics.get(pid) or {}).get("cluster") or "")
         if not key or age < ao.MIN_AGE_DAYS:
@@ -422,11 +437,11 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
         row = rows.get(pid)
         g["visits"] += row.visits if row else 0
         g["leads"] += (row.leads or 0) if row else 0
-        g["old"] += age >= FEEDBACK_OLD_DAYS
+        g["old"] += age >= FEEDBACK_OLD_DAYS and ya.host_of(url) in seen_hosts
     period = "Метрика, %s-%s" % tuple(date.fromisoformat(out[k]).strftime("%d.%m.%Y") for k in ("from", "to"))
     with_leads = block["site"]["leads"] is not None
     for key, g in groups.items():
-        if with_leads and g["leads"] > 0:
+        if with_leads and g["leads"] > 0 and g["visits"] >= FEEDBACK_VISITS:
             got = ("leads", LEADS_POINTS, "вышедшие статьи этой группы приводят людей из поиска, и отмеченные цели на "
                                           "сайте срабатывают (%s)" % period)
         elif g["visits"] >= FEEDBACK_VISITS:

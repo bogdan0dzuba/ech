@@ -234,6 +234,16 @@ def test_reading_is_used_only_after_the_boundary_is_confirmed(db, full, old, mon
 
 # ---- Google отдельно --------------------------------------------------------------------------------------------
 
+def test_google_article_published_inside_previous_window_is_not_compared(db, full, old):  # noqa: F811
+    connect_google(db, full)
+    pid = published(db, full, "vnutri", BEFORE[0] + 3 * DAY)
+    put_days(db, full, "google_search", *BEFORE, (5000, 100), {pid: (300, 9)})
+    put_days(db, full, "google_search", *AFTER, (5000, 95), {pid: (300, 4)})
+    (search,) = inputs(db, full, rv.GOOGLE).article(pid).search
+    assert (search.system, search.before, search.reason) == ("google", None, "window_missing")
+    assert inputs(db, full, rv.GOOGLE).article(old).search[0].before is not None
+
+
 def test_google_drop_after_update_goes_only_to_the_google_part(db, full, old, monkeypatch):  # noqa: F811
     connect_google(db, full)
     ended = AFTER[0] + 2 * DAY
@@ -375,6 +385,18 @@ def test_week_is_not_compared_with_the_week_when_articles_started(db, full):  # 
     assert "статьи (Метрика): 70, сравнивать не с чем: первые статьи вышли недавно" in text_of(db, chat)
 
 
+def test_no_percent_when_another_article_came_out_last_week(db, full, old):  # noqa: F811
+    added = published(db, full, "novaya", W0 - 3 * DAY)
+    put_days(db, full, "metrika", W0 - 7 * DAY, W0 - 4 * DAY, (100, None), {old: (5, None)})
+    put_days(db, full, "metrika", W0 - 3 * DAY, END, (100, None), {old: (5, None), added: (10, None)})
+    chat = tick(db, full)
+    build(full)
+    got = parts_of(db, full)["articles"].body["contribution"]["changes"]["visits"]
+    assert (got["now"], got["before"], got["pct"], got["reason"]) == (105, 65, None, "articles_added")
+    said = text_of(db, chat)
+    assert "105, было 65 (на прошлой неделе вышли новые статьи, процент не считаем), без контрольного сравнения" in said
+
+
 def test_contribution_names_the_days_it_covers(db, full):  # noqa: F811
     first = published(db, full, "pervaya", END - DAY)
     put_days(db, full, "metrika", END - DAY, END, (100, None), {first: (10, None)})
@@ -490,6 +512,40 @@ def test_silent_group_needs_enough_old_articles_and_a_visible_site(db, full):  #
     put_days(db, full, "metrika", FIRST90, END, (0, None))
     got = rv.topic_feedback(db, full, TODAY)
     assert got["status"] == "ok" and got["clusters"] == {}  # сайт никто не находит: дело не в группе тем
+
+
+def test_one_visit_with_a_goal_is_not_a_reason_to_raise(db, full):  # noqa: F811
+    topic_set(db, full, topic("redko a", cluster="Редко"))
+    pid = published(db, full, "redko-a", FIRST90 - 10 * DAY)
+    fp = pick_goals(db, full)
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, 1), leads_set=fp)
+    put_days(db, full, "metrika", END, END, (10, 1), {pid: (9, 1)}, leads_set=fp)
+    assert rv.topic_feedback(db, full, TODAY)["clusters"] == {}
+    db.execute(ArticleDayPage.__table__.update().values(visits=10))
+    db.commit()
+    assert [v["verdict"] for v in rv.topic_feedback(db, full, TODAY)["clusters"].values()] == ["leads"]
+
+
+@pytest.mark.parametrize("seen_host, tiho_visits, silent", [
+    ("example.ru", 0, True), ("blog.example.ru", 0, False), (None, 0, False), ("example.ru", 1, False)])
+def test_silent_needs_a_counter_that_sees_articles_there(db, full, seen_host, tiho_visits, silent):  # noqa: F811
+    topic_set(db, full, *[topic("tiho %s" % x, cluster="Тихо") for x in "abcd"])
+    quiet = [published(db, full, "tiho-%s" % x, FIRST90 - 10 * DAY) for x in "abcd"]
+    pages = {quiet[0]: (tiho_visits, None)}
+    if seen_host:
+        other = published(db, full, "drugaya", FIRST90 - 10 * DAY, url="https://%s/drugaya/" % seen_host)
+        pages[other] = (1, None)
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, None))
+    put_days(db, full, "metrika", END, END, (10, None), pages)
+    got = [v["verdict"] for v in rv.topic_feedback(db, full, TODAY)["clusters"].values()]
+    assert got == (["silent"] if silent else [])
+
+
+def test_topics_of_the_former_site_are_not_used(db, full, old):  # noqa: F811
+    topic_set(db, full, topic("remont kotla", cluster="Ремонт"))
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    assert rv.topics_by_publication(db, full, site) == {old: {"cluster": "Ремонт", "intent": "обучение"}}
+    assert rv.topics_by_publication(db, full, Site(id=uuid.uuid4(), client_id=full)) == {}
 
 
 def test_feedback_ignores_young_articles_and_leads_without_goals(db, full):  # noqa: F811

@@ -109,6 +109,8 @@ def _change(item: Optional[dict]) -> str:
     reason = item.get("reason")
     if reason == "articles_started":
         return "%s, сравнивать не с чем: первые статьи вышли недавно" % now
+    if reason == "articles_added":
+        return "%s, было %s (на прошлой неделе вышли новые статьи, процент не считаем)" % (now, _num(before))
     if before is None or reason in ("no_data_previous", "no_data_week"):
         return "%s, за прошлую неделю нет данных" % now
     if reason == "small_base":

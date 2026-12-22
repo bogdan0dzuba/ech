@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from urllib.parse import urlsplit
 
-from sqlalchemy import case, delete, select, text, update
+from sqlalchemy import String, and_, case, cast, delete, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import service_hold
@@ -208,7 +208,7 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
             return ImportResult("refused", art.id, "article_%s" % site.status)
         audit(db, client_id, "article_content_changed", role="system", object_id=art.id, now=now,
               old_sha=art.content_sha256, new_sha=item.content_sha256, approval_reset=art.approved_sha256 is not None,
-              ymyl=item.ymyl)
+              merge_sha=item.merge_sha, ymyl=item.ymyl)
         art.title, art.html, art.content_sha256 = item.title, item.html, item.content_sha256
         art.body_md = item.body_md
         _put_media(db, client_id, art.id, item.media, now)
@@ -225,6 +225,10 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
             # тот же хеш, а набор картинок в базе другой (строки потеряны, например откатом миграции 0073): хеш версии
             # включает картинки, значит в main те же файлы; восстанавливаем строки, согласование не трогаем
             _put_media(db, client_id, art.id, item.media, now)
+        if item.ymyl and not _version_recorded(db, art):
+            # версию приняли, когда журнал не хранил категорию или коммит: файл в main тот же, дописываем
+            audit(db, client_id, VERSION_RECORDED, role="system", object_id=art.id, now=now, sha=art.content_sha256,
+                  merge_sha=art.merge_sha, ymyl=item.ymyl)
     readmitted = art.withdrawn_at is not None
     if site is not None and (site.merge_tries or 0) >= MERGE_STOPPED and (article_changed or readmitted):
         site.merge_tries = 0  # новый текст принят (публикация не начата): автослияние снова возможно
@@ -240,6 +244,28 @@ def import_article(db: Session, client_id, item: ImportedArticle, *, now: dateti
     if readmitted:
         return ImportResult("readmitted", art.id, "withdrawn")
     return ImportResult("unchanged", art.id)
+
+
+# событие журнала: категория и коммит версии, принятой раньше, чем журнал стал их хранить (решение 1364)
+VERSION_RECORDED = "article_version_recorded"
+VERSION_EVENTS = ("article_imported", "article_content_changed", VERSION_RECORDED)
+
+
+def version_record():
+    """Условие на AuditLog: запись импорта о нынешней версии статьи с ее коммитом main (первый импорт, новый текст или
+    дописанная позже)."""
+    sha = case((AuditLog.action == "article_content_changed", AuditLog.detail["new_sha"].as_string()),
+               else_=AuditLog.detail["sha"].as_string())
+    return and_(
+        AuditLog.client_id == Article.client_id, AuditLog.object_id == cast(Article.id, String),
+        AuditLog.actor_role == "system",
+        AuditLog.action.in_(VERSION_EVENTS),
+        sha == Article.content_sha256, AuditLog.detail["merge_sha"].as_string() == Article.merge_sha)
+
+
+def _version_recorded(db: Session, art) -> bool:
+    return db.scalar(select(AuditLog.id).join(Article, version_record()).where(
+        Article.id == art.id, AuditLog.detail["ymyl"].as_string() != "").limit(1)) is not None
 
 
 def _put_media(db: Session, client_id, article_id, media: tuple[ImportedMedia, ...], now: datetime) -> None:

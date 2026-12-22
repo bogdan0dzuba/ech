@@ -76,7 +76,7 @@ def _history(db: Session, client_id, article: Article, pubs: list[Publication]) 
     for r in rows:
         text = HISTORY_ACTIONS[r.action]
         if r.action == "article_content_changed" and (r.detail or {}).get("approval_reset"):
-            text += ", прежнее согласие сброшено: нужно утвердить заново"
+            text += ", прежнее согласие сброшено"
         items.append({"at": _iso(r.created_at), "kind": r.action,
                       "by": "client" if r.actor_role == "client" else "echo", "text": text})
     for p in pubs:

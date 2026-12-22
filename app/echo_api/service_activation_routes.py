@@ -62,8 +62,8 @@ def _view(db, cid):
     reason = (sa.eligibility(db, cid, site.id, pkg.id, sp.today()) if site and pkg else
               "site_not_found" if not site else "paid_package_required")
     changed = bool(site) and sa.site_changed(db, cid, site)
-    # строки нет: у нового проекта режим включен по умолчанию, reason говорит, чего не хватает; у прежнего клиента
-    # и после смены адреса его включает человек
+    # строки нет: режим включен по умолчанию, reason говорит, чего не хватает; после смены адреса и у проекта,
+    # переехавшего с выключенным режимом, его включает человек
     earlier = activation is None and not sa.by_default(db, db.get(Client, cid))
     enabled = activation.enabled if activation else not changed and not earlier
     if enabled and changed:

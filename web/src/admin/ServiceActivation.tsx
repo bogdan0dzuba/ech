@@ -33,7 +33,7 @@ export function serviceErrorText(e: unknown): string {
   return e instanceof ApiRequestError && SERVICE_ERRORS[e.code] ? SERVICE_ERRORS[e.code] : aiKeyErrorText(e);
 }
 
-/** Тариф клиента и автоматический выпуск статей на его сайт: у новых клиентов включен по умолчанию, сотрудник может выключить. */
+/** Тариф клиента и автоматический выпуск статей на его сайт: включен по умолчанию, сотрудник может выключить. */
 export default function ServiceActivationPanel({ clientId, name, onClose }: { clientId: string; name: string; onClose: () => void }) {
   const api = useApi();
   const q = useAsync(async () => {
@@ -125,9 +125,9 @@ export default function ServiceActivationPanel({ clientId, name, onClose }: { cl
             </select>
           </>
         )}
-        <p className="small muted">До одной готовой статьи в сутки без согласования с клиентом. У новых клиентов включается сама, когда есть действующий тариф, оплата и сайт. Выключенная вручную обратно сама не включается. После окончания срока выйдет только остаток полностью оплаченного пакета.</p>
+        <p className="small muted">До одной готовой статьи в сутки без согласования с клиентом. Включается сама, когда есть действующий тариф, оплата и сайт. Выключенная вручную обратно сама не включается. После окончания срока выйдет только остаток полностью оплаченного пакета.</p>
         {!activation.enabled && activation.site_changed && <p className="small">Адрес сайта изменился. Проверьте адрес и включите автопубликацию.</p>}
-        {activation.earlier_client && !activation.site_changed && <p className="small">Клиент подключился раньше и согласует статьи сам. Включить автопубликацию может он в «Статьях» или вы по его просьбе.</p>}
+        {activation.earlier_client && !activation.site_changed && <p className="small">Сайт переехал на новый адрес, а в прежнем проекте статьи согласовал клиент. Включить автопубликацию может он в «Статьях» или вы по его просьбе.</p>}
         {!activation.eligible && activation.reason && <p className="small">{SERVICE_ERRORS[activation.reason] ?? "Условия публикации не выполнены. Обновите карточку."}</p>}
         {activation.enabled ? activation.site_id && activation.package_id && (
           <button className="btn danger sm" disabled={busy} onClick={() => void run(() => api.setServiceActivation(clientId, { site_id: activation.site_id!, site_url: activation.sites.find((s) => s.id === activation.site_id)?.url ?? "", package_id: activation.package_id!, enabled: false }), "Автопубликация выключена.")}>Выключить автопубликацию</button>

@@ -203,17 +203,6 @@ def alert_channel_file(monkeypatch, tmp_path):
     monkeypatch.setenv("ECHO_ALERT_CHANNEL", str(tmp_path / "alert-channel.env"))
 
 
-@pytest.fixture(autouse=True)
-def new_projects(monkeypatch):
-    """Проекты в тестах новые: автоматическое принятие статей включено у них по умолчанию (решение 1277). Иначе итог
-    зависел бы от даты запуска. Прежних клиентов проверяет test_service_earlier.py, он возвращает настоящую дату."""
-    from datetime import UTC, datetime
-
-    from echo_api import service_activation
-
-    monkeypatch.setattr(service_activation, "NEW_SINCE", datetime(2020, 1, 1, tzinfo=UTC))
-
-
 @pytest.fixture
 def env(monkeypatch):
     monkeypatch.setenv("OAUTH_STATE_KEY", "k" * 40)

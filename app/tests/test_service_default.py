@@ -359,7 +359,8 @@ def test_changed_text_keeps_sensitive_topic(owner, db, before, after, logged, se
     db.commit()
     card = web.get("/api/articles/%s" % aid).json()
     assert (card["sensitive"], card["topic_unmarked"]) == (sensitive, unmarked)
-    assert service_publication.automatic_ids(db, client.id, T0) == set()  # после правки решает человек
+    # чувствительную тему или версию без отметки решает человек
+    assert service_publication.automatic_ids(db, client.id, T0) == set()
 
 
 def test_topic_of_returned_text_is_the_latest_one(db):

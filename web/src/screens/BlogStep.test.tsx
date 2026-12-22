@@ -86,6 +86,7 @@ async function show(me: Me, path: string, over: Record<string, unknown> = {}) {
     getRepoAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, consent_version: "v" }),
     getBlog: vi.fn().mockResolvedValue(blogView()),
     saveBlogPlace: vi.fn(),
+    saveBlog: vi.fn().mockResolvedValue(blogView()),
     saveSite: vi.fn(),
     ...over,
   };
@@ -220,14 +221,17 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(visibleText()).not.toContain("Ручная публикация");
     expect(screen.queryByRole("button", { name: "Подключить блог Тильды" })).toBeNull();
     await userEvent.click(await screen.findByRole("button", { name: "Подключить блог на поддомене" }));
-    // нажатие и есть ответ: раздел сменяется на поддомен, иначе карточка блога не открылась бы
-    await waitFor(() => expect(api.saveBlogPlace).toHaveBeenCalledWith("subdomain", null));
+    // открыть шаг не значит ответить: до «Подключить блог» ничего не сохраняем, ответ уходит вместе с блогом
+    expect(await screen.findByRole("button", { name: "Подключить блог" })).toBeTruthy();
+    expect(api.saveBlogPlace).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Подключить блог" }));
+    await waitFor(() => expect(api.saveBlog).toHaveBeenCalledWith(expect.objectContaining({ host: "blog.ventprom.example", place: "subdomain" })));
     expect(document.querySelector("[data-tilda-panel]")).toBeNull();
     // ручная публикация осталась в дополнительных способах
     expect(document.querySelector("[data-blog-more] [data-manual-publishing]")).toBeTruthy();
   });
 
-  it("Тильда без нашей учетки, блог найден, ответа нет: главная кнопка сохраняет «на поддомене», а не «блога пока нет»", async () => {
+  it("Тильда без нашей учетки, блог найден, ответа нет: открытие шага ничего не сохраняет (№1206)", async () => {
     const tildaProbe: SiteProbe = { ...astroProbe, engine: "tilda", generator: undefined };
     const api = await show(meWith("tilda", null), "/connect?step=access", {
       getProbe: vi.fn().mockResolvedValue(tildaProbe),
@@ -235,8 +239,74 @@ describe("шаг «Блог»: экран «Подключение блога»"
     });
     expect(await screen.findByText(/Мы нашли блог на вашем сайте, но публиковать в Тильду/)).toBeTruthy();
     await userEvent.click(await screen.findByRole("button", { name: "Подключить блог на поддомене" }));
-    await waitFor(() => expect(api.saveBlogPlace).toHaveBeenCalledWith("subdomain", null));
-    expect(api.saveBlogPlace).not.toHaveBeenCalledWith("none", null);
+    expect(await screen.findByRole("button", { name: "Подключить блог" })).toBeTruthy();
+    expect(api.saveBlogPlace).not.toHaveBeenCalled();
+  });
+
+  /** Сайт на адресе платформы: своего домена нет. */
+  const at = (url: string, engine: Engine, place: BlogPlace | null = null): Me => {
+    const m = meWith(engine, place);
+    return { ...m, site: { ...m.site!, url } };
+  };
+  const noDns = /поддомен(?! на таком адресе)[а-я]*, например|CNAME|запис[ьи] домена|Как подключить блог на поддомене/;
+
+  it("Тильда на client.tilda.ws без нашей учетки: причина до нажатия, «Подключить позже», шагов про записи домена нет (№1206)", async () => {
+    const api = await show(at("https://ventprom.tilda.ws", "tilda"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ tilda_ready: false })),
+    });
+    expect(await screen.findByText(/своего домена у него нет/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Подключить позже" }).className).toContain("primary");
+    for (const name of ["Подключить блог на поддомене", "Подключить блог", "Передать задачу ИИ-агенту", "Инструкция для разработчика"]) expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(document.body.textContent).not.toMatch(noDns);
+    expect(screen.queryByRole("radio", { name: /На поддомене/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Подключить позже" }));
+    expect(api.saveBlogPlace).not.toHaveBeenCalled();
+  });
+
+  it("там же с ответом «в разделе сайта»: сервер говорит manual, причина на экране остается", async () => {
+    await show(at("https://ventprom.tilda.ws", "tilda", "path"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "manual", reason: "manual_section", fix: null, blog_place: "path", tilda_ready: false })),
+    });
+    expect(await screen.findByText("Автопубликация не подключена")).toBeTruthy();
+    expect(screen.getAllByText(/своего домена у него нет/)).toHaveLength(1);
+  });
+
+  it("работает WordPress, а не блог: про блог на поддомене не говорим, даже если ответ «блога нет»", async () => {
+    await show(meWith("wordpress", "none"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "connected", kind: "wordpress", reason: null, fix: null, blog_place: "none" })),
+    });
+    expect((await screen.findByText(/Статьи выходят:/)).textContent).toContain("блога на сайте пока нет");
+  });
+
+  it("там же с сохраненным «блога нет»: поддомен не предлагаем, ответ можно убрать", async () => {
+    const api = await show(at("https://ventprom.tilda.ws", "tilda", "none"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ fix: "dns_pending", blog_place: "none", tilda_ready: false })),
+    });
+    expect(await screen.findByText(/своего домена у него нет/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(noDns);
+    expect(screen.queryByRole("heading", { name: "Блог на вашем поддомене" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Убрать ответ" }));
+    expect(api.saveBlogPlace).toHaveBeenCalledWith(null, null);
+  });
+
+  it("Тильда на client.tilda.ws с нашей учеткой: подключаем саму Тильду, прежнее «блога нет» убираем", async () => {
+    const api = await show(at("https://ventprom.tilda.ws", "tilda", "none"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ blog_place: "none", tilda_ready: true })),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить блог Тильды" }));
+    await waitFor(() => expect(api.saveBlogPlace).toHaveBeenCalledWith(null));
+  });
+
+  it("GitHub Pages на name.github.io: подключаем репозиторий, ответ «блога нет» сервер бы не принял, убираем его", async () => {
+    const api = await show(at("https://ventprom.github.io", "static", "none"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ blog_place: "none" })),
+    });
+    const main = await screen.findByRole("button", { name: "Подключить через GitHub" });
+    expect(screen.queryByRole("button", { name: "Подключить блог на поддомене" })).toBeNull();
+    expect(document.body.textContent).not.toMatch(noDns);
+    await userEvent.click(main);
+    await waitFor(() => expect(api.saveBlogPlace).toHaveBeenCalledWith(null));
+    expect(await screen.findByRole("heading", { name: "Доступ к репозиторию сайта" })).toBeTruthy();
   });
 
   it("сайт заведен по адресу и еще не проверен: кабинет сам узнает Тильду, вручную выбирать не нужно (отчет TERO)", async () => {

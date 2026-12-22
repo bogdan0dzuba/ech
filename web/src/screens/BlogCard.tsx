@@ -3,7 +3,7 @@ import { useApi } from "../api/context";
 import type { BlogRecord, BlogView, SiteProbe } from "../api/types";
 import { blogErrorText } from "../errors";
 import { isOwner } from "../roles";
-import { useMe } from "../auth/session";
+import { useMe, useSession } from "../auth/session";
 import { Badge, Banner, fmtDate, plural, toast } from "../ui/kit";
 import { platformOf, providerAccess, type ProviderAccess } from "../found";
 import { probeIsFor } from "../wizard";
@@ -182,7 +182,9 @@ const CHECK_LIMIT_MS = 11_000; // предел сервера: проверка 
  */
 export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } = {}) {
   const api = useApi();
-  const owner = isOwner(useMe());
+  const me = useMe();
+  const { refreshQuiet } = useSession();
+  const owner = isOwner(me);
   const [view, setView] = useState<BlogView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -324,7 +326,13 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
     }
     const clean = parsed.kind === "ok" ? parsed.host : host.trim();
     setHost(clean);
-    return run("save", () => api.saveBlog({ host: clean, description, metrika_id: counter.trim() || null, indexable }), "Настройки блога сохранены");
+    const place = me.site?.blog_place ?? null;
+    const answer = !onlyIfEnabled && (place === null || place === "path"); // нажатие «Подключить блог» и есть ответ «на поддомене»
+    return run("save", async () => {
+      const saved = await api.saveBlog({ host: clean, description, metrika_id: counter.trim() || null, indexable, ...(answer ? { place: "subdomain" as const } : {}) });
+      if (answer) void refreshQuiet();
+      return saved;
+    }, "Настройки блога сохранены");
   };
   const active = Boolean(view?.configured && view.enabled);
   const hostFull = parsed.kind === "ok" ? (parsed.host.includes(".") || !siteDomain ? parsed.host : `${parsed.host}.${siteDomain}`) : host;

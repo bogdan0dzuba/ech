@@ -39,7 +39,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto, google_metrics, page_trials, service_hold, site_pages
+from echo_api import crypto, google_metrics, learning_cycle, page_trials, service_hold, site_pages
 from echo_api import google_api as ga
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
@@ -718,6 +718,7 @@ def view(db: Session, client_id) -> dict:
         "visits": {"search": visits["search"], "previous": visits["previous"], "from": _iso(visits["from"]),
                    "to": _iso(visits["to"])},
         "groups": groups, "decided": decided, "trial": trial,
+        "cycle": learning_cycle.view(db, row, trial, now()) if row.enabled else None,
         "history": [{"day": d.day.isoformat(), "total": d.total, "checked": d.checked, "indexed": d.indexed,
                      "yandex_in_search": d.yandex_in_search} for d in days],
     }

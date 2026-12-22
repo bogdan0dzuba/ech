@@ -16,6 +16,7 @@
 // один файл статьи, запрос на слияние в ветку по умолчанию; после выкладки сервер открывает адрес статьи. Файл .echo-ai.json
 // в корне репозитория описывает формат теми же полями, что настройка repo_access.format (docs/CONNECT-HANDOFF.md).
 import type { Engine } from "./api/types";
+import { platformOf } from "./found";
 
 /** Рекомендованный способ подключения (выбирает экран по движку и ответу «где выходят статьи»). */
 export type ConnectMethod = "github_app" | "wordpress" | "tilda" | "subdomain" | "section";
@@ -331,6 +332,7 @@ export function agentConnectPrompt(ctx: ConnectContext): string {
   const site = trimSlash(ctx.siteUrl);
   const method = ctx.method ?? defaultMethod(ctx.engine);
   const eng = engineText(ctx.engine, ctx.generator);
+  const platform = platformOf(ctx.siteUrl); // своего домена нет: поддомен не предлагаем
   // известный способ: подробно только его, остальное агент проверяет, только если сайт окажется другим;
   // неизвестный или «раздел без канала»: все способы, агент выбирает сам по таблице
   const parts: ((c: ConnectContext, n: number) => string[])[] =
@@ -342,7 +344,7 @@ export function agentConnectPrompt(ctx: ConnectContext): string {
           ? [tildaPart]
           : method === "subdomain"
             ? [subdomainPart]
-            : [repoPart, wordpressPart, subdomainPart];
+            : platform ? [repoPart, wordpressPart] : [repoPart, wordpressPart, subdomainPart];
   const body: string[] = [];
   parts.forEach((p, i) => body.push("", ...p(ctx, i + 2)));
   // способ известен (поручение владельца 18.12.2026, пункт 6): только его инструкции, без выбора из всех способов
@@ -364,7 +366,7 @@ export function agentConnectPrompt(ctx: ConnectContext): string {
         "   а) сайт собирается из репозитория на GitHub: репозиторий через приложение Echo AI;",
         "   б) WordPress: доступ для отдельного пользователя «Автор»;",
         "   в) Тильда: поток блога;",
-        "   г) ничего из этого: блог на поддомене от Echo AI.",
+        platform ? `   г) ничего из этого: остановись и напиши это в отчете. Блог на поддомене не подойдет: у сайта адрес платформы ${platform}, своего домена нет.` : "   г) ничего из этого: блог на поддомене от Echo AI.",
         "3. Если способ отличается от рекомендованного выше, так и напиши в отчете и почему.",
       ];
   return [
@@ -407,6 +409,7 @@ export function developerSpec(ctx: ConnectContext): string {
   const site = trimSlash(ctx.siteUrl);
   const method = ctx.method ?? defaultMethod(ctx.engine);
   const eng = engineText(ctx.engine, ctx.generator);
+  const platform = platformOf(ctx.siteUrl); // своего домена нет: поддомен не предлагаем
   const ex = articleExample(ctx);
   const host = site.replace(/^https?:\/\/(www\.)?/, "");
   // разделы способов нумеруются подряд с 4: известный способ показывает только свой, неизвестный все
@@ -454,7 +457,7 @@ export function developerSpec(ctx: ConnectContext): string {
         `${n}.3. Приглашение соавтора Echo AI с доступом только к потокам делает владелец; адрес учетной записи для приглашения сообщает команда Echo AI.`,
       ],
     });
-  if (all || method === "subdomain")
+  if ((all && !platform) || method === "subdomain")
     parts.push({
       title: "Блог на поддомене от Echo AI",
       body: (n) => [
@@ -470,7 +473,7 @@ export function developerSpec(ctx: ConnectContext): string {
         "- Сайт собирается из репозитория GitHub: канал «репозиторий сайта».",
         "- WordPress: REST API от пользователя «Автор».",
         "- Тильда: поток блога, приглашение соавтора Echo AI (делает владелец).",
-        "- Иное: блог на поддомене от Echo AI, одна запись CNAME из кабинета Echo AI.",
+        platform ? `- Иное: сообщить владельцу, что способа нет. Блог на поддомене не подойдет: у сайта адрес платформы ${platform}, своего домена нет.` : "- Иное: блог на поддомене от Echo AI, одна запись CNAME из кабинета Echo AI.",
       ]
     : [
         "3. Способ подключения",
@@ -501,7 +504,7 @@ export function developerSpec(ctx: ConnectContext): string {
     "",
     `${k + 1}. Приемка`,
     "- Для репозитория: совместимость подтверждена пробным файлом без выкладки (вывод сборки, адрес страницы, литералы шаблонизатора показаны текстом); выкладка по слиянию в ветку по умолчанию автоматическая, по пушу в echo/* нет; " + CONTRACT_FILE + " в ветке по умолчанию.",
-    "- Для WordPress: REST API и пароли приложений доступны, пользователь «Автор» есть. Для поддомена: запись CNAME видна.",
+    "- Для WordPress: REST API и пароли приложений доступны, пользователь «Автор» есть." + (platform ? "" : " Для поддомена: запись CNAME видна."),
     "- Владелец нажал кнопку подключения своего способа и «Проверить подключение», кабинет показывает «Автопубликация доступна» (или «Подключено» с причиной, например: запросы на слияние сливает владелец).",
     "",
     `${k + 2}. Что передать владельцу`,

@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from echo_api.models import (
     PACKAGE_EVENT_ACTIONS,
+    AccessGrant,
     AppUser,
     Article,
     Client,
@@ -556,6 +557,75 @@ def assign(db: Session, client_id, actor, plan_id, started_on, carry_over: bool 
     record(db, client_id, "replace" if old is not None else "assign", actor, pkg, reason,
            previous=snapshot(old) if old is not None else None, carried=carried)
     return pkg, carried
+
+
+def only_plan(db: Session) -> ServicePlan | None:
+    """Единственный действующий тариф справочника. Несколько или ни одного: выбирает человек, None."""
+    found = list(db.scalars(select(ServicePlan).where(ServicePlan.active.is_(True)).limit(2)))
+    return found[0] if len(found) == 1 else None
+
+
+def _no_auto_plan(db: Session, client: Client) -> str | None:
+    """Почему оплата не назначит этому проекту тариф сама, какой бы она ни была. Общее для обещания в форме и записи."""
+    from echo_api import domain_moves
+
+    if client.internal:
+        return "internal"
+    if db.scalar(select(ServicePackage.id).where(ServicePackage.client_id == client.id).limit(1)) is not None:
+        return "has_package"  # раньше остановок: клиенту с тарифом нельзя сказать, что тарифа нет
+    if client.status in ("suspended", "closed", "deleted"):
+        return "stopped"
+    move = domain_moves.unissued(db, client.id)
+    if move is not None:
+        return "unissued" if move == "pending" else "move_cancelled"
+    if db.scalar(select(AccessGrant.id).where(
+            AccessGrant.invited_client_id == client.id, AccessGrant.plan_id.is_not(None),
+            AccessGrant.package_applied_at.is_(None)).limit(1)) is not None:
+        return "invite"  # условия уже названы в приглашении, своя цена и срок
+    return None
+
+
+def plan_for_first_payment(db: Session, client: Client) -> ServicePlan | None:
+    """Чем заполнить форму первой оплаты: тариф, который полная оплата назначит сама. Иначе None, обещать нечего."""
+    return only_plan(db) if _no_auto_plan(db, client) is None else None
+
+
+def assign_by_payment(db: Session, client: Client, actor, *, amount_minor: int, currency: str, start: date,
+                      end: date, mismatch: bool = False) -> tuple[ServicePackage | None, str]:
+    """Первая оплата проекта назначает единственный тариф сама, второй раз его выбирать не нужно. Только когда оплата
+    ровно равна тарифу: период на весь срок и, если у тарифа есть цена, та же сумма в рублях. Иначе тариф назначает
+    человек; причина кодом. Запись оплаты от отказа не зависит. mismatch: в связанной операции выписки другая сумма.
+    Вызывающий держит блокировку строки клиента."""
+    from echo_api import work_access  # work_access сам зовет этот модуль
+
+    refusal = _no_auto_plan(db, client)
+    if refusal == "has_package":
+        pkg = open_package(db, client.id)
+        # пробный, закончившийся, с непокрытым началом или начатый позже этой оплаты (дату исправляли назад, срок
+        # пакета остался прежним): об этом надо сказать. Оплата целиком до пакета это ввод истории
+        fits = (pkg is not None and pkg.kind == "paid" and last_day(pkg) >= today()
+                and not start < pkg.started_on <= end
+                and work_access.payment_covers_day(db, pkg, today()))
+        return None, "has_package" if fits else "check_package"
+    if refusal is not None:
+        return None, refusal
+    if mismatch:
+        return None, "statement"  # что оплачено на самом деле, решает человек
+    plan = only_plan(db)
+    if plan is None:
+        return None, "choose"
+    if end != add_months(start, plan.term_months) - timedelta(days=1):
+        return None, "period"
+    if end < today():
+        return None, "past"  # вносят историю: закончившийся тариф только помешал бы следующей оплате
+    if currency != "RUB" or (plan.price_minor is not None and amount_minor != plan.price_minor * plan.term_months):
+        return None, "amount"
+    try:
+        with db.begin_nested():
+            pkg, _ = assign(db, client.id, actor, plan.id, start, reason="первая оплата")
+    except PackageError as exc:
+        return None, exc.code
+    return pkg, "assigned"
 
 
 EXTEND_MAX_DAYS = 366  # продление на дни (после приостановки): больше года это ошибка ввода

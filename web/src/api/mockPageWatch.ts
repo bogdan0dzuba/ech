@@ -44,6 +44,10 @@ export function demoPageWatch(google: boolean, st: DemoPageWatch | undefined): P
       return { kind, count: rows.length, rows };
     }),
     decided: taken.map((d) => ({ ...d, target_url: ROWS[d.kind].find((r) => r.url === d.url)?.target_url ?? null, base_visits: 2, base_to: day(1), visits: 2 })),
+    cycle: enabled ? {
+      from: day(16), to: day(3), before: { day: day(17), read: 68, indexed: 49, checked: 120, total: 120 }, after: { day: day(3), read: 73, indexed: 54, checked: 120, total: 120 },
+      topics: { at: `${day(5)}T09:00:00Z`, raised: 2, lowered: 1 }, links: st?.trial ? "links_wait" : "links_start", pace: 0,
+    } : null,
     trial: enabled ? {
       running: st?.trial ? { started_at: `${day(0)}T09:00:00Z`, apply_until: `${day(-14)}T09:00:00Z`, check_from: null, linked: 0, pages: 20, todo: [url("/uhod-za-stoleshnicej/"), url("/ruchki-dlya-kuhni/")] } : null,
       last: null, can_start: !st?.trial, apply_days: 14, watch_days: 14,

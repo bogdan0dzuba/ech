@@ -1007,11 +1007,13 @@ class Pass:
             if row is None:
                 db.rollback()
                 return
+            # чтение до первого изменения row: вторая запись той же строки в транзакции заново проверяет внешний ключ и
+            # ждет строку сайта, а put_site и ссылка держат ее и ждут нас (приемка 1322)
+            counter = db.scalar(select(Site.metrika_counter_id).where(Site.id == self.site_id))
+            same = row.consent_at == self.consent_at and counter == self.counter and self.same_account(db)
             row.lease_token = row.lease_until = None
             if row.status == "active" and row.host == self.host:
                 row.checked_at = row.updated_at = moment
-                counter = db.scalar(select(Site.metrika_counter_id).where(Site.id == self.site_id))
-                same = (row.consent_at == self.consent_at and counter == self.counter and self.same_account(db))
                 if same:
                     if self.code_seen and row.code_seen_at is None:
                         row.code_seen_at, self.progress = moment, True

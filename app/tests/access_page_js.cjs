@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 
-function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStorage = false} = {}) {
+function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStorage = false, search = ''} = {}) {
   const calls = [], visits = [], replaced = [], copied = [], timers = [];
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.hidden = true; }
@@ -13,7 +13,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     replaceChildren() { this.children = []; }
   }
   const elements = Object.fromEntries(
-    ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done'].map(id => [id, new Element()])
+    ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done', 'wpoff'].map(id => [id, new Element()])
   );
   const document = {
     getElementById: id => elements[id],
@@ -25,7 +25,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     setItem: (key, value) => { if (noStorage) throw Error('quota'); storage[key] = value; },
     removeItem: key => { delete storage[key]; }
   };
-  const location = {hash, pathname:'/access-link', origin:'https://api.test', assign: url => visits.push(url)};
+  const location = {hash, search, pathname:'/access-link', origin:'https://api.test', assign: url => visits.push(url)};
   const history = {replaceState: (_, __, url) => replaced.push(url)};
   const navigator = {userAgent: agent, clipboard: {writeText: async text => { copied.push(text); }}};
   const fetch = async (url, options) => {
@@ -37,7 +37,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     return {ok: true, json: async () => reply};
   };
   const window = {addEventListener: () => {}};
-  vm.runInNewContext(source, {document, sessionStorage, location, history, navigator, window, fetch, URL,
+  vm.runInNewContext(source, {document, sessionStorage, location, history, navigator, window, fetch, URL, URLSearchParams,
     setTimeout: run => timers.push(run), clearTimeout: id => { timers[id - 1] = null; }});
   const card = index => elements.cards.children[index];
   return {
@@ -212,5 +212,81 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await other.tick();
   assert.match(other.elements.notice.textContent, /Код устарел/);
   assert.match(other.card(2).children.find(c => c.tag === 'ol').children[1].children[0].textContent, /Показать новый код/);
+  // сайт на WordPress: плагин, загрузка, кнопка; уходим только на сайт из ответа сервера
+  const wordpress = state => ({wordpress:{status:state, upload_url:'https://example.org/wp-admin/plugin-install.php?tab=upload'}, code:null, dns:null});
+  const both = {...status, yandex:step('connected'), google:step('connected')};
+  const last = page => page.elements.cards.children.at(-1);
+  const button = (item, label) => {
+    const all = node => [node, ...node.children.flatMap(all)];
+    return all(item).find(node => node.tag === 'button' && node.textContent === label);
+  };
+  const site = setup('#secret', {replies: [{...both, site:wordpress('pending')},
+    {url:'https://example.org/wp-admin/options-general.php?page=echo-ai-connect&echo_state=s', host:'example.org'}]});
+  await settle();
+  assert.equal(last(site).children[0].textContent, 'Сайт на WordPress');
+  assert.equal(site.elements.done.hidden, true);
+  const links = last(site).children.find(c => c.tag === 'ol').children.flatMap(li => li.children).filter(c => c.tag === 'a').map(a => a.href);
+  assert.deepEqual(links, ['/api/public/echo-ai-connect.zip', 'https://example.org/wp-admin/plugin-install.php?tab=upload']);
+  await button(last(site), 'Подключить сайт').onclick();
+  assert.deepEqual(site.calls.at(-1), ['/access-link/site/wordpress', {token:'secret'}]);
+  assert.equal(site.visits.length, 1);
+  assert.equal(site.storage.echo_access_token, 'secret');
+  for (const reply of [{url:'https://evil.test/wp-admin/options-general.php', host:'example.org'}, {url:'http://example.org/', host:'example.org'}]) {
+    const evil = setup('#secret', {replies: [{...both, site:wordpress('pending')}, reply]});
+    await settle();
+    await button(last(evil), 'Подключить сайт').onclick();
+    assert.deepEqual(evil.visits, []);
+  }
+  const absent = setup('#secret', {replies: [{...both, site:wordpress('pending')}, {error:'no_plugin'}]});
+  await settle();
+  await button(last(absent), 'Подключить сайт').onclick();
+  assert.match(absent.elements.notice.textContent, /Плагин на сайте не найден/);
+  const closed = setup('#secret', {replies: [{...both, site:wordpress('pending')}, {error:'tls'}]});
+  await settle();
+  await button(last(closed), 'Подключить сайт').onclick();
+  assert.match(closed.elements.notice.textContent, /Сайт не дает подключиться/);
+  // возврат с сайта: код результата словами, при удаче карточка сама говорит «Подключено»
+  const denied = setup('', {search:'?site=invalid_link', storage: {echo_access_token:'secret'}, replies: [{...both, site:wordpress('pending')}]});
+  await settle(); await settle();
+  assert.match(denied.elements.notice.textContent, /Ссылка больше не действует/);
+  assert.deepEqual(denied.replaced, ['/access-link']);
+  const strange = setup('', {search:'?site=constructor', storage: {echo_access_token:'secret'}, replies: [{...both, site:wordpress('pending')}]});
+  await settle(); await settle();
+  assert.match(strange.elements.notice.textContent, /Сайт не подключился/);
+  const fine = setup('', {search:'?site=ok', storage: {echo_access_token:'secret'}, replies: [{...both, site:wordpress('connected')}]});
+  await settle(); await settle();
+  assert.equal(last(fine).children[1].textContent, 'Подключено');
+  assert.equal(fine.elements.done.hidden, false);
+  // Тильда: код появляется сам, когда настройка его подготовила; проверка по кнопке
+  const code = (state, extra = {}) => ({...both, site:{wordpress:null, dns:null, code:{status:state, ...extra}}});
+  const given = {counter:true, text:'<script>77</script>', steps:['Откройте проект в Тильде.', 'Вставьте код.']};
+  const tilda = setup('#secret', {replies: [code('preparing'), code('ready', given), {site:code('done').site}]});
+  await settle();
+  assert.match(last(tilda).children[1].textContent, /Готовим код/);
+  assert.equal(tilda.elements.done.hidden, true); // «Готово» раньше кода: его никто не вставил бы
+  await tilda.tick();
+  assert.equal(last(tilda).children.find(c => c.tag === 'code').textContent, given.text);
+  await button(last(tilda), 'Скопировать задание с кодом').onclick();
+  assert.match(tilda.copied[0], /example\.org[^]*<script>77<\/script>[^]*2\. Вставьте код\./);
+  await button(last(tilda), 'Код вставлен, проверить').onclick();
+  assert.deepEqual(tilda.calls.at(-1), ['/access-link/site/check', {token:'secret'}]);
+  assert.equal(last(tilda).children[1].textContent, 'Работает');
+  assert.equal(tilda.elements.done.hidden, false);
+  // счетчик уже стоит, нужен только код Вебмастера: это не «Готово»
+  const tag = setup('#secret', {replies: [code('ready', {counter:false, replace:true, text:'<meta name="yandex-verification">', steps:given.steps})]});
+  await settle();
+  assert.equal(last(tag).children[0].textContent, 'Подтверждение сайта в Яндексе');
+  assert.match(last(tag).children[2].textContent, /Замените его/);
+  assert.equal(tag.elements.done.hidden, true);
+  assert.equal(tag.elements.wpoff.hidden, true);
+  assert.equal(site.elements.wpoff.hidden, false);
+  // запись домена для блога
+  const dns = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:{status:'pending', host:'blog.example.org', checked:false,
+    records:[{type:'CNAME', name:'blog.example.org', short:'blog', value:'x.b.echo-ai.tech'}]}}}]});
+  await settle();
+  assert.equal(last(dns).children[0].textContent, 'Адрес для статей');
+  await button(last(dns), 'Скопировать значение').onclick();
+  assert.deepEqual(dns.copied, ['x.b.echo-ai.tech']);
+  assert.equal(dns.elements.done.hidden, true);
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -143,6 +143,17 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(mocks.api.issueAccessLink).toHaveBeenLastCalledWith("www.example.com", false, { version: "v2", actions: ["webmaster_add"] });
   });
 
+  it("строка WordPress: состояние словами, у другого движка строки нет", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, wordpress: "connected" });
+    const { unmount } = draw();
+    await screen.findByText("Сайт на WordPress: доступ для статей есть");
+    unmount();
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, wordpress: null });
+    draw();
+    await screen.findByText(/^Яндекс:/);
+    expect(screen.queryByText(/Сайт на WordPress:/)).toBeNull();
+  });
+
   it("строка Telegram: состояние словами, без бота строки нет", async () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, telegram: "waiting" });
     draw();

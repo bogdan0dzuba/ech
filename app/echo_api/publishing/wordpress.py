@@ -744,7 +744,7 @@ class WordPressAdapter:
                 return status, b"", "redirect"
         return 0, b"", "redirect"
 
-    def find_authorize(self, deadline=None):
+    def find_authorize(self, deadline=None, plugin=False):
         """Адрес страницы «Разрешить» WordPress (authentication.application-passwords.endpoints.authorization из корня
         REST API). Пароля нет, заголовок Authorization не отправляется. Возвращает (адрес или None, problem): problem
         None (механизма нет или он выключен), url, resolve, network, tls, redirect. Адрес здесь не проверяется на
@@ -763,22 +763,33 @@ class WordPressAdapter:
             except (httpx.HTTPError, httpx.InvalidURL, OSError) as e:
                 problem = "tls" if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)) and _ssl_cause(e) else "network"
             if problem is None and status == 200:
-                found = _authorize_endpoint(raw)
+                found = _authorize_endpoint(raw, plugin)
                 if found is not None:
                     return found, None
             first = first or problem
         return None, first
 
 
-def _authorize_endpoint(raw):
-    """Строка authentication["application-passwords"]["endpoints"]["authorization"] из ответа корня REST API или None."""
+CORE_PAGE, PLUGIN_PAGE = "/authorize-application.php", "/options-general.php"
+PLUGIN_ROUTE = "/echo-ai-connect/v1/connect"  # есть у плагина Echo AI Connect с кнопкой «Разрешить» (1.1.0 и новее)
+
+
+def _authorize_endpoint(raw, plugin=False):
+    """Строка authentication["application-passwords"]["endpoints"]["authorization"] из ответа корня REST API или None.
+    plugin: подключают по ссылке клиента. Стоит плагин Echo AI Connect, значит нужна страница его настроек в той же
+    админке: там доступ дает администратор, а пользователя с ролью «Автор» плагин создает сам (решение 1325)."""
     try:
-        node = _loads(raw)
+        node = data = _loads(raw)
         for key in ("authentication", "application-passwords", "endpoints", "authorization"):
             node = node[key]
-    except (ValueError, KeyError, TypeError):
+        routes = data.get("routes")
+    except (ValueError, KeyError, TypeError, AttributeError):
         return None
-    return node if isinstance(node, str) and 0 < len(node) <= 500 else None
+    if not isinstance(node, str) or not 0 < len(node) <= 500:
+        return None
+    if plugin and isinstance(routes, dict) and PLUGIN_ROUTE in routes and node.endswith(CORE_PAGE):
+        return node[:-len(CORE_PAGE)] + PLUGIN_PAGE
+    return node
 
 
 def _ssl_cause(exc):

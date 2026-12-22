@@ -14,6 +14,7 @@ from pydantic import BaseModel, StrictStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from echo_api import site_baseline
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Article, AuditLog, Publication, Site, now
@@ -123,6 +124,9 @@ def take(article_id: str, channel: str, cur: Current = Depends(owner), db: Sessi
         done = c.take_manual(db, cur.client.id, pub.id, user_id=cur.user.id, role="client", now=now())
     except c.ManualError as e:
         db.rollback()
+        if e.code == "baseline_missing":  # откат стер начало ожидания чисел: записываем его отдельно
+            site_baseline.auto_seal(db, cur.client.id, now())
+            db.commit()
         return _fail(e)
     db.commit()
     return {"taken": done}

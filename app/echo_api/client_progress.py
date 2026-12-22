@@ -239,7 +239,8 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     ("", None): брать нечего (нет согласованной или допустимой к автосогласованию статьи). ("go", None): возьмет.
     ("date", когда): дата по календарю впереди. ("starts", день): оплаченный пакет еще не начался. Остальное без
     человека не выйдет: "manual" (взята на ручную публикацию), "restore_hold", "work_access", "limit_zero",
-    "auto_blocked", "baseline_missing", "baseline_unsealed". Паузу клиента и service_hold проверяют отдельные шаги.
+    "auto_blocked", "baseline_missing", "baseline_unsealed". ("baseline_wait", None): первая статья ждет чисел для
+    среза, не дольше site_baseline.WAIT. Паузу клиента и service_hold проверяют отдельные шаги.
     Паузы повтора (`not_before`) и суточный предел после вышедших статей не учитываются: они короче порога застоя."""
     rows = db.execute(select(Publication, Article).join(Article, Article.id == Publication.article_id)
                       .where(Publication.client_id == client.id, Article.client_id == client.id,
@@ -250,7 +251,8 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     today = now.astimezone(service_publication.MSK).date()
     # тот же отбор, что service_publication.candidate; статьи, которые клиент ставит на сайт сам, ждут его решения
     selected = select(Client.id).where(Client.id == client.id, service_activation.candidate(Client.id, today))
-    auto_on = db.scalar(selected) is not None and site_target(db, client.id)["reason"] != "manual_section"
+    auto_on = (db.scalar(selected) is not None and not service_activation.client_approves(db, client)
+               and site_target(db, client.id)["reason"] != "manual_section")
     due, later = [], []
     for pub, art in rows:
         if art.status == "approved" and art.approved_sha256 == art.content_sha256:
@@ -292,7 +294,10 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     if not any(takes(art, auto) for _, art, auto in due):
         return "auto_blocked", None
     gate = site_baseline.publish_gate(db, client.id)
-    return (gate, None) if gate is not None else ("go", None)
+    if gate is None:
+        return "go", None
+    plan = site_baseline.auto_plan(db, client.id, now)[0]
+    return {"seal": "go", "wait": "baseline_wait"}.get(plan, gate), None
 
 
 _QUEUE_STOP = {
@@ -303,7 +308,8 @@ _QUEUE_STOP = {
     "limit_zero": ("limit_zero", "Дневной предел публикаций на сайт равен нулю: статьи не выходят."),
     "auto_blocked": ("auto_publish_blocked", "Автопубликация по пакету включена, но выпуск сейчас не разрешен: "
                                              "проверьте пакет, оплату и адрес сайта."),
-    "baseline_missing": ("baseline_missing", "Нет исходного среза сайта: без него первая статья не выйдет."),
+    "baseline_missing": ("baseline_missing", "Исходный срез сайта система снять не смогла: снимите его кнопкой "
+                                             "«Срез», без него первая статья не выйдет."),
     "baseline_unsealed": ("baseline_unsealed", "Исходный срез сайта не зафиксирован: без этого первая статья не "
                                                "выйдет."),
 }
@@ -367,6 +373,8 @@ def _published(counts: dict, paused: str | None = None, queue: tuple = ("", None
         return _by_date("Статья выйдет по календарю %s." % day)
     if state == "starts":
         return _by_date("Статья выйдет после начала пакета %s." % when.strftime("%d.%m.%Y"))
+    if state == "baseline_wait":
+        return _by_date("Перед первой статьей ждем числа сайта для исходного среза, обычно не дольше суток.")
     if state:
         code, text = _QUEUE_STOP[state]
         return _step("published", False, code, "team", text)

@@ -1126,8 +1126,13 @@ class Publisher:
                 if used[pub.channel] - own >= limit:
                     report.add("limit")
                     continue
-                if pub.channel == "site" and site_baseline.publish_gate(db, client_id) is not None:
-                    report.add("baseline_missing")  # первая публикация на сайт без исходного среза не идет (#377)
+                if art.status == "in_review" and not service_publication.approvable(db, art):
+                    report.add("service_approval_missing")  # ждет клиента: срез ради нее не снимаем
+                    continue
+                # первая публикация на сайт без исходного среза не идет (#377): система снимает его здесь (решение 9999)
+                held = site_baseline.auto_seal(db, client_id, now) if pub.channel == "site" else None
+                if held is not None:
+                    report.add("baseline_wait" if held == "wait" else "baseline_missing")
                     continue
                 adapter = adapters[pub.channel]
                 max_open = getattr(adapter, "max_open", None)

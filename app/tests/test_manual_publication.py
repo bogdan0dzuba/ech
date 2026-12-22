@@ -444,6 +444,21 @@ def test_support_mode_reads_state_but_cannot_take_copy_or_mark(web, db, gw, monk
 
 # ---------- приемка «документы» PR 419: срез, запрет после восстановления, хеш, площадка ----------
 
+def test_take_waits_for_numbers_then_seals_baseline_itself(unsealed, db):
+    from echo_api import site_baseline, site_health
+
+    web, cl = unsealed
+    aid = api_article(db, cl)
+    for _ in range(2):
+        r = post(web, aid, "take")
+        assert (r.status_code, r.json()) == (409, {"error": "baseline_missing"})
+    assert actions(db, cl.id).count(site_baseline.WAITING) == 1  # отказ не стирает начало ожидания
+    site_health.record(db, cl.id, "speed", SITE_URL, {"perf_mobile": 60, "perf_desktop": 80})
+    db.commit()
+    assert post(web, aid, "take").json() == {"taken": True}
+    assert site_baseline.publish_gate(db, cl.id) is None
+
+
 def test_site_take_and_text_need_sealed_baseline_like_publisher(db):
     cid = make_client(db, baseline=False)
     aid = new_article(db, cid)

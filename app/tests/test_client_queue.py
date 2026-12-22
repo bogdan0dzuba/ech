@@ -54,7 +54,7 @@ CASES = ("approved", "in_review", "auto", "auto_reimported", "auto_unpaid_approv
          "content_changed_in_db")
 EXPECTED = {"approved": "go", "in_review": "", "auto": "go", "auto_reimported": "",
             "auto_unpaid_approved": "auto_blocked", "auto_package_changed": "auto_blocked",
-            "auto_package_changed_approved": "go", "manual": "manual", "no_baseline": "baseline_missing",
+            "auto_package_changed_approved": "go", "manual": "manual", "no_baseline": "baseline_wait",
             "restore_hold": "restore_hold", "later": "date", "limit_zero": "limit_zero", "content_changed_in_db": ""}
 
 

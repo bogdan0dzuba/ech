@@ -805,6 +805,10 @@ def take_manual(db: Session, client_id, publication_id, *, user_id, role: str, n
     if pub.mode == "manual":
         return False
     article_ready(art)
+    from echo_api import site_baseline  # внутри функции: site_baseline сам импортирует этот модуль
+
+    if not restore_guard.is_held(db):
+        site_baseline.auto_seal(db, client_id, now)  # срез «до» система снимает сама; не готов: откажет site_ready
     site_ready(db, client_id, art)
     done = db.execute(
         update(Publication).where(Publication.id == publication_id, Publication.client_id == client_id,

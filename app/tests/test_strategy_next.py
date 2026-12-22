@@ -774,8 +774,7 @@ def test_steps_name_what_the_next_plan_needs(auto, db, monkeypatch):
     got = step(db, cid)
     assert (got["code"], got["who"], got["action"]) == ("no_new_topics", "admin", "topics_input")
     with monkeypatch.context() as m:
-        m.setattr(service_package, "open_package", lambda db, client_id: object())
-        m.setattr(service_package, "remaining_of", lambda db, pkg, **k: 0)
+        m.setattr(strategy_next, "due", lambda *a: (None, "limit"))
         assert (step(db, cid)["code"], step(db, cid)["who"]) == ("limit", "admin")
     svc.set_approval_mode(db, cid, None, False)
     db.commit()

@@ -12,7 +12,8 @@ import { Badge, fmtDate } from "../ui/kit";
 import { Segmented } from "../ui/Segmented";
 import { promotionLabel } from "./ProjectSwitcher";
 import { SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
-import { SERVICE_STATE, SERVICES, siteStep, siteTariff, visitsChange } from "./siteNext";
+import { SiteConnections } from "./SiteConnections";
+import { reportNote, SERVICE_STATE, SERVICES, siteStep, siteTariff, visitsChange } from "./siteNext";
 import { SiteReport } from "./SiteReport";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
 import "./MySites.css";
@@ -56,7 +57,10 @@ function SitesForAccount() {
   const [error, setError] = useState<string | null>(null);
   const [duplicate, setDuplicate] = useState<Project | null>(null);
   const [busy, setBusy] = useState(false);
-  const [report, setReport] = useState<string | null>(null);
+  // Под строкой сайта раскрыто одно: отчет или подключения
+  const [open, setOpen] = useState<{ id: string; what: "report" | "links" } | null>(null);
+  const opened = (id: string, what: "report" | "links") => open?.id === id && open.what === what;
+  const toggle = (id: string, what: "report" | "links") => setOpen(opened(id, what) ? null : { id, what });
   // При смене проекта оболочка пересоздает экран. Передаем цель фокуса через переход.
   const focused = location.state?.focusSite;
   const cards = useRef(new Map<string, HTMLElement>());
@@ -175,11 +179,11 @@ function SitesForAccount() {
     return key !== "google" || googleVisible(me) || site.services.google !== "off";
   }
 
-  /** Работающее собрано в одно слово: место в строке занимает только то, что требует внимания. */
+  /** Подключения одним словом: что именно, видно по нажатию. */
   function working(site: SiteSummary) {
     const all = SERVICES.filter((s) => shownService(s.key, site));
-    const on = all.filter((s) => site.services[s.key] === "on");
-    return on.length === all.length ? "Все подключено" : on.length ? `✓ ${on.map((s) => s.name).join(", ")}` : null;
+    const on = all.filter((s) => site.services[s.key] === "on").length;
+    return on === all.length ? "Все подключено" : on ? `Подключено ${on} из ${all.length}` : "Не подключено";
   }
 
   function facts(site: SiteSummary, p: Project) {
@@ -188,13 +192,18 @@ function SitesForAccount() {
     const hidden = me.platform_role === "client" && p.role !== "owner" && site.next.code !== "no_package";
     const text = plan ? <>{plan.title} <small>{plan.until}</small></> : <small>{hidden ? "нет данных" : "не назначен"}</small>;
     const change = site.visits && visitsChange(site.visits);
+    const note = site.report && reportNote(site.report);
+    const name = decodeHost(siteHost(p.site_url ?? "") ?? p.name);
     return <>
       <div className={`site-fact${plan?.warn ? " warn" : ""}`}><span>Тариф: </span>
         {me.platform_role !== "client" && hasSection(me, "clients") ? <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{text}</Link> : text}</div>
       <div className="site-fact site-visits" title={site.visits ? `Неделя с ${fmtDate(site.visits.week_start)}, без роботов` : undefined}><span>Визиты за неделю, без роботов: </span>
         {site.visits ? <><b>{site.visits.count.toLocaleString("ru-RU")}</b> {change && <small>{change}</small>}</> : <small>нет данных</small>}
-        {site.services.yandex !== "off" && <button type="button" className="site-report-open" aria-label={`Отчет ${decodeHost(siteHost(p.site_url ?? "") ?? p.name)}`} aria-expanded={report === p.id}
-          onClick={() => setReport(report === p.id ? null : p.id)}>Отчет</button>}</div>
+      </div>
+      <div className={`site-fact site-bot${note?.warn ? " warn" : ""}`}>
+        {site.services.yandex !== "off" ? <button type="button" className="site-report-open" aria-label={`Отчет ${name}`} aria-expanded={opened(p.id, "report")}
+          onClick={() => toggle(p.id, "report")}>Отчет</button> : <span>Отчет: </span>}
+        {note && <small>{note.text}</small>}</div>
     </>;
   }
 
@@ -207,7 +216,7 @@ function SitesForAccount() {
         {projects.length === 0 && <p className="small muted">Сайтов нет.</p>}
         <div className="site-rows">
           {states && projects.some((p) => states.has(p.id)) && <div className="site-columns" aria-hidden="true">
-            <span>Сайт</span><span>Тариф</span><span>Визиты за неделю, без роботов</span><span>Подключения</span>
+            <span>Сайт</span><span>Тариф</span><span>Визиты за неделю, без роботов</span><span>Отчет в Telegram</span><span>Подключения</span>
           </div>}
           {projects.map((p) => {
             const promotion = p.role === "owner" && (p.promotion ? promotionLabel[p.promotion] : "Нет данных о продвижении");
@@ -235,8 +244,9 @@ function SitesForAccount() {
                 </div>
                 {site && facts(site, p)}
                 {site && <ul className="site-services" aria-label="Подключения">
-                  {working(site) && <li className="site-working">{working(site)}</li>}
-                  {SERVICES.filter((s) => shownService(s.key, site) && site.services[s.key] !== "on").map((s) => {
+                  <li><button type="button" className="site-report-open" aria-expanded={opened(p.id, "links")} aria-label={`Подключения ${shown ?? p.name}: ${working(site)}`}
+                    onClick={() => toggle(p.id, "links")}>{working(site)}</button></li>
+                  {SERVICES.filter((s) => shownService(s.key, site) && ["act", "unknown"].includes(site.services[s.key])).map((s) => {
                     const state = SERVICE_STATE[site.services[s.key]];
                     return <li key={s.key}><button type="button" className={`site-service svc-${site.services[s.key]}`} disabled={busy}
                       title={`${s.name}: ${state.text}`} aria-label={`${s.name}: ${state.text}`} onClick={() => void choose(p, false, s.to)}>
@@ -251,8 +261,10 @@ function SitesForAccount() {
                   {!site && p.role !== "team_viewer" && <Link className="btn ghost sm" to="/connect" aria-disabled={busy}
                     onClick={(e) => { e.preventDefault(); if (!busy) void choose(p, false, "/connect"); }}>Подключения</Link>}
                 </div>
-                {report === p.id && <SiteReport projectId={p.id} host={shown ?? p.name} owner={p.role === "owner"}
-                  onSetup={() => void choose(p, false, "/notifications")} onClose={() => setReport(null)} />}
+                {site && opened(p.id, "links") && <SiteConnections projectId={p.id} host={shown ?? p.name} busy={busy}
+                  canAct={me.platform_role !== "client" || p.role === "owner"} shown={(key) => shownService(key, site)} onOpen={(to) => void choose(p, false, to)} onClose={() => setOpen(null)} />}
+                {opened(p.id, "report") && <SiteReport projectId={p.id} host={shown ?? p.name} owner={p.role === "owner"}
+                  onSetup={() => void choose(p, false, "/notifications")} onClose={() => setOpen(null)} />}
               </article>
             );
           })}

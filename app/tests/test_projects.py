@@ -308,6 +308,7 @@ def test_support_mode_closes_projects_and_hides_the_list(web, gw, db, monkeypatc
     for method, path, payload in (("GET", "/api/projects", None), ("POST", "/api/projects", {"name": "Х"}),
                                   ("PUT", "/api/projects/current", {"id": own}),
                                   ("PATCH", "/api/projects/" + own, {"name": "Х"}),
+                                  ("GET", "/api/projects/%s/connections" % own, None),
                                   ("GET", "/api/projects/%s/weekly-report" % own, None),
                                   ("GET", "/api/projects/%s/weekly-report.pdf?week=2026-12-21" % target, None),
                                   ("POST", "/api/projects/%s/weekly-report/telegram" % target,

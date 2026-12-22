@@ -333,7 +333,8 @@ def test_card_says_why_sensitive_article_waits(owner, db, ymyl, sensitive):
     log = db.scalar(select(AuditLog).where(AuditLog.action == "article_imported"))
     log.detail = {**{k: v for k, v in log.detail.items() if k != "ymyl"}, **({"ymyl": ymyl} if ymyl else {})}
     db.commit()
-    assert web.get("/api/articles/" + aid).json()["sensitive"] is sensitive
+    card = web.get("/api/articles/" + aid).json()
+    assert card["sensitive"] is sensitive and card["topic_unmarked"] is (ymyl is None)
 
 
 @pytest.mark.parametrize("waits", [None, "off", "ymyl"])

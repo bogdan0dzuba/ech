@@ -95,8 +95,7 @@
   color: inherit;
 }
 .my-sites .site-fact small,
-.my-sites .site-fact > span,
-.my-sites .site-working {
+.my-sites .site-fact > span {
   color: var(--muted);
   font-size: 0.75rem;
 }
@@ -104,6 +103,7 @@
   color: var(--warn);
 }
 .my-sites .site-report-open {
+  margin-left: -0.35rem;
   min-height: 28px;
   padding: 0 0.35rem;
   border: 0;
@@ -144,18 +144,56 @@
   display: block;
   color: var(--muted);
 }
-.my-sites .site-working {
-  flex-basis: 100%;
+.my-sites .site-links {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+.my-sites .site-links li {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 13rem) minmax(0, 1fr) minmax(0, 13rem) 7rem;
+  align-items: center;
+  gap: 0 0.75rem;
+  min-height: 36px;
+}
+.my-sites .site-links b {
+  font-weight: 500;
+}
+.my-sites .site-links small {
+  color: var(--muted);
+}
+.my-sites .site-links .svc-on .site-link-mark {
+  color: var(--ok);
+}
+.my-sites .site-links .svc-act .site-link-mark,
+.my-sites .site-links .svc-act small {
+  color: var(--warn);
+}
+@media (max-width: 620px) {
+  .my-sites .site-links li {
+    grid-template-columns: 1rem minmax(0, 1fr) auto;
+    padding: 0.35rem 0;
+  }
+  .my-sites .site-links li > span:nth-of-type(2),
+  .my-sites .site-links small {
+    grid-column: 2;
+  }
+  .my-sites .site-links .btn {
+    grid-area: 1 / 3 / span 3;
+  }
 }
 /* Столбцы: взгляд идет сверху вниз по всем сайтам. */
 @media (min-width: 1300px) {
   .my-sites .site-row-full {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 11.5rem 8.5rem 17rem 10.5rem;
+    grid-template-columns: minmax(0, 1fr) 10.5rem 8.5rem 11rem 10.5rem 10.5rem;
   }
   .my-sites .site-columns {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 11.5rem 8.5rem 17rem 10.5rem;
+    grid-template-columns: minmax(0, 1fr) 10.5rem 8.5rem 11rem 10.5rem 10.5rem;
     gap: 0 1rem;
     padding-bottom: 0.25rem;
     border-bottom: 1px solid var(--line);

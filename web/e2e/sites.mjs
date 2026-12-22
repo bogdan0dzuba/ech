@@ -125,7 +125,8 @@ export const siteScenarios = {
     await card(page, "ventprom.example").waitFor();
     check(await list.getByRole("article").count() === 1, "один сайт");
     await list.getByRole("button", { name: "Добавить сайт" }).waitFor();
-    await card(page, "ventprom.example").getByText(/✓ Яндекс/).waitFor();
+    await card(page, "ventprom.example").getByRole("button", { name: /^Подключения ventprom\.example: / }).click();
+    await page.getByRole("region", { name: "Подключения ventprom.example" }).getByText("Яндекс Метрика", { exact: true }).waitFor();
     await noOverflow("один сайт");
     await shot("01-one");
     await list.getByRole("button", { name: "Добавить сайт" }).click();
@@ -142,7 +143,7 @@ export const siteScenarios = {
     await second.waitFor();
     check(await sites(page).getByRole("article").count() === 2, "два сайта");
     await sites(page).getByRole("button", { name: "Добавить сайт" }).waitFor();
-    await second.getByRole("button", { name: /^Яндекс: / }).waitFor();
+    await second.getByRole("button", { name: /^Подключения second\.example: / }).waitFor();
     await noOverflow("несколько сайтов");
     await shot("01-many");
     await second.getByRole("button", { name: "second.example", exact: true }).click();
@@ -171,6 +172,13 @@ export const siteScenarios = {
     await noYo("отчет в списке");
     await shot("04-report");
     await report.getByRole("button", { name: "Закрыть" }).click();
+    await card(page, "stroy.example").getByRole("button", { name: /^Подключения stroy\.example: Подключено \d из 5$/ }).click();
+    const links = page.getByRole("region", { name: "Подключения stroy.example" });
+    await links.getByText("счетчик 10000001").waitFor();
+    await noOverflow("подключения в списке");
+    await noYo("подключения в списке");
+    await shot("05-connections");
+    await links.getByRole("button", { name: "Закрыть" }).click();
     await sites(page).getByRole("button", { name: /^Нужно действие/ }).click();
     check(await sites(page).getByRole("article").count() === 4, "отбор по действию");
     await sites(page).getByRole("searchbox", { name: "Найти сайт" }).fill("dental");

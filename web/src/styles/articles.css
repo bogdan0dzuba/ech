@@ -6,11 +6,18 @@
 .stabs { min-width: 0; max-width: 100%; }
 
 .alist { border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); min-width: 0; overflow: hidden; }
+/* Согласование одной строкой: что ждет решения и что с этим сделать; вопрос перед действием раскрывается под ней */
+.article-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; min-width: 0; }
+.article-bar > p { flex: 1 1 320px; margin: 0; color: var(--muted); }
+.article-bar .banner { flex: 1 1 100%; }
+.article-ask { flex: 1 1 100%; order: 1; display: grid; gap: 10px; padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--surface); }
+.article-ask p { margin: 0; max-width: 78ch; }
+
 .alist-bar { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding: 12px 18px; border-bottom: 1px solid var(--line); }
 .alist-bar .seg-group, .article-search .seg-group { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; min-width: 0; }
 .alist-bar .seg-cap, .article-search .seg-cap { font-size: 13px; color: var(--muted); }
 .article-filter, .article-filter-grid label { display: grid; min-width: 0; gap: 5px; font-size: 13px; font-weight: 500; }
-.article-filter { width: min(100%, 290px); }
+.article-filter { width: min(100%, 420px); grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 10px; }
 .article-filter .input, .article-filter-grid .input { min-width: 0; max-width: 100%; color: var(--fg); font-size: 15px; font-weight: 400; }
 .article-filters { display: grid; gap: 12px; padding: 16px 18px; border-bottom: 1px solid var(--line); }
 .article-filters p { margin: 0; }

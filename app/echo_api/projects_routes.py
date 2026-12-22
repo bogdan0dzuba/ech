@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import mfa, projects, site_plan_service, site_report, sites_overview, team_project
+from echo_api import mfa, projects, site_connections, site_plan_service, site_report, sites_overview, team_project
 from echo_api.admin_routes import Admin, require_super, require_super_fresh
 from echo_api.api_routes import Account, account, normalize_site_url
 from echo_api.auth_routes import put_cookie
@@ -71,6 +71,13 @@ def _member(db: Session, acc: Account, project_id: UUID) -> tuple:
     if found is None:
         raise HTTPException(404, "project_not_found")
     return found
+
+
+@router.get("/{project_id}/connections")
+def get_site_connections(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
+    """Что именно подключено на сайте из списка (Issue #1316): названия и состояния, без ключей и чисел."""
+    client, _role = _member(db, acc, project_id)
+    return JSONResponse({"items": site_connections.view(db, client.id)}, headers=NO_STORE)
 
 
 @router.get("/{project_id}/weekly-report")

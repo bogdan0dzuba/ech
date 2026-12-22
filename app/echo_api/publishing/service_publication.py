@@ -67,12 +67,11 @@ def acceptable():
         ~declined.correlate(Article).exists())
 
 
-def sensitive(db, art) -> bool:
-    """Медицина, право, финансы или безопасность по карточке этой версии. Без записи о категории: нет."""
-    ymyl = db.scalar(select(AuditLog.detail["ymyl"].as_string()).where(
+def topic(db, art) -> str | None:
+    """Категория этой версии по карточке темы: «нет», медицина, право, финансы или безопасность. None: не записана."""
+    return db.scalar(select(AuditLog.detail["ymyl"].as_string()).where(
         AuditLog.client_id == art.client_id, AuditLog.object_id == str(art.id), AuditLog.action == "article_imported",
-        AuditLog.detail["sha"].as_string() == art.content_sha256).order_by(AuditLog.id.desc()).limit(1))
-    return bool(ymyl) and ymyl != "нет"
+        AuditLog.detail["sha"].as_string() == art.content_sha256).order_by(AuditLog.id.desc()).limit(1)) or None
 
 
 def releases(db, client_id, now: datetime) -> bool:

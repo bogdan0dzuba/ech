@@ -3,7 +3,7 @@ import os
 import pytest
 from fastapi.testclient import TestClient
 from helpers import FakeGateway
-from shard_distribution import shard_files
+from shard_distribution import shard_files, test_counts
 from shard_timing import ShardTimings
 from sqlalchemy import event, text
 from sqlalchemy.engine import Engine
@@ -67,54 +67,63 @@ def _file_of(item):
     return item.nodeid.split("::", 1)[0]
 
 
-def pytest_collection_modifyitems(config, items):
-    """Часть набора для одной машины CI (ECHO_TEST_SHARD=k/n, .github/workflows/ci.yml, задание backend-part).
-    Без переменной ничего не меняется. Итог части пишет pytest_collection_finish в ECHO_TEST_SHARD_REPORT: итоговое
-    задание backend сверяет, что части вместе покрыли весь набор (scripts/check_test_shards.py)."""
+def _my_shard(config):
+    """(k, n, файл -> номер части) или None без ECHO_TEST_SHARD. Раскладка по файлам на диске, до импорта тестов."""
     spec = os.getenv("ECHO_TEST_SHARD")
     if not spec:
-        return
-    k, n = _shard_spec(spec)
-    counts = {}
-    for item in items:
-        counts[_file_of(item)] = counts.get(_file_of(item), 0) + 1
-    owner = shard_files(counts, n)
-    keep = [it for it in items if owner[_file_of(it)] == k]
-    drop = [it for it in items if owner[_file_of(it)] != k]
-    if not keep:
-        raise pytest.UsageError("ECHO_TEST_SHARD=%s: части не досталось тестов (всего %d)" % (spec, len(items)))
-    import hashlib
-    import json
+        return None
+    if not hasattr(config, "_echo_shard"):
+        k, n = _shard_spec(spec)
+        config._echo_shard = (k, n, shard_files(test_counts(config.rootpath, "tests"), n))
+    return config._echo_shard
 
-    # Одинаковое число тестов еще не гарантирует одинаковый набор на всех машинах.
-    ids = sorted(it.nodeid for it in items)
-    if len(set(ids)) != len(ids):
-        raise pytest.UsageError("Повторяющиеся идентификаторы тестов")
-    digest = hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest()
-    config._echo_shard = (k, n, len(items), digest)
-    config.hook.pytest_deselected(items=drop)
-    items[:] = keep
+
+def pytest_ignore_collect(collection_path, config):
+    """Часть набора для одной машины CI (ECHO_TEST_SHARD=k/n, .github/workflows/ci.yml, задание backend-part): чужие
+    файлы тестов не импортируются: сбор всего набора шел на каждой машине от 30 с. Без переменной ничего не меняется."""
+    shard = _my_shard(config)
+    if shard and collection_path.name.startswith("test_") and collection_path.suffix == ".py":
+        # файл не из раскладки не пропускаем: pytest_collection_modifyitems остановит запуск
+        owner = shard[2].get(collection_path.relative_to(config.rootpath).as_posix(), shard[0])
+        return True if owner != shard[0] else None
+    return None
+
+
+def pytest_collection_modifyitems(config, items):
+    shard = _my_shard(config)
+    if not shard:
+        return
+    k, n, owner = shard
+    alien = sorted({_file_of(it) for it in items if owner.get(_file_of(it)) != k})
+    if alien:
+        raise pytest.UsageError("ECHO_TEST_SHARD=%d/%d: файлы не этой части: %s" % (k, n, ", ".join(alien)))
+    if not items:
+        raise pytest.UsageError("ECHO_TEST_SHARD=%d/%d: части не досталось тестов" % (k, n))
 
 
 def pytest_collection_finish(session):
-    """Отчет части пишется по окончательному списку тестов (после всех хуков отбора), а не по раскладке: если что-то
-    еще отберет тесты, сумма частей не сойдется с total, и итог backend будет красным."""
-    shard = getattr(session.config, "_echo_shard", None)
-    report = os.getenv("ECHO_TEST_SHARD_REPORT")
-    if not shard or not report or getattr(session.config, "workerinput", {}).get("workerid", "gw0") != "gw0":
+    """Отчет части пишется по окончательному списку тестов (после всех хуков отбора), а не по раскладке. Полный список
+    пишет отдельный запуск с --collect-only без ECHO_TEST_SHARD (ECHO_TEST_FULL_REPORT, задание backend-check).
+    Итоговое задание backend сверяет, что части вместе дали ровно полный список (scripts/check_test_shards.py)."""
+    if getattr(session.config, "workerinput", {}).get("workerid", "gw0") != "gw0":
         return
     import json
 
-    k, n, total, digest = shard
+    ids = sorted(item.nodeid for item in session.items)
+    shard = _my_shard(session.config)
+    full = os.getenv("ECHO_TEST_FULL_REPORT")
+    if full and not shard:
+        with open(full, "w", encoding="utf-8") as fh:
+            json.dump({"full": ids}, fh, ensure_ascii=False)
+    report = os.getenv("ECHO_TEST_SHARD_REPORT")
+    if not shard or not report:
+        return
     files = {}
     for item in session.items:
         files[_file_of(item)] = files.get(_file_of(item), 0) + 1
     with open(report, "w", encoding="utf-8") as fh:
-        data = {
-            "shard": k, "of": n, "total": total, "collection_sha256": digest,
-            "nodeids": sorted(item.nodeid for item in session.items), "files": dict(sorted(files.items())),
-        }
-        json.dump(data, fh, ensure_ascii=False)
+        json.dump({"shard": shard[0], "of": shard[1], "nodeids": ids, "files": dict(sorted(files.items()))}, fh,
+                  ensure_ascii=False)
 
 
 @event.listens_for(Engine, "checkin")

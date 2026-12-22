@@ -1,6 +1,7 @@
 """Детерминированная раскладка файлов серверных тестов."""
 import json
 import math
+import re
 from pathlib import Path
 from statistics import median
 
@@ -25,6 +26,16 @@ def load_weights(path=WEIGHTS):
     ):
         raise ValueError("Некорректные нижние границы времени")
     return seconds, bounds
+
+
+def test_counts(root, folder):
+    """Файл -> число функций тестов в тексте. Нужно только файлам без веса: точное число дал бы сбор, а он долгий."""
+    start = re.compile(r"^\s*(?:async )?def test_", re.M)
+    return {p.relative_to(root).as_posix(): max(1, len(start.findall(p.read_text(encoding="utf-8"))))
+            for p in sorted((Path(root) / folder).rglob("test_*.py"))}
+
+
+test_counts.__test__ = False  # имя похоже на тест, а pytest собирает и импортированное
 
 
 def shard_files(counts, n, seconds=None):

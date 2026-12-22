@@ -250,7 +250,7 @@ class TemplateRepo:
                 found.append(Template(path, text))
         if len(found) != 1:
             raise TemplateError("template_unclear")
-        if not _wraps_pages(found[0]):
+        if START not in found[0].text and not _wraps_pages(found[0]):  # свою вставку меняем и убираем, где она стоит
             others = [f for f in files if f["path"] not in paths and not _NO_COUNTER.search(f["path"])
                       and f["path"].lower().endswith((".html", ".htm"))]
             if len(others) > MAX_CANDIDATES or any(

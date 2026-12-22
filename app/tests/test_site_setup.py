@@ -1613,6 +1613,23 @@ def test_blog_gets_the_working_counter_before_the_first_visit(db, world):
     assert view["steps"]["data"] is False and view["status"] == "active"  # «данные идут» только с визитами
 
 
+@pytest.mark.parametrize("visits", [0, 5])
+def test_working_code_of_a_moved_counter_does_not_go_to_the_blog(db, world, visits):
+    """Код на главной есть, а счетчик в Метрике уже считает другой адрес: в блог только после визитов отсюда."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.html_meta, world.html_ids = "tilda", True, ["555001"]
+    world.visits, world.domains = {555001: visits}, {"other.example": visits}
+    world.counters[0].update(site="other.example", mirrors=[])
+    db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t" * 32, verified_at=now()))
+    db.commit()
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    assert in_blog(db) is None and ss.view(db, cid)["steps"]["code"] is True
+    world.visits, world.domains = {555001: 6}, {"other.example": 5, world.host: 1}
+    go(db, cid, world)
+    assert in_blog(db) == 555001
+
+
 def in_blog(db):
     db.expire_all()
     return db.scalar(select(ClientBlog.metrika_id))
@@ -3266,6 +3283,19 @@ def test_request_says_what_is_inside(db, world, counter, tag, title, adds):
     assert pr["title"] == title
     assert ("код Яндекс Метрики" in pr["body"], "метатег" in pr["body"]) == (counter, tag)
     assert ("Счетчик Метрики этот запрос не добавляет" in pr["body"]) is not counter
+
+
+def test_our_block_is_removed_from_a_page_with_neighbours(db, world):
+    """Запрос приняли раньше, чем появилось правило о соседних страницах: отмена и замена работают."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world, 2)
+    world.github.merge(1)
+    world.github.foreign_file("about.html", PAGE)
+    go(db, cid, world)
+    ss.undo(db, cid, ops(db, cid, "install_repo")[0].id, user_id=uid, runner=ss.InlineRunner(), deps=world)
+    db.expire_all()
+    assert ops(db, cid, "install_repo")[0].status == "rolled_back" and len(world.github.prs) == 2
 
 
 def test_words_of_a_replacing_request():

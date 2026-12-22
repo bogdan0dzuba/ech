@@ -241,7 +241,7 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
     """Человек вставил код или добавил запись: проверить сейчас. Частота та же, что у кнопок кабинета; слишком часто:
     просто отдаем текущее состояние."""
     link, refusal = _open(db, body.token)
-    if refusal is not None:
+    if link is None:
         return refusal
     cid = link["client_id"]
     state, soon = page_state(db, cid) or {}, False

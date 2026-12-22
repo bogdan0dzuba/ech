@@ -411,7 +411,8 @@ a { color: #2358b8 }
      if (!busy && !document.hidden) {
        const before = last, data = await request('status', {token}).catch(() => null);
        if (!busy && last === before && data && JSON.stringify(data.site) !== JSON.stringify(before.site)) {
-         const text = by('notice').textContent; show(data); notice(text);
+         const text = by('notice').textContent, dns = site => site && site.dns && site.dns.status;
+         show(data); notice(dns(data.site) === dns(before.site) ? text : '');
        }
      }
      sitePoll();

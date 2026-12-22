@@ -751,7 +751,8 @@ class Pass:
         except ApiError:  # неизвестно: ни «данные идут», ни «данных нет», и номер никуда не несем
             self.soon, self.data_known = True, False
             return
-        self.ours = (address in ("own", "shared") or self.code_seen or self.data_seen
+        # код на главной чужого адреса не перевешивает: счетчик могли перенести, нужны визиты отсюда
+        self.ours = (address in ("own", "shared") or self.code_seen and address != "foreign" or self.data_seen
                      or address == "new" and self._created_by_us())
         if not self.ours:
             self.stranger = "other_site" if address == "foreign" else "site_unknown"

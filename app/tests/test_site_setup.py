@@ -3078,9 +3078,10 @@ def test_unpublished_counter_is_not_a_working_one(db, world, write_on):
     """Наш счетчик раньше был виден, теперь его код только в файле, а на сайте тег-менеджер: «код» не выполнен."""
     cid, uid = make(db, world, engine="static")
     repo_row(db, cid, uid)
-    world.on_page = lambda: ["70001"]
     begin(db, cid, uid, [*ALL, "install_repo"])
-    go(db, cid, world, 2)
+    go(db, cid, world)
+    world.on_page = lambda: ["70001"]
+    go(db, cid, world)
     assert ss.view(db, cid)["steps"]["code"] is True
     world.on_page, world.tag_manager = lambda: [], True
     page = PAGE.decode().replace("<title>", '<script>ym(70001,"init",{})</script><title>')

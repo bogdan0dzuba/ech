@@ -49,20 +49,25 @@ PROTECTED_FILES = {
     "копии и восстановление": r"(backup_check|publisher_restore)",
     "миграции": r"(migrations_expanding)",
     # Сверх перечня плана: персональные данные, секреты и защита от чужого ввода.
-    "персональные данные и секреты": r"(brief_public|brief_export|audit_hardening|audit_claim_token|"
-                                     r"live_page_escaped|github_app|notify_link|tilda_session)",
+    "персональные данные, секреты, чужой ввод": r"(brief_public|brief_export|audit_hardening|audit_claim_token|"
+                                                r"live_page_escaped|github_app|notify_link|tilda_session)",
 }
 # Отдельные тесты в остальных файлах: по имени функции или по тексту тела.
 PROTECTED_TESTS = {
-    "изоляция": (r"foreign|other_(client|user|project|site)|another_(client|user|project)|stranger|isolat|leak|"
-                 r"cross_(client|project)|чуж", r"чуж[ауоеи]|\bforeign\b|stranger|other_client"),
-    "доступ и роли": (r"forbid|denied|anonym|unauth|\brole|permission|csrf|secret|token_not|admin_only",
-                      r"\b40[13]\b"),
+    "изоляция": (r"foreign|other_(client|user|project|site|owner)|another_(client|user|project|site|owner)|stranger|"
+                 r"isolat|leak|cross_(client|project)|two_(clients|projects|owners|sites)|do_not_(mix|see)|each_other|"
+                 r"neighbo|чуж", r"чуж[ауоеи]|\bforeign\b|stranger|other_client"),
+    "доступ и роли": (r"forbid|denied|anonym|unauth|\brole|permission|csrf|secret|token_not|admin_only|support_mode|"
+                      r"member|admin|login|internal_(address|resolution)|private_address|ssrf|crypto|crypt|consent",
+                      r"\b40[13]\b|support_mode|support_session"),
     "деньги и расходы": (r"budget|spend|cost|payment|price|money|limit", r"RouterAI|budget|spend"),
-    "удаление и снятие": (r"delet|purge|erase|withdraw|revok|remove", r"\.delete\(|DELETE FROM"),
-    "запреты публикатора": (r"hold|pause|paused|blocked|never_publish|not_publish", r"hold_reason|publisher_guard"),
+    "удаление и снятие": (r"delet|purge|erase|withdraw|revok|remove|disconnect|scrub|unlink",
+                          r"\.delete\(|DELETE FROM"),
+    "запреты публикатора": (r"hold|held|pause|paused|blocked|stopped|freeze|frozen|never_publish|not_publish|"
+                            r"does_not_publish", r"hold_reason|publisher_guard|service_hold"),
+    "персональные данные, секреты, чужой ввод": (r"escap|inject|internal_redirect|pii", r"\bpii\."),
+    "гонки и блокировки": (r"race|concurrent|two_tabs|lock", r"pg_advisory|threading\."),
 }
-
 
 def run(data: Path, extra: list[str]) -> int:
     if not os.getenv("DATABASE_URL") or os.getenv("ECHO_TESTS_ALLOW_TRUNCATE") != "1":
@@ -147,6 +152,12 @@ def decorator_frame(node):
     return tuple(frame)
 
 
+def without_docstring(body):
+    if body and isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant):
+        return body[1:]
+    return body
+
+
 def collect_functions(path: Path):
     tree = ast.parse(path.read_text(encoding="utf-8"))
     out = []
@@ -156,9 +167,7 @@ def collect_functions(path: Path):
             if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
                 visit(node.body, prefix + node.name + "::")
             elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
-                statements = node.body
-                if statements and isinstance(statements[0], ast.Expr) and isinstance(statements[0].value, ast.Constant):
-                    statements = statements[1:]
+                statements = without_docstring(node.body)
                 forms, values = shape(statements)
                 first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
                 out.append({
@@ -231,8 +240,9 @@ def similar_groups(functions, run_arcs, taken, similar=SIMILAR, shortest=4):
             if matcher.ratio() < similar:
                 continue
             common = sum(sum(other["statement_lines"][b:b + size]) for _, b, size in matcher.get_matching_blocks())
+            unmatched = sum(other["statement_lines"]) - common
             members.append(other)
-            saved += max(0, common - 1)
+            saved += max(0, other["lines"] + 2 - unmatched - 1)
         if len(members) > 1 and saved:
             used.update(m["name"] for m in members)
             groups.append({"class": "B", "members": members, "now": sum(m["lines"] + 2 for m in members),
@@ -288,7 +298,7 @@ def repeated_setup(path: Path):
     """Строки, которые ушли бы, если одинаковое начало нескольких тестов файла вынести в фикстуру (задача Т14)."""
     tests = [n for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
              if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")]
-    bodies = [[(ast.dump(s), s.end_lineno - s.lineno + 1) for s in t.body] for t in tests]
+    bodies = [[(ast.dump(s), s.end_lineno - s.lineno + 1) for s in without_docstring(t.body)] for t in tests]
     prefixes = collections.Counter(tuple(d for d, _ in b[:k]) for b in bodies for k in range(2, len(b) + 1))
     used, saved = set(), 0
     for key, count in sorted(prefixes.items(), key=lambda kv: (-len(kv[0]) * (kv[1] - 1), kv[0])):
@@ -316,8 +326,63 @@ def repeated_helpers(paths):
     return len(copies), sum((len(lines) - 1) * (lines[0] + 2) for lines in copies)
 
 
+class Anonymous(ast.NodeTransformer):
+    """Убирает еще и имена переменных, функций и атрибутов: остается только строение кода."""
+
+    def visit_Name(self, node):
+        node.id = "N"
+        return node
+
+    def visit_Attribute(self, node):
+        self.generic_visit(node)
+        node.attr = "a"
+        return node
+
+
+def flattened(statements):
+    """Операторы с развернутыми with, for и if: (форма без имен, число строк)."""
+    out = []
+    for s in statements:
+        inner = getattr(s, "body", None)
+        if isinstance(s, (ast.With, ast.AsyncWith, ast.For, ast.AsyncFor, ast.While, ast.If)) and inner:
+            out.append(("block:" + type(s).__name__, inner[0].lineno - s.lineno))
+            out += flattened([*inner, *getattr(s, "orelse", [])])
+        else:
+            walker = Shape()
+            clone = walker.visit(ast.parse(ast.unparse(s)).body[0])
+            out.append((ast.dump(Anonymous().visit(clone)), s.end_lineno - s.lineno + 1))
+    return out
+
+
+def loosest(path: Path, similar=0.5):
+    """Самое мягкое из измеренных правил: имена и значения убраны, блоки развернуты, покрытие не учитывается."""
+    functions = []
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            items = flattened(without_docstring(node.body))
+            first = min([node.lineno, *(d.lineno for d in node.decorator_list)])
+            functions.append((node.end_lineno - first + 1, [f for f, _ in items], [n for _, n in items]))
+    functions.sort(key=lambda f: -len(f[1]))
+    used, saved = set(), 0
+    for i, base in enumerate(functions):
+        if i in used:
+            continue
+        for j, other in enumerate(functions):
+            if j <= i or j in used:
+                continue
+            matcher = difflib.SequenceMatcher(None, base[1], other[1], autojunk=False)
+            if matcher.ratio() < similar:
+                continue
+            common = sum(sum(other[2][b:b + size]) for _, b, size in matcher.get_matching_blocks())
+            gain = other[0] + 2 - (sum(other[2]) - common) - 1
+            if gain > 0:
+                saved += gain
+                used.update((i, j))
+    return saved
+
+
 def bounds(results, paths):
-    """Нарочно мягкие правила: показывают, сколько строк было бы самое большее, если строгие правила что-то теряют."""
+    """Нарочно мягкие правила: сколько строк получилось бы, если строгие правила что-то теряют. Это не кандидаты."""
     any_columns = 0
     for r in results:
         buckets = collections.defaultdict(list)
@@ -331,6 +396,9 @@ def bounds(results, paths):
         groups = [g for r in results for g in similar_groups(r["functions"], None, set(), similar, 2)]
         print("граница: сходство от %s без учета покрытия, функций" % similar, sum(len(g["members"]) for g in groups),
               "минус строк", sum(g["saved"] for g in groups))
+    print("граница: самое мягкое правило (без имен, блоки развернуты), минус строк", sum(loosest(p) for p in paths))
+    short = [f for r in results for f in r["functions"] if len(f["forms"]) < 4]
+    print("класс B не смотрит тесты короче 4 операторов: функций", len(short), "строк", sum(f["lines"] for f in short))
     print("одинаковое начало тестов в фикстуры, минус строк", sum(repeated_setup(p) for p in paths))
     print("одинаковые помощники в разных файлах: групп %d, лишних строк %d"
           % repeated_helpers([*paths, TESTS / "helpers.py"]))

@@ -9,6 +9,8 @@
 если его даты (event_date, при заданном end_date весь отрезок до него) пересекаются с неделей; незавершенное событие
 без end_date считается днем event_date. Причину падения или роста справочник не называет, это решает читающий отчет.
 Адрес события это якорь на нашей странице `/obnovleniya/<площадка>/#<id>`, а не источник.
+Отчет и «Выводы» обещают обновления поиска Google и Яндекса (docs/WEEKLY-REPORT.md), поэтому берутся только площадки
+`SEARCH_PLATFORMS` (Issue #1294); остальные разделы справочника, включая Bing, сюда не входят.
 """
 import json
 import logging
@@ -20,6 +22,7 @@ log = logging.getLogger("echo_api.search_updates")
 PACKED = pathlib.Path(__file__).resolve().parent / "assets" / "updates_records"
 SOURCE = pathlib.Path(__file__).resolve().parents[2] / "content" / "echo-ai" / "updates" / "records"
 MAX_EVENTS = 10
+SEARCH_PLATFORMS = ("google", "yandex")  # отбор до предела MAX_EVENTS: чужие события не вытесняют нужные
 IMPORTANCE_ORDER = {"major": 0, "minor": 1}
 
 
@@ -56,8 +59,8 @@ def _records(base: pathlib.Path) -> list[dict]:
 
 
 def week_events(first: date, last: date, today: date, base: pathlib.Path | None = None) -> list[dict] | None:
-    """События, пересекающие неделю first..last, не больше MAX_EVENTS (существенные первыми, затем по дате); None,
-    если справочника нет."""
+    """Обновления поиска Google и Яндекса (`SEARCH_PLATFORMS`), пересекающие неделю first..last, не больше MAX_EVENTS
+    (существенные первыми, затем по дате); None, если справочника нет."""
     base = base or root()
     if base is None:
         return None
@@ -75,7 +78,7 @@ def week_events(first: date, last: date, today: date, base: pathlib.Path | None 
         if end < start or start > last or end < first:
             continue
         platform, rid = rec.get("platform"), rec.get("id")
-        if not isinstance(platform, str) or not isinstance(rid, str):
+        if platform not in SEARCH_PLATFORMS or not isinstance(rid, str):
             continue
         found.append({"id": rid, "platform": platform, "title": str(rec.get("title") or "")[:200],
                       "event_date": start.isoformat(), "end_date": _day(rec.get("end_date")) and end.isoformat(),

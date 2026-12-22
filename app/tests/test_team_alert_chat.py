@@ -3,12 +3,24 @@ import logging
 
 import pytest
 from helpers import sign_in
-from notify_support import BOT, HEADERS, TOKEN, channel_post, group_msg, post_update, private_msg, web_user
+from notify_support import (
+    BOT,
+    HEADERS,
+    TOKEN,
+    channel_post,
+    group_msg,
+    member_update,
+    post_update,
+    private_msg,
+    update,
+    web_user,
+)
 from sqlalchemy import select, text
 
 from echo_api import admin_routes, alerts
 from echo_api.main import app
 from echo_api.models import NotifyChat, TeamAlertChat
+from echo_api.notify import team, webhook
 
 URL = "/api/admin/telegram-bot/team-chat"
 BOT_URL = "/api/admin/telegram-bot"
@@ -302,3 +314,61 @@ def test_status_in_team_chat_says_so(admin, db, tg):
     answer = post_update(admin, private_msg(7, "/status", chat_id=111)).json()
     assert "оповещения команды" in answer["text"]
     assert "ничего не привязано" in post_update(admin, private_msg(8, "/status", chat_id=999)).json()["text"]
+
+
+# ---------- хвосты приемок PR #1228 (Issue #1239) ----------
+
+def test_outsider_block_does_not_unlink(admin, db, tg):
+    link_chat(admin, tg, chat_id=111)
+    post_update(admin, member_update(9, 666, "kicked"))
+    db.expire_all()
+    assert db.get(TeamAlertChat, "team").tg_chat_id == 111
+
+
+def test_foreign_group_migration_does_not_steal(admin, db, tg):
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    code = code_of(issue(admin)["group_link"])
+    post_update(admin, group_msg(1, "/start@%s %s" % (BOT, code), chat_id=-777))
+    post_update(admin, update(3, message={"message_id": 2, "chat": {"id": -888, "type": "group"}, "date": 1,
+                                          "migrate_to_chat_id": -1001999888777}))
+    db.expire_all()
+    assert db.get(TeamAlertChat, "team").tg_chat_id == -777
+
+
+def test_linked_chat_wins_over_env(admin, db, tg, monkeypatch):
+    link_chat(admin, tg, chat_id=111)
+    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "-100555")
+    assert alerts.resolve_chat() == "111"
+
+
+@pytest.mark.parametrize("fallback,told", (("-100555", 1), ("111", 0), ("", 0)))
+def test_bot_removed_is_reported_to_the_fallback_chat(admin, db, tg, monkeypatch, fallback, told):
+    link_chat(admin, tg, chat_id=111)
+    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", fallback)
+    tg.calls.clear()
+    post_update(admin, member_update(9, 111, "kicked"))
+    db.expire_all()
+    assert db.get(TeamAlertChat, "team").tg_chat_id is None
+    assert [m["text"] for m in tg.sent()] == [team.REMOVED_TEXT] * told
+    assert sent_to(tg, fallback) == [team.REMOVED_TEXT] * told
+
+
+def test_outsider_block_does_not_report_to_fallback(admin, db, tg, monkeypatch):
+    link_chat(admin, tg, chat_id=111)
+    monkeypatch.setenv("TELEGRAM_ALERT_CHAT_ID", "-100555")
+    tg.calls.clear()
+    post_update(admin, member_update(9, 666, "kicked"))
+    assert tg.sent() == []
+
+
+@pytest.mark.parametrize("topic", (True, False))
+def test_topic_link_says_alerts_go_to_the_general_chat(admin, db, tg, topic):
+    admin.put(BOT_URL, json={"token": TOKEN}, headers=HEADERS)
+    code = code_of(issue(admin)["group_link"])
+    message = {"message_id": 5, "chat": {"id": -1001555, "type": "supergroup"}, "date": 1,
+               "text": "/start@%s %s" % (BOT, code)}
+    if topic:
+        message.update(is_topic_message=True, message_thread_id=7)
+    reply = post_update(admin, update(1, message=message)).json()
+    assert reply["text"] == webhook.TEXT_TEAM_OK + (webhook.TEXT_TEAM_TOPIC if topic else "")
+    assert reply.get("message_thread_id") == (7 if topic else None)

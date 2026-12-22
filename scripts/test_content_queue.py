@@ -242,6 +242,20 @@ class Queue(Base):
         self.assertEqual(self.one(res)["rejected"], {"gen": 1})
         self.assertIn("expired: " + old, cq.text(res))
 
+    def test_tips_name_the_commit_the_decision_was_made_on(self):
+        self.client()
+        self.commit()
+        old, claim = f"rejected/topics/kuhni/{self.stamp(8 * 24)}-2026-12-18", "gen/kuhni/2026-12-18-1"
+        self.branch(old)
+        self.branch(claim, age_h=7)
+        self.branch("gen/drugoy/2026-12-18-1")
+        sha = lambda b: subprocess.run(["git", "-C", str(self.repo), "rev-parse", f"refs/remotes/origin/{b}"], check=True,
+                                       capture_output=True, text=True).stdout.strip()
+        res = self.run_queue()
+        self.assertEqual((res["next"]["action"], res["expired"]), ("cleanup", [old]))
+        self.assertEqual(res["tips"], {old: sha(old), claim: sha(claim)})
+        self.assertIn(f"tip: {claim} {sha(claim)}", cq.text(res))
+
     def test_topics_branch_without_pr_is_claim_in_progress(self):
         self.client()
         self.commit()

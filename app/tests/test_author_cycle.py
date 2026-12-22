@@ -30,6 +30,7 @@ ANSWER = """# Кухонный уголок для маленькой кухни
 Обозначьте контур сиденья на полу малярной лентой. Проверьте, удобно ли выйти из-за стола,
 когда соседнее место занято.
 """
+QUERIES = ("кухонный уголок", "обеденный стол на кухню")  # первая в плане, вторая свободна
 
 
 def test_approved_plan_to_fake_publication(web, db, gw, monkeypatch, tmp_path):
@@ -50,11 +51,11 @@ def test_approved_plan_to_fake_publication(web, db, gw, monkeypatch, tmp_path):
         (directory / name).write_text(item["files"][name], encoding="utf-8")
     commit()
     assert queue.build(repo, [])["next"]["action"] == "topics"
-    # Имитируем поступление набора, уже согласованного в ready. Очередь читает из него только версию брифа.
+    # Имитируем поступление набора, уже согласованного в ready. Очередь читает из него версию брифа и запросы.
     brief_sha = hashlib.sha256(item["files"]["brief-public.md"].encode()).hexdigest()
     topics = directory / "topics"
     topics.mkdir()
-    (topics / "2026-12-17.json").write_text(json.dumps({"brief_sha": brief_sha, "topics": []}), encoding="utf-8")
+    (topics / "2026-12-17.json").write_text(json.dumps({"brief_sha": brief_sha, "topics": [{"query": q} for q in QUERIES]}), encoding="utf-8")
     commit()
     assert queue.build(repo, [])["clients"][0]["reason"] == "waiting_plan"
     (directory / "plan.tsv").write_text(item["files"]["plan.tsv"], encoding="utf-8")
@@ -77,7 +78,7 @@ def test_approved_plan_to_fake_publication(web, db, gw, monkeypatch, tmp_path):
     assert not [x["code"] for x in result["findings"] if x["level"] == "error"]
     assert result["files"] == [topic["file"]]
     commit()
-    assert queue.build(repo, [], now=int(now.timestamp()))["clients"][0]["reason"] == "plan_done"
+    assert queue.build(repo, [])["clients"][0]["reason"] == "plan_done"  # в наборе есть свободная тема
     seal_baseline(db, cid)
 
     def deliver():

@@ -30,7 +30,7 @@ PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос вхо�
 менялся позже плана и текст его другой), `plan_error` (план или его история не читается: нужен человек),
 `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
 брифе), `plan_done` (все статьи уже есть, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist` и `plan_error` названы отдельными
-списками; два последних считаются и при открытой ветке клиента.
+списками; два последних считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
 
 Вывод только служебный: slug, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
 показывать в Issue и чате (имя папки клиента это slug). Сеть, база и модели не вызываются. Зависимость:
@@ -89,6 +89,17 @@ def branches(repo: Path) -> list:
         if name and ts.isdigit():
             res.append((name, int(ts)))
     return res
+
+
+def tips(repo: Path, names: list) -> dict:
+    """Вершины веток, которые очередь велит снять: удаление принимает только ту вершину, по которой принято решение."""
+    out = {}
+    for name in names:
+        sha = _git(repo, "rev-parse", "--verify", f"refs/remotes/origin/{name}^{{commit}}")
+        if sha is None:
+            raise RuntimeError("Не удалось прочитать вершину ветки origin")
+        out[name] = sha.strip()
+    return out
 
 
 def _git_merge_probe(repo: Path, *args) -> tuple[int, str]:
@@ -364,7 +375,7 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int) -> dict:
 def build(repo: Path, prs: list, now: int | None = None) -> dict:
     content = repo / "content"
     if content.is_symlink() or not content.is_dir():
-        return {"clients": [], "next": None, "needs_specialist": [], "plan_error": [], "stuck": [], "expired": []}
+        return {"clients": [], "next": None, "needs_specialist": [], "plan_error": [], "stuck": [], "expired": [], "tips": {}}
     now = int(time.time()) if now is None else now
     idx, expired = index_branches(repo, branches(repo), set(prs), now)
     items, last = [], {}
@@ -381,7 +392,8 @@ def build(repo: Path, prs: list, now: int | None = None) -> dict:
     return {"clients": items, "next": work[0] if work else None,
             "needs_specialist": [i["slug"] for i in items if i.get("needs_specialist")],
             "plan_error": [i["slug"] for i in items if i.get("plan") == "error"],
-            "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired}
+            "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired,
+            "tips": tips(repo, expired + [w["branch"] for w in work if w["action"] == "cleanup"])}
 
 
 def text(res: dict) -> str:
@@ -397,6 +409,7 @@ def text(res: dict) -> str:
     for key in ("stuck", "needs_specialist", "plan_error", "expired"):
         if res.get(key):
             lines.append(f"{key}: " + " ".join(res[key]))
+    lines += [f"tip: {name} {sha}" for name, sha in res.get("tips", {}).items()]
     return "\n".join(lines)
 
 

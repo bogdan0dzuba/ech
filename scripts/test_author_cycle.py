@@ -409,6 +409,11 @@ class Money(Base):
         self.assertEqual((self.code, self.model.replies, len(self.articles())), (0, [], 1))
         self.assertEqual(self.model.calls[-1]["max_tokens"], 12288)
 
+    def test_step_limit_ends_the_work(self):
+        path = ["мусор", GOOD, "не json", review("доработка")] * ac.MAX_REVISIONS
+        self.run_once(*path[:ac.MAX_STEPS], clients=["shop-a"])
+        self.assertEqual((self.model.replies, self.reasons()["shop-a", "stopped"]), ([], "too_many_steps"))
+
     def test_ready_answer_of_last_step_is_used(self):
         with mock.patch.object(ac, "MAX_STEPS", 2):
             self.run_once(GOOD, PASS, clients=["shop-a"])

@@ -1129,7 +1129,7 @@ class Publisher:
                 if art.status == "in_review" and not service_publication.approvable(db, art):
                     report.add("service_approval_missing")  # ждет клиента: срез ради нее не снимаем
                     continue
-                # первая публикация на сайт без исходного среза не идет (#377): система снимает его здесь (решение 9999)
+                # первая публикация на сайт без исходного среза не идет (#377): система снимает его здесь (решение 1313)
                 held = site_baseline.auto_seal(db, client_id, now) if pub.channel == "site" else None
                 if held is not None:
                     report.add("baseline_wait" if held == "wait" else "baseline_missing")

@@ -107,7 +107,7 @@ def test_history_survives_replacement_of_projection_and_gate_follows_baseline(db
         sh.record(db, cid, source, sh.subject_of(source, site), numbers(source), **(
             {"period_from": ago(days=31), "period_to": ago(days=2)} if source != "indexing" else {}))
     sh.record(db, cid, "speed", sh.subject_of("speed", site), numbers("speed"))
-    # 1. срез начал человек и не запечатал: первая публикация не идет, система его не трогает (решение 9999)
+    # 1. срез начал человек и не запечатал: первая публикация не идет, система его не трогает (решение 1313)
     sb.create(db, cid, u, control_url="https://srez.ru/kontakty")
     db.commit()
     clock = FakeClock()

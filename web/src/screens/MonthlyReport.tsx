@@ -2,13 +2,16 @@ import "../styles/analytics.css";
 import { Link, useParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type MonthlyReport, type MonthTrafficLine } from "../api/types";
+import { useSessionOptional } from "../auth/session";
 import { SITE_URL } from "../brand";
+import { decodeHost } from "../domain";
 import { errorText } from "../errors";
+import { googleVisible } from "../google";
 import { Section } from "../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../ui/KpiTile";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, plural, useAsync } from "../ui/kit";
 import { fmtValue, periodRange } from "./analytics";
-import { capital, isMonthKey, lineDelta, materialRows, monthBlock, monthLabel, monthReason, nextText } from "./monthlyReport";
+import { capital, isMonthKey, lineDelta, materialRows, monthBlock, monthLabel, monthReason, monthScale, nextText } from "./monthlyReport";
 
 const LIST = "/analytics?tab=months";
 const LATE = "собран позже срока";
@@ -51,7 +54,7 @@ export default function MonthlyReportPage() {
   }
   if (q.status === "error") return (<><PageHead title={title}>{back}</PageHead><ErrorState title="Не удалось загрузить отчет" hint={errorText(q.error)} onRetry={q.retry} /></>);
   const r = q.data!;
-  const host = r.site?.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const host = r.site ? decodeHost(r.site.replace(/^https?:\/\//, "").replace(/\/.*$/, "")) : null;
   return (
     <>
       <PageHead title={title} sub={[host, r.period && periodRange(r.period, fmtDate), `собран ${fmtDate(r.built_at)}${r.late ? ", позже срока" : ""}`].filter(Boolean).join(" · ")}>{back}</PageHead>
@@ -99,16 +102,21 @@ function Materials({ r }: { r: MonthlyReport }) {
 }
 
 function Numbers({ r }: { r: MonthlyReport }) {
-  const yandex = monthBlock(r.yandex, "yandex");
-  const google = monthBlock(r.google, "google");
+  const session = useSessionOptional();
+  const me = session?.state.status === "ready" ? session.state.me : null;
+  const scale = monthScale(r.period, r.previous);
+  const yandex = monthBlock(r.yandex, "yandex", scale);
+  const google = monthBlock(r.google, "google", scale);
+  // сервер Google не предлагает и чисел за месяц нет: блока нет, «подключите» не пишем
+  const offered = !me || googleVisible(me) || google.tiles.length > 0;
   return (
     <>
       <Block title="Визиты, заявки и поиск Яндекса" b={yandex} previous={r.previous} />
       {r.google_hidden ? (
         <Section title="Поиск Google"><p className="small">В режиме поддержки числа Google не показываются.</p></Section>
-      ) : (
+      ) : offered ? (
         <Block title="Поиск Google" b={google} previous={r.previous} />
-      )}
+      ) : null}
     </>
   );
 }
@@ -132,8 +140,8 @@ function Block({ title, b, previous }: { title: string; b: ReturnType<typeof mon
   );
 }
 
-function Cell({ l, k }: { l: MonthTrafficLine; k: "visits" | "leads" }) {
-  const d = l[k] === null ? null : lineDelta(l, k);
+function Cell({ l, k, scale }: { l: MonthTrafficLine; k: "visits" | "leads"; scale: number }) {
+  const d = l[k] === null ? null : lineDelta(l, k, scale);
   return <td className="r" data-col={k} data-label={k === "visits" ? "визиты" : "заявки"}><span className="mr-num">{fmtValue(l[k])}</span>{d ? <> <DeltaChip d={d} /></> : null}</td>;
 }
 
@@ -143,8 +151,9 @@ function Traffic({ r }: { r: MonthlyReport }) {
     return <Section title="Откуда пришли люди"><p className="small">{monthReason(t.reason) ?? "Данных за месяц нет. Это не ноль."}</p></Section>;
   }
   const leads = t.leads === "ok";
+  const scale = monthScale(r.period, r.previous);
   const row = (l: MonthTrafficLine, cls?: string) => (
-    <tr key={l.key} data-row={l.key} className={cls}><td>{l.label}</td><Cell l={l} k="visits" />{leads && <Cell l={l} k="leads" />}</tr>
+    <tr key={l.key} data-row={l.key} className={cls}><td>{l.label}</td><Cell l={l} k="visits" scale={scale} />{leads && <Cell l={l} k="leads" scale={scale} />}</tr>
   );
   const compare = monthReason(t.previous_reason);
   return (

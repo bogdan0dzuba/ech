@@ -16,7 +16,7 @@ from test_weekly_report_api import connect_google
 
 from echo_api import connections as conns
 from echo_api import monthly_report as mr
-from echo_api import numbers_summary, service_hold, token_health
+from echo_api import numbers_summary, token_health
 from echo_api import weekly_report as wr
 from echo_api.database import session_factory
 from echo_api.models import Client, MonthlyReportPart, Site
@@ -189,6 +189,39 @@ def test_package_counts_articles_up_to_the_end_of_month(db):
         "started_on": "2027-01-11", "ends_on": "2027-04-10", "articles": 12, "published": 1}
 
 
+def test_package_of_the_month_survives_replacement_before_build(db):
+    cid = make_client(db)
+    client = db.get(Client, cid)
+    old = make_pkg(db, client, started=date(2026, 11, 1), apm=4, term=3)
+    old.closed_at, old.closed_reason = datetime(2027, 2, 1, 9, tzinfo=UTC), "replaced"
+    db.commit()
+    make_pkg(db, client, started=FEB, apm=8, term=3)
+    publish(db, client, date(2027, 1, 12))
+    mr.build_month(session_factory(), cid, JAN, READY)
+    assert parts(db, cid)["materials"].body["package"] == {
+        "started_on": "2026-11-01", "ends_on": "2027-01-31", "articles": 12, "published": 1}
+    old.closed_at = datetime(2026, 12, 20, tzinfo=UTC)  # закрыт до начала месяца: в январе пакета не было
+    db.execute(text("DELETE FROM monthly_report_part"))
+    db.commit()
+    mr.build_month(session_factory(), cid, JAN, READY)
+    assert parts(db, cid)["materials"].body["package"] is None
+
+
+def test_withdrawn_and_undated_materials(db):
+    cid = make_client(db)
+    client = db.get(Client, cid)
+    publish(db, client, date(2027, 1, 20), withdrawn=True)
+    db.commit()
+    assert mr.first_month(db, cid) is None  # вышло только снятое: отчитываться не о чем
+    publish(db, client, date(2027, 1, 21))
+    db.execute(text("UPDATE publication SET published_at = NULL WHERE published_at > '2027-01-20 20:00+00'"))
+    db.commit()
+    mr.build_month(session_factory(), cid, JAN, READY)
+    rows = parts(db, cid)
+    assert rows["materials"].body["items"] == [] and rows["materials"].body["date_unknown"] == 1
+    assert "whole_site" not in [n["code"] for n in rows["notes"].body["notes"]]  # чисел нет, оговорок к ним тоже
+
+
 def test_material_day_is_moscow_day(db):
     cid = make_client(db)
     publish(db, db.get(Client, cid), date(2027, 1, 31))
@@ -242,6 +275,48 @@ def test_support_reads_report_without_google_numbers(web, db, gw, monkeypatch):
     assert admin.get("/api/reports/monthly").json()["months"][0]["month"] == "2027-01"
 
 
+def test_two_clients_do_not_see_or_touch_each_other(db, google):
+    """Одинаковые сайты, дни и материалы у двух клиентов: в отчет, границу первого месяца, чистку и стирание Google
+    попадает только свой клиент."""
+    other = make_client(db, 2, counter=222, webmaster_host_id=HOST, wm_state="VERIFIED")
+    connect_google(db, other)
+    publish(db, db.get(Client, google), date(2027, 1, 14))
+    publish(db, db.get(Client, other), date(2026, 12, 5))
+    make_pkg(db, db.get(Client, other), started=D0)
+    publish(db, db.get(Client, other), date(2027, 1, 15))
+    seed(db, other, "google_search", D0, D1, lambda i: {"impressions": 10, "clicks": 1, "avg_position": 7.0},
+         subject=GSC, fetched=FIRST_SEEN)
+    db.commit()
+    assert mr.first_month(db, google) == JAN and mr.first_month(db, other) == D0
+    f = session_factory()
+    assert mr.build_month(f, google, JAN, READY) == mr.build_month(f, other, JAN, READY) == "built"
+    body = parts(db, google)["materials"].body
+    assert [i["day"] for i in body["items"]] == ["2027-01-14"] and body["site_total"] == 1
+    assert body["package"] is None and parts(db, other)["materials"].body["package"]["published"] == 2
+    assert conns.revoke(db, google, provider=conns.GOOGLE) is True
+    db.commit()
+    assert "summary_google" not in parts(db, google) and "summary_google" in parts(db, other)
+    old = date(2020, 1, 1)
+    for client in (google, other):  # месяцы старше срока хранения
+        db.execute(text("INSERT INTO monthly_report_part (client_id, month_start, part, google, status, body, "
+                        "rules_version, built_at) VALUES (:c, :m, 'header', false, 'ok', '{}', 1, now())"),
+                   {"c": client, "m": old})
+    db.commit()
+    assert mr.build_month(f, google, FEB, date(2027, 3, 5)) == "built"
+    assert old not in months(db, google) and old in months(db, other)
+
+
+def test_data_as_of_of_general_parts_does_not_tell_google_days(db, google):
+    seed(db, google, "google_search", FEB, date(2027, 2, 2), lambda i: {"impressions": 1, "clicks": 1,
+         "avg_position": 7.0}, subject=GSC, fetched=FIRST_SEEN)
+    db.execute(text("DELETE FROM site_metric_history WHERE source <> 'google_search' AND day >= '2027-01-30'"))
+    db.execute(text("DELETE FROM site_traffic_day WHERE day >= '2027-01-30'"))
+    db.commit()
+    mr.build_month(session_factory(), google, JAN, READY)
+    seen = mr.month_view(db, google, JAN, hide_google=True)["data_as_of"]
+    assert seen is not None and seen < "2027-01-30"
+
+
 def test_api_reads_only_own_project(web, db, full):
     mr.build_month(session_factory(), full, JAN, READY)  # отчет чужого проекта
     assert web.get("/api/reports/monthly").status_code == 401
@@ -253,9 +328,15 @@ def test_api_reads_only_own_project(web, db, full):
         assert web.get("/api/reports/monthly/" + bad).status_code == 422
 
 
-def test_stopped_client_is_not_built(db, full, monkeypatch):
-    monkeypatch.setattr(service_hold, "held_in", lambda *a, **k: True)
-    assert run() == Counter(held=1) and months(db, full) == []
+def test_stopped_client_is_not_built_and_not_promised(db, full, monkeypatch):
+    db.get(Client, full).site_off_at = datetime(2027, 1, 20, tzinfo=UTC)
+    db.commit()
+    assert run() == Counter() and months(db, full) == []
+    assert mr.build_month(session_factory(), full, JAN, READY) == "held"
+    assert mr.list_months(db, full, date(2027, 2, 20))["next"]["state"] == "held"
+    db.get(Client, full).site_off_at = None
+    db.commit()
+    assert run() == Counter(built=1)
 
 
 # ---- сбои --------------------------------------------------------------------------------------------------------
@@ -280,6 +361,20 @@ def test_failed_part_saves_nothing_alerts_once_a_day_and_does_not_stop_others(db
     assert mr.list_months(db, full, date(2027, 2, 6))["next"]["state"] == "delayed"
     monkeypatch.setattr(mr, "part_traffic", real)
     assert run() == Counter(built=1) and months(db, full) == [JAN]
+
+
+def test_failure_of_one_month_does_not_stop_later_months(db, full, monkeypatch):
+    real = mr.part_materials
+
+    def broken(ctx):
+        if ctx.week == FEB:
+            raise RuntimeError("x")
+        return real(ctx)
+
+    monkeypatch.setattr(mr, "part_materials", broken)
+    sent = []
+    assert run(today=date(2027, 5, 10), alert_errors=True, notify=sent.append) == Counter(error=1, built=2)
+    assert months(db, full) == [date(2027, 3, 1), date(2027, 4, 1)] and len(sent) == 1
 
 
 def test_google_read_failure_is_an_error_not_a_disconnected_source(db, full, monkeypatch):

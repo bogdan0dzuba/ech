@@ -2663,7 +2663,7 @@ export interface MonthlyReport {
 export interface MonthlyReports {
   months: { month: string; built_at: string; late: boolean }[];
   /** Ближайший отчет, которого еще нет; from и to: дни, когда он соберется. */
-  next: { month: string; state: "later" | "collecting" | "delayed" | "no_data"; from: string; to: string } | null;
+  next: { month: string; state: "later" | "collecting" | "delayed" | "no_data" | "held"; from: string; to: string } | null;
 }
 export interface TrafficSources {
   status: HealthStatus;

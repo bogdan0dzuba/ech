@@ -2232,7 +2232,7 @@ export function normalizeMonthlyReports(raw: unknown): MonthlyReports {
   const r = asObj(raw);
   if (!Array.isArray(r.months)) throw new ApiRequestError("bad_response", 502);
   const n = r.next;
-  const states = ["later", "collecting", "delayed", "no_data"] as const;
+  const states = ["later", "collecting", "delayed", "no_data", "held"] as const;
   const state = isRec(n) ? states.find((x) => x === n.state) : undefined;
   return {
     months: recs(r.months).filter((m) => isMonth(m.month)).map((m) => ({ month: str(m.month), built_at: str(m.built_at), late: m.late === true })),

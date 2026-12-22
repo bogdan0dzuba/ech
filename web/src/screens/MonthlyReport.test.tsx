@@ -5,10 +5,11 @@ import { normalizeMonthlyReport, normalizeMonthlyReports } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { demoMonthlyReport, demoMonthlyReports } from "../api/mockMonthly";
 import type { MockAnalyticsState } from "../api/mockAnalytics";
-import { ApiRequestError, type Api, type Connection, type MonthChange, type MonthlyReport, type MonthlyReports, type Site } from "../api/types";
+import { ApiRequestError, type Api, type Connection, type Me, type MonthChange, type MonthlyReport, type MonthlyReports, type Site } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
 import Analytics from "./Analytics";
 import MonthlyReportPage from "./MonthlyReport";
-import { materialRows, monthBlock, monthDelta, monthLabel, nextText, readyRange } from "./monthlyReport";
+import { materialRows, monthBlock, monthDelta, monthLabel, monthScale, nextText, readyRange } from "./monthlyReport";
 
 afterEach(cleanup);
 
@@ -37,7 +38,7 @@ describe("тексты отчета за месяц", () => {
     expect(monthLabel("2027-13")).toBe("");
     expect(readyRange("2027-02-03", "2027-02-05")).toBe("с 3 по 5 февраля 2027");
     expect(readyRange("2027-01-30", "2027-02-01")).toBe("с 30 января по 1 февраля 2027");
-    for (const [state, text] of [["later", /соберется с 3 по 5 февраля/], ["collecting", /собирается/], ["delayed", /задерживается/], ["no_data", /Отчитываться пока не о чем/]] as const) {
+    for (const [state, text] of [["later", /соберется с 3 по 5 февраля/], ["collecting", /собирается/], ["delayed", /задерживается/], ["no_data", /Отчитываться пока не о чем/], ["held", /новые отчеты не собираются/]] as const) {
       expect(nextText({ month: "2027-01", state, from: "2027-02-03", to: "2027-02-05" })).toMatch(text);
     }
   });
@@ -48,7 +49,16 @@ describe("тексты отчета за месяц", () => {
     expect([up.text, up.trend]).toEqual(["+80,6%", "good"]);
     expect(up.title).toContain("по среднему за день");
     expect(monthDelta("visits", "int", c({ now: 105, before: 100, delta: 5, pct: 5 })).trend).toBe("neutral");
-    expect(monthDelta("visits", "int", c({ now: 0, before: 100, delta: -100, pct: -100 })).text).toBe("\u2212100%");
+    // падение до нуля и почти до нуля: красное, не «обычные колебания»
+    for (const now of [0, 1]) {
+      const down = monthDelta("visits", "int", c({ now, before: 3100, delta: now - 3100, pct: -100 }));
+      expect([down.text, down.trend]).toEqual(["\u2212100%", "bad"]);
+      expect(down.title).not.toContain("колебаний");
+    }
+    // колебания считаются от прошлого месяца, приведенного к длине этого
+    expect(monthScale({ from: "2027-02-01", to: "2027-02-28" }, { from: "2027-01-01", to: "2027-01-31" })).toBeCloseTo(28 / 31);
+    const feb = c({ now: 460, before: 440, delta: 20, pct: 15.7 });
+    expect([monthDelta("visits", "int", feb).trend, monthDelta("visits", "int", feb, 28 / 31).trend]).toEqual(["neutral", "good"]);
   });
   it("нет данных не ноль; малая база без процента; позиция только разницей", () => {
     expect(monthDelta("leads", "int", c({ reason: "no_data_month" })).text).toBe("нет данных");
@@ -72,6 +82,21 @@ describe("тексты отчета за месяц", () => {
     expect(b.tiles).toEqual([]);
     expect(b.notes).toHaveLength(1);
     expect(b.notes[0].text).toMatch(/Google не подключен/);
+  });
+});
+
+describe("часть чисел источника пуста", () => {
+  const src = (over: object) => ({ key: "search", title: "", origin: "Яндекс Вебмастер", status: "partial" as const, reason: "no_numbers", values: null, changes: {}, ...over });
+  it("ноль показов: нет позиции, а не «источник не передал ни одного числа»", () => {
+    const b = monthBlock([src({ values: { impressions: 0, clicks: 0, avg_position: null } })], "yandex");
+    expect(b.tiles.map((t) => t.value)).toEqual(["0", "0", "нет данных"]);
+    expect(b.notes).toEqual([{ source: "Средняя позиция", text: "показов за месяц не было, поэтому позиции нет." }]);
+  });
+  it("заявки не посчитаны; цели не выбраны: одна причина, не две", () => {
+    const goals = { key: "goals", origin: "Яндекс Метрика", values: { visits_no_robots: 1500, visits: 1600, leads: null } };
+    expect(monthBlock([src(goals)], "yandex").notes.map((n) => n.text)).toEqual([expect.stringMatching(/не посчитаны по выбранным целям/)]);
+    const none = monthBlock([src({ ...goals, changes: { leads: c({ reason: "leads_not_chosen" }) } })], "yandex").notes;
+    expect(none.map((n) => n.text)).toEqual([expect.stringMatching(/не выбраны цели/)]);
   });
 });
 
@@ -155,6 +180,17 @@ describe("страница отчета", () => {
     page({ ...demo(), google: [], google_hidden: true });
     expect(await screen.findByText("В режиме поддержки числа Google не показываются.")).toBeTruthy();
     expect(document.querySelector('[data-source^="google"]')).toBeNull();
+  });
+  it("сервер Google не предлагает: блока Google нет; предлагает: причина видна", async () => {
+    const WhenReady = () => (useSession().state.status === "ready" ? <Routes><Route path="/analytics/months/:month" element={<MonthlyReportPage />} /></Routes> : null);
+    for (const offered of [false, true]) {
+      const who = { user: { id: "u" }, client: { id: "c", name: "В", slug: "v" }, platform_role: null, google_available: offered, connections: [] } as unknown as Me;
+      const api = { me: vi.fn().mockResolvedValue(who), getMonthlyReport: vi.fn(async () => demo("2027-01", { google: null })) };
+      render(<MemoryRouter initialEntries={["/analytics/months/2027-01"]}><ApiProvider api={api as unknown as Api}><SessionProvider><WhenReady /></SessionProvider></ApiProvider></MemoryRouter>);
+      await screen.findByRole("region", { name: "Откуда пришли люди" });
+      expect(Boolean(screen.queryByRole("region", { name: "Поиск Google" }))).toBe(offered);
+      cleanup();
+    }
   });
   it("404 и неверный адрес: отчета нет, без кнопки повтора; иной сбой с повтором", async () => {
     show("/analytics/months/2027-01", { getMonthlyReport: vi.fn().mockRejectedValue(new ApiRequestError("report_not_found", 404)) });

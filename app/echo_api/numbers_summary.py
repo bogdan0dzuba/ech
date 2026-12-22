@@ -567,7 +567,7 @@ def _report(db: Session, client_id) -> dict:
             "sent": _code(_report_sent(db, client_id), REPORT_SENT)}
 
 
-MONTH_STATES = frozenset({"collecting", "delayed", "later", "no_data"})
+MONTH_STATES = frozenset({"collecting", "delayed", "held", "later", "no_data"})
 
 
 def _month_report(db: Session, client_id) -> dict:

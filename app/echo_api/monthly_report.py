@@ -28,7 +28,7 @@ from echo_api import connections as conns
 from echo_api import service_package as pkgs
 from echo_api import site_health as sh
 from echo_api import weekly_report as wr
-from echo_api.models import Article, Client, MonthlyReportPart, Publication
+from echo_api.models import Article, Client, MonthlyReportPart, Publication, ServicePackage
 
 log = logging.getLogger("echo_api.monthly_report")
 
@@ -52,6 +52,7 @@ NOTES = {
     "updates": "В этом месяце были обновления поиска (список ниже).",
 }
 GOOGLE_NOTES = ("pacific", "google_vs_metrika")
+GOOGLE_SHARED = ("whole_site", "month_length")  # оговорки, верные и для чисел Google
 
 
 # ---------- месяцы ----------
@@ -75,8 +76,9 @@ def last_complete_month(today: date) -> date:
 def first_month(db: Session, client_id) -> date | None:
     """Первый месяц отчета: месяц первого сбора чисел или первого вышедшего материала, не раньше SINCE. Ни того ни
     другого нет: None, отчитываться не о чем."""
-    published = db.scalar(select(func.min(Publication.published_at)).where(
-        Publication.client_id == client_id, Publication.status == "published"))
+    published = db.scalar(select(func.min(Publication.published_at))
+                          .join(Article, Article.id == Publication.article_id).where(
+        Publication.client_id == client_id, Publication.status == "published", Article.withdrawn_at.is_(None)))
     days = [d for d in (wr.first_collected(db, client_id), published and wr._msk(published)) if d is not None]
     return max(month_of(min(days)), SINCE) if days else None
 
@@ -138,6 +140,17 @@ def part_traffic(ctx: wr.Ctx) -> dict:
     return {"status": "ok" if data["status"] == "ok" else "no_data", "body": body}
 
 
+def _package(ctx: wr.Ctx) -> ServicePackage | None:
+    """Пакет, по которому шла работа в этом месяце: последний начатый к концу месяца и не закрытый до его начала. Смена
+    пакета между концом месяца и сборкой отчет не меняет."""
+    for pkg in ctx.db.scalars(select(ServicePackage).where(
+            ServicePackage.client_id == ctx.client_id, ServicePackage.started_on <= ctx.end)
+            .order_by(ServicePackage.started_on.desc(), ServicePackage.created_at.desc())):
+        if pkg.closed_at is None or wr._msk(pkg.closed_at) >= ctx.week:
+            return pkg
+    return None
+
+
 def part_materials(ctx: wr.Ctx) -> dict:
     """Вышедшие за месяц материалы на всех площадках (день выхода по Москве), кроме снятых статей, и счет статей на
     сайте с начала работы. Название и адрес на дату сборки."""
@@ -159,8 +172,8 @@ def part_materials(ctx: wr.Ctx) -> dict:
         if day >= ctx.week:
             items.append({"channel": r.channel, "title": r.title, "url": r.url, "day": day.isoformat()})
     package = None
-    pkg = pkgs.open_package(ctx.db, ctx.client_id)
-    if pkg is not None and pkg.started_on <= ctx.end:
+    pkg = _package(ctx)
+    if pkg is not None:
         package = {"started_on": pkg.started_on.isoformat(), "ends_on": pkgs.last_day(pkg).isoformat(),
                    "articles": pkg.opening_balance + pkg.term_months * pkg.articles_per_month,
                    "published": sum(1 for d in site_days if d >= pkg.started_on)}
@@ -169,12 +182,26 @@ def part_materials(ctx: wr.Ctx) -> dict:
         "date_unknown": sum(1 for r in rows if r.published_at is None), "package": package}}
 
 
-def part_notes(ctx: wr.Ctx) -> dict:
-    codes = ["whole_site", "recalculated"]
-    if (ctx.end - ctx.week).days != (ctx.prev_end - ctx.prev_start).days:
+def _codes(ctx: wr.Ctx, summary: dict, traffic: dict | None = None) -> list[str]:
+    """Оговорки к числам, которые в отчете есть: о ненайденных числах отчет не говорит."""
+    sources = summary["body"]["sources"]
+    lines = [traffic["body"]["total"]] if traffic and traffic["body"]["total"] else []
+    changes = [c for x in sources for c in (x["changes"] or {}).values()]
+    changes += [c for x in lines for c in (x["change"] or {}).values()]
+    has_now = bool(lines) or any(c["now"] is not None for c in changes)
+    codes = ["whole_site"] if has_now else []
+    if any(c["now"] is not None and c["before"] is not None for c in changes):
+        codes.append("recalculated")
+    if (ctx.end - ctx.week).days != (ctx.prev_end - ctx.prev_start).days and any(c["pct"] is not None for c in changes):
         codes.append("month_length")
-    if ctx.gate("goals") is None:
+    if lines or any(c["now"] is not None for x in sources if x["key"] == "goals"
+                    for c in (x["changes"] or {}).values()):
         codes.append("metrika")
+    return codes
+
+
+def part_notes(ctx: wr.Ctx, summary: dict, traffic: dict) -> dict:
+    codes = _codes(ctx, summary, traffic)
     events = search_updates.week_events(ctx.week, ctx.end, ctx.today)
     if events:
         codes.append("updates")
@@ -183,23 +210,28 @@ def part_notes(ctx: wr.Ctx) -> dict:
                                                  "events": events or []}}}
 
 
-def part_notes_google(ctx: wr.Ctx) -> dict:
-    notes = [n for n in wr.part_notes(ctx, True)["body"]["notes"] if n["code"] in GOOGLE_NOTES]
+def part_notes_google(ctx: wr.Ctx, summary: dict, general: dict) -> dict:
+    """Оговорки чисел Google; общие (весь сайт, длина месяца) только если их нет в общей части."""
+    said = {n["code"] for n in general["body"]["notes"]}
+    notes = [{"code": c, "text": NOTES[c]} for c in _codes(ctx, summary) if c in GOOGLE_SHARED and c not in said]
+    notes += [n for n in wr.part_notes(ctx, True)["body"]["notes"] if n["code"] in GOOGLE_NOTES]
     return {"status": "ok" if notes else "no_data", "body": {"notes": notes}}
 
 
 def build_parts(ctx: wr.Ctx) -> dict:
+    yandex, google, traffic = part_summary(ctx, wr.PRIMARY), part_summary(ctx, wr.GOOGLE_SOURCES), part_traffic(ctx)
+    notes = part_notes(ctx, yandex, traffic)
     return {
         "header": {"status": "ok", "body": {
             "month": {"from": ctx.week.isoformat(), "to": ctx.end.isoformat()},
             "previous_month": {"from": ctx.prev_start.isoformat(), "to": ctx.prev_end.isoformat()},
             "built_on": ctx.today.isoformat(), "site": ctx.site.url if ctx.site is not None else None}},
         "materials": part_materials(ctx),
-        "summary_yandex": part_summary(ctx, wr.PRIMARY),
-        "summary_google": part_summary(ctx, wr.GOOGLE_SOURCES),
-        "traffic": part_traffic(ctx),
-        "notes": part_notes(ctx),
-        "notes_google": part_notes_google(ctx),
+        "summary_yandex": yandex,
+        "summary_google": google,
+        "traffic": traffic,
+        "notes": notes,
+        "notes_google": part_notes_google(ctx, google, notes),
     }
 
 
@@ -258,6 +290,13 @@ def run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float
     суточный вызов (alert_errors): slug без значений."""
     counts, failed = Counter(), []
     today = today or wr._today()
+
+    def fail(client_id, e: Exception) -> None:
+        log.error("месячный отчет: клиент %s (%s)", client_id, type(e).__name__)
+        counts["error"] += 1
+        if client_id not in failed:
+            failed.append(client_id)
+
     stop_at = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
     for client_id in _candidates(factory, today):
         if time.monotonic() > stop_at or counts["built"] >= RUN_BUILDS:
@@ -266,17 +305,22 @@ def run(factory, notify=alerts.send, alert_errors: bool = False, deadline: float
         try:
             with factory() as db:
                 plan = plan_client(db, client_id, today)
-            for act in plan:
-                counts["wait" if act["action"] == "wait" else
-                       build_month(factory, client_id, act["month"], today, act["late"])] += 1
         except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных; значения не пишем
-            log.error("месячный отчет: клиент %s (%s)", client_id, type(e).__name__)
-            counts["error"] += 1
-            failed.append(client_id)
+            fail(client_id, e)
+            continue
+        for act in plan:  # сбой одного месяца не мешает остальным месяцам клиента
+            if act["action"] == "wait":
+                counts["wait"] += 1
+                continue
+            try:
+                counts[build_month(factory, client_id, act["month"], today, act["late"])] += 1
+            except Exception as e:  # noqa: BLE001 - то же
+                fail(client_id, e)
     if failed and alert_errors:
         try:
-            notify("Echo AI, месячный отчет: сборка не удалась у клиентов %s (журнал echo-token-health). Клиент "
-                   "видит, что отчет еще собирается." % ", ".join(wr._slug(factory, c) for c in failed[:20]))
+            notify("Echo AI, месячный отчет: сборка не удалась у клиентов %s (журнал echo-token-health). "
+                   "Отчета за месяц у них нет, следующий запуск повторит сборку."
+                   % ", ".join(wr._slug(factory, c) for c in failed[:20]))
         except Exception as e:  # noqa: BLE001 - оповещение не должно ронять запуск
             log.warning("месячный отчет: оповещение не ушло (%s)", type(e).__name__)
     return counts
@@ -295,7 +339,8 @@ def safe_run(factory, notify=alerts.send, alert_errors: bool = False, deadline: 
 
 def upcoming(db: Session, client_id, today: date) -> dict:
     """Ближайший отчет, которого еще нет: {month, state, from, to}. state: collecting (месяц кончился, ждем дни
-    источников), delayed (срок сборки прошел), later (месяц еще идет), no_data (нет ни чисел, ни материалов)."""
+    источников), delayed (срок сборки прошел), later (месяц еще идет), no_data (нет ни чисел, ни материалов), held
+    (обслуживание остановлено полностью, отчеты не собираются)."""
     first, last = first_month(db, client_id), last_complete_month(today)
     month, state = month_of(today), "later"
     if first is None:
@@ -305,6 +350,8 @@ def upcoming(db: Session, client_id, today: date) -> dict:
         state = "delayed" if (today - last_day(last)).days > WAIT_UNTIL else "collecting"
     elif first > month:
         month = first
+    if service_hold.is_held(db, client_id, service_hold.FULL):
+        state = "held"
     end = last_day(month)
     return {"month": month.isoformat()[:7], "state": state, "from": (end + timedelta(days=READY_AFTER)).isoformat(),
             "to": (end + timedelta(days=WAIT_UNTIL)).isoformat()}

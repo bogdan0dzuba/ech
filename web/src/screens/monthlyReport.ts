@@ -1,5 +1,5 @@
 // Тексты и правила отчета за месяц (Issue #1315, docs/MONTHLY-REPORT.md). Без React и без сети.
-import type { MonthChange, MonthlyReports, MonthMaterial, MonthSource, MonthTrafficLine } from "../api/types";
+import type { DateRange, MonthChange, MonthlyReports, MonthMaterial, MonthSource, MonthTrafficLine } from "../api/types";
 import { CHANNEL_LABELS } from "../brief-fields";
 import { deltaView, MIN_POSITION_IMPRESSIONS, NOTABLE_PCT, withinNoise, type DeltaView } from "../change";
 import { blockedText, fmtValue, type MetricKind } from "./analytics";
@@ -35,6 +35,8 @@ export function nextText(next: NonNullable<MonthlyReports["next"]>): string {
       return `Отчет за ${month} задерживается. Он появится здесь, как только соберется. Если его нет дольше недели, напишите нам.`;
     case "no_data":
       return "Отчитываться пока не о чем: нет ни собранных чисел, ни вышедших материалов. Первый отчет появится после месяца, в котором будет хотя бы одно из двух.";
+    case "held":
+      return "Обслуживание этого сайта остановлено, поэтому новые отчеты не собираются. Готовые отчеты остаются здесь.";
     default:
       return `Отчет за ${month} соберется ${when}: последние дни месяца Яндекс и Google отдают не сразу.`;
   }
@@ -56,13 +58,21 @@ export function sourceReason(s: Pick<MonthSource, "status" | "reason" | "key">):
   return blockedText(s.status === "partial" ? "no_data" : s.status, s.reason, s.key);
 }
 
+/** Во сколько раз этот месяц длиннее прошлого; границ нет: 1. */
+export function monthScale(cur: DateRange | null, prev: DateRange | null): number {
+  const days = (r: DateRange) => Math.round((Date.parse(r.to) - Date.parse(r.from)) / 86400_000) + 1;
+  const k = cur && prev ? days(cur) / days(prev) : 1;
+  return Number.isFinite(k) && k > 0 ? k : 1;
+}
+
 const ru = (n: number, d = 0) => n.toLocaleString("ru-RU", { maximumFractionDigits: d });
 
 /**
  * Плашка изменения к прошлому месяцу. Процент берем у сервера: он посчитан по среднему за день, потому что в месяцах
- * разное число дней, и пересчет из сумм дал бы другое число. Цвет только у заметного изменения вне колебаний.
+ * разное число дней, и пересчет из сумм дал бы другое число. Цвет только у заметного изменения вне колебаний: для них
+ * прошлый месяц приводится к длине этого (scale).
  */
-export function monthDelta(key: string, kind: MetricKind, c: MonthChange | null | undefined): DeltaView {
+export function monthDelta(key: string, kind: MetricKind, c: MonthChange | null | undefined, scale = 1): DeltaView {
   if (!c || c.now === null) return { text: "нет данных", title: "Нет данных за месяц: это не ноль.", trend: "neutral" };
   if (c.reason === "leads_not_comparable") return { text: "нет сравнения", title: "Набор целей-заявок менялся, сравнивать нельзя.", trend: "neutral" };
   if (c.before === null) return { text: "нет сравнения", title: "Чисел за прошлый месяц нет.", trend: "neutral" };
@@ -77,8 +87,7 @@ export function monthDelta(key: string, kind: MetricKind, c: MonthChange | null 
   if (c.pct === null) return deltaView({ key, kind, prev: c.before, cur: c.now });
   const title = `было ${ru(c.before)}, стало ${ru(c.now)}; процент по среднему за день`;
   if (Math.round(c.pct * 10) === 0) return { text: "без изменений", title, trend: "neutral" };
-  const level = c.now / (1 + c.pct / 100); // прошлый месяц, приведенный к длине этого
-  const calm = Math.abs(c.pct) < NOTABLE_PCT || !Number.isFinite(level) || withinNoise(level, c.now);
+  const calm = Math.abs(c.pct) < NOTABLE_PCT || withinNoise(c.before * scale, c.now);
   return {
     text: `${c.pct > 0 ? "+" : "\u2212"}${ru(Math.abs(c.pct), 1)}%`,
     title: `${title}${calm ? "; в пределах обычных колебаний" : ""}`,
@@ -127,7 +136,13 @@ export interface MonthBlock {
 /** Необязательные источники Google (решение 802): не подключены, значит о них не пишем. */
 const OPTIONAL = ["google_traffic", "google_genai"];
 
-export function monthBlock(sources: MonthSource[], system: "yandex" | "google"): MonthBlock {
+function emptyMetric(key: string, values: MonthSource["values"]): string {
+  if (key === "avg_position" && values?.impressions === 0) return "показов за месяц не было, поэтому позиции нет.";
+  if (key === "leads") return "за часть дней месяца они не посчитаны по выбранным целям, поэтому итога нет. Это не ноль.";
+  return "за часть дней месяца числа нет, поэтому итога нет. Это не ноль.";
+}
+
+export function monthBlock(sources: MonthSource[], system: "yandex" | "google", scale = 1): MonthBlock {
   const tiles: MonthTile[] = [];
   const notes: { source: string; text: string }[] = [];
   const defs = system === "yandex" ? YANDEX : GOOGLE;
@@ -143,12 +158,17 @@ export function monthBlock(sources: MonthSource[], system: "yandex" | "google"):
     for (const d of mine) {
       const v = s.values[d.key] ?? null;
       const c = s.changes[d.key];
-      tiles.push({ id: `${s.key}:${d.key}`, source: s.key, metric: d.key, label: d.label, origin: d.origin, value: fmtValue(v, d.kind), delta: v === null || c?.reason === "no_data_previous" ? null : monthDelta(d.key, d.kind, c) });
+      tiles.push({ id: `${s.key}:${d.key}`, source: s.key, metric: d.key, label: d.label, origin: d.origin, value: fmtValue(v, d.kind), delta: v === null || c?.reason === "no_data_previous" ? null : monthDelta(d.key, d.kind, c, scale) });
     }
     if (s.changes.leads?.reason === "leads_not_chosen") {
       notes.push({ source: "Заявки", text: "не выбраны цели Метрики, которые считать заявками. Их выбирают в «Настройках»." });
     }
-    if (s.status !== "ok") notes.push({ source: s.origin, text: sourceReason(s) });
+    if (s.status !== "ok") {
+      // часть чисел есть: говорим только о тех, что на экране пусты
+      const empty = mine.filter((d) => (s.values?.[d.key] ?? null) === null);
+      if (empty.length === mine.length) notes.push({ source: s.origin, text: sourceReason(s) });
+      else for (const d of empty) if (d.key !== "leads" || s.changes.leads?.reason !== "leads_not_chosen") notes.push({ source: d.label, text: emptyMetric(d.key, s.values) });
+    }
   }
   // порядок плиток как в списке определений, а не как пришли источники
   tiles.sort((a, b) => defs.findIndex((d) => `${d.source}:${d.key}` === a.id) - defs.findIndex((d) => `${d.source}:${d.key}` === b.id));
@@ -162,9 +182,9 @@ export function monthBlock(sources: MonthSource[], system: "yandex" | "google"):
 }
 
 /** Ячейка изменения в таблице источников; оба месяца по нулям: сравнивать нечего, плашки нет. */
-export function lineDelta(l: MonthTrafficLine, key: "visits" | "leads"): DeltaView | null {
+export function lineDelta(l: MonthTrafficLine, key: "visits" | "leads", scale = 1): DeltaView | null {
   const c = l.change?.[key];
-  return c && !(c.now === 0 && c.before === 0) ? monthDelta(key, "int", c) : null;
+  return c && !(c.now === 0 && c.before === 0) ? monthDelta(key, "int", c, scale) : null;
 }
 
 export const channelLabel = (channel: string): string => channel === "site" ? "Сайт" : ((CHANNEL_LABELS as Record<string, string>)[channel] ?? "Другая площадка");

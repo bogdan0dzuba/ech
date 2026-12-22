@@ -48,7 +48,7 @@ jobs:
         # (docs/DEPLOY-SECURITY.md); тест ожидания проверок CI перед выкатом (scripts/wait-checks.sh)
         working-directory: .
         run: |
-          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_shard_distribution test_ci_paths test_deploy_auto_gate test_migration_gate test_review_gate test_ci_same_tree test_dev_tools)
+          (cd scripts && python3 -m unittest test_check_workflow_secrets test_check_test_shards test_shard_distribution test_ci_paths test_deploy_auto_gate test_migration_gate test_review_gate test_ci_same_tree test_dev_tools test_mypy_baseline)
           python3 -I scripts/check_workflow_secrets.py
           scripts/test-wait-checks.sh
       - name: Платные запросы Вордстата и Search API (api/, без сети и ключей)
@@ -146,6 +146,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I scripts/ci_same_tree.py "$GITHUB_SHA"
+  # Типы Python (Т2 плана упрощения, Issue #1352, решение 1360): mypy по app/echo_api в дереве PR и в его базе, падает только
+  # на ошибках, которых в базе нет. Только в PR: на main сравнивать не с чем и незачем, и выкат от типов не встает.
+  # Отдельного обязательного имени в ruleset нет, результат требует итоговое задание backend.
+  backend-types:
+    name: 'backend: типы'
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          # коммит слияния PR с базой: первый родитель (HEAD^1) это база, с ней и сравнение
+          fetch-depth: 2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.14'
+      - name: Установить зависимости
+        run: python -m pip install --require-hashes -r app/requirements.lock -r app/requirements-types.lock
+      - name: Новых ошибок типов нет
+        run: python -I scripts/mypy_baseline.py HEAD^1
   # Серверные тесты четырьмя машинами (ECHO_TEST_SHARD=k/4, app/tests/conftest.py): файл тестов целиком в одной части,
   # раскладка по времени файлов с учетом миграций. Внутри части 4 процесса pytest-xdist, у каждого своя база из шаблона.
   # База PostgreSQL в памяти (tmpfs) и без fsync: одноразовая база CI, надежность записи на диск не нужна, а тесты
@@ -277,11 +299,11 @@ jobs:
           npm test
           npm run build
   # Итоговая проверка с прежним именем «backend»: оно записано в обязательных проверках main и в scripts/wait-checks.sh.
-  # Зеленая, если все четыре части и задание backend-check (проверки workflow и unittest scripts) прошли, а части вместе
-  # покрыли весь собранный набор (scripts/check_test_shards.py), либо если в PR изменены только документы и части
-  # и backend-check пропущены по решению задания «changes».
+  # Зеленая, если все четыре части, задания backend-check (проверки workflow и unittest scripts) и backend-types (mypy)
+  # прошли (backend-types только в PR), а части вместе покрыли весь собранный набор (scripts/check_test_shards.py), либо если
+  # в PR изменены только документы и эти задания пропущены по решению задания «changes».
   backend:
-    needs: [changes, backend-part, backend-check, site-pages]
+    needs: [changes, backend-part, backend-check, backend-types, site-pages]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -293,16 +315,22 @@ jobs:
           CODE: ${{ needs.changes.outputs.code }}
           PARTS: ${{ needs.backend-part.result }}
           CHECK: ${{ needs.backend-check.result }}
+          TYPES: ${{ needs.backend-types.result }}
+          EVENT: ${{ github.event_name }}
           HAS_PAGES: ${{ needs.changes.outputs.pages }}
           PAGES: ${{ needs.site-pages.result }}
         run: |
-          echo "Задание changes: $CHANGES, code=$CODE; части backend: $PARTS; проверка workflow: $CHECK; текстовые страницы: $PAGES"
+          echo "Задание changes: $CHANGES, code=$CODE; части backend: $PARTS; проверка workflow: $CHECK; типы: $TYPES; текстовые страницы: $PAGES"
           if [ "$HAS_PAGES" = true ] && [ "$PAGES" != success ]; then echo "::error::текстовые страницы сайта: $PAGES"; exit 1; fi
-          if [ "$CHANGES" = success ] && [ "$CODE" = false ] && [ "$PARTS" = skipped ] && [ "$CHECK" = skipped ]; then
+          if [ "$CHANGES" = success ] && [ "$CODE" = false ] && [ "$PARTS" = skipped ] && [ "$CHECK" = skipped ] && [ "$TYPES" = skipped ]; then
             echo "Только документы и текстовые страницы, либо это дерево уже проверено в PR: серверные тесты не нужны"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
           [ "$PARTS" = success ] || { echo "::error::части backend: $PARTS"; exit 1; }
           [ "$CHECK" = success ] || { echo "::error::проверка workflow: $CHECK"; exit 1; }
+          # вне PR задание типов не запускается (skipped); в PR и при любом другом итоге нужен success
+          if [ "$EVENT" = pull_request ] || [ "$TYPES" != skipped ]; then
+            [ "$TYPES" = success ] || { echo "::error::проверка типов: $TYPES"; exit 1; }
+          fi
           echo "run=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         if: steps.parts.outputs.run == 'true'

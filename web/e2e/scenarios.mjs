@@ -1977,6 +1977,9 @@ export const scenarios = {
     await shot("38-site-health");
     // подсказки «?» у края экрана сдвигаются внутрь и не прокручивают страницу (решение 1335)
     await go("/ai");
+    await page.getByRole("region", { name: "Люди из нейросетей" }).waitFor();
+    check(await page.getByText("Роботы на ваших статьях").count() === 0, "роботов видит только команда");
+    await start("admin", "/ai");
     await page.getByRole("heading", { name: "Роботы на ваших статьях" }).waitFor();
     // пока блоки грузятся, экран сдвигается под указателем, и подсказка закрывается сама
     await page.locator('[data-block="robots"]').waitFor();
@@ -1996,7 +1999,7 @@ export const scenarios = {
       await page.keyboard.press("Escape");
     }
     // меню ведет в «Аналитику» (решение 134): «Здоровье сайта» ушло клиенту из меню в «Работу по сайту» команды
-    await go("/");
+    await start("connected", "/");
     await homeHeading(page).waitFor();
     const nav = clientNav(page);
     check((await nav.getByRole("link", { name: "Здоровье сайта" }).count()) === 0, "клиенту «Здоровья сайта» в меню нет");
@@ -2439,7 +2442,7 @@ export const scenarios = {
   },
 
   async accessInvite({ page, check, start, noOverflow, noYo, shot }) {
-    await start("connected", "/connect");
+    await start("staff", "/connect"); // ссылку клиенту отправляет сотрудник, сам клиент карточку не видит
     const card = page.getByRole("region", { name: "Запросить доступы у клиента" });
     const button = (name) => card.getByRole("button", { name, exact: true });
     const consent = card.getByText("Этой же кнопкой вы разрешаете нам:");

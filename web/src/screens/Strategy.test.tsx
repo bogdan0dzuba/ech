@@ -173,6 +173,16 @@ describe("Стратегия продвижения", () => {
       expect(screen.getAllByRole("button", { name: "Отклонить" }).length).toBeGreaterThan(0); // лишнюю тему по-прежнему можно убрать
     });
 
+    it("собирать план клиенту не предлагаем, сотруднику да", async () => {
+      show(auto({ strategy: null }));
+      await screen.findByText(/Соберем ее сами, когда будут готовы темы/);
+      expect(document.body.textContent).not.toMatch(/Собрать стратегию|Собрать заново/);
+      document.body.innerHTML = "";
+      show(auto({ strategy: null }), "owner", "admin");
+      expect(await screen.findByRole("button", { name: "Собрать стратегию" })).toBeTruthy();
+      expect(document.body.textContent).toContain("Можно не ждать и нажать «Собрать стратегию».");
+    });
+
     it("согласованная системой версия подписана, согласованная владельцем нет", async () => {
       const done = (approved_by_system: boolean) => ({ ...state().strategy!, approved: true, approved_at: "2026-12-15T11:00:00Z", approved_by_system });
       show(auto({ strategy: done(true) }));
@@ -185,8 +195,13 @@ describe("Стратегия продвижения", () => {
 
     it("устаревшая версия: согласовывать владельцу не предлагаем", async () => {
       show(auto({ stale: ["brief_changed"] }));
-      expect((await screen.findByText(/изменилась анкета компании/)).textContent).toContain("согласуем его сами");
+      const text = (await screen.findByText(/изменилась анкета компании/)).textContent;
+      expect(text).toContain("План обновит команда Echo AI, от вас ничего не нужно");
+      expect(text).not.toContain("Соберите");
       expect(screen.queryByTestId("auto-approve")).toBeNull();
+      cleanup();
+      show(auto({ stale: ["brief_changed"] }), "owner", "admin");
+      expect((await screen.findByText(/изменилась анкета компании/)).textContent).toContain("Соберите стратегию заново");
     });
 
     it("владелец берет согласование на себя: режим уходит на сервер, появляется кнопка", async () => {

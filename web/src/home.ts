@@ -220,7 +220,7 @@ const ddmm = (iso: string | null | undefined) => (iso && /^\d{4}-\d{2}-\d{2}/.te
 export const spanText = (from: string | null, to: string | null) => (from && to ? `${ddmm(from)} – ${ddmm(to)}` : "");
 
 /** «Что сделал Echo AI»: статьи периода, статьи в поиске (Яндекс, Google), улучшенные страницы. */
-export function workTiles(r: HomeResults, google: boolean): SummaryTile[] {
+export function workTiles(r: HomeResults, google: boolean, team = true): SummaryTile[] {
   const w = r.work;
   const out: SummaryTile[] = [];
   const pub = w.published;
@@ -253,7 +253,8 @@ export function workTiles(r: HomeResults, google: boolean): SummaryTile[] {
     });
   }
   const imp = w.improved;
-  out.push({
+  // правки не включены или сайту недоступны: клиенту не предлагаем включать наш инструмент
+  if (team || imp.status === "ok" || !["not_enabled", "not_available"].includes(imp.reason ?? "")) out.push({
     id: "improved",
     label: "Улучшено статей",
     value: imp.status === "ok" && imp.period !== null ? n0(imp.period) : null,

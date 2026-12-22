@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { useSessionOptional } from "../auth/session";
+import { useSessionOptional, useTeam } from "../auth/session";
 import { googleAvailable, googleVisible } from "../google";
 import type { AnalyticsPeriod, DateRange, MetricPeriod, TrafficLine } from "../api/types";
 import { errorText } from "../errors";
@@ -30,6 +30,8 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "indexing", label: "Индексация" },
   { id: "months", label: "Отчеты по месяцам" },
 ];
+/** Состояние сбора и страниц Вебмастера: рабочая вкладка команды. Клиенту итог по поиску дает «Страницы и статьи». */
+const TEAM_TABS: Tab[] = ["indexing"];
 const isTab = (v: string | null): v is Tab => TABS.some((t) => t.id === v);
 
 function ChangeCell({ l }: { l: TrafficLine }) {
@@ -168,7 +170,9 @@ export default function Analytics() {
   const anyGoogle = shown.gsc || shown.ga4;
   const [params, setParams] = useSearchParams();
   const raw = params.get("tab");
-  const tab: Tab = isTab(raw) ? raw : "overview";
+  const team = useTeam();
+  const tabs = team ? TABS : TABS.filter((t) => !TEAM_TABS.includes(t.id));
+  const tab: Tab = isTab(raw) && tabs.some((t) => t.id === raw) ? raw : "overview";
   const [selection, setSelection] = useState<HomeRange>({ choice: "28", period: "28", range: null });
   const { period: shownPeriod, range } = selection;
   // Страницы сайта доступны только за фиксированные периоды.
@@ -198,7 +202,7 @@ export default function Analytics() {
         }} />}
       </header>
       <div className="stack an-page">
-        <ScrollTabs items={TABS} value={tab} onChange={go} label="Разделы аналитики" idPrefix="an-tab" controls="an-panel" />
+        <ScrollTabs items={tabs} value={tab} onChange={go} label="Разделы аналитики" idPrefix="an-tab" controls="an-panel" />
         {filters && (
           <div className="an-toolbar" role="toolbar" aria-label="Фильтры аналитики">
             {googleOffered && tab !== "pages" && <Segmented label="Система" value={system} options={systemOptions} onChange={setSystem} />}

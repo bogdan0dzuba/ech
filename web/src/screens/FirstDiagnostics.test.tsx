@@ -5,10 +5,10 @@ import { ApiProvider } from "../api/context";
 import type { Api, Me, OptimizationPlan, SitePlanState } from "../api/types";
 import FirstDiagnostics, { diagView, MAX_AUTO_TRIES, midSentence } from "./FirstDiagnostics";
 
-const me = (role: "owner" | "member"): Me => ({
+const me = (role: "owner" | "member", platform_role: Me["platform_role"] = "admin"): Me => ({
   user: { id: "u", display_name: "Иван", yandex_login: "ivan", email: null, yandex_linked: true },
   client: { id: "c", name: "Магазин", slug: "m" },
-  platform_role: "client",
+  platform_role,
   membership_role: role,
   admin_sections: [],
   connections: [],
@@ -41,11 +41,11 @@ const state = (over: Partial<SitePlanState> = {}): SitePlanState => ({
   ...over,
 });
 
-function show(role: "owner" | "member", api: Partial<Api>) {
+function show(role: "owner" | "member", api: Partial<Api>, platform: Me["platform_role"] = "admin") {
   return render(
     <ApiProvider api={api as Api}>
       <MemoryRouter>
-        <FirstDiagnostics me={me(role)} />
+        <FirstDiagnostics me={me(role, platform)} />
       </MemoryRouter>
     </ApiProvider>,
   );
@@ -78,6 +78,18 @@ describe("блок «Первая диагностика»", () => {
     show("owner", { getSitePlan: vi.fn().mockResolvedValue(state({ plan: plan() })) });
     await screen.findByText(/Найдено пунктов: 5, из них срочных: 2/);
     expect(screen.getByRole("link", { name: "Открыть план" }).getAttribute("href")).toBe("/plan");
+  });
+
+  it("клиенту итог без числа пунктов и ссылок на рабочий план; повтор после сбоя запуска за нами", async () => {
+    const { unmount } = show("owner", { getSitePlan: vi.fn().mockResolvedValue(state({ plan: plan() })) }, "client");
+    expect((await screen.findByText(/Сайт проверен\./)).textContent).toContain("Страниц проверено: 12.");
+    expect(document.body.textContent).not.toMatch(/Найдено пунктов|срочных/);
+    expect(screen.queryByRole("link")).toBeNull();
+    unmount();
+    show("owner", { getSitePlan: vi.fn().mockResolvedValue(state({ waiting: true })), autoSitePlan: vi.fn().mockRejectedValue(new Error("network")) }, "client");
+    await screen.findByText(/Повторим ее сами/);
+    expect(document.body.textContent).not.toMatch(/Запустите вручную/);
+    expect(screen.queryByRole("link")).toBeNull();
   });
 
   it("ожидание у владельца: просит сервер запустить, показывает идущую проверку и потом результат", async () => {

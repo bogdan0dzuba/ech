@@ -4,6 +4,7 @@ import { useApi } from "../api/context";
 import type { AiBots, AiQuestionRow, AiResults, AiSystemRow, TrafficAi, TrafficAiRow } from "../api/types";
 import { useMe } from "../auth/session";
 import { errorText } from "../errors";
+import { isTeam } from "../roles";
 import { Hint } from "../ui/Hint";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { botsEmptyText, botsTotals, flagText, hitsText, modelText, noteText, otherQuestions, pct, regionText, safeHref, systemTitle, trafficReasonText } from "./aiVisibilityModel";
@@ -27,7 +28,7 @@ export default function AiVisibility() {
         <People support={!!me.support} />
         <Probes support={!!me.support} />
         <GoogleGenai />
-        <Robots support={!!me.support} blogPlace={me.site?.blog_place ?? null} blogUrl={me.site?.blog_url ?? null} />
+        {isTeam(me) && <Robots support={!!me.support} blogPlace={me.site?.blog_place ?? null} blogUrl={me.site?.blog_url ?? null} />}
       </div>
     </>
   );

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { Me, SitePlanState } from "../api/types";
-import { isOwner } from "../roles";
+import { isOwner, isTeam } from "../roles";
 import { Badge } from "../ui/kit";
 
 /** Сколько раз экран сам просит сервер запустить первую диагностику, если лимит или занятость отложили запуск (Issue #439). */
@@ -85,6 +85,7 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
     return () => clearTimeout(t);
   }, [view, data, owner, failed, api]);
 
+  const team = isTeam(me);
   const v: DiagView | null = data ? diagView(data, owner, tries.current, failed) : null;
   return (
     <section className="sec stack" aria-labelledby="diag-h" data-testid="first-diagnostics">
@@ -123,26 +124,26 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
             {!v.owner
               ? "Диагностика этого адреса еще не запускалась: ее запустит владелец клиента."
               : v.gaveUp
-                ? "Автоматически запустить не получилось (сервер занят, не прошел интервал между проверками или запрос не дошел). Запустите вручную."
+                ? !team ? "Проверка пока не запустилась. Повторим ее сами, когда вы снова откроете «Обзор»." : "Автоматически запустить не получилось (сервер занят, не прошел интервал между проверками или запрос не дошел). Запустите вручную."
                 : v.minutes > 0 && data && data.retry_after > 0
                   ? `Запустится сама примерно через ${v.minutes} мин: между проверками одного клиента есть интервал.`
                   : "Запускаем."}
           </p>
-          <Link className="btn sm" to="/plan">
+          {team && <Link className="btn sm" to="/plan">
             План оптимизации
-          </Link>
+          </Link>}
         </div>
       )}
       {v?.kind === "ready" && (
         <div className="row-between">
           <p className="small">
             <Badge tone="ok">Готово</Badge>{" "}
-            {v.items === 0 ? "Замечаний не найдено." : `Найдено пунктов: ${v.items}${v.high > 0 ? `, из них срочных: ${v.high}` : ""}.`} Страниц проверено: {v.checked}.
+            {!team ? "Сайт проверен." : v.items === 0 ? "Замечаний не найдено." : `Найдено пунктов: ${v.items}${v.high > 0 ? `, из них срочных: ${v.high}` : ""}.`} Страниц проверено: {v.checked}.
             {data?.outdated ? " Адрес сайта изменился после проверки." : ""}
           </p>
-          <Link className="btn sm" to="/plan">
+          {team && <Link className="btn sm" to="/plan">
             Открыть план
-          </Link>
+          </Link>}
         </div>
       )}
       {v?.kind === "no_data" && (

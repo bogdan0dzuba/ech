@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import { aiSummary, planSummary } from "../../home";
+import { Hint } from "../../ui/Hint";
 import { fmtDate, plural } from "../../ui/kit";
 import { BlockError, BlockLoading, useBlock } from "./block";
 
@@ -55,7 +56,7 @@ export function AiBlock({ support }: { support: boolean }) {
   return (
     <section className="sec stack" aria-labelledby="ai-home-h" data-block="ai">
       <div className="panel-title" style={{ marginBottom: 0 }}>
-        <h2 id="ai-home-h">Нейросети</h2>
+        <div className="hint-h"><h2 id="ai-home-h">Нейросети</h2><Hint>Ответы с поиском на общие вопросы о вашей нише, по каждой системе отдельно; системы с малой выборкой не считаются.</Hint></div>
         <Link className="small" to="/ai">
           Подробнее
         </Link>
@@ -67,17 +68,14 @@ export function AiBlock({ support }: { support: boolean }) {
       ) : !s ? (
         <BlockLoading rows={1} label="Загружаем замеры нейросетей" />
       ) : s.kind === "ok" ? (
-        <div className="stack" style={{ gap: 4 }} data-ai="ok">
-          <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>
+        <div data-ai="ok">
+          <ul className="hm-list">
             {s.rows.map((r) => (
               <li key={r.system} data-ai-system={r.system}>
-                {r.title}: упомянули сайт в {r.mentioned} из {r.total} ответов (замер {fmtDate(r.date)})
+                <span>{r.title}: упомянули сайт в {r.mentioned} из {r.total} ответов</span> <span className="muted small">{fmtDate(r.date)}</span>
               </li>
             ))}
           </ul>
-          <p className="small muted" style={{ margin: 0 }}>
-            Ответы с поиском на общие вопросы о вашей нише, по каждой системе отдельно; системы с малой выборкой не считаются.
-          </p>
         </div>
       ) : s.kind === "no_search" ? (
         <p className="small muted" data-ai="no_search">

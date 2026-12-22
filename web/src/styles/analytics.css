@@ -83,3 +83,12 @@ table.mr-table .mr-total td { font-weight: 600; }
   table.mr-table.t tr > td:first-child { flex: 1 1 100%; overflow-wrap: anywhere; }
   table.mr-table.t td[data-label]::before { content: attr(data-label) ": "; color: var(--muted); font-weight: 400; }
 }
+/* сравнение со срезом: Яндекс и Метрика рядом, а не друг под другом */
+.an-base-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 12px 40px; align-items: start; }
+.an-base-pair p { margin: 0; }
+/* источник без чисел: название и причина одной строкой */
+.fresh-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px !important; }
+.fresh-line p { margin: 0; }
+.wc-quiet { display: grid; gap: 6px; }
+.wc-quiet p { margin: 0; }
+.wc-foot { display: flex; align-items: center; gap: 8px; margin: 0; }

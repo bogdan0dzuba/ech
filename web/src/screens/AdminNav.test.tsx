@@ -66,6 +66,20 @@ describe("пункт «Ключи ИИ» в меню", () => {
     expect(screen.queryByRole("link", { name: "Здоровье сайта" })).toBeNull();
   });
 
+  it("«В управление» в шапке сайта только на узком экране: на широком эти разделы в боковой панели", async () => {
+    await show("admin", undefined, undefined, "/analytics");
+    expect(screen.getByRole("link", { name: "В управление" })).toBeTruthy();
+    cleanup();
+    vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("min-width: 1051px"), addEventListener: () => {}, removeEventListener: () => {} }));
+    try {
+      await show("admin", undefined, undefined, "/analytics");
+      expect(screen.queryByRole("link", { name: "В управление" })).toBeNull();
+      expect(screen.getAllByRole("link", { name: "Обзор бизнеса" }).length).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("«Система» свернута, но раскрыта на своих экранах (Issue #1316)", async () => {
     const fold = () => document.querySelector<HTMLDetailsElement>("details.v10-nav-fold")!;
     await show("admin");

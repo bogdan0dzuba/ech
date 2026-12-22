@@ -41,19 +41,29 @@ function show(api: Partial<Api>, props: Parameters<typeof FreshNow>[0] = {}) {
 describe("Сейчас на сайте (решение 937)", () => {
   it("счетчик поставлен сегодня: 5 визитов сегодня, вчера «не зафиксировано», 7 дней с пометкой о днях с данными", async () => {
     show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals(), webmaster])) });
-    const row = await screen.findByText("Визиты, все");
+    const row = await screen.findByText("Визиты без роботов");
     const cells = [...row.closest("tr")!.querySelectorAll("td")].map((c) => c.textContent);
-    expect(cells).toEqual(["Визиты, все", "5", "не зафиксировано", "5данные за 1 из 7 дн."]);
+    expect(cells).toEqual(["Визиты без роботов", "5", "не зафиксировано", "5данные за 1 из 7 дн."]);
     expect(screen.getByText(/Предварительные данные, обновлено 18\.12 в 16:05 \(МСК\)/).textContent).toMatch(/входят дни по 15\.12: свежее Метрика еще дорабатывает/);
     expect(screen.getByText(/Вебмастер отдает поиск с задержкой/).textContent).toMatch(/14\.12/);
     // заявки без выбранных целей: «нет данных», не ноль
     expect([...screen.getByText("Заявки").closest("tr")!.querySelectorAll("td")].map((c) => c.textContent).slice(1, 2)).toEqual(["нет данных"]);
   });
 
+  it("визиты со всеми и без роботов: вторая строка только когда числа разные", async () => {
+    show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals()])) });
+    await screen.findByText("Визиты без роботов");
+    expect(screen.queryByText("Визиты, все")).toBeNull();
+    cleanup();
+    show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals({ today: day(T, { visits: 9, visits_no_robots: 5, leads: null }) })])) });
+    const all = await screen.findByText("Визиты, все");
+    expect(all.closest("tr")!.querySelectorAll("td")[1].textContent).toBe("9");
+  });
+
   it("строки Google не показываются, когда Google на экране скрыт (поддержка, решение 110)", async () => {
     const hidden = goals({ source: "google_search", origin: "Google Search Console", status: "no_data", reason: "support_hidden", today: null, yesterday: null, week: null, days: [], fetched_at: null });
     show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals(), hidden])) }, { google: { gsc: false, ga4: false } });
-    await screen.findByText("Визиты, все");
+    await screen.findByText("Визиты без роботов");
     expect(screen.queryByText(/Google Search Console/)).toBeNull();
     expect(screen.queryByText(/режиме поддержки/)).toBeNull();
   });
@@ -73,7 +83,7 @@ describe("Сейчас на сайте (решение 937)", () => {
     expect(await screen.findByText(/Загружаем свежие числа из сервиса «Метрика»/)).toBeTruthy();
     expect(screen.getByRole("status").textContent).toMatch(/обновится сам/);
     await vi.advanceTimersByTimeAsync(15_000);
-    await waitFor(() => expect(screen.getByText("Визиты, все")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Визиты без роботов")).toBeTruthy());
     expect(get).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
@@ -82,19 +92,19 @@ describe("Сейчас на сайте (решение 937)", () => {
     const gsc: FreshSource = { ...goals(), source: "google_search", origin: "Google Search Console", metrics: [{ key: "clicks", label: "", unit: "" }, { key: "impressions", label: "", unit: "" }] };
     show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals(), webmaster, gsc])) }, { system: "yandex" });
     await screen.findByText(/Вебмастер отдает/);
-    expect(screen.queryByText("Визиты, все")).toBeNull();
+    expect(screen.queryByText(/^Визиты/)).toBeNull();
     expect(screen.queryByText("Google Search Console")).toBeNull();
     cleanup();
     show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals(), webmaster, gsc])) }, { system: "google" });
     await screen.findByText("Google Search Console");
     expect(screen.queryByText(/Вебмастер отдает/)).toBeNull();
-    expect(screen.queryByText("Визиты, все")).toBeNull();
+    expect(screen.queryByText(/^Визиты/)).toBeNull();
   });
 
   it("Google без подключения не загромождает блок; сбой запроса показан с повтором", async () => {
     const g: FreshSource = { ...goals(), source: "google_traffic", origin: "Google Analytics 4", status: "no_data", reason: "ga4_not_selected" };
     show({ getFreshNumbers: vi.fn().mockResolvedValue(body([goals(), g])) });
-    await screen.findByText("Визиты, все");
+    await screen.findByText("Визиты без роботов");
     expect(screen.queryByText("Google Analytics 4")).toBeNull();
     cleanup();
     show({ getFreshNumbers: vi.fn().mockRejectedValue(new Error("x")) });

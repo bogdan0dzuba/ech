@@ -199,8 +199,10 @@ export function Connections() {
   const days = me.site && <ConnectionDays key="days" folded={staff} />;
   const channels = [
     // ключ: при смене проекта код и найденный канал сбрасываются
-    <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />,
-    <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />,
+    <div key="social" className="cx-social">
+      <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
+      <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
+    </div>,
     // каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5)
     <BriefPartIfMoved key="channels" section="channels" />,
   ];
@@ -253,7 +255,7 @@ export function Connections() {
 
   return (
     <>
-      <PageHead title="Подключения" sub={staff && accessFirst ? "Отправьте клиенту одну ссылку. Когда он подтвердит доступ, ниже появятся данные его сайта. Пароли не нужны." : "Основные пароли мы не просим. Данные аналитики только читаем: создать счетчик или подтвердить сайт можем лишь после вашего разрешения."} />
+      <PageHead title="Подключения" sub={staff && accessFirst ? "Отправьте клиенту одну ссылку. Когда он подтвердит доступ, ниже появятся данные его сайта. Пароли не нужны." : staff ? undefined : "Основные пароли мы не просим. Данные аналитики только читаем: создать счетчик или подтвердить сайт можем лишь после вашего разрешения."} />
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="cx-wrap">{order}</div>
     </>

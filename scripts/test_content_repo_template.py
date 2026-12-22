@@ -130,6 +130,63 @@ class GenerateTemplate(unittest.TestCase):
         self.assertIn("github.base_ref || 'main'", ci)
 
 
+BRANCH_DELETE = Path(__file__).resolve().parent / "content-repo" / "branch-delete.yml"
+
+
+class BranchDelete(unittest.TestCase):
+    """Удаление ветки очереди: только ветки очереди и только на названной вершине. gh подменен."""
+
+    GH = '''#!/bin/bash
+echo "$*" >> "$LOG"
+[ "$2" = -X ] && exit 0
+[ -n "$FAIL" ] && exit 1
+printf '%s' "$TIP"
+'''
+
+    def setUp(self):
+        import yaml
+        self.doc = yaml.safe_load(BRANCH_DELETE.read_text(encoding="utf-8"))
+        self.step = self.doc["jobs"]["delete"]["steps"][0]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        gh = self.dir / "gh"
+        gh.write_text(self.GH, encoding="utf-8")
+        gh.chmod(0o755)
+
+    def run_step(self, branch, sha="a" * 40, tip="a" * 40, fail=""):
+        log = self.dir / "log"
+        log.write_text("", encoding="utf-8")
+        env = {"PATH": f"{self.dir}:{os.environ['PATH']}", "REPO": "o/r", "BRANCH": branch, "SHA": sha, "TIP": tip,
+               "LOG": str(log), "FAIL": fail}
+        r = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", self.step["run"]], env=env, capture_output=True, text=True)
+        return r.returncode, [x for x in log.read_text(encoding="utf-8").splitlines() if "-X" in x]
+
+    def test_manual_only_main_only_minimal_rights(self):
+        self.assertEqual(list(self.doc[True]), ["workflow_dispatch"])  # YAML читает ключ on как True
+        job = self.doc["jobs"]["delete"]
+        self.assertEqual((self.doc["permissions"], job["permissions"]), ({}, {"contents": "write"}))
+        self.assertIn("refs/heads/main", job["if"])
+        self.assertNotIn("${{", self.step["run"])  # ввод только через окружение
+
+    def test_queue_branches_are_deleted(self):
+        for b in ("gen/shop-a/2026-12-22-1", "topics/shop-a/2026-12-22",
+                  "rejected/gen/shop-a/20261222T101500Z-2026-12-22-1"):
+            self.assertEqual(self.run_step(b), (0, [f"api -X DELETE repos/o/r/git/refs/heads/{b}"]))
+
+    def test_other_branches_and_bad_sha_refused(self):
+        for b in ("main", "author-state", "plan/shop-a/2026-12-22", "claude/x", "gen/shop-a", "gen/shop-a/../../main",
+                  "gen/shop-a/x/y", "rejected/plan/shop-a/x", "gen/shop-a/x\nmain", ""):
+            code, deleted = self.run_step(b)
+            self.assertEqual((code, deleted), (1, []), b)
+        self.assertEqual(self.run_step("gen/shop-a/x", sha="abc"), (1, []))
+
+    def test_moved_missing_or_unread_branch(self):
+        self.assertEqual(self.run_step("gen/shop-a/x", tip="b" * 40), (1, []))
+        self.assertEqual(self.run_step("gen/shop-a/x", tip=""), (0, []))
+        self.assertEqual(self.run_step("gen/shop-a/x", fail="1"), (1, []))
+
+
 ECH_GENERATE = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "content-generate.yml"
 ECH_CONTENT_CI = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "content-ci.yml"
 REPO = Path(__file__).resolve().parent.parent

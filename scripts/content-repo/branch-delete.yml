@@ -1,0 +1,41 @@
+# ШАБЛОН для закрытого репозитория содержимого клиентов (Issue #625, docs/CONTENT-QUEUE-RUN.md, раздел 3).
+# В ech этот файл не исполняется: он копируется в закрытый репозиторий как .github/workflows/branch-delete.yml.
+# Зачем: запуск очереди работает в облачной сессии, а ее доступ к GitHub не дает удалять ветки. Удаляется только ветка
+# очереди (gen/, topics/, rejected/) и только на названной вершине: коммит, пришедший после решения, ветку сохраняет.
+name: Удаление ветки очереди
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "ветка gen/<slug>/<имя>, topics/<slug>/<имя> или rejected/<gen|topics>/<slug>/<имя>"
+        required: true
+      sha:
+        description: "полный SHA вершины, на которой решено удалить ветку"
+        required: true
+
+permissions: {}
+
+jobs:
+  delete:
+    name: Удаление ветки
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Проверка имени и вершины, удаление
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
+          SHA: ${{ inputs.sha }}
+        run: |
+          [[ "$BRANCH" =~ ^(rejected/)?(gen|topics)/[a-z0-9][a-z0-9-]{0,62}/[A-Za-z0-9][A-Za-z0-9._-]{0,100}$ ]] || { echo "::error::не ветка очереди"; exit 1; }
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::нужен полный SHA вершины"; exit 1; }
+          tip=$(gh api "repos/$REPO/git/matching-refs/heads/$BRANCH" --jq '.[] | select(.ref == "refs/heads/" + env.BRANCH) | .object.sha') || { echo "::error::ветки не прочитаны"; exit 1; }
+          [ -n "$tip" ] || { echo "ветки уже нет"; exit 0; }
+          [ "$tip" = "$SHA" ] || { echo "::error::вершина ветки другая, ветка сохранена"; exit 1; }
+          gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH"
+          echo "ветка удалена"

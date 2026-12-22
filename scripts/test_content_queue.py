@@ -55,8 +55,12 @@ class Base(unittest.TestCase):
             self.put(f"content/{slug}/site-pages.tsv", "https://kuhni.example/\tГлавная\tКухни\n")
         return hashlib.sha256(brief.encode("utf-8")).hexdigest()
 
-    def topics(self, slug, sha, name="2026-12-18"):
-        self.put(f"content/{slug}/topics/{name}.json", json.dumps({"source": "model", "brief_sha": sha, "topics": []}))
+    def topics(self, slug, sha, name="2026-12-18", queries=()):
+        body = {"source": "model", "brief_sha": sha, "topics": [{"query": q} for q in queries]}
+        self.put(f"content/{slug}/topics/{name}.json", json.dumps(body))
+
+    def days_ago(self, days):
+        return time.strftime("%Y-%m-%d", time.gmtime(self.now - days * 86400))
 
     def plan(self, slug, rows, marked=True):
         head = "# slug\tquery\n" + (cq.MARK_PREFIX + "abc\n" if marked else "")
@@ -274,7 +278,7 @@ class Queue(Base):
         self.assertEqual(self.one(self.run_queue())["pending"], 1)
 
     def test_plan_done(self):
-        self.client()
+        self.topics("kuhni", self.client(), "2023-01-01", ["кухня на заказ размеры", "фасады для кухни"])
         self.plan("kuhni", [ROW])
         self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
         self.commit()
@@ -282,6 +286,52 @@ class Queue(Base):
         self.assertEqual((i["action"], i["reason"]), (None, "plan_done"))
         self.assertEqual(i["needs_specialist"], 0)
         self.assertEqual(self.run_queue()["needs_specialist"], [])
+
+    def written_plan(self, *sets, brief=BRIEF):
+        """Клиент с планом из одной темы, по которой статья уже есть; sets: (дней назад, запросы набора)."""
+        self.client(brief=brief)
+        self.plan("kuhni", [ROW])
+        self.put("content/kuhni/2027-01/01-kuhnya-razmery.md",
+                 ARTICLE.replace("slug:", "primary_query: монтаж кухни\nslug:", 1))
+        self.commit()
+        sha = hashlib.sha256(brief.encode("utf-8")).hexdigest()
+        self.t += 100  # self.now считается от последнего коммита
+        for days, queries in sets:
+            self.topics("kuhni", sha, self.days_ago(days), queries)
+        self.t -= 100
+        if sets:
+            self.commit()
+        return self.one(self.run_queue())
+
+    def test_written_plan_without_topic_set_asks_for_next_set(self):
+        i = self.written_plan()
+        self.assertEqual((i["action"], i["reason"], i["plan"]), ("topics", None, "ok"))
+
+    def test_used_up_old_set_asks_for_next_set(self):
+        """Темы набора в плане (в другой словоформе) и темы статей свободными не считаются."""
+        i = self.written_plan((28, ["размеры кухни на заказ", "монтаж кухни"]))
+        self.assertEqual(i["action"], "topics")
+
+    def test_next_set_not_more_often_than_limit(self):
+        i = self.written_plan((27, ["кухня на заказ размеры"]))
+        self.assertEqual((i["action"], i["reason"]), (None, "plan_done"))
+
+    def test_free_topics_in_latest_set_are_enough(self):
+        i = self.written_plan((60, ["кухня на заказ размеры"]), (40, ["фасады для кухни"]))
+        self.assertEqual((i["action"], i["reason"]), (None, "plan_done"))
+        self.assertEqual(self.one(self.run_queue())["topic_set"], True)
+
+    def test_free_topics_of_older_set_do_not_count(self):
+        i = self.written_plan((60, ["фасады для кухни"]), (40, ["кухня на заказ размеры"]))
+        self.assertEqual(i["action"], "topics")
+
+    def test_next_set_respects_human_transfer_and_reject_limit(self):
+        self.written_plan()
+        self.branch("plan/kuhni/2026-12-18")
+        self.assertEqual(self.one(self.run_queue(["plan/kuhni/2026-12-18"]))["reason"], "plan_pr_open")
+        for n in range(3):
+            self.branch(f"rejected/topics/kuhni/{self.stamp(5 + n)}-2026-12-18")
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
 
     def test_ymyl_topic_without_specialist_is_not_pending(self):
         self.client()
@@ -296,7 +346,7 @@ class Queue(Base):
         self.assertIsNone(res["next"])
 
     def test_written_ymyl_topic_does_not_need_specialist(self):
-        self.client()
+        self.topics("kuhni", self.client(), "2023-01-01", ["фасады для кухни"])
         self.plan("kuhni", [ROW.replace("\tнет данных\tнет", "\tнет данных\tфинансы")])
         self.put("content/kuhni/2027-01/01-kuhnya-razmery.md", ARTICLE)
         self.commit()

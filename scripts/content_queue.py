@@ -19,7 +19,8 @@
 
 Действия (`action`, по порядку важности): `cleanup` (поле `code`: `merged` слитая ветка, только удалить; `abandoned`
 ветка без PR старше ABANDON_H часов и `duplicate` лишний захват: перенести в rejected/, закрыть PR, удалить), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
-(PR набора тем ждет сверки и слияния), `topics` (вход есть, набора по sha256 текущего брифа нет), `articles`
+(PR набора тем ждет сверки и слияния), `topics` (вход есть, набора по sha256 текущего брифа нет, либо план написан, а
+свободных тем набора не хватит на следующий: `need_next_set`), `articles`
 (согласованный план не старше брифа, есть темы без статьи). Внутри одного вида первым идет клиент, у которого дольше
 всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных.
 
@@ -28,7 +29,7 @@ PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос вхо�
 попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS: нужен человек, клиент пропускается), `plan_stale` (бриф
 менялся позже плана и текст его другой), `plan_error` (план или его история не читается: нужен человек),
 `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
-брифе), `plan_done` (все статьи уже есть). Клиенты с `stuck`, `needs_specialist` и `plan_error` названы отдельными
+брифе), `plan_done` (все статьи уже есть, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist` и `plan_error` названы отдельными
 списками; два последних считаются и при открытой ветке клиента.
 
 Вывод только служебный: slug, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
@@ -39,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import datetime as dt
 import hashlib
 import json
 import re
@@ -47,6 +49,7 @@ import sys
 import time
 from pathlib import Path
 
+import check_topic_set as cts
 import generate_articles as ga
 
 MARK_PREFIX = "# plan_sha="  # как app/echo_api/content_input.MARK_PREFIX (тест сверяет)
@@ -58,6 +61,7 @@ REJECTED_RE = re.compile(rf"^rejected/(gen|topics)/({SLUG})/(?:({STAMP})-)?({NAM
 ABANDON_H = 6  # ветка автора без PR дольше: автор прервался, захват снимается (3 статьи на Opus укладываются)
 STUCK_H = 24  # PR без итога дольше: проверка не удается, нужен человек
 REJECT_DAYS, MAX_REJECTS = 7, 3  # столько отклоненных попыток вида за неделю: клиент ждет человека
+NEXT_SET_DAYS = 28  # новый набор по тому же брифу не чаще: сервер успевает собрать план из предыдущего
 ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "topics": 3, "articles": 4}
 
 
@@ -150,6 +154,38 @@ def topic_set_shas(cdir: Path) -> set:
         if isinstance(sha, str):
             out.add(sha)
     return out
+
+
+def last_set(cdir: Path, brief_sha: str) -> tuple[list, dt.date | None]:
+    """(запросы, дата) набора с самой поздней датой по нынешнему брифу: его же берет доставка. Нет набора: ([], None)."""
+    tdir = cdir / "topics"
+    found: tuple = ([], None)
+    for p in sorted(tdir.glob("*.json")) if tdir.is_dir() and not tdir.is_symlink() else []:
+        if p.is_symlink() or not p.is_file():
+            continue
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if data["brief_sha"] == brief_sha:
+                found = [str(t["query"]) for t in data["topics"]], dt.date.fromisoformat(p.stem[:10])
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+    return found
+
+
+def free_topics(queries: list, taken: list) -> int:
+    """Сколько тем набора не занято ни планом, ни статьей: из них сервер соберет следующий план."""
+    used = {cts.st.topic_key(q) for q in taken}
+    return sum(1 for q in queries if cts.st.topic_key(q) not in used)
+
+
+def need_next_set(cdir: Path, brief_sha: str, now: int) -> bool:
+    """План написан: хватит ли свободных тем набора на следующий план того же размера. Не хватит: нужен новый набор."""
+    queries, day = last_set(cdir, brief_sha)
+    if day and dt.datetime.fromtimestamp(now, dt.timezone.utc).date() - day < dt.timedelta(days=NEXT_SET_DAYS):
+        return False
+    plan = [t.query for t in ga.load_plan(cdir)[0]]
+    written = [a.meta["primary_query"] for a in ga.ca.load_client(cdir, []).articles if a.meta.get("primary_query")]
+    return free_topics(queries, plan + written) < len(plan)
 
 
 def plan_state(repo: Path, cdir: Path) -> dict:
@@ -265,7 +301,7 @@ def human_marks(repo: Path, cdir: Path) -> dict:
     return {"needs_specialist": plan["needs_specialist"]} if plan.get("needs_specialist") else {}
 
 
-def client_item(repo: Path, cdir: Path, info: dict) -> dict:
+def client_item(repo: Path, cdir: Path, info: dict, now: int) -> dict:
     slug = cdir.name
     item = {"slug": slug, "action": None, "branch": None, "reason": None}
     work, rejected = info.get("work", {}), info.get("rejected", {})
@@ -306,10 +342,14 @@ def client_item(repo: Path, cdir: Path, info: dict) -> dict:
         else:
             item["action"] = "articles"
         return item
-    if plan["state"] == "ok":
-        item["reason"] = "needs_specialist" if plan["needs_specialist"] else "plan_done"
+    if plan["state"] == "ok" and plan["needs_specialist"]:
+        item["reason"] = "needs_specialist"
         return item
-    if not has_topics:
+    next_set = plan["state"] == "ok" and need_next_set(cdir, full, now)
+    if plan["state"] == "ok" and not next_set:
+        item["reason"] = "plan_done"
+        return item
+    if next_set or not has_topics:
         if work.get("plan"):
             item["reason"] = "plan_pr_open"  # перенос входа человеком (2б): ждать его слияния, PR не трогать
         elif rejected.get("topics", 0) >= MAX_REJECTS:
@@ -332,7 +372,7 @@ def build(repo: Path, prs: list, now: int | None = None) -> dict:
         if cdir.is_symlink() or not cdir.is_dir() or not ga.CLIENT_RE.fullmatch(cdir.name):
             continue
         info = idx.get(cdir.name, {})
-        item = client_item(repo, cdir, info)
+        item = client_item(repo, cdir, info, now)
         if item["branch"]:
             item.update(human_marks(repo, cdir))
         items.append(item)

@@ -229,7 +229,7 @@ def read_input(repo: Path, client: str, now: dt.datetime) -> Input:
 def _read_input(repo: Path, client: str, now: dt.datetime) -> Input:
     try:
         cdir = ga.client_dir(repo, client)
-        queue = cq.client_item(repo, cdir, {})  # ветки gen/ этот исполнитель не использует
+        queue = cq.client_item(repo, cdir, {}, int(now.timestamp()))  # ветки gen/ этот исполнитель не использует
         brief, _ = ga.read_brief(cdir)
     except ga.GenError:
         raise Refusal("no_input") from None
@@ -254,21 +254,7 @@ def _read_input(repo: Path, client: str, now: dt.datetime) -> Input:
     pages_tsv = pages.read_text(encoding="utf-8") if pages.is_file() else ""
     written = list(dict.fromkeys(titles + done + [p[1] for p in at.pages_of(pages_tsv) if p[1]]))
     return Input(client, cdir, brief, sha, pages_tsv, queue, plan_sha, topics, have, per_day, titles,
-                 done + [t.query for t in topics], written, set_queries(cdir, sha))
-
-
-def set_queries(cdir: Path, brief_sha: str) -> list:
-    """Запросы последнего набора тем по нынешнему брифу (доставка берет файл с самой поздней датой)."""
-    out: list = []
-    tdir = cdir / "topics"
-    for p in sorted(tdir.glob("*.json")) if tdir.is_dir() and not tdir.is_symlink() else []:
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-            if data["brief_sha"] == brief_sha:
-                out = [t["query"] for t in data["topics"]]
-        except (ValueError, KeyError, TypeError):
-            continue
-    return out
+                 done + [t.query for t in topics], written, cq.last_set(cdir, sha)[0])
 
 
 def writable(inp: Input) -> list:
@@ -277,9 +263,7 @@ def writable(inp: Input) -> list:
 
 
 def free_topics(inp: Input) -> int:
-    """Сколько тем набора не занято ни планом, ни статьей: из них сервер соберет следующий месяц."""
-    taken = {at.st.topic_key(q) for q in inp.queries}
-    return sum(1 for q in inp.set_queries if at.st.topic_key(q) not in taken)
+    return cq.free_topics(inp.set_queries, inp.queries)
 
 
 # ---------- работа ----------

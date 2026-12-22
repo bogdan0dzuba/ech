@@ -8,7 +8,7 @@ import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
 import { badgeOf, connectionsSummary, publishKind, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
 import { errorText } from "../errors";
-import { google } from "../google";
+import { google, googleVisible } from "../google";
 import { isOwner, isTeam } from "../roles";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Banner, PageHead, type Tone, toast } from "../ui/kit";
@@ -253,9 +253,9 @@ export function Connections() {
       </ol>
     </section>
   );
-  const other = !isTeam(me) && !invited && isOwner(me) && me.site && ya?.status !== "connected" && (
+  const other = !isTeam(me) && !invited && isOwner(me) && me.site && (ya?.status !== "connected" || (googleVisible(me) && google(me)?.status !== "connected")) && (
     <p key="other" className="small muted">
-      Метрика и Вебмастер на аккаунте другого человека? <Link to={ACCESS_INVITE_PATH}>Отправить ссылку владельцу</Link>
+      Яндекс или Google на аккаунте другого человека? <Link to={ACCESS_INVITE_PATH}>Отправить ссылку владельцу</Link>
     </p>
   );
   const setup = <SiteSetupCard key="setup" />;

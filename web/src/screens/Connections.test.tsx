@@ -543,6 +543,13 @@ describe("«Подключения» глазами сотрудника (Issue 
     expect(order()).not.toContain("Запросить доступы у клиента");
     expect(screen.queryByRole("link", { name: "Отправить ссылку владельцу" })).toBeNull();
     document.body.innerHTML = "";
+    // свой Яндекс подключен, а Google сервер предлагает и он не подключен: ссылка нужна для него
+    await show({ ...client, connections: [ya], google_available: true });
+    expect(screen.getByRole("link", { name: "Отправить ссылку владельцу" })).toBeTruthy();
+    document.body.innerHTML = "";
+    await show({ ...client, connections: [ya, { ...ya, provider: "google" }], google_available: true });
+    expect(screen.queryByRole("link", { name: "Отправить ссылку владельцу" })).toBeNull();
+    document.body.innerHTML = "";
     // ссылка, созданная раньше, еще действует: ее можно отозвать
     await show({ ...client, connections: [] }, "/connect", { getAccessLink: vi.fn(async () => ({ active: true, domain: "ventprom.example", yandex: "pending", google: "pending", expires_at: "2030-01-01T00:00:00Z" })) });
     await waitFor(() => expect(order()).toContain("Запросить доступы у клиента"));

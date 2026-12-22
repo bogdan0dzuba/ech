@@ -86,7 +86,7 @@ describe("Страницы и статьи: клиент и команда", () 
   it("запрет новых статей: клиент видит паузу словами, а владелец может ее снять", async () => {
     const api = show(on(true));
     const box = await outcome();
-    expect(box.textContent).toContain("Новые статьи на паузе. Выпускаем, когда в Google есть не меньше 60% страниц сайта, сейчас меньше.");
+    expect(box.textContent).toContain("Новые статьи на паузе. Выпускаем, когда в Google есть не меньше 60% страниц сайта, по последней проверке меньше.");
     fireEvent.click(within(box).getByRole("button", { name: "Возобновить выпуск" }));
     await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: false }));
     await waitFor(() => expect(screen.queryByText(/на паузе/)).toBeNull());
@@ -109,6 +109,13 @@ describe("Страницы и статьи: клиент и команда", () 
     const w = on(true);
     show({ ...w, indexed: 110, gate: { ...w.gate, reason: "unchecked" } });
     expect((await outcome()).textContent).toMatch(/91%.*свежей проверки по всем страницам пока нет/);
+    document.body.innerHTML = "";
+    show({ ...w, indexed: 110, not_ready: "action_required", gate: { ...w.gate, reason: null } });
+    expect((await outcome()).textContent).toMatch(/91%.*а свежей проверки нет\./);
+    expect((await outcome()).textContent).not.toContain("проверки еще не было");
+    document.body.innerHTML = "";
+    show({ ...w, indexed: null, checked: 0, gate: { ...w.gate, reason: "no_data" } });
+    expect((await outcome()).textContent).toContain("а проверки еще не было.");
   });
 
   it("проверены не все страницы: сказано сколько, рост с неполной проверки не показываем", async () => {

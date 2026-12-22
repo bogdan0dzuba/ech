@@ -61,8 +61,10 @@ const EDIT_LIMIT = 30;
 function pauseText(w: PageWatch): string {
   if (!w.enabled) return "Новые статьи на паузе: стоит запрет на выпуск, а проверка страниц выключена, поэтому сама пауза не снимется.";
   const need = `Выпускаем, когда в Google есть не меньше ${w.gate.min_share}% страниц сайта`;
-  if (w.gate.reason === "low") return `Новые статьи на паузе. ${need}, сейчас меньше.`;
-  return `Новые статьи на паузе. ${need}, а ${w.gate.reason === "unchecked" ? "свежей проверки по всем страницам пока нет" : "проверки еще не было"}.`;
+  if (w.gate.reason === "low") return `Новые статьи на паузе. ${need}, по последней проверке меньше.`;
+  // причины нет: доля была достаточной, но проверка устарела (например, Google просит подключить доступ заново)
+  const why = w.gate.reason === "unchecked" ? "свежей проверки по всем страницам пока нет" : w.gate.reason === "no_data" ? "проверки еще не было" : "свежей проверки нет";
+  return `Новые статьи на паузе. ${need}, а ${why}.`;
 }
 
 const path = (url: string) => { try { return decodeURI(url.replace(/^https?:\/\/[^/]+/i, "")) || "/"; } catch { return url; } };

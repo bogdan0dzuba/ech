@@ -59,6 +59,8 @@ async function show(over: Record<string, unknown> = {}, me: Me = owner, data: No
   const api = {
     me: vi.fn().mockResolvedValue(me),
     notifyOverview: vi.fn().mockResolvedValue(data),
+    getMailNotify: vi.fn().mockResolvedValue({ available: false, address: null, on: false }),
+    setMailNotify: vi.fn(),
     notifyNewCode: vi.fn(),
     notifyPatchChat: vi.fn(),
     notifyUnlinkChat: vi.fn().mockResolvedValue(undefined),
@@ -375,5 +377,41 @@ describe("notify.ts и разбор ответов", () => {
     expect(c.needs_relink).toBe(true);
     expect(c.kinds).toEqual(["published"]);
     expect(normalizeNotifyOverview({ configured: true, bot: "@b_bot", chats: [{ id: 1 }], kinds: [{ kind: "positions", available: false }, { kind: "zz" }] }).kinds).toEqual([{ kind: "positions", available: false }]);
+  });
+});
+
+describe("письма на почту (Issue #626)", () => {
+  it("владелец включает письма на свою почту", async () => {
+    const set = vi.fn().mockResolvedValue({ available: true, address: "a@example.ru", on: true });
+    await show({ getMailNotify: vi.fn().mockResolvedValue({ available: true, address: "a@example.ru", on: false }), setMailNotify: set });
+    const box = await screen.findByRole("checkbox", { name: /a@example\.ru/ });
+    expect((box as HTMLInputElement).checked).toBe(false);
+    await userEvent.click(box);
+    expect(set).toHaveBeenCalledWith(true);
+    await waitFor(() => expect((box as HTMLInputElement).checked).toBe(true));
+  });
+
+  it("отправки на сервере нет, а письма включены: отметку видно, чтобы отключить", async () => {
+    await show({ getMailNotify: vi.fn().mockResolvedValue({ available: false, address: "a@example.ru", on: true }) });
+    expect(((await screen.findByRole("checkbox", { name: /a@example\.ru/ })) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("без почты входа предлагает привязать ее", async () => {
+    await show({ getMailNotify: vi.fn().mockResolvedValue({ available: true, address: null, on: false }) });
+    const link = await screen.findByRole("link", { name: "привяжите почту" });
+    expect(link.getAttribute("href")).toBe("/settings#login-methods");
+  });
+
+  it("ошибка сохранения видна, отметка не меняется", async () => {
+    await show({ getMailNotify: vi.fn().mockResolvedValue({ available: true, address: "a@example.ru", on: false }), setMailNotify: vi.fn().mockRejectedValue(new Error("x")) });
+    const box = await screen.findByRole("checkbox", { name: /a@example\.ru/ });
+    await userEvent.click(box);
+    expect((await screen.findByRole("alert")).textContent).toContain("Не сохранилось");
+    expect((box as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("отправка писем не настроена: блока нет", async () => {
+    await show();
+    expect(screen.queryByText("Письма на почту")).toBeNull();
   });
 });

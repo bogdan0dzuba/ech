@@ -256,6 +256,7 @@ app.include_router(strategy_routes.router)  # /api/strategy: стратегия 
 app.include_router(site_setup_routes.router)  # /api/site/setup: настройка сайта под ключ (Issue #1207)
 app.include_router(site_edit_routes.router)  # /api/site/edit: безопасная правка сайта клиента (Issue #365)
 app.include_router(notify_routes.router)
+app.include_router(notify_routes.mail_router)
 app.include_router(notify_webhook.router)  # POST /tg/notify вне /api/: Origin кабинета не проверяется
 app.include_router(mfa_routes.router)  # второй фактор админа (Issue #64), вне /api/admin
 app.include_router(admin_routes.router)

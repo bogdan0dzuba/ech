@@ -17,6 +17,7 @@
 | Реестр согласованных требований (трассировка в Issue и PR) | [REQUIREMENTS.md](REQUIREMENTS.md) | справка |
 | Архитектура, схема сервера, публикация | [ARCHITECTURE.md](ARCHITECTURE.md) | спецификация |
 | Кабинет клиента (экраны, API, вход) | [CABINET.md](CABINET.md) | спецификация |
+| Карта кода для агентов: области, их модули, экраны, документы и тесты; экраны и маршруты кабинета в CABINET.md ищи по названию | [CODE-MAP.md](CODE-MAP.md), правятся файлы [code-map/](code-map/) | порождается `scripts/code_map.py` |
 | «Аналитика»: диапазон дат, группы материалов, сравнение с исходным срезом, отметки на графике (решение 879) | [ANALYTICS-FILTERS.md](ANALYTICS-FILTERS.md) | спецификация |
 | Кабинет услуги: пять вопросов клиента, меню, откуда данные (решение 134), макеты в proposals/ | [SERVICE-CABINET.md](SERVICE-CABINET.md) | концепция |
 | Система дизайна кабинета: принципы, компоненты `web/src/ui`, токены, цвет изменения (Issue 865) | [DESIGN-SYSTEM.md](DESIGN-SYSTEM.md) | правила |
@@ -54,6 +55,7 @@
 | Независимые хранилища копий: сравнение поставщиков (14.12, ChatGPT, основа предложения выше) | [research/backup-storage-2026-12.md](research/backup-storage-2026-12.md) | исследование |
 | Реестр интеграций: методы, права, ограничения (14.12) и сверка с кодом (22.12) | [research/integrations-registry-2026-12.md](research/integrations-registry-2026-12.md) | исследование |
 | Путь от PR до выката: замер этапов 16.12, причины, предложения (поручение владельца) | [research/pr-to-deploy-2026-12.md](research/pr-to-deploy-2026-12.md) | предложение |
+| Упрощение кода и ядра: замер 22.12, что объединить, порядок, части для исполнителей (Issue #1352) | [research/code-simplification-2026-12.md](research/code-simplification-2026-12.md) | предложение |
 | Данные Вордстата (замеры 09.12) | [research/wordstat-2026-12-09](research/wordstat-2026-12-09/README.md) | доказательства |
 | Дзен: порядок проверки переноса постов из Telegram через Синхробота | [research/dzen-sync-check.md](research/dzen-sync-check.md) | инструкция |
 | Публикация в Дзен: есть ли официальный способ, RSS, предложение (17.12, вторичные источники, проверка первоисточника по #137)  | [research/dzen-publication-2026-12.md](research/dzen-publication-2026-12.md) | предложение |

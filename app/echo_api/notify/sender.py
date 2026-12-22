@@ -467,9 +467,18 @@ def main() -> int:
         from echo_api import client_stall
 
         counts.update({"stall_" + k: v for k, v in client_stall.run(factory or session_factory()).items()})
+        counts.update({"queue_" + k: v for k, v in client_stall.daily(factory or session_factory()).items()})
     except Exception as e:  # noqa: BLE001 - только тип, без текста
         print("застой клиентов: ошибка %s" % type(e).__name__, file=sys.stderr)
         counts["stall_error"] += 1
+    # письма клиентам без Telegram (Issue #626): после сводок, свой сбой им не мешает и код выхода не меняет
+    try:
+        from echo_api import client_mail
+
+        counts.update({"mail_" + k: v for k, v in client_mail.run(factory or session_factory()).items()})
+    except Exception as e:  # noqa: BLE001 - только тип, без текста
+        print("письма клиентам: ошибка %s" % type(e).__name__, file=sys.stderr)
+        counts["mail_error"] += 1
     try:  # описание и команды бота: отправляются, только когда сменился бот или текст
         from echo_api.notify import profile
 

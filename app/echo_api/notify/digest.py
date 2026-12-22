@@ -90,6 +90,19 @@ def _local(moment: datetime) -> str:
     return moment.astimezone(MSK).strftime("%d.%m %H:%M")
 
 
+def awaiting_articles(db: Session, client_id, moment: datetime) -> list:
+    """Статьи, которые ждут решения клиента: (id, content_sha256, title). Общее правило сводки и письма (#626)."""
+    begun = select(Publication.article_id).where(Publication.client_id == client_id,
+                                                 Publication.status.in_(content.STARTED))
+    return list(db.execute(
+        select(Article.id, Article.content_sha256, Article.title)
+        .where(Article.client_id == client_id, Article.status == "in_review", Article.withdrawn_at.is_(None),
+               Article.approved_sha256.is_(None) | (Article.approved_sha256 != Article.content_sha256),
+               Article.id.not_in(begun),
+               Article.id.not_in(service_publication.automatic_ids(db, client_id, moment)))
+        .order_by(Article.created_at, Article.id)).all())
+
+
 def collect(db: Session, client_id, kinds, window_from: datetime, window_to: datetime) -> list[str]:
     """Строки сводки клиента. Каждый запрос ограничен client_id: чужих данных здесь быть не может."""
     lines: list[str] = []
@@ -111,15 +124,7 @@ def collect(db: Session, client_id, kinds, window_from: datetime, window_to: dat
                                                     window_to - PUBLISHED_LAG):
             lines.append("Готов план на месяц, новых статей: %d. Лишние темы можно убрать: кабинет Echo AI, "
                          "«Статьи», «План месяца»" % topics)
-        begun = select(Publication.article_id).where(Publication.client_id == client_id,
-                                                     Publication.status.in_(content.STARTED))
-        titles = list(db.scalars(
-            select(Article.title)
-            .where(Article.client_id == client_id, Article.status == "in_review", Article.withdrawn_at.is_(None),
-                   Article.approved_sha256.is_(None) | (Article.approved_sha256 != Article.content_sha256),
-                   Article.id.not_in(begun),
-                   Article.id.not_in(service_publication.automatic_ids(db, client_id, window_to)))
-            .order_by(Article.created_at, Article.id)))
+        titles = [row.title for row in awaiting_articles(db, client_id, window_to)]
         if titles:
             lines.append("Ждут согласования: %d %s" % (len(titles), _plural(len(titles), "статья", "статьи", "статей")))
             lines.extend("- " + clean(t) for t in titles)

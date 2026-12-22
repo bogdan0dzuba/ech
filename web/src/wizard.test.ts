@@ -120,3 +120,11 @@ describe("мастер: движок и привязка пробы к сайт�
     expect(probeIsFor(null, "https://company.ru")).toBe(false);
   });
 });
+
+describe("номер в невыполняемом скрипте (отчет #1206)", () => {
+  const probe = (inactive: string[]) => ({ status: "ok", counters: { status: "found", ids: ["11111111", "22222222"], inactive } }) as unknown as Parameters<typeof metrikaVerdict>[0];
+  it("не называется установленным; из смеси берется действующий", () => {
+    expect(metrikaVerdict(probe(["11111111", "22222222"]), null, "shop.example").kind).toBe("no_data");
+    expect(metrikaVerdict(probe(["11111111"]), null, "shop.example")).toEqual({ kind: "found_unchecked", counterId: "22222222" });
+  });
+});

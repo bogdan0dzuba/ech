@@ -1045,6 +1045,30 @@ def test_code_mark_is_dropped_only_when_the_page_was_read(db, world, seen_now, k
     assert ss.view(db, cid)["steps"]["code"] is kept
 
 
+@pytest.mark.parametrize("engine", ["tilda", "wordpress", "unknown"])
+def test_inactive_script_is_not_installed_and_not_duplicated(db, world, engine):
+    """Отчет #1206: text/plain без визитов не подтверждает установку, но и второй счетчик не ставится."""
+    call = 'ym(555001,"init",{})'
+    cid, uid = with_counter(db, world, engine=engine)
+    if engine == "wordpress":
+        wp_access(db, cid, uid, world)
+        world.plugin = dict(EMPTY)
+    world.engine, page = engine, ["<script>%s</script>" % call]
+    real_scan(world, page)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["code"] is True
+    page[0] = '<script type="text/plain">%s</script>' % call  # выключили или отложили до согласия
+    go(db, cid, world)
+    view = ss.view(db, cid)
+    assert view["steps"]["code"] is False
+    assert [n.get("reason") for n in view["needs"] if n["code"] == "install_code"] == ["inactive"]
+    assert world.plugin_writes == 0 and ops(db, cid, "install_wordpress") == []
+    world.visits = {555001: 3}  # после согласия визиты идут: установка подтверждена, просьбы нет
+    go(db, cid, world)
+    assert "install_code" not in codes(db, cid) and ss.view(db, cid)["steps"]["code"] is True
+
+
 def test_code_is_not_installed_twice(db, world):
     """Счетчик уже на главной или визиты уже идут (код внутри тег-менеджера): второй раз не ставим."""
     cid, uid = with_counter(db, world)
@@ -1933,6 +1957,28 @@ def test_visits_from_a_preview_do_not_prove_the_code(db, world, verified):
     world.github.merge(1)
     go(db, cid, world, 2)
     assert "555001" in world.on_page() and ss.view(db, cid)["status"] == "done"
+
+
+def test_visits_count_when_the_merged_code_waits_for_consent(db, world):
+    """Запрос принят, а сайт включает код только после согласия (text/plain): визиты доказывают установку."""
+    cid, uid = repo_site(db, world)
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.merge(1)
+    scan = world.probe
+
+    def waiting(url):
+        found = scan(url)
+        found["metrika"]["inactive"] = list(found["metrika"]["ids"])
+        return found
+
+    world.probe = waiting
+    world.visits[555001] = 50
+    go(db, cid, world, 3)
+    view = ss.view(db, cid)
+    assert (view["status"], view["steps"]["data"], view["steps"]["code"]) == ("done", True, True)
+    assert len(world.github.prs) == 1
 
 
 @pytest.mark.parametrize("days, host, data", [(1, "client.example", False), (8, "client.example", True),

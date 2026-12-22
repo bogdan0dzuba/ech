@@ -87,7 +87,7 @@ export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<Servi
     const rights = site.webmaster_rights;
     if (rights && rights !== "ok") steps.push(`${WEBMASTER_RIGHTS[rights].note}${rights === "unavailable" ? " «Вебмастер»" : ""}.`);
     if (!site.metrika_counter_id && !skipped.has("metrika")) {
-      steps.push(probe.counters.status === "found" && probe.counters.ids.length > 0
+      steps.push(probe.counters.status === "found" && probe.counters.ids.some((id) => !probe.counters.inactive?.includes(id))
         ? "На сайте стоит счетчик Метрики, но в проекте он не выбран. Выберите его на шаге «Яндекс Метрика». Если в списке его нет, он на другом аккаунте, например у прежнего подрядчика: попросите у него доступ."
         : "Выберите счетчик на шаге «Яндекс Метрика».");
     }

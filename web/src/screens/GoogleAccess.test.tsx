@@ -1134,6 +1134,12 @@ describe("шаг Google: часть сайта и код GA4 на сайте (Is
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "https://ventprom.example/archive/" }));
   });
 
+  it("часть ресурсов не прочитана: не утверждаем, что нужного в списке нет", async () => {
+    await open([gsc("")], [ga("111", false), { ...ga("333", null), streams: null, fits: null, suggested: false } as unknown as ReturnType<typeof ga>]);
+    expect(await screen.findByText(/На сайте другой код/)).toBeTruthy();
+    expect(screen.queryByText(/работает код другого ресурса GA4/)).toBeNull();
+  });
+
   it("старый сервер без новых полей: единственный ресурс выбран заранее, как раньше", async () => {
     await open([{ ...gsc(""), part: undefined as unknown as boolean }], [ga("111", undefined as unknown as null)]);
     expect((await screen.findByRole("radio", { name: /Ресурс 111/ }) as HTMLInputElement).checked).toBe(true);

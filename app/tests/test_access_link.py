@@ -665,6 +665,9 @@ def test_parent_domain_property_is_not_ours(web, phone, gw, staff, goo, db):
     assert site(db, sub).gsc_site_url == "https://blog.example.org/"
     resp = web.put("/api/site/google", headers=sub, json={"gsc_site_url": "sc-domain:example.org"})
     assert resp.status_code == 422 and resp.json() == {"error": "host_mismatch"}
+    own = {"gsc_site_url": "https://blog.example.org/"}
+    change(db, update(Connection).values(delegated_domain="old.example.org"), update(Site).values(gsc_site_url=None))
+    assert web.put("/api/site/google", headers=sub, json=own).status_code == 422  # доступ дан для другого домена
     change(db, update(Connection).values(delegated_domain=None))  # обычному подключению свойство домена подходит
     resp = web.put("/api/site/google", headers=sub, json={"gsc_site_url": "sc-domain:example.org"})
     assert resp.status_code == 200
@@ -930,6 +933,16 @@ def test_own_connection_ends_the_doubt_of_the_link(web, staff, phone, goo, db):
     assert give(phone, issue(web, staff), "google") == OK
 
 
+def test_doubt_of_another_project_is_not_ours(web, staff, phone, goo, db):
+    goo.sites = []
+    assert give(phone, issue(web, staff), "google") == UNPROVEN
+    sub = create(web, "shop.example.net")
+    goo.sites, goo.props = [{"site_url": "sc-domain:shop.example.net", "verified": True}], []
+    assert give(phone, issue(web, sub, "shop.example.net"), "google") == OK
+    db.rollback()
+    assert [invites.doubted(db, cid(h), "google") for h in (staff, sub)] == [True, False]
+
+
 def test_first_unproven_access_warns_until_the_site_is_added(web, staff, phone, ya, goo, db):
     ya.hosts, goo.sites = [], []
     ya.counters, goo.props = typed()
@@ -1174,6 +1187,35 @@ def test_top_up_keeps_the_ga4_chosen_by_hand_and_refuses_another_account(web, st
 def test_no_free_slot_for_the_check_leaves_ga4_unchosen(web, staff, phone, goo, db, monkeypatch):
     goo.props = [stream("111", OLD)]
     monkeypatch.setattr(site_check, "try_acquire", lambda: False)
+    monkeypatch.setattr(providers.time, "sleep", lambda s: None)
+    assert give(phone, issue(web, staff), "google") == OK
+    assert site(db, staff).ga4_property_id is None
+
+
+@pytest.mark.parametrize("sites, props, chosen", [
+    ([(DOMAIN, False)], True, DOMAIN), ([(DOMAIN, False), (SECTION, True)], False, DOMAIN),
+    ([(DOMAIN, False), (ROOT, True)], False, DOMAIN), ([(WWW_DOMAIN, False)], True, WWW_DOMAIN)])
+def test_live_access_is_not_replaced_without_rights(web, staff, phone, goo, db, sites, props, chosen):
+    """Выбранный сайт новый аккаунт видит, а прав на него нет: рабочий доступ не меняем."""
+    goo.scope = g.GSC_SCOPE
+    token = issue(web, staff)
+    assert give(phone, token, "google") == gap("ga4")
+    change(db, update(Site).values(gsc_site_url=chosen))
+    before = conn(db, staff, "google").refresh_token_enc
+    probe(db, staff, ga4=[LIVE])
+    goo.scope, goo.props = g.GSC_SCOPE + " " + g.GA4_SCOPE, [stream("222", LIVE)] if props else []
+    goo.sites = [{"site_url": u, "verified": v} for u, v in sites]
+    assert give(phone, token, "google") == gap("ga4", reason="other_account")
+    assert conn(db, staff, "google").refresh_token_enc == before and site(db, staff).gsc_site_url == chosen
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_check_of_the_previous_address_says_nothing_about_the_new_one(web, staff, phone, goo, db, monkeypatch, running):
+    goo.props, look = [stream("111", OLD)], Prober([LIVE])
+    app.dependency_overrides[site_check.get_prober] = lambda: look
+    change(db, SiteProbe.__table__.delete(), SiteProbe.__table__.insert().values(
+        client_id=cid(staff), host="old.example", running=running, probed_at=now(), result_at=now(),
+        result={"status": "ok", "url": "https://old.example", "checked_at": stamp()}))
     monkeypatch.setattr(providers.time, "sleep", lambda s: None)
     assert give(phone, issue(web, staff), "google") == OK
     assert site(db, staff).ga4_property_id is None

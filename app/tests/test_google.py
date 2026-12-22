@@ -1841,10 +1841,10 @@ def test_connect_chooses_the_only_match_itself(genv, web, db, gw, ggw, gapi):
     assert chosen(db) == ("sc-domain:example.ru", "111")
 
 
-def found_code(db, code):
+def found_code(db, code, **more):
     db.execute(delete(SiteProbe))
     view = {"status": "ok", "url": "https://example.ru", "checked_at": now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "ga4": {"status": "found", "ids": [code]}}
+            "ga4": {"status": "found", "ids": [code], **more}}
     db.add(SiteProbe(client_id=db.scalar(select(Site.client_id)), host="example.ru", result=view, result_at=now()))
     db.commit()
 
@@ -1871,7 +1871,7 @@ def test_connect_looks_at_the_site_first(genv, web, db, gw, ggw, gapi):
 
 
 @pytest.mark.parametrize("case", ["two", "unread", "other_code", "parent", "error", "code_and_error", "crash",
-                                  "unverified", "section"])
+                                  "unverified", "section", "asleep"])
 def test_connect_leaves_doubts_to_the_person(genv, web, db, gw, ggw, gapi, case):
     sign_in(web)
     put_site(web)
@@ -1891,6 +1891,9 @@ def test_connect_leaves_doubts_to_the_person(genv, web, db, gw, ggw, gapi, case)
         gapi.props[0]["streams"].append({"measurement_id": "G-ZZZ", "uri": "https://other.ru"})
     elif case == "error":
         gapi.ga_error = "unavailable"
+    elif case == "asleep":  # код другого ресурса на странице есть, но не выполняется: не в счет
+        found_code(db, "G-OTHER99", inactive=["G-OTHER99"])
+        want = ("sc-domain:example.ru", "111")
     elif case == "crash":
         gapi.gsc_sites = lambda token: 1 / 0
         want = (None, None)

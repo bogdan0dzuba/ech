@@ -237,11 +237,15 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
         if chosen is None or chosen in fits or _keeps(name, found.lists[name], chosen):
             continue
         if alive:
-            if provider != "google":
-                raise AccessError("other_account")
+            if provider != "google" or name == "gsc_site_url" and gsc_exact(chosen, site.url):
+                raise AccessError("other_account")  # выбор верный, а прав на него у этого аккаунта нет
             # дозапрос: прежний выбор в аккаунте виден (`_tops_up`), меняем лишь негодный сайт Search Console на верный
-            if name != "gsc_site_url" or _choice(name, fits, found, ()) is None:
+            if name != "gsc_site_url":
                 continue
+            if _choice(name, fits, found, ()) is None:
+                if any(i["site_url"] == chosen and i.get("verified") for i in found.lists[name]):
+                    continue
+                raise AccessError("other_account")
         setattr(site, name, None)
     conn = connections.save_tokens(db, client_id, user.id, found.uid, found.tokens, provider=provider, commit=False)
     if conn.status != "active":
@@ -289,9 +293,13 @@ def look_at_site(db, client_id, found, prober):
         return found
     for _ in range(PROBE_WAIT):
         kind = site_check.refresh(db, client_id, host_of(url), url, prober)
-        if kind not in ("busy", "limited") or (kind == "limited" and not site_check.running(db, host_of(url))):
-            known = not match.view_ga4_ids(view, url) or _checked(site_check.last(db, client_id), url)
-            db.rollback()
+        after = site_check.last(db, client_id)
+        db.rollback()
+        # рано повторять, но недавняя проба могла быть прежнего адреса сайта: тогда ждем своей очереди
+        settled = after is not None and host_of(after.get("url")) == host_of(url)
+        if kind not in ("busy", "limited") or (
+                kind == "limited" and settled and not site_check.running(db, host_of(url))):
+            known = not match.view_ga4_ids(view, url) or _checked(after, url)
             return replace(found, site_known=known)
         time.sleep(1)
     return replace(found, site_known=False)

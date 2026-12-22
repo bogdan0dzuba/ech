@@ -340,7 +340,8 @@ def _save(db, data, provider, found):
         raise access_providers.AccessError("disconnected")
     site = db.scalar(select(Site).where(Site.client_id == cid).with_for_update()
                      .execution_options(populate_existing=True))
-    return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"])
+    return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"],
+                                 data["doubt"])
 
 
 def callback(request, db, provider, gateway, api, collector, deps, resume=None):

@@ -39,7 +39,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto, google_metrics, service_hold, site_pages
+from echo_api import crypto, google_metrics, page_trials, service_hold, site_pages
 from echo_api import google_api as ga
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
@@ -442,6 +442,7 @@ def collect_one(factory, client_id, gateway, api, fetch=None, today: date | None
     def finish(db, row):
         if row.subject == subject:  # карта этого сайта читалась хотя бы раз: доля считается по известному списку
             _evaluate(db, row, now())
+            page_trials.step(db, row, now())
         row.run_at, row.run_error = now(), code
         row.run_status = "ok" if code is None else "partial" if counts["inspected"] else "error"
 
@@ -669,6 +670,12 @@ def _iso(value):
     return value.isoformat() if value is not None else None
 
 
+def _undecided(items: list[dict], kind: str, tasks) -> list[dict]:
+    """Строки очереди одного вида, по которым решения еще нет."""
+    same = WEAK_KINDS if kind in WEAK_KINDS else (kind,)
+    return [i for i in items if i["kind"] == kind and not any((i["url"], k) in tasks for k in same)]
+
+
 def view(db: Session, client_id) -> dict:
     """Ответ GET /api/site/page-watch: только чтение, Google и Яндекс не вызываются."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -676,10 +683,14 @@ def view(db: Session, client_id) -> dict:
     visits = _visits(db, client_id, site)
     tasks = {(t.url, t.kind): t for t in db.scalars(select(PageTask).where(PageTask.client_id == client_id))}
     items = queue(db, client_id, site, visits) if row.enabled else []
-    groups = []
+    groups, trial_arms, trial = [], page_trials.arms(page_trials.running(db, client_id)), None
     for kind in KINDS:
-        same = WEAK_KINDS if kind in WEAK_KINDS else (kind,)
-        rows = [i for i in items if i["kind"] == kind and not any((i["url"], k) in tasks for k in same)]
+        rows = _undecided(items, kind, tasks)
+        if kind == "links":
+            trial = page_trials.view(db, client_id, rows, now()) if row.enabled else None
+            # страницы проверки первыми: их очередь длинная и в ответ целиком может не войти
+            rows = sorted((dict(i, trial=trial_arms.get(i["key"])) for i in rows),
+                          key=lambda i: {"link": 0, "control": 1}.get(i["trial"], 2))
         groups.append({"kind": kind, "count": len(rows), "rows": [
             {k: v for k, v in i.items() if k not in ("key", "kind")} for i in rows[:ROWS_MAX]]})
     decided = [{"url": t.url, "kind": t.kind, "status": t.status, "target_url": t.target_url,
@@ -704,7 +715,7 @@ def view(db: Session, client_id) -> dict:
         "numbers": {"from": _iso(row.numbers_from), "to": _iso(row.numbers_to)},
         "visits": {"search": visits["search"], "previous": visits["previous"], "from": _iso(visits["from"]),
                    "to": _iso(visits["to"])},
-        "groups": groups, "decided": decided,
+        "groups": groups, "decided": decided, "trial": trial,
         "history": [{"day": d.day.isoformat(), "total": d.total, "checked": d.checked, "indexed": d.indexed,
                      "yandex_in_search": d.yandex_in_search} for d in days],
     }
@@ -760,6 +771,31 @@ def decide(db: Session, client_id, url: str, kind: str, status: str | None, user
             client_id=client_id, url=url, kind=kind, status=status, target_url=found["target_url"], base_visits=base,
             base_to=visits["to"], decided_by=user_id, decided_at=now()).on_conflict_do_nothing())
     _journal(db, client_id, user_id, "client", "page_watch.task", {"kind": kind, "status": status or "open"})
+    db.commit()
+
+
+def set_trial(db: Session, client_id, on: bool, user_id) -> None:
+    """Начать или остановить проверку ссылок (page_trials). Порядок блокировок: клиент, сайт (его же берет page_edit
+    при согласии на ссылку), page_watch."""
+    from echo_api import page_edit  # тянет репозиторий сайта, сборщику он не нужен
+
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if site is not None:
+        page_edit._lock(db, site.id)
+    row = db.get(PageWatch, client_id, populate_existing=True, with_for_update=True)
+    if row is None or not row.enabled or site is None:
+        raise WatchError("watch_off", 409)
+    if on:
+        if not page_edit.enabled(db, site.id):
+            raise WatchError("edit_off", 409)  # ссылки ставит и проверяет «Правка страниц», без нее итога не будет
+        tasks = {(url, kind) for url, kind in db.execute(
+            select(PageTask.url, PageTask.kind).where(PageTask.client_id == client_id))}
+        refused = page_trials.begin(db, client_id, _undecided(queue(db, client_id, site), "links", tasks), user_id, now())
+        if refused is not None:
+            raise WatchError(refused, 409)
+    elif not page_trials.stop(db, client_id, now()):
+        raise WatchError("no_trial", 409)
+    _journal(db, client_id, user_id, "client", "page_watch.trial", {"on": on})
     db.commit()
 
 

@@ -43,7 +43,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, github_app, query_norm, repo_access, service_hold, site_blog, work_access
+from echo_api import crypto, github_app, page_trials, query_norm, repo_access, service_hold, site_blog, work_access
 from echo_api.models import (
     Article,
     AuditLog,
@@ -578,12 +578,19 @@ def _source_read_by_google(db: Session, client_id, address: str) -> None:
         raise Refused("source_not_read")
 
 
+def _not_control(db: Session, client_id, target: str) -> None:
+    """Контрольной странице идущей проверки ссылок (page_trials) ссылку не ставим: сравнить стало бы не с чем."""
+    if page_trials.is_control(db, client_id, target):
+        raise Refused("trial_control")
+
+
 def find_links(db: Session, *, client_id, url: str, source: str | None, deps) -> dict:
     """Где поставить ссылку на страницу url: места на страницах, которые Google уже читает, или на названной source.
     Ничего не пишет."""
     site_id = _require_on(db, client_id).id
     fmt = _access(db, client_id)[1]
     target = _target(fmt, url)
+    _not_control(db, client_id, target)
     chosen = slug_of(fmt, source) if source else None
     if chosen is not None:
         if page_links.page_id(fmt.page_url(chosen)) == page_links.page_id(target):
@@ -658,6 +665,7 @@ def propose_link(db: Session, *, client_id, user_id, url: str, source: str, file
     if page_links.page_id(address) == page_links.page_id(target):
         raise Refused("same_page", 422)
     _source_read_by_google(db, client_id, address)
+    _not_control(db, client_id, target)
     with _reading_place(db, client_id):
         topic = _target_topic(deps, target)
         repo, name, fmt = _open(db, client_id, deps, write=False)
@@ -755,6 +763,8 @@ def approve(db: Session, *, client_id, user_id, edit_id, sha: str, deps, runner)
             raise Refused("preview_changed")
         _require_on(db, client_id)
         _require_repo(db, client_id, edit)
+        for link in edit.links or ():  # проверка могла начаться после предложения
+            _not_control(db, client_id, link["url"])
         _require_slot(db, edit.site_id)
         used = db.scalar(select(func.count()).select_from(PageEdit).where(
             PageEdit.site_id == edit.site_id, PageEdit.kind == "edit",

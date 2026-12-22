@@ -3364,6 +3364,39 @@ class PageTask(Base):
     decided_at: Mapped[datetime] = _ts(default=now)
 
 
+class PageTrial(Base):
+    """Проверка приема на страницах сайта с контрольной группой (Issue #861, echo_api.page_trials, миграция 0115).
+
+    pages: [{url, arm: link или control, pair: номер пары, read: прочитал ли Google (null: не знаем)}], состав записан
+    при начале и не меняется, read пишет итог. apply_until: срок поставить ссылки. check_from: с какого дня считается
+    итог (null: ссылки еще ставим). Состояния страниц это данные Google: строки стираются при его отключении."""
+
+    __tablename__ = "page_trial"
+    __table_args__ = (
+        CheckConstraint("kind IN ('links')", name="ck_page_trial_kind"),
+        CheckConstraint("status IN ('running', 'done', 'stopped')", name="ck_page_trial_status"),
+        CheckConstraint("result IS NULL OR result IN ('helped', 'worse', 'not_proven', 'no_data')",
+                        name="ck_page_trial_result"),
+        CheckConstraint("(status = 'done') = (result IS NOT NULL)", name="ck_page_trial_done"),
+        CheckConstraint("(status = 'running') = (finished_at IS NULL)", name="ck_page_trial_finished"),
+        Index("ux_page_trial_running", "client_id", unique=True, postgresql_where=text("status = 'running'")),
+        Index("ix_page_trial_client", "client_id"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String(8))
+    status: Mapped[str] = mapped_column(String(8))
+    pages: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))
+    started_by: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("app_user.id", ondelete="SET NULL", name="fk_page_trial_started_by"), nullable=True)
+    started_at: Mapped[datetime] = _ts(default=now)
+    apply_until: Mapped[datetime] = _ts()
+    check_from: Mapped[datetime | None] = _ts(nullable=True)
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)
+    result: Mapped[str | None] = mapped_column(String(12), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
 class IndexGate(Base):
     """Калитка выпуска по индексации (Issue #609, B7.16, решение 147, миграция 0055): строка на клиента.
 

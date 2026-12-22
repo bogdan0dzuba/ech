@@ -4,6 +4,8 @@ export interface DemoPageWatch {
   enabled: boolean;
   hold_new: boolean;
   decided: { url: string; kind: PageTaskKind; status: PageTaskStatus }[];
+  /** Идет проверка ссылок. */
+  trial?: boolean;
 }
 
 const DAY_MS = 86400_000;
@@ -19,6 +21,7 @@ const ROWS: Record<PageTaskKind, PageWatchRow[]> = {
   rework: [row("/kuhni-na-zakaz-sovety/", "Кухни на заказ: советы", "yandex_low_quality", { impressions: 14, visits: 2 })],
   links: [row("/uhod-za-stoleshnicej/", "Уход за столешницей", "not_crawled")],
 };
+const CONTROL = row("/podsvetka-kuhni/", "Подсветка рабочей зоны", "not_crawled", { trial: "control" });
 const KINDS: PageTaskKind[] = ["fix", "title", "merge", "rework", "links"];
 
 /** Демонстрация «Страниц в поиске» (решение 1344): доля ниже порога, по одной странице каждого вида работы. */
@@ -37,9 +40,14 @@ export function demoPageWatch(google: boolean, st: DemoPageWatch | undefined): P
     visits: { search: 96, previous: 118, from: day(28), to: day(1) },
     groups: KINDS.map((kind) => {
       const rows = enabled ? ROWS[kind].filter((r) => !taken.some((d) => d.url === r.url && d.kind === kind)) : [];
+      if (kind === "links" && enabled && st?.trial) rows.splice(0, rows.length, ...rows.map((r) => ({ ...r, trial: "link" as const })), CONTROL);
       return { kind, count: rows.length, rows };
     }),
     decided: taken.map((d) => ({ ...d, target_url: ROWS[d.kind].find((r) => r.url === d.url)?.target_url ?? null, base_visits: 2, base_to: day(1), visits: 2 })),
+    trial: enabled ? {
+      running: st?.trial ? { started_at: `${day(0)}T09:00:00Z`, apply_until: `${day(-14)}T09:00:00Z`, check_from: null, linked: 0, pages: 20 } : null,
+      last: null, can_start: !st?.trial, pairs_min: 10, apply_days: 14, watch_days: 14,
+    } : null,
     history: enabled ? [{ day: day(7), total: 120, checked: 120, indexed: 49, yandex_in_search: 78 }, { day: day(0), total: 120, checked: 120, indexed: 54, yandex_in_search: 71 }] : [],
   };
 }

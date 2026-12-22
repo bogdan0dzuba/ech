@@ -2436,6 +2436,24 @@ const TASK_KINDS: PageTaskKind[] = ["fix", "title", "merge", "rework", "links"];
 const TASK_STATUSES: PageTaskStatus[] = ["in_work", "done", "dismissed"];
 const httpUrl = (v: unknown): string | null => (typeof v === "string" && /^https?:\/\//i.test(v) ? v : null);
 
+const TRIAL_RESULTS = ["helped", "worse", "not_proven", "no_data"] as const;
+const trialArm = (v: unknown) => ({ read: finiteOrNull(asObj(v).read) ?? 0, pages: finiteOrNull(asObj(v).pages) ?? 0 });
+
+function pageTrial(raw: unknown): PageWatch["trial"] {
+  if (!isRec(raw)) return null;
+  const run = isRec(raw.running) ? raw.running : null;
+  const last = isRec(raw.last) ? raw.last : null;
+  const result = TRIAL_RESULTS.find((x) => x === last?.result);
+  return {
+    running: run && { started_at: str(run.started_at), apply_until: str(run.apply_until), check_from: strOrNull(run.check_from), linked: finiteOrNull(run.linked) ?? 0, pages: finiteOrNull(run.pages) ?? 0 },
+    last: last && result ? { result, reason: strOrNull(last.reason), finished_at: str(last.finished_at), link: trialArm(last.link), control: trialArm(last.control) } : null,
+    can_start: raw.can_start === true,
+    pairs_min: finiteOrNull(raw.pairs_min) ?? 10,
+    apply_days: finiteOrNull(raw.apply_days) ?? 14,
+    watch_days: finiteOrNull(raw.watch_days) ?? 14,
+  };
+}
+
 /** Проверка страниц в поиске (решение 1344). Битая строка и неизвестный вид работы пропускаются. */
 export function normalizePageWatch(raw: unknown): PageWatch {
   const r = asObj(raw);
@@ -2462,12 +2480,14 @@ export function normalizePageWatch(raw: unknown): PageWatch {
       rows: recs(g.rows).filter((p) => httpUrl(p.url)).map((p) => ({
         url: str(p.url), title: strOrNull(p.title), reason: str(p.reason), impressions: finiteOrNull(p.impressions), clicks: finiteOrNull(p.clicks),
         position: finiteOrNull(p.position), visits: finiteOrNull(p.visits), target_url: httpUrl(p.target_url),
+        trial: ((["link", "control"] as const).find((x) => x === p.trial) ?? null),
       })),
     })),
     decided: recs(r.decided).filter((t) => httpUrl(t.url) && TASK_KINDS.includes(t.kind as PageTaskKind) && TASK_STATUSES.includes(t.status as PageTaskStatus)).map((t) => ({
       url: str(t.url), kind: t.kind as PageTaskKind, status: t.status as PageTaskStatus, target_url: httpUrl(t.target_url),
       base_visits: finiteOrNull(t.base_visits), base_to: strOrNull(t.base_to), visits: finiteOrNull(t.visits),
     })),
+    trial: pageTrial(r.trial),
     history: recs(r.history).filter((d) => typeof d.day === "string").map((d) => ({
       day: str(d.day), total: finiteOrNull(d.total) ?? 0, checked: finiteOrNull(d.checked) ?? 0, indexed: finiteOrNull(d.indexed) ?? 0, yandex_in_search: finiteOrNull(d.yandex_in_search),
     })),
@@ -3946,6 +3966,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getPageWatch: async () => normalizePageWatch(await must<unknown>("GET", "/api/site/page-watch")),
     savePageWatch: async (input) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/settings", input)),
     decidePage: async (input) => normalizePageWatch(await must<unknown>("POST", "/api/site/page-watch/tasks", input)),
+    setPageTrial: async (on) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/trial", { on })),
     getPageEdit: async () => normalizePageEdit(await must<unknown>("GET", "/api/site/page-edit")),
     setPageEditPermission: async (enabled, version) => normalizePageEdit(await must<unknown>("PUT", "/api/site/page-edit/permission", { enabled, version: version ?? null })),
     readPageForEdit: async (url) => normalizePageEditPage(await must<unknown>("POST", "/api/site/page-edit/read", { url })),

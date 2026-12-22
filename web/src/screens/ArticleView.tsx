@@ -13,6 +13,7 @@ import { ManualPublishing } from "./ManualPublishing";
 import { Announcements } from "./articles/Announcements";
 import { heldArticle } from "./articles/heldArticle";
 import { promotionHold } from "./home/PromotionHome";
+import { withContact } from "../ui/contact";
 
 /** Картинка статьи из нашей базы. Запрос идет с выбранным проектом вкладки, поэтому файл берется как Blob, а не адресом img. */
 function ArticleImage({ id, name, alt, width, height }: { id: string; name: string; alt: string; width: number; height: number }) {
@@ -206,10 +207,10 @@ export default function ArticleView() {
       {notice && <Banner kind="warn">{notice}</Banner>}
       {!saved && a.publish_target && publishBlocked(release, a.publish_target) && (
         <Banner kind="warn">
-          <p>{publishBlockText(a.publish_target)}</p>
+          <p>{withContact(publishBlockText(a.publish_target))}</p>
           <p>
             {a.publish_target.kind === "tilda" && a.publish_target.reason === "needs_attention" ? (
-              "Доступ к репозиторию и блог на Тильде одновременно: напишите нам, мы отключим лишнее."
+              withContact("Доступ к репозиторию и блог на Тильде одновременно: напишите нам, мы отключим лишнее.")
             ) : isOwner(me) ? (
               <Link className="btn sm" to={publishBlockLink(a.publish_target)}>
                 {a.publish_target.reason === "engine_unknown" || a.publish_target.reason === "engine_changed" ? "Проверить движок сайта" : a.publish_target.reason === "place_unknown" ? "Подключить блог" : a.publish_target.reason === "place_conflict" ? "Открыть «Подключение блога»" : a.publish_target.kind === "repo" ? "Открыть доступ к репозиторию" : "Подключить доступ к сайту"}

@@ -171,7 +171,8 @@ describe("подключение кнопкой «Разрешить»", () => {
     const authorize = vi.fn().mockRejectedValue(new ApiRequestError(code, 422));
     await show(owner, { authorizeWordPress: authorize });
     await userEvent.click(await screen.findByRole("button", { name: "Разрешить доступ на сайте" }));
-    await screen.findByText(text);
+    // «напишите нам» внутри подсказки стало ссылкой, поэтому сверяем текст плашки целиком
+    await screen.findByText((_, el) => el?.tagName === "SPAN" && text.test(el.textContent ?? ""));
     expect(screen.queryByLabelText("Пароль приложения")).toBeNull();
     expect(screen.getByRole("button", { name: "Разрешить доступ на сайте" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Не получилось? Подключить вручную" })).toBeTruthy();

@@ -301,7 +301,7 @@ def _media_blocks(art: Article, cover: ArticleMedia | None) -> tuple[list[dict],
 
 
 def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
-            cover: ArticleMedia | None = None, automatic: bool = False, sensitive: bool = False) -> dict:
+            cover: ArticleMedia | None = None, automatic: bool = False, topic: str | None = None) -> dict:
     status = _status(art, site)
     blocks, cover_json = _media_blocks(art, cover)
     return {
@@ -310,7 +310,8 @@ def _detail(art: Article, site: Publication | None, target: dict | None = None, 
         "blocks": blocks,
         "cover": cover_json,
         "client_comment": art.client_comment if status in ("revision_requested", "rejected") else None,
-        "sensitive": status == "in_review" and sensitive,  # медицина, право, финансы, безопасность: ждет клиента
+        "sensitive": status == "in_review" and topic not in (None, "нет"),  # медицина, право, финансы: ждет клиента
+        "topic_unmarked": status == "in_review" and topic is None,  # категория не записана: не значит «нет»
         "content_sha256": art.content_sha256,  # версия, которую видит клиент; в решении можно вернуть для сверки
     }
 
@@ -337,7 +338,7 @@ def _repo_name(db: Session, client_id) -> str | None:
 def _card(db: Session, cur: Current, art: Article) -> dict:
     cid = cur.client.id
     return {**_detail(art, _site_pub(db, art.id), site_target(db, cid), _repo_name(db, cid), _cover(db, art),
-                      _automatic(db, art), service_publication.sensitive(db, art)),
+                      _automatic(db, art), service_publication.topic(db, art)),
             "announcements": crosspost.for_article(db, art, now())}
 
 

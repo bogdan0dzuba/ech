@@ -27,6 +27,7 @@ import { resourceKind, splitResources, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { Found } from "./Found";
 import { getDiscover, isYandexDiscover, putDiscover, withSelected } from "../discoverCache";
+import { withContact } from "../ui/contact";
 
 const ALL_STEPS = [
   { id: "site", title: "Сайт" },
@@ -620,7 +621,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             {!choosing && !probeBusy && <p className="hint">Движок и счетчик Метрики определим сами. Вход на сайт и пароли для этого не нужны.</p>}
             {urlError && (
               <p id="site-err" className="error-text" role="alert">
-                {urlError}
+                {withContact(urlError)}
               </p>
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}

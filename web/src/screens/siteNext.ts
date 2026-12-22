@@ -142,6 +142,14 @@ export function visitsChange(v: NonNullable<SiteSummary["visits"]>): string {
   return v.before === null ? "" : `было ${v.before}`;
 }
 
+/** Что бот сделал с недельным отчетом сайта. warn: последняя отправка не прошла или не подтверждена. */
+export function reportNote(r: NonNullable<SiteSummary["report"]>): { text: string; warn: boolean } {
+  const parts = [r.sent_at ? `бот отправил ${fmtDate(r.sent_at)}` : r.auto && !r.problem ? "бот еще не отправлял" : null,
+    r.problem === "failed" ? "последняя отправка не прошла" : r.problem === "unknown" ? "отправка не подтверждена, проверьте чат" : null,
+    r.auto ? null : r.sent_at || r.problem ? "сам не приходит" : "автоотчет не включен"];
+  return { text: parts.filter(Boolean).join(", "), warn: r.problem !== null };
+}
+
 export const SERVICES: { key: SiteService; name: string; to: string }[] = [
   { key: "yandex", name: "Яндекс", to: "/connect" },
   { key: "google", name: "Google", to: "/connect?step=google" },

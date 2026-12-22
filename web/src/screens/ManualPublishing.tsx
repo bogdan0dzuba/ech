@@ -6,6 +6,7 @@ import { manualErrorText, manualReasonText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, fmtDate, toast } from "./../ui/kit";
 import { CHANNEL } from "./PublishingCard";
+import { withContact } from "../ui/contact";
 
 /** Ссылка из ответа сервера открывается, только если это https: чужая схема (javascript:) ссылкой не становится. */
 export function safeHttps(url: string | null): string | null {
@@ -81,7 +82,7 @@ function Row({ articleId, row, paused, owner, reload }: { articleId: string; row
     return (
       <li className="stack" style={{ gap: 4 }}>
         <div className="row" style={{ gap: 8 }}><b>{name}</b><Badge tone="warn">Нужно внимание</Badge></div>
-        <p className="small muted">Публикация не прошла или ждет проверки. Ручная публикация тут не включается: напишите нам, мы разберемся, чтобы не вышло два экземпляра.</p>
+        <p className="small muted">Публикация не прошла или ждет проверки. {withContact("Ручная публикация тут не включается: напишите нам, мы разберемся, чтобы не вышло два экземпляра.")}</p>
       </li>
     );
   }

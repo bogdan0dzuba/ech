@@ -12,11 +12,18 @@ const ID_RE = /^[a-z0-9]+(?:[-_][a-z0-9]+)*$/;
 
 const REQUIRED = ['id', 'platform', 'category', 'event_date', 'end_date', 'status', 'scope', 'importance', 'title', 'summary',
   'echo_advice', 'what_to_measure', 'interpretation_limit', 'audience', 'guide_id', 'source_url', 'date_basis', 'checked_at', 'editorial_status'];
-const OPTIONAL = ['specialist_note', 'source_locator', 'duration_reported', 'published_at'];
+const OPTIONAL = ['specialist_note', 'source_locator', 'duration_reported', 'published_at', 'article_advice'];
+// Что изменение значит для текста статьи: это поле читает генератор статей (scripts/generate_articles.py, решение 1327), на
+// странице справочника его нет. null = изменение разобрано, нового правила для текста нет. У событий Google и Яндекса с этой
+// даты поле обязательно: иначе новое изменение поиска молча не дошло бы до автора статей.
+const ARTICLE_ADVICE_SINCE = '2026-01-01';
+const ARTICLE_ADVICE_PLATFORMS = ['google', 'yandex'];
+const NULLABLE = ['end_date', 'article_advice'];
 // Предельные длины текстовых полей: карточка это справка, а не статья.
 const TEXT = {
   title: [10, 120], summary: [20, 400], echo_advice: [20, 400], what_to_measure: [10, 300], interpretation_limit: [10, 300],
   audience: [5, 150], date_basis: [10, 250], specialist_note: [20, 400], source_locator: [2, 120], duration_reported: [2, 40], scope: [2, 120],
+  article_advice: [20, 250],
 };
 
 function readJson(file) {
@@ -133,7 +140,7 @@ export function recordErrors(r, ctx) {
   for (const k of Object.keys(r)) if (!REQUIRED.includes(k) && !OPTIONAL.includes(k)) e(`неизвестное поле «${k}»`);
   for (const k of REQUIRED) if (!(k in r)) e(`нет поля «${k}»`);
   for (const k of [...REQUIRED, ...OPTIONAL]) {
-    if (k in r && typeof r[k] !== 'string' && !(k === 'end_date' && r[k] === null)) e(`${k}: нужна строка${k === 'end_date' ? ' или null' : ''}`);
+    if (k in r && typeof r[k] !== 'string' && !(NULLABLE.includes(k) && r[k] === null)) e(`${k}: нужна строка${NULLABLE.includes(k) ? ' или null' : ''}`);
   }
   if (errors.length) return errors;
 
@@ -149,11 +156,15 @@ export function recordErrors(r, ctx) {
   if (!['draft', 'published'].includes(r.editorial_status)) e('editorial_status: draft или published');
 
   for (const [k, lim] of Object.entries(TEXT)) {
-    if (!(k in r)) continue;
+    if (!(k in r) || r[k] === null) continue;
     if (k === 'scope' && t.scopes.some((s) => s.id === r.scope)) continue;
     for (const m of textErrors(r[k], lim)) e(`${k}: ${m}`);
   }
   if (typeof r.scope === 'string' && !t.scopes.some((s) => s.id === r.scope) && !/[а-я]/i.test(r.scope)) e('scope: код из taxonomy.json или текст по-русски');
+
+  if (ARTICLE_ADVICE_PLATFORMS.includes(r.platform) && r.event_date >= ARTICLE_ADVICE_SINCE && !('article_advice' in r)) {
+    e('нет поля «article_advice»: что изменение значит для текста статьи, или null, если ничего');
+  }
 
   if (!validDate(r.event_date)) e('event_date: существующая дата ГГГГ-ММ-ДД');
   if (!validDate(r.checked_at)) e('checked_at: существующая дата ГГГГ-ММ-ДД');

@@ -120,6 +120,34 @@ export const scenarios = {
     await page.getByText(/не дали доступ/).waitFor();
     await shot("4-login-error");
   },
+  // Файл кабинета завис (22.12.2026, белая страница): надпись видна сразу, через 10 секунд есть что нажать. В CI кабинет
+  // отдает сервер разработки, отдельного файла стилей там нет: порядок стилей сборки проверяет scripts/check-bundle.mjs.
+  async bootStuck({ page, check, noOverflow, noYo, shot }) {
+    const url = `${process.env.BASE ?? "http://127.0.0.1:5174"}/handoff#v=1`;
+    const built = /assets\/index-/.test(await (await page.request.get(url)).text());
+    const files = built ? [["код", /assets\/index-[^/]*\.js/], ["стили", /assets\/[^/]*\.css/]] : [["код", /src\/main\.tsx/]];
+    for (const [what, file] of files) {
+      let stuck = true; // не unroute: он сам отпускает зависший запрос, и кабинет открывается до нажатия
+      let caught = 0;
+      await page.route(file, (route) => (stuck ? void caught++ : route.continue()));
+      await page.goto("about:blank");
+      await page.goto(url, { waitUntil: "commit" });
+      await page.getByText("Загружаем кабинет…").waitFor();
+      const link = page.getByRole("link", { name: "обновите страницу" });
+      check(!(await link.isVisible()), `${what}: ссылка не показана сразу`);
+      await page.evaluate(() => document.getAnimations().forEach((a) => a.finish())); // не ждем 10 секунд
+      check(await visible(link), `${what}: ссылка «обновите страницу» видна`);
+      check(caught === 1, `${what}: файл действительно завис (${caught})`);
+      await noOverflow(`${what} завис`);
+      await noYo(`${what} завис`);
+      if (what === "код") await shot("01", false);
+      stuck = false;
+      await link.click();
+      check(await visible(page.getByRole("heading").first()), `${what}: после обновления страница открылась`);
+      check(page.url() === url, `${what}: часть адреса после # на месте (${page.url()})`);
+      await page.unroute(file);
+    }
+  },
   async loginEmail({ page, check, go, noOverflow, noYo, shot }) {
     // Вход по почте: код в демо 123456; Яндекс не привязан, привязка в настройках
     await go("/?mock=fresh&mock_login=0");
@@ -1520,6 +1548,11 @@ export const scenarios = {
     check(rights.every((r) => r <= vw + 1), `статьи: вкладки и список не шире окна ${vw}: ${rights.join(", ")}`);
     await noYo("блог");
     await shot("12-articles");
+    await page.getByRole("button", { name: "Согласовать все (2)" }).click();
+    await page.getByText(/Вы согласуете 2 статьи, не открывая/).waitFor();
+    await noOverflow("согласовать все");
+    await shot("12-articles-all");
+    await page.getByRole("button", { name: "Отмена", exact: true }).click();
     await page.getByRole("tab", { name: "Опубликованы" }).click();
     await page.getByText("Шум вентиляции").waitFor();
     check(await page.getByText("Шум вентиляции").isVisible(), "вкладка «Опубликованы»");

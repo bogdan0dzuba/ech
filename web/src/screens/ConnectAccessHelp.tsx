@@ -9,6 +9,7 @@ import { google, googleAddAdvice, googleGrants, googleOffers } from "../google";
 import { WEBMASTER_RIGHTS, yandex } from "../setup";
 import { engineFromProbe, hostOf } from "../wizard";
 import { decodeHost } from "../domain";
+import { withContact } from "../ui/contact";
 
 /** Карточку видит только владелец проекта (не владельцу и поддержке Connect отдает другой экран): клиент или сотрудник сопровождения. */
 export type Viewer = "owner" | "team";
@@ -229,7 +230,7 @@ function DeveloperRequest({ probe, me }: { probe: SiteProbe; me?: Me }) {
           </>
         )}
         {notice && <p role="status" className="small" style={{ margin: 0 }}>{notice}</p>}
-        <p className="hint" style={{ margin: 0 }}>Мы его никуда не отправляем.{me && viewerOf(me) === "team" ? "" : " Если разработчика нет, напишите нам."}</p>
+        <p className="hint" style={{ margin: 0 }}>Мы его никуда не отправляем.{me && viewerOf(me) === "team" ? "" : withContact(" Если разработчика нет, напишите нам.")}</p>
       </div>
     </details>
   );

@@ -59,6 +59,14 @@ PLAN_COLS = ("slug", "primary_query", "intent", "asset", "decision", "closest", 
 MOSCOW = dt.timezone(dt.timedelta(hours=3))
 DEMAND_RE = re.compile(r"\d[\d\s]*,\s*Вордстат,\s*[^,]+,\s*[^,]+,\s*\d{2}\.\d{2}\.\d{4}")
 
+# Справочник обновлений поиска (решения 63 и 1327): правила для текста, которые следуют из изменений Google и Яндекса.
+UPDATES_DIR = Path(__file__).resolve().parents[1] / "content" / "echo-ai" / "updates" / "records"
+UPDATES_PLATFORMS = {"google": "Google", "yandex": "Яндекс"}
+UPDATES_DAYS = 365  # старше года правило либо уже в общих правилах ниже, либо повторено новым событием
+UPDATES_MAX = 6
+UPDATES_PER_PLATFORM = 3  # столько мест держится за каждой площадкой: частые обновления Google не вытесняют правила Яндекса
+UPDATES_STALE_DAYS = 21  # справочник проверяют раз в неделю (docs/SEARCH-UPDATES-RUN.md): дольше молчит, значит проверка встала
+
 
 class GenError(Exception):
     """Остановка до вызова модели или по потолку: причина короткая, без ключа и текста брифа."""
@@ -337,7 +345,53 @@ def next_path(cdir: Path, day: dt.date, slug: str, taken=()) -> Path:
     return month / f"{(max(nums) + 1 if nums else 1):02d}-{slug}.md"
 
 
-def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_max: int) -> list:
+@dataclass(frozen=True)
+class SearchRules:
+    """Правила из справочника обновлений поиска и дата его последней проверки (None: справочника нет)."""
+    rules: list  # (площадка, дата события, правило)
+    checked: dt.date | None
+
+    def lines(self) -> list:
+        return [f"- {name}, {day:%d.%m.%Y}: {rule}" for name, day, rule in self.rules]
+
+    def stale(self, today: dt.date) -> str | None:
+        if self.checked is None:
+            return "справочник обновлений поиска не найден: автор пишет без правил из новых изменений Google и Яндекса"
+        if (today - self.checked).days > UPDATES_STALE_DAYS:
+            return (f"справочник обновлений поиска не проверяли с {self.checked:%d.%m.%Y}: новых изменений Google и Яндекса "
+                    "автор может не знать")
+        return None
+
+
+def search_rules(today: dt.date, base: Path | None = None) -> SearchRules:
+    """Действующие правила для текста: опубликованные события Google и Яндекса за UPDATES_DAYS с полем article_advice,
+    существенные первыми, затем новые, до UPDATES_PER_PLATFORM мест за каждой площадкой. Формат записей проверяет сборка сайта (site/lib/updates.mjs); непонятная запись
+    здесь пропускается: испорченный файл справочника не должен остановить статьи всех клиентов."""
+    found, checked = [], None
+    for path in sorted((base or UPDATES_DIR).glob("*/*.json")):
+        try:
+            rec = json.loads(path.read_text(encoding="utf-8"))
+            if rec["platform"] not in UPDATES_PLATFORMS or rec["editorial_status"] != "published":
+                continue
+            if dt.date.fromisoformat(rec["published_at"]) > today:
+                continue
+            seen = dt.date.fromisoformat(rec["checked_at"])
+            day = dt.date.fromisoformat(rec["end_date"] or rec["event_date"])
+            advice = rec.get("article_advice")
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        checked = max(checked or seen, seen)
+        if isinstance(advice, str) and advice.strip() and (today - day).days <= UPDATES_DAYS:
+            found.append((rec.get("importance") != "major", -day.toordinal(), str(rec.get("id")),
+                          (UPDATES_PLATFORMS[rec["platform"]], day, clean_line(advice)[:250])))
+    found = [x[3] for x in sorted(found, key=lambda x: x[:3])]
+    own = {i for name in UPDATES_PLATFORMS.values()
+           for i in [i for i, x in enumerate(found) if x[0] == name][:UPDATES_PER_PLATFORM]}
+    rest = [i for i in range(len(found)) if i not in own][:UPDATES_MAX - len(own)]
+    return SearchRules([found[i] for i in sorted(own.union(rest))], checked)
+
+
+def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_max: int, rules: list = ()) -> list:
     system = ("Ты автор статей для сайта компании. Пиши по-русски, строго по брифу. Факты, числа и цены только из брифа; "
               "чего нет в брифе, того не пиши и не объясняй, что данных нет. Не выдумывай кейсы, отзывы, цитаты, "
               "экспертов, статистику и клиентов. Источников о рынке у тебя нет: не утверждай, что бывает обычно, чаще "
@@ -354,6 +408,10 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
               f"(до {desc_max} символов, без кавычек); затем текст статьи в Markdown: введение, разделы с "
               "подзаголовками '## ', актив статьи (таблица, расчет, шаблон или чек-лист), вывод. 700-1000 слов. "
               "Других заголовков первого уровня нет.")
+    if rules:
+        system += ("\n\nЧто изменилось в поиске за год и что из этого следует для текста. Это правила для тебя, а не материал "
+                   "статьи: обновления, поисковики и даты из списка в тексте не упоминай, если о них не сам запрос. Правила "
+                   "выше важнее:\n" + "\n".join(rules))
     long = (f"Запрос длиннее заголовка: в заголовке сократи его до {title_max} символов, сохранив первое значимое "
             "слово и не меньше двух третей слов.\n" if len(t.query) > title_max else "")
     user = (f"БРИФ КОМПАНИИ:\n{brief}\n\nОсновной запрос: {t.query}\n{long}Намерение читателя: {t.intent}\n"
@@ -363,9 +421,10 @@ def writer_messages(brief: str, t: Topic, title_min: int, title_max: int, desc_m
     return [{"role": "system", "content": system}, {"role": "user", "content": user}]
 
 
-def messages_for(brief: str, t: Topic, cfg: dict) -> list:
+def messages_for(brief: str, t: Topic, cfg: dict, today: dt.date | None = None, updates: Path | None = None) -> list:
     """Задание автору: одно и то же для платного пути (run) и для треда (prepare), чтобы правила не разошлись."""
-    return writer_messages(brief, t, cfg["title"]["min"], cfg["title"]["max"], cfg["description"]["max"])
+    return writer_messages(brief, t, cfg["title"]["min"], cfg["title"]["max"], cfg["description"]["max"],
+                           search_rules(today or today_moscow(), updates).lines())
 
 
 def clean_line(s: str) -> str:
@@ -466,6 +525,8 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
               "articles": [], "failed": [], "findings": []}
     if not todo:
         return result
+    if stale := search_rules(today).stale(today):
+        notes.append(stale)
     chosen = pick_model(router.models(), model)
     price = find_price(chosen)
     result["model"] = chosen["id"]
@@ -475,7 +536,7 @@ def run(repo: Path, client: str, max_articles: int, model: str, cfg_path: Path |
         first = len(router.attempts)
         day = days[t.slug]
         payload = {"model": chosen["id"], "temperature": 0.5, "max_tokens": MAX_TOKENS,
-                   "messages": messages_for(brief, t, cfg)}
+                   "messages": messages_for(brief, t, cfg, today)}
         try:
             resp = router.chat(payload, t.slug)
             try:
@@ -569,9 +630,12 @@ def task_digest(task: dict) -> str:
 
 
 def prepare(repo: Path, client: str, max_articles: int, cfg_path: Path | None, start: dt.date | None = None,
-            per_day_limit: int = 2, today: dt.date | None = None) -> dict:
-    """Задание треду-автору: темы, пути файлов, даты, карточки, brief_sha и текст задания (messages_for, как у run)."""
+            per_day_limit: int = 2, today: dt.date | None = None, updates: Path | None = None) -> dict:
+    """Задание треду-автору: темы, пути файлов, даты, карточки, brief_sha и текст задания (messages_for, как у run).
+    updates: каталог записей справочника обновлений поиска новее того, что лежит рядом со скриптом (ech.sha отстает)."""
     sel = select_topics(repo, client, max_articles, cfg_path, start, per_day_limit, today)
+    if sel.todo and (stale := search_rules(sel.today, updates).stale(sel.today)):
+        sel.notes.append(stale)
     taken: set = set()
     topics = []
     for t in sel.todo:
@@ -579,7 +643,7 @@ def prepare(repo: Path, client: str, max_articles: int, cfg_path: Path | None, s
         path = next_path(sel.cdir, day, t.slug, taken)
         taken.add(path)
         topics.append({"slug": t.slug, "file": path.relative_to(repo).as_posix(), "date": day.isoformat(),
-                       "card": card_of(t), "messages": messages_for(sel.brief, t, sel.cfg)})
+                       "card": card_of(t), "messages": messages_for(sel.brief, t, sel.cfg, sel.today, updates)})
     task = {"version": TASK_VERSION, "client": client, "brief_sha": sel.brief_sha, "today": sel.today.isoformat(),
             "start": sel.start.isoformat(), "per_day": per_day_limit, "notes": sel.notes, "topics": topics}
     task["digest"] = task_digest(task)
@@ -841,6 +905,7 @@ def main_prepare(argv, router_dry_run=False) -> int:
     ap.add_argument("--start", help="первая дата публикации ГГГГ-ММ-ДД (по умолчанию через 7 дней по Москве)")
     ap.add_argument("--per-day", type=int, default=2, help="не больше статей клиента в день (CONTENT-QUALITY.md, 7)")
     ap.add_argument("--executor", choices=("claude", "routerai"), default="claude", help="явный выбор исполнителя")
+    ap.add_argument("--updates", help="каталог records справочника обновлений поиска (по умолчанию из этого же ech)")
     if router_dry_run:
         ap.add_argument("--model", required=True)
         ap.add_argument("--input-tokens", type=int, required=True)
@@ -860,8 +925,11 @@ def main_prepare(argv, router_dry_run=False) -> int:
             raise GenError("--per-day 1 или 2")
         if args.config and not Path(args.config).is_file():
             raise GenError("нет файла порогов --config")
+        if args.updates and not Path(args.updates).is_dir():
+            raise GenError("нет каталога справочника --updates")
         task = prepare(Path(args.repo).resolve(), args.client, args.max_articles, Path(args.config) if args.config else None,
-                       dt.date.fromisoformat(args.start) if args.start else None, args.per_day)
+                       dt.date.fromisoformat(args.start) if args.start else None, args.per_day,
+                       updates=Path(args.updates) if args.updates else None)
         task["executor"] = args.executor
         if router_dry_run:
             if not re.fullmatch(r"(?:google/)?gemini-\d+(?:\.\d+)*-flash(?:-[a-z0-9.-]+)?", args.model, re.I):
@@ -914,8 +982,23 @@ def main_ingest(argv) -> int:
     return 1 if any(f["level"] == "error" for f in res["findings"]) else 0
 
 
+def main_updates(argv) -> int:
+    ap = argparse.ArgumentParser(prog="generate_articles.py updates",
+                                 description="Правила для текста из справочника обновлений поиска (без модели и сети)")
+    ap.add_argument("--updates", help="каталог records справочника (по умолчанию из этого же ech)")
+    args = ap.parse_args(argv)
+    today = today_moscow()
+    found = search_rules(today, Path(args.updates) if args.updates else None)
+    print("\n".join(found.lines()) or "Правил нет")
+    if stale := found.stale(today):
+        print(f"Внимание: {stale}")
+    return 0
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] == "updates":
+        return main_updates(argv[1:])
     if argv and argv[0] == "prepare":
         return main_prepare(argv[1:])
     if argv and argv[0] == "router-dry-run":

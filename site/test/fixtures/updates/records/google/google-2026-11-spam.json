@@ -6,6 +6,7 @@
   "importance": "minor",
   "summary": "Тестовое событие для проверки сборки справочника.",
   "echo_advice": "Сравнить группы страниц до и после события.",
+  "article_advice": null,
   "what_to_measure": "Показы и клики по группам страниц",
   "interpretation_limit": "Совпадение дат не доказывает причину.",
   "audience": "SEO-специалисты",

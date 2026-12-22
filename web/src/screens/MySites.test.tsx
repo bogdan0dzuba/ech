@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { activeProject, setActiveProject } from "../api/project";
-import { ApiRequestError, type Api, type Me, type Project, type SiteSummary } from "../api/types";
+import { ApiRequestError, type Api, type Me, type Project, type SiteConnection, type SiteSummary } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { existingSite, MySites } from "./MySites";
 import { siteHost } from "./siteSearch";
@@ -197,7 +197,7 @@ describe("Мои сайты", () => {
   });
 
   const site = (id: string, group: SiteSummary["group"], code: string, more: Partial<SiteSummary["next"]> = {}): SiteSummary => ({
-    id, group, next: { code, who: "me", reason: null, count: null, date: null, ...more }, package: null, visits: null,
+    id, group, next: { code, who: "me", reason: null, count: null, date: null, ...more }, package: null, visits: null, report: null,
     services: { yandex: "act", google: "off", site: "on", telegram: "off", vk: "off" },
     articles: { published: 0, in_review: 0 },
   });
@@ -222,9 +222,66 @@ describe("Мои сайты", () => {
     api.sitesOverview.mockResolvedValueOnce([site("p2", "run", "ok")]);
     mount(api, "/sites");
     const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
-    await userEvent.click(await within(card).findByRole("button", { name: "Telegram: не подключено" }));
+    await userEvent.click(await within(card).findByRole("button", { name: "Яндекс: нужно действие" }));
+    await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/connect"));
+    expect(activeProject()).toBe("p2");
+  });
+
+  it("по нажатию видно, что именно подключено, вкладка на сайт не переключается", async () => {
+    const api = fixture(10, "admin");
+    api.listProjects.mockResolvedValueOnce({ projects: [own, { ...shared, role: "owner" }], current: own.id, limit: 10 });
+    const base = site("p2", "run", "ok");
+    api.sitesOverview.mockResolvedValueOnce([{ ...base, services: { ...base.services, google: "act" } }]);
+    const link = (key: SiteConnection["key"], state: SiteConnection["state"], more: Partial<SiteConnection> = {}): SiteConnection => ({ key, state, name: null, kind: null, checked_at: null, checked: null, note: null, optional: false, ...more });
+    const siteConnections = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue([
+      link("metrika", "on", { name: "10000001", checked: "data", checked_at: "2026-12-21T09:00:00Z" }),
+      link("webmaster", "on", { name: "xn--80atjc.xn--p1ai", note: "stale", checked: "data", checked_at: "2026-12-01T09:00:00Z" }), link("gsc", "on", { name: "shared.ru" }), link("ga4", "off", { optional: true }), link("site", "on", { kind: "wordpress" }), link("telegram", "off"), link("vk", "off"),
+    ]);
+    mount({ ...api, siteConnections } as typeof api, "/sites");
+    const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
+    const open = await within(card).findByRole("button", { name: "Подключения shared.ru: Подключено 1 из 5" });
+    await userEvent.click(open);
+    expect(await within(card).findByRole("alert")).toBeTruthy();
+    await userEvent.click(open);
+    await userEvent.click(open);
+    const list = await within(card).findByRole("region", { name: "Подключения shared.ru" });
+    await within(list).findByText("счетчик 10000001");
+    expect(within(list).getAllByRole("listitem").map((x) => x.textContent)).toEqual([
+      "✓Яндекс Метрикасчетчик 10000001данные получены 21.12.2026Открыть", "✓Яндекс Вебмастерокна.рфданные не обновлялись с 01.12.2026Открыть",
+      "✓Google Search Consoleshared.ruработаетОткрыть", "+Google Analytics 4не подключено, необязательноПодключить",
+      "✓Публикация статейWordPressработаетОткрыть", "+Telegram-каналне подключеноПодключить", "+Сообщество ВКонтактене подключеноПодключить",
+    ]);
+    expect(siteConnections).toHaveBeenLastCalledWith("p2");
+    expect(activeProject()).not.toBe("p2");
+    await userEvent.click(within(list).getByRole("button", { name: "Подключить: Telegram-канал" }));
     await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/connect#telegram"));
     expect(activeProject()).toBe("p2");
+  });
+
+  it("участнику список показан без кнопок действия", async () => {
+    const api = fixture();
+    api.listProjects.mockResolvedValueOnce({ projects: [own, shared], current: own.id, limit: 10 });
+    api.sitesOverview.mockResolvedValueOnce([site("p2", "run", "ok")]);
+    const siteConnections = vi.fn().mockResolvedValue([{ key: "telegram", state: "off", name: null, kind: null, checked_at: null, checked: null, note: null, optional: false }]);
+    mount({ ...api, siteConnections } as typeof api, "/sites");
+    const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
+    await userEvent.click(await within(card).findByRole("button", { name: /^Подключения shared\.ru/ }));
+    expect(await within(card).findByText("Telegram-канал")).toBeTruthy();
+    expect(within(card).queryByRole("button", { name: /^Подключить/ })).toBeNull();
+  });
+
+  it.each([
+    [{ auto: true, sent_at: "2026-12-21T07:00:00Z", problem: null }, "бот отправил 21.12.2026"],
+    [{ auto: false, sent_at: "2026-12-14T07:00:00Z", problem: null }, "бот отправил 14.12.2026, сам не приходит"],
+    [{ auto: true, sent_at: null, problem: null }, "бот еще не отправлял"],
+    [{ auto: false, sent_at: null, problem: null }, "автоотчет не включен"],
+    [{ auto: true, sent_at: "2026-12-14T07:00:00Z", problem: "failed" }, "бот отправил 14.12.2026, последняя отправка не прошла"],
+    [{ auto: false, sent_at: null, problem: "unknown" }, "отправка не подтверждена, проверьте чат, сам не приходит"],
+  ] as const)("последний отчет бота: %o", async (report, text) => {
+    const api = fixture(10, "admin");
+    api.sitesOverview.mockResolvedValueOnce([{ ...site("p1", "run", "ok"), report }]);
+    mount(api, "/sites");
+    expect(await within(await screen.findByRole("article", { name: "Сайт example.ru" })).findByText(text)).toBeTruthy();
   });
 
   it("показывает тариф, визиты и собирает работающее в одну строку", async () => {
@@ -241,7 +298,7 @@ describe("Мои сайты", () => {
     await within(card).findByText(/^Тариф скоро закончится/);
     expect(card.textContent).toContain("Старт до 27.12.2026, осталось 6 дн.");
     expect(card.textContent).toContain("Визиты за неделю, без роботов: 312 +4%");
-    expect(within(card).getByText("✓ Яндекс, Публикация")).toBeTruthy();
+    expect(within(card).getByText("Подключено 2 из 5")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: /Яндекс/ })).toBeNull();
     expect(within(card).getByRole("button", { name: "Google: нужно действие" })).toBeTruthy();
     const empty = screen.getByRole("article", { name: "Сайт example.ru" });
@@ -269,8 +326,8 @@ describe("Мои сайты", () => {
     api.sitesOverview.mockResolvedValueOnce([site("p1", "run", "ok")]);
     mount(api, "/sites");
     const card = await screen.findByRole("article", { name: "Сайт example.ru" });
-    expect(await within(card).findByRole("button", { name: "Telegram: не подключено" })).toBeTruthy();
-    expect(within(card).queryByRole("button", { name: /ВКонтакте/ })).toBeNull();
+    expect(await within(card).findByRole("button", { name: "Подключения example.ru: Подключено 1 из 3" })).toBeTruthy();
+    expect(within(card).queryByText(/ВКонтакте/)).toBeNull();
   });
 
   it("отбирает сайты по состоянию и находит по адресу буквами", async () => {

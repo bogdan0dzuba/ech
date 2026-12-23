@@ -23,6 +23,7 @@ import json
 import re
 import threading
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select, text, update
@@ -432,7 +433,7 @@ def recheck(db: Session, checker: Checker, client_id, user_id,
             report = checker.check(token, repo, directory)
         except Busy:
             raise ConnectError("busy", 503) from None
-    values = {"checked_at": now()}
+    values: dict[str, Any] = {"checked_at": now()}
     transient = None
     if report.problem is None and prior == ("needs_action", "forbidden") and method != METHOD_APP:
         # публикатор получил отказ на запись, а проверка читает ключом клиента: «читается» не доказывает, что запись

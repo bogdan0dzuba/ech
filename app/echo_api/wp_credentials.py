@@ -20,6 +20,7 @@ import re
 import threading
 import unicodedata
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select, text, update
@@ -429,7 +430,7 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
     начатой позже (attempt), тоже не затирается: в ответе остается то, что записано."""
     _lock_client(db, row.client_id)
     db.refresh(row, with_for_update=True)  # пока шла проверка, настройка могла снять доступ (`mark_lost`)
-    values = {"checked_at": now(), "updated_at": now()}
+    values: dict[str, Any] = {"checked_at": now(), "updated_at": now()}
     if result.problem is None:
         values.update(status="active", reason=None, can_reconcile=result.can_reconcile)
         if result.app_password_uuid:

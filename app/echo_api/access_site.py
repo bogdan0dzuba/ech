@@ -265,7 +265,7 @@ def wordpress(body: Folder, db: Session = Depends(get_db), settings: Settings = 
     """Адрес страницы плагина с кнопкой «Разрешить». Плагина еще нет: {error: no_plugin}.
     path: WordPress стоит в папке сайта; без него берем папку прежнего доступа (`_install`)."""
     link, refusal = _open(db, body.token)
-    if refusal is not None:
+    if link is None or refusal is not None:
         return refusal
     row = wpc.get(db, link["client_id"])
     if row is not None and row.status == "active":

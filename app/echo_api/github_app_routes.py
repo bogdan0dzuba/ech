@@ -164,7 +164,7 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
     user, sess, _ = found
     wanted = _peek(query.get("state", ""))
     membership = None if wanted is None else svc.client_for_user(db, user, wanted[0])
-    if membership is None or membership[1] != "owner":
+    if wanted is None or membership is None or membership[1] != "owner":
         return _back(settings, "oauth_failed")
     client = membership[0]
     try:

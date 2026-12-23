@@ -824,6 +824,20 @@ describe("Настройка сайта: тексты и ответ сервер
     expect(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, journal: [], needs: [{ code: "x", link: true }, { code: "y", link: "да" }] })!.needs.map((n) => n.link)).toEqual([true, false]);
   });
 
+  it("чей аккаунт: логин виден сразу, без него просим спросить клиента", () => {
+    const [known] = normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, journal: [], needs: [{ code: "check_account", account: "ivan.petrov" }] })!.needs;
+    expect(needText(known, active()).text).toContain("«ivan.petrov»");
+    const blind = needText(need("check_account"), active()).text;
+    expect(blind).toContain("Спросите клиента");
+    expect(blind).not.toContain("undefined");
+  });
+
+  it("плагин может поставить клиент: говорим, только пока действует ссылка", () => {
+    expect(needText(need("install_plugin", { link: true }), active()).text).toContain("на странице по вашей ссылке");
+    expect(needText(need("install_plugin"), active()).text).not.toContain("ссылке");
+    expect(needText(need("install_plugin", { link: true, connected: true }), active()).text).not.toContain("ссылке");
+  });
+
   it("«это аккаунт клиента» уходит только по своей кнопке, прежнее подтверждение само не повторяется", async () => {
     const kept = { ...consent, actions: ["webmaster_add", "account_checked"] };
     expect(startActions(active({ consent: kept }), [])).toEqual(["webmaster_add"]);

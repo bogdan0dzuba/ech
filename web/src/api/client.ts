@@ -2884,6 +2884,7 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       url: pullLink(n.url),
       connected: n.connected === true,
       link: n.link === true,
+      ...(typeof n.account === "string" && n.account ? { account: n.account } : {}),
       ...(n.tag === true ? { tag: true } : {}),
       ...(n.empty_tag === true ? { empty_tag: true } : {}),
       ...(Array.isArray(n.adds) ? { adds: strings(n.adds).filter((a) => a === "counter" || a === "tag") } : {}),

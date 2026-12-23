@@ -449,17 +449,146 @@ def test_unknown_creation_is_not_settled_by_running_foreign_code(db, world, writ
         [] if chosen else ["other_address"])
 
 
-def test_lost_reply_finds_our_counter_next_to_a_foreign_one(db, world, write_on):
+@pytest.mark.parametrize("mode", ["yes:unavailable", "no:unavailable"])
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("live", [70001, 555002, None])
+def test_lost_reply_and_two_counters_of_the_same_address(db, world, write_on, mode, first, live):
+    """Раунд 12: порядок в списке Метрики не доказывает, какой счетчик создали мы. Работающий на сайте берем, поверх
+    него второй не ставим; без кода на сайте выбирает человек, создание не повторяем."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.create_mode, world.plugin = mode, dict(EMPTY)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    other = {"id": 555002, "name": "Другой", "site": world.host, "mirrors": []}
+    ours = {"id": 70001, "name": world.host, "site": world.host, "mirrors": []}
+    world.counters = [other, ours] if first else [ours, other]
+    if live:
+        real_scan(world, ['<script>ym(%d,"init",{})</script>' % live])
+    created = world.created
+    go(db, cid, world, 2)
+    db.expire_all()
+    [op] = ops(db, cid, "counter_create")
+    asked = [n for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"]
+    assert ss.site_of(db, cid).metrika_counter_id == live and world.created == created
+    assert world.plugin["metrika_id"] == ""  # код уже на сайте или счетчик не выбран: плагину номер не передаем
+    if live:
+        assert (op.status, op.error, op.resource, asked) == ("failed", "not_identified", None, [])
+        return
+    assert op.status == "unknown" and [n["reason"] for n in asked] == ["created_unknown"]
+    assert {c["id"] for c in asked[0]["counters"]} == {"70001", "555002"}
+    db.execute(update(SiteSetupOp).values(created_at=func.now() - timedelta(minutes=16)))
+    db.commit()
+    go(db, cid, world)
+    assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"] and world.created == created
+    db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=555002))  # человек выбрал
+    db.commit()
+    go(db, cid, world)
+    assert [(o.status, o.error) for o in ops(db, cid, "counter_create")] == [("failed", "not_identified")]
+    assert world.plugin["metrika_id"] == "555002" and world.created == created
+
+
+def test_lost_reply_and_a_running_number_not_in_the_list_yet(db, world, write_on):
+    """На сайте уже работает номер, которого в списке еще нет: единственный в списке созданным не считаем."""
+    cid, uid = make(db, world, engine="tilda")
+    world.engine, world.create_mode = "tilda", "no:unavailable"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    other = {"id": 555002, "name": "Другой", "site": world.host, "mirrors": []}
+    world.counters = [other]
+    real_scan(world, ['<script>ym(70001,"init",{})</script>'])
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None
+    assert [n["reason"] for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"] == ["created_unknown"]
+    world.counters = [other, {"id": 70001, "name": "", "site": world.host, "mirrors": []}]
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001
+
+
+@pytest.mark.parametrize("case", ["old_code", "held", "full", "both_live"])
+def test_lost_reply_when_one_candidate_is_enough_and_when_not(db, world, write_on, case):
+    """Чужой код, стоявший до создания, и счетчик другого проекта не мешают узнать свой; обрезанный список и два
+    работающих номера нашего адреса оставляют выбор человеку."""
     cid, uid = make(db, world, engine="tilda")
     world.engine, world.create_mode = "tilda", "yes:unavailable"
+    if case == "old_code":
+        real_scan(world, [OTHER])
+    begin(db, cid, uid, [*ALL, "counter_new"])
+    go(db, cid, world)
+    other = {"id": 555002, "name": "Другой", "site": world.host, "mirrors": []}
+    if case == "held":
+        twin = make_client(db, "twin", world.url, baseline=False)
+        db.add(Membership(user_id=uid, client_id=twin, role="owner"))
+        db.execute(update(Site).where(Site.client_id == twin).values(metrika_counter_id=555002))
+        db.commit()
+        world.counters.insert(0, other)
+    elif case == "full":
+        world.counters += [{"id": 1000 + i, "name": "", "site": "a%d.example" % i, "mirrors": []} for i in range(99)]
+    elif case == "both_live":
+        world.counters.insert(0, other)
+        real_scan(world, ['<script>ym(70001,"init",{});ym(555002,"init",{})</script>'])
+    go(db, cid, world)
+    db.expire_all()
+    [op] = ops(db, cid, "counter_create")
+    sure = case in ("old_code", "held")
+    assert (op.status, op.resource) == (("done", "70001") if sure else ("unknown", None)) and world.created == 1
+    assert ss.site_of(db, cid).metrika_counter_id == (70001 if sure else None)
+
+
+@pytest.mark.parametrize("doubt", ["closed", "manager", "own_and_manager", "variable", "asleep"])
+def test_lost_reply_and_a_page_that_hides_the_running_counter(db, world, write_on, doubt):
+    """Приемка 1416: главная не прочитана или показывает не все, а на ней уже работает 555002. Созданный без ответа
+    70001 сами не выбираем и плагину не передаем: сначала ждем чтения, потом спрашиваем человека."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.create_mode, world.plugin = "yes:unavailable", dict(EMPTY)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    if doubt == "closed":
+        world.probe_status = "no_data"
+    else:
+        manager = '<script src="https://www.googletagmanager.com/gtm.js?id=GTM-A"></script>'
+        real_scan(world, [{
+            "manager": manager,
+            "own_and_manager": manager + '<script>const later=()=>ym(70001,"init",{});</script>',
+            "variable": '<script src="https://mc.yandex.ru/metrika/tag.js"></script><script>ym(id,"init",{})</script>',
+            "asleep": '<script>const later=()=>ym(555002,"init",{});</script>'}[doubt]])
+
+    def asked():
+        db.expire_all()
+        assert ss.site_of(db, cid).metrika_counter_id is None and world.plugin["metrika_id"] == ""
+        assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"] and world.created == 1
+        return [n["reason"] for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"]
+
+    go(db, cid, world)
+    assert asked() == (["created_unknown"] if doubt == "asleep" else [])
+    db.execute(update(SiteSetupOp).values(created_at=func.now() - timedelta(minutes=16)))
+    db.commit()
+    go(db, cid, world)
+    assert asked() == ["created_unknown"]
+    real_scan(world, ["<p>кода нет</p>"])  # главная прочиталась, другого номера нет: свой узнаем сами
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001
+
+
+def test_lost_reply_and_a_running_foreign_counter_leave_the_choice_to_a_person(db, world, write_on):
+    """Созданный без ответа счетчик в списке есть, но на сайте заработал чужой: второй поверх не ставим."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.create_mode, world.plugin = "yes:unavailable", dict(EMPTY)
     begin(db, cid, uid)
     go(db, cid, world)
     world.counters.insert(0, dict(THEIRS))
     real_scan(world, ['<script>ym(555002,"init",{})</script>'])
     go(db, cid, world)
     db.expire_all()
-    assert [(o.status, o.resource) for o in ops(db, cid, "counter_create")] == [("done", "70001")]
-    assert ss.site_of(db, cid).metrika_counter_id == 70001 and world.created == 1
+    [asked] = [n for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"]
+    assert asked["reason"] == "created_unknown" and {c["id"] for c in asked["counters"]} == {"70001", "555002"}
+    assert ops(db, cid, "counter_create")[0].status == "unknown" and world.plugin["metrika_id"] == ""
+    assert ss.site_of(db, cid).metrika_counter_id is None and world.created == 1
 
 
 def test_unknown_creation_is_not_repeated_until_person_asks(db, world, write_on):

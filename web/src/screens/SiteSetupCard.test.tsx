@@ -525,6 +525,14 @@ describe("Настройка сайта: что нужно от человека
     expect(document.body.textContent).not.toMatch(/не видно|уберите/);
   });
 
+  it("ответ о создании потерян, подходящих счетчиков несколько: выбирает человек", async () => {
+    const counters = [{ id: "70001", name: "", site: "client.example" }, { id: "555002", name: "", site: "client.example" }];
+    show(active({ needs: [need("choose_counter", { reason: "created_unknown", counters })] }));
+    expect(await screen.findByText("Выберите счетчик")).toBeTruthy();
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    expect(document.body.textContent).toContain("ответ Яндекса не дошел");
+  });
+
   it("единственный счетчик из обрезанного списка: человек подтверждает его", async () => {
     show(active({ needs: [need("choose_counter", { reason: "list_full", counters: [{ id: "555001", name: "", site: "client.example" }] })] }));
     expect(await screen.findByText("Проверьте, тот ли это счетчик")).toBeTruthy();

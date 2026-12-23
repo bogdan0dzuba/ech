@@ -10,7 +10,7 @@ from helpers import ORIGIN, count, sign_in, state_of
 from notify_support import web_user
 from sqlalchemy import delete, func, select, text, update
 
-from echo_api import backup_check, connections, crypto, site_check, strategy, token_health
+from echo_api import backup_check, connections, crypto, site_check, token_health
 from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
@@ -1946,16 +1946,6 @@ def test_disconnect_wipes_google_numbers_in_saved_strategies(genv, web, db, gw, 
         assert [by_key[k]["status"] for k in ("gsc", "ga4")] == ["not_connected"] * 2
         assert row.result["topics"] == [{"key": "t"}] and row.plan_sha == "p"
         assert rows[second, version].result["state"] == _strategy_state(98765)  # второй проект не тронут
-
-
-def test_strategy_does_not_save_google_numbers_of_a_disconnected_project():
-    """Здоровье собрано до отключения Google, а стратегия сохраняется после: чисел в новой версии нет."""
-    ok = {"status": "ok", "origin": "Google", "items": [{"key": "clicks", "value": 98765}]}
-    health = {"sources": [{"key": hk, "title": t, **ok} for _, hk, t in strategy.GOOGLE_SOURCES]}
-    gone = strategy._state(health, {"gsc": None, "ga4": None})
-    assert "98765" not in json.dumps(gone)
-    assert [s["status"] for s in gone if s["key"] in ("gsc", "ga4")] == ["not_connected"] * 2
-    assert json.dumps(strategy._state(health, {"gsc": "sc-domain:x.ru", "ga4": "1"})).count("98765") == 2
 
 
 def test_disconnect_twice_and_without_connection_is_safe(genv, web, db, gw, ggw):

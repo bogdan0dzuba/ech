@@ -113,6 +113,11 @@ def _status(db: Session, client_id, *, lock: bool = True) -> str | None:
     return db.scalar(query.with_for_update(read=True) if lock else query)
 
 
+def hold_connection(db: Session, client_id) -> None:
+    """Взять строку подключения Яндекса до REPORT_LOCK_NS, в том же порядке, что connections.revoke и save_tokens."""
+    _status(db, client_id)
+
+
 def generation(db: Session, client_id, blob: bytes | None = None) -> tuple | None:
     """Поколение токенов Яндекса: (provider_uid, refreshed_at). refreshed_at меняют только выдача токенов при
     подключении (connections.save_tokens) и их обновление, provider_uid меняет другой аккаунт. Сборщик запоминает

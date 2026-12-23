@@ -459,8 +459,8 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
         elif g["visits"] >= FEEDBACK_VISITS and not_below_average(g, "visits"):
             got = ("visits", VISITS_POINTS, "вышедшие статьи этой группы уже приводят людей из поиска (%s)" % period)
         elif g["visits"] >= FEEDBACK_VISITS:  # не поднимает, но важнее вывода по прежним страницам
-            got = ("below", 0.0, "вышедшие статьи этой группы приводят людей из поиска, но на одну статью меньше, чем в "
-                                 "среднем по всем группам (%s)" % period)
+            got = ("below", 0.0, "вышедшие статьи этой группы приводят людей из поиска, но на одну статью меньше, чем "
+                                 "в среднем по всем группам (%s)" % period)
         elif g["old"] >= FEEDBACK_MIN_ARTICLES and g["visits"] == 0 and block["site"]["visits"] >= FEEDBACK_SITE_VISITS:
             got = ("silent", SILENT_POINTS, "вышедшие статьи этой группы за три месяца никого не привели из поиска, "
                                             "хотя сайт люди находят (%s): тема ниже в очереди" % period)

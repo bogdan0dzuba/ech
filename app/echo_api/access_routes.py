@@ -308,6 +308,9 @@ def skip(body: Step, db=Depends(get_db)):
         _refuse_done(step)
     if not invites.skip(db, body.token, body.provider, again=step["status"] in ("connected", "lost")):
         _late(db, body)
+    if service_hold.is_held(db, data["client_id"]):  # под блокировкой клиента: остановка могла прийти только что
+        db.rollback()
+        raise HTTPException(409, "service_hold")
     db.commit()
     return _view(db, body.token)
 

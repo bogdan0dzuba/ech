@@ -53,6 +53,7 @@ describe("куда выходят статьи на обзоре сайта", ()
   });
 
   it.each([["метрика не подключена", link("metrika", "off")], ["анонсы выключены", link("telegram", "on", { name: "Новости", autopost: false })],
+    ["статьи ставит человек", link("site", "on", { kind: "manual", url: "https://ventprom.example/blog/" })],
     ["чат молчит", link("notify", "act", { name: "Сводки", note: "silent" })]])("%s: «Все подключено» не пишем", async (_name, row) => {
     show(vi.fn().mockResolvedValue([...ready.filter((c) => c.key !== row.key), row]));
     await screen.findByRole("link", { name: /ventprom\.example\/blog/ });
@@ -61,7 +62,7 @@ describe("куда выходят статьи на обзоре сайта", ()
 
   it("ручная публикация и молчащий чат не выдаются за работающие, кириллица читается", async () => {
     show(vi.fn().mockResolvedValue([link("site", "on", { kind: "manual", url: "https://xn--80atjc.xn--p1ai/%D0%B1%D0%BB%D0%BE%D0%B3/" }), link("notify", "act", { name: "Сводки", note: "silent" })]));
-    expect((await screen.findByText("Публикация статей")).closest("li")!.textContent).toBe("✓Публикация статейокна.рф/блог, статьи ставит человекподключеноОткрыть");
+    expect((await screen.findByText("Публикация статей")).closest("li")!.textContent).toBe("·Публикация статейокна.рф/блог, статьи ставит человекнастроеноОткрыть");
     expect(screen.getByText("Уведомления в Telegram").closest("li")!.textContent).toBe("!Уведомления в TelegramСводкисообщения не приходятИсправить");
   });
 

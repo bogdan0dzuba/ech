@@ -47,14 +47,14 @@ def _telegram_url(username: str | None) -> str | None:
 
 
 def _site_url(db: Session, site: Site, kind: str | None) -> str | None:
-    """Где на сайте читают статьи: раздел, подтвержденный поддомен блога или сам сайт на WordPress."""
+    """Где на сайте читают статьи: раздел, подтвержденный поддомен блога или сам сайт, куда статьи кладет Echo AI."""
     if site.blog_url:
         return site.blog_url
     if kind == "blog":
         host = db.scalar(select(ClientBlog.host).where(ClientBlog.client_id == site.client_id,
                                                        ClientBlog.verified_at.is_not(None)))
         return "https://%s/" % host if host else None
-    return site.url if kind == "wordpress" else None
+    return site.url if kind in ("wordpress", "repo") else None
 
 
 def _notify(db: Session, client_id) -> tuple[str, str | None, str | None]:

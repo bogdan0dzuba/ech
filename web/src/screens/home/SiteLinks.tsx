@@ -5,7 +5,7 @@ import { useMe } from "../../auth/session";
 import { googleVisible } from "../../google";
 import { isOwner } from "../../roles";
 import { Section } from "../../ui/Hint";
-import { ConnectionRows, shownRows } from "../SiteConnections";
+import { byHand, ConnectionRows, shownRows } from "../SiteConnections";
 import { BlockError, BlockLoading, useBlock } from "./block";
 
 /** Аналитика здесь не повторяется: ее показывают числа обзора и сводка подключений (Issue #568). */
@@ -25,8 +25,8 @@ export function SiteLinks() {
   const shown = (key: SiteService) =>
     key === "vk" ? me.platform_role !== "client" || used(["vk"]) : key !== "google" || googleVisible(me) || used(["gsc", "ga4"]);
   const rows = shownRows(items, shown);
-  // «Все подключено» говорит обо всем сайте, вместе с аналитикой; канал без разрешения на анонсы еще не готов
-  const all = rows.length > 0 && rows.every((c) => c.optional || (c.state === "on" && c.autopost !== false));
+  // «Все подключено» говорит обо всем сайте, вместе с аналитикой; канал без разрешения на анонсы и ручной раздел (решения 804 и 809) не подключены
+  const all = rows.length > 0 && rows.every((c) => c.optional || (c.state === "on" && c.autopost !== false && !byHand(c)));
   return (
     <Section title="Куда выходят статьи" aside={all && <span className="small muted">Все подключено</span>}>
       {q.status === "error" ? <BlockError what="не удалось загрузить подключения" onRetry={q.retry} />

@@ -284,6 +284,7 @@ def test_site_address_for_readers(db):
     cid = make(db, url="https://one.example.test")
     site = db.scalar(select(Site).where(Site.client_id == cid))
     assert sc._site_url(db, site, "wordpress") == "https://one.example.test" and sc._site_url(db, site, "tilda") is None
+    assert sc._site_url(db, site, "repo") == "https://one.example.test"
     blog = ClientBlog(client_id=cid, host="blog.one.example.test", verify_token="t")
     other = make(db, url="https://two.example.test")
     db.add_all([blog, ClientBlog(client_id=other, host="blog.two.example.test", verify_token="u", verified_at=now())])

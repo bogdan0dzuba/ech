@@ -22,11 +22,11 @@ from test_wp_credentials import PASSWORD, H, owner_with_site, site  # noqa: F401
 from test_wp_credentials import connect as wp_connect
 
 from echo_api import github_app as app_gh
-from echo_api import repo_access
+from echo_api import publish_connection, repo_access
 from echo_api import wp_credentials as wpc
 from echo_api.database import session_factory
 from echo_api.github_app_routes import REF_PREFIX
-from echo_api.models import AppUser, AuditLog, Client, RepoAccess, WpCredential
+from echo_api.models import AppUser, AuditLog, Client, RepoAccess, Site, WpCredential
 
 WP, GH = "/api/connections/wordpress", "/api/repo-access"
 OTHER_TOKEN = "github_pat_" + "B2" * 20
@@ -133,6 +133,27 @@ def test_later_failed_connection_does_not_cancel_the_first(svc):
         assert svc.put("b").status_code == 422
     svc.during(second, svc.ok(), svc.bad())
     assert svc.put("a").status_code == 200 and svc.saved() == ("active", "a")
+
+
+def test_connection_started_later_stays_valid_after_the_first_is_saved(svc):
+    """Начали A, начали B, сохранилась A: B начата позже, поэтому тоже сохраняется."""
+    begun = []
+    module = wpc if svc.name == "wp" else repo_access
+
+    def second():
+        with session_factory()() as own:
+            begun.append(module.begin_attempt(own, own.scalar(select(svc.model.client_id))))
+    svc.during(second, svc.ok())
+    assert svc.put("a").status_code == 200
+    row = svc.row()
+    assert row.changed_seq < begun[0] < row.checked_seq
+    if svc.name == "wp":
+        svc.during(lambda: None, svc.ok())
+        wpc.connect(svc.db, wpc.Checker(), row.client_id, None, row.site_url, "echo-b", PASSWORD, limit=False,
+                    attempt=begun[0])
+        assert svc.saved() == ("active", "b")
+    else:
+        assert repo_access.outdated(svc.db, row.client_id, begun[0], "client.example") is None
 
 
 def test_connections_finished_in_order_both_pass(svc):
@@ -263,7 +284,8 @@ def test_refusal_of_the_check_started_during_the_trip_to_github(web, db, fake): 
         assert web.post(GH + "/check", headers=H).json()["status"] == "needs_action"
 
 
-@pytest.mark.parametrize("what", ["off", "check", "consent", "merge", "propose", "format", "confirm"])
+@pytest.mark.parametrize("what", ["off", "check", "consent", "merge", "propose", "format", "confirm", "refused",
+                                  "handoff"])
 def test_no_deadlock_with_saving_the_site(svc, what):
     """PUT /api/site держит человека, затем берет клиента и доступ: у отключения и проверки порядок тот же."""
     if svc.name == "wp" and what not in ("off", "check"):
@@ -287,7 +309,9 @@ def test_no_deadlock_with_saving_the_site(svc, what):
               "merge": lambda db: repo_access.set_auto_merge(db, client_id, user_id, False),
               "propose": lambda db: repo_access.store_proposal(db, client_id, user_id, proposal, "client"),
               "format": lambda db: repo_access.set_format(db, client_id, fmt, user_id),
-              "confirm": lambda db: repo_access.confirm_proposal(db, client_id, user_id, seen)}
+              "confirm": lambda db: repo_access.confirm_proposal(db, client_id, user_id, seen),
+              "refused": lambda db: repo_access.mark_problem(db, client_id, "acme-web/a", "forbidden") or None,
+              "handoff": lambda db: publish_connection.set_handoff(db, client_id, user_id, "later")}
 
     def call():
         if what == "off":
@@ -299,6 +323,8 @@ def test_no_deadlock_with_saving_the_site(svc, what):
 
     with session_factory()() as other, ThreadPoolExecutor(1) as pool:
         other.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update())
+        if what == "refused":  # у публикатора человека нет: первым общим звеном будет клиент
+            other.execute(select(Client.id).where(Client.id == client_id).with_for_update())
         pending = pool.submit(call)
         for _ in range(200):
             if waiting(svc.db):
@@ -306,6 +332,7 @@ def test_no_deadlock_with_saving_the_site(svc, what):
             sleep(0.02)
         assert waiting(svc.db) == 1
         other.execute(select(Client.id).where(Client.id == client_id).with_for_update())
+        other.execute(select(Site.id).where(Site.client_id == client_id).with_for_update())
         other.execute(select(svc.model.id).with_for_update())
         other.commit()
         assert pending.result(10) == 200

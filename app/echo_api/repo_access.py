@@ -578,6 +578,7 @@ def mark_problem(db: Session, client_id, repo: str, reason: str) -> bool:
     тот же репозиторий."""
     if reason not in PERMANENT:
         return False
+    _hold_site(db, client_id)
     done = db.execute(update(RepoAccess).where(RepoAccess.client_id == client_id, RepoAccess.status == "active",
                                                func.lower(RepoAccess.repo) == repo.lower())
                       .values(status="needs_action", reason=reason, updated_at=now(),
@@ -642,9 +643,8 @@ def disconnect(db: Session, checker: Checker, client_id, user_id, expected: str 
 
 
 def _hold_site(db: Session, client_id) -> None:
-    """Порядок строк: клиент, сайт, доступ, как у put_site и правки страниц (_lock). connect берет сайт раньше клиента
-    (клиента у него берет уже запись журнала). Встречного ожидания нет: клиента и он, и мы берем KEY SHARE, такие
-    блокировки друг друга не ждут."""
+    """Порядок строк: клиент, сайт, доступ, как у put_site, правки страниц (_lock) и connect (клиента он берет в
+    lock_owner)."""
     db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
     db.execute(select(Site.id).where(Site.client_id == client_id).with_for_update(key_share=True))
 

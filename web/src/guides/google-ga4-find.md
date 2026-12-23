@@ -3,7 +3,7 @@ id: google-ga4-find
 title: Как найти ресурс и поток данных Google Аналитики 4
 step: google
 engine: any
-checked: 2026-12-23
+checked: 2026-12-15
 sources:
   - https://support.google.com/analytics/answer/9539598?hl=ru
   - https://support.google.com/analytics/answer/12270356?hl=ru

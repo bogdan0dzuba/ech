@@ -33,6 +33,10 @@ describe("демо-API приложения GitHub", () => {
   it("автослияние и согласие у приложения ждут свою версию, у токена свою", async () => {
     const api = await open();
     await api.startGithubApp("authorize", APP_CONSENT_VERSION);
+    expect((await api.getRepoAccess()).auto_merge).toBe(true); // согласие входит в подключение
+    await api.setRepoAutoMerge(false);
+    await api.startGithubApp("authorize", APP_CONSENT_VERSION);
+    expect((await api.getRepoAccess()).auto_merge).toBe(false); // выключенное то же подключение не включает
     await expect(api.setRepoAutoMerge(true, AUTO_MERGE_VERSION)).rejects.toMatchObject({ code: "consent_outdated" });
     expect((await api.setRepoAutoMerge(true, APP_AUTO_MERGE_VERSION)).auto_merge).toBe(true);
   });

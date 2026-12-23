@@ -717,6 +717,8 @@ CONSENT_TEXT_SHA = {
     "2026-12-16.4": "64618169e8ad4d60f64dec37cda45851f84f5edf0337bbbcdd0b7f2c59c16bc7",
     # PR 784: без отдельного согласия на автоматическое слияние мы не сливаем
     "2026-12-16.5": "2ecd7abb9c6bc2c9fc82b960a4cf6ccbedb72882886d08b7d2fde9d34854069c",
+    # решение 1478: согласие на подключение содержит и автослияние
+    "2026-12-23.1": "36648afd619e12971bc4ce575f896dd4b7970a511777977e6d2e9c8491d25491",
 }
 
 
@@ -747,7 +749,8 @@ def test_auto_merge_consent_on_off_and_journal(web, db, remote):
 
     owner_with_site(web)
     connect(web)
-    assert web.get(URL).json()["auto_merge"] is False  # по умолчанию выключено
+    assert web.get(URL).json()["auto_merge"] is True  # согласие входит в подключение
+    assert web.put(AM, json={"enabled": False}, headers=H).json()["auto_merge"] is False
     r = web.put(AM, json={"enabled": True, "consent_version": "2000-01-01.1"}, headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "consent_outdated"})
     r = web.put(AM, json={"enabled": True}, headers=H)  # без версии текста не включается
@@ -760,7 +763,9 @@ def test_auto_merge_consent_on_off_and_journal(web, db, remote):
     assert row(db).auto_merge_at is None and row(db).auto_merge_version is None
     journal = [a.detail for a in db.scalars(select(AuditLog).where(AuditLog.action == "repo.auto_merge")
                                             .order_by(AuditLog.id))]
-    assert journal == [{"enabled": True, "was": False, "version": repo_access.AUTO_MERGE_VERSION},
+    assert journal == [{"enabled": True, "version": repo_access.AUTO_MERGE_VERSION, "by": "connect"},
+                       {"enabled": False, "was": True, "version": None},
+                       {"enabled": True, "was": False, "version": repo_access.AUTO_MERGE_VERSION},
                        {"enabled": False, "was": True, "version": None}]
 
 
@@ -779,21 +784,87 @@ def test_auto_merge_needs_access_and_owner_and_no_hold(web, db, remote):
     assert r.status_code == 422
 
 
-def test_auto_merge_cleared_on_other_repo_and_disconnect(web, db, remote):
+def age_auto_merge(db, version=None):
+    """Согласие на автослияние дано двое суток назад."""
+    db.execute(text("UPDATE repo_access SET auto_merge_at = now() - interval '2 days', "
+                    "auto_merge_version = coalesce(:v, auto_merge_version)"), {"v": version})
+    db.commit()
+    db.expire_all()
+    return row(db).auto_merge_at
+
+
+def test_auto_merge_hour_starts_from_each_new_consent(web, db, remote):
+    from datetime import timedelta
+
     owner_with_site(web)
     connect(web)
-    web.put(AM, json={"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, headers=H)
-    unlimit(db)
-    connect(web)  # тот же репозиторий, новый ключ: согласие остается
-    assert web.get(URL).json()["auto_merge"] is True
-    remote.gh.repo = remote.gh.full_name = "acme-web/other"
-    unlimit(db)
-    assert connect(web, repo="acme-web/other").status_code == 200
-    assert web.get(URL).json()["auto_merge"] is False  # согласие дано для прежнего репозитория
-    web.put(AM, json={"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, headers=H)
+    for version, repo in ((None, REPO), ("2026-12-16.1", REPO), (None, "acme-web/other")):
+        since = age_auto_merge(db, version)  # второй случай: включено с устаревшим текстом, согласие дано заново
+        remote.gh.repo = remote.gh.full_name = repo
+        unlimit(db)
+        assert connect(web, repo=repo).status_code == 200
+        db.expire_all()
+        assert row(db).auto_merge_at - since > timedelta(days=1) and repo_access.auto_merge_on(row(db))
     web.delete(URL, headers=H)
     r = row(db)
     assert r.status == "revoked" and r.auto_merge_at is None and r.auto_merge_version is None
+
+
+def test_auto_merge_turned_off_stays_off_while_connected(web, db, remote):
+    owner_with_site(web)
+    connect(web)
+    web.put(AM, json={"enabled": False}, headers=H)
+    # новый ключ, повтор после needs_action, переименованный репозиторий (имя другое, доступ тот же)
+    for status, repo in (("active", REPO), ("needs_action", REPO), ("needs_action", "acme-web/renamed")):
+        db.execute(text("UPDATE repo_access SET status = :s"), {"s": status})
+        db.commit()
+        remote.gh.repo = remote.gh.full_name = repo
+        unlimit(db)
+        assert connect(web, repo=repo).status_code == 200
+        assert web.get(URL).json()["auto_merge"] is False
+    web.delete(URL, headers=H)
+    unlimit(db)
+    assert connect(web, repo="acme-web/renamed").json()["auto_merge"] is True  # отключил: это новое подключение
+
+
+def test_connect_from_code_without_text_does_not_enable_auto_merge(web, db, remote):
+    from echo_api.models import Client
+
+    owner_with_site(web)
+    cid = db.scalar(select(Client.id))
+    repo_access.connect(db, repo_access.Checker(transport=remote.gh.transport()), cid, None, REPO, TOKEN,
+                        consent=True, limit=False)
+    assert row(db).auto_merge_at is None
+    connect(web)  # уже подключен и выключен: согласие кабинета поверх не включает
+    db.expire_all()
+    assert row(db).auto_merge_at is None
+
+
+def test_earlier_consents_are_per_method():
+    from echo_api.models import RepoAccess
+
+    token, app_row = RepoAccess(method="token"), RepoAccess(method="app")
+    assert repo_access.consent_valid(token, "2026-12-16.5") and repo_access.consent_valid(app_row, "2026-12-17.1")
+    assert not repo_access.consent_valid(token, "2026-12-17.1")
+    assert not repo_access.consent_valid(app_row, "2026-12-16.5")
+    assert not repo_access.consent_valid(token, repo_access.APP_CONSENT_VERSION)
+    assert not repo_access.consent_valid(token, None)
+
+
+def test_earlier_consent_stays_valid_and_nothing_turns_on(web, db, remote):
+    """Подключенные до 23.12.2026: прежнее согласие в силе, автослияние само не включается даже после подтверждения."""
+    owner_with_site(web)
+    connect(web)
+    web.put(AM, json={"enabled": False}, headers=H)
+    db.execute(text("UPDATE audit_log SET detail = jsonb_set(detail, '{consent_version}', '\"2026-12-16.5\"') "
+                    "WHERE action = 'repo.connect'"))
+    db.commit()
+    j = web.get(URL).json()
+    assert (j["consent_current"], j["auto_merge"], j["consent_version"]) == (True, False, VERSION)
+    r = connect(web, consent_version="2026-12-16.5")  # подключиться с прежним текстом нельзя
+    assert (r.status_code, r.json()) == (409, {"error": "consent_outdated"})
+    r = web.post(URL + "/consent", json={"consent": True, "consent_version": VERSION}, headers=H)
+    assert r.status_code == 200 and r.json()["auto_merge"] is False
 
 
 def test_outdated_consent_is_visible_and_reconfirmed_without_new_key(web, db, remote):

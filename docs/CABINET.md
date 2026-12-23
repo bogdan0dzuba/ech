@@ -2442,7 +2442,7 @@ GA4: текущий день;
   Что делает: отзыв у нас (токены стираются), версия уже другая: 409 `connection_changed`; отзыв у Яндекса клиент делает в настройках Яндекс ID, инструкция на экране
   PR: 2
 - **GET, PUT, DELETE /api/repo-access, POST /api/repo-access/check**
-  Что делает: доступ к репозиторию сайта (канал «репозиторий сайта», решение 131 и 736, docs/SITE-REPO.md, раздел 9а): GET (любой участник, режим «поддержка») статус `{status: none|no_format|active|needs_action, reason, repo, token_mask, expires_at, checked_at, format, consent_version, consent_current, auto_merge, auto_merge_outdated, auto_merge_version, format_source, proposal}` без токена (`format_source` и `proposal`: решение 1018) (`consent_current` false: доступ сохранен с прежним текстом согласия);
+  Что делает: доступ к репозиторию сайта (канал «репозиторий сайта», решение 131 и 736, docs/SITE-REPO.md, раздел 9а): GET (любой участник, режим «поддержка») статус `{status: none|no_format|active|needs_action, reason, repo, token_mask, expires_at, checked_at, format, consent_version, consent_current, auto_merge, auto_merge_outdated, auto_merge_version, format_source, proposal}` без токена (`format_source` и `proposal`: решение 1018) (`consent_current` false: доступ сохранен с текстом согласия, который больше не действует);
   PUT `{repo, token, consent: true, consent_version}` (только владелец, 403 в режиме «поддержка»): проверка чтением, токен шифруется, согласие обязательно;
   версию текста кабинет берет из своей сборки (рядом с текстом), а не из ответа GET, устаревшая версия 409 `consent_outdated` (страница со старым текстом показывает «Обновить страницу»);
   при полной остановке обслуживания (заявка на удаление, закрытый клиент) 409 `service_hold`;
@@ -2450,7 +2450,7 @@ GA4: текущий день;
   пока шла проверка, адрес сайта сменили: 409 `site_changed`, доступ заменили, отключили или меняли адрес: 409 `superseded`, ничего не сохранено (решение 1432);
   POST `/check` (только владелец) перечитывает репозиторий: постоянные причины переводят в `needs_action`, временный сбой GitHub отдается полем `problem`, статус не меняется, итог проверки, начатой позже, более ранняя не затирает (решение 1432);
   DELETE (только владелец) стирает токен у нас и просит GitHub отозвать его (`{remote_revoked}`), 409 `not_connected`, `connection_changed` (версия, раздел «Версия подключения»);
-  DELETE и подключение другого репозитория стирают и согласие на автослияние.
+  PUT при новом подключении включает автослияние (согласие входит в `CONSENT_VERSION`, решение 1478), выключенное у подключенного доступа остается выключенным; DELETE стирает и согласие на автослияние.
   Предел частоты 10 секунд на клиента (`rate_limited`, `Retry-After`), не больше 4 одновременных проверок (`busy`), `Cache-Control: no-store`
   PR: #589, решение 736
 - **POST /api/repo-access/format/detect, POST /api/repo-access/format/confirm `{proposal}`**

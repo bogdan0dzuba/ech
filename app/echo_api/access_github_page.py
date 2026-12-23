@@ -205,7 +205,8 @@ SCRIPT = r"""
        'файлам на GitHub.' : 'Файлы вашего сайта лежат на GitHub? Тогда новые статьи смогут появляться на нем сами. ' +
        'Не знаете, что это, пропустите шаг или перешлите ссылку тому, кто делал сайт.');
      // только спрашиваем: у кого сайт не на GitHub, тот видит вопрос и «Пропустить», а не условия
-     const place = !github.main && ['pending', 'skipped'].includes(status) ? fold(card, 'Да, сайт лежит на GitHub') : card;
+     const asks = !github.main && ['pending', 'skipped'].includes(status);
+     const place = asks ? fold(card, 'Да, сайт лежит на GitHub') : card;
      add(place, 'p', 'Подключает тот, кто ведет сайт и входит в GitHub. Если это не вы, перешлите ему эту ссылку ' +
        'кнопкой внизу. Входить в Echo AI не нужно.');
      const ready = ['no_repo', 'app_repo_removed', 'app_suspended', 'not_this_site', 'pulls_unreadable', 'forbidden'];

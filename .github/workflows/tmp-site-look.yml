@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - name: Чтение
         env:
-          T: d3d3LnRyZW5kdW0ucnU=
+          T: dHJlbmR1bS5ydQ==
           PYTHONPATH: app
         run: |
           python3 .github/tmp/look.py > /tmp/r.json

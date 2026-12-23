@@ -109,6 +109,16 @@ def test_range_is_sum_of_days_with_share_and_top(web, db, gw, genv, ggw, fg, fm)
     assert body["top"][0]["clicks"] == 7
 
 
+def test_numbers_are_hidden_after_google_is_disconnected(web, db, gw, genv, ggw, fg, fm):  # noqa: F811
+    cid, _, _ = setup(web, db, ggw)
+    fg.pages = {"https://example.ru/blog/a/": (10, 1)}
+    collect_all(cid, gw, fg, fm, ggw=ggw)
+    conns.get(db, cid, provider=conns.GOOGLE).status = "revoked"  # сами числа еще в базе
+    db.commit()
+    google = view(db, cid, LAST - timedelta(days=6), LAST)["google_search"]
+    assert (google["status"], google["reason"]) == ("no_data", "not_connected")
+
+
 def test_missing_day_gives_no_number_not_partial_sum(web, db, gw, genv, ggw, fg, fm):  # noqa: F811
     cid, a, b = setup(web, db, ggw)
     fm.rows = [("https://example.ru/blog/a/", 3, {})]

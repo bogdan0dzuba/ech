@@ -11,6 +11,7 @@ from test_google_metrics import genv, ggw  # noqa: F401  (фикстуры)
 from test_publisher import make_client, new_article
 
 from echo_api import article_card as card
+from echo_api import connections as conns
 from echo_api.main import app
 from echo_api.models import ArticleWindow, AuditLog, Publication
 
@@ -66,6 +67,16 @@ def test_published_article_results_periods_and_zero_is_not_invented(web, db, gw,
     other = build(db, cid, article_id(db, b))
     assert other["periods"]["28"]["metrika"]["values"]["visits"] == 0
     assert other["results"]["item"]["too_early"] is True  # младше 14 дней: рано судить
+
+
+def test_numbers_are_hidden_after_google_is_disconnected(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811
+    cid, a, _ = setup(web, db, ggw)
+    fg.pages = {"https://example.ru/blog/a/": (500, 30)}
+    collect(cid, gw, fg, fm, ggw=ggw)
+    conns.get(db, cid, provider=conns.GOOGLE).status = "revoked"  # сами числа еще в базе
+    db.commit()
+    google = build(db, cid, article_id(db, a))["periods"]["28"]["google"]
+    assert (google["status"], google["reason"]) == ("no_data", "not_connected")
 
 
 def test_article_published_after_period_is_not_given_zeroes(web, db, gw, genv, ggw, fg, fm, started_on):  # noqa: F811

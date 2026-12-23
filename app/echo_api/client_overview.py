@@ -7,6 +7,7 @@
 раздел открыт админу). Числа Google не отдаются никогда, как и режиму «поддержка» (решение 110): состояние и выбор.
 """
 import uuid
+from collections.abc import Set
 from datetime import UTC, datetime
 
 from sqlalchemy import case, func, or_, select
@@ -272,7 +273,7 @@ def rows_for(db: Session, client_ids) -> list[dict]:
 
 def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
                sort: str = "created", desc: bool = True, dup: bool = False,
-               skip: set[uuid.UUID] = frozenset()) -> tuple[list[dict], dict]:
+               skip: Set[uuid.UUID] = frozenset()) -> tuple[list[dict], dict]:
     """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики этапов по поиску.
     Размер ограничен числом клиентов. Проверка публикации (решение 926) идет у каждого клиента с сайтом, но строки
     читаются одним проходом: число запросов от числа клиентов не зависит (publish_connection.states, решение 1263)."""

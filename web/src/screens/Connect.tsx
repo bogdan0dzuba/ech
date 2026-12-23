@@ -130,17 +130,20 @@ function useDiscover(enabled: boolean, cacheKey: string, site: Me["site"]) {
 function useStoredProbe(site: Me["site"]) {
   const api = useApi();
   const [probe, setProbe] = useState<SiteProbe | null>(null);
-  const asked = useRef(false);
+  const asked = useRef<string | null>(null);
+  const url = site?.url;
   useEffect(() => {
-    if (!site || asked.current) return;
-    asked.current = true;
+    // Адрес сменили (в другом окне): сохраненную проверку нового сайта спрашиваем заново (№1206)
+    if (!url || asked.current === url) return;
+    asked.current = url;
     api.getProbe().then(
-      (p) => p && setProbe(p),
+      // поздний ответ не стирает проверку нынешнего адреса
+      (p) => p && setProbe((now) => (probeIsFor(now, asked.current!) && !probeIsFor(p, asked.current!) ? now : p)),
       () => {
         /* нет сохраненной пробы: мастер работает без нее, «нет данных» */
       },
     );
-  }, [api, site]);
+  }, [api, url]);
   return [probe, setProbe] as const;
 }
 

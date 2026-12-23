@@ -40,6 +40,13 @@ function mount(api: Partial<Api>, path = "/settings") {
   render(<ApiProvider api={api as Api}><SessionProvider><MemoryRouter initialEntries={[path]}><CurrentPath /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
 }
 
+const summaryOf = (p: Project): SiteSummary => ({
+  id: p.id, group: "run", next: { code: "ok" }, services: { site: "on", yandex: "on", google: "off", telegram: "off", vk: "off" },
+  package: null, visits: null, report: null,
+} as unknown as SiteSummary);
+const p2sum = summaryOf(shared);
+const p3sum = summaryOf(next);
+
 function fixture(limit = 10, role: Me["platform_role"] = "client") {
   let current = own;
   let projects = [own, shared];
@@ -402,5 +409,86 @@ describe("Мои сайты", () => {
     expect(api.listProjects).not.toHaveBeenCalled();
     expect(api.sitesOverview).not.toHaveBeenCalled();
   });
-});
 
+  /** Ответ на PUT /api/projects/current держим, пока тест не отпустит: сервер применяет выбор в порядке отпускания. */
+  function slowSelect() {
+    const api = fixture();
+    const apply = api.selectProject.getMockImplementation()!;
+    const held: (() => Promise<void>)[] = [];
+    api.listProjects.mockResolvedValue({ projects: [own, shared, next], current: "p1", limit: 10 });
+    let server = "p1";
+    api.me.mockImplementation(async (id?: string) => meOf([own, shared, next].find((p) => p.id === (id ?? server))!));
+    api.selectProject.mockImplementation((id: string) => new Promise((done) => {
+      held.push(async () => { server = id; done(await apply("p1")); });
+    }));
+    return { api, held, server: () => server };
+  }
+  const openSite = async (name: string) =>
+    userEvent.click(within(await screen.findByRole("article", { name: `Сайт ${name}` })).getByRole("button", { name: "Открыть обзор" }));
+
+  it("два выбора подряд, первый ответ пришел последним: остается второй, и на сервере тоже (№1206)", async () => {
+    const { api, held, server } = slowSelect();
+    function Pick() {
+      const { switchProject } = useSession();
+      return <><button onClick={() => void switchProject("p3")}>третий</button><button onClick={() => void switchProject("p2")}>второй</button></>;
+    }
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Pick /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+    await screen.findByRole("button", { name: "Добавить сайт" });
+    await userEvent.click(screen.getByRole("button", { name: "третий" }));
+    await userEvent.click(screen.getByRole("button", { name: "второй" }));
+    await held[1]();
+    await waitFor(() => expect(activeProject()).toBe("p2"));
+    await held[0]();
+    // запоздавший первый выбор перебит повтором последнего
+    await waitFor(() => expect(held).toHaveLength(3));
+    await held[2]();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(activeProject()).toBe("p2");
+    expect(server()).toBe("p2");
+    expect(api.selectProject.mock.calls.map((c) => c[0])).toEqual(["p3", "p2", "p2"]);
+  });
+
+  it("последний выбор не удался: и экран, и сервер остаются на показанном сайте (№1206)", async () => {
+    const { api, held, server } = slowSelect();
+    const hold = api.selectProject.getMockImplementation()!;
+    api.selectProject.mockImplementation((id: string) => (id === "p2" ? Promise.reject(new Error("нет связи")) : hold(id)));
+    let failed = false;
+    function Pick() {
+      const { switchProject } = useSession();
+      return <><button onClick={() => void switchProject("p3")}>третий</button><button onClick={() => void switchProject("p2").catch(() => { failed = true; })}>второй</button></>;
+    }
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Pick /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+    await screen.findByRole("button", { name: "Добавить сайт" });
+    await userEvent.click(screen.getByRole("button", { name: "третий" }));
+    await userEvent.click(screen.getByRole("button", { name: "второй" }));
+    await waitFor(() => expect(held).toHaveLength(2));
+    await held[1](); // возврат к показанному
+    await held[0](); // запоздавший первый выбор
+    await waitFor(() => expect(held).toHaveLength(3));
+    await held[2]();
+    await waitFor(() => expect(failed).toBe(true));
+    expect(activeProject()).toBe("p1");
+    expect(server()).toBe("p1");
+  });
+
+  it.each(["Отчет new.ru", "Подключения new.ru"])("пока переключаемся, раскрыли «%s»: переход отменен (№1206)", async (name) => {
+    const { api, held, server } = slowSelect();
+    api.sitesOverview.mockResolvedValue([p2sum, p3sum]);
+    Object.assign(api, { siteReport: vi.fn(() => new Promise(() => {})), siteConnections: vi.fn(() => new Promise(() => {})) });
+    mount(api, "/sites");
+    await openSite("shared.ru");
+    const card = await screen.findByRole("article", { name: "Сайт new.ru" });
+    const button = within(card).getByRole("button", { name: new RegExp(`^${name}`) });
+    await userEvent.click(button);
+    await held[0]();
+    // первый дошел до сервера последним перед отменой: кабинет повторяет отмену
+    await waitFor(() => expect(held).toHaveLength(3));
+    await held[1]();
+    await held[2]();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId("path").textContent).toBe("/sites");
+    expect(activeProject()).toBe("p1");
+    expect(server()).toBe("p1");
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+  });
+});

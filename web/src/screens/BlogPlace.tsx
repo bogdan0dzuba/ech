@@ -50,7 +50,7 @@ export function BlogPlaceQuestion({ connected = false }: { connected?: boolean }
     return () => {
       alive = false;
     };
-  }, [api]);
+  }, [api, site?.url]);
 
   // Подсказка пробы отмечает вариант, пока клиент сам ничего не выбрал и ответа нет (подсказка про чужой поддомен не отмечает).
   useEffect(() => {

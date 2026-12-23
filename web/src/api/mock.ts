@@ -2295,13 +2295,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const project = ((await this.me()) as Me).projects?.find((p) => p.id === id);
       if (!site || !project) throw new ApiRequestError("project_not_found", 404);
       const host = project.site_url?.replace(/^https?:\/\//, "") ?? null, at = new Date(Date.now() - 86_400_000).toISOString(), s = site.services;
-      const row = (key: SiteConnection["key"], state: SiteServiceState, name: string | null, kind: string | null = null, checked: SiteConnection["checked"] = "access"): SiteConnection => {
+      const row = (key: SiteConnection["key"], state: SiteServiceState, name: string | null, kind: string | null = null, checked: SiteConnection["checked"] = "access", url: string | null = null): SiteConnection => {
         const off = state === "off";
-        return { key, state, name: off ? null : name, kind: off ? null : kind, checked_at: off || key === "site" ? null : at, checked: off || key === "site" ? null : checked, note: null, optional: key === "ga4" };
+        return { key, state, name: off ? null : name, kind: off ? null : kind, checked_at: off || key === "site" || key === "notify" ? null : at, checked: off || key === "site" || key === "notify" ? null : checked, note: null, optional: key === "ga4" || (key === "notify" && off), url: off ? null : url, autopost: off || (key !== "telegram" && key !== "vk") ? null : true };
       };
       return [
         row("metrika", s.yandex, "10000001", null, "data"), row("webmaster", s.yandex, host, null, "data"), row("gsc", s.google, host), row("ga4", "off", null),
-        row("site", s.site, null, "wordpress"), row("telegram", s.telegram, "Новости компании"), row("vk", s.vk, "Сообщество"),
+        row("site", s.site, null, "wordpress", null, project.site_url ?? null), row("telegram", s.telegram, "Новости компании", null, "access", "https://t.me/example_news"), row("vk", s.vk, "Сообщество", null, "access", "https://vk.com/club1"),
+        ...(project.role === "owner" ? [row("notify", s.telegram === "on" ? "on" : "off", "личный чат", null, null)] : []),
       ];
     },
     async siteReport(id) {

@@ -413,7 +413,7 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
   });
 }
 
-const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk"];
+const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk", "notify"];
 
 export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
   const rows = asObj(raw).items;
@@ -423,7 +423,8 @@ export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
     return key ? [{
       key, state: SERVICE_STATES.find((s) => s === r.state) ?? "unknown", name: strOrNull(r.name), kind: strOrNull(r.kind),
       checked_at: strOrNull(r.checked_at), checked: r.checked === "data" || r.checked === "access" ? r.checked : null,
-      note: r.note === "no_visits" || r.note === "stale" ? r.note : null, optional: r.optional === true,
+      note: r.note === "no_visits" || r.note === "stale" || r.note === "silent" ? r.note : null, optional: r.optional === true,
+      url: httpUrl(r.url), autopost: typeof r.autopost === "boolean" ? r.autopost : null,
     }] : [];
   });
 }

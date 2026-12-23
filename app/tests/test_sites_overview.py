@@ -12,6 +12,7 @@ from sqlalchemy import event, insert, select, update
 from test_client_stage import make, rec
 
 from echo_api import connections, service_hold
+from echo_api import publish_connection as pc
 from echo_api import service_package as sp
 from echo_api import site_connections as sc
 from echo_api import sites_overview as so
@@ -463,7 +464,7 @@ def test_brief_and_package_steps(web, db, monkeypatch):
     join(db, user, cid)
     db.get(AppUser, user).platform_role = "admin"
     db.commit()
-    monkeypatch.setattr(so.pc, "states", lambda _db, ids: dict.fromkeys(ids, "connected"))
+    monkeypatch.setattr(so.pc, "states", lambda _db, ids, *_: dict.fromkeys(ids, "connected"))
     monkeypatch.setattr(so.stage_mod, "next_action", lambda *_: NONE)
     step = lambda: by_id(web)[str(cid)]["next"]["code"]  # noqa: E731
     assert step() == "fill_company"
@@ -504,7 +505,7 @@ def working(db, monkeypatch, user, role="admin", **site):
     join(db, user, cid)
     db.get(AppUser, user).platform_role = role
     db.commit()
-    monkeypatch.setattr(so.pc, "states", lambda _db, ids: dict.fromkeys(ids, "connected"))
+    monkeypatch.setattr(so.pc, "states", lambda _db, ids, *_: dict.fromkeys(ids, "connected"))
     monkeypatch.setattr(so.stage_mod, "next_action", lambda *_: NONE)
     monkeypatch.setattr(so, "_brief", lambda *_: None)
     monkeypatch.setattr(so.client_overview, "plans", lambda _db, ids: dict.fromkeys(ids, LONG))
@@ -678,7 +679,7 @@ def test_approved_article_that_will_not_go_out_is_not_ok(web, db, monkeypatch):
     row = lambda: (lambda r: (r["group"], r["next"]))(by_id(web)[str(cid)])  # noqa: E731
     stopped = lambda group, why: (group, {"code": "queue_stopped", "who": "team", "reason": why})  # noqa: E731
     publisher = lambda state: monkeypatch.setattr(so.pc, "publisher_state", lambda _db: state)  # noqa: E731
-    states = lambda state: monkeypatch.setattr(so.pc, "states", lambda _db, ids: dict.fromkeys(ids, state))  # noqa: E731
+    states = lambda state: monkeypatch.setattr(so.pc, "states", lambda _db, ids, *_: dict.fromkeys(ids, state))  # noqa: E731
     publisher("on")
     assert row()[1]["code"] == "ok"
     article = make_article(db, client, "Готова", status="approved")
@@ -1004,8 +1005,12 @@ def test_query_count_does_not_grow(web, db):
     user, _ = me(web, db)
 
     def add(n):
-        for _ in range(n):
-            join(db, user, make(db, yandex="active"))
+        for i in range(n):
+            url = f"https://q{n}-{i}.example.test"
+            cid = make(db, yandex="active", url=url, engine="tilda", blog_place="subdomain")
+            join(db, user, cid)
+            db.add(ClientBlog(client_id=cid, host=f"blog.q{n}-{i}.example.test", verify_token="t", enabled=True))
+        db.commit()
 
     def queries():
         seen = []
@@ -1037,7 +1042,7 @@ def test_one_site_is_the_same_row(web, db):
     assert web.get(f"/api/projects/{foreign}/overview").status_code == 404
 
 
-def test_blog_waits_for_domain_record(web, db):
+def test_blog_waits_for_domain_record(web, db, monkeypatch):
     """Блог заведен, нет записи домена: причину называем, а «некуда публиковать» остается только без блога."""
     user, _ = me(web, db)
     ids = {}
@@ -1050,10 +1055,26 @@ def test_blog_waits_for_domain_record(web, db):
         if blog is not None:
             db.add(ClientBlog(client_id=cid, host=f"blog.{name}.example.test", verify_token=name, enabled=True, **blog))
     db.commit()
-    assert so._dns_waits(db, list(ids.values())) == {ids["dns"]}
-    group, step = so._next(facts(publish="action_required", dns=True), True)
-    assert (group, step) == ("act", {"code": "publish_action_required", "who": "me", "reason": "dns_pending"})
-    assert "reason" not in so._next(facts(publish="action_required"), True)[1]
+
+    def rows():
+        r = web.get("/api/projects/overview")
+        assert r.status_code == 200, r.text
+        return {s["id"]: s["next"] for s in r.json()["sites"]}
+
+    got = rows()
+    assert got[str(ids["dns"])] == {"code": "publish_action_required", "who": "me", "reason": "dns_pending"}
+    assert got[str(ids["none"])] == {"code": "publish_action_required", "who": "me"}
+    assert got[str(ids["ready"])]["code"] != "publish_action_required"
+    # статус одного сайта не прочитался: остальные строки на месте
+    real = pc.status
+
+    def broken(session, cid, *rest):
+        if cid == ids["none"]:
+            raise RuntimeError("сбой")
+        return real(session, cid, *rest)
+
+    monkeypatch.setattr(pc, "status", broken)
+    assert rows()[str(ids["dns"])]["reason"] == "dns_pending"
 
 
 def test_requires_login(web):

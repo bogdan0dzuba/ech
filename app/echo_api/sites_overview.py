@@ -45,7 +45,6 @@ from echo_api import publish_connection as pc
 from echo_api.models import (
     AppUser,
     Brief,
-    ClientBlog,
     Connection,
     DeletionRequest,
     Site,
@@ -379,26 +378,20 @@ def one(db: Session, user: AppUser, member: tuple) -> list[dict]:
     return _rows(db, user, [member])
 
 
-def _dns_waits(db: Session, ids: list) -> set:
-    """Блог на поддомене заведен, осталась запись домена: «некуда публиковать» про такой сайт неправда."""
-    rows = db.scalars(sa.select(ClientBlog.client_id).where(
-        ClientBlog.client_id.in_(ids), ClientBlog.enabled.is_(True), ClientBlog.verified_at.is_(None)))
-    return {cid for cid in rows if pc.status(db, cid)["fix"] == "dns_pending"}
-
-
 def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
     clients, owned = {c.id: c for c, _ in members}, {c.id for c, role in members if role == "owner"}
     ids = list(clients)
     if not ids:
         return []
     staff = user.platform_role != "client"
-    infos = stage_mod.stages(db, ids, pc.states)
+    dns: set = set()  # блог заведен, осталась запись домена: «некуда публиковать» про такой сайт неправда
+    infos = stage_mod.stages(db, ids, lambda session, some: pc.states(session, some, dns))
     counts = client_progress.article_counts(db, ids)
     sites = {s.client_id: s for s in db.scalars(sa.select(Site).where(Site.client_id.in_(ids)))}
     packages, visits = client_overview.plans(db, ids), _visits(db, sites, ids)
     reports = site_connections.reports(db, ids)
     briefs = {b.client_id: b for b in db.scalars(sa.select(Brief).where(Brief.client_id.in_(ids)))}
-    publisher, dns = pc.publisher_state(db), _dns_waits(db, ids)
+    publisher = pc.publisher_state(db)
     channels = {m: dict(db.execute(sa.select(m.client_id, m.status).where(m.client_id.in_(ids))).all())
                 for m in (TgChannel, VkChannelAccess)}
     # Ссылка просит доступ у клиента. Сам клиент подключает сервис кнопкой, ждать ему некого.

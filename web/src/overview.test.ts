@@ -21,7 +21,7 @@ describe("шаг «Моих сайтов» на «Обзоре» (№1206, за�
     expect(needFromNext(next({ to: "/articles", label: "Открыть статьи" }, false))).toBeNull(); // дело не за сотрудником
     expect(needFromNext({ status: "loading" })).toBe("loading");
     expect(needFromNext({ status: "off" })).toBeUndefined();
-    expect(calmText(next(null, false))).toBe("Не заполнены сведения о компании.");
+    expect(calmText(next(null, false))).toBe("Сейчас от вас ничего не нужно. Не заполнены сведения о компании.");
     expect([calmText(next(null)), calmText({ status: "off" })]).toEqual([null, null]);
   });
 });

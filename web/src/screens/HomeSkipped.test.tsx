@@ -98,10 +98,17 @@ describe("обзор и пропущенные подключения (Issue #43
       expect(document.body.textContent).not.toContain("продолжает работу сам");
     });
 
-    it.each([["wait_access", "wait", "waiting", "Клиент начал вход в Яндекс, ждем доступ."], ["suspended", "stopped", null, "Работы приостановлены."]])("%s: дело не за сотрудником, «Дальше» говорит, чего ждем", async (code, group, reason, said) => {
+    it.each([["wait_access", "wait", "waiting", "Сейчас от вас ничего не нужно. Клиент начал вход в Яндекс, ждем доступ."], ["suspended", "stopped", null, "Работы остановлены. Работы приостановлены."], ["ok", "run", "google_missing", "Срочных дел нет. Все работает, но сайта нет в Google Search Console."]])("%s: дело не за сотрудником, «Дальше» говорит, чего ждем", async (code, group, reason, said) => {
       await show(staffOf(me.site), { siteSummary: summary(code, group, reason) });
-      expect((await screen.findByTestId("home-calm")).textContent).toContain(`От вас сейчас ничего не нужно. ${said}`);
+      expect((await screen.findByTestId("home-calm")).textContent).toBe(said);
       expect(document.querySelector('[data-need="next"]')).toBeNull();
+    });
+
+    it("подключение сломалось у работающего сайта: это дело, а не «ничего не нужно»", async () => {
+      const broken = await summary("ok", "run")();
+      await show(staffOf(me.site), { siteSummary: vi.fn().mockResolvedValue({ ...broken, services: { telegram: "act" } }) });
+      await waitFor(() => expect(document.querySelector('[data-need="next"]')?.textContent).toContain("Telegram: нужно действие"));
+      expect(screen.queryByTestId("home-calm")).toBeNull();
     });
 
     it("готовая статья, которая не выйдет, видна отдельной строкой; о площадке говорит сам шаг: второй раз не пишем", async () => {

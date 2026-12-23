@@ -629,6 +629,31 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(primaries()).toEqual([]);
     });
 
+    it("подключение сломалось: шаг назван делом", async () => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => ({ ...row("ok", "run"), services: { telegram: "act" } })) });
+      await waitFor(() => expect(order()[0]).toBe("Что сделать сейчас"));
+      expect(primaries()).toEqual(["Проверить"]);
+    });
+
+    it("клиент подтвердил доступ, пока экран открыт: карточка настройки не первая, синяя кнопка одна, у плашки сверху", async () => {
+      await show({ ...mine, connections: [] }, "/connect", { ...days, siteSummary: vi.fn(async () => row("site_setup", "act", "check_account")), getSiteSetup: vi.fn(async () => setupView), sitePluginUrl: () => "#" });
+      await screen.findByRole("button", { name: "Это аккаунт клиента" });
+      await waitFor(() => expect(primaries()).toEqual(["Что сделать"]));
+    });
+
+    it("шаг не про настройку: главная кнопка идущей настройки не синяя", async () => {
+      const needs = [{ code: "install_plugin", reason: null, counters: [], url: null, connected: false, link: false }];
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("fill_company")), getSiteSetup: vi.fn(async () => ({ ...setupView, needs })), sitePluginUrl: () => "#" });
+      await screen.findByRole("link", { name: /Скачать плагин/ });
+      await waitFor(() => expect(primaries()).toEqual(["Заполнить"]));
+    });
+
+    it("ответ о прежнем или чужом сайте не показываем", async () => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => ({ ...row("fill_company"), id: "c2" })) });
+      await waitFor(() => expect(document.querySelector(".cx-list .is-open")).toBeTruthy());
+      expect(screen.queryByText("Не заполнены сведения о компании")).toBeNull();
+    });
+
     it("шаг не про настройку: кнопка запуска настройки не спорит с ним", async () => {
       await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("fill_company")), getSiteSetup: vi.fn(async () => ({ ...setupView, status: "off", consent: null, needs: [], can: true })), sitePluginUrl: () => "#" });
       await screen.findByRole("button", { name: /настроить сайт|Настроить/i });

@@ -12,7 +12,14 @@ export type NextStep = { status: "off" } | { status: "loading" } | { status: "re
 export const isStaff = (me: Me): boolean => me.platform_role !== "client" && !me.support;
 
 /** Ссылку создали, но клиент по ней не заходил, или вход не закончен вовремя: передать ее или попросить снова дело сотрудника. Дальше ждем клиента. */
-const isMine = ({ group, next }: SiteSummary): boolean => group === "act" || (next.code === "wait_access" && ["pending", "expired"].includes(next.reason ?? "pending"));
+const isMine = ({ group, next, services }: SiteSummary): boolean => group === "act" || (next.code === "ok" && Object.values(services).includes("act")) || (next.code === "wait_access" && ["pending", "expired"].includes(next.reason ?? "pending"));
+
+/** Заголовок шага: один на «Подключениях» и в «Дальше» на «Обзоре». ok с кнопкой: все работает, но есть что улучшить. */
+export function stepTitle({ group, mine, code, step }: Extract<NextStep, { status: "ready" }>): string {
+  if (group === "stopped") return "Работы остановлены";
+  if (mine) return step.action ? "Что сделать сейчас" : "Что мешает сейчас";
+  return code === "ok" && step.action ? "Срочных дел нет" : "Сейчас от вас ничего не нужно";
+}
 
 const NOTHING: readonly (string | null)[] = [];
 

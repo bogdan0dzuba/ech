@@ -1,7 +1,7 @@
 // «Обзор» (Issue #568): что сказать в шапке и какое одно действие просить у клиента. Чистые функции, каждый случай проверяется тестом.
 // Правило честности: «все в порядке» только когда это известно; нет данных = «нет данных»; утвержденная статья, которой некуда выйти,
 // важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
-import type { NextStep } from "./screens/nextStep";
+import { type NextStep, stepTitle } from "./screens/nextStep";
 import type { ArticleSummary } from "./api/types";
 import { type ReadinessTrack, type SetupStep, TRACK } from "./setup";
 import { formatPending, needsDecision, NO_SUBDOMAIN_NOTE, noSubdomain, publishBlocked, publishBlockLink, publishBlockText, releaseStatus, serverPending } from "./ui/status";
@@ -74,7 +74,7 @@ export function needFromNext(next: NextStep): Need | null | "loading" | undefine
 
 /** Что происходит, пока от сотрудника ничего не нужно: те же слова, что в «Моих сайтах». null: сервер шаг не назвал. */
 export function calmText(next: NextStep): string | null {
-  return next.status === "ready" && !next.mine ? `${next.step.text}.` : null;
+  return next.status === "ready" && !next.mine ? `${stepTitle(next)}. ${next.step.text}.` : null;
 }
 
 /** Почему статьи не выходят, коротко: подробно и с кнопкой на странице статьи. */

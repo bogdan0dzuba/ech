@@ -278,13 +278,13 @@ export function SiteSetupCard({ onState, quiet = false }: { onState?: (state: Lo
           {data.blog_counter && <p>{blogLag(data)}</p>}
           {consentStale(data) && <Consent title="Список действий изменился. Нажимая «Продолжить», вы разрешаете нам:" list={common(data)} />}
           <div className="row">
-            <button type="button" className="btn primary" disabled={lock} onClick={() => start(consentStale(data) ? common(data).map((a) => a.code) : [])}>
+            <button type="button" className={quiet ? "btn" : "btn primary"} disabled={lock} onClick={() => start(consentStale(data) ? common(data).map((a) => a.code) : [])}>
               Продолжить
             </button>
           </div>
         </div>
       ) : (
-        <Active key={place} saved={saved !== null} data={data} plugin={api.sitePluginUrl()} lock={lock} onYandex={yandex} onStart={start} onCheck={check} onChoose={choose} />
+        <Active key={place} quiet={quiet} saved={saved !== null} data={data} plugin={api.sitePluginUrl()} lock={lock} onYandex={yandex} onStart={start} onCheck={check} onChoose={choose} />
       )}
       {!owner && <p className="small muted">Запускает и отменяет настройку владелец проекта.</p>}
       <Journal rows={data.journal} lock={lock || data.held} onUndo={(id) => void act(() => api.undoSiteSetup(id), "Отменяем изменение")} />
@@ -386,13 +386,14 @@ function StartBlock({ quiet, data, owner, lock, onYandex, onStart }: { quiet: bo
   );
 }
 
-function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoose }: { data: SiteSetup; saved: boolean; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: (closed?: number) => void; onChoose: (id: string) => void }) {
+function Active({ quiet, data, saved, plugin, lock, onYandex, onStart, onCheck, onChoose }: { quiet: boolean; data: SiteSetup; saved: boolean; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: (closed?: number) => void; onChoose: (id: string) => void }) {
   const needs = data.needs.map((n) => ({ need: n, text: needText(n, data) }));
   // Главная кнопка одна: у первой причины, где человек может что-то сделать; остальные причины строками ниже.
   const main = needs.find((x) => x.text.act !== null) ?? needs[0];
   const rest = needs.filter((x) => x !== main);
   const stale = consentStale(data); // сначала согласие на новый текст (список ниже), затем кнопки с отдельным действием
   const [chosen, setChosen] = useState<string | null>(null);
+  const blue = quiet ? "btn" : "btn primary";
   const a = main?.text.act ?? null;
   // действие главной кнопки второй раз ниже не предлагаем, кроме нового текста согласия: там список показываем целиком
   const extra = missingConsent(data).filter((x) => stale || !(a?.kind === "start" && a.add === x.code));
@@ -444,37 +445,37 @@ function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoos
             ))}
           <div className="row">
             {a?.kind === "yandex" && (
-              <button type="button" className="btn primary" disabled={lock} onClick={onYandex}>
+              <button type="button" className={blue} disabled={lock} onClick={onYandex}>
                 {a.label}
               </button>
             )}
             {a?.kind === "to" && (
-              <Link className="btn primary" to={a.to}>
+              <Link className={blue} to={a.to}>
                 {a.label}
               </Link>
             )}
             {a?.kind === "href" && (
-              <a className="btn primary" href={a.href} target="_blank" rel="noopener noreferrer">
+              <a className={blue} href={a.href} target="_blank" rel="noopener noreferrer">
                 {a.label}
               </a>
             )}
             {a?.kind === "plugin" && (
-              <a className="btn primary" href={plugin}>
+              <a className={blue} href={plugin}>
                 {a.label}
               </a>
             )}
             {a?.kind === "start" && startable && (
-              <button type="button" className="btn primary" disabled={lock} onClick={() => onStart(a.add ? [a.add] : [])}>
+              <button type="button" className={blue} disabled={lock} onClick={() => onStart(a.add ? [a.add] : [])}>
                 {a.label}
               </button>
             )}
             {a?.kind === "choose" && !saved && (
-              <button type="button" className="btn primary" disabled={lock || !chosen || gone} onClick={() => chosen && onChoose(chosen)}>
+              <button type="button" className={blue} disabled={lock || !chosen || gone} onClick={() => chosen && onChoose(chosen)}>
                 Использовать этот счетчик
               </button>
             )}
             {a?.kind === "closed" && (
-              <button type="button" className="btn primary" disabled={lock} onClick={() => onCheck(a.number)}>
+              <button type="button" className={blue} disabled={lock} onClick={() => onCheck(a.number)}>
                 {a.label}
               </button>
             )}
@@ -489,7 +490,7 @@ function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoos
               </button>
             )}
             {data.status === "active" && (
-              <button type="button" className={`btn ${a?.kind === "check" && !main.text.code ? "primary" : "ghost"}`} disabled={lock} onClick={() => onCheck()}>
+              <button type="button" className={`btn ${a?.kind === "check" && !main.text.code ? (quiet ? "" : "primary") : "ghost"}`} disabled={lock} onClick={() => onCheck()}>
                 Проверить сейчас
               </button>
             )}

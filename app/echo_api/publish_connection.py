@@ -137,14 +137,18 @@ def _merge(db: Session, client_id, kind: str | None) -> str | None:
     return "auto" if repo_access.auto_merge_on(row) else "manual"
 
 
-def states(db: Session, client_ids) -> dict:
+def states(db: Session, client_ids, dns: set | None = None) -> dict:
     """{client_id: state} списком: то же правило `status`, но строки всех клиентов прочитаны заранее, поэтому число
-    запросов от числа клиентов не зависит. Сбой у одного клиента не роняет остальных: у него None."""
+    запросов от числа клиентов не зависит. Сбой у одного клиента не роняет остальных: у него None. dns: сюда кладем
+    клиентов, у которых блог заведен и осталась запись домена."""
     out, publisher = {}, publisher_state(db)
     with client_rows.reading(db, client_ids, Site, WpCredential, RepoAccess, ClientBlog):
         for cid in client_ids:
             try:
-                out[cid] = status(db, cid, publisher)["state"]
+                got = status(db, cid, publisher)
+                out[cid] = got["state"]
+                if dns is not None and got["fix"] == "dns_pending":
+                    dns.add(cid)
             except Exception:  # noqa: BLE001 - одна строка списка не должна ронять остальные
                 db.rollback()
                 out[cid] = None

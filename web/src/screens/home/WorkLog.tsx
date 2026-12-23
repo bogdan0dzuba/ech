@@ -72,7 +72,7 @@ export function Next({ data, needCount, needFailed = false, calm = null }: { dat
       </ul>
       {needCount === 0 && (
         <p className="hm-calm" data-testid="home-calm">
-          {calm ? `От вас сейчас ничего не нужно. ${calm}` : "От вас сейчас ничего не нужно: Echo AI продолжает работу сам."}
+          {calm ?? "От вас сейчас ничего не нужно: Echo AI продолжает работу сам."}
         </p>
       )}
       {needFailed && (

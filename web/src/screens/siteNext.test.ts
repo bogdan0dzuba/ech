@@ -14,6 +14,11 @@ describe("следующее действие по сайту", () => {
     expect(siteStep(row("constructor"), project, me("admin")).action).toBeUndefined();
   });
 
+  it("блог заведен, осталась запись домена: не «некуда публиковать»", () => {
+    expect(siteStep(row("publish_action_required", { reason: "dns_pending" }), project, me("admin")).text).toBe("Добавьте запись домена для блога");
+    expect(siteStep(row("publish_action_required"), project, me("admin")).text).toBe("Некуда публиковать статьи");
+  });
+
   it("сотрудник просит доступ ссылкой, владелец сайта подключает сам", () => {
     expect(siteStep(row("ask_access"), project, me("admin")).action?.to).toBe("/connect#access-invite");
     expect(siteStep(row("ask_access", { reason: "missing" }), project, me("admin")).text).toBe("В Яндексе клиента нет этого сайта");

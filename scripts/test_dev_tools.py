@@ -449,12 +449,21 @@ class AutoMutateTests(unittest.TestCase):
         self.assertEqual(seen.call_count, 2)
 
     def test_selected_command(self):
-        with mock.patch.multiple(dc, select_tests=lambda *_: ["app/tests/test_m.py", "scripts/test_x.py"], changed_files=lambda *_: [],
-                                 read_sources=lambda *_: {}):
-            self.assertEqual(mutate.selected_command("origin/main")[1:], ["scripts/dev_check.py", "--env", "--", "pytest", "-q", "-x", "tests/test_m.py"])
-        with mock.patch.multiple(dc, select_tests=lambda *_: [], changed_files=lambda *_: [], read_sources=lambda *_: {}):
+        def command(changed, selected):
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), mock.patch.multiple(
+                    dc, select_tests=lambda *_: selected, changed_files=lambda *_: changed, read_sources=lambda *_: {}):
+                root = make_repo(tmp, {"app/tests/test_own.py": "x = 1\n", "app/tests/helpers.py": "x = 1\n"})
+                return mutate.selected_command("origin/main", root)[1:]
+
+        head = ["scripts/dev_check.py", "--env", "--", "pytest", "-q", "-x"]
+        many = [f"app/tests/test_{n}.py" for n in range(mutate.AUTO_TESTS)]
+        # тесты из правки важнее отобранных по связям; удаленный и не тест не берутся
+        self.assertEqual(command(["app/tests/test_own.py", "app/tests/test_gone.py", "app/tests/helpers.py"], many), [*head, "tests/test_own.py"])
+        self.assertEqual(command(["app/echo_api/m.py"], ["app/tests/test_m.py", "scripts/test_x.py"]), [*head, "tests/test_m.py"])
+        self.assertEqual(len(command([], many)), len(head) + mutate.AUTO_TESTS)
+        for selected in ([], [*many, "app/tests/test_more.py"]):
             with self.assertRaises(SystemExit):
-                mutate.selected_command("origin/main")
+                command([], selected)
 
 
 class OpenPrTests(unittest.TestCase):

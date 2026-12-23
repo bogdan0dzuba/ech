@@ -40,6 +40,7 @@ import dev_check
 from dev_check import ROOT, STOP, catch_signals, git, run_group
 
 AUTO_LIMIT = 80
+AUTO_TESTS = 10
 MUTATED = ("app/echo_api/", "scripts/")
 
 
@@ -184,11 +185,17 @@ def auto_plan(base, root=ROOT, limit=AUTO_LIMIT, only=MUTATED):
 
 
 def selected_command(base, root=ROOT):
-    """pytest по тестам сервера, которые dev_check.py отобрал для этой правки."""
-    tests = dev_check.select_tests(dev_check.changed_files(base, root), dev_check.read_sources(root))
-    app = [t[len("app/"):] for t in tests if t.startswith("app/")]
+    """pytest по тестам сервера из самой правки: они и должны держать новые условия. Нет их: отобранные dev_check.py."""
+    changed = dev_check.changed_files(base, root)
+    own = [p for p in changed if re.fullmatch(r"app/tests/test_[^/]+\.py", p) and (Path(root) / p).is_file()]
+    tests = own or [t for t in dev_check.select_tests(changed, dev_check.read_sources(root)) if t.startswith("app/")]
+    app = [t[len("app/"):] for t in tests]
     if not app:
         raise SystemExit("Тестов сервера для правки не нашел: дай команду теста после --")
+    # все идут подряд одним процессом: десятки файлов не укладываются в --limit
+    if len(app) > AUTO_TESTS:
+        raise SystemExit(f"Отобрано файлов тестов {len(app)}, это слишком долго: дай после -- команду с тестами измененного кода")
+    print("Тесты: " + " ".join(app) + ". Выжившую проверь: ее может держать другой тест")
     return [sys.executable, "scripts/dev_check.py", "--env", "--", "pytest", "-q", "-x", *app]
 
 
@@ -243,7 +250,8 @@ def check(mutations, command, jobs, limit, root=ROOT, slow=False):
             for code, out in pool.map(clean, free):
                 if code != 0:
                     raise SystemExit(f"Команда не проходит и без мутаций (код {code}), копий разом {len(free)}; если по одной "
-                                     f"проходит, запусти с -j 1:\n{out}")
+                                     f"проходит, запусти с -j 1, если не уложилась во время, подними --limit (сейчас {limit} с) "
+                                     f"или дай команду покороче:\n{out}")
 
         def say(verdict, m, tail):
             was, now = shown(m[1], m[2])

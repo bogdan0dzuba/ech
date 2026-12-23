@@ -214,6 +214,8 @@ export function googleSourceErrorText(code: string): string {
       return "Google не разрешил читать этот сервис с текущим доступом.";
     case "rate_limited":
       return "Google просит подождать: слишком много запросов. Повторите через несколько минут.";
+    case "too_many":
+      return "На этом аккаунте Google много ресурсов, проверить удалось не все, а среди проверенных подходящего нет. Попросите владельца открыть доступ аккаунту, где ресурсов меньше.";
     case "unavailable":
       return "Google не ответил. Повторите поиск через минуту.";
     default:

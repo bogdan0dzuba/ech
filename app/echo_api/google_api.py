@@ -46,9 +46,11 @@ GA_REPORT = "https://analyticsdata.googleapis.com/v1beta/properties/%s:runReport
 GSC_INSPECT = "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect"
 GENERATIVE_SCOPE = "generativeAi"  # searchAnalytics.query, поле scope: генеративный поиск (AI Overviews, AI Mode)
 MAX_ITEMS = 100
-MAX_PAGES = 3  # страниц списка ресурсов GA4 (по 200): дальше не идем, список обрезан
+MAX_PAGES = 20  # страниц одного списка GA4: не кончился, значит не прочитан (сбой), а не короткий
 MAX_STREAM_LOOKUPS = 20  # ресурсов, у которых читаем потоки данных (адрес сайта и идентификатор G-...)
-STREAMS_BUDGET = 10.0  # секунд на чтение потоков в одном поиске: медленный Google не держит процесс минутами
+# секунд на потоки всех ресурсов в поиске и на страницы одного списка (проверяем после ответа): медленный Google не
+# держит процесс минутами
+STREAMS_BUDGET = 10.0
 MAX_BODY = 1024 * 1024
 PAGES_PER_CALL = 25  # адресов статей в одном запросе по страницам (вклад статей, Issue #604)
 PAGES_REGEX_MAX = 4000  # длина выражения фильтра; предел Google по документации не проверен, берем с запасом
@@ -310,18 +312,35 @@ class GoogleApi:
             return "ok"  # токен жив: отказ второго сервиса (права, политика аккаунта, квота) не про живость токена
         return "scope_missing" if all(c == "scope_missing" for c in codes) else "unavailable"
 
+    def _pages(self, url, token, budget, **query):
+        """Страницы списка Admin API до последней. Недочитанный список это сбой: по нему нельзя сказать ни «ресурса
+        нет», ни «все потоки одного сайта»."""
+        started, page = time.monotonic(), None
+        for _ in range(MAX_PAGES):
+            params = {**query, **({"pageToken": page} if page else {})}
+            data = self._get(url + ("?" + urllib.parse.urlencode(params) if params else ""), token)
+            yield data
+            page = data.get("nextPageToken")
+            if not page:
+                return
+            if time.monotonic() - started > budget:
+                break
+        raise ApiError("unavailable")
+
     def gsc_sites(self, token):
         """[{site_url, permission, verified}]: verified False у siteUnverifiedUser (права на сайт не подтверждены)."""
         data = self._get(GSC_SITES, token)
         out = []
         try:
-            for e in (data.get("siteEntry") or [])[:MAX_ITEMS]:
+            for e in data.get("siteEntry") or []:
                 url = e["siteUrl"]
                 perm = e.get("permissionLevel")
                 if not valid_site_url(url):
                     continue  # непривычная форма адреса: не показываем, чем подставлять в запросы
                 perm = perm if perm in PERMISSIONS else None
                 out.append({"site_url": url, "permission": perm, "verified": perm not in (None, "siteUnverifiedUser")})
+                if len(out) >= MAX_ITEMS:
+                    break  # список обрезан: видно по его длине
         except (KeyError, TypeError, AttributeError):
             raise ApiError("unavailable") from None
         return out
@@ -330,13 +349,8 @@ class GoogleApi:
         """[{property_id, name, account, streams: [{measurement_id, uri}] или None}]. streams None = «не читали»
         (ресурсов больше MAX_STREAM_LOOKUPS или чтение потоков не удалось): это не «потоков нет»."""
         props = []
-        page = None
         try:
-            for _ in range(MAX_PAGES):
-                query = {"pageSize": 200}
-                if page:
-                    query["pageToken"] = page
-                data = self._get(GA_ACCOUNTS + "?" + urllib.parse.urlencode(query), token)
+            for data in self._pages(GA_ACCOUNTS, token, STREAMS_BUDGET, pageSize=200):
                 for acc in data.get("accountSummaries") or []:
                     account = str(acc.get("displayName") or "")[:200]
                     for p in acc.get("propertySummaries") or []:
@@ -345,9 +359,8 @@ class GoogleApi:
                             continue
                         props.append({"property_id": pid, "name": str(p.get("displayName") or "")[:200],
                                       "account": account, "streams": None})
-                page = data.get("nextPageToken")
-                if not page or not isinstance(page, str) or len(props) >= MAX_ITEMS:
-                    break
+                if len(props) >= MAX_ITEMS:
+                    break  # список обрезан: видно по его длине
         except (KeyError, TypeError, AttributeError):
             raise ApiError("unavailable") from None
         started = time.monotonic()
@@ -363,7 +376,7 @@ class GoogleApi:
         return props
 
     def ga4_property(self, token, property_id):
-        """Один ресурс GA4 точечно (Issue #494): один запрос потоков данных, тот же разбор, что у списка (ga4_streams).
+        """Один ресурс GA4 точечно (Issue #494): только его потоки данных, тот же разбор, что у списка (ga4_streams).
         Чтение потоков и есть проверка доступа: 403 (forbidden) и 404 (not_found) значат «ресурса нет у клиента», 403
         с причиной лимита или квоты это rate_limited. Формат ответов Admin API для чужого и несуществующего ресурса
         живьем не проверен (приложения Google у сервиса еще нет). Элемент как у ga4_properties; name и account пусты
@@ -382,10 +395,10 @@ class GoogleApi:
     def ga4_streams(self, token, property_id):
         if not valid_property(property_id):
             raise ApiError("bad_id")
-        data = self._get(GA_STREAMS % property_id, token)
         out = []
         try:
-            for s in (data.get("dataStreams") or [])[:MAX_ITEMS]:
+            pages = self._pages(GA_STREAMS % property_id, token, STREAMS_BUDGET)
+            for s in (s for data in pages for s in data.get("dataStreams") or []):
                 web = s.get("webStreamData")
                 if s.get("type") != "WEB_DATA_STREAM" or not isinstance(web, dict):
                     continue

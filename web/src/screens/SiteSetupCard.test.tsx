@@ -511,6 +511,12 @@ describe("Настройка сайта: что нужно от человека
     expect(screen.getByRole("radio")).toBeTruthy();
   });
 
+  it("единственный счетчик из обрезанного списка: человек подтверждает его", async () => {
+    show(active({ needs: [need("choose_counter", { reason: "list_full", counters: [{ id: "555001", name: "", site: "client.example" }] })] }));
+    expect(await screen.findByText("Проверьте, тот ли это счетчик")).toBeTruthy();
+    expect(screen.getByRole("radio")).toBeTruthy();
+  });
+
   it("настройка закончилась, пока кнопка была на экране: «Готово» без «не запущена»", async () => {
     const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockResolvedValue(active(closed));
     show(null, { getSiteSetup, checkSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("not_active", 409)) });

@@ -3691,3 +3691,20 @@ def test_blog_does_not_get_a_counter_without_access(db, world):
     begin(db, cid, uid)
     go(db, cid, world)
     assert db.scalar(select(ClientBlog.metrika_id)) is None and ops(db, cid, "install_blog") == []
+
+
+@pytest.mark.parametrize("ids, chosen", [([], None), (["555001"], 555001)])
+def test_only_counter_of_a_cut_list_is_asked(db, world, write_on, ids, chosen):
+    """Второй подходящий мог остаться за пределом списка: сами берем, только если счетчик работает на сайте."""
+    cid, uid = make(db, world)
+    world.counters = [{"id": 555001, "name": "", "site": "client.example", "mirrors": []}] + [
+        {"id": i, "name": "", "site": "other.org", "mirrors": []} for i in range(100, 199)]
+    if ids:
+        whole = world.probe
+        code = '<script>ym(555001,"init",{})</script>'
+        world.probe = lambda url: {**whole(url), "metrika": site_probe.find_counters(code)}
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == chosen
+    asked = [n["reason"] for n in ss.setup_of(db, cid).needs if n["code"] == "choose_counter"]
+    assert asked == ([] if chosen else ["list_full"])

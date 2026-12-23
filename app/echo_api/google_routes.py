@@ -251,7 +251,7 @@ def _verify_property(db, cur, gateway, api, property_id, url):
     отвергнут, потоки не прочитались): нет данных не равно «не подходит», сохраненное значение не трогается;
     422 resource_mismatch: ресурса нет у клиента или его потоки другого сайта.
     Ресурс вне списка (список обрезан MAX_ITEMS) или с непрочитанными потоками (после MAX_STREAM_LOOKUPS, медленный
-    Google) проверяется одним точечным запросом его потоков (api.ga4_property, Issue #494); discover его не делает.
+    Google) проверяется точечным чтением его потоков (api.ga4_property, Issue #494); discover его не делает.
     Возвращает ресурс с потоками (из списка или точечного запроса): по нему сверяется занятость другим проектом."""
     conn = connections.get(db, cur.client.id, provider=PROVIDER)
     if conn is None or conn.status == "revoked":

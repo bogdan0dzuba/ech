@@ -275,7 +275,7 @@ def test_connections_link_to_where_posts_go(db):
     assert (a["telegram"]["url"], a["telegram"]["autopost"]) == ("https://t.me/one_news", True)
     assert (a["vk"]["url"], a["vk"]["autopost"]) == ("https://vk.com/club77", False)
     assert (b["telegram"]["name"], b["telegram"]["url"], b["telegram"]["autopost"]) == ("Закрытый", None, False)
-    assert a["notify"]["state"] == "on" and set(a["notify"]["name"].split(", ")) == {"Сводки", "личный чат"}
+    assert (a["notify"]["state"], a["notify"]["name"]) == ("on", "Сводки")  # молчащий личный чат не назван
     assert (b["notify"]["state"], b["notify"]["name"], b["notify"]["optional"]) == ("act", "Чужая", False)
     assert "notify" not in {x["key"] for x in sc.view(db, one)}
 
@@ -311,9 +311,48 @@ def test_chat_works_only_when_bot_writes_to_it(db, over, state, note):
     assert row["name"] == (None if state == "off" else "Сводки")
 
 
+def test_one_blocked_chat_needs_action_and_private_has_no_name(db):
+    cid = make(db, url="https://one.example.test")
+    ok = {"client_id": cid, "kinds": ["weekly_report"], "consent_at": now()}
+    db.add_all([NotifyChat(tg_chat_id=1, chat_type="private", title="Иван", status="active", **ok),
+                NotifyChat(tg_chat_id=2, chat_type="group", title="Сводки", status="blocked", **ok)])
+    db.commit()
+    row = sc.view(db, cid, True)[-1]
+    assert (row["state"], row["note"], set(row["name"].split(", "))) == ("act", None, {"личный чат", "Сводки"})
+
+
+@pytest.mark.parametrize(("why", "state"), [("site_off", "act"), ("closed", "act"), ("suspended", "on")])
+def test_chat_is_silent_while_client_is_stopped(db, why, state):
+    """Полная остановка: бот не пишет (`notify/sender.py`), легкая сводкам не мешает."""
+    cid = make(db, url="https://one.example.test")
+    db.add(NotifyChat(client_id=cid, tg_chat_id=1, chat_type="group", title="Сводки", status="active",
+                      kinds=["weekly_report"], consent_at=now()))
+    client = db.get(Client, cid)
+    if why == "site_off":
+        client.site_off_at = now()
+    else:
+        client.status = why
+    db.commit()
+    row = sc.view(db, cid, True)[-1]
+    assert (row["state"], row["note"]) == (state, "silent" if state == "act" else None)
+
+
+@pytest.mark.parametrize(("enabled", "site", "autopost"), [
+    (True, "https://one.example.test", True), (False, "https://one.example.test", False),
+    (True, "https://old.example.test", False)])
+def test_autopost_is_permission_for_this_site(db, enabled, site, autopost):
+    cid = make(db, url="https://one.example.test")
+    db.add_all([TgChannel(client_id=cid, chat_id="-1001", status="active", chat_title="Новости"),
+                ChannelAutopost(client_id=cid, channel="tg", enabled=enabled, target="-1001", site_url=site,
+                                since=now())])
+    db.commit()
+    assert {x["key"]: x for x in sc.view(db, cid)}["telegram"]["autopost"] is autopost
+
+
 @pytest.mark.parametrize(("status", "kind", "state", "url"), [
     ("connected", "repo", "on", "https://one.example.test/blog/"), ("manual", "manual", "on", "https://one.example.test/blog/"),
-    ("action_required", "blog", "off", None), ("developer_pending", "blog", "wait", None)])
+    ("action_required", "blog", "off", None), ("developer_pending", "blog", "wait", None),
+    ("error", "blog", "act", None)])
 def test_site_link_only_when_connected(db, monkeypatch, status, kind, state, url):
     cid = make(db, url="https://one.example.test", blog_place="path", blog_url="https://one.example.test/blog/")
     monkeypatch.setattr(sc.publish_connection, "states", lambda _db, ids: dict.fromkeys(ids, status))

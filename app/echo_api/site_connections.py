@@ -9,7 +9,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
-from echo_api import client_stage, publish_connection
+from echo_api import client_stage, publish_connection, service_hold
 from echo_api import webmaster as wm
 from echo_api.models import ClientBlog, NotifyChat, NotifyReportMessage, Site, TgChannel, VkChannelAccess
 from echo_api.notify import report as notify_report
@@ -59,17 +59,20 @@ def _site_url(db: Session, site: Site, kind: str | None) -> str | None:
 
 def _notify(db: Session, client_id) -> tuple[str, str | None, str | None]:
     """Чаты уведомлений этого сайта: (состояние, названия, пометка). Работает чат, в который отправка пишет: та же
-    проверка, что в `notify/sender.py`. silent: чаты есть, но ни в один сообщения не уходят (пауза, /stop, нет согласия
-    или не выбрано, что присылать)."""
+    проверка, что в `notify/sender.py`. silent: чаты есть, но ни в один сообщения не уходят (пауза, /stop, нет согласия,
+    не выбрано, что присылать, полная остановка клиента)."""
     chats = db.scalars(select(NotifyChat).where(NotifyChat.client_id == client_id, NotifyChat.status != "unlinked")
                        .order_by(NotifyChat.linked_at, NotifyChat.id)).all()
     if not chats:
         return "off", None, None
-    names = ", ".join(dict.fromkeys("личный чат" if c.chat_type == "private" else c.title or "группа" for c in chats))
+    names = lambda rows: ", ".join(dict.fromkeys(  # noqa: E731
+        "личный чат" if c.chat_type == "private" else c.title or "группа" for c in rows))
     if any(c.status == "blocked" for c in chats):
-        return "act", names, None
-    live = any(c.status == "active" and c.paused_at is None and c.consent_at is not None and c.kinds for c in chats)
-    return ("on", names, None) if live else ("act", names, "silent")
+        return "act", names(chats), None
+    live = [c for c in chats if c.status == "active" and c.paused_at is None and c.consent_at is not None and c.kinds]
+    if not live or service_hold.is_held(db, client_id, service_hold.FULL):
+        return "act", names(chats), "silent"
+    return "on", names(live), None  # молчащий чат среди работающих не называем
 
 
 def view(db: Session, client_id, owner: bool = False) -> list[dict]:

@@ -759,3 +759,77 @@ def test_other_article_slug_does_not_block_new_topic():
         "url": None,
     }])
     assert result["decision"] == "new"
+
+
+# ---------------------------------------------------------------- какая своя страница ближе (симуляция 23.12.2026)
+
+def indexed(*pages):
+    return {"complete": True, "near": False, "total": len(pages), "sitemap": len(pages), "sitemap_state": "complete",
+            "cut": False, "read": len(pages), "unreadable": 0, "lost": 0, "pending": 0,
+            "pages": [{"url": "https://zub.example" + path, "title": title, "h1": h1} for path, title, h1 in pages]}
+
+
+HOME = ("/", "Клиника Улыбка: имплантация, протезирование, лечение кариеса", "Стоматология Улыбка")
+
+
+def decided(query, intent, *pages, articles=()):
+    result = st.build(brief={}, site_url="https://zub.example", health=None, plan_row=None,
+                      topic_set=st.validate_topic_set(body(topic(query, intent=intent)), today=TODAY), articles=list(articles),
+                      vetoes={}, month_articles=5, brief_sha=BRIEF_SHA, page_index=indexed(*pages))
+    return result["topics"][0]
+
+
+def test_topic_goes_to_its_service_page_not_to_first_similar():
+    card = decided("лечение кариеса", "покупка", HOME, ("/uslugi", "Услуги: лечение кариеса и пломбы", "Услуги"),
+                   ("/karies", "Лечение кариеса | Улыбка", "Лечение кариеса"))
+    assert (card["decision"], card["nearest"]["url"]) == ("update", "https://zub.example/karies")
+
+
+def test_closer_article_wins_over_a_wide_service_page():
+    """Близость важнее вида страницы: широкая страница услуг не перебивает статью ровно о том же."""
+    art = {"title": "Лечение кариеса", "slug": "karies-statya", "url": "https://blog.example/karies"}
+    card = decided("лечение кариеса", "покупка", ("/uslugi", "Лечение кариеса, пломбы, коронки и отбеливание", ""), articles=[art])
+    assert card["nearest"]["kind"] == "article"
+
+
+@pytest.mark.parametrize("path", ["", "/", "/?utm=1", "/index.html", "/index.php", "/ru/", "/EN"])
+def test_service_named_only_on_home_gets_its_own_page(path):
+    assert decided("протезирование", "покупка", (path, *HOME[1:]))["decision"] == "new"
+
+
+@pytest.mark.parametrize("path, home", [("/en/index.html", True), ("/de", True), ("/it/", False), ("/pr", False), ("/hr/", False),
+                                        ("/uslugi", False), ("/ru/ceny", False)])
+def test_two_letter_service_section_is_not_home(path, home):
+    assert st.is_home("https://zub.example" + path) is home
+
+
+@pytest.mark.parametrize("title", [
+    "Стоматология Улыбка: имплантация, лечение кариеса, брекеты, отбеливание", "Стоматология | Имплантация, брекеты, кариес, отбеливание",
+    "Стоматология в Казани - имплантация, брекеты, кариес и отбеливание"])
+def test_main_query_of_the_business_stays_with_home(title):
+    """Начало заголовка главной называет сам бизнес: статья под такой запрос соперничала бы с главной."""
+    deti = ("/deti", "Детская стоматология | Улыбка", "")
+    card = decided("стоматология", "покупка", ("/", title, ""), deti)
+    assert (card["decision"], card["nearest"]["url"]) == ("update", "https://zub.example/")
+    card = decided("стоматология", "покупка", ("/", title, ""), deti, ("/stomatologiya", "Стоматология", ""))
+    assert card["nearest"]["url"] == "https://zub.example/stomatologiya"
+    assert decided("отбеливание", "покупка", ("/", title, ""), deti)["decision"] == "new"
+
+
+def test_home_about_the_same_query_is_still_own_page():
+    card = decided("стоматология улыбка", "навигация", HOME)
+    assert (card["decision"], card["nearest"]["url"]) == ("update", "https://zub.example/")
+
+
+@pytest.mark.parametrize("intent, kind", [("обучение", "article"), ("покупка", "page")])
+def test_equally_close_page_and_article_are_chosen_by_intent(intent, kind):
+    art = {"title": "Лечение кариеса", "slug": "karies-statya", "url": "https://blog.example/karies"}
+    card = decided("лечение кариеса", intent, ("/karies", "Лечение кариеса", ""), articles=[art])
+    assert (card["decision"], card["nearest"]["kind"]) == ("update", kind)
+
+
+def test_own_article_found_in_sitemap_is_updated_not_sent_to_human():
+    """Вышедшая статья есть и в карте сайта. Раньше ее там принимали за страницу услуги, и тема ждала человека."""
+    art = {"title": "Как выровнять зубы", "slug": "brekety", "url": "https://WWW.Zub.example/blog/brekety/"}
+    card = decided("брекеты или элайнеры", "сравнение", ("/blog/brekety", "Брекеты или элайнеры | Улыбка", ""), articles=[art])
+    assert (card["decision"], card["nearest"]["kind"], card["nearest"]["slug"]) == ("update", "article", "brekety")

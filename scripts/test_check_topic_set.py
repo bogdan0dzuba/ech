@@ -59,6 +59,12 @@ class Check(unittest.TestCase):
         self.assertEqual((errors, [(n, f) for n, f, _ in notes]), ([], [(1, "pages"), (1, "pages"), (2, "pages")]))
         self.assertEqual(self.run_check(body(topic("кухонный уголок", pages=["divany"])))[0][0][1], "pages")
 
+    def test_service_named_only_on_home_is_a_new_topic_as_on_server(self):
+        title = "Мебель на заказ: кухонный уголок, шкаф, диваны"
+        for url, notes_count in (("https://shop.ru/", 0), ("https://shop.ru/uslugi", 1)):
+            errors, notes, _ = self.run_check(body(topic("кухонный уголок")), pages=[(url, title, "")])
+            self.assertEqual((errors, len(notes)), ([], notes_count), url)
+
     def test_segment_page_needs_proven_demand(self):
         t = topic("диваны для гостиниц", segment="гостиницы")
 

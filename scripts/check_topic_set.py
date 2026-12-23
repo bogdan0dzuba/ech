@@ -131,11 +131,11 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
         for text in (title, h1):
             stems = st.stemset(text)
             if stems:
-                page_keys.append(("страницу " + url, stems))
+                page_keys.append(("страницу " + url, stems, st.home_head(url, text)))
     for path, title in articles:
         stems = st.stemset(title)
         if stems:
-            page_keys.append(("статью %s «%s»" % (path, title), stems))
+            page_keys.append(("статью %s «%s»" % (path, title), stems, None))
     known, groups = {_page(url) for url, _, _ in pages}, {}
     for t in clean["topics"]:
         for url in t.get("pages", ()):
@@ -176,7 +176,7 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
         if near is not None:
             notes.append((i, "query", "близка к теме %d: сервер поставит «нужна проверка»" % near))
         kept.append((i, stems, segment))
-        page = next((u for u, s in page_keys if st.covers(stems, segment, s)), None)
+        page = next((u for u, s, head in page_keys if st.covers(stems, segment, s, head=head)), None)
         if page is not None:
             notes.append((i, "query", "похожа на свою %s: сервер поставит «обновление», «нужна проверка» "
                                       "или отказ, новой статьи не будет" % page))

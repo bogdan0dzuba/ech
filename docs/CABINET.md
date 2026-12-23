@@ -2550,7 +2550,8 @@ GA4: текущий день;
   Что делает: подключение репозитория через приложение Echo AI (решение 819, docs/GITHUB-APP.md): `start` (только владелец) `{consent: true, consent_version, mode: install|authorize}` отдает `{url}` установки приложения или подтверждения на GitHub с подписанным `state`;
   503 `not_configured` (нет ключа приложения на сервере), 422 `consent_required`, 409 `consent_outdated`, `service_hold`, `place_blog`, 422 `no_site`.
   Возврат `/auth/github/callback` проверяет `state` и установку ключом пользователя (`GET /user/installations`), ключ пользователя сразу отзывается;
-  один репозиторий = подключено (`?connected=github`), несколько = выбор (`&choose=1`, список в подписанной cookie на 10 минут, похожие на адрес сайта первыми: `choices` отдает `{items, more, whole_account, hidden}`; `hidden`: охрана убрала репозитории аккаунта Echo AI, тогда выбор и при одном оставшемся, затем `choose {installation_id, repository_id}`;
+  один репозиторий = подключено (`?connected=github`), несколько = выбор (`&choose=1`, список в подписанной cookie на 10 минут, похожие на адрес сайта первыми: `choices` отдает `{items, more, whole_account, hidden}`;
+  `hidden`: охрана убрала репозитории аккаунта Echo AI, тогда выбор и при одном оставшемся, затем `choose {installation_id, repository_id}`;
   репозиторий другого клиента Echo AI 409 `repo_taken`, список относится к прежнему подключению или адресу сайта 409 `superseded`, `site_changed`);
   ошибки `?connect_error=<код>&provider=github` (`install_requested`, `install_updated`, `denied`, `no_repo`, `repo_taken`, `session_expired`, `oauth_failed`, `consent_outdated`, `network`, `site_changed`, `superseded` (решение 1432), коды отказа сохранения доступа и `service_hold`, `no_site`, `place_blog`).
   GET `/api/repo-access` дополнен полями `method` (`token`, `app` или null), `app_available`, `app_consent_version`, `app_page`;

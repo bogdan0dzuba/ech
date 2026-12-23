@@ -947,6 +947,28 @@ def test_extension_is_offered_only_when_something_is_missing(web, staff, phone, 
     assert seen(phone, token)["yandex_extend"] is False
 
 
+@pytest.mark.parametrize("need", ["write_consent", "grant_counter_write", "grant_webmaster"])
+def test_page_is_ready_only_after_the_yandex_permission_is_settled(web, staff, phone, ya, db, monkeypatch, need):
+    """Карточка Яндекса просит разрешение: о счетчике молчим. Клиент отказался или Яндекс подключали в кабинете:
+    просьбы нет, и вместо «Готово» дальше сотрудник (решение __PR__)."""
+    assert give(phone, issue(web, staff)) == OK
+    real = site_setup.view
+    steps = {"counter": False, "webmaster": True, "code": False, "data": False}
+    monkeypatch.setattr(site_setup, "view", lambda *a: {**real(*a), "status": "active", "steps": steps, "yandex": True,
+                                                        "channel": "tilda", "needs": [{"code": need}]})
+    token = issue(web, staff)  # новая ссылка просит недостающее
+    got = seen(phone, token)
+    assert got["yandex"].get("ask") is True and got["site"] is None
+    assert phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "yandex"}).status_code == 200
+    got = seen(phone, token)
+    assert "ask" not in got["yandex"] and got["site"]["code"] == {"status": "staff"}
+    token = issue(web, staff)
+    assert seen(phone, token)["site"] is None
+    change(db, update(Connection).values(delegated_domain=None))  # подключил сотрудник в кабинете
+    got = seen(phone, token)
+    assert "ask" not in got["yandex"] and got["site"]["code"] == {"status": "staff"}
+
+
 @pytest.mark.parametrize("provider", invites.PROVIDERS)
 def test_step_finished_in_another_browser_is_not_a_dead_link(web, staff, phone, ya, goo, provider):
     token = issue(web, staff)

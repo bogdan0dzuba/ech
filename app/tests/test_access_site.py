@@ -527,17 +527,33 @@ def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # 
 
 @pytest.mark.parametrize("engine", ["tilda", "wordpress"])
 def test_counter_that_waits_for_the_staff_is_not_ready(db, world, monkeypatch, engine):  # noqa: F811
-    """Счетчика на сайте нет, решает сотрудник: «Готово» рано. Разрешение клиента просит карточка Яндекса."""
+    """Счетчика на сайте нет, решает сотрудник: «Готово» рано. Разрешения Яндекса тоже за ним, если карточка Яндекса
+    их у клиента не просит (решение __PR__)."""
     client, user = with_counter(db, world, engine=engine)
     begin(db, client, user)
     real, steps = site_setup.view, {"code": False, "webmaster": True, "counter": False, "data": False}
     waits = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared",
-             "foreign_counter", "counter_in_other_project", "counter_no_access")
-    for need, want in (*((n, {"status": "staff"}) for n in waits),
-                       ("write_consent", None), ("grant_counter_write", None)):
+             "foreign_counter", "counter_in_other_project", "counter_no_access", "webmaster_limit",
+             "write_consent", "grant_counter_write", "grant_webmaster")
+    for need, want in ((n, {"status": "staff"}) for n in waits):
         monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {
             **real(*a), "status": "active", "needs": [{"code": need}], "steps": steps})
         assert (access_site.page_state(db, client) or {}).get("code") == want, need
+
+
+@pytest.mark.parametrize("channel", ["tilda", "bitrix", "other", "static"])
+def test_site_we_still_look_at_is_not_ready_where_a_person_puts_the_code(db, world, monkeypatch, channel):  # noqa: F811
+    """Причина разберется сама или сайт не открылся: код еще может понадобиться, «Готово» рано (решение __PR__)."""
+    client, user = with_counter(db, world, engine="tilda")
+    begin(db, client, user)
+    real = site_setup.view
+    for needs, code, want in ((["site_closed"], False, True), (["counter_unknown"], False, True),
+                              (["add_webmaster", "site_closed"], False, True), ([], False, False),
+                              (["site_closed", "choose_counter"], False, False), (["add_webmaster"], True, False)):
+        steps = {"code": code, "webmaster": False, "counter": True, "data": code}
+        monkeypatch.setattr(site_setup, "view", lambda *a, needs=needs, steps=steps: {
+            **real(*a), "status": "active", "needs": [{"code": n} for n in needs], "steps": steps, "channel": channel})
+        assert access_site.page_state(db, client)["checking"] is want, needs
 
 
 def test_link_restores_the_access_the_site_refused(web, owner, phone, wp, db):  # noqa: F811

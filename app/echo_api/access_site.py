@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access_invites as invites
 from echo_api import auth_service as svc
-from echo_api import blog, blog_sweep, crypto, publish_connection, service_hold, site_setup
+from echo_api import blog, blog_sweep, connections, crypto, publish_connection, service_hold, site_setup
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
@@ -71,9 +71,11 @@ PLUGIN_TROUBLE = ("plugin_blocked", "plugin_other_values", "code_not_visible", "
 CHECKING = ("counter_unknown",)
 CHECKING_CODE = ("add_webmaster", "site_closed")
 # счетчика на сайте нет, а следующий шаг за сотрудником: какой счетчик брать, наш запрос или доступ в репозитории.
-# Разрешений Яндекса (`write_consent`, `grant_*`) здесь нет: их просит у клиента карточка Яндекса
+# Разрешения Яндекса (`GRANTS`) добавляет `page_state`, если карточка Яндекса их у клиента не просит
 STAFF_CODE = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared",
-              "foreign_counter", "counter_in_other_project", "counter_no_access", "approve_repo_pr", "reconnect_repo")
+              "foreign_counter", "counter_in_other_project", "counter_no_access", "approve_repo_pr", "reconnect_repo",
+              "webmaster_limit")
+GRANTS = ("write_consent", "grant_counter_write", "grant_webmaster")  # разрешения, которых ждет настройка сайта
 
 
 class Secret(BaseModel):
@@ -85,7 +87,25 @@ class Folder(Secret):
     path: str = Field(default="", max_length=200)  # папка, где стоит WordPress, если человек ее назвал
 
 
-def page_state(db: Session, client_id) -> dict | None:
+def extendable(db: Session, client_id) -> bool:
+    """Доступ к Яндексу дан по ссылке и работает, а разрешения клиента не хватает: его ждет настройка сайта либо сайт
+    не подтвержден в Вебмастере, а добавлять его клиент не разрешал (кнопки кабинета ответят write_consent_required)."""
+    conn, site = connections.get(db, client_id), site_setup.site_of(db, client_id)
+    if conn is None or conn.status != "active" or not conn.delegated_domain or site is None:
+        return False
+    setup = site_setup.view(db, client_id)
+    if setup["status"] == "active" and any(n["code"] in GRANTS for n in setup["needs"]):
+        return True
+    return conn.write_consent_at is None and (site.webmaster_host_id is None
+                                              or site.wm_state in ("NONE", "VERIFICATION_FAILED"))
+
+
+def yandex_asks(db: Session, link: dict) -> bool:
+    """Карточка Яндекса на странице этой ссылки просит недостающее разрешение, и клиент на просьбу еще не ответил."""
+    return link["steps"]["yandex"]["status"] in ("pending", "waiting") and extendable(db, link["client_id"])
+
+
+def page_state(db: Session, client_id, link: dict | None = None) -> dict | None:
     """Для страницы клиента: {wordpress, code, dns}, каждого может не быть (None). review: сотрудник еще не подтвердил,
     что доступ дал клиент. checking: настройка идет, что понадобится от человека, пока неизвестно. Оба значат «страница
     обновится сама». None: показывать нечего."""
@@ -93,10 +113,14 @@ def page_state(db: Session, client_id) -> dict | None:
     if data["site"] is None or data["held"]:
         return None
     data["needs"] = [n for n in data["needs"] if n["code"] not in site_setup.STAFF_NEEDS]
-    out: dict = {"wordpress": _wordpress(db, client_id, data), "code": _code(data), "dns": _dns(db, client_id, data)}
+    # разрешения Яндекса нет: просит карточка на этой странице, иначе (подключали в кабинете, клиент отказался) сотрудник
+    staff = STAFF_CODE if link is not None and yandex_asks(db, link) else STAFF_CODE + GRANTS
+    out: dict = {"wordpress": _wordpress(db, client_id, data), "code": _code(data, staff),
+                 "dns": _dns(db, client_id, data)}
     running = data["status"] == "active" and data["yandex"]
     out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])
-    out["checking"] = (running and data["channel"] not in CODE_STEPS  # остальным скажет _code
+    # где код вставляет человек, о пустых причинах и работающем коде уже сказал _code
+    out["checking"] = (running and (data["channel"] not in CODE_STEPS or bool(data["needs"]) and not out["code"])
                        and all(n["code"] in CHECKING or n["code"] in CHECKING_CODE and not data["steps"]["code"]
                                for n in data["needs"])
                        and not all(data["steps"][k] for k in ("code", "webmaster")))
@@ -130,14 +154,14 @@ def _install(row, site_url: str) -> str:
 STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
 
 
-def _code(data) -> dict | None:
+def _code(data, staff) -> dict | None:
     """Код для вставки. Только то, чего ждет настройка сайта: второй счетчик рядом с работающим не предлагаем, а
     работающий счетчик без кода подтверждения Вебмастера это еще не «готово»."""
     steps = CODE_STEPS.get(data["channel"])
     if data["status"] == "off":
         return None
     if steps is None:
-        return _code_by_us(data)
+        return _code_by_us(data, staff)
     if data["status"] == "active" and data["yandex"]:
         code_needs = [n for n in data["needs"] if n["code"] == "install_code"]
         asked = [n.get("reason") for n in code_needs]
@@ -163,20 +187,20 @@ def _code(data) -> dict | None:
             return {**extra, "status": "check"}
         if wait:
             return {"status": "wait"}
-        if not done["code"] and any(n["code"] in STAFF_CODE for n in data["needs"]):
+        if not done["code"] and any(n["code"] in staff for n in data["needs"]):
             return {"status": "staff"}
         if not data["needs"] and not done["code"]:
             return {"status": "preparing"}
     return {"status": "done"} if data["steps"]["code"] else None
 
 
-def _code_by_us(data) -> dict | None:
+def _code_by_us(data, staff) -> dict | None:
     """WordPress и репозиторий: код ставим мы, вставлять его клиенту не даем. Показываем только то, из-за чего не
     поставили: вставка на сайте уже есть или может быть (check), проверяем сами (wait), разбирает сотрудник (staff)."""
     if data["status"] != "active" or not data["yandex"]:
         return None
     reasons = [n.get("reason") for n in data["needs"] if n["code"] == "install_code"]
-    waits = any(n["code"] in STAFF_CODE for n in data["needs"])
+    waits = any(n["code"] in staff for n in data["needs"])
     if data["steps"]["code"]:  # счетчик работает: не хватать может только кода подтверждения Яндекса
         reasons = [] if data["steps"]["webmaster"] else [r for r in reasons if r not in (
             *site_setup.COUNTER_REASONS, "metrika_silent")]
@@ -293,7 +317,7 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
     if link is None:
         return refusal
     cid = link["client_id"]
-    state, soon = page_state(db, cid) or {}, False
+    state, soon = page_state(db, cid, link) or {}, False
     if (state.get("code") or {}).get("status") in ("ready", "check") or (
             state.get("wordpress") or {}).get("status") in (*PLUGIN_NEEDS, "code_not_visible"):
         try:
@@ -306,7 +330,7 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
                                       site_setup.site_of(db, cid))
         blog_sweep.asked(db, cid, link["created_by"])  # страница обещает: дальше проверим сами
     db.expire_all()
-    return {"site": page_state(db, cid), "soon": soon}  # soon: только что проверяли, нового прохода не будет
+    return {"site": page_state(db, cid, link), "soon": soon}  # soon: только что проверяли, нового прохода не будет
 
 
 def callback(request: Request, db: Session, checker: wpc.Checker, resume) -> RedirectResponse:

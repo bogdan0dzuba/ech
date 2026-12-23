@@ -35,6 +35,8 @@ from echo_api import auth_service as svc
 from echo_api import github_app as app_gh
 from echo_api.models import AppUser, AuditLog, Client, RepoAccess, Site, now
 from echo_api.publishing import github_repo as gh
+from echo_api.publishing import repo_link
+from echo_api.publishing.repo_detect import DetectError
 from echo_api.publishing.repo_format import FormatError, RepoFormat
 
 PROVIDER = "github"
@@ -47,10 +49,14 @@ CONSENT_VERSION = "2026-12-23.1"
 AUTO_MERGE_VERSION = "2026-12-16.2"
 # версия текста согласия для подключения через GitHub App (блок app-consent-text в web/src/repoAccess.ts, Issue #757)
 APP_CONSENT_VERSION = "2026-12-23.2"
+# версия того же согласия на странице клиента по ссылке (access_github.CONSENT_RISKS): там нет экранов кабинета, поэтому
+# слова о выключении слияния другие, остальные пункты дословно те же (сверяет test_access_github)
+LINK_CONSENT_VERSION = "2026-12-23.link1"
 # версия текста согласия на автослияние для доступа через приложение (блок app-auto-merge-text в web/src/repoAccess.ts)
 APP_AUTO_MERGE_VERSION = "2026-12-18.1"
 # прежние тексты, которые для уже подключенных остаются в силе: новый текст добавил к ним только автослияние, а его у
 # подключенных включает сам клиент (выбор Кати 23.12.2026). Подключиться с прежним текстом нельзя
+LINK_CONSENTS = frozenset({LINK_CONSENT_VERSION})  # с этими текстами по ссылке подключенный доступ действует
 EARLIER_CONSENTS = {"token": frozenset({"2026-12-16.5"}), "app": frozenset({"2026-12-17.1"})}
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
@@ -115,6 +121,8 @@ def expected_consent(row: RepoAccess | None) -> str:
 
 def consent_valid(row: RepoAccess, consented: str | None) -> bool:
     """Согласие нынешнего доступа (consent_version) действует: текст нынешний или прежний, который остается в силе."""
+    if row.method == METHOD_APP and consented in LINK_CONSENTS:
+        return True
     return consented == expected_consent(row) or consented in EARLIER_CONSENTS[row.method]
 
 
@@ -223,6 +231,19 @@ class Checker:
         finally:
             _SLOTS.release()
 
+    def names_site(self, token: str, repo: str, host: str) -> bool:
+        """Репозиторий сам называет этот адрес сайта (`repo_link`). Busy, DetectError."""
+        if not _SLOTS.acquire(blocking=False):
+            raise Busy()
+        try:
+            client = gh.GitHubClient(token, repo, transport=self._transport, budget=25.0)
+            try:
+                return repo_link.names_site(client, host)
+            finally:
+                client.close()
+        finally:
+            _SLOTS.release()
+
     def revoke(self, token: str) -> bool:
         return gh.revoke_token(token, transport=self._transport)
 
@@ -284,6 +305,15 @@ def _merge_on_connect(row: RepoAccess, method: str, same_repo: bool, agreed: boo
     return agreed
 
 
+def _learn_engine(db: Session, client_id) -> dict:
+    """Репозиторий сам назвал адрес сайта: неизвестный движок записываем «сайт из репозитория», иначе публикатор ждет
+    ответа, который мы уже знаем (как `wp_credentials.learn_engine`). Названный человеком не трогаем. Строка сайта
+    заблокирована вызывающим. Возвращает добавку к записи журнала."""
+    done = db.scalar(update(Site).where(Site.client_id == client_id, Site.engine == "unknown")
+                     .values(engine="static", updated_at=now()).returning(Site.id))
+    return {"by_link": True, **({"engine_set": True} if done is not None else {})}
+
+
 def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, token_raw: str, *, consent: bool,
             limit: bool = True, consent_version: str | None = None) -> RepoAccess:
     """Проверить доступ чтением и сохранить зашифрованным. Непроверенный доступ не сохраняется. ConnectError при отказе.
@@ -341,13 +371,16 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
 
 
 def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.Candidate, *,
-                consent_version: str | None, attempt: int | None = None, host: str | None = None) -> RepoAccess:
+                consent_version: str | None, attempt: int | None = None, host: str | None = None,
+                link_valid=None) -> RepoAccess:
     """Сохранить доступ через установку GitHub App (этап 5). cand: установка и репозиторий, которые этот человек видит
     и куда может писать (проверено ключом пользователя при возврате с GitHub, github_app.Gateway.candidates). Доступ
     проверяется чтением ключом установки (только чтение, один репозиторий); непроверенный не сохраняется.
     attempt и host: номер попытки и сайт, для которого подключение начали (None: начинается здесь).
+    link_valid(db): доступ дают по ссылке клиента (`access_github`): ссылка еще действует. Тогда репозиторий обязан сам
+    называть адрес сайта (`repo_link`, иначе not_this_site), а работающий доступ не заменяется (already_connected).
     ConnectError как у connect, плюс коды приложения (app_removed, app_repo_removed, app_suspended, network)."""
-    if consent_version != APP_CONSENT_VERSION:
+    if consent_version != (APP_CONSENT_VERSION if link_valid is None else LINK_CONSENT_VERSION):
         raise ConnectError("consent_outdated", 409)
     repo = cand.repo
     if not gh.valid_repo(repo):
@@ -366,12 +399,23 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
         raise ConnectError(e.code, 422 if e.permanent else 503) from None
     try:
         report = checker.check(token, repo, directory)
+        ours = report.problem is not None or link_valid is None or checker.names_site(token, repo, host)
     except Busy:
         raise ConnectError("busy", 503) from None
+    except DetectError as e:
+        raise ConnectError(e.code if e.code in PERMANENT else "network", 503) from None
     if report.problem is not None:
         raise ConnectError(report.problem)
+    if not ours:
+        raise ConnectError("not_this_site")
     _still_owner(db, client_id, user_id)
+    if link_valid is not None and not link_valid(db):
+        db.rollback()
+        raise ConnectError("invalid_link", 410)
     row = _lock_current(db, client_id, attempt, host)
+    if link_valid is not None and row.status == "active":
+        db.rollback()
+        raise ConnectError("already_connected", 409)
     taken = db.scalar(select(RepoAccess.id).where(RepoAccess.repository_id == cand.repository_id,
                                                   RepoAccess.client_id != client_id, RepoAccess.status != "revoked"))
     if taken is not None:
@@ -395,11 +439,13 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
     attempts.saved(row, attempt)
-    _audit(db, client_id, user_id, "repo.connect", method=METHOD_APP, replaced=replaced, same_repo=same_repo,
+    actor = user_id if link_valid is None else None  # по ссылке разрешает клиент: автором в журнале сотрудника не пишем
+    _audit(db, client_id, actor, "repo.connect", method=METHOD_APP, replaced=replaced, same_repo=same_repo,
            installation_id=cand.installation_id, repository_id=cand.repository_id, account=cand.account,
-           consent_version=consent_version)
+           consent_version=consent_version, **(_learn_engine(db, client_id) if link_valid is not None else {}))
     if merge_agreed:
-        _audit(db, client_id, user_id, "repo.auto_merge", enabled=True, version=row.auto_merge_version, by="connect")
+        _audit(db, client_id, actor, "repo.auto_merge", enabled=True, version=row.auto_merge_version,
+               by="connect" if link_valid is None else "link")
     _nudge_setup(db, client_id)
     try:
         if not same_repo:

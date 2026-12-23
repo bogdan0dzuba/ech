@@ -4053,6 +4053,13 @@ export interface AccessLink {
   telegram_channel?: string | null;
   /** Сайт на WordPress, доступ к нему дает плагин по той же ссылке. null: сайт на другом движке, строки нет. */
   wordpress?: "pending" | "connected" | "missing" | "lost" | null;
+  /** Сайт из репозитория GitHub, приложение ставит клиент по той же ссылке. null или нет поля: шаг сайту не нужен, строки нет.
+   *  main: без него статьям некуда выходить; иначе только спрашиваем. next: чей шаг после подключения, study: кабинет еще не
+   *  изучил репозиторий, confirm: предложение подтверждает сотрудник, team: команда Echo AI. */
+  github?: {
+    status: "pending" | "waiting" | "choosing" | "requested" | "connected" | "skipped" | "failed" | "missing" | "lost" | "off";
+    reason: string | null; main: boolean; repo: string | null; next: "study" | "confirm" | "team" | null;
+  } | null;
   /** Блог на поддомене. offer: кнопка заведет его вместе со ссылкой; дальше состояние записи домена: pending (ждем клиента),
    *  fix (домен подтвержден, но запись пропала или с ошибкой, исправляет клиент), wait (запись есть, проверяем или доделываем мы), done. null: предлагать и ждать нечего. */
   blog?: { status: "offer" | "pending" | "fix" | "wait" | "done"; host: string; name: string } | null;

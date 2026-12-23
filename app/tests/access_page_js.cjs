@@ -1016,5 +1016,140 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   await alive.restore(); await settle();
   assert.equal(alive.text(0), 'Яндекс | Подключено');
+  { // шаг GitHub: сайт из репозитория, вход в Echo AI не нужен
+  const hub = (state, more = {}) => ({...ready, github:{status:state, reason:null, main:true, ready:false,
+    app_page:'https://github.com/apps/echo-ai-clients', ...more}});
+  const words = node => [node.textContent, ...node.children.flatMap(words)].filter(Boolean).join(' | ');
+  const every = node => [node, ...node.children.flatMap(every)];
+  const box = page => every(last(page)).find(c => c.tag === 'input' && c.type === 'checkbox');
+  const agree = page => { const item = box(page); item.checked = true; item.onchange(); };
+  const TO_GITHUB = 'https://github.com/apps/echo-ai-clients/installations/new?state=s';
+  const repoStep = setup('#secret', {replies: [hub('pending'), {url:TO_GITHUB}]});
+  await settle();
+  assert.equal(last(repoStep).children[0].textContent, 'Сайт на GitHub');
+  assert.equal(repoStep.elements.done.hidden, true); // без шага статьям некуда выходить
+  // до кнопки: права, что меняем, как отозвать, кому переслать, полные условия
+  assert.match(words(last(repoStep)), /перешлите ему эту ссылку.*Входить в Echo AI не нужно.*Что попросим: читать файлы.*Что меняем на сайте.*не раньше чем через час.*в любой ветке.*Как отозвать.*Configure.*Полные условия.*Rulesets.*Разрешаю приложению Echo AI.*Подключить GitHub/);
+  await button(last(repoStep), 'Подключить GitHub').onclick(); // без отметки не уводим
+  assert.equal(repoStep.calls.length, 1);
+  assert.match(repoStep.elements.notice.textContent, /Поставьте отметку/);
+  agree(repoStep);
+  await button(last(repoStep), 'Подключить GitHub').onclick();
+  const asked1 = repoStep.calls.at(-1);
+  assert.equal(asked1[0], '/access-link/github/start');
+  assert.deepEqual({...asked1[1], consent_version:''}, {token:'secret', consent:true, consent_version:'', mode:'install'});
+  assert.match(asked1[1].consent_version, /^\d{4}-\d{2}-\d{2}\.link/);
+  assert.deepEqual(repoStep.visits, [TO_GITHUB]);
+  assert.equal(repoStep.storage.echo_access_token, 'secret');
+  for (const address of ['https://github.com.evil.test/apps', 'http://github.com/apps', 'https://api.github.com/x', 'https://github.com:444/x']) {
+    const evil = setup('#secret', {replies: [hub('pending'), {url:address}]});
+    await settle();
+    agree(evil);
+    await button(last(evil), 'Подключить GitHub').onclick();
+    assert.deepEqual(evil.visits, []);
+  }
+  const had = setup('#secret', {replies: [hub('pending'), {url:'https://github.com/login/oauth/authorize?state=s'}]});
+  await settle();
+  agree(had);
+  await button(last(had), 'Приложение уже установлено').onclick();
+  assert.equal(had.calls.at(-1)[1].mode, 'authorize');
+  // движок не узнали: спрашиваем, но никого не держим
+  const maybe = setup('#secret', {replies: [hub('pending', {main:false})]});
+  await settle();
+  assert.match(words(last(maybe)), /Файлы вашего сайта лежат на GitHub\?.*пропустите шаг или перешлите/);
+  assert.equal(maybe.elements.done.hidden, false);
+  // пропуск, передумать можно
+  const passHub = setup('#secret', {replies: [hub('pending'), {github:hub('skipped').github}]});
+  await settle();
+  await button(last(passHub), 'Пропустить').onclick();
+  assert.deepEqual(passHub.calls.at(-1), ['/access-link/github/skip', {token:'secret'}]);
+  assert.match(words(last(passHub)), /Пропущено.*Подключить GitHub/);
+  assert.equal(button(last(passHub), 'Пропустить'), undefined);
+  assert.equal(passHub.elements.done.hidden, false);
+  // возврат: подключено, вид статей еще проверяют; потом статьи выходят сами
+  const backHub = (code, reply, more = []) => setup('', {storage:{echo_access_token:'secret'}, search:'?github=' + code, replies:[reply, ...more]});
+  const linked = backHub('ok', hub('connected'));
+  await settle();
+  assert.match(words(last(linked)), /Подключено.*Осталось проверить, как статьи встанут.*команда Echo AI.*Отозвать доступ/);
+  assert.doesNotMatch(words(last(linked)), /ничего не нужно/);
+  assert.equal(linked.elements.notice.textContent, '');
+  assert.deepEqual(linked.replaced, ['/access-link']);
+  assert.equal(every(last(linked)).find(c => c.tag === 'a').href, 'https://github.com/apps/echo-ai-clients');
+  assert.equal(linked.elements.done.hidden, false);
+  const works = setup('#secret', {replies: [hub('connected', {ready:true})]});
+  await settle();
+  assert.match(words(last(works)), /статьи будут выходить на сайте сами/);
+  // отказ, «назад», закрытая вкладка, нет репозитория, чужой репозиторий: понятно и можно повторить
+  for (const [state, reason, said] of [['failed', 'denied', /не подтвердили доступ/], ['waiting', null, /вернулись назад, нажмите кнопку еще раз/],
+    ['waiting', 'expired', /не закончили.*ссылка действует/], ['failed', 'no_repo', /не нашлось репозитория/],
+    ['failed', 'not_this_site', /не указан адрес сайта.*Website/], ['failed', 'repo_taken', /уже подключен к другому сайту/],
+    ['lost', 'app_removed', /перестал работать.*удалено из GitHub/], ['failed', 'novyj_kod', /не подключился/]]) {
+    const item = setup('#secret', {replies: [hub(state, {reason})]});
+    await settle();
+    assert.match(words(last(item)), said);
+    for (const label of ['Подключить GitHub', 'Приложение уже установлено', 'Пропустить']) assert.ok(button(last(item), label), state + label);
+    assert.equal(item.elements.done.hidden, true);
+  }
+  const refusedHub = backHub('denied', hub('failed', {reason:'denied'}));
+  await settle();
+  assert.match(refusedHub.elements.notice.textContent, /не подтвердили доступ/);
+  // код из адреса не из списка и не текст: своих слов страница из него не берет
+  const strange = backHub('constructor', hub('pending'));
+  await settle();
+  assert.match(strange.elements.notice.textContent, /не подключился/);
+  // заявка владельцу организации: «Готово» не держим, продолжить можно по той же ссылке
+  const approve = setup('#secret', {replies: [hub('requested'), {url:'https://github.com/login/oauth/authorize?state=s'}]});
+  await settle();
+  assert.match(words(last(approve)), /Ждем владельца организации.*Владелец одобрил, продолжить/);
+  assert.match(approve.elements.done.textContent, /дождаться одобрения на GitHub/);
+  agree(approve);
+  await button(last(approve), 'Владелец одобрил, продолжить').onclick();
+  assert.equal(approve.calls.at(-1)[1].mode, 'authorize');
+  // несколько репозиториев: выбор, отказ оставляет список, удача его убирает
+  const items = [{installation_id:1, repository_id:2, repo:'acme/site'}, {installation_id:1, repository_id:3, repo:'acme/api'}];
+  const many = backHub('choose', hub('choosing'), [{items, more:true, whole_account:true},
+    {error:'not_this_site', code:422}, {github:hub('connected').github}]);
+  await settle(); await settle();
+  assert.deepEqual(many.calls[1], ['/access-link/github/choices', {token:'secret'}]);
+  assert.match(many.elements.notice.textContent, /несколько репозиториев/); // список пришел позже, слова на месте
+  assert.match(words(last(many)), /acme\/site.*acme\/api.*все репозитории аккаунта.*Показаны не все/);
+  await button(last(many), 'Подключить выбранный').onclick();
+  assert.equal(many.calls.length, 2); // не выбрали: сервер не трогаем
+  const pick = every(last(many)).filter(c => c.type === 'radio')[1];
+  pick.checked = true; pick.onchange();
+  await button(last(many), 'Подключить выбранный').onclick();
+  assert.deepEqual(many.calls.at(-1), ['/access-link/github/choose', {token:'secret', installation_id:1, repository_id:3}]);
+  assert.match(many.elements.notice.textContent, /не указан адрес сайта/);
+  await button(last(many), 'Подключить выбранный').onclick();
+  assert.match(words(last(many)), /Подключено/);
+  const elsewhere = setup('#secret', {replies: [hub('choosing'), {error:'no_choice', code:404}]});
+  await settle(); await settle();
+  assert.match(words(last(elsewhere)), /устарел или открыт в другом браузере.*Приложение уже установлено/);
+  const slow = setup('#secret', {replies: [hub('choosing'), 502, {items, more:false, whole_account:false}]});
+  await settle(); await settle();
+  await button(last(slow), 'Показать список').onclick();
+  await settle(); await settle();
+  assert.match(words(last(slow)), /acme\/site/);
+  // отключили в кабинете, шаг закончили в другом окне, ссылка погашена
+  const offHub = setup('#secret', {replies: [hub('off')]});
+  await settle();
+  assert.match(words(last(offHub)), /Отключено.*попросите новую ссылку/);
+  assert.equal(offHub.elements.done.hidden, true);
+  const twice = setup('#secret', {replies: [hub('pending'), {error:'already_connected'}, hub('connected')]});
+  await settle();
+  agree(twice);
+  await button(last(twice), 'Подключить GitHub').onclick();
+  assert.match(words(last(twice)), /Подключено/);
+  assert.match(twice.elements.notice.textContent, /уже подключен/);
+  const buriedHub = setup('#secret', {replies: [hub('pending'), 410]});
+  await settle();
+  agree(buriedHub);
+  await button(last(buriedHub), 'Подключить GitHub').onclick();
+  assert.match(buriedHub.elements.notice.textContent, /больше не действует/);
+  assert.equal(buriedHub.elements.content.hidden, true);
+  // вернулись в браузер без секрета ссылки
+  const lone = setup('', {search:'?github=requested'});
+  assert.match(lone.elements.notice.textContent, /Заявка отправлена.*откройте ссылку из сообщения/);
+  }
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

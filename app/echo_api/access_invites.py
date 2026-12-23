@@ -156,6 +156,26 @@ def _steps(db, invite_id):
                                 .where(_step.c.invite_id == invite_id))}
 
 
+def _repo(row):
+    """Последняя попытка шага GitHub (`access_github`): {status, reason} или None. Вход или выбор репозитория, не
+    законченный за отведенное время, это waiting с причиной expired, как у Яндекса и Google."""
+    if row.repo_status is None:
+        return None
+    if row.repo_status in ("waiting", "choosing") and row.repo_at + timedelta(seconds=STATE_TTL) <= _now():
+        return {"status": "waiting", "reason": "expired"}
+    return {"status": row.repo_status, "reason": row.repo_reason}
+
+
+def note_repo(db, invite_id, status, reason=None, *, attempt=None, start=False):
+    """Записать, чем кончилась попытка шага GitHub. start: попытка attempt начата, дальше принимаются только ее итоги:
+    поздний ответ прежней вкладки новую не портит. attempt None: решение человека на странице (пропуск). Без commit."""
+    where = [_inv.c.id == invite_id]
+    if attempt is not None and not start:
+        where.append(_inv.c.repo_attempt == attempt)
+    db.execute(_inv.update().where(*where).values(
+        repo_status=status, repo_reason=reason, repo_at=_now(), **({"repo_attempt": attempt} if start else {})))
+
+
 def lookup(db, raw_secret):
     return _opened(db, _find(db, raw_secret))
 
@@ -174,7 +194,7 @@ def _opened(db, row):
         return None
     return {"id": row.id, "client_id": row.client_id, "domain": row.domain, "expires_at": row.expires_at,
             "created_by": row.created_by, "created_at": row.created_at,
-            "steps": _steps(db, row.id)}
+            "steps": _steps(db, row.id), "repo": _repo(row)}
 
 
 def _open_step(again):
@@ -309,4 +329,4 @@ def statuses(db, client_id):
     return {"id": row.id, "active": _active(row) and _site_domain(db, client_id) == row.domain, "domain": row.domain,
             "ended": "revoked" if row.revoked_at is not None else "expired" if row.expires_at <= _now() else None,
             "created_at": row.created_at,
-            "expires_at": row.expires_at, "steps": _steps(db, row.id)}
+            "expires_at": row.expires_at, "steps": _steps(db, row.id), "repo": _repo(row)}

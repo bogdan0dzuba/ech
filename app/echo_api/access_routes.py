@@ -11,6 +11,7 @@ from sqlalchemy import select
 
 from echo_api import access_invites as invites
 from echo_api import (
+    access_github,
     access_page,
     access_providers,
     access_site,
@@ -35,6 +36,7 @@ router = APIRouter()
 router.add_api_route("/access-link", access_page.page, methods=["GET"])
 router.include_router(access_telegram.subrouter)
 router.include_router(access_site.subrouter)
+router.include_router(access_github.subrouter)
 
 
 class Target(BaseModel):
@@ -118,7 +120,8 @@ def _status(db, cur, domain):
     Ссылка кончилась (`ended`): незавершенные шаги это «не подключено», клиента по ним никто не ждет."""
     last, site = invites.statuses(db, cur.client.id), _site(db, cur.client.id)
     if last is None or last["domain"] != domain:
-        last = {"id": None, "active": False, "ended": None, "created_at": None, "expires_at": None, "steps": {}}
+        last = {"id": None, "active": False, "ended": None, "created_at": None, "expires_at": None, "steps": {},
+                "repo": None}
     out = {"id": str(last["id"]) if last["active"] else None, "active": last["active"],
            "ended": last["ended"], "domain": domain, "expires_at": last["expires_at"],
            "reasons": {}, "google_available": google_oauth.configured()}
@@ -153,6 +156,7 @@ def _status(db, cur, domain):
             out["google_missing"] = asked and state == "missing" and reason is None
     out.update(access_telegram.staff_state(db, cur.client.id, last["active"]))
     out.update(access_site.staff_state(db, cur.client.id, last["active"]))
+    out.update(access_github.staff_state(db, cur.client.id, last if last["created_at"] is not None else None))
     return out
 
 
@@ -292,7 +296,8 @@ def _view(db, token):
             "google_available": google_oauth.configured(),
             "counter_offered": y.write_enabled(), "google_add": google_site.wanted(db, data["client_id"]),
             "telegram": access_telegram.page_state(db, data["client_id"]),
-            "site": access_site.page_state(db, data["client_id"], data)}
+            "site": access_site.page_state(db, data["client_id"], data),
+            "github": access_github.page_state(db, data["client_id"], data)}
 
 
 @router.post("/access-link/status")

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from echo_api import access_invites
+from echo_api import access_invites, repo_access
 from echo_api.access_page import page
 
 
@@ -36,6 +36,17 @@ def test_every_reason_has_words():
     text = script()
     for reason in access_invites.REASONS:
         assert re.search(rf"^\s*{reason}:'", text, re.M), reason
+
+
+def test_every_github_code_has_words():
+    """Коды возврата с GitHub и причины отказа: у каждого свои слова, а не общее «не подключился»."""
+    text = script()
+    codes = {*repo_access.PERMANENT, "denied", "state_invalid", "oauth_failed", "requested", "updated", "choose", "no_repo",
+             "not_this_site", "repo_taken", "no_choice", "superseded", "site_changed", "already_connected",
+             "disconnected", "not_offered", "consent_outdated", "consent_required", "network", "busy", "service_hold",
+             "invalid_link", "failed"}
+    for code in codes:
+        assert re.search(rf"^   {code}: '", text, re.M), code
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="нет node")

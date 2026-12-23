@@ -6,7 +6,8 @@ import { ApiRequestError } from "../api/types";
 import type { AccessLink, AccessLinkReason, AccessLinkStatus, Me } from "../api/types";
 import { useMe, useSession } from "../auth/session";
 import { errorText } from "../errors";
-import { isOwner } from "../roles";
+import { githubNext, githubText } from "../accessGithub";
+import { hasSection, isOwner } from "../roles";
 import { decodeHost } from "../domain";
 import { qrMatrix, qrPath } from "../qr/matrix";
 import type { SiteSetup } from "../api/types";
@@ -199,12 +200,12 @@ export default function AccessInvite({ onlyActive = false }: { onlyActive?: bool
   const me = useMe();
   const domain = siteDomain(me.site?.url);
   if (!isOwner(me) || me.support || !domain) return null;
-  return <InviteCard key={`${me.client.id}|${domain}`} onlyActive={onlyActive} project={me.client.id} domain={domain} site={me.site!.url} sender={senderLine(me)} yandexNow={connectionMark(me)}
+  return <InviteCard key={`${me.client.id}|${domain}`} onlyActive={onlyActive} project={me.client.id} domain={domain} site={me.site!.url} sender={senderLine(me)} team={hasSection(me, "clients")} yandexNow={connectionMark(me)}
     shown={["yandex", "google"].map((p) => me.connections?.some((c) => c.provider === p && c.status === "connected") === true).join("|")} />;
 }
 
 /** shown: что /api/me говорит о Яндексе и Google (подключены ли). */
-function InviteCard({ onlyActive, project, domain, site, sender, yandexNow, shown }: { onlyActive: boolean; project: string; domain: string; site: string; sender: string; yandexNow: string; shown: string }) {
+function InviteCard({ onlyActive, project, domain, site, sender, team, yandexNow, shown }: { onlyActive: boolean; project: string; domain: string; site: string; sender: string; team: boolean; yandexNow: string; shown: string }) {
   const api = useApi();
   const { refreshQuiet } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
@@ -272,7 +273,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, yandexNow, show
         }
         // клиент подключил сервис, пока экран открыт: остальные строки «Подключений» берутся из me, перечитываем его
         const services = `${result.yandex === "connected"}|${result.google === "connected"}`;
-        const connected = `${services}|${result.wordpress === "connected"}`;
+        const connected = `${services}|${result.wordpress === "connected"}|${result.github?.status === "connected"}`;
         // первый ответ сверяем с me: клиент мог подтвердить доступ, пока экран загружался
         if (known.current === null ? services !== shownNow.current : known.current !== connected) stale.current = true;
         known.current = connected;
@@ -473,12 +474,15 @@ function InviteCard({ onlyActive, project, domain, site, sender, yandexNow, show
     said(data.yandex) && !data.reasons?.yandex ? null : `Яндекс: ${stateText(data, "yandex")}`,
     noGoogle(data) || said(data.google) && !data.reasons?.google ? null : `Google: ${stateText(data, "google")}`,
     !data.wordpress || said(data.wordpress) ? null : `Сайт на WordPress: ${wordpressText(data)}`,
+    !data.github || said(data.github.status) ? null : `Сайт на GitHub: ${githubText(data.github, data.active)}`,
     !data.blog || data.blog.status === "offer" || !data.active && data.blog.status === "pending" ? null : `Блог ${data.blog.name}: ${blogText(data.blog.status, data.active)}`,
     !data.telegram || said(data.telegram) ? null
       : `Telegram-канал: ${TELEGRAM[data.telegram] ?? "нет данных"}${data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}`,
   ].filter((row): row is string => row !== null) : [];
 
-  const asks = ["Яндекс", data?.google_available !== false && "Google", data?.wordpress && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
+  const asks = ["Яндекс", data?.google_available !== false && "Google", (data?.wordpress || data?.github) && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
+
+  const nextGithub = githubNext(data?.github, team);
 
   if (!onlyActive || data?.active) seen.current = true;
   if (!seen.current) {
@@ -499,6 +503,10 @@ function InviteCard({ onlyActive, project, domain, site, sender, yandexNow, show
     {data && <>
       {rows.length > 0 && <ul>{rows.map((row) => <li key={row}>{row}</li>)}</ul>}
       {endedText(data) && !(notice && data.ended === "revoked") && <p>{endedText(data)}</p>}
+      {nextGithub && <p className="small" data-github-next>
+        {nextGithub.text}{" "}
+        <Link to={nextGithub.link === "client" ? `/admin/clients/${encodeURIComponent(project)}` : "/connect?step=access"}>{nextGithub.link === "client" ? "Открыть карточку клиента" : "Открыть «Подключение блога»"}</Link>
+      </p>}
       {data.google_missing && data.google_available !== false && <p className="small" data-google-missing>
         В аккаунте клиента этого сайта нет. Google необязателен, остальное работает и без него. Чтобы видеть запросы из Google, сайт нужно один раз добавить в Search Console: подключите Google своим рабочим аккаунтом, дальше покажем шаги. <Link to="/connect?step=google">Добавить сайт в Google</Link>
       </p>}

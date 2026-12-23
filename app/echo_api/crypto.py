@@ -90,6 +90,30 @@ def needs_rewrap(blob: bytes, client_id, provider: str, field: str) -> bool:
     return _open(_key(), blob, client_id, provider, field) is None
 
 
+def rewrap_rows(db, rows, fields) -> tuple[int, int]:
+    """После смены TOKEN_ENC_KEY: перешифровать новым ключом столбцы строк запроса rows (строки берутся под блокировку).
+
+    fields(row): [(столбец, client_id, provider, field)], привязка та же, с какой значение шифровалось. Возвращает
+    (перешифровано, нечитаемых): нечитаемое пропускается и не мешает остальным. Ключа нет: откат и KeyUnavailable."""
+    done = unreadable = 0
+    for row in db.scalars(rows.with_for_update()):
+        for column, *bound in fields(row):
+            blob = getattr(row, column)
+            if blob is None:
+                continue
+            try:
+                if needs_rewrap(blob, *bound):
+                    setattr(row, column, encrypt(decrypt(blob, *bound), *bound))
+                    done += 1
+            except KeyUnavailable:
+                db.rollback()
+                raise
+            except CryptoError:
+                unreadable += 1
+    db.commit()
+    return done, unreadable
+
+
 def generate_key() -> str:
     """Новый ключ для разовой выдачи на сервере (печатать только в закрытый файл, не в журнал)."""
     return base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")

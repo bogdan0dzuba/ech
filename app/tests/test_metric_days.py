@@ -61,6 +61,16 @@ def periods(web, source="goals", period="28", client=None):
 
 # ---- запись чисел дня -------------------------------------------------------------------------------------------
 
+def test_day_rows_do_not_mix_final_and_preliminary_numbers(web, db, client):
+    cid, d = cid_of(db), today() - timedelta(days=2)
+    for grain, visits in (("day", 5), ("fresh", 9)):
+        db.add(SiteMetricHistory(client_id=cid, source="goals", subject="s", grain=grain, day=d, origin="observed",
+                                 data={"visits": visits}, fetched_at=now()))
+    db.commit()
+    assert {g: md.day_rows(db, cid, "goals", "s", d, d, g)[d].data["visits"] for g in ("day", "fresh")} == \
+        {"day": 5, "fresh": 9}
+
+
 def test_remember_days_checks_catalog_and_rejects_whole_batch(web, db, client):
     d = today() - timedelta(days=5)
     with pytest.raises(sh.MetricError):  # день из будущего

@@ -16,9 +16,8 @@ from sqlalchemy.orm import Session
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import site_plan_service as plan_svc
-from echo_api import strategy_next, work_access
+from echo_api import strategy_next
 from echo_api import strategy_service as svc
-from echo_api.config import get_settings
 from echo_api.models import Client, SitePlan
 from echo_api.service_package import month_cap_view
 
@@ -86,15 +85,13 @@ def _site_failed(db: Session, cid) -> dict | None:
     site = svc.site_of(db, cid)
     row = db.get(SitePlan, cid)
     result = plan_svc.own_result(row.result, site.url) if row is not None and row.site_url == site.url else None
-    stopped = plan_svc.interrupted(result) >= plan_svc.INTERRUPT_RETRIES
+    stopped = plan_svc.interrupted(result) >= plan_svc.INTERRUPT_RETRIES and not plan_svc.in_progress(row)
     if not stopped and not plan_svc.failed_result(result):
         return None
     why = str(result.get("reason") or "причина неизвестна").rstrip(".")
     if stopped:
         return _step("site", False, "admin", why + ".", code="plan_interrupted")
-    auto = (get_settings().site_auto_plan and plan_svc.sweep_on()
-            and (not work_access.enforcing() or work_access.allows(db, cid, "diagnostics")))
-    again = plan_svc.retry_at(row, site) if auto else None
+    again = plan_svc.promised_retry(db, cid, row, site)
     then = ("Сервер повторит проверку сам, %s." % (
         "ближайшая попытка " + again.astimezone(MSK).strftime("%d.%m в %H:%M МСК") if again > datetime.now(UTC)
         else "в ближайшие минуты") if again else "Сам сервер ее больше не повторит.")

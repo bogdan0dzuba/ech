@@ -583,6 +583,22 @@ def test_old_stall_without_reason_gets_it_on_next_scan(web, db, gw, monkeypatch,
     assert mine["package"]["text"] and mine["package"]["hours"] == 80
 
 
+def test_queue_words_follow_the_same_reason(web, db, gw, monkeypatch):
+    """Причина та же, а слова в ней новые (время следующей проверки сайта): очередь не держит прежнее обещание."""
+    cid = new_client(web, db)
+    go(Box(), T0)
+    row = db.scalar(select(PlatformAuditLog).where(PlatformAuditLog.object_id == str(cid), PlatformAuditLog.action
+                    == client_stall.SEEN, PlatformAuditLog.detail["step"].as_string() == "package"))
+    now = row.detail["text"]
+    row.detail = {**row.detail, "text": "повторим 23.12"}
+    db.commit()
+    for hours in (1, 2):
+        go(Box(), T0 + timedelta(hours=hours))
+    mine = {x["step"]: x for x in client_stall.queue(db, T0 + timedelta(hours=3)) if x["client_id"] == str(cid)}
+    assert mine["package"]["text"] == now and mine["package"]["hours"] == 3
+    assert actions(db, cid).count((client_stall.NOTE, "package")) == 1  # тот же текст второй раз не пишем
+
+
 def test_failed_daily_summary_does_not_silence_stall_alerts(web, db, gw, monkeypatch):
     new_client(web, db)
     go(Box(), T0)

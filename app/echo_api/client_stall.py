@@ -179,9 +179,9 @@ def scan(db: Session, moment: datetime) -> tuple[Counter, list[dict]]:
                 _log(db, SEEN, cid, moment, step=step, code=s["code"], who=s["who"], text=s["text"])
                 counts["seen"] += 1
                 continue
-            # вторая ветка: застой замечен до появления причины в журнале, в очереди она нужна
+            # очередь читает слова причины из журнала: при той же причине они тоже меняются (время следующей попытки)
             if ((not state["alerted"] and state["code"] != s["code"])
-                    or (not state["text"] and s["text"] and state["code"] == s["code"])):
+                    or (state["text"] != s["text"] and state["code"] == s["code"])):
                 _log(db, NOTE, cid, moment, step=step, code=s["code"], text=s["text"])
             if _due(state, moment):
                 due.append({"client_id": cid, "slug": slug, "step": step, "code": s["code"], "who": s["who"],

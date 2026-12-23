@@ -340,6 +340,12 @@ def interrupted(result) -> int:
     return 0
 
 
+def in_progress(row: SitePlan) -> bool:
+    """Запуск идет прямо сейчас, а не оборван (то же, что running в view)."""
+    started = row.started_at if row.started_at.tzinfo else row.started_at.replace(tzinfo=UTC)
+    return row.running and datetime.now(UTC) - started < timedelta(seconds=STALE_SECONDS)
+
+
 def _first_result(result) -> bool:
     """В строке нет настоящего результата: первая диагностика еще ни разу не закончилась (пусто или только метка обрывов)."""
     return result is None or interrupted(result) > 0
@@ -391,12 +397,23 @@ def retry_at(row: SitePlan | None, site: Site | None) -> datetime | None:
     return started + timedelta(hours=RETRY_HOURS[n])
 
 
+def promised_retry(db: Session, client_id, row: SitePlan | None, site: Site | None) -> datetime | None:
+    """retry_at, если досылка этого клиента правда возьмет: она включена, работа не остановлена и оплачена."""
+    if not (config.get_settings().site_auto_plan and sweep_on()):
+        return None
+    again = retry_at(row, site)
+    if again is None or service_hold.is_held(db, client_id, service_hold.FULL):
+        return None
+    return again if not work_access.enforcing() or work_access.allows(db, client_id, "diagnostics") else None
+
+
 def _retry_due():
     """SQL-условие «пора повторить проверку, закончившуюся «нет данных»» (retry_at наступило). Самая короткая пауза дольше
     STALE_SECONDS, поэтому идущая проверка сюда не попадает, а оборванный повтор попадает."""
     n = func.coalesce(SitePlan.result["retries"].as_integer(), 0)
     pause = case(*((n == i, text("interval '%d hours'" % h)) for i, h in enumerate(RETRY_HOURS)))  # дальше NULL: не пора
-    return func.coalesce((SitePlan.result["status"].as_string() == "no_data")
+    own = func.coalesce(SitePlan.result["site_url"].as_string(), SitePlan.site_url) == SitePlan.site_url  # own_result
+    return func.coalesce((SitePlan.result["status"].as_string() == "no_data") & own
                          & (func.coalesce(SitePlan.result["interrupted"].as_integer(), 0) == 0)
                          & (SitePlan.started_at < func.now() - pause), False)
 
@@ -413,20 +430,29 @@ def _orphan():
                | ((marks > 0) & (marks < INTERRUPT_RETRIES))))
 
 
+def _profile_due(db: Session, client_id, site: Site) -> bool:
+    """«О компании» (решение 935): нет запуска извлечения для текущего хоста сайта. Пока сама проверка сайта закончилась
+    «нет данных», извлекать не из чего: ее повторяет расписание RETRY_HOURS и ведет извлечение тем же запуском, а свой
+    повтор извлечения раз в 6 часов тратил бы попытки раньше времени и не кончался бы (решение __PR__)."""
+    if not company_profile_service.needs_run(db, client_id, site):
+        return False
+    row = db.get(SitePlan, client_id)
+    return row is None or row.site_url != site.url or not failed_result(own_result(row.result, site.url))
+
+
 def waiting(db: Session, client_id, site: Site | None) -> bool:
     """Проверку этого адреса пора поставить: строки плана нет, она относится к другому адресу, запуск оборван без
     результата (решение 958) или закончился «нет данных» и пауза перед повтором прошла (решение __PR__, retry_at)."""
     if site is None:
         return False
     row = db.execute(select(SitePlan.site_url, _orphan() | _retry_due()).where(SitePlan.client_id == client_id)).first()
-    # «О компании» (решение 935): у клиента в выключателе нет запуска извлечения для текущего хоста сайта
-    return row is None or row[0] != site.url or bool(row[1]) or company_profile_service.needs_run(db, client_id, site)
+    return row is None or row[0] != site.url or bool(row[1]) or _profile_due(db, client_id, site)
 
 
 def auto_start(db: Session, client_id, site: Site | None, tools, runner, *, trigger: str = "site_saved",
                requested_by=None) -> Claim | None:
     """Автозапуск первой диагностики после сохранения сайта (Issue #439). Те же лимит, замок домена и потолок процесса, что у
-    кнопки, их автозапуск не обходит. Возвращает None, если запускать нечего (сайта нет или этот адрес уже проверялся),
+    кнопки, их автозапуск не обходит. Возвращает None, если запускать нечего (сайта нет, адрес проверен или повтор рано),
     иначе Claim: run (запущено), running (уже идет), limited (рано или домен занят: retry_after секунд). Занятость процесса
     дает Claim("limited", retry_after=HOST_RETRY): запуск не теряется, он остается «ожидающим» (waiting) до следующей попытки."""
     if not waiting(db, client_id, site):
@@ -497,7 +523,7 @@ def waiting_ids(db: Session, limit: int = SWEEP_BATCH) -> list:
         if len(result) >= limit:
             break
         if ((not enforcing or work_access.allows(db, site.client_id, "diagnostics"))
-                and company_profile_service.needs_run(db, site.client_id, site)):
+                and _profile_due(db, site.client_id, site)):
             result.append(site.client_id)
     return result
 
@@ -585,8 +611,8 @@ def view(db: Session, client_id, auto: bool = True) -> dict:
     own = own_result(row.result, row.site_url)
     if auto and site is not None and row.running and not fresh and retry_left(own):
         out["waiting"] = True  # запуск оборван без результата: снова ждет, автозапуск и досылка его подберут (решение 958)
-    if auto and sweep_on() and not out["running"]:
-        out["retry_at"] = site_health._iso(retry_at(row, site))
+    if auto and not out["running"]:
+        out["retry_at"] = site_health._iso(promised_retry(db, client_id, row, site))
     out["started_at"] = site_health._iso(row.started_at)
     out["finished_at"] = site_health._iso(row.finished_at)
     # пункты, которые закрывает правка (Issue #365); внутренний срез для сравнения прогонов клиенту не отдается (Issue #970)

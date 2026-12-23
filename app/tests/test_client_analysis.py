@@ -12,7 +12,7 @@ from test_site_plan_api import FakeTools, H, Hold, save_site
 
 from echo_api import client_analysis as ca
 from echo_api import site_plan_service as svc
-from echo_api import strategy_service
+from echo_api import strategy_service, strategy_steps
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AiPanel, AiPanelQuestion, AiProbeAnswer, AiProbeRun, Brief, Client, Site, SitePlan, WmQuery
@@ -757,7 +757,8 @@ def test_retry_respects_hold_switches_and_lets_new_clients_first(web, db, gw, mo
     orphan = new_client(db, name="Оборванный")
     o = add_site(db, orphan, url="https://orphan.ru")
     db.add(SitePlan(client_id=orphan.id, host="orphan.ru", site_url=o.url, running=True,
-                    started_at=datetime.now(UTC) - timedelta(hours=1)))
+                    result=svc.site_plan.failed("https://old.ru", "сайт не ответил"),  # итог прежнего адреса: не повтор
+                    started_at=datetime.now(UTC) - timedelta(minutes=90)))
     moved = new_client(db, name="Сменил адрес")
     add_site(db, moved, url="https://moved.ru")
     db.add(SitePlan(client_id=moved.id, host="old.ru", site_url="https://old.ru", running=False,
@@ -772,9 +773,35 @@ def test_retry_respects_hold_switches_and_lets_new_clients_first(web, db, gw, mo
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")
     assert web.get("/api/site/plan").json()["retry_at"] is None
     assert "retry_at" not in one(db, cid, auto_on=False)["site"]["detail"]
+    monkeypatch.delenv("ECHO_SITE_AUTO_PLAN")
+    assert web.get("/api/site/plan").json()["retry_at"]
     db.execute(text("UPDATE client SET site_off_at = now() WHERE id = :c"), {"c": cid})
     db.commit()
     assert cid not in svc.waiting_ids(db) and "retry_at" not in one(db, cid)["site"]["detail"]
+    assert svc.view(db, cid)["retry_at"] is None  # остановленного досылка не берет: нигде не обещаем
+    assert "больше не повторит" in strategy_steps._site_failed(db, cid)["text"]
+
+
+def test_company_profile_does_not_spend_site_retries(web, db, gw, monkeypatch):
+    """Извлечение «О компании» повторяется раз в 6 часов: при неоткрывшемся сайте оно ждет расписания проверки сайта."""
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "all")
+    cid, t = fail_first(web, db, monkeypatch)
+    ran = []
+    for hour in range(1, 131):
+        for table in ("site_plan", "company_profile_run"):
+            db.execute(text("UPDATE %s SET started_at = started_at - interval '1 hour', "
+                            "finished_at = finished_at - interval '1 hour'" % table))
+        db.commit()
+        if sweep(t):
+            ran.append(hour)
+    assert ran == [1, 4, 16, 40, 64, 88, 112] and result_of(db, cid)["retries"] == len(svc.RETRY_HOURS)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    assert svc.company_profile_service.needs_run(db, cid, site) and not svc.waiting(db, cid, site)
+    assert svc.waiting_ids(db) == []
+    db.execute(text("UPDATE site_plan SET result = result || '{\"status\": \"ok\"}'"))
+    db.commit()
+    db.expire_all()
+    assert svc.waiting(db, cid, site) and cid in svc.waiting_ids(db)  # сайт открывается: свой повтор извлечения прежний
 
 
 def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
@@ -798,8 +825,8 @@ def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
     db.execute(text("UPDATE site_plan SET result = result - 'retries'"))
     db.commit()
     with monkeypatch.context() as m:  # без оплаты сервер на сайт не ходит: повтора не обещаем
-        m.setattr(client_progress.strategy_steps.work_access, "enforcing", lambda: True)
-        m.setattr(client_progress.strategy_steps.work_access, "allows", lambda *a, **k: False)
+        m.setattr(svc.work_access, "enforcing", lambda: True)
+        m.setattr(svc.work_access, "allows", lambda *a, **k: False)
         s = client_progress.strategy_steps._site_failed(db, cid)
         assert "больше не повторит" in s["text"]
         assert "retry_at" not in one(db, cid)["site"]["detail"]
@@ -812,6 +839,9 @@ def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
     assert (step()["who"], step()["code"]) == ("team", "plan_interrupted")
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
     assert web.get("/api/site/plan").json()["retry_at"] is None  # у обрывов свой предел
+    db.execute(text("UPDATE site_plan SET started_at = now()"))
+    db.commit()
+    assert step()["code"] == "no_pages"  # последняя попытка еще идет: обрывом не называем
     db.execute(text("UPDATE site_plan SET running = false,"
                     " result = (result - 'interrupted') || '{\"status\": \"ok\"}'"))
     db.commit()

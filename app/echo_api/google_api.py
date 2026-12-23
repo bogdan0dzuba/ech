@@ -1,7 +1,10 @@
-"""Чтение Google Search Console и GA4 клиента: списки сайтов и ресурсов для подключения, итоги для отчетов (Issue #332).
+"""Google Search Console и GA4 клиента: списки сайтов и ресурсов для подключения, итоги для отчетов (Issue #332).
 
-Только чтение, права webmasters.readonly и analytics.readonly (google_oauth.py). Форматы ответов взяты из документации
-Google (прочитано 14.12.2026) и НЕ проверены на живом аккаунте: приложения Google у сервиса еще нет.
+Чтение: права webmasters.readonly и analytics.readonly (google_oauth.py). Запись одна: подтвердить сайт клиента и
+добавить его в Search Console (gsc_verify_token, gsc_verify_site, gsc_add_site; вызывает только google_site.py,
+Issue #357).
+Форматы ответов взяты из документации Google (прочитано 14.12.2026, запись 23.12.2026); запись на живом аккаунте НЕ
+проверена.
 - Search Console: GET https://www.googleapis.com/webmasters/v3/sites (siteEntry: siteUrl, permissionLevel),
   POST .../sites/{siteUrl}/searchAnalytics/query;
   https://developers.google.com/webmaster-tools/v1/sites/list
@@ -44,6 +47,11 @@ GA_PING = GA_ACCOUNTS + "?pageSize=1"  # проверка живости ток�
 GA_STREAMS = "https://analyticsadmin.googleapis.com/v1beta/properties/%s/dataStreams"
 GA_REPORT = "https://analyticsdata.googleapis.com/v1beta/properties/%s:runReport"
 GSC_INSPECT = "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect"
+# Подтверждение и добавление сайта. Сверено 23.12.2026 с описаниями Google
+# (www.googleapis.com/discovery/v1/apis/siteVerification/v1/rest и searchconsole.googleapis.com/$discovery/rest)
+SV_TOKEN = "https://www.googleapis.com/siteVerification/v1/token"
+SV_VERIFY = "https://www.googleapis.com/siteVerification/v1/webResource?verificationMethod=META"
+GSC_ADD = "https://www.googleapis.com/webmasters/v3/sites/%s"
 GENERATIVE_SCOPE = "generativeAi"  # searchAnalytics.query, поле scope: генеративный поиск (AI Overviews, AI Mode)
 MAX_ITEMS = 100
 MAX_PAGES = 20  # страниц одного списка GA4: не кончился, значит не прочитан (сбой), а не короткий
@@ -63,6 +71,8 @@ PERMISSIONS = ("siteOwner", "siteFullUser", "siteRestrictedUser", "siteUnverifie
 # идентификатор сайта Search Console: свойство домена (sc-domain:имя) или адрес-префикс (https://имя/путь/)
 GSC_SITE_RE = re.compile(r"(?:sc-domain:[a-z0-9.-]{1,253}|https?://[a-z0-9.-]{1,253}(?::[0-9]{1,5})?/[^\s<>\"']{0,200})")
 PROPERTY_RE = re.compile(r"[1-9][0-9]{0,19}")  # без ведущих нулей: «0424242» и «424242» один ресурс
+TAG_RE = re.compile(r"[A-Za-z0-9_=-]{16,100}")  # значение метатега google-site-verification
+_TAG_CONTENT = re.compile(r"""\bcontent\s*=\s*["']([^"']*)["']""", re.IGNORECASE)
 MEASUREMENT_RE = re.compile(r"G-[A-Z0-9]{4,20}")
 _REASON_RE = re.compile(r"[A-Za-z_]{1,60}")
 _SCOPE_REASONS = {"ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions"}
@@ -311,6 +321,32 @@ class GoogleApi:
         if "ok" in codes:
             return "ok"  # токен жив: отказ второго сервиса (права, политика аккаунта, квота) не про живость токена
         return "scope_missing" if all(c == "scope_missing" for c in codes) else "unavailable"
+
+    def gsc_verify_token(self, token, site_url):
+        """Код для метатега google-site-verification (webResource.getToken). У клиента ничего не меняет. Google отдает
+        метатег целиком; берем только значение и только в ожидаемом виде: оно попадет на сайт клиента."""
+        got = self.request("POST", SV_TOKEN, self._auth(token), {
+            "verificationMethod": "META", "site": {"type": "SITE", "identifier": site_url}}).get("token")
+        found = _TAG_CONTENT.search(got) if isinstance(got, str) else None
+        value = found.group(1) if found else got
+        if not isinstance(value, str) or not TAG_RE.fullmatch(value):
+            raise ApiError("unavailable")
+        return value
+
+    def gsc_verify_site(self, token, site_url):
+        """Подтвердить сайт: Google сам ищет метатег на главной (webResource.insert). True: подтвержден. False: метатега
+        пока не видно (400). Повтор безопасен."""
+        try:
+            self.request("POST", SV_VERIFY, self._auth(token), {"site": {"type": "SITE", "identifier": site_url}})
+        except ApiError as e:
+            if e.status == 400:
+                return False
+            raise
+        return True
+
+    def gsc_add_site(self, token, site_url):
+        """Добавить сайт в список Search Console этого аккаунта (sites.add). Повтор безопасен."""
+        self.request("PUT", GSC_ADD % urllib.parse.quote(site_url, safe=""), self._auth(token))
 
     def _pages(self, url, token, budget, **query):
         """Страницы списка Admin API до последней. Недочитанный список это сбой: по нему нельзя сказать ни «ресурса

@@ -261,6 +261,8 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "connections": connections.summary(connections.get(db, cur.client.id), google),
         "google_available": google_oauth.configured(),  # ключи приложения Google на сервере (Issue #332)
         # какие сервисы Google предлагаем сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
+        # добавляем ли сайт клиента в Search Console сами (Issue #357): кнопка подключения говорит об этом
+        "google_site_add": google_oauth.add_enabled(),
         "google_offered": list(google_oauth.offered() or ()) if google_oauth.configured() else [],
         # возможности по фактически выданным правам; нет подключения или оно отключено: все false
         "google_capabilities": google_oauth.capabilities(

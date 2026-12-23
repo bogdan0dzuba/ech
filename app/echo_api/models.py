@@ -1397,6 +1397,44 @@ class SiteSetupOp(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+GOOGLE_SITE_STATUSES = ("active", "done", "expired")
+
+
+class GoogleSite(Base):
+    """Добавление сайта клиента в Search Console за него (Issue #357, echo_api.google_site): одна строка на сайт, пока
+    подключен тот же Google. conn_version: какое подключение (shown_version), с другим прежние код и подтверждение
+    аккаунта не действуют. tag: значение метатега google-site-verification, на сайте оно публичное."""
+
+    __tablename__ = "google_site"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_google_site_site"),
+        CheckConstraint("status IN %s" % (GOOGLE_SITE_STATUSES,), name="ck_google_site_status"),
+        CheckConstraint("status <> 'active' OR (next_at IS NOT NULL AND deadline_at IS NOT NULL)",
+                        name="ck_google_site_active"),
+        Index("ix_google_site_due", "next_at", postgresql_where=text("status = 'active'")),
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    host: Mapped[str] = mapped_column(String(253))
+    conn_version: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(8), default="active")
+    # чей доступ и кто запустил; доступ по ссылке: сотрудник, который ее выпустил
+    started_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    account_checked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    property_url: Mapped[str | None] = mapped_column(String(300), nullable=True)  # https://имя/, как сайт открывается
+    tag: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    need: Mapped[str | None] = mapped_column(String(24), nullable=True)  # чего ждем от человека, короткий код
+    checks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    next_at: Mapped[datetime | None] = _ts(nullable=True)
+    deadline_at: Mapped[datetime | None] = _ts(nullable=True)
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    lease_until: Mapped[datetime | None] = _ts(nullable=True)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 class SiteMetric(Base):
     """Последние числа для страницы «Здоровье сайта» (Issue #114): одна строка на клиента и источник.
 

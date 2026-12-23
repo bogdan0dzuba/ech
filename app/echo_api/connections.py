@@ -365,6 +365,9 @@ def erase_google_data(db: Session, client_id) -> None:
     # (hold_new) остается, иначе отключение Google молча открыло бы выпуск. После Site: тот же порядок блокировок,
     # что у смены адреса сайта
     page_watch_gate.forget(db, client_id, enabled=False)
+    from echo_api import google_site  # google_site -> connections: импорт на месте, без цикла
+
+    google_site.forget(db, client_id)  # незаконченное добавление сайта шло с этим доступом (Issue #357)
 
 
 def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = True,

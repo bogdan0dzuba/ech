@@ -17,12 +17,22 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import connections, crypto, first_collect, page_watch_gate, resource_match, shown_version, site_check
+from echo_api import (
+    connections,
+    crypto,
+    first_collect,
+    google_site,
+    page_watch_gate,
+    resource_match,
+    shown_version,
+    site_check,
+    site_setup,
+)
 from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.access_providers import choose_google, exclusive_ga4, restrict_discovery
-from echo_api.api_routes import Current, SiteExpected, _site, _site_view, owner
+from echo_api.api_routes import Current, SiteExpected, _site, _site_view, current, owner
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -41,11 +51,14 @@ PROVIDER = connections.GOOGLE
 class GoogleStartBody(BaseModel):
     # клиент явно согласился подключить GA4 (кабинет показал, зачем он и почему подходит не всем; решение 802)
     ga4: StrictBool = False
+    # у кнопки было сказано, что сайт добавим сами; вкладка с прежними словами поля не шлет, и лишних прав не просим
+    add: StrictBool = False
 
 
 @router.post("/api/connections/google/start")
 def start(body: GoogleStartBody | None = None, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Ссылка на согласие Google (права только на чтение). Ответ: {url}.
+    """Ссылка на согласие Google. Ответ: {url}. Права только на чтение, а с add и включенным добавлением сайта
+    (google_oauth.add_enabled) еще и на подтверждение и добавление сайта в Search Console (Issue #357).
 
     Просим все предлагаемые права чтения сразу: Search Console и GA4 (решение владельца 19.12: при подключении
     берем все, что нужно для работы; заменяет условие решения 802 «GA4 только с отдельного согласия»). Тело
@@ -56,7 +69,8 @@ def start(body: GoogleStartBody | None = None, cur: Current = Depends(owner), db
     if not g.requested_for(True):
         return JSONResponse({"error": "not_configured"}, status_code=503)
     try:
-        url, nonce = g.start(y.state_key(), cur.client.id, str(cur.session.id), svc.NoNonceStore(), ga4=True)
+        url, nonce = g.start(y.state_key(), cur.client.id, str(cur.session.id), svc.NoNonceStore(), ga4=True,
+                             add=body is not None and body.add)
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)
     response = JSONResponse({"url": url})
@@ -81,13 +95,18 @@ def callback(
     collector=Depends(first_collect.get_runner),
     collect_deps=Depends(first_collect.get_deps),
     prober: site_check.Prober = Depends(site_check.get_prober),
+    add_runner=Depends(site_setup.get_runner),
+    add_deps=Depends(google_site.get_deps),
 ):
     if request.query_params.get("state", "").startswith("access_"):
         from echo_api import access_routes
 
-        return access_routes.callback(request, db, "google", gateway, api, collector, collect_deps, prober=prober)
+        return access_routes.callback(
+            request, db, "google", gateway, api, collector, collect_deps, prober=prober,
+            added=lambda cid, uid: google_site.after_connect(db, cid, uid, add_runner, add_deps))
     result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway,
-                     api, prober, lambda cid: first_collect.safely(cid, first_collect.GOOGLE, collector, collect_deps))
+                     api, prober, lambda cid: first_collect.safely(cid, first_collect.GOOGLE, collector, collect_deps),
+                     lambda cid, uid: google_site.after_connect(db, cid, uid, add_runner, add_deps))
     result.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
     return result
 
@@ -100,8 +119,10 @@ def _peek_project(state: str):
     return ref[len(g.REF_PREFIX):]
 
 
-def _finish(request, query, nonce, db, settings, gateway, api, prober, connected=None) -> Response:
+def _finish(request, query, nonce, db, settings, gateway, api, prober, connected=None,
+            added=None) -> Response:
     """api, prober: после сохранения выбираем подходящее сайту сами (choose_google).
+    added(client_id, user_id): сайта в аккаунте нет, добавляем его сами (google_site).
     connected(client_id): после сохранения токенов (первый сбор того, что уже выбрано, first_collect)."""
     if query.get("error") == "access_denied":
         return _back(settings, "denied")
@@ -148,6 +169,8 @@ def _finish(request, query, nonce, db, settings, gateway, api, prober, connected
             log.warning("google: выбор после подключения не сделан (%s)", type(e).__name__)
     if connected is not None:
         connected(client_id)
+    if added is not None:
+        added(client_id, user_id)
     return _back(settings)
 
 
@@ -333,6 +356,46 @@ def disconnect(
     connections.revoke(db, cur.client.id, provider=PROVIDER)
     revoked = bool(secret) and gateway.revoke(secret)
     return {"google_revoked": revoked}
+
+
+def _refused(e: google_site.Refused) -> JSONResponse:
+    headers = {"Retry-After": str(e.retry_after)} if e.retry_after else None
+    return JSONResponse({"error": e.code}, status_code=e.status, headers=headers)
+
+
+@router.get("/api/site/google/add")
+def get_add(cur: Current = Depends(current), db: Session = Depends(get_db)):
+    """Ход добавления сайта в Search Console. Код подтверждения поддержке не показываем, как в /api/site/setup."""
+    out = google_site.view(db, cur.client.id)
+    return {**out, "tag": None} if cur.role == "support" else out
+
+
+@router.post("/api/site/google/add")
+def post_add(cur: Current = Depends(owner), db: Session = Depends(get_db), runner=Depends(site_setup.get_runner),
+             deps=Depends(google_site.get_deps)):
+    """Проверить сейчас или начать заново. 202: проход идет в фоне, итог в GET."""
+    try:
+        google_site.check_now(db, cur.client.id, cur.user.id)
+    except google_site.Refused as e:
+        return _refused(e)
+    google_site.submit(cur.client.id, runner, deps)
+    return JSONResponse(google_site.view(db, cur.client.id), status_code=202)
+
+
+class GoogleAccountBody(BaseModel):
+    version: Annotated[StrictStr, Field(min_length=1, max_length=64)]  # какое подключение было на экране
+
+
+@router.post("/api/site/google/add/account")
+def post_add_account(body: GoogleAccountBody, cur: Current = Depends(owner), db: Session = Depends(get_db),
+                     runner=Depends(site_setup.get_runner), deps=Depends(google_site.get_deps)):
+    """Доступ по ссылке: сотрудник подтвердил, что аккаунт Google дал клиент."""
+    try:
+        google_site.confirm_account(db, cur.client.id, cur.user.id, body.version)
+    except google_site.Refused as e:
+        return _refused(e)
+    google_site.submit(cur.client.id, runner, deps)
+    return JSONResponse(google_site.view(db, cur.client.id), status_code=202)
 
 
 class GoogleSiteBody(BaseModel):

@@ -73,10 +73,12 @@ class Step(Secret):
 
 
 class Start(Step):
-    # человек на странице разрешил создать в своем аккаунте недостающее для этого сайта; только Яндекс
+    # человек на странице разрешил создать в своем аккаунте недостающее для этого сайта
     create: StrictBool = False
     # страница показала слова про счетчик Метрики: без них право на него не просим, даже если выключатель уже включен
     counter: StrictBool = False
+    # страница сказала, что сайт добавим в Search Console сами: без этих слов прав на запись у Google не просим
+    add: StrictBool = False
 
 
 def _project(request: Request, cur: Current = Depends(owner), db=Depends(get_db)):
@@ -261,7 +263,8 @@ def _view(db, token):
                 "ask" in steps["yandex"] or "tried" in steps["yandex"]
                 or access_site.login_helps(db, data["client_id"])),
             "google_available": google_oauth.configured(),
-            "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
+            "counter_offered": y.write_enabled(), "google_add": google_oauth.add_enabled(),
+            "telegram": access_telegram.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"], data)}
 
 
@@ -308,13 +311,15 @@ def _cookie(provider):
 @router.post("/access-link/start")
 def start(body: Start, db=Depends(get_db)):
     browser = secrets.token_urlsafe(32)
-    create = body.create and body.provider == "yandex"
-    counter = create and body.counter and y.write_enabled()
+    add = body.provider == "google" and body.create and body.add and google_oauth.add_enabled()
+    create = add or (body.create and body.provider == "yandex")
+    counter = create and body.provider == "yandex" and body.counter and y.write_enabled()
     data = _opened(db, body.token)
     if service_hold.is_held(db, data["client_id"]):
         raise HTTPException(409, "service_hold")
     step = _step(db, data, body.provider)
-    more = create and step["status"] == "connected" and access_site.extendable(db, data["client_id"])
+    more = (create and body.provider == "yandex" and step["status"] == "connected"
+            and access_site.extendable(db, data["client_id"]))
     if not (step.get("gap") or more):
         _refuse_done(step)
     state = invites.begin(db, body.token, body.provider, browser, create, counter,
@@ -322,7 +327,7 @@ def start(body: Start, db=Depends(get_db)):
     if not state:
         _late(db, body)
     try:
-        url = access_providers.start(body.provider, state, counter=counter)
+        url = access_providers.start(body.provider, state, counter=counter, add=add)
     except (RuntimeError, ValueError):
         raise HTTPException(503, "not_configured") from None
     db.commit()
@@ -358,8 +363,10 @@ def _save(db, data, provider, found):
     return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"], doubt)
 
 
-def callback(request, db, provider, gateway, api, collector, deps, resume=None, prober=None):
+def callback(request, db, provider, gateway, api, collector, deps, resume=None, prober=None,
+             added=None):
     """Возврат из сервиса по ссылке. Сеансы кабинета этого браузера не читаются и не меняются.
+    added(client_id, user_id): после Google добавить сайт в Search Console, если его там нет (google_site).
     resume(client_id): продолжить настройку сайта после Яндекса. prober: проверка сайта перед выбором ресурса GA4."""
     response = RedirectResponse("/access-link", status_code=303, headers={"Referrer-Policy": "no-referrer"})
     query = request.query_params
@@ -402,4 +409,6 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None, 
         first_collect.safely(cid, sources, collector, deps)
         if resume is not None:
             resume(cid)
+        if added is not None:
+            added(cid, data["actor_id"])
     return response

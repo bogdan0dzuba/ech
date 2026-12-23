@@ -85,7 +85,7 @@ describe("плашка после подключения: выбор проси�
   it("права на сайт Вебмастера не подтверждены: говорим об этом, а не «выбирать не нужно»", () => {
     const at = (webmaster_rights: WebmasterRights) => yandexReturnNotice(me({ metrika_counter_id: "1", webmaster_host_id: "h", webmaster_rights }), "home").text;
     expect(at("ok")).toContain("выбирать их заново не нужно");
-    expect(at("needs_confirm")).toContain("Нет доступа к данным сайта в Вебмастере");
+    expect(at("needs_confirm")).toContain("Что осталось сделать"); // подтверждает, возможно, сама настройка: говорит строка
     expect(at("host_missing")).toContain("Этого сайта нет в Вебмастере");
     expect(at("needs_confirm")).not.toContain("не нужно");
   });

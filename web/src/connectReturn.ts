@@ -78,9 +78,9 @@ export function yandexReturnNotice(me: Me, where: ReturnPlace): { ok: boolean; t
   const there = where === "list" ? " ниже" : " на экране «Подключения»";
   const rights = webmasterRights(me.site);
   // сайт выбран, но прав на него нет: «выбирать заново не нужно» звучало бы как «все готово»
-  if (counter && host && rights && rights !== "ok") return { ok: true, text: `Яндекс подключен, счетчик и сайт в Вебмастере выбраны. ${WEBMASTER_RIGHTS[rights].note}.` };
-  if (counter && host) return { ok: true, text: "Яндекс подключен. Выбранные счетчик и сайт в Вебмастере сохранены, выбирать их заново не нужно." };
-  // счетчик и сайт может найти сама «Настройка сайта» (Issue #1206): что осталось и кому, знают строки «Подключений»
+  if (counter && host && rights && rights !== "ok" && rights !== "needs_confirm") return { ok: true, text: `Яндекс подключен, счетчик и сайт в Вебмастере выбраны. ${WEBMASTER_RIGHTS[rights].note}.` };
+  if (counter && host && rights !== "needs_confirm") return { ok: true, text: "Яндекс подключен. Выбранные счетчик и сайт в Вебмастере сохранены, выбирать их заново не нужно." };
+  // счетчик и сайт может найти, а права подтвердить сама «Настройка сайта» (Issue #1206): что осталось и кому, знают строки «Подключений»
   return { ok: true, text: `Яндекс подключен. Что осталось сделать, видно${there}.` };
 }
 

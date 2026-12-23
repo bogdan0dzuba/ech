@@ -669,7 +669,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <Banner kind="info">Сайт проверить не удалось. {probeForUrl.reason ? `${sentence(probeForUrl.reason)} ` : ""}Выберите, на чем он сделан, сами.</Banner>
             )}
             {!probeBusy && noteForUrl && <Banner kind="info">{noteForUrl}</Banner>}
-            {!probeBusy && probeForUrl && (probeForUrl.status === "ok" || probeForUrl.domain || probeForUrl.blog) && <Found probe={probeForUrl} />}
+            {!probeBusy && probeForUrl && (probeForUrl.status === "ok" || probeForUrl.domain || probeForUrl.blog) && <Found probe={probeForUrl} leads={leads} />}
             {showEngines && !probeBusy && (
               <>
                 <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
@@ -984,7 +984,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
               <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
               <li>Метрика: {metrikaLine(me) ?? (skipped.has("metrika") ? "пропущена, можно подключить позже" : leadLine(leads.metrika) ?? "не подключена")}</li>
-              <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {webmasterLine(me) ?? (skipped.has("webmaster") ? "пропущен, можно подключить позже" : leadLine(leads.webmaster) ?? "не подключен")}</li>
+              <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {me.site?.webmaster_host_id ? leadLine(leads.webmaster) ?? webmasterLine(me) : skipped.has("webmaster") ? "пропущен, можно подключить позже" : leadLine(leads.webmaster) ?? "не подключен"}</li>
               {showGoogle && <GoogleLines me={me} />}
               <li>{publishing}</li>
             </ul>

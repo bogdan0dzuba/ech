@@ -1,5 +1,5 @@
 // Шаги «Метрика» и «Вебмастер»: только подходящие ресурсы, единственный предвыбран, чужое скрыто и не выбирается (Issue #494).
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -381,6 +381,19 @@ describe("счетчик и сайт ведет «Настройка сайта�
     await waitFor(() => expect(screen.getByRole("link", { name: "Что сделать" })).toBeTruthy());
     expect(screen.queryByText(/сайтов нет/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Сохранить" })).toBeNull();
+  });
+
+  it("итог мастера и шаг «Сайт» говорят словами настройки, а не «Нет доступа» и «Выберите счетчик»", async () => {
+    const me = { ...linked, site: { ...linked.site!, webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "needs_confirm" as const } };
+    await withSetup("/connect?step=done&guided=1", "site_closed", empty, me);
+    expect(await screen.findByText(/Вебмастер: сайт есть в Вебмастере, осталось подтвердить/)).toBeTruthy();
+    expect(document.body.textContent).toContain("Метрика: счетчик найдем или создадим сами");
+    expect(document.body.textContent).not.toContain("Нет доступа");
+    cleanup();
+    const probe = { url: siteBase.url, status: "ok", reason: null, checked_at: null, engine: "tilda", counters: { status: "not_in_html", ids: [] }, ga4: { status: "not_in_html", ids: [] } };
+    await show(me, "/connect?step=site&guided=1", empty, { getSiteSetup: vi.fn().mockResolvedValue(setup("site_closed")), getProbe: vi.fn().mockResolvedValue(probe) });
+    expect(await screen.findByText(/Сайт не открылся для проверки\. Что сделать, написано в «Подключениях»/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Нет доступа к данным|Выберите счетчик на шаге|его нужно создать/);
   });
 
   it("сайт в Вебмастере добавлен и не подтвержден: одна плашка настройки вместо «нет доступа к данным»", async () => {

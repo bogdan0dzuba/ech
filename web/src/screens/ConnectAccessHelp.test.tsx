@@ -26,6 +26,25 @@ const team = (over: Partial<Me> = {}) => me({ platform_role: "admin", ...over })
 const text = (p: SiteProbe, m: Me) => accessSteps(p, m).join("\n");
 const empty = { connections: [] as Connection[], site: site({ metrika_counter_id: null, webmaster_host_id: null }) };
 
+describe("счетчик и сайт ведет «Настройка сайта» (№1206)", () => {
+  const lead = (ask: string, self = false) => ({ note: `Сделаем сами. ${ask}`, ask, to: "/connect#site-setup", label: "", self, manual: false });
+  const none = me({ site: site({ metrika_counter_id: null, webmaster_host_id: null }) });
+  it("просим ее шаг один раз, выбирать руками не просим", () => {
+    const l = lead("Подтвердите, что доступ дал клиент");
+    expect(accessSteps(probe(), none, new Set(), { metrika: l, webmaster: l })).toEqual(["Подтвердите, что доступ дал клиент. Что сделать, написано в «Подключениях», в карточке «Настройка сайта»."]);
+  });
+  it("от человека ничего не нужно: шага нет; ведет только счетчик: сайт выбирают по-прежнему", () => {
+    expect(accessSteps(probe(), none, new Set(), { metrika: lead("", true), webmaster: lead("", true) })).toEqual([]);
+    expect(accessSteps(probe(), none, new Set(), { metrika: lead("", true), webmaster: null })).toEqual(["Выберите сайт на шаге «Яндекс Вебмастер»."]);
+  });
+  it("права подтвердит настройка: «Нет доступа» не пишем; пропущенное не возвращаем", () => {
+    const m = me({ site: site({ webmaster_rights: "needs_confirm" }) });
+    expect(accessSteps(probe(), m, new Set(), { metrika: null, webmaster: lead("Сайт не открылся для проверки") })).toEqual([expect.stringContaining("Сайт не открылся для проверки")]);
+    expect(accessSteps(probe(), m).join()).toContain("Нет доступа");
+    expect(accessSteps(probe(), none, new Set(["metrika", "webmaster"]), { metrika: lead("а"), webmaster: lead("б") })).toEqual([]);
+  });
+});
+
 describe("Кто смотрит", () => {
   it("клиент-владелец и сотрудник сопровождения", () => {
     expect(viewerOf(me())).toBe("owner");

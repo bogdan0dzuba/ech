@@ -156,7 +156,8 @@ restore_into() {  # зашифрованный файл + ключ -> новая
   if [[ -n "$(pg psql -X -qAt -d postgres -c "SELECT 1 FROM pg_roles WHERE rolname='echo_app'")" ]]; then
     owner_opts=(-O echo_app); restore_opts=(--role=echo_app)
   fi
-  pg createdb "${owner_opts[@]}" "$db"
+  # Кодировка явная: иначе база берет кодировку кластера, а на новом сервере без локали это SQL_ASCII, с которой приложение не работает.
+  pg createdb -E UTF8 -T template0 "${owner_opts[@]}" "$db"
   RESTORE_DB=$db
   # pg_restore из конвейера заканчивает чтение на последнем элементе и не дочитывает хвост (второе оглавление в копиях, снятых до
   # исправления dump_db): остаток дочитывает cat, иначе age получает SIGPIPE (код 141) при полностью восстановленной базе.

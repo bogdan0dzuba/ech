@@ -330,6 +330,16 @@ if (( $(stat -c %s "$T/legacy.dump") < $(stat -c %s "$T/piped.dump") + 65536 ));
 age -r "$rec" -o "$T/legacy.age" < "$T/legacy.dump"; rm -f "$T/legacy.dump" "$T/piped.dump"
 rest=$(eb5 restore "$T/legacy.age" "$T/key" echo_a501_r2) || { cat "$T/err5" >&2; fail "A5-01: restore копии старого вида (хвост после данных)"; }
 grep -q '^public.t 100 ' <<< "$rest" && grep -q '^finance.fin_x 3 ' <<< "$rest" || fail "A5-01: restore копии старого вида: таблицы не совпали"
+# 5в2. новый сервер без локали: кластер в SQL_ASCII, восстановленная база все равно UTF8 (со SQL_ASCII приложение не работает)
+ver5=$(psq postgres "SELECT current_setting('server_version_num')::int / 10000"); enc_c=echoenc$$
+trap 'pg_dropcluster --stop "$ver5" "$enc_c" >/dev/null 2>&1 || true; drop_test_dbs; cleanup_role; rm -rf "$T"' EXIT
+pg_createcluster --locale C -e SQL_ASCII "$ver5" "$enc_c" --start >"$T/enc.log" 2>&1 || { cat "$T/enc.log" >&2; fail "кодировка: пробный кластер не создан"; }
+enc_port=$(pg_lsclusters -h | awk -v c="$enc_c" '$2 == c {print $3}')
+[[ "$(PGPORT=$enc_port psq postgres "SHOW server_encoding")" == SQL_ASCII ]] || fail "кодировка: пробный кластер не SQL_ASCII, проверка ничего не докажет"
+PGPORT=$enc_port eb5 restore "$T/legacy.age" "$T/key" echo_a501_enc >/dev/null || { cat "$T/err5" >&2; fail "кодировка: restore на кластере SQL_ASCII"; }
+[[ "$(PGPORT=$enc_port psq echo_a501_enc "SHOW server_encoding")" == UTF8 ]] || fail "кодировка: восстановленная база не UTF8"
+[[ "$(PGPORT=$enc_port psq echo_a501_enc "SELECT char_length(obj_description('public.t'::regclass))")" == 204000 ]] || fail "кодировка: русский текст после восстановления считается не по буквам"
+pg_dropcluster --stop "$ver5" "$enc_c" || fail "кодировка: пробный кластер не удален"
 # 5г. сбой в самом конце восстановления (событийный триггер создает только суперпользователь, восстановление идет от echo_app):
 # данные уже в базе; база и каталог файлов остаются, база помечена, код ошибки ненулевой
 psq "$L" "CREATE FUNCTION a501_evt() RETURNS event_trigger LANGUAGE plpgsql AS \$\$BEGIN END\$\$; CREATE EVENT TRIGGER a501_et ON ddl_command_start EXECUTE FUNCTION a501_evt();"

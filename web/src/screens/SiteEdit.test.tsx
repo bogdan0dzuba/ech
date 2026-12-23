@@ -34,6 +34,7 @@ const state = (over: Partial<SiteEditState> = {}): SiteEditState => ({
   available: true,
   reason: null,
   enabled: true,
+  site_url: "https://xn--e1afmkfd.xn--p1ai",
   note: "Безопасная правка меняет только заголовок и краткое описание.",
   limits: { per_day: 5, used_today: 1, title_max: 200, excerpt_max: 500 },
   posts: [{ publication_id: "p1", post_id: 10, url: "https://shop.ru/kak-vybrat/", article_title: "Как выбрать кухню" }],
@@ -72,18 +73,23 @@ describe("Безопасная правка", () => {
     const btn = (await screen.findByRole("button", { name: "Включить безопасную правку" })) as HTMLButtonElement;
     expect(btn.disabled).toBe(true);
     expect(screen.queryByText("Новая правка")).toBeNull();
+    expect(screen.getByText(/менять на сайте пример\.рф заголовок/)).toBeTruthy();
     await userEvent.click(screen.getByRole("checkbox"));
     expect(btn.disabled).toBe(false);
     await userEvent.click(btn);
-    expect(setSiteEditEnabled).toHaveBeenCalledWith(true);
+    expect(setSiteEditEnabled).toHaveBeenCalledWith(true, "https://xn--e1afmkfd.xn--p1ai");
     expect(api.getSiteEdit).toHaveBeenCalledTimes(2);
   });
 
-  it("сайт сменился, пока правку включали: сказано, что проверить", async () => {
-    show({ getSiteEdit: vi.fn().mockResolvedValue(state({ enabled: false })), setSiteEditEnabled: vi.fn().mockRejectedValue(new ApiRequestError("site_changed", 409)) });
+  it("сайт сменился после открытия вкладки: отказ объяснен, назван новый сайт, согласие спрошено заново", async () => {
+    const getSiteEdit = vi.fn().mockResolvedValueOnce(state({ enabled: false })).mockResolvedValue(state({ enabled: false, site_url: "https://novyi.ru" }));
+    show({ getSiteEdit, setSiteEditEnabled: vi.fn().mockRejectedValue(new ApiRequestError("site_changed", 409)) });
     await userEvent.click(await screen.findByRole("checkbox"));
     await userEvent.click(screen.getByRole("button", { name: "Включить безопасную правку" }));
-    expect(await screen.findByText(/Пока вы включали правку, адрес сайта изменился/)).toBeTruthy();
+    expect(await screen.findByText(/Адрес сайта с тех пор изменился, правку мы не включили/)).toBeTruthy();
+    expect(await screen.findByText(/менять на сайте novyi\.ru/)).toBeTruthy();
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByRole("button", { name: "Включить безопасную правку" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("нет доступа к WordPress: причина словами и ссылка на подключения, кнопок правки нет", async () => {

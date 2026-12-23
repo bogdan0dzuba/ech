@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { SiteEditField, SiteEditItem, SiteEditState } from "../api/types";
 import { useSessionOptional } from "../auth/session";
+import { readableSite } from "../domain";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
@@ -77,7 +78,8 @@ export default function SiteEdit() {
   const [view, setView] = useState<{ status: "loading" } | { status: "error"; error: Error } | { status: "ready"; data: SiteEditState }>({ status: "loading" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
+  // согласие дают на сайт, который видят: сменился адрес, галочка снимается сама
+  const [agreed, setAgreed] = useState<string | null>(null);
   const [pub, setPub] = useState("");
   const [field, setField] = useState<SiteEditField>("title");
   const [value, setValue] = useState("");
@@ -132,6 +134,9 @@ export default function SiteEdit() {
     void act(call);
   }
 
+  const site = data?.site_url ?? "";
+  const shown = readableSite(site);
+  const confirm = !!site && agreed === site;
   const posts = data?.posts ?? [];
   const chosen = pub || posts[0]?.publication_id || "";
   const max = data ? (field === "title" ? data.limits.title_max : data.limits.excerpt_max) : 0;
@@ -180,10 +185,13 @@ export default function SiteEdit() {
               {owner && !data.enabled && (
                 <div className="stack">
                   <label className="row small">
-                    <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} /> Я разрешаю Echo AI менять заголовок и краткое описание записей, опубликованных нами, после моего согласия на каждую правку
+                    <input type="checkbox" checked={confirm} onChange={(e) => setAgreed(e.target.checked ? site : null)} /> Я разрешаю Echo AI менять на сайте {shown} заголовок и краткое описание записей, опубликованных Echo AI, после моего согласия на каждую правку
                   </label>
                   <div className="row">
-                    <button className="btn primary" disabled={busy || !confirm} onClick={() => void act(() => api.setSiteEditEnabled(true), () => setConfirm(false))}>
+                    <button className="btn primary" disabled={busy || !confirm} onClick={() => {
+                      setAgreed(null);
+                      void act(() => api.setSiteEditEnabled(true, site));
+                    }}>
                       Включить безопасную правку
                     </button>
                   </div>

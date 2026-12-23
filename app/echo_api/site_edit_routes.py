@@ -26,6 +26,7 @@ def _error(e: se.Refused) -> JSONResponse:
 class PermissionBody(BaseModel):
     enabled: bool
     confirm: bool = False  # включение: клиент прочитал условия на экране
+    site: str | None = Field(default=None, max_length=300)  # адрес сайта, который экран показывал рядом с условиями
 
 
 class ProposalBody(BaseModel):
@@ -50,7 +51,7 @@ def put_permission(body: PermissionBody, cur: Current = Depends(owner), db: Sess
         return JSONResponse({"error": "confirm_required"}, status_code=422)
     site = se.site_of(db, cur.client.id)
     try:
-        se.set_permission(db, client_id=cur.client.id, site=site, user_id=cur.user.id, on=body.enabled)
+        se.set_permission(db, client_id=cur.client.id, site=site, user_id=cur.user.id, on=body.enabled, seen=body.site)
     except se.Refused as e:
         return _error(e)
     return se.view(db, cur.client.id, site)

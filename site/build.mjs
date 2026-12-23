@@ -7,6 +7,7 @@ import { layout, abs } from './lib/layout.mjs';
 import { homePage, casePage, cabinetPage, contactsPage, privacyPage, consentPage, notFoundPage } from './lib/pages.mjs';
 import { loadTextPages } from './lib/text-pages.mjs';
 import { loadPosts, blogIndexPage, postPage } from './lib/blog.mjs';
+import { connectGuidePages } from './lib/connect-guide.mjs';
 import { loadUpdates, updatesPages } from './lib/updates.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -25,7 +26,7 @@ const updPages = updatesPages(updates);
 
 const textPages = loadTextPages(pagesDir);
 
-const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), ...updPages, cabinetPage(), contactsPage(), ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
+const pages = [homePage(posts), casePage(), blogIndexPage(posts), ...posts.map(postPage), ...updPages, cabinetPage(), contactsPage(), ...connectGuidePages(), ...textPages, privacyPage(), consentPage(), notFoundPage()].filter(Boolean);
 
 // Текстовая страница не занимает адрес страницы из кода и не ложится поверх файлов сайта
 for (const t of textPages) {

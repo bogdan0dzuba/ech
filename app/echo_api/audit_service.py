@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 from echo_api import audit_checks, audit_crawl, audit_leads, crypto, site_probe
 from echo_api.config import Settings
 from echo_api.database import session_factory
+from echo_api.db_locks import person_first
 from echo_api.domain_names import registrable_domain  # noqa: F401 - совместимость с прежними импортами (Issue #659)
 from echo_api.models import AuditHit, AuditLog, AuditReport, Client, PlatformSetting
 
@@ -677,6 +678,8 @@ def claim(db: Session, key, client_id, user_id=None) -> tuple[AuditReport, bool]
         found = find(db, key)  # заодно оборвет зависшую проверку: клиент увидит честный сбой, а не вечное «идет»
     if found is None:
         raise AuditError("not_found", 404)
+    if user_id is not None:
+        person_first(db, user_id)
     if db.execute(select(Client.id).where(Client.id == client_id).with_for_update()).first() is None:
         db.rollback()  # клиент удален между проверкой сессии и привязкой: отказ, а не ошибка внешнего ключа
         raise AuditError("not_found", 404)

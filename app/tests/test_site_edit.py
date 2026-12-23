@@ -172,7 +172,7 @@ def site_of(db, cid):
 
 
 def enable(db, cid, user=None):
-    se.set_permission(db, client_id=cid, site=site_of(db, cid), user_id=user, on=True)
+    se.set_permission(db, client_id=cid, site=site_of(db, cid), user_id=user, on=True, seen=SITE)
 
 
 def propose(db, fake, cid, pid, field="title", value="Как выбрать кухню: таблица размеров", **kw):
@@ -315,12 +315,12 @@ def test_default_is_off_and_nothing_touches_the_site(db, fake):
 
 def test_permission_needs_wordpress_and_active_access(db, fake):
     cid = make_client(db, slug="noaccess", site=SITE)
-    assert refused(se.set_permission, db, client_id=cid, site=site_of(db, cid), user_id=None, on=True) == "no_access"
+    assert refused(se.set_permission, db, client_id=cid, site=site_of(db, cid), user_id=None, on=True, seen=SITE) == "no_access"
     db.execute(text("UPDATE site SET engine = 'tilda'"))
     db.commit()
     db.expire_all()
-    assert refused(se.set_permission, db, client_id=cid, site=site_of(db, cid), user_id=None, on=True) == "not_wordpress"
-    assert refused(se.set_permission, db, client_id=cid, site=None, user_id=None, on=True) == "no_site"
+    assert refused(se.set_permission, db, client_id=cid, site=site_of(db, cid), user_id=None, on=True, seen=SITE) == "not_wordpress"
+    assert refused(se.set_permission, db, client_id=cid, site=None, user_id=None, on=True, seen=SITE) == "no_site"
     assert fake.requests == []
 
 
@@ -1364,7 +1364,7 @@ def test_saving_the_site_does_not_deadlock(db, fake, act, held):
     kw = dict(client_id=cid, user_id=user)
     work = dict(edit_id=eid, editor=editor_for(fake), runner=Hold(), **kw)
     jobs = {
-        "on": lambda s, site: se.set_permission(s, site=site, on=True, **kw),
+        "on": lambda s, site: se.set_permission(s, site=site, on=True, seen=SITE, **kw),
         "off": lambda s, site: se.set_permission(s, site=site, on=False, **kw),
         "propose": lambda s, site: se.propose(s, site=site, publication_id=pid, field="excerpt", value="Размеры и цены",
                                               basis="manual", editor=editor_for(fake), **kw),
@@ -1415,7 +1415,7 @@ def test_permission_is_not_given_to_what_changed_meanwhile(db, fake, meanwhile, 
 
     def run():
         with Session(bind=bind) as s:
-            return refused(se.set_permission, s, client_id=cid, site=site_of(s, cid), user_id=None, on=True)
+            return refused(se.set_permission, s, client_id=cid, site=site_of(s, cid), user_id=None, on=True, seen=SITE)
 
     with ThreadPoolExecutor(1) as pool, Session(bind=bind) as save:
         save.execute(select(Client.id).where(Client.id == cid).with_for_update())

@@ -76,8 +76,8 @@ def _member(db: Session, acc: Account, project_id: UUID) -> tuple:
 @router.get("/{project_id}/connections")
 def get_site_connections(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
     """Что именно подключено на сайте из списка (Issue #1316): названия и состояния, без ключей и чисел."""
-    client, _role = _member(db, acc, project_id)
-    return JSONResponse({"items": site_connections.view(db, client.id)}, headers=NO_STORE)
+    client, role = _member(db, acc, project_id)
+    return JSONResponse({"items": site_connections.view(db, client.id, role == "owner")}, headers=NO_STORE)
 
 
 @router.get("/{project_id}/weekly-report")

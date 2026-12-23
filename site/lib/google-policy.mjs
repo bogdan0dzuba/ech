@@ -43,7 +43,7 @@ export function googlePolicy(email) {
 <h3>Кто видит данные</h3>
 <ul class="check">
 <li>Участники вашего проекта в кабинете.</li>
-<li>Если вы дали доступ по ссылке от нашего сотрудника, числа Google по вашему сайту видит сотрудник Echo AI, который его ведет. Об этом с 23.12.2026 сказано у кнопки, и, нажимая ее, вы на это соглашаетесь. Если сайт начнет вести другой сотрудник, их будет видеть он.</li>
+<li>Если вы дали доступ по ссылке от нашего сотрудника, числа Google по вашему сайту видит сотрудник Echo AI, который его ведет. Об этом сказано у кнопки, и, нажимая ее, вы на это соглашаетесь. Если вы подключились раньше и этих слов не видели, вы можете возразить письмом или отключить Google. Если сайт начнет вести другой сотрудник, их будет видеть он.</li>
 <li>Если вы разрешили нам править страницы сайта, наш сотрудник видит, какие страницы отобраны для ссылок, есть ли названная им страница в Google и участвует ли она в проверке ссылок.</li>
 <li>Остальные сотрудники видят только состояние подключения, выданные права, выбранные сайт и ресурс, число подсказок по данным Google без самих данных и то, что выпуск статей остановлен из-за малой доли страниц в Google.</li>
 </ul>
@@ -98,7 +98,7 @@ export function googlePolicy(email) {
 <h3>Who can see the data</h3>
 <ul class="check">
 <li>Members of your project in the dashboard.</li>
-<li>If you gave access through a link from our employee, the Echo AI employee who manages your website sees its Google numbers. Since 23 December 2026 the text next to the button says so, and by pressing it you agree. If another employee takes over your website, they will see them.</li>
+<li>If you gave access through a link from our employee, the Echo AI employee who manages your website sees its Google numbers. The text next to the button says so, and by pressing it you agree. If you connected earlier and did not see this text, you can object by email or disconnect Google. If another employee takes over your website, they will see them.</li>
 <li>If you allowed us to edit pages of your website, our employee sees which pages were selected for links whether a page they name is in Google and whether it takes part in a link check.</li>
 <li>Other employees see only the connection state, the granted scopes, the selected site and property, the number of suggestions based on Google data without the data itself, and the fact that publishing is paused because few pages are in Google.</li>
 </ul>

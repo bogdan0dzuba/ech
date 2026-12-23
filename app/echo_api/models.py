@@ -2436,7 +2436,7 @@ class NotifyReportMessage(Base):
     Отдельно от notify_message: у сводок ключ (chat_id, slot_at), отчет в слот 10:00 вытеснил бы сводку, а его window_to
     сдвинул бы окно следующей сводки. Ключ (chat_id, week_start): одно сообщение на неделю проекта в чат, пересборка
     недели его не повторяет. Строка создается при сборке недели в свой срок (weekly_report.build_week) для чатов с видом
-    weekly_report; text хранится готовым и не содержит чисел Google (до решения о политике, #483). not_before: самое
+    weekly_report; text хранится готовым и не содержит чисел Google (решение 1507, #483). not_before: самое
     раннее время отправки (10:00 по Москве или позже, при 429 пауза); expires_at: не отправлено до этого времени
     значит cancelled/expired (48 часов от сборки). status: pending, sending, sent, skipped (сказать нечего), cancelled,
     failed, unknown (результат отправки неизвестен: повтора нет)."""

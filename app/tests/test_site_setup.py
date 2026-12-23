@@ -1165,6 +1165,11 @@ THEIRS = {"id": 555002, "name": "Чужой", "site": "other.example", "mirrors"
     ('<script>ym(555002,"init",{})</script>', [OURS, THEIRS], None, "choose_counter"),
     ('<script>ym(555002,"init",{})</script>', [THEIRS], 555002, None),
     ('<script type="text/plain">ym(555001,"init",{})</script>', [OURS], 555001, None),
+    # раунд 10: функцию и метод никто не вызывает
+    ("<script>const later=()=>ym(555002,'init',{});</script>", [THEIRS], None, "choose_counter"),
+    ("<script>const app={later(){ym(555002,'init',{})}};</script>", [THEIRS], None, "choose_counter"),
+    ("<script>class App{later(){ym(555002,'init',{})}}</script>", [THEIRS], None, "choose_counter"),
+    ("<script>const later=()=>ym(555002,'init',{});later()</script>", [THEIRS], 555002, None),
 ])
 def test_switched_off_code_does_not_bind_a_counter_of_another_domain(db, world, page, counters, chosen, need):
     cid, uid = make(db, world, engine="tilda")
@@ -1179,6 +1184,16 @@ def test_switched_off_code_does_not_bind_a_counter_of_another_domain(db, world, 
         assert need in codes(db, cid)
     if chosen != 555002:
         assert ss.view(db, cid)["steps"]["data"] is False
+
+
+def test_function_nobody_calls_leaves_the_task_to_check_the_code(db, world):
+    """Раунд 10: номер своего адреса выбран, но код в функции без вызова. Просим проверить его, а не ставим второй."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.visits = "tilda", {}
+    real_scan(world, ["<script>const later=()=>ym(555001,'init',{});</script>"])
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["code"] is False and reasons(db, cid) == ["inactive"]
 
 
 def test_visits_of_another_domain_do_not_prove_anything(db, world):

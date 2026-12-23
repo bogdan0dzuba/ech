@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
 import type { NotifyBot as Bot } from "../api/types";
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { useAlive } from "../ui/useAlive";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import { fmtDateTime } from "./aiKeysModel";
 import { botLink, botState, isAdminOnly, isReauth, isSectionClosed, notifyBotErrorText, REAUTH_TEXT, validateToken } from "./notifyBotModel";
@@ -31,13 +32,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
 
   const fetchAll = useCallback(async () => {
     const b = await api.getNotifyBot();

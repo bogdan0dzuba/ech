@@ -6,6 +6,7 @@ import type { MailNotify, NotifyChat, NotifyChatPatch, NotifyCode, NotifyFrequen
 import { isOwner } from "../roles";
 import { useMe } from "../auth/session";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { useAlive } from "../ui/useAlive";
 import {
   chatState,
   chatTitle,
@@ -55,13 +56,7 @@ function ChatCard({
   const [busy, setBusy] = useState<null | "save" | "pause" | "unlink">(null);
   const [error, setError] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
   // Сервер ответил новыми настройками (после сохранения или обновления списка): черновик равен сохраненному.
   useEffect(() => {
     setFreq(chat.frequency);
@@ -382,13 +377,7 @@ function ProjectNotify({ owner }: { owner: boolean }) {
   const [load, setLoad] = useState<Load>({ status: "loading" });
   const [data, setData] = useState<NotifyOverview | null>(null);
   const [relink, setRelink] = useState<NotifyPurpose | null>(null);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
 
   const latest = useRef(0);
   const fetchData = useCallback(async (): Promise<NotifyChat[]> => {

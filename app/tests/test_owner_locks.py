@@ -1,7 +1,7 @@
 """Кнопки владельца и сохранение сайта в ту же секунду (Issue #1494): порядок «человек, клиент» общий (`db_locks`).
 
-put_site берет строку человека, потом клиента. Тест делает то же по шагам: держит человека, запускает кнопку, дожидается,
-пока она встанет, и берет клиента. Если кнопка успела взять клиента раньше человека, PostgreSQL отменит одно из двух."""
+put_site берет строку человека, потом клиента. Тест делает то же по шагам: держит человека, запускает кнопку,
+дожидается, пока она встанет, и берет клиента. Если кнопка успела взять клиента раньше человека, PostgreSQL отменит одно из двух."""
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -11,6 +11,7 @@ from notify_support import make_article
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 from test_ai_panel_api import BRIEF, admin_url
+from test_audit_cabinet import report
 from test_strategy_api import client_of, sign_boss
 
 from echo_api import work_access
@@ -43,6 +44,11 @@ def prepare(web, db, gw, monkeypatch, act):
         body = {"decision": "approve", "content_sha256": art.content_sha256}
         url = "/api/articles/%s/decision" % art.id
         return cid, lambda: web.post(url, json=body, headers=H)
+    if act == "report":
+        _, key = report(db)
+        return cid, lambda: web.post("/api/audit/claim", json={"key": key}, headers=H)
+    if act == "first_brief":  # первое сохранение вставляет строку и держит клиента
+        return cid, lambda: web.put("/api/brief", json={"data": BRIEF}, headers=H)
     assert web.put("/api/brief", json={"data": BRIEF}, headers=H).status_code == 200
     if act == "brief":
         sha = web.get("/api/brief/public").json()["full_sha"]
@@ -54,7 +60,7 @@ def prepare(web, db, gw, monkeypatch, act):
     return cid, lambda: web.post("/api/ai-panel/suggestions", json=body, headers=H)
 
 
-@pytest.mark.parametrize("act", ["off", "on", "delete", "article", "brief", "question"])
+@pytest.mark.parametrize("act", ["off", "on", "delete", "article", "brief", "question", "report", "first_brief"])
 def test_owner_button_and_saving_the_site_do_not_deadlock(web, db, gw, monkeypatch, act):
     cid, press = prepare(web, db, gw, monkeypatch, act)
     user = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))

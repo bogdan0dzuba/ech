@@ -220,7 +220,7 @@ def test_changing_the_site_turns_the_edit_permission_off(web, db, gw, wp):
     assert state["available"] is True and state["enabled"] is False
     assert state["site_url"] == "https://other.example"
     # новое согласие нужно и для нового сайта. Вкладка, открытая до смены, и запрос без адреса его не дают (Issue #1495)
-    for old in (ON, {"enabled": True, "confirm": True}):
+    for old in (ON, {"enabled": True, "confirm": True}, {**ON, "site": "https://[bad"}):
         r = web.put("/api/site/edit/permission", json=old, headers=H)
         assert (r.status_code, r.json()) == (409, {"error": "site_changed"})
         assert web.get("/api/site/edit").json()["enabled"] is False

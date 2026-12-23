@@ -822,6 +822,7 @@ def put_brief(body: BriefBody, cur: Current = Depends(current), db: Session = De
     from echo_api.config import enabled_for
 
     try:
+        person_first(db, cur.user.id)
         cps.lock_for_brief(db, cur.client.id)
         locked = brief_svc.locked(db, cur.client.id)
         journal = enabled_for(cur.client.id)

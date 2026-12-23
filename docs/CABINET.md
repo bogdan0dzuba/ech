@@ -2067,7 +2067,7 @@ GA4: текущий день;
   ответ `{available, reason (no_site, not_wordpress, no_access), enabled, site_url (сайт, к которому относится разрешение), note, limits {per_day, used_today, proposals_per_hour, open, title_max, excerpt_max}, posts (опубликованные нами записи: publication_id, post_id, url, article_title), edits (последние 30: id, post_url, field, before, after, basis, status, status_text, error, before_sha, сроки, can_approve, can_reject, can_rollback, can_check), journal (последние 50 событий)}`;
   сайт при GET не вызывается.
   Остальное только владелец клиента.
-  PUT permission `{enabled, confirm, site}`: включение требует `confirm: true` (иначе 422 `confirm_required`) и адрес сайта, который человек видел рядом с условиями (`site_url` из GET; другой или пустой: 409 `site_changed`, правка остается выключенной), нужен действующий доступ к WordPress (409 `no_access`).
+  PUT permission `{enabled, confirm, site}`: включение требует `confirm: true` (иначе 422 `confirm_required`) и адрес сайта, который человек видел рядом с условиями (`site_url` из GET; другой или пустой: 409 `site_changed`, правка остается выключенной), нужен действующий доступ к WordPress (409 `no_access`, приходит раньше сверки адреса).
   Сайт сохранили с другим адресом, пока включение ждало: 409 `site_changed`, сменили движок: `not_wordpress`; правка остается выключенной.
   POST proposals `{publication_id, field (title, excerpt), value, basis}`: при выключенной функции 409 `permission_off` без запроса к сайту;
   один GET записи;

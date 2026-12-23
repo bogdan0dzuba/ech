@@ -3,11 +3,10 @@ import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { SiteEditField, SiteEditItem, SiteEditState } from "../api/types";
 import { useSessionOptional } from "../auth/session";
-import { decodeHost } from "../domain";
+import { readableSite } from "../domain";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead } from "../ui/kit";
-import { siteHost } from "./siteSearch";
 import { editErrorText, editReason, EVENT, FIELD, isBusy, STATUS } from "./siteEditModel";
 
 const POLL_MS = 4000;
@@ -136,7 +135,7 @@ export default function SiteEdit() {
   }
 
   const site = data?.site_url ?? "";
-  const shown = decodeHost(siteHost(site) ?? site);
+  const shown = readableSite(site);
   const confirm = !!site && agreed === site;
   const posts = data?.posts ?? [];
   const chosen = pub || posts[0]?.publication_id || "";
@@ -189,7 +188,10 @@ export default function SiteEdit() {
                     <input type="checkbox" checked={confirm} onChange={(e) => setAgreed(e.target.checked ? site : null)} /> Я разрешаю Echo AI менять на сайте {shown} заголовок и краткое описание записей, опубликованных Echo AI, после моего согласия на каждую правку
                   </label>
                   <div className="row">
-                    <button className="btn primary" disabled={busy || !confirm} onClick={() => void act(() => api.setSiteEditEnabled(true, site), () => setAgreed(null))}>
+                    <button className="btn primary" disabled={busy || !confirm} onClick={() => {
+                      setAgreed(null);
+                      void act(() => api.setSiteEditEnabled(true, site));
+                    }}>
                       Включить безопасную правку
                     </button>
                   </div>

@@ -14,6 +14,7 @@
   check   --dir content/<slug>              проверить seeds.txt до коммита
   top     --dir content/<slug> [--min N]    частые запросы без словоформ и повторов: из них выбирают темы
   related --dir content/<slug> --query Q    запросы, близкие к теме
+  site    --dir content/<slug>              запросы, по которым Яндекс уже показывает сайт ниже первой страницы (#679)
 """
 from __future__ import annotations
 
@@ -313,6 +314,43 @@ def asked(query: str, rows: list) -> int | None:
     return max((count for kind, phrase, count in rows if kind != "similar" and stems and _stems(phrase) == stems), default=None)
 
 
+SITE_FILE = "queries-yandex.tsv"
+SITE_MAX_AGE = 45  # дней: старше это уже другой сезон, а не «сайт показывается сейчас»
+
+
+def site_queries(cdir: Path, today: dt.date) -> tuple[str, list[tuple[str, int, str]]]:
+    """Запросы, по которым Яндекс уже показывает сайт, но не на первой странице (#679): дата снимка и строки (запрос,
+    показы, средняя позиция) по убыванию показов. Словоформы сложены в самый частый запрос, позиция взвешена показами.
+    Первая страница не печатается: новая статья под такой запрос спорила бы со своей же страницей."""
+    path = cdir / SITE_FILE
+    if cdir.is_symlink() or path.is_symlink() or not path.is_file():
+        raise Refuse("файла запросов Яндекса нет")
+    head, groups = {}, {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("#"):
+            key, _, value = line[1:].strip().partition("=")
+            head[key] = value
+            continue
+        query, shows, _clicks, position = line.split("\t")
+        g = groups.setdefault(_stems(query) or query, {"rows": [], "pos": 0.0, "known": 0, "first": False})
+        g["rows"].append((int(shows), query))
+        if position != "нет данных":
+            g["pos"] += float(position) * int(shows)
+            g["known"] += int(shows)
+            g["first"] = g["first"] or float(position) <= 10
+    if "withdrawn" in head:
+        raise Refuse("запросы Яндекса для этого сайта больше не передаются")
+    fetched = head.get("fetched", "")
+    if (today - dt.date.fromisoformat(fetched)).days > SITE_MAX_AGE:
+        raise Refuse("запросы Яндекса старше %d дней" % SITE_MAX_AGE)
+    out = []
+    for g in groups.values():
+        if not g["first"]:  # хоть одна словоформа на первой странице: страница под тему уже есть
+            position = round(g["pos"] / g["known"], 1) if g["known"] else None
+            out.append((max(g["rows"])[1], sum(n for n, _ in g["rows"]), "нет данных" if position is None else str(position)))
+    return fetched, sorted(out, key=lambda x: (-x[1], x[0]))
+
+
 def last_snapshot(cdir: Path) -> tuple[Path | None, dict, list]:
     """Последний снимок клиента, в котором есть запросы: файл, шапка, строки. Нет такого: пусто."""
     for path in reversed(snapshots(cdir)):
@@ -364,7 +402,7 @@ def main(argv=None) -> int:
             p.add_argument("--out", required=True, type=Path)
         if name == "deliver":
             p.add_argument("--json", required=True, type=Path)
-    for name in ("check", "top", "related"):
+    for name in ("check", "top", "related", "site"):
         p = sub.add_parser(name)
         p.add_argument("--dir", required=True, type=Path)
         if name == "top":
@@ -386,6 +424,11 @@ def main(argv=None) -> int:
             print("снимков записано %d, из них без чисел %d; пропущено, фразы изменились %d; сервер: %s" % (
                 counts["written"], counts["empty"], counts["changed"],
                 ", ".join("%s=%d" % kv for kv in sorted(data["counts"].items()))))
+        elif args.cmd == "site":
+            fetched, found = site_queries(args.dir, dt.datetime.now(dt.timezone.utc).date())
+            print(f"Яндекс Вебмастер, снимок {fetched}, сайт не на первой странице; показы за 28 дней, позиция, запрос:")
+            for phrase, shows, position in found:
+                print(f"{shows}\t{position}\t{phrase}")
         elif args.cmd == "check":
             data = _seeds_file(args.dir)
             if data is None:

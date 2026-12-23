@@ -7,6 +7,7 @@ import collections
 import hashlib
 import io
 import json
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -33,18 +34,45 @@ def days_between(first, last):
 
 
 class VirtualClock:
-    """time.monotonic и time.sleep со сдвигом: сетевое ожидание прибавляется, а не проживается. Только один поток."""
+    """time.monotonic и time.sleep со сдвигом: сетевое ожидание прибавляется, а не проживается.
+
+    У каждого потока свой сдвиг: новый поток получает его от родителя, а кто дождался потока (join), переходит на
+    более позднее время из двух. Так параллельное ожидание не складывается."""
 
     def __init__(self):
-        self.real, self.offset = time.monotonic, 0.0
+        self.real, self.local = time.monotonic, threading.local()
+
+    @property
+    def offset(self):
+        return getattr(self.local, "offset", 0.0)
 
     def monotonic(self):
         return self.real() + self.offset
 
     def sleep(self, seconds):
-        self.offset += max(0.0, seconds)
+        self.local.offset = self.offset + max(0.0, seconds)
 
     def install(self):
+        clock, start, join = self, threading.Thread.start, threading.Thread.join
+
+        def started(thread):
+            run, born = thread.run, clock.offset
+
+            def shifted():
+                clock.local.offset = born
+                try:
+                    run()
+                finally:
+                    thread.load_offset = clock.offset
+
+            thread.run = shifted
+            start(thread)
+
+        def joined(thread, timeout=None):
+            join(thread, timeout)
+            clock.local.offset = max(clock.offset, getattr(thread, "load_offset", 0.0))
+
+        threading.Thread.start, threading.Thread.join = started, joined
         time.monotonic, time.sleep = self.monotonic, self.sleep
 
 

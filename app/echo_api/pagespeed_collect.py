@@ -1,8 +1,8 @@
 """Сборщик скорости сайта клиента по PageSpeed Insights (Issue #38): `python -m echo_api.pagespeed_collect
 [--client SLUG] [--force]`. Раз в неделю на клиента; запускается из token_health.main (суточный таймер
-echo-token-health, последним шагом сборщиков чисел, в остаток их общего срока, решение 124) и отдельно как
-модуль. Описание: docs/SEO-INTEGRATIONS.md,
-раздел «Сбор скорости PageSpeed Insights». Пороги важности аудитов Lighthouse адаптированы из OpenSEO (MIT):
+echo-token-health, одновременно со сборщиками чисел, в том же общем сроке, решение 124) и отдельно как
+модуль. Описание: docs/SEO-INTEGRATIONS.md, раздел «Сбор скорости PageSpeed Insights».
+Пороги важности аудитов Lighthouse адаптированы из OpenSEO (MIT):
 https://github.com/every-app/open-seo/blob/90ec204eea64ac7ee6347f01ddd50f3c8edbd246/src/server/lib/lighthouseStoredPayload.ts
 (по описанию в docs/research/openseo/04-site-audit.md, раздел 4.7; выборка аудитов сверена с этим файлом).
 
@@ -49,6 +49,7 @@ import re
 import socket
 import ssl
 import sys
+import threading
 import time
 import urllib.parse
 from collections import Counter
@@ -79,6 +80,9 @@ CALL_TIMEOUT = 120.0
 # предел клиента у скорости свой: 12 вызовов по 10-40 с не укладываются в общий CLIENT_LIMIT (4 мин, вызовы до 25 с).
 # Не уложились: недособранное идет завтра (пауза считается по каждому адресу и стратегии), это не сбой.
 SPEED_CLIENT_LIMIT = 6 * 60
+# клиентов меряем одновременно: у клиента до 12 замеров в неделю, на 50 клиентов подряд это почти 3 часа. Работа вся
+# на стороне Google, квота ключа 240 вызовов в минуту, а три потока делают до 18
+WORKERS = 3
 # вызов, начатый до срока, идет до CALL_TIMEOUT, а collect_budget рассчитан на вызовы до 25 с: новый вызов
 # не начинается позже hard_stop минус разница, худший конец службы тот же, что у других сборщиков
 CALL_OVERRUN = CALL_TIMEOUT - 25
@@ -568,11 +572,12 @@ def eligible(db: Session, only_slug: str | None = None) -> list:
 
 
 def run(factory, api=None, only_slug=None, force=False, deadline: float | None = None,
-        hard_stop: float | None = None, key: str | None = None) -> Counter:
+        hard_stop: float | None = None, key: str | None = None, workers: int | None = None) -> Counter:
     """Один прогон по клиентам. Возвращает счетчики итогов без данных клиентов. api: объект с методом run(url, strategy)
     (в тестах имитация); без него берется ключ из окружения: нет ключа = no_key (сбор не идет, строки не пишутся).
     deadline и hard_stop как у остальных сборщиков (token_health): новых клиентов после deadline не начинаем, предел
-    клиента SPEED_CLIENT_LIMIT, новый вызов не позже hard_stop - CALL_OVERRUN."""
+    клиента SPEED_CLIENT_LIMIT, новый вызов не позже hard_stop - CALL_OVERRUN. Клиентов берут workers потоков из общей
+    очереди, отказ квоты или ключа (Stop) останавливает очередь для всех."""
     counts = Counter()
     if api is None:
         key = key or api_key()
@@ -584,21 +589,41 @@ def run(factory, api=None, only_slug=None, force=False, deadline: float | None =
     stop_at = min(started + RUN_DEADLINE, deadline) if deadline is not None else started + RUN_DEADLINE
     with factory() as db:
         ids = eligible(db, only_slug)
-    for n, client_id in enumerate(ids):
-        if time.monotonic() > stop_at:
-            counts["not_collected"] = len(ids) - n
-            break
-        try:
-            counts.update(collect_one(factory, client_id, api, Budget(
-                SPEED_CLIENT_LIMIT, None if hard_stop is None else hard_stop - CALL_OVERRUN), force))
-        except Stop as stop:
-            counts["stopped_" + stop.code] += 1
-            counts["not_collected"] = len(ids) - n - 1
-            break
-        except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных; значения в журнал не пишем
-            counts["client_failed"] += 1
-            log.error("PageSpeed, клиент %s: ошибка %s", client_id, type(e).__name__)
-        counts["clients"] += 1
+    queue, lock, closed = iter(ids), threading.Lock(), threading.Event()
+
+    def take():
+        """Следующий клиент или None: очередь пуста, срок вышел или запуск остановлен."""
+        with lock:
+            return None if closed.is_set() or time.monotonic() > stop_at else next(queue, None)
+
+    def note(client_counts: dict) -> None:
+        with lock:
+            counts.update(client_counts)
+
+    def work() -> None:
+        while (client_id := take()) is not None:
+            try:
+                note(collect_one(factory, client_id, api, Budget(
+                    SPEED_CLIENT_LIMIT, None if hard_stop is None else hard_stop - CALL_OVERRUN), force))
+            except Stop as stop:
+                closed.set()
+                note({"stopped_" + stop.code: 1})
+                return
+            except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных; значения в журнал не пишем
+                note({"client_failed": 1})
+                log.error("PageSpeed, клиент %s: ошибка %s", client_id, type(e).__name__)
+            note({"clients": 1})
+
+    # daemon: при остановке службы (SIGTERM) процесс не ждет ответа PageSpeed
+    threads = [threading.Thread(target=work, name="pagespeed-%d" % n, daemon=True)
+               for n in range(min(WORKERS if workers is None else workers, len(ids)))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    left = sum(1 for _ in queue)
+    if left:
+        counts["not_collected"] = left
     return counts
 
 

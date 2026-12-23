@@ -600,7 +600,7 @@ def test_server_output_goes_through_runner_rules_and_boundary(full, db, tmp_path
     base = git(repo, "rev-parse", "HEAD").stdout.strip()
     data = json.loads(json.dumps(run(db, cia.build_manifest(repo))))
     res = cia.apply(repo, data)
-    assert res["clients_committed"] == 1 and res["files_written"] == 3
+    assert res["commits"] == 1 and res["files_written"] == 3
     rules = subprocess.run([sys.executable, "-I", str(ROOT / "scripts" / "check_articles.py"), "--repo", str(repo),
                             "--config", str(ROOT / "content" / "quality.toml"), "--no-date-past", "--base", base],
                            capture_output=True, text=True, cwd=ROOT)

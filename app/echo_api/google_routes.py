@@ -57,8 +57,8 @@ class GoogleStartBody(BaseModel):
 
 @router.post("/api/connections/google/start")
 def start(body: GoogleStartBody | None = None, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Ссылка на согласие Google. Ответ: {url}. Права только на чтение, а с add и включенным добавлением сайта
-    (google_oauth.add_enabled) еще и на подтверждение и добавление сайта в Search Console (Issue #357).
+    """Ссылка на согласие Google. Ответ: {url}. Права только на чтение, а с add, если сайт не выбран в Search Console
+    (google_site.wanted), еще и на подтверждение и добавление сайта в Search Console (Issue #357).
 
     Просим все предлагаемые права чтения сразу: Search Console и GA4 (решение владельца 19.12: при подключении
     берем все, что нужно для работы; заменяет условие решения 802 «GA4 только с отдельного согласия»). Тело
@@ -70,7 +70,7 @@ def start(body: GoogleStartBody | None = None, cur: Current = Depends(owner), db
         return JSONResponse({"error": "not_configured"}, status_code=503)
     try:
         url, nonce = g.start(y.state_key(), cur.client.id, str(cur.session.id), svc.NoNonceStore(), ga4=True,
-                             add=body is not None and body.add)
+                             add=body is not None and body.add and google_site.wanted(db, cur.client.id))
     except y.OAuthError:
         return JSONResponse({"error": "oauth_failed"}, status_code=503)
     response = JSONResponse({"url": url})

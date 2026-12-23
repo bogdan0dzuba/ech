@@ -795,6 +795,25 @@ def test_link_client_returns_a_lost_access_before_the_site_is_added(web, staff, 
     assert web.get(ADD, headers=staff).json()["need"] == "check_account" and goo.writes == []
 
 
+@pytest.mark.parametrize("state", ["gap", "lost"])
+def test_write_rights_are_not_asked_when_the_site_is_already_chosen(web, staff, goo, db, state):
+    """Сайт Search Console выбран: недостающий GA4 или потерянный доступ возвращаем без прав на запись."""
+    goo.sites = goo.verified = ["https://client.example/"]
+    goo.verified = set(goo.verified)
+    goo.granted = g.GSC_SCOPE
+    phone, token = browser(), issue(web, staff, "client.example")
+    back(phone, press(phone, token)["state"][0], "google")
+    assert chosen(db, cid(staff)) == "https://client.example/"
+    if state == "lost":
+        db.execute(update(Connection).where(Connection.provider == "google").values(status="needs_action"))
+        db.commit()
+    page = seen(phone, token)
+    assert page["google_add"] is False
+    assert page["google"].get("gap") == ["ga4"] if state == "gap" else page["google"]["status"] == "lost"
+    assert set(press(phone, token)["scope"][0].split()) == {g.GSC_SCOPE, g.GA4_SCOPE}
+    assert asked(google_start(web, staff, add=True)) == {g.GSC_SCOPE, g.GA4_SCOPE}
+
+
 def test_link_without_the_ticked_right_connects_nothing(web, staff, goo, db):
     goo.granted = READ
     phone, token = browser(), issue(web, staff, "client.example")

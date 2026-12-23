@@ -96,8 +96,12 @@ a { color: #2358b8 }
      'поиске Google, Analytics считает посещения. Мы только читаем. Если сайта там нет или вы о них не слышали, ' +
      'пропустите этот шаг.'}
  };
- const addText = 'Если этого сайта в вашем Search Console нет, мы сами добавим его и подтвердим, что он ваш. Другие ' +
-   'сайты и настройки мы не меняем. На странице Google оставьте все отметки.';
+ const addText = 'Если этого сайта в вашем Search Console нет, мы сами добавим его и подтвердим, что он ваш: на ' +
+   'WordPress можем поставить код подтверждения через плагин. Другие сайты и настройки мы не меняем. На странице ' +
+   'Google оставьте все отметки. Не хотите: выберите «Только чтение, ничего не добавлять».';
+ // отказ от добавления сайта: Google просит только чтение, как у второй кнопки Яндекса
+ const googleReadOnly = card => { if (addSite) add(card, 'button', 'Только чтение, ничего не добавлять', 'secondary')
+   .onclick = () => connect('google', false); };
  const googleAbout = 'Search Console показывает, как сайт виден в поиске Google, Analytics считает посещения. ' +
    addText + ' Нет аккаунта Google: пропустите этот шаг.';
  const unverified = 'Яндекс может предупредить, что сервис еще не верифицирован: эту проверку мы пока не прошли. ' +
@@ -677,6 +681,7 @@ a { color: #2358b8 }
            add(card, 'p', 'Без ' + names + ': этот доступ вы пропустили.');
            if (addSite) add(card, 'p', addText);
            add(card, 'button', 'Дать доступ', 'secondary').onclick = () => connect(id, addSite);
+           googleReadOnly(card);
          } else {
            open += 1;
            if (reasons[reason]) add(card, 'p', reason === 'other_account'
@@ -686,6 +691,7 @@ a { color: #2358b8 }
              'подключено, продолжит работать. Если вы этим не пользуетесь, пропустите.');
            if (addSite) add(card, 'p', addText);
            add(card, 'button', 'Дать недостающий доступ').onclick = () => connect(id, addSite);
+           googleReadOnly(card);
            add(card, 'button', 'Пропустить', 'secondary').onclick =
              () => stepRun(async () => show(await request('skip', {token, provider:id})));
          }
@@ -737,6 +743,7 @@ a { color: #2358b8 }
          add(card, 'button', other && !addSite ? 'Войти в другой аккаунт' : 'Подключить ' + service.name,
            other ? 'secondary' : '')
            .onclick = () => connect(id, addSite);
+         googleReadOnly(card);
        }
        if (!['skipped', 'lost'].includes(status) && !other) {
          add(card, 'button', 'Пропустить', 'secondary').onclick =

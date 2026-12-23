@@ -18,6 +18,7 @@ from echo_api import (
     connections,
     first_collect,
     google_oauth,
+    google_site,
     projects,
     service_hold,
     site_check,
@@ -267,7 +268,7 @@ def _view(db, token):
                 "ask" in steps["yandex"] or "tried" in steps["yandex"]
                 or access_site.login_helps(db, data["client_id"])),
             "google_available": google_oauth.configured(),
-            "counter_offered": y.write_enabled(), "google_add": google_oauth.add_enabled(),
+            "counter_offered": y.write_enabled(), "google_add": google_site.wanted(db, data["client_id"]),
             "telegram": access_telegram.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"], data)}
 
@@ -315,10 +316,10 @@ def _cookie(provider):
 @router.post("/access-link/start")
 def start(body: Start, db=Depends(get_db)):
     browser = secrets.token_urlsafe(32)
-    add = body.provider == "google" and body.create and body.add and google_oauth.add_enabled()
+    data = _opened(db, body.token)
+    add = body.provider == "google" and body.create and body.add and google_site.wanted(db, data["client_id"])
     create = add or (body.create and body.provider == "yandex")
     counter = create and body.provider == "yandex" and body.counter and y.write_enabled()
-    data = _opened(db, body.token)
     if service_hold.is_held(db, data["client_id"]):
         raise HTTPException(409, "service_hold")
     step = _step(db, data, body.provider)

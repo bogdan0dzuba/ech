@@ -116,6 +116,10 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(adds.text(1), /сами добавим его и подтвердим.*оставьте все отметки/);
   await adds.press(1, 'Подключить Google');
   assert.deepEqual(adds.calls.at(-1), ['/access-link/start', {token:'secret', provider:'google', create:true, counter:false, add:true}]);
+  const reads = setup('#secret', {replies: [{...status, google_add:true}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});
+  await settle();
+  await reads.press(1, 'Только чтение, ничего не добавлять');
+  assert.deepEqual(reads.calls.at(-1), ['/access-link/start', {token:'secret', provider:'google', create:false, counter:false}]);
   // код Google вставляет человек: своя карточка или один кусок вместе с кодом Яндекса
   const added = {...status, google_add:true, yandex:step('connected'), google:step('connected')};
   const mark = '<meta name="google-site-verification" content="abc" />';
@@ -597,7 +601,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   assert.doesNotMatch(addable.text(1), /Создавать ничего не нужно/);
   assert.match(addable.text(1), /Если нет, войдите в этот же/);
-  assert.deepEqual(buttons(addable.card(1)), ['Подключить Google']);
+  assert.deepEqual(buttons(addable.card(1)), ['Подключить Google', 'Только чтение, ничего не добавлять']);
   await addable.press(1, 'Подключить Google');
   assert.equal(addable.calls.at(-1)[1].add, true);
   // от клиента ждут разрешения добавить недостающее: просьба на виду, «Готово» после ответа, отказ оставляет доступ

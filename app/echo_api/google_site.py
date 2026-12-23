@@ -133,6 +133,12 @@ def _doubted(db: Session, conn) -> bool:
 
 # ---------- запуск ----------
 
+def wanted(db: Session, client_id) -> bool:
+    """Просить ли у Google права добавить сайт: выключатель включен, сайт задан, а ресурс Search Console не выбран."""
+    return go.add_enabled() and db.scalar(select(Site.id).where(
+        Site.client_id == client_id, Site.gsc_site_url.is_(None))) is not None
+
+
 def arm(db: Session, client_id, user_id) -> bool:
     """Начать, если Google подключен с нужными правами, а сайт Search Console не выбран. Вызывается после каждого
     подключения Google и кнопкой. Подключение другое: прежний код и подтверждение аккаунта к нему не относятся.

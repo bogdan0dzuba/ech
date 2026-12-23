@@ -13,8 +13,8 @@ export const GSC_WRITE_SCOPE = "https://www.googleapis.com/auth/webmasters";
 export const GOOGLE_ADD_NOTE =
   "Если этого сайта в вашем Search Console нет, мы сами добавим его и подтвердим, что он ваш: на WordPress поставим код подтверждения через плагин, на другом сайте дадим готовый код. Другие сайты и настройки не меняем. На странице Google оставьте все отметки.";
 
-/** Просить ли право добавить сайт: сервер умеет, а сайт Search Console еще не выбран. */
-export const asksAdd = (me: Pick<Me, "google_site_add" | "site">): boolean => me.google_site_add === true && !me.site?.gsc_site_url;
+/** Просить ли право добавить сайт: сервер умеет, сайт задан, а в Search Console еще не выбран. */
+export const asksAdd = (me: Pick<Me, "google_site_add" | "site">): boolean => me.google_site_add === true && !!me.site && !me.site.gsc_site_url;
 
 export const GOOGLE_PERMISSIONS_URL = "https://myaccount.google.com/permissions";
 
@@ -254,13 +254,13 @@ export const GOOGLE_UNVERIFIED_NOTE =
 export const GOOGLE_REVOKE_OK = "Google отключен: токены и данные Google стерты у нас, доступ отозван у Google.";
 /** Что удалит «Отключить Google» (Issue #502): показывается на экране подтверждения. Яндекс и остальное не затрагиваются. */
 export const GOOGLE_DISCONNECT_ERASES =
-  "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google (Search Console и GA4, включая отметки «нет данных») и попросим Google отозвать доступ Echo AI. Данные Яндекса и других сайтов в вашем аккаунте не изменятся. Подключить Google заново можно в любой момент: сайт и ресурс нужно будет выбрать заново, числа соберутся после выбора.";
+  "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google (Search Console и GA4, включая отметки «нет данных») и попросим Google отозвать доступ Echo AI. Если мы добавляли сайт в Search Console, он там останется, код подтверждения на сайте тоже. Данные Яндекса и других сайтов в вашем аккаунте не изменятся. Подключить Google заново можно в любой момент: сайт и ресурс нужно будет выбрать заново, числа соберутся после выбора.";
 export const GOOGLE_REVOKE_UNCONFIRMED =
   "Токены стерты у нас, но Google не подтвердил отзыв доступа. Проверьте доступы в аккаунте Google и, если Echo AI там остался, уберите его вручную.";
 
 /** Отключение доступа, который дал клиент по ссылке: разрешение в его аккаунте Google общее для всех его сайтов, поэтому сами его не отзываем. */
 export const GOOGLE_DISCONNECT_ERASES_LINK =
-  "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google. Разрешение для Echo AI в аккаунте Google останется: его убирает тот, кто давал доступ. Чтобы подключить Google снова, отправьте клиенту новую ссылку.";
+  "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google. Разрешение для Echo AI в аккаунте Google останется: его убирает тот, кто давал доступ. Если мы добавляли сайт в Search Console, он там останется, код подтверждения на сайте тоже. Чтобы подключить Google снова, отправьте клиенту новую ссылку.";
 export const GOOGLE_REVOKE_LINK =
   "Google отключен: токены и данные Google стерты у нас. Разрешение для Echo AI в аккаунте Google убирает тот, кто давал доступ.";
 

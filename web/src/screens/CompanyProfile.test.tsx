@@ -317,7 +317,7 @@ describe("«О компании»: экран и шаг мастера (реше
 
   it("сайт недоступен: причина словами, вопросы работают, «Не нашли на сайте» с «Дополнить»", async () => {
     setup("unavailable", { wizard: true });
-    expect(await screen.findByText("Сайт не открылся: сайт не отвечает. Ответьте на вопросы, а сайт мы проверим еще раз позже.")).toBeTruthy();
+    expect(await screen.findByText("Сайт не открылся: сайт не отвечает. Ответьте на вопросы: заполнить анкету можно и без сайта.")).toBeTruthy();
     expect(screen.getAllByRole("button", { name: "Дополнить" }).length).toBeGreaterThanOrEqual(3);
     expect(screen.getByRole("button", { name: "Больше звонков" })).toBeTruthy();
   });

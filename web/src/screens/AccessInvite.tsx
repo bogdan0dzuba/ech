@@ -173,6 +173,11 @@ function InviteQr({ url }: { url: string }) {
   </svg>;
 }
 
+// Буфер обмена один на все сайты: копия, начатая раньше, может записаться после более новой и заменить ее (№1206)
+let copiesStarted = 0;
+let lastCopied = { n: 0, text: "" };
+const COPY_OVERWRITTEN = "echo-copy-overwritten";
+
 /** onlyActive: клиенту карточка нужна, пока ссылка действует; показанная раз остается, чтобы итог отзыва было видно. */
 export default function AccessInvite({ onlyActive = false }: { onlyActive?: boolean }) {
   const me = useMe();
@@ -281,6 +286,12 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, project, domain]);
 
+  useEffect(() => {
+    const overwritten = () => setNotice("В буфере обмена могла остаться прежняя копия, в том числе ссылка другого сайта. Скопируйте ссылку этого сайта еще раз.");
+    window.addEventListener(COPY_OVERWRITTEN, overwritten);
+    return () => window.removeEventListener(COPY_OVERWRITTEN, overwritten);
+  }, []);
+
   // Настройка еще не запущена: согласие на нее дает эта же кнопка, список действий показан рядом. Не загрузилось:
   // выдаем только ссылку и говорим об этом.
   useEffect(() => {
@@ -376,8 +387,15 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     const from = link.current;
     // пока браузер копировал, ссылку могли сменить или отозвать: в буфере прежняя, отправлять ее клиенту нельзя
     const same = () => from !== null && link.current !== null && sameLink(from, link.current);
+    const n = ++copiesStarted;
     try {
       await navigator.clipboard.writeText(text);
+      if (n < lastCopied.n && text !== lastCopied.text) {
+        // карточка могла смениться: говорим той, что сейчас на экране
+        window.dispatchEvent(new Event(COPY_OVERWRITTEN));
+        return;
+      }
+      lastCopied = { n, text };
       if (validScope()) setNotice(same() ? "Скопировано." : `Скопирована прежняя ссылка, она уже не действует. Не отправляйте ее клиенту. ${
         !link.current?.active ? "Запросите доступы новой ссылкой."
           : urlNow.current ? "Скопируйте новую в этой карточке."

@@ -122,4 +122,16 @@ describe("шаг «Сайт»: выбор движка клиентом", () => 
     await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith(expect.objectContaining({ url: "https://b.example", engine: "tilda" })));
   });
+
+  it("адрес сменили в другом окне: сохраненную проверку нового сайта спрашиваем заново (№1206)", async () => {
+    const api = await open(me("unknown"), probe("unknown"));
+    await waitFor(() => expect(api.getProbe).toHaveBeenCalledTimes(1));
+    const moved = me("unknown");
+    moved.site = { ...moved.site!, url: "https://b.example" };
+    api.me.mockResolvedValue(moved);
+    api.getProbe.mockResolvedValue({ ...probe("tilda"), url: "https://b.example" });
+    await act(async () => { await reload(); });
+    await waitFor(() => expect(api.getProbe).toHaveBeenCalledTimes(2));
+    expect((await screen.findAllByText(/Тильд/)).length).toBeGreaterThan(0);
+  });
 });

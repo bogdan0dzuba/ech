@@ -274,7 +274,8 @@ def choices(body: Secret, request: Request, db: Session = Depends(get_db)):
     got = _choice(request, link)
     if got is None:
         return _error("no_choice", 404)
-    return {"items": [c.to_json() for c in got.items], "more": got.more, "whole_account": got.whole}
+    return {"items": [c.to_json() for c in got.items], "more": got.more, "whole_account": got.whole,
+            "hidden": got.hidden}
 
 
 @subrouter.post("/choose")
@@ -417,8 +418,8 @@ def _finish(request: Request, db: Session, gateway: app_gh.Gateway, checker: ra.
     if late is not None:
         return ended("failed", late)
     try:
-        found, whole = flow.find_repos(gateway, query, host)
-        if len(found) == 1 and not whole:
+        found, whole, hidden = flow.find_repos(gateway, query, host)
+        if len(found) == 1 and not whole and not hidden:
             _connect(db, checker, link, found[0], attempt, host)
             return "ok", {**extra, "study": (link["client_id"], link["created_by"])}
     except ra.ConnectError as e:
@@ -427,5 +428,5 @@ def _finish(request: Request, db: Session, gateway: app_gh.Gateway, checker: ra.
             return e.code, extra
         return ended("failed", e.code)
     extra["choice"] = flow._fit_choice(link["client_id"], str(link["id"]), found, whole, attempt, host,  # noqa: SLF001
-                                       version=ra.LINK_CONSENT_VERSION)
+                                       version=ra.LINK_CONSENT_VERSION, hidden=hidden)
     return ended("choosing", "choose")

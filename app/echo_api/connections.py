@@ -256,24 +256,9 @@ def rewrap_all(db: Session) -> tuple[int, int]:
     Возвращает (перешифровано полей, нечитаемых полей). Нечитаемые пропускаются и не мешают остальным:
     пока они есть, TOKEN_ENC_KEY_PREV убирать нельзя.
     """
-    done = unreadable = 0
-    for conn in db.scalars(select(Connection).where(Connection.access_token_enc.is_not(None)).with_for_update()):
-        for field, attr in (("access", "access_token_enc"), ("refresh", "refresh_token_enc")):
-            blob = getattr(conn, attr)
-            if blob is None:
-                continue
-            try:
-                if crypto.needs_rewrap(blob, conn.client_id, conn.provider, field):
-                    plain = crypto.decrypt(blob, conn.client_id, conn.provider, field)
-                    setattr(conn, attr, crypto.encrypt(plain, conn.client_id, conn.provider, field))
-                    done += 1
-            except crypto.KeyUnavailable:
-                db.rollback()
-                raise
-            except crypto.CryptoError:
-                unreadable += 1
-    db.commit()
-    return done, unreadable
+    rows = select(Connection).where(Connection.access_token_enc.is_not(None))
+    return crypto.rewrap_rows(db, rows, lambda conn: [("access_token_enc", conn.client_id, conn.provider, "access"),
+                                                      ("refresh_token_enc", conn.client_id, conn.provider, "refresh")])
 
 
 REASONS = ("scopes_missing", "refresh_rejected", "no_refresh_token", "api_rejected")

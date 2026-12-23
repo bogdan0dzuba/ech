@@ -273,13 +273,4 @@ def clear(db: Session, email: str) -> None:
 
 def rewrap_all(db: Session) -> tuple[int, int]:
     """Перешифровка строк хеша после смены TOKEN_ENC_KEY (python -m echo_api.rewrap). Пароли при этом не нужны."""
-    done = unreadable = 0
-    for row in db.scalars(select(UserPassword).with_for_update()).all():
-        try:
-            if crypto.needs_rewrap(row.hash_enc, row.user_id, "password", "hash"):
-                row.hash_enc = _seal(row.user_id, _open(row.user_id, row.hash_enc))
-                done += 1
-        except crypto.CryptoError:
-            unreadable += 1
-    db.commit()
-    return done, unreadable
+    return crypto.rewrap_rows(db, select(UserPassword), lambda row: [("hash_enc", row.user_id, "password", "hash")])

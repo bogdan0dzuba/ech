@@ -152,10 +152,10 @@ def callback(request: Request, db: Session = Depends(get_db), settings: Settings
     return result
 
 
-def find_repos(gateway: app_gh.Gateway, query: dict, site_host: str) -> tuple[list[app_gh.Candidate], bool]:
-    """Репозитории, которые этот человек может подключить (код возврата -> ключ пользователя, он сразу отзывается), и
-    есть ли среди установок «All repositories». Общее для кабинета и ссылки клиента (`access_github`). ConnectError:
-    oauth_failed, network, no_repo, причина охраны репозиториев Echo AI."""
+def find_repos(gateway: app_gh.Gateway, query: dict, site_host: str) -> tuple[list[app_gh.Candidate], bool, bool]:
+    """Репозитории, которые этот человек может подключить (код возврата -> ключ пользователя, он сразу отзывается),
+    есть ли среди установок «All repositories» и убрала ли что-то охрана. Общее для кабинета и ссылки клиента
+    (`access_github`). ConnectError: oauth_failed, network, no_repo, причина охраны репозиториев Echo AI."""
     try:
         user_token = gateway.exchange_code(query["code"])
     except app_gh.AppError as e:
@@ -174,7 +174,7 @@ def find_repos(gateway: app_gh.Gateway, query: dict, site_host: str) -> tuple[li
     allowed = [c for c in found if c.guard is None]
     if not allowed:
         raise ra.ConnectError((found[0].guard if found else None) or "no_repo")
-    return allowed, whole
+    return allowed, whole, len(allowed) < len(found)
 
 
 def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
@@ -212,10 +212,11 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
     if late is not None:
         return _back(settings, late)
     try:
-        found_repos, whole = find_repos(gateway, query, site_host)
+        found_repos, whole, hidden = find_repos(gateway, query, site_host)
     except ra.ConnectError as e:
         return _back(settings, e.code)
-    if len(found_repos) == 1 and not whole:
+    # hidden: человек мог отметить как раз убранный репозиторий, оставшийся сами не выбираем (#1206)
+    if len(found_repos) == 1 and not whole and not hidden:
         try:
             ra.connect_app(db, checker, client.id, user.id, found_repos[0],
                            consent_version=ra.APP_CONSENT_VERSION, attempt=attempt, host=site_host)
@@ -224,19 +225,20 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
         return _back(settings)
     response = _back(settings, choose=True)
     put_cookie(response, CHOICE_COOKIE, _fit_choice(client.id, str(sess.id), found_repos, whole, attempt,
-                                                    site_host), settings, CHOICE_PATH, CHOICE_TTL)
+                                                    site_host, hidden=hidden), settings, CHOICE_PATH, CHOICE_TTL)
     return response
 
 
 def _fit_choice(client_id, session_id: str, items: list[app_gh.Candidate], whole: bool = False,
-                attempt: int = 0, host: str = "", version: str = ra.APP_CONSENT_VERSION) -> str:
+                attempt: int = 0, host: str = "", version: str = ra.APP_CONSENT_VERSION,
+                hidden: bool = False) -> str:
     """Подпись выбора не длиннее CHOICE_MAX (браузер не примет cookie больше ~4 КБ): лишние варианты с конца
     отбрасываются, похожие на адрес сайта стоят первыми (candidates). Отметка «список неполный» в самой подписи."""
     total = len(items)
     items = items[:app_gh.MAX_CANDIDATES]
     while True:
         raw = _sign_choice(client_id, session_id, items, more=len(items) < total, whole=whole, attempt=attempt,
-                           host=host, version=version)
+                           host=host, version=version, hidden=hidden)
         if len(raw) <= CHOICE_MAX or len(items) <= 1:
             return raw
         items = items[:-1]
@@ -244,13 +246,15 @@ def _fit_choice(client_id, session_id: str, items: list[app_gh.Candidate], whole
 
 def _sign_choice(client_id, session_id: str, items: list[app_gh.Candidate], now: float | None = None,
                  more: bool = False, whole: bool = False, attempt: int = 0, host: str = "",
-                 version: str = ra.APP_CONSENT_VERSION) -> str:
-    """whole: среди найденных до фильтра охраны и обрезки была установка «All repositories»."""
+                 version: str = ra.APP_CONSENT_VERSION, hidden: bool = False) -> str:
+    """whole: среди найденных до фильтра охраны и обрезки была установка «All repositories».
+    hidden: охрана что-то убрала."""
     key = y.state_key()
     body = y._b64(json.dumps({  # noqa: SLF001 - общая подпись state
         "c": str(client_id), "s": y._session_hash(key, session_id),  # noqa: SLF001
         "e": int(now if now is not None else time.time()) + CHOICE_TTL, "v": version,
-        "n": attempt, "h": host, "m": 1 if more else 0, "w": 1 if whole or any(c.whole_account for c in items) else 0,
+        "n": attempt, "h": host, "m": 1 if more else 0, "g": 1 if hidden else 0,
+        "w": 1 if whole or any(c.whole_account for c in items) else 0,
         "o": [[c.installation_id, c.repository_id, c.repo, c.account] for c in items]}, separators=(",", ":")).encode())
     return body + "." + y._sign(key, body)  # noqa: SLF001
 
@@ -261,6 +265,7 @@ class Choice(NamedTuple):
     whole: bool  # есть установка на все репозитории аккаунта
     attempt: int  # номер попытки и сайт из начала подключения
     host: str
+    hidden: bool = False  # охрана (gh_guard) убрала из списка репозитории аккаунта Echo AI: человеку говорим об этом
 
 
 def _read_choice(raw: str | None, client_id, session_id: str, now: float | None = None,
@@ -284,7 +289,8 @@ def _read_choice(raw: str | None, client_id, session_id: str, now: float | None 
         for iid, rid, repo, account in data.get("o", []):
             if isinstance(iid, int) and isinstance(rid, int) and isinstance(repo, str) and isinstance(account, str):
                 items.append(app_gh.Candidate(iid, rid, repo, account))
-        return Choice(items, data.get("m") == 1, data.get("w") == 1, int(data["n"]), str(data["h"]))
+        return Choice(items, data.get("m") == 1, data.get("w") == 1, int(data["n"]), str(data["h"]),
+                      data.get("g") == 1)
     except (ValueError, TypeError, KeyError, AttributeError, y.OAuthError):
         return None
 
@@ -296,7 +302,8 @@ def choices(request: Request, cur: Current = Depends(owner)):
         return _error("no_choice", 404)
     # more: показаны не все (сначала похожие на адрес сайта); whole_account: приложению отдан весь аккаунт, кабинет
     # советует на GitHub выбрать «Only select repositories» и один репозиторий сайта
-    return reply({"items": [c.to_json() for c in got.items], "more": got.more, "whole_account": got.whole})
+    return reply({"items": [c.to_json() for c in got.items], "more": got.more, "whole_account": got.whole,
+                  "hidden": got.hidden})
 
 
 class ChooseBody(BaseModel):

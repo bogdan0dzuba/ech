@@ -237,18 +237,5 @@ def info(db: Session, origin: str, transport=None) -> dict:
 
 def rewrap_all(db: Session) -> tuple[int, int]:
     """После смены TOKEN_ENC_KEY: перешифровать токен бота новым ключом (как ai_keys.rewrap_all)."""
-    done = unreadable = 0
-    for row in db.scalars(select(PlatformSecret).where(PlatformSecret.kind == KIND).with_for_update()):
-        field = _field(row.id, row.base_url)
-        try:
-            if crypto.needs_rewrap(row.key_enc, AAD_CLIENT, KIND, field):
-                row.key_enc = crypto.encrypt(crypto.decrypt(row.key_enc, AAD_CLIENT, KIND, field),
-                                             AAD_CLIENT, KIND, field)
-                done += 1
-        except crypto.KeyUnavailable:
-            db.rollback()
-            raise
-        except crypto.CryptoError:
-            unreadable += 1
-    db.commit()
-    return done, unreadable
+    rows = select(PlatformSecret).where(PlatformSecret.kind == KIND)
+    return crypto.rewrap_rows(db, rows, lambda row: [("key_enc", AAD_CLIENT, KIND, _field(row.id, row.base_url))])

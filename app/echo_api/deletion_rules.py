@@ -97,6 +97,8 @@ DELETION_RULES: dict[str, Rule] = {
     "page_task": Rule(DELETE, "Б", "решения по слабым страницам"),
     "page_edit_setting": Rule(DELETE, "Б", "разрешение на правку вышедших страниц"),
     "page_edit": Rule(DELETE, "Б", "правки заголовков и описаний страниц и ссылки в тексте: было, стало, запрос"),
+    "page_merge_batch": Rule(DELETE, "Б", "пачки объединения страниц: файлы, запрос в репозиторий сайта, итог"),
+    "page_merge_item": Rule(DELETE, "Б", "объединение страниц: какая страница убрана, куда ведет, текст раздела"),
     # контрольные вопросы к нейросетям (Issue #658): панель, замеры, ответы, расходы клиента. Расходы замеров клиента
     # уходят вместе с замерами (составной ключ на замер, каскад); итог расходов месяца по платформе их больше не видит
     "ai_panel": Rule(DELETE, "Б", "панель вопросов к нейросетям"),
@@ -187,7 +189,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "brief", "client_blog", "company_profile_fact", "company_profile_run", "company_profile_draft",
     "company_profile_change", "company_profile_confirm",
     "connection", "index_gate", "page_watch", "page_watch_page", "page_watch_day", "page_trial", "page_task",
-    "page_edit", "page_edit_setting",
+    "page_merge_item", "page_merge_batch", "page_edit", "page_edit_setting",
     "indexnow_submission", "membership",
     "notify_link_code", "notify_message", "notify_report_message", "repo_access", "repo_blob_approval",
     "access_invite_provider", "access_invite", "service_activation", "service_package_event",

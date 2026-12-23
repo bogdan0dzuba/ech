@@ -411,6 +411,7 @@ describe("Проверка записи без кнопки (Issue #499)", () =>
       expect(check).not.toHaveBeenCalled();
       fireEvent.click(screen.getByText("Проверить запись"));
       await waitFor(() => expect(check).toHaveBeenCalledTimes(1));
+      await act(async () => {}); // интервал заводит эффект после ответа проверки: без этого шаг часов мог пройти раньше него
       await tick();
       expect(check).toHaveBeenCalledTimes(2);
       expect(screen.queryByText(/Проверку уже запускали/)).toBeNull(); // отказ по частоте молчит

@@ -488,7 +488,10 @@ def test_turning_off_does_not_deadlock_with_same_person_in_other_tab(owner, db, 
     assert waited and codes == [200]
 
 
-def test_client_choice_before_payment_is_kept(web, gw, db):
+def test_client_choice_before_payment_is_kept(web, gw, db, monkeypatch):
+    from echo_api import articles_routes
+    for module in (articles_routes, sp):
+        monkeypatch.setattr(module, "now", lambda: T0)  # пакет и оплата теста кончаются 31.12.2026
     sign_in(web)
     client = client_of(db, "ivan")
     url = "/api/articles/auto-accept"

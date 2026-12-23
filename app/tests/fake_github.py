@@ -1,7 +1,8 @@
 """Поддельный GitHub REST для тестов канала «репозиторий сайта» (решение 131): httpx.MockTransport, состояние в памяти.
 
 Моделирует то, чем пользуется адаптер: репозиторий, ветки (файлы и коммиты сверх ветки по умолчанию), contents,
-compare, PR (создание, список по head, номер, коммиты, файлы), историю пути в ветке по умолчанию, коммиты и их PR.
+compare, PR (создание, список по head, номер, коммиты, файлы), историю пути в ветке по умолчанию, коммиты и их PR,
+а для пачек объединения страниц Git Data API: файлы, деревья и коммиты без ветки.
 Настоящих репозиториев и имен клиентов здесь нет (решение 83).
 """
 import base64
@@ -41,6 +42,7 @@ class FakeGitHub:
         # автослияние (Issue #755): mergeable в ответе PR (None: GitHub еще считает), способы слияния репозитория,
         # код отказа PUT .../merge (405 правила ветки, 403 нет права), принятые слияния (номер, способ, тело)
         self.mergeable = True
+        self.merged_at = "2026-12-10T12:00:00Z"  # время слияния, если merge его не назвал
         self.mergeable_state = "clean"  # clean, blocked, behind, unstable, dirty, unknown, None
         self.protected = False  # защита ветки по умолчанию (GET branches/<ветка>)
         self.rules = []  # правила наборов для ветки по умолчанию (GET rules/branches/<ветка>)
@@ -50,6 +52,10 @@ class FakeGitHub:
         self.merge_refuse = None
         self.merges = []
         self.on_request = None
+        self.modes = {}  # путь -> режим файла, если он не обычный (симлинк, исполняемый, подмодуль)
+        self.blobs = {}  # содержимое по blob SHA: из истории GitHub файл отдается и после удаления
+        self.trees = {}  # sha дерева -> {путь: содержимое}
+        self.loose = {}  # sha коммита без ветки -> (файлы, коммит)
 
     # ---------- служебное ----------
     def _sha(self):
@@ -87,17 +93,20 @@ class FakeGitHub:
         """Владелец поправил файл в PR своим коммитом (без метки)."""
         self._commit(self.prs[number]["head"], path, data, "правка владельца сайта")
 
-    def merge(self, number, at="2026-12-10T12:00:00Z"):
+    def merge(self, number, at=None):
         pr = self.prs[number]
         br = self.branches[pr["head"]]
         main = self.branches[self.default]
         for c in pr["commits"]:
             for path in c["files"]:
-                main["files"][path] = br["files"][path]
+                if path in br["files"]:
+                    main["files"][path] = br["files"][path]
+                else:
+                    main["files"].pop(path, None)
                 self.history.setdefault(path, []).insert(0, c)
             self.commit_pulls.setdefault(c["sha"], []).append(number)
         main["head"] = self._sha()
-        pr["state"], pr["merged_at"] = "closed", at
+        pr["state"], pr["merged_at"] = "closed", at or self.merged_at
 
     def close(self, number):
         self.prs[number]["state"] = "closed"
@@ -105,6 +114,7 @@ class FakeGitHub:
     def _commit(self, branch, path, data, message):
         br = self.branches[branch]
         br["files"][path] = data
+        self.blobs[blob_sha(data)] = data
         sha = self._sha()
         c = {"sha": sha, "message": message, "files": [path]}
         self.commit_files[sha] = {path: blob_sha(data)}
@@ -123,6 +133,46 @@ class FakeGitHub:
             if m == request.method and re.search(rx, path):
                 return httpx.Response(code, json={"message": "lost"})
         return response
+
+    def _git_data(self, method, rest, body):
+        m = re.fullmatch(r"/git/blobs/([0-9a-f]{40})", rest)
+        if m and method == "GET":
+            data = self.blobs.get(m.group(1))
+            if data is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            return httpx.Response(200, json={"sha": m.group(1), "encoding": "base64",
+                                             "content": base64.encodebytes(data).decode()})
+        if rest == "/git/blobs" and method == "POST":
+            data = base64.b64decode(body["content"])
+            self.blobs[blob_sha(data)] = data
+            return httpx.Response(201, json={"sha": blob_sha(data)})
+        m = re.fullmatch(r"/git/commits/([0-9a-f]{40})", rest)
+        if m and method == "GET":
+            br = next((b for b in self.branches.values() if b["head"] == m.group(1)), None)
+            if br is None:
+                return httpx.Response(404, json={"message": "Not Found"})
+            tree = self._sha()
+            self.trees[tree] = dict(br["files"])
+            return httpx.Response(200, json={"sha": m.group(1), "tree": {"sha": tree}})
+        if rest == "/git/trees" and method == "POST":
+            files = dict(self.trees[body["base_tree"]])
+            for e in body["tree"]:
+                if e["sha"] is None and e["path"] not in files or e["sha"] is not None and e["sha"] not in self.blobs:
+                    return httpx.Response(422, json={"message": "GitRPC::BadObjectState"})
+                if e["sha"] is None:
+                    del files[e["path"]]
+                else:
+                    files[e["path"]] = self.blobs[e["sha"]]
+            tree = self._sha()
+            self.trees[tree] = files
+            return httpx.Response(201, json={"sha": tree})
+        if rest == "/git/commits" and method == "POST":
+            files, was = self.trees[body["tree"]], self.branches[self.default]["files"]
+            sha = self._sha()
+            changed = sorted(p for p in {*files, *was} if files.get(p) != was.get(p))
+            self.loose[sha] = files, {"sha": sha, "message": body["message"], "files": changed}
+            return httpx.Response(201, json={"sha": sha})
+        return None
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
         method = request.method
@@ -185,18 +235,28 @@ class FakeGitHub:
             return httpx.Response(200, json={"object": {"sha": self.branches[name]["head"]}})
         m = re.fullmatch(r"/git/trees/(.+)", rest)
         if m and method == "GET":  # дерево ветки (предложение формата, этап 4а): только файлы
-            br = self.branches.get(unquote(m.group(1)))
+            ref = unquote(m.group(1))
+            br = self.branches.get(ref) or next((b for b in self.branches.values() if b["head"] == ref), None)
             if br is None:
                 return httpx.Response(404, json={"message": "Not Found"})
-            return httpx.Response(200, json={"tree": [{"path": p, "type": "blob", "size": len(br["files"][p])}
-                                                      for p in sorted(br["files"])],
+            files = br["files"]
+            return httpx.Response(200, json={"tree": [{"path": p, "size": len(files[p]), "sha": blob_sha(files[p]),
+                                                       "type": "commit" if self.modes.get(p) == "160000" else "blob",
+                                                       "mode": self.modes.get(p, "100644")}
+                                                      for p in sorted(files)],
                                              "truncated": self.tree_truncated})
+        if rest.startswith("/git/") and (done := self._git_data(method, rest, body)) is not None:
+            return done
         if rest == "/git/refs" and method == "POST":
             name = body["ref"][len("refs/heads/"):]
             if name in self.branches:
                 return httpx.Response(422, json={"message": "Reference already exists"})
             main = self.branches[self.default]
-            self.branches[name] = {"head": body["sha"], "files": dict(main["files"]), "commits": []}
+            files, commits = main["files"], []
+            if body["sha"] in self.loose:
+                files, commit = self.loose[body["sha"]]
+                commits = [commit]
+            self.branches[name] = {"head": body["sha"], "files": dict(files), "commits": commits}
             return httpx.Response(201, json={"ref": body["ref"]})
         m = re.fullmatch(r"/contents/(.*)", rest)
         if m:
@@ -257,7 +317,10 @@ class FakeGitHub:
                 return httpx.Response(200, json=[self.commit_payload(c) for c in commits])
             if m.group(2) == "/files":
                 files = sorted({p for c in commits for p in c["files"]})
-                return httpx.Response(200, json=[{"filename": p} for p in files])
+                there = self.branches.get(pr["head"], {"files": {}})["files"]
+                return httpx.Response(200, json=[
+                    {"filename": p, "status": "modified", "sha": blob_sha(there[p])} if p in there else
+                    {"filename": p, "status": "removed", "sha": "0" * 40} for p in files])
             return httpx.Response(200, json=self.pr_payload(pr))
         if m and method == "PATCH":  # закрытие своего PR без слияния (настройка сайта, Issue #1207)
             pr = self.prs.get(int(m.group(1)))

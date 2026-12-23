@@ -692,6 +692,9 @@ def test_contract_wrapped_form_from_handoff():
     """Форма из задания агенту и ТЗ (docs/CONNECT-HANDOFF.md, раздел 4): {"echo_ai": 1, "format": {...}}."""
     s = run(contract_site({"echo_ai": 1, "format": CONTRACT}), Live())
     assert s.format == RepoFormat.parse(CONTRACT, SITE).to_json() and "contract_invalid" not in s.warnings
+    # файл переадресаций назван рядом с форматом: его читает объединение страниц, на формат он не влияет
+    s = run(contract_site({"echo_ai": 1, "format": CONTRACT, "redirects": {"file": "r.json", "kind": "json"}}), Live())
+    assert s.format == RepoFormat.parse(CONTRACT, SITE).to_json() and "contract_invalid" not in s.warnings
     for bad in ({"echo_ai": 2, "format": CONTRACT}, {"echo_ai": 1, "format": CONTRACT, "x": 1},
                 {"echo_ai": 1, "format": "x"}, {"echo_ai": True, "format": CONTRACT},
                 {"echo_ai": 1.0, "format": CONTRACT}, {"echo_ai": "1", "format": CONTRACT}):

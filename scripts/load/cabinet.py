@@ -68,9 +68,10 @@ def validate_url(raw):
 @contextmanager
 def empty_database(raw):
     """Сессия в новой пустой тестовой базе; фиксируется при выходе."""
-    from echo_api.models import AppUser, Client
     from sqlalchemy import create_engine, func, select
     from sqlalchemy.orm import Session
+
+    from echo_api.models import AppUser, Client
 
     engine = create_engine(validate_url(raw))
     try:
@@ -109,6 +110,7 @@ def seed(raw, count):
     from datetime import timedelta
 
     import world
+
     from echo_api.access import set_sections
     from echo_api.models import AppUser, Membership, UserSession, now
 

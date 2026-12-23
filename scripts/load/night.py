@@ -35,6 +35,7 @@ def night(latency):
     """Один прогон службы в этом процессе."""
     guard_network()
     import world
+
     from echo_api import token_health
 
     clock = world.VirtualClock()

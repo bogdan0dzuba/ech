@@ -20,9 +20,6 @@ def run():
     guard_network()
     sys.path.insert(0, str(ROOT / "app"))
     sys.path.insert(0, str(ROOT / "app" / "tests"))
-    from echo_api.database import session_factory
-    from echo_api.models import Publication
-    from echo_api.publishing.restore_guard import IDENTITY_SQL
     from sqlalchemy import func, select, text
     from test_publisher import (
         FakeChannel,
@@ -33,6 +30,10 @@ def run():
         new_article,
         publisher,
     )
+
+    from echo_api.database import session_factory
+    from echo_api.models import Publication
+    from echo_api.publishing.restore_guard import IDENTITY_SQL
 
     with empty_database(raw) as db:
         # в базе из шаблона отметка чужая: публикатор счел бы ее восстановленной из копии и ждал сверки

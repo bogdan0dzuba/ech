@@ -26,7 +26,6 @@ from echo_api.models import _id, _ts, now
 SCHEMA = "finance"
 _T = {"schema": SCHEMA}
 CURRENCY_CHECK = "currency ~ '^[A-Z]{3}$'"  # код валюты ISO 4217: три заглавные буквы
-MONEY_FIELDS = ("opening_balance_minor", "amount_minor", "statement_balance_minor", "computed_minor", "diff_minor")
 
 
 def _whole_minor(value):

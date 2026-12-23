@@ -146,7 +146,6 @@ LEGACY_METRICS = {"goals": frozenset({"goal_reaches"})}  # сумма дости
 LEADS_NOT_CHOSEN = "Цели заявок не выбраны"
 LEADS_NO_DATA = ("Нет данных по выбранным целям. Если вы недавно меняли цели, число появится после ближайшего сбора; "
                  "если цель удалили в Метрике, выберите цели заново в «Настройках»")
-MAX_ERROR = 32
 # Закрытый список кодов сбоя сбора: сборщик передает только эти константы, любая другая строка (текст исключения,
 # кусок токена, кода подтверждения, секрета приложения) превращается в «error».
 ERROR_CODES = frozenset({"error", "yandex_unavailable", "token_rejected", "rate_limited", "bad_response", "timeout",
@@ -700,6 +699,20 @@ def _google_gate(key: str, spec: dict, site: Site, gconn) -> dict | None:
     if subject_of(key, site) is None:
         return _source(key, title, origin, "no_data",
                        reason="gsc_not_selected" if spec["needs"] == "google_gsc" else "ga4_not_selected")
+    return None
+
+
+def gsc_closed(site: Site | None, gconn) -> str | None:
+    """Почему числа Search Console клиента читать и показывать нельзя (код) или None. Одно правило для статей, страниц
+    и результатов работы."""
+    if gconn is None or gconn.status == "revoked":
+        return "not_connected"
+    if gconn.status != "active":
+        return "action_required"
+    if go.GSC_SCOPE not in go.granted_set(gconn.scopes):
+        return "no_permission"
+    if site is None or not site.gsc_site_url:
+        return "no_site"
     return None
 
 

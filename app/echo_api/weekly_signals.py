@@ -393,7 +393,7 @@ def rule_empty_days(ctx, out: dict) -> None:
             res.skip(key, "small_base")
             continue
         subject = sh.norm_subject(sh.subject_of(key, ctx.site))
-        rows = md._day_rows(ctx.db, ctx.client_id, key, subject, ctx.week, ctx.end)
+        rows = md.day_rows(ctx.db, ctx.client_id, key, subject, ctx.week, ctx.end)
         empty = []
         for day in sorted(rows):
             vals = md._values(rows[day], key, ctx.site)

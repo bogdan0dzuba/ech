@@ -529,10 +529,6 @@ def money_values(text: str) -> set:
     return out
 
 
-def rub_amounts(text: str) -> set:  # прежнее имя: теперь все валюты, см. money_values
-    return money_values(text)
-
-
 # --- обещания (раздел 4, п. 8 CONTENT-QUALITY.md)
 
 # обещание это конструкция «гарантируем + результат», «выведем + в топ», «рост трафика в N раз», «попадете в ответы

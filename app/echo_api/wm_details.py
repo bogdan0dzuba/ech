@@ -26,7 +26,6 @@ from echo_api.models import Site, WmSnapshot
 from echo_api.yandex_api import EVENT_NAME_RE, MAX_URL_LEN, WM_TITLE_MAX, clean_text, host_of, wm_address, wm_date
 
 KINDS = ("diagnostics", "events", "links_history", "links_samples")
-DETAIL_KINDS = ("events", "links_samples", "links_history")  # шаг details; diagnostics пишет источник diagnostics
 MAX_API_COUNT = 10**12  # count Яндекса больше этого не правдоподобен: «нет данных», а не сбой записи (приемка PR 1043)
 STALE_AFTER = timedelta(days=7)  # снимок старше: показывается с пометкой stale
 TOP_DOMAINS = 20

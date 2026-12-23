@@ -269,7 +269,7 @@ _NUM_WORD = (r"(?:ноль|нуль|один|одна|два|две|три|че�
 _SPOKEN_RE = re.compile(rf"(?<![а-яё])(?:{_NUM_WORD}(?![а-яё])[\s,.\-]+){{6,}}{_NUM_WORD}(?![а-яё])", re.IGNORECASE)
 
 
-def _luhn(digits: str) -> bool:
+def luhn(digits: str) -> bool:
     total = 0
     for i, ch in enumerate(reversed(digits)):
         d = int(ch)
@@ -281,7 +281,7 @@ def _luhn(digits: str) -> bool:
 
 def has_card(text: str) -> bool:
     """Номер банковской карты: 16 цифр подряд или четыре группы, контрольная сумма Луна сходится."""
-    return any(_luhn(re.sub(r"\D", "", m.group())) for m in _CARD_RE.finditer(text)
+    return any(luhn(re.sub(r"\D", "", m.group())) for m in _CARD_RE.finditer(text)
                if 13 <= len(re.sub(r"\D", "", m.group())) <= 19)
 
 

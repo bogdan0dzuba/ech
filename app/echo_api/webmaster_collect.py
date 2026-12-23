@@ -67,7 +67,6 @@ from echo_api.yandex_api import ApiError, host_of
 log = logging.getLogger("echo_api.webmaster_collect")
 
 SOURCES = ("indexing", "search", "diagnostics")  # источники site_metric; карта сайта хранится в wm_sync
-LOCK_SOURCES = (*SOURCES, "sitemap")
 MIN_GAP = timedelta(hours=6)  # между прогонами одного клиента и источника: квоты Яндекса неизвестны (--force снимает)
 RUN_DEADLINE = 25 * 60  # секунд на весь прогон: остальные клиенты в следующий раз
 SEARCH_WINDOW_DAYS = 28

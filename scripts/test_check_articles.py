@@ -1251,6 +1251,18 @@ class Promises(ContentBase):
         self.r.art(body=GOOD_BODY + "\nЛучший вариант: первое место в рейтинге.\n")
         self.assertIn("promise-word", codes(self.r.run(), "review"))
 
+    def test_health_law_and_superlative_promises_go_to_review(self):
+        def words(text):
+            return [frag for kind, frag in ca.promises(text) if kind is None]
+        for text in ("Вылечим зубы без боли навсегда.", "Спишем ваши долги полностью.", "Процедура не имеет противопоказаний.",
+                     "Метод без противопоказаний.", "У лазера нет противопоказаний.", "Мы лучшие в Казани.",
+                     "Наша клиника лучшая в городе.", "Препарат абсолютно безопасен."):
+            self.assertTrue(words(text), text)
+        for text in ("Врач проверит, нет ли противопоказаний.", "Есть противопоказания, нужна консультация.",
+                     "Мы лучше объясним на примере.", "Не обещаем, что вылечим зубы навсегда.", "Лечение длится две недели.",
+                     "Долги списывает суд, а не юрист."):
+            self.assertEqual(words(text), [], text)
+
     def test_variants_are_checked(self):
         self.r.client("acme", BRIEF)
         self.r.art(meta=card(channels="site, tg"))

@@ -14,6 +14,8 @@ import { chartMarkers, seriesOf, siteTile, siteTileDefs, type GoogleShown, type 
 import { V10Traffic } from "./V10Traffic";
 import { BlockError, useBlock } from "./block";
 
+/** Что показать вместо набора по умолчанию, когда чисел Яндекса нет. */
+const GOOGLE_TILES = ["google_search:clicks", "google_search:impressions"];
 /** Причины, тексты которых зовут в блок «Сейчас на сайте». */
 const FRESH_REASONS = ["metrika_no_visits", "days_not_collected_yet"];
 
@@ -27,14 +29,14 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   const me = useMe();
   const defaults = ["goals:visits_no_robots", "search:clicks", "goals:leads", "search:impressions"];
   const storageKey = `echo.home.metrics.v1:${me.client.id}:${me.user.id}`;
-  const [visible, setVisible] = useState<string[]>(() => {
-    if (support) return defaults;
+  // null: человек свой набор не выбирал
+  const [visible, setVisible] = useState<string[] | null>(() => {
+    if (support) return null;
     try {
       const raw: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "null");
-      return Array.isArray(raw) && raw.length > 0 && raw.length <= 4 && raw.every((v) => typeof v === "string") ? raw : defaults;
-    } catch { return defaults; }
+      return Array.isArray(raw) && raw.length > 0 && raw.length <= 4 && raw.every((v) => typeof v === "string") ? raw : null;
+    } catch { return null; }
   });
-  const [draft, setDraft] = useState(visible);
   const rangeKey = range ? `${range.from}/${range.to}` : "";
   const opts = range ? { range } : undefined;
   const load = (source: "search" | "goals" | "google_search" | "google_traffic") =>
@@ -56,8 +58,16 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   const defs = siteTileDefs("all", google);
   // На Главной сначала визиты, переходы, заявки и показы.
   const priority = ["goals:visits_no_robots", "search:clicks", "goals:leads", "search:impressions"];
-  const validVisible = visible.filter((id) => defs.some((d) => d.id === id));
-  const shown = validVisible.length ? validVisible : defaults;
+  const own = (visible ?? []).filter((id) => defs.some((d) => d.id === id));
+  // Набор по умолчанию весь из Яндекса. Чисел в нем нет, а у Google есть: показываем Google (Issue #1206, замечание 37).
+  // Прежний ответ на время нового запроса действует, иначе набор мелькнет при смене периода.
+  const dataOf = (s: (typeof states)[SiteSource]) => ((s.status === "ready" || s.status === "loading") && s.data ? s.data : null);
+  const yandexSilent = [goals, search].every((s) => { const d = dataOf(s); return d !== null && !d.current; });
+  const gsc = dataOf(gs);
+  const instead = !own.length && yandexSilent && gsc?.current ? GOOGLE_TILES.filter((id) => gsc.current?.values[id.split(":")[1]] != null) : [];
+  const shown = own.length ? own : instead.length ? instead : defaults;
+  const [edited, setDraft] = useState<string[] | null>(null);
+  const draft = edited ?? shown;
   const ordered = defs.filter((d) => shown.includes(d.id)).sort((a, b) => {
     const rank = (id: string) => priority.includes(id) ? priority.indexOf(id) : 100;
     return rank(a.id) - rank(b.id);
@@ -74,7 +84,8 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   // пока идет запрос, прежний ответ не меняем: блок свежих чисел не прыгает и не запрашивается заново
   const loading = models.some((m) => m.state.status === "loading");
   // то же, когда причина на плитке отсылает к блоку «Сейчас на сайте»: ссылка не должна вести в свернутое
-  const pointsToFresh = models.some(({ data }) => FRESH_REASONS.includes(data?.reason ?? ""));
+  const silent = instead.length ? [dataOf(goals), dataOf(search)] : [];
+  const pointsToFresh = [...models.map((m) => m.data), ...silent].some((d) => FRESH_REASONS.includes(d?.reason ?? ""));
   const empty = !selected || pointsToFresh;
   // Чисел еще не было ни у одного источника: вместо пустых плиток и графика одна строка (Issue #1206).
   // Сбой, отказ или пустой период сюда не попадают: о них экран говорит как раньше
@@ -96,10 +107,11 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   const knownDays = series?.current.filter((v) => v !== null && Number.isFinite(v)).length ?? 0;
   const collecting = models.some(({ data }) => data?.reason === "not_collected_yet" || data?.reason === "first_collect");
   const tileIds: Record<string, string> = {
-    "search:clicks": "site_ya_clicks", "google_search:clicks": "site_g_clicks",
+    "search:clicks": "site_ya_clicks", "search:impressions": "site_ya_impressions", "google_search:clicks": "site_g_clicks",
     "goals:visits_no_robots": "site_visits", "goals:leads": "site_leads",
   };
-  const sources = [...new Set(ordered.map((d) => d.source))];
+  // вместо плиток Яндекса стоит Google: почему нет чисел Яндекса, говорит строка под плитками
+  const sources = [...new Set<SiteSource>([...ordered.map((d) => d.source), ...(instead.length ? ["goals", "search"] as const : [])])];
   if (blank) return (
     <section className="v10-metrics" aria-label="Показатели сайта" data-testid="v10-metrics">
       {wait && <p className="muted" role="status" data-testid="v10-wait">{NUMBERS_WAIT[wait]}{wait === "choose" && <> <Link to="/connect?step=metrika">Выбрать счетчик</Link></>}</p>}
@@ -114,7 +126,7 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
           {defs.map((d) => <label key={d.id}>
             <input type="checkbox" checked={draft.includes(d.id)}
               disabled={!draft.includes(d.id) && draft.filter((id) => defs.some((x) => x.id === id)).length >= 4}
-              onChange={(e) => setDraft((v) => e.target.checked ? [...v, d.id] : v.filter((id) => id !== d.id))} />
+              onChange={(e) => setDraft(e.target.checked ? [...draft, d.id] : draft.filter((id) => id !== d.id))} />
             {d.label}
           </label>)}
           <button type="button" className="btn sm" disabled={!draft.some((id) => defs.some((d) => d.id === id))}
@@ -129,10 +141,10 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
         {models.map(({ def, state, model, data }) => {
           const tile = tileIds[def.id];
           const missingLead = def.id === "goals:leads" && data?.status === "ok" && data.current && data.current.values.leads == null;
-          if (tile && data && !model?.chartable && (data.status !== "ok" || !data.current || missingLead)) {
+          const lead = data && !missingLead ? leadOf(data) : null;
+          if ((tile || lead) && data && !model?.chartable && (data.status !== "ok" || !data.current || missingLead)) {
             const reason = missingLead ? { text: "Нет данных: цели-заявки не отмечены или изменились", link: "/settings#lead-goals" } : periodReason(data);
-            const lead = missingLead ? null : leadOf(data);
-            if (lead) return <SumTile key={def.id} t={{ id: tile, label: def.label, value: null, foot: def.origin, why: { text: lead.note, link: lead.to, linkText: lead.label } }} />;
+            if (lead) return <SumTile key={def.id} t={{ id: tile ?? def.id, label: def.label, value: null, foot: def.origin, why: { text: lead.note, link: lead.to, linkText: lead.label } }} />;
             return <SumTile key={def.id} t={{ id: tile, label: def.label, value: null, foot: def.origin, why: { text: reason.text, link: reason.link ?? undefined, linkText: missingLead ? "Цели" : "Подключения" } }} />;
           }
           return <KpiTile key={def.id} label={def.label} value={model?.value ?? "нет данных"}
@@ -149,8 +161,10 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
         if (state.status === "error") return <BlockError key={source} onRetry={state.retry} what="не удалось загрузить показатели" />;
         if (state.status !== "ready") return null;
         const lead = leadOf(state.data);
+        // шаг настройки уже стоит в каждой плитке источника: под плитками его не повторяем
+        if (lead && models.some((m) => m.def.source === source && !m.model?.chartable)) return null;
         const note = lead ? sentence(lead.note) : periodNotes(state.data).blocked;
-        return note ? <p key={source} className="small muted">{state.data.title}: {note}</p> : null;
+        return note ? <p key={source} className="small muted" data-note={source}>{state.data.title}: {note}{lead && <> <Link to={lead.to}>{lead.label}</Link></>}</p> : null;
       })}
       <div className="v10-chart-layout">
       <section className="sec v10-chart" aria-label="График" data-testid="v10-chart">
@@ -173,6 +187,9 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
           {models.some((m) => m.state.status === "loading") ? "Загружаем график…" : collecting ? <>
             <strong>Собираем первые данные</strong>
             <p>График появится, когда источник передаст статистику по дням.</p>
+          </> : models.some(({ data }) => data && leadOf(data)) ? <>
+            <strong>Графика пока нет</strong>
+            <p>Он появится вместе с числами: чего они ждут, сказано в показателях выше.</p>
           </> : <>
             <strong>За этот период нет данных по дням</strong>
             <p>Выберите другой период или <Link to="/connect">проверьте подключения</Link>.</p>

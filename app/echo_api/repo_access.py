@@ -50,8 +50,8 @@ CONSENT_VERSION = "2026-12-23.1"
 AUTO_MERGE_VERSION = "2026-12-16.2"
 # версия текста согласия для подключения через GitHub App (блок app-consent-text в web/src/repoAccess.ts, Issue #757)
 APP_CONSENT_VERSION = "2026-12-23.2"
-# версия того же согласия на странице клиента по ссылке (access_github.CONSENT_RISKS): там нет экранов кабинета, поэтому
-# слова о выключении слияния другие, остальные пункты дословно те же (сверяет test_access_github)
+# версия того же согласия на странице клиента по ссылке (access_github.CONSENT_RISKS): другие пункты о чтении файлов и
+# о выключении слияния, остальные дословно те же (сверяет test_access_github)
 LINK_CONSENT_VERSION = "2026-12-23.link1"
 # версия текста согласия на автослияние для доступа через приложение (блок app-auto-merge-text в web/src/repoAccess.ts)
 APP_AUTO_MERGE_VERSION = "2026-12-18.1"

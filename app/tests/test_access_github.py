@@ -243,16 +243,20 @@ def test_consent_is_required_and_current(web, owner, phone, fake, db):  # noqa: 
 
 
 def test_link_consent_is_the_cabinet_consent():
-    """Пункты те же, что в кабинете, кроме шестого: слияние выключает сотрудник, экрана у человека нет. Правка любого
-    текста требует новой версии: хеш закреплен."""
+    """Пункты те же, что в кабинете, кроме второго (сверка, что репозиторий от этого сайта) и шестого (слияние
+    выключает сотрудник). Правка любого текста требует новой версии: хеш закреплен."""
     block = TS.read_text(encoding="utf-8").split("// app-consent-text:begin")[1].split("// app-consent-text:end")[0]
     lines = [json.loads(m) for m in re.findall(r'^\s+("(?:[^"\\]|\\.)*"),$', block, re.M)]
     assert len(lines) == len(ag.CONSENT_RISKS) == 10
-    assert [i for i, (a, b) in enumerate(zip(lines, ag.CONSENT_RISKS)) if a != b] == [5]
+    assert [i for i, (a, b) in enumerate(zip(lines, ag.CONSENT_RISKS)) if a != b] == [1, 5]
+    # каждое место, где ищем адрес сайта, названо; начало пункта то же, что в кабинете
+    for name in ("Website", "CNAME", ".echo-ai.json", "package.json", "robots.txt", "карту сайта", "главную страницу"):
+        assert name in ag.CONSENT_RISKS[1]
+    assert ag.CONSENT_RISKS[1].startswith(lines[1].split(" В основную ветку")[0])
     label = json.loads(re.search(r'APP_CONSENT_LABEL = (".*");', block)[1])
     assert ag.CONSENT_LABEL.startswith(label.split(" Выключить слияние")[0])
     digest = hashlib.sha256("\n".join((*ag.CONSENT_RISKS, ag.CONSENT_LABEL)).encode()).hexdigest()[:16]
-    assert (repo_access.LINK_CONSENT_VERSION, digest) == ("2026-12-23.link1", "3486a492eaeaa36a")
+    assert (repo_access.LINK_CONSENT_VERSION, digest) == ("2026-12-23.link1", "e90fb7bb1f704d6c")
 
 
 def test_link_text_does_not_open_the_cabinet_and_back(web, owner, phone, fake, db):  # noqa: F811
@@ -608,10 +612,14 @@ def test_two_clients_take_one_repository_at_once(web, owner, phone, fake, db, mo
 def test_disconnected_in_the_cabinet_stays_off(web, owner, phone, fake, db):  # noqa: F811
     token = issue(web, owner, SITE)
     assert back(phone, go(phone, token)) == "ok"
+    repo_access.set_auto_merge(db, cid(owner), None, False)
     assert web.delete("/api/repo-access", headers=owner).status_code == 200
     assert step(phone, token)["status"] == status(web, owner)["github"]["status"] == "off"
     assert press(phone, token).json() == {"error": "disconnected"}
-    assert step(phone, issue(web, owner, SITE))["status"] == "pending"  # новая ссылка просит заново
+    again = issue(web, owner, SITE)
+    assert step(phone, again)["status"] == "pending"  # новая ссылка просит заново
+    assert back(phone, go(phone, again)) == "ok"
+    assert step(phone, again)["merge"] is True  # новое согласие включает слияние, об этом сказано в шестом пункте
 
 
 def test_status_without_a_link(web, owner, phone, fake, db):  # noqa: F811

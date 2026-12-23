@@ -790,14 +790,17 @@ GITHUBSCRIPT // состояние без действия человека: о�
    }
    if (data.github) {
      const github = githubCard(cards, data.github);
-     open += github.open; connected += github.connected; off = off || github.off; later = github.later;
+     open += github.open; connected += github.connected; off = off || github.off;
    }
    if (data.site) {
      const site = siteCards(cards, data.site);
-     open += site.open; connected += site.connected; ({checking, stuck} = site); later = [...later, ...site.later];
+     open += site.open; connected += site.connected; ({later, checking, stuck} = site);
    }
    sitePoll();
-   const rest = later.length ? 'Осталось ' + later.join(' и ') + ': это делает тот, кто ведет сайт. ' : '';
+   const approval = data.github && data.github.status === 'requested';
+   const rest = (later.length ? 'Осталось ' + later.join(' и ') + ': это делает тот, кто ведет сайт. ' : '')
+     + (approval ? 'Когда владелец организации одобрит приложение на GitHub, откройте эту ссылку и нажмите ' +
+       '«Владелец одобрил, продолжить». ' : '');
    by('done').textContent = data.site && data.site.stopped ? 'Доступ получен, но настройка сайта ' +
      'остановилась. Напишите тому, кто прислал ссылку: он ее продолжит.' : data.site && data.site.review ?
      'Доступ получен. Теперь тот, кто прислал ссылку, ' +
@@ -805,8 +808,9 @@ GITHUBSCRIPT // состояние без действия человека: о�
      'сайта, он появится здесь и у него.' : checking ? 'Доступ получен, проверяем сайт. ' + rest +
      'Если понадобится код, он появится здесь и у того, кто прислал ссылку.' : stuck ?
      'Доступ получен, но ' + stuck + '. Дальше этим займется тот, кто прислал ссылку. ' + rest +
-     'Страницу можно закрыть.' : rest ? 'От вас здесь больше ' +
-     'ничего не нужно. ' + rest + 'Страницу можно закрыть.' : data.site && data.site.dns &&
+     'Страницу можно закрыть.' : rest ? (approval ?
+     'Пока от вас ничего не нужно. ' : 'От вас здесь больше ничего не нужно. ') + rest +
+     'Страницу можно закрыть.' : data.site && data.site.dns &&
      data.site.dns.status === 'wait' ? 'Доступ получен, проверяем адрес для статей. Страницу можно закрыть.' :
      'Готово. Страницу можно закрыть, дальше все сделаем мы.';
    // без Яндекса ни счетчика, ни сайта в Вебмастере не будет: «все сделаем мы» неправда

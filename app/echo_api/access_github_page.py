@@ -169,7 +169,7 @@ SCRIPT = r"""
    const card = document.createElement('section'); card.className = 'card';
    cards.append(card);
    add(card, 'h2', 'Сайт на GitHub');
-   const {status, reason} = github, done = {open: 0, connected: 0, off: false, later: []};
+   const {status, reason} = github, done = {open: 0, connected: 0, off: false};
    if (status !== 'choosing') { ghList = null; ghPicked = ''; }
    if (status === 'connected') {
      add(card, 'p', labels.connected, 'status');
@@ -199,7 +199,7 @@ SCRIPT = r"""
        'ему заявку. Когда он одобрит ее, откройте эту ссылку и нажмите «Владелец одобрил, продолжить».');
      ghForm(card, [['Владелец одобрил, продолжить', 'authorize'], ['Отправить заявку еще раз', 'install']]);
      ghSkip(card);
-     return {...done, later: ['дождаться одобрения на GitHub и нажать кнопку в карточке «Сайт на GitHub»']};
+     return done; // что делать потом, говорит и общая строка внизу (approval)
    }
    const failed = status === 'failed' || status === 'lost' || (status === 'waiting' && reason === 'expired');
    if (labels[status]) add(card, 'p', labels[status], 'status');

@@ -1111,7 +1111,8 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const approve = setup('#secret', {replies: [hub('requested'), {url:'https://github.com/login/oauth/authorize?state=s'}]});
   await settle();
   assert.match(words(last(approve)), /Ждем владельца организации.*Владелец одобрил, продолжить/);
-  assert.match(approve.elements.done.textContent, /дождаться одобрения на GitHub/);
+  assert.match(approve.elements.done.textContent, /^Пока от вас ничего не нужно\. Когда владелец организации одобрит.*Владелец одобрил, продолжить/);
+  assert.doesNotMatch(approve.elements.done.textContent, /тот, кто ведет сайт/);
   agree(approve);
   await button(last(approve), 'Владелец одобрил, продолжить').onclick();
   assert.equal(approve.calls.at(-1)[1].mode, 'authorize');

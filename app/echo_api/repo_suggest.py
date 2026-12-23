@@ -5,13 +5,17 @@
 времени обращения, общей с проверками кабинета), ни в репозиторий клиента. Пределы те же, что у проверки доступа:
 одно обращение к GitHub в CHECK_INTERVAL секунд на клиента и не больше MAX_PARALLEL одновременно на процесс.
 """
+import logging
+
 from sqlalchemy.orm import Session
 
 from echo_api import crypto, github_app, repo_access, service_hold
+from echo_api.database import session_factory
 from echo_api.publishing import github_repo as gh
 from echo_api.publishing import live_page
 from echo_api.publishing.repo_detect import DetectError, Suggestion, suggest
 
+log = logging.getLogger("echo_api.repo_suggest")
 BUDGET = 60.0  # секунд на все чтения одного предложения (дерево, конфиг, образцы, workflow)
 # отказ доступа: как у проверки в кабинете (422); сбой сети или предел GitHub: повторить позже (503)
 LATER = frozenset({"network", "github_rate_limited", "unexpected"})
@@ -92,3 +96,20 @@ def suggest_format(db: Session, detector: Detector, client_id) -> dict:
     body = result.to_json()
     body["repo"] = repo
     return body
+
+
+def study(client_id, user_id, detector: Detector) -> None:
+    """Изучить репозиторий сразу после подключения по ссылке клиента, уже после ответа ему: кабинет изучает сам, только
+    когда экран открыт, а сотрудника здесь нет. Не вышло: изучит кабинет, когда его откроют. Не бросает."""
+    with session_factory()() as db:
+        try:
+            row = repo_access.get(db, client_id)
+            if row is None or row.format_confirmed_at is not None:
+                return
+            repo_access.store_proposal(db, client_id, user_id, suggest_format(db, detector, client_id), "system")
+        except repo_access.ConnectError as e:
+            db.rollback()
+            log.info("формат статьи после подключения по ссылке не предложен (%s)", e.code)
+        except Exception as e:  # noqa: BLE001 - ответ клиенту уже ушел, доступ сохранен; в тексте может быть адрес
+            db.rollback()
+            log.warning("формат статьи после подключения по ссылке: сбой %s", type(e).__name__)

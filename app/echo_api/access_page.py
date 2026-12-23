@@ -3,7 +3,7 @@ import secrets
 
 from fastapi.responses import HTMLResponse
 
-from echo_api import access_telegram, tg_channel
+from echo_api import access_github_page, access_telegram, tg_channel
 
 
 def page() -> HTMLResponse:
@@ -46,6 +46,8 @@ code {
 textarea, input {
   font: inherit; width: 100%; margin-top: 8px; padding: 10px; border: 1px solid #dce2ea; border-radius: 8px
 }
+input[type=checkbox], input[type=radio] { width: 24px; height: 24px; margin: 0; padding: 0; flex: none }
+label { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; font-size: 14px }
 button:disabled { opacity: .55; cursor: wait }
 button:focus-visible, input:focus-visible { outline: 3px solid #e19b22; outline-offset: 2px }
 .muted { color: #46566b; font-size: 14px }
@@ -286,7 +288,7 @@ a { color: #2358b8 }
    tgSkipButton(card);
    return {open:true, connected:false};
  }
- // состояние без действия человека: опрос, возврат на вкладку
+GITHUBSCRIPT // состояние без действия человека: опрос, возврат на вкладку
  let turn = 0, answered = 0; // чтения идут разом: начатое раньше уже полученного устарело, даже если экран тот же
  async function reread() {
    if (!last) return load(); // на экране ничего нет: обычная загрузка со своими сообщениями
@@ -299,7 +301,7 @@ a { color: #2358b8 }
    if (!data || JSON.stringify(data) === JSON.stringify(before)) return;
    const text = by('notice').textContent, own = text && text === siteNote;
    // остальные слова на экране относятся к тому, что было: переживают только перемены в коде и записи домена
-   const parts = d => JSON.stringify([d.held, d.yandex, d.google, d.telegram, d.site && d.site.wordpress]);
+   const parts = d => JSON.stringify([d.held, d.yandex, d.google, d.telegram, d.github, d.site && d.site.wordpress]);
    const same = parts(data) === parts(before);
    show(data);
    if (own) siteNote = siteWait();
@@ -786,9 +788,13 @@ a { color: #2358b8 }
      if (tg.connected) connected += 1;
      tgPoll();
    }
+   if (data.github) {
+     const github = githubCard(cards, data.github);
+     open += github.open; connected += github.connected; off = off || github.off; later = github.later;
+   }
    if (data.site) {
      const site = siteCards(cards, data.site);
-     open += site.open; connected += site.connected; ({later, checking, stuck} = site);
+     open += site.open; connected += site.connected; ({checking, stuck} = site); later = [...later, ...site.later];
    }
    sitePoll();
    const rest = later.length ? 'Осталось ' + later.join(' и ') + ': это делает тот, кто ведет сайт. ' : '';
@@ -920,12 +926,15 @@ a { color: #2358b8 }
  const back = query.get('site'); // возврат из WordPress: только код результата
  // вход, который сервер не принял: устарел, начат в другом браузере или в другой вкладке. Ссылка при этом действует
  const login = Object.hasOwn(services, query.get('login') || '') ? query.get('login') : '';
- if (back || login) history.replaceState(null, '', location.pathname + location.hash);
+ // возврат с GitHub: только код результата, его слова в ghTexts
+ const hub = query.get('github');
+ if (back || login || hub) history.replaceState(null, '', location.pathname + location.hash);
  let told = false; // чем кончился возврат, говорим один раз: загрузка бывает и повторной
  const load = () => refresh().then(() => {
    if (told || !last) return;
    told = true;
    if (back && back !== 'ok') notice(Object.hasOwn(siteTexts, back) ? siteTexts[back] : siteTexts.failed);
+   if (hub && hub !== 'ok') notice(ghText(hub));
    const step = login && last.held !== true && last[login];
    if (step && (['pending', 'waiting', 'failed', 'lost'].includes(step.status) || step.ask || step.tried ||
      (step.gap && !step.gap_skipped))) notice('Вход в ' +
@@ -934,11 +943,14 @@ a { color: #2358b8 }
  });
  by('retry').onclick = load;
  if (token) load();
+ else if (hub) notice((hub === 'ok' ? 'GitHub подключен. ' : ghText(hub) + ' ') +
+   'Чтобы продолжить, откройте ссылку из сообщения еще раз.');
  else notice(login ? 'Вход не завершился: его начали в другом браузере или окне. Откройте ссылку из сообщения ' +
    'еще раз и пройдите вход в том же браузере, ссылка действует.'
    : 'Откройте ссылку из сообщения еще раз. Если она не открывается, попросите новую.');
 })();
-</script></body></html>""".replace("NONCE", nonce).replace("TGVERSION", tg_channel.CONSENT_VERSION).replace(
+</script></body></html>""".replace("GITHUBSCRIPT", access_github_page.script()).replace(
+        "NONCE", nonce).replace("TGVERSION", tg_channel.CONSENT_VERSION).replace(
         "TGCONSENT", access_telegram.CONSENT_TEXT)
     return HTMLResponse(html, headers={
         "Content-Security-Policy": (

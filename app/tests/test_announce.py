@@ -123,10 +123,44 @@ def test_one_heading_is_not_a_list_and_bad_headings_are_dropped():
 
 
 def test_address_in_parentheses_is_dropped_with_them():
-    text = make(body=ARTICLE.replace("берите меньшее число:", "берите меньшее число (см. вашсайт.ru/zamer/):"))
+    text = make(body=ARTICLE.replace("берите меньшее число:", "берите меньшее число (вашсайт.ru/zamer/):"))
     assert "берите меньшее число: в старых" in text and "вашсайт" not in text
     mail = ARTICLE.replace("Запас у пола", "Пишите на почту (a@kuhni.ru). Запас у пола") + "\n\n" + BODY
     assert "почт" not in make(body=mail)
+
+
+@pytest.mark.parametrize("sentence", [
+    "Закройте от роботов раздел каталога (кроме страниц вида вашсайт.ru/catalog/stol/).",
+    "Удалите старые страницы (только если их нет в отчете webmaster.yandex.ru).",
+    "Удалите страницы (не вашсайт.ru).", "Удалите страницы (вашсайт.ru не трогайте).",
+])
+def test_condition_in_parentheses_is_never_cut_out_of_the_sentence(sentence):
+    lead = make(body=ARTICLE.replace("Запас у пола", sentence + " Запас у пола"))
+    advice = make(body=ARTICLE.replace("Запишите три размера", sentence + " Запишите три размера"))
+    for text in (lead, advice):
+        assert "Закройте" not in text and "Удалите" not in text and "Измерьте стену" in text
+
+
+@pytest.mark.parametrize("address", ["(blog.вашсайт.ru)", "(см. https://kuhni.ru/a?b=1)", "(например, kuhni.ru/a/)",
+                                     "(robots.txt)"])
+def test_lone_address_in_parentheses_is_dropped(address):
+    body = ARTICLE.replace("Запас у пола", "Откройте файл правил %s. Запас у пола" % address)
+    assert "Откройте файл правил. " in make(body=body)
+
+
+@pytest.mark.parametrize("dropped", [
+    "Не давайте сироп детям до трех лет.", "Исключение составляют угловые шкафы: %s." % ("слово " * 50),
+])
+def test_advice_without_its_caveat_is_not_given(dropped):
+    three = "Давайте ребенку сироп после еды. Дозу смотрите в инструкции. Храните флакон в холодильнике. "
+    body = ARTICLE.split("Запишите три")[0]
+    assert "Храните" in make(body=body + three + "Полка подойдет любая.")
+    assert "сироп" not in make(body=body + three + dropped)
+
+
+def test_last_conclusion_is_the_advice():
+    text = make(body=ARTICLE.replace("## Что взять с собой", "## Итог первого дня\n\n## Вывод\n\nСначала выспитесь."))
+    assert "до визита" in text and "выспитесь" not in text
 
 
 def test_whole_post_is_measured_with_the_visible_link_and_the_advice():

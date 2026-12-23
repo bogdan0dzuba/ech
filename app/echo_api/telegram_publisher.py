@@ -234,7 +234,7 @@ def prepare_text(text: str, link: Optional[str] = None) -> "tuple[str, list]":
 
 def article_post(text: str, link: str) -> "tuple[str, list, str]":
     """Текст поста со ссылкой статьи: (текст, entities, адрес карточки). Ссылка с токеном ровно одна: видимым адресом
-    или внутри слов. Карточка сайта остается в обоих случаях (решение __PR__)."""
+    или внутри слов. Карточка сайта остается в обоих случаях (решение 1483)."""
     from echo_api.publishing.marker import LINK_END, LINK_START
 
     plain, entities = prepare_text(text, link)

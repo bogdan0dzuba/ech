@@ -366,7 +366,8 @@ class OpenPrTests(unittest.TestCase):
             return mock.Mock(returncode=0)
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed,
-                                                                                 manual_migrations=lambda _: ['причина']), \
+                                                                                 manual_migrations=lambda _: ['причина'],
+                                                                                 fill_number=lambda *_: []), \
                 mock.patch.object(open_pr.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
             body = Path(tmp) / "b.md"
             body.write_text(self.BODY, encoding="utf-8")

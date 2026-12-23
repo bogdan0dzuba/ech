@@ -846,6 +846,11 @@ def test_wrong_link_inside_words_is_failed_without_call(template):
     assert send(pub, text=text).status == FAILED and fake.calls == []
 
 
+def test_only_a_leading_dash_becomes_a_list_dot():
+    plain, _ = tp.prepare_text("- пункт\nкухня - это комната\n -5 градусов\n-слитно\n" + "слово " * 40)
+    assert plain.startswith("• пункт\nкухня - это комната\n -5 градусов\n-слитно\n")
+
+
 def test_hidden_address_is_not_counted_in_the_length():
     template = "а" * 900 + " [Читать статью]({{article_url}})"
     plain, _ = tp.prepare_text(text_for(template=template), LINK)

@@ -704,6 +704,8 @@ GA4 дополнительный: доступ к нему просится вм
   Все три таблицы удаляются вместе с клиентом или сайтом (CASCADE).
 - **site_setup, site_setup_op (Issue #1207, решение 1247, миграция 0105)**
   Настройка сайта под ключ: согласие и ход (одна строка на сайт) и журнал внешних записей с прежними значениями; docs/SITE-SETUP.md
+- **google_site (Issue #357, миграция 0119)**
+  Добавление сайта клиента в Search Console: ход, адрес и код подтверждения, одна строка на сайт; docs/SITE-SETUP.md, раздел 10
 - **site_metric (Issue #114, миграции 0022, 0026, 0042, 0044 и 0053)**
   client_id NOT NULL, source (indexing, search, diagnostics, goals, speed, google_search, google_genai, google_traffic;
   ключ вместе с client_id;
@@ -1632,6 +1634,7 @@ GA4: текущий день;
 - **POST /api/connections/google/start**
   Что делает: подключить Search Console и GA4 вошедшему клиенту (Issue #332): `{"url"}` согласия Google с правами только на чтение (`webmasters.readonly`, `analytics.readonly`, без openid и почты: это доступ к данным, не вход);
   запрашиваются все права из настройки сервера `ECHO_GOOGLE_SCOPES` (по умолчанию оба) при любом теле (решение 1044, заменяет согласие решения 802);
+  с `{"add": true}` и `ECHO_GOOGLE_SITE_ADD=on` еще и права добавить сайт (docs/oauth-google.md);
   возврат на `/?connected=google` или `/?connect_error=denied|session_expired|superseded|scopes_missing|storage|oauth_failed&provider=google`;
   503 `not_configured` без ключей приложения Google на сервере или при недопустимом значении `ECHO_GOOGLE_SCOPES` (тогда `/api/me` дает `google_available: false`);
   503 `oauth_failed` (ссылку согласия собрать не удалось);
@@ -1640,7 +1643,7 @@ GA4: текущий день;
 - **GET /auth/google/callback**
   Что делает: возврат от Google (не вызывается кабинетом): проверяет state (подпись, срок 10 минут, привязка к сессии, одноразовый nonce из cookie), обменивает код на токены, сохраняет подключение;
   всегда ответ 302 на `ECHO_APP_ORIGIN/?connected=google` или `/?connect_error=...&provider=google` (коды те же, что у `/start`);
-  `scopes_missing`: клиент не дал ни одного права на данные (у клиента с рабочим подключением Google оно остается), `storage`: нет ключа шифрования токенов, `oauth_failed`: неверный state или ответ, а также участник без роли владельца
+  `scopes_missing`: клиент не дал ни одного права на данные (у клиента с рабочим подключением Google оно остается), `gsc_unticked`: при включенном добавлении сайта снята отметка Search Console, прежнее подключение остается (решение 1472), `storage`: нет ключа шифрования токенов, `oauth_failed`: неверный state или ответ, а также участник без роли владельца
   PR: 332
 - **POST /api/connections/google/discover**
   Что делает: сайты Search Console и ресурсы GA4 на доступе клиента: `{search_console, analytics}`, у каждого `status` ok, none, error, not_granted (сервис предлагали, клиент не дал это право) или not_offered (сервер этот сервис сейчас не предлагает по `ECHO_GOOGLE_SCOPES`, переподключаться незачем);
@@ -2055,6 +2058,10 @@ GA4: текущий день;
   Смена сайта через `PUT /api/site` (другой хост или не WordPress) выключает разрешение и отклоняет открытые предложения (`site_changed`).
   POST reject: из `proposed`.
   Ошибки в виде `{"error": код}`.
+- **GET, POST /api/site/google/add, POST /api/site/google/add/account**
+  Что делает: карточка «Сайт в Google» (Issue #357, при `ECHO_GOOGLE_SITE_ADD=on`, поле `google_site_add` в `/api/me`): ход, «Проверить сейчас», подтверждение аккаунта.
+  Читают все участники, поддержка без кода, запускает владелец;
+  docs/SITE-SETUP.md, раздел 10
 - **GET, POST, DELETE /api/site/setup, POST /api/site/setup/check, POST /api/site/setup/ops/{id}/undo, GET /api/public/echo-ai-connect.zip**
   Что делает: карточка «Настройка сайта» в «Подключениях» (Issue #1207, решение 1247): счетчик, Вебмастер, код на сайт, наблюдение, журнал и отмена.
   GET читают все участники и режим «поддержка» (без кода подтверждения сайта), остальное только владелец клиента;

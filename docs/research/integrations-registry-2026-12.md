@@ -306,7 +306,7 @@ Refs #137, #337, #332. Пакет claude-20261214-integrations.
 
 | Интеграция | Что есть в коде сейчас |
 |---|---|
-| Google Search Console, GA4 | только чтение: `webmasters.readonly`, `analytics.readonly` (`google_oauth.py`, `SCOPES`); набор сужается `ECHO_GOOGLE_SCOPES`. Права записи объявлены, но не запрашиваются |
+| Google Search Console, GA4 | только чтение: `webmasters.readonly`, `analytics.readonly` (`google_oauth.py`, `SCOPES`); набор сужается `ECHO_GOOGLE_SCOPES`. Запись одна: подтвердить и добавить сайт (`webmasters`, `siteverification.verify_only`), выключена без `ECHO_GOOGLE_SITE_ADD` (Issue #357) |
 | Яндекс | вход и подключение просят `login:info`, `metrika:read`, `webmaster:hostinfo`, `webmaster:verify` (решение 1044) |
 | Яндекс Метрика, запись | только создание счетчика с правом `metrika:write`, выключено без `ECHO_METRIKA_WRITE` (решения 1247, 1284); цели приложение не создает |
 | Вебмастер, запись | добавление сайта и запуск подтверждения прав: по кнопке или в фоне по согласию на этот адрес (решения 44, 1247); фоновые проходы выключает `ECHO_SITE_SETUP_SWEEP=off` |

@@ -63,6 +63,18 @@ cmp -s "$T/m1" "$T/seen-manifest" || fail "манифест изменен по 
 [[ "$(sort -u "$T/rel")" == "$SHA" ]] || fail "использован не текущий релиз: $(cat "$T/rel")"
 grep -qE 'py: -m echo_api.content_input run /var/tmp/echo-cinput\.[A-Za-z0-9]+/manifest$' "$T/calls" || fail "модуль не вызван с файлом манифеста: $(cat "$T/calls")"
 grep -q 'chgrp echo ' "$T/chgrp" || fail "группа echo не выдана каталогу и манифесту"
+# 1а. файл запросов Вебмастера (#679) допустим только с хэшем
+printf 'shop-ru%squeries-yandex.tsv%s%s\n' "$TAB" "$TAB" "$H64" > "$T/mq"
+try ci < "$T/mq"; [[ $rc -eq 0 ]] || fail "queries-yandex.tsv отвергнут: rc=$rc"
+# 1б. выключатель выгрузки: нет строки on, последняя строка решает, любое чужое значение выключает
+eval "$(sed -n '/^wm_queries_export() {/,/^}/p' "$here/echo-ctl")"
+ETC=$T/etc; mkdir -p "$ETC"
+[[ "$(wm_queries_export)" == on ]] || fail "без файла настроек выгрузка должна быть включена"
+for pair in 'X=1:on' 'ECHO_WM_QUERIES_EXPORT=on:on' 'ECHO_WM_QUERIES_EXPORT=off:off' 'ECHO_WM_QUERIES_EXPORT=OFF:off' 'ECHO_WM_QUERIES=0:on'; do
+  printf '%s\n' "${pair%:*}" > "$ETC/api-public.env"
+  [[ "$(wm_queries_export)" == "${pair##*:}" ]] || fail "выключатель выгрузки: $pair"
+done
+sed -n '/^run_py_as_echo() {/,/^}/p' "$here/echo-ctl" | grep -q 'export ECHO_WM_QUERIES_EXPORT' || fail "выключатель не доходит до python"
 # 2. пустой манифест (ech-content пуст) допустим
 try ci < /dev/null
 [[ $rc -eq 0 && "$(cat "$T/o")" == "$GOOD" && ! -s "$T/seen-manifest.x" ]] || fail "пустой манифест отвергнут: rc=$rc"
@@ -82,6 +94,7 @@ bad "slug с точками" "../x\tbrief-public.md\t$H64\n"
 bad "slug с дефисом в начале" "-x\tbrief-public.md\t$H64\n"
 bad "чужое имя файла" "shop\tprices.md\t$H64\n"
 bad "manual у брифа" "shop\tbrief-public.md\tmanual\n"
+bad "manual у запросов" "shop\tqueries-yandex.tsv\tmanual\n"
 bad "заглавный hex" "shop\tbrief-public.md\t$(printf 'A%.0s' {1..64})\n"
 bad "короткий hex" "shop\tbrief-public.md\tabc\n"
 bad "нет перевода строки в конце" "shop\tbrief-public.md\t$H64"

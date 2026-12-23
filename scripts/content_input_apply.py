@@ -2,11 +2,11 @@
 """Сторона раннера канала входа в ech-content (PR 829, З6, решение 829, docs/CONTENT-REPO.md, раздел 6а).
 
 Работа `content-input.yml` вызывает два действия над рабочей копией закрытого репозитория содержимого:
-  manifest --repo R --out F   что УЖЕ лежит в `content/<slug>/` (brief-public.md, site-pages.tsv, plan.tsv): строки
+  manifest --repo R --out F   что УЖЕ лежит в `content/<slug>/` (brief-public.md, site-pages.tsv, plan.tsv, queries-yandex.tsv): строки
                               `slug<TAB>файл<TAB>признак` для `echo-ctl content-input` (sha256 файла; у plan.tsv значение
                               отметки `# plan_sha=` или `manual`, если отметки нет: файл положил человек)
   apply --repo R --json F     разложить ответ сервера по файлам и закоммитить КАЖДОГО клиента отдельным коммитом (граница
-                              клиента, scripts/check_content_range.py): только три имени файла в `content/<slug>/`, пути и
+                              клиента, scripts/check_content_range.py): только четыре имени файла в `content/<slug>/`, пути и
                               размеры проверяются здесь, а не только на сервере (ответ пришел по каналу, это не доверенный ввод)
   publish --repo R --ech E --base B
                               проверить КАЖДОГО клиента отдельно правилами статей и границей клиента (скрипты текущего main
@@ -33,7 +33,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_public_content import PUBLIC_CLIENTS  # noqa: E402  публичные клиенты в ech-content не лежат
 
-FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv")  # те же имена и порядок, что app/echo_api/content_input.py
+FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv")  # те же имена и порядок, что app/echo_api/content_input.py
+# Запросы Вебмастера коммитятся отдельно и первыми: их отзыв не должен ждать, пока исправят бриф, отклоненный правилами.
+GROUPS = (("queries-yandex.tsv",), tuple(name for name in FILES if name != "queries-yandex.tsv"))
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MARK_PREFIX = "# plan_sha="
 MARK_RE = re.compile(r"# plan_sha=([0-9a-f]{64})")
@@ -162,29 +164,30 @@ def _write(repo: Path, slug: str, name: str, text: str) -> bool:
 
 
 def apply(repo: Path, data) -> dict:
-    """Разложить ответ и закоммитить клиентов по одному. Возвращает счетчики для журнала."""
+    """Разложить ответ и закоммитить: один клиент на коммит, запросы Вебмастера отдельным коммитом (GROUPS). Возвращает счетчики для журнала."""
     skipped: list = []
     items = check_response(data, skipped)
     if git(repo, "status", "--porcelain").stdout.strip():
         raise Refuse("рабочая копия не чистая")
-    res = {"clients_committed": 0, "files_written": 0, "files_same": 0, "skipped_size": len(skipped)}
+    res = {"commits": 0, "files_written": 0, "files_same": 0, "skipped_size": len(skipped)}
     for slug, files in items:
-        paths = []
-        for name in FILES:  # порядок фиксирован: одинаковый ответ дает одинаковые коммиты
-            if name in files:
-                if _write(repo, slug, name, files[name]):
-                    res["files_written"] += 1
-                    paths.append("content/%s/%s" % (slug, name))
-                else:
-                    res["files_same"] += 1
-        if not paths:
-            continue
-        git(repo, "add", "--", *paths)
-        if git(repo, "diff", "--cached", "--quiet", check=False).returncode == 0:
-            continue
-        git(repo, "-c", "user.name=" + AUTHOR[0], "-c", "user.email=" + AUTHOR[1], "-c", "commit.gpgsign=false",
-            "commit", "-q", "-m", "Вход для тредов: %s (%s)" % (slug, ", ".join(sorted(files))))
-        res["clients_committed"] += 1
+        for group in GROUPS:  # порядок фиксирован: одинаковый ответ дает одинаковые коммиты
+            paths = []
+            for name in group:
+                if name in files:
+                    if _write(repo, slug, name, files[name]):
+                        res["files_written"] += 1
+                        paths.append("content/%s/%s" % (slug, name))
+                    else:
+                        res["files_same"] += 1
+            if not paths:
+                continue
+            git(repo, "add", "--", *paths)
+            if git(repo, "diff", "--cached", "--quiet", check=False).returncode == 0:
+                continue
+            names = ", ".join(sorted(set(files) & set(group)))
+            git(repo, *_ident(), "commit", "-q", "-m", "Вход для тредов: %s (%s)" % (slug, names))
+            res["commits"] += 1
     return res
 
 
@@ -229,16 +232,17 @@ def _ident() -> list:
 
 
 def _input_paths(repo: Path, commit: str) -> list[str]:
-    """apply создает один коммит на клиента. Сверяем и те входные файлы, которых не было в ответе."""
+    """Коммит apply это один клиент и одна группа файлов. Сверяем и те входные файлы, которых не было в ответе."""
     raw = git(repo, "diff", "--name-only", "--no-renames", "-z", commit + "^", commit, "--").stdout
     paths = raw.decode("utf-8", "surrogateescape").removesuffix("\0").split("\0")
     parts = paths[0].split("/")
     if len(parts) != 3 or not SLUG_RE.fullmatch(parts[1]):
         raise Refuse("неверный путь в коммите входа")
-    inputs = [f"content/{parts[1]}/{name}" for name in FILES]
-    if not set(paths).issubset(inputs):
-        raise Refuse("коммит входа вышел за границу клиента")
-    return inputs
+    for group in GROUPS:
+        inputs = [f"content/{parts[1]}/{name}" for name in group]
+        if set(paths).issubset(inputs):
+            return inputs
+    raise Refuse("коммит входа вышел за границу клиента")
 
 
 def _snapshot(repo: Path, revision: str, paths: list[str]) -> bytes:
@@ -247,7 +251,7 @@ def _snapshot(repo: Path, revision: str, paths: list[str]) -> bytes:
 
 
 def publish(repo: Path, ech: Path, base: str, rules=run_rules, clock=time.monotonic) -> dict:
-    """Проверить клиентов по одному и запушить прошедших в main. Коммиты запуска (`base..HEAD`, по одному на клиента)
+    """Проверить клиентов по одному и запушить прошедших в main. Коммиты запуска (`base..HEAD`, один клиент на коммит)
     переносятся на свежую вершину origin/main по очереди; после каждого проверка правил только на нем: блокирующее
     нарушение (в статье клиента, которую задевает новый бриф, в границе клиента) отбрасывает ЭТОГО клиента, остальные
     уходят. Когда пуш отвергнут (main сдвинулся: слияние PR треда), все повторяется на новой вершине: сочетание нашего
@@ -325,7 +329,7 @@ def main(argv=None) -> int:
                 raise Refuse("вершина main задана неверно")
             res = publish(Path(args.repo), Path(args.ech), args.base)
             print("правила на клиентах: принято %d, отклонено правилами (rules_blocked) %d, не наложилось %d, "
-                  "отложено по времени %d; пуш: клиентов %d, попыток %d" % (
+                  "отложено по времени %d; пуш: коммитов %d, попыток %d" % (
                       res["accepted"], res["rules_blocked"], res["conflict"], res["skipped_time"], res["pushed"],
                       res["attempts"]))
             return 1 if res["rules_blocked"] else 0
@@ -343,7 +347,7 @@ def main(argv=None) -> int:
             raise Refuse("ответ сервера не разбирается как JSON") from None
         res = apply(Path(args.repo), data)
         print("клиентов в ответе: %d; файлов записано: %d; без изменений: %d; коммитов: %d; пропущено по размеру: %d" % (
-            len(data["items"]), res["files_written"], res["files_same"], res["clients_committed"], res["skipped_size"]))
+            len(data["items"]), res["files_written"], res["files_same"], res["commits"], res["skipped_size"]))
         print("счетчики сервера: " + ", ".join("%s=%d" % kv for kv in sorted(data["counts"].items())))
         return 0
     except Refuse as exc:

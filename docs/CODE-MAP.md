@@ -90,7 +90,7 @@
 
 Статьи в кабинете, согласование, вклад и чтение статей, улучшения, исполнитель авторских статей.
 
-- Сервер: `articles_routes` `article_*` `author_admission` `content_admission` `content_input`
+- Сервер: `articles_routes` `article_*` `author_admission` `content_admission` `content_input` `queries_export`
 - Кабинет: `screens/Article*` `screens/articles/` `admin/ArticleRules*`
 - Документы: `CABINET.md` `CONTENT-QUALITY.md` `CONTENT-GENERATION.md` `AUTHOR-CYCLE.md` `AUTHOR-RUN.md` `CONTENT-REPO.md` `ARTICLE-MEDIA.md`
 - Тесты сервера: `cd app && pytest -q tests/test_articles_api.py tests/test_article_*.py tests/test_author_*.py tests/test_content_*.py tests/test_delivery_*.py`

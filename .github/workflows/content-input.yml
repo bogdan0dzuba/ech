@@ -2,7 +2,7 @@ name: Вход для тредов в закрытый репозиторий
 
 # Канал входа в ech-content (PR 829, З6, решение 829, docs/CONTENT-REPO.md раздел 6а): вместо ручного скачивания архива и переноса в чат или веб
 # GitHub сервер сам отдает ТОЛЬКО то, чего в ech-content еще нет (облачный бриф одобренной версии, список своих страниц, согласованный план
-# `plan.tsv`), а эта работа коммитит файлы по одному клиенту на коммит прямо в main ech-content. Сервер ключа записи не видит: ключ только здесь и в wordstat-keys.yml (решение 1333), в
+# `plan.tsv`, запросы Вебмастера двух наших сайтов), а эта работа коммитит файлы по одному клиенту на коммит прямо в main ech-content. Сервер ключа записи не видит: ключ только здесь и в wordstat-keys.yml (решение 1333), в
 # секрете окружения production. Модель сервер не вызывает (этап 1 продукта).
 # Репозиторий ech публичный, журнал этого workflow видят все (решения 67 и 83): имена клиентов, файлов, текст брифа и сообщения коммитов в журнал не
 # идут, только счетчики и фиксированные слова; ответ сервера пишется в файл раннера, ошибки ssh не печатаются. Артефактов нет.
@@ -95,6 +95,14 @@ jobs:
            printf 'Host echo\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/id_deploy\n  IdentitiesOnly yes\n' "$SSH_HOST" "$SSH_USER" > ~/.ssh/config)
           # Ответ (облачные брифы) только в файл раннера, в журнал не идет; stderr ssh и echo-ctl не печатается. Сервер сам пишет журнал выгрузки.
           rc=0
+          # Файл запросов Вебмастера (#679) знают только новые echo-ctl и релиз; прежние (до выката, после отката) отвергли бы весь манифест.
+          known=0
+          ssh $SSH_OPTS echo "grep -qF 'queries-yandex' /opt/echo/bin/echo-ctl && grep -qF 'queries_export' /opt/echo/current/api/echo_api/content_input.py" >/dev/null 2>&1 || known=$?
+          if [ $known -eq 255 ]; then echo "::error::нет связи с сервером"; exit 1; fi
+          if [ $known -ne 0 ]; then
+            sed -i $'/\tqueries-yandex.tsv\t/d' "$RUNNER_TEMP/manifest.tsv"
+            echo "::notice::сервер еще не знает файла запросов Вебмастера: он не обновляется"
+          fi
           (umask 077; ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-input" < "$RUNNER_TEMP/manifest.tsv" > "$RUNNER_TEMP/input.json" 2>/dev/null) || rc=$?
           [ $rc -eq 0 ] || { echo "::error::echo-ctl content-input завершился с кодом $rc (на сервере нет новой версии echo-ctl: системные обновления, решение 62; либо отказ, подробности в журнале сервера)"; exit 1; }
           [ "$(wc -l < "$RUNNER_TEMP/input.json")" -eq 1 ] || { echo "::error::ответ сервера не одна строка"; exit 1; }

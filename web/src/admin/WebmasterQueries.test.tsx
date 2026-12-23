@@ -61,7 +61,7 @@ describe("Запросы Яндекса на экране «Набор тем» 
     expect(block.textContent).toContain("и еще 2 похожих");
     expect(block.textContent).toContain("нет данных");
     expect(block.textContent).not.toContain("без позиции");
-    expect(block.textContent).toContain("решение 153");
+    expect(block.textContent).toContain("по сайтам клиентов не добавляйте кандидата в набор тем");
   });
 
   it("нет свежего снимка: причина словами, а не пустая таблица", async () => {

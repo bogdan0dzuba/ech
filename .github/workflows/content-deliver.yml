@@ -190,7 +190,8 @@ jobs:
           # Число спроса в темы ставит упаковка (#769, W2). Релиз без этого правила отверг бы весь набор (demand_from_model),
           # поэтому сначала спрашиваем код текущего релиза: до выката и после отката наборы идут без чисел.
           demand=()
-          if ssh $SSH_OPTS echo "grep -q 'measured: bool = False' /opt/echo/current/api/echo_api/strategy.py" 2>/dev/null; then demand=(--demand); fi
+          if ssh $SSH_OPTS echo "grep -q 'measured: bool = False' /opt/echo/current/api/echo_api/strategy.py" 2>/dev/null; then demand=(--demand);
+          else echo "::notice::сервер не подтвердил, что принимает число спроса: наборы тем идут без чисел (вернет следующий коммит или reimport)"; fi
           # Что уже лежит на сервере (Issue 893): едут только новые и измененные файлы, остальное сервер берет из прошлого каталога.
           # Список (в нем имена клиентов) остается в файле раннера. Не получили целиком: едет весь снимок, доставка не встает.
           have="$RUNNER_TEMP/have.txt"; base=none

@@ -7,6 +7,7 @@
   brief-public.md  облачный бриф последней одобренной владельцем версии, побайтно (текст как у выгрузки из админки);
                    запись в журнал выгрузки брифа (получатель ech-content, решение 87) сервер делает ДО выдачи файла
   site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input)
+  queries-yandex.tsv  запросы Яндекс Вебмастера, только у двух наших сайтов (queries_export, #679)
   plan.tsv         темы согласованного плана (generation_input.prepare), с отметкой `# plan_sha=<хеш плана>`
 
 Что решает человек и что не меняется:
@@ -22,8 +23,8 @@
 - публичный клиент Echo AI, клиент с остановленным обслуживанием, заявкой на удаление, случайным slug без читаемого
   имени из адреса сайта (решение 825), без сайта или без одобренного брифа не выдается (правила
   topics_input.preview: один источник причин);
-- чисел Search Console и GA4, запросов Яндекса и контактов брифа в файлах нет (решения 100 и 110, #679): источники те
-  же, что у выгрузок из админки.
+- чисел Search Console и GA4 и контактов брифа в файлах нет (решения 100 и 110): источники те же, что у выгрузок из
+  админки.
 
 Вход: манифест того, что УЖЕ лежит в ech-content (строки `slug<TAB>файл<TAB>признак`: sha256 файла; у plan.tsv значение
 отметки `# plan_sha=` или `manual`). Выдается только отличающееся: повтор без изменений не выдает файлы.
@@ -44,7 +45,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug, strategy_next
+from echo_api import access, client_slug, queries_export, strategy_next
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
@@ -55,7 +56,7 @@ log = logging.getLogger("echo_api.content_input")
 
 SCHEMA = 1
 RECIPIENT = gen.RECIPIENT  # ech-content
-FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv")
+FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME)
 MANUAL = "manual"
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # как CLIENT_RE в scripts/check_content_range.py
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -170,6 +171,17 @@ def _next_plan(db: Session, client_id) -> strategy_next.Step:
         return strategy_next.Step(why="error")
 
 
+def _queries(db: Session, client_id, have: str | None, counts: Counter, decide) -> str | None:
+    """Сбой в запросах Вебмастера не останавливает бриф, страницы и план: в журнале только тип ошибки."""
+    try:
+        with db.begin_nested():
+            return decide(db, client_id, have)
+    except Exception as exc:  # noqa: BLE001 - см. выше
+        log.warning("запросы Вебмастера не подготовлены (%s)", type(exc).__name__)
+        counts["queries_error"] += 1
+        return None
+
+
 def _size(text: str) -> int:
     return len(text.encode("utf-8"))
 
@@ -185,6 +197,7 @@ def build(db: Session, manifest: dict) -> dict:
     counts: Counter = Counter()
     items = []
     total = 0
+    served = set()  # клиенты, у которых запросы Вебмастера уже рассмотрены в основном проходе
     for client in db.scalars(select(Client).order_by(Client.slug)).all():
         view = tin.preview(db, client)
         if view["blocked"]:
@@ -236,10 +249,14 @@ def build(db: Session, manifest: dict) -> dict:
             files["site-pages.tsv"] = pages_text
         if plan is not None:
             files["plan.tsv"] = plan
+        queries = _queries(db, client.id, have.get(queries_export.NAME), counts, queries_export.pending)
+        served.add(client.id)
+        if queries is not None:
+            files[queries_export.NAME] = queries
         if files:
             access.audit(db, None, "content_input.export", client.id, files=sorted(files))
-        # Передачу плана подтверждают план и бриф, лежащие в ech-content; новый список страниц ее не отменяет.
-        _record_transfer(db, client.id, None if set(files) - {"site-pages.tsv"} else seen)
+        # Передачу плана подтверждают план и бриф, лежащие в ech-content; новый список страниц и запросы ее не отменяют.
+        _record_transfer(db, client.id, None if set(files) - {"site-pages.tsv", queries_export.NAME} else seen)
         db.commit()
         if files:
             items.append({"slug": client.slug, "files": files})
@@ -249,6 +266,17 @@ def build(db: Session, manifest: dict) -> dict:
                 counts["file_" + name.split(".")[0].replace("-", "_")] += 1
         else:
             counts["unchanged"] += 1
+    # Отзыв запросов Вебмастера не ждет, пока пропущенного клиента снова начнут обслуживать.
+    for client in db.scalars(select(Client).where(Client.slug.in_(manifest)).order_by(Client.slug)).all():
+        if client.id in served:
+            continue
+        have = manifest[client.slug].get(queries_export.NAME)
+        gone = _queries(db, client.id, have, counts, queries_export.withdrawal)
+        db.commit()
+        if gone is not None:
+            items.append({"slug": client.slug, "files": {queries_export.NAME: gone}})
+            counts["items"] += 1
+            counts["file_queries_yandex"] += 1
     return {"schema": SCHEMA, "items": items, "counts": dict(sorted(counts.items()))}
 
 

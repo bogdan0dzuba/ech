@@ -170,6 +170,14 @@ class Pack(unittest.TestCase):
         write(self.root, self.topic_rel, raw)
         self.assertEqual(self.packed("--demand")[0], raw)
 
+    def test_size_limit_counts_what_is_sent(self):
+        self.topic_set(demand={})
+        text, out = self.packed("--demand")
+        self.assertNotEqual(len(text.encode()), (self.root / self.topic_rel).stat().st_size)
+        with tarfile.open(self.out) as tar:
+            sent = sum(m.size for m in tar if m.isfile() and m.name not in LISTS)
+        self.assertIn(", байт: %d," % sent, out.split("\n")[0])
+
     def test_hash_is_taken_from_what_is_sent(self):
         """Манифест и сверка с сервером (Issue 893) считаются по набору с числами: второй раз он не едет, без чисел едет снова."""
         import hashlib

@@ -539,7 +539,7 @@ def _main() -> int:
         alerts.send("Echo AI, проверка подключений Яндекса и Google упала (%s): смотрите журнал echo-token-health. "
                     "Статусы клиентов не меняли." % type(e).__name__)
         return 1
-    print("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "подключений нет"))
+    _line("итог: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "подключений нет"))
     # busy (идет другой прогон) и google_not_configured (выключатель) не ошибки
     bad = ("key_unavailable", "error", "alert_failed", "not_checked")
     failed = any(counts[k] or counts["google_" + k] for k in bad)
@@ -560,7 +560,7 @@ def _repo_health(session_factory) -> bool:
     except Exception as e:  # noqa: BLE001 - проверка не должна ронять сборщиков
         log.error("Проверка доступов к репозиторию упала: %s", type(e).__name__)
         return True
-    print("итог сверки репозиториев: " + (", ".join("%s=%d" % kv for kv in sorted(rcounts.items()))
+    _line("итог сверки репозиториев: " + (", ".join("%s=%d" % kv for kv in sorted(rcounts.items()))
                                           or "доступов нет"))
     return repo_health.failed(rcounts)
 
@@ -582,7 +582,7 @@ def _weekly_report(session_factory) -> None:
     except Exception as e:  # noqa: BLE001 - база недоступна: проверка подключений скажет об этом сама
         log.error("Недельный отчет: запуск не удался (%s)", type(e).__name__)
         return
-    print("итог недельного отчета: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "нечего собирать"))
+    _line("итог недельного отчета: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "нечего собирать"))
 
 
 def _monthly_report(session_factory) -> None:
@@ -595,7 +595,7 @@ def _monthly_report(session_factory) -> None:
     except Exception as e:  # noqa: BLE001 - база недоступна: проверка подключений скажет об этом сама
         log.error("Месячный отчет: запуск не удался (%s)", type(e).__name__)
         return
-    print("итог месячного отчета: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "нечего собирать"))
+    _line("итог месячного отчета: " + (", ".join("%s=%d" % kv for kv in sorted(counts.items())) or "нечего собирать"))
 
 
 def _index_gate(session_factory) -> bool:
@@ -610,7 +610,7 @@ def _index_gate(session_factory) -> bool:
         alerts.send("Echo AI, расчет калитки индексации упал (%s): смотрите журнал echo-token-health. Выпуск статей "
                     "калитка не останавливает." % type(e).__name__)
         return True
-    print("итог калитки индексации: " + (", ".join("%s=%d" % kv for kv in sorted(gcounts.items()))
+    _line("итог калитки индексации: " + (", ".join("%s=%d" % kv for kv in sorted(gcounts.items()))
                                          or "нет клиентов"))
     return index_gate.failed(gcounts)
 
@@ -635,6 +635,9 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
         steps.append(lambda factory, begun, deadline: _collect_yandex("webmaster", "Вебмастера", factory, begun,
                                                                       deadline))
     end, bad = started + METRICS_DEADLINE, False
+    # скорость сайта (PageSpeed, Issue #38, решение 1016) идет рядом со всеми, а не перед ними: замер ждет чужой сервис
+    # по 10-40 секунд и на 50 клиентах забирал весь срок у чисел по дням, вклада статей и чтения (Issue #1099)
+    speed_bad = _alongside(lambda: _collect_speed(session_factory, started, end))
     if steps:
         shift = _day() % len(steps)
         steps = steps[shift:] + steps[:shift]
@@ -642,24 +645,46 @@ def _collect_numbers(session_factory, started: float, counts: Counter) -> bool:
         at = time.monotonic()
         deadline = at + max(0.0, end - at) / (len(steps) - n)  # новых клиентов этот сборщик после него не берет
         bad = step(session_factory, started, deadline) or bad
-    # скорость сайта (PageSpeed, Issue #38, решение 1016) после них, в остаток того же срока: замер недельный, сроки
-    # Google, Метрики и Вебмастера не делятся на него; без ключа шифрования, свой ключ PSI_API_KEY
-    bad = _collect_speed(session_factory, started, end) or bad
-    # числа одного дня и догрузка (Issue #643) последними, в остаток срока: сборщики «Здоровья сайта» важнее, а
+    # числа одного дня и догрузка (Issue #643) в остаток срока: сборщики «Здоровья сайта» важнее, а
     # недочитанные дни задание возьмет в следующий запуск (они не теряются, пока сервис их хранит)
     days_bad = _collect_days(session_factory, started, counts)
-    # вклад статей (Issue #604) после чисел дня: снимки периодов читают те же сервисы, важнее числа сайта
-    contribution_bad = _collect_contribution(session_factory, started, counts)
     # оперативные числа (решение 937): сегодня, вчера и 7 дней всех клиентов, предварительные; кабинет обновляет
     # их и сам при открытии, суточный прогон дает свежие числа тем, кто кабинет не открывал
     fresh_bad = _collect_fresh(session_factory, started, counts)
-    # чтение статей читателями (Issue #858) последним: недельные отчеты контентной аналитики Метрики, новые недели
+    # вклад статей (Issue #604): важнее числа сайта, а первая догрузка новых клиентов (около минуты на каждого) может
+    # занять весь остаток срока, поэтому после коротких оперативных чисел (Issue #1099)
+    contribution_bad = _collect_contribution(session_factory, started, counts)
+    # чтение статей читателями (Issue #858): недельные отчеты контентной аналитики Метрики, новые недели
     # по квоте на клиента, остальное в следующий запуск
     reading_bad = _collect_reading(session_factory, started, counts)
     # проверка страниц (решение 1344) после всех: сотни вопросов к Google на сайт, не успевшие адреса спросит следующий
     # запуск (давно не проверенные первыми)
-    return (_collect_pages(session_factory, started, counts) or reading_bad or contribution_bad or days_bad or bad
-            or fresh_bad)
+    pages_bad = _collect_pages(session_factory, started, counts)
+    return speed_bad() or pages_bad or reading_bad or contribution_bad or days_bad or bad or fresh_bad
+
+
+def _line(text: str) -> None:
+    """Строка итога одной записью: print пишет перевод строки отдельно, и строки двух потоков могли бы склеиться, а
+    echo-ctl такую не покажет."""
+    sys.stdout.write(text + "\n")
+
+
+def _alongside(step):
+    """Запускает step в своем потоке. Возвращает функцию: дождаться и получить итог (True = сбой, как и падение).
+    daemon: при остановке службы (SIGTERM) процесс не ждет чужого ответа."""
+    result = [True]
+
+    def work():
+        result[0] = step()
+
+    thread = threading.Thread(target=work, name="alongside", daemon=True)
+    thread.start()
+
+    def wait() -> bool:
+        thread.join()
+        return result[0]
+
+    return wait
 
 
 def _collect_pages(session_factory, started: float, counts: Counter) -> bool:
@@ -678,7 +703,7 @@ def _collect_pages(session_factory, started: float, counts: Counter) -> bool:
         alerts.send("Echo AI, проверка страниц в поиске упала (%s): смотрите журнал echo-token-health." %
                     type(e).__name__)
         return True
-    print("итог проверки страниц: " + (", ".join("%s=%d" % kv for kv in sorted(pcounts.items())) or "нет проектов"))
+    _line("итог проверки страниц: " + (", ".join("%s=%d" % kv for kv in sorted(pcounts.items())) or "нет проектов"))
     if page_watch.failed(pcounts):
         alerts.send("Echo AI, проверка страниц в поиске: %s, смотрите журнал echo-token-health."
                     % _numbers_problem(pcounts))
@@ -709,7 +734,7 @@ def _collect_fresh(session_factory, started: float, counts: Counter) -> bool:
     except Exception as e:  # noqa: BLE001 - задание не должно ронять проверку и сборщики
         log.error("Оперативные числа упали: %s", type(e).__name__)
         return True
-    print("итог оперативных чисел: " + (", ".join("%s=%d" % kv for kv in sorted(fcounts.items())) or "клиентов нет"))
+    _line("итог оперативных чисел: " + (", ".join("%s=%d" % kv for kv in sorted(fcounts.items())) or "клиентов нет"))
     if fresh_numbers.failed(fcounts):
         alerts.send("Echo AI, оперативные числа: %s, смотрите журнал echo-token-health." % _numbers_problem(fcounts))
         return True
@@ -737,7 +762,7 @@ def _collect_days(session_factory, started: float, counts: Counter) -> bool:
         alerts.send("Echo AI, догрузка чисел по дням упала (%s): смотрите журнал echo-token-health. Числа «Здоровья "
                     "сайта» не затронуты." % type(e).__name__)
         return True
-    print("итог чисел дня: " + (", ".join("%s=%d" % kv for kv in sorted(dcounts.items())) or "клиентов нет"))
+    _line("итог чисел дня: " + (", ".join("%s=%d" % kv for kv in sorted(dcounts.items())) or "клиентов нет"))
     if metric_days.failed(dcounts):
         alerts.send("Echo AI, догрузка чисел по дням: %s, смотрите журнал echo-token-health."
                     % _numbers_problem(dcounts))
@@ -766,7 +791,7 @@ def _collect_contribution(session_factory, started: float, counts: Counter) -> b
         alerts.send("Echo AI, вклад статей упал (%s): смотрите журнал echo-token-health. Числа «Здоровья сайта» не "
                     "затронуты." % type(e).__name__)
         return True
-    print("итог вклада статей: " + (", ".join("%s=%d" % kv for kv in sorted(acounts.items())) or "клиентов нет"))
+    _line("итог вклада статей: " + (", ".join("%s=%d" % kv for kv in sorted(acounts.items())) or "клиентов нет"))
     if article_contribution.failed(acounts):
         alerts.send("Echo AI, вклад статей: %s, смотрите журнал echo-token-health." % _numbers_problem(acounts))
         return True
@@ -790,7 +815,7 @@ def _collect_reading(session_factory, started: float, counts: Counter) -> bool:
         alerts.send("Echo AI, чтение статей упало (%s): смотрите журнал echo-token-health. Числа «Здоровья сайта» не "
                     "затронуты." % type(e).__name__)
         return True
-    print("итог чтения статей: " + (", ".join("%s=%d" % kv for kv in sorted(rcounts.items())) or "клиентов нет"))
+    _line("итог чтения статей: " + (", ".join("%s=%d" % kv for kv in sorted(rcounts.items())) or "клиентов нет"))
     if article_reading.failed(rcounts):
         alerts.send("Echo AI, чтение статей: %s, смотрите журнал echo-token-health." % _numbers_problem(rcounts))
         return True
@@ -834,7 +859,7 @@ def _collect_yandex(name: str, title: str, session_factory, started: float, dead
         alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта» упал (%s): смотрите журнал echo-token-health. "
                     "Прежние числа клиентам остаются с их датой." % (title, type(e).__name__))
         return True
-    print("итог %s (числа): " % name + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items()))
+    _line("итог %s (числа): " % name + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items()))
                                         or "клиентов нет"))
     if module.failed(mcounts):
         alerts.send("Echo AI, сбор чисел %s для «Здоровья сайта»: %s, смотрите журнал echo-token-health."
@@ -857,7 +882,7 @@ def _collect_speed(session_factory, started: float, deadline: float | None = Non
         alerts.send("Echo AI, сбор скорости сайтов (PageSpeed) упал (%s): смотрите журнал echo-token-health. Прежние "
                     "числа клиентам остаются с их датой." % type(e).__name__)
         return True
-    print("итог PageSpeed (скорость): " + (", ".join("%s=%d" % kv for kv in sorted(scounts.items())) or "клиентов нет"))
+    _line("итог PageSpeed (скорость): " + (", ".join("%s=%d" % kv for kv in sorted(scounts.items())) or "клиентов нет"))
     if pagespeed_collect.failed(scounts):
         alerts.send("Echo AI, сбор скорости сайтов (PageSpeed): %s, смотрите журнал echo-token-health."
                     % _numbers_problem(scounts))
@@ -888,7 +913,7 @@ def _collect_google_site_numbers(session_factory, started: float, deadline: floa
         alerts.send("Echo AI, сбор чисел Google для «Здоровья сайта» упал (%s): смотрите журнал echo-token-health. "
                     "Прежние числа клиентам остаются с их датой." % type(e).__name__)
         return True
-    print("итог Google (числа): " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "подключений нет"))
+    _line("итог Google (числа): " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "подключений нет"))
     if mcounts["key_unavailable"] or mcounts["client_failed"] or mcounts["client_timeout"] or mcounts["not_collected"]:
         alerts.send("Echo AI, сбор чисел Google для «Здоровья сайта»: %s, смотрите журнал echo-token-health."
                     % _numbers_problem(mcounts))
@@ -912,7 +937,7 @@ def _collect_article_results(session_factory, started: float, deadline: float | 
         alerts.send("Echo AI, сбор результатов по вышедшим статьям упал (%s): смотрите журнал echo-token-health. "
                     "Прежние числа клиентам остаются с их датой." % type(e).__name__)
         return True
-    print("итог результатов статей: " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "нет работы"))
+    _line("итог результатов статей: " + (", ".join("%s=%d" % kv for kv in sorted(mcounts.items())) or "нет работы"))
     if article_results.failed(mcounts):
         alerts.send("Echo AI, сбор результатов по вышедшим статьям: %s, смотрите журнал echo-token-health."
                     % _numbers_problem(mcounts))

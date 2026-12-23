@@ -247,7 +247,7 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
   siteRef.current = me.site;
   const [state, setState] = useState<DiscoverState>({ status: "idle" });
   const started = useRef(false);
-  const keyRef = useRef(siteKey);
+  const keyRef = useRef(cacheKey);
   const seq = useRef(0);
   // Есть ли на экране список: тогда 429 оставляет его с подсказкой, и повторять самим незачем.
   const shown = useRef(false);
@@ -289,21 +289,23 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
       },
     );
   }, [api]);
-  // Адрес сайта сменился (например, на шаге «Сайт»): список, отметки «Совпадает» и предвыбор прежнего домена не показываем, ищем заново.
+  // Сменился сайт, доступ Google или его права (№1206): список, отметки «Совпадает», предвыбор и поздний ответ прежнего
+  // доступа не показываем, ищем заново.
   useEffect(() => {
-    if (keyRef.current !== siteKey) {
-      keyRef.current = siteKey;
+    if (keyRef.current !== cacheKey) {
+      keyRef.current = cacheKey;
       started.current = false;
       seq.current++;
+      if (timer.current) clearTimeout(timer.current);
       setState({ status: "idle" });
     }
-  }, [siteKey]);
+  }, [cacheKey]);
   useEffect(() => {
     if (enabled && !started.current) {
       started.current = true;
       run(false);
     }
-  }, [enabled, siteKey, run]);
+  }, [enabled, cacheKey, run]);
   const retry = useCallback(() => run(true), [run]);
   // Выбор живет здесь, а не в шаге: «Назад» и «Дальше» его не теряют. Он относится к этому клиенту, доступу и сайту.
   const [chosen, setChosen] = useState<{ key: string; picks: GooglePicks }>({ key: cacheKey, picks: {} });

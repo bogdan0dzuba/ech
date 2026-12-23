@@ -514,19 +514,22 @@ a { color: #2358b8 }
      }
      else {
        const fix = (dns.fix || []).join(' ');
-       later.push(fix ? 'исправить запись домена' : 'добавить запись домена');
+       const many = dns.records.length > 1;
+       later.push((fix ? 'исправить ' : 'добавить ') + (many ? 'записи домена' : 'запись домена'));
        add(item, 'p', fix ? 'Домен ' + dnsName + ' подтвержден, но статьи на нем не откроются. ' + fix +
          ' Это делают там, где управляют доменом ' + readable + '.'
          : 'Статьи будут выходить по адресу ' + dnsName + ', это отдельный адрес внутри вашего домена. ' +
-         'Чтобы он открылся, там, где управляют доменом ' + readable + ', нужна новая запись. Сайт и почту она ' +
-         'не меняет.');
+         'Чтобы он открылся, там, где управляют доменом ' + readable + ', ' +
+         (many ? 'нужны новые записи. Сайт и почту они не меняют.'
+           : 'нужна новая запись. Сайт и почту она не меняет.'));
        add(item, 'p', techWork);
-       copyButton(item, 'Скопировать задание с записью', (fix ? 'Исправить адрес ' +
+       const task = many ? 'Скопировать задание с записями' : 'Скопировать задание с записью';
+       copyButton(item, task, (fix ? 'Исправить адрес ' +
          bothNames(dns.name, dns.host) + '. ' + fix + ' Другие записи домена не менять.'
-         : 'Добавить запись домена для ' + bothNames(dns.name, dns.host) +
+         : 'Добавить ' + (many ? 'записи' : 'запись') + ' домена для ' + bothNames(dns.name, dns.host) +
          ', другие записи не менять.') + '\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short +
          ' (полное ' + r.name + ')\\nЗначение: ' + r.value).join('\\n\\n'));
-       const own = fold(item, fix ? 'Исправить самому' : 'Добавить запись самому');
+       const own = fold(item, fix ? 'Исправить самому' : 'Добавить ' + (many ? 'записи' : 'запись') + ' самому');
        dns.records.forEach(record => {
          const list = add(own, 'ol', '');
          add(list, 'li', 'Тип записи: ' + record.type);
@@ -535,7 +538,8 @@ a { color: #2358b8 }
          const value = add(list, 'li', 'Значение:'); add(value, 'code', record.value);
          copyButton(value, 'Скопировать значение', record.value);
        });
-       add(own, 'button', fix ? 'Исправлено, проверить' : 'Запись добавлена, проверить').onclick = siteCheck;
+       add(own, 'button', fix ? 'Исправлено, проверить'
+         : many ? 'Записи добавлены, проверить' : 'Запись добавлена, проверить').onclick = siteCheck;
      }
    }
    return {open, connected, later, checking, stuck};

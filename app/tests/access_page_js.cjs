@@ -37,8 +37,10 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     const reply = replies.shift();
     if (reply === 'hang') return new Promise((_, no) => options.signal.addEventListener('abort', () => no(Error('aborted'))));
     if (!reply) throw TypeError('Failed to fetch');
-    if (typeof reply === 'number') return {ok: false, status: reply};
-    if (reply.error) return {ok: false, status: 409, json: async () => reply};
+    if (reply.later) return reply.later; // ответ задержан: тест отдает его сам
+    if (reply === 'torn') return {ok: true, status: 200, json: async () => { throw SyntaxError('оборван'); }};
+    if (typeof reply === 'number') return {ok: false, status: reply, json: async () => { throw SyntaxError('не JSON'); }};
+    if (reply.error) return {ok: false, status: reply.code || 409, json: async () => reply};
     return {ok: true, json: async () => reply};
   };
   const window = {addEventListener: (name, run) => { heard[name] = run; }};
@@ -49,6 +51,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
   return {
     storage, calls, visits, replaced, copied, elements, card, document,
     back: () => heard.visibilitychange(),
+    restore: () => heard.pageshow({persisted: true}),
     online: () => heard.online(),
     limits: () => [...limits.values()].map(([, ms]) => ms),
     expire: () => [...limits.values()].forEach(([run]) => run()),
@@ -654,7 +657,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.equal(latest(reload).value, '/blog');
   // прежняя папка известна, а WordPress переехал на главную: пустое поле значит «на главной»; чужой домен отклонит сервер
   const moved = setup('#secret', {replies: [{...both, site:{code:null, dns:null, wordpress:{status:'pending', again:true,
-    upload_url:'https://example.org/shop/wp-admin/plugin-install.php?tab=upload'}}}, {error:'redirect'}, {error:'bad_path'}]});
+    upload_url:'https://example.org/shop/wp-admin/plugin-install.php?tab=upload'}}}, {error:'redirect'}, {error:'bad_path'}, {error:'bad_path'}]});
   await settle();
   assert.equal(latest(moved).value, '/shop');
   await button(last(moved), 'Подключить сайт повторно').onclick();
@@ -733,7 +736,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.equal(net.text(0), 'Яндекс | Подключено');
   // ответа нет: ждем ограниченное время, действие не повторяем, состояние перечитываем
   const entered = {...status, yandex:step('waiting')};
-  for (const [after, words, busy] of [[entered, /перестали ждать.*известно сейчас/, /Вход начат/], [undefined, /обновить страницу не вышло/, /Метрика/],
+  for (const [after, words, busy] of [[entered, /перестали ждать.*известно сейчас/, /Вход начат/], [undefined, /обновить страницу не вышло/, null],
     [410, /больше не действует/, null]]) {
     const hung = setup('#secret', {replies: [status, 'hang', after]});
     await settle();
@@ -820,5 +823,98 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(last(team).children[1].textContent, /займется тот, кто прислал ссылку/);
   assert.match(team.elements.done.textContent, /^Доступ получен, но счетчик/);
   assert.equal(await team.tick(), true);
+  // ---- раунд 14 (№1206) ----
+  // пункт 17: два чтения разом, старое пришло последним, хотя новое экрана не изменило: кнопки остаются
+  const slowly = () => { let give; const later = new Promise(yes => { give = yes; }); return {later, give: data => give({ok:true, json:async () => data})}; };
+  const [stale, fresh] = [slowly(), slowly()];
+  const twice = setup('#secret', {replies: [status, stale, fresh, half]});
+  await settle();
+  twice.back(); twice.online();
+  fresh.give(status); await settle();
+  stale.give({...status, held:true, site:null}); await settle();
+  assert.equal(twice.elements.done.hidden, true);
+  assert.ok(button(twice.card(0), READ));
+  await twice.back(); await settle(); // следующее чтение принимается
+  assert.equal(twice.text(0), 'Яндекс | Подключено');
+  // новое чтение сорвалось: старое все равно свежее экрана
+  const only = slowly();
+  const single = setup('#secret', {replies: [status, only, 503]});
+  await settle();
+  single.back(); single.online(); await settle();
+  only.give(half); await settle();
+  assert.equal(single.text(0), 'Яндекс | Подключено');
+  // пункт 18: ответ на запись потерян любым способом: состояние перечитываем, запись не повторяем
+  const joinedTg = {...ready, telegram:{status:'connected', channel:'kuhni', channel_title:'Кухни', autopost:true}};
+  for (const lostReply of [undefined, 'torn', 502]) {
+    for (const [before, index, label, path, after, words] of [
+      [status, 0, 'Пропустить', 'skip', {...status, yandex:step('skipped')}, /Пропущено/],
+      [status, 1, 'Пропустить', 'skip', {...status, google:step('skipped')}, /Пропущено/],
+      [{...ready, telegram:tg('none')}, 2, 'Подключить Telegram', 'telegram/code', {...ready, telegram:tg('waiting', {expires_at:'1'})}, /Вернитесь сюда после публикации/],
+      [{...ready, telegram:found}, 2, 'Да, разрешить и подключить', 'telegram/confirm', joinedTg, /Канал «Кухни».*подключен/]]) {
+      const page = setup('#secret', {replies: [before, lostReply, after]});
+      await settle();
+      await page.press(index, label);
+      assert.deepEqual(page.calls.map(c => c[0].slice('/access-link/'.length)), ['status', path, 'status']);
+      assert.match(page.text(index), words);
+      assert.match(page.elements.notice.textContent, /^Ответ не дошел\. Ниже то, что известно сейчас/);
+    }
+  }
+  // отказ сервера это ответ: лишнего чтения нет. Известный код и при 5xx отказ
+  for (const reply of [422, {error:'network', code:503}]) {
+    const page = setup('#secret', {replies: [{...ready, telegram:found}, reply]});
+    await settle();
+    await page.press(2, 'Да, разрешить и подключить');
+    assert.equal(page.calls.length, 2);
+    assert.equal(page.elements.content.hidden, false);
+  }
+  // и перечитать не вышло: прежних кнопок нет, «Повторить», сеть и опрос только читают
+  for (const [heal, before, index, label, end] of [[page => page.elements.retry.onclick(), status, 0, 'Пропустить', {...status, yandex:step('skipped')}],
+    [page => page.online(), status, 0, 'Пропустить', {...status, yandex:step('skipped')}],
+    [page => page.restore(), status, 0, 'Пропустить', {...status, yandex:step('skipped')}],
+    [page => page.tick(), {...ready, telegram:tg('waiting', {expires_at:'1'})}, 1, null, joinedTg]]) {
+    const page = setup('', {search:'?login=google', storage:{echo_access_token:'secret'}, replies: [before, undefined, undefined, end]});
+    await settle(); await settle();
+    if (label) await page.press(index, label);
+    else await button(last(page), 'Показать новый код').onclick();
+    assert.equal(page.elements.content.hidden, true);
+    assert.equal(page.elements.retry.hidden, false);
+    assert.match(page.elements.notice.textContent, /неизвестно.*«Повторить»/);
+    await heal(page); await settle();
+    assert.equal(page.calls.length, 4);
+    assert.equal(page.calls[3][0], '/access-link/status');
+    assert.equal(page.elements.content.hidden, false);
+    assert.equal(page.elements.retry.hidden, true);
+    assert.equal(page.elements.notice.textContent, ''); // «вход не завершился» второй раз не говорим
+  }
+  // опрос и повтор тоже сорвались: слова о неизвестном исходе остаются
+  const cutOff = setup('#secret', {replies: [{...ready, telegram:tg('waiting', {expires_at:'1'})}]});
+  await settle();
+  await button(last(cutOff), 'Показать новый код').onclick();
+  await cutOff.tick(); await settle();
+  assert.equal(cutOff.calls.length, 4);
+  assert.match(cutOff.elements.notice.textContent, /Прошел ли последний шаг, пока неизвестно/);
+  // зависло само чтение, действия не было: прежний экран остается
+  const onlyRead = setup('#secret', {replies: [status, 'hang', half]});
+  await settle();
+  onlyRead.restore(); await settle();
+  onlyRead.expire(); await settle();
+  assert.equal(onlyRead.calls.length, 2);
+  assert.equal(onlyRead.elements.content.hidden, false);
+  assert.match(onlyRead.elements.notice.textContent, /Не удалось продолжить/);
+  await onlyRead.online(); await settle();
+  assert.equal(onlyRead.text(0), 'Яндекс | Подключено');
+  // пункт 32: ссылка погашена, страницу вернули из истории: не перечитываем, сообщение остается
+  const buried = setup('#secret', {replies: [status, 410, 503]});
+  await settle();
+  await buried.back(); await settle();
+  await buried.restore(); await settle();
+  await buried.online(); await settle();
+  assert.equal(buried.calls.length, 2);
+  assert.match(buried.elements.notice.textContent, /больше не действует/);
+  assert.equal(buried.elements.retry.hidden, true);
+  const alive = setup('#secret', {replies: [status, half]}); // действующую перечитываем, как раньше
+  await settle();
+  await alive.restore(); await settle();
+  assert.equal(alive.text(0), 'Яндекс | Подключено');
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -100,7 +100,8 @@ CI проверяет ветку уже после пуша, а ветка пу�
 Публикация идет по расписанию статьи (`article.publish_after`), поэтому задержка доставки до часа допустима.
 Пока не выполнены шаги владельца (раздел 6), workflow завершается без действий с заметкой «CONTENT_REPO_KEY не задан».
 
-Workflow `content-deliver.yml` в `ech` (раз в час и вручную, только main, окружение `production`, запуски по очереди):
+Workflow `content-deliver.yml` в `ech` (по пульсу доставки не чаще раза в 20 минут, сразу после слияния очередью содержимого, по расписанию и вручную, [решение 1455](decisions/1455.md);
+только main, окружение `production`, запуски по очереди):
 1. Вершина main `ech-content` через `git ls-remote` ключом только для чтения `CONTENT_REPO_KEY`.
    Ключ узла github.com закреплен в `scripts/content-repo/github-known-hosts` (ed25519), `StrictHostKeyChecking=yes`.
 2. `echo-ctl content-ext-prepare`: при первом вызове root создает `/opt/echo/content-ext` (владелец echo-deploy, группа это числовой идентификатор копирования 58420 без записи в group, 2750 с setgid: статьи читает только идентификатор копирования, а caddy, postgres, служба API и прочие локальные пользователи не проходят даже по SHA из публичного журнала;

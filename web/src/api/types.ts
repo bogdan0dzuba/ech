@@ -3951,6 +3951,9 @@ export interface AccessLink {
   telegram_channel?: string | null;
   /** Сайт на WordPress, доступ к нему дает плагин по той же ссылке. null: сайт на другом движке, строки нет. */
   wordpress?: "pending" | "connected" | "missing" | "lost" | null;
+  /** Блог на поддомене. offer: кнопка заведет его вместе со ссылкой; дальше состояние записи домена: pending (ждем клиента),
+   *  fix (домен подтвержден, но запись пропала или с ошибкой, исправляет клиент), wait (запись есть, проверяем или доделываем мы), done. null: предлагать и ждать нечего. */
+  blog?: { status: "offer" | "pending" | "fix" | "wait" | "done"; host: string; name: string } | null;
   /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
   reasons: Record<"yandex" | "google", AccessLinkReason | null>;
   /** Каких прав не хватает работающему доступу Google; пусто или нет поля: выданы все. */
@@ -3975,8 +3978,9 @@ export interface Api {
   getAccessLink(): Promise<AccessLink>;
   /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера.
    * link: действующая ссылка с экрана, null: ее не было. Действует уже другая: 409 `link_changed`.
-   * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента. */
-  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }): Promise<AccessLink>;
+   * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента.
+   * blog: имя блога, показанное у кнопки (`AccessLink.blog`, offer): завести его вместе со ссылкой. */
+  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }, blog?: string): Promise<AccessLink>;
   revokeAccessLink(domain: string, link: string | null | undefined): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;

@@ -21,7 +21,7 @@ from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, Membership, Site, SiteSetup
+from echo_api.models import AuditLog, Client, ClientBlog, Membership, Site, SiteProbe, SiteSetup
 
 WP_HOST = "client.example"
 PAGE = "https://client.example/wp-admin/options-general.php"
@@ -805,3 +805,129 @@ def test_code_steps_are_the_words_of_the_cabinet():
     shown = {name or "other": tuple(re.findall(r'"((?:[^"\\]|\\.)*)"', items)) for name, _, items in cases}
     for channel, steps in access_site.CODE_STEPS.items():
         assert shown[channel] == steps, channel
+
+
+# ---------- блог вместе со ссылкой: Тильда на своем домене (Issue #807) ----------
+
+
+NO_BLOG = {"status": "none", "url": None, "via": None}
+
+
+def probe(db, headers, host=WP_HOST, blog=NO_BLOG, **over):
+    result = {"status": "ok", "url": f"https://{host}/", "engine": "tilda", "blog": blog, **over}
+    change(db, text("DELETE FROM site_probe"))
+    db.add(SiteProbe(client_id=cid(headers), host=host, result=result))
+    db.commit()
+
+
+@pytest.fixture
+def tilda(web, staff, db):  # noqa: F811
+    headers = create(web, WP_HOST)
+    engine(db, headers, "tilda")
+    probe(db, headers)
+    return headers
+
+
+def ask(web, headers, blog=None, host=WP_HOST):
+    resp = web.post("/api/access-link", headers=headers, json={"domain": host, **({"blog": blog} if blog else {})})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+BLOG = "blog." + WP_HOST
+
+
+def test_blog_for_tilda_starts_with_the_link(web, tilda, phone, db, dns):  # noqa: F811
+    assert status(web, tilda)["blog"] == {"status": "offer", "host": BLOG, "name": BLOG}
+    got = ask(web, tilda, BLOG)
+    assert got["blog"] == {"status": "pending", "host": BLOG, "name": BLOG}
+    site = db.scalar(select(Site).where(Site.client_id == cid(tilda)))
+    assert (site.blog_place, site.blog_url) == ("subdomain", None)
+    assert web.get("/api/blog", headers=tilda).json()["state"] == "unverified"
+    record = seen(phone, urlsplit(got["url"]).fragment)["site"]["dns"]
+    assert (record["status"], record["host"]) == ("pending", BLOG) and record["records"]
+    token = db.scalar(text("SELECT verify_token FROM client_blog"))
+    assert ask(web, tilda, BLOG)["blog"]["status"] == "pending"  # новая ссылка записи клиента не меняет
+    assert db.scalar(text("SELECT verify_token FROM client_blog")) == token
+    change(db, text("UPDATE client_blog SET verified_at = now(), dns_status = 'ok', dns_problems = '[]'"))
+    assert status(web, tilda)["blog"]["status"] == "done"
+
+
+@pytest.mark.parametrize("problem", sorted(access_site.DNS_FIX))
+def test_staff_sees_a_broken_record_as_fix(web, tilda, phone, db, dns, problem):  # noqa: F811
+    url = ask(web, tilda, BLOG)["url"]
+    change(db, text("UPDATE client_blog SET verified_at = now(), dns_status = 'problem', "
+                    "dns_problems = to_jsonb(ARRAY[:p])").bindparams(p=problem))
+    assert status(web, tilda)["blog"] == {"status": "fix", "host": BLOG, "name": BLOG}
+    assert seen(phone, urlsplit(url).fragment)["site"]["dns"]["fix"] == [access_site.DNS_FIX[problem]]
+    # не подтвержден: записи еще ждем, прошлые замечания не важны
+    change(db, text("UPDATE client_blog SET verified_at = NULL"))
+    assert status(web, tilda)["blog"]["status"] == "pending"
+
+
+def test_link_without_consent_starts_no_blog(web, tilda, db):  # noqa: F811
+    assert ask(web, tilda)["blog"]["status"] == "offer"
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+    # имя не то, что предлагали: ссылка выпущена, блога нет
+    got = ask(web, tilda, "blog.other.example")
+    assert got["active"] is True and got["blog"]["status"] == "offer"
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+    assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) is None
+
+
+def test_name_confirmed_by_another_project_does_not_break_the_link(web, tilda, db):  # noqa: F811
+    other = create(web, "other.example")
+    db.add(ClientBlog(client_id=cid(other), host=BLOG, verify_token="t" * 32, enabled=True,
+                      verified_at=datetime.now(timezone.utc)))
+    db.commit()
+    got = ask(web, tilda, BLOG)
+    assert got["active"] is True and got["blog"]["status"] == "offer"
+    assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) is None
+
+
+@pytest.mark.parametrize("case", [
+    "wordpress", "bitrix", "place", "disabled", "found", "busy_name", "unchecked", "failed", "no_probe", "other_site",
+    "server", "repo"])
+def test_blog_is_not_offered(web, tilda, db, monkeypatch, case):  # noqa: F811
+    client = cid(tilda)
+    if case in ("wordpress", "bitrix"):
+        engine(db, tilda, case)
+    elif case == "place":
+        change(db, update(Site).where(Site.client_id == client).values(blog_place="none"))
+    elif case == "disabled":  # блог заводили и выключили: сами снова не заводим
+        assert ask(web, tilda, BLOG)["blog"]["status"] == "pending"
+        assert web.delete("/api/blog", headers=tilda).status_code == 200
+        change(db, update(Site).where(Site.client_id == client).values(blog_place=None))
+    elif case == "found":
+        probe(db, tilda, blog={"status": "found", "url": f"https://{WP_HOST}/blog", "via": "link"})
+    elif case == "busy_name":
+        probe(db, tilda, blog={"status": "subdomain_found", "url": f"https://{BLOG}/", "via": "subdomain"})
+    elif case == "unchecked":
+        probe(db, tilda, blog={"status": "no_data", "url": None, "via": None})
+    elif case == "failed":
+        probe(db, tilda, status="error")
+    elif case == "no_probe":
+        change(db, text("DELETE FROM site_probe"))
+    elif case == "other_site":
+        probe(db, tilda, host="old.example")
+    elif case == "server":
+        monkeypatch.setenv("ECHO_TILDA_SERVER", "on")
+    elif case == "repo":
+        monkeypatch.setattr(access_site.repo_access, "state", lambda *a: "active")
+    assert status(web, tilda)["blog"] is None
+    assert ask(web, tilda, BLOG)["blog"] is None
+
+
+def test_blog_is_not_offered_on_a_platform_address(web, staff, db):  # noqa: F811
+    headers = create(web, "client.tilda.ws")
+    engine(db, headers, "tilda")
+    probe(db, headers, host="client.tilda.ws")
+    assert status(web, headers)["blog"] is None
+    assert ask(web, headers, "blog.client.tilda.ws", "client.tilda.ws")["blog"] is None
+
+
+def test_engine_from_the_probe_is_enough(web, tilda, db):  # noqa: F811
+    engine(db, tilda, "unknown")
+    assert status(web, tilda)["blog"]["status"] == "offer"
+    probe(db, tilda, engine="other")
+    assert status(web, tilda)["blog"] is None

@@ -15,18 +15,30 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import access_invites as invites
 from echo_api import auth_service as svc
-from echo_api import blog, blog_sweep, connections, crypto, publish_connection, service_hold, site_setup
+from echo_api import (
+    blog,
+    blog_sweep,
+    connections,
+    crypto,
+    domain_names,
+    publish_connection,
+    repo_access,
+    service_hold,
+    site_check,
+    site_setup,
+)
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
 from echo_api.auth_routes import _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.models import Membership
+from echo_api.models import Client, Membership, Site
 from echo_api.wp_routes import BeginError, begin, drop_issued, outcome
 
 log = logging.getLogger("echo_api.access")
@@ -272,7 +284,7 @@ DNS_RECORD = ("a_missing", "a_wrong", "cname_present")  # в этих случа
 
 
 def _dns(db, client_id, data) -> dict | None:
-    """Запись домена для блога, который сотрудник уже завел в кабинете."""
+    """Запись домена для блога на поддомене: его завел сотрудник в кабинете или «Запросить доступы» (решение 1446)."""
     row, site = blog.get(db, client_id), site_setup.site_of(db, client_id)
     if row is None or not row.enabled or site.blog_place == "path" or blog.issues(row, site):
         return None
@@ -294,10 +306,63 @@ def _dns(db, client_id, data) -> dict | None:
             "records": [{**r, "short": r["name"].removesuffix(tail)} for r in records]}
 
 
+def blog_offer(db: Session, client_id) -> str | None:
+    """Имя блога, который «Запросить доступы» заведет вместе со ссылкой, или None. Только Тильда на своем домене,
+    пока сами мы в нее не публикуем: другого способа у нее нет. Человек уже отвечал, где выходят статьи, или блог уже
+    заводили: выбор за ним. На сайте нашелся блог, имя blog.<домен> занято или не проверено: тоже не предлагаем."""
+    site = site_setup.site_of(db, client_id)
+    if site is None or site.blog_place is not None or get_settings().tilda_server:
+        return None
+    probe = site_check.last(db, client_id)
+    domain = blog.site_domain(site.url)
+    if (probe is None or probe.get("status") != "ok" or blog.site_domain(probe.get("url") or "") != domain
+            or (probe.get("blog") or {}).get("status") != "none" or domain_names.on_platform(domain)
+            or site_setup.channel_of(db, client_id, site, probe) != "tilda"
+            or blog.get(db, client_id) is not None or repo_access.state(db, client_id) != "none"):
+        return None
+    try:
+        return blog.normalize_host("blog", site.url)
+    except blog.BlogError:
+        return None
+
+
+def begin_blog(db: Session, client: Client, user_id, host: str) -> bool:
+    """Завести блог, который показали у кнопки: ответ «на поддомене» и сам блог одной записью, как `PUT /api/blog`.
+    Без commit. False: предложение уже другое или имя занято, ничего не записано, ссылке это не мешает."""
+    site = db.scalar(select(Site).where(Site.client_id == client.id).with_for_update()
+                     .execution_options(populate_existing=True))
+    if site is None or blog_offer(db, client.id) != host:
+        return False
+    try:
+        with db.begin_nested():
+            blog.save(db, client, site, user_id, host=host, description="", metrika_id=None, indexable=True)
+            site.blog_place, site.blog_url, site.updated_at = "subdomain", None, blog.now()
+    except (blog.BlogError, IntegrityError):
+        return False
+    return True
+
+
+def _staff_blog(db: Session, client_id, data) -> dict | None:
+    """Блог в карточке сотрудника: offer (заведет кнопка) или состояние записи домена, как на странице клиента.
+    fix: домен подтвержден, а запись пропала или с ошибкой.
+    Клиента просим исправить ее, а не добавить (решение 1403)."""
+    if host := blog_offer(db, client_id):
+        return {"status": "offer", "host": host, "name": invites.readable(host)}
+    found = _dns(db, client_id, data)
+    return found and {"status": "fix" if found.get("fix") else found["status"], "host": found["host"],
+                      "name": found["name"]}
+
+
 def staff_state(db: Session, client_id, active: bool) -> dict:
-    """Строка «WordPress» карточки сотрудника, слова те же, что у сервисов. None: сайт не на WordPress."""
+    """Строки «WordPress» и «Блог» карточки сотрудника. None: сайт не на WordPress, о блоге сказать нечего."""
     data = site_setup.view(db, client_id)
-    if data["site"] is None or data["held"] or data["channel"] != "wordpress":
+    if data["site"] is None or data["held"]:
+        return {"wordpress": None, "blog": None}
+    return {**_staff_wordpress(db, client_id, data, active), "blog": _staff_blog(db, client_id, data)}
+
+
+def _staff_wordpress(db: Session, client_id, data, active: bool) -> dict:
+    if data["channel"] != "wordpress":
         return {"wordpress": None}
     row = wpc.get(db, client_id)
     status = row.status if row is not None else None

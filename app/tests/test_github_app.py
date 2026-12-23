@@ -505,11 +505,13 @@ def test_switching_from_token_to_app_keeps_auto_merge_choice_and_format(web, db,
     assert repo_access.auto_merge_on(row(db))
     if not was_on:
         repo_access.set_auto_merge(db, cid, None, False)
+    since = row(db).auto_merge_at
     back(callback(web, start(web)))
     acc = row(db)
     assert acc.method == "app" and acc.token_enc is None and acc.format_confirmed_at is not None
     assert repo_access.auto_merge_on(acc) is was_on  # новый текст приложения согласован, выбор клиента прежний
     assert acc.auto_merge_version == (repo_access.APP_AUTO_MERGE_VERSION if was_on else None)
+    assert not was_on or acc.auto_merge_at > since  # согласие с новым текстом: час считается заново
     with pytest.raises(repo_access.ConnectError):
         repo_access.set_auto_merge(db, cid, None, True, repo_access.AUTO_MERGE_VERSION)
     repo_access.set_auto_merge(db, cid, None, True, repo_access.APP_AUTO_MERGE_VERSION)

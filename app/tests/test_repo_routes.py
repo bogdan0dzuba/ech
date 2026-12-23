@@ -785,6 +785,8 @@ def test_auto_merge_needs_access_and_owner_and_no_hold(web, db, remote):
 
 
 def test_auto_merge_choice_survives_new_key_and_starts_anew_with_other_repo(web, db, remote):
+    from datetime import timedelta
+
     owner_with_site(web)
     connect(web)
     since = row(db).auto_merge_at
@@ -799,10 +801,17 @@ def test_auto_merge_choice_survives_new_key_and_starts_anew_with_other_repo(web,
         unlimit(db)
         assert connect(web).status_code == 200
         assert web.get(URL).json()["auto_merge"] is False  # выключил сам: новый ключ не включает
+    web.put(AM, json={"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, headers=H)
+    db.execute(text("UPDATE repo_access SET auto_merge_at = now() - interval '2 days'"))
+    db.commit()
+    db.expire_all()
+    since = row(db).auto_merge_at
     remote.gh.repo = remote.gh.full_name = "acme-web/other"
     unlimit(db)
     assert connect(web, repo="acme-web/other").status_code == 200
     assert web.get(URL).json()["auto_merge"] is True  # другой репозиторий: новое подключение и новое согласие
+    db.expire_all()
+    assert row(db).auto_merge_at - since > timedelta(days=1)  # обещанный час идет от нового подключения
     web.delete(URL, headers=H)
     r = row(db)
     assert r.status == "revoked" and r.auto_merge_at is None and r.auto_merge_version is None
@@ -819,6 +828,17 @@ def test_connect_from_code_without_text_does_not_enable_auto_merge(web, db, remo
     connect(web)  # уже подключен и выключен: согласие кабинета поверх не включает
     db.expire_all()
     assert row(db).auto_merge_at is None
+
+
+def test_earlier_consents_are_per_method():
+    from echo_api.models import RepoAccess
+
+    token, app_row = RepoAccess(method="token"), RepoAccess(method="app")
+    assert repo_access.consent_valid(token, "2026-12-16.5") and repo_access.consent_valid(app_row, "2026-12-17.1")
+    assert not repo_access.consent_valid(token, "2026-12-17.1")
+    assert not repo_access.consent_valid(app_row, "2026-12-16.5")
+    assert not repo_access.consent_valid(token, repo_access.APP_CONSENT_VERSION)
+    assert not repo_access.consent_valid(token, None)
 
 
 def test_earlier_consent_stays_valid_and_nothing_turns_on(web, db, remote):

@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session, aliased
 
 from echo_api import service_hold, telegram_publisher
 from echo_api.models import (
+    AppUser,
     Article,
     ArticleVariant,
     AuditLog,
@@ -50,6 +51,15 @@ BATCH = 200
 
 
 # ---------- разрешение ----------
+
+
+def lock_change(db: Session, client_ids, user_id) -> None:
+    """Перед подключением, отключением канала и переключателем анонсов. Порядок один для всех: человек, замки клиентов
+    (grant и revoke возьмут их же), строка клиента, строка канала. Так же идет согласование статей (articles_routes)."""
+    if user_id is not None:
+        db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(key_share=True))
+    lock_clients(db, client_ids)
+
 
 
 def get(db: Session, client_id, channel: str) -> ChannelAutopost | None:

@@ -247,6 +247,8 @@ def connect(db: Session, checker: Checker, client_id, user_id, key: str, *, cons
         _check_holder(db, checker, client_id, gid)
     except Busy:
         raise ConnectError("busy", 503) from None
+    holders = db.scalars(select(VkChannelAccess.client_id).where(VkChannelAccess.group_id == gid)).all()
+    crosspost.lock_change(db, [client_id, *holders], user_id)
     _still_owner(db, client_id, user_id)
     # свою строку и строку, которая держит сообщество, берем в порядке id: встречные подключения не ждут друг друга
     db.execute(select(VkChannelAccess.id).where((VkChannelAccess.client_id == client_id)
@@ -304,6 +306,7 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[VkChanne
 def set_autopost(db: Session, client_id, user_id, on: bool) -> VkChannelAccess:
     if on:
         _has_site(db, client_id)
+    crosspost.lock_change(db, [client_id], user_id)
     _still_owner(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
@@ -320,6 +323,7 @@ def set_autopost(db: Session, client_id, user_id, on: bool) -> VkChannelAccess:
 def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None) -> bool:
     """Стереть ключ у нас. True, если доступ был. Сам ключ в сообществе удаляет владелец.
     expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
+    crosspost.lock_change(db, [client_id], user_id)
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)
     had = row is not None and row.status != "revoked"

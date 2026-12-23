@@ -62,3 +62,22 @@ def test_common_selection_is_noticed(tmp_path, opts):
 def test_file_outside_layout_stops_part(tmp_path):
     codes, code, _ = run(tmp_path, extra="odd_test.py")
     assert codes == [4, 4, 0] and code == 1
+
+
+def test_long_files_go_first(tmp_path):
+    """Воркеры берут файлы в порядке сбора: сначала долгие по весам, внутри файла порядок прежний."""
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    for name in ("conftest.py", "helpers.py", "shard_distribution.py", "shard_timing.py"):
+        shutil.copy(HERE / name, tests)
+    for k in range(3):
+        (tests / ("test_s%d.py" % k)).write_text("def test_b():\n    pass\n\n\ndef test_a():\n    pass\n")
+    (tests / "shard_weights.json").write_text(json.dumps(
+        {"seconds": {"tests/test_s0.py": 5, "tests/test_s1.py": 1, "tests/test_s2.py": 50}}))
+    (tmp_path / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n")
+    clean = {k: v for k, v in os.environ.items() if not k.startswith(("ECHO_TEST", "PYTEST", "DATABASE_URL"))}
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--collect-only"],
+                          cwd=tmp_path, env={**clean, "PYTHONPATH": str(HERE.parent), "ECHO_TEST_SHARD": "1/1"},
+                          capture_output=True, text=True, timeout=120)
+    ids = [line for line in done.stdout.splitlines() if "::" in line]
+    assert ids == ["tests/test_s%d.py::test_%s" % (k, t) for k in (2, 0, 1) for t in "ba"], done.stdout + done.stderr

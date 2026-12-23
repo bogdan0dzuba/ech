@@ -203,23 +203,6 @@ jobs:
       fail-fast: false
       matrix:
         part: [1, 2, 3, 4, 5, 6, 7, 8]
-    services:
-      postgres:
-        # Зеркало Docker Hub: скачивания не считаются в лимит Docker Hub (тот же официальный образ, тот же дайджест, что у postgres:18 на Docker Hub).
-        # docker.io отвечал 429 Too Many Requests (16.12.2026, запуск 49895023911) и красил backend у всех PR.
-        image: mirror.gcr.io/library/postgres:18
-        env:
-          POSTGRES_USER: echo
-          POSTGRES_PASSWORD: echo_ci_test_only
-          POSTGRES_DB: echo
-        ports:
-          - 5432:5432
-        options: >-
-          --tmpfs /var/lib/postgresql:rw
-          --health-cmd "pg_isready -U echo -d echo"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     defaults:
       run:
         working-directory: app
@@ -233,27 +216,38 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
-      - name: Тестовая база без fsync
-        # fsync, full_page_writes: перечитываются по сигналу (pg_reload_conf), перезапуск сервиса не нужен.
-        # Проверка SHOW: если настройка не применилась, шаг падает, а не идет молча на медленной базе.
+      - name: База, age и пакеты разом
+        # Три долгих дела подготовки идут одновременно, а не по очереди (docs/CI-SPEED.md, 24.12.2026). Ошибка любого роняет шаг.
+        # База не через services: их GitHub поднимает до первого шага, и все остальное ждет загрузку образа.
+        # Образ с зеркала Docker Hub: docker.io отвечал 429 Too Many Requests (16.12.2026, запуск 49895023911) и красил backend.
+        # fsync и соседние настройки проверяет SHOW: не применились, значит шаг падает, а не идет молча на медленной базе.
+        # age: акт исполнения удаления шифруется ключом владельца (app/echo_api/client_delete.py, Issue 627), тесты
+        # test_client_delete.py шифруют и расшифровывают настоящим age; на сервере его ставит ops/launch-setup.sh.
         env:
           PGPASSWORD: echo_ci_test_only
         run: |
-          q() { psql -h 127.0.0.1 -U echo -d echo -v ON_ERROR_STOP=1 -Atc "$1"; }
-          q "ALTER SYSTEM SET fsync = off"
-          q "ALTER SYSTEM SET synchronous_commit = off"
-          q "ALTER SYSTEM SET full_page_writes = off"
-          q "SELECT pg_reload_conf()"
-          sleep 1
-          got="$(q 'SHOW fsync') $(q 'SHOW synchronous_commit') $(q 'SHOW full_page_writes') $(q 'SHOW data_directory')"
-          echo "fsync, synchronous_commit, full_page_writes, data_directory: $got"
-          [ "${got% *}" = "off off off" ] || { echo "::error::настройки тестовой базы не применились: $got"; exit 1; }
-      - name: Установить age (шифрование акта удаления, Issue 627)
-        # акт исполнения удаления шифруется age ключом владельца (app/echo_api/client_delete.py); на сервере age ставит
-        # ops/launch-setup.sh, тесты test_client_delete.py шифруют и расшифровывают настоящим age
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
-      - name: Установить зависимости
-        run: python -m pip install --require-hashes -r requirements.lock
+          base() {
+            docker run -d --name test-db -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql:rw \
+              -e POSTGRES_USER=echo -e POSTGRES_PASSWORD="$PGPASSWORD" -e POSTGRES_DB=echo \
+              mirror.gcr.io/library/postgres:18 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+            q() { psql -h 127.0.0.1 -U echo -d echo -v ON_ERROR_STOP=1 -Atc "$1"; }
+            # временный сервер первичной настройки образа слушает только сокет: ответ по TCP дает уже рабочая база
+            for _ in $(seq 1 120); do q 'SELECT 1' >/dev/null 2>&1 && break; sleep 0.5; done
+            got="$(q 'SHOW fsync') $(q 'SHOW synchronous_commit') $(q 'SHOW full_page_writes')"
+            echo "fsync, synchronous_commit, full_page_writes: $got"
+            [ "$got" = "off off off" ] || { docker logs test-db; return 1; }
+          }
+          age_tool() { sudo apt-get update -qq; sudo apt-get install -y -qq age; }
+          packages() { python -m pip install --require-hashes -r requirements.lock; }
+          names=(base age_tool packages); pids=()
+          for n in "${names[@]}"; do "$n" > "$RUNNER_TEMP/$n.log" 2>&1 & pids+=($!); done
+          bad=0
+          for i in "${!names[@]}"; do
+            rc=0; wait "${pids[$i]}" || rc=$?
+            echo "::group::${names[$i]}: код $rc"; cat "$RUNNER_TEMP/${names[$i]}.log"; echo "::endgroup::"
+            [ "$rc" = 0 ] || { echo "::error::подготовка, ${names[$i]}: код $rc"; bad=1; }
+          done
+          exit "$bad"
       - name: Проверить код
         if: matrix.part == 1
         run: |
@@ -282,6 +276,7 @@ jobs:
       - name: Запустить тесты
         # -n 4: четыре процесса (pytest-xdist), у каждого своя база echo_gwN из шаблона echo (app/tests/conftest.py).
         # loadfile: файл тестов целиком в одном процессе, порядок внутри файла как при обычном запуске.
+        # --no-loadscope-reorder: файлы от долгих к коротким по весам (conftest.py), а не по числу тестов.
         # ECHO_TEST_SHARD: часть набора этой машины; отчет части сверяет итоговое задание backend.
         # Весь набор одной машиной: pytest -q -n 4 --dist loadfile без ECHO_TEST_SHARD.
         env:
@@ -289,7 +284,7 @@ jobs:
           ECHO_TEST_SHARD_REPORT: ${{ runner.temp }}/shard/shard.json
         run: |
           mkdir -p "$(dirname "$ECHO_TEST_SHARD_REPORT")"
-          pytest -q -n 4 --dist loadfile --durations=15
+          pytest -q -n 4 --dist loadfile --no-loadscope-reorder --durations=15
       - name: Отчет части
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -369,7 +364,10 @@ jobs:
         run: python3 -I scripts/check_test_shards.py "$RUNNER_TEMP/shards" 8
       - name: Сводка времени файлов
         if: steps.parts.outputs.run == 'true'
-        run: python3 -I scripts/shard_timings.py collect "$RUNNER_TEMP/shards" "$RUNNER_TEMP/file-timings.json"
+        # и в журнал одной строкой: артефакт из облачного треда не скачать, а веса раскладки обновляют по этим числам
+        run: |
+          python3 -I scripts/shard_timings.py collect "$RUNNER_TEMP/shards" "$RUNNER_TEMP/file-timings.json"
+          jq -c . "$RUNNER_TEMP/file-timings.json"
       - name: Замеры времени файлов
         if: steps.parts.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

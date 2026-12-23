@@ -223,6 +223,34 @@ class MatrixTests(unittest.TestCase):
         self.assertTrue(check[0].rstrip().endswith(" %d" % n), check[0])
 
 
+class PrepareTests(unittest.TestCase):
+    """Подготовка части backend идет тремя делами разом: сбой любого должен ронять шаг, а не потеряться в фоне."""
+
+    def run_step(self, **codes):
+        steps = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["backend-part"]["steps"]
+        step = next(s for s in steps if s.get("name") == "База, age и пакеты разом")
+        self.assertNotIn("continue-on-error", step)
+        with tempfile.TemporaryDirectory() as d:
+            for tool in ("docker", "sudo", "python", "psql", "sleep"):
+                fake = Path(d) / tool
+                fake.write_text("#!/bin/sh\n%s\nexit %d\n" % (
+                    "echo %s" % codes.get("show", "off") if tool == "psql" else ":", codes.get(tool, 0)), encoding="utf-8")
+                fake.chmod(0o755)
+            env = dict(os.environ, **step["env"], PATH="%s:%s" % (d, os.environ["PATH"]), RUNNER_TEMP=d)
+            return subprocess.run(SHELLS[0] + [step["run"]], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_any_failure_fails_the_step(self):
+        ok = self.run_step()
+        self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+        for codes, name in (({"docker": 1}, "base"), ({"psql": 1}, "base"), ({"show": "on"}, "base"),
+                            ({"sudo": 1}, "age_tool"), ({"python": 1}, "packages")):
+            with self.subTest(codes=codes):
+                bad = self.run_step(**codes)
+                self.assertNotEqual(bad.returncode, 0)
+                self.assertIn("::error::подготовка, %s" % name, bad.stdout)
+                self.assertEqual(bad.stdout.count("::error::"), 1, bad.stdout)
+
+
 class BackendGateTests(unittest.TestCase):
     def test_workflow_check_required(self):
         jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]

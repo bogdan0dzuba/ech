@@ -113,6 +113,10 @@ def pytest_collection_modifyitems(config, items):
         raise pytest.UsageError("ECHO_TEST_SHARD=%d/%d: файлы не этой части: %s" % (k, n, ", ".join(alien)))
     if not items:
         raise pytest.UsageError("ECHO_TEST_SHARD=%d/%d: части не досталось тестов" % (k, n))
+    # раскладка перечисляет файлы от долгих к коротким, так же их берут воркеры (--no-loadscope-reorder в ci.yml):
+    # иначе долгий файл с малым числом тестов начинается последним и один держит часть. Внутри файла порядок прежний.
+    rank = {f: i for i, f in enumerate(owner)}
+    items.sort(key=lambda it: rank[_file_of(it)])
 
 
 def pytest_collection_finish(session):

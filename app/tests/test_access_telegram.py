@@ -247,4 +247,4 @@ def test_consent_text_is_the_same_as_in_cabinet():
 def test_page_explains_every_refusal_of_the_channel():
     """Без своего текста страница говорит «Проверьте интернет»: отказ Telegram клиент так не исправит."""
     page = (Path(tg_channel.__file__).parent / "access_page.py").read_text(encoding="utf-8")
-    assert [code for code in sorted(tg_channel.PERMANENT) if not re.search(r"^\s+%s:'" % code, page, re.M)] == []
+    assert [code for code in sorted(tg_channel.PERMANENT | {"unexpected", "network"}) if not re.search(r"^\s+%s:'" % code, page, re.M)] == []

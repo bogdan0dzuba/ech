@@ -58,10 +58,12 @@ export function TelegramAccess() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const before = order.current.shown;
     try {
       await read();
     } catch (e) {
-      if (alive.current) { setData(null); setError(telegramError(e)); }
+      // другое чтение уже показало состояние новее: сбой этого его не стирает
+      if (alive.current && order.current.shown === before) { setData(null); setError(telegramError(e)); }
     } finally {
       if (alive.current) setLoading(false);
     }

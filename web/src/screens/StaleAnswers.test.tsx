@@ -1,5 +1,5 @@
 // Устаревшие данные на открытом экране (Issue #1206, раунд 13): данные сменились в другом окне или ответ опоздал.
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -121,6 +121,24 @@ describe("«Подключения» после смены сайта (п. 11)",
     await show(<Connect />, base, "/connect", { getWordPressAccess: read });
     await update({ ...base, site: { ...site, metrika_counter_id: "1" } });
     expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["движок", { engine: "static" as const, repo_kept: true }],
+    ["место", { blog_place: "subdomain" as const }],
+  ])("шаг «Блог»: %s сменили в другом окне, прежний статус скрыт", async (_n, part) => {
+    const read = vi.fn().mockResolvedValueOnce(pc({ state: "connected", kind: "wordpress", reason: null, fix: null })).mockImplementation(() => new Promise(() => {}));
+    await show(<Connect />, base, "/connect?step=access", { getPublishConnection: read, getBlog: vi.fn(() => new Promise(() => {})) });
+    expect(screen.getByText(/^(Подключено|Автопубликация доступна)$/)).toBeTruthy();
+    await update({ ...base, site: { ...site, ...part } as Site });
+    expect(screen.queryByText(/^(Подключено|Автопубликация доступна)$/)).toBeNull();
+  });
+
+  it("шаг «Блог»: новый статус получить не удалось, прежнее «Подключено» не возвращается", async () => {
+    const read = vi.fn().mockResolvedValueOnce(pc({ state: "connected", kind: "wordpress", reason: null, fix: null })).mockRejectedValue(new Error("нет сети"));
+    await show(<Connect />, base, "/connect?step=access", { getPublishConnection: read });
+    await update({ ...base, site: { ...site, engine: "static" } });
+    expect(screen.queryByText(/^(Подключено|Автопубликация доступна)$/)).toBeNull();
   });
 
   it("шаг «Блог»: статус прежнего сайта не остается, пока новый не получен", async () => {
@@ -317,6 +335,20 @@ describe("код Telegram и запоздалое чтение (п. 14)", () => 
     expect(screen.getByText(/Кухни/)).toBeTruthy();
   });
 
+  it("первая загрузка упала после более нового ответа: он остается, ошибки нет; упала единственная: видна ошибка", async () => {
+    let fail!: () => void;
+    const first = new Promise((_, no) => (fail = () => no(new Error("нет сети"))));
+    const getTelegramAccess = vi.fn().mockImplementationOnce(() => first).mockResolvedValueOnce(connected).mockRejectedValue(new Error("нет сети"));
+    await show(<TelegramAccess />, base, "/connect", { getTelegramAccess });
+    await changed();
+    await act(async () => fail());
+    expect(screen.getByText(/Кухни/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Повторить" })).toBeNull();
+    cleanup();
+    await show(<TelegramAccess />, base, "/connect", { getTelegramAccess });
+    expect(screen.getByRole("button", { name: "Повторить" })).toBeTruthy();
+  });
+
   it("канал отключили: чтение, начатое раньше, его не возвращает", async () => {
     const late = gate<unknown>();
     const reload = gate<unknown>();
@@ -427,6 +459,19 @@ describe("переход во время переключения сайта (п
     expect(screen.queryByRole("button", { name: /Сменить сайт/ })).toBeNull();
     await finish();
     expect([selected(), where()]).toEqual(["two", "/admin/clients"]);
+  });
+
+  it("создание сайта: ушел в статью прежнего сайта, открыт раздел", async () => {
+    const p = (id: string): Project => ({ id, name: id, slug: id, role: "owner", site_url: `https://${id}.example`, current: false });
+    const of = (id: string): Me => ({ ...base, client: { id, name: id, slug: id }, projects: [p("one"), p("two")], site: { ...site, url: `https://${id}.example` } });
+    const slow = gate<Me>();
+    const me = vi.fn((project?: string) => (project === "new" ? slow.wait : Promise.resolve(of("one"))));
+    await show(<MySites />, of("one"), "/sites?add=1", { me, createProject: vi.fn(async () => p("new")), listProjects: vi.fn(async () => ({ projects: [p("one"), p("two")], current: "one", limit: 10 })), sitesOverview: vi.fn(async () => []) });
+    await userEvent.type(await screen.findByRole("textbox", { name: /Адрес/ }), "new.example{enter}");
+    await waitFor(() => expect(me).toHaveBeenCalledWith("new"));
+    await userEvent.click(screen.getByText("к статье"));
+    await act(async () => slow.open(of("new")));
+    await waitFor(() => expect(where()).toBe("/articles"));
   });
 
   it("экран сам убрал параметры из адреса: это не выбор человека", async () => {

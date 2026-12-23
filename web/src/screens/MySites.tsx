@@ -161,7 +161,12 @@ function SitesForAccount() {
       await addProject({ name: decodeHost(siteHost(address)!).slice(0, 200), site_url: address.trim() });
       setAdding(false);
       setAddress("");
-      if (movedTo()) return; // человек уже открыл другой экран сам (№1206)
+      const moved = movedTo();
+      if (moved) {
+        // Человек уже открыл другой экран сам (№1206); запись прежнего сайта заменяем ее разделом
+        if (moved.to !== moved.path) navigate(moved.to, { replace: true });
+        return;
+      }
       // Сотрудник сразу просит доступы у клиента, хозяин сайта начинает с обзора.
       navigate(me.platform_role === "client" ? siteOverviewPath(me) : ACCESS_INVITE_PATH);
     } catch (e) {

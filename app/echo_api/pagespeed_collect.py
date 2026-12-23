@@ -81,7 +81,7 @@ CALL_TIMEOUT = 120.0
 # Не уложились: недособранное идет завтра (пауза считается по каждому адресу и стратегии), это не сбой.
 SPEED_CLIENT_LIMIT = 6 * 60
 # клиентов меряем одновременно: у клиента до 12 замеров в неделю, на 50 клиентов подряд это почти 3 часа. Работа вся
-# на стороне Google, квота ключа 240 вызовов в минуту, а три потока делают до 18
+# на стороне Google, квота ключа по сторонним данным 240 вызовов в минуту, а три потока делают до 18
 WORKERS = 3
 # вызов, начатый до срока, идет до CALL_TIMEOUT, а collect_budget рассчитан на вызовы до 25 с: новый вызов
 # не начинается позже hard_stop минус разница, худший конец службы тот же, что у других сборщиков
@@ -498,9 +498,15 @@ def collect_one(factory, client_id, api, budget: Budget | None = None, force: bo
         if not todo:
             counts["recent"] += 1
             return counts
-        first_error, home_measured = None, False
+        first_error, home_measured, summed = None, False, False
         try:
             for url, strategy in todo:
+                if home_measured and url != home and not summed:
+                    # итог по главной сразу, до страниц: остановка службы посреди страниц иначе оставляла клиента без
+                    # числа на неделю, потому что свежую главную следующий запуск не меряет (Issue #1475)
+                    summed = True
+                    _speed_summary(factory, client_id, home, subject, started, home_measured, first_error, counts,
+                                   clock)
                 if budget is not None:
                     budget.check()
                 at = clock()
@@ -524,9 +530,11 @@ def collect_one(factory, client_id, api, budget: Budget | None = None, force: bo
         except ClientTimeout:
             counts["client_timeout"] += 1
         except Stop as stop:
-            _speed_summary(factory, client_id, home, subject, started, home_measured, stop.code, counts, clock)
+            if not summed:
+                _speed_summary(factory, client_id, home, subject, started, home_measured, stop.code, counts, clock)
             raise
-        _speed_summary(factory, client_id, home, subject, started, home_measured, first_error, counts, clock)
+        if not summed:
+            _speed_summary(factory, client_id, home, subject, started, home_measured, first_error, counts, clock)
     return counts
 
 

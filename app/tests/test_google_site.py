@@ -13,7 +13,7 @@ from helpers import ORIGIN, sign_in, state_of
 from sqlalchemy import func, select, update
 from test_access_link import OK, back, browser, cid, create, issue, seen
 from test_access_link import H as PHONE
-from test_site_setup import EMPTY, SiteWorld, wp_access
+from test_site_setup import EMPTY, SiteWorld, WordPressAdapter, wp_access
 from test_site_setup import make as make_project
 
 from echo_api import access_site, connections, google_routes, google_site, projects, shown_version, site_setup
@@ -508,6 +508,31 @@ def test_code_of_the_previous_account_never_reaches_the_new_connection(db, world
     assert (fresh.tag, fresh.property_url, fresh.need, fresh.lease_token) == (None, None, None, None)
     asked = world.writes.count("token")
     assert google_site.run(client, world) == "install_code" and world.writes.count("token") == asked + 1
+
+
+def test_button_restarts_the_work_left_from_the_previous_connection(db, world):
+    """Google подключили заново, а запуск после этого не дошел: служба перезапустилась. Кнопка начинает с нынешним."""
+    client, user = make(db, world, engine="tilda")
+    google_site.arm(db, client, user)
+    _other_account(db, client, user)()
+    assert google_site.run(client, world) == "stopped"
+    google_site.check_now(db, client, user)
+    assert google_site.run(client, world) == "install_code"
+
+
+def test_revoked_access_stops_right_before_the_write_to_the_site(db, world, monkeypatch):
+    client, user = make(db, world)
+    plugin(db, world, client, user)
+    google_site.arm(db, client, user)
+    read = WordPressAdapter.connect_state
+
+    def read_then_revoke(adapter):
+        state = read(adapter)
+        _run_sql(db, update(Connection).where(Connection.provider == "google").values(status="revoked"))()
+        return state
+
+    monkeypatch.setattr(WordPressAdapter, "connect_state", read_then_revoke)
+    assert google_site.run(client, world) == "stopped" and world.plugin_writes == 0
 
 
 def test_code_hidden_by_a_cache_ends_with_a_request_to_the_person(db, world):

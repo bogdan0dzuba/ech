@@ -198,7 +198,9 @@ class Refused(Exception):
 def check_now(db: Session, client_id, user_id) -> None:
     """«Проверить сейчас» и повторный запуск после остановки. Не чаще CHECK_INTERVAL."""
     row = _row(db, client_id)
-    if row is not None and row.status == "active":
+    current = shown_version.of(connections.get(db, client_id, provider=connections.GOOGLE))
+    # подключение другое, а запуск после него не дошел (служба перезапустилась): начинаем с нынешним, ниже
+    if row is not None and row.status == "active" and row.conn_version == current:
         fresh = db.execute(update(GoogleSite).where(
             GoogleSite.site_id == row.site_id, GoogleSite.status == "active",
             or_(GoogleSite.checked_at.is_(None), GoogleSite.checked_at <= func.now() - _seconds(CHECK_INTERVAL)))

@@ -4188,7 +4188,8 @@ def test_waiting_time_does_not_forget_the_running_number(db, world, write_on, en
     older(db)
     go(db, cid, world)
     assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"]
-    assert [n["ids"] for n in ss.setup_of(db, cid).needs if n["code"] == "foreign_counter"] == [["70001"]]
+    assert [(n["reason"], n["ids"]) for n in ss.setup_of(db, cid).needs if n["code"] == "foreign_counter"] == [
+        ("created_unknown", ["70001"])]
     world.counters, page[0] = [dict(SECOND)], "<p>кода нет</p>"
     go(db, cid, world)
     db.expire_all()

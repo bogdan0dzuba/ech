@@ -117,8 +117,8 @@ def login_helps(db: Session, client_id) -> bool:
     """Поможет ли клиенту войти в Яндекс еще раз. Нет: он уже все разрешил, а Вебмастер отказал, и причину сначала
     смотрит сотрудник. Нужен новый вход: он выпустит новую ссылку, она попросит об этом прямо."""
     conn, setup = connections.get(db, client_id), site_setup.setup_of(db, client_id)
-    refused = setup is not None and setup.status == "active" and any(
-        n["code"] == "grant_webmaster" for n in setup.needs)
+    needs = {n["code"] for n in setup.needs} if setup is not None and setup.status == "active" else set()
+    refused = "grant_webmaster" in needs and needs.isdisjoint(COUNTER_GRANTS)  # разрешение на счетчик вход даст
     return not (refused and conn is not None and conn.write_consent_at is not None
                 and "webmaster:verify" in conn.scopes.split())
 

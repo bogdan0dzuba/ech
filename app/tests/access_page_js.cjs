@@ -829,9 +829,12 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     assert.match(done, end);
   }
   // вход помог бы и предложен в карточке Яндекса: не говорим, что он не нужен
-  const useful = setup('#secret', {replies: [{...code('staff', {tag:true, why:'grant'}), yandex_extend:true}]});
-  await settle();
-  assert.doesNotMatch(last(useful).children[1].textContent, /заново/);
+  for (const tag of [true, false]) {
+    const useful = setup('#secret', {replies: [{...code('staff', {tag, why:'grant'}), yandex_extend:true}]});
+    await settle();
+    assert.match(last(useful).children[1].textContent, /Дать его можно выше, в карточке Яндекса/);
+    assert.doesNotMatch(last(useful).children[1].textContent, /заново/);
+  }
   const verify = setup('#secret', {replies: [plugin('reconnect_wordpress')]});
   await settle();
   assert.match(verify.text(2), /Доступ проверяем/);

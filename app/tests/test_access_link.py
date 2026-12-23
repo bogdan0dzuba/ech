@@ -957,6 +957,10 @@ def test_refused_webmaster_does_not_send_the_client_to_sign_in_blindly(web, staf
     change(db, update(SiteSetup).values(needs=[{"code": "grant_webmaster"}], code_seen_at=now()))
     got = seen(phone, token)
     assert got["yandex_extend"] is False and got["site"]["code"] == {"status": "staff", "tag": True, "why": "grant"}
+    for extra in ("grant_counter_write", "write_consent"):  # счетчик клиент не разрешил: вход его даст
+        change(db, update(SiteSetup).values(needs=[{"code": extra}, {"code": "grant_webmaster"}]))
+        assert seen(phone, token)["yandex_extend"] is True, extra
+    change(db, update(SiteSetup).values(needs=[{"code": "grant_webmaster"}]))
     scopes = connections.get(db, client).scopes
     change(db, update(Connection).values(scopes="login:info metrika:read webmaster:hostinfo"))
     assert seen(phone, token)["yandex_extend"] is True  # права на Вебмастер нет: новый вход поможет

@@ -317,13 +317,13 @@ a { color: #2358b8 }
    grant: ['Счетчик пока не создан: не хватает разрешения в Яндексе.', 'счетчик пока не создан']
  };
  const staffText = code => {
-   if (code.tag) {
-     const calm = code.why === 'grant' && last.yandex_extend !== true; // вход не предложен: он не поможет
-     return [staffTag[code.why] ? 'Счетчик работает, но сайт в Яндексе пока не подтвержден: ' + staffTag[code.why] +
-       (calm ? ' Входить в Яндекс заново сейчас не нужно.' : '')
-       : 'Счетчик работает, осталось подтвердить сайт в Яндексе.', lacks(true)];
-   }
-   return staffCode[code.why] || ['Счетчик пока не поставлен или его не видно на сайте.', lacks(false)];
+   // вход предложен в карточке Яндекса: говорим о нем; не предложен: он не поможет
+   const login = code.why !== 'grant' ? '' : last.yandex_extend === true
+     ? ' Дать его можно выше, в карточке Яндекса.' : code.tag ? ' Входить в Яндекс заново сейчас не нужно.' : '';
+   if (code.tag) return [staffTag[code.why] ? 'Счетчик работает, но сайт в Яндексе пока не подтвержден: ' +
+     staffTag[code.why] + login : 'Счетчик работает, осталось подтвердить сайт в Яндексе.', lacks(true)];
+   const [text, short] = staffCode[code.why] || ['Счетчик пока не поставлен или его не видно на сайте.', lacks(false)];
+   return [text + login, short];
  };
  // отказ по сайту словами о сайте: у канала те же коды значат другое
  const siteAsk = async (path, body = {token}) => {

@@ -690,7 +690,7 @@ class Pass:
         if unlisted and not decided:
             # на сайте работал номер, которого в списке нет, и он мог быть нашим: другой счетчик сами не берем, пока
             # список его не покажет или человек не решит
-            self.ask_access("foreign_counter", ids=sorted(unlisted))
+            self.ask_access("foreign_counter", reason="created_unknown", ids=sorted(unlisted))
             return False
         self.finish_op(op.id, "failed", error="not_created")
         return True

@@ -36,6 +36,7 @@ from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
 from echo_api.models import Site
 from echo_api.publishing.live import place_conflict
+from echo_api.route_tools import reply
 
 router = APIRouter()
 NONCE_COOKIE = "echo_github_nonce"
@@ -45,19 +46,14 @@ CHOICE_PATH = "/api/repo-access/github-app"
 CHOICE_TTL = 600
 CHOICE_MAX = 3800  # подпись выбора в cookie: браузер не примет cookie больше ~4096 знаков вместе с именем и атрибутами
 REF_PREFIX = "ghapp|"
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 def get_app_gateway() -> app_gh.Gateway:
     return app_gh.get_gateway()
 
 
-def _reply(body, status: int = 200) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
-
-
 def _error(code: str, status: int = 422) -> JSONResponse:
-    return _reply({"error": code}, status)
+    return reply({"error": code}, status)
 
 
 def client_ref(client_id, consent_version: str, attempt: int, host: str) -> str:
@@ -111,7 +107,7 @@ def start(body: StartBody, cur: Current = Depends(owner), db: Session = Depends(
                                                                            "state": state}))
     except (y.OAuthError, app_gh.AppError):
         return _error("oauth_failed", 503)
-    response = _reply({"url": url})
+    response = reply({"url": url})
     put_cookie(response, NONCE_COOKIE, nonce, get_settings(), OAUTH_PATH, y.STATE_TTL)
     return response
 
@@ -300,7 +296,7 @@ def choices(request: Request, cur: Current = Depends(owner)):
         return _error("no_choice", 404)
     # more: показаны не все (сначала похожие на адрес сайта); whole_account: приложению отдан весь аккаунт, кабинет
     # советует на GitHub выбрать «Only select repositories» и один репозиторий сайта
-    return _reply({"items": [c.to_json() for c in got.items], "more": got.more, "whole_account": got.whole})
+    return reply({"items": [c.to_json() for c in got.items], "more": got.more, "whole_account": got.whole})
 
 
 class ChooseBody(BaseModel):
@@ -334,7 +330,7 @@ def choose(body: ChooseBody, request: Request, cur: Current = Depends(owner), db
                        consent_version=ra.APP_CONSENT_VERSION, attempt=attempt, host=got.host)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
-    response = _reply(ra.view(ra.get(db, cur.client.id), ra.state(db, cur.client.id),
+    response = reply(ra.view(ra.get(db, cur.client.id), ra.state(db, cur.client.id),
                               ra.consent_version(db, cur.client.id)))
     response.delete_cookie(CHOICE_COOKIE, path=CHOICE_PATH)
     return response

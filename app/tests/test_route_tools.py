@@ -18,6 +18,13 @@ def test_reply_is_never_cached_and_keeps_status():
     assert reply({}).status_code == 200
 
 
+def test_reply_adds_extra_header_and_keeps_no_store():
+    res = reply({"error": "busy"}, 429, {"Retry-After": "30"})
+    assert res.headers["retry-after"] == "30"
+    assert res.headers["cache-control"] == "no-store" and res.headers["referrer-policy"] == "no-referrer"
+    assert "retry-after" not in reply({}).headers  # заголовок одного ответа не остается следующим
+
+
 def test_client_id_only_for_existing_client(db):
     client = Client(name="Первый", slug="pervyi")
     db.add(client)
@@ -33,8 +40,7 @@ def test_bad_client_id_is_none_not_error(db, raw):
 
 def test_reply_copies_only_shrink():
     """Модули со своим `reply(body, ...)`, которые остались до переноса: новый берет общий, список только убывает."""
-    left = {"admin_repo_routes.py", "admin_tilda_routes.py", "github_app_routes.py", "publish_connection_routes.py",
-            "admin_index_gate_routes.py", "audit_routes.py", "repo_routes.py", "tg_routes.py", "vk_routes.py"}
+    left = {"admin_index_gate_routes.py", "audit_routes.py"}
     copy = re.compile(r"^def _?reply\(body\b", re.MULTILINE)
     found = {p.name for p in Path(echo_api.__file__).parent.rglob("*.py")
              if p.name != "route_tools.py" and copy.search(p.read_text(encoding="utf-8"))}

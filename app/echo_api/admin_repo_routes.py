@@ -11,41 +11,24 @@
 repo.format_propose (предложение сохранено, роль admin; решение 1018).
 Ответы не кэшируются.
 """
-import uuid
-
 from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import access, repo_access, repo_suggest
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
-from echo_api.models import Client
 from echo_api.publishing.repo_format import FormatError
+from echo_api.route_tools import client_id_or_none, reply
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 class FormatIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     format: dict
     repo: str | None = Field(default=None, max_length=140)  # репозиторий, по которому составлен формат (этап 4а)
-
-
-def reply(body, status: int = 200) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
-
-
-def _client(db: Session, raw: str):
-    try:
-        cid = uuid.UUID(raw)
-    except (ValueError, AttributeError, TypeError):
-        return None
-    return cid if db.scalar(select(Client.id).where(Client.id == cid)) is not None else None
 
 
 def _view(db: Session, cid) -> dict:
@@ -58,7 +41,7 @@ def _view(db: Session, cid) -> dict:
 
 @router.get("/{client_id}/repo-access")
 def repo_access_get(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
-    cid = _client(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)
     return reply(_view(db, cid))
@@ -67,7 +50,7 @@ def repo_access_get(client_id: str, admin: Admin = Depends(require_clients), db:
 @router.put("/{client_id}/repo-access/format")
 def repo_access_format(client_id: str, body: FormatIn, admin: Admin = Depends(require_clients),
                        db: Session = Depends(get_db)):
-    cid = _client(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)
     access.audit(db, admin.user, "repo.format", object_id=cid)  # фиксируется одной транзакцией с форматом
@@ -87,7 +70,7 @@ def repo_access_format_suggest(client_id: str, admin: Admin = Depends(require_cl
                                detector: repo_suggest.Detector = Depends(repo_suggest.get_detector)):
     """Предложение формата по репозиторию клиента (только чтение). Ответ: format (или null), warnings (коды),
     evidence (пути, число статей, имена работ сборки), repo. Токен и текст файлов в ответ не попадают."""
-    cid = _client(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)
     try:

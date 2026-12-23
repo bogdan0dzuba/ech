@@ -12,17 +12,13 @@ from echo_api import service_hold, shown_version
 from echo_api import vk_access as vk
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
+from echo_api.route_tools import reply
 
 router = APIRouter(prefix="/api/connections/vk")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-
-
-def _reply(body, status: int = 200, extra: dict | None = None) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers={**NO_STORE, **(extra or {})})
 
 
 def _error(code: str, status: int = 422) -> JSONResponse:
-    return _reply({"error": code}, status,
+    return reply({"error": code}, status,
                   {"Retry-After": str(vk.CHECK_INTERVAL)} if code in ("rate_limited", "busy") else None)
 
 
@@ -47,7 +43,7 @@ class AutopostBody(BaseModel):
 
 @router.get("")
 def get_access(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    return _reply(vk.view(db, vk.get(db, cur.client.id), cur.user))
+    return reply(vk.view(db, vk.get(db, cur.client.id), cur.user))
 
 
 @router.put("")
@@ -62,7 +58,7 @@ def connect(body: ConnectBody, cur: Current = Depends(owner), db: Session = Depe
                          consent_version=body.consent_version)
     except vk.ConnectError as e:
         return _error(e.code, e.status)
-    return _reply(vk.view(db, row, cur.user))
+    return reply(vk.view(db, row, cur.user))
 
 
 @router.put("/autopost")
@@ -74,7 +70,7 @@ def set_autopost(body: AutopostBody, cur: Current = Depends(owner), db: Session 
         row = vk.set_autopost(db, cur.client.id, cur.user.id, body.enabled)
     except vk.ConnectError as e:
         return _error(e.code, e.status)
-    return _reply(vk.view(db, row, cur.user))
+    return reply(vk.view(db, row, cur.user))
 
 
 @router.post("/check")
@@ -85,7 +81,7 @@ def check(cur: Current = Depends(owner), db: Session = Depends(get_db), checker:
         row, transient = vk.recheck(db, checker, cur.client.id, cur.user.id)
     except vk.ConnectError as e:
         return _error(e.code, e.status)
-    return _reply({**vk.view(db, row, cur.user), **({"problem": transient} if transient else {})})
+    return reply({**vk.view(db, row, cur.user), **({"problem": transient} if transient else {})})
 
 
 @router.delete("")
@@ -94,4 +90,4 @@ def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db),
     """expected: версия подключения с экрана; оно уже другое: 409 connection_changed."""
     if not vk.revoke(db, cur.client.id, cur.user.id, expected=expected):
         return _error("not_connected", 409)
-    return _reply({"disconnected": True})
+    return reply({"disconnected": True})

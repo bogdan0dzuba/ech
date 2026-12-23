@@ -399,8 +399,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   // «не знаю» у сохраненного сайта клиент мог и не выбирать (так заводит сайт «Новый проект»): заранее его не отмечаем
   const [engine, setEngine] = useState<Engine | null>(me.site?.engine && me.site.engine !== "unknown" ? me.site.engine : null);
   const [urlError, setUrlError] = useState<string | null>(null);
-  const [counter, setCounter] = useState<string | null>(me.site?.metrika_counter_id ?? null);
-  const [host, setHost] = useState<string | null>(me.site?.webmaster_host_id ?? null);
+  // Что человек выбрал в списке сам, еще не сохранено. null: не выбирал, действует сохраненное.
+  const [counterPick, setCounter] = useState<string | null>(null);
+  const [hostPick, setHost] = useState<string | null>(null);
   // Итог последнего «Проверить права»: остается на экране, даже когда блок проверки пропал (Issue #454).
   const [rightsCheck, setRightsCheck] = useState<CheckOutcome | null>(null);
   // Что сервер знает о подтверждении сайта (из блока проверки): «подтвержден, но не читается» говорим только про подтвержденный.
@@ -461,10 +462,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
         metrika_counter_id: next.counter !== undefined ? next.counter : (me.site?.metrika_counter_id ?? null),
         webmaster_host_id: next.host !== undefined ? next.host : (me.site?.webmaster_host_id ?? null),
       });
-      // Адрес сменили: выбор прежнего сайта не держим и в памяти экрана, иначе следующий шаг отправит его снова.
-      if (next.counter === null) setCounter(null);
-      if (next.host === null) setHost(null);
       await refresh();
+      // Сохранено или сброшено вместе с адресом: дальше действует то, что на сервере, а не выбор в памяти экрана.
+      if (next.counter !== undefined) setCounter(null);
+      if (next.host !== undefined) setHost(null);
       if (next.counter) setSkipped(me.client.id, "metrika", false);
       if (next.host) setSkipped(me.client.id, "webmaster", false);
       advance(to);
@@ -549,6 +550,14 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const counterSplit = metrikaRes?.status === "ok" ? splitResources(metrikaRes.items, (x) => x.id === savedCounter) : null;
   const webmasterRes = disc.status === "ready" ? disc.data.webmaster : null;
   const hostSplit = webmasterRes?.status === "ok" ? splitResources(webmasterRes.items, (x) => x.id === savedHost, (x) => x.verified) : null;
+  // Выбор действует, пока его подтверждает последний поиск: пропавший счетчик и сайт, который больше не подтвержден, не
+  // отправляем (№1206). Сохраненное раньше молча не снимаем.
+  const counter = counterPick !== null && counterSplit?.pickable.some((x) => x.id === counterPick) ? counterPick : savedCounter;
+  const host = hostPick !== null && hostSplit?.pickable.some((x) => x.id === hostPick) ? hostPick : savedHost;
+  // Список еще ищем или он не получен: подтвердить выбор нечем, а молча отправить вместо него сохраненное нельзя.
+  const answered = (r: { status: string } | null) => r?.status === "ok" || r?.status === "none";
+  const counterUnsure = counterPick !== null && counterPick !== counter && !answered(metrikaRes);
+  const hostUnsure = hostPick !== null && hostPick !== host && !answered(webmasterRes);
   const mv = metrikaVerdict(siteProbe, metrikaRes, siteHost, counter ?? counterSplit?.sole?.id ?? null);
   // Из нескольких подходящих заранее берем тот, что нашли в коде сайта.
   const foundInCode = mv.kind === "match" ? counterSplit?.pickable.find((x) => x.id === mv.counterId)?.id : undefined;
@@ -679,7 +688,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <h2 id="s2" style={{ fontSize: 18 }}>
               Яндекс Метрика
             </h2>
-            {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем счетчики на вашем аккаунте" />}
+            {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем счетчики на подключенном Яндексе" />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти счетчики" hint={disc.message} onRetry={retry} />}
             {disc.status === "ready" && (
               <>
@@ -695,7 +704,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                 )}
                 <ResourceBlock
                   result={disc.data.metrika}
-                  title="Счетчики на вашем аккаунте"
+                  title="Счетчики на подключенном Яндексе"
                   none={
                     mv.kind === "foreign" ? (
                       // Что счетчик стоит на сайте, но не на этом аккаунте, уже сказано в плашке выше.
@@ -762,7 +771,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
-              <button className="btn primary" disabled={busy || !counterValue || counterStale} onClick={() => void save({ counter: counterValue }, "webmaster")}>
+              <button className="btn primary" disabled={busy || !counterValue || counterStale || counterUnsure} onClick={() => void save({ counter: counterValue }, "webmaster")}>
                 {busy ? "Сохраняем…" : counterAuto ? "Все верно" : guided ? "Дальше" : "Сохранить"}
               </button>
               <button className="btn ghost" onClick={() => skip("metrika", "webmaster")}>
@@ -871,7 +880,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
-              <button className={rightsProblem ? "btn" : "btn primary"} disabled={busy || !hostValue || hostStale} onClick={() => void save({ host: hostValue }, afterWebmaster)}>
+              <button className={rightsProblem ? "btn" : "btn primary"} disabled={busy || !hostValue || hostStale || hostUnsure} onClick={() => void save({ host: hostValue }, afterWebmaster)}>
                 {busy ? "Сохраняем…" : hostAuto ? "Все верно" : guided ? "Дальше" : "Сохранить"}
               </button>
               <button className="btn ghost" onClick={() => skip("webmaster", afterWebmaster)}>
@@ -905,6 +914,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
         {step === "access" && !me.site && <NeedSite id="s4" title="Подключение блога" skippable onSkip={() => skip("access", "done")} onBack={leave} />}
         {step === "access" && me.site && (
           <AccessStep
+            key={me.site.url} // другой сайт: статус и карточки прежнего не показываем (№1206)
             guided={guided}
             onNext={() => advance("done", "Готово")}
             onSkip={() => skip(publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept) === "blog" ? "blog" : "access", "done")}
@@ -965,7 +975,7 @@ function MetrikaVerdictBanner({ verdict, probe, site }: { verdict: MetrikaVerdic
       return (
         <Banner kind="warn">
           <p>
-            Нашли на вашем сайте счетчик № <b>{verdict.counterId}</b>, но на вашем Яндекс-аккаунте его нет. Скорее всего он заведен на другом аккаунте.{ago(probe)}
+            Нашли на вашем сайте счетчик № <b>{verdict.counterId}</b>, но на подключенном Яндексе его нет. Скорее всего он заведен на другом аккаунте.{ago(probe)}
           </p>
           <p>{link("Что делать")}</p>
         </Banner>
@@ -973,7 +983,7 @@ function MetrikaVerdictBanner({ verdict, probe, site }: { verdict: MetrikaVerdic
     case "found_unchecked":
       return (
         <Banner kind="info">
-          На вашем сайте стоит счетчик № <b>{verdict.counterId}</b>. Есть ли он на вашем аккаунте, проверить не удалось: нет данных. Ниже счетчики, подходящие к адресу вашего сайта; можно повторить поиск.{ago(probe)}
+          На вашем сайте стоит счетчик № <b>{verdict.counterId}</b>. Есть ли он на подключенном Яндексе, проверить не удалось: нет данных. Ниже счетчики, подходящие к адресу вашего сайта; можно повторить поиск.{ago(probe)}
         </Banner>
       );
     case "not_found":
@@ -981,7 +991,7 @@ function MetrikaVerdictBanner({ verdict, probe, site }: { verdict: MetrikaVerdic
         <Banner kind="info">
           <p>
             В коде главной страницы счетчик не найден.
-            {verdict.accountCounterId ? ` На вашем аккаунте есть счетчик № ${verdict.accountCounterId} для этого сайта: возможно, код на сайт не поставлен.` : verdict.choose ? " На вашем аккаунте несколько подходящих счетчиков: выберите нужный ниже, и мы покажем, как поставить его код." : verdict.busy ? " Подходящий счетчик на аккаунте есть, но он занят другим вашим проектом." : ""} Если счетчик подключен через тег-менеджер или подгружается скриптом, так мы его не увидим.{ago(probe)}
+            {verdict.accountCounterId ? ` На подключенном Яндексе есть счетчик № ${verdict.accountCounterId} для этого сайта: возможно, код на сайт не поставлен.` : verdict.choose ? " На подключенном Яндексе несколько подходящих счетчиков: выберите нужный ниже, и мы покажем, как поставить его код." : verdict.busy ? " Подходящий счетчик на аккаунте есть, но он занят другим вашим проектом." : ""} Если счетчик подключен через тег-менеджер или подгружается скриптом, так мы его не увидим.{ago(probe)}
           </p>
           {guide && <p>{link(verdict.accountCounterId ? "Как поставить код счетчика" : "Как создать и поставить счетчик")}</p>}
         </Banner>

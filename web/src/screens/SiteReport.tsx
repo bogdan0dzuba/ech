@@ -76,6 +76,8 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose }: { proje
   const site = line ? readable(line.slice("Сайт: ".length)) : readable(host);
   const send = (chat: SiteReportChat, seen: string) => act(async () => {
     const r = await api.sendSiteReport(projectId, chat.id, seen);
+    // Сразу «В очереди», не дожидаясь перечитывания: иначе кнопка звала бы отправить тот же отчет еще раз (№1206).
+    setReport((x) => x && x.week_start === seen ? { ...x, chats: x.chats.map((c) => (c.id === chat.id ? { ...c, sent: "pending" } : c)) } : x);
     setDone(r.now ? "Отчет поставлен в очередь, придет в чат в течение нескольких минут." : "Бот пишет с 10:00 до 20:00 по Москве: отчет придет в ближайшие 10:00.");
     setAttempt((n) => n + 1);
   });

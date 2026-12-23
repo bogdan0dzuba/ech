@@ -168,7 +168,7 @@ export default function Settings() {
       <Group title="Публикации">
         <TelegramRow />
         <VkRow />
-        {me.site && <Row id="blog-connect" title="Блог" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect onStatus={setBlog} /></Row>}
+        {me.site && <Row id="blog-connect" title="Блог" value={blog && (blog.tone ? <Badge tone={blog.tone}>{blog.title}</Badge> : blog.title)}><BlogConnect key={me.site.url} onStatus={setBlog} /></Row>}
         <Row id="publishing" title="Пауза публикаций" value={paused === null ? null : paused === "error" ? "Нет данных" : paused ? <Badge tone="warn">На паузе</Badge> : "Выключена"}>
           <PublishingCard onPaused={setPaused} />
         </Row>

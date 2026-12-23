@@ -250,6 +250,8 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
     (asked || Boolean(view.dns.checked_at));
   const lastAuto = useRef(0);
   const autoLeft = useRef(AUTO_CHECKS);
+  const changed = useRef(onChange);
+  changed.current = onChange;
   useEffect(() => {
     autoLeft.current = AUTO_CHECKS;
   }, [view?.host]);
@@ -265,7 +267,12 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
       api
         .checkBlog()
         .then(
-          (v) => alive && setView(v),
+          (v) => {
+            if (!alive) return;
+            setView(v);
+            // Итог решился без кнопки: статус подключения над карточкой перечитываем, как после ручной проверки (№1206)
+            if (v.state !== "unverified") changed.current?.();
+          },
           () => undefined,
         )
         .finally(() => {

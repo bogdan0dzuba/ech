@@ -119,10 +119,11 @@ describe("Клиенты: список", () => {
     expect(screen.queryByText("Подключения готовы")).toBeNull(); // публикация connected, но отметки сервер не дал
     expect(screen.getByRole("button", { name: "Яндекс Метрика: Данные поступают" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Яндекс Вебмастер: Данные давние" })).toBeTruthy();
-    // необязательный GSC в сбое: желтый, а не красный (решение 946)
-    const gsc = screen.getByRole("button", { name: "Google Search Console: Нужно действие клиента" });
-    expect(gsc.className).toContain("warn");
-    expect(screen.getByRole("button", { name: "Google Analytics 4: Не подключено (необязательно)" }).className).toContain("plain");
+    // необязательный Google в сбое: желтый, а не красный (решение 946); оба источника одним значком (Issue #1206)
+    const google = screen.getByRole("button", { name: "Google Search Console: Нужно действие клиента; Google Analytics 4: Не подключено (необязательно)" });
+    expect(google.className).toContain("warn");
+    expect(google.textContent).toBe("!Google");
+    expect(within(screen.getByRole("group", { name: "Источники данных" })).getAllByRole("button")).toHaveLength(3);
     expect(screen.getByText("Канал подключен")).toBeTruthy();
     expect(screen.getByText("Старт")).toBeTruthy();
     expect(screen.getByText(/^Сегодня, \d\d:\d\d$/)).toBeTruthy(); // решение 945: время по Москве
@@ -144,7 +145,7 @@ describe("Клиенты: список", () => {
     expect(screen.getAllByText(/Еще не входил/).length).toBeGreaterThan(0);
     expect(screen.getByText("Тариф не назначен")).toBeTruthy();
     expect(screen.getByText("Нет сайта")).toBeTruthy(); // публикация без сайта: «нет сайта», а не «не подключена»
-    expect(screen.getByText("Оплата: нужен раздел «ДДС и финансы»")).toBeTruthy();
+    expect(screen.queryByText(/Оплата/)).toBeNull(); // раздела «ДДС и финансы» у сотрудника нет: об оплате молчим (Issue #1206)
   });
 
   it("клиент без людей: так и написано", async () => {
@@ -331,7 +332,7 @@ describe("Клиенты: список", () => {
         </ApiProvider>,
       );
       await screen.findByText("Клиент 1");
-      await screen.findByText("Оплата: нужен раздел «ДДС и финансы»");
+      expect(screen.queryByText(/Оплата/)).toBeNull();
       expect(screen.queryByRole("button", { name: "Назначить" })).toBeNull();
       expect(listTariffs).not.toHaveBeenCalled();
     });
@@ -368,10 +369,9 @@ describe("Клиенты: состояния источников (решени�
     expect(m.className).toContain("plain");
     expect(m.textContent).not.toContain("!");
     expect(screen.queryByText("Нужно внимание")).toBeNull();
-    const ga4 = screen.getByRole("button", { name: "Google Analytics 4: Не выбрано (необязательно)" });
-    expect(ga4.className).toContain("plain");
-    expect(ga4.textContent).not.toContain("?");
-    expect(screen.getByRole("button", { name: "Google Search Console: Подключено и выбрано" }).className).toContain("ok");
+    const google = screen.getByRole("button", { name: "Google Search Console: Подключено и выбрано; Google Analytics 4: Не выбрано (необязательно)" });
+    expect(google.className).toContain("ok");
+    expect(google.textContent).toBe("✓Google");
   });
 
   it("нажатие открывает причину, дату последней проверки и что делать; Esc закрывает", async () => {
@@ -395,8 +395,10 @@ describe("Клиенты: состояния источников (решени�
     fireEvent.blur(m, { relatedTarget: wm });
     expect(m.getAttribute("aria-expanded")).toBe("false");
     // Google: дата проверки доступа, не данных (решение 110)
-    fireEvent.click(screen.getByRole("button", { name: "Google Search Console: Подключено и выбрано" }));
-    expect(screen.getByRole("group", { name: "Google Search Console: Подключено и выбрано" }).textContent).toContain("Последняя проверка доступа");
+    fireEvent.click(screen.getByRole("button", { name: /^Google Search Console: Подключено и выбрано/ }));
+    const google = screen.getByRole("group", { name: /^Google Search Console: Подключено и выбрано/ }).textContent;
+    expect(google).toContain("Последняя проверка доступа");
+    expect(google).toContain("Google Analytics 4: Не выбрано (необязательно)");
   });
 
   it("повторное разрешение и техническая ошибка различаются; старый ответ без подробностей: «нет данных»", async () => {
@@ -424,13 +426,21 @@ describe("Клиенты: состояния источников (решени�
     fireEvent.keyDown(document, { key: "Escape" });
   });
 
+  it("значок Google показывает тот источник, где нужно действие", async () => {
+    const row = item("14", { sources: { metrika: "ok", webmaster: "ok", gsc: "ok", ga4: "reauth" } });
+    mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
+    const g = await screen.findByRole("button", { name: /^Google Search Console: Подключено и выбрано; Google Analytics 4: Нужно заново/ });
+    expect(g.className).toContain("warn");
+    expect(g.textContent).toBe("↻Google");
+  });
+
   it("Google с ошибкой: без слов о свежести данных (Д1)", async () => {
     const row = item("13", { sources: { metrika: "ok", webmaster: "ok", gsc: "error", ga4: "off" }, source_details: { gsc: { reason: "unavailable", checked_at: "2026-12-18T09:00:00Z", checked: "access", grace: true } } });
     mount({ listClients: vi.fn().mockResolvedValue(list([row])) });
-    const g = await screen.findByRole("button", { name: "Google Search Console: Техническая ошибка" });
+    const g = await screen.findByRole("button", { name: /^Google Search Console: Техническая ошибка/ });
     expect(g.className).toContain("warn");
     fireEvent.click(g);
-    const text = screen.getByRole("group", { name: "Google Search Console: Техническая ошибка" }).textContent ?? "";
+    const text = screen.getByRole("group", { name: /^Google Search Console: Техническая ошибка/ }).textContent ?? "";
     expect(text).not.toContain("получены");
     expect(text).toContain("Последняя проверка доступа");
   });

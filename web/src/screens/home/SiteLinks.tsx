@@ -6,7 +6,7 @@ import { googleVisible } from "../../google";
 import { isOwner } from "../../roles";
 import { Section } from "../../ui/Hint";
 import { byHand, ConnectionRows, shownRows } from "../SiteConnections";
-import { BlockError, BlockLoading, useBlock } from "./block";
+import { BlockError, useBlock } from "./block";
 
 /** Аналитика здесь не повторяется: ее показывают числа обзора и сводка подключений (Issue #568). */
 const PLACES = ["site", "telegram", "vk", "notify"];
@@ -18,9 +18,11 @@ export function SiteLinks() {
   const nav = useNavigate();
   // список живет на маршруте аккаунта: в режиме поддержки он закрыт
   const q = useBlock(() => api.siteConnections(me.client.id), [api, me.client.id], !me.support);
-  if (q.status === "off") return null;
+  if (q.status === "off" || q.status === "loading") return null;
   const items = q.status === "ready" ? q.data : [];
   const used = (keys: string[]) => items.some((c) => keys.includes(c.key) && c.state !== "off");
+  // Пока не подключена ни одна площадка и чат уведомлений не сломан, раздел повторял бы «Нужно от вас» (Issue #1206)
+  if (q.status === "ready" && !used(["site", "telegram", "vk"]) && !items.some((c) => c.key === "notify" && c.state === "act")) return null;
   // Как в «Мои сайты»: ВКонтакте пока подключает команда, Google включает сервер
   const shown = (key: SiteService) =>
     key === "vk" ? me.platform_role !== "client" || used(["vk"]) : key !== "google" || googleVisible(me) || used(["gsc", "ga4"]);
@@ -30,8 +32,7 @@ export function SiteLinks() {
   return (
     <Section title="Куда выходят статьи" aside={all && <span className="small muted">Все подключено</span>}>
       {q.status === "error" ? <BlockError what="не удалось загрузить подключения" onRetry={q.retry} />
-        : q.status === "loading" ? <BlockLoading label="Загружаем подключения" />
-          : <ConnectionRows rows={rows.filter((c) => PLACES.includes(c.key))} canAct={isOwner(me)} busy={false} onOpen={nav} />}
+        : <ConnectionRows rows={rows.filter((c) => PLACES.includes(c.key))} canAct={isOwner(me)} busy={false} onOpen={nav} />}
     </Section>
   );
 }

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -64,6 +64,21 @@ describe("куда выходят статьи на обзоре сайта", ()
     show(vi.fn().mockResolvedValue([link("site", "on", { kind: "manual", url: "https://xn--80atjc.xn--p1ai/%D0%B1%D0%BB%D0%BE%D0%B3/" }), link("notify", "act", { name: "Сводки", note: "silent" })]));
     expect((await screen.findByText("Публикация статей")).closest("li")!.textContent).toBe("·Публикация статейокна.рф/блог, статьи ставит человекнастроеноОткрыть");
     expect(screen.getByText("Уведомления в Telegram").closest("li")!.textContent).toBe("!Уведомления в TelegramСводкисообщения не приходятИсправить");
+  });
+
+  it("ни одной площадки: раздела нет; первая же, даже с неполадкой, его открывает (Issue #1206)", async () => {
+    const load = vi.fn().mockResolvedValue([link("metrika", "on"), link("site", "off"), link("telegram", "off"), link("notify", "on", { name: "Сводки" })]);
+    show(load);
+    await waitFor(() => expect(load).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("Куда выходят статьи")).toBeNull();
+    cleanup();
+    show(vi.fn().mockResolvedValue([link("site", "off"), link("telegram", "act", { name: "Новости" })]));
+    expect(await screen.findByText("Куда выходят статьи")).toBeTruthy();
+    expect(screen.getByText("Публикация статей")).toBeTruthy();
+    cleanup();
+    show(vi.fn().mockResolvedValue([link("site", "off"), link("notify", "act", { name: "Сводки", note: "silent" })]));
+    expect(await screen.findByText("сообщения не приходят")).toBeTruthy();
   });
 
   it("участник видит ссылки без кнопок", async () => {

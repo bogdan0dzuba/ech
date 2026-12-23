@@ -2,6 +2,7 @@
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text
+from test_client_stage import make
 
 from echo_api import yandex_oauth as y
 from echo_api.main import app
@@ -42,10 +43,10 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
     r = b.get("/api/admin/clients")
     assert r.status_code == 200, r.text
     data = r.json()
-    # у клиента владельца сайта нет: особого клиента «Echo AI» с сайтом при входе не создается (решение 99, #440)
-    assert data["total"] == 2 and data["with_site"] == 1 and data["yandex_connected"] == 2
+    # у проекта владельца сайта нет: особого клиента «Echo AI» с сайтом при входе не создается (решение 99, #440)
+    assert data["total"] == 1 and data["with_site"] == 1 and data["yandex_connected"] == 1
     by_site = {i["site_url"]: i for i in data["items"]}
-    assert set(by_site) == {"https://petr.example", None}
+    assert set(by_site) == {"https://petr.example"}  # пустой проект сотрудника не клиент (Issue #1206)
     assert by_site["https://petr.example"]["yandex"] == "connected"
     assert all(i["last_login_at"] is not None for i in data["items"])  # оба человека входили
     for item in data["items"]:  # только перечисленные поля: ни токенов, ни паролей, ни логина Яндекса
@@ -60,19 +61,23 @@ def test_lists_clients_without_secrets(web, db, gw, monkeypatch):
     assert {i["site_off"] for i in data["items"]} == {None}
     # сайт отключен владельцем (решение 917): админ видит отметку с датой
     assert petr.post("/api/site/off", headers=H).status_code == 200
+    make(db, "Второй")
     off = {i["site_url"]: i["site_off"] for i in b.get("/api/admin/clients").json()["items"]}
-    assert off["https://petr.example"]["at"] and off[None] is None
+    assert off.pop("https://petr.example")["at"] and list(off.values()) == [None]
 
 
 def test_no_connection_is_null(web, db, gw, monkeypatch):
     b = boss(web, monkeypatch)
     db.execute(text("DELETE FROM connection"))
+    db.add(Site(client_id=db.scalar(text("SELECT id FROM client")), url="https://mine.example", engine="other"))
     db.commit()
     assert {i["yandex"] for i in b.get("/api/admin/clients").json()["items"]} == {None}  # нет подключения: null
 
 
 def test_paging_and_bad_params(web, db, gw, monkeypatch):
     b = boss(web, monkeypatch)
+    db.add(Site(client_id=db.scalar(text("SELECT id FROM client")), url="https://mine.example", engine="other"))
+    db.commit()
     assert len(b.get("/api/admin/clients?limit=1").json()["items"]) == 1
     assert b.get("/api/admin/clients?offset=5").json()["items"] == []
     assert b.get("/api/admin/clients?limit=0").status_code == 422

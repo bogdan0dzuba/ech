@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import type { Api, Me } from "../api/types";
+import type { Api, Engine, Me } from "../api/types";
 import { RequireAuth, SessionProvider } from "../auth/session";
 import Layout from "./Layout";
 
@@ -295,10 +295,14 @@ describe("меню клиента: подписи и пункты", () => {
   });
 
   for (const role of ["admin", "super_admin"] as const) {
-    it(`${role} видит «Работу по сайту»: здоровье, план оптимизации, правка, аудит`, async () => {
-      await show(role);
-      const group = within(screen.getAllByRole("group", { name: /Работа по сайту/ })[0]);
-      expect(group.getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["/health", "/plan", "/edit", "/audit"]);
+    it(`${role} видит «Работу по сайту»: здоровье, план оптимизации, аудит, у WordPress и правка`, async () => {
+      const links = () => within(screen.getAllByRole("group", { name: /Работа по сайту/ })[0]).getAllByRole("link").map((a) => a.getAttribute("href"));
+      const site = (engine: Engine) => ({ ...me(role), site: { url: "https://a.example", engine, metrika_counter_id: null, webmaster_host_id: null } });
+      await show(role, undefined, site("wordpress"));
+      expect(links()).toEqual(["/health", "/plan", "/edit", "/audit"]);
+      cleanup();
+      await show(role, undefined, site("tilda"));
+      expect(links()).toEqual(["/health", "/plan", "/audit"]);
     });
   }
 

@@ -62,6 +62,32 @@ function fixture(limit = 10, role: Me["platform_role"] = "client") {
 beforeEach(() => setActiveProject(null));
 
 describe("Мои сайты", () => {
+  it.each(["admin", "super_admin"] as const)("%s: пустой проект, созданный при входе, не показан и не посчитан (Issue #1206)", async (role) => {
+    const empty: Project = { ...own, id: "p0", name: "Пустой", site_url: null, promotion: "setup", current: true };
+    const api = fixture(3, role);
+    api.listProjects.mockResolvedValue({ projects: [empty, { ...own, current: false }, { ...own, id: "p5", name: "Второй", site_url: "https://second.example", current: false }], current: "p0", limit: 3 });
+    mount(api);
+    expect(await screen.findByText(/Своих сайтов: 2 из 2\. Больше добавить нельзя/)).toBeTruthy();
+    expect(screen.queryByText("Пустой")).toBeNull();
+    expect(await screen.findByText("Все 2")).toBeTruthy();
+  });
+
+  it("сотруднику виден проект без адреса, если в нем есть тариф или он общий", async () => {
+    const api = fixture(10, "admin");
+    api.listProjects.mockResolvedValue({ projects: [{ ...own, name: "С тарифом", site_url: null, promotion: "enabled" }, { ...own, id: "p6", name: "Общий", site_url: null, promotion: "setup", team_shared: true }], current: own.id, limit: 10 });
+    mount(api);
+    expect(await screen.findByText("С тарифом")).toBeTruthy();
+    expect(screen.getByText("Общий")).toBeTruthy();
+  });
+
+  it("клиенту его проект без адреса виден: это его будущий сайт", async () => {
+    const api = fixture();
+    api.listProjects.mockResolvedValue({ projects: [{ ...own, name: "Пустой", site_url: null }, { ...shared, site_url: "https://b.example" }], current: own.id, limit: 10 });
+    mount(api);
+    expect(await screen.findByText("Пустой")).toBeTruthy();
+    expect(screen.getByText(/Своих сайтов: 1 из 10/)).toBeTruthy();
+  });
+
   it("пока сайт создается, человек открыл другой экран: поздний ответ его не уводит (№1206)", async () => {
     let open!: () => void;
     const slow = new Promise<void>((r) => (open = r));

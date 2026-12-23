@@ -71,7 +71,7 @@
 ```
 d=$(mktemp -d /root/echo-restore.XXXXXX)
 age -d -i КЛЮЧ db-ГГГГММДДTЧЧММССZ.dump.age > "$d/db.dump"
-runuser -u postgres -- createdb -O echo_app echo_restored
+runuser -u postgres -- createdb -E UTF8 -T template0 -O echo_app echo_restored
 runuser -u postgres -- pg_restore --no-owner --role=echo_app --exit-on-error --dbname=echo_restored < "$d/db.dump"
 shred -u "$d/db.dump"; rmdir "$d"
 ```
@@ -117,7 +117,7 @@ shred -u "$d/db.dump"; rmdir "$d"
 - Оба режима можно запускать повторно: продолжают с места остановки. Не тот `TOKEN_ENC_KEY` виден на шаге 7, до переключения; повторный `--restore` спрашивает только его. Если не читается часть полей, скрипт называет числа и продолжает только после слова «продолжить» (поля могли испортиться до аварии). Если прерванное восстановление оставило базу или каталог, скрипт печатает команду уборки.
 - Ключи в журнал и на экран не печатаются, приватный ключ age лежит в памяти (`/dev/shm`) и затирается. Если процесс убит принудительно (SIGKILL, нехватка памяти), файл остается до перезагрузки: убрать `shred -u /dev/shm/echo-age-key.*`.
 - `--restore` запущен по ошибке: маркер ставится до первого вопроса, и обычная настройка после него отказывает. Отменить можно, пока базы `echo_restored` нет: удалить `/etc/echo/restore-pending`, затем обычный запуск. Если сервер уже был настроен и скрипт сообщил, что отложил файлы: вернуть под прежнее имя только `token.env.before-restore-<время>`; `backup.env` не возвращать (его ключ больше не считается подтвержденным, обычный запуск его отбросит), настройка хранилища пройдет заново с новым ключом age и новым пустым бакетом.
-- Если на новом сервере по ошибке уже создали пустой кабинет (в `echo` есть таблицы, клиентов нет): остановить `echo-api`, в `psql` от `postgres` выполнить `ALTER DATABASE echo RENAME TO echo_mistake; CREATE DATABASE echo OWNER echo_app;`, затем шаг 5. Созданные по ошибке `backup.env` и `token.env` скрипт отложит с пометкой `before-restore`, а не удалит.
+- Если на новом сервере по ошибке уже создали пустой кабинет (в `echo` есть таблицы, клиентов нет): остановить `echo-api`, в `psql` от `postgres` выполнить `ALTER DATABASE echo RENAME TO echo_mistake; CREATE DATABASE echo OWNER echo_app ENCODING 'UTF8' TEMPLATE template0;`, затем шаг 5. Созданные по ошибке `backup.env` и `token.env` скрипт отложит с пометкой `before-restore`, а не удалит.
 
 Потеряется все, что изменилось после последней копии (до суток): согласования, подключения, оплаты, отметки «вышло».
 

@@ -957,7 +957,13 @@ GITHUBSCRIPT // состояние без действия человека: о�
    if (told || !last) return;
    told = true;
    if (back && back !== 'ok') notice(Object.hasOwn(siteTexts, back) ? siteTexts[back] : siteTexts.failed);
-   if (hub && hub !== 'ok') notice(ghText(hub));
+   if (hub && hub !== 'ok') {
+     // карточка уже говорит то же самое: показываем ее, а не сообщение поверх ее заголовка
+     const git = last.github || {};
+     if (last.held !== true && (git.reason === hub || (hub === 'choose' && git.status === 'choosing'))) {
+       if (ghCard && ghCard.scrollIntoView) ghCard.scrollIntoView({block: 'center'});
+     } else notice(ghText(hub));
+   }
    const step = login && last.held !== true && last[login];
    if (step && (['pending', 'waiting', 'failed', 'lost'].includes(step.status) || step.ask || step.tried ||
      (step.gap && !step.gap_skipped))) notice('Вход в ' +

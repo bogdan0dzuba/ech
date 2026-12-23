@@ -1143,8 +1143,16 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   }
   const refusedHub = backHub('denied', hub('failed', {reason:'denied'}));
   await settle();
-  assert.match(refusedHub.elements.notice.textContent, /не подтвердили доступ/);
+  assert.equal(refusedHub.elements.notice.textContent, ''); // причина уже в карточке
+  assert.match(words(last(refusedHub)), /не подтвердили доступ/);
+  const heldHub = backHub('denied', {...hub('failed', {reason:'denied'}), held:true});
+  await settle();
+  assert.match(heldHub.elements.notice.textContent, /не подтвердили доступ/); // карточек на паузе нет
   // код из адреса не из списка и не текст: своих слов страница из него не берет
+  // карточка другого состояния причины не называет: ее говорит сообщение
+  const unsaid = backHub('denied', hub('pending'));
+  await settle();
+  assert.match(unsaid.elements.notice.textContent, /не подтвердили доступ/);
   const strange = backHub('constructor', hub('pending'));
   await settle();
   assert.match(strange.elements.notice.textContent, /не подключился/);
@@ -1158,13 +1166,13 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await button(last(approve), 'Владелец одобрил, продолжить').onclick();
   assert.equal(approve.calls.at(-1)[1].mode, 'authorize');
   // несколько репозиториев: выбор, отказ оставляет список, удача его убирает
-  const items = [{installation_id:1, repository_id:2, repo:'acme/site'}, {installation_id:1, repository_id:3, repo:'acme/api'}];
+  const items = [{installation_id:1, repository_id:2, repo:'acme/site', names_site:true}, {installation_id:1, repository_id:3, repo:'acme/api'}];
   const many = backHub('choose', hub('choosing'), [{items, more:true, whole_account:true},
     {error:'not_this_site', code:422}, {github:hub('connected').github}]);
   await settle(); await settle();
   assert.deepEqual(many.calls[1], ['/access-link/github/choices', {token:'secret'}]);
-  assert.match(many.elements.notice.textContent, /Осталось выбрать репозиторий/); // список пришел позже, слова на месте
-  assert.match(words(last(many)), /acme\/site.*acme\/api.*все репозитории аккаунта.*Показаны не все/);
+  assert.equal(many.elements.notice.textContent, ''); // карточка сама просит выбрать: сообщение ее не закрывает (#1206, 43)
+  assert.match(words(last(many)), /acme\/site \(в нем указан адрес этого сайта\).*acme\/api(?! \().*все репозитории аккаунта.*Показаны не все/);
   await button(last(many), 'Подключить выбранный').onclick();
   assert.equal(many.calls.length, 2); // не выбрали: сервер не трогаем
   const pick = every(last(many)).filter(c => c.type === 'radio')[1];

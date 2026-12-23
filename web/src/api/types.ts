@@ -3815,6 +3815,8 @@ export interface GithubAppChoice {
   repository_id: number;
   repo: string;
   account: string;
+  /** Поле Website репозитория называет адрес этого сайта. */
+  names_site?: boolean;
 }
 /** Ответ выбора: more: показаны не все (сначала похожие на адрес сайта); wholeAccount: приложению отдан весь аккаунт («All repositories»). */
 export interface GithubAppChoices {

@@ -77,6 +77,12 @@ def _host(value) -> str | None:
         return None
 
 
+def same_site(value, host: str) -> bool:
+    """Адрес называет этот сайт: имя хоста целиком, `www.` не различаем."""
+    named = _host(value)
+    return named is not None and named == _host(host)
+
+
 def _without(text: str, start: str, end: str) -> str:
     """Текст без комментариев start…end. Начало комментария внутри пути или строки (`src/**/*.md`, '/*') не считается,
     незакрытый комментарий остается. Каждый знак просматривается один раз."""

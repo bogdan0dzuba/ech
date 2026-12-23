@@ -156,7 +156,7 @@ SCRIPT = r"""
      const dot = add(label, 'input', '');
      dot.type = 'radio'; dot.name = 'gh-repo'; dot.checked = ghPicked === id;
      dot.onchange = () => { ghPicked = id; };
-     add(label, 'span', one.repo);
+     add(label, 'span', one.repo + (one.names_site ? ' (в нем указан адрес этого сайта)' : ''));
    }
    if (ghList.hidden && !ghList.more) add(card, 'p', 'Показаны не все: репозитории аккаунта, где лежит программа ' +
      'Echo AI, подключить нельзя. Если сайта в списке нет, ничего не выбирайте. ' + ghWrite);
@@ -170,8 +170,9 @@ SCRIPT = r"""
    if (ghList.more) add(other, 'p', 'Показаны не все. Оставьте приложению на GitHub только репозиторий сайта.');
    ghForm(other, [ghInstall, ghReady]);
  };
+ let ghCard = null;
  function githubCard(cards, github) {
-   const card = document.createElement('section'); card.className = 'card';
+   const card = document.createElement('section'); card.className = 'card'; ghCard = card;
    cards.append(card);
    add(card, 'h2', 'Сайт на GitHub');
    const {status, reason} = github, done = {open: 0, connected: 0, off: false};

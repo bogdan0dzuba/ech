@@ -1688,7 +1688,7 @@ function normalizeGithubChoiceItems(items: unknown): GithubAppChoice[] {
     const o = asObj(x);
     const repo = strOrNull(o.repo);
     if (!Number.isSafeInteger(o.installation_id) || !Number.isSafeInteger(o.repository_id) || !repo || !/^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/.test(repo)) continue;
-    out.push({ installation_id: o.installation_id as number, repository_id: o.repository_id as number, repo, account: strOrNull(o.account) ?? repo.split("/")[0] });
+    out.push({ installation_id: o.installation_id as number, repository_id: o.repository_id as number, repo, account: strOrNull(o.account) ?? repo.split("/")[0], ...(o.names_site === true ? { names_site: true } : {}) });
   }
   return out;
 }

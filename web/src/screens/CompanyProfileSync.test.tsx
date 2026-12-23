@@ -218,7 +218,7 @@ describe("«О компании»: синхронизация с серверо�
   it("смена проекта через сессию: правки сначала уходят в прежний проект", async () => {
     const srv = await fakeServer("ready");
     const api = { ...srv.api, selectProject: async () => undefined } as unknown as Api;
-    let switchTo!: (id: string) => Promise<void>;
+    let switchTo!: (id: string) => Promise<unknown>;
     function Grab() {
       switchTo = useSession().switchProject;
       return null;
@@ -261,7 +261,7 @@ describe("«О компании»: синхронизация с серверо�
       return { ...m, client: { ...m.client, id: project } };
     });
     const api = { ...srv.api, me, selectProject: async () => undefined } as unknown as Api;
-    let switchTo!: (id: string) => Promise<void>;
+    let switchTo!: (id: string) => Promise<unknown>;
     function Grab() {
       switchTo = useSession().switchProject;
       return null;
@@ -280,7 +280,7 @@ describe("«О компании»: синхронизация с серверо�
     );
     await screen.findByLabelText("Чем занимается компания", undefined, SLOW);
     const before = activeProject();
-    let done!: Promise<void>;
+    let done!: Promise<unknown>;
     act(() => {
       done = switchTo("project-B");
     });
@@ -630,7 +630,7 @@ describe("синхронизация: защиты внутри хука", () =>
       return project ? { ...m, client: { ...m.client, id: project } } : m;
     };
     const api = { ...srv.api, me, selectProject: async () => undefined, forScreen: undefined } as unknown as Api;
-    let switchTo!: (id: string) => Promise<void>;
+    let switchTo!: (id: string) => Promise<unknown>;
     function Page() {
       switchTo = useSession().switchProject;
       return <CompanyProfileScreen />;

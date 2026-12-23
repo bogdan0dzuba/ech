@@ -545,4 +545,24 @@ describe("«Запросить доступы» (Issue #1206)", () => {
       mocks.me.site.url = url;
     }
   });
+
+  it.each(["Скопировать ссылку", "Скопировать сообщение"])("«%s» у двух сайтов, первая копия записалась последней: «Скопировано» снимаем (№1206)", async (name) => {
+    const done: (() => void)[] = [];
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: () => new Promise<void>((ok) => done.push(ok)) }, configurable: true });
+    const view = draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+    fireEvent.click(await screen.findByRole("button", { name }));
+    mocks.me.client.id = "p2";
+    setActiveProject("p2");
+    mocks.api.issueAccessLink.mockResolvedValue({ ...issued, id: "b", url: issued.url + "2" });
+    view.rerender(<MemoryRouter initialEntries={["/connect"]}><AccessInvite /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button", { name: "Запросить доступы" }));
+    await screen.findByDisplayValue(issued.url + "2");
+    fireEvent.click(screen.getByRole("button", { name }));
+    done[1]();
+    await screen.findByText("Скопировано.");
+    done[0]();
+    await screen.findByText(/прежняя копия, в том числе ссылка другого сайта/);
+    expect(screen.queryByText("Скопировано.")).toBeNull();
+  });
 });

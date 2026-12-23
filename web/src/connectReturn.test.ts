@@ -74,18 +74,18 @@ describe("шаг, на который возвращаемся (Issue #577)", ()
 
 describe("плашка после подключения: выбор просим, только если его нет", () => {
   it("Яндекс на «Обзоре»: ничего не выбрано, выбрано одно, выбрано все", () => {
-    expect(yandexReturnNotice(me(), "home").text).toBe("Яндекс подключен. Теперь выберите счетчик и сайт на экране «Подключения».");
-    expect(yandexReturnNotice(me({ metrika_counter_id: "1" }), "home").text).toContain("Осталось выбрать сайт в Вебмастере");
-    expect(yandexReturnNotice(me({ webmaster_host_id: "h" }), "home").text).toContain("Осталось выбрать счетчик Метрики");
+    expect(yandexReturnNotice(me(), "home").text).toBe("Яндекс подключен. Что осталось сделать, видно на экране «Подключения».");
+    expect(yandexReturnNotice(me({ metrika_counter_id: "1" }), "home").text).toContain("Что осталось сделать");
+    expect(yandexReturnNotice(me({ webmaster_host_id: "h" }), "home").text).toContain("Что осталось сделать");
     const all = yandexReturnNotice(me({ metrika_counter_id: "1", webmaster_host_id: "h" }), "home").text;
     expect(all).toContain("выбирать их заново не нужно");
-    expect(all).not.toContain("Теперь выберите");
+    expect(all).not.toContain("Что осталось");
   });
 
   it("права на сайт Вебмастера не подтверждены: говорим об этом, а не «выбирать не нужно»", () => {
     const at = (webmaster_rights: WebmasterRights) => yandexReturnNotice(me({ metrika_counter_id: "1", webmaster_host_id: "h", webmaster_rights }), "home").text;
     expect(at("ok")).toContain("выбирать их заново не нужно");
-    expect(at("needs_confirm")).toContain("Нет доступа к данным сайта в Вебмастере");
+    expect(at("needs_confirm")).toContain("Что осталось сделать"); // подтверждает, возможно, сама настройка: говорит строка
     expect(at("host_missing")).toContain("Этого сайта нет в Вебмастере");
     expect(at("needs_confirm")).not.toContain("не нужно");
   });
@@ -117,8 +117,7 @@ describe("экран «Подключения» как место возврат
   });
 
   it("на самом экране «Подключения» плашка говорит «ниже», а не «на экране «Подключения»»", () => {
-    expect(yandexReturnNotice(me(), "list").text).toBe("Яндекс подключен. Теперь выберите счетчик и сайт ниже.");
-    expect(yandexReturnNotice(me({ metrika_counter_id: "1" }), "list").text).toBe("Яндекс подключен. Осталось выбрать сайт в Вебмастере ниже.");
+    expect(yandexReturnNotice(me(), "list").text).toBe("Яндекс подключен. Что осталось сделать, видно ниже.");
     expect(googleReturnText(me({}, [g]), "list").text).toBe("Google подключен. Теперь выберите сайт Search Console ниже.") // GA4 по желанию (решение 802);
   });
 });

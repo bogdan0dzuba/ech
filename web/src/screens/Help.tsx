@@ -5,6 +5,7 @@ import { useMe } from "../auth/session";
 import { isTeam } from "../roles";
 import { CONTACT_URL } from "../config";
 import { badgeOf, firstOpenService, publishKind, serviceViews, useSkipped } from "../connections";
+import { setupMatters } from "../setupLead";
 import { attentionFor, buildHelpMessage, nextConnectUrl, resolveTopic, TOPICS, type HelpLink } from "../help";
 import { GUIDE, guideUrl } from "../guides";
 import { Banner, PageHead, toast } from "../ui/kit";
@@ -46,7 +47,9 @@ export default function Help() {
   const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
   const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
   const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
-  const extras = { wordpress, repo, blog };
+  const setupOn = setupMatters(me);
+  const setup = useLoadable(() => api.getSiteSetup(), setupOn);
+  const extras = { wordpress, repo, blog, setup: setupOn ? setup : undefined };
   const views = serviceViews(me, skipped, extras);
   const [openedAt] = useState(() => new Date());
   const attention = attentionFor(topic, views);
@@ -58,7 +61,8 @@ export default function Help() {
   }
 
   const back = from ? `${from.pathname}${from.search}` : "/";
-  const nextUrl = nextConnectUrl(firstOpenService(views));
+  const nextId = firstOpenService(views);
+  const nextUrl = views.find((v) => v.id === nextId)?.lead?.to ?? nextConnectUrl(nextId);
   // «План оптимизации» и правки сайта ведет команда: клиент увидит эту подсказку, только открыв помощь с самого экрана правок
   const others = TOPICS.filter((t) => t.id !== topic.id && (t.id !== "sitework" || isTeam(me)));
 

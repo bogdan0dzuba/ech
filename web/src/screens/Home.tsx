@@ -6,6 +6,7 @@ import { useMe } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
+import { setupLeads, setupMatters } from "../setupLead";
 import { type ArticlesLoad, headline, needFromYou, publishNotes, PUBLISHING_SETUP_NOTE, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText, githubConnectErrorText } from "../errors";
@@ -185,15 +186,20 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const blogRaw = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
   // Итог места публикации решает единый статус сервера, как на экране «Подключение блога» (приемка PR 926, С1).
   const pc = useLoadable(() => api.getPublishConnection(), Boolean(me.site));
+  // Метрику и Вебмастер может вести «Настройка сайта»: тогда просим ее шаг, а не выбор счетчика (Issue #1206).
+  const setupOn = setupMatters(me);
+  const setupRaw = useLoadable(() => api.getSiteSetup(), setupOn);
+  const setup = setupOn ? setupRaw : undefined;
   const views = serviceViews(me, skipped, {
     wordpress: me.site && kind === "wordpress" ? wordpress : undefined,
     repo: me.site && kind === "repo" ? repo : undefined,
     blog: me.site && kind === "blog" ? blogRaw : undefined,
+    setup,
   });
   const blog: BlogLoad | undefined = me.site && kind === "blog" ? blogRaw : undefined;
   const briefLoading = brief.status === "loading";
   const steps = applyPublishConnection(
-    computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped, blog, wordpress: me.site && kind === "wordpress" ? wordpress : undefined, repo: me.site && kind === "repo" ? repo : undefined }),
+    computeSteps(me, { briefFilled: brief.status === "ready" ? briefFilled(brief.data.data) : null, skipped, blog, wordpress: me.site && kind === "wordpress" ? wordpress : undefined, repo: me.site && kind === "repo" ? repo : undefined, leads: setupLeads(me, setup) }),
     // пока идет свой ответ шага, статус сервера не применяем: шаг не мигает «не сделано» до ответа (Issue #568)
     me.site && (kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status !== "loading" ? pc : undefined,
   );
@@ -212,7 +218,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     }
     return v && st.state !== "not_offered" && st.state !== "skipped" ? connBadge(v) : STATE_LABEL[st.state];
   };
-  const pending = briefLoading || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading" || pc.status === "loading"));
+  const pending = briefLoading || setup?.status === "loading" || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading" || pc.status === "loading"));
   const canDecide = isOwner(me) && !me.support;
   const firstSite = !me.site && canDecide;
   const suggested = needFromYou(steps, articles, pending, canDecide, me.site?.url);
@@ -307,7 +313,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
               шаг, ответ о котором еще идет, не мелькает «Нет данных» */}
           {[...steps.filter((s) => !s.optional), ...steps.filter((s) => s.optional)].filter((s) => s.state !== "done" && !(pending && s.state === "unknown")).map((s) => {
             const label = badgeOf(s);
-            const link = STEP_LINKS[s.id];
+            const link = s.lead?.to ?? STEP_LINKS[s.id];
             return (
               <li key={s.id} className="list-item" style={{ cursor: "default" }} data-step={s.id}>
                 <div className="grow">
@@ -326,7 +332,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
                   <Badge tone={label.tone}>{label.label}</Badge>
                   {link && s.state !== "done" && s.state !== "not_offered" && (
                     <Link className="btn sm" to={link}>
-                      Открыть
+                      {s.lead?.label ?? "Открыть"}
                     </Link>
                   )}
                 </div>

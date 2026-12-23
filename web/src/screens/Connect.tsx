@@ -15,10 +15,11 @@ import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerd
 import { isOwner } from "../roles";
 import { badgeOf, googleTrouble, metrikaLine, publishingLine, publishKind, serviceViews, setSkipped, useSkipped, webmasterLine, type Extras, type ServiceId } from "../connections";
 import { BlogConnect } from "./BlogConnect";
-import { Connections } from "./Connections";
+import { Connections, useLoadable } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, webmasterRights, yandex } from "../setup";
+import { LEAD_LOADING, type SetupLead, setupLeads, setupMatters } from "../setupLead";
 import { SITE_SETUP_PATH } from "../siteSetup";
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
@@ -366,6 +367,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
     if (!setSkipped(me.client.id, id, true)) toast("Браузер не дал запомнить пометку: после закрытия страницы она пропадет");
     advance(next, "Пропущено. Вернуться можно на экране «Подключения»");
   };
+  // Шаг, пропущенный раньше, человек открыл снова и отдал настройке: пометку снимаем, иначе «Подключения» пишут «пропущено».
+  const unskip = (id: ServiceId) => {
+    if (skipped.has(id)) setSkipped(me.client.id, id, false);
+  };
   const leave = () => nav("/connect");
   // Итог мастера называет способ публикации; ответ сервера нужен только на последнем шаге.
   const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
@@ -389,6 +394,11 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
     };
   }, [step, kind, me.site, api]);
   const publishing = publishingLine(me, extras, skipped);
+  // Счетчик и сайт может вести «Настройка сайта»: тогда шаг ведет к ней, а не к ручной инструкции (Issue #1206).
+  const setupOn = setupMatters(me);
+  const setupRaw = useLoadable(() => api.getSiteSetup(), setupOn);
+  const setup = setupOn ? setupRaw : undefined;
+  const leads = setupLeads(me, setup);
 
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
@@ -451,7 +461,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   // Метрика, Вебмастер и Google: то же состояние и те же слова, что в строке «Подключений». Одного выбранного счетчика или сайта мало.
   const trouble = new Map<StepId, string>();
   const googlePicked = Boolean(me.site?.gsc_site_url || me.site?.ga4_property_id);
-  for (const v of serviceViews(me, skipped)) {
+  for (const v of serviceViews(me, skipped, { setup })) {
     if (v.id !== "metrika" && v.id !== "webmaster" && v.id !== "google") continue;
     if (v.state === "connected" && !v.partial) done.add(v.id);
     else if (v.state === "connected") trouble.set(v.id, badgeOf(v).label.toLowerCase());
@@ -578,6 +588,17 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   // Подходящего нет (список пуст или в нем только чужое): возможно, вошли не в тот аккаунт (Issue #578). Сбой поиска сюда не относится.
   const metrikaNoFit = yaOk && (metrikaRes?.status === "none" || (metrikaRes?.status === "ok" && counterSplit !== null && counterSplit.pickable.length === 0 && counterSplit.stale.length === 0));
   const webmasterNoFit = yaOk && (webmasterRes?.status === "none" || (webmasterRes?.status === "ok" && hostSplit !== null && hostSplit.pickable.length === 0 && hostSplit.stale.length === 0 && wv.kind !== "unverified"));
+  // Выбирать нечего, а счетчик или сайт ведет настройка: вместо «как создать» ее шаг. Нашлось подходящее: выбор остается.
+  // На сайте чужой счетчик или, возможно, стоит невидимый нам: новый без отдельного согласия не создаем, поэтому не обещаем, а говорим только, что нужно.
+  const foreign = mv.kind === "foreign" || (mv.kind === "no_data" && Boolean(mv.installed || mv.maybe));
+  const mk = leads.metrika !== "loading" ? leads.metrika : null;
+  const counterLead = metrikaNoFit && mk && !(foreign && mk.self) ? (foreign ? { ...mk, note: mk.ask } : mk) : null;
+  const wmLead = leads.webmaster !== "loading" ? leads.webmaster : null;
+  const hostLead = webmasterNoFit ? wmLead : null;
+  // Кто ведет шаг, еще не знаем: инструкция «создайте сами» не мелькает.
+  const counterWait = metrikaNoFit && leads.metrika === "loading";
+  const hostWait = webmasterNoFit && leads.webmaster === "loading";
+  const verifyShown = showVerify && !(hostLead && savedHost === null && !hostLead.manual);
   const counterAuto = counter === null && counterValue !== null && counterValue === counterSplit?.sole?.id;
   const hostAuto = host === null && hostValue !== null && hostValue === hostSplit?.sole?.id;
 
@@ -651,7 +672,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <Banner kind="info">Сайт проверить не удалось. {probeForUrl.reason ? `${sentence(probeForUrl.reason)} ` : ""}Выберите, на чем он сделан, сами.</Banner>
             )}
             {!probeBusy && noteForUrl && <Banner kind="info">{noteForUrl}</Banner>}
-            {!probeBusy && probeForUrl && (probeForUrl.status === "ok" || probeForUrl.domain || probeForUrl.blog) && <Found probe={probeForUrl} />}
+            {!probeBusy && probeForUrl && (probeForUrl.status === "ok" || probeForUrl.domain || probeForUrl.blog) && <Found probe={probeForUrl} leads={leads} />}
             {showEngines && !probeBusy && (
               <>
                 <fieldset className="pick" style={{ border: 0, padding: 0, margin: 0 }}>
@@ -697,12 +718,13 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <h2 id="s2" style={{ fontSize: 18 }}>
               Яндекс Метрика
             </h2>
-            {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем счетчики на подключенном Яндексе" />}
+            {(disc.status === "loading" || counterWait) && <LoadingBlock rows={2} label={counterWait ? LEAD_LOADING : "Ищем счетчики на подключенном Яндексе"} />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти счетчики" hint={disc.message} onRetry={retry} />}
-            {disc.status === "ready" && (
+            {disc.status === "ready" && !counterWait && (
               <>
                 {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
-                <MetrikaVerdictBanner verdict={mv} probe={siteProbe} site={siteHost} />
+                {counterLead && <LeadBanner lead={counterLead} />}
+                {!(counterLead && mv.kind === "not_found") && <MetrikaVerdictBanner verdict={mv} probe={siteProbe} site={siteHost} listed={!counterLead} />}
                 {mv.kind !== "match" && (
                   <div className="row">
                     <button className="btn sm" type="button" disabled={busy || probeBusy} onClick={() => void recheckMetrika(me.site!.url)}>
@@ -711,63 +733,71 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                     {probeNote?.host === siteHost && <span className="small" role="status">{probeNote.limited ? "Сайт можно проверять раз в полминуты. Подождите и нажмите еще раз." : "Проверка сайта сейчас недоступна. Попробуйте позже."}</span>}
                   </div>
                 )}
-                <ResourceBlock
-                  result={disc.data.metrika}
-                  title="Счетчики на подключенном Яндексе"
-                  none={
-                    mv.kind === "foreign" ? (
-                      // Что счетчик стоит на сайте, но не на этом аккаунте, уже сказано в плашке выше.
-                      <>Счетчиков на этом Яндекс-аккаунте нет.</>
-                    ) : mv.kind === "no_data" && mv.installed ? (
+                {counterLead ? (
+                  counterLead.manual && (
+                    <p className="small muted">
+                      Не получается: <Link to={guideUrl(GUIDE.metrikaCreate)}>как создать и поставить счетчик самому</Link>.
+                    </p>
+                  )
+                ) : (
+                  <ResourceBlock
+                    result={disc.data.metrika}
+                    title="Счетчики на подключенном Яндексе"
+                    none={
+                      mv.kind === "foreign" ? (
+                        // Что счетчик стоит на сайте, но не на этом аккаунте, уже сказано в плашке выше.
+                        <>Счетчиков на этом Яндекс-аккаунте нет.</>
+                      ) : mv.kind === "no_data" && mv.installed ? (
+                        <>
+                          Счетчиков на этом Яндекс-аккаунте нет. Новый не создавайте: проверьте вставку, которая уже есть на сайте. Если ее счетчик на другом аккаунте, <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
+                        </>
+                      ) : mv.kind === "no_data" && mv.maybe ? (
+                        <>
+                          Счетчиков на этом Яндекс-аккаунте нет. Сначала проверьте, не стоит ли на сайте другой счетчик, например в тег-менеджере: второй не нужен. Если точно нет, <Link to={guideUrl(GUIDE.metrikaCreate)}>как создать и поставить</Link>.
+                        </>
+                      ) : metrikaGuide(mv) ? (
+                        // Нужная инструкция уже показана выше, под результатом проверки сайта: второй раз не повторяем.
+                        <>Счетчиков на этом Яндекс-аккаунте нет.</>
+                      ) : (
+                        <>
+                          Счетчиков на этом Яндекс-аккаунте нет. <Link to={guideUrl(GUIDE.metrikaCreate)}>Как создать и поставить счетчик</Link>. Если Метрика на другом аккаунте,{" "}
+                          <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
+                        </>
+                      )
+                    }
+                    noFit={
+                      mv.kind === "foreign" ? (
+                        // Счетчик стоит на сайте, но его нет на аккаунте: ставить второй счетчик не нужно, скорее всего вошли не в тот аккаунт.
+                        <>На этом Яндекс-аккаунте счетчика № {mv.counterId}, который стоит на вашем сайте, нет. Новый счетчик ставить не нужно: подключите аккаунт, на котором он заведен, или Метрику позже.</>
+                      ) : mv.kind === "no_data" && mv.installed ? (
+                        <>
+                          На этом Яндекс-аккаунте счетчика для этого сайта нет. Новый не создавайте: проверьте вставку, которая уже есть на сайте. Если ее счетчик на другом аккаунте, <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
+                        </>
+                      ) : mv.kind === "no_data" && mv.maybe ? (
+                        <>
+                          На этом Яндекс-аккаунте счетчика для этого сайта нет. Сначала проверьте, не стоит ли на сайте другой счетчик, например в тег-менеджере: второй не нужен. Если точно нет, <Link to={guideUrl(GUIDE.metrikaCreate)}>как создать и поставить</Link>.
+                        </>
+                      ) : (
+                        <>
+                          В аккаунте нет счетчика для этого сайта: установите его на сайт{metrikaGuide(mv) ? "" : <> (<Link to={guideUrl(GUIDE.metrikaCreate)}>как это сделать</Link>)</>} или подключите без аналитики позже.
+                        </>
+                      )
+                    }
+                    value={counterValue}
+                    onPick={setCounter}
+                    savedId={savedCounter}
+                    staleWhat={(c) => <>Выбранный счетчик «{c.name}» № {c.id}</>}
+                    staleNone={<>Подходящего счетчика на аккаунте нет: добавьте счетчик этого сайта на аккаунт Яндекса или подключите Метрику позже.</>}
+                    replaceLabel={(c) => <>«{c.name}» № {c.id}</>}
+                    render={(c) => (
                       <>
-                        Счетчиков на этом Яндекс-аккаунте нет. Новый не создавайте: проверьте вставку, которая уже есть на сайте. Если ее счетчик на другом аккаунте, <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
+                        <b>{c.name}</b> <span className="mono xs muted">№ {c.id}</span>
+                        <div className="sub">{c.site}</div>
+                        {resourceKind(c) !== "foreign" && (c.fits === true || c.suggested || (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
                       </>
-                    ) : mv.kind === "no_data" && mv.maybe ? (
-                      <>
-                        Счетчиков на этом Яндекс-аккаунте нет. Сначала проверьте, не стоит ли на сайте другой счетчик, например в тег-менеджере: второй не нужен. Если точно нет, <Link to={guideUrl(GUIDE.metrikaCreate)}>как создать и поставить</Link>.
-                      </>
-                    ) : metrikaGuide(mv) ? (
-                      // Нужная инструкция уже показана выше, под результатом проверки сайта: второй раз не повторяем.
-                      <>Счетчиков на этом Яндекс-аккаунте нет.</>
-                    ) : (
-                      <>
-                        Счетчиков на этом Яндекс-аккаунте нет. <Link to={guideUrl(GUIDE.metrikaCreate)}>Как создать и поставить счетчик</Link>. Если Метрика на другом аккаунте,{" "}
-                        <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
-                      </>
-                    )
-                  }
-                  noFit={
-                    mv.kind === "foreign" ? (
-                      // Счетчик стоит на сайте, но его нет на аккаунте: ставить второй счетчик не нужно, скорее всего вошли не в тот аккаунт.
-                      <>На этом Яндекс-аккаунте счетчика № {mv.counterId}, который стоит на вашем сайте, нет. Новый счетчик ставить не нужно: подключите аккаунт, на котором он заведен, или Метрику позже.</>
-                    ) : mv.kind === "no_data" && mv.installed ? (
-                      <>
-                        На этом Яндекс-аккаунте счетчика для этого сайта нет. Новый не создавайте: проверьте вставку, которая уже есть на сайте. Если ее счетчик на другом аккаунте, <Link to={guideUrl(GUIDE.foreignAccount)}>что делать</Link>.
-                      </>
-                    ) : mv.kind === "no_data" && mv.maybe ? (
-                      <>
-                        На этом Яндекс-аккаунте счетчика для этого сайта нет. Сначала проверьте, не стоит ли на сайте другой счетчик, например в тег-менеджере: второй не нужен. Если точно нет, <Link to={guideUrl(GUIDE.metrikaCreate)}>как создать и поставить</Link>.
-                      </>
-                    ) : (
-                      <>
-                        В аккаунте нет счетчика для этого сайта: установите его на сайт{metrikaGuide(mv) ? "" : <> (<Link to={guideUrl(GUIDE.metrikaCreate)}>как это сделать</Link>)</>} или подключите без аналитики позже.
-                      </>
-                    )
-                  }
-                  value={counterValue}
-                  onPick={setCounter}
-                  savedId={savedCounter}
-                  staleWhat={(c) => <>Выбранный счетчик «{c.name}» № {c.id}</>}
-                  staleNone={<>Подходящего счетчика на аккаунте нет: добавьте счетчик этого сайта на аккаунт Яндекса или подключите Метрику позже.</>}
-                  replaceLabel={(c) => <>«{c.name}» № {c.id}</>}
-                  render={(c) => (
-                    <>
-                      <b>{c.name}</b> <span className="mono xs muted">№ {c.id}</span>
-                      <div className="sub">{c.site}</div>
-                      {resourceKind(c) !== "foreign" && (c.fits === true || c.suggested || (siteHost !== "" && hostOf(c.site) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
-                    </>
-                  )}
-                />
+                    )}
+                  />
+                )}
                 {metrikaNoFit && <OtherAccount service="yandex" busy={busy} onSwitch={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))} />}
                 {disc.data.metrika.status === "error" && (
                   <div className="row">
@@ -780,12 +810,18 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
-              <button className="btn primary" disabled={busy || !counterValue || counterStale || counterUnsure} onClick={() => void save({ counter: counterValue }, "webmaster")}>
-                {busy ? "Сохраняем…" : counterAuto ? "Все верно" : guided ? "Дальше" : "Сохранить"}
-              </button>
-              <button className="btn ghost" onClick={() => skip("metrika", "webmaster")}>
-                Пропустить, подключу позже
-              </button>
+              {counterLead ? (
+                <LeadButtons lead={counterLead} onTake={() => unskip("metrika")} onSkip={() => skip("metrika", "webmaster")} onNext={guided ? () => go("webmaster") : undefined} />
+              ) : (
+                <>
+                  <button className="btn primary" disabled={busy || !counterValue || counterStale || counterUnsure} onClick={() => void save({ counter: counterValue }, "webmaster")}>
+                    {busy ? "Сохраняем…" : counterAuto ? "Все верно" : guided ? "Дальше" : "Сохранить"}
+                  </button>
+                  <button className="btn ghost" onClick={() => skip("metrika", "webmaster")}>
+                    Пропустить, подключу позже
+                  </button>
+                </>
+              )}
               <button className="btn ghost" onClick={() => (guided ? go("site") : leave())}>
                 {guided ? "Назад" : "К подключениям"}
               </button>
@@ -814,53 +850,57 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               </div>
             )}
             {rightsRead && <RightsReadRefused onReconnect={me.membership_role === "owner" ? () => void beginConnect(api, back, "statistics").catch((e) => setSaveError(errorText(e))) : undefined} />}
-            {rightsProblem && !rightsRead && !rightsSaid && (rightsProblem === "setup"
+            {wmLead && savedHost !== null && rightsProblem !== "setup" && <LeadBanner lead={wmLead} />}
+            {rightsProblem && !rightsRead && !rightsSaid && (rightsProblem === "setup" || !wmLead) && (rightsProblem === "setup"
               ? <Banner kind="info">{WEBMASTER_RIGHTS.setup.what}. Код в «Подключениях», в карточке <Link to={SITE_SETUP_PATH}>«Настройка сайта»</Link>.</Banner>
               : <Banner kind="warn">{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>)}
-            {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем сайты в Вебмастере" />}
+            {(disc.status === "loading" || hostWait) && <LoadingBlock rows={2} label={hostWait ? LEAD_LOADING : "Ищем сайты в Вебмастере"} />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти сайты" hint={disc.message} onRetry={retry} />}
-            {disc.status === "ready" && (
+            {disc.status === "ready" && !hostWait && (
               <>
                 {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
-                {(!rightsProblem || rightsSaid) && <WebmasterVerdictBanner verdict={wv} listed={disc.data.webmaster.status === "ok"} />}
-                <ResourceBlock
-                  result={disc.data.webmaster}
-                  title="Сайты в Вебмастере"
-                  none={
-                    <>
-                      В Вебмастере на этом аккаунте сайтов нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить его</Link>.
-                    </>
-                  }
-                  noFit={
-                    wv.kind === "absent" ? (
-                      // Что сайта нет и как его добавить, уже сказано в плашке выше: второй раз не повторяем.
-                      <>Подходящего сайта нет.</>
-                    ) : (
+                {hostLead && savedHost === null && <LeadBanner lead={hostLead} />}
+                {!hostLead && (!rightsProblem || rightsSaid) && !(wmLead && savedHost !== null) && <WebmasterVerdictBanner verdict={wv} listed={disc.data.webmaster.status === "ok"} />}
+                {!hostLead && (
+                  <ResourceBlock
+                    result={disc.data.webmaster}
+                    title="Сайты в Вебмастере"
+                    none={
                       <>
-                        Вашего сайта в Вебмастере на этом аккаунте нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить его</Link>.
+                        В Вебмастере на этом аккаунте сайтов нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить его</Link>.
                       </>
-                    )
-                  }
-                  value={hostValue}
-                  onPick={setHost}
-                  savedId={savedHost}
-                  canPick={(h) => h.verified}
-                  staleWhat={(h) => <>Выбранный сайт {h.url.replace(/^https?:\/\//, "")}</>}
-                  staleNone={<>Подходящего сайта в Вебмастере нет: добавьте сайт клиента в Вебмастер и подтвердите его, или подключите Вебмастер позже.</>}
-                  replaceLabel={(h) => <>{h.url.replace(/^https?:\/\//, "")}</>}
-                  render={(h) => (
-                    <>
-                      <b>{h.url.replace(/^https?:\/\//, "")}</b>{" "}
-                      {h.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Вебмастере</Badge>}
-                      {resourceKind(h) !== "foreign" && (h.fits === true || h.suggested || (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
-                      {!h.verified && resourceKind(h) !== "foreign" && (
-                        <div className="sub">
-                          Выбрать нельзя, пока сайт не подтвержден в Вебмастере. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>
-                        </div>
-                      )}
-                    </>
-                  )}
-                />
+                    }
+                    noFit={
+                      wv.kind === "absent" ? (
+                        // Что сайта нет и как его добавить, уже сказано в плашке выше: второй раз не повторяем.
+                        <>Подходящего сайта нет.</>
+                      ) : (
+                        <>
+                          Вашего сайта в Вебмастере на этом аккаунте нет. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как добавить сайт и подтвердить его</Link>.
+                        </>
+                      )
+                    }
+                    value={hostValue}
+                    onPick={setHost}
+                    savedId={savedHost}
+                    canPick={(h) => h.verified}
+                    staleWhat={(h) => <>Выбранный сайт {h.url.replace(/^https?:\/\//, "")}</>}
+                    staleNone={<>Подходящего сайта в Вебмастере нет: добавьте сайт клиента в Вебмастер и подтвердите его, или подключите Вебмастер позже.</>}
+                    replaceLabel={(h) => <>{h.url.replace(/^https?:\/\//, "")}</>}
+                    render={(h) => (
+                      <>
+                        <b>{h.url.replace(/^https?:\/\//, "")}</b>{" "}
+                        {h.verified ? <Badge tone="ok">Сайт подтвержден</Badge> : <Badge tone="warn">Сайт еще не подтвержден в Вебмастере</Badge>}
+                        {resourceKind(h) !== "foreign" && (h.fits === true || h.suggested || (siteHost !== "" && hostOf(h.url) === siteHost)) && <Badge tone="ok">Совпадает с вашим сайтом</Badge>}
+                        {!h.verified && resourceKind(h) !== "foreign" && (
+                          <div className="sub">
+                            Выбрать нельзя, пока сайт не подтвержден в Вебмастере. <Link to={guideUrl(GUIDE.webmasterVerify)}>Как подтвердить</Link>
+                          </div>
+                        )}
+                      </>
+                    )}
+                  />
+                )}
                 {webmasterNoFit && <OtherAccount service="yandex" busy={busy} onSwitch={() => void beginConnect(api, back).catch((e) => setSaveError(errorText(e)))} />}
                 {disc.data.webmaster.status === "error" && (
                   <div className="row">
@@ -871,10 +911,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
                 )}
               </>
             )}
-            {showVerify && (
+            {verifyShown && (
               <WebmasterVerify
                 byLink={Boolean(ya?.delegated)}
-                primary={Boolean(rightsProblem)}
+                primary={Boolean(rightsProblem) && !wmLead}
                 onChecked={setRightsCheck}
                 onChanged={() => void refreshQuiet()}
                 onStatus={setWmStatus}
@@ -891,12 +931,18 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             )}
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
-              <button className={rightsProblem ? "btn" : "btn primary"} disabled={busy || !hostValue || hostStale || hostUnsure} onClick={() => void save({ host: hostValue }, afterWebmaster)}>
-                {busy ? "Сохраняем…" : hostAuto ? "Все верно" : guided ? "Дальше" : "Сохранить"}
-              </button>
-              <button className="btn ghost" onClick={() => skip("webmaster", afterWebmaster)}>
-                Пропустить, подключу позже
-              </button>
+              {hostLead ? (
+                <LeadButtons lead={hostLead} onTake={() => unskip("webmaster")} onSkip={() => skip("webmaster", afterWebmaster)} onNext={guided ? () => go(afterWebmaster) : undefined} />
+              ) : (
+                <>
+                  <button className={rightsProblem ? "btn" : "btn primary"} disabled={busy || !hostValue || hostStale || hostUnsure} onClick={() => void save({ host: hostValue }, afterWebmaster)}>
+                    {busy ? "Сохраняем…" : hostAuto ? "Все верно" : guided ? "Дальше" : "Сохранить"}
+                  </button>
+                  <button className="btn ghost" onClick={() => skip("webmaster", afterWebmaster)}>
+                    Пропустить, подключу позже
+                  </button>
+                </>
+              )}
               <button className="btn ghost" onClick={() => (guided ? go("metrika") : leave())}>
                 {guided ? "Назад" : "К подключениям"}
               </button>
@@ -940,8 +986,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             </h2>
             <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
               <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
-              <li>Метрика: {metrikaLine(me) ?? (skipped.has("metrika") ? "пропущена, можно подключить позже" : "не подключена")}</li>
-              <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {webmasterLine(me) ?? (skipped.has("webmaster") ? "пропущен, можно подключить позже" : "не подключен")}</li>
+              <li>Метрика: {metrikaLine(me) ?? (skipped.has("metrika") ? "пропущена, можно подключить позже" : leadLine(leads.metrika) ?? "не подключена")}</li>
+              <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {me.site?.webmaster_host_id ? leadLine(leads.webmaster) ?? webmasterLine(me) : skipped.has("webmaster") ? "пропущен, можно подключить позже" : leadLine(leads.webmaster) ?? "не подключен"}</li>
               {showGoogle && <GoogleLines me={me} />}
               <li>{publishing}</li>
             </ul>
@@ -969,10 +1015,33 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   );
 }
 
+/** Шаг ведет «Настройка сайта»: что происходит и чего она ждет. Подробности и кнопка дела в ее карточке. */
+function LeadBanner({ lead }: { lead: SetupLead }) {
+  return (
+    <Banner kind={lead.self ? "info" : "warn"}>
+      {lead.note}. {lead.self ? "Сейчас от вас ничего не нужно." : <>Что сделать, написано в карточке <Link to={lead.to}>«Настройка сайта»</Link>.</>}
+    </Banner>
+  );
+}
+const leadLine = (l: SetupLead | "loading" | null) => {
+  const note = l === "loading" ? LEAD_LOADING : l?.note;
+  return note ? `${note.charAt(0).toLowerCase()}${note.slice(1)}` : null;
+};
+/** «Дальше» пометку «пропущено» не ставит и не снимает: счетчик или сайт найдет настройка. */
+function LeadButtons({ lead, onTake, onSkip, onNext }: { lead: SetupLead; onTake: () => void; onSkip: () => void; onNext?: () => void }) {
+  return (
+    <>
+      {!(lead.self && onNext) && <Link className="btn primary" to={lead.to} onClick={onTake}>{lead.label}</Link>}
+      {onNext && <button className={`btn ${lead.self ? "primary" : "ghost"}`} onClick={onNext}>Дальше</button>}
+      <button className="btn ghost" onClick={onSkip}>Пропустить, подключу позже</button>
+    </>
+  );
+}
+
 const ago = (p: SiteProbe | null) => (p?.checked_at ? ` Проверено ${fmtDate(p.checked_at)}.` : "");
 
 /** Результат пробы сайта рядом со списком счетчиков аккаунта: четыре случая из Issue #110, нет данных не равно «нет счетчика». */
-function MetrikaVerdictBanner({ verdict, probe, site }: { verdict: MetrikaVerdict; probe: SiteProbe | null; site: string }) {
+function MetrikaVerdictBanner({ verdict, probe, site, listed }: { verdict: MetrikaVerdict; probe: SiteProbe | null; site: string; listed: boolean }) {
   const guide = metrikaGuide(verdict);
   const link = (text: string) => guide && <Link className="btn sm" to={guideUrl(guide.id, { counter: guide.counter, site })}>{text}</Link>;
   switch (verdict.kind) {
@@ -994,7 +1063,7 @@ function MetrikaVerdictBanner({ verdict, probe, site }: { verdict: MetrikaVerdic
     case "found_unchecked":
       return (
         <Banner kind="info">
-          На вашем сайте стоит счетчик № <b>{verdict.counterId}</b>. Есть ли он на подключенном Яндексе, проверить не удалось: нет данных. Ниже счетчики, подходящие к адресу вашего сайта; можно повторить поиск.{ago(probe)}
+          На вашем сайте стоит счетчик № <b>{verdict.counterId}</b>. Есть ли он на подключенном Яндексе, проверить не удалось: нет данных. {listed && "Ниже счетчики, подходящие к адресу вашего сайта; можно повторить поиск."}{ago(probe)}
         </Banner>
       );
     case "not_found":
@@ -1010,9 +1079,9 @@ function MetrikaVerdictBanner({ verdict, probe, site }: { verdict: MetrikaVerdic
     default:
       // Сайт прочитан, но счетчика в коде не видно: это не «сайт проверить не удалось» (Issue #578).
       return probe && probe.status !== "ok" ? (
-        <Banner kind="info">Сайт проверить не удалось. {probe.reason ? `${sentence(probe.reason)} ` : ""}Ниже счетчики, подходящие к адресу сайта.</Banner>
+        <Banner kind="info">Сайт проверить не удалось. {probe.reason ? `${sentence(probe.reason)} ` : ""}{listed && "Ниже счетчики, подходящие к адресу сайта."}</Banner>
       ) : (
-        <Banner kind="info">{sentence(verdict.reason)} Ниже счетчики, подходящие к адресу сайта.</Banner>
+        <Banner kind="info">{sentence(verdict.reason)}{listed && " Ниже счетчики, подходящие к адресу сайта."}</Banner>
       );
   }
 }

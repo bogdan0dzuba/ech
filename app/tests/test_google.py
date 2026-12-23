@@ -706,6 +706,9 @@ def test_old_clear_does_not_remove_new_google_choice(genv, web, db, gw, ggw, gap
         r = clear(**stale)
         assert r.status_code == 409 and r.json() == {"error": "site_changed"}, stale
         assert saved() == new
+    gapi.tokens.clear()
+    r = web.put("/api/site/google", json={"ga4_property_id": "111", "expected": {field: old + "0"}}, headers=H)
+    assert r.json() == {"error": "site_changed"} and gapi.tokens == []  # Google о ресурсе не спрашиваем
     assert clear(url=url, **{field: new}).status_code == 200 and saved() is None
 
 

@@ -488,6 +488,19 @@ describe("Google: клиент API", () => {
     await expect(api.startGoogleConnect()).rejects.toMatchObject({ code: "not_configured", status: 503 });
   });
 
+  it("отключение передает показанную версию подключения, без нее адрес прежний", async () => {
+    const f = vi.fn().mockImplementation(async () => json({}));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const v = "2026-12-23T07:00:00.123456+00:00";
+    const calls = [[api.revokeYandex, "connections/yandex"], [api.revokeGoogle, "connections/google"], [api.disconnectTelegram, "connections/telegram"], [api.disconnectVk, "connections/vk"], [api.disconnectWordPress, "connections/wordpress"], [api.disconnectRepoAccess, "repo-access"]] as const;
+    for (const [call, path] of calls) {
+      await call(v);
+      await call(null);
+      const urls = f.mock.calls.splice(0).map(([url]) => url as string);
+      expect(urls).toEqual([`https://api.test/api/${path}?expected=2026-12-23T07%3A00%3A00.123456%2B00%3A00`, `https://api.test/api/${path}`]);
+    }
+  });
+
   it("PUT /api/site/google шлет только переданные поля, null снимает выбор", async () => {
     const f = vi.fn().mockResolvedValue(json({ url: "https://a.ru", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: null, ga4_property_id: "1" }));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);

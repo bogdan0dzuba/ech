@@ -48,9 +48,10 @@
 - строка `baseline` (Issue #625): состояние исходного среза сайта (`site_baseline.list_states`). Нужен `sealed`: без
   него первая публикация на сайт не пойдет. `late` (первая публикация была раньше среза) выпуск не держит.
 - строка `google data` (Issue #1508): как подключен Google (`via=link` по ссылке клиента, `cabinet` из кабинета, `none`
-  подключения нет) и с какого времени, и сколько строк с данными Google лежит у проекта без действующего подключения:
-  `strategies` версии стратегии с числами Google, `rows` остальные таблицы, которые стирает
-  `connections.erase_google_data`. При действующем подключении обе `-`: сколько данных отдал Google, не печатаем
+  подключения нет) и с какого времени (у подключенных до миграции 0117 это первое подключение), и сколько строк с
+  данными Google лежит у проекта без действующего подключения: `strategies` версии стратегии с числами Google, `rows`
+  строки остальных таблиц, которые стирает `connections.erase_google_data` (выбранный сайт и ресурс Google не в счет,
+  они в строке клиента: `selected`). При действующем подключении обе `-`: сколько данных отдал Google, не печатаем
   (решение 110). `baseline` это записанные вручную до Issue #502 строки Google исходного среза, считаются у всех.
 """
 import os
@@ -59,7 +60,7 @@ import sys
 from collections import Counter
 from datetime import UTC, datetime
 
-from sqlalchemy import cast, func, literal, select, text
+from sqlalchemy import cast, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
@@ -86,8 +87,13 @@ from echo_api.models import (
     Brief,
     Client,
     Connection,
+    GoogleSite,
     Membership,
     MonthlyReportPart,
+    PageTrial,
+    PageWatch,
+    PageWatchDay,
+    PageWatchPage,
     Site,
     SiteBaselineItem,
     SiteMetric,
@@ -542,7 +548,13 @@ def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
                 count(ArticleDay, ArticleDay.source == "google_search"),
                 count(WeeklyReportPart, WeeklyReportPart.google),
                 count(MonthlyReportPart, MonthlyReportPart.google),
-                count(WeeklySignal, WeeklySignal.google)))
+                count(WeeklySignal, WeeklySignal.google),
+                # проверка страниц (page_watch_gate.forget): сама строка page_watch остается, считаются ее итоги
+                count(PageWatchPage), count(PageWatchDay), count(PageTrial),
+                count(PageWatch, or_(*(column.is_not(None) for column in (
+                    PageWatch.subject, PageWatch.run_at, PageWatch.total, PageWatch.checked, PageWatch.indexed,
+                    PageWatch.gate_at, PageWatch.numbers_at)))),
+                count(GoogleSite)))
         return out
     except Exception as exc:  # noqa: BLE001 - строка необязательна; текст ошибки наружу не идет, только имя класса
         db.rollback()

@@ -17,7 +17,12 @@ from echo_api.models import (
     AppUser,
     Client,
     Connection,
+    GoogleSite,
     Membership,
+    PageTrial,
+    PageWatch,
+    PageWatchDay,
+    PageWatchPage,
     Site,
     SiteBaseline,
     SiteBaselineItem,
@@ -652,3 +657,31 @@ def test_google_data_line_failure_does_not_hide_the_client(db, monkeypatch):
     monkeypatch.setattr(numbers_summary, "BASELINE_GOOGLE", 1)
     out = summary(db)
     assert "google data: failed (" in out and "metrika/goals:" in out
+
+
+def test_google_data_line_counts_page_watch_and_site_add_leftovers(db):
+    """Остаток только в проверке страниц и добавлении сайта: тоже данные Google, erase_google_data их стирает."""
+    client = new_client(db)
+    site = add_site(db, client)
+    db.add(PageWatch(client_id=client.id, hold_new=True))  # один запрет без итогов: не данные Google
+    db.commit()
+
+    def rows():
+        return lines_of(summary(db), "google data:")[0].split("rows=")[1].split()[0]
+
+    assert rows() == "0"
+    leftovers = (
+        PageWatchPage(client_id=client.id, url="https://lida-ai.ru/a", impressions=77, clicks=7),
+        PageWatchDay(client_id=client.id, day=now().date(), total=1, checked=1, indexed=1, buckets={}),
+        PageTrial(client_id=client.id, kind="links", status="running", pages=[], apply_until=now()),
+        GoogleSite(site_id=site.id, client_id=client.id, host="lida-ai.ru", conn_version="v", next_at=now(),
+                   deadline_at=now()))
+    for number, row in enumerate(leftovers, 1):
+        db.add(row)
+        db.commit()
+        assert rows() == str(number), type(row).__name__
+    db.get(PageWatch, client.id).indexed = 1
+    db.commit()
+    assert rows() == "5"
+    connections.revoke(db, client.id, provider=connections.GOOGLE)
+    assert rows() == "0"

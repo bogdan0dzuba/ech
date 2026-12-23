@@ -578,7 +578,8 @@ def erase_google(db: Session, client_id) -> None:
     согласование не меняются. Не фиксирует транзакцию."""
     for row in db.scalars(select(Strategy).where(Strategy.client_id == client_id).with_for_update()):
         state = row.result.get("state") if isinstance(row.result, dict) else None
-        if not any(isinstance(s, dict) and s.get("key") in _GOOGLE_HEALTH_KEYS and s.get("items") for s in state or []):
+        if not isinstance(state, list) or not any(
+                isinstance(s, dict) and s.get("key") in _GOOGLE_HEALTH_KEYS and s.get("items") for s in state):
             continue
         row.result = {**row.result, "state": [
             {**s, "status": "not_connected", "reason": None, "observed_at": None, "period": None, "items": []}

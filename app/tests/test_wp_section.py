@@ -3,12 +3,14 @@ import json
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 from helpers import ORIGIN
 from sqlalchemy import select, text
 from test_publishing_wordpress import FakeWordPress, art, make
 from test_wp_credentials import FakeSite, connect, owner_with_site, row, unlimit
 
 from echo_api import wp_credentials as wpc
+from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import AuditLog
 from echo_api.publishing import wp_sections
@@ -217,6 +219,17 @@ def test_only_owner_chooses(web, db, gw, site):
     db.execute(text("UPDATE membership SET role = 'member'"))
     db.commit()
     assert choose(web, 5).status_code == 403 and section(web)["id"] == 7
+
+
+def test_two_clients_with_the_same_site_keep_their_own_sections(web, db, gw, site):
+    owner_with_site(web)
+    connect(web)
+    gw.info = y.YandexUser("2002", "petr", "Петр")
+    other = TestClient(app, follow_redirects=False, base_url=web.base_url)
+    owner_with_site(other)
+    connect(other)
+    assert choose(other, 5).json()["section"]["id"] == 5
+    assert (section(web)["id"], section(other)["id"]) == (7, 5)
 
 
 # ---- публикация ---------------------------------------------------------------------------------------------------

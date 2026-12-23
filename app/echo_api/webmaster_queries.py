@@ -152,13 +152,14 @@ def _row(db: Session, client_id) -> WmQuery | None:
     return db.scalar(select(WmQuery).where(WmQuery.client_id == client_id).with_for_update())
 
 
-def record(db: Session, client_id, host_id: str, got: dict, period: tuple[date, date], started: datetime, *,
+def record(db: Session, client_id, host_id: str, got: dict,
+           period: tuple[date | None, date | None], started: datetime, *,
            issued: tuple | None) -> str:
     """Записать снимок. got: ответ yandex_api.webmaster_popular_queries. period: запрошенный период (если Яндекс
-    своего не прислал). issued: поколение токенов (generation), с которым сделан запрос. Запись ложится, только если
-    подключение Яндекса активно, поколение то же и в базе нет попытки новее started. Возвращает итог: ok, empty,
-    older (в базе попытка новее), revoked (подключение отозвано) или reissued (токены выданы заново). Не фиксирует
-    транзакцию."""
+    своего не прислал; пара None: период неизвестен). issued: поколение токенов (generation), с которым сделан запрос.
+    Запись ложится, только если подключение Яндекса активно, поколение то же и в базе нет попытки новее started.
+    Возвращает итог: ok, empty, older (в базе попытка новее), revoked (подключение отозвано) или reissued (токены
+    выданы заново). Не фиксирует транзакцию."""
     host = sh.norm_subject(host_id)
     rows, dropped = clean_rows(got.get("rows") or [])
     refused = _writable(db, client_id, issued)
@@ -168,10 +169,12 @@ def record(db: Session, client_id, host_id: str, got: dict, period: tuple[date, 
     if row is not None and row.attempted_at > started:
         return "older"
     status = "ok" if rows else "empty"
+    named = (_day(got.get("date_from")), _day(got.get("date_to")))
+    first, last = named if None not in named else period
     values = {"host_id": host, "status": status, "error": None, "rows": rows if rows else None,
               "total": got.get("total"), "dropped_pii": dropped,
-              "period_from": _day(got.get("date_from")) or period[0],
-              "period_to": _day(got.get("date_to")) or period[1],
+              "period_from": first,
+              "period_to": last,
               "fetched_at": started, "attempted_at": started}
     if row is None:
         db.add(WmQuery(client_id=client_id, **values))

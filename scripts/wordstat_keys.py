@@ -318,8 +318,8 @@ SITE_FILE = "queries-yandex.tsv"
 SITE_MAX_AGE = 45  # дней: старше это уже другой сезон, а не «сайт показывается сейчас»
 
 
-def site_queries(cdir: Path, today: dt.date) -> tuple[str, list[tuple[str, int, str]]]:
-    """Запросы, по которым Яндекс уже показывает сайт, но не на первой странице (#679): дата снимка и строки (запрос,
+def site_queries(cdir: Path, today: dt.date) -> tuple[str, str, list[tuple[str, int, str]]]:
+    """Запросы, по которым Яндекс уже показывает сайт, но не на первой странице (#679): дата снимка, период и строки (запрос,
     показы, средняя позиция) по убыванию показов. Словоформы сложены в самый частый запрос, позиция взвешена показами.
     Первая страница не печатается: новая статья под такой запрос спорила бы со своей же страницей."""
     path = cdir / SITE_FILE
@@ -348,7 +348,7 @@ def site_queries(cdir: Path, today: dt.date) -> tuple[str, list[tuple[str, int, 
         if not g["first"]:  # хоть одна словоформа на первой странице: страница под тему уже есть
             position = round(g["pos"] / g["known"], 1) if g["known"] else None
             out.append((max(g["rows"])[1], sum(n for n, _ in g["rows"]), "нет данных" if position is None else str(position)))
-    return fetched, sorted(out, key=lambda x: (-x[1], x[0]))
+    return fetched, head.get("period", "нет данных"), sorted(out, key=lambda x: (-x[1], x[0]))
 
 
 def last_snapshot(cdir: Path) -> tuple[Path | None, dict, list]:
@@ -425,8 +425,9 @@ def main(argv=None) -> int:
                 counts["written"], counts["empty"], counts["changed"],
                 ", ".join("%s=%d" % kv for kv in sorted(data["counts"].items()))))
         elif args.cmd == "site":
-            fetched, found = site_queries(args.dir, dt.datetime.now(dt.timezone.utc).date())
-            print(f"Яндекс Вебмастер, снимок {fetched}, сайт не на первой странице; показы за 28 дней, позиция, запрос:")
+            fetched, period, found = site_queries(args.dir, dt.datetime.now(dt.timezone.utc).date())
+            print(f"Яндекс Вебмастер, снимок {fetched}, сайт не на первой странице, период показов {period}")
+            print("С Вордстатом (30 дней) сравнивать с поправкой на длину периода. Показы, позиция, запрос:")
             for phrase, shows, position in found:
                 print(f"{shows}\t{position}\t{phrase}")
         elif args.cmd == "check":

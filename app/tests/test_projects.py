@@ -74,6 +74,47 @@ def test_member_only_gets_pause_for_selected_project(ivan, db, monkeypatch):
     assert "promotion" not in next(p for p in me(ivan, at(first))["projects"] if p["current"])
 
 
+@pytest.mark.parametrize("mode", ["observe", "enforce"])
+def test_owner_project_without_address_tells_about_its_package(ivan, db, monkeypatch, mode):
+    """Проект без адреса с тарифом сотруднику не лишний, и видно это в любом режиме доступа (Issue #1206)."""
+    from datetime import UTC, datetime
+
+    from test_service_package import make_pkg
+    from test_work_access import START
+
+    monkeypatch.setenv("ECHO_PAID_ACCESS", mode)
+    pid = uuid.UUID(me(ivan)["client"]["id"])
+    second = uuid.uuid4()
+    user_id = db.scalar(select(Membership.user_id).where(Membership.client_id == pid))
+    db.add(Client(id=second, name="Второй", slug="second-bare"))
+    db.flush()
+    db.add(Membership(user_id=user_id, client_id=second, role="owner"))
+    db.commit()
+    client = db.get(Client, pid)
+
+    def flags():
+        rows = me(ivan)["projects"]
+        for path in ("/api/projects", "/api/projects?limit=10"):
+            assert ivan.get(path).json()["projects"] == rows
+        return {uuid.UUID(p["id"]): p.get("has_package") for p in rows}
+
+    assert flags() == {pid: None, second: None}
+    pkg = make_pkg(db, client, START, apm=1, term=1)
+    assert flags() == {pid: True, second: None}  # тариф одного проекта другому не приписан
+    pkg = db.merge(pkg)
+    pkg.closed_at, pkg.closed_reason = datetime.now(UTC), "ended"
+    db.commit()
+    assert flags() == {pid: True, second: None}  # завершенный тариф тоже история проекта
+    member = db.scalar(select(Membership).where(Membership.client_id == pid))
+    member.role = "member"
+    db.commit()
+    assert flags() == {pid: None, second: None}  # о тарифе знает только владелец
+    member.role = "owner"
+    db.add(Site(client_id=pid, url="https://lida-ai.ru"))
+    db.commit()
+    assert flags() == {pid: None, second: None}
+
+
 def test_member_sees_only_work_stop_until_start_and_after_last_article(ivan, db, monkeypatch):
     from datetime import timedelta
 

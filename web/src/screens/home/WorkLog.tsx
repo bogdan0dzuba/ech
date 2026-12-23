@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import type { HomeResults } from "../../api/types";
+import { useSiteOff } from "../../auth/session";
 import { doneText, monthLabel, monthText, queueText } from "../../home";
 import { fmtDate, plural } from "../../ui/kit";
 import { Hint, Section } from "../../ui/Hint";
@@ -54,6 +55,7 @@ export function Done({ data }: { data: HomeResults }) {
  */
 export function Next({ data, needCount, needFailed = false, calm = null }: { data: HomeResults; needCount: number | null; needFailed?: boolean; calm?: string | null }) {
   const p = data.planned;
+  const off = useSiteOff();
   const month = monthText(p.month);
   return (
     <Section title="Дальше">
@@ -63,7 +65,7 @@ export function Next({ data, needCount, needFailed = false, calm = null }: { dat
           <li key={`${q.title}-${i}`} data-next="queue">
             <span className="hm-list-body">
               {q.title}
-              <span className="hm-list-meta"> {queueText(q)}</span>
+              <span className="hm-list-meta"> {off && q.state !== "awaiting_merge" ? "выйдет после включения сайта" : queueText(q)}</span>
             </span>
           </li>
         ))}

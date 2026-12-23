@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
+import { useSiteOff } from "../../auth/session";
 import { aiSummary, planSummary } from "../../home";
 import { Hint } from "../../ui/Hint";
 import { fmtDate, plural } from "../../ui/kit";
@@ -10,6 +11,7 @@ export function PlanBlock({ owner }: { owner: boolean }) {
   const api = useApi();
   const q = useBlock(() => api.getStrategy(), [api]);
   const s = q.status === "ready" ? planSummary(q.data) : null;
+  const off = useSiteOff();
   return (
     <section className="sec stack" aria-labelledby="plan-h" data-block="plan">
       <div className="panel-title" style={{ marginBottom: 0 }}>
@@ -20,12 +22,14 @@ export function PlanBlock({ owner }: { owner: boolean }) {
       ) : !s ? (
         <BlockLoading rows={1} label="Загружаем план" />
       ) : s.kind === "none" ? (
-        <p className="small muted">План еще не собран.{s.reason ? ` ${s.reason.charAt(0).toUpperCase() + s.reason.slice(1)}${/[.!?]$/.test(s.reason) ? "" : "."}` : ""}</p>
+        <p className="small muted">План еще не собран.{s.reason && !off ? ` ${s.reason.charAt(0).toUpperCase() + s.reason.slice(1)}${/[.!?]$/.test(s.reason) ? "" : "."}` : ""}</p>
       ) : (
         <p className="small" data-plan={s.approved ? "approved" : "waiting"}>
           {s.topics > 0 ? `В плане ${plural(s.topics, "тема", "темы", "тем")}. ` : "В плане пока нет тем. "}
           {s.approved
             ? `План согласован ${fmtDate(s.approvedAt)}.`
+            : off
+              ? "План не согласован."
             : s.stale
               ? s.auto
                 ? "После сборки изменились данные: план нужно собрать заново."

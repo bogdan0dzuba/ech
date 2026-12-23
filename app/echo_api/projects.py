@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
 from echo_api import client_slug, domain_moves
-from echo_api.models import AppUser, AuditLog, Client, Membership, Site
+from echo_api.models import AppUser, AuditLog, Client, Membership, ServicePackage, Site
 
 HEADER = "X-Echo-Project"  # выбор проекта вкладкой: приоритетный, на каждый запрос
 COOKIE = "echo_project"  # выбор по умолчанию для запросов без заголовка (переход по ссылке, перезагрузка)
@@ -145,9 +145,15 @@ def _listing_items(db, items, current_id):
 
     urls = site_urls(db, [c.id for c, _ in items])
     strict = work_access.enforcing()
+    # Тариф, в том числе завершенный, у своих проектов без адреса: такой проект сотруднику не лишний (Issue #1206).
+    # promotion не годится: без строгого режима его нет, а бесплатный тариф в нем выглядит как «setup».
+    bare = [c.id for c, role in items if role == "owner" and not urls.get(c.id)]
+    packaged = set(db.scalars(select(ServicePackage.client_id).where(ServicePackage.client_id.in_(bare)))) if bare else set()
     result = []
     for client, role in items:
         item = view(client, role, urls.get(client.id), current_id)
+        if client.id in packaged:
+            item["has_package"] = True
         if strict and role == "owner":
             item["promotion"] = work_access.project_state(db, client.id)
         elif strict and role == "member" and client.id == current_id:

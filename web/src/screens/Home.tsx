@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import type { ArticleSummary, MetricPeriod } from "../api/types";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { useMe } from "../auth/session";
+import { useMe, useSiteOff } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
@@ -235,7 +235,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const mode = launchMode(steps, pending);
   const progress = launchProgress(steps);
   // Сайт отключен: работа стоит, просить нечего. О паузе и «Включить сайт» говорит плашка на всех экранах (№1206, замечание 41)
-  const off = Boolean(me.site && me.client.site_off);
+  const off = useSiteOff();
   const head = off ? "" : headline(steps, articles, pending);
   const host = decodeHost(siteHost(me.site?.url) ?? "") || null;
   const support = Boolean(me.support);
@@ -508,7 +508,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         {!me.site && launchCard}
         {me.site ? (
           <>
-            {!(v10 && noNumbers) && freshNow}
+            {!off && !(v10 && noNumbers) && freshNow}
             {v10 && (metricRange.choice === "7" || metricRange.choice === "custom") && <p className="small muted" data-testid="home-summary-period">Сводка работ ниже за отдельный период: {PERIOD_LABEL[period]}.</p>}
             <Section
               title="Работа и результаты"
@@ -567,7 +567,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           <PlanBlock owner={isOwner(me)} />
           {!v10 && <AiBlock support={support} />}
         </div>
-        {mode !== "card" && (
+        {!off && mode !== "card" && (
           // Обязательные шаги пройдены (или ответы еще идут): вместо большой карточки одна строка внизу; шаги по желанию ее не держат.
           <div className="stack home-conn-wrap">
             {mode === "line" && me.site && <ReadinessRows steps={steps} pending={pending} />}

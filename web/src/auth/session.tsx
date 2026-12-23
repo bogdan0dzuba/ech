@@ -319,6 +319,12 @@ export function useTeam(): boolean {
   return c === null || (c.state.status === "ready" && isTeam(c.state.me));
 }
 
+/** Сайт отключен владельцем (решение 917): работа стоит, блоки «Обзора» ничего не просят и сроков не обещают (№1206, замечание 41). */
+export function useSiteOff(): boolean {
+  const c = useContext(SessionCtx);
+  return c?.state.status === "ready" && Boolean(c.state.me.site && c.state.me.client.site_off);
+}
+
 export function useSession(): Ctx {
   const c = useContext(SessionCtx);
   if (!c) throw new Error("SessionProvider не подключен");

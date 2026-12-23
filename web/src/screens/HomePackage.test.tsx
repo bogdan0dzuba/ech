@@ -181,7 +181,75 @@ describe("Главная: ваш пакет и ход работы", () => {
     expect(document.querySelector(".hm-need, [data-launch='card'], [data-testid='analysis-steps'], [data-testid='home-calm'], [data-testid='home-need-unknown']")).toBeNull();
     expect(getAnalysis).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toMatch(/Подключите|шагов до запуска|Аналитика не подключена|статей осталось|Аналитика: нужно/);
-    expect(document.body.textContent).toContain("Сайт ");
+    expect(document.body.textContent).toContain("Сайт ventprom.example.");
+  });
+
+  // Запуск здесь показан строкой, а не карточкой: сайт, анкета и WordPress на месте, мешает только Яндекс
+  const stops = [
+    { state: "not_connected", connections: [], counter: null },
+    { state: "action_required", connections: [{ provider: "yandex", status: "action_required", scopes: [], updated_at: null }], counter: "1" },
+    { state: "counter_not_selected", connections: base.connections, counter: null },
+  ];
+  it.each(stops)("сайт отключен, Яндекс $state: весь «Обзор» ничего не просит (№1206, замечание 41)", async ({ state, connections, counter }) => {
+    const status = state === "counter_not_selected" ? "no_data" : state;
+    const fresh = (source: string) => ({ source, title: "", origin: "Яндекс", status, reason: state, today: null, yesterday: null, week: null, fetched_at: null, metrics: [] });
+    const getFreshNumbers = vi.fn().mockResolvedValue({ today: "2026-12-18", generated_at: "2026-12-18T10:00:00Z", refreshing: false, sources: [fresh("goals"), fresh("search")] });
+    const over = {
+      getFreshNumbers,
+      getMetricPeriods: vi.fn((source: string, period: string) => Promise.resolve({ source, title: "", origin: "", period, status, reason: state, metrics: [], current: null, previous: null, changes: null, compare_reason: null, no_control: null })),
+      getInsights: vi.fn((period: string) => Promise.resolve({ period, caption: "", status: "ok", changes: [], not_compared: [], context: null, actions: [{ kind: "check", code: "x", text: "проверьте счетчик", link: "/connect", link_text: "Открыть" }], google_hidden: false, nothing_to_do: false })),
+      getStrategy: vi.fn().mockResolvedValue({ site: null, strategy: { approved: false, approved_at: null, result: { topics: [{ key: "t" }], month_plan: { status: "ok", topics: ["t"] } } }, versions: [], topic_set: null, vetoes: [], stale: ["brief"], builds_left: 30 }),
+    };
+    const me = { ...base, connections, site: { ...base.site!, metrika_counter_id: counter } } as Me;
+    const asks = /подключ|выберите|не выбран|действи|вашего|Отметьте|проверьте|заново|21\.12|ночного/i;
+    await show(over, me);
+    await waitFor(() => expect(screen.getByTestId("home-next").textContent).toContain("выйдет 21.12"));
+    await waitFor(() => expect(fact("approve")?.textContent).toContain("Ждет вашего согласия"));
+    expect(document.querySelector("[data-launch='line']")).toBeTruthy();
+    expect(document.querySelector(".home")!.textContent).toMatch(asks);
+    cleanup();
+    const offFresh = vi.fn(() => getFreshNumbers());
+    await show({ ...over, getFreshNumbers: offFresh }, { ...me, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
+    await waitFor(() => expect(screen.getByTestId("home-next").textContent).toContain("Монтаж вентиляции выйдет после включения сайта"));
+    await waitFor(() => expect(fact("approve")?.textContent).toContain("1 статья на согласовании, 2 правки статей"));
+    await waitFor(() => expect(document.querySelector("[data-tile='site_visits']")?.textContent).toContain("Нет данных"));
+    await waitFor(() => expect(document.querySelector("[data-block='plan'] .btn")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-block='plan'] [role='status']")).toBeNull());
+    const home = document.querySelector(".home")!;
+    expect(home.textContent).not.toMatch(asks);
+    expect(home.querySelectorAll("a[href^='/connect'], [data-fact='approve'] a, [data-launch], [data-ready], [data-fresh-source]")).toHaveLength(0);
+    expect(offFresh).not.toHaveBeenCalled();
+    // экран паузы, а не первый экран работающего сайта
+    expect(screen.queryByTestId("v10-home-head")).toBeNull();
+    expect(document.body.textContent).toContain("Сайт ventprom.example.");
+  });
+
+  it("сайт отключен, сводка не ответила: «нужно ли что-то от вас» не гадаем", async () => {
+    await show({ getInsights: vi.fn().mockRejectedValue(new Error("сбой")) }, { ...base, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
+    await waitFor(() => expect(fact("next")).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByTestId("home-need-unknown")).toBeNull();
+  });
+
+  it("адреса нет, а отметка отключения осталась: «Обзор» по-прежнему зовет подключить сайт", async () => {
+    await show({}, { ...base, site: null, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
+    expect(await screen.findByRole("link", { name: "Подключить сайт" })).toBeTruthy();
+    expect(document.querySelector("[data-launch]")).toBeTruthy();
+    expect(document.body.textContent).toContain("Осталось шагов до запуска");
+  });
+
+  it("сайт отключен: план без причины «почему не собран», числа «на паузе», слияние на сайте клиента не наше", async () => {
+    const results = emptyHomeResults("28");
+    results.planned = { ...results.planned, queue: [{ title: "Ждет клиента", state: "awaiting_merge", after: null }], queue_total: 1 };
+    const over = {
+      getHomeResults: vi.fn().mockResolvedValue(results),
+      getStrategy: vi.fn().mockResolvedValue({ site: null, strategy: { approved: false, approved_at: null, result: { topics: [], month_plan: { status: "no_data", reason: "заполните анкету", topics: [] } } }, versions: [], topic_set: null, vetoes: [], stale: [], builds_left: 30 }),
+    };
+    await show(over, { ...base, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
+    await waitFor(() => expect(document.querySelector("[data-block='plan']")?.textContent).toContain("План еще не собран."));
+    expect(document.querySelector("[data-block='plan']")!.textContent).not.toContain("аполните анкету");
+    await waitFor(() => expect(fact("result")?.textContent).toContain("Сбор чисел на паузе."));
+    expect(screen.getByTestId("home-next").textContent).toContain("Ждет клиента ждет слияния в репозитории сайта");
   });
 
   it("пауза не прочиталась: дата с оговоркой, что пауза не проверена", async () => {

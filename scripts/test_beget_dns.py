@@ -256,7 +256,8 @@ class Cname(unittest.TestCase):
     """Одна запись CNAME блога в тестовой зоне (Issue #497)."""
     Z, F, T = "chuikoff-partners.ru", "blog.chuikoff-partners.ru", "abc123.b.echo-ai.tech"
 
-    def go(self, action="apply", subs=None, auth=(), default=None, zone=None, names="blog", target=None, keep=None):
+    def go(self, action="apply", subs=None, auth=(), default=None, zone=None, names="blog", target=None, keep=None,
+           ns=("ns1.beget.com", "ns2.beget.com")):
         subs, log = dict(subs or {}), []
 
         def call(method, data=None):
@@ -280,7 +281,9 @@ class Cname(unittest.TestCase):
                 return True
             raise AssertionError(method)
 
-        with mock.patch.object(b, "call", call), mock.patch.object(b, "auth_answers", lambda fqdn: list(auth)):
+        with mock.patch.object(b, "call", call), mock.patch.object(b, "auth_answers", lambda fqdn: list(auth)), \
+                mock.patch.object(b.shutil, "which", return_value="dig"), \
+                mock.patch.object(b, "zone_ns", lambda server, zone: ns if ns is None else list(ns)):
             rc = b.main(["--action", action, "--names", names, "--zone", zone or self.Z, "--cname", target or self.T])
         return rc, [(m, d) for m, d in log if m in ("dns/changeRecords", "domain/addSubdomainVirtual")]
 
@@ -288,6 +291,12 @@ class Cname(unittest.TestCase):
         rc, changes = self.go()
         self.assertEqual(rc, 0)
         self.assertEqual(changes[1:], [("dns/changeRecords", {"fqdn": self.F, "records": {"CNAME": [{"priority": 10, "value": self.T}]}})])
+
+    def test_zone_served_elsewhere_changes_nothing(self):
+        for ns in (("pns61.cloudns.net",), ("ns1.beget.com", "pns61.cloudns.net"), (), None):
+            for action in ("plan", "apply"):
+                with self.subTest(ns=ns, action=action):
+                    self.assertEqual(self.go(action, ns=ns), (1, []))
 
     def test_plan_and_ready_record_change_nothing(self):
         self.assertEqual(self.go("plan"), (0, []))

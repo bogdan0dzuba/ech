@@ -38,6 +38,7 @@ LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")  # только ful
 ZONE_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$")
 AUTH_NS = ["ns1.beget.com", "ns2.beget.com"]
 PUBLIC_NS = ["1.1.1.1", "8.8.8.8"]
+ZONE_NS = {*AUTH_NS, "ns1.beget.pro", "ns2.beget.pro"}  # как beget в echo_api.domain_info.NS_TABLE
 # родители, под которыми допустимы `*.<родитель>` и (только check) `<проба>.<родитель>`; b.echo-ai.tech: цель CNAME блога клиента
 WILDCARD_PARENTS = {p.strip() for p in os.environ.get("ALLOWED_WILDCARD_PARENTS", "b").split(",") if p.strip()}
 # чужие для echo-ai.tech зоны нашего аккаунта Beget, где можно поставить только CNAME блога (тестовый домен владельца)
@@ -425,16 +426,33 @@ def apply_cname(zone, name, target, p):
                        + ("нет записей" if st is None else f"{describe_state(st)} ({describe_values(st)})"))
 
 
-def dig_cname(server, fqdn):
-    """Цели CNAME имени; [] записи нет; None нет ответа."""
+def dig_cname(server, fqdn, rtype="CNAME"):
+    """Цели CNAME (или имена NS) имени; [] записи нет; None нет ответа."""
     try:
-        r = subprocess.run(["dig", "+short", "+time=5", "+tries=1", f"@{server}", fqdn, "CNAME"],
+        r = subprocess.run(["dig", "+short", "+time=5", "+tries=1", f"@{server}", fqdn, rtype],
                            capture_output=True, text=True, timeout=20)
     except Exception:  # noqa: BLE001 - таймаут, нет процесса
         return None
     if r.returncode != 0:
         return None
     return sorted(x.strip().rstrip(".").lower() for x in r.stdout.splitlines() if x.strip() and not x.startswith(";"))
+
+
+def zone_ns(server, zone):
+    return dig_cname(server, zone, "NS")
+
+
+def require_beget_ns(zone):
+    """Домен может быть в аккаунте Beget, но управляться другой службой: тогда запись в Beget никто не увидит."""
+    if not shutil.which("dig"):
+        raise DnsError("На раннере нет dig: не проверить, кто управляет доменом")
+    for server in PUBLIC_NS:
+        ns = zone_ns(server, zone)
+        if not ns:
+            raise DnsError(f"{zone}: {server} не назвал серверы имен домена, повторите позже. Ничего не изменено")
+        if not set(ns) <= ZONE_NS:
+            raise DnsError(f"{zone}: доменом управляет не Beget (серверы имен: {', '.join(ns)}), запись в Beget не "
+                           "подействует. Ничего не изменено")
 
 
 def check_cname(fqdn, target, wait):
@@ -459,6 +477,7 @@ def main_cname(a, names):
         return 0 if check_cname(fqdn, a.cname, a.wait) else 1
     if not any(d.get("fqdn") == a.zone for d in call("domain/getList") or []):
         raise DnsError(f"Зона {a.zone} не найдена в аккаунте Beget")
+    require_beget_ns(a.zone)
     p = plan_cname(fqdn, a.cname)
     print(describe(p) + (f" ({describe_values(p['state'])})" if p["state"] and p["state"]["other"] else ""))
     if a.action == "apply":

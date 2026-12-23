@@ -7,6 +7,7 @@ from test_content_input import counts_of, full, item_of, manifest_of, run, sha  
 
 from echo_api import queries_export as qe
 from echo_api.models import Brief, Client, Connection, PlatformAuditLog, Site, SitePlan, WmQuery, now
+from echo_api.webmaster_queries import generation, record_error
 
 OWN = "https:lida-ai.ru:443"
 ROWS = [{"query": "база компаний", "shows": 120, "clicks": 3, "position": 14.26},
@@ -142,6 +143,21 @@ def test_lost_permission_empties_the_file_once(own, db, monkeypatch, how):
     assert len(lines(given(db, have))) == 2  # доступ вернулся: ждать неделю не нужно
 
 
+def test_refusal_after_a_long_failure_empties_the_file(own, db):
+    have = manifest_of(item_of(run(db)))
+    put(db, own, fetched=now() - timedelta(days=9), status="error", error="timeout")
+    assert given(db, have) is None  # временный сбой
+    put(db, own, fetched=now() - timedelta(days=9), status="error", error="forbidden")
+    assert given(db, have) == qe.WITHDRAWN
+
+
+def test_other_own_site_does_not_wait_a_week(own, db):
+    have = manifest_of(item_of(run(db)))
+    rows = [{"query": "другой сайт", "shows": 50, "clicks": 1, "position": 12.0}]
+    put(db, own, host="https:echo-ai.tech:443", rows=rows)
+    assert lines(given(db, have)) == ["другой сайт\t50\t1\t12.0"]
+
+
 def block(db, cid, how):
     if how == "brief":
         db.execute(update(Brief).where(Brief.client_id == cid).values(approved_sha=None))
@@ -153,12 +169,19 @@ def block(db, cid, how):
     db.commit()
 
 
+@pytest.mark.parametrize("how", ["switch", "forbidden", "not_found", "token_rejected", "erased"])
 @pytest.mark.parametrize("why", ["brief", "hold", "pages"])
-def test_withdrawal_reaches_a_client_the_channel_skips(own, db, monkeypatch, why):
+def test_withdrawal_reaches_a_client_the_channel_skips(own, db, monkeypatch, why, how):
     have = manifest_of(item_of(run(db)))
     block(db, own, why)
     assert item_of(run(db, have)) is None  # разрешение в силе: файл остается, нового не уходит
-    monkeypatch.setenv("ECHO_WM_QUERIES_EXPORT", "off")
+    if how == "switch":
+        monkeypatch.setenv("ECHO_WM_QUERIES_EXPORT", "off")
+    elif how == "erased":
+        lose(db, own, monkeypatch, how)
+    else:
+        assert record_error(db, own, OWN, how, now(), issued=generation(db, own))
+        db.commit()
     out = run(db, have)
     assert item_of(out)["files"] == {qe.NAME: qe.WITHDRAWN} and out["counts"]["file_queries_yandex"] == 1
 

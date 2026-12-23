@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 from echo_api import access
 from echo_api import site_health as sh
 from echo_api import webmaster_queries as wq
-from echo_api.models import Connection, PlatformAuditLog, Site, now
+from echo_api.models import Connection, PlatformAuditLog, Site, WmQuery, now
 
 NAME = "queries-yandex.tsv"
 ACTION = "content_input.queries"
@@ -86,12 +86,21 @@ def _ours(db: Session, client_id) -> str | None:
     return host if enabled() and own_site(host) and active == "active" else None
 
 
-def withdrawal(db: Session, client_id, have: str | None, why: str | None = "service") -> str | None:
+def _snapshot(db: Session, client_id):
+    """Свежий снимок или причина, по которой его нет. Отказ Яндекса важнее возраста: у снимка старше 7 дней fresh
+    назвал бы только возраст, а это временный сбой."""
+    row, why = wq.fresh(db, client_id)  # блокирует строку подключения: отзыв ждет этой записи
+    error = db.scalar(select(WmQuery.error).where(WmQuery.client_id == client_id))
+    return (None, error) if error in LOST else (row, why)
+
+
+def withdrawal(db: Session, client_id, have: str | None) -> str | None:
     """Пустой файл взамен лежащего в ech-content, если передавать запросы больше нельзя. Нужен и клиенту, которого канал
-    пропускает (обслуживание остановлено, бриф не одобрен): отзыв от этого не зависит. why: причина, по которой нет
-    свежего снимка; временный сбой файл не трогает, пока он моложе KEEP и относится к тому же сайту."""
+    пропускает (обслуживание остановлено, бриф не одобрен): отзыв от этого не зависит.
+    Временный сбой сбора файл не трогает, пока он моложе KEEP и относится к тому же сайту."""
     if have in (None, _sha(WITHDRAWN)):
         return None
+    _, why = _snapshot(db, client_id)
     host, last = _ours(db, client_id), _last(db, client_id)
     known = last is not None and (last.detail or {}).get("host") == host and now() - last.created_at < KEEP
     if host is not None and known and why not in LOST:
@@ -108,12 +117,10 @@ def _give(db: Session, client_id, last, text: str, count: int, host: str | None)
 
 def pending(db: Session, client_id, have: str | None) -> str | None:
     """Текст, который нужно положить в ech-content, или None. have: sha256 файла, который там лежит."""
-    row, why = wq.fresh(db, client_id)  # блокирует строку подключения: отзыв ждет этой записи
+    row, _ = _snapshot(db, client_id)
     host = _ours(db, client_id)
-    if row is not None and row.error in LOST:
-        why, row = row.error, None
     if host is None or row is None:
-        return withdrawal(db, client_id, have, why)
+        return withdrawal(db, client_id, have)
     text, count = _text(row)
     last = _last(db, client_id)
     detail = (last.detail or {}) if last is not None else {}

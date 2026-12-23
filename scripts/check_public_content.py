@@ -47,7 +47,7 @@ PUBLIC_SUBDIR_RE = re.compile(r"(blog|updates|drafts|[0-9]{4}-[0-9]{2})/")
 # Путь сверяется в форме NFC: «й» из двух знаков (NFD) не обходит слово «прайс».
 CLIENT_NAME_RE = re.compile(
     r"(^|/)[^/]*(brief|price|pricing|tarif|бриф|анкет|(?<![а-я])цен[аыуе]?(?![а-я])|прайс|тариф|расценк)[^/]*$"
-    r"|(^|/)[^/]*(plan|site-pages|план)[^/]*\.(tsv|csv|json|xlsx?|ods|txt)$",
+    r"|(^|/)[^/]*(plan|site-pages|queries-yandex|план)[^/]*\.(tsv|csv|json|xlsx?|ods|txt)$",
     re.IGNORECASE,
 )
 # Код и тесты кода, в имени которых есть эти слова (app/echo_api/brief.py, web/src/screens/Brief.tsx): не содержимое

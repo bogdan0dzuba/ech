@@ -316,7 +316,7 @@ class Publish(unittest.TestCase):
         data = resp(("acme", {"brief-public.md": NO_PRICE_BRIEF}),
                     ("beta", {"brief-public.md": tca.BRIEF.replace("acme", "beta"), "site-pages.tsv": PAGES}))
         res = cia.apply(self.chan, data)
-        self.assertEqual(res["clients_committed"], 2)
+        self.assertEqual(res["commits"], 2)
 
     def test_blocked_client_does_not_stop_the_others(self):
         """С1: у acme убрали цену из брифа, а статья с ценой лежит в репозитории: acme не уходит, beta уходит."""
@@ -326,6 +326,13 @@ class Publish(unittest.TestCase):
         self.assertTrue(self.remote_has("content/beta/brief-public.md"))
         self.assertTrue(self.remote_has("content/beta/site-pages.tsv"))
         self.assertEqual(self.remote_text("content/acme/brief-public.md"), tca.BRIEF)  # прежний бриф на месте
+
+    def test_withdrawn_queries_go_out_when_the_brief_is_blocked(self):
+        cia.apply(self.chan, resp(("acme", {"brief-public.md": NO_PRICE_BRIEF, "queries-yandex.tsv": "# withdrawn=1\n"})))
+        res = cia.publish(self.chan, ECH, self.base)
+        self.assertEqual((res["rules_blocked"], res["pushed"]), (1, 1))
+        self.assertEqual(self.remote_text("content/acme/queries-yandex.tsv"), "# withdrawn=1\n")
+        self.assertEqual(self.remote_text("content/acme/brief-public.md"), tca.BRIEF)
 
     def test_main_exit_code_is_red_only_when_a_client_is_blocked(self):
         self.apply_two()

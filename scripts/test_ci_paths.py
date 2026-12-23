@@ -239,6 +239,11 @@ class PrepareTests(unittest.TestCase):
             env = dict(os.environ, **step["env"], PATH="%s:%s" % (d, os.environ["PATH"]), RUNNER_TEMP=d)
             return subprocess.run(SHELLS[0] + [step["run"]], env=env, capture_output=True, text=True, timeout=60)
 
+    def test_long_files_first_in_ci(self):
+        steps = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["backend-part"]["steps"]
+        run = next(s["run"] for s in steps if "ECHO_TEST_SHARD" in s.get("env", {}))
+        self.assertIn(" --no-loadscope-reorder ", run)  # иначе xdist переставит файлы по числу тестов
+
     def test_any_failure_fails_the_step(self):
         ok = self.run_step()
         self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)

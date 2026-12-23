@@ -227,13 +227,16 @@ jobs:
           PGPASSWORD: echo_ci_test_only
         run: |
           base() {
+            image=mirror.gcr.io/library/postgres:18
+            # разовый сбой зеркала не должен красить backend: до трех попыток, как делал сам GitHub для services
+            for _ in 1 2 3; do docker pull -q "$image" && break; sleep 5; done
             docker run -d --name test-db -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql:rw \
               -e POSTGRES_USER=echo -e POSTGRES_PASSWORD="$PGPASSWORD" -e POSTGRES_DB=echo \
-              mirror.gcr.io/library/postgres:18 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+              "$image" -c fsync=off -c synchronous_commit=off -c full_page_writes=off
             q() { psql -h 127.0.0.1 -U echo -d echo -v ON_ERROR_STOP=1 -Atc "$1"; }
             # временный сервер первичной настройки образа слушает только сокет: ответ по TCP дает уже рабочая база
             for _ in $(seq 1 120); do q 'SELECT 1' >/dev/null 2>&1 && break; sleep 0.5; done
-            got="$(q 'SHOW fsync') $(q 'SHOW synchronous_commit') $(q 'SHOW full_page_writes')"
+            got="$(q 'SHOW fsync') $(q 'SHOW synchronous_commit') $(q 'SHOW full_page_writes')" || got="база не ответила"
             echo "fsync, synchronous_commit, full_page_writes: $got"
             [ "$got" = "off off off" ] || { docker logs test-db; return 1; }
           }
@@ -285,6 +288,9 @@ jobs:
         run: |
           mkdir -p "$(dirname "$ECHO_TEST_SHARD_REPORT")"
           pytest -q -n 4 --dist loadfile --no-loadscope-reorder --durations=15
+      - name: Журнал базы после сбоя
+        if: failure()
+        run: docker logs --tail 200 test-db
       - name: Отчет части
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

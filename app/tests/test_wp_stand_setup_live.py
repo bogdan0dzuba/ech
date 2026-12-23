@@ -5,6 +5,7 @@
     WP_STAND_LIVE=1 DATABASE_URL=... ECHO_TESTS_ALLOW_TRUNCATE=1 pytest -q tests/test_wp_stand_setup_live.py
 Яндекс поддельный (test_site_setup.SiteWorld), WordPress и база настоящие."""
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -36,9 +37,11 @@ def php(code):
     return out.stdout
 
 
-def save_form(user="", **values):
-    """Настоящая форма настроек плагина с проверкой nonce."""
-    fields = {**EMPTY, **values}
+def save_form(user="", was=None, **values):
+    """Настоящая форма настроек плагина с проверкой nonce. was: что форма показывала, по умолчанию то, что записано."""
+    shown = was or json.loads(php("echo wp_json_encode(echo_ai_connect_values()+array('echo_ai_user'=>"
+                                  "(string)get_option('echo_ai_connect_user',0)));"))
+    fields = {**EMPTY, **values, **{"was_" + k: v for k, v in shown.items()}}
     post = "".join("$_POST['%s']=wp_slash('%s');" % (k, v.replace("'", "\\'")) for k, v in fields.items())
     who = "get_user_by('login','%s')->ID" % user if user else "0"
     return php("%s$_POST['echo_ai_user']=%s;$_REQUEST['echo_ai_connect_nonce']=$_POST['echo_ai_connect_nonce']="
@@ -97,6 +100,18 @@ def test_admin_form_rejects_code_and_shows_no_input_back_in_notice(plugin):
     assert site_probe.find_counters(home())["ids"] == ["555001"]
     save_form()
     assert "mc.yandex.ru" not in home() and php("var_dump(get_option('echo_ai_connect'));").strip() == "bool(false)"
+
+
+def test_form_opened_before_our_write_does_not_erase_it(plugin, pw):  # noqa: F811
+    """Раунд 14, п. 9: форма открыта пустой, Echo поставил коды, в форме заполнили только поле Google."""
+    save_form("author_test")
+    chosen = php("echo get_option('echo_ai_connect_user');")
+    with adapter(pw, "author_test") as a:
+        assert a.connect_write(EMPTY, FULL)["values"] == FULL
+        google = "g" * 30
+        was = {**EMPTY, "echo_ai_user": chosen}
+        assert "Сохранено" in save_form("author_test", was=was, google_verification=google)
+        assert a.connect_state() == {"can_write": True, "values": {**FULL, "google_verification": google}}
 
 
 def test_corrupted_option_never_reaches_the_page(plugin):

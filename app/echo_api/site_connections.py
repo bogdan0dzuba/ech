@@ -6,12 +6,14 @@ from datetime import date
 from urllib.parse import urlsplit
 
 from sqlalchemy import and_, or_, select
+from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
 from echo_api import client_stage, publish_connection, service_hold
 from echo_api import webmaster as wm
 from echo_api.models import ClientBlog, NotifyChat, NotifyReportMessage, Site, TgChannel, VkChannelAccess
+from echo_api.notify import link
 from echo_api.notify import report as notify_report
 from echo_api.publishing import crosspost
 
@@ -19,8 +21,9 @@ STATE = {"off": "off", "todo": "act", "reauth": "act", "problem": "act", "waitin
 PUBLISH = {"connected": "on", "manual": "on", "action_required": "off", "developer_pending": "wait",
            "team_pending": "wait", "error": "act"}
 CHANNEL = {"active": "on", "needs_action": "act"}
-# отправку отменил человек или остановка работ, причины пишет notify.link.cancel_pending: это не сбой
-CHOSEN = ("paused", "kind_removed", "stopped", "unlinked", "service_hold")
+# отправку отменил человек или остановка работ, причины пишет notify.link.cancel_pending: это не сбой. chat_not_allowed
+# пишет notify.sender: к отправке чат уже был на паузе, без согласия или его человеку отключили вход
+CHOSEN = ("paused", "kind_removed", "stopped", "unlinked", "service_hold", "chat_not_allowed")
 
 
 def _gsc(value: str | None) -> str | None:
@@ -60,7 +63,7 @@ def _site_url(db: Session, site: Site, kind: str | None) -> str | None:
 def _notify(db: Session, client_id) -> tuple[str, str | None, str | None]:
     """Чаты уведомлений этого сайта: (состояние, названия, пометка). Работает чат, в который отправка пишет: та же
     проверка, что в `notify/sender.py`. silent: чаты есть, но ни в один сообщения не уходят (пауза, /stop, нет согласия,
-    не выбрано, что присылать, полная остановка клиента)."""
+    не выбрано, что присылать, вход человека отключен, полная остановка клиента)."""
     chats = db.scalars(select(NotifyChat).where(NotifyChat.client_id == client_id, NotifyChat.status != "unlinked")
                        .order_by(NotifyChat.linked_at, NotifyChat.id)).all()
     if not chats:
@@ -69,7 +72,10 @@ def _notify(db: Session, client_id) -> tuple[str, str | None, str | None]:
         "личный чат" if c.chat_type == "private" else c.title or "группа" for c in rows))
     if any(c.status == "blocked" for c in chats):
         return "act", names(chats), None
-    live = [c for c in chats if c.status == "active" and c.paused_at is None and c.consent_at is not None and c.kinds]
+    allowed = set(db.scalars(select(NotifyChat.id).where(NotifyChat.client_id == client_id,
+                                                         sql_text(link.person_allowed()))))
+    live = [c for c in chats if c.id in allowed and c.status == "active" and c.paused_at is None
+            and c.consent_at is not None and c.kinds]
     if not live or service_hold.is_held(db, client_id, service_hold.FULL):
         return "act", names(chats), "silent"
     return "on", names(live), None  # молчащий чат среди работающих не называем

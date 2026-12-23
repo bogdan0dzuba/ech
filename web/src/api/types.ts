@@ -1201,6 +1201,8 @@ export interface AdminUser {
   totp: boolean;
   /** Ключи разделов, открытых пользователю. У суперадмина: все разделы каталога. */
   sections: string[];
+  /** Сайты клиентов, которые за ним числятся (url пустой, если адреса еще нет): без прав админа он остался бы их владельцем (docs/ADMIN.md, раздел 2б). */
+  projects: { id: string; name: string; url: string }[];
 }
 /** Раздел админки из каталога сервера: тексты label и hint приходят с сервера. */
 export interface AdminSection {
@@ -4730,8 +4732,9 @@ export interface Api {
   grantAdmin(login: string): Promise<AdminGrantResult>;
   /** PUT /api/admin/admins/{user_id}/sections: весь набор открытых разделов админа. Возвращает админа с новым набором. */
   setAdminSections(userId: string, sections: string[]): Promise<AdminUser>;
-  /** DELETE /api/admin/admins/{user_id}: снять права админа. */
-  revokeAdmin(userId: string): Promise<void>;
+  /** DELETE /api/admin/admins/{user_id}: снять права админа. keep: сайты с экрана, которые ему оставляют;
+   *  за человеком есть другие: 409 has_projects. */
+  revokeAdmin(userId: string, keep: string[]): Promise<void>;
   /** POST /api/admin/admins/{user_id}/disable|enable: отключить или включить вход админа. */
   setAdminDisabled(userId: string, disabled: boolean): Promise<AdminUser>;
   /** DELETE /api/admin/admin-invites/{invite_id}. */

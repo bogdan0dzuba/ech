@@ -5,7 +5,7 @@ from collections import Counter
 from datetime import date, timedelta
 
 import pytest
-from notify_support import fail, make_chat, reload
+from notify_support import fail, make_chat, make_user, reload
 from sqlalchemy import func, select, text
 from test_weekly_report import (  # noqa: F401  (фикстуры и помощники)
     COUNTER,
@@ -108,6 +108,19 @@ def test_queue_start_moves_to_ten_in_the_morning_or_next_day(db, full):
 def test_chat_conditions_without_consent_nothing_is_queued(db, full, change):
     tick(db, full, **change)
     assert built(full)[0] == "built" and rows(db) == []
+
+
+def test_disabled_person_gets_no_report_in_private_chat(db, full, bot, tg):
+    """Вход сотрудника отключили: отчет в его личный Telegram не готовится и не уходит, в группу клиента уходит."""
+    person = make_user(db, "olga", role="admin")
+    late = tick(db, full, linked_by=person.id)
+    assert built(full, week=W_1)[0] == "built" and len(rows(db, late)) == 1  # отчет уже ждал отправки
+    person.disabled_at = NOW
+    group = tick(db, full, -1002, chat_type="group", linked_by=person.id)
+    assert built(full)[0] == "built"
+    run(tg)
+    assert [call["chat_id"] for call in tg.sent()] == [-1002] and len(rows(db, group)) == 1
+    assert [(m.week_start, m.status, m.error) for m in rows(db, late)] == [(W_1, "cancelled", "chat_not_allowed")]
 
 
 def test_late_week_and_rebuild_do_not_queue_and_rebuild_does_not_repeat(db, full):

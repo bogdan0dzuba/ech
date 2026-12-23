@@ -25,6 +25,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
+from sqlalchemy import text as sql_text
 from sqlalchemy.orm import Session
 
 from echo_api import mail, mail_templates, monthly_report, service_hold, strategy_service, weekly_report
@@ -39,7 +40,7 @@ from echo_api.models import (
     NotifyReportMessage,
     WeeklyReportPart,
 )
-from echo_api.notify import digest
+from echo_api.notify import digest, link
 
 log = logging.getLogger("echo.client_mail")
 
@@ -69,7 +70,7 @@ def covered_by_telegram(db: Session, client_id) -> set[str]:
     """Виды сообщений, которые клиент уже получает в привязанном чате Telegram."""
     rows = db.scalars(select(NotifyChat.kinds).where(
         NotifyChat.client_id == client_id, NotifyChat.status == "active", NotifyChat.paused_at.is_(None),
-        NotifyChat.consent_at.is_not(None)))
+        NotifyChat.consent_at.is_not(None), sql_text(link.person_allowed())))
     return {kind for kinds in rows for kind in kinds or ()}
 
 

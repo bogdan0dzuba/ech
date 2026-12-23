@@ -750,6 +750,7 @@ export function normalizeAdminUser(raw: unknown): AdminUser {
     disabled: r.disabled === true,
     totp: r.totp === true,
     sections: stringList(r.sections),
+    projects: Array.isArray(r.projects) ? r.projects.map((x) => { const p = asObj(x); return { id: reqId(p.id), name: str(p.name), url: str(p.url) }; }) : [],
   };
 }
 export function normalizeAdminSection(raw: unknown): AdminSection | null {
@@ -4556,8 +4557,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setAdminSections: async (userId: string, sections: string[]) => normalizeAdminUser(await must<unknown>("PUT", `/api/admin/admins/${encodeURIComponent(userId)}/sections`, { sections })),
     setAdminDisabled: async (userId: string, disabled: boolean) =>
       normalizeAdminUser(await must<unknown>("POST", `/api/admin/admins/${encodeURIComponent(userId)}/${disabled ? "disable" : "enable"}`)),
-    revokeAdmin: async (userId: string) => {
-      await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}`);
+    revokeAdmin: async (userId: string, keep: string[]) => {
+      const q = keep.map((id) => `keep=${encodeURIComponent(id)}`).join("&");
+      await call("DELETE", `/api/admin/admins/${encodeURIComponent(userId)}${q && `?${q}`}`);
     },
     cancelAdminInvite: async (inviteId: string) => {
       await call("DELETE", `/api/admin/admin-invites/${encodeURIComponent(inviteId)}`);

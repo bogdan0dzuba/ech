@@ -753,6 +753,20 @@ describe("«Обзор» с Google, пока счетчик заводит на�
       expect(labels()[0]).toBe(first);
     });
 
+    // Вебмастер у Яндекса считается наравне с Метрикой; число при отказе источника итогом не считается
+    const silent = (s: MetricDaySource, p: MetricPeriod) => partly(s, p, null);
+    it.each([
+      ["итог есть у Вебмастера, у Метрики пусто", (s: MetricDaySource, p: MetricPeriod) => ok(s, p, { clicks: 4, impressions: 40 }), google, false],
+      ["итогов нет, дни есть у Вебмастера и Google", (s: MetricDaySource, p: MetricPeriod) => partly(s, p, { clicks: 4, impressions: 40 }), (s: MetricDaySource, p: MetricPeriod) => partly(s, p, { impressions: 9 }), false],
+      ["у Вебмастера числа при отказе источника", (s: MetricDaySource, p: MetricPeriod) => ({ ...ok(s, p, { clicks: 4, impressions: 40 }), status: "error" as const, reason: "forbidden" }), google, true],
+    ])("%s", async (_name, wm, gsc, isGoogle) => {
+      const periods = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "search" ? wm(s, p) : s === "google_search" ? gsc(s, p) : silent(s, p)));
+      await show(counted, { ...over(periods as unknown as typeof getMetricPeriods), getSiteSetup: vi.fn().mockResolvedValue(null) });
+      await waitFor(() => expect(labels().length).toBeGreaterThan(1));
+      await waitFor(() => expect(labels().includes("Показы в Google")).toBe(isGoogle));
+      expect(labels().includes("Визиты людей")).toBe(!isGoogle);
+    });
+
     it("дни у Google без чисел: набор прежний", async () => {
       await show(counted, { ...over(answers(null, { impressions: null, clicks: null }) as unknown as typeof getMetricPeriods), getSiteSetup: vi.fn().mockResolvedValue(null) });
       await waitFor(() => expect(tile("site_visits")).toBeTruthy());

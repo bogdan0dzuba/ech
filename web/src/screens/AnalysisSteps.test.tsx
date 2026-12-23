@@ -1,10 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { retryText, REASON_TEXT, stageLink, stageText } from "../analysis";
 import { normalizeAnalysis } from "../api/client";
 import { ApiProvider } from "../api/context";
-import { ANALYSIS_KEYS, type AnalysisStage, type Api } from "../api/types";
+import { ANALYSIS_KEYS, type AnalysisStage, type Api, type Me, type Site, type SiteSetup } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
 import AnalysisSteps from "./AnalysisSteps";
 
 const stage = (over: Partial<AnalysisStage>): AnalysisStage => ({ key: "site", state: "done", reason: null, at: null, detail: {}, ...over });
@@ -14,7 +15,7 @@ const SERVER_REASONS = [
   "no_site", "service_held", "site_pending", "plan_queued", "plan_running", "plan_failed", "plan_interrupted", "crawl_partial", "index_reading", "index_none",
   "brief_empty", "brief_partial", "brief_review", "brief_pii", "deletion_pending", "company_draft_pending",
   "wm_queries_off", "wm_not_connected", "wm_waiting", "wm_empty", "wm_error", "wordstat_manual",
-  "sources_none", "sources_partial", "sources_waiting", "competitors_none", "competitors_candidates", "ai_probe_off",
+  "sources_none", "sources_partial", "sources_no_numbers", "sources_waiting", "competitors_none", "competitors_candidates", "ai_probe_off",
   "topic_set_missing", "strategy_not_built", "strategy_stale",
 ];
 
@@ -99,5 +100,103 @@ describe("блок «Что Echo AI уже изучил»", () => {
       </ApiProvider>,
     );
     await waitFor(() => expect(screen.getByText(/Нет данных: не удалось загрузить ход анализа/)).toBeTruthy());
+  });
+});
+
+describe("этапы во время «Настройки сайта» (№1206, замечание 40)", () => {
+  const URL = "https://example.ru";
+  const meOf = (site: Partial<Site>): Me => ({
+    user: { id: "u", display_name: "Д", yandex_login: "d", email: null, yandex_linked: true }, client: { id: "c", name: "К", slug: "k" },
+    platform_role: "admin", membership_role: "owner", admin_sections: ["clients"],
+    connections: [{ provider: "yandex", status: "connected", scopes: ["metrika:read", "metrika:write", "webmaster:verify"], delegated: true }],
+    site: { url: URL, engine: "other", metrika_counter_id: null, webmaster_host_id: null, ...site },
+  }) as unknown as Me;
+  const setupOf = (needs: string[] = [], over: Partial<SiteSetup> = {}) => ({
+    site: URL, host: "example.ru", status: "active", busy: false, held: false, yandex: true, channel: null,
+    consent: { at: null, version: "1", actions: ["counter_create", "webmaster_add"], source: "owner" }, offer: { version: "1", actions: [] },
+    steps: { counter: false, webmaster: false, code: false, data: false }, needs: needs.map((code) => ({ code, reason: null, counters: [], url: null, connected: false, link: true })),
+    values: {}, checked_at: null, next_at: null, deadline_at: null, journal: [], ...over,
+  }) as unknown as SiteSetup;
+  const waitsCode: Partial<Site> = { metrika_counter_id: "11", webmaster_host_id: "https:example.ru:443", webmaster_rights: "needs_confirm" };
+  const demand = stage({ key: "demand", state: "action", reason: "wm_not_connected" });
+  const sources = (reason: string, metrika: string, state: AnalysisStage["state"] = "action") => stage({ key: "sources", state, reason, detail: { metrika, webmaster: "problem" } });
+
+  function show(me: Me, setup: Promise<SiteSetup | null>, stages: AnalysisStage[]) {
+    const api = { me: vi.fn().mockResolvedValue(me), getSiteSetup: vi.fn(() => setup), getAnalysis: vi.fn().mockResolvedValue({ stages, candidates: [] }) };
+    const Ready = () => (useSession().state.status === "ready" ? <AnalysisSteps /> : null);
+    render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);
+    return api;
+  }
+  const row = (key: string) => document.querySelector(`[data-stage="${key}"]`);
+  const href = (key: string) => row(key)?.querySelector("a")?.getAttribute("href") ?? null;
+
+  it("Метрика подключена, Вебмастер ждет код: обе строки говорят шаг настройки, «подключите» нет", async () => {
+    show(meOf(waitsCode), Promise.resolve(setupOf(["install_code"])), [demand, sources("sources_partial", "no_visits", "partial")]);
+    await waitFor(() => expect(row("demand")?.textContent).toContain("Ждем код на сайте."));
+    expect(row("demand")?.textContent).toContain("Нужно ваше действие");
+    expect(row("sources")?.textContent).toContain("Ждем код на сайте.");
+    expect(row("sources")?.textContent).toContain("Частично");
+    expect([href("demand"), href("sources")]).toEqual(["/connect#site-setup", "/connect#site-setup"]);
+    expect(document.body.textContent).not.toMatch(/Подключите|можно добавить/);
+  });
+
+  it("счетчик и сайт заводит настройка: строки ждут, а не просят действия", async () => {
+    show(meOf({}), Promise.resolve(setupOf()), [demand, sources("sources_none", "todo")]);
+    await waitFor(() => expect(row("sources")?.textContent).toContain("Счетчик найдем или создадим сами."));
+    expect(row("demand")?.textContent).toContain("Сайт добавим в Вебмастер сами.");
+    for (const key of ["demand", "sources"]) expect([row(key)?.getAttribute("data-state"), row(key)?.textContent?.includes("Нужно ваше действие")]).toEqual(["waiting", false]);
+    cleanup();
+    show(meOf({}), Promise.resolve(setupOf()), [sources("sources_partial", "todo", "partial")]);
+    await waitFor(() => expect(row("sources")?.textContent).toContain("Счетчик найдем или создадим сами."));
+    expect(row("sources")?.getAttribute("data-state")).toBe("partial"); // Google подключен: «Частично» остается
+  });
+
+  it("счетчик выбирает человек: строка источников прежняя, шаг Вебмастера ее не заслоняет", async () => {
+    show(meOf({}), Promise.resolve(setupOf(["choose_counter"])), [demand, sources("sources_none", "todo")]);
+    await waitFor(() => expect(row("demand")?.textContent).toContain("Сайт добавим в Вебмастер сами."));
+    expect(row("sources")?.textContent).toContain(REASON_TEXT.sources_none);
+    expect([row("sources")?.getAttribute("data-state"), href("sources")]).toEqual(["action", "/connect"]);
+  });
+
+  it("доступ к Метрике потерян: шаг Вебмастера его не заслоняет, действие остается", async () => {
+    for (const lost of ["problem", "reauth"]) {
+      show(meOf(waitsCode), Promise.resolve(setupOf(["counter_no_access"])), [demand, sources("sources_none", lost)]);
+      await waitFor(() => expect(row("demand")?.textContent).toContain("осталось подтвердить"));
+      expect(row("sources")?.textContent).toContain(REASON_TEXT.sources_none);
+      expect([row("sources")?.getAttribute("data-state"), href("sources")]).toEqual(["action", "/connect"]);
+      cleanup();
+    }
+  });
+
+  it("счетчик ведем мы, а Вебмастеру нужен человек: строка источников говорит шаг человека", async () => {
+    show(meOf({}), Promise.resolve(setupOf(["grant_webmaster"])), [demand, sources("sources_none", "todo")]);
+    await waitFor(() => expect(href("demand")).toBe("/connect#site-setup"));
+    const said = (key: string) => row(key)?.querySelector("p")?.textContent?.split(". ").slice(1).join(". ");
+    expect(row("sources")?.getAttribute("data-state")).toBe("action");
+    expect(said("sources")).toBe(said("demand"));
+    expect(said("sources")).not.toContain("Счетчик найдем");
+  });
+
+  it("ход настройки читается: «подключите» не мелькает; источники ждут первых данных: говорим шаг Вебмастера", async () => {
+    show(meOf(waitsCode), new Promise(() => {}), [demand]);
+    await waitFor(() => expect(row("demand")?.textContent).toContain("Проверяем ход настройки сайта."));
+    expect(row("demand")?.getAttribute("data-state")).toBe("waiting");
+    cleanup();
+    show(meOf(waitsCode), Promise.resolve(setupOf(["install_code"])), [sources("sources_waiting", "waiting", "queued")]);
+    await waitFor(() => expect(row("sources")?.textContent).toContain("Ждем код на сайте."));
+    expect(row("sources")?.getAttribute("data-state")).toBe("queued");
+  });
+
+  it("настройки нет или Вебмастер подтвержден: прежние слова; другие причины настройку не читают", async () => {
+    show(meOf(waitsCode), Promise.resolve(null), [demand]);
+    await waitFor(() => expect(row("demand")?.textContent).toContain(REASON_TEXT.wm_not_connected));
+    expect([row("demand")?.getAttribute("data-state"), href("demand")]).toEqual(["action", "/connect"]);
+    cleanup();
+    show(meOf({ ...waitsCode, webmaster_rights: "ok" } as Partial<Site>), Promise.resolve(setupOf()), [sources("sources_partial", "ok", "partial")]);
+    await waitFor(() => expect(row("sources")?.textContent).toContain(REASON_TEXT.sources_partial));
+    cleanup();
+    const api = show(meOf({}), Promise.resolve(setupOf()), [stage({ key: "company", state: "action", reason: "brief_empty" })]);
+    await waitFor(() => expect(href("company")).toBe("/settings"));
+    expect(api.getSiteSetup).not.toHaveBeenCalled();
   });
 });

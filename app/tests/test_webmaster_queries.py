@@ -410,6 +410,7 @@ def test_lowercase_names_cards_and_handles_are_not_stored(web, db, gw, on):
     row = snap(db, cid)
     assert sorted(r["query"] for r in row.rows) == sorted(kept)
     assert row.dropped_pii == len(personal)
+    assert wq.looks_personal("378282246310005")  # карта из 15 цифр: pii.kinds знает только 16
     assert not wq.looks_personal("4111 1111 1111 1112")  # не проходит проверку Луна: артикул, не карта
 
 

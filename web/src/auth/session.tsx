@@ -116,7 +116,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   // Несколько экранов могут одновременно получить ответ «не тот проект»: /api/me перечитывается один раз. Сигнал,
-  // пришедший во время чтения, дает еще одно: чтение могло уйти до начала поддержки или получить отказ (проект пропал).
+  // пришедший во время чтения (и во время повтора, №1206), дает еще одно: чтение могло уйти до начала поддержки или получить отказ (проект пропал).
   const quiet = useRef<{ at: number; again: boolean; run: Promise<boolean> } | null>(null);
   const refreshQuiet = useCallback(() => {
     const at = epoch.current;
@@ -134,13 +134,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       return true;
     };
     quiet.current = mine;
-    mine.run = read()
-      .catch(() => false)
-      .then((done) => (mine.again && epoch.current === at ? read() : done))
-      .catch(() => false) // экран остается прежним
-      .finally(() => {
-        if (quiet.current === mine) quiet.current = null;
-      });
+    const readAll = async () => {
+      let done: boolean;
+      do {
+        mine.again = false;
+        done = await read().catch(() => false); // сбой: экран остается прежним
+      } while (mine.again && epoch.current === at);
+      // В том же шаге, что и последняя проверка: сигнал после нее начнет новое чтение, а не потеряется
+      if (quiet.current === mine) quiet.current = null;
+      return done;
+    };
+    mine.run = readAll();
     return mine.run;
   }, [api]);
 

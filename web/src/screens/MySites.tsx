@@ -13,6 +13,7 @@ import { Segmented } from "../ui/Segmented";
 import { promotionLabel } from "./ProjectSwitcher";
 import { SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
 import { SiteConnections } from "./SiteConnections";
+import { useTrackMoves, watchMoves } from "./lastMove";
 import { reportNote, SERVICE_STATE, SERVICES, siteStep, siteTariff, visitsChange } from "./siteNext";
 import { SiteReport } from "./SiteReport";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
@@ -45,6 +46,7 @@ function SitesForAccount() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const location = useLocation();
+  useTrackMoves();
   const params = new URLSearchParams(location.search);
   const teamId = params.get("team");
   const addRequested = params.get("add") === "1";
@@ -115,8 +117,15 @@ function SitesForAccount() {
     if (busy) return;
     setBusy(true);
     setError(null);
+    const movedTo = watchMoves();
     try {
       if (project.id !== me.client.id) await switchProject(project.id);
+      const moved = movedTo();
+      if (moved) {
+        // Человек уже ушел со списка сам: поздний ответ его не уводит (№1206)
+        if (moved.to !== moved.path) navigate(moved.to, { replace: true });
+        return;
+      }
       if (showCard) {
         setAdding(false);
         setDuplicate(null);

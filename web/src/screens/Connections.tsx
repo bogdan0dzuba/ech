@@ -3,6 +3,7 @@ import { ConnectionDays } from "./ConnectionDays";
 import { Link, useLocation } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
+import type { Me } from "../api/types";
 import { beginConnect } from "../auth/login";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
@@ -21,29 +22,40 @@ import { TelegramAccess } from "./TelegramAccess";
 import { VkAccess } from "./VkAccess";
 import "./connections-screen.css";
 
-/** Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки. */
-export function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> & { retry: () => void } {
-  const [state, setState] = useState<Loadable<T>>({ status: "loading" });
+/**
+ * Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки.
+ * of: о каком сайте ответ (publishScope). Сайт сменился или источник стал другим: прежний ответ, в том числе поздний,
+ * не показываем и спрашиваем заново (№1206).
+ */
+export function useLoadable<T>(load: () => Promise<T>, enabled: boolean, of: string): Loadable<T> & { retry: () => void } {
   const [n, setN] = useState(0);
-  const alive = useRef(true);
+  const run = `${enabled}|${n}|${of}`;
+  const [got, setGot] = useState<{ run: string; state: Loadable<T> } | null>(null);
   const fn = useRef(load);
   fn.current = load;
   useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-  useEffect(() => {
     if (!enabled) return;
+    let alive = true;
+    const set = (state: Loadable<T>) => alive && setGot({ run, state });
     // Сбой до ответа (исключение при вызове) тоже «нет данных», а не падение экрана.
     new Promise<T>((resolve) => resolve(fn.current())).then(
-      (data) => alive.current && setState({ status: "ready", data }),
-      () => alive.current && setState({ status: "failed" }),
+      (data) => set({ status: "ready", data }),
+      () => set({ status: "failed" }),
     );
-  }, [enabled, n]);
+    return () => {
+      alive = false;
+      setGot(null);
+    };
+  }, [enabled, run]);
+  const state: Loadable<T> = got?.run === run ? got.state : { status: "loading" };
   // Повтор после сбоя: снова «загружаем», затем ответ или снова «нет данных».
-  return { ...state, retry: () => (setState({ status: "loading" }), setN((x) => x + 1)) } as Loadable<T> & { retry: () => void };
+  return { ...state, retry: () => setN((x) => x + 1) } as Loadable<T> & { retry: () => void };
+}
+
+/** К какому сайту и месту статей относятся ответы о доступе и блоге. */
+export function publishScope(me: Me): string {
+  const s = me.site;
+  return JSON.stringify([me.client.id, s?.url, s?.engine, s?.blog_place, s?.blog_url]);
 }
 
 /** Куда ведет основная кнопка карточки: сервис открывается напрямую, без прохода по остальным. */
@@ -123,9 +135,9 @@ export function Connections() {
   const { refresh } = useSession();
   const skipped = useSkipped(me.client.id);
   const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
-  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
-  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
-  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress", publishScope(me));
+  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo", publishScope(me));
+  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog", publishScope(me));
   const [confirming, setConfirming] = useState<ServiceId | null>(null);
   const [busy, setBusy] = useState<ServiceId | null>(null);
   const [error, setError] = useState<string | null>(null);

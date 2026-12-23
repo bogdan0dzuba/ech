@@ -31,11 +31,11 @@ def test_bad_client_id_is_none_not_error(db, raw):
     assert client_id_or_none(db, raw) is None
 
 
-def test_no_new_copies_of_shared_reply():
-    """Копии, которые остались до переноса, перечислены поименно: список только убывает."""
+def test_reply_copies_only_shrink():
+    """Модули со своим `reply(body, ...)`, которые остались до переноса: новый берет общий, список только убывает."""
     left = {"admin_repo_routes.py", "admin_tilda_routes.py", "github_app_routes.py", "publish_connection_routes.py",
-            "admin_index_gate_routes.py"}
-    copy = re.compile(r"^def _?reply\(body, status: int = 200\) -> JSONResponse:", re.MULTILINE)
+            "admin_index_gate_routes.py", "audit_routes.py", "repo_routes.py", "tg_routes.py", "vk_routes.py"}
+    copy = re.compile(r"^def _?reply\(body\b", re.MULTILINE)
     found = {p.name for p in Path(echo_api.__file__).parent.rglob("*.py")
              if p.name != "route_tools.py" and copy.search(p.read_text(encoding="utf-8"))}
-    assert found == left
+    assert found <= left, "ответ без кэша уже есть в echo_api/route_tools.py"

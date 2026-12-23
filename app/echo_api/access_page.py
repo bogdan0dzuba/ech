@@ -115,6 +115,7 @@ a { color: #2358b8 }
  async function request(path, data, known = texts) {
    // ответа нет: прерываем, иначе кнопки остались бы выключены. Дольше ждем только то, где сервер сам ходит наружу
    const limit = new AbortController();
+   let refusal = null; // сервер ответил отказом. Все остальное у записи (обрыв, шлюз) это «неизвестно»: могла пройти
    const timer = setTimeout(() => limit.abort(), ['status', 'start', 'skip'].includes(path) ? 20000 : 45000);
    try {
      const response = await fetch('/access-link/' + path, {
@@ -122,14 +123,17 @@ a { color: #2358b8 }
        body:JSON.stringify(data), credentials:'same-origin', cache:'no-store',
        referrerPolicy:'no-referrer', signal:limit.signal
      });
-     if (response.status === 410) throw new Error('gone');
+     if (response.status === 410) throw refusal = new Error('gone');
      if (!response.ok) {
        const failure = await response.json().catch(() => ({}));
-       throw new Error(typeof known[failure.error] === 'string' ? failure.error : 'request');
+       if (typeof known[failure.error] === 'string') throw refusal = new Error(failure.error);
+       if (response.status < 500) throw refusal = new Error('request');
+       throw new Error('gateway');
      }
      return await response.json();
-   } catch (error) {
-     throw limit.signal.aborted ? new Error('timeout') : error;
+   } catch (_) {
+     throw limit.signal.aborted ? new Error('timeout')
+       : refusal || new Error(path === 'status' ? 'request' : 'unknown');
    } finally { clearTimeout(timer); }
  }
  function add(parent, tag, text, cls) {
@@ -256,11 +260,14 @@ a { color: #2358b8 }
    return {open:true, connected:false};
  }
  // состояние без действия человека: опрос, возврат на вкладку
+ let turn = 0, answered = 0; // чтения идут разом: ответ, начатый раньше уже полученного, устарел, даже если экран тот же
  async function reread() {
-   const before = last;
+   if (!last) return load(); // на экране ничего нет: обычная загрузка со своими сообщениями
+   const before = last, mine = ++turn;
    let gone = false; // остальные сбои не показываем: на экране прежнее состояние, повторим
    const data = await request('status', {token}).catch(error => { gone = error.message === 'gone'; });
-   if (busy || last !== before) return; // пока шел ответ, человек нажал кнопку
+   if (busy || last !== before || mine < answered) return; // пока шел ответ, человек нажал кнопку
+   if (data) answered = mine;
    if (gone) return refuse('gone');
    if (!data || JSON.stringify(data) === JSON.stringify(before)) return;
    const text = by('notice').textContent, own = text && text === siteNote;
@@ -763,16 +770,20 @@ a { color: #2358b8 }
    notice(texts[code] || (last ? 'Не удалось продолжить. Проверьте интернет и попробуйте снова.'
      : 'Страница не загрузилась. Проверьте интернет и нажмите «Повторить».'));
  }
- // действие прервано или работу остановили: само действие не повторяем, показываем, что есть на сервере
+ // итог действия неизвестен или работу остановили: само действие не повторяем, показываем, что есть на сервере
  async function settled(code) {
    try { show(await request('status', {token})); }
    catch (error) {
      if (error.message === 'gone') return refuse('gone');
-     return code === 'service_hold' ? refuse(code)
-       : notice('Ответ не пришел, и обновить страницу не вышло. Проверьте интернет и попробуйте еще раз.');
+     if (code === 'service_hold') return refuse(code);
+     // прошел ли шаг, неизвестно: прежние кнопки звали бы повторить его. «Повторить» здесь только перечитывает
+     last = null; by('content').hidden = true; by('retry').hidden = false;
+     return notice('Ответ не пришел, и обновить страницу не вышло. Прошел ли последний шаг, пока неизвестно. ' +
+       'Проверьте интернет и нажмите «Повторить»: страница покажет, что получилось.');
    }
-   if (code === 'timeout' && last.held !== true) notice('Ответ не пришел, мы перестали ждать. Ниже то, что ' +
-     'известно сейчас. Если шаг не завершен, нажмите кнопку еще раз.');
+   if (code !== 'service_hold' && last.held !== true) notice((code === 'timeout'
+     ? 'Ответ не пришел, мы перестали ждать.' : 'Ответ не дошел.') + ' Ниже то, что известно сейчас. Если шаг не ' +
+     'завершен, нажмите кнопку еще раз.');
    else if (last.held !== true) refuse(code); // остановку успели снять
  }
  async function run(action) {
@@ -781,7 +792,7 @@ a { color: #2358b8 }
    document.querySelectorAll('button').forEach(b => b.disabled = true);
    try { await action(); }
    catch (error) {
-     if (last && ['timeout', 'service_hold'].includes(error.message)) await settled(error.message);
+     if (last && ['timeout', 'unknown', 'service_hold'].includes(error.message)) await settled(error.message);
      else refuse(error.message);
    }
    finally { busy = false; document.querySelectorAll('button').forEach(b => b.disabled = false); }
@@ -793,9 +804,10 @@ a { color: #2358b8 }
  });
  const refresh = () => run(async () => show(await request('status', {token})));
  // «Назад» из Яндекса или Google показывает сохраненную страницу: обновляем состояние
- window.addEventListener('pageshow', event => { if (event.persisted && token) refresh(); });
+ // погашенную ссылку не перечитываем: ответ известен, а сбой сети затер бы сообщение о ней
+ window.addEventListener('pageshow', event => { if (event.persisted && token && !dead) load(); });
  // вернулись на вкладку или появилась сеть: за это время шаг могли завершить в другом браузере, а ссылку отозвать
- const wake = () => { if (!document.hidden && token && !dead && !busy) return last ? reread() : load(); };
+ const wake = () => { if (!document.hidden && token && !dead && !busy) return reread(); };
  document.addEventListener('visibilitychange', wake);
  window.addEventListener('online', wake);
  window.addEventListener('hashchange', () => location.reload());
@@ -804,9 +816,12 @@ a { color: #2358b8 }
  // вход, который сервер не принял: устарел, начат в другом браузере или в другой вкладке. Ссылка при этом действует
  const login = Object.hasOwn(services, query.get('login') || '') ? query.get('login') : '';
  if (back || login) history.replaceState(null, '', location.pathname + location.hash);
+ let told = false; // чем кончился возврат, говорим один раз: загрузка бывает и повторной
  const load = () => refresh().then(() => {
-   if (back && back !== 'ok' && last) notice(Object.hasOwn(siteTexts, back) ? siteTexts[back] : siteTexts.failed);
-   const step = login && last && last.held !== true && last[login];
+   if (told || !last) return;
+   told = true;
+   if (back && back !== 'ok') notice(Object.hasOwn(siteTexts, back) ? siteTexts[back] : siteTexts.failed);
+   const step = login && last.held !== true && last[login];
    if (step && (['pending', 'waiting', 'failed', 'lost'].includes(step.status) || step.ask || step.tried ||
      (step.gap && !step.gap_skipped))) notice('Вход в ' +
      services[login].name + ' не завершился: прошло больше 10 минут или его начали в другом окне или браузере. ' +

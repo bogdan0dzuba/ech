@@ -583,4 +583,35 @@ describe("поздний ответ не возвращает прежнее п�
     expect(await screen.findByText(/GitHub не принимает этот токен/)).toBeTruthy();
     expect(screen.queryByText("Проверили: доступ читается.")).toBeNull();
   });
+
+  it("тот же репозиторий сохранили заново, пока шло изучение: изучаем заново, форма не остается без предложения", async () => {
+    const first = later();
+    const detect = vi.fn().mockReturnValueOnce(first.promise).mockReturnValue(later().promise);
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(noFormat), detectRepoFormat: detect, saveRepoAccess: vi.fn().mockResolvedValue(noFormat) });
+    await userEvent.click(await screen.findByRole("button", { name: "Заменить токен" }));
+    await fill();
+    await userEvent.click(screen.getByLabelText(CONSENT_LABEL));
+    await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
+    await waitFor(() => expect(detect).toHaveBeenCalledTimes(2));
+    expect(screen.getByText("Изучаем ваш репозиторий…")).toBeTruthy();
+  });
+
+  it("после отключения прежний репозиторий заново не изучается", async () => {
+    const detect = vi.fn().mockReturnValue(later().promise);
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValueOnce(noFormat).mockReturnValue(later().promise), detectRepoFormat: detect, disconnectRepoAccess: vi.fn().mockResolvedValue({ remote_revoked: true }) });
+    await screen.findByText("Изучаем ваш репозиторий…");
+    await off();
+    await screen.findByText(REMOTE_OK);
+    await settle();
+    expect(detect).toHaveBeenCalledTimes(1);
+  });
+
+  it("проверка показала другой репозиторий без формата: изучение одно", async () => {
+    const detect = vi.fn().mockReturnValue(later().promise);
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(active), detectRepoFormat: detect, checkRepoAccess: vi.fn().mockResolvedValue({ ...noFormat, repo: "acme/new", problem: null }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    await screen.findByText("acme/new");
+    await settle();
+    expect(detect).toHaveBeenCalledTimes(1);
+  });
 });

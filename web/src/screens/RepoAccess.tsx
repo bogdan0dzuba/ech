@@ -103,9 +103,11 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   // изучении или подтверждении формата, начатом раньше, к новому не относится. read: номер последнего чтения или записи.
   const link = useRef({ no: 0, key: "" });
   const read = useRef(0);
-  const replaced = useCallback((key: string) => {
+  const [linkNo, setLinkNo] = useState(0); // то же число для эффекта автоизучения
+  const replaced = useCallback((key: string, study = true) => {
     link.current = { no: link.current.no + 1, key };
-    autoDetect.current = false;
+    setLinkNo(link.current.no);
+    autoDetect.current = !study;
     setDetecting(false);
     setConfirmingFormat(false);
   }, []);
@@ -180,14 +182,13 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   }
 
   const needDetect = owner && data !== null && data.status === "no_format" && (!data.proposal || data.proposal.stale);
-  const shownLink = data === null ? "" : linkOf(data); // подключили другой репозиторий: изучаем его тоже
   useEffect(() => {
     if (!needDetect || autoDetect.current) return;
     autoDetect.current = true;
     void detect(true);
     // detect читает только api и alive
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needDetect, shownLink]);
+  }, [needDetect, linkNo]);
 
   const has = data !== null && data.status !== "none";
   // Страница открыта со старым текстом согласия (сервер ждет другую версию): сохранять с ним нельзя, нужна свежая страница
@@ -271,6 +272,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     setNote(null);
     setNoteLink(null);
     setProblem(null);
+    const before = link.current.no;
     try {
       const r = await api.checkRepoAccess();
       if (!alive.current) return;
@@ -282,7 +284,8 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       else if (rest.status === "active" || rest.status === "no_format") setNote("Проверили: доступ читается.");
       // решение 895 (4): формата нет, значит «Проверить доступ» заново изучает репозиторий (кнопка «Изучить репозиторий
       // заново» делает то же без проверки); сервер пускает одно обращение в 10 секунд, detect подождет и повторит
-      if (owner && !p && rest.status === "no_format") void detect(true);
+      // другой репозиторий изучит эффект ниже: второй запрос получил бы отказ по частоте
+      if (owner && !p && rest.status === "no_format" && before === link.current.no) void detect(true);
     } catch (err) {
       if (!alive.current) return;
       setError(repoErrorText(err));
@@ -311,6 +314,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       if (!alive.current) return;
       setError(repoErrorText(err));
       if (err instanceof ApiRequestError && err.code === "consent_outdated") setOutdated(true);
+      if (isChanged(err)) fetchState();
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -327,7 +331,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
         setNote(APP_REMOTE_NOTE);
         setNoteLink(r.app_page ?? data?.app_page ?? null);
       } else setNote(r.remote_revoked ? REMOTE_OK : REMOTE_MANUAL);
-      replaced("");
+      replaced("", false); // на экране еще прежний репозиторий: до перечитывания его не изучаем
       setConfirm(false);
       setFormOpen(false);
       fetchState();

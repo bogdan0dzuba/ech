@@ -10,7 +10,7 @@ import { isOwner } from "../roles";
 import { decodeHost } from "../domain";
 import { qrMatrix, qrPath } from "../qr/matrix";
 import type { SiteSetup } from "../api/types";
-import { common, connectionMark, onSetupChanged, setupChanged } from "../siteSetup";
+import { blogLag, common, connectionMark, onSetupChanged, setupChanged } from "../siteSetup";
 import { Consent } from "./SiteSetupCard";
 import { TELEGRAM_CHANGED } from "../tgChannel";
 
@@ -300,7 +300,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   const actions = plan ? common(plan) : [];
   const consent = setup === "failed"
     ? <p className="small muted">Не удалось узнать, запущена ли настройка сайта. Ссылку можно выдать, а настройку запустите на этой же странице, в карточке «Настройка сайта».</p>
-    : <Consent title={plan?.yandex ? "Этой же кнопкой вы разрешаете нам:" : "Этой же кнопкой вы разрешаете нам, как только появится доступ к Яндексу:"} list={actions} />;
+    : <>{plan?.blog_counter && <p className="small">{blogLag(plan)}</p>}<Consent title={plan?.yandex ? "Этой же кнопкой вы разрешаете нам:" : "Этой же кнопкой вы разрешаете нам, как только появится доступ к Яндексу:"} list={actions} /></>;
 
   async function issue(forget = false) {
     if (!validScope() || working.current) return;

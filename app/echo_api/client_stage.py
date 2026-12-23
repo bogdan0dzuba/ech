@@ -298,6 +298,7 @@ def is_ready(stage: str, publish: str | None, site_off: bool = False) -> bool:
 # пустого аккаунта это «подтвердите, что доступ дал клиент», а не поиск счетчика (Issue #1206). Код `site_setup`,
 # причина в `reason`; `urgent`: без этого шага аналитики не будет. `setup_running`: человек не нужен.
 _SETUP_SELF = ("counter_unknown",)  # настройка разберется сама
+_SETUP_LATER = ("blog_old_counter",)  # о блоге говорим, когда на самом сайте визиты есть
 _SETUP_PAST = ("connect_yandex",)  # доступ виден по подключению: отметка прошлого прохода устарела
 _SETUP_CLIENT = ("write_consent", "install_code", "webmaster_other_code", "install_plugin", "allow_plugin",
                  "reconnect_wordpress", "approve_repo_pr")  # делает клиент или тот, кто ведет его сайт
@@ -319,7 +320,7 @@ def _setup_step(setup: dict | None, sources: dict) -> dict | None:
         return {"code": "site_setup", "who": "team", "reason": "expired", "urgent": True} if waits else None
     needs = [n for n in setup["needs"] if n["code"] not in _SETUP_PAST]
     for need in needs:
-        if need["code"] in _SETUP_SELF:
+        if need["code"] in _SETUP_SELF or need["code"] in _SETUP_LATER and sources["metrika"]["state"] == "no_visits":
             continue
         if need["code"] == "reconnect_yandex":  # токен отвергнут, а подключение еще числится рабочим
             return {"code": "reconnect_metrika", "who": "client", "reason": None}

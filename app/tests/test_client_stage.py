@@ -441,6 +441,11 @@ def _sources(metrika="todo", webmaster="todo", reason=None, **rest):
     (["choose_counter"], {"metrika": "ok", "webmaster": "ok"}, None),
     (["install_code"], {"metrika": "no_visits", "webmaster": "ok"},
      {"code": "site_setup", "who": "client", "reason": "install_code", "urgent": False, "by_link": False}),
+    # на сайте визитов нет: это важнее прежнего счетчика в блоге
+    (["blog_old_counter"], {"metrika": "no_visits", "webmaster": "ok"},
+     {"code": "check_counter", "who": "client", "reason": None}),
+    (["blog_old_counter"], {"metrika": "ok", "webmaster": "ok"},
+     {"code": "site_setup", "who": "team", "reason": "blog_old_counter", "urgent": False, "by_link": False}),
     (["install_plugin"], {"metrika": "ok", "webmaster": "problem", "reason": "verification_needed"},
      {"code": "site_setup", "who": "client", "reason": "install_plugin", "urgent": True, "by_link": False}),
     (["install_code"], {"metrika": "reauth"}, {"code": "reconnect_metrika", "who": "client", "reason": None}),

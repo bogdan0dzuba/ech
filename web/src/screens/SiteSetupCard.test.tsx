@@ -369,6 +369,18 @@ describe("Настройка сайта: что нужно от человека
     expect(await screen.findByText(/В блоге стоит прежний счетчик № 555001/)).toBeTruthy();
   });
 
+  it("Яндекс еще не подключен: прежний номер в блоге назван раньше согласия на замену", async () => {
+    show(setup({ ...lagging, status: "off", consent: null, yandex: false }));
+    expect(await screen.findByText(/В блоге стоит прежний счетчик № 555001/)).toBeTruthy();
+  });
+
+  it("доступа к репозиторию нет, нужный запрос человек закрыл сам: об этом можно сказать", async () => {
+    const check = vi.fn().mockResolvedValue(active());
+    show(active({ needs: [need("reconnect_repo", { url: "https://github.com/owner/site/pull/7", number: 7 })] }), { checkSiteSetup: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Запрос закрыт" }));
+    expect(check).toHaveBeenCalledWith(7);
+  });
+
   it("человек закрыл запрос сам: его слово уходит на сервер с номером", async () => {
     const check = vi.fn().mockResolvedValue(active());
     const url = "https://github.com/owner/site/pull/7";
@@ -673,7 +685,8 @@ describe("Настройка сайта: тексты и ответ сервер
     expect([good.link?.href, old.link?.href]).toEqual([url, url]);
     expect(good.text).toMatch(/можно принять его/);
     expect(old.text).toMatch(/не принимайте его/);
-    expect(needText(need("reconnect_repo"), active()).link).toBeUndefined();
+    expect([good.closed, old.closed]).toEqual([7, 7]);
+    expect(needText(need("reconnect_repo"), active())).toMatchObject({ link: undefined, closed: undefined });
     expect(read({ code: "close_repo_pr", lost: true })).toMatchObject({ act: { kind: "closed", number: 7 }, link: { href: url } });
     expect(read({ code: "close_repo_pr" }).act).toEqual({ kind: "href", label: "Открыть запрос", href: url });
   });

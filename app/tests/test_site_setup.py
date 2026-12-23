@@ -9,12 +9,13 @@ import threading
 import time
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
 from helpers import FakeGateway
-from sqlalchemy import func, select, text, update
+from sqlalchemy import event, func, select, text, update
 from test_publisher import make_client
 
 from echo_api import access_site, connections, repo_access, site_check, site_probe
@@ -1840,6 +1841,21 @@ def test_working_code_of_a_foreign_counter_is_explained_to_the_staff(db, world):
     assert codes(db, cid) == [] and ss.view(db, cid)["steps"]["data"] is True
 
 
+def test_silent_metrika_is_not_told_as_no_visits(db, world, monkeypatch):
+    """Визиты прочитать не удалось: «посещений отсюда пока не видно» было бы выдумкой."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.html_meta, world.html_ids = True, ["555001"]
+    world.counters[0].update(site="other.example", mirrors=[])
+
+    def silent(*a):
+        raise ApiError("unavailable")
+
+    monkeypatch.setattr(world, "metrika_totals", silent)
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "active"
+
+
 def test_empty_verification_tag_is_replaced_not_doubled(db, world):
     """Отчет #1206: пустой метатег не считаем кодом, но просим заменить: второй такой тег рядом с ним мешает."""
     cid, uid = with_counter(db, world, engine="tilda")
@@ -3033,6 +3049,104 @@ def test_lost_repository_access_asks_to_close_the_needless_request(db, world, mo
     db.commit()
     go(db, cid, world)
     assert world.github.prs[1]["state"] == "closed" and ss.view(db, cid)["status"] == "done"
+
+
+@pytest.mark.parametrize("code", [401, 403, 404])
+@pytest.mark.parametrize("needless", [True, False])
+def test_access_refused_by_github_itself_is_a_lost_access(db, world, code, needless):
+    """В кабинете доступ рабочий, а GitHub его уже не принимает: то же, что отозванный доступ, а не «поставьте сами»."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    pull = {"number": 1, "url": PULL % world.github.repo}
+    if needless:
+        world.html_ids, world.visits[555001] = ["555001"], 5
+        world.hosts["https:client.example:443"] = "VERIFIED"
+    world.github.fail = [("GET", "", code), ("PATCH", "", code)]
+    go(db, cid, world, 2)
+    want = {"code": "close_repo_pr", **pull, "lost": True} if needless else {"code": "reconnect_repo", **pull}
+    assert ss.setup_of(db, cid).needs == [want]
+    ss.check_now(db, cid, closed=1)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == ([] if needless else [{"code": "reconnect_repo"}])
+    assert ss.view(db, cid)["status"] == ("done" if needless else "active")
+
+
+@pytest.mark.parametrize("how", ["revoked", "broken"])
+def test_disconnected_repository_with_an_open_request_asks_for_the_access(db, world, how):
+    """Доступ отключили в кабинете, код еще нужен: годный запрос не называем ненужным и второй код не выдаем. Человек
+    закрыл запрос: дальше ставит код сам."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    if how == "revoked":
+        repo_access.revoke(db, cid, uid)
+    else:
+        assert repo_access.mark_problem(db, cid, world.github.repo, "token_invalid")
+    db.commit()
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "reconnect_repo", "number": 1, "url": PULL % world.github.repo}]
+    ss.check_now(db, cid, closed=1)
+    go(db, cid, world)
+    assert codes(db, cid) == ["install_code"]
+
+
+def test_word_about_the_closed_request_ends_when_it_is_seen_open(db, world, monkeypatch):
+    """Доступ вернулся, запрос на деле открыт: доступ снова пропал, и о ненужном запросе просим опять."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    assert ss.check_now(db, cid, closed=1) is True
+    assert ops(db, cid, "install_repo")[0].after["closed_by_person"] is True
+    go(db, cid, world)
+    op = ops(db, cid, "install_repo")[0]
+    assert "closed_by_person" not in op.after and (op.status, op.resource) == ("done", "1")
+    world.html_ids = ["555001"]
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    lose_repo(monkeypatch)
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr"]
+
+
+@pytest.mark.parametrize("days, data", [(1, False), (8, True)])
+def test_visits_count_when_a_person_closed_the_request_long_ago(db, world, monkeypatch, days, data):
+    """Счетчик стоит в тег-менеджере, доступ к репозиторию снят, запрос закрыт со слов человека: предпросмотра нет."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    lose_repo(monkeypatch)
+    db.execute(update(SiteSetupOp).values(updated_at=func.now() - timedelta(days=20)))
+    db.commit()
+    assert ss.check_now(db, cid, closed=1) is True
+    assert ops(db, cid, "install_repo")[0].updated_at > now() - timedelta(days=1)  # срок идет от слова человека
+    db.execute(update(SiteSetupOp).values(updated_at=func.now() - timedelta(days=days)))
+    db.commit()
+    world.tag_manager, world.visits[555001] = True, 4
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["data"] is data
+
+
+def test_undo_and_the_word_about_the_request_lock_in_one_order(db, world):
+    """Отмена берет настройку раньше журнала, как и «Запрос закрыт»: иначе взаимная блокировка."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    seen: list[str] = []
+    runner = SimpleNamespace(submit=lambda job: None)
+
+    def note(conn, cursor, statement, *rest):
+        if "FOR UPDATE" in statement and "FROM site_setup " in statement.replace("\n", " "):
+            seen.append("setup")
+        if statement.startswith("UPDATE site_setup_op"):
+            seen.append("op")
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", note)
+    try:
+        ss.undo(db, cid, ops(db, cid, "install_repo")[0].id, user_id=uid, runner=runner, deps=world)
+    finally:
+        event.remove(engine, "before_cursor_execute", note)
+    assert seen[:2] == ["setup", "op"]
 
 
 def test_accepted_request_is_not_marked_as_closed(db, world):

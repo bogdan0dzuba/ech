@@ -296,6 +296,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
   return (
     <div className="stack">
       <p>После запуска работаем сами. Если понадобитесь вы, скажем, что сделать.</p>
+      {data.blog_counter && <p>{blogLag(data)}</p>}
       {!data.yandex ? (
         <>
           <p className="small muted">{team ? "Если сайт не ваш, создайте для клиента ссылку в карточке «Запросить доступы у клиента»" : "Если счетчик и сайт на аккаунте другого человека, отправьте ему ссылку с этого экрана"}: вместе с ней начнется и настройка.</p>
@@ -322,7 +323,6 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
         </>
       ) : (
         <>
-          {data.blog_counter && <p>{blogLag(data)}</p>}
           <Consent title="Нажимая «Настроить сайт», вы разрешаете нам:" list={list} />
           {separate && owner && (
             <label className="row small" style={{ alignItems: "flex-start", flexWrap: "nowrap" }}>
@@ -439,6 +439,11 @@ function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoos
               <a className="btn" href={main.text.link.href} target="_blank" rel="noopener noreferrer">
                 {main.text.link.label}
               </a>
+            )}
+            {main.text.closed !== undefined && (
+              <button type="button" className="btn" disabled={lock} onClick={() => onCheck(main.text.closed)}>
+                Запрос закрыт
+              </button>
             )}
             {data.status === "active" && (
               <button type="button" className={`btn ${a?.kind === "check" && !main.text.code ? "primary" : "ghost"}`} disabled={lock} onClick={() => onCheck()}>

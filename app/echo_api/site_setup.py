@@ -784,7 +784,9 @@ class Pass:
                      or address == "new" and self._created_by_us())
         if not self.ours:
             self.stranger = "other_site" if address == "foreign" else "site_unknown"
-            if self.code_seen:  # ставить код не просим, он работает: сотрудник поправит адрес в Метрике или счетчик
+            # ставить код не просим, он работает: сотрудник поправит адрес в Метрике или счетчик. Визиты не прочитали:
+            # «посещений отсюда нет» не говорим
+            if self.code_seen and self.data_known:
                 self.need(OTHER_ADDRESS)
 
     def _address(self) -> str:
@@ -839,11 +841,12 @@ class Pass:
         with self.factory() as db:
             rows = db.scalars(select(SiteSetupOp).where(
                 SiteSetupOp.site_id == self.site_id, SiteSetupOp.host == self.host,
-                SiteSetupOp.action == "install_repo",
-                or_(SiteSetupOp.status.not_in(("failed", "rolled_back")),
-                    SiteSetupOp.updated_at > func.now() - _seconds(timedelta(days=DATA_DAYS))))).all()
+                SiteSetupOp.action == "install_repo")).all()
+            old = now() - timedelta(days=DATA_DAYS)  # закрытый (и со слов человека) запрос визитов больше не дает
             return any(site_template.has_value(op.after["code"], "metrika_id", str(self.counter))
-                       and not (on_page and op.after.get("merged")) for op in rows)
+                       and not (on_page and op.after.get("merged"))
+                       and not (op.updated_at <= old and (op.status in ("failed", "rolled_back")
+                                                          or op.after.get("closed_by_person"))) for op in rows)
 
     # --- код на сайте ---
 
@@ -889,11 +892,13 @@ class Pass:
             return
         with self.factory() as db:
             channel = channel_of(db, self.client_id, site_of(db, self.client_id), self.view)
+        # репозиторий отключили в кабинете, а наш запрос в нем открыт: просим вернуть доступ, а не ставить второй код
+        cut_off = channel in ("static", "other") and _unsettled_pull(pr) is not None
         if channel == "wordpress" and "install_wordpress" in self.actions and (missing or open_wp):
             self.install_wordpress(missing)
             if any(n["code"] in PLUGIN_STOPS for n in self.needs):
                 self._ask_tag(missing)
-        elif channel == "repo" and "install_repo" in self.actions and (missing or open_repo):
+        elif (channel == "repo" or cut_off) and "install_repo" in self.actions and (missing or open_repo):
             self.install_repo(missing)
             open_repo = False
         elif missing:
@@ -1029,6 +1034,8 @@ class Pass:
             self._install_repo(repo, name, missing, leave)
         except site_template.TemplateError as e:
             op = self.last_op("install_repo")
+            if e.code == "token_invalid" or e.code == "forbidden" and op is not None and not _readable(repo, op):
+                return self._lost_repo(missing, leave)  # в кабинете доступ числится рабочим, а GitHub его уже не принял
             self.unsettled = op is not None and op.status in OPEN and e.code in ("unavailable", "rate_limited")
             if not missing and op is not None and op.status == "done" and op.resource:
                 # ставить нечего, а закрыть ненужный запрос не вышло: «готово» с ним не пишем, просим человека
@@ -1039,15 +1046,16 @@ class Pass:
                     self._ask_tag(missing)
         finally:
             repo.close()
+        return None
 
     def _lost_repo(self, missing: dict, leave: bool) -> None:
         """Доступа к репозиторию нет: что стало с нашим запросом, не видно, поэтому даем человеку ссылку на него. Лишний
         просим закрыть и ждем его слова (check_now, closed): иначе позднее принятие дало бы второй счетчик."""
         op = self.last_op("install_repo")
         pull, needless = {}, False
-        if op is not None and op.status == "done" and op.resource and not (
-                op.after.get("merged") or op.after.get("closed_by_person")):
-            pull = {"number": int(op.resource), "url": _pull_url(op.after["repo"], int(op.resource))}
+        number = _unsettled_pull(op)
+        if op is not None and number is not None:
+            pull = {"number": number, "url": _pull_url(op.after["repo"], number)}
             needless = leave or self._outdated(op, missing)
         if missing:  # с доступом ненужный запрос закроем сами
             self.need("reconnect_repo", **pull, **({"outdated": True} if needless else {}))
@@ -1070,6 +1078,11 @@ class Pass:
         if op is not None and op.status == "done":
             pull = repo.pull(op.id.hex)
             state = "closed" if pull is None else pull.state
+            if state == "open" and op.after.get("closed_by_person"):  # запрос открыт: прежнее слово больше не действует
+                after = {k: v for k, v in op.after.items() if k != "closed_by_person"}
+                with self.factory() as db:
+                    _finish_op(db, op.id, ("done",), "done", error=op.error, after=after)
+                op = self.last_op_by_id(op.id)
             needless = state == "open" and (leave or self._outdated(op, missing))
             if (state == "closed" and op.error == "outdated") or needless:
                 op, state = self._withdraw(repo, op, pull if state == "open" else None, leave)
@@ -1270,6 +1283,24 @@ def _change(before: dict):
 def _has(have: dict, want: dict, op: SiteSetupOp) -> bool:
     """Стоят ли в плагине значения want. Смотрим только те, что меняла операция: остальные мог вписать человек."""
     return all(have[k] == want[k] for k in want if op.before[k] != op.after[k])
+
+
+def _unsettled_pull(op: SiteSetupOp | None) -> int | None:
+    """Номер отправленного запроса, о судьбе которого мы не знаем ни от GitHub, ни со слов человека."""
+    if op is None or op.status != "done" or not op.resource:
+        return None
+    if op.after.get("merged") or op.after.get("closed_by_person"):
+        return None
+    return int(op.resource)
+
+
+def _readable(repo, op: SiteSetupOp) -> bool:
+    """Отказали в одной записи или во всем: в первом случае судьбу запроса мы увидим сами."""
+    try:
+        repo.pull(op.id.hex)
+    except site_template.TemplateError as e:
+        return e.code not in ("token_invalid", "forbidden")
+    return True
 
 
 def _pull_url(repo: str, number: int) -> str:
@@ -1519,7 +1550,7 @@ def _closed_by_person(db: Session, setup: SiteSetup, number: int) -> bool:
     db.refresh(op, with_for_update=True)
     if op.status != "done" or op.after.get("merged") or op.after.get("closed_by_person"):
         return False
-    op.after = {**op.after, "closed_by_person": True}
+    op.after, op.updated_at = {**op.after, "closed_by_person": True}, now()
     return True
 
 
@@ -1610,6 +1641,8 @@ def undo(db: Session, client_id, op_id, *, user_id, runner=None, deps=None) -> N
     if lease is None:
         raise Refused("busy", 409, 30)
     _lock_people(db, client_id, user_id)
+    # сначала настройка, потом журнал: так же берет их «Запрос закрыт»
+    setup = db.get(SiteSetup, op.site_id, populate_existing=True, with_for_update=True)
     taken = db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op.id, SiteSetupOp.status == op.status,
                                                  SiteSetupOp.updated_at == op.updated_at).values(
         status="rolling_back", error=None, undone_by=user_id, updated_at=func.now())).rowcount
@@ -1617,7 +1650,7 @@ def undo(db: Session, client_id, op_id, *, user_id, runner=None, deps=None) -> N
         db.rollback()
         _drop_lease(db, op.site_id, lease)
         raise Refused("wrong_state")
-    _switch_off(db.get(SiteSetup, op.site_id, populate_existing=True))
+    _switch_off(setup)
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.undo",
                     object_id=str(op.id), detail={"action": op.action}))
     db.commit()

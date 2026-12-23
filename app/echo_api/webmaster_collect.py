@@ -573,6 +573,14 @@ class ClientRun:
             begin = end - timedelta(days=SEARCH_WINDOW_DAYS - 1)
             try:
                 got_rows = self.api.webmaster_popular_queries(self.token(), self.host_id, begin, end)
+                if not got_rows["rows"]:
+                    # 18.12.2026 за 28 дней пришел пустой список у всех сайтов, хотя показы у сайта есть. Справочник
+                    # описывает этот список за последнюю неделю, поэтому второй вопрос без дат.
+                    self.counts["queries_retry_no_shows" if got_rows.get("listed") else "queries_retry_no_rows"] += 1
+                    got_rows = self.api.webmaster_popular_queries(self.token(), self.host_id)
+                    begin, end = started.date() - timedelta(days=7), started.date() - timedelta(days=1)
+                    if got_rows["rows"]:
+                        self.counts["queries_week"] += 1
             except ApiError as e:
                 code = "not_indexed" if e.code == "not_indexed" else CODE_MAP.get(e.code, "error")
                 self._queries_error(code, started)

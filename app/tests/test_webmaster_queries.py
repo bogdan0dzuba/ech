@@ -101,12 +101,16 @@ def test_popular_queries_takes_at_most_one_page():
 class QWm(FakeWm):
     def __init__(self, rows=None):
         super().__init__()
+        self.week, self.listed = None, 0  # ответ без дат; строк в ответе Яндекса до отбора
         self.rows = [{"query": "ремонт газового котла", "shows": 120, "clicks": 9, "position": 2.5},
                      {"query": "котел купить", "shows": 300, "clicks": None, "position": 5.0}] if rows is None else rows
 
-    def webmaster_popular_queries(self, token, host_id, date_from, date_to):
+    def webmaster_popular_queries(self, token, host_id, date_from=None, date_to=None):
         self._hit("popular", token, host_id, (date_from, date_to))
-        return {"rows": [dict(r) for r in self.rows], "total": len(self.rows), "date_from": None, "date_to": None}
+        if date_from is None and self.week is not None:
+            return {"rows": [dict(r) for r in self.week], "total": len(self.week), "date_from": "2026-12-14",
+                    "date_to": "2026-12-20"}
+        return {"rows": [dict(r) for r in self.rows], "listed": self.listed, "total": len(self.rows), "date_from": None, "date_to": None}
 
 
 def snap(db, cid):
@@ -167,11 +171,37 @@ def test_personal_data_like_queries_are_not_stored(web, db, gw, on):
     assert row.dropped_pii == 3
 
 
+def test_popular_queries_without_dates_asks_for_yandex_period():
+    api, rec = api_with((200, answer(item("пусто", shows=0))))
+    got = api.webmaster_popular_queries("T", HOST)
+    assert "date_" not in rec.calls[1][1] and "limit=%d" % POPULAR_LIMIT in rec.calls[1][1]
+    assert got["rows"] == [] and got["listed"] == 1
+
+
+@pytest.mark.parametrize("listed, why", [(0, "queries_retry_no_rows"), (4, "queries_retry_no_shows")])
+def test_empty_month_is_asked_again_for_the_week(web, db, gw, on, listed, why):
+    cid, _ = setup_client(web, db, gw)
+    api = QWm([])
+    api.listed, api.week = listed, [{"query": "котел купить", "shows": 30, "clicks": 1, "position": 5.0}]
+    counts = collect(gw, api)
+    assert (counts[why], counts["queries_week"], counts["queries_ok"], counts["queries_empty"]) == (1, 1, 1, 0)
+    row = snap(db, cid)
+    assert [r["query"] for r in row.rows] == ["котел купить"]
+    assert (row.period_from, row.period_to) == (date(2026, 12, 14), date(2026, 12, 20))  # период из ответа Яндекса
+
+
+def test_month_with_queries_is_not_asked_twice(web, db, gw, on):
+    setup_client(web, db, gw)
+    api = QWm()
+    counts = collect(gw, api)
+    assert api.names().count("popular") == 1 and not [k for k in counts if k.startswith("queries_retry")]
+
+
 def test_empty_answer_is_no_data_not_zero(web, db, gw, on):
     cid, _ = setup_client(web, db, gw)
     counts = collect(gw, QWm([]))
     row = snap(db, cid)
-    assert counts["queries_empty"] == 1 and row.status == "empty" and row.rows is None
+    assert counts["queries_empty"] == 1 and row.status == "empty" and row.rows is None and not counts["queries_week"]
     assert wq.by_key(db, cid)["keys"] == {}
 
 

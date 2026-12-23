@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from helpers import ORIGIN, TOKEN, begin, count, sign_in, state_of
 from sqlalchemy import func, select, text, update
 
+from echo_api import api_routes, crypto
 from echo_api import connections as conn_svc
-from echo_api import crypto
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.main import app
@@ -240,6 +240,26 @@ def test_engine_choice_keeps_the_counter_written_meanwhile(web, db, gw):
     db.execute(update(Site).values(engine="unknown"))
     db.commit()
     assert put(metrika_counter_id=None) == (200, "other", None)  # отключают счетчик явно
+
+
+@pytest.mark.parametrize("meanwhile, answer", [
+    ({"metrika_counter_id": 777}, (200, "https://example.ru", 777)),  # настройка записала счетчик: берем его
+    ({"url": "https://other.ru", "metrika_counter_id": 777}, (409, "https://other.ru", 777))])  # уже другой сайт
+def test_omitted_counter_is_read_under_the_lock(web, db, gw, monkeypatch, meanwhile, answer):
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://example.ru", "engine": "unknown"}, headers=H)
+    taken = api_routes.projects.site_taken
+
+    def slow(*args):  # между чтением сайта и блокировкой его успели изменить
+        with session_factory()() as other:
+            other.execute(update(Site).values(**meanwhile))
+            other.commit()
+        return taken(*args)
+
+    monkeypatch.setattr(api_routes.projects, "site_taken", slow)
+    r = web.put("/api/site", json={"url": "https://example.ru", "engine": "other"}, headers=H)
+    db.expire_all()
+    assert (r.status_code, *db.execute(select(Site.url, Site.metrika_counter_id)).one()) == answer
 
 
 @pytest.mark.parametrize("raw", ["https://instagram.com/stroyka", "vk.com/stroyka", "https://m.vk.com", "t.me/stroyka"])

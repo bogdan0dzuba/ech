@@ -565,7 +565,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
     if _staff_runs(db, cid):
         for s in steps:
             text = STAFF_DOES.get((s["key"], s["code"]))
-            if s["who"] == "client" and text:
+            if text:
                 s.update(who="team", text=text)
     _states(steps)
     blockers = [s["key"] for s in steps if s["state"] == "blocked"]

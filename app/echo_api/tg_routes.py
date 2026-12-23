@@ -15,18 +15,14 @@ from echo_api import service_hold, shown_version
 from echo_api import tg_channel as tg
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
+from echo_api.route_tools import reply
 
 router = APIRouter(prefix="/api/connections/telegram")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-
-
-def _reply(body, status: int = 200, extra: dict | None = None) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers={**NO_STORE, **(extra or {})})
 
 
 def _error(code: str, status: int = 422) -> JSONResponse:
     extra = {"Retry-After": str(tg.CHECK_INTERVAL)} if code in ("rate_limited", "busy") else None
-    return _reply({"error": code}, status, extra)
+    return reply({"error": code}, status, extra)
 
 
 def _held(db: Session, client_id) -> JSONResponse | None:
@@ -46,7 +42,7 @@ class ConfirmBody(BaseModel):
 
 @router.get("")
 def get_channel(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    return _reply(tg.view(db, tg.get(db, cur.client.id)))
+    return reply(tg.view(db, tg.get(db, cur.client.id)))
 
 
 @router.post("/code")
@@ -58,7 +54,7 @@ def issue_code(cur: Current = Depends(owner), db: Session = Depends(get_db)):
         code = tg.issue_code(db, cur.client.id, cur.user.id)
     except tg.ConnectError as e:
         return _error(e.code, e.status)
-    return _reply({**tg.view(db, tg.get(db, cur.client.id)), "code": code})
+    return reply({**tg.view(db, tg.get(db, cur.client.id)), "code": code})
 
 
 @router.post("/confirm")
@@ -72,7 +68,7 @@ def confirm_channel(body: ConfirmBody, cur: Current = Depends(owner), db: Sessio
                          consent_version=body.consent_version)
     except tg.ConnectError as e:
         return _error(e.code, e.status)
-    return _reply(tg.view(db, row))
+    return reply(tg.view(db, row))
 
 
 class AutopostBody(BaseModel):
@@ -91,7 +87,7 @@ def set_autopost(body: AutopostBody, cur: Current = Depends(owner), db: Session 
         row = tg.set_autopost(db, cur.client.id, cur.user.id, body.enabled, body.expected)
     except tg.ConnectError as e:
         return _error(e.code, e.status)
-    return _reply(tg.view(db, row))
+    return reply(tg.view(db, row))
 
 
 @router.post("/check")
@@ -107,7 +103,7 @@ def check_channel(cur: Current = Depends(owner), db: Session = Depends(get_db),
     body = tg.view(db, row)
     if transient is not None:
         body["problem"] = transient
-    return _reply(body)
+    return reply(body)
 
 
 @router.delete("")
@@ -117,4 +113,4 @@ def delete_channel(cur: Current = Depends(owner), db: Session = Depends(get_db),
     другое: 409 connection_changed."""
     if not tg.revoke(db, cur.client.id, cur.user.id, expected=expected):
         return _error("not_connected", 409)
-    return _reply({"disconnected": True})
+    return reply({"disconnected": True})

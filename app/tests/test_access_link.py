@@ -479,6 +479,8 @@ def test_stopped_project_does_not_send_the_client_to_a_service(web, staff, phone
     assert shown["held"] is True and shown["site"] is None
     resp = press(phone, token, provider=provider)
     assert (resp.status_code, resp.json()) == (409, {"error": "service_hold"})
+    resp = press(phone, token, "skip", provider)  # раунд 14, п. 16: и пропуск из старой вкладки не записан
+    assert (resp.status_code, resp.json()) == (409, {"error": "service_hold"})
     assert seen(phone, token)[provider]["status"] == "pending"  # вход не начат
     change(db, update(Client).where(Client.id == cid(staff)).values(status="active", site_off_at=None))
     give(phone, token, provider)
@@ -1093,6 +1095,20 @@ def test_late_failure_does_not_cancel_a_started_login(web, staff, phone, ya, db,
     back(phone, first)
     back(second, states[0])
     assert seen(phone, token)["yandex"] == OK
+
+
+def test_project_stopped_during_the_skip_keeps_the_step(web, staff, phone, ya, db, monkeypatch):
+    """Остановка пришла, когда запрос уже шел: она видна под блокировкой клиента, шаг прежний."""
+    token, real = issue(web, staff), invites.skip
+
+    def raced(*args, **kw):
+        change(db, update(Client).where(Client.id == cid(staff)).values(status="suspended"))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(invites, "skip", raced)
+    resp = press(phone, token, "skip")
+    assert (resp.status_code, resp.json()) == (409, {"error": "service_hold"})
+    assert seen(phone, token)["yandex"]["status"] == "pending"
 
 
 @pytest.mark.parametrize("path", ["start", "skip"])

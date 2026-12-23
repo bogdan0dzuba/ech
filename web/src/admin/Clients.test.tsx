@@ -486,7 +486,7 @@ describe("Клиенты: разбор ответов", () => {
 });
 
 describe("Клиенты: карточка", () => {
-  it("решение 926: канал подключен: «Публикация подключена» с меткой, без обещания выхода статей; «Подключения готовы» в шапке", async () => {
+  it("решение 926: канал подключен: «Канал публикации» с меткой «Канал подключен», без обещания выхода статей; «Подключения готовы» в шапке", async () => {
     const row = item("8", { name: "Подключенный", stage: "analytics_connected", publish: "connected", ready: true });
     openCard(row, {}, { ready: true, next_action: { code: "none", who: "none" }, next_publish: { code: "none", who: "none" },
       publish: { state: "connected", kind: "repo", reason: null, fix: null, handoff: null, blog_place: "path" } });

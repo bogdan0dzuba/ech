@@ -55,6 +55,7 @@ export function PlanBlock({ owner }: { owner: boolean }) {
 /** Мини-блок «Нейросети». Маршрут замеров закрыт в режиме поддержки (сервер отвечает 403): там не запрашиваем. */
 export function AiBlock({ support }: { support: boolean }) {
   const api = useApi();
+  const off = useSiteOff();
   const q = useBlock(() => api.getAiResults(), [api], !support);
   const s = q.status === "ready" ? aiSummary(q.data) : null;
   return (
@@ -87,11 +88,11 @@ export function AiBlock({ support }: { support: boolean }) {
         </p>
       ) : s.kind === "no_conclusion" ? (
         <p className="small muted" data-ai="no_conclusion">
-          Замер {fmtDate(s.date)} без вывода: полных ответов слишком мало. Результаты появятся после следующего замера.
+          Замер {fmtDate(s.date)} без вывода: полных ответов слишком мало.{off ? "" : " Результаты появятся после следующего замера."}
         </p>
       ) : (
         <p className="small muted" data-ai="none">
-          Готовим: замеры нейросетей пока не запущены, результаты появятся после первого замера. От вас ничего не нужно.
+          {off ? "Замеров пока нет." : "Готовим: замеры нейросетей пока не запущены, результаты появятся после первого замера. От вас ничего не нужно."}
         </p>
       )}
     </section>

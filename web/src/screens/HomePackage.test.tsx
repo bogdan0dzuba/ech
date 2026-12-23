@@ -224,6 +224,25 @@ describe("Главная: ваш пакет и ход работы", () => {
     expect(document.body.textContent).toContain("Сайт ventprom.example.");
   });
 
+  it("сайт отключен, работа еще не начиналась: сроков начала, выхода и замеров не обещаем", async () => {
+    const results = emptyHomeResults("28");
+    results.planned = { ...results.planned, month: { from: "2026-12-04", to: "2027-01-03", due: 4, published: 2, remaining: 2 }, package: true };
+    const ai = (systems: unknown[]) => vi.fn().mockResolvedValue({ panel_version: null, next_planned: null, systems, questions: [] });
+    const over = { getHomeResults: vi.fn().mockResolvedValue(results), getPackage: vi.fn().mockResolvedValue({ ...pkg, months: [], totals: null, pipeline: null }), getAiResults: ai([]) };
+    const promise = /По плану до|начинается|начнется|появятся|Готовим|Делаем сейчас/;
+    await show(over);
+    await waitFor(() => expect(fact("now")).toBeTruthy());
+    for (const id of ["done-empty", "home-next"]) expect(screen.getByTestId(id).textContent).toMatch(promise);
+    expect([fact("done")!, fact("now")!].every((x) => promise.test(x.textContent!))).toBe(true);
+    await waitFor(() => expect(document.querySelector("[data-ai='none']")?.textContent).toMatch(promise));
+    cleanup();
+    await show(over, { ...base, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
+    await waitFor(() => expect(fact("done")?.textContent).toContain("Пакет еще не начался"));
+    await waitFor(() => expect(document.querySelector("[data-ai='none']")?.textContent).toContain("Замеров пока нет."));
+    await waitFor(() => expect(screen.getByTestId("home-next").textContent).toContain("Вышло по плану месяца: 2 из 4."));
+    expect(document.querySelector(".home")!.textContent).not.toMatch(promise);
+  });
+
   it("сайт отключен, сводка не ответила: «нужно ли что-то от вас» не гадаем", async () => {
     await show({ getInsights: vi.fn().mockRejectedValue(new Error("сбой")) }, { ...base, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
     await waitFor(() => expect(fact("next")).toBeTruthy());

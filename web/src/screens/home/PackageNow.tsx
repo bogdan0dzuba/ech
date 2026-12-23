@@ -51,8 +51,9 @@ export function PackageNow({ results, resultsFailed, resultsLoading, waiting, ed
   if (v) {
     facts.push(planFact(v));
     const d = doneFact(v);
-    if (d) facts.push(d);
-    const n = nowFact(v);
+    // сайт отключен: сейчас ничего не делаем и начало работы не обещаем
+    if (d) facts.push(siteOff && !d.progress ? { ...d, note: undefined } : d);
+    const n = siteOff ? null : nowFact(v);
     if (n) facts.push(n);
   }
   // пока ответы идут, строки без данных не мигают «нет данных»

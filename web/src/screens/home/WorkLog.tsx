@@ -9,12 +9,13 @@ const ddmm = (iso: string) => (/^\d{4}-\d{2}-\d{2}/.test(iso) ? `${iso.slice(8, 
 
 /** «Выполнено за период»: выходы статей, правки страниц, согласование плана (решение 880). */
 export function Done({ data }: { data: HomeResults }) {
+  const off = useSiteOff();
   const more = data.done_total - data.done.length;
   return (
     <Section title="Выполнено за период" aside={<Link className="small" to="/published">Все вышедшие</Link>}>
       {data.done.length === 0 ? (
         <p className="small muted" data-testid="done-empty">
-          {data.reason === "start_unknown" ? "Дата начала работы еще не назначена." : data.work.published.total === 0 ? "Первые статьи готовим: они появятся здесь после выхода." : "За этот период выходов и правок не было."}
+          {data.reason === "start_unknown" ? "Дата начала работы еще не назначена." : data.work.published.total === 0 && !off ? "Первые статьи готовим: они появятся здесь после выхода." : "За этот период выходов и правок не было."}
         </p>
       ) : (
         <ul className="hm-list" data-testid="home-done">
@@ -56,7 +57,7 @@ export function Done({ data }: { data: HomeResults }) {
 export function Next({ data, needCount, needFailed = false, calm = null }: { data: HomeResults; needCount: number | null; needFailed?: boolean; calm?: string | null }) {
   const p = data.planned;
   const off = useSiteOff();
-  const month = monthText(p.month);
+  const month = monthText(p.month, off);
   return (
     <Section title="Дальше">
       <ul className="hm-list hm-next" data-testid="home-next">

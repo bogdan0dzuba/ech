@@ -114,6 +114,8 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
     // Остаемся в том же разделе: «Подключения» одного сайта открывают «Подключения» другого.
     const to = sectionFor(location.pathname, siteOverviewPath(me));
     if (p.id === me.client.id) {
+      // выбор показанного сайта отменяет еще идущее переключение на другой
+      void switchProject(p.id).catch((e) => toast(projectErrorText(e)));
       close(false);
       navigate(to);
       onNavigate?.();
@@ -122,8 +124,9 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
     setBusy(true);
     const movedTo = watchMoves();
     try {
-      await switchProject(p.id);
+      const latest = await switchProject(p.id);
       close(false);
+      if (!latest) return;
       const moved = movedTo();
       if (moved) {
         // Пока сайт переключался, человек сам открыл другой экран (например, «Все мои сайты»): остаемся там (№1206)

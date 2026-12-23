@@ -531,9 +531,10 @@ def test_counter_that_waits_for_the_staff_is_not_ready(db, world, monkeypatch, e
     client, user = with_counter(db, world, engine=engine)
     begin(db, client, user)
     real, steps = site_setup.view, {"code": False, "webmaster": True, "counter": False, "data": False}
-    staff = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared", "foreign_counter",
-             "counter_in_other_project", "counter_no_access")
-    for need, want in (*((n, {"status": "staff"}) for n in staff), ("write_consent", None), ("grant_counter_write", None)):
+    waits = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared",
+             "foreign_counter", "counter_in_other_project", "counter_no_access")
+    for need, want in (*((n, {"status": "staff"}) for n in waits),
+                       ("write_consent", None), ("grant_counter_write", None)):
         monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {
             **real(*a), "status": "active", "needs": [{"code": need}], "steps": steps})
         assert (access_site.page_state(db, client) or {}).get("code") == want, need

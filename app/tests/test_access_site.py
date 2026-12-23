@@ -528,17 +528,81 @@ def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # 
 
 @pytest.mark.parametrize("engine", ["tilda", "wordpress"])
 def test_counter_that_waits_for_the_staff_is_not_ready(db, world, monkeypatch, engine):  # noqa: F811
-    """Счетчика на сайте нет, решает сотрудник: «Готово» рано. Разрешение клиента просит карточка Яндекса."""
+    """Счетчика на сайте нет, решает сотрудник: «Готово» рано. Разрешения Яндекса тоже за ним, если карточка Яндекса
+    их у клиента не просит (решение 1424)."""
     client, user = with_counter(db, world, engine=engine)
     begin(db, client, user)
     real, steps = site_setup.view, {"code": False, "webmaster": True, "counter": False, "data": False}
-    waits = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared",
-             "foreign_counter", "counter_in_other_project", "counter_no_access")
-    for need, want in (*((n, {"status": "staff"}) for n in waits),
-                       ("write_consent", None), ("grant_counter_write", None)):
+    waits = {"choose_counter": "choose", "create_counter": None, "counter_failed": None, "counter_maybe": "taken",
+             "counter_shared": "taken", "foreign_counter": "taken", "counter_in_other_project": "taken",
+             "counter_no_access": "no_access", "write_consent": "grant", "grant_counter_write": "grant"}
+    for need, why in waits.items():
+        want = {"status": "staff", **({"why": why} if why else {})}
         monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {
             **real(*a), "status": "active", "needs": [{"code": need}], "steps": steps})
         assert (access_site.page_state(db, client) or {}).get("code") == want, need
+
+
+@pytest.mark.parametrize("trouble", ["install_plugin", "allow_plugin", "code_not_visible"])
+@pytest.mark.parametrize("need", ["write_consent", "grant_webmaster", "webmaster_limit"])
+def test_webmaster_trouble_does_not_take_the_plugin_step_from_the_client(db, world, monkeypatch, trouble, need):  # noqa: F811
+    """Счетчик выбран и ждет плагина или кэша, а разрешения нет только на Вебмастер: про счетчик не говорим, что
+    дальше все сделает сотрудник."""
+    client, user = with_counter(db, world)
+    wp_access(db, client, user, world)
+    begin(db, client, user)
+    real, steps = site_setup.view, {"code": False, "webmaster": False, "counter": True, "data": False}
+    monkeypatch.setattr(site_setup, "view", lambda *a: {
+        **real(*a), "status": "active", "needs": [{"code": need}, {"code": trouble}], "steps": steps})
+    state = access_site.page_state(db, client)
+    assert (state["wordpress"]["status"], state["code"], state["checking"]) == (trouble, None, False)
+
+
+@pytest.mark.parametrize("channel", ["tilda", "bitrix", "other", "static"])
+def test_site_we_still_look_at_is_not_ready_where_a_person_puts_the_code(db, world, monkeypatch, channel):  # noqa: F811
+    """Причина разберется сама или сайт не открылся: код еще может понадобиться, «Готово» рано (решение 1424)."""
+    client, user = with_counter(db, world, engine="tilda")
+    begin(db, client, user)
+    real = site_setup.view
+    for needs, code, want in ((["site_closed"], False, True), (["counter_unknown"], False, True),
+                              (["add_webmaster", "site_closed"], False, True), ([], False, False),
+                              (["site_closed", "choose_counter"], False, False), (["add_webmaster"], True, False),
+                              (["counter_unknown"], True, False), ([], True, False),
+                              (["write_consent", "site_closed"], False, True), (["grant_webmaster"], False, True),
+                              (["webmaster_limit", "site_closed"], False, True), (["grant_webmaster"], True, False)):
+        steps = {"code": code, "webmaster": False, "counter": True, "data": code}
+        monkeypatch.setattr(site_setup, "view", lambda *a, needs=needs, steps=steps: {
+            **real(*a), "status": "active", "needs": [{"code": n} for n in needs], "steps": steps, "channel": channel})
+        assert access_site.page_state(db, client)["checking"] is want, needs
+
+
+@pytest.mark.parametrize("engine", ["tilda", "wordpress", "repo"])
+def test_unconfirmed_site_with_a_working_counter_is_not_ready(db, world, monkeypatch, engine):  # noqa: F811
+    """Раунд 14, п. 20-22: счетчик работает, а Вебмастер сам не подтвердится. Говорим почему и кто разберется."""
+    client, user = with_counter(db, world, engine="tilda")
+    begin(db, client, user)
+    real, steps = site_setup.view, {"code": True, "webmaster": False, "counter": True, "data": True}
+    cases = [({"code": "webmaster_limit"}, "limit"), ({"code": "grant_webmaster"}, "grant"),
+             ({"code": "write_consent"}, "grant"), ({"code": "webmaster_other_code"}, "other_code"),
+             ({"code": "webmaster_other_code", "empty_tag": True}, None)]
+    for need, why in cases:
+        monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {
+            **real(*a), "status": "active", "needs": [need], "steps": steps, "channel": engine,
+            "values": {"counter_id": "555001", "counter_code": "<script>", "verification_tag": "<meta>"}})
+        state = access_site.page_state(db, client)
+        if engine == "tilda" and need["code"] == "webmaster_other_code":
+            assert state["code"]["status"] == "ready"  # код меняет тот, кто ведет сайт
+            continue
+        assert state["code"] == {"status": "staff", "tag": True, **({"why": why} if why else {})}
+        assert state["checking"] is False
+    monkeypatch.setattr(site_setup, "view", lambda *a: {
+        **real(*a), "status": "active", "needs": [{"code": "counter_no_access"}],
+        "steps": {**steps, "webmaster": True, "data": False}, "channel": engine})
+    assert access_site.page_state(db, client)["code"] == {"status": "staff", "why": "no_access"}
+    monkeypatch.setattr(site_setup, "view", lambda *a: {
+        **real(*a), "status": "active", "needs": [{"code": "webmaster_limit"}], "steps": {**steps, "webmaster": True},
+        "channel": engine})
+    assert (access_site.page_state(db, client) or {}).get("code") in (None, {"status": "done"})
 
 
 def test_link_restores_the_access_the_site_refused(web, owner, phone, wp, db):  # noqa: F811

@@ -814,6 +814,11 @@ describe("Настройка сайта: тексты и ответ сервер
       expect(needText(need(code, { link: true }), active()).text, code).toMatch(/клиент/);
       expect(needText(need(code), active()).text, code).not.toMatch(/клиент/);
     }
+    // номер на сайте мог быть нашим: прежнего подрядчика не поминаем, новый счетчик не торопим
+    const ours = needText(need("foreign_counter", { reason: "created_unknown" }), active());
+    expect(ours.text).toMatch(/может быть нашим.*только если это точно чужой/);
+    expect(ours.text).not.toMatch(/подрядчик/);
+    expect(ours.act?.kind).toBe("start");
     // согласия сотрудника на счетчик еще нет: разрешает он сам, клиента не беспокоим
     expect(needText(need("create_counter", { reason: "consent" }), active())).toMatchObject({ title: "Разрешите создать счетчик", act: null });
     expect(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, journal: [], needs: [{ code: "x", link: true }, { code: "y", link: "да" }] })!.needs.map((n) => n.link)).toEqual([true, false]);

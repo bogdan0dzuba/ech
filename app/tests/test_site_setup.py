@@ -4027,7 +4027,7 @@ def test_only_counter_of_a_cut_list_is_asked(db, world, write_on, ids, chosen):
     assert asked == ([] if chosen else ["list_full"])
 
 
-# ---------- раунд 13: единственный свой счетчик, когда главную не прочитали целиком (Issue #1206) ----------
+# ---------- раунд 13: единственный свой счетчик, когда главную не прочитали целиком (решение 1421) ----------
 
 def unread(world, how):
     """Главная закрыта, на ней менеджер тегов, прочитана не вся или номер в коде не прочитан."""
@@ -4128,3 +4128,205 @@ def test_page_not_probed_yet_waits_without_a_question(db, world, monkeypatch):
     setup = ss.setup_of(db, cid)
     assert ss.site_of(db, cid).metrika_counter_id is None and choice(db, cid) == []
     assert setup.next_at - now() < timedelta(seconds=ss.SOON + 5)
+
+
+# ---------- раунд 14: журнал создания и отвергнутый токен (решение 1424) ----------
+
+def lost_creation(db, world, engine):
+    """Создание 70001 ушло, ответа нет, а в списке Яндекса пока пусто."""
+    cid, uid = make(db, world, engine=engine)
+    if engine == "wordpress":
+        wp_access(db, cid, uid, world)
+        world.plugin = dict(EMPTY)
+    world.engine, world.create_mode = engine, "no:unavailable"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    return cid, uid
+
+
+def older(db, minutes=20):
+    db.execute(update(SiteSetupOp).values(created_at=func.now() - timedelta(minutes=minutes)))
+    db.commit()
+
+
+LATE = {"id": 70001, "name": "", "site": "client.example", "mirrors": []}
+SECOND = {"id": 555002, "name": "Другой", "site": "client.example", "mirrors": []}
+RUNS = '<script>ym(70001,"init",{})</script>'
+
+
+@pytest.mark.parametrize("engine", ["wordpress", "tilda"])
+def test_running_number_is_remembered_when_the_list_fails(db, world, write_on, engine, monkeypatch):
+    """П. 1: номер уже работает на главной, а список Метрики в этот проход не прочитался."""
+    cid, _ = lost_creation(db, world, engine)
+    page, real = [RUNS], world.metrika_counters
+    real_scan(world, page)
+
+    def down(token):
+        raise ApiError("unavailable")
+
+    world.metrika_counters = down
+    go(db, cid, world)
+    assert ops(db, cid, "counter_create")[0].after["appeared"] == ["70001"]
+    world.metrika_counters, world.counters, page[0] = real, [dict(SECOND)], "<p>кода нет</p>"
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None and (world.plugin or EMPTY)["metrika_id"] == ""
+    assert choice(db, cid) == [("created_unknown", {"555002"})]
+    world.counters, page[0] = [dict(SECOND), dict(LATE)], RUNS
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001 and (world.plugin or EMPTY)["metrika_id"] == ""
+
+
+@pytest.mark.parametrize("engine", ["wordpress", "tilda"])
+def test_waiting_time_does_not_forget_the_running_number(db, world, write_on, engine):
+    """П. 2: четверть часа прошла, а работавшего на сайте номера в списке нет. Другой счетчик сами не берем."""
+    cid, _ = lost_creation(db, world, engine)
+    page = [RUNS]
+    real_scan(world, page)
+    go(db, cid, world)
+    older(db)
+    go(db, cid, world)
+    assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"]
+    assert [(n["reason"], n["ids"]) for n in ss.setup_of(db, cid).needs if n["code"] == "foreign_counter"] == [
+        ("created_unknown", ["70001"])]
+    world.counters, page[0] = [dict(SECOND)], "<p>кода нет</p>"
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None and (world.plugin or EMPTY)["metrika_id"] == ""
+    assert choice(db, cid) == [("created_unknown", {"555002"})]
+    world.counters, page[0] = [dict(SECOND), dict(LATE)], RUNS
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001 and (world.plugin or EMPTY)["metrika_id"] == ""
+
+
+@pytest.mark.parametrize("how", ["new", "chosen"])
+def test_person_settles_the_running_number(db, world, write_on, how):
+    """Человек решил сам: нажал «Создать новый счетчик» или выбрал номер. Сверка закрыта и больше не держит."""
+    cid, uid = lost_creation(db, world, "tilda")
+    real_scan(world, [RUNS])
+    go(db, cid, world)
+    older(db)
+    begin(db, cid, uid)  # обычное нажатие без «Создать новый» сверку не снимает
+    go(db, cid, world)
+    assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"] and world.created == 0
+    world.create_mode = None
+    if how == "new":
+        begin(db, cid, uid, [*ALL, "counter_new"])
+    else:
+        db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=555002))
+        db.commit()
+    go(db, cid, world)
+    assert ("failed", "not_created") in [(o.status, o.error) for o in ops(db, cid, "counter_create")]
+    assert world.created == int(how == "new")
+
+
+def rejecting(world, name, good=()):
+    """Яндекс отвергает все токены, кроме good. Возвращает список принятых попыток."""
+    real, tried = getattr(world, name), []
+
+    def call(token, *args):
+        tried.append(token)
+        if token not in good:
+            raise ApiError("token_rejected")
+        return real(token, *args)
+
+    setattr(world, name, call)
+    return tried
+
+
+def yandex_status(db, cid):
+    db.expire_all()
+    conn = connections.get(db, cid)
+    return conn.status, conn.reason
+
+
+@pytest.mark.parametrize("name", ["metrika_counters", "webmaster_hosts", "webmaster_verification"])
+@pytest.mark.parametrize("alive", [True, False])
+def test_rejected_token_is_renewed_once_then_asks_to_sign_in(db, world, write_on, name, alive):
+    """П. 19: отказ токену это не вечное «Подключено»: обновили и повторили, не помогло: нужен новый вход."""
+    cid, uid = make(db, world, engine="tilda")
+    world.engine = "tilda"
+    if name == "webmaster_verification":
+        world.hosts["https:client.example:443"] = "NONE"
+    tried = rejecting(world, name, ["NEW-ACCESS-TOKEN"] if alive else [])
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert tried[:2] == ["tok-kuhni", "NEW-ACCESS-TOKEN"]
+    if alive:
+        assert yandex_status(db, cid)[0] == "active" and "reconnect_yandex" not in codes(db, cid)
+        return
+    assert yandex_status(db, cid) == ("needs_action", "api_rejected") and len(tried) == 2
+    assert [n["code"] for n in ss.view(db, cid)["needs"]] == ["reconnect_yandex"]
+    go(db, cid, world)
+    assert len(tried) == 2  # мертвым токеном больше не ходим
+
+
+def test_token_that_cannot_be_renewed_now_is_not_called_dead(db, world, write_on, monkeypatch):
+    cid, uid = make(db, world, engine="tilda")
+    rejecting(world, "metrika_counters")
+
+    def down(self, refresh_token):
+        raise y.OAuthError("сеть")
+
+    monkeypatch.setattr(FakeGateway, "refresh", down)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert yandex_status(db, cid)[0] == "active" and "reconnect_yandex" not in codes(db, cid)
+
+
+def test_access_given_during_the_refusal_stays_alive(db, world, write_on):
+    """Пока Яндекс отвергал прежний токен, клиент вошел заново: новый доступ мертвым не считаем."""
+    cid, uid = make(db, world, engine="tilda")
+    real = world.metrika_create_counter
+
+    def create(token, url, name):
+        if token == "t2":
+            return real(token, url, name)
+        with session_factory()() as other:
+            connections.save_tokens(other, cid, uid, "ya-kuhni", y.Tokens("t2", "r2", 9999999999, WRITE))
+        raise ApiError("token_rejected")
+
+    world.metrika_create_counter = create
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert yandex_status(db, cid)[0] == "active"
+    go(db, cid, world)
+    assert world.created == 1
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_refused_counter_and_refused_access_are_told_apart(db, world, whole):
+    """Отчет закрыт: список тоже закрыт, значит отвергнут весь доступ, иначе только этот счетчик."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    world.engine, world.totals_error = "tilda", "token_rejected"
+    if whole:
+        rejecting(world, "metrika_counters")
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert yandex_status(db, cid)[0] == ("needs_action" if whole else "active")
+    assert ("counter_no_access" in codes(db, cid)) is not whole
+
+
+def test_refused_creation_asks_to_sign_in_and_stops_the_pass(db, world, write_on):
+    """Токен отвергнут на записи: подключение ждет входа, дальше этот проход к Яндексу и на сайт не ходит."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.create_mode, world.plugin = "no:token_rejected", dict(EMPTY)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert yandex_status(db, cid) == ("needs_action", "api_rejected")
+    assert ops(db, cid, "counter_create")[0].error == "token_rejected"
+    assert codes(db, cid) == ["reconnect_yandex"] and world.added == world.plugin_writes == 0
+
+
+def test_lost_access_stops_the_installation(db, world):
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin = dict(EMPTY)
+    rejecting(world, "webmaster_hosts")
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert codes(db, cid) == ["reconnect_yandex"] and world.plugin_writes == 0

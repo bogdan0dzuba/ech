@@ -1324,7 +1324,7 @@ def test_reads_without_a_proposal_count_toward_the_hourly_limit(db, fake, monkey
     assert all(ev["action"] != "proposal_read" for ev in view["journal"])
 
 
-# ---------- сохранение сайта в ту же секунду (put_site: человек, клиент, сайт, затем замок правок) ----------
+# ---------- сохранение сайта и удаление данных в ту же секунду (человек, клиент, сайт, затем замок и сами правки) ----------
 
 def waits(bind, job):
     """Дождаться, пока действие встанет на блокировке (или закончится, если ждать ему нечего)."""
@@ -1394,6 +1394,7 @@ def test_saving_the_site_does_not_deadlock(db, fake, act, held):
         site = save.scalar(select(Site).where(Site.client_id == cid).with_for_update())
         se.on_site_changed(save, cid, site, "https://drugoi.example", "wordpress", user)
         site.url = "https://drugoi.example"
+        save.execute(select(SiteEdit.id).where(SiteEdit.client_id == cid).with_for_update())  # удаление стирает и правки
         save.commit()
         job.result(timeout=15)
     if act == "write":  # поток сбой не бросает, а записывает

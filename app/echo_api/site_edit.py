@@ -242,8 +242,10 @@ def _sweep(db: Session, site_id) -> None:
         _event(db, client_id, site_id, edit_id, "interrupted", "error")
 
 
-def _set(db: Session, edit_id, expect: str, **values) -> bool:
-    """Условное изменение: только если правка еще в ожидаемом состоянии (позже сменивший состояние не затирается)."""
+def _set(db: Session, client_id, site_id, edit_id, expect: str, **values) -> bool:
+    """Условное изменение: только если правка еще в ожидаемом состоянии (позже сменивший состояние не затирается).
+    Клиент и сайт раньше правки, как при удалении данных клиента (client_delete)."""
+    _rows(db, client_id, site_id)
     values["updated_at"] = func.now()
     n = db.execute(update(SiteEdit).where(SiteEdit.id == edit_id, SiteEdit.status == expect).values(**values)).rowcount
     return n == 1
@@ -519,7 +521,7 @@ def approve(db: Session, *, client_id, site: Site | None, user_id, edit_id, sha,
     except Exception:  # noqa: BLE001 - пул не принял работу: слот освобождается, запись на сайт не начиналась
         _job_slots.release()
         db.rollback()
-        _set(db, edit.id, "applying", status="failed", error="not_started")
+        _set(db, client_id, site.id, edit.id, "applying", status="failed", error="not_started")
         _event(db, client_id, site.id, edit.id, "approved", "error", reason="not_started")
         db.commit()
     return edit
@@ -592,7 +594,7 @@ def _guard(db: Session, edit_id, expect: str, fn) -> None:
 def _finish(db: Session, edit_id, expect: str, status: str, error: str | None, outcome: str, action: str | None = None,
             **values) -> None:
     edit = db.get(SiteEdit, edit_id)
-    if edit is None or not _set(db, edit_id, expect, status=status, error=error, **values):
+    if edit is None or not _set(db, edit.client_id, edit.site_id, edit_id, expect, status=status, error=error, **values):
         db.rollback()
         return
     _event(db, edit.client_id, edit.site_id, edit.id, action or ("verify" if status == "verified" else "finish"), outcome,
@@ -602,7 +604,7 @@ def _finish(db: Session, edit_id, expect: str, status: str, error: str | None, o
 
 def _step(db: Session, edit: SiteEdit, expect: str, action: str, outcome: str, **detail) -> None:
     """Шаг действия: отметка в журнале и обновление updated_at (признак «не оборвано»)."""
-    _set(db, edit.id, expect, error=edit.error)
+    _set(db, edit.client_id, edit.site_id, edit.id, expect, error=edit.error)
     _event(db, edit.client_id, edit.site_id, edit.id, action, outcome, **detail)
     db.commit()
 
@@ -644,7 +646,7 @@ def _apply(db: Session, edit_id, editor) -> None:
         # Повтор после чтения: оплата могла измениться между согласованием и внешней записью.
         _require_paid_edit(db, edit.client_id)
         snap = _snapshot(st)
-        if not _set(db, edit_id, "applying", snapshot=snap):
+        if not _set(db, edit.client_id, edit.site_id, edit_id, "applying", snapshot=snap):
             return db.rollback()
         _event(db, edit.client_id, edit.site_id, edit.id, "write", "sent", field=edit.field, post_id=edit.post_id)
         db.commit()  # прежнее состояние сохранено до записи: оборвавшееся действие можно сверить и откатить
@@ -756,7 +758,7 @@ def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str) -> 
     except Exception:  # noqa: BLE001
         _job_slots.release()
         db.rollback()
-        _set(db, edit.id, "rolling_back", status="verified" if kind == "rollback" else "unknown", error="not_started")
+        _set(db, client_id, site.id, edit.id, "rolling_back", status="verified" if kind == "rollback" else "unknown", error="not_started")
         db.commit()
     return edit
 

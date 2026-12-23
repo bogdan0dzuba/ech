@@ -38,7 +38,7 @@ LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")  # только ful
 ZONE_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$")
 AUTH_NS = ["ns1.beget.com", "ns2.beget.com"]
 PUBLIC_NS = ["1.1.1.1", "8.8.8.8"]
-ZONE_NS = {*AUTH_NS, "ns1.beget.pro", "ns2.beget.pro"}  # как beget в echo_api.domain_info.NS_TABLE
+ZONE_NS = {*AUTH_NS, "ns1.beget.pro", "ns2.beget.pro", "ns1.beget.ru", "ns2.beget.ru"}  # как beget в echo_api.domain_info.NS_TABLE
 # родители, под которыми допустимы `*.<родитель>` и (только check) `<проба>.<родитель>`; b.echo-ai.tech: цель CNAME блога клиента
 WILDCARD_PARENTS = {p.strip() for p in os.environ.get("ALLOWED_WILDCARD_PARENTS", "b").split(",") if p.strip()}
 # чужие для echo-ai.tech зоны нашего аккаунта Beget, где можно поставить только CNAME блога (тестовый домен владельца)

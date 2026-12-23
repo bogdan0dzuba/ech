@@ -264,11 +264,11 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.match(k, /сообщения и контакты через сайт не принимаются/);
   assert.match(k, /журналы сервера и Яндекс Метрика, описано в <a href="\/politika-konfidencialnosti\/">/);
   const priv = read(out, 'politika-konfidencialnosti/index.html');
-  assert.match(priv, /Редакция от 18\.12\.2026/);
+  assert.match(priv, /Редакция от 23\.12\.2026/);
   assert.match(priv, /Яндекс Метрика<\/b> \(с Вебвизором\)/);
   assert.match(priv, /Данные получает Яндекс/);
   assert.match(priv, /кроме данных Яндекс Метрики: их хранит Яндекс/);
-  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-18</);
+  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-23</);
   // счетчик отключен: ни политика, ни контакты о Метрике не говорят
   const offDir = build({ METRIKA_ID: 'off' }).out;
   assert.ok(!/Метрик/.test(read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0]));
@@ -320,12 +320,33 @@ test('главная: блок «Как это работает» без обе�
   assert.ok(!/\son[a-z]+=|\shidden[\s>=]/.test(sec));
 });
 
-test('Google: главная описывает подключение (только чтение), кабинет без «в разработке» (#483)', () => {
+test('Google: главная описывает подключение и согласие на добавление сайта, кабинет без «в разработке» (#483)', () => {
   const home = read(out, 'index.html');
   const sec = home.slice(home.indexOf('id="google"'), home.indexOf('id="dlya-kogo"'));
-  for (const x of ['Search Console', 'Google Analytics 4', 'Только на чтение', 'webmasters.readonly', 'analytics.readonly', 'Отключить Google', 'Limited Use', '/politika-konfidencialnosti/', 'myaccount.google.com/permissions']) assert.ok(sec.includes(x), x);
+  for (const x of ['Search Console', 'Google Analytics 4', 'числа только читаем', 'только если об этом сказано у кнопки', 'webmasters.readonly', 'analytics.readonly', 'siteverification.verify_only', 'Отключить Google', 'Limited Use', '/politika-konfidencialnosti/', 'myaccount.google.com/permissions']) assert.ok(sec.includes(x), x);
   const cab = read(out, 'kabinet/index.html');
   assert.ok(!/в разработке|скоро/i.test(cab));
   assert.match(cab, /href="https:\/\/app\.echo-ai\.tech"/);
   assert.ok(!/личный кабинет в разработке/.test(read(out, 'llms.txt')));
+});
+
+test('Политика: раздел о данных Google на двух языках, оператор как в оферте (решение 1507)', () => {
+  const p = read(out, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0];
+  const [ru, en] = [p.slice(p.indexOf('id="dannye-google"'), p.indexOf('<section lang="en"')), p.slice(p.indexOf('<section lang="en"'))];
+  // права ровно те, что просит код (app/echo_api/google_oauth.py), и ни одного лишнего
+  const oauth = readFileSync(join(root, '..', 'app', 'echo_api', 'google_oauth.py'), 'utf8');
+  const asked = ['GSC_SCOPE', 'GA4_SCOPE', 'GSC_WRITE_SCOPE', 'SITE_VERIFY_SCOPE']
+    .map((name) => oauth.match(new RegExp(`^${name} = ["']https://www\\.googleapis\\.com/auth/([\\w.]+)["']$`, 'm'))[1]).sort();
+  for (const part of [ru, en]) {
+    assert.deepEqual([...part.matchAll(/googleapis\.com\/auth\/([\w.]+)/g)].map((m) => m[1]).sort(), asked);
+    for (const x of ['Limited Use', 'myaccount.google.com/permissions', 'AES-256-GCM', '56 ', 'mailto:mail@micelit.ru']) assert.ok(part.includes(x), x);
+  }
+  // языки не расходятся по составу
+  const shape = (x) => ['<h3>', '<li>', '<p>'].map((t) => x.split(t).length);
+  assert.deepEqual(shape(ru).slice(0, 2), shape(en).slice(0, 2));
+  assert.match(ru, /видит сотрудник Echo AI, который его ведет/);
+  assert.match(en, /Echo AI employee who manages your website sees/);
+  assert.ok(!/\[|черновик|в разработке|юрист|undefined/i.test(p));
+  const legal = readFileSync(join(root, 'pages', 'oferta.md'), 'utf8');
+  for (const x of ['Дзюба Богдан Александрович', '780457701365', '325784700177463', 'mail@micelit.ru']) assert.ok(p.includes(x) && legal.includes(x), x);
 });

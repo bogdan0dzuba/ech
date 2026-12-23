@@ -18,7 +18,7 @@ from echo_api.database import session_factory
 from echo_api.google_api import ApiError, GoogleApi, get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
-from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteProbe, now
+from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteProbe, Strategy, now
 
 H = {"Origin": ORIGIN}
 G_ACCESS, G_REFRESH = "ya29.G-ACCESS-SECRET", "1//G-REFRESH-SECRET"
@@ -1916,6 +1916,36 @@ def test_disconnect_wipes_google_data_of_the_project_only(genv, web, db, gw, ggw
     assert web.delete("/api/connections/google", headers={**H, "X-Echo-Project": second}).status_code == 200
     assert _google_state(db, second)["metrics"] == [] and _google_state(db, foreign) == full
     assert _google_state(db, first) == {"tokens": False, "metrics": [], "gsc": None, "ga4": None}
+
+
+def _strategy_state(seen):
+    ok = {"status": "ok", "reason": None, "observed_at": "2026-12-08T03:00:00+00:00", "period": {"days": 28}}
+    rows = (("search", "Яндекс", 43210), ("gsc", "Google", seen), ("ga4", "Google", seen))
+    return [{"key": k, "title": k, "origin": o, **ok, "items": [{"key": "clicks", "value": v}]} for k, o, v in rows]
+
+
+def test_disconnect_wipes_google_numbers_in_saved_strategies(genv, web, db, gw, ggw):
+    """Решение 1507: политика обещает стереть числа Google при отключении, версии стратегии хранили их дальше."""
+    first, second, _ = _two_projects_and_a_stranger(genv, web, db, gw, ggw)
+    rows = {}
+    for cid in (first, second):
+        site = db.scalar(select(Site).where(Site.client_id == uuid.UUID(cid)))
+        for version in (1, 2):
+            row = Strategy(client_id=uuid.UUID(cid), site_id=site.id, site_url=site.url, version=version, veto_sha="0",
+                           plan_sha="p", inputs=[], result={"state": _strategy_state(98765), "topics": [{"key": "t"}]})
+            db.add(row)
+            rows[cid, version] = row
+    db.commit()
+    assert web.delete("/api/connections/google", headers={**H, "X-Echo-Project": first}).status_code == 200
+    db.expire_all()
+    for version in (1, 2):
+        row = rows[first, version]
+        assert "98765" not in json.dumps(row.result)
+        by_key = {s["key"]: s for s in row.result["state"]}
+        assert by_key["search"]["items"] == [{"key": "clicks", "value": 43210}]  # Яндекс остается
+        assert [by_key[k]["status"] for k in ("gsc", "ga4")] == ["not_connected"] * 2
+        assert row.result["topics"] == [{"key": "t"}] and row.plan_sha == "p"
+        assert rows[second, version].result["state"] == _strategy_state(98765)  # второй проект не тронут
 
 
 def test_disconnect_twice_and_without_connection_is_safe(genv, web, db, gw, ggw):

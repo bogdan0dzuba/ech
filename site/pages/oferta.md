@@ -106,3 +106,18 @@ footer: yes
 Электронная почта: [mail@micelit.ru](mailto:mail@micelit.ru)
 
 Банковские реквизиты указаны в счете.
+
+## Terms of Service: summary in English
+
+This summary was added on 23 December 2026 for reference and does not change the terms. The Russian text above is the binding version.
+
+- **Who we are.** Echo AI is a search promotion service for businesses. It is operated by individual entrepreneur Bogdan Dziuba (Дзюба Богдан Александрович), Russia, INN 780457701365, OGRNIP 325784700177463.
+- **Agreement.** The website, number of articles, term and price are stated in the invoice. Paying the invoice means accepting these terms. There is no automatic renewal.
+- **Service.** We plan topics, prepare articles with the help of AI, check them, publish them on the customer's website and show results in the dashboard. The customer can return or reject an article before it is published. Articles on medicine, law, finance and safety are published only after the customer approves them.
+- **Connected accounts.** The customer connects accounts such as Google Search Console and can revoke access at any time. We use the access only to provide the service. How we handle Google data is described in the [Privacy Policy](/politika-konfidencialnosti/#google-user-data).
+- **Employee access.** Echo AI employees may open the customer's dashboard to set it up and help.
+- **Customer's responsibility.** Information for articles is processed by AI services. The customer is responsible for the accuracy of the information provided and for the right to use it, and does not include personal data or trade secrets in the information for articles.
+- **No guarantee of results.** Reports show actual data. We do not guarantee search positions, traffic, number of leads or mentions in AI answers.
+- **Cancellation.** The customer can cancel at any time. We refund the payment less the cost of published articles and other expenses actually incurred.
+- **Materials.** Published materials stay with the customer, who may use, change and delete them without time limit.
+- **Law and contact.** Russian law applies. Email: [mail@micelit.ru](mailto:mail@micelit.ru)

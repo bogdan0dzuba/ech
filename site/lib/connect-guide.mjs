@@ -8,7 +8,7 @@ import { html, raw } from './html.mjs';
 const img = (name, w, h, alt) => ({ name, w, h, alt });
 const SHOT = {
   yandex: img('yandex', 960, 1352, 'Карточка «Яндекс», обведена синяя кнопка'),
-  google: img('google', 960, 856, 'Карточка «Google», обведена синяя кнопка'),
+  google: img('google', 960, 952, 'Карточка «Google», обведена синяя кнопка'),
   telegram: img('telegram', 960, 608, 'Карточка «Telegram-канал», обведена синяя кнопка'),
   wordpress: img('wordpress', 960, 1332, 'Карточка «Сайт на WordPress», три кнопки по порядку'),
   upload: img('wp-upload', 1060, 240, 'Админка WordPress: выбрать файл и нажать «Установить»'),

@@ -113,6 +113,11 @@ def _status(db: Session, client_id, *, lock: bool = True) -> str | None:
     return db.scalar(query.with_for_update(read=True) if lock else query)
 
 
+def hold_connection(db: Session, client_id) -> None:
+    """Взять строку подключения Яндекса до REPORT_LOCK_NS, в том же порядке, что connections.revoke и save_tokens."""
+    _status(db, client_id)
+
+
 def generation(db: Session, client_id, blob: bytes | None = None) -> tuple | None:
     """Поколение токенов Яндекса: (provider_uid, refreshed_at). refreshed_at меняют только выдача токенов при
     подключении (connections.save_tokens) и их обновление, provider_uid меняет другой аккаунт. Сборщик запоминает
@@ -251,8 +256,8 @@ def _scrub(result: dict) -> dict | None:
 def erase(db: Session, client_id) -> None:
     """Стереть запросы Вебмастера клиента: снимок и их следы в сохраненных версиях стратегии (показы, клики, позиция в
     карточке и причинах). Вызывается при отключении Яндекса и смене аккаунта Яндекса (connections). Версии стратегии
-    иначе не меняются: это единственное исключение из «после записи меняется только согласование» (приемка PR 699,
-    С1). Не фиксирует транзакцию.
+    иначе не меняются: исключение из «после записи меняется только согласование» (приемка PR 699, С1), второе такое же
+    у чисел Google (strategy_service.erase_google). Не фиксирует транзакцию.
     Сначала блокировка сборки недельного отчета клиента (как у connections.erase_google_data): сборка читает снимок
     запросов в своей транзакции и без этого записала бы находки по запросам уже после стирания (Issue #720)."""
     db.execute(select(func.pg_advisory_xact_lock(conns.REPORT_LOCK_NS, conns.report_lock_key(client_id))))

@@ -292,14 +292,14 @@ ${howBlock()}
 </div></section>
 
 <section id="google" class="sec"><div class="wrap narrow">
-<header class="sec-head"><p class="eyebrow">Подключение Google</p><h2>Search Console и Google Analytics: только чтение</h2><p class="muted">Подключение необязательно: работа начинается и без него. Яндекс Вебмастер и Метрика подключаются так же, по желанию.</p></header>
+<header class="sec-head"><p class="eyebrow">Подключение Google</p><h2>Search Console и Google Analytics: числа только читаем</h2><p class="muted">Подключение необязательно: работа начинается и без него. Яндекс Вебмастер и Метрика подключаются так же, по желанию.</p></header>
 <ul class="check">
 <li><b>Что подключаем.</b> Google Search Console (показы, клики и позиции вашего сайта в Google) и Google Analytics 4 (сеансы и пользователи). Можно выдать доступ к одному сервису из двух.</li>
-<li><b>Какой доступ.</b> Только на чтение (webmasters.readonly и analytics.readonly). Менять настройки сайта и аналитики, добавлять пользователей и удалять данные мы не можем. Вход в кабинет через Google мы не делаем, имя, почту и профиль Google не запрашиваем.</li>
-<li><b>Зачем нужны данные.</b> Чтобы показывать в вашем кабинете и отчете, какие сайт и ресурс подключены и как вы выглядите в поиске Google, с источником и датой у каждого числа. Больше ни для чего данные Google мы не используем.</li>
+<li><b>Какой доступ.</b> Числа только читаем (webmasters.readonly и analytics.readonly). Добавить ваш сайт в Search Console и подтвердить его можем, только если об этом сказано у кнопки подключения и вы согласились (webmasters и siteverification.verify_only). Другие сайты, пользователей и настройки не меняем, ничего не удаляем. Вход в кабинет через Google мы не делаем, имя, почту и профиль Google не запрашиваем.</li>
+<li><b>Зачем нужны данные.</b> Чтобы показывать в кабинете и отчете, как сайт выглядит в поиске Google, с источником и датой у каждого числа, и подсказывать, какие страницы исправить и на какие поставить ссылки, а если вы включили запрет новых статей при малой доле страниц в Google, то и приостанавливать выпуск. Больше ни для чего данные Google мы не используем.</li>
 <li><b>Как отключить.</b> В кабинете, «Настройки», кнопка «Отключить Google»: мы стираем токены и отзываем доступ у Google. Если доступ дан по ссылке, без кабинета, мы стираем токены у себя, а разрешение убираете вы. Отозвать доступ можно и самому на <a href="https://myaccount.google.com/permissions" rel="noopener">myaccount.google.com/permissions</a>.</li>
 </ul>
-<p class="small faint">Использование и передача информации, полученной от Google API, соответствует <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener">Политике в отношении пользовательских данных в сервисах Google API</a>, включая требования Limited Use. Подробнее: <a href="/politika-konfidencialnosti/">политика конфиденциальности</a>.</p>
+<p class="small faint">Использование и передача информации, полученной от Google API, соответствует <a href="https://developers.google.com/terms/api-services-user-data-policy" rel="noopener">Политике в отношении пользовательских данных в сервисах Google API</a>, включая требования Limited Use. Подробнее: <a href="/politika-konfidencialnosti/#dannye-google">политика конфиденциальности</a>.</p>
 </div></section>
 
 <section id="dlya-kogo" class="sec sec-alt"><div class="wrap">

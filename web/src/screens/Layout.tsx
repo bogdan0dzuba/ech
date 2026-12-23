@@ -11,7 +11,7 @@ import { errorText, googleErrorText } from "../errors";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { readableSite } from "../domain";
 import { reconnectNotice } from "../setup";
-import { asksAdd, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
+import { asksAdd, mayAdd, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
@@ -232,7 +232,7 @@ export function ReconnectBanner() {
           )}
           {googleNotice.canReconnect && !asksAdd(me) && me.site?.ga4_property_id && (
             <p className="small" data-google-unverified>
-              {GOOGLE_UNVERIFIED_NOTE}
+              {mayAdd(me) ? GOOGLE_UNVERIFIED_ADD_NOTE : GOOGLE_UNVERIFIED_NOTE}
             </p>
           )}
         </Banner>

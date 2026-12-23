@@ -10,7 +10,7 @@ import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import { expectedGoogle, isConnectionChanged, isSiteChanged } from "../expectedSite";
 import type { GoogleOffers } from "../google";
-import { asksAdd, GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
+import { asksAdd, mayAdd, GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
@@ -45,7 +45,8 @@ function GooglePolicyLink() {
 
 /** Стоит у каждой кнопки подключения. unverified: при правах только на чтение Google показывает экран о проверке. */
 export function GoogleConnectNote({ unverified = true }: { unverified?: boolean }) {
-  if (asksAdd(useMe()))
+  const me = useMe();
+  if (asksAdd(me))
     return (
       <div className="stack small" data-google-add-note>
         <p style={{ margin: 0 }}>{GOOGLE_ADD_NOTE}</p>
@@ -55,7 +56,7 @@ export function GoogleConnectNote({ unverified = true }: { unverified?: boolean 
   if (!unverified) return null;
   return (
     <p className="small muted" data-google-unverified>
-      {GOOGLE_UNVERIFIED_NOTE}
+      {mayAdd(me) ? GOOGLE_UNVERIFIED_ADD_NOTE : GOOGLE_UNVERIFIED_NOTE}
     </p>
   );
 }
@@ -157,7 +158,7 @@ export function GoogleCard() {
         <h2 id="g-h">Google: Search Console и GA4</h2>
         <Badge tone={st.tone}>{st.label}</Badge>
       </div>
-      <p className="small muted">{asksAdd(me) ? "По желанию. Это доступ к данным, а не вход в кабинет." : "По желанию. Доступ только на чтение, это не вход в кабинет."}</p>
+      <p className="small muted">{mayAdd(me) ? "По желанию. Это доступ к данным, а не вход в кабинет." : "По желанию. Доступ только на чтение, это не вход в кабинет."}</p>
       <GoogleMore />
       <GooglePolicyLink />
       {active && (
@@ -721,7 +722,7 @@ export function GoogleStep({
         </h2>
         <Badge plain>По желанию</Badge>
       </div>
-      <p className="muted">{asksAdd(me) ? "Это доступ к данным, а не вход в кабинет." : "Доступ только на чтение, это не вход в кабинет."}</p>
+      <p className="muted">{mayAdd(me) ? "Это доступ к данным, а не вход в кабинет." : "Доступ только на чтение, это не вход в кабинет."}</p>
       <p className="small" data-gsc-what>
         <b>Search Console</b> показывает, как сайт виден в поиске Google, как Яндекс Вебмастер. Для продвижения в Google нужен он. GA4 ниже, в блоке «Дополнительно»: по желанию.
       </p>

@@ -788,7 +788,8 @@ GA4 дополнительный: доступ к нему просится вм
   Отключение доступа к репозиторию, другой репозиторий и смена сайта снимают разрешение и предложения.
   При слиянии аккаунтов BLOCK, при удалении данных клиента удаляются
 - **page_merge_batch, page_merge_item (Issue #1359, миграция 0121; docs/PAGE-MERGE.md)**
-  Объединение слабых страниц через репозиторий сайта. page_merge_item: одна убираемая страница (url, slug, repo, path, blob версии файла, заголовок, target_url или пусто, раздел для сильной страницы и вставленный кусок, состояние, причина, кто предложил и согласовал). page_merge_batch: один PR (kind `merge` или `rollback`, файлы с версиями до и после, файл переадресаций, номер PR, состояние, аренда). Разрешение владельца: столбцы `merge_*` в page_edit_setting.
+  Объединение слабых страниц через репозиторий сайта. page_merge_item: одна убираемая страница (url, slug, repo, path, blob версии файла, заголовок, target_url или пусто, раздел для сильной страницы и вставленный кусок, состояние, причина, кто предложил и согласовал). page_merge_batch: один PR (kind `merge` или `rollback`, файлы с версиями до и после, файл переадресаций, номер PR, состояние, аренда).
+  Разрешение владельца: столбцы `merge_*` в page_edit_setting.
   Чисел Google нет. При слиянии аккаунтов BLOCK, при удалении данных клиента удаляются
 - **site_page_window (Issue #613, B14.13, решение 872, миграция 0081)**
   Страницы сайта по данным Метрики за период для вкладки «Аналитика» -> «Страницы и статьи».
@@ -1952,7 +1953,11 @@ GA4: текущий день;
   502 и 503 при сбое GitHub, сайта или хранилища
   PR: Issue #1359
 - GET /api/site/page-merge, PUT /api/site/page-merge/permission, POST /api/site/page-merge/proposals, POST /api/site/page-merge/approve, POST /api/site/page-merge/reject, POST /api/site/page-merge/rollback, POST /api/site/page-merge/resume, POST /api/site/page-merge/check
-  Объединение слабых страниц (docs/PAGE-MERGE.md). GET участникам и поддержке, остальное только владелец проекта. proposals: `{rows: [{url, target, section}]}` до 10 строк, в ответе раздел и `results: [{url, error}]`; approve: `{items: [{id, preview_sha}]}` до 300, все или ничего; reject и rollback: `{ids}`. Ответ это раздел целиком, отказ `{"error": код}`.
+  Объединение слабых страниц (docs/PAGE-MERGE.md).
+  GET участникам и поддержке, остальное только владелец проекта. proposals: `{rows: [{url, target, section}]}` до 10 строк, в ответе раздел и `results: [{url, error}]`;
+  approve: `{items: [{id, preview_sha}]}` до 300, все или ничего;
+  reject и rollback: `{ids}`.
+  Ответ это раздел целиком, отказ `{"error": код}`.
 - **GET /api/admin/clients/{id}/page-edit; POST .../read, /proposals, /links, /links/proposals, /links/auto, /links/approve, /{edit}/approve, /reject, /rollback, /check**
   Что делает: правка страниц клиента сотрудником (решение 1404, docs/PAGE-EDIT.md, раздел 4а), раздел «clients», `no-store`.
   Тела, ответы и отказы как у `/api/site/page-edit`.
@@ -1962,7 +1967,9 @@ GA4: текущий день;
   404 `not_found`: нет клиента или правка не его
   PR: Issue #1359
 - **GET /api/admin/clients/{id}/page-merge; POST .../proposals, /approve, /reject, /rollback, /resume, /check**
-  Объединение страниц клиента сотрудником: раздел `clients`, пока действует разрешение нынешнего владельца (409 `staff_not_allowed`). Включить разрешение отсюда нельзя. Тела, ответы и отказы как у `/api/site/page-merge`.
+  Объединение страниц клиента сотрудником: раздел `clients`, пока действует разрешение нынешнего владельца (409 `staff_not_allowed`).
+  Включить разрешение отсюда нельзя.
+  Тела, ответы и отказы как у `/api/site/page-merge`.
 - **GET /api/site/pages?period=28|90|start**
   Что делает: страницы сайта по данным Метрики для вкладки «Страницы и статьи» раздела «Аналитика» (Issue #613, B14.13, B14.17, решение 872).
   Только чтение снимка `site_page_window`, Яндекс не вызывается;

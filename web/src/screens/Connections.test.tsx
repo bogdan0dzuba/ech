@@ -49,7 +49,7 @@ async function show(initial: Me, path = "/connect", over: Record<string, unknown
     getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getAccessLink: vi.fn(async () => ({ active: false, domain: current.site ? new URL(current.site.url).hostname : "", yandex: "missing", google: "missing", expires_at: null })),
     saveSite: vi.fn(async (input: SiteInput) => {
-      current = { ...current, site: { url: input.url, engine: input.engine, metrika_counter_id: input.metrika_counter_id, webmaster_host_id: (input.webmaster_host_id === undefined ? current.site?.webmaster_host_id : input.webmaster_host_id) ?? null } };
+      current = { ...current, site: { url: input.url, engine: input.engine, metrika_counter_id: input.metrika_counter_id === undefined ? (current.site?.metrika_counter_id ?? null) : input.metrika_counter_id, webmaster_host_id: (input.webmaster_host_id === undefined ? current.site?.webmaster_host_id : input.webmaster_host_id) ?? null } };
       return current.site!;
     }),
     probeSite: vi.fn().mockRejectedValue(new Error("нет пробы")),

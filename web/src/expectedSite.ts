@@ -3,6 +3,7 @@ import { ApiRequestError, type GoogleSiteInput, type Site, type SiteExpected } f
 /**
  * Что показывает экран: сервер сверит и не даст старому окну затереть сохраненное в другом. Сайт Вебмастера наша настройка
  * записывает и сама, поэтому действие, которое его не меняет, не передает его ни в запросе, ни здесь (expectedButHost).
+ * Счетчик тоже: выбор движка его не касается (expectedEngine).
  */
 export const expectedSite = (site: Site | null | undefined): SiteExpected => ({
   url: site?.url ?? null,
@@ -14,6 +15,11 @@ export const expectedSite = (site: Site | null | undefined): SiteExpected => ({
 export const expectedButHost = (site: Site | null | undefined): SiteExpected => {
   const { url, engine, metrika_counter_id } = expectedSite(site);
   return { url, engine, metrika_counter_id };
+};
+
+export const expectedEngine = (site: Site | null | undefined): SiteExpected => {
+  const { url, engine } = expectedSite(site);
+  return { url, engine };
 };
 
 /** Для выбора Google: адрес сайта и только те поля, которые меняем. Выбор другого сервиса сменился: не помеха. */

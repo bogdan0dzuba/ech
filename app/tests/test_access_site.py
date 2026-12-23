@@ -3,6 +3,8 @@
 Сайт клиента поддельный, запросов наружу нет. Настоящий WordPress с плагином: test_wp_stand_setup_live.py."""
 import json
 import re
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -877,6 +879,68 @@ def test_staff_sees_a_broken_record_as_fix(web, tilda, phone, db, dns, problem):
     # не подтвержден: записи еще ждем, прошлые замечания не важны
     change(db, text("UPDATE client_blog SET verified_at = NULL"))
     assert status(web, tilda)["blog"]["status"] == "pending"
+
+
+def test_blog_is_added_to_the_issued_link(web, tilda, phone, db, dns):  # noqa: F811
+    """№1206: сайт осмотрели, когда ссылка уже у клиента: блог добавляется к ней, новая ссылка не нужна."""
+    url = ask(web, tilda)["url"]
+
+    def add(host=BLOG, **headers):
+        return web.post("/api/access-link/blog", headers=headers or tilda, json={"domain": WP_HOST, "blog": host})
+
+    other = web.post("/api/access-link/blog", headers=tilda, json={"domain": "other.example", "blog": BLOG})
+    assert (other.status_code, other.json()) == (409, {"error": "site_changed"})
+    refused = add("news." + WP_HOST)
+    assert (refused.status_code, refused.json()) == (409, {"error": "blog_offer_changed"})
+    change(db, text("UPDATE site SET blog_place = 'path', blog_url = 'https://x.ru/blog/'"))
+    assert add().status_code == 409  # пока карточка была открыта, ответили «в разделе сайта»: ответ не меняем
+    assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) == "path"
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+    change(db, text("UPDATE site SET blog_place = NULL, blog_url = NULL"))
+    got = add()
+    assert got.status_code == 200 and got.json()["blog"]["status"] == "pending" and got.json()["active"] is True
+    assert seen(phone, urlsplit(url).fragment)["site"]["dns"]["status"] == "pending"
+    token = db.scalar(text("SELECT verify_token FROM client_blog"))
+    assert add().status_code == 409  # второе нажатие заведенный блог не трогает
+    assert db.scalar(text("SELECT verify_token FROM client_blog")) == token
+
+
+def test_blog_waits_for_the_client_row_before_the_site(web, tilda, db, dns, monkeypatch):  # noqa: F811
+    """Порядок как у `put_site`: человек, клиент, сайт. Клиент занят: строка сайта свободна, взаимной блокировки нет.
+    Работу остановили, пока ждали: блога нет."""
+    ask(web, tilda)
+    db.rollback()
+    db.execute(select(Client.id).where(Client.id == cid(tilda)).with_for_update())
+    got = []
+    worker = threading.Thread(target=lambda: got.append(
+        web.post("/api/access-link/blog", headers=tilda, json={"domain": WP_HOST, "blog": BLOG})))
+    worker.start()
+    try:
+        with session_factory()() as watch:
+            for _ in range(100):
+                if watch.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                     "AND wait_event_type = 'Lock'")):
+                    break
+                watch.rollback()
+                time.sleep(0.05)
+            else:
+                pytest.fail("запрос не дождался строки клиента")
+        db.execute(select(Site.id).where(Site.client_id == cid(tilda)).with_for_update(nowait=True))
+        monkeypatch.setattr(service_hold, "is_held", lambda *a: True)
+    finally:
+        db.rollback()
+        worker.join(30)
+    assert (got[0].status_code, got[0].json()) == (409, {"error": "service_hold"})
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+
+
+def test_blog_is_not_added_to_a_revoked_link(web, tilda, db, dns):  # noqa: F811
+    ask(web, tilda)
+    assert web.post("/api/access-link/revoke", headers=tilda, json={"domain": WP_HOST}).status_code == 200
+    assert status(web, tilda)["blog"]["status"] == "offer"
+    resp = web.post("/api/access-link/blog", headers=tilda, json={"domain": WP_HOST, "blog": BLOG})
+    assert (resp.status_code, resp.json()) == (409, {"error": "blog_offer_changed"})
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
 
 
 def test_link_without_consent_starts_no_blog(web, tilda, db):  # noqa: F811

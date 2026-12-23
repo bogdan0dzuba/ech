@@ -50,6 +50,8 @@ INTENTS = {"обучение", "сравнение", "покупка", "нави
 YMYL = {"нет", "медицина", "право", "финансы", "безопасность"}
 # границы ссылки в анонсе: те же, что у публикатора (app/echo_api/publishing/marker.py, LINK_START и LINK_END)
 VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\}\}(?=[.,;:!?)\]»"'”“’…]*(?:\s|$))""")
+# ссылка внутри слов, только Telegram: то же правило, что в app/echo_api/telegram_publisher.py (HIDDEN_LINK)
+HIDDEN_LINK = re.compile(r"\[([^\[\]\n*]{0,200}[0-9A-Za-zА-Яа-я][^\[\]\n*]{0,200})\]\(\{\{article_url\}\}\)")
 CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
 CHANNEL_MIN = 200
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
@@ -1485,8 +1487,14 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         err("variant-orphan", f"канала «{code}» нет в channels статьи: удалить файл варианта")
 
     n_url = body.count("{{article_url}}")
+    hidden = HIDDEN_LINK.search(body)
     if n_url != 1:
         err("variant-url", f"метка {{{{article_url}}}} должна быть ровно одна, найдено {n_url}")
+    elif "]({{article_url}}" in body and (code != "tg" or not hidden):
+        err("variant-url", "ссылку в словах «[слова]({{article_url}})» понимает только Telegram; слова в одну строку, без ** и скобок внутри")
+    elif hidden:
+        if body[:hidden.start()].count("**") % 2:
+            err("variant-url", "ссылка в словах не может стоять внутри выделения **")
     elif not VARIANT_LINK.search(body.replace("**", "")):
         err("variant-url", "вокруг метки {{article_url}} нужны пробелы, после нее допустим и знак препинания: иначе площадка прочтет другой адрес")
     rest = body.replace("{{article_url}}", " ")
@@ -1494,14 +1502,18 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         err("variant-url", "в варианте есть адрес кроме метки {{article_url}}")
 
     # длина: UTF-16 после снятия разметки, ссылка по длине настоящего адреса плюс метки и запас
-    plain = re.sub(r"\*\*(.+?)\*\*", r"\1", body.strip())
-    plain = re.sub(r"(?m)^\s*[-*]\s+", "", plain)
+    # адрес, спрятанный в словах, читатель не видит: в длину он не входит
+    plain = re.sub(r"\*\*(.+?)\*\*", r"\1", HIDDEN_LINK.sub(r"\1", body.strip()) if code == "tg" else body.strip())
+    if code == "tg":  # публикатор ставит точку списка вместо «- »: длина та же, что у отправленного текста
+        plain = re.sub(r"(?m)^- (?=\S)", "• ", plain)
+    else:
+        plain = re.sub(r"(?m)^\s*[-*]\s+", "", plain)
     domain = brief_domain(c.brief)
     slug = re.sub(r"^\d+-", "", m.group("stem"))
     dlen = len(domain) if domain else v["domain_fallback_len"]
     url_len = len(f"https://{'x' * dlen}/{slug}/") + len(
         f"?utm_source={code}&utm_medium=social&utm_campaign=echo&utm_content={'0' * 24}") + v["slug_reserve"]
-    length = _utf16_len(plain.replace("{{article_url}}", "")) + url_len * n_url
+    length = _utf16_len(plain.replace("{{article_url}}", "")) + url_len * plain.count("{{article_url}}")
     limit = CHANNEL_LIMITS[code]
     if not CHANNEL_MIN <= length <= limit:
         err("variant-length", f"длина {length} (UTF-16, с адресом и метками), нужно {CHANNEL_MIN}-{limit} для «{code}»")

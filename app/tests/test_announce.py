@@ -1,4 +1,6 @@
 """Сборка анонса из текста статьи (publishing/announce.py): только слова статьи, без сумм, призывов купить и адресов."""
+import time
+
 import pytest
 
 from echo_api import telegram_publisher as tp
@@ -40,9 +42,166 @@ def test_text_is_title_description_and_plain_paragraphs_with_one_link():
         "Меньшее число и берите за основу.",
         "Высоту верхних шкафов считают от столешницы, а не от пола. Обычно между ними оставляют 60 см.",
         "Третий абзац рассказывает про вытяжку и розетки рядом с ней.",
-        "Читать статью: {{article_url}}"]
-    plain, entities = tp.prepare_text(text.replace("{{article_url}}", LINK))
-    assert plain.endswith("Читать статью: " + LINK) and len(entities) == 1
+        "[Читать статью]({{article_url}})"]
+    plain, entities = tp.prepare_text(text.replace("{{article_url}}", LINK), LINK)
+    assert plain.endswith("Читать статью") and LINK not in plain
+    assert [(e["type"], e.get("url")) for e in entities] == [("bold", None), ("text_link", LINK)]
+
+
+ARTICLE = """Измерьте стену в трех местах и берите меньшее число: в старых домах стены расходятся. \
+Запас у пола и потолка оставляйте отдельно, иначе верхние шкафы не встанут по уровню и мастер вернется еще раз.
+
+## Как снять размеры
+
+Абзац раздела о замерах в пост не нужен, за ним читатель идет на сайт.
+
+### Мелкий подзаголовок
+
+## Где чаще всего ошибаются
+
+## Что взять с собой
+
+## Высота верхних шкафов
+
+## Таблица размеров
+
+## Чем поможет наша мастерская
+
+## Вывод
+
+Запишите три размера и сверьте их с таблицей до визита мастера. Спорные места сфотографируйте.
+
+Второй абзац вывода в пост не идет.
+
+## Источники
+
+- список
+"""
+
+
+def test_post_gives_the_answer_the_advice_and_what_is_inside():
+    assert make(body=ARTICLE).split("\n\n") == [
+        "**%s**" % TITLE,
+        ARTICLE.split("\n\n")[0],
+        "Запишите три размера и сверьте их с таблицей до визита мастера. Спорные места сфотографируйте.",
+        # таблица попала в четверку, хотя стоит пятой; мелкие и служебные подзаголовки не показаны
+        "**В статье**\n- Как снять размеры\n- Где чаще всего ошибаются\n- Что взять с собой\n- Таблица размеров",
+        "[Читать статью]({{article_url}})"]
+
+
+def test_vk_gets_the_same_words_and_a_visible_link():
+    tg, vk = make(body=ARTICLE), make(body=ARTICLE, channel="vk")
+    assert vk.endswith("\n\nЧитать статью: {{article_url}}") and "](" not in vk
+    assert vk.rsplit("\n\n", 1)[0] == tg.rsplit("\n\n", 1)[0]
+
+
+def test_short_introduction_falls_back_to_description_and_paragraphs():
+    text = make(body="Коротко о главном.\n\n" + BODY)
+    assert DESC in text and "Начните с длины стены" in text
+
+
+@pytest.mark.parametrize("old,new", [
+    ("Запишите три размера", "Закажите замер у нас. Запишите три размера"),  # реклама: дальше абзац не читается
+    ("Запишите три размера и сверьте их с таблицей до визита мастера.",
+     "Измерьте стену в трех местах и берите меньшее число."),  # повтор
+    ("Запишите три размера", "- размеры\n- фото\n\nС ними запишите три размера"),  # речь о пропущенном списке
+    ("## Вывод", "## Заключение договора"), ("## Вывод", "## Коротко о мастерах"),  # раздел не о выводе
+    ("Запишите три размера", "Как в примерах выше, запишите три размера"),
+    ("Запишите три размера", "Запишите " + "очень " * 50 + "три размера"),
+])
+def test_advice_that_does_not_fit_is_left_out_whole(old, new):
+    text = make(body=ARTICLE.replace(old, new))
+    assert "сфотографируйте" not in text and "до визита" not in text and "Таблица размеров" in text
+
+
+def test_one_heading_is_not_a_list_and_bad_headings_are_dropped():
+    one = ARTICLE.split("## Где чаще")[0]
+    assert "В статье" not in make(body=one)
+    text = make(body=one + "## Закажите замер\n\n## Цена от 5 000 руб.\n\n## kuhni.ru о кухнях\n\n## Фурнитура\n\n"
+                           "```\n## Код\n```\n\n## Фурнитура\n")
+    assert "**В статье**\n- Как снять размеры\n- Фурнитура\n\n" in text
+
+
+def test_address_in_parentheses_is_dropped_with_them():
+    text = make(body=ARTICLE.replace("берите меньшее число:", "берите меньшее число (вашсайт.ru/zamer/):"))
+    assert "берите меньшее число: в старых" in text and "вашсайт" not in text
+    mail = ARTICLE.replace("Запас у пола", "Пишите на почту (a@kuhni.ru). Запас у пола") + "\n\n" + BODY
+    assert "почт" not in make(body=mail)
+
+
+@pytest.mark.parametrize("sentence", [
+    "Закройте от роботов раздел каталога (кроме страниц вида вашсайт.ru/catalog/stol/).",
+    "Удалите старые страницы (только если их нет в отчете webmaster.yandex.ru).",
+    "Удалите страницы (не вашсайт.ru).", "Удалите страницы (вашсайт.ru не трогайте).",
+])
+def test_condition_in_parentheses_is_never_cut_out_of_the_sentence(sentence):
+    lead = make(body=ARTICLE.replace("Запас у пола", sentence + " Запас у пола"))
+    advice = make(body=ARTICLE.replace("Запишите три размера", sentence + " Запишите три размера"))
+    for text in (lead, advice):
+        assert "Закройте" not in text and "Удалите" not in text and "Измерьте стену" in text
+
+
+@pytest.mark.parametrize("address", ["(blog.вашсайт.ru)", "(см. https://kuhni.ru/a?b=1)", "(например, kuhni.ru/a/)",
+                                     "(robots.txt)"])
+def test_lone_address_in_parentheses_is_dropped(address):
+    body = ARTICLE.replace("Запас у пола", "Откройте файл правил %s. Запас у пола" % address)
+    assert "Откройте файл правил. " in make(body=body)
+
+
+@pytest.mark.parametrize("dropped", [
+    "Не давайте сироп детям до трех лет.", "Исключение составляют угловые шкафы: %s." % ("слово " * 50),
+])
+def test_advice_without_its_caveat_is_not_given(dropped):
+    three = "Давайте ребенку сироп после еды. Дозу смотрите в инструкции. Храните флакон в холодильнике. "
+    body = ARTICLE.split("Запишите три")[0]
+    assert "Храните" in make(body=body + three + "Полка подойдет любая.")
+    assert "сироп" not in make(body=body + three + dropped)
+
+
+def test_last_conclusion_is_the_advice():
+    text = make(body=ARTICLE.replace("## Что взять с собой", "## Итог первого дня\n\n## Вывод\n\nСначала выспитесь."))
+    assert "до визита" in text and "выспитесь" not in text
+
+
+def test_whole_post_is_measured_with_the_visible_link_and_the_advice():
+    room = 1500 - announce.utf16(LINK) - len("Читать статью: ") - len(TITLE) - 4
+    fits = "Слово " + "а" * (room - 7) + "."
+    assert make(desc="", body=fits, channel="vk").count("а" * 100)
+    with pytest.raises(announce.NoText):
+        make(desc="", body=fits.replace("Слово ", "Слово а"), channel="vk")
+    advice = "Запишите три размера и сверьте их с таблицей до визита мастера."
+    text = make(body="Слово " + "а" * 900 + ".\n\n## Вывод\n\n" + advice)
+    assert "Запишите" not in text and "ааа" in text
+
+
+def test_advice_is_three_sentences_at_most():
+    text = make(body=ARTICLE.replace("Запишите три", "Возьмите рулетку. Позовите помощника. Запишите три"))
+    assert "Позовите помощника." in text and "до визита" in text and "сфотографируйте" not in text
+
+
+def test_telegram_channel_address_is_an_address():
+    body = ARTICLE.replace("Что взять с собой", "Наш канал t.me/kuhni")
+    text = make(body=body.replace("Запас у", "Есть t.me/kuhni. Запас у"))
+    assert "t.me" not in text
+
+
+def test_post_shorter_than_telegram_accepts_is_no_text():
+    for extra in range(140, 200):
+        try:
+            text = make(title="", desc="", body="Слово " + "а" * extra + ".")
+        except announce.NoText:
+            continue
+        tp.prepare_text(text.replace("{{article_url}}", LINK), LINK)  # собранный пост канал примет
+
+
+@pytest.mark.parametrize("evil", [
+    "(" + "a-" * 20_000, "[" + "a" * 40_000, "(" * 40_000, "## " + "a-" * 20_000, " " * 40_000 + "("])
+def test_hostile_text_does_not_hang(evil):
+    started = time.monotonic()
+    make(body=ARTICLE + "\n\n" + evil)
+    with pytest.raises(tp.PostError):
+        tp.prepare_text(evil * 2, LINK)
+    assert time.monotonic() - started < 3
 
 
 @pytest.mark.parametrize("bad", [
@@ -58,7 +217,8 @@ def test_text_is_title_description_and_plain_paragraphs_with_one_link():
     "Есть example.shop для этого.", "Есть example.info для этого.", "Есть ya.cc для этого.", "Есть kuhni.su тут.",
     "Есть kuhni.by тут.", "Номер 555-35-35 для связи.", "Обычно просят 85000 сразу.", "Работа 900 за выезд мастера.",
     "Как видно из таблицы, высота разная.", "Размеры есть на рис. 2.", "Подробности см. в таблице.",
-    "На схеме ниже показаны розетки.", "Таким образом, высота выбрана.",
+    "На схеме ниже показаны розетки.", "Подставьте в примеры выше свой размер.", "Ниже порядок замера.",
+    "Дальше сравнение по трем признакам.", "Таким образом, высота выбрана.",
     "Картинка ![план](https://kuhni.ru/a.png) тут.",
     "Фирма A&#64;B тоже подойдет.", "Вот {{article_url}} еще раз.", "Откройте https://a.example/b.",
     "Текст [club1|Имя] здесь.",
@@ -101,7 +261,7 @@ def test_title_or_description_with_offer_is_left_out():
 
 
 def test_description_repeated_by_first_paragraph_is_said_once():
-    text = make(body=DESC + " Дальше идет подробный разбор замеров с примерами для угловых помещений.\n\n" + BODY)
+    text = make(body=DESC + " Затем идет подробный разбор замеров с примерами для угловых помещений.\n\n" + BODY)
     assert text.count("Разбираем, как снять размеры") == 1 and "подробный разбор" in text
 
 

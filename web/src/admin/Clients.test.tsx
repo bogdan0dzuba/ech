@@ -529,7 +529,7 @@ describe("Клиенты: карточка", () => {
     expect(screen.getByText("romashka")).toBeTruthy();
     expect(screen.getByText("Почта и одноразовый код")).toBeTruthy();
     expect(screen.getByText("Сайт в Вебмастере не выбран")).toBeTruthy();
-    expect(screen.getByText("Клиент не ответил, где выходят статьи")).toBeTruthy();
+    expect(screen.getAllByText("Клиент не ответил, где выходят статьи")).toHaveLength(2); // «Что подключено» и «Что дальше»
     expect(screen.getByText("Яндекс не ответил при сборе, показателей 0 из 4")).toBeTruthy();
     expect(screen.getByText(/Данные Яндекса обновлены: нет данных/)).toBeTruthy();
     expect(screen.getByText("Старт")).toBeTruthy();

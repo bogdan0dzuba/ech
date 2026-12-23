@@ -42,7 +42,17 @@ from echo_api import (
 from echo_api import service_package as sp
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
-from echo_api.models import Article, Client, Connection, Publication, ServicePackage, Site, now
+from echo_api.models import (
+    AppUser,
+    Article,
+    Client,
+    Connection,
+    Membership,
+    Publication,
+    ServicePackage,
+    Site,
+    now,
+)
 from echo_api.publishing import restore_guard, service_publication
 from echo_api.publishing.base import PAGE_WAIT_PREFIXES
 from echo_api.publishing.live import site_target
@@ -160,11 +170,16 @@ def _publish_channel(has_site: bool, publish: dict | None) -> dict:
         "publish_action_required": "Клиент не выбрал, как статьи будут выходить на сайт («Подключение блога»).",
         "publish_developer_pending": "Публикацию подключает помощник клиента (ИИ-агент или разработчик).",
         "publish_team_pending": "Доступ клиент дал, подключение публикации за командой Echo AI.",
+        "format_pending": "Доступ к репозиторию клиент дал. Подтвердите формат статьи: карточка клиента, «Действия», "
+                          "«Формат статьи».",
         "publish_error": "Доступ к сайту для публикации перестал работать: клиенту нужно обновить доступ.",
-    }.get(nxt["code"], "Публикация статей не подключена.")
+    }.get("format_pending" if nxt.get("reason") == "format_pending" else nxt["code"],
+          "Публикация статей не подключена.")
     text = {
         "blog_dns": "Домен блога подтвержден, но блог пока не откроется: клиенту нужно исправить запись домена.",
         "blog_address": "Домен блога подтвержден, но блог пока не откроется: адрес не готов с нашей стороны.",
+        "dns_pending": "Блог заведен, ждем запись домена: ее добавляет тот, кто управляет доменом клиента.",
+        "no_access": "Доступа к сайту для публикации нет: его дает клиент («Подключение блога»).",
     }.get(nxt.get("reason") or "", text)
     code = nxt["code"] + ("." + nxt["reason"] if nxt.get("reason") else "")
     return _step("publish_channel", False, code, nxt["who"], text)
@@ -491,6 +506,30 @@ def _states(steps: list[dict]) -> None:
             s["after"] = [TITLES[n] for n in NEEDS[s["key"]] if n not in done]
 
 
+# Проект ведет сотрудник: клиент подключил доступы по ссылке и в кабинет не входит, эти шаги делает сотрудник (№1206)
+STAFF_DOES = {
+    ("company", "none"): "Анкета о компании пустая: заполните ее за клиента на экране «О компании».",
+    ("company", "incomplete"): "В анкете о компании не заполнены обязательные поля: дополните ее за клиента.",
+    ("company", "not_approved"): "Облачный бриф не подтвержден: проверьте его в «О компании» или в карточке клиента.",
+    ("publish_channel", "publish_action_required.place_unknown"): "Не выбрано, как статьи будут выходить на "
+                                                                 "сайт: «Подключения», «Подключение блога».",
+}
+
+
+def _staff_runs(db: Session, client_id) -> bool:
+    """У проекта есть владелец, и все его владельцы сотрудники."""
+    roles = db.scalars(select(AppUser.platform_role).join(Membership, Membership.user_id == AppUser.id).where(
+        Membership.client_id == client_id, Membership.role == "owner")).all()
+    return bool(roles) and "client" not in roles
+
+
+def staff_publish(db: Session, client_id, nxt: dict) -> dict:
+    """Ответ `client_stage.next_publish` для карточки: исполнитель тот же, что у шага «публикация» в «Ходе работы»."""
+    code = nxt["code"] + ("." + nxt["reason"] if nxt.get("reason") else "")
+    ours = nxt["who"] == "client" and ("publish_channel", code) in STAFF_DOES and _staff_runs(db, client_id)
+    return {**nxt, "who": "team"} if ours else nxt
+
+
 def build(db: Session, client: Client, info: dict | None = None, publish: dict | None = None,
           counts: dict | None = None) -> dict:
     """Ход работы одного клиента. `info`, `publish`, `counts`: уже посчитанное вызывающим (карточка, numbers), чтобы
@@ -532,6 +571,11 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
         _publish_channel(has_site, publish),
         _published(counts, client.publishing_paused_role if client.publishing_paused_at is not None else None, queue),
     ]
+    if _staff_runs(db, cid):
+        for s in steps:
+            text = STAFF_DOES.get((s["key"], s["code"]))
+            if text:
+                s.update(who="team", text=text)
     _states(steps)
     blockers = [s["key"] for s in steps if s["state"] == "blocked"]
     return {"steps": steps, "blockers": blockers, "done": sum(1 for s in steps if s["done"]), "total": len(steps),

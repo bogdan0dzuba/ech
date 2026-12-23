@@ -92,9 +92,7 @@ def attach(db, client_id, uid="1001", google=False, scope=None):
 
 
 def put_site(web, url="example.ru", counter=None, headers=H):
-    body = {"url": url}
-    if counter is not None:
-        body["metrika_counter_id"] = counter
+    body = {"url": url, "metrika_counter_id": counter}
     return web.put("/api/site", json=body, headers=headers)
 
 
@@ -680,7 +678,7 @@ def test_saved_counter_is_checked_again_when_the_site_domain_changes(web, db, gw
     db.expire_all()
     assert db.scalar(select(Site.url)) == "https://www.other-site.ru"
     # смена домена без счетчика в теле снимает счетчик без сверки, как раньше
-    assert put_site(web, "third.ru").json()["metrika_counter_id"] is None
+    assert web.put("/api/site", json={"url": "third.ru"}, headers=H).json()["metrika_counter_id"] is None
 
 
 def test_domain_change_with_the_same_counter_is_checked_for_other_projects_too(web, db, gw, yapi):

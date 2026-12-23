@@ -6,7 +6,7 @@ import { platformOf } from "../found";
 import { accessLostText } from "../accessLink";
 import type { Connection, Me, Site, SiteProbe } from "../api/types";
 import { google, googleAddAdvice, googleGrants, googleOffers } from "../google";
-import { WEBMASTER_RIGHTS, yandex } from "../setup";
+import { WEBMASTER_RIGHTS, webmasterRights, yandex } from "../setup";
 import { engineFromProbe, hostOf } from "../wizard";
 import { decodeHost } from "../domain";
 import { withContact } from "../ui/contact";
@@ -85,7 +85,7 @@ export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<Servi
       ? "Запросите доступы у клиента ссылкой: экран «Подключения», кнопка «Запросить доступы». Клиент подтвердит их сам, регистрация в Echo AI ему не нужна."
       : "Подключите Яндекс на экране «Подключения». Если счетчик и сайт в Вебмастере на аккаунте другого человека, отправьте ему ссылку: там же «Отправить ссылку владельцу».");
   } else {
-    const rights = site.webmaster_rights;
+    const rights = webmasterRights(site);
     if (rights && rights !== "ok") steps.push(`${WEBMASTER_RIGHTS[rights].note}.`);
     if (!site.metrika_counter_id && !skipped.has("metrika")) {
       steps.push(probe.counters.status === "found" && probe.counters.ids.some((id) => !probe.counters.inactive?.includes(id))
@@ -150,11 +150,11 @@ const CASES: Record<DeveloperCase, { label: string; request: string }> = {
 function repairNeeded(probe: SiteProbe, me: Me): boolean {
   const ya = yandex(me);
   const site = siteOf(probe, me);
-  const rights = site?.webmaster_rights;
+  const rights = webmasterRights(site);
   return Boolean(ya && BROKEN.includes(ya.status))
     || needsAction(google(me))
     || Boolean(site && googleWithoutRight(me, site, true).length > 0)
-    || Boolean(ya?.status === "connected" && rights && rights !== "ok");
+    || Boolean(ya?.status === "connected" && rights && rights !== "ok" && rights !== "setup");
 }
 
 /** Какое сообщение предложить первым; человек может выбрать другое. null: ничего не предлагаем, сначала шаг выше. */

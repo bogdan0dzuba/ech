@@ -193,8 +193,8 @@ export interface NextText {
   hint: string;
 }
 export function nextActionText(action: AdminClientCard["next_action"]): NextText {
-  const { code, reason } = action;
-  const why = reasonText(reason) ?? publishFixText(reason);
+  const { code, reason, who } = action;
+  const why = code.startsWith("publish_") ? publishFixText(reason) : reasonText(reason);
   switch (code) {
     case "add_site":
       return { title: "Клиент еще не добавил сайт", hint: "Напишите клиенту: сайт добавляется на первом шаге в «Подключениях». Пока его нет, остальное не начнется." };
@@ -225,6 +225,7 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
     case "pick_host":
       return { title: "Клиент не выбрал сайт в Вебмастере", hint: "В «Подключениях» нужно выбрать сайт или добавить его в Вебмастер." };
     case "publish_action_required":
+      if (who === "team") return { title: "Публикация статей не подключена", hint: "Выберите за клиента, как статьи будут выходить на сайт: «Подключения», «Подключение блога»." };
       return { title: "Публикация статей не подключена", hint: why ?? "Клиенту нужно выбрать, как статьи будут выходить на его сайт." };
     case "publish_developer_pending":
       return { title: "Публикацию подключает помощник клиента", hint: "Клиент передал задачу ИИ-агенту или разработчику. Если долго тихо, напишите клиенту." };

@@ -359,6 +359,42 @@ def test_request_merged_after_the_access_was_lost_can_be_returned(st):
     assert st.status("a") == ["rolled_back"] and st.main() == st.start
 
 
+def lost_access(st):
+    """Доступ отключили при открытом запросе, затем подключили снова."""
+    st.gh.mergeable_state = "blocked"
+    st.propose(("a", "silnaya"))
+    st.approve()
+    pm.on_access_lost(st.db, st.cid, st.uid, "disconnected")
+    st.db.commit()
+    st.gh.mergeable_state = "clean"
+    st.allow()
+
+
+def test_return_closes_the_request_left_open(st):
+    """Иначе владелец слил бы его позже, и страница снова исчезла бы."""
+    lost_access(st)
+    st.back("a")
+    st.sweep()
+    assert st.status("a") == ["rolled_back"] and st.gh.prs[1]["state"] == "closed" and st.main() == st.start
+
+
+def test_page_proposed_again_is_returned_by_its_new_row(st):
+    lost_access(st)
+    old, = st.items("a")
+    old_id = str(old.id)
+    st.propose(("a", "silnaya"))
+    kw = {"client_id": st.cid, "user_id": st.uid, "deps": st.deps, "runner": st.runner}
+    for step in (st.approve, lambda: None):  # пока новая запись ждет согласия и когда страница по ней уже убрана
+        shown = {i["id"]: i["can_rollback"] for i in st.view()["items"]}
+        assert shown[old_id] is False
+        refused("wrong_state", pm.start_rollback, st.db, ids=[old_id], **kw)
+        step()
+        if st.view()["paused"]:
+            pm.resume(st.db, **kw)  # прежняя неудача держит очередь, пока человек не продолжит
+        st.sweep()
+    assert sorted(i["status"] for i in st.view()["items"]) == ["failed", "verified"]
+
+
 @pytest.mark.parametrize("how,code", [("file", "target_not_found"), ("page", "target_not_found"),
                                       ("closed", "target_closed"), ("mismatch", "target_mismatch")])
 def test_strong_page_is_looked_at_again_before_the_weak_one_goes(st, how, code):
@@ -373,6 +409,89 @@ def test_strong_page_is_looked_at_again_before_the_weak_one_goes(st, how, code):
             "closed": live_page.Head(live_page.OK, "Страница silnaya", robots=frozenset({"noindex"}))}[how]
     st.approve()
     assert st.status("a") == ["stale"] and st.items("a")[0].error == code and DIR + "a.md" in st.main()
+
+
+@pytest.mark.parametrize("how,code", [("file", "target_not_found"), ("page", "target_not_found"),
+                                      ("closed", "target_closed"), ("mismatch", "target_mismatch")])
+def test_strong_page_lost_while_the_request_waits(st, how, code):
+    """Запрос ждет слияния до двух недель: негодная страница выбывает, вторая сильная страница своих не теряет."""
+    st.go(("c", "silnaya"))
+    st.gh.mergeable_state = "blocked"
+    st.propose(("a", "silnaya"), ("b", "d"))
+    st.approve("a", "b")
+    assert st.status("a", "b") == ["moving", "moving"]
+    if how == "file":
+        st.deps.heads[url("silnaya")] = live_page.Head(live_page.OK, "Страница silnaya")  # сайт еще не пересобрался
+        del st.gh.branches["main"]["files"][DIR + "silnaya.md"]
+    else:
+        st.deps.heads[url("silnaya")] = {
+            "page": live_page.Head(live_page.NOT_FOUND), "mismatch": live_page.Head(live_page.MISMATCH),
+            "closed": live_page.Head(live_page.OK, "Страница silnaya", robots=frozenset({"noindex"}))}[how]
+    st.gh.mergeable_state = "clean"
+    st.sweep()
+    assert st.status("a", "b") == ["stale", "verified"] and st.items("a")[0].error == code
+    assert DIR + "a.md" in st.main() and DIR + "b.md" not in st.main()
+
+
+def test_silent_site_holds_the_merge_but_keeps_the_request(st):
+    st.gh.mergeable_state = "blocked"
+    st.propose(("a", "silnaya"))
+    st.approve()
+    st.sweep(6)
+    st.deps.heads[url("silnaya")] = live_page.Head(live_page.NOT_READY)
+    st.gh.mergeable_state = "clean"
+    st.sweep(3)
+    assert st.status("a") == ["moving"] and st.gh.merges == [] and len(st.gh.prs) == 1
+    assert st.batches()[0].error == "target_not_ready"
+    del st.deps.heads[url("silnaya")]
+    st.sweep()
+    assert st.status("a") == ["verified"]
+
+
+def test_branch_that_moved_while_the_site_was_read_is_planned_again(st, monkeypatch):
+    st.gh.mergeable_state = "blocked"
+    st.propose(("a", "silnaya"))
+    st.approve()
+    st.gh.mergeable_state = "clean"
+    real, seen = pm._Pass._lost_target, []
+
+    def slow(self):
+        if not seen:
+            st.gh.foreign_file(DIR + "a.md", page("Другой текст"))
+        seen.append(1)
+        return real(self)
+
+    monkeypatch.setattr(pm._Pass, "_lost_target", slow)
+    st.sweep()
+    assert st.status("a") == ["stale"] and st.items("a")[0].error == "changed" and DIR + "a.md" in st.main()
+
+
+def test_strong_page_closed_after_the_merge_stops_the_queue(st):
+    st.deps.moves[url("a")] = "still_there"
+    st.propose(("a", "silnaya"))
+    st.approve()
+    del st.deps.moves[url("a")]
+    st.deps.heads[url("silnaya")] = live_page.Head(live_page.OK, "Страница silnaya", robots=frozenset({"noindex"}))
+    st.sweep(5)
+    assert st.status("a") == ["moving"] and st.view()["paused"]["error"] == "target_closed"
+
+
+def test_new_way_of_redirects_starts_with_one_page(st):
+    """Способ проверен через _redirects, а сайт перешел на другой файл: снова одна страница, остальные ждут."""
+    st.go(("a", "silnaya"))
+    del st.gh.branches["main"]["files"][RULES]
+    st.gh.foreign_file(".htaccess", b"")
+    st.deps.moves.update({url(s): "ok" for s in "bc"} | {url("d"): "ok"})
+    st.propose(("d", None))
+    st.approve("d")
+    st.sweep()
+    st.gh.mergeable_state = "blocked"
+    st.propose(("b", "silnaya"), ("c", "silnaya"))
+    st.approve("b", "c")
+    assert st.status("b", "c") == ["moving", "queued"]
+    st.gh.mergeable_state = "clean"
+    st.sweep()
+    assert st.status("b", "c") == ["verified", "verified"]
 
 
 def test_silent_site_is_waited_for_but_not_forever(st):
@@ -869,10 +988,10 @@ def test_old_address_without_the_redirect_is_named(st):
     (live_page.Head(live_page.OK, "Страница silnaya", text="без раздела"), "section_not_shown")])
 def test_the_strong_page_is_checked_too(st, head, code):
     st.propose(("a", "silnaya", SECTION))
-    st.gh.mergeable_state = "blocked"
+    st.deps.moves[url("a")] = "still_there"  # слито, сборка сайта еще идет
     st.approve()
+    del st.deps.moves[url("a")]
     st.deps.heads[url("silnaya")] = head
-    st.gh.mergeable_state = "clean"
     st.sweep(5)
     assert st.status("a") == ["moving"] and st.items("a")[0].error == code
     del st.deps.heads[url("silnaya")]

@@ -31,7 +31,7 @@ from typing import Any
 
 from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from echo_api import access, page_trials, site_blog
 from echo_api import page_edit as pe
@@ -76,6 +76,7 @@ PLAN_TIME = 120.0  # секунд на чтение файлов пачки
 LIVE_TIME = 150.0  # секунд на живую проверку в одном проходе, меньше аренды
 LIST_LIMIT, BATCH_LIMIT = 500, 10
 OPEN_ITEMS = ("proposed", "queued", "moving", "returning")
+TARGET_LOST = ("target_not_found", "target_mismatch", "target_closed")  # сильная страница больше не годится
 ACTIVE = ("opening", "open")  # есть или вот-вот будет PR
 MOVING = ("opening", "open", "merged")
 BROKEN = ("failed", "closed", "diverged")  # после такой пачки очередь ждет человека
@@ -444,6 +445,11 @@ def _beside(tree: Tree, fmt: RepoFormat, slug: str) -> list[str]:
     return [p for p in fmt.neighbors(slug) if p in tree.files or tree.odd(p)]
 
 
+def _target_stands(tree: Tree, fmt: RepoFormat, item: PageMergeItem) -> bool:
+    """Файл сильной страницы на месте, если при согласии он был."""
+    return not (item.info or {}).get("target_file") or bool(_beside(tree, fmt, pe.slug_of(fmt, item.target_url or "")))
+
+
 def _target_file(tree: Tree, fmt: RepoFormat, slug: str) -> str:
     path = _file_of(tree, fmt, slug)
     if not path.endswith(".md"):
@@ -620,7 +626,17 @@ def start_rollback(db: Session, *, client_id, user_id, ids: list[str], deps, run
 
 def _can_return(db: Session, item: PageMergeItem) -> bool:
     batch = db.get(PageMergeBatch, item.batch_id) if item.batch_id is not None else None
-    return _could_leave(batch) and item.status in ("moving", "verified", "failed")
+    return _could_leave(batch) and item.status in ("moving", "verified", "failed") and item.id not in _replaced(
+        db, item.site_id)
+
+
+def _replaced(db: Session, site_id) -> set[uuid.UUID]:
+    """Записи, после которых ту же страницу предложили снова и она в работе или убрана: возвращают ее по новой."""
+    newer = aliased(PageMergeItem)
+    return set(db.scalars(select(PageMergeItem.id).join(newer, and_(
+        newer.site_id == PageMergeItem.site_id, newer.path == PageMergeItem.path, newer.repo == PageMergeItem.repo,
+        newer.created_at > PageMergeItem.created_at)).where(
+        PageMergeItem.site_id == site_id, newer.status.in_((*OPEN_ITEMS, "verified")))))
 
 
 def _could_leave(batch: PageMergeBatch | None) -> bool:
@@ -819,8 +835,7 @@ class _Plan:
     def merge(self, item: PageMergeItem) -> None:
         if _file_of(self.tree, self.fmt, item.slug) != item.path or self.tree.files[item.path] != item.blob:
             raise PageRepoError("changed")  # согласие было для другой версии слабой страницы
-        if (item.info or {}).get("target_file") and not _beside(
-                self.tree, self.fmt, pe.slug_of(self.fmt, item.target_url or "")):
+        if not _target_stands(self.tree, self.fmt, item):
             raise PageRepoError("target_not_found")  # сильную страницу убрали, переадресация повела бы в никуда
         self.placed[item.id] = None
         if item.target_url is not None:
@@ -1058,8 +1073,11 @@ class _Pass:
     def _plan(self, repo: MergeRepo, fmt: RepoFormat) -> tuple[str, list[Change]] | None:
         """Посчитать изменения и записать их в пачку до обращения к GitHub: по ним обрыв узнает свою ветку. None:
         делать нечего."""
-        batch, tree = self.batch, repo.tree()
+        batch = self.batch
         back = batch.kind == "rollback"
+        if back:
+            self._close_left_open(repo)
+        tree = repo.tree()
         rules, old = None, self._rules_of_items(tree) if back else {}
         if not back:
             try:
@@ -1073,7 +1091,15 @@ class _Pass:
         heads: dict[str, live_page.Head] = {}
         until = time.monotonic() + PLAN_TIME
         # возврат идет от последнего раздела к первому: тогда в сильной странице не остается лишних пустых строк
-        for item in sorted(self.items, key=self._order, reverse=back):
+        order = sorted(self.items, key=self._order, reverse=back)
+        alone = rules is not None and not self._way_proven(rules)
+        if alone:  # новый способ переадресации проверяется на одной странице, остальные ждут в очереди
+            order.sort(key=lambda i: i.target_url is None)
+        later: set[uuid.UUID] = set()
+        for item in order:
+            if alone and (plan.placed.keys() - plan.dropped.keys()) & {i.id for i in order if i.target_url}:
+                later.add(item.id)
+                continue
             if time.monotonic() > until:
                 raise PageRepoError("github_unavailable", transient=True)
             if not back and (code := self._closed_target(item, heads)) is not None:
@@ -1081,11 +1107,13 @@ class _Pass:
                 continue
             plan.rules = old.get(item.batch_id) if back else rules
             plan.each([item], plan.restore if back else plan.merge)
-        changes, kept = plan.changes(), [i for i in self.items if i.id not in plan.dropped]
+        changes, kept = plan.changes(), [i for i in self.items if i.id not in {*plan.dropped, *later}]
 
         def note(item: PageMergeItem) -> None:
             if item.id in plan.dropped:
                 _back(item, batch.kind, "stale", plan.dropped[item.id])
+            elif item.id in later:
+                item.status, item.batch_id, item.placed = "queued", None, None
             elif not back:
                 item.placed = plan.placed[item.id]
             else:
@@ -1100,6 +1128,24 @@ class _Pass:
         self._to("opening", items=note, changes=[[c.path, c.before, c.after] for c in changes], delay=60,
                  redirects=None if rules is None else {"file": rules[0], "kind": rules[1]})
         return tree.commit, changes
+
+    def _close_left_open(self, repo: MergeRepo) -> None:
+        """Доступ отключали при открытом запросе, он мог остаться открытым: слитый позже, он снова убрал бы страницу."""
+        left = self.db.execute(select(PageMergeBatch.pr_number, PageMergeBatch.mark).where(
+            PageMergeBatch.id.in_({i.batch_id for i in self.items}), PageMergeBatch.merged_at.is_(None),
+            PageMergeBatch.pr_number.is_not(None))).all()
+        self.db.rollback()
+        for number, mark in left:
+            repo.withdraw(number, mark)
+
+    def _way_proven(self, rules: tuple[str, str]) -> bool:
+        """Переадресацию в этом файле уже видели на живом сайте. Способ могли сменить: тогда он снова неизвестен."""
+        done = self.db.scalars(select(PageMergeBatch.redirects).join(
+            PageMergeItem, PageMergeItem.batch_id == PageMergeBatch.id).where(
+            PageMergeItem.site_id == self.batch.site_id, func.lower(PageMergeItem.repo) == self.batch.repo.lower(),
+            PageMergeItem.target_url.is_not(None), PageMergeItem.verified_at.is_not(None))).all()
+        self.db.rollback()
+        return {"file": rules[0], "kind": rules[1]} in done
 
     @staticmethod
     def _order(item: PageMergeItem):
@@ -1116,6 +1162,22 @@ class _Pass:
         if head.state != live_page.OK:
             return "target_" + head.state
         return "target_closed" if head.robots & {"noindex", "none"} else None
+
+    def _lost_target(self) -> str | None:
+        """То же перед самым слиянием: запрос мог простоять открытым до двух недель."""
+        if self.batch.kind == "rollback":
+            return None
+        until = time.monotonic() + PLAN_TIME
+        heads: dict[str, live_page.Head] = {}
+        for item in self.items:
+            code: str | None
+            try:
+                code = "target_not_ready" if time.monotonic() > until else self._closed_target(item, heads)
+            except PageRepoError as e:
+                code = e.code
+            if code is not None:
+                return code
+        return None
 
     def _rules_of_items(self, tree: Tree) -> dict:
         """Где стоит переадресация каждой возвращаемой страницы: файл записан в пачке, которая ее убрала."""
@@ -1154,8 +1216,11 @@ class _Pass:
                 if stop is not None:
                     return self._wait(stop)
                 res = repo.merge_batch(number, mark=batch.mark, changes=changes, title=_pull_text(batch, self.items)[0],
-                                       allowed=lambda: self._stop() is None)
-                if res.code in ("base_changed", "conflict"):  # файлы сайта изменились: соберем пачку заново
+                                       allowed=lambda: self._stop() is None,
+                                       stands=lambda tree: batch.kind == "rollback" or all(
+                                           _target_stands(tree, fmt, i) for i in self.items),
+                                       lost=self._lost_target)
+                if res.code in ("base_changed", "conflict", *TARGET_LOST):  # соберем пачку заново, негодное выбудет
                     repo.withdraw(number, batch.mark)
                     return self._undo(res.code)
                 if not res.merged and self._return_waits():
@@ -1259,6 +1324,8 @@ class _Pass:
         heads[item.target_url] = head
         if head.state != live_page.OK:
             return "target_" + head.state
+        if head.robots & {"noindex", "none"}:
+            return "target_closed"
         want = same(page_section.fragment(item.section))[:live_page.MAX_FRAGMENT] if item.section else ""
         return None if want in head.text else "section_not_shown"
 
@@ -1334,7 +1401,7 @@ def start_sweeper(interval: int = pe.SWEEP_INTERVAL, first: int = pe.SWEEP_FIRST
 
 # ---------- кабинет ----------
 
-def _item_view(item: PageMergeItem, batches: dict, repo: str | None) -> dict:
+def _item_view(item: PageMergeItem, batches: dict, repo: str | None, replaced: set) -> dict:
     status = "expired" if item.status == "proposed" and item.expires_at < now() else item.status
     batch = batches.get(item.batch_id)
     return {"id": str(item.id), "batch": str(item.batch_id) if item.batch_id else None, "url": item.url,
@@ -1345,7 +1412,7 @@ def _item_view(item: PageMergeItem, batches: dict, repo: str | None) -> dict:
             "expires_at": _iso(item.expires_at), "approved_at": _iso(item.approved_at),
             "verified_at": _iso(item.verified_at),
             "can_rollback": (_could_leave(batch) and status in ("moving", "verified", "failed")
-                             and repo == item.repo.lower())}
+                             and repo == item.repo.lower() and item.id not in replaced)}
 
 
 def _batch_view(batch: PageMergeBatch, count: int) -> dict:
@@ -1377,7 +1444,8 @@ def view(db: Session, client_id) -> dict:
     mine = select(PageMergeItem).where(PageMergeItem.site_id == site.id, PageMergeItem.client_id == client_id)
     rows = db.scalars(mine.order_by(PageMergeItem.status.in_(OPEN_ITEMS).desc(), PageMergeItem.created_at.desc(),
                                     PageMergeItem.id).limit(LIST_LIMIT).execution_options(populate_existing=True))
-    out["items"] = [_item_view(i, batches, repo) for i in rows]
+    replaced = _replaced(db, site.id)
+    out["items"] = [_item_view(i, batches, repo, replaced) for i in rows]
     counts = Counter(key for pair in db.execute(select(PageMergeItem.batch_id, PageMergeItem.rollback_id).where(
         PageMergeItem.site_id == site.id)) for key in pair if key is not None)
     out["batches"] = [_batch_view(b, counts[b.id]) for b in list(batches.values())[:BATCH_LIMIT]]

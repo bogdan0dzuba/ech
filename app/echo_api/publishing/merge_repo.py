@@ -191,16 +191,29 @@ class MergeRepo(RepoChannel):
         if (pr.get("head") or {}).get("ref") == branch_of(mark) and pr.get("state") == "open":
             self._raise_for(self._gh.call("PATCH", path, body={"state": "closed"}), "close")
 
-    def merge_batch(self, number: int, *, mark: str, changes: list[Change], title: str, allowed) -> MergeResult:
-        """Слить свой PR: в нем ровно эти файлы этих версий, а в ветке по умолчанию каждый из них прежний."""
-        want = {c.path: c.after for c in changes}
+    def merge_batch(self, number: int, *, mark: str, changes: list[Change], title: str, allowed, stands,
+                    lost) -> MergeResult:
+        """Слить свой PR: в нем ровно эти файлы этих версий, а в ветке по умолчанию каждый из них прежний.
+        stands(дерево): остальные нужные пачке файлы на месте. lost(): код, почему живой сайт сливать не дает, или None;
+        спрашиваем последним, когда GitHub уже готов слить: это долго."""
+        want, stop = {c.path: c.after for c in changes}, []
 
         def same_base(branch: str) -> bool:
             there = self._tree(*self._base())
-            return all(there.files.get(c.path) == c.before and not there.odd(c.path) for c in changes)
+            return stands(there) and all(there.files.get(c.path) == c.before and not there.odd(c.path) for c in changes)
+
+        def last() -> bool:
+            code = lost()
+            self._gh.restart_budget()  # сайт могли читать дольше, чем отведено на GitHub
+            if code is None and not same_base(""):
+                code = "base_changed"  # пока читали сайт, ветка ушла вперед
+            if code is not None:
+                stop.append(code)
+            return code is None and allowed()
 
         try:
-            return self._merge_checked(number, branch_of(mark), mark, title, allowed,
-                                       lambda head: self._files(number) == want, same_base)
+            res = self._merge_checked(number, branch_of(mark), mark, title, last,
+                                      lambda head: self._files(number) == want, same_base)
+            return MergeResult(False, stop[0]) if stop else res
         except ReconcileError:
             raise PageRepoError("github_unavailable", transient=True) from None

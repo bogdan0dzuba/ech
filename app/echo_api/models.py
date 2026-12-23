@@ -689,6 +689,8 @@ class WpCredential(Base):
             "credentials", "not_logged_in", "excessive_rights", "insufficient_rights", "forbidden", "rest_disabled",
             "redirect", "url", "resolve", "tls", "network", "unexpected", "not_app_password", "site_changed",
             "client")), name="ck_wp_credential_reason"),
+        CheckConstraint("section_source IS NULL OR section_source IN ('auto', 'manual')",
+                        name="ck_wp_credential_section"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -708,6 +710,12 @@ class WpCredential(Base):
     attempt_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     changed_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     checked_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # раздел (рубрика) сайта для статей: source auto (нашли сами, id пуст: не нашли), manual (выбрал сотрудник, id пуст:
+    # рубрика по умолчанию), NULL: не выбирали. sections: список с сайта на последней проверке [{id, name, count}]
+    section_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    section_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    section_source: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    sections: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
 
 class Brief(Base):

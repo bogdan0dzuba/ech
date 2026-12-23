@@ -93,7 +93,7 @@ ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connec
                             "pageedit"})  # тексты согласия на правку вышедших страниц
 SCREEN_SENSITIVE = frozenset({
     "accessinvite",  # создание и отзыв ссылки на подключение одного сайта (решение 1241)
-    "layout", "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
+    "layout", "googleaccess", "wordpressaccess", "wordpresssection", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
     "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articlecard", "cardview", "readerslot",
     "packagecard", "packagetext", "blogcard", "quicksite", "leadgoals", "siteplan", "firstdiagnostics", "audit",
     # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2), выбор репозитория приложения GitHub (решение 819), экран «Подключение блога» (docs/CONNECT-BLOG.md), отключение сайта владельцем (решение 917).

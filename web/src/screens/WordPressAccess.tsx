@@ -52,9 +52,10 @@ function pathOf(siteUrl: string | null): string {
  * и не принимает (setupTasks.wordpressAiTask, Issue #670). Доступ хранится у нас в зашифрованном виде.
  * Владелец подключает, проверяет, заменяет и отключает; остальные участники видят только статус.
  * Пароль ручного ввода живет в состоянии формы только до отправки: после нее поле очищается всегда, пароль никуда больше не пишется.
+ * onChange: доступ сохранили, проверили или отключили, соседние блоки экрана перечитывают свое.
  * Возврат с сайта: ?wordpress=<ok или код ошибки> показывается один раз и убирается из адреса.
  */
-export function WordPressAccess() {
+export function WordPressAccess({ onChange }: { onChange?: () => void }) {
   const api = useApi();
   const me = useMe();
   const siteUrl = me.site?.url ?? null;
@@ -133,6 +134,7 @@ export function WordPressAccess() {
       const data = await api.saveWordPressAccess(input);
       if (!alive.current) return;
       put({ status: "ready", data });
+      onChange?.();
       setFormOpen(false);
       setUsername("");
       setPath("");
@@ -151,7 +153,9 @@ export function WordPressAccess() {
     setNote(null);
     try {
       const data = await api.checkWordPressAccess();
-      if (alive.current) put({ status: "ready", data });
+      if (!alive.current) return;
+      put({ status: "ready", data });
+      onChange?.();
     } catch (err) {
       if (!alive.current) return;
       setError(wordpressErrorText(err));
@@ -171,6 +175,7 @@ export function WordPressAccess() {
       setConfirm(false);
       setFormOpen(false);
       fetchState();
+      onChange?.();
     } catch (err) {
       if (!alive.current) return;
       setError(wordpressErrorText(err));

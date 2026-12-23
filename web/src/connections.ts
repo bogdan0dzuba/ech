@@ -363,6 +363,12 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   return { state: "in_progress", note: [`Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };
 }
 
+/** Раздел для статей искали и не выбрали: что сделать сотруднику. Выбран или не искали (прежние подключения): молчим. */
+function sectionNote({ section, sections }: WordPressAccess): string {
+  if (section?.source !== "auto" || section.id !== null) return "";
+  return sections ? ". Раздел для статей не нашли: выберите его" : ". Разделы сайта прочитать не удалось: статьи выйдут в рубрику по умолчанию";
+}
+
 function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: Loadable<RepoAccess>): { state: ConnState; note: string } {
   const site = me.site;
   if (!site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
@@ -377,7 +383,7 @@ function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: L
   if (wp.status === "failed") return { state: "no_data", note: "Состояние доступа получить не удалось" };
   switch (wp.data.status) {
     case "connected":
-      return { state: "connected", note: "Пароль приложения WordPress сохранен" };
+      return { state: "connected", note: `Пароль приложения WordPress сохранен${sectionNote(wp.data)}` };
     case "action_required":
       return { state: "action_required", note: "Доступ к WordPress перестал работать: проверьте или выдайте заново" };
     default:

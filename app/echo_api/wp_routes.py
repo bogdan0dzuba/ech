@@ -22,6 +22,7 @@ from echo_api.api_routes import Current, current, owner
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.publishing import wp_sections
 from echo_api.publishing.wordpress import WordPressCredentials
 
 router = APIRouter(prefix="/api/connections/wordpress")
@@ -74,6 +75,21 @@ def check_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
     """Проверить сохраненный доступ заново (клиент поменял роль, включил пароли приложений и т.п.)."""
     try:
         return wpc.view(wpc.recheck(db, checker, cur.client.id, cur.user.id))
+    except wpc.ConnectError as e:
+        return _error(e.code, e.status)
+
+
+class SectionBody(BaseModel):
+    section_id: int | None = Field(ge=1, le=wp_sections.MAX_ID)  # null: рубрика по умолчанию сайта
+
+
+@router.put("/section")
+def put_section(body: SectionBody, cur: Current = Depends(owner), db: Session = Depends(get_db),
+                expected: shown_version.Expected = None):
+    """Раздел сайта, в который выходят следующие статьи. Вышедшие не переносим.
+    expected: версия доступа с экрана, он уже другой: 409 connection_changed."""
+    try:
+        return wpc.view(wpc.set_section(db, cur.client.id, cur.user.id, body.section_id, expected))
     except wpc.ConnectError as e:
         return _error(e.code, e.status)
 

@@ -13,6 +13,7 @@ import { Segmented } from "../ui/Segmented";
 import { promotionLabel } from "./ProjectSwitcher";
 import { SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
 import { SiteConnections } from "./SiteConnections";
+import { useTrackMoves, watchMoves } from "./lastMove";
 import { reportNote, SERVICE_STATE, SERVICES, siteStep, siteTariff, visitsChange } from "./siteNext";
 import { SiteReport } from "./SiteReport";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
@@ -45,6 +46,7 @@ function SitesForAccount() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const location = useLocation();
+  useTrackMoves();
   const params = new URLSearchParams(location.search);
   const teamId = params.get("team");
   const addRequested = params.get("add") === "1";
@@ -115,8 +117,15 @@ function SitesForAccount() {
     if (busy) return;
     setBusy(true);
     setError(null);
+    const movedTo = watchMoves();
     try {
       if (project.id !== me.client.id) await switchProject(project.id);
+      const moved = movedTo();
+      if (moved) {
+        // Человек уже ушел со списка сам: поздний ответ его не уводит (№1206)
+        if (moved.to !== moved.path) navigate(moved.to, { replace: true });
+        return;
+      }
       if (showCard) {
         setAdding(false);
         setDuplicate(null);
@@ -147,10 +156,17 @@ function SitesForAccount() {
     setError(null);
     setDuplicate(null);
     try {
+      const movedTo = watchMoves();
       // Имя проекта это домен: переименовать можно в «Настройках».
       await addProject({ name: decodeHost(siteHost(address)!).slice(0, 200), site_url: address.trim() });
       setAdding(false);
       setAddress("");
+      const moved = movedTo();
+      if (moved) {
+        // Человек уже открыл другой экран сам (№1206); запись прежнего сайта заменяем ее разделом
+        if (moved.to !== moved.path) navigate(moved.to, { replace: true });
+        return;
+      }
       // Сотрудник сразу просит доступы у клиента, хозяин сайта начинает с обзора.
       navigate(me.platform_role === "client" ? siteOverviewPath(me) : ACCESS_INVITE_PATH);
     } catch (e) {

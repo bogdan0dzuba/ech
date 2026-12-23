@@ -91,7 +91,15 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   siteNow.current = site;
   const siteUrl = site?.url;
   const canProbe = owner && !me.support;
-  const [pc, setPc] = useState<PublishConnection | null>(null);
+  // Статус помним вместе с тем, к чему он относится: адрес, движок или место статей сменились, и прежнее «Подключено» не
+  // показываем, даже если новый запрос не удался (№1206). Открытая панель при этом остается.
+  const scope = JSON.stringify([site?.url, site?.engine, site?.blog_place, site?.blog_url]);
+  const scopeNow = useRef(scope);
+  scopeNow.current = scope;
+  const [got, setGot] = useState<{ of: string; pc: PublishConnection } | null>(null);
+  const pc = got?.of === scope ? got.pc : null;
+  /** Ответ на вопрос о прежнем состоянии сайта более новый не заменяет. */
+  const setPc = (r: PublishConnection) => scopeNow.current === scope && setGot({ of: scope, pc: r });
   const [loadError, setLoadError] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [copied, setCopied] = useState(true);
@@ -102,8 +110,9 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 
   const load = useCallback(() => {
     let alive = true;
+    const of = scopeNow.current;
     api.getPublishConnection().then(
-      (r) => alive && (setPc(r), setLoadError(null)),
+      (r) => alive && scopeNow.current === of && (setGot({ of, pc: r }), setLoadError(null)),
       (e) => alive && setLoadError(errorText(e)),
     );
     return () => {
@@ -122,7 +131,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   // статус перечитываем при каждой смене данных сайта (сохранили ответ, доступ, движок)
   useEffect(load, [load, me.site]);
 
-  const tildaReady = pc?.tilda_ready === true;
+  const tildaReady = got?.pc.tilda_ready === true; // готовность нашей публикации в Тильду от места статей не зависит
   const method = bestMethod(site ?? null, probe, tildaReady);
   // возврат с GitHub или WordPress: блок способа сразу открыт, иначе выбор репозитория или итог спрятаны
   useEffect(() => {

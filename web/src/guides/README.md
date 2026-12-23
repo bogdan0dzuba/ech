@@ -58,7 +58,7 @@
 | tilda.md | Тильда |
 | bitrix.md | Битрикс |
 | blog-subdomain.md | движок «другое»: блог на поддомене, который раздает Echo AI |
-| google-ga4-find.md | все: найти ресурс и поток данных GA4 и идентификатор G-... |
+| google-ga4-find.md | все: найти ресурс GA4, его номер из цифр и идентификатор потока G-... |
 | google-ga4-create.md | у кого ресурса GA4 нет |
 | google-tag-install.md | код тега Google (gtag) по движкам: WordPress, Тильда, Битрикс, свой сайт |
 | google-search-console-verify.md | добавить сайт в Search Console и подтвердить (DNS, метатег, файл) |

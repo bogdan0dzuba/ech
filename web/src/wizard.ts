@@ -57,7 +57,7 @@ export function metrikaVerdict(probe: SiteProbe | null, account: SourceResult<Me
   }
   // Списка счетчиков аккаунта нет (сбой Яндекса или Яндекс не подключен): «счетчика нет, создайте» утверждать нельзя.
   if (!account || account.status === "error") {
-    return { kind: "no_data", reason: "В коде главной страницы счетчик не найден, а список счетчиков на вашем аккаунте получить не удалось." };
+    return { kind: "no_data", reason: "В коде главной страницы счетчик не найден, а список счетчиков на подключенном Яндексе получить не удалось." };
   }
   // Подходит ли счетчик, решает сервер (он знает и зеркала). Занятый другим проектом выбрать нельзя, поэтому и код его не предлагаем.
   const fits = (i: MetrikaCounter) => (i.fits !== undefined ? i.fits : i.suggested || (siteHost !== "" && hostOf(i.site) === siteHost));

@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { activeProject, setActiveProject } from "../api/project";
@@ -55,6 +55,27 @@ function fixture(limit = 10, role: Me["platform_role"] = "client") {
 beforeEach(() => setActiveProject(null));
 
 describe("Мои сайты", () => {
+  it("пока сайт создается, человек открыл другой экран: поздний ответ его не уводит (№1206)", async () => {
+    let open!: () => void;
+    const slow = new Promise<void>((r) => (open = r));
+    const api = fixture();
+    const create = api.createProject.getMockImplementation()!;
+    api.createProject.mockImplementation(async () => { await slow; return create(); });
+    function Away() {
+      const go = useNavigate();
+      return <button onClick={() => go("/help")}>уйти</button>;
+    }
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter initialEntries={["/sites"]}><CurrentPath /><Away /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
+    await userEvent.type(screen.getByLabelText("Адрес сайта"), "new.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
+    await userEvent.click(screen.getByRole("button", { name: "уйти" }));
+    open();
+    await waitFor(() => expect(activeProject()).toBe("p3"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId("path").textContent).toBe("/help");
+  });
+
   describe.each([
     ["client", "/", "/"], ["admin", "/overview", "/connect#access-invite"], ["super_admin", "/overview", "/connect#access-invite"],
   ] as const)("переход из настроек для %s", (role, path, created) => {

@@ -146,7 +146,7 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
     return (
       <div className="stack">
         <Banner kind="info">
-          Блог подключен: https://{view.host}/. Статьи выкладываем мы. Добавьте на основной сайт ссылку «Блог».
+          Домен подтвержден. Статьи выкладываем мы, блог по адресу https://{view.host}/ открывается с выхода первой статьи. Ссылку «Блог» на основной сайт добавляйте, когда эта страница открывается.
         </Banner>
         <details className="small">
           <summary>Записи домена</summary>
@@ -250,6 +250,8 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
     (asked || Boolean(view.dns.checked_at));
   const lastAuto = useRef(0);
   const autoLeft = useRef(AUTO_CHECKS);
+  const changed = useRef(onChange);
+  changed.current = onChange;
   useEffect(() => {
     autoLeft.current = AUTO_CHECKS;
   }, [view?.host]);
@@ -265,7 +267,12 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
       api
         .checkBlog()
         .then(
-          (v) => alive && setView(v),
+          (v) => {
+            if (!alive) return;
+            setView(v);
+            // Итог решился без кнопки: статус подключения над карточкой перечитываем, как после ручной проверки (№1206)
+            if (v.state !== "unverified") changed.current?.();
+          },
           () => undefined,
         )
         .finally(() => {

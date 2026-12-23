@@ -110,10 +110,10 @@ describe("Блог на поддомене", () => {
     const bad: BlogView = { ...saved, state: "ready", ownership: own, dns: { status: "problem", problems: ["caa_critical"], checked_at: "2026-12-14T10:00:00+00:00" } };
     await open({ getBlog: vi.fn().mockResolvedValue(bad), checkBlog: vi.fn().mockResolvedValue({ ...bad, dns: { ...bad.dns, status: "ok", problems: [] } }) });
     expect(await screen.findByText(/запись CAA с незнакомым тегом/)).toBeTruthy();
-    expect(screen.queryByText(/^Блог подключен/)).toBeNull();
+    expect(screen.queryByText(/^Домен подтвержден\. Статьи/)).toBeNull();
     expect(screen.queryByText(/проверяем и сами/)).toBeNull();
     fireEvent.click(screen.getByText("Проверить запись"));
-    expect(await screen.findByText(/^Блог подключен/)).toBeTruthy();
+    expect(await screen.findByText(/^Домен подтвержден\. Статьи/)).toBeTruthy();
   });
 
   it("основной текст без технических слов: DNS, CAA, резолвер только в блоке «Подробнее для специалиста»", async () => {
@@ -379,9 +379,9 @@ describe("меньше текста (замечание владельца 16.12
     expect(screen.getByText(/Блог будет на адресе/).textContent).toContain("blog.a.ru");
   });
 
-  it("домен подтвержден: одна строка «Блог подключен», записи свернуты", async () => {
+  it("домен подтвержден: одна строка «Домен подтвержден», записи свернуты", async () => {
     await open({ getBlog: vi.fn().mockResolvedValue({ ...saved, state: "ready", ownership: { verified: true, verified_at: "2026-12-16T10:00:00Z", method: "txt" }, dns: { status: "ok", problems: [], checked_at: "2026-12-16T10:00:00Z" } }) });
-    expect(await screen.findByText(/Блог подключен: https:\/\/blog\.a\.ru\//)).toBeTruthy();
+    expect(await screen.findByText(/Домен подтвержден\. .*https:\/\/blog\.a\.ru\//)).toBeTruthy();
     expect(screen.getByText("Записи домена").closest("details")!.open).toBe(false);
     expect(document.querySelector("[data-ai-task]")).toBeNull();
   });

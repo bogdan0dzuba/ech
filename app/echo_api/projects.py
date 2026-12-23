@@ -233,7 +233,7 @@ def create(db: Session, user: AppUser, name: str, site_url: str | None) -> Clien
     дважды в одном аккаунте не заводится (имя без www то же), чужие аккаунты друг на друга не смотрят.
     """
     for attempt in (1, 2):
-        db.execute(select(AppUser.id).where(AppUser.id == user.id).with_for_update())
+        db.execute(select(AppUser.id).where(AppUser.id == user.id).with_for_update(key_share=True))
         owned = db.scalar(select(func.count()).select_from(Membership).where(
             Membership.user_id == user.id, Membership.role == "owner"))
         if owned + len(domain_moves.reservations(db, user.id)) >= MAX_OWNED:

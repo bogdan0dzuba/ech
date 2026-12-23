@@ -26,6 +26,14 @@ describe("боевой клиент API", () => {
     expect(f.mock.calls[2][1].body).toBeUndefined();
   });
 
+  it("согласие на правку сайта уходит с адресом, который видел человек", async () => {
+    const f = vi.fn().mockImplementation(async () => json({ available: true }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await api.setSiteEditEnabled(true, "https://shop.ru");
+    expect(f.mock.calls[0][0]).toBe("https://api.test/api/site/edit/permission");
+    expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ enabled: true, confirm: true, site: "https://shop.ru" });
+  });
+
   it("/api/me не отвечает или обрывается на теле: отказ «timeout», а не вечная заставка; свои отказы прежние", async () => {
     vi.useFakeTimers();
     try {

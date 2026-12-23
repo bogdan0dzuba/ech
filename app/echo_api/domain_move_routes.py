@@ -103,8 +103,11 @@ def _owner(db, cid, *, lock):
     ids = list(db.scalars(select(Membership.user_id).where(Membership.client_id == cid, Membership.role == "owner")))
     if len(ids) != 1:
         return None
-    return _get(db, select(AppUser).where(AppUser.id == ids[0], AppUser.disabled_at.is_(None),
-                                         AppUser.platform_role == "client"), lock)
+    query = select(AppUser).where(AppUser.id == ids[0], AppUser.disabled_at.is_(None),
+                                  AppUser.platform_role == "client")
+    if lock:  # человек под FOR NO KEY UPDATE: почему, сказано в db_locks
+        query = query.with_for_update(key_share=True).execution_options(populate_existing=True)
+    return db.scalar(query)
 
 
 def _eligible(db, source, site, owner, event):

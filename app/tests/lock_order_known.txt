@@ -1,5 +1,5 @@
 # Пары со встречным порядком блокировок, которые были на main 23.12.2026: не разобраны, безопасность не доказана.
-# Подсказка lock_order.py о них молчит. Новая строка: разобранная пара и причина комментарием над ней.
+# Подсказка lock_order.py о них молчит. Новая строка: разобранная встреча «первая вторая место» и причина над ней.
 access_grant adv:client_invite_mail.py
 access_grant app_user
 access_grant client
@@ -14,14 +14,19 @@ adv:publishing/content.py service_package
 adv:publishing/content.py site
 adv:strategy_service.py client
 adv:strategy_service.py strategy
-ai_panel client
 ai_panel_question client
 ai_probe_run ai_probe_spend
 app_user audit_report
 app_user brief
 app_user brief_export
-app_user client
-app_user client_payment
+# удаление клиента: команда, а не кнопка; при встрече откатывается целиком и повторяется после dry-run
+app_user client client_delete.py apply
+app_user site client_delete.py apply
+# слияние аккаунтов: человека удаляют, клиент при этом пустой, встретиться может только он сам в ту же секунду
+app_user client auth_service.py link_identity
+client app_user auth_service.py _drop_account
+# первый вход по приглашению: строку человека вставил этот же вход, чужим она не видна
+client app_user client_invites.py paid_client
 app_user company_profile_change
 app_user company_profile_draft
 app_user company_profile_run
@@ -29,11 +34,6 @@ app_user connection
 app_user deletion_request
 app_user membership
 app_user notify_chat
-app_user page_watch
-app_user page_watch_day
-app_user page_watch_page
-app_user platform_setting
-app_user site
 app_user support_session
 app_user user_session
 app_user user_totp
@@ -46,7 +46,6 @@ brief company_profile_draft
 client client_payment
 client company_profile_change
 client company_profile_draft
-client company_profile_run
 client connection
 client deletion_request
 client fin_transaction
@@ -59,7 +58,6 @@ client site
 client support_session
 client user_session
 client wp_credential
-client_blog site
 client_payment fin_transaction
 connection notify_chat
 connection site

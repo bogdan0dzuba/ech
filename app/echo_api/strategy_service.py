@@ -79,6 +79,8 @@ def _site_required(db: Session, client_id) -> Site:
 
 
 def _lock(db: Session, site: Site) -> None:
+    # клиент раньше сайта: вставка темы, набора и версии проверяет сайт первым, навстречу сохранению сайта (#1496)
+    db.execute(select(Client.id).where(Client.id == site.client_id).with_for_update(read=True, key_share=True))
     db.execute(select(func.pg_advisory_xact_lock(LOCK_KEY, func.hashtext(str(site.id)))))
 
 

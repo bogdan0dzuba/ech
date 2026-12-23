@@ -569,8 +569,9 @@ def put_site(
         # до блокировок: вызов Яндекса не держит строки в базе
         found = _verify_counter(db, cur, gateway, api, counter, url)
     # тот же сайт дважды в одном аккаунте нельзя и при смене адреса (как при создании проекта); строка человека
-    # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило
-    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
+    # блокируется первой (тот же порядок, что в projects.create), чтобы две правки в разных проектах не обошли правило.
+    # key_share: чужая запись в журнал со ссылкой на человека не ждет, пока мы ждем клиента (db_locks)
+    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
     if projects.site_taken(db, cur.user, url, cur.client.id):
         db.rollback()
         raise HTTPException(409, "project_exists")

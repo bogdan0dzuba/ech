@@ -92,6 +92,29 @@ describe("Безопасная правка", () => {
     expect((screen.getByRole("button", { name: "Включить безопасную правку" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("нажатие тратит согласие: после любого отказа галочку ставят заново", async () => {
+    show({ getSiteEdit: vi.fn().mockResolvedValue(state({ enabled: false })), setSiteEditEnabled: vi.fn().mockRejectedValue(new ApiRequestError("no_access", 409)) });
+    await userEvent.click(await screen.findByRole("checkbox"));
+    await userEvent.click(screen.getByRole("button", { name: "Включить безопасную правку" }));
+    await waitFor(() => expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false));
+  });
+
+  it("экран сам обновился, а сайт уже другой: согласие, данное прежнему, не переходит", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const old = state({ enabled: false, edits: [edit({ status: "applying" })] });
+      show({ getSiteEdit: vi.fn().mockResolvedValueOnce(old).mockResolvedValue({ ...old, site_url: "https://novyi.ru" }) });
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      await user.click(await screen.findByRole("checkbox"));
+      expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(true);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await screen.findByText(/менять на сайте novyi\.ru/)).toBeTruthy();
+      expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("нет доступа к WordPress: причина словами и ссылка на подключения, кнопок правки нет", async () => {
     show({ getSiteEdit: vi.fn().mockResolvedValue(state({ available: false, reason: "no_access", enabled: false })) });
     expect(await screen.findByText("Безопасная правка пока недоступна")).toBeTruthy();
@@ -170,6 +193,8 @@ describe("Безопасная правка", () => {
 describe("Разбор ответа и тексты", () => {
   it("мусор в ответе не включает кнопки и не ломает экран", () => {
     const s = normalizeSiteEdit({ available: "yes", edits: [{ id: 5, status: "weird", can_approve: "true" }, null, "x"], posts: [7], limits: null, journal: [[]] });
+    expect(normalizeSiteEdit({ site_url: "https://shop.ru" }).site_url).toBe("https://shop.ru");
+    expect(s.site_url).toBeNull();
     expect(s.available).toBe(false);
     expect(s.enabled).toBe(false);
     expect(s.edits).toHaveLength(1);

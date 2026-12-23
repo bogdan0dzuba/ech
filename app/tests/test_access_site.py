@@ -829,6 +829,18 @@ def test_blog_for_tilda_starts_with_the_link(web, tilda, phone, db, dns):  # noq
     assert status(web, tilda)["blog"]["status"] == "done"
 
 
+@pytest.mark.parametrize("problem", sorted(access_site.DNS_FIX))
+def test_staff_sees_a_broken_record_as_fix(web, tilda, phone, db, dns, problem):  # noqa: F811
+    url = ask(web, tilda, BLOG)["url"]
+    change(db, text("UPDATE client_blog SET verified_at = now(), dns_status = 'problem', "
+                    "dns_problems = to_jsonb(ARRAY[:p])").bindparams(p=problem))
+    assert status(web, tilda)["blog"] == {"status": "fix", "host": BLOG, "name": BLOG}
+    assert seen(phone, urlsplit(url).fragment)["site"]["dns"]["fix"] == [access_site.DNS_FIX[problem]]
+    # не подтвержден: записи еще ждем, прошлые замечания не важны
+    change(db, text("UPDATE client_blog SET verified_at = NULL"))
+    assert status(web, tilda)["blog"]["status"] == "pending"
+
+
 def test_link_without_consent_starts_no_blog(web, tilda, db):  # noqa: F811
     assert ask(web, tilda)["blog"]["status"] == "offer"
     assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0

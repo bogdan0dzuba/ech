@@ -284,7 +284,7 @@ DNS_RECORD = ("a_missing", "a_wrong", "cname_present")  # в этих случа
 
 
 def _dns(db, client_id, data) -> dict | None:
-    """Запись домена для блога, который сотрудник уже завел в кабинете."""
+    """Запись домена для блога на поддомене: его завел сотрудник в кабинете или «Запросить доступы» (решение 1446)."""
     row, site = blog.get(db, client_id), site_setup.site_of(db, client_id)
     if row is None or not row.enabled or site.blog_place == "path" or blog.issues(row, site):
         return None
@@ -343,11 +343,14 @@ def begin_blog(db: Session, client: Client, user_id, host: str) -> bool:
 
 
 def _staff_blog(db: Session, client_id, data) -> dict | None:
-    """Блог в карточке сотрудника: offer (заведет кнопка) или состояние записи домена, как на странице клиента."""
+    """Блог в карточке сотрудника: offer (заведет кнопка) или состояние записи домена, как на странице клиента.
+    fix: домен подтвержден, а запись пропала или с ошибкой.
+    Клиента просим исправить ее, а не добавить (решение 1403)."""
     if host := blog_offer(db, client_id):
         return {"status": "offer", "host": host, "name": invites.readable(host)}
     found = _dns(db, client_id, data)
-    return found and {k: found[k] for k in ("status", "host", "name")}
+    return found and {"status": "fix" if found.get("fix") else found["status"], "host": found["host"],
+                      "name": found["name"]}
 
 
 def staff_state(db: Session, client_id, active: bool) -> dict:

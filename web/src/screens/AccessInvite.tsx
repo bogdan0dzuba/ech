@@ -42,9 +42,16 @@ const WORDPRESS: Record<NonNullable<AccessLink["wordpress"]>, string> = {
 const BLOG: Record<NonNullable<AccessLink["blog"]>["status"], string> = {
   offer: "",
   pending: "ждем, когда клиент добавит запись домена. Она на странице по ссылке",
+  fix: "домен подтвержден, но блог не откроется, пока клиент не исправит запись домена",
   wait: "запись домена проверяем сами",
   done: "домен подключен, статьи будут выходить там",
 };
+
+function blogText(status: NonNullable<AccessLink["blog"]>["status"], active: boolean): string {
+  const text = BLOG[status] ?? "нет данных";
+  if (status !== "fix") return text;
+  return `${text}. ${active ? "Что исправить, написано на странице по ссылке" : "Создайте новую ссылку: на ее странице написано, что исправить"}`;
+}
 
 function wordpressText(data: AccessLink): string {
   // ссылка действует: новая оборвала бы остальные незаконченные шаги
@@ -432,7 +439,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     said(data.yandex) && !data.reasons?.yandex ? null : `Яндекс: ${stateText(data, "yandex")}`,
     noGoogle(data) || said(data.google) && !data.reasons?.google ? null : `Google: ${stateText(data, "google")}`,
     !data.wordpress || said(data.wordpress) ? null : `Сайт на WordPress: ${wordpressText(data)}`,
-    !data.blog || data.blog.status === "offer" || !data.active && data.blog.status === "pending" ? null : `Блог ${data.blog.name}: ${BLOG[data.blog.status] ?? "нет данных"}`,
+    !data.blog || data.blog.status === "offer" || !data.active && data.blog.status === "pending" ? null : `Блог ${data.blog.name}: ${blogText(data.blog.status, data.active)}`,
     !data.telegram || said(data.telegram) ? null
       : `Telegram-канал: ${TELEGRAM[data.telegram] ?? "нет данных"}${data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}`,
   ].filter((row): row is string => row !== null) : [];

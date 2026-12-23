@@ -3950,8 +3950,8 @@ export interface AccessLink {
   /** Сайт на WordPress, доступ к нему дает плагин по той же ссылке. null: сайт на другом движке, строки нет. */
   wordpress?: "pending" | "connected" | "missing" | "lost" | null;
   /** Блог на поддомене. offer: кнопка заведет его вместе со ссылкой; дальше состояние записи домена: pending (ждем клиента),
-   *  wait (запись есть, проверяем или доделываем мы), done. null: предлагать и ждать нечего. */
-  blog?: { status: "offer" | "pending" | "wait" | "done"; host: string; name: string } | null;
+   *  fix (домен подтвержден, но запись пропала или с ошибкой, исправляет клиент), wait (запись есть, проверяем или доделываем мы), done. null: предлагать и ждать нечего. */
+  blog?: { status: "offer" | "pending" | "fix" | "wait" | "done"; host: string; name: string } | null;
   /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
   reasons: Record<"yandex" | "google", AccessLinkReason | null>;
   /** Каких прав не хватает работающему доступу Google; пусто или нет поля: выданы все. */

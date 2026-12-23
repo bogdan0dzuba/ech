@@ -61,6 +61,17 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(document.body.textContent).not.toMatch(/завести не вышло/);
   });
 
+  it.each([
+    [true, /^Блог blog\.example\.com: домен подтвержден, но блог не откроется.*Что исправить, написано на странице по ссылке/],
+    [false, /^Блог blog\.example\.com: домен подтвержден, но блог не откроется.*Создайте новую ссылку/],
+  ])("запись домена с ошибкой: просим исправить, а не добавить; ссылка действует: %s", async (active, text) => {
+    const blog = { ...withBlog.blog, status: "fix" as const };
+    mocks.api.getAccessLink.mockResolvedValue(active ? { ...issued, url: null, blog } : { ...empty, ended: "expired", expires_at: "2026-01-01T00:00:00Z", blog });
+    draw();
+    await screen.findByText(text);
+    expect(document.body.textContent).not.toMatch(/добавит запись домена/);
+  });
+
   it("отметку сняли: только ссылка; сервер блог не завел: говорим об этом", async () => {
     mocks.api.getAccessLink.mockResolvedValue(withBlog);
     mocks.api.issueAccessLink.mockResolvedValue({ ...issued, blog: withBlog.blog });

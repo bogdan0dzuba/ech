@@ -1546,7 +1546,7 @@ export interface AdminClient {
   source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
   publish: string | null;
-  /** «Готов к работе» (поручение владельца 18.12, п. 4): аналитика подключена и публикация работает; производная отметка, этап не держит (решение 926). */
+  /** «Подключения готовы» (поручение владельца 18.12, п. 4): аналитика подключена, канал подключен или статьи ставит клиент; выход статей не подтверждает, этап не держит (решение 926). */
   ready: boolean;
   /** Нужно внимание (решение 946): Метрика или Вебмастер требуют действия (повторное разрешение, действие клиента, неразовая техническая ошибка) или публикация сломана; GSC и GA4 флаг не ставят. */
   problem: boolean;
@@ -1618,7 +1618,7 @@ export interface AdminClientCard {
   owner: (AdminClientOwner & { yandex_login: string | null; disabled: boolean; last_login_at: string | null; last_activity_at: string | null }) | null;
   plan: { title: string; articles_per_month: number; term_months: number; started_on: string } | null;
   stage: ClientStage;
-  /** «Готов к работе»: аналитика подключена и публикация работает (решение 926). */
+  /** «Подключения готовы»: аналитика подключена, канал подключен или статьи ставит клиент (решение 926). */
   ready: boolean;
   sources: AdminClientSource[];
   publish: { state: string | null; kind: string | null; reason: string | null; fix: string | null; handoff: string | null; blog_place: string | null } | null;

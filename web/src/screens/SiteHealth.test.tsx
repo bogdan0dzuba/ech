@@ -81,7 +81,7 @@ describe("Здоровье сайта", () => {
     expect(page).not.toMatch(/\u0451/i);
   });
 
-  it.each([[false, "Числа появятся после установки счетчика."], [true, "Числа появятся после первого сбора, он идет раз в сутки."]])("первых чисел еще не было, код на сайте %s: одна строка вместо пустых карточек (Issue #1206)", async (code, text) => {
+  it.each([[false, "Числа появятся, когда счетчик заработает на сайте."], [true, "Числа появятся после первого сбора, он идет раз в сутки."]])("первых чисел еще не было, код на сайте %s: одна строка вместо пустых карточек (Issue #1206)", async (code, text) => {
     const wait = (key: string, title: string) => src({ key, title, status: "no_data", reason: "not_collected_yet", items: [], observed_at: null, period: null });
     const data = health([src({ key: "probe", title: "Проверка сайта" }), wait("search", "Показы и клики в Яндексе"), wait("goals", "Цели и визиты"), wait("speed", "Скорость главной страницы")]);
     const me = { user: { id: "u", display_name: "Д" }, client: { id: "c", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: [],

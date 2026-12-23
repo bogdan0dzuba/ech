@@ -364,9 +364,9 @@ def view(db: Session, pkg: ServicePackage, at: date | None = None, admin: bool =
         reasons += _stoppers(db, pkg.client_id, pipe["queued"])
         if not facts["any_article"]:  # статей нет вовсе: это тоже факт, рядом с паузой или отсутствием площадки
             reasons.insert(0, "no_articles_prepared")
-    totals = {"paid": term * apm, "opening_balance": opening, "obligation": obligation,
-              "published": _count(facts["published"], pkg.started_on, None) if started else None,
-              "published_in_term": in_term if started else None, "remaining": owed if started else None}
+    totals: dict = {"paid": term * apm, "opening_balance": opening, "obligation": obligation,
+                    "published": _count(facts["published"], pkg.started_on, None) if started else None,
+                    "published_in_term": in_term if started else None, "remaining": owed if started else None}
     if admin:  # по дням выхода окно замены считает перенос на выбранную дату начала, как remaining_of
         totals["published_days"] = sorted(d.isoformat() for d in facts["published"]) if started else []
     return {"package": package_row(pkg, admin), "ends_on": last_day(pkg).isoformat(), "months": months,

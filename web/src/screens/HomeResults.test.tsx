@@ -733,10 +733,29 @@ describe("«Обзор» с Google, пока счетчик заводит на�
       expect(document.querySelector('[data-note="google_search"]')?.textContent?.length).toBeGreaterThan(20);
     });
 
-    it("дни у Яндекса есть, а итога еще нет: график остается его", async () => {
-      const early = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? { ...closed(s, p, "no_data", "too_early"), days: [{ day: "2026-12-10", state: "ok" as const, values: { visits_no_robots: 3 } }] } : getMetricPeriods(s, p)));
-      await show({ ...me, site: { ...me.site, metrika_counter_id: "11" } } as unknown as Me, over(early));
-      await waitFor(() => expect(screen.getByTestId("v10-chart").textContent).toContain("Визиты людей по дням"));
+    // так сервер отвечает за неполный период: current есть, но числа в нем пустые
+    const partly = (s: MetricDaySource, p: MetricPeriod, values: Record<string, number | null> | null): MetricPeriods => ({
+      ...ok(s, p, { visits_no_robots: null, leads: null, clicks: null, impressions: null }), status: "no_data", reason: "incomplete_period", changes: null,
+      days: [{ day: "2026-12-10", state: values ? "ok" : "empty", values }],
+    });
+    const counted = { ...me, site: { ...me.site, metrika_counter_id: "11", webmaster_host_id: "h" } } as unknown as Me;
+    const answers = (goals: Record<string, number | null> | null, gsc?: Record<string, number | null> | null) => vi.fn(async (s: MetricDaySource, p: MetricPeriod) =>
+      (s === "goals" ? partly(s, p, goals) : s === "search" ? partly(s, p, null) : s === "google_search" && gsc !== undefined ? partly(s, p, gsc) : google(s, p)));
+
+    it.each([
+      ["Яндекс подключен, но пуст", answers(null), "Показы в Google"],
+      ["у Метрики один день, итог есть только у Google", answers({ visits_no_robots: 3 }), "Показы в Google"],
+      ["итогов нет ни у кого, дни есть у обоих", answers({ visits_no_robots: 3 }, { impressions: 9 }), "Визиты людей"],
+      ["итогов нет ни у кого, дни только у Google", answers(null, { impressions: 9 }), "Показы в Google"],
+    ])("%s", async (_name, periods, first) => {
+      await show(counted, { ...over(periods as unknown as typeof getMetricPeriods), getSiteSetup: vi.fn().mockResolvedValue(null) });
+      await waitFor(() => expect(screen.getByTestId("v10-chart").textContent).toContain(`${first} по дням`));
+      expect(labels()[0]).toBe(first);
+    });
+
+    it("дни у Google без чисел: набор прежний", async () => {
+      await show(counted, { ...over(answers(null, { impressions: null, clicks: null }) as unknown as typeof getMetricPeriods), getSiteSetup: vi.fn().mockResolvedValue(null) });
+      await waitFor(() => expect(tile("site_visits")).toBeTruthy());
       expect(labels()).not.toContain("Показы в Google");
     });
 

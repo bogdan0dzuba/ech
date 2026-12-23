@@ -62,13 +62,17 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   // Набор по умолчанию весь из Яндекса. Чисел в нем нет, а у Google есть: показываем Google (Issue #1206, замечание 37).
   // Прежний ответ на время нового запроса действует, иначе набор мелькнет при смене периода.
   const dataOf = (s: (typeof states)[SiteSource]) => ((s.status === "ready" || s.status === "loading") && s.data ? s.data : null);
-  const yandexSilent = [goals, search].every((s) => { const d = dataOf(s); return d !== null && !d.current && !d.days?.some((x) => x.state === "ok"); });
-  const gsc = dataOf(gs);
-  const instead = !own.length && yandexSilent && gsc ? GOOGLE_TILES.filter((id) => {
-    const key = id.split(":")[1];
-    // итога за период может не быть, если у Google есть не все его дни: график по дням остается (замечание 38)
-    return gsc.current?.values[key] != null || seriesOf(gsc, key).current.some((v) => v !== null);
-  }) : [];
+  const [gd, sd, gsc] = [dataOf(goals), dataOf(search), dataOf(gs)];
+  // Итог периода; у неполного периода сервер отдает current без чисел, это не итог
+  const total = (d: MetricPeriods, key: string) => d.status === "ok" && d.current?.values[key] != null;
+  const byDay = (d: MetricPeriods, key: string) => seriesOf(d, key).current.some((v) => v !== null);
+  const pick = (has: (d: MetricPeriods, key: string) => boolean) => ({
+    yandex: defaults.some((id) => { const [src, key] = id.split(":"); const d = src === "goals" ? gd : sd; return d !== null && has(d, key); }),
+    google: gsc ? GOOGLE_TILES.filter((id) => has(gsc, id.split(":")[1])) : [],
+  });
+  // Сначала смотрим итоги, и только если их нет ни у кого, числа по дням (замечание 38)
+  const best = [pick(total), pick(byDay)].find((x) => x.yandex || x.google.length);
+  const instead = !own.length && gd && sd && best && !best.yandex ? best.google : [];
   const shown = own.length ? own : instead.length ? instead : defaults;
   const [edited, setDraft] = useState<string[] | null>(null);
   const draft = edited ?? shown;
@@ -88,7 +92,7 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   // пока идет запрос, прежний ответ не меняем: блок свежих чисел не прыгает и не запрашивается заново
   const loading = models.some((m) => m.state.status === "loading");
   // то же, когда причина на плитке отсылает к блоку «Сейчас на сайте»: ссылка не должна вести в свернутое
-  const silent = instead.length ? [dataOf(goals), dataOf(search)] : [];
+  const silent = instead.length ? [gd, sd] : [];
   const pointsToFresh = [...models.map((m) => m.data), ...silent].some((d) => FRESH_REASONS.includes(d?.reason ?? ""));
   const empty = !selected || pointsToFresh;
   // Чисел еще не было ни у одного источника: вместо пустых плиток и графика одна строка (Issue #1206).
@@ -171,7 +175,7 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
         const note = textOf(state.data);
         // у плиток Яндекса ссылка была своя, вместо них ее дает строка
         const link = lead ? { to: lead.to, label: lead.label } : instead.length && periodReason(state.data).link ? { to: periodReason(state.data).link!, label: note?.includes("«Подключения»") ? "Открыть" : "Подключения" } : null;
-        const twin = instead.length && (source === "goals" || source === "search") ? dataOf(source === "goals" ? search : goals) : null;
+        const twin = instead.length && (source === "goals" || source === "search") ? (source === "goals" ? sd : gd) : null;
         const same = note !== null && twin !== null && textOf(twin) === note; // одна причина на весь Яндекс: одна строка
         if (same && source === "search") return null;
         return note ? <p key={source} className="small muted" data-note={source}>{same ? (note.includes("Яндекс") ? "" : "Яндекс: ") : `${state.data.title}: `}{note}{link && <> <Link to={link.to}>{link.label}</Link></>}</p> : null;

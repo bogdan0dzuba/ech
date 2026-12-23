@@ -589,12 +589,12 @@ def run(factory, api=None, only_slug=None, force=False, deadline: float | None =
     stop_at = min(started + RUN_DEADLINE, deadline) if deadline is not None else started + RUN_DEADLINE
     with factory() as db:
         ids = eligible(db, only_slug)
-    queue, lock, closed = iter(ids), threading.Lock(), []
+    queue, lock, closed = iter(ids), threading.Lock(), threading.Event()
 
     def take():
         """Следующий клиент или None: очередь пуста, срок вышел или запуск остановлен."""
         with lock:
-            return None if closed or time.monotonic() > stop_at else next(queue, None)
+            return None if closed.is_set() or time.monotonic() > stop_at else next(queue, None)
 
     def note(client_counts: dict) -> None:
         with lock:
@@ -606,7 +606,7 @@ def run(factory, api=None, only_slug=None, force=False, deadline: float | None =
                 note(collect_one(factory, client_id, api, Budget(
                     SPEED_CLIENT_LIMIT, None if hard_stop is None else hard_stop - CALL_OVERRUN), force))
             except Stop as stop:
-                closed.append(stop.code)
+                closed.set()
                 note({"stopped_" + stop.code: 1})
                 return
             except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных; значения в журнал не пишем

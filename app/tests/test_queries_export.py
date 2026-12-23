@@ -1,4 +1,4 @@
-"""Запросы Вебмастера двух наших сайтов в канале входа (#679): кому уходят, что уходит, когда обновляются и забираются."""
+"""Запросы Вебмастера двух наших сайтов в канале входа (#679): кому, что, когда обновляются и забираются."""
 from datetime import date, timedelta
 
 import pytest
@@ -17,13 +17,15 @@ ROWS = [{"query": "база компаний", "shows": 120, "clicks": 3, "posit
 def put(db, cid, rows=ROWS, host=OWN, fetched=None, status="ok", error=None, yandex="active"):
     db.expire_all()
     db.scalar(select(Site).where(Site.client_id == cid)).webmaster_host_id = host
-    db.execute(update(Connection).where(Connection.client_id == cid, Connection.provider == "yandex").values(status=yandex))
+    db.execute(update(Connection).where(Connection.client_id == cid, Connection.provider == "yandex")
+               .values(status=yandex))
     old = db.get(WmQuery, cid)
     if old is not None:
         db.delete(old)
         db.flush()
     db.add(WmQuery(client_id=cid, host_id=host, status=status, error=error, dropped_pii=0, rows=rows,
-                   period_from=date(2026, 11, 23), period_to=date(2026, 12, 20), fetched_at=fetched or now(), attempted_at=now()))
+                   period_from=date(2026, 11, 23), period_to=date(2026, 12, 20), fetched_at=fetched or now(),
+                   attempted_at=now()))
     db.commit()
 
 
@@ -125,7 +127,8 @@ def lose(db, cid, monkeypatch, how):
         db.commit()
 
 
-@pytest.mark.parametrize("how", ["revoked", "needs_action", "switch", "old_ctl", "site", "other_own_site", "forbidden", "erased"])
+@pytest.mark.parametrize("how", [
+    "revoked", "needs_action", "switch", "old_ctl", "site", "other_own_site", "forbidden", "erased"])
 def test_lost_permission_empties_the_file_once(own, db, monkeypatch, how):
     have = manifest_of(item_of(run(db)))
     lose(db, own, monkeypatch, how)

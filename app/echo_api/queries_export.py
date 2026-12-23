@@ -7,8 +7,9 @@
 - сайт сверяется по объекту Вебмастера (SITES), чьи запросы и собраны, а не по имени или slug клиента;
 - уходят только фраза, показы, клики и средняя позиция; только фразы от MIN_SHOWS показов за период (редкая фраза может
   назвать человека) и после повторного фильтра ПДн: фильтр мог стать строже с тех пор, как снимок записан;
-- доступа больше нет (Яндекс отключен или ждет переподключения, сайт сменился, ECHO_WM_QUERIES_EXPORT=off): файл в ech-content
-  заменяется пустым WITHDRAWN. История git при этом остается, ее чистит удаление данных (docs/DATA-DELETION.md, раздел 7);
+- доступа больше нет (Яндекс отключен или ждет переподключения, сайт сменился, ECHO_WM_QUERIES_EXPORT=off): файл
+  в ech-content заменяется пустым WITHDRAWN. История git при этом остается, ее чистит удаление данных
+  (docs/DATA-DELETION.md, раздел 7);
 - временный сбой сбора или снимок старше 7 дней файл не трогает, но не дольше KEEP.
 """
 import hashlib
@@ -37,7 +38,7 @@ LOST = frozenset({"no_site", "no_host", "host_changed", "not_connected", "not_co
 
 
 def enabled() -> bool:
-    """Без переменной выключено: ее всегда передает echo-ctl (по умолчанию on), а прежний echo-ctl выключателя не знает."""
+    """Без переменной выключено: ее передает echo-ctl (по умолчанию on), а прежний echo-ctl выключателя не знает."""
     return os.getenv("ECHO_WM_QUERIES_EXPORT") == "on"
 
 
@@ -80,7 +81,8 @@ def _ours(db: Session, client_id) -> str | None:
     """Объект Вебмастера, запросы которого сейчас разрешено передавать, или None."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     host = sh.norm_subject(site.webmaster_host_id) if site is not None and site.webmaster_host_id else None
-    active = db.scalar(select(Connection.status).where(Connection.client_id == client_id, Connection.provider == "yandex"))
+    active = db.scalar(select(Connection.status).where(Connection.client_id == client_id,
+                                                      Connection.provider == "yandex"))
     return host if enabled() and own_site(host) and active == "active" else None
 
 

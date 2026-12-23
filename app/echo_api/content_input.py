@@ -270,7 +270,8 @@ def build(db: Session, manifest: dict) -> dict:
     for client in db.scalars(select(Client).where(Client.slug.in_(manifest)).order_by(Client.slug)).all():
         if client.id in served:
             continue
-        gone = _queries(db, client.id, manifest[client.slug].get(queries_export.NAME), counts, queries_export.withdrawal)
+        have = manifest[client.slug].get(queries_export.NAME)
+        gone = _queries(db, client.id, have, counts, queries_export.withdrawal)
         db.commit()
         if gone is not None:
             items.append({"slug": client.slug, "files": {queries_export.NAME: gone}})

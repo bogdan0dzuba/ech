@@ -678,7 +678,7 @@ GA4 дополнительный: доступ к нему просится вм
 - **access_invite, access_invite_provider (решение 1241, миграция 0104)**
   ссылка на подключение одного сайта (client_id CASCADE, domain, хеш секрета, created_by, срок, отзыв;
   действующая одна на клиента) и шаги Яндекс и Google (status, reason, create_allowed, хеши одноразового state и браузера);
-  шаг GitHub (решение __PR__, миграция 0122): repo_status, repo_reason, repo_at, repo_attempt, чем кончилась последняя попытка; подключен ли репозиторий, знает repo_access
+  шаг GitHub (решение 1497, миграция 0122): repo_status, repo_reason, repo_at, repo_attempt, чем кончилась последняя попытка; подключен ли репозиторий, знает repo_access
 - **site (PR 2)**
   id, client_id NOT NULL, url, engine (wordpress, tilda, bitrix, static, other, unknown;
   static: сайт из репозитория GitHub, миграция 0048), metrika_counter_id, webmaster_host_id;
@@ -2847,7 +2847,7 @@ WordPress в подкаталоге известен из прежнего до�
 Состояние записи открытая страница тоже перечитывает;
 после «Запись добавлена, проверить» сервер проверяет ее сам еще 48 часов (решение 1405).
 
-Сайт из репозитория GitHub (решение __PR__, `access_github.py`, docs/GITHUB-APP.md, раздел 3а).
+Сайт из репозитория GitHub (решение 1497, `access_github.py`, docs/GITHUB-APP.md, раздел 3а).
 Клиент ставит приложение Echo AI на GitHub и возвращается на `/access-link?github=<код>`, входа в кабинет нет.
 Карточка до нажатия говорит, какие права просим, что меняем на сайте и как отозвать;
 согласие это отдельная отметка, полные условия раскрываются.

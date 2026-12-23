@@ -413,7 +413,7 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
     done = db.execute(update(WpCredential)
                       .where(WpCredential.id == row.id, WpCredential.status != "revoked",
                              WpCredential.app_password_enc == used)
-                      .values(**values)).rowcount == 1
+                      .values(**values).returning(WpCredential.id)).first() is not None
     _audit(db, row.client_id, user_id, "wordpress.check", problem=result.problem)
     if result.problem is None and waited and done:  # доступ снова годится: настройка его ждала
         from echo_api import site_setup  # как в save: импорт на месте, без цикла
@@ -434,7 +434,8 @@ def mark_lost(db: Session, client_id, used: bytes, problem: str) -> bool:
     done = db.execute(update(WpCredential)
                       .where(WpCredential.client_id == client_id, WpCredential.status == "active",
                              WpCredential.app_password_enc == used)
-                      .values(status="needs_action", reason=problem, checked_at=now(), updated_at=now())).rowcount == 1
+                      .values(status="needs_action", reason=problem, checked_at=now(), updated_at=now())
+                      .returning(WpCredential.id)).first() is not None
     if done:
         db.add(AuditLog(client_id=client_id, actor_role="system", action="wordpress.lost", detail={"problem": problem}))
     db.commit()

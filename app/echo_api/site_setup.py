@@ -1014,7 +1014,7 @@ class Pass:
             try:
                 state = adapter.connect_state()
             except EditError as e:
-                if e.code == "auth" and self._wordpress_lost(adapter, used):
+                if e.code == "auth" and used is not None and self._wordpress_lost(adapter, used):
                     return self.need("reconnect_wordpress")
                 code = {"not_found": "install_plugin", "forbidden": "allow_plugin"}.get(e.code)
                 if code == "install_plugin":

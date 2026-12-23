@@ -54,11 +54,13 @@
 | Что пишем | ровно три вызова: `siteVerification/v1/token`, `siteVerification/v1/webResource?verificationMethod=META`, `PUT webmasters/v3/sites/{адрес}`. Сторож: `test_google_whitelist.py` |
 | GA4 | не создаем и на сайт не ставим: решения 802 и 1044 (передача данных посетителей за границу), это юридическое решение |
 
+Состояние: включено 23.12.2026 в 21:00 МСК по слову Кати (карточка в 20:58 МСК), запуски launch-api.yml 51400892563 и 51400991290. Пункты 1-5 сделаны, пункт 6 (настоящий Google) еще нет.
+
 Включение, по порядку:
 1. Владелец в проекте Google Cloud `echo-ai-517121` включает Google Site Verification API (Google Search Console API уже нужен для чтения): https://console.cloud.google.com/apis/library/siteverification.googleapis.com?project=echo-ai-517121
 2. Владелец в Data Access добавляет `https://www.googleapis.com/auth/webmasters` и `https://www.googleapis.com/auth/siteverification.verify_only`, прежние два права не убирает: https://console.cloud.google.com/auth/scopes?project=echo-ai-517121
 3. Тексты сайта и политика (решение 1507) верны при любом значении выключателя и должны выйти до включения: главная, `/kabinet/`, `/politika-konfidencialnosti/`. Вместе с включением меняются только:
-   - инструкции клиенту, `site/lib/connect-guide.mjs`: шаг Google сейчас велит без Search Console нажать «Пропустить», после включения подключаться нужно и таким клиентам; снимок `google.png` переснять (`site/tools/connect-shots.cjs`), тест этого не заметит;
+   - инструкции клиенту, `site/lib/connect-guide.mjs`: шаг Google зовет подключаться и тех, у кого сайта в Google еще нет, снимок `google.png` снят при включенном выключателе (`google_add: true` в `site/tools/connect-shots.cjs`). Выключаете надолго: верните текст «Пропустить» и переснимите, тест этого не заметит.
 4. Релиз, на который сервер откатится, тоже содержит решение 1472: после выката с ним прошел еще хотя бы один выкат. Иначе откат ломает подключения с новыми правами (ниже). Проверка: `git merge-base --is-ancestor <коммит слияния PR 1472> <SHA прежнего релиза>`.
 5. Слово владельца, затем `set-public ECHO_GOOGLE_SITE_ADD=on` в `launch-api.yml` и перезапуск службы.
 6. Первая живая проверка на своем сайте, не на клиенте. Неудача: `off` и перезапуск; подключения, старые и с новыми правами, на этом релизе продолжают работать.

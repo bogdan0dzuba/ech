@@ -7,7 +7,7 @@ import type { Me, Project } from "../api/types";
 import { readableSite } from "../domain";
 import { useTrackMoves, watchMoves } from "./lastMove";
 import { sectionFor } from "./siteNext";
-import { SEARCH_FROM, siteMatches } from "./siteSearch";
+import { emptyOwn, SEARCH_FROM, siteMatches } from "./siteSearch";
 
 export const promotionLabel: Record<NonNullable<Project["promotion"]>, string> = {
   enabled: "Продвижение подключено",
@@ -82,7 +82,8 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   }
 
   const projects: Project[] = me.projects && me.projects.length > 0 ? me.projects : [{ id: me.client.id, name: me.client.name, slug: me.client.slug, role: me.membership_role, site_url: me.site?.url ?? null, current: true }];
-  const found = projects.filter((p) => siteMatches(p, query));
+  const listed = projects.filter((p) => p.id === selected.id || !emptyOwn(me, p));
+  const found = listed.filter((p) => siteMatches(p, query));
   const close = (refocus: boolean) => {
     setOpen(false);
     if (refocus) button.current?.focus();
@@ -162,7 +163,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
       </button>
       {open && (
         <div className="pop proj-pop">
-          {projects.length >= SEARCH_FROM && <input ref={search} className="input proj-search" type="search" aria-label="Найти сайт"
+          {listed.length >= SEARCH_FROM && <input ref={search} className="input proj-search" type="search" aria-label="Найти сайт"
             placeholder="Найти сайт" value={query} onChange={(e) => setQuery(e.target.value)} maxLength={200}
             onKeyDown={(e) => { if (e.key === "Enter" && found.length === 1 && !busy) void choose(found[0]); }} />}
           <div id={popId} role="menu" aria-label="Сайты">

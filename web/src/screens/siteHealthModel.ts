@@ -146,6 +146,11 @@ export function setupText(sources: Pick<HealthSource, "status" | "reason" | "ite
   return keys.map((k) => SETUP[k]).join(", ");
 }
 
+/** Источник подключен, но чисел еще не было ни разу: пустая карточка о нем ничего не добавляет (Issue #1206). */
+export function waitsFirst(s: Pick<HealthSource, "status" | "reason" | "items" | "observed_at">): boolean {
+  return s.items.length === 0 && !s.observed_at && s.status === "no_data" && s.reason === "not_collected_yet";
+}
+
 /** Нужна ли ссылка на «Подключения» (подключить, выбрать сайт, подтвердить права). */
 export function needsConnectLink(s: Pick<HealthSource, "status" | "reason">): boolean {
   if (s.reason?.startsWith("sitemap_")) return false; // карту сайта исправляют на сайте, а не в «Интеграциях»

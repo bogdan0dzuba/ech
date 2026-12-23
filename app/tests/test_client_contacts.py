@@ -16,7 +16,17 @@ from test_support_mode import go
 from echo_api import client_contacts as cc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AppUser, Brief, Client, EmailChallenge, Membership, PlatformAuditLog, SiteMetricHistory, now
+from echo_api.models import (
+    AppUser,
+    Brief,
+    Client,
+    EmailChallenge,
+    Membership,
+    PlatformAuditLog,
+    Site,
+    SiteMetricHistory,
+    now,
+)
 
 H = {"Origin": ORIGIN}
 
@@ -114,7 +124,12 @@ def test_owner_name_only_when_known(web, db, gw, monkeypatch):
     got = items(b)
     assert got["По почте"]["owner"]["name"] is None
     assert got["С именем"]["owner"]["name"] == "Анна Смирнова"
-    # владелец через Яндекс ID: имя от Яндекса
+    # владелец через Яндекс ID: имя от Яндекса (сайт нужен: пустой проект сотрудника в список не входит, Issue #1206)
+    mine = db.scalar(select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
+                     .where(AppUser.display_name == "Иван"))
+    db.add(Site(client_id=mine, url="https://ivan.example.test", engine="other"))
+    db.commit()
+    got = items(b)
     assert any(i["owner"] and i["owner"]["name"] == "Иван" for i in got.values())
 
 

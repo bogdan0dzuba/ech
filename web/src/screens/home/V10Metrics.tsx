@@ -5,7 +5,7 @@ import { useApi } from "../../api/context";
 import type { AnalyticsPeriod, DateRange } from "../../api/types";
 import { DayChart } from "../../ui/DayChart";
 import { KpiRow, KpiTile } from "../../ui/KpiTile";
-import { periodReason } from "../../home";
+import { neverCollected, NUMBERS_WAIT, periodReason, yandexState, type NumbersWait } from "../../home";
 import { SumTile } from "./Summary";
 import { fmtDate } from "../../ui/kit";
 import { periodNotes, periodRange } from "../analyticsModel";
@@ -16,10 +16,12 @@ import { BlockError, useBlock } from "./block";
 /** Причины, тексты которых зовут в блок «Сейчас на сайте». */
 const FRESH_REASONS = ["metrika_no_visits", "days_not_collected_yet"];
 
+/** first_collect: первый сбор идет сейчас; google: подключенный Google ждет сбора, счетчик и Яндекс ему не нужны. */
+export type FirstAnswer = "first_collect" | "google" | null;
 export interface SourceDates { key: string; goals: DateRange | null; search: DateRange | null }
 
 /** Показатели сайта и график используют одни ответы, как в «Аналитике». */
-export function V10Metrics({ period, range, google, support, onDates, onEmpty }: { period: AnalyticsPeriod; range: DateRange | null; google: GoogleShown; support: boolean; onDates: (dates: SourceDates) => void; onEmpty: (empty: boolean) => void }) {
+export function V10Metrics({ period, range, google, support, onDates, onEmpty, wait }: { period: AnalyticsPeriod; range: DateRange | null; google: GoogleShown; support: boolean; onDates: (dates: SourceDates) => void; onEmpty: (empty: boolean, blank: boolean, first: FirstAnswer) => void; wait: NumbersWait | null }) {
   const api = useApi();
   const me = useMe();
   const defaults = ["goals:visits_no_robots", "search:clicks", "goals:leads", "search:impressions"];
@@ -73,9 +75,18 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty }:
   // то же, когда причина на плитке отсылает к блоку «Сейчас на сайте»: ссылка не должна вести в свернутое
   const pointsToFresh = models.some(({ data }) => FRESH_REASONS.includes(data?.reason ?? ""));
   const empty = !selected || pointsToFresh;
+  // Чисел еще не было ни у одного источника: вместо пустых плиток и графика одна строка (Issue #1206).
+  // Сбой, отказ или пустой период сюда не попадают: о них экран говорит как раньше
+  const used = Object.values(states).filter((s) => s.status !== "off");
+  // на время запроса другого периода прежний ответ остается, иначе пустые плитки мелькнут
+  const answers = used.flatMap((s) => ((s.status === "ready" || s.status === "loading") && s.data ? [s.data] : []));
+  const blank = yandexState(me) !== "broken" && used.length > 0 && answers.length === used.length && answers.every((d) => !d.current && neverCollected(d));
+  const first: FirstAnswer = answers.some((d) => d.reason === "first_collect") ? "first_collect"
+    : answers.some((d) => d.source.startsWith("google_") && d.reason === "not_collected_yet") ? "google" : null;
+  const pending = used.some((s) => s.status === "loading");
   useEffect(() => {
-    if (!loading) onEmpty(empty);
-  }, [onEmpty, loading, empty]);
+    if (!loading && !pending) onEmpty(empty, blank, first);
+  }, [onEmpty, loading, pending, empty, blank, first]);
   const knownDays = series?.current.filter((v) => v !== null && Number.isFinite(v)).length ?? 0;
   const collecting = models.some(({ data }) => data?.reason === "not_collected_yet" || data?.reason === "first_collect");
   const tileIds: Record<string, string> = {
@@ -83,6 +94,11 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty }:
     "goals:visits_no_robots": "site_visits", "goals:leads": "site_leads",
   };
   const sources = [...new Set(ordered.map((d) => d.source))];
+  if (blank) return (
+    <section className="v10-metrics" aria-label="Показатели сайта" data-testid="v10-metrics">
+      {wait && <p className="muted" role="status" data-testid="v10-wait">{NUMBERS_WAIT[wait]}{wait === "choose" && <> <Link to="/connect?step=metrika">Выбрать счетчик</Link></>}</p>}
+    </section>
+  );
   return (
     <section className="v10-metrics stack-lg" aria-label="Показатели сайта" data-testid="v10-metrics">
       {!support && <details className="v10-metric-settings">

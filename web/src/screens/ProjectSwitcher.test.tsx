@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,6 +56,17 @@ beforeEach(() => {
 });
 
 describe("переключатель проектов", () => {
+  it("сотруднику пустой проект виден, только пока он открыт (Issue #1206)", async () => {
+    const empty: Project = { ...own, id: "p0", name: "Пустой", site_url: null };
+    const site: Project = { ...own, id: "p1", site_url: "https://a.example" };
+    for (const [current, count] of [[site, 1], [empty, 2]] as const) {
+      await show({ me: vi.fn().mockResolvedValue(meOf(current, [empty, site], { platform_role: "admin" })) });
+      await userEvent.click(screen.getByRole("button", { name: /Сменить сайт/ }));
+      expect(screen.getAllByRole("menuitemradio")).toHaveLength(count);
+      cleanup();
+    }
+  });
+
   it("каждый сайт показывает свое состояние, участнику условия продвижения не видны", async () => {
     await show({ me: vi.fn().mockResolvedValue(meOf(own, [
       { ...own, promotion: "finishing" }, { ...lida, promotion: "setup" }, { ...shared, promotion: "awaiting_payment" },

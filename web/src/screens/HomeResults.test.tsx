@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import type { Api, ArticleSummary, HomeResults, Me, MetricDaySource, MetricPeriod, MetricPeriods } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
+import { numbersWait } from "../home";
 import Home from "./Home";
 import { homeRangeError, weekEnd } from "./home/V10Period";
 import { emptyHomeResults, homeStubs, pcStub } from "./homeStubs";
@@ -130,7 +131,7 @@ describe("Обзор: границы периода и режим поддерж
     window.localStorage.setItem("echo.home.metrics.v1:c1:u", JSON.stringify(["goals:leads"]));
     try {
       const getTrafficSources = vi.fn().mockResolvedValue(null);
-      await show({ ...base, support: { expires_at: "2027-01-01T00:00:00Z" } }, { getTrafficSources });
+      await show({ ...base, support: { expires_at: "2027-01-01T00:00:00Z" } }, { getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(ok(s, p, { visits_no_robots: 12, clicks: 8 }))), getTrafficSources });
       const metrics = screen.getByTestId("v10-metrics");
       expect(await within(metrics).findByText("Визиты людей")).toBeTruthy();
       expect(within(metrics).queryByText("Настроить показатели")).toBeNull();
@@ -466,13 +467,82 @@ describe("Главная: запуск", () => {
 });
 
 describe("Главная: график показателей", () => {
-  it.each([["not_collected_yet", "Собираем первые данные"], ["counter_not_selected", "За этот период нет данных по дням"]])("поясняет отсутствие графика для %s", async (reason, message) => {
+  it("за период нет данных: график это поясняет", async () => {
     await show(base, {
-      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(closed(s, p, "no_data", reason))),
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(closed(s, p, "no_data", "incomplete_period"))),
     });
     const chart = await screen.findByTestId("v10-chart");
-    expect(await within(chart).findByText(message)).toBeTruthy();
+    expect(await within(chart).findByText("За этот период нет данных по дням")).toBeTruthy();
     expect(within(chart).queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByTestId("v10-wait")).toBeNull();
+  });
+
+  const setup = (code: boolean, status = "active", needs: string[] = []) => ({ site: "https://ventprom.example", yandex: true, held: false, status, steps: { counter: true, webmaster: false, code, data: false }, needs: needs.map((code) => ({ code })), consent: null, offer: { version: "1", actions: [] } });
+  const never = (reason: string) => vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(closed(s, p, reason === "first_collect" ? "pending" : "no_data", reason)));
+  it.each([
+    ["счетчика на сайте нет", "not_collected_yet", {}, setup(false), "Числа появятся после установки счетчика.", false],
+    ["счетчик не выбран, его ведет настройка", "counter_not_selected", { metrika_counter_id: null }, setup(false), "Числа появятся после настройки счетчика.", false],
+    ["счетчик не выбран, настройка ждет https", "counter_not_selected", { metrika_counter_id: null }, setup(false, "active", ["site_no_https"]), "Числа появятся после настройки счетчика.", false],
+    ["подходящих счетчиков два, выбирает человек", "counter_not_selected", { metrika_counter_id: null }, setup(false, "active", ["choose_counter"]), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
+    ["счетчик не выбран, настройка остановилась", "counter_not_selected", { metrika_counter_id: null }, setup(false, "expired"), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
+    ["счетчик не выбран, настройка не идет", "counter_not_selected", { metrika_counter_id: null }, setup(false, "off"), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
+    ["счетчик стоит", "not_collected_yet", {}, setup(true), "Числа появятся после первого сбора, он идет раз в сутки.", true],
+    ["счетчик выбран руками, настройка не идет", "not_collected_yet", {}, setup(false, "off"), "Числа появятся после первого сбора, он идет раз в сутки.", true],
+    ["идет первый сбор", "first_collect", {}, setup(false), "Собираем первые числа, обычно это несколько минут.", true],
+  ])("чисел еще не было, %s: одна строка вместо пустых плиток (Issue #1206)", async (_name, reason, site, ready, text, fresh) => {
+    await show({ ...base, site: { ...base.site!, ...site } }, { getMetricPeriods: never(reason), getSiteSetup: vi.fn().mockResolvedValue(ready) });
+    expect((await screen.findByTestId("v10-wait")).textContent).toBe(text);
+    expect(screen.queryByTestId("v10-chart")).toBeNull();
+    expect(screen.queryByText("Настроить показатели")).toBeNull();
+    expect(screen.queryAllByRole("heading", { name: "Сейчас на сайте" }).length > 0).toBe(fresh);
+  });
+
+  it("Яндекс не подключен: строка зовет подключить его, ход настройки не спрашиваем", async () => {
+    const getSiteSetup = vi.fn();
+    await show({ ...base, connections: [] }, { getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(closed(s, p, "not_connected", "not_connected"))), getSiteSetup });
+    expect((await screen.findByTestId("v10-wait")).textContent).toBe("Числа появятся после подключения Яндекса.");
+    expect(getSiteSetup).not.toHaveBeenCalled();
+  });
+
+  it("доступ Яндекса отвалился до первого сбора: это неполадка, а не ожидание", async () => {
+    await show({ ...base, connections: [{ ...base.connections[0], provider: "yandex", status: "action_required", reason: "refresh_rejected" }] }, { getMetricPeriods: never("not_collected_yet") });
+    expect(await screen.findByText("Собираем первые данные")).toBeTruthy();
+    expect(screen.queryByTestId("v10-wait")).toBeNull();
+  });
+
+  it("Google подключен, Яндекса нет: числам Google нужен только первый сбор", async () => {
+    await show({ ...withGoogle, connections: withGoogle.connections.filter((c) => c.provider === "google"), site: { ...base.site!, gsc_site_url: "sc-domain:ventprom.example" } }, {
+      getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(s.startsWith("google_") ? closed(s, p, "no_data", "not_collected_yet") : closed(s, p, "not_connected", "not_connected"))) });
+    expect((await screen.findByTestId("v10-wait")).textContent).toBe("Числа появятся после первого сбора, он идет раз в сутки.");
+  });
+
+  it("другой период: строка не мигает пустыми плитками, пока идет запрос", async () => {
+    const load = never("not_collected_yet");
+    await show(base, { getMetricPeriods: load, getSiteSetup: vi.fn().mockResolvedValue(setup(false)) });
+    await screen.findByTestId("v10-wait");
+    load.mockImplementation(() => new Promise(() => undefined));
+    fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+    await waitFor(() => expect(load).toHaveBeenCalledWith("goals", "90"));
+    expect(screen.getByTestId("v10-wait").textContent).toBe("Числа появятся после установки счетчика.");
+    expect(screen.queryByTestId("v10-chart")).toBeNull();
+  });
+
+  it("настройка остановилась по сроку без счетчика; данные уже шли; прежние числа есть", async () => {
+    await show(base, { getMetricPeriods: never("not_collected_yet"), getSiteSetup: vi.fn().mockResolvedValue(setup(false, "expired")) });
+    expect((await screen.findByTestId("v10-wait")).textContent).toBe("Числа появятся после установки счетчика.");
+    const flowing = setup(false);
+    expect(numbersWait(base, { ...flowing, steps: { ...flowing.steps, data: true } } as never)).toBe("collect");
+    cleanup();
+    await show(base, { getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve({ ...ok(s, p, { visits_no_robots: 5, clicks: 2 }), status: "no_data", reason: "not_collected_yet" })) });
+    expect(await screen.findByText("Собираем первые данные")).toBeTruthy();
+    expect(screen.queryByTestId("v10-wait")).toBeNull();
+  });
+
+  it("у одного источника числа есть или он в сбое: экран прежний", async () => {
+    await show(base, { getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(s === "goals" ? closed(s, p, "no_data", "not_collected_yet") : closed(s, p, "error", "forbidden"))) });
+    expect(await screen.findByTestId("v10-chart")).toBeTruthy();
+    await screen.findByText("Нет доступа к данным", { exact: false });
+    expect(screen.queryByTestId("v10-wait")).toBeNull();
   });
 
   it("выбор плитки меняет график, пропуск дня остается пропуском", async () => {
@@ -516,7 +586,7 @@ describe("Главная: источники визитов", () => {
       rows: [line("search_yandex", "Яндекс", 20), line("search_google", "Google", 10), line("search_other", "Другие", 0), line("direct", "Прямые заходы", 70)],
       ai: [], notes: [],
     });
-    await show(base, { getTrafficSources });
+    await show(base, { getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(ok(s, p, { visits_no_robots: 12, clicks: 8 }))), getTrafficSources });
     const traffic = screen.getByTestId("v10-traffic");
     fireEvent.click(await within(traffic).findByRole("button", { name: "Повторить" }));
     await within(traffic).findByText("30%");
@@ -529,7 +599,7 @@ describe("Главная: источники визитов", () => {
 describe("Главная: периоды показателей", () => {
   it("свои даты применяются только после проверки, сводка остается за отдельный период", async () => {
     const getTrafficSources = vi.fn().mockResolvedValue(null);
-    const api = await show(base, { getTrafficSources });
+    const api = await show(base, { getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(ok(s, p, { visits_no_robots: 12, clicks: 8 }))), getTrafficSources });
     await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalledTimes(2));
     fireEvent.click(screen.getByRole("button", { name: "Свои даты" }));
     const form = screen.getByRole("form", { name: "Свои даты" });

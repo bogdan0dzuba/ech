@@ -10,7 +10,7 @@ from sqlalchemy import select, text
 from echo_api import client_slug
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AuditLog, BriefExport, Client, ClientBlog, PlatformAuditLog, now
+from echo_api.models import AuditLog, BriefExport, Client, ClientBlog, PlatformAuditLog, Site, now
 
 H = {"Origin": ORIGIN}
 
@@ -168,6 +168,7 @@ def test_public_repo_client_is_locked(web, db, gw, monkeypatch, public):
     assert db.scalar(select(Client).where(Client.slug == "echo-ai")) is None
     own = db.scalar(select(Client))
     own.slug = public
+    db.add(Site(client_id=own.id, url="https://own.example.test", engine="other"))  # пустой проект не в списке
     db.commit()
     r = rename(web, str(own.id), "echo-site")
     assert (r.status_code, r.json()) == (409, {"error": "slug_public_repo"})

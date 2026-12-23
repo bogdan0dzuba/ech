@@ -179,20 +179,8 @@ def render_variant(template: str, article_url: str, key: str, secret: str) -> st
     return template.replace(ARTICLE_URL_MARK, article_link(article_url, idempotency_token(key, secret)))
 
 
-def prepare_text(text: str) -> "tuple[str, list]":
-    """Согласованный текст -> (текст для Telegram, entities). Содержимое не меняется и не обрезается.
-
-    Единственное преобразование: `**жирный**` становится entity bold (без parse_mode звездочки вышли бы в канал как
-    есть). Пределы 14.1 считаются по тексту без разметки в единицах UTF-16; нарушение это PostError, а не обрезка.
-    """
-    if not isinstance(text, str):
-        raise PostError("Нет текста варианта")
-    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
-    for c in text:
-        kind = unicodedata.category(c)
-        # управляющие, одиночные суррогаты, разделители строк/абзацев и символы смены направления текста
-        if (c != "\n" and kind == "Cc") or kind in ("Cs", "Zl", "Zp") or c in _BIDI:
-            raise PostError("В тексте управляющие символы или символы смены направления (U+%04X)" % ord(c))
+def _bold(text: str) -> "tuple[str, list]":
+    """`**жирный**` -> entity bold. Смещения от начала этого куска текста."""
     parts = text.split("**")
     if len(parts) % 2 == 0:
         raise PostError("Непарная разметка ** в тексте")
@@ -203,11 +191,55 @@ def prepare_text(text: str) -> "tuple[str, list]":
                 raise PostError("Пустое или многострочное выделение ** в тексте")
             entities.append({"type": "bold", "offset": tg_len(plain), "length": tg_len(part)})
         plain += part
+    return plain, entities
+
+
+def prepare_text(text: str, link: Optional[str] = None) -> "tuple[str, list]":
+    """Согласованный текст -> (текст для Telegram, entities). Слова не меняются и не обрезаются.
+
+    Преобразования разметки (без parse_mode она вышла бы в канал как есть): `**жирный**` становится entity bold, `- ` в
+    начале строки точкой списка, `[слова](link)` словами со ссылкой (entity text_link), если link это ссылка статьи.
+    Пределы 14.1 считаются по тексту без разметки в единицах UTF-16; нарушение это PostError, а не обрезка.
+    """
+    if not isinstance(text, str):
+        raise PostError("Нет текста варианта")
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    for c in text:
+        kind = unicodedata.category(c)
+        # управляющие, одиночные суррогаты, разделители строк/абзацев и символы смены направления текста
+        if (c != "\n" and kind == "Cc") or kind in ("Cs", "Zl", "Zp") or c in _BIDI:
+            raise PostError("В тексте управляющие символы или символы смены направления (U+%04X)" % ord(c))
+    text = re.sub(r"(?m)^- (?=\S)", "• ", text)
+    hidden = re.search(r"\[([^\[\]\n*]*[^\[\]\s*][^\[\]\n*]*)\]\(%s\)" % re.escape(link), text) if link else None
+    if hidden is None:
+        plain, entities = _bold(text)
+    else:
+        label = hidden.group(1)
+        plain, entities = _bold(text[:hidden.start()])  # выделение не может начаться до ссылки и кончиться после нее
+        entities.append({"type": "text_link", "offset": tg_len(plain), "length": tg_len(label), "url": link})
+        plain += label
+        tail, more = _bold(text[hidden.end():])
+        entities += [{**e, "offset": e["offset"] + tg_len(plain)} for e in more]
+        plain += tail
     if not MIN_TEXT <= tg_len(plain) <= MAX_TEXT:
         raise PostError("Длина текста %d вне предела %d-%d" % (tg_len(plain), MIN_TEXT, MAX_TEXT))
     if MAX_TEXT > TEXT_LIMIT:  # страховка от неверной правки константы
         raise PostError("Предел варианта выше предела Telegram")
     return plain, entities
+
+
+def article_post(text: str, link: str) -> "tuple[str, list, str]":
+    """Текст поста со ссылкой статьи: (текст, entities, адрес карточки). Ссылка с токеном ровно одна: видимым адресом
+    или внутри слов. Карточка сайта остается в обоих случаях (решение __PR__)."""
+    from echo_api.publishing.marker import LINK_END, LINK_START
+
+    plain, entities = prepare_text(text, link)
+    hidden = sum(1 for e in entities if e["type"] == "text_link")
+    # видимая ссылка не вложена в чужой адрес и не продолжена текстом (правило общее с ВКонтакте и check_articles.py)
+    seen = len(re.findall(LINK_START + re.escape(link) + LINK_END, plain))
+    if plain.count(link) != seen or hidden + seen != 1:
+        raise PostError("в тексте нет ровно одной ссылки статьи с токеном")
+    return plain, entities, link
 
 
 # ---------- вызов Bot API: исход по правилам повтора ----------
@@ -580,14 +612,9 @@ class TelegramPublisher:
             digest = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
             if not isinstance(key, str) or not KEY_RE.fullmatch(key):
                 raise PostError("неверный ключ канала")
-            plain, entities = prepare_text(text)
-            # адрес карточки: ссылка этой статьи с токеном, ровно один раз (чужая ссылка с тем же токеном не пройдет)
-            preview = article_link(article_url, idempotency_token(key, self._key_secret))
-            boundary = r"(?<![^\s(«\"'])" + re.escape(preview) + r"(?![0-9A-Za-z])"  # ссылка не вложена в чужой адрес
-            if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
-                raise PostError(
-                    "в тексте нет ровно одной ссылки статьи с токеном повтора (подстановка не render_variant)"
-                )
+            # ссылка этой статьи с токеном, ровно один раз (чужая ссылка с тем же токеном не пройдет)
+            plain, entities, preview = article_post(
+                text, article_link(article_url, idempotency_token(key, self._key_secret)))
             if attempt.chat_id != self._chat_id:
                 raise PostError("канал попытки не совпал с каналом адаптера")
         except Exception as e:  # noqa: BLE001 - любая ошибка проверки: попытка закрывается как failed, строка не виснет

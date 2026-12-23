@@ -26,6 +26,7 @@ describe("Страницы в поиске", () => {
   it("выключено: владелец включает проверку вместе с запретом новых статей", async () => {
     const api = show(demoPageWatch(true, undefined));
     const button = await screen.findByRole("button", { name: "Включить проверку" });
+    expect(screen.getByText(/Echo AI сам остановит новые статьи, если в индексе Google меньше 60% страниц/)).toBeTruthy();
     expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
     expect(screen.getByText(/статьи стоят и тогда, когда доля неизвестна/)).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox"));

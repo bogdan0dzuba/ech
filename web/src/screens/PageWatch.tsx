@@ -165,6 +165,7 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
         ) : owner ? (
           <>
             <p className="small muted">Для этого Echo AI будет хранить состояние, показы и клики Google по всем страницам сайта. Выключите проверку или отключите Google, и мы их сотрем вместе с проверкой ссылок.</p>
+            <p className="small" data-role="auto-hold">С проверкой Echo AI сам остановит новые статьи, если в индексе Google меньше {w.gate.min_share}% страниц и хотя бы 50 Google не прочитал или не взял. Возобновит тоже сам, когда доля дойдет до {w.gate.min_share}%, а вы можете сделать это в любой день. Галочка ниже строже.</p>
             <label className="row small" style={{ gap: 8 }}><input type="checkbox" checked={hold} onChange={(e) => setHold(e.target.checked)} />Не выпускать новые статьи, пока в индексе Google меньше {w.gate.min_share}% страниц</label>
             <p className="small muted">{HOLD_MEANS}</p>
             <div><button type="button" className="btn primary" disabled={busy} onClick={() => save(true, hold)}>Включить проверку</button></div>

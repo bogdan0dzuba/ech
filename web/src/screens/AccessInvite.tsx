@@ -9,8 +9,8 @@ import { errorText } from "../errors";
 import { isOwner } from "../roles";
 import { decodeHost } from "../domain";
 import { qrMatrix, qrPath } from "../qr/matrix";
-import type { SiteSetup, SiteSetupChannel } from "../api/types";
-import { connectGuideUrl, siteKindText } from "../connectGuide";
+import type { Engine, SiteSetup, SiteSetupChannel } from "../api/types";
+import { connectGuideUrl, engineChannel, siteKindText } from "../connectGuide";
 import { blogLag, common, connectionMark, onSetupChanged, setupChanged } from "../siteSetup";
 import { firstProbe } from "../loadProbe";
 import { Consent } from "./SiteSetupCard";
@@ -205,7 +205,7 @@ export default function AccessInvite({ onlyActive = false }: { onlyActive?: bool
 }
 
 /** shown: что /api/me говорит о Яндексе и Google (подключены ли). */
-function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexNow, shown }: { onlyActive: boolean; project: string; domain: string; site: string; engine: string; sender: string; yandexNow: string; shown: string }) {
+function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexNow, shown }: { onlyActive: boolean; project: string; domain: string; site: string; engine: Engine; sender: string; yandexNow: string; shown: string }) {
   const api = useApi();
   const { refreshQuiet } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
@@ -221,6 +221,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
   const [setup, setSetup] = useState<SiteSetup | null | "loading" | "failed">("loading");
   const [channel, setChannel] = useState<SiteSetupChannel | null>(null); // тип сайта для инструкции: переживает запуск настройки
   const [probed, setProbed] = useState(false); // сайт только что осмотрели: тип мог стать известен
+  const [typing, setTyping] = useState(false); // тип сайта выясняем: сообщение с чужой инструкцией не отдаем
   const [notice, setNotice] = useState<string | null>(null);
   const [looking, setLooking] = useState(false); // смотрим сайт первый раз: от ответа зависит, предложим ли блог
   const [noBlog, setNoBlog] = useState(false); // сотрудник снял отметку: блог вместе со ссылкой не заводим
@@ -317,7 +318,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
   useEffect(() => {
     if (onlyActive) return;
     let live = true;
-    void firstProbe(api, site, (on) => live && setLooking(on)).then((fresh) => { if (!fresh || !live) return; setProbed(true); void reread.current(); });
+    void firstProbe(api, site, (on) => { if (!live) return; setLooking(on); if (on) setTyping(true); }).then((fresh) => { if (!live) return; if (!fresh) return setTyping(false); setProbed(true); void reread.current(); });
     return () => {
       live = false;
     };
@@ -332,6 +333,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
       if (!live) return;
       setSetup(got);
       if (got && got !== "failed") setChannel(got.channel);
+      if (probed) setTyping(false);
     };
     void load();
     const off = onSetupChanged("setup", () => void load());
@@ -405,6 +407,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
         const fresh = await api.getSiteSetup().catch(() => "failed" as const); // список действий изменился: показываем новый
         if (validScope()) {
           setSetup(fresh);
+          if (fresh && fresh !== "failed") setChannel(fresh.channel);
           setError("Список действий изменился. Прочитайте его и нажмите кнопку еще раз.");
         }
       } else if (validScope()) setError(e instanceof ApiRequestError ? errorText(e) : "Не удалось создать ссылку. Повторите попытку.");
@@ -486,7 +489,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
 
   const asks = ["Яндекс", data?.google_available !== false && "Google", data?.wordpress && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
 
-  const guide = connectGuideUrl(channel);
+  const guide = connectGuideUrl(channel ?? engineChannel(engine));
   const message = url ? invitationMessage(sender, domain, url, guide) : "";
 
   if (!onlyActive || data?.active) seen.current = true;
@@ -506,8 +509,8 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
     {notice && <p role="status">{notice}</p>}
     {!data && !readError && <p role="status">Проверяем…</p>}
     {data && <>
-      {!looking && setup !== "loading" && <div className="stack small" data-connect-guide>
-        <p>{siteKindText(channel) ?? <>На чем сделан сайт, не определили, инструкция общая. Знаете: <Link to="/connect?step=site">укажите</Link></>}. Инструкция клиенту с картинками, в сообщение она уже входит: <a href={guide} target="_blank" rel="noopener noreferrer">{guide}</a></p>
+      {!typing && setup !== "loading" && <div className="stack small" data-connect-guide>
+        <p>{siteKindText(channel ?? engineChannel(engine), engine) ?? <>Не знаем, на чем сделан сайт, инструкция общая. Знаете: <Link to="/connect?step=site">укажите</Link></>}. Инструкция клиенту с картинками, в сообщение она уже входит: <a href={guide} target="_blank" rel="noopener noreferrer">{guide}</a></p>
         <div className="row"><button type="button" className="btn sm" onClick={() => void copy(guide, true)}>Скопировать инструкцию</button></div>
       </div>}
       {rows.length > 0 && <ul>{rows.map((row) => <li key={row}>{row}</li>)}</ul>}
@@ -524,15 +527,15 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
       {url && data.active && <>
         <label>Ссылка для клиента<input readOnly value={url} onFocus={(event) => event.currentTarget.select()} /></label>
         <div className="row">
-          <button type="button" className="btn" onClick={() => void copy(message)}>Скопировать сообщение</button>
+          <button type="button" className="btn" disabled={typing} onClick={() => void copy(message)}>Скопировать сообщение</button>
           <button type="button" className="btn" onClick={() => void copy(url)}>Скопировать ссылку</button>
           <button type="button" className="btn" aria-expanded={showQr} onClick={() => setShowQr(!showQr)}>{showQr ? "Скрыть QR-код" : "Показать QR-код"}</button>
-          <button type="button" className="btn" aria-expanded={showMessage} onClick={() => setShowMessage(!showMessage)}>{showMessage ? "Скрыть текст" : "Текст сообщения"}</button>
+          <button type="button" className="btn" disabled={typing} aria-expanded={showMessage} onClick={() => setShowMessage(!showMessage)}>{showMessage ? "Скрыть текст" : "Текст сообщения"}</button>
         </div>
         {showQr && <InviteQr url={url} />}
-        {showMessage && <textarea readOnly rows={9} aria-label="Сообщение клиенту" value={message} onFocus={(event) => event.currentTarget.select()} />}
+        {showMessage && !typing && <textarea readOnly rows={9} aria-label="Сообщение клиенту" value={message} onFocus={(event) => event.currentTarget.select()} />}
       </>}
-      {looking && <p className="small muted" role="status">Проверяем сайт, до полуминуты: на чем он сделан и есть ли на нем свой блог.</p>}
+      {looking && <p className="small muted" role="status">Проверяем сайт, до полуминуты: на чем он сделан и есть ли на нем свой блог.{url ? " Затем сообщение клиенту будет готово." : ""}</p>}
       {!confirm && data.active && offer && <div className="stack" data-blog-add>
         <p className="small">Статьям пока негде выходить. Заведите блог <strong>{offer.name}</strong>: записи домена клиент увидит по этой же ссылке. Сайт на Тильде не изменится.</p>
         <div className="row"><button type="button" className="btn" disabled={busy} onClick={() => void addBlog(offer.host)}>Завести блог</button></div>

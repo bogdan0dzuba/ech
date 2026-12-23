@@ -7,7 +7,7 @@ import { setActiveProject } from "../api/project";
 import { ApiRequestError } from "../api/types";
 
 const mocks = vi.hoisted(() => ({
-  me: { client: { id: "p1" }, platform_role: "admin", user: { id: "u1", display_name: "Дарья", yandex_login: "darya-k", email: null, yandex_linked: true }, site: { url: "https://www.example.com/path" }, membership_role: "owner", support: null as null | object },
+  me: { client: { id: "p1" }, platform_role: "admin", user: { id: "u1", display_name: "Дарья", yandex_login: "darya-k", email: null, yandex_linked: true }, site: { url: "https://www.example.com/path", engine: "unknown" }, membership_role: "owner", support: null as null | object },
   refreshQuiet: vi.fn().mockResolvedValue(true),
   api: {
     getAccessLink: vi.fn(),
@@ -55,7 +55,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     ["bitrix", "drugoy/", /^Сайт на Битриксе\./],
     ["static", "drugoy/", /^Сайт собран из файлов\./],
     ["repo", "drugoy/", /^Сайт из репозитория GitHub\./],
-    ["other", "drugoy/", /^На чем сделан сайт, не определили, инструкция общая\. Знаете: укажите\./],
+    ["other", "drugoy/", /^Не знаем, на чем сделан сайт, инструкция общая\. Знаете: укажите\./],
   ])("тип сайта %s: своя инструкция на экране и в сообщении клиенту", async (channel, page, text) => {
     mocks.api.getSiteSetup.mockResolvedValue(setupOf(channel));
     draw();
@@ -75,10 +75,18 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(guideLink()).toBe(G + "wordpress/");
   });
 
-  it("настройка не прочиталась: инструкция общая, ссылку выдать можно", async () => {
-    mocks.api.getSiteSetup.mockRejectedValue(new Error("сеть"));
-    draw();
-    await waitFor(() => expect(guideLink()).toBe(G + "drugoy/"));
+  it.each([["unknown", "drugoy/", /^Не знаем/], ["other", "drugoy/", /^Сайт на другом движке\./], ["wordpress", "wordpress/", /^Сайт на WordPress\./]])("настройка не прочиталась, у сайта записано %s", async (engine, page, text) => {
+    const site = mocks.me.site as { url: string; engine?: string };
+    const before = site.engine;
+    site.engine = engine;
+    try {
+      mocks.api.getSiteSetup.mockRejectedValue(new Error("сеть"));
+      draw();
+      await waitFor(() => expect(guideLink()).toBe(G + page));
+      expect(document.querySelector("[data-connect-guide] p")!.textContent).toMatch(text);
+    } finally {
+      site.engine = before;
+    }
   });
 
   it("сайт осмотрели после открытия экрана: инструкция меняется на нужную", async () => {
@@ -89,9 +97,32 @@ describe("«Запросить доступы» (Issue #1206)", () => {
       draw();
       await screen.findByText(/^Проверяем сайт, до полуминуты/);
       expect(guideLink()).toBeUndefined(); // пока не знаем, чужую инструкцию не предлагаем
-      mocks.api.getSiteSetup.mockResolvedValue(setupOf("tilda"));
+      await waitFor(() => expect(screen.getByRole("button", { name: "Запросить доступы" })).toHaveProperty("disabled", false));
+      fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
+      await screen.findByText(/^Ссылка готова/); // ссылку выдаем сразу, сообщение с инструкцией после проверки
+      const message = () => ["Скопировать сообщение", "Текст сообщения"].map((name) => (screen.getByRole("button", { name }) as HTMLButtonElement).disabled);
+      expect(message()).toEqual([true, true]);
+      let read: (v: unknown) => void = () => undefined;
+      mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
+      mocks.api.getSiteSetup.mockReturnValue(new Promise((ok) => { read = ok; }));
       done({});
+      await waitFor(() => expect(screen.queryByText(/^Проверяем сайт/)).toBeNull());
+      expect(guideLink()).toBeUndefined(); // сайт осмотрен, а тип еще не перечитан
+      expect(message()).toEqual([true, true]);
+      read(setupOf("tilda"));
       await waitFor(() => expect(guideLink()).toBe(G + "tilda/"));
+      expect(message()).toEqual([false, false]);
+    } finally {
+      for (const k of ["getProbe", "probeSite"]) delete (mocks.api as Record<string, unknown>)[k];
+    }
+  });
+
+  it("проверка сайта сорвалась: сообщение отдаем с общей инструкцией", async () => {
+    Object.assign(mocks.api, { getProbe: vi.fn().mockResolvedValue(null), probeSite: vi.fn().mockRejectedValue(new Error("частота")) });
+    try {
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
+      draw();
+      await waitFor(() => expect(guideLink()).toBe(G + "drugoy/"));
     } finally {
       for (const k of ["getProbe", "probeSite"]) delete (mocks.api as Record<string, unknown>)[k];
     }
@@ -108,7 +139,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
       view.rerender(<MemoryRouter initialEntries={["/connect"]}><AccessInvite /></MemoryRouter>);
       await waitFor(() => expect(guideLink()).toBe(G + "wordpress/"));
     } finally {
-      delete site.engine;
+      site.engine = "unknown";
     }
   });
 
@@ -326,12 +357,13 @@ describe("«Запросить доступы» (Issue #1206)", () => {
 
   it("список действий изменился: показываем новый, ссылку не выдаем", async () => {
     mocks.api.getSiteSetup.mockResolvedValueOnce({ status: "off", held: false, offer });
-    mocks.api.getSiteSetup.mockResolvedValue({ status: "off", held: false, offer: { version: "v2", actions: [{ code: "webmaster_add", text: "Новые слова.", separate: false }] } });
+    mocks.api.getSiteSetup.mockResolvedValue({ status: "off", held: false, channel: "tilda", offer: { version: "v2", actions: [{ code: "webmaster_add", text: "Новые слова.", separate: false }] } });
     mocks.api.issueAccessLink.mockRejectedValueOnce(new ApiRequestError("consent_outdated", 409));
     draw();
     await screen.findByText("Добавить сайт в Вебмастер.");
     fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
     await screen.findByText("Новые слова.");
+    expect(document.querySelector<HTMLAnchorElement>("[data-connect-guide] a[target=_blank]")!.href).toMatch(/\/tilda\/$/); // тип сайта тоже свежий
     expect(screen.getByRole("alert").textContent).toContain("нажмите кнопку еще раз");
     fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
     await screen.findByDisplayValue(issued.url);

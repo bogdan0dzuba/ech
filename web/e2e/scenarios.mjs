@@ -153,7 +153,7 @@ export const scenarios = {
     const url = `${process.env.BASE ?? "http://127.0.0.1:5174"}/handoff#v=1`;
     const gone = "/assets/index-OLDBUILD.js";
     const fresh = await (await page.request.get(url)).text();
-    const stale = fresh.replace(/src="\/(assets\/index-[^"]+|src\/main\.tsx[^"]*)"/, `src="${gone}"`)
+    let stale = fresh.replace(/src="\/(assets\/index-[^"]+|src\/main\.tsx[^"]*)"/, `src="${gone}"`)
       .replace(/<script type="module"(?: src="\/@vite\/client")?>[^<]*<\/script>/g, ""); // служебный код Vite: из подмененной страницы его сокет закрыт браузером
     check(stale.includes(gone), "в странице подменен адрес кода");
     let docs = 0;
@@ -198,6 +198,15 @@ export const scenarios = {
     await page.goto(url, { waitUntil: "commit" });
     await page.waitForTimeout(1500);
     check(docs === 2, `прежняя страница из кэша: одна перезагрузка (${docs})`);
+    // то же, когда пропали и код, и стили: не больше одной на каждый файл
+    await forget();
+    docs = 0;
+    await page.route("**/assets/style-OLDBUILD.css", (route) => route.abort("connectionfailed"));
+    stale = stale.replace("</body>", '<link rel="stylesheet" href="/assets/style-OLDBUILD.css"></body>');
+    await page.goto("about:blank");
+    await page.goto(url, { waitUntil: "commit" });
+    await page.waitForTimeout(1500);
+    check(docs === 2 || docs === 3, `пропали код и стили: цикла нет (${docs})`);
   },
   async loginEmail({ page, check, go, noOverflow, noYo, shot }) {
     // Вход по почте: код в демо 123456; Яндекс не привязан, привязка в настройках

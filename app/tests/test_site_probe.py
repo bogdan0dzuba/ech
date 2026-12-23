@@ -465,7 +465,8 @@ class CommentedCodeTests(ProbeCase):
                      '$(function boot(){ %s })', '(function boot(){ %s }).call(this)', 'export default function boot(){ %s }',
                      'window.a=b=function(){ %s };a()', 'on("x",\n  function boot(){ %s })'):
             self.check('<script>%s</script>' % code % call, ['12345678'])
-        for code in ('a = 1\nfunction later(){ %s }', 'function other(){} function later(){ %s }', 'a();async function later(){ %s }', 'let later = x => { %s }'):
+        for code in ('a = 1\nfunction later(){ %s }', 'function other(){} function later(){ %s }', 'a();async function later(){ %s }', 'let later = x => { %s }',
+                     'const go=async()=>{%s}', 'var a=1,go=async()=>{%s}', 'export const go=async()=>{%s}'):
             self.check('<script>%s</script>' % code % call, ['12345678'], ['12345678'])
         self.check('<body onload="start()"><script>function start(){ %s }</script>' % call, ['12345678'])
 

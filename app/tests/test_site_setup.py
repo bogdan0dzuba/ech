@@ -3127,6 +3127,29 @@ def test_visits_count_when_a_person_closed_the_request_long_ago(db, world, monke
     assert ss.view(db, cid)["steps"]["data"] is data
 
 
+@pytest.mark.parametrize("sent", [True, False])
+def test_restart_without_the_repository_consent_closes_the_open_request(db, world, sent):
+    """Настройку остановили и запустили снова без запроса в репозиторий: прежний закрываем, а не забываем."""
+    cid, uid = repo_site(db, world)
+    world.github.fail_after = [] if sent else [("POST", r"/pulls$", 502)]
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.fail_after = []
+    ss.stop(db, cid, user_id=uid)
+    begin(db, cid, uid)
+    world.github.fail = [("PATCH", r"/pulls/1$", 403)]  # закрыть не дали: называем запрос раньше кода
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr", "install_code"]
+    world.html_ids, world.html_meta, world.visits[555001] = ["555001"], True, 5
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr"] and ss.view(db, cid)["status"] == "active"
+    world.github.fail = []
+    go(db, cid, world)
+    assert world.github.prs[1]["state"] == "closed" and len(world.github.prs) == 1
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"
+
+
 def test_undo_and_the_word_about_the_request_lock_in_one_order(db, world):
     """Отмена берет настройку раньше журнала, как и «Запрос закрыт»: иначе взаимная блокировка."""
     cid, uid = repo_site(db, world)

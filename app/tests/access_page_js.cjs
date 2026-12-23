@@ -158,10 +158,10 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   assert.equal(none.elements.done.hidden, false);
   assert.match(none.elements.done.textContent, /^Без Яндекса мы не сможем.*бесплатный.*по этой же ссылке/);
-  assert.doesNotMatch(none.elements.done.textContent, /Готово|все сделаем мы|Остальное получено/);
+  assert.doesNotMatch(none.elements.done.textContent, /Готово|все сделаем мы|получено/);
   const noYandex = setup('#secret', {replies: [{...status, yandex:step('skipped'), google:step('connected')}]});
   await settle();
-  assert.match(noYandex.elements.done.textContent, /^Остальное получено\. Без Яндекса/);
+  assert.match(noYandex.elements.done.textContent, /^То, что вы подключили, получено\. Без Яндекса/);
   const still1 = setup('#secret', {replies: [{...status, yandex:step('skipped'), google:step('pending')}]});
   await settle();
   assert.equal(still1.elements.done.hidden, true); // Google еще ждет ответа

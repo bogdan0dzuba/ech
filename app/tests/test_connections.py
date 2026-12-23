@@ -271,6 +271,16 @@ def test_social_page_is_not_a_site(web, db, gw, raw):
     assert r.status_code == 422 and r.json() == {"error": "social_url"}
 
 
+def test_project_already_on_a_social_page_can_be_edited(web, db, gw):
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://example.ru", "engine": "unknown"}, headers=H)
+    db.execute(update(Site).values(url="https://vk.com"))
+    db.commit()
+    assert web.put("/api/site", json={"url": "https://vk.com", "engine": "other"}, headers=H).status_code == 200
+    r = web.put("/api/site", json={"url": "https://t.me", "engine": "other"}, headers=H)
+    assert (r.status_code, r.json()) == (422, {"error": "social_url"})
+
+
 def test_site_with_social_words_in_the_name_is_a_site(web, db, gw):
     sign_in(web)
     for raw in ("https://my-vk.com", "https://nott.me", "https://stroy-instagram.ru"):

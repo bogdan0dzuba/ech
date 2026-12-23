@@ -3,6 +3,8 @@
 Сайт клиента поддельный, запросов наружу нет. Настоящий WordPress с плагином: test_wp_stand_setup_live.py."""
 import json
 import re
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -872,6 +874,8 @@ def test_blog_is_added_to_the_issued_link(web, tilda, phone, db, dns):  # noqa: 
     def add(host=BLOG, **headers):
         return web.post("/api/access-link/blog", headers=headers or tilda, json={"domain": WP_HOST, "blog": host})
 
+    other = web.post("/api/access-link/blog", headers=tilda, json={"domain": "other.example", "blog": BLOG})
+    assert (other.status_code, other.json()) == (409, {"error": "site_changed"})
     refused = add("news." + WP_HOST)
     assert (refused.status_code, refused.json()) == (409, {"error": "blog_offer_changed"})
     change(db, text("UPDATE site SET blog_place = 'path', blog_url = 'https://x.ru/blog/'"))
@@ -885,6 +889,35 @@ def test_blog_is_added_to_the_issued_link(web, tilda, phone, db, dns):  # noqa: 
     token = db.scalar(text("SELECT verify_token FROM client_blog"))
     assert add().status_code == 409  # второе нажатие заведенный блог не трогает
     assert db.scalar(text("SELECT verify_token FROM client_blog")) == token
+
+
+def test_blog_waits_for_the_client_row_before_the_site(web, tilda, db, dns, monkeypatch):  # noqa: F811
+    """Порядок как у `put_site`: человек, клиент, сайт. Клиент занят: строка сайта свободна, взаимной блокировки нет.
+    Работу остановили, пока ждали: блога нет."""
+    ask(web, tilda)
+    db.rollback()
+    db.execute(select(Client.id).where(Client.id == cid(tilda)).with_for_update())
+    got = []
+    worker = threading.Thread(target=lambda: got.append(
+        web.post("/api/access-link/blog", headers=tilda, json={"domain": WP_HOST, "blog": BLOG})))
+    worker.start()
+    try:
+        with session_factory()() as watch:
+            for _ in range(100):
+                if watch.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                     "AND wait_event_type = 'Lock'")):
+                    break
+                watch.rollback()
+                time.sleep(0.05)
+            else:
+                pytest.fail("запрос не дождался строки клиента")
+        db.execute(select(Site.id).where(Site.client_id == cid(tilda)).with_for_update(nowait=True))
+        monkeypatch.setattr(service_hold, "is_held", lambda *a: True)
+    finally:
+        db.rollback()
+        worker.join(30)
+    assert (got[0].status_code, got[0].json()) == (409, {"error": "service_hold"})
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
 
 
 def test_blog_is_not_added_to_a_revoked_link(web, tilda, db, dns):  # noqa: F811

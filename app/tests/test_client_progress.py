@@ -79,6 +79,13 @@ def test_staff_project_does_client_steps_itself(web, db, gw, monkeypatch):
         got = steps(client_progress.build(db, client, publish={"state": "action_required", "reason": reason}))
         assert got["publish_channel"]["who"] == "client", reason
         assert "не выбрал" not in got["publish_channel"]["text"], reason
+    # участник без прав владельца способ публикации не выбирает: на исполнителя не влияет
+    guest = AppUser(yandex_uid="78", yandex_login="guest", platform_role="client", display_name="Участник")
+    db.add(guest)
+    db.flush()
+    db.add(Membership(user_id=guest.id, client_id=cid, role="member"))
+    db.commit()
+    assert steps(client_progress.build(db, client))["company"]["who"] == "team"
     # второй владелец клиент: шаги снова его
     other = AppUser(yandex_uid="77", yandex_login="klient", platform_role="client", display_name="Клиент")
     db.add(other)

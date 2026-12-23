@@ -211,9 +211,11 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
 def add_blog(body: Blog, cur: Current = Depends(_project), db=Depends(get_db)):
     """Завести предложенный блог, когда ссылка уже выдана: клиент увидит запись домена по ней же."""
     domain = _target(db, cur, body.domain)
-    if service_hold.is_held(db, cur.client.id):
-        raise HTTPException(409, "service_hold")
     _lock_actor(db, cur)
+    invites.lock_client(db, cur.client.id)  # до сайта, как в `put_site`: журнал и блог ссылаются на клиента
+    if service_hold.is_held(db, cur.client.id):  # под блокировкой: остановка могла прийти, пока ждали
+        db.rollback()
+        raise HTTPException(409, "service_hold")
     last = invites.statuses(db, cur.client.id)  # ссылку отозвали в другом окне: записи по ней клиент не увидит
     if (last is None or not last["active"] or last["domain"] != domain
             or not access_site.begin_blog(db, cur.client, cur.user.id, body.blog)):

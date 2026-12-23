@@ -1954,14 +1954,15 @@ def test_google_error_is_not_absence(web, staff, phone, goo, monkeypatch):
     assert give(phone, issue(web, staff), "google") == failed("unavailable")
 
 
-@pytest.mark.parametrize("path", ["/api/access-link", "/api/access-link/revoke"])
+@pytest.mark.parametrize("path", ["/api/access-link", "/api/access-link/revoke", "/api/access-link/blog"])
 def test_staff_row_is_locked_before_the_client(web, staff, db, path):
     """`put_site` держит человека и ждет клиента: выпуск и отзыв не должны держать клиента и ждать человека."""
+    body = {"domain": HOST, **({"blog": "blog." + HOST} if path.endswith("/blog") else {})}
     client, person = cid(staff), db.scalar(select(AppUser.id))
     db.rollback()
     db.execute(select(AppUser.id).where(AppUser.id == person).with_for_update())
     got = []
-    worker = threading.Thread(target=lambda: got.append(web.post(path, headers=staff, json={"domain": HOST})))
+    worker = threading.Thread(target=lambda: got.append(web.post(path, headers=staff, json=body)))
     worker.start()
     try:
         with session_factory()() as watch:
@@ -1978,7 +1979,7 @@ def test_staff_row_is_locked_before_the_client(web, staff, db, path):
     finally:
         db.rollback()
         worker.join(30)
-    assert got[0].status_code == 200
+    assert got[0].status_code == (409 if "blog" in body else 200)  # блога здесь не предлагали
 
 
 # ---- согласие на настройку вместе со ссылкой ------------------------------------------------------------------------

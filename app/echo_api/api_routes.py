@@ -430,6 +430,10 @@ _HOST = re.compile(r"^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}$")
 class SocialUrl(ValueError):
     """Страница в соцсети или мессенджере: своего сайта за этим адресом нет."""
 
+    def __init__(self, host: str):
+        super().__init__(host)
+        self.host = host_of("https://" + host)
+
 
 def bad_url(error: ValueError) -> HTTPException:
     return HTTPException(422, "social_url" if isinstance(error, SocialUrl) else "bad_url")
@@ -457,7 +461,7 @@ def normalize_site_url(raw: str) -> str:
     if not _HOST.match(host) or host.endswith((".local", ".internal", ".localhost")):
         raise ValueError
     if domain_names.is_social(host):
-        raise SocialUrl
+        raise SocialUrl(host)
     return "https://" + host
 
 
@@ -539,13 +543,17 @@ def put_site(
     try:
         url = normalize_site_url(body.url)
     except ValueError as e:
-        raise bad_url(e) from None
+        stored = _site(db, cur.client.id)
+        # проект завели на странице соцсети до этой проверки: остальное у него сохранять можно
+        if not isinstance(e, SocialUrl) or stored is None or host_of(stored.url) != e.host:
+            raise bad_url(e) from None
+        url = stored.url
     stored = _site(db, cur.client.id)
     # счетчик не передан, а сайт тот же: запрос его не меняет (движок выбирают, пока наша настройка записывает счетчик);
     # у другого сайта прежнего счетчика нет
-    given = ("metrika_counter_id" in body.model_fields_set or stored is None
-             or host_of(stored.url) != host_of(url))
-    counter = _counter_id(body.metrika_counter_id) if given else stored.metrika_counter_id
+    kept = (stored if stored is not None and "metrika_counter_id" not in body.model_fields_set
+            and host_of(stored.url) == host_of(url) else None)
+    counter = _counter_id(body.metrika_counter_id) if kept is None else kept.metrika_counter_id
     if body.expected is not None and body.expected.outdated(stored):
         raise HTTPException(409, "site_changed")
     _check_site_domain(db, cur.client, stored, url)
@@ -578,7 +586,7 @@ def put_site(
     _check_site_domain(db, cur.client, site, url)
     # снимок сверен и без сверки: запрос, который оставляет счетчик как был, не должен молча вернуть старое значение,
     # если за время ожидания блокировки его изменили (адрес или счетчик); явная смена или снятие счетчика пишет как есть
-    if not given:
+    if snapshot is not None and kept is not None:
         if site is None or site.url != snapshot[0]:
             db.rollback()
             raise HTTPException(409, "site_changed")

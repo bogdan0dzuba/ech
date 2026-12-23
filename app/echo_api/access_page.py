@@ -806,7 +806,7 @@ a { color: #2358b8 }
    // без Яндекса ни счетчика, ни сайта в Вебмастере не будет: «все сделаем мы» неправда
    const noYandex = data.yandex.status === 'skipped';
    const calm = !(data.site && (data.site.stopped || data.site.review)) && !checking && !stuck;
-   if (noYandex) by('done').textContent = (!connected ? '' : calm ? 'Остальное получено. ' :
+   if (noYandex) by('done').textContent = (!connected ? '' : calm ? 'То, что вы подключили, получено. ' :
      by('done').textContent + ' ') + 'Без Яндекса мы не сможем ' +
      'поставить счетчик посещений и добавить сайт в Вебмастер. Аккаунта нет? Он бесплатный: нажмите кнопку ' +
      'подключения в карточке Яндекса и на странице входа создайте его. Можно и позже, по этой же ссылке. ' +

@@ -718,7 +718,7 @@ CONSENT_TEXT_SHA = {
     # PR 784: без отдельного согласия на автоматическое слияние мы не сливаем
     "2026-12-16.5": "2ecd7abb9c6bc2c9fc82b960a4cf6ccbedb72882886d08b7d2fde9d34854069c",
     # решение 1478: согласие на подключение содержит и автослияние
-    "2026-12-23.1": "9951f608a73d46256947e0200dd0420807ab162304f98b3e97b40d21ee5c341e",
+    "2026-12-23.1": "36648afd619e12971bc4ce575f896dd4b7970a511777977e6d2e9c8491d25491",
 }
 
 
@@ -784,37 +784,47 @@ def test_auto_merge_needs_access_and_owner_and_no_hold(web, db, remote):
     assert r.status_code == 422
 
 
-def test_auto_merge_choice_survives_new_key_and_starts_anew_with_other_repo(web, db, remote):
+def age_auto_merge(db, version=None):
+    """Согласие на автослияние дано двое суток назад."""
+    db.execute(text("UPDATE repo_access SET auto_merge_at = now() - interval '2 days', "
+                    "auto_merge_version = coalesce(:v, auto_merge_version)"), {"v": version})
+    db.commit()
+    db.expire_all()
+    return row(db).auto_merge_at
+
+
+def test_auto_merge_hour_starts_from_each_new_consent(web, db, remote):
     from datetime import timedelta
 
     owner_with_site(web)
     connect(web)
-    since = row(db).auto_merge_at
-    unlimit(db)
-    connect(web)  # тот же репозиторий, новый ключ: включено, как было, окно не сдвигается
-    db.expire_all()
-    assert since is not None and row(db).auto_merge_at == since
-    web.put(AM, json={"enabled": False}, headers=H)
-    for status in ("active", "needs_action"):
-        db.execute(text("UPDATE repo_access SET status = :s"), {"s": status})
-        db.commit()
+    for version, repo in ((None, REPO), ("2026-12-16.1", REPO), (None, "acme-web/other")):
+        since = age_auto_merge(db, version)  # второй случай: включено с устаревшим текстом, согласие дано заново
+        remote.gh.repo = remote.gh.full_name = repo
         unlimit(db)
-        assert connect(web).status_code == 200
-        assert web.get(URL).json()["auto_merge"] is False  # выключил сам: новый ключ не включает
-    web.put(AM, json={"enabled": True, "consent_version": repo_access.AUTO_MERGE_VERSION}, headers=H)
-    db.execute(text("UPDATE repo_access SET auto_merge_at = now() - interval '2 days'"))
-    db.commit()
-    db.expire_all()
-    since = row(db).auto_merge_at
-    remote.gh.repo = remote.gh.full_name = "acme-web/other"
-    unlimit(db)
-    assert connect(web, repo="acme-web/other").status_code == 200
-    assert web.get(URL).json()["auto_merge"] is True  # другой репозиторий: новое подключение и новое согласие
-    db.expire_all()
-    assert row(db).auto_merge_at - since > timedelta(days=1)  # обещанный час идет от нового подключения
+        assert connect(web, repo=repo).status_code == 200
+        db.expire_all()
+        assert row(db).auto_merge_at - since > timedelta(days=1) and repo_access.auto_merge_on(row(db))
     web.delete(URL, headers=H)
     r = row(db)
     assert r.status == "revoked" and r.auto_merge_at is None and r.auto_merge_version is None
+
+
+def test_auto_merge_turned_off_stays_off_while_connected(web, db, remote):
+    owner_with_site(web)
+    connect(web)
+    web.put(AM, json={"enabled": False}, headers=H)
+    # новый ключ, повтор после needs_action, переименованный репозиторий (имя другое, доступ тот же)
+    for status, repo in (("active", REPO), ("needs_action", REPO), ("needs_action", "acme-web/renamed")):
+        db.execute(text("UPDATE repo_access SET status = :s"), {"s": status})
+        db.commit()
+        remote.gh.repo = remote.gh.full_name = repo
+        unlimit(db)
+        assert connect(web, repo=repo).status_code == 200
+        assert web.get(URL).json()["auto_merge"] is False
+    web.delete(URL, headers=H)
+    unlimit(db)
+    assert connect(web, repo="acme-web/renamed").json()["auto_merge"] is True  # отключил: это новое подключение
 
 
 def test_connect_from_code_without_text_does_not_enable_auto_merge(web, db, remote):

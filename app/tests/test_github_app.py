@@ -518,6 +518,21 @@ def test_switching_from_token_to_app_keeps_auto_merge_choice_and_format(web, db,
     assert repo_access.auto_merge_on(row(db))
 
 
+def test_renamed_repository_keeps_auto_merge_off(web, db, fake):
+    owner_with_site(web)
+    back(callback(web, start(web)))
+    repo_access.set_auto_merge(db, db.scalar(select(Client.id)), None, False)
+    renamed = "acme-web/renamed"
+    fake.gh.repo = fake.gh.full_name = renamed
+    fake.installs[INSTALL]["repos"] = [(REPO_ID, renamed, True)]
+    db.execute(text("UPDATE repo_access SET status = 'needs_action', reason = 'repo_moved'"))
+    db.commit()
+    assert back(callback(web, start(web, mode="authorize"))) == {"connected": "github"}
+    db.expire_all()
+    acc = row(db)
+    assert (acc.repo, acc.repository_id, acc.status) == (renamed, REPO_ID, "active") and acc.auto_merge_at is None
+
+
 def test_member_cannot_start(web, db, gw, fake):
     from fastapi.testclient import TestClient
     from test_connections import make_member
@@ -541,7 +556,7 @@ APP_TEXT_SHA = {
         "04617af42edd286b71725f76e9120988361cfc54da3dd48279803a69958d2621",
     # решение 1478: согласие на подключение содержит и автослияние
     ("app-consent-text", "APP_CONSENT_VERSION", "2026-12-23.2"):
-        "e1e434c338fd561c2cb9eacdd77bba0542c4bb25a5ddf373556af3308a5d5cc7",
+        "e6d9e32f48f5084c0a6212bf62f19c74231cc8604999ad26043156df873f256d",
     ("app-auto-merge-text", "APP_AUTO_MERGE_VERSION", "2026-12-17.1"):
         "9041006662c22b6eaeeeef2c80179f294252c86399382db16dc3d7cf2cb4a469",
     # решение 1024: правила наборов, которые приложение не обходит, автослиянию не мешают

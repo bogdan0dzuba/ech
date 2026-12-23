@@ -271,19 +271,17 @@ def _lock_current(db: Session, client_id, attempt: int, host: str) -> RepoAccess
 
 def _merge_on_connect(row: RepoAccess, method: str, same_repo: bool, agreed: bool) -> bool:
     """Автослияние при сохранении доступа, до смены способа в строке. Согласие на подключение содержит и его: новое
-    подключение включает. Уже подключенный репозиторий хранит выбор клиента: выключенное не включается ни новым ключом,
-    ни сменой способа. agreed False: вызов из кода без текста, ничего не включает. True: дано новое согласие."""
-    connected = row.status != "revoked" and same_repo
-    if connected and row.auto_merge_at is None:
+    подключение включает, час до слияния идет от каждого нового согласия. Пока доступ подключен, выключенное не
+    включается ничем: ни новым ключом, ни сменой способа, ни другим именем репозитория (его могли переименовать).
+    agreed False: вызов из кода без текста, ничего не включает. True: дано новое согласие."""
+    if row.status != "revoked" and row.auto_merge_at is None:
         return False
-    if connected and row.method == method and (auto_merge_on(row) or not agreed):
-        return False  # включено раньше: время включения и версия прежние
-    if not agreed:
+    if agreed:
+        row.auto_merge_at = now()
+        row.auto_merge_version = APP_AUTO_MERGE_VERSION if method == METHOD_APP else AUTO_MERGE_VERSION
+    elif not same_repo or row.method != method:
         row.auto_merge_at, row.auto_merge_version = None, None  # согласие давалось к другому репозиторию или тексту
-        return False
-    row.auto_merge_at = now()
-    row.auto_merge_version = APP_AUTO_MERGE_VERSION if method == METHOD_APP else AUTO_MERGE_VERSION
-    return True
+    return agreed
 
 
 def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, token_raw: str, *, consent: bool,

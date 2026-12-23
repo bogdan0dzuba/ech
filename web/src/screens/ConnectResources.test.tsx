@@ -214,7 +214,7 @@ describe("мастер в старом окне: нетронутый выбор
   it.each(cases)("шаг %s: данные перечитались до нажатия, отмечено новое; выбранное человеком остается", async (step, d, was, now) => {
     const meFn = vi.fn().mockResolvedValue(meWith(was));
     await show(meWith(was), `/connect?step=${step}`, d, { me: meFn });
-    await screen.findByRole("button", { name: "Сохранить" });
+    await screen.findAllByRole("radio"); // кнопка «Сохранить» видна раньше списка
     const picked = () => screen.getAllByRole("radio").findIndex((r) => (r as HTMLInputElement).checked);
     const before = picked();
     meFn.mockResolvedValue(meWith(now));

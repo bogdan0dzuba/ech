@@ -22,7 +22,7 @@ import secrets
 import threading
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -407,8 +407,9 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[TgChanne
         if fresh is None:  # клиента удалили, пока шла проверка
             raise ConnectError("not_connected", 409)
         row = fresh
-        # пришла весть о праве публиковать: новее она проверки или старее, неизвестно, спрашиваем Telegram еще раз
-        if row.created_at != connected_at or row.reason not in RESTORABLE:
+        # пришла весть о праве публиковать или другая проверка успела раньше: чей ответ новее, неизвестно, спрашиваем
+        # Telegram еще раз. Подключение уже другое или снять его причину проверка не может: наш ответ не о нем
+        if row.created_at != connected_at or not (row.status == "active" or row.reason in RESTORABLE):
             break
         seen = row.updated_at
         db.rollback()
@@ -444,14 +445,13 @@ def mark_problem(db: Session, client_id, chat_id: str, reason: str, sent_at: dat
 def on_bot_member(db: Session, tg_chat_id: int, member: dict, since: datetime) -> None:
     """Webhook: у бота изменились права в канале. Запоздавшее событие не гасит подключение, сделанное позже него, а
     «нет права публиковать» и право, которое позже него подтвердила проверка (`_proved_at`).
-    «Бота убрали» записывается и поверх «нет права публиковать»: после него нужен новый код. Фиксирует вызывающий."""
+    Обе причины записываются и поверх «нет права публиковать»: после «бота убрали» нужен новый код, а повторное «нет
+    права» двигает updated_at, и проверка, которая сейчас идет, спросит еще раз. Фиксирует вызывающий."""
     problem = _member_problem(member)
     if problem is None:
         return  # право вернули: подключение оживит проверка из кабинета
     reason = "no_post_right" if problem == "no_post_right" else "bot_removed"
-    stands = TgChannel.status == "active"
-    if reason == "bot_removed":
-        stands = stands | (TgChannel.reason.in_(RESTORABLE))
+    stands = (TgChannel.status == "active") | TgChannel.reason.in_(RESTORABLE)
     client_id = db.scalar(update(TgChannel).where(TgChannel.chat_id == str(tg_chat_id), stands,
                                                   _proved_at(reason) < since + timedelta(seconds=1))
                           .values(status="needs_action", reason=reason, updated_at=now())
@@ -564,7 +564,8 @@ def load(db: Session, client_id) -> Loaded | None:
 
 
 def _iso(value):
-    return value.isoformat() if value is not None else None
+    """Всегда UTC: из базы время приходит в поясе ее сеанса, а строка идет и в сверку (found_at, autopost_version)."""
+    return value.astimezone(UTC).isoformat() if value is not None else None
 
 
 def _site_url(db: Session, client_id) -> str | None:

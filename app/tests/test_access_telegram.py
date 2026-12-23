@@ -1,5 +1,6 @@
 """Telegram-канал клиента по ссылке сотрудника (решение 1317): клиент без входа добавляет бота, публикует код и сам
 разрешает анонсы. Поддельные Bot API и webhook из test_tg_channel, ссылка и люди из test_access_link."""
+import re
 import threading
 import time
 from datetime import timedelta
@@ -241,3 +242,9 @@ def test_foreign_origin_and_unknown_secret(web, db, staff, link):  # noqa: F811
 def test_consent_text_is_the_same_as_in_cabinet():
     source = Path(__file__).parents[2] / "web/src/tgChannel.ts"
     assert '"%s"' % access_telegram.CONSENT_TEXT in source.read_text(encoding="utf-8")
+
+
+def test_page_explains_every_refusal_of_the_channel():
+    """Без своего текста страница говорит «Проверьте интернет»: отказ Telegram клиент так не исправит."""
+    page = (Path(tg_channel.__file__).parent / "access_page.py").read_text(encoding="utf-8")
+    assert [code for code in sorted(tg_channel.PERMANENT) if not re.search(r"^\s+%s:'" % code, page, re.M)] == []

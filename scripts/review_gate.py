@@ -90,7 +90,7 @@ FULL_BASENAMES = frozenset({"conftest.py", "package.json", "package-lock.json", 
 # чувствительные файлы web/src (REVIEW-TIERS §1 п. 2); совпадение по имени до первой точки, тесты тех же файлов тоже
 ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connections", "google", "errors",
                             "loadprobe",  # проба сайта клиента: внешний запрос с сервера
-                            "pageedit"})  # тексты согласия на правку вышедших страниц
+                            "pageedit", "pagemerge"})  # тексты согласия на правку и объединение вышедших страниц
 SCREEN_SENSITIVE = frozenset({
     "accessinvite",  # создание и отзыв ссылки на подключение одного сайта (решение 1241)
     "layout", "googleaccess", "wordpressaccess", "wordpresssection", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
@@ -110,7 +110,7 @@ SCREEN_SENSITIVE = frozenset({
     # Правка вышедших страниц: разрешение и согласие на запись в репозиторий сайта (Issue #1359);
     # "pagelink": выбор места и предложение внутренней ссылки; "pagelinkbatch": подбор и одно согласие на список.
     # "pageeditconsent": само разрешение владельца.
-    "pageedit", "pagelink", "pagelinkbatch", "pageeditconsent",
+    "pageedit", "pagelink", "pagelinkbatch", "pageeditconsent", "pagemerge",
     # отказ от анонса статьи до отправки (решение 1288)
     "announcements",
     # сообщество ВКонтакте клиента: ключ сообщества, согласие на публикации и отключение (решение 1286)

@@ -1264,6 +1264,11 @@ class PageEditSetting(Base):
     version: Mapped[str | None] = mapped_column(String(32), nullable=True)  # версия текста разрешения
     changed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     changed_at: Mapped[datetime] = _ts(default=now)
+    # объединение страниц (этап 3, docs/PAGE-MERGE.md): отдельное согласие, оно разрешает убирать страницы
+    merge_version: Mapped[str | None] = mapped_column(String(32), nullable=True)  # пусто: выключено
+    merge_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    merge_at: Mapped[datetime | None] = _ts(nullable=True)
+    merge_resumed_at: Mapped[datetime | None] = _ts(nullable=True)  # человек продолжил очередь после сбоя пачки
 
 
 class PageEdit(Base):
@@ -1321,6 +1326,92 @@ class PageEdit(Base):
     checked_at: Mapped[datetime | None] = _ts(nullable=True)
     next_at: Mapped[datetime | None] = _ts(nullable=True)  # когда проверить снова; пусто: сами не проверяем
     lease_until: Mapped[datetime | None] = _ts(nullable=True)  # один проход по правке за раз
+
+
+MERGE_ITEM_STATUSES = ("proposed", "queued", "moving", "verified", "returning", "rolled_back", "rejected", "expired",
+                       "stale", "failed", "closed")
+MERGE_BATCH_STATUSES = ("opening", "open", "merged", "verified", "stale", "failed", "closed", "diverged")
+
+
+class PageMergeBatch(Base):
+    """Пачка объединений страниц: один PR в репозиторий сайта (Issue #1359, этап 3, docs/PAGE-MERGE.md). changes: файлы
+    пачки с версиями до и после, по ним сверяется PR перед слиянием. kind rollback возвращает страницы на место."""
+
+    __tablename__ = "page_merge_batch"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_page_merge_batch_site"),
+        CheckConstraint("status IN %s" % (MERGE_BATCH_STATUSES,), name="ck_page_merge_batch_status"),
+        CheckConstraint("kind IN ('merge', 'rollback')", name="ck_page_merge_batch_kind"),
+        # на сайт один запрос пачки за раз: все пачки пишут в один файл переадресаций
+        Index("ux_page_merge_batch_active", "site_id", unique=True,
+              postgresql_where=text("status IN ('opening', 'open')")),
+        Index("ix_page_merge_batch_next", "next_at", postgresql_where=text("next_at IS NOT NULL")),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    kind: Mapped[str] = mapped_column(String(10), default="merge")
+    repo: Mapped[str] = mapped_column(String(141))
+    mark: Mapped[str] = mapped_column(String(32))
+    redirects: Mapped[dict | None] = mapped_column(  # {file, kind}: где стоят переадресации этой пачки
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    changes: Mapped[list | None] = mapped_column(  # [[путь, blob до, blob после], ...]
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    pr_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="opening")
+    error: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    created_at: Mapped[datetime] = _ts(default=now)
+    merged_at: Mapped[datetime | None] = _ts(nullable=True)
+    finished_at: Mapped[datetime | None] = _ts(nullable=True)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    next_at: Mapped[datetime | None] = _ts(nullable=True)
+    lease_until: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class PageMergeItem(Base):
+    """Одна слабая страница: куда ее содержание переехало (target_url) или «убрать» (пусто), что согласовал человек и
+    чем кончилось. blob: версия файла, для которой дано согласие, по ней же возврат восстанавливает файл байт в байт."""
+
+    __tablename__ = "page_merge_item"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_page_merge_item_site"),
+        CheckConstraint("status IN %s" % (MERGE_ITEM_STATUSES,), name="ck_page_merge_item_status"),
+        Index("ux_page_merge_item_active", "site_id", "path", unique=True,
+              postgresql_where=text("status IN ('proposed', 'queued', 'moving', 'returning')")),
+        Index("ix_page_merge_item_site_status", "site_id", "status"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid)
+    batch_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("page_merge_batch.id", ondelete="SET NULL"),
+                                                       nullable=True)
+    rollback_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("page_merge_batch.id", ondelete="SET NULL"),
+                                                          nullable=True)
+    url: Mapped[str] = mapped_column(String(500))
+    slug: Mapped[str] = mapped_column(String(150))
+    repo: Mapped[str] = mapped_column(String(141))
+    path: Mapped[str] = mapped_column(String(600))
+    blob: Mapped[str] = mapped_column(String(40))
+    title: Mapped[str] = mapped_column(Text)
+    target_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    target_title: Mapped[str | None] = mapped_column(Text, nullable=True)
+    section: Mapped[str | None] = mapped_column(Text, nullable=True)  # раздел, который дописываем в сильную страницу
+    placed: Mapped[dict | None] = mapped_column(  # {path, piece}: что и куда вставлено, для возврата
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    info: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"))  # подсказки к предпросмотру
+    preview_sha: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(16), default="proposed")
+    error: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    tries: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    proposed_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    approved_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    expires_at: Mapped[datetime] = _ts()
+    approved_at: Mapped[datetime | None] = _ts(nullable=True)
+    verified_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 SETUP_STATUSES = ("off", "active", "done", "expired")

@@ -5,6 +5,7 @@ import { useTeam } from "../../auth/session";
 import { EmptyState } from "../../ui/kit";
 import { PERIOD_LABEL } from "../analyticsModel";
 import { PageEditPanel, type EditRequest } from "../PageEdit";
+import { PageMergePanel } from "../PageMerge";
 import type { LinkBatchRequest } from "../PageLinkBatch";
 import { PageWatchPanel } from "../PageWatch";
 import { PublishedList } from "../Published";
@@ -46,6 +47,7 @@ export function Pages({ period, custom = false, week = false, support }: { perio
         <TeamTools onClose={() => setClosed((n) => n + 1)}>
           <PageWatchPanel onEdit={canEdit ? edit : undefined} onLinks={canEdit ? links : undefined} />
           <PageEditPanel request={request} batch={batch} onReady={setCanEdit} />
+          <PageMergePanel />
         </TeamTools>
       )}
     </div>

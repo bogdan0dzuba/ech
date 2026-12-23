@@ -275,6 +275,34 @@ def head(url: str, *, fetcher_factory=None) -> Head:
                 links=frozenset(_targets(base, parser.hrefs)))
 
 
+def moved(url: str, target: str | None, *, fetcher_factory=None) -> str:
+    """Что отдает адрес убранной страницы (Issue #1359, этап 3). target: куда должна вести переадресация, None: страницы
+    быть не должно. ok, still_there (страница прежняя), soft_redirect (переадресация самой страницей, а не сервером),
+    not_permanent (302, 307), wrong_target, not_found (ждали переадресацию), not_ready (сайт не ответил)."""
+    host = (urlsplit(url or "").hostname or "").lower()
+    factory = fetcher_factory or (lambda hosts: site_probe.Fetcher(allowed_hosts=hosts))
+    try:
+        response = factory({host}).get(url, LIMIT, follow=False)
+    except Exception:  # noqa: BLE001 - любой сбой проверки это «нет данных»
+        return NOT_READY
+    if response.status in (404, 410):
+        return NOT_FOUND if target is not None else OK
+    if response.status in site_probe.REDIRECT_CODES:
+        location = next((v for k, v in response.headers if k.lower() == "location"), "")
+        try:  # http.client читает заголовки как latin-1
+            location = location.encode("latin-1").decode("utf-8")
+        except UnicodeError:
+            pass
+        from .page_links import page_id
+
+        if target is None or page_id(urljoin(url, location.strip())) != page_id(target):
+            return "wrong_target"
+        return OK if response.status in (301, 308) else "not_permanent"
+    if response.status != 200:
+        return NOT_READY
+    return "soft_redirect" if re.search(r"<meta[^>]+http-equiv=.?refresh", response.text, re.I) else "still_there"
+
+
 def _rules(value: str):
     """Запреты из robots для всех роботов и googlebot. `max-image-preview:none` это не запрет, `yandex: noindex` в
     заголовке ответа относится не к Google."""

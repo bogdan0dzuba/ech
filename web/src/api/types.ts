@@ -2921,6 +2921,57 @@ export interface PageEditState {
   edits: PageEditItem[];
 }
 export type PageEditApi = Pick<Api, "getPageEdit" | "setPageEditPermission" | "readPageForEdit" | "proposePageEdit" | "findPageLinks" | "proposePageLink" | "autoPageLink" | "approvePageLinks" | "approvePageEdit" | "actPageEdit">;
+/** Слабая страница в списке объединения (Issue #1359, этап 3). moving и returning: ее пачка в работе. */
+export type PageMergeStatus = "proposed" | "queued" | "moving" | "verified" | "returning" | "rolled_back" | "rejected" | "expired" | "stale" | "failed" | "closed";
+/** Строка списка: target null это «убрать из поиска», section это раздел markdown для сильной страницы. */
+export interface PageMergeRow { url: string; target: string | null; section: string | null }
+export interface PageMergeItem {
+  id: string;
+  /** Запрос, которым страницу убрали (PageMergeBatch.id). */
+  batch: string | null;
+  url: string;
+  title: string;
+  target: string | null;
+  target_title: string | null;
+  /** Текст раздела, только у ждущих согласия; дальше остается has_section. */
+  section: string | null;
+  has_section: boolean;
+  status: PageMergeStatus;
+  /** Код причины; текст строит экран (pageMerge.ts). */
+  error: string | null;
+  /** Что теряем, только у ждущих согласия. visited: заходили ли из поиска за 28 дней по Метрике, null: данных нет. */
+  info: { words: number; heads: string[]; visited: boolean | null } | null;
+  preview_sha: string;
+  expires_at: string | null;
+  approved_at: string | null;
+  verified_at: string | null;
+  can_rollback: boolean;
+}
+export interface PageMergeBatch {
+  id: string;
+  kind: "merge" | "rollback";
+  status: "opening" | "open" | "merged" | "verified" | "stale" | "failed" | "closed" | "diverged";
+  error: string | null;
+  count: number;
+  pr_url: string | null;
+  created_at: string | null;
+  merged_at: string | null;
+  checked_at: string | null;
+}
+export interface PageMergeState {
+  available: boolean;
+  reason: string | null;
+  enabled: boolean;
+  /** Разрешил нынешний владелец: сотрудник может работать со списком. */
+  version: string | null;
+  /** Очередь ждет решения человека: error это код причины. */
+  paused: { error: string } | null;
+  limits: { rows: number; open: number; batch: number; per_day: number; section_max: number };
+  items: PageMergeItem[];
+  batches: PageMergeBatch[];
+}
+export interface PageMergeProposed { state: PageMergeState; results: { url: string; error: string | null }[] }
+export type PageMergeApi = Pick<Api, "getPageMerge" | "setPageMergePermission" | "proposePageMerge" | "approvePageMerge" | "actPageMerge" | "nudgePageMerge">;
 /** Страница, прочитанная для формы: file_sha это версия файла, которую видел человек. */
 export interface PageEditPage {
   url: string;
@@ -4325,6 +4376,20 @@ export interface Api {
   /** Те же действия сотрудника над сайтом клиента: /api/admin/clients/{id}/page-edit, раздел «Клиенты». Разрешение включает только владелец. */
   clientPageEdit(clientId: string): PageEditApi;
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
+  /** GET /api/site/page-merge: объединение слабых страниц (docs/PAGE-MERGE.md). Ни сайт, ни GitHub не вызываются. */
+  getPageMerge(): Promise<PageMergeState>;
+  /** PUT /api/site/page-merge/permission: только владелец, с версией прочитанного текста. */
+  setPageMergePermission(enabled: boolean, version?: string): Promise<PageMergeState>;
+  /** POST /api/site/page-merge/proposals: до limits.rows строк, ответ по каждой. busy: повторить через 3 секунды. */
+  proposePageMerge(rows: PageMergeRow[]): Promise<PageMergeProposed>;
+  /** POST /api/site/page-merge/approve: одно согласие на все показанные страницы или ни на одну. */
+  approvePageMerge(items: { id: string; preview_sha: string }[]): Promise<PageMergeState>;
+  /** reject: снять из списка или очереди; rollback: вернуть убранные страницы на сайт. */
+  actPageMerge(kind: "reject" | "rollback", ids: string[]): Promise<PageMergeState>;
+  /** resume: продолжить остановленную очередь; check: проверить начатое сейчас. */
+  nudgePageMerge(kind: "resume" | "check"): Promise<PageMergeState>;
+  /** То же для сотрудника над сайтом клиента: /api/admin/clients/{id}/page-merge, раздел «Клиенты». */
+  clientPageMerge(clientId: string): PageMergeApi;
   /** GET /api/reports/monthly: собранные отчеты по месяцам и ближайший следующий. */
   listMonthlyReports(): Promise<MonthlyReports>;
   /** GET /api/reports/monthly/{ГГГГ-ММ}: отчет месяца. 404 report_not_found, 422 bad_month. */

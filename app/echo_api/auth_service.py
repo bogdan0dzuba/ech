@@ -333,6 +333,8 @@ MERGE_RULES = {
     # правка страниц (Issue #1359): согласие и правки того сайта, чей репозиторий подключен
     "page_edit_setting": BLOCK,
     "page_edit": BLOCK,
+    "page_merge_batch": BLOCK,
+    "page_merge_item": BLOCK,
     "notify_chat": BLOCK,  # привязанный чат Telegram (решение 51)
     "notify_message": BLOCK,
     "notify_report_message": BLOCK,  # тексты недельного отчета в Telegram (Issue #722): как сводки

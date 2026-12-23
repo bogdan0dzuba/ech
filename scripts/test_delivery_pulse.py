@@ -97,8 +97,8 @@ class Main(unittest.TestCase):
 
 
     def test_broken_answer_does_not_stop_others(self):
-        for bad in (None, [], {"workflow_runs": [{"created_at": None}]}):
-            code, sent, _ = self.call({"content-deliver.yml": bad})
+        for bad in (None, [], {}, {"workflow_runs": [{"created_at": None}]}):
+            code, sent, _ = self.call({"content-deliver.yml/runs": bad})
             self.assertEqual((code, len(sent)), (1, len(dp.INTERVALS) - 1), bad)
 
     def test_queries(self):

@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
 from echo_api import shown_version
-from echo_api.models import AuditLog, NotifyChat, Site, TgChannel, now
+from echo_api.models import AppUser, AuditLog, Client, NotifyChat, Site, TgChannel, now
 from echo_api.notify import bot as platform_bot
 from echo_api.publishing import crosspost
 from echo_api.publishing.content import lock_clients
@@ -205,6 +205,16 @@ def _still_owner(db: Session, client_id, user_id, link_valid=None) -> None:
         raise ConnectError("invalid_link", 410)
 
 
+def _lock_parents(db: Session, client_ids, user_id=None) -> None:
+    """Строки, на которые сошлется журнал: человек, затем клиенты. Вызывать до блокировки строк tg_channel. Смена адреса
+    сайта (put_site) держит их и ждет строку канала (drop_code): в другом порядке мы ждали бы друг друга (#1433).
+    Блокировка та же, что берет внешний ключ, поэтому чужие записи о клиенте ее не ждут."""
+    if user_id is not None:
+        db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(read=True, key_share=True))
+    db.execute(select(Client.id).where(Client.id.in_(client_ids)).order_by(Client.id)
+               .with_for_update(read=True, key_share=True))
+
+
 def _keep_active(db: Session, row: TgChannel, link_valid) -> None:
     """По ссылке работающий канал не меняют: он мог ожить, пока отвечал Telegram. row под блокировкой."""
     if link_valid is not None and row.status == "active":
@@ -254,6 +264,7 @@ def redeem(db: Session, code: str, tg_chat_id: int, title, username) -> bool:
     chat_id = str(tg_chat_id)
     if not _NUMERIC.fullmatch(chat_id):
         return False
+    _lock_parents(db, select(TgChannel.client_id).where(TgChannel.code_sha256 == _hash(code)))
     moment = now()
     client_id = db.scalar(update(TgChannel)
                           .where(TgChannel.code_sha256 == _hash(code), TgChannel.code_expires_at > moment)
@@ -301,6 +312,7 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
     by_link = link_valid is not None
     if by_link:
         user_id = None  # разрешение дал клиент по ссылке, а не сотрудник, который ее выпустил
+    _lock_parents(db, select(TgChannel.client_id).where(TgChannel.chat_id == chat_id))  # ее может стереть release
     # свою строку и строку, которая держит этот канал, берем одним запросом в порядке id: два клиента, которые меняются
     # каналами одновременно, иначе ждали бы друг друга (взаимная блокировка)
     db.execute(select(TgChannel.id).where((TgChannel.client_id == client_id) | (TgChannel.chat_id == chat_id))
@@ -379,7 +391,7 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[TgChanne
         raise ConnectError("not_connected", 409)
     if row.status == "needs_action" and row.reason not in RESTORABLE:
         raise ConnectError("reconnect_needed", 409)
-    used, connected_at, seen = row.chat_id, row.created_at, row.updated_at
+    row_id, used, connected_at, seen = row.id, row.chat_id, row.created_at, row.updated_at
     token = _platform_token(db)
     if token is None:
         raise ConnectError("bot_unavailable", 409)
@@ -398,8 +410,9 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[TgChanne
         values = {"checked_at": asked_at, "updated_at": now(), "status": "needs_action", "reason": report.problem}
         if report.problem is None:
             values.update(status="active", chat_username=report.chat_username, chat_title=report.chat_title)
+        _lock_parents(db, [client_id], user_id)
         # пока шла проверка, канал могли переподключить, отключить или webhook узнал, что бота убрали: их итог сильнее
-        if db.scalar(update(TgChannel).where(TgChannel.id == row.id, TgChannel.chat_id == used,
+        if db.scalar(update(TgChannel).where(TgChannel.id == row_id, TgChannel.chat_id == used,
                                              TgChannel.created_at == connected_at, TgChannel.updated_at == seen)
                      .values(**values).returning(TgChannel.id)) is not None:
             break
@@ -434,6 +447,7 @@ def mark_problem(db: Session, client_id, chat_id: str, reason: str, sent_at: dat
     Строки публикаций при этом не трогаются: публикатор ждет, пока клиент не починит доступ."""
     if reason not in PERMANENT:
         return False
+    _lock_parents(db, [client_id])
     done = db.execute(update(TgChannel).where(TgChannel.client_id == client_id, TgChannel.status == "active",
                                               TgChannel.chat_id == chat_id, _proved_at(reason) <= sent_at)
                       .values(status="needs_action", reason=reason, updated_at=now())).rowcount
@@ -452,6 +466,7 @@ def on_bot_member(db: Session, tg_chat_id: int, member: dict, since: datetime) -
     if problem is None:
         return  # право вернули: подключение оживит проверка из кабинета
     reason = "no_post_right" if problem == "no_post_right" else "bot_removed"
+    _lock_parents(db, select(TgChannel.client_id).where(TgChannel.chat_id == str(tg_chat_id)))
     stands = (TgChannel.status == "active") | TgChannel.reason.in_(RESTORABLE)
     client_id = db.scalar(update(TgChannel).where(TgChannel.chat_id == str(tg_chat_id), stands,
                                                   _proved_at(reason) < since + timedelta(seconds=1))
@@ -464,6 +479,7 @@ def on_bot_member(db: Session, tg_chat_id: int, member: dict, since: datetime) -
 def bot_changed(db: Session) -> int:
     """Бота платформы заменили другим или удалили: каналы ждут, пока клиенты не добавят нового. Коды, выданные для
     прежнего бота, гаснут. Возвращает число каналов. Фиксирует вызывающий."""
+    _lock_parents(db, select(TgChannel.client_id))
     db.execute(update(TgChannel).where(TgChannel.code_expires_at.is_not(None)).values(**_NO_CODE))
     clients = db.scalars(update(TgChannel).where(TgChannel.status != "revoked")
                          .values(status="needs_action", reason="bot_changed", updated_at=now())
@@ -476,6 +492,7 @@ def bot_changed(db: Session) -> int:
 def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None) -> bool:
     """Стереть подключение у нас. True, если оно было. Бот остается в канале, пока его не уберет клиент.
     expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
+    _lock_parents(db, [client_id], user_id)
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)
     had = row is not None and row.status != "revoked"

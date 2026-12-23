@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -219,8 +219,10 @@ describe("Аудит сайта в кабинете", () => {
       checkAuditClaim: vi.fn().mockResolvedValue({ already: false, report: { domain: "example.ru", domain_display: "example.ru", status: "done", created_at: summary.created_at, checked_at: null } }),
       claimAuditReport: vi.fn().mockRejectedValue(new ApiRequestError("internal_error", 500)),
     });
-    await userEvent.click(await screen.findByRole("button", { name: "Привязать отчет" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Привязать отчет" })).toHaveProperty("disabled", false));
+    const card = await screen.findByRole("region", { name: "Привязать отчет аудита к кабинету?" });
+    const bind = within(card).getByRole("button", { name: "Привязать отчет" });
+    await userEvent.click(bind);
+    await waitFor(() => expect(bind).toHaveProperty("disabled", false));
     expect(api.claimAuditReport).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem(PENDING_KEY)).toBe(KEY);
   });

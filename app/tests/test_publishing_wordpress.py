@@ -177,10 +177,10 @@ def test_request_is_pinned_to_checked_ip_with_original_host_and_sni(wp):
     make(wp).publish(art())
     r = wp.requests[0]
     assert r.url.path == "/wp-json/wp/v2/posts" and len(wp.roots) == 1
-    for r in (r, wp.roots[0]):
-        assert r.url.host == PUBLIC_IP and r.url.scheme == "https"
-        assert r.headers["host"] == "client.example"
-        assert r.extensions["sni_hostname"] == "client.example"
+    for sent in (r, wp.roots[0]):
+        assert sent.url.host == PUBLIC_IP and sent.url.scheme == "https"
+        assert sent.headers["host"] == "client.example"
+        assert sent.extensions["sni_hostname"] == "client.example"
 
 
 def test_basic_auth_uses_application_password_and_sends_user_agent(wp):

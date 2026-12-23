@@ -1,5 +1,5 @@
 {
-  "source": "Медиана суммы setup, call и teardown по трем прогонам 23.12.2026: полный локальный (4 процесса, база в памяти, коммит 2a9918f) и два запуска CI из PR 1540. Дальнейшие обновления: scripts/shard_timings.py weights по строке JSON из шага «Сводка времени файлов» задания backend.",
+  "source": "Медиана суммы setup, call и teardown по трем прогонам 23.12.2026: полный локальный (4 процесса, база в памяти, коммит 2a9918f) и два запуска CI из PR 1540. test_site_setup.py разделен на два файла, его 105,4 с поделены по локальному замеру. Обновить: python3 scripts/ci_times.py --weights.",
   "runs": [
     "51450715651",
     "51452082225",
@@ -252,8 +252,9 @@
     "tests/test_site_repo_adapter.py": 1.5325,
     "tests/test_site_repo_publisher.py": 23.3464,
     "tests/test_site_report.py": 7.7136,
-    "tests/test_site_setup.py": 105.4185,
+    "tests/test_site_setup.py": 48.6,
     "tests/test_site_setup_api.py": 8.109,
+    "tests/test_site_setup_repo.py": 56.8,
     "tests/test_sites_overview.py": 13.7451,
     "tests/test_sites_stuck.py": 4.2711,
     "tests/test_stable_text.py": 0.0164,

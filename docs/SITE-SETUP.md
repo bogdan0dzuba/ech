@@ -134,6 +134,6 @@ Google подключен, а сайта в аккаунте нет: `app/echo_a
 Причины `need` и их слова: `web/src/googleSite.ts`. Тесты: `app/tests/test_google_site.py`, `test_google_whitelist.py`, `web/src/screens/GoogleSiteCard.test.tsx`. На настоящем аккаунте Google не проверено.
 
 ## 11. Как проверено и что не проверено
-- Поддельные Яндекс, WordPress и GitHub с состоянием, настоящие PostgreSQL и часы: `app/tests/test_site_setup.py`, `test_site_setup_api.py`.
+- Поддельные Яндекс, WordPress и GitHub с состоянием, настоящие PostgreSQL и часы: `app/tests/test_site_setup.py`, `test_site_setup_repo.py`, `test_site_setup_api.py`.
 - Настоящий WordPress на стенде: `app/tests/test_wp_stand_setup_live.py` (docs/WP-STAND.md, раздел 2в).
 - Не проверено живьем: создание счетчика и запись в Вебмастер настоящего аккаунта, плагин на хостинге клиента, запрос в чужом репозитории. На сайтах и аккаунтах клиентов ничего не запускалось.

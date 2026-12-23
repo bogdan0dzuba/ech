@@ -1202,6 +1202,76 @@ class BlogTests(ProbeCase):
         self.assertEqual(result['domain']['provider'], 'no_data')
         self.assertEqual(result['blog']['status'], 'no_data')  # поддомен проверить не удалось: не «нет блога»
 
+    def broken_https(self, error=ConnectionRefusedError, **kw):
+        def connector(ip, port, timeout):
+            self.ports.append(port)
+            if port == 443 and error:
+                raise error()
+            return self.site.connector(ip, port, timeout)
+        self.ports = []
+        return self.discover(url='https://site.test/', connector=connector, **kw)
+
+    def test_site_without_https_is_named(self):
+        self.home(html('<html><body>hi</body></html>'))
+        for error in (ConnectionRefusedError, TimeoutError, None):  # None: порт открыт, но отвечает не TLS
+            result = self.broken_https(error)
+            self.assertEqual((result['status'], result['reason_code'], result['reason']),
+                             ('unavailable', 'no_https', sp.NO_HTTPS), error)
+            self.assertEqual(result['engine']['reason'], sp.NO_HTTPS)
+            self.assertEqual(self.ports, [443, 80])
+        self.home((301, {'Location': 'http://www.site.test/'}, b''))  # переход внутри сайта, без https
+        self.home(html('hi'), host='www.site.test')
+        self.assertEqual(self.broken_https()['reason_code'], 'no_https')
+
+    def test_http_that_does_not_open_the_site_is_not_named_so(self):
+        for answer in ((301, {'Location': 'https://site.test/'}, b''), (301, {'Location': 'http://other.test/'}, b''),
+                       (503, {}, b'x'), (404, {}, b'x')):
+            self.home(answer)
+            self.home(html('hi'), host='other.test')
+            result = self.broken_https()
+            self.assertEqual((result['status'], result['reason_code']), ('unavailable', 'connection'), answer)
+        self.assertNotIn('other.test', [host for host, *_ in self.site.requests])
+
+    def test_http_is_not_tried_without_need(self):
+        self.home(html('hi'))
+        self.assertEqual(self.broken_https(discover=False)['reason_code'], 'connection')  # аудит решает сам
+        self.assertEqual(self.ports, [443])
+        self.assertEqual(self.broken_https(resolver=lambda host, port: ['127.0.0.1'])['reason_code'], 'blocked_address')
+        self.assertEqual(self.ports, [])
+        answers = [[PUBLIC], ['127.0.0.1']]  # имя успели перевести на внутренний адрес: http туда не идет
+        self.assertEqual(self.broken_https(resolver=lambda host, port: answers.pop(0))['reason_code'], 'connection')
+        self.assertEqual(self.ports, [443])
+
+    def test_https_that_answered_is_not_called_missing(self):
+        class Plain:  # рукопожатие удалось, а дальше сайт молчит
+            verify_mode, check_hostname = ssl.CERT_REQUIRED, True
+
+            def wrap_socket(self, sock, **kw):
+                sock.do_handshake = lambda: None
+                return sock
+
+        class Quiet(socket.socket):
+            pass
+
+        calls = []
+
+        def hang(handler):
+            calls.append(1)
+            if len(calls) == 1:
+                handler.close_connection = True
+                return
+            handler.send_response(200)
+            handler.end_headers()
+
+        def connector(ip, port, timeout):
+            raw = self.site.connector(ip, port, timeout)
+            return Quiet(raw.family, raw.type, raw.proto, raw.detach())
+
+        self.site.routes[('site.test', '/')] = hang
+        result = self.discover(url='https://site.test/', connector=connector, context=Plain())
+        self.assertEqual(result['reason_code'], 'connection')
+        self.assertEqual(len(calls), 1)
+
     def test_broken_dns_client_does_not_break_probe(self):
         class Broken:
             def lookup(self, name, rtype):

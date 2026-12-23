@@ -1072,6 +1072,18 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(words(last(passHub)), /Пропущено.*Подключить GitHub/);
   assert.equal(button(last(passHub), 'Пропустить'), undefined);
   assert.equal(passHub.elements.done.hidden, false);
+  // главный шаг пропущен: статьям некуда выходить, «все сделаем мы» неправда; движок не узнали: обещание прежнее
+  const NO_HUB = 'Без доступа к GitHub новые статьи на сайте выходить не будут. Подключить его можно и позже: ' +
+    'откройте эту же ссылку, карточка «Сайт на GitHub».';
+  assert.equal(passHub.elements.done.textContent, 'То, что вы подключили, получено. ' + NO_HUB);
+  const said = async state => { const page = setup('#secret', {replies: [state]}); await settle(); return page.elements.done.textContent; };
+  assert.equal(await said(hub('skipped', {main:false})), 'Готово. Страницу можно закрыть, дальше все сделаем мы.');
+  assert.equal(await said(hub('connected')), 'Готово. Страницу можно закрыть, дальше все сделаем мы.');
+  const bothOff = await said({...hub('skipped'), yandex:step('skipped')});
+  assert.match(bothOff, /^То, что вы подключили, получено\. Без Яндекса.*Без доступа к GitHub/);
+  const staffSite = why => ({...hub('skipped'), site:{wordpress:null, dns:null, google:null, code:{status:'staff', why}}});
+  const noHttps = await said(staffSite('no_https'));
+  assert.ok(noHttps.startsWith('Доступ получен, но на сайте нет защищенного соединения (https).') && noHttps.endsWith(' ' + NO_HUB), noHttps);
   // возврат: подключено, вид статей еще проверяют; потом статьи выходят сами
   const backHub = (code, reply, more = []) => setup('', {storage:{echo_access_token:'secret'}, search:'?github=' + code, replies:[reply, ...more]});
   const linked = backHub('ok', hub('connected'));

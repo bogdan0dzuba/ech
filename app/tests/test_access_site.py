@@ -631,7 +631,8 @@ def test_site_we_still_look_at_is_not_ready_where_a_person_puts_the_code(db, wor
                               (["site_closed", "choose_counter"], False, False), (["add_webmaster"], True, False),
                               (["counter_unknown"], True, False), ([], True, False),
                               (["write_consent", "site_closed"], False, True), (["grant_webmaster"], False, True),
-                              (["webmaster_limit", "site_closed"], False, True), (["grant_webmaster"], True, False)):
+                              (["webmaster_limit", "site_closed"], False, True), (["grant_webmaster"], True, False),
+                              (["site_no_https"], False, False), (["write_consent", "site_no_https"], False, False)):
         steps = {"code": code, "webmaster": False, "counter": True, "data": code}
         monkeypatch.setattr(site_setup, "view", lambda *a, needs=needs, steps=steps: {
             **real(*a), "status": "active", "needs": [{"code": n} for n in needs], "steps": steps, "channel": channel})

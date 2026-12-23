@@ -60,6 +60,9 @@ REDIRECT_CODES = {301, 302, 303, 307, 308}
 # Имя сайта не находится в DNS. Текст читает клиент на «Обзоре» и в мастере: простыми словами, без «разрешается» (Issue #696).
 DNS_MISSING = 'Сайт с таким адресом не найден (проверьте, что адрес написан без ошибок)'
 
+# https не отвечает, а http отвечает (№1206, замечание 27). Только в пробе кабинета: аудит смотрит такой сайт по http.
+NO_HTTPS = 'На сайте нет защищенного соединения (https)'
+
 
 class ProbeError(Exception):
     """Запрос не выполнен. code: короткий код причины, message: текст для человека."""
@@ -68,6 +71,7 @@ class ProbeError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.tls_failed = False  # https не заработал: до ответа сайта дело не дошло
 
 
 # ---------------------------------------------------------------- проверка адреса
@@ -240,6 +244,7 @@ class _Pinned(http.client.HTTPConnection):
         self._remaining = remaining  # секунд до конца срока пробы; сам бросает ProbeError('timeout')
         self._live = None
         self._timer = None
+        self.ready = False  # соединение установлено, для https вместе с рукопожатием
 
     def _kill(self):
         try:
@@ -274,6 +279,7 @@ class _Pinned(http.client.HTTPConnection):
                 self.release()
                 raise
         self.sock = sock
+        self.ready = True
 
     def release(self):
         """Конец запроса: снять сторожа и закрыть сокет. close() из http.client сторожа не трогает:
@@ -419,6 +425,13 @@ class Fetcher:
     def _once(self, scheme, host, port, path, ips, limit, extra=None):
         self.left()
         connection = _Pinned(host, port, scheme, ips, self.connector, self.context, self.left)
+        try:
+            return self._exchange(connection, host, path, limit, extra)
+        except ProbeError as error:
+            error.tls_failed = scheme == 'https' and not connection.ready
+            raise
+
+    def _exchange(self, connection, host, path, limit, extra):
         sent = {'Host': host, 'User-Agent': USER_AGENT, 'Accept': 'text/html,application/xml,*/*;q=0.5',
                 'Accept-Encoding': 'identity', 'Connection': 'close'}
         sent.update(extra or {})
@@ -1468,12 +1481,26 @@ def probe(url, resolver=resolve, connector=connect, context=None, clock=time.mon
         return _probe(url, result, fetcher, discovery)
     except ProbeError as error:
         code, message = error.code, error.message
+        if discover and error.tls_failed and _http_only(first_host, fetcher):
+            code, message = 'no_https', NO_HTTPS
     except Exception:  # noqa: BLE001 - последняя страховка: проба не бросает исключений
         code, message = 'internal', 'Внутренняя ошибка пробы'
     reason = _no_data(message)
     return dict(result, status='unavailable', reason_code=code, reason=message,
                 engine=dict(reason, value=None), metrika=reason, https=reason,
                 robots=reason, sitemap=reason, noindex=reason)
+
+
+def _http_only(host, broken):
+    """https не заработал: открывается ли сайт по http. Защиты и общий срок те же, что у пробы, переходы только внутри
+    этого сайта. Ответ с ошибкой или переход на https (он не работает) это не «сайт открывается»."""
+    plain = Fetcher(broken.resolver, broken.connector, broken.context, broken.clock, allowed_hosts=site_hosts(host))
+    plain.deadline = broken.deadline
+    try:
+        page = plain.get('http://%s/' % host, LIMIT_PAGE)
+    except ProbeError:
+        return False
+    return page.url.startswith('http://') and page.status < 400
 
 
 def _discovery(host, dns_resolver, clock=time.monotonic):

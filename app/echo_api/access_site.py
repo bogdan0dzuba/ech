@@ -87,13 +87,15 @@ CHECKING_CODE = ("add_webmaster", "site_closed", "grant_webmaster", "webmaster_l
 # счетчика на сайте нет, а следующий шаг за сотрудником: какой счетчик брать, наш запрос или доступ в репозитории.
 # Разрешения Яндекса добавляет `_staff`, если карточка Яндекса их у клиента не просит
 STAFF_CODE = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared",
-              "foreign_counter", "counter_in_other_project", "counter_no_access", "approve_repo_pr", "reconnect_repo")
+              "foreign_counter", "counter_in_other_project", "counter_no_access", "approve_repo_pr", "reconnect_repo",
+              "site_no_https")
 COUNTER_GRANTS = ("write_consent", "grant_counter_write")  # счетчик не выбран: без них его не создать
 GRANTS = (*COUNTER_GRANTS, "grant_webmaster")  # разрешения, которых ждет настройка сайта
 # счетчик работает, а сайт в Вебмастере сам не подтвердится: разбирает сотрудник
 STAFF_TAG = ("webmaster_limit", "webmaster_other_code", "grant_webmaster", "write_consent")
 # почему шаг за сотрудником, словами страницы (`staffCode` в access_page): причина настройки -> вид
-WHY = {"choose_counter": "choose", "counter_no_access": "no_access", **dict.fromkeys(COUNTER_GRANTS, "grant"),
+WHY = {"choose_counter": "choose", "counter_no_access": "no_access", "site_no_https": "no_https",
+       **dict.fromkeys(COUNTER_GRANTS, "grant"),
        **dict.fromkeys(("foreign_counter", "counter_maybe", "counter_shared", "counter_in_other_project"), "taken")}
 WHY_TAG = {"webmaster_limit": "limit", "webmaster_other_code": "other_code", "grant_webmaster": "grant",
            "write_consent": "grant"}

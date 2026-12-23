@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeHomeResults } from "../../api/client";
 import { queueText } from "../../home";
+import { emptyHomeResults } from "../homeStubs";
 import type { HomeResults, PackageView } from "../../api/types";
 import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, stopReason } from "./packageNowModel";
 
@@ -99,7 +100,7 @@ describe("Главная: пакет и ход работы", () => {
 
   it("ожидание чисел доходит из ответа сервера, а не теряется в клиенте API", () => {
     const queue = [{ title: "Первая", state: "scheduled", after: "2026-12-18", waits_numbers: true }, { title: "Вторая", state: "scheduled", after: "2026-12-30", waits_numbers: false }];
-    const p = normalizeHomeResults({ work: {}, results: {}, planned: { queue, queue_total: 2 } }, "28").planned;
+    const p = normalizeHomeResults({ ...emptyHomeResults("28"), planned: { queue, queue_total: 2 } }, "28").planned;
     expect(nextFact(p, "2026-12-18", null).value).toBe("Ждем числа сайта");
     expect(p.queue.map(queueText)).toEqual(["ждем числа сайта", "выйдет 30.12"]);
   });

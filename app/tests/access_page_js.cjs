@@ -92,10 +92,16 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     const offered = setup('#secret', {replies: [{...status, counter_offered:true}, {url:'https://oauth.yandex.ru/authorize'}]});
     await settle();
     assert.match(offered.text(0), /Счетчик это небольшой код.*разрешить нам создать счетчик и добавить сайт/);
-    assert.match(rights(offered), /Имя и логин.*Чтение чисел Метрики.*Изменение Метрики, только с первой кнопкой/);
+    assert.match(rights(offered), /Логин, имя, фамилия и пол.*Чтение чисел Метрики.*Изменение Метрики, только с первой кнопкой/);
     await offered.press(0, label);
     assert.deepEqual(offered.calls[1], ['/access-link/start', {token:'secret', provider:'yandex', create, counter:create}]);
   }
+  // Яндекс отметок у прав может не показать: на них не ссылаемся, об отказе от записи и о непроверенном сервисе говорим
+  const plain = setup('#secret', {replies: [{...status, counter_offered:true}]});
+  await settle();
+  assert.doesNotMatch(plain.text(0) + rights(plain), /отметк/);
+  assert.match(rights(plain), /внешние ссылки.*Не хотите давать это право, нажмите вторую/);
+  assert.match(plain.text(0), /еще не верифицирован.*Подключить и добавить недостающее/);
   // предупреждение Google о непроверенном приложении: до кнопки, а не после нее
   const warned = setup('#secret', {replies: [status]});
   await settle();

@@ -246,9 +246,11 @@ def plan_state(repo: Path, cdir: Path) -> dict:
 
 
 def same_brief(repo: Path, slug: str, sha: str) -> bool:
-    """Бриф клиента в main побайтно тот же, что на вершине ветки. Не прочитан: считается другим."""
+    """Бриф клиента в main побайтно тот же, что был, когда ветка отошла от main. Правка брифа в самой ветке не в счет:
+    иначе такие отказы обходили бы предел. Не прочитан: считается другим."""
     path = f"content/{slug}/brief-public.md"
-    now, then = _git(repo, "rev-parse", f"HEAD:{path}"), _git(repo, "rev-parse", f"{sha}:{path}")
+    base = (_git(repo, "merge-base", "HEAD", sha) or "").strip() or sha
+    now, then = _git(repo, "rev-parse", f"HEAD:{path}"), _git(repo, "rev-parse", f"{base}:{path}")
     return bool(now) and now == then
 
 
@@ -410,6 +412,11 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
     return item
 
 
+def has_current_set(cdir: Path) -> bool:
+    raw = valid_brief(cdir / "brief-public.md")
+    return raw is not None and hashlib.sha256(raw).hexdigest() in topic_set_shas(cdir)
+
+
 def build(repo: Path, prs: list, now: int | None = None, skip: tuple = ()) -> dict:
     content = repo / "content"
     if content.is_symlink() or not content.is_dir():
@@ -433,7 +440,8 @@ def build(repo: Path, prs: list, now: int | None = None, skip: tuple = ()) -> di
     return {"clients": items, "next": work[0] if work else None,
             "needs_specialist": [i["slug"] for i in items if i.get("needs_specialist")],
             "plan_error": [i["slug"] for i in items if i.get("plan") == "error"],
-            "no_services": [i["slug"] for i in items if idx.get(i["slug"], {}).get("no_services")],
+            "no_services": [i["slug"] for i in items if idx.get(i["slug"], {}).get("no_services")
+                            and not has_current_set(content / i["slug"])],
             "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired,
             "tips": {name: sha for name, _ts, sha in heads if name in drop}}
 

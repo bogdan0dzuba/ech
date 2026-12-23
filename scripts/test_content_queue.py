@@ -604,6 +604,46 @@ class Queue(Base):
         i = self.one(self.run_queue())
         self.assertEqual((i["action"], i["reason"], i["rejected"]), ("topics", None, {}))
 
+    def test_rejection_that_touched_brief_still_counts(self):
+        # приемка «сломай»: правка брифа в самой ветке не должна обходить предел отказов
+        self.client()
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.work_branch(f"rejected/topics/kuhni/{self.stamp(n + 1)}-2026-12-18",
+                             {"content/kuhni/brief-public.md": BRIEF + " "})
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
+
+    def test_no_services_survives_new_pages_and_later_rejections(self):
+        self.client()
+        self.commit()
+        self.no_services(age_h=5)
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/topics/kuhni/{self.stamp(n + 1)}-topics_failed-x")
+        self.put("content/kuhni/site-pages.tsv", "https://kuhni.example/novaya\tНовая\tНовая\n")
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["reason"], res["no_services"]), ("no_services", ["kuhni"]))
+
+    def test_article_rejections_count_after_brief_change(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/gen/kuhni/{self.stamp(n + 1)}-2026-12-18-1")
+        self.client(brief=BRIEF + "\nУслуга: замер.\n")
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
+
+    def test_no_services_leaves_list_when_set_exists(self):
+        sha = self.client()
+        self.commit()
+        self.no_services()
+        self.topics("kuhni", sha)
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["reason"], res["no_services"]), ("waiting_plan", []))
+
     def test_no_services_of_removed_client_expires(self):
         self.client()
         self.client("shkafy")

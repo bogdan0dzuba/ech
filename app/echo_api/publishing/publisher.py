@@ -1260,6 +1260,7 @@ class Publisher:
         """Захват отменен до отправки: строка в очереди, как до него, и достанется действующему способу. Назначение тоже
         прежнее: иначе новый способ увидел бы чужое и остановил статью (target_changed)."""
         return self._outcome(c, "pending", report, last_reason="way_changed", attempt_id=None, target=c.prev_target,
+                             reconcile_first=c.reconcile_first,
                              attempt_started_at=c.prev_attempt_started_at, attempt_sha256=c.prev_attempt_sha256)
 
     @staticmethod
@@ -1433,6 +1434,10 @@ class Publisher:
 
     def _publish_claimed(self, c: Claimed, adapter, report: RunReport) -> str:
         if c.reconcile_first and adapter.auto_reconcile:
+            with self._sessions() as db:  # сверка идет на площадку и меняет строку: прежний способ для нее уже не годится
+                current = self._current(db, c.client_id, c.channel, adapter)
+            if not current:
+                return self._way_changed(c, report)
             stop = self._reconcile_before_retry(c, adapter, report)
             if stop is not None:
                 return stop

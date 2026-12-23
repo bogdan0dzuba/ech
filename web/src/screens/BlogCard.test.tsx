@@ -37,18 +37,18 @@ function plainText() {
   return [card.textContent ?? "", ...hints].join("\n").replace(/«DNS[^»]*»/g, "").replace(/\(для специалиста:[^)]*\)/g, "");
 }
 
-function Ready() {
+function Ready(props: Parameters<typeof BlogCard>[0]) {
   const { state } = useSession();
-  return state.status === "ready" ? <BlogCard /> : null;
+  return state.status === "ready" ? <BlogCard {...props} /> : null;
 }
 
-async function open(api: Partial<Api>, role: "owner" | "member" = "owner") {
+async function open(api: Partial<Api>, role: "owner" | "member" = "owner", props: Parameters<typeof BlogCard>[0] = {}) {
   const full = { me: vi.fn().mockResolvedValue(me(role)), ...api };
   render(
     <ApiProvider api={full as unknown as Api}>
       <SessionProvider>
         <MemoryRouter>
-          <Ready />
+          <Ready {...props} />
         </MemoryRouter>
       </SessionProvider>
     </ApiProvider>,
@@ -494,6 +494,31 @@ describe("Блог изменился, пока экран был открыт (
     fireEvent.change(field(/Описание блога/), { target: { value: "Мое" } });
     fireEvent.click(screen.getByText("Сохранить"));
     expect(await text(/Сейчас блог выключен\..*«Мое»/)).toBeTruthy();
+  });
+
+  it("экран вокруг перечитывается после отказа, только пока нет несохраненного ввода", async () => {
+    const onChange = vi.fn();
+    await open({ getBlog: vi.fn().mockResolvedValueOnce(saved).mockResolvedValue(news), saveBlog: refuse() }, "owner", { onChange });
+    fireEvent.click(await screen.findByText("Настройки блога"));
+    fireEvent.change(field(/Описание блога/), { target: { value: "Мое" } });
+    fireEvent.click(screen.getByText("Сохранить"));
+    expect(await text(/ваше действие не выполнено/)).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
+    cleanup();
+    await open({ getBlog: vi.fn().mockResolvedValueOnce(saved).mockResolvedValue(news), disableBlog: refuse() }, "owner", { onChange });
+    fireEvent.click(await screen.findByText("Выключить блог"));
+    fireEvent.click(screen.getByText("Да, выключить"));
+    expect(await text(/ваше действие не выполнено/)).toBeTruthy();
+    expect(onChange).toHaveBeenCalledOnce();
+  });
+
+  it("при ответе «в разделе сайта» выключенный в другом окне блог оставляет сообщение, а не пустое место", async () => {
+    const ready: BlogView = { ...news, version: "v1" };
+    await open({ getBlog: vi.fn().mockResolvedValueOnce(ready).mockResolvedValue(off), saveBlog: refuse() }, "owner", { onlyIfEnabled: true });
+    fireEvent.change(await screen.findByLabelText(/Описание блога/), { target: { value: "Мое" } });
+    fireEvent.click(screen.getByText("Сохранить"));
+    expect(await text(/Сейчас блог выключен\..*«Мое»/)).toBeTruthy();
+    expect(screen.queryByText("Подключить блог")).toBeNull();
   });
 
   it("перечитать не вышло: просим обновить страницу, вопрос закрыт", async () => {

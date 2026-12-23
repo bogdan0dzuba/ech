@@ -993,3 +993,22 @@ def test_wordpress_disconnected_after_claim_gets_no_request(db):
     publisher(live(), clock).run_once()  # следующий проход: действует блог
     db.expire_all()
     assert pub(db, aid).target == "blog:blog.client.example"
+
+
+def test_way_changed_before_reconcile_keeps_the_reconcile_mark(db):
+    """Ручной повтор ждет сверки прошлой попытки: прежний способ ее не делает, отметка остается следующему."""
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    started = now() - timedelta(days=2)
+    row = pub(db, aid)
+    row.reconcile_first, row.maybe_posted, row.target = True, True, blog_target(HOST)
+    row.attempt_started_at, row.attempt_sha256 = started, "c" * 64
+    db.commit()
+    p = publisher(live(), FakeClock(now()))
+    real = p.publish_claimed
+    p.publish_claimed = lambda *a: (_leave_blog(db, cid), real(*a))[1]
+    p.run_once()
+    db.expire_all()
+    row = pub(db, aid)
+    assert (row.status, row.last_reason, row.reconcile_first, row.maybe_posted) == ("pending", "way_changed", True, True)
+    assert (row.target, row.attempt_started_at, row.attempt_sha256) == (blog_target(HOST), started, "c" * 64)

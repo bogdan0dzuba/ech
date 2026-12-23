@@ -975,6 +975,16 @@ def test_save_from_old_form_returns_neither_old_name_nor_disabled_blog(web, db, 
     assert fresh.status_code == 200 and fresh.json()["description"] == "стало"
 
 
+def test_repeated_save_after_lost_answer_is_not_a_conflict(web, db, gw, dns):
+    ready(web)
+    body = {"description": "стало", "metrika_id": 12345, "indexable": False, "version": put(web).json()["version"]}
+    first = put(web, **body)
+    again = put(web, **body)
+    assert first.status_code == again.status_code == 200 and again.json() == first.json()
+    web.delete("/api/blog", headers=H)
+    assert put(web, **body).status_code == 409  # с тех пор выключили: повтор его не включает
+
+
 def test_refused_connect_does_not_change_the_place_answer(web, db, gw, dns):
     """«Подключить блог» со старого экрана: ответ «на поддомене» пишется вместе с блогом, при отказе не пишется и он."""
     ready(web)

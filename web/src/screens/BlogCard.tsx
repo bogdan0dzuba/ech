@@ -225,6 +225,9 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
   const form = useRef({ host, description, counter, indexable, confirmOff });
   form.current = { host, description, counter, indexable, confirmOff };
 
+  const changed = useRef(onChange);
+  changed.current = onChange;
+
   /** Свой итог (загрузка, сохранение, выключение): форма целиком по ответу. */
   const fill = (v: BlogView) => {
     shown.current = v;
@@ -241,6 +244,7 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
   /**
    * Чужое изменение (проверка домена, перечитывание после отказа): нетронутые поля показывают новые значения, введенное
    * человеком остается, вопрос «Выключить?» о прежнем блоге закрывается. refused: сервер отказал в нажатой кнопке.
+   * Экран вокруг перечитываем, только если вводить не начали: он может показать другую карточку, и ввод бы пропал.
    */
   const accept = (v: BlogView, refused = false) => {
     const was = fieldsOf(shown.current);
@@ -257,6 +261,7 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
     const other = settings || old?.ownership.verified !== v.ownership.verified;
     const edited = f.host !== was.host || f.description !== was.description || f.counter !== was.counter || f.indexable !== was.indexable;
     if (other) setConfirmOff(false);
+    if (!edited && (refused || v.state !== "unverified" || other)) changed.current?.();
     if (refused) setChangedNote("refused");
     else if ((settings && edited) || (other && f.confirmOff)) setChangedNote("seen");
   };
@@ -291,8 +296,6 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
     (asked || Boolean(view.dns.checked_at));
   const lastAuto = useRef(0);
   const autoLeft = useRef(AUTO_CHECKS);
-  const changed = useRef(onChange);
-  changed.current = onChange;
   useEffect(() => {
     autoLeft.current = AUTO_CHECKS;
   }, [view?.host]);
@@ -311,8 +314,6 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
           (v) => {
             if (!alive) return;
             accept(v);
-            // Итог решился без кнопки: статус подключения над карточкой перечитываем, как после ручной проверки (№1206)
-            if (v.state !== "unverified") changed.current?.();
           },
           () => undefined,
         )
@@ -347,16 +348,16 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
     try {
       const v = await call();
       if (name === "check") accept(v);
-      else fill(v);
-      onChange?.();
+      else {
+        fill(v);
+        onChange?.();
+      }
       if (done) toast(done);
     } catch (e) {
       if (e instanceof ApiRequestError && e.code === "blog_changed") {
         setConfirmOff(false);
         try {
           accept(await api.getBlog(), true);
-          onChange?.();
-          void refreshQuiet();
         } catch {
           setError(blogErrorText(e)); // перечитать не вышло: просим обновить страницу
         }
@@ -461,7 +462,7 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
     </Banner>
   );
 
-  if (onlyIfEnabled && !(view?.configured && view.enabled)) return null;
+  if (onlyIfEnabled && !active) return changedBanner ? <section className="card stack">{changedBanner}</section> : null;
 
   // Остаток прежнего блога на поддомене, не подтвержденный: клиент ответил «в разделе сайта», блог статьям не мешает (публикатор
   // не ждет: спорит только работающий блог, state ready). Это не шаг и не ожидание: без статуса, без записей домена и без

@@ -186,7 +186,9 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
     blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
                      .execution_options(populate_existing=True))
     if expected is not None and expected != version(blog):
-        raise BlogError("blog_changed")
+        stored = blog and (blog.enabled, blog.host, blog.description, blog.metrika_id, blog.indexable)
+        if stored != (True, host, description, counter, indexable):  # равны: повтор после потерянного ответа, это успех
+            raise BlogError("blog_changed")
     stamp = now()
     if blog is None:
         blog = ClientBlog(client_id=client.id, host=host, verify_token=secrets.token_hex(16),

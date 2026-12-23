@@ -32,7 +32,8 @@ PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос вхо�
 менялся позже плана и текст его другой), `plan_error` (план или его история не читается: нужен человек),
 `no_services` (запуск установил, что в этом брифе нет ни одной услуги или товара: ветка
 `rejected/topics/<slug>/<время>-no_services-<имя>`; клиент ждет, пока текст брифа не сменится, ветка-отметка хранится
-столько же), `delete_failed` (ветку не удалось удалить, `--skip`: клиент ждет, остальные работают), `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
+столько же), `index_hold` (Google не читает накопленные страницы сайта, сервер остановил новые статьи и темы:
+docs/PAGE-WATCH.md, раздел 3; начатая работа доводится), `delete_failed` (ветку не удалось удалить, `--skip`: клиент ждет, остальные работают), `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
 брифе), `plan_done` (все статьи уже есть, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist`, `plan_error` и `no_services`
 названы отдельными списками; три последних считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
 
@@ -56,6 +57,7 @@ from pathlib import Path
 import check_topic_set as cts
 import generate_articles as ga
 
+HOLD_MARK = "# new_articles=index_share_hold"  # как app/echo_api/generation_input.HOLD_MARK (тест сверяет)
 MARK_PREFIX = "# plan_sha="  # как app/echo_api/content_input.MARK_PREFIX (тест сверяет)
 SLUG = r"[a-z0-9][a-z0-9-]{0,62}"
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}"  # как scripts/check_gen_branch.BRANCH_RE
@@ -383,6 +385,9 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
                     needs_specialist=plan["needs_specialist"], marked=plan["marked"])
     if plan["state"] == "error":
         item.update(reason="plan_error", detail=plan["detail"])
+        return item
+    if HOLD_MARK in pages.read_text(encoding="utf-8", errors="replace").splitlines()[:1]:
+        item["reason"] = "index_hold"  # новое не пишем, начатое выше доводится до конца
         return item
     # 2. Новая работа: предел попыток держит вне очереди клиента, у которого вид работы не получается
     if plan["state"] == "ok" and plan["pending"]:

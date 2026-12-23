@@ -140,7 +140,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     package_ended: () => staff ? tariffStep(me, "Тариф закончился", "Продлить", card) : { text: "Срок тарифа закончился, свяжитесь с менеджером" },
     renew_package: () => tariffStep(me, (site.package?.days_left ?? 1) > 0 ? "Тариф скоро закончится" : "Тариф закончился", "Продлить", card),
     manual_ready: () => ({ text: "Статья готова, ее нужно выложить на сайт", action: { label: "Открыть статьи", to: "/articles" } }),
-    // запрет включил владелец проекта (решение 1344): причина и доля видны ему самому
+    // запрет включил владелец проекта или сама проверка (решения 1344, 1546): причина и доля видны ему самому
     queue_stopped: () => reason === "index_share_hold" ? { text: QUEUE_STOP[reason], action: { label: "Страницы в поиске", to: staff ? "/analytics?tab=pages#team-tools" : "/analytics?tab=pages" } } : ({
       text: staff ? (reason && QUEUE_STOP[reason]) || "Согласованная статья не выходит" : "Публикация статьи задержалась, напишите нам",
       action: reason && SERVER_STOP.includes(reason) ? undefined : inAdmin(me, "clients", "Разобрать", card),

@@ -249,7 +249,7 @@ def _queue(db: Session, client, publish: str | None, publisher: str, ours: str) 
         return "run", {"code": "scheduled" if state == "date" else "starts", "who": "none", "date": day.isoformat()}
     if publisher == "hold" or state == "restore_hold":
         return stopped("run", "restore_hold")
-    if state == "index_share_hold":  # включил владелец проекта, пройдет само: действия ни от кого не нужно
+    if state == "index_share_hold":  # снимется само по доле: действия ни от кого не нужно
         return stopped("run", state)
     if state in client_progress.QUEUE_STOP:
         return stopped(ours, state)

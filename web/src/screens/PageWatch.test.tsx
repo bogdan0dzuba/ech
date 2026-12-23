@@ -26,6 +26,7 @@ describe("Страницы в поиске", () => {
   it("выключено: владелец включает проверку вместе с запретом новых статей", async () => {
     const api = show(demoPageWatch(true, undefined));
     const button = await screen.findByRole("button", { name: "Включить проверку" });
+    expect(screen.getByText(/Echo AI сам остановит новые статьи, если в индексе Google меньше 60% страниц/)).toBeTruthy();
     expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
     expect(screen.getByText(/статьи стоят и тогда, когда доля неизвестна/)).toBeTruthy();
     fireEvent.click(screen.getByRole("checkbox"));
@@ -62,6 +63,16 @@ describe("Страницы в поиске", () => {
     fireEvent.click(button);
     await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: true }));
     await waitFor(() => expect(screen.queryByText(/статьи стоят и тогда, когда доля неизвестна/)).toBeNull());
+  });
+
+  it("запрет поставила сама проверка: сказано почему, владелец снимает, снятый назван снятым", async () => {
+    const w = demoPageWatch(true, on);
+    const released = demoPageWatch(true, { ...on, hold_new: false });
+    const api = show({ ...w, gate: { ...w.gate, auto: "held" } }, "owner", { savePageWatch: vi.fn(async () => ({ ...released, gate: { ...released.gate, auto: "released" } })) });
+    expect(await screen.findByText(/Echo AI остановил выпуск сам/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Снять запрет новых статей" }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: false }));
+    expect(await screen.findByText(/Запрет новых статей сняли вручную/)).toBeTruthy();
   });
 
   it("Google ответил не обо всех адресах: проход не выглядит успешным", async () => {

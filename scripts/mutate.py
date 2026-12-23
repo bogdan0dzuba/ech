@@ -24,6 +24,7 @@ if и while (True и False), части and и or (убирает по одно�
 import argparse
 import ast
 import contextlib
+import io
 import json
 import os
 import re
@@ -112,7 +113,8 @@ def changed_lines(base, root=ROOT):
     """{файл python: номера новых и измененных строк} от общего предка с base до рабочей копии. Тесты не берутся."""
     since = git("merge-base", base, "HEAD", root=root).strip()
     out, name = {}, None
-    for line in git("diff", "-U0", "--no-renames", since, "--", *MUTATED, root=root).split("\n"):
+    # приставки заданы явно: diff.mnemonicprefix у человека сменил бы b/ на w/
+    for line in git("diff", "-U0", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", since, "--", *MUTATED, root=root).split("\n"):
         if line.startswith("+++ "):
             name = line[6:] if line.startswith("+++ b/") else None
         elif name and (hunk := re.match(r"@@ [^+]*\+(\d+)(?:,(\d+))? @@", line)):
@@ -130,6 +132,9 @@ def spots(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "where":
             yield from ((0, arg, "True") for arg in node.args if not isinstance(arg, ast.Starred))
         tests = []
+        # запуск скрипта и импорты для типов: мутация ничего не говорит о тесте
+        if isinstance(node, ast.If) and any(w in ast.dump(node.test) for w in ("'__name__'", "'TYPE_CHECKING'")):
+            continue
         if isinstance(node, (ast.If, ast.IfExp, ast.While)):
             tests = [node.test]
         elif isinstance(node, ast.comprehension):
@@ -138,19 +143,21 @@ def spots(tree):
             for value in ("False",) if isinstance(node, ast.While) else ("False", "True"):  # while True повиснет
                 yield 1, test, value
         if isinstance(node, ast.BoolOp):
-            yield from ((2, node, n) for n in range(len(node.values)))
+            # без части с := имя не появится: тест упадет на NameError, а не по делу
+            yield from ((2, node, n) for n, v in enumerate(node.values) if not any(isinstance(x, ast.NamedExpr) for x in ast.walk(v)))
 
 
 def auto_mutations(text, name, lines):
     """[(порядок, номер строки, (файл, было, стало))] по узлам, задевающим измененные строки."""
-    rows = text.splitlines(keepends=True)
+    rows = io.StringIO(text).readlines()  # только по \n, как считает ast: splitlines режет и по U+2028
     found = []
     for rank, node, value in spots(ast.parse(text)):
         first, last = node.lineno - 1, node.end_lineno
         if not lines & set(range(first + 1, last + 1)):
             continue
         if isinstance(value, int):  # убрать одну часть and или or
-            rest = [ast.get_source_segment(text, v) for i, v in enumerate(node.values) if i != value]
+            # скобки у каждой части: ast отдает ее без них, и (a or b) and c стало бы a or b and c
+            rest = ["(%s)" % ast.get_source_segment(text, v) for i, v in enumerate(node.values) if i != value]
             value = "(" + (" and " if isinstance(node.op, ast.And) else " or ").join(rest) + ")"
         # смещения ast считаются в байтах
         head = rows[first].encode()[:node.col_offset].decode()
@@ -328,12 +335,16 @@ def main(argv=None):
     if bool(o.mutations) == o.changed or not (command or o.changed):
         raise SystemExit(__doc__)
     catch_signals()
+    left = 0
     if o.changed:
         # отобранные тесты только сервера: мутации scripts/ без своей команды выжили бы все
         mutations, left = auto_plan(o.base, only=MUTATED if command else MUTATED[:1])
-        if not command and any(n.startswith("scripts/") for n in changed_lines(o.base)):
+        skipped = not command and any(n.startswith("scripts/") for n in changed_lines(o.base))
+        if skipped:
             print("scripts/ не мутирую: для них дай команду теста после --")
         if not mutations:
+            if skipped:
+                return 2  # не проверено это не «все держится»
             print("В измененных строках app/echo_api и scripts/ нет условий: мутировать нечего")
             return 0
         if left:
@@ -343,7 +354,7 @@ def main(argv=None):
         mutations = json.loads(o.mutations.read_text(encoding="utf-8"))
     results = check(mutations, command, o.jobs, o.limit, slow=o.slow)
     caught = sum(v == "поймана" for _, v in results)
-    print(f"Мутаций {len(results)}, поймано {caught}, выжило {sum(v == 'выжила' for _, v in results)}")
+    print(f"Мутаций {len(results)}, поймано {caught}, выжило {sum(v == 'выжила' for _, v in results)}" + (f", не проверено из-за предела {left}" if left else ""))
     return 0 if results and caught == len(results) else 1
 
 

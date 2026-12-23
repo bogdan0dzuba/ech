@@ -142,19 +142,22 @@ def manual_migrations(changed, base="origin/main", root=ROOT):
 
 
 # «уточняет решения 911, 950 и 1366»: что новое решение называет измененным
-REFINES = re.compile(r"(?<!не )(?<![а-яё])(?:изменяет|меняет|уточняет|заменяет|отменяет)\s+(?:прежн\w+\s+)?"
+REFINES = re.compile(r"(?<!не )(?<![а-яё])(?:изменяет|меняет|уточняет|заменяет|отменяет|дополняет)\s+(?:прежн\w+\s+)?"
                      r"(?:пункт\w*\s+\d+\s+|п\.\s*\d+\s+)?решени\w*\s+(\d+(?:(?:\s*,\s*|\s+и\s+)\d+)*)", re.IGNORECASE)
 
 
-def unmarked_decisions(changed, root=ROOT):
-    """[(N, M)]: решение N из правки меняет решение M, а в M пометки про N нет (REVIEW.md, п. 6)."""
+def unmarked_decisions(changed, base="origin/main", root=ROOT):
+    """[(N, M)]: новое решение N из правки меняет решение M, а в M пометки про N нет (REVIEW.md, п. 6)."""
+    new = [p for p in changed if re.fullmatch(r"docs/decisions/(\d+|__PR__)\.md", p) and (root / p).is_file()]
+    if new:  # в старое решение только дописали пометку: что оно само когда-то меняло, не наша правка
+        since = git("merge-base", base, "HEAD", root=root).strip()
+        new = sorted(set(new) - set(git("ls-tree", "-r", "--name-only", "-z", since, "--", "docs/decisions/", root=root).split("\0")))
     found = []
-    for p in changed:
-        name = re.fullmatch(r"docs/decisions/(\d+|__PR__)\.md", p)
-        if not name or not (root / p).is_file():
-            continue
-        number = name[1]
-        named = {m for hit in REFINES.findall((root / p).read_text(encoding="utf-8")) for m in re.findall(r"\d+", hit)}
+    for p in new:
+        number = Path(p).stem
+        # «решения 141 (пункт 3), 146 (кроме п. 2) и 142»: уточнения в скобках перечень не обрывают
+        body = re.sub(r"(?<=\d)\s*\([^()]*\)", "", (root / p).read_text(encoding="utf-8"))
+        named = {m for hit in REFINES.findall(body) for m in re.findall(r"\d+", hit)}
         for old in sorted(named - {number}, key=int):
             path = root / "docs/decisions" / f"{old}.md"
             if path.is_file():
@@ -190,7 +193,7 @@ def plan(changed, files, graph=None):
     if any(p.endswith(".py") for p in under("app/")):
         jobs.append(("ruff", "app", ["ruff", "check", "."], 1))
     # задание CI «backend: типы»: без него PR возвращали за красную проверку
-    if any(p.startswith("app/echo_api/") and p.endswith(".py") for p in changed) or "app/pyproject.toml" in changed:
+    if any(re.match(r"app/(echo_api/.+\.py|pyproject\.toml|requirements[^/]*\.lock)$|scripts/mypy_baseline\.py$", p) for p in changed):
         jobs.append(("типы", ".", ["python", "-I", "scripts/mypy_baseline.py"], 1))
     if under("app/migrations/"):
         # своя база: общую копируют себе воркеры pytest
@@ -393,7 +396,7 @@ def main(argv=None):
             note += " Миграция сама на сервер не уедет."
             print("Автовыкат остановится и вместе со всеми следующими PR будет ждать человека. Если правка только добавляет, "
                   "перепиши: прямые op.add_column и op.create_table без циклов и своих функций:\n  " + "\n  ".join(held))
-        if marks := unmarked_decisions(changed):
+        if marks := unmarked_decisions(changed, o.base):
             note += " В прежних решениях нет пометок, выше."
             print("Решение называет прежнее измененным, а в прежнем пометки нет (за это возвращают, REVIEW.md п. 6). "
                   "Допиши «Уточнено решением N» или «ЗАМЕНЕНО решением N»:\n  "

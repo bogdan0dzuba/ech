@@ -125,20 +125,25 @@ class PlanTests(unittest.TestCase):
 
     def test_types_as_in_ci(self):
         """PR 1378, 1379, 1482, 1518 вернули за красную «backend: типы»: локально ее никто не гонял."""
-        for path in ("app/echo_api/x.py", "app/pyproject.toml"):
+        for path in ("app/echo_api/x.py", "app/pyproject.toml", "app/requirements-types.lock", "scripts/mypy_baseline.py"):
             self.assertIn("типы", self.names(path))
         for path in ("app/tests/test_x.py", "app/echo_api/x.json", "scripts/x.py"):
             self.assertNotIn("типы", self.names(path))
 
     def test_decision_without_mark_is_named(self):
-        head = "20. 23.12.2026 (уточняет решения 5, 6 и 7 и меняет прежнее решение 8; отменяет в решении 9 пункт; не меняет решение 4). "
+        head = "20. 23.12.2026 (уточняет решения 5 (кроме п. 2), 6 и 7 и меняет прежнее решение 8; отменяет в решении 9 пункт; не меняет решение 4). "
         with tempfile.TemporaryDirectory() as tmp:
-            root = make_repo(tmp, {"docs/decisions/20.md": head + "Подменяет решение 3.\n", "docs/decisions/5.md": "5. Уточнено решением 20.\n",
+            root = make_repo(tmp, {"docs/decisions/5.md": "5. Уточнено решением 20.\n",
                                    "docs/decisions/6.md": "6. Уточнено решением 120.\n", "docs/decisions/4.md": "4.\n",
                                    "docs/decisions/3.md": "3.\n", "docs/DECISIONS.md": "7. Старое.\n8. Уточнено решением 20.\n"})
-            self.assertEqual(dc.unmarked_decisions(["docs/decisions/20.md", "docs/decisions/99.md", "docs/x.md"], root), [("20", "6"), ("20", "7")])
+            (root / "docs/decisions/20.md").write_text(head + "Подменяет решение 3.\n", encoding="utf-8")
+            changed = ["docs/decisions/20.md", "docs/decisions/99.md", "docs/x.md"]
+            self.assertEqual(dc.unmarked_decisions(changed, root=root), [("20", "6"), ("20", "7")])
+            # старое решение, в которое только дописали пометку, чужих напоминаний не дает
+            (root / "docs/decisions/6.md").write_text("6. Дополняет решение 4. Уточнено решением 20.\n", encoding="utf-8")
+            self.assertEqual(dc.unmarked_decisions(["docs/decisions/6.md"], root=root), [])
             (root / "docs/decisions/__PR__.md").write_text("__PR__. Заменяет решение 4.\n", encoding="utf-8")
-            self.assertEqual(dc.unmarked_decisions(["docs/decisions/__PR__.md"], root), [("__PR__", "4")])
+            self.assertEqual(dc.unmarked_decisions(["docs/decisions/__PR__.md"], root=root), [("__PR__", "4")])
 
     def test_guides_reach_their_tests(self):
         """PR 1417: правку guides/*.md инструмент называл проверенной, а тест инструкций падал уже в CI."""
@@ -253,7 +258,7 @@ class PlanTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), mock.patch.multiple(
                     dc, CACHE=Path(tmp), changed_files=lambda _: changed, read_sources=dict, uncovered=lambda *_: [],  # noqa: B023
                     plan=lambda *_: [("а", ".", ["true"], 1)], catch_signals=lambda: None, execute=lambda *_: [],
-                    unmarked_decisions=lambda _: marks):  # noqa: B023
+                    unmarked_decisions=lambda *_: marks):  # noqa: B023
                 self.assertEqual(dc.main([]), 0)
             self.assertEqual("в решении 6 нет пометки о 20" in out.getvalue(), bool(marks))
             self.assertEqual("mutate.py --changed" in out.getvalue(), hinted)
@@ -372,7 +377,17 @@ class AutoMutateTests(unittest.TestCase):
         self.assertEqual(sorted(g[2] for g in got if g[0] == 1),
                          sorted(["if False:", "if True:", "while False:", "имя = 'я' if False else 'он'", "имя = 'я' if True else 'он'",
                                  "return [r for r in q if False]", "return [r for r in q if True]"]))
-        self.assertEqual(sorted(g[2] for g in got if g[0] == 2), ["if (stop):", "if (who.on):"])
+        self.assertEqual(sorted(g[2] for g in got if g[0] == 2), ["if ((stop)):", "if ((who.on)):"])
+
+    def test_meaning_of_the_rest_is_kept(self):
+        text = "def a(x, y, z):\n    s = 'a\u2028b'\n    if (x or y) and z:\n        return (m := x) and m\n    if __name__ == '__main__':\n        pass\n    if TYPE_CHECKING:\n        pass\n"
+        got = self.made(text, set(range(1, 9)))
+        self.assertIn((2, "if (x or y) and z:", "if ((x or y)):"), got)
+        self.assertIn((2, "if (x or y) and z:", "if ((z)):"), got)
+        self.assertFalse([g for g in got if "__main__" in g[1] or "TYPE_CHECKING" in g[1]])
+        self.assertEqual([g[2] for g in got if "m :=" in g[1]], ["return ((m := x))"])
+        for _, _, (_, old, new) in mutate.auto_mutations(text, "m.py", set(range(1, 9))):
+            compile(text.replace(old, new), "m.py", "exec")
 
     def test_only_changed_lines_and_old_is_unique(self):
         text = "def a(x):\n    if x:\n        return 1\n\n\ndef b(x):\n    if x:\n        return 2\n"
@@ -411,6 +426,11 @@ class AutoMutateTests(unittest.TestCase):
         # без своей команды тесты только сервера, поэтому scripts/ не мутируются и об этом сказано
         self.assertEqual([c[1]["only"] for c in plan.call_args_list], [("app/echo_api/",), mutate.MUTATED])
         self.assertEqual(out.getvalue().count("scripts/ не мутирую"), 1)
+        self.assertIn("не проверено из-за предела 2", out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as only_scripts, mock.patch.multiple(
+                mutate, catch_signals=lambda: None, auto_plan=lambda *_, **__: ([], 0), changed_lines=lambda *_: {"scripts/a.py": {1}}):
+            self.assertEqual(mutate.main(["--changed"]), 2)
+        self.assertNotIn("мутировать нечего", only_scripts.getvalue())
         for argv in ([], ["m.json"], ["m.json", "--changed", "--", "true"]):
             with self.assertRaises(SystemExit):
                 mutate.main(argv)

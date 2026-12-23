@@ -797,6 +797,25 @@ def test_service_named_only_on_home_gets_its_own_page(path):
     assert decided("протезирование", "покупка", (path, *HOME[1:]))["decision"] == "new"
 
 
+@pytest.mark.parametrize("path, home", [("/en/index.html", True), ("/de", True), ("/it/", False), ("/pr", False), ("/hr/", False),
+                                        ("/uslugi", False), ("/ru/ceny", False)])
+def test_two_letter_service_section_is_not_home(path, home):
+    assert st.is_home("https://zub.example" + path) is home
+
+
+@pytest.mark.parametrize("title", [
+    "Стоматология Улыбка: имплантация, лечение кариеса, брекеты, отбеливание", "Стоматология | Имплантация, брекеты, кариес, отбеливание",
+    "Стоматология в Казани - имплантация, брекеты, кариес и отбеливание"])
+def test_main_query_of_the_business_stays_with_home(title):
+    """Начало заголовка главной называет сам бизнес: статья под такой запрос соперничала бы с главной."""
+    deti = ("/deti", "Детская стоматология | Улыбка", "")
+    card = decided("стоматология", "покупка", ("/", title, ""), deti)
+    assert (card["decision"], card["nearest"]["url"]) == ("update", "https://zub.example/")
+    card = decided("стоматология", "покупка", ("/", title, ""), deti, ("/stomatologiya", "Стоматология", ""))
+    assert card["nearest"]["url"] == "https://zub.example/stomatologiya"
+    assert decided("отбеливание", "покупка", ("/", title, ""), deti)["decision"] == "new"
+
+
 def test_home_about_the_same_query_is_still_own_page():
     card = decided("стоматология улыбка", "навигация", HOME)
     assert (card["decision"], card["nearest"]["url"]) == ("update", "https://zub.example/")

@@ -189,27 +189,36 @@ def close_topics(a: frozenset, a_segment: frozenset, b: frozenset, b_segment: fr
     return query_norm.jaccard(a, b) >= query_norm.SIMILARITY
 
 
-_HOME_PATH = re.compile(r"/*([a-z]{2}/*)?(index\.(html?|php))?", re.IGNORECASE)
+_HOME_PATH = re.compile(r"/*((ru|en|uk|be|kk|uz|de|fr|es|zh)/*)?(index\.(html?|php))?", re.IGNORECASE)
 
 
 def is_home(url) -> bool:
-    """Главная: корень сайта, /index.html, /index.php и корень языка (/ru/)."""
+    """Главная: корень сайта, /index.html, /index.php и корень языка (/ru/); /it/ или /pr/ это раздел
+    услуги, а не язык."""
     if not isinstance(url, str):
         return False
     _host, _slash, path = re.split(r"[?#]", url.split("://", 1)[-1])[0].partition("/")
     return _HOME_PATH.fullmatch(path) is not None
 
 
+def home_head(url, title) -> frozenset | None:
+    """Основы начала заголовка главной, до двоеточия, запятой, черты или тире: чему посвящен сайт целиком («Стоматология
+    Улыбка в Казани: имплантация, брекеты» → стоматология, улыбка). Дальше обычно список услуг. Не главная: None."""
+    if not is_home(url):
+        return None
+    return stemset(re.split(r"[:,;|•—–]|\s-\s", title if isinstance(title, str) else "", maxsplit=1)[0])
+
+
 def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: frozenset = frozenset(),
-           home: bool = False) -> bool:
+           head: frozenset | None = None) -> bool:
     """Своя страница уже отвечает на запрос. Для страницы отрасли это любая страница, где названы и отрасль, и хоть что-то
     еще из запроса («Клиенты для юристов: компании под вашу практику» для «поиск клиентов для юристов»); общая страница
     услуги без отрасли ее не заменяет. Обратно тоже: наша статья под отрасль (page_segment) общую тему услуги не закрывает.
     Слова «сайт», «услуга», «компания» сами по себе услугу не называют; но почти тот же
     заголовок («Сайты для клиник» для «создание сайта клиники») это та же страница, как и у обычной темы.
-    home: заголовок главной перечисляет все услуги сразу, и слова темы внутри него еще не страница этой услуги. Главная
-    отвечает на запрос, только если заголовок почти тот же."""
-    if home and query_norm.jaccard(stems, page) < query_norm.SIMILARITY:
+    head (home_head): страница главная. Ее заголовок перечисляет все услуги сразу, и слова темы внутри него еще не страница
+    этой услуги. Главная отвечает на запрос, если заголовок почти тот же или все слова запроса в его начале."""
+    if head is not None and not stems <= head and query_norm.jaccard(stems, page) < query_norm.SIMILARITY:
         return False
     if segment:
         return segment <= page and (bool((stems - segment - _SEGMENT_COMMON) & page) or _similar(stems, page))
@@ -400,10 +409,17 @@ def _address(url: str) -> str:
 
 def _nearest(pages: list, stems: frozenset, segment: frozenset, intent: str) -> dict | None:
     """Самая близкая своя страница под запрос, а не первая по списку: тему «лечение кариеса» закрывает страница услуги,
-    а не общий список. При равной близости: для покупки страница услуги, для остальных намерений статья."""
-    found = [p for p in pages if covers(stems, segment, p["key"], p.get("segment", frozenset()), is_home(p["url"]))]
+    а не общий список. Главный запрос сайта («стоматология») остается у главной, а не уходит на «Детскую стоматологию»,
+    пока нет страницы почти с тем же заголовком. При равной близости: для покупки страница услуги, для остальных
+    намерений статья."""
+    found = [p for p in pages if covers(stems, segment, p["key"], p.get("segment", frozenset()), p.get("head"))]
     first = "page" if intent in PAGE_UPDATE_INTENTS else "article"
-    return max(found, key=lambda p: (query_norm.jaccard(stems, p["key"]), p["kind"] == first), default=None)
+
+    def rank(p: dict) -> tuple:
+        near = query_norm.jaccard(stems, p["key"])
+        return near >= query_norm.SIMILARITY or stems <= (p.get("head") or frozenset()), near, p["kind"] == first
+
+    return max(found, key=rank, default=None)
 
 
 def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None):
@@ -440,7 +456,7 @@ def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None)
             if stems:
                 pages.append({"url": p["url"], "slug": ours_here.get("slug") if ours_here else None,
                               "title": p.get("title") or p.get("h1"), "key": stems,
-                              "kind": "article" if ours_here else "page", "noindex": bool(p.get("noindex"))})
+                              "head": home_head(p["url"], text), "kind": "article" if ours_here else "page", "noindex": bool(p.get("noindex"))})
     checked = len(seen)
     status = "ok" if (full or near) and checked else "partial" if checked or index else "none"
     why = None if status == "ok" and not near else ("нет списка страниц сайта" if status == "none" else _index_why(index, crawl, checked))

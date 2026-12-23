@@ -166,6 +166,52 @@ describe("«Запросить доступы» (Issue #1206)", () => {
       expect([guideLink(), mocks.api.getSiteSetup.mock.calls.length]).toEqual([G + "drugoy/", read + 1]);
     });
 
+    it("сбой чтения и проба другого адреса ожидание не прерывают", async () => {
+      const getProbe = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("сеть")).mockResolvedValue({ ...probe(), url: "https://other.example" });
+      use(getProbe, vi.fn().mockRejectedValue(busy()));
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
+      draw();
+      await tick(9000);
+      expect([guideLink(), getProbe.mock.calls.length]).toEqual([undefined, 4]);
+      getProbe.mockResolvedValue(probe());
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("tilda"));
+      await tick(3000);
+      expect(guideLink()).toBe(G + "tilda/");
+    });
+
+    it("отказ был из-за пробы прежнего адреса: после ожидания смотрим сайт сами", async () => {
+      const probeSite = vi.fn().mockRejectedValueOnce(busy()).mockResolvedValue({});
+      use(vi.fn().mockResolvedValue(null), probeSite);
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
+      draw();
+      await tick(40_000);
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("wordpress"));
+      expect(probeSite).toHaveBeenCalledTimes(1);
+      await tick(6000);
+      expect([guideLink(), probeSite.mock.calls.length]).toEqual([G + "wordpress/", 2]);
+    });
+
+    it("чтение пробы зависло: через 45 секунд сообщение все равно отдаем", async () => {
+      use(vi.fn().mockResolvedValueOnce(null).mockReturnValue(new Promise(() => undefined)), vi.fn().mockRejectedValue(busy()));
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
+      draw();
+      await tick(40_000);
+      expect(guideLink()).toBeUndefined();
+      await tick(6000);
+      expect(guideLink()).toBe(G + "drugoy/");
+    });
+
+    it("клиенту сайт не смотрим и сообщение не держим", async () => {
+      const getProbe = vi.fn();
+      use(getProbe, vi.fn());
+      mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("tilda"));
+      render(<MemoryRouter><AccessInvite onlyActive /></MemoryRouter>);
+      await tick(0);
+      expect(guideLink()).toBe(G + "tilda/");
+      expect(getProbe).not.toHaveBeenCalled();
+    });
+
     it("ушли с экрана: опрос прекращен, а проба не уходит в другой проект", async () => {
       const getProbe = vi.fn().mockResolvedValue(null), probeSite = vi.fn().mockRejectedValue(busy());
       use(getProbe, probeSite);
@@ -174,7 +220,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
       unmount();
       const asked = getProbe.mock.calls.length;
       await tick(30_000);
-      expect(getProbe.mock.calls.length).toBe(asked);
+      expect([getProbe.mock.calls.length, probeSite.mock.calls.length]).toEqual([asked, 1]);
       let answer: (v: unknown) => void = () => undefined;
       getProbe.mockReturnValue(new Promise((ok) => { answer = ok; }));
       probeSite.mockClear();

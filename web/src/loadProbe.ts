@@ -39,23 +39,27 @@ export async function firstProbe(api: Api, url: string, looking: (on: boolean) =
     return true;
   } catch (e) {
     // отказ по частоте: сайт смотрят прямо сейчас, запустила соседняя вкладка или эта же до обновления страницы
-    if (e instanceof ApiRequestError && e.status === 429) return await othersProbe(api, url, last, wanted);
-    return false; // сбой: ссылку можно выдать и так
+    if (!(e instanceof ApiRequestError && e.status === 429)) return false; // сбой: ссылку можно выдать и так
+    if (await othersProbe(api, url, last, wanted) || !wanted()) return true;
+    // не дождались: отказ мог быть и после законченной пробы другого адреса, за это время он истек
+    await probeOnce(api, url).catch(() => undefined);
+    return true;
   } finally {
     looking(false);
   }
 }
 
-/** Ждем чужую пробу. Не дождались: все равно true, настройку стоит прочитать последний раз. */
+/** Ждем чужую пробу. Зависшее чтение предел не продлевает. true: проба появилась. */
 async function othersProbe(api: Api, url: string, last: SiteProbe | null, wanted: () => boolean): Promise<boolean> {
   const end = Date.now() + RUNNING_MS;
   while (Date.now() < end) {
     await new Promise((next) => setTimeout(next, POLL_MS));
     if (!wanted()) break;
-    const now = await api.getProbe().catch(() => null);
-    if (now && probeIsFor(now, url) && now.checked_at !== last?.checked_at) break;
+    const late = new Promise<null>((stop) => setTimeout(() => stop(null), Math.max(0, end - Date.now())));
+    const now = await Promise.race([api.getProbe().catch(() => null), late]);
+    if (now && probeIsFor(now, url) && now.checked_at !== last?.checked_at) return true;
   }
-  return true;
+  return false;
 }
 
 /**

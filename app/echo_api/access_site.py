@@ -119,8 +119,8 @@ def page_state(db: Session, client_id, link: dict | None = None) -> dict | None:
                  "dns": _dns(db, client_id, data)}
     running = data["status"] == "active" and data["yandex"]
     out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])
-    # где код вставляет человек, о пустых причинах и работающем коде уже сказал _code
-    out["checking"] = (running and (data["channel"] not in CODE_STEPS or bool(data["needs"]) and not out["code"])
+    # где код вставляет человек, о работающем коде и о первом проходе уже сказал _code
+    out["checking"] = (running and (data["channel"] not in CODE_STEPS or not out["code"])
                        and all(n["code"] in CHECKING or n["code"] in CHECKING_CODE and not data["steps"]["code"]
                                for n in data["needs"])
                        and not all(data["steps"][k] for k in ("code", "webmaster")))

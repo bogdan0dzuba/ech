@@ -549,7 +549,8 @@ def test_site_we_still_look_at_is_not_ready_where_a_person_puts_the_code(db, wor
     real = site_setup.view
     for needs, code, want in ((["site_closed"], False, True), (["counter_unknown"], False, True),
                               (["add_webmaster", "site_closed"], False, True), ([], False, False),
-                              (["site_closed", "choose_counter"], False, False), (["add_webmaster"], True, False)):
+                              (["site_closed", "choose_counter"], False, False), (["add_webmaster"], True, False),
+                              (["counter_unknown"], True, False), ([], True, False)):
         steps = {"code": code, "webmaster": False, "counter": True, "data": code}
         monkeypatch.setattr(site_setup, "view", lambda *a, needs=needs, steps=steps: {
             **real(*a), "status": "active", "needs": [{"code": n} for n in needs], "steps": steps, "channel": channel})

@@ -57,6 +57,7 @@ def setup_client(db, gh=None, *, limit=2, confirm=True, fmt=FORMAT):
     gh = gh or FakeGitHub()
     repo_access.connect(db, repo_access.Checker(transport=gh.transport()), cid, None, REPO, TOKEN, consent=True,
                         limit=False, consent_version=repo_access.CONSENT_VERSION)
+    repo_access.set_auto_merge(db, cid, None, False)  # здесь сливает владелец; автослияние в test_repo_auto_merge
     if confirm:
         repo_access.set_format(db, cid, fmt, None)
     return cid, gh

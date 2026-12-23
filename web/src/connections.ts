@@ -498,7 +498,7 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
   if (publishKind(site.engine, site.blog_place, site.repo_kept) === "repo") {
     const r = accessState(me, undefined, extras.repo);
     const tail: Record<ConnState, string> = {
-      connected: "доступ выдан, сливаете запросы вы",
+      connected: extras.repo?.status === "ready" && extras.repo.data.auto_merge ? "доступ выдан, запросы сливаем мы" : "доступ выдан, сливаете запросы вы",
       configured: "доступ настроен",
       action_required: "доступ перестал работать, проверьте или выдайте заново",
       not_connected: skipped.has("access") ? "доступ пропущен, статьи на сайт пока не выйдут" : "блог пока не подключен, без этого статьи на сайт не выйдут",

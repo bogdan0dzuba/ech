@@ -342,6 +342,7 @@ def test_install_callback_connects_one_repo_without_storing_secret(web, db, fake
     view = web.get(URL).json()
     assert view["method"] == "app" and view["token_mask"] is None and view["status"] == "no_format"
     assert view["consent_current"] is True and view["consent_version"] == repo_access.APP_CONSENT_VERSION
+    assert view["auto_merge"] is True and acc.auto_merge_version == repo_access.APP_AUTO_MERGE_VERSION
     assert "ghs_" not in json.dumps(view)
 
 
@@ -491,7 +492,8 @@ def test_recheck_and_disconnect_for_app(web, db, fake):
     assert acc.status == "revoked" and acc.installation_id is None and acc.repository_id is None
 
 
-def test_switching_from_token_to_app_resets_auto_merge_keeps_format(web, db, fake):
+@pytest.mark.parametrize("was_on", [True, False])
+def test_switching_from_token_to_app_keeps_auto_merge_choice_and_format(web, db, fake, was_on):
     from fake_github import TOKEN
 
     owner_with_site(web)
@@ -500,11 +502,14 @@ def test_switching_from_token_to_app_resets_auto_merge_keeps_format(web, db, fak
     assert r.status_code == 200, r.text
     cid = db.scalar(select(Client.id))
     repo_access.set_format(db, cid, FORMAT, None)
-    repo_access.set_auto_merge(db, cid, None, True, repo_access.AUTO_MERGE_VERSION)
+    assert repo_access.auto_merge_on(row(db))
+    if not was_on:
+        repo_access.set_auto_merge(db, cid, None, False)
     back(callback(web, start(web)))
     acc = row(db)
     assert acc.method == "app" and acc.token_enc is None and acc.format_confirmed_at is not None
-    assert acc.auto_merge_at is None  # согласие на автослияние давалось к тексту «вашим токеном»
+    assert repo_access.auto_merge_on(acc) is was_on  # новый текст приложения согласован, выбор клиента прежний
+    assert acc.auto_merge_version == (repo_access.APP_AUTO_MERGE_VERSION if was_on else None)
     with pytest.raises(repo_access.ConnectError):
         repo_access.set_auto_merge(db, cid, None, True, repo_access.AUTO_MERGE_VERSION)
     repo_access.set_auto_merge(db, cid, None, True, repo_access.APP_AUTO_MERGE_VERSION)
@@ -532,6 +537,9 @@ def test_member_cannot_start(web, db, gw, fake):
 APP_TEXT_SHA = {
     ("app-consent-text", "APP_CONSENT_VERSION", "2026-12-17.1"):
         "04617af42edd286b71725f76e9120988361cfc54da3dd48279803a69958d2621",
+    # решение __PR__: согласие на подключение содержит и автослияние
+    ("app-consent-text", "APP_CONSENT_VERSION", "2026-12-23.2"):
+        "e1e434c338fd561c2cb9eacdd77bba0542c4bb25a5ddf373556af3308a5d5cc7",
     ("app-auto-merge-text", "APP_AUTO_MERGE_VERSION", "2026-12-17.1"):
         "9041006662c22b6eaeeeef2c80179f294252c86399382db16dc3d7cf2cb4a469",
     # решение 1024: правила наборов, которые приложение не обходит, автослиянию не мешают

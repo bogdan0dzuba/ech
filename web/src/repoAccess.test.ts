@@ -110,7 +110,8 @@ describe("текст согласия называет то, что мы дел�
     const { CONSENT_LABEL, CONSENT_RISKS } = await import("./repoAccess");
     expect(CONSENT_LABEL).toMatch(/читать файлы/);
     expect(CONSENT_LABEL).toMatch(/ветки echo/);
-    expect(CONSENT_LABEL).toMatch(/В основную ветку Echo AI не пишет/);
+    expect(CONSENT_LABEL).toMatch(/сливать эти запросы в основную ветку не раньше чем через час/);
+    expect(CONSENT_RISKS.join("\n")).toMatch(/вашим токеном[^]*нажмите «Выключить»[^]*ваш выбор сохраняется/);
     const risks = CONSENT_RISKS.join("\n");
     expect(risks).toMatch(/сам открыть и слить/);
     expect(risks).toMatch(/одобрением другим человеком/);
@@ -121,6 +122,15 @@ describe("текст согласия называет то, что мы дел�
     expect(REMOTE_OK).toMatch(/принял запрос на отзыв/);
     expect(DISCONNECT_NOTE).toMatch(/необратим/);
     expect(DISCONNECT_NOTE).toMatch(/письмо/);
+  });
+});
+
+describe("кто сливает запросы", () => {
+  it("в списках подключений: сливаем мы при включенном автослиянии, иначе вы", () => {
+    for (const method of ["token", "app"] as const) {
+      expect(repoStateNote({ ...base, status: "active", method, auto_merge: true }).note).toMatch(/сливаем их мы/);
+      expect(repoStateNote({ ...base, status: "active", method, auto_merge: false }).note).toMatch(/сливаете их вы/);
+    }
   });
 });
 
@@ -163,12 +173,13 @@ describe("доступ через приложение GitHub", () => {
     expect(repoStateNote({ ...app, status: "needs_action", reason: null }).note).not.toMatch(/токен/);
   });
   it("тексты согласия честно называют права, от чьего имени работаем, сборку и отзыв", () => {
-    expect(APP_CONSENT_VERSION).toBe("2026-12-17.1");
+    expect(APP_CONSENT_VERSION).toBe("2026-12-23.2");
     expect(APP_AUTO_MERGE_VERSION).toBe("2026-12-18.1");
     const risks = APP_CONSENT_RISKS.join("\n");
     for (const part of [/Echo-AI-clients/, /Contents/, /Pull requests/, /\.github\/workflows/, /echo-ai-clients\[bot\]/, /сборку/, /48 часов/, /7 суток/, /Configure/, /echo\//]) expect(risks).toMatch(part);
     expect(risks).not.toMatch(/ваш токен/);
-    expect(APP_CONSENT_LABEL).toMatch(/В основную ветку Echo AI не пишет/);
+    expect(APP_CONSENT_LABEL).toMatch(/сливать эти запросы в основную ветку не раньше чем через час/);
+    expect(risks).toMatch(/от имени приложения[^]*нажмите «Выключить»[^]*ваш выбор сохраняется/);
     expect(APP_AUTO_MERGE_RISKS.join("\n")).toMatch(/приложение Echo AI \(echo-ai-clients\[bot\]\)/);
     expect(APP_AUTO_MERGE_RISKS.join("\n")).not.toMatch(/вашим токеном|ваш токен/);
     expect(APP_AUTO_MERGE_LABEL).toMatch(/приложению Echo AI/);

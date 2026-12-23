@@ -251,7 +251,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     out.push({
       id: "google",
       title: "Google: Search Console и GA4",
-      about: "Поиск и посещаемость из Google, числа раз в сутки. По желанию, только чтение.",
+      about: me.google_site_add ? "Поиск и посещаемость из Google, числа раз в сутки. По желанию. Если сайта в Search Console нет, добавим его сами." : "Поиск и посещаемость из Google, числа раз в сутки. По желанию, только чтение.",
       ...withSkip("google", googleState(me), skipped),
       needsSite: !site,
       skippable: true,

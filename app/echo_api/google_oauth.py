@@ -4,11 +4,17 @@
 делаем (docs/SEO-INTEGRATIONS.md). Поэтому права openid, email и profile не запрашиваются: личность в Google нам не
 нужна, хранится только выданный доступ к двум сервисам.
 
-Права только на чтение (минимально нужные):
+Права на чтение (минимально нужные):
 - https://www.googleapis.com/auth/webmasters.readonly: список сайтов Search Console и поисковая статистика;
 - https://www.googleapis.com/auth/analytics.readonly: список ресурсов GA4 и отчеты.
 Google показывает права по отдельности (детальное согласие): клиент может дать только одно. Подключение считается
 рабочим, если выдано хотя бы одно из двух (complete()); какие именно, видно в scopes подключения.
+
+Добавление сайта за клиента (Issues #343, #357, docs/SITE-SETUP.md): с ECHO_GOOGLE_SITE_ADD=on и только по кнопке, у
+которой об этом сказано, вместо webmasters.readonly просим webmasters (в него чтение входит) и
+siteverification.verify_only.
+Право изменить или удалить владельцев сайта (полное siteverification) не просим никогда. Выключатель включают, когда
+эти права добавлены в приложение Google (docs/oauth-google.md, раздел «Добавление сайта за клиента»).
 
 Набор предлагаемых прав задает настройка сервера ECHO_GOOGLE_SCOPES (Issue #354, решение 103): `gsc` (только Search
 Console), `gsc,ga4` (оба, по умолчанию, когда настройка не задана) или `ga4`. Из предлагаемого одно согласие просит
@@ -46,12 +52,15 @@ REVOKE_URL = 'https://oauth2.googleapis.com/revoke'
 REDIRECT_URI = 'https://api.echo-ai.tech/auth/google/callback'
 GSC_SCOPE = 'https://www.googleapis.com/auth/webmasters.readonly'
 GA4_SCOPE = 'https://www.googleapis.com/auth/analytics.readonly'
-# известные права чтения; расширять (запись, подтверждение сайта) только отдельной ступенью согласия
+# известные права чтения: без одного из них подключение не рабочее
 SCOPES = (GSC_SCOPE, GA4_SCOPE)
-# Права ступени 2 (Issue #354, часть B): здесь только имена для флагов; не запрашиваются и в SCOPES не входят
+# Права записи: в SCOPES не входят. Первые два просит только добавление сайта (start, add=True); GA4_EDIT_SCOPE не
+# запрашивается, это имя для флага
 GSC_WRITE_SCOPE = 'https://www.googleapis.com/auth/webmasters'
 SITE_VERIFY_SCOPE = 'https://www.googleapis.com/auth/siteverification.verify_only'
 GA4_EDIT_SCOPE = 'https://www.googleapis.com/auth/analytics.edit'
+ADD_SCOPES = (GSC_WRITE_SCOPE, SITE_VERIFY_SCOPE)
+ADD_ENV = 'ECHO_GOOGLE_SITE_ADD'  # несекретная настройка: on | off (по умолчанию off)
 SCOPES_ENV = 'ECHO_GOOGLE_SCOPES'  # несекретная настройка (/etc/echo/api-public.env): gsc | ga4 | gsc,ga4
 SERVICES = {'gsc': GSC_SCOPE, 'ga4': GA4_SCOPE}  # порядок = порядок прав в запросе
 _warned = set()  # недопустимые значения настройки, о которых уже написано в журнал (одна строка на значение)
@@ -94,6 +103,22 @@ def requested_for(ga4: bool):
     return tuple(SERVICES[n] for n in names if n == 'gsc' or ga4)
 
 
+def add_enabled() -> bool:
+    """Предлагаем ли добавить сайт клиента в Search Console. Читается при каждом вызове."""
+    return (os.environ.get(ADD_ENV, 'off').strip().lower() == 'on' and configured()
+            and 'gsc' in (offered() or ()))
+
+
+def can_add(scope) -> bool:
+    """Выданы ли оба права, которыми сайт подтверждают и добавляют."""
+    return set(ADD_SCOPES) <= granted_set(scope)
+
+
+def with_add(scopes):
+    """Набор чтения scopes с правами на добавление сайта: webmasters заменяет webmasters.readonly."""
+    return (*(GSC_WRITE_SCOPE if s == GSC_SCOPE else s for s in scopes), SITE_VERIFY_SCOPE)
+
+
 def configured() -> bool:
     return (bool(os.environ.get('GOOGLE_CLIENT_ID')) and bool(os.environ.get('GOOGLE_CLIENT_SECRET'))
             and offered() is not None)
@@ -111,8 +136,7 @@ def complete(scope) -> bool:
 def capabilities(scope) -> dict:
     """Возможности по фактически выданным правам подключения (scope: строка прав через пробел, как connection.scopes).
 
-    gsc_write, site_verify, ga4_edit зарезервированы для ступени 2 (часть B Issue #354): сейчас права записи не
-    запрашиваются, поэтому они false; считаются от прав, чтобы часть B только добавила права в запрос."""
+    gsc_write и site_verify выданы вместе с согласием на добавление сайта; ga4_edit не запрашивается."""
     granted = granted_set(scope)
     return {
         'gsc_read': GSC_SCOPE in granted, 'ga4_read': GA4_SCOPE in granted,
@@ -124,16 +148,19 @@ def client_ref(client_id) -> str:
     return REF_PREFIX + str(client_id)
 
 
-def start(state_key, client_id, session_id, store, now=None, app_client_id=None, ga4=False):
+def start(state_key, client_id, session_id, store, now=None, app_client_id=None, ga4=False, add=False):
     """Вернуть (url, nonce). nonce положить в HttpOnly cookie на путь /auth/google на время y.STATE_TTL.
 
     access_type=offline и prompt=consent: Google выдает refresh-токен (без него доступ кончится через час).
     include_granted_scopes=false: не присоединять к доступу права, выданные приложению раньше (только настроенные).
     Права: requested_for(ga4) из настройки ECHO_GOOGLE_SCOPES; недопустимая настройка или пустой набор: OAuthError.
+    add: человек нажал кнопку со словами про добавление сайта; без выключателя ECHO_GOOGLE_SITE_ADD ничего не меняет.
     """
     scopes = requested_for(ga4)
     if not scopes:
         raise y.OAuthError('Недопустимая настройка прав Google или нечего запрашивать')
+    if add and add_enabled():
+        scopes = with_add(scopes)
     state, nonce = y.make_state(state_key, client_ref(client_id), session_id, store, now)
     query = urllib.parse.urlencode({
         'response_type': 'code', 'client_id': app_client_id or y._env('GOOGLE_CLIENT_ID'),
@@ -160,6 +187,8 @@ def _token_call(data, post, now, old_refresh=None, check_scopes=True, revoker=No
         granted = reply.get('scope')
         if granted is not None and not isinstance(granted, str):
             raise ValueError
+        if granted is not None and GSC_WRITE_SCOPE in granted.split() and GSC_SCOPE not in granted.split():
+            granted += ' ' + GSC_SCOPE  # чтение входит в право записи, а остальной код проверяет право чтения
         if check_scopes and not complete(granted):
             # Google выдал токен без прав на данные: клиент снял обе галочки. Не храним и отзываем (лучшее усилие)
             issued = reply.get('refresh_token') or reply.get('access_token')

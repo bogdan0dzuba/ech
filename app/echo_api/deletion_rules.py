@@ -81,6 +81,7 @@ DELETION_RULES: dict[str, Rule] = {
     "site_edit_setting": Rule(DELETE, "Б", "настройки правок сайта"),
     "site_setup": Rule(DELETE, "Б", "настройка сайта: согласие владельца и состояние наблюдения (Issue 1207)"),
     "site_setup_op": Rule(DELETE, "Б", "журнал настройки сайта: номер счетчика, код подтверждения, номер запроса"),
+    "google_site": Rule(DELETE, "Б", "добавление сайта в Search Console: ход и код подтверждения (Issue 357)"),
     # В. «О компании» с автозаполнением (решение 935): черновик и найденное на сайте; анкета остается в `brief`
     "company_profile_run": Rule(DELETE, "В", "запуски извлечения сведений о компании с сайта"),
     "company_profile_fact": Rule(DELETE, "В", "факты с цитатами, найденные на страницах сайта"),
@@ -192,6 +193,7 @@ DELETE_ORDER: tuple[str, ...] = (
     "access_invite_provider", "access_invite", "service_activation", "service_package_event",
     "service_package", "tg_channel", "vk_channel", "channel_autopost",
     "site_baseline_item", "site_edit_event", "site_edit_setting", "site_setup_op", "site_setup",
+    "google_site",
     "site_index_page", "site_index", "site_metric", "site_metric_history", "site_speed_run", "site_plan", "site_probe",
     "site_traffic_day", "site_traffic_state", "site_page_window", "weekly_report_part", "weekly_signal",
     "monthly_report_part",

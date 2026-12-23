@@ -26,6 +26,7 @@ from echo_api import (
     connections,
     crypto,
     domain_names,
+    google_site,
     publish_connection,
     repo_access,
     service_hold,
@@ -151,6 +152,7 @@ def page_state(db: Session, client_id, link: dict | None = None) -> dict | None:
                  "dns": _dns(db, client_id, data)}
     running = data["status"] == "active" and data["yandex"]
     out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])
+    _google(db, client_id, data, out)
     # где код вставляет человек, о работающем коде и о первом проходе уже сказал _code
     out["checking"] = (running and (data["channel"] not in CODE_STEPS or not out["code"])
                        and all(n["code"] in CHECKING or n["code"] in looking and not data["steps"]["code"]
@@ -159,6 +161,19 @@ def page_state(db: Session, client_id, link: dict | None = None) -> dict | None:
     # настройка за 30 дней не закончилась и больше не смотрит: «дальше все сделаем мы» неправда
     out["stopped"] = data["status"] == "expired" and data["yandex"]
     return out if any(out.values()) else None
+
+
+def _google(db: Session, client_id, data: dict, out: dict) -> None:
+    """Код подтверждения Google (`google_site`), если его вставляет человек. Код счетчика тоже ждет вставки: отдаем
+    одним куском, чтобы на сайт не заходили дважды."""
+    steps, found = CODE_STEPS.get(data["channel"], CODE_STEPS["other"]), google_site.view(db, client_id)
+    out["google"] = None
+    if found["need"] != "install_code" or not found["tag"] or data["channel"] == "wordpress":
+        return
+    if out["code"] is not None and out["code"]["status"] == "ready":
+        out["code"].update(text=found["tag"] + "\n" + out["code"]["text"], google=True)
+    else:
+        out["google"] = {"status": "ready", "text": found["tag"], "steps": list(steps)}
 
 
 def _wordpress(db, client_id, data) -> dict | None:
@@ -416,7 +431,8 @@ def wordpress(body: Folder, db: Session = Depends(get_db), settings: Settings = 
 
 @subrouter.post("/check")
 def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get_resolver),
-          runner=Depends(site_setup.get_runner), deps=Depends(site_setup.get_deps)):
+          runner=Depends(site_setup.get_runner), deps=Depends(site_setup.get_deps),
+          google_deps=Depends(google_site.get_deps)):
     """Человек вставил код или добавил запись: проверить сейчас. Частота та же, что у кнопок кабинета; слишком часто:
     просто отдаем текущее состояние."""
     link, refusal = _open(db, body.token)
@@ -431,6 +447,12 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
                 site_setup.submit(cid, runner, deps)
         except site_setup.Refused as e:
             soon = e.code == "rate_limited"
+    if state.get("google") or (state.get("code") or {}).get("google"):
+        try:
+            google_site.check_now(db, cid, link["created_by"])
+            google_site.submit(cid, runner, google_deps)
+        except google_site.Refused as e:
+            soon = soon or e.code == "rate_limited"
     if (state.get("dns") or {}).get("status") in ("pending", "wait"):
         publish_connection.check_blog(db, cid, link["created_by"], resolver, blog.get(db, cid),
                                       site_setup.site_of(db, cid))

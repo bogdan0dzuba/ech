@@ -16,6 +16,7 @@ from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import AppUser, AuditLog, Membership, Site, WpCredential
+from echo_api.publishing.live import site_target
 from echo_api.publishing.wordpress import WordPressAdapter
 
 H = {"Origin": ORIGIN}
@@ -295,6 +296,62 @@ def test_recheck_marks_needs_action_and_recovers(web, db, gw, site):
     site.caps = dict(AUTHOR_CAPS)
     body = web.post("/api/connections/wordpress/check", headers=H).json()
     assert body["status"] == "connected" and body["reason"] is None
+
+
+def engine_now(db, value=None):
+    if value is not None:
+        db.execute(text("UPDATE site SET engine = :e"), {"e": value})
+        db.commit()
+    return db.scalar(select(Site.engine))
+
+
+@pytest.mark.parametrize("before, after, ready", [("unknown", "wordpress", True), ("wordpress", "wordpress", True),
+                                                  ("other", "other", False)])
+def test_connecting_wordpress_settles_an_unknown_engine(web, db, gw, site, before, after, ready):
+    """Доступ принят, значит, сайт на WordPress: без движка публикатор его не берет. Ответ человека не меняем."""
+    owner_with_site(web)
+    engine_now(db, before)
+    assert connect(web).status_code == 200
+    assert engine_now(db) == after
+    assert site_target(db, row(db).client_id)["ready"] is ready
+    detail = db.scalar(select(AuditLog.detail).where(AuditLog.action == "wordpress.connect"))
+    assert detail.get("engine_set") is (True if before == "unknown" else None)
+
+
+def test_refused_access_does_not_settle_the_engine(web, db, gw, site):
+    owner_with_site(web)
+    engine_now(db, "unknown")
+    site.caps = dict(EDITOR_CAPS, manage_options=True)
+    assert connect(web).status_code == 422
+    assert engine_now(db) == "unknown"
+
+
+def test_recheck_settles_the_engine_of_an_older_access(web, db, gw, site):
+    """Доступ сохранили до этого правила: «Проверить» доводит дело до конца, отказ сайта ничего не доказывает."""
+    owner_with_site(web)
+    connect(web)
+    engine_now(db, "unknown")
+    unlimit(db)
+    site.caps = dict(EDITOR_CAPS, manage_options=True)
+    web.post("/api/connections/wordpress/check", headers=H)
+    assert engine_now(db) == "unknown"
+    unlimit(db)
+    site.caps = dict(AUTHOR_CAPS)
+    assert web.post("/api/connections/wordpress/check", headers=H).json()["status"] == "connected"
+    assert engine_now(db) == "wordpress" and site_target(db, row(db).client_id)["ready"]
+
+
+def test_unknown_engine_does_not_replace_a_proven_one(web, db, gw, site):
+    """«Не знаю» при работающем доступе не останавливает публикацию, другой движок человек выбрать может. Без доступа
+    или для другого сайта «Не знаю» остается ответом."""
+    save = lambda engine, url="client.example": web.put(  # noqa: E731
+        "/api/site", json={"url": url, "engine": engine}, headers=H).json()["engine"]
+    owner_with_site(web)
+    assert save("unknown") == "unknown"
+    connect(web)
+    assert save("unknown") == "wordpress"
+    assert save("tilda") == "tilda"
+    assert save("unknown", "drugoi.example") == "unknown"
 
 
 def test_recheck_network_failure_keeps_status(web, db, gw, site):

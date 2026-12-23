@@ -10,6 +10,8 @@ export interface SiteStep {
   text: string;
   /** Одна кнопка к нужному месту. `account`: экран управления, а не кабинет сайта, переключать сайт не нужно. */
   action?: { label: string; to: string; account?: boolean };
+  /** Второй путь к тому же: подключить может не этот человек, а тот, у кого доступ. */
+  other?: { label: string; to: string };
 }
 
 const METRIKA = "/connect?step=metrika", WEBMASTER = "/connect?step=webmaster", BLOG = "/connect?step=access";
@@ -88,7 +90,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     }),
     ask_access: () => staff
       ? { text: (reason && LINK_ANSWER[reason]) ?? "Нет доступа к Яндексу", action: { label: "Запросить доступы", to: ACCESS_INVITE_PATH } }
-      : { text: "Яндекс не подключен", action: { label: "Подключить", to: METRIKA } },
+      : { text: "Яндекс не подключен", action: { label: "Подключить свой", to: METRIKA }, other: { label: "Ссылка владельцу", to: ACCESS_INVITE_PATH } },
     ask_access_again: () => ({
       text: (staff && reason && LINK_ANSWER[reason]) || "Доступ к Яндексу перестал работать",
       action: staff ? { label: "Запросить снова", to: ACCESS_INVITE_PATH } : { label: "Восстановить", to: "/connect" },
@@ -202,6 +204,19 @@ export const SERVICE_STATE: Record<SiteServiceState, { mark: string; text: strin
   off: { mark: "+", text: "не подключено" },
   unknown: { mark: "?", text: "нет данных" },
 };
+
+/**
+ * Подключения сайта одной строкой. «Работает» и «сервисов», а не «Подключено N из M»: так считает экран «Подключения», и
+ * там другие строки (вход в Яндекс, счетчик и Вебмастер отдельно, без соцсетей). Подключенное, но еще без данных, это «ждем».
+ */
+export function servicesLine(states: { name: string; state: SiteServiceState }[]): string {
+  const on = states.filter((s) => s.state === "on").length;
+  if (on === states.length) return "Все подключено";
+  const waits = states.filter((s) => s.state === "wait").map((s) => s.name).join(", ");
+  if (on) return waits ? `Работает ${on} из ${states.length}, ждем: ${waits}` : `Работает ${on} из ${states.length} сервисов`;
+  if (waits) return `Ждем: ${waits}`;
+  return states.every((s) => s.state === "off") ? "Не подключено" : "Пока не работает";
+}
 
 const SITE_SCREENS = ["/overview", "/analytics", "/ai", "/articles", "/strategy", "/published", "/settings", "/brief", "/notifications",
   "/connect", "/audit", "/health", "/plan", "/edit"];

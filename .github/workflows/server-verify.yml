@@ -31,7 +31,8 @@ jobs:
           bad() { echo "ПРОВАЛ: $*"; fail=1; }
           for d in echo-ai.tech www.echo-ai.tech app.echo-ai.tech api.echo-ai.tech; do
             echo "== $d"
-            out=$(curl -sS -m 20 -o /dev/null -w '%{http_code} %{ssl_verify_result} %{redirect_url}' "https://$d/" 2>&1)
+            # api без службы отвечает 502 через 30 секунд ожидания (ops/Caddyfile), предел curl больше
+            out=$(curl -sS -m 45 -o /dev/null -w '%{http_code} %{ssl_verify_result} %{redirect_url}' "https://$d/" 2>&1)
             echo "https: $out"
             read -r code verify redirect <<< "$out"
             [[ "$verify" == 0 ]] || bad "$d: сертификат не прошел проверку"

@@ -2873,6 +2873,7 @@ def test_needless_request_we_cannot_close_is_left_to_a_person(db, world, code):
     go(db, cid, world)
     need = ss.setup_of(db, cid).needs
     assert [n["code"] for n in need] == ["close_repo_pr"] and need[0]["url"].endswith("/pull/1")
+    assert "lost" not in need[0]  # читать GitHub дает: закрытие увидим сами, слова человека не ждем
     assert ss.view(db, cid)["status"] == "active"
     world.github.close(1)  # закрыл человек
     go(db, cid, world)

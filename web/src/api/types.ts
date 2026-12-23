@@ -3196,6 +3196,8 @@ export interface StrategyDemand {
   region: string | null;
   checked_at: string;
   source: string;
+  /** чей это спрос: запрос людей из снимка; у ручного набора его может не быть */
+  phrase?: string | null;
 }
 export interface StrategyTopic {
   key: string;

@@ -187,8 +187,12 @@ jobs:
           ct=$(git -C "$RUNNER_TEMP/ext" log -1 --format=%ct HEAD)
           [[ "$ct" =~ ^[1-9][0-9]{8,10}$ ]] || { echo "::error::время коммита не определено"; exit 1; }
           echo "ct=$ct" >> "$GITHUB_OUTPUT"
+          # Число спроса в темы ставит упаковка (#769, W2). Релиз без этого правила отверг бы весь набор (demand_from_model),
+          # поэтому сначала спрашиваем код текущего релиза: до выката и после отката наборы идут без чисел.
+          demand=()
+          if ssh $SSH_OPTS echo "grep -q 'measured: bool = False' /opt/echo/current/api/echo_api/strategy.py" 2>/dev/null; then demand=(--demand); fi
           # stderr упаковки в журнал не идет (трассировка Python содержала бы путь с именем клиента)
-          out=$(python3 -I scripts/content_ext_pack.py "$RUNNER_TEMP/ext" "$RUNNER_TEMP/content-ext.tgz" "$ct" 2>/dev/null) \
+          out=$(python3 -I scripts/content_ext_pack.py "$RUNNER_TEMP/ext" "$RUNNER_TEMP/content-ext.tgz" "$ct" "${demand[@]}" 2>/dev/null) \
             || { echo "::error::упаковка статей не прошла (предел файлов или размера, либо ошибка чтения); подробности не печатаются: журнал публичный"; exit 1; }
           echo "$out"
           if [[ "$out" == "файлов: 0, "* ]]; then
@@ -207,6 +211,8 @@ jobs:
         run: |
           set -o pipefail
           d=/opt/echo/content-ext/$TIP
+          # reimport упаковывает заново: каталог, собранный до выката или отката сервера, мог быть с числами спроса или без них
+          if [ "$REIMPORT" = true ]; then ssh $SSH_OPTS echo "rm -rf -- $d 2>/dev/null" || { echo "::error::старый каталог коммита не удален"; exit 1; }; fi
           if ssh $SSH_OPTS echo "test -d $d"; then
             echo "каталог коммита $TIP уже на сервере, загрузка пропущена"
           else

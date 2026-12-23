@@ -1,5 +1,6 @@
 """Упаковка статей ech-content для сервера и workflow доставки (решение 83, Issue 348)."""
 import io
+import json
 import os
 import re
 import subprocess
@@ -91,6 +92,88 @@ class Pack(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.startswith("файлов: 1, "), r.stdout)
         self.assertEqual(self.names(), ["content/kuhni/topics/2026-12-17.json"])
+
+    def topic_set(self, slug="kuhni", *, demand=None, snapshot="top\tкухни на заказ\t900\n", head="# checked_at=2026-12-16\n# region=Россия\n",
+                  listed="kuhni auto\n", reason=""):
+        """Набор из двух тем, снимок и список клиентов с замером."""
+        topics = [{"cluster": "Кухни", "query": q, "intent": "покупка", "asset": "таблица размеров кухонь", "reason": reason}
+                  for q in ("кухня на заказ", "ремонт кухни")]
+        if demand is not None:
+            topics[1]["demand"] = demand
+        body = {"source": "model", "generator": "тред", "brief_sha": "a" * 64, "topics": topics}
+        self.topic_rel = f"content/{slug}/topics/2026-12-17.json"
+        raw = json.dumps(body, ensure_ascii=False, indent=1)
+        write(self.root, self.topic_rel, raw)
+        write(self.root, f"content/{slug}/wordstat/2026-12-16.tsv", head + snapshot)
+        write(self.root, "wordstat-clients.txt", listed)
+        return raw
+
+    def packed(self, *flags):
+        r = subprocess.run([sys.executable, "-I", str(HERE / "content_ext_pack.py"), str(self.root), str(self.out), CT, *flags],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with tarfile.open(self.out) as tar:
+            return tar.extractfile(self.topic_rel).read().decode("utf-8"), r.stdout
+
+    def test_demand_comes_from_the_snapshot(self):
+        self.topic_set()
+        text, out = self.packed("--demand")
+        first, second = json.loads(text)["topics"]
+        self.assertEqual((first["demand"]["count"], first["demand"]["checked_at"]), (900, "2026-12-16"))
+        self.assertNotIn("demand", second)
+        self.assertIn("тем с числом спроса 1 из 2", out)
+        self.assertNotIn("кухн", out)
+        self.assertNotIn("kuhni", out)
+
+    def test_number_written_by_the_author_never_leaves(self):
+        """Число модели не доходит до сервера ни с замером, ни без него, ни до выката нового сервера."""
+        for listed in ("kuhni auto\n", "", "не по формату !\n"):
+            for flags in ((), ("--demand",)):
+                with self.subTest(listed=listed, flags=flags):
+                    self.topic_set(demand={"count": 777777}, listed=listed)
+                    self.assertNotIn("777777", self.packed(*flags)[0])
+
+    def test_without_flag_or_permission_the_set_is_untouched(self):
+        for listed, flags in (("kuhni auto\n", ()), ("drugoy auto\n", ("--demand",)), ("", ("--demand",))):
+            with self.subTest(listed=listed, flags=flags):
+                raw = self.topic_set(listed=listed)
+                self.assertEqual(self.packed(*flags)[0], raw)
+
+    def test_bad_snapshot_does_not_reject_the_set(self):
+        for head in ("", "# checked_at=2126-12-16\n", "# checked_at=16.12.2026\n"):
+            with self.subTest(head=head):
+                raw = self.topic_set(head=head)
+                self.assertEqual(self.packed("--demand")[0], raw)
+
+    def test_broken_sets_go_to_the_server_as_is(self):
+        self.topic_set()
+        for raw in ("не json", "[]", '{"topics": 5}', '{"topics": [5]}', '{"topics": [{"query": 5}]}'):
+            with self.subTest(raw=raw):
+                write(self.root, self.topic_rel, raw)
+                self.assertEqual(self.packed("--demand")[0], raw)
+
+    def test_large_set_does_not_stop_everyone(self):
+        """Перезапись не раздувает файл выше предела доставки, а набор больше предела сервера уходит ему как есть."""
+        api = Path(__file__).resolve().parents[1] / "app/echo_api"
+        self.assertIn("\nMAX_BYTES = 256 * 1024\n", (api / "strategy.py").read_text(encoding="utf-8"))
+        self.assertIn("\nMAX_FILE = st.MAX_BYTES * 2 ", (api / "publishing/topic_sets.py").read_text(encoding="utf-8"))
+        self.assertEqual(pack.MAX_TOPICS_FILE, 512 * 1024)
+        self.topic_set(demand={})
+        body = json.loads((self.root / self.topic_rel).read_text(encoding="utf-8"))
+        body["note"] = "я" * (pack.MAX_TOPICS_FILE // 2 - 2000)
+        write(self.root, self.topic_rel, json.dumps(body, ensure_ascii=False, separators=(",", ":")))
+        before = (self.root / self.topic_rel).stat().st_size
+        self.assertLess(before, pack.MAX_TOPICS_FILE)
+        self.assertLess(len(self.packed("--demand")[0].encode()), before + 1000)
+        raw = json.dumps({**body, "note": "я" * (pack.MAX_TOPICS_FILE // 2)}, ensure_ascii=False)
+        write(self.root, self.topic_rel, raw)
+        self.assertEqual(self.packed("--demand")[0], raw)
+
+    def test_lone_surrogate_does_not_stop_everyone(self):
+        self.topic_set(demand={})
+        path = self.root / self.topic_rel
+        path.write_text(path.read_text(encoding="utf-8").replace('"тред"', '"\\ud800"'), encoding="utf-8")
+        self.assertEqual(json.loads(self.packed("--demand")[0])["generator"], "")
 
     def test_topic_set_symlink_is_not_packed(self):
         write(self.root, "content/kuhni/outside.json", "{}")
@@ -386,7 +469,13 @@ class Workflow(unittest.TestCase):
         self.assertIn("/opt/echo/content-ext/$TIP", self.code)
         self.assertIn("python3 -I scripts/content_ext_pack.py", self.code)
         # stderr упаковки (трассировка с путем) в публичный журнал не идет
-        self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" 2>/dev/null\)')
+        self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" "\$\{demand\[@\]\}" 2>/dev/null\)')
+
+    def test_demand_is_asked_from_the_current_release(self):
+        """Признак, по которому доставка узнает новый сервер, есть в коде сервера."""
+        import re as _re
+        sign = _re.search(r"grep -q '([^']+)' /opt/echo/current/api/echo_api/strategy\.py", self.code).group(1)
+        self.assertIn(sign, (REPO / "app/echo_api/strategy.py").read_text(encoding="utf-8"))
 
     def test_old_dirs_removed_also_without_files(self):
         self.assertIn("if: ${{ !cancelled() && steps.upload.outcome == 'success' }}", self.code)

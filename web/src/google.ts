@@ -13,6 +13,9 @@ export const GSC_WRITE_SCOPE = "https://www.googleapis.com/auth/webmasters";
 export const GOOGLE_ADD_NOTE =
   "Если этого сайта в вашем Search Console нет, мы сами добавим его и подтвердим, что он ваш: на WordPress поставим код подтверждения через плагин, на другом сайте дадим готовый код. Другие сайты и настройки не меняем. На странице Google оставьте все отметки.";
 
+/** Просить ли право добавить сайт: сервер умеет, а сайт Search Console еще не выбран. */
+export const asksAdd = (me: Pick<Me, "google_site_add" | "site">): boolean => me.google_site_add === true && !me.site?.gsc_site_url;
+
 export const GOOGLE_PERMISSIONS_URL = "https://myaccount.google.com/permissions";
 
 export function google(me: Me): Connection | undefined {
@@ -200,6 +203,7 @@ const CONNECT_ERRORS: Record<string, string> = {
   scopes_missing: "Google не выдал ни одного права на чтение: нужен хотя бы Search Console или GA4. Подключите еще раз и отметьте нужные права.",
   session_expired: "Время подключения вышло. Начните еще раз.",
   superseded: CONNECT_SUPERSEDED,
+  gsc_unticked: "На странице Google снята отметка Search Console, поэтому доступ оставили прежним. Нажмите «Подключить Google» еще раз и оставьте все отметки.",
   storage: "Хранилище доступов временно недоступно. Подключение не изменилось: повторите позже.",
   oauth_failed: "Подключение к Google не удалось. Повторите позже.",
 };

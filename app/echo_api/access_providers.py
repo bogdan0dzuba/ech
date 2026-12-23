@@ -238,7 +238,10 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
         if not create_allowed:
             return "missing", None
     if not proven and (empty or not same):
-        lost = existing is not None and existing.status == "needs_action" and not same
+        # Google, который дали по ссылке ради добавления сайта: терять нечего (ничего не выбрано), а аккаунт сотрудник
+        # подтвердит заново, прежнее подтверждение к новому доступу не переходит (google_site)
+        again = asked and create_allowed and existing is not None and existing.delegated_domain == host_of(site.url)
+        lost = existing is not None and existing.status == "needs_action" and not same and not again
         if lost or any(getattr(site, name) is not None for name in values):
             if gap := next(filter(None, gaps.values()), None):
                 raise AccessError(gap)  # доказательство могло остаться в непрочитанном списке

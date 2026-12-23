@@ -10,7 +10,7 @@ import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import { expectedGoogle, isConnectionChanged, isSiteChanged } from "../expectedSite";
 import type { GoogleOffers } from "../google";
-import { GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
+import { asksAdd, GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
@@ -45,8 +45,7 @@ function GooglePolicyLink() {
 
 /** Стоит у каждой кнопки подключения. unverified: при правах только на чтение Google показывает экран о проверке. */
 export function GoogleConnectNote({ unverified = true }: { unverified?: boolean }) {
-  const me = useMe();
-  if (me.google_site_add)
+  if (asksAdd(useMe()))
     return (
       <div className="stack small" data-google-add-note>
         <p style={{ margin: 0 }}>{GOOGLE_ADD_NOTE}</p>
@@ -64,7 +63,7 @@ export function GoogleConnectNote({ unverified = true }: { unverified?: boolean 
 /** Кнопка «Подключить Google»: уводит на согласие Google. Показывать только при `Me.google_available` или когда подключение уже есть. */
 export function useGoogleConnect(back?: string | null) {
   const api = useApi();
-  const add = useMe().google_site_add === true; // слова об этом стоят у каждой кнопки (GoogleConnectNote)
+  const add = asksAdd(useMe()); // слова об этом стоят у каждой кнопки (GoogleConnectNote)
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Назад из Google браузер может вернуть страницу из кэша: кнопка не должна остаться заблокированной.
@@ -158,7 +157,7 @@ export function GoogleCard() {
         <h2 id="g-h">Google: Search Console и GA4</h2>
         <Badge tone={st.tone}>{st.label}</Badge>
       </div>
-      <p className="small muted">{me.google_site_add ? "По желанию. Это доступ к данным, а не вход в кабинет." : "По желанию. Доступ только на чтение, это не вход в кабинет."}</p>
+      <p className="small muted">{asksAdd(me) ? "По желанию. Это доступ к данным, а не вход в кабинет." : "По желанию. Доступ только на чтение, это не вход в кабинет."}</p>
       <GoogleMore />
       <GooglePolicyLink />
       {active && (
@@ -644,7 +643,8 @@ export function GoogleStep({
   // Подходящего нет ни в Search Console, ни в GA4: возможно, вошли не в тот аккаунт Google (Issue #578). Сбой и «не выдано» сюда не относятся.
   const gscNoFit = data?.search_console.status === "none" || (data?.search_console.status === "ok" && gscSplit.pickable.length === 0 && gscSplit.stale.length === 0);
   const gaNoFit = data?.analytics.status === "none" || (data?.analytics.status === "ok" && gaSplit.pickable.length === 0 && gaSplit.stale.length === 0 && gaSplit.tryable.length === 0 && !savedOutsideCutList(gaItems, savedGa, (x) => x.property_id));
-  const adding = me.google_site_add === true && gscNoFit && shown !== false;
+  const gscPartOnly = gscSplit.pickable.length > 0 && gscWhole.length === 0;
+  const adding = me.google_site_add === true && (gscNoFit || gscPartOnly) && shown !== false;
   // GA4 не открыт: «не тот аккаунт» решаем по одному Search Console.
   const googleNoFit = me.google_available === true && me.membership_role === "owner" && gscNoFit && (!ga4Open || gaNoFit);
   const gaUnchecked = data !== null && googleNeeds(data, { gsc: savedGsc, ga4: savedGa }).ga4 === "unchecked";
@@ -661,7 +661,6 @@ export function GoogleStep({
   // Подходит несколько ресурсов, а выбора нет ни сейчас, ни раньше: молча остаться без него нельзя, говорим об этом до сохранения.
   const gscOpen = gscPick === undefined && savedGsc === null && data?.search_console.status === "ok" && gscValue === null && gscWhole.length > 1;
   const gaOpen = gaPick === undefined && savedGa === null && data?.analytics.status === "ok" && gaValue === null && gaMatch.length > 1;
-  const gscPartOnly = gscSplit.pickable.length > 0 && gscWhole.length === 0;
   const gaOtherCode = gaValue === null && gaMatch.length === 0 && gaSplit.pickable.length > 0 && gaItems.every((x) => x.on_site === false); // непрочитанный ресурс может быть нужным
   const gscAuto = gscPick === undefined && gscValue !== null && gscValue !== savedGsc && data?.search_console.status === "ok";
   const confirmAll = changed && !gaOpen && gscPick === undefined && gaPick === undefined && gscAuto;
@@ -722,7 +721,7 @@ export function GoogleStep({
         </h2>
         <Badge plain>По желанию</Badge>
       </div>
-      <p className="muted">{me.google_site_add ? "Это доступ к данным, а не вход в кабинет." : "Доступ только на чтение, это не вход в кабинет."}</p>
+      <p className="muted">{asksAdd(me) ? "Это доступ к данным, а не вход в кабинет." : "Доступ только на чтение, это не вход в кабинет."}</p>
       <p className="small" data-gsc-what>
         <b>Search Console</b> показывает, как сайт виден в поиске Google, как Яндекс Вебмастер. Для продвижения в Google нужен он. GA4 ниже, в блоке «Дополнительно»: по желанию.
       </p>
@@ -770,7 +769,7 @@ export function GoogleStep({
       {connected && data && (
         <>
           {state.status === "ready" && state.staleNote && <Banner kind="info">{state.staleNote}</Banner>}
-          {me.google_site_add && gscNoFit && <GoogleSiteCard inside onShown={setShown} onDone={retry} />}
+          {me.google_site_add && (gscNoFit || gscPartOnly) && <GoogleSiteCard inside onShown={setShown} onDone={retry} />}
           <PickBlock<GscSite>
             result={data.search_console}
             legend="Сайт в Search Console"
@@ -794,7 +793,7 @@ export function GoogleStep({
             clearing={clearing === "gsc"}
             undecided={gscOpen}
           />
-          {gscPartOnly && (
+          {gscPartOnly && !adding && (
             <Banner kind="warn">
               В этом аккаунте Google открыт только раздел сайта: числа будут по нему, а не по всему сайту. Попросите владельца открыть этому же аккаунту доступ ко всему сайту в Search Console, затем нажмите «Проверить снова». Раздел выбирайте, только если нужен именно он.{" "}
               <button type="button" className="btn sm" onClick={retry}>

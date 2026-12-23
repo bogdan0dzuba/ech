@@ -29,6 +29,7 @@ def upgrade() -> None:
         sa.Column('started_by', sa.Uuid(), sa.ForeignKey('app_user.id', ondelete='SET NULL'), nullable=True),
         sa.Column('account_checked', sa.Boolean(), nullable=False, server_default=sa.text('false')),
         sa.Column('property_url', sa.String(300), nullable=True),
+        sa.Column('url_seen', sa.Boolean(), nullable=False, server_default=sa.text('false')),
         sa.Column('tag', sa.String(100), nullable=True),
         sa.Column('need', sa.String(24), nullable=True),
         sa.Column('checks', sa.Integer(), nullable=False, server_default='0'),

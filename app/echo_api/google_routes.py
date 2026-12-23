@@ -145,6 +145,11 @@ def _finish(request, query, nonce, db, settings, gateway, api, prober, connected
         existing = connections.get(db, client.id, provider=PROVIDER)
         keep = existing is not None and existing.status != "revoked" and existing.access_token_enc is not None
         tokens = gateway.exchange_code(query["code"], revoke_missing=not keep)
+        if (g.add_enabled() and keep and existing.status == "active" and g.GSC_SCOPE in g.granted_set(existing.scopes)
+                and g.GSC_SCOPE not in g.granted_set(tokens.scope) and "gsc" in g.offered()):
+            # чтение и добавление сайта у Google одна отметка: сняв ее, человек потерял бы и числа
+            db.rollback()
+            return _back(settings, "gsc_unticked")
         if not svc.lock_owner(db, user.id, client.id):  # проект передали, пока отвечал Google
             db.rollback()
             return _back(settings, "oauth_failed")

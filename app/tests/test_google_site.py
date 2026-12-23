@@ -3,7 +3,9 @@
 Google, сайт и WordPress поддельные, но с настоящим состоянием: Google видит код, только если он правда стоит на сайте.
 Главные утверждения: выключатель снят или права не даны, значит ни одной записи; чужой аккаунт не становится владельцем
 сайта; обрыв на любом шаге и второй запуск ничего не портят; чужое значение на сайте не заменяется."""
+import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -14,13 +16,14 @@ from test_access_link import H as PHONE
 from test_site_setup import EMPTY, SiteWorld, wp_access
 from test_site_setup import make as make_project
 
-from echo_api import access_site, connections, google_site, projects, shown_version, site_setup
+from echo_api import access_site, connections, google_routes, google_site, projects, shown_version, site_setup
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
+from echo_api.database import session_factory
 from echo_api.google_api import MAX_ITEMS, ApiError, get_google_api
 from echo_api.google_oauth import get_google_gateway
 from echo_api.main import app
-from echo_api.models import AuditLog, Connection, GoogleSite, Site, SiteSetup, now
+from echo_api.models import AppUser, AuditLog, Connection, GoogleSite, Membership, Site, SiteSetup, now
 
 TAG = "abcdefghijklmnopqrstuvwxyz0123456789_-ABCDE"
 WRITE = " ".join((g.GSC_SCOPE, g.GA4_SCOPE, *g.ADD_SCOPES))
@@ -487,6 +490,145 @@ def test_two_clients_do_not_mix(db):
     assert row(db, b) is not None
 
 
+# ---------- находки самопроверки ----------
+
+@pytest.mark.parametrize("step", ["list", "token", "verify"])
+def test_code_of_the_previous_account_never_reaches_the_new_connection(db, world, step):
+    """Google подключили заново другим аккаунтом, пока шел проход прежнего: его код в новую строку не попадает."""
+    client, user = make(db, world, engine="tilda")
+    google_site.arm(db, client, user)
+
+    def swap():
+        _other_account(db, client, user)()
+        assert google_site.arm(db, client, user)
+
+    world.hook[step] = swap
+    assert google_site.run(client, world) == ("install_code" if step == "verify" else "stopped")
+    fresh = row(db, client)
+    assert (fresh.tag, fresh.property_url, fresh.need, fresh.lease_token) == (None, None, None, None)
+    asked = world.writes.count("token")
+    assert google_site.run(client, world) == "install_code" and world.writes.count("token") == asked + 1
+
+
+def test_code_hidden_by_a_cache_ends_with_a_request_to_the_person(db, world):
+    client, user = make(db, world)
+    plugin(db, world, client, user)
+    google_site.arm(db, client, user)
+    world.gsc_verify_site = lambda token, url: False  # в плагине код есть, на странице его не видно
+    got = [google_site.run(client, world) for _ in range(google_site.BLIND + 1)]
+    assert got == ["waiting"] * google_site.BLIND + ["code_not_visible"]
+    assert TAG in google_site.view(db, client)["tag"] and world.plugin_writes == 1
+
+
+def test_rights_for_a_part_of_the_site_do_not_make_an_owner(db, world):
+    """По ссылке вошел подрядчик, у которого в Search Console только раздел сайта."""
+    client, user = make(db, world, engine="tilda")
+    by_link(db, client)
+    world.sites = ["https://client.example/blog/"]
+    world.verified = set(world.sites)
+    google_site.arm(db, client, user)
+    assert google_site.run(client, world) == "check_account" and world.writes == []
+    google_site.confirm_account(db, client, user, shown_version.of(connections.get(db, client, provider="google")))
+    assert google_site.run(client, world) == "install_code"
+
+
+def test_guessed_address_is_checked_again(db, world):
+    client, user = make(db, world, engine="tilda")
+    world.probe_status = "unavailable"
+    google_site.arm(db, client, user)
+    for _ in range(google_site.BLIND + 1):
+        google_site.run(client, world)
+    assert row(db, client).property_url == "https://client.example/" and not row(db, client).url_seen
+    world.probe_status, world.final = "ok", "https://www.client.example/"
+    assert google_site.run(client, world) == "install_code" and world.asked == "https://www.client.example/"
+    world.final = "https://client.example/"  # адрес показал сам сайт: больше не меняем, код уже могли поставить
+    google_site.run(client, world)
+    assert row(db, client).property_url == "https://www.client.example/" and world.writes.count("token") == 2
+
+
+def test_disabled_employee_stops_the_work_and_another_continues(db, world):
+    client, user = make(db, world)
+    plugin(db, world, client, user, google_verification=TAG)
+    google_site.arm(db, client, user)
+    _run_sql(db, update(AppUser).where(AppUser.id == user).values(disabled_at=now()))()
+    assert google_site.run(client, world) == "restart" and world.log == []
+    other = AppUser(id=uuid.uuid4(), yandex_uid="new", yandex_login="new", display_name="new")
+    db.add(other)
+    db.flush()
+    db.add(Membership(user_id=other.id, client_id=client, role="owner"))
+    db.commit()
+    _run_sql(db, update(GoogleSite).values(checked_at=None))()
+    google_site.check_now(db, client, other.id)
+    assert google_site.run(client, world) == "done"
+
+
+@pytest.mark.parametrize("change", ["hold", "disabled"])
+def test_hold_and_dismissal_stop_before_the_next_write(db, world, monkeypatch, change):
+    client, user = make(db, world)
+    plugin(db, world, client, user, google_verification=TAG)
+    google_site.arm(db, client, user)
+    world.hook["verify"] = (
+        (lambda: monkeypatch.setattr(google_site.service_hold, "is_held", lambda db, cid: True)) if change == "hold"
+        else _run_sql(db, update(AppUser).where(AppUser.id == user).values(disabled_at=now())))
+    assert google_site.run(client, world) == ("stopped" if change == "hold" else "restart")
+    assert "add" not in world.log and chosen(db, client) is None
+
+
+@pytest.mark.parametrize("change", [{"host": "other.example"}, {"status": "off", "consent_at": None},
+                                    {"consent_actions": ["counter_create"]}])
+def test_by_link_consent_must_be_for_this_site_and_this_action(db, world, change):
+    client, user = make(db, world)
+    plugin(db, world, client, user)
+    by_link(db, client)
+    _run_sql(db, update(SiteSetup).values(**change))()
+    google_site.arm(db, client, user)
+    assert google_site.run(client, world) == "install_code" and world.plugin_writes == 0
+
+
+@pytest.mark.parametrize("stale", ["row", "connection"])
+def test_confirmation_needs_both_the_shown_and_the_current_connection(db, world, stale):
+    client, user = make(db, world)
+    google_site.arm(db, client, user)
+    seen_version = row(db, client).conn_version
+    _other_account(db, client, user)()  # строка еще прежняя, подключение уже другое
+    if stale == "row":
+        seen_version = shown_version.of(connections.get(db, client, provider="google"))
+    with pytest.raises(google_site.Refused):
+        google_site.confirm_account(db, client, user, seen_version)
+    assert row(db, client).account_checked is False
+
+
+def test_site_setup_events_reach_the_google_part(db, world, monkeypatch):
+    client, user = make(db, world, engine="tilda")
+    google_site.arm(db, client, user)
+    google_site.run(client, world)
+    assert row(db, client).next_at > now()
+    site_setup.nudge(db, client)
+    db.commit()
+    assert row(db, client).next_at <= now()
+    site_setup.on_site_changed(db, client, "https://new.example")
+    db.commit()
+    assert row(db, client) is None
+    google_site.arm(db, client, user)
+    site_setup.on_owner_changed(db, client)
+    db.commit()
+    assert row(db, client) is None
+
+
+def test_background_loop_continues_the_google_part(monkeypatch):
+    calls = []
+
+    def swept():
+        calls.append("google")
+        raise SystemExit  # выход из бесконечного обхода
+
+    monkeypatch.setattr(google_site, "sweep_once", swept)
+    monkeypatch.setattr(site_setup, "sweep_once", lambda: calls.append("setup"))
+    with pytest.raises(SystemExit):
+        site_setup._sweep_loop(0, 0)
+    assert calls == ["setup", "google"]
+
+
 # ---------- кабинет ----------
 
 @pytest.fixture
@@ -550,6 +692,46 @@ def test_unticked_right_is_named_and_nothing_is_written(web, staff, goo):
     assert web.post(ADD, headers=staff).json() == {"error": "not_available"}
 
 
+def test_unticked_search_console_keeps_the_working_access(web, staff, goo, db):
+    """Чтение и добавление у Google одна отметка: сняв ее, человек не должен потерять и числа."""
+    goo.granted = READ
+    web.get("/auth/google/callback", params={"code": "c", "state": state_of(google_start(web, staff))})
+    before = connections.get(db, cid(staff), provider="google").access_token_enc
+    goo.granted = " ".join((g.GA4_SCOPE, g.SITE_VERIFY_SCOPE))
+    state = state_of(google_start(web, staff, add=True))
+    back_to = web.get("/auth/google/callback", params={"code": "c", "state": state})
+    assert "connect_error=gsc_unticked" in back_to.headers["location"]
+    db.rollback()
+    conn = connections.get(db, cid(staff), provider="google")
+    db.refresh(conn)
+    assert conn.access_token_enc == before and g.GSC_SCOPE in conn.scopes
+
+
+def test_support_does_not_see_the_code(web, staff, goo, monkeypatch):
+    goo.engine = "tilda"
+    web.get("/auth/google/callback", params={"code": "c", "state": state_of(google_start(web, staff, add=True))})
+    assert web.get(ADD, headers=staff).json()["tag"]
+    seen_view = google_routes.get_add(SimpleNamespace(client=SimpleNamespace(id=cid(staff)), role="support"),
+                                      session_factory()())
+    assert seen_view["tag"] is None and seen_view["need"] == "install_code"
+
+
+def test_google_answer_with_the_write_right_counts_as_reading(monkeypatch):
+    """Google отдает ровно выданные права: webmasters без webmasters.readonly. На чтении держатся все сборщики."""
+    monkeypatch.setenv("GOOGLE_CLIENT_ID", "id")
+    monkeypatch.setenv("GOOGLE_CLIENT_SECRET", "secret")
+    reply = {"access_token": "a", "refresh_token": "r", "expires_in": 3600, "scope": " ".join(g.ADD_SCOPES)}
+    assert g.GSC_SCOPE not in g.ADD_SCOPES
+    assert g.GSC_SCOPE in g.exchange_code("c", post=lambda *a: dict(reply), now=0).scope.split()
+    assert g.GSC_SCOPE in g.refresh("r", post=lambda *a: dict(reply), now=0).scope.split()
+
+
+def test_switch_does_nothing_when_search_console_is_not_offered(monkeypatch):
+    assert g.add_enabled()
+    monkeypatch.setenv(g.SCOPES_ENV, "ga4")
+    assert not g.add_enabled()
+
+
 def test_routes_are_for_the_project_only(web, staff, goo, db):
     other = create(web, "second.example")
     url = google_start(web, staff, add=True)
@@ -600,6 +782,17 @@ def test_link_client_with_empty_google_waits_for_staff_then_pastes_the_code(web,
     assert TAG in out["google"]["text"] and out["google"]["steps"]
     assert db.scalar(select(func.count()).select_from(AuditLog)
                      .where(AuditLog.action == "google_site.account_checked")) == 1
+
+
+def test_link_client_returns_a_lost_access_before_the_site_is_added(web, staff, goo, db):
+    goo.engine = "tilda"
+    phone, token = browser(), issue(web, staff, "client.example")
+    back(phone, press(phone, token)["state"][0], "google")
+    db.execute(update(Connection).where(Connection.provider == "google").values(status="needs_action"))
+    db.commit()
+    back(phone, press(phone, token)["state"][0], "google")
+    assert seen(phone, token)["google"] == {"status": "connected", "reason": "unproven"}
+    assert web.get(ADD, headers=staff).json()["need"] == "check_account" and goo.writes == []
 
 
 def test_link_without_the_ticked_right_connects_nothing(web, staff, goo, db):

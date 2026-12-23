@@ -1423,6 +1423,8 @@ class GoogleSite(Base):
     started_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
     account_checked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     property_url: Mapped[str | None] = mapped_column(String(300), nullable=True)  # https://имя/, как сайт открывается
+    # адрес показал сам сайт; False: сайт не ответил, адрес взят из проекта и перепроверяется
+    url_seen: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     tag: Mapped[str | None] = mapped_column(String(100), nullable=True)
     need: Mapped[str | None] = mapped_column(String(24), nullable=True)  # чего ждем от человека, короткий код
     checks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

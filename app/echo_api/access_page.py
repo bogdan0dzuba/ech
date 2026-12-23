@@ -702,6 +702,8 @@ a { color: #2358b8 }
          : 'Вход начат, но не завершен. Если окно входа закрылось, нажмите кнопку еще раз.');
        if (status === 'failed' && reasons[reason]) add(card, 'p', reasons[reason]);
        if (status === 'missing' && reasons[reason]) add(card, 'p', reasons[reason]);
+       else if (status === 'missing' && id === 'google' && addSite) add(card, 'p',
+         'Если сайт есть в другом вашем аккаунте Google, войдите в него. Если нет, войдите в этот же.');
        else if (status === 'missing') add(card, 'p', id === 'yandex'
          ? 'Войдите в другой аккаунт или разрешите нам добавить ' + (counter ? 'недостающее.' : 'сайт в Вебмастер.')
          : 'Так часто бывает: сайт просто не добавляли в Google. Создавать ничего не нужно, дальше этим займется ' +
@@ -732,7 +734,7 @@ a { color: #2358b8 }
          add(card, 'p', 'Google может предупредить, что приложение не прошло его проверку: мы ее еще не прошли. ' +
            'Чтобы продолжить, нажмите «Дополнительные настройки» и ссылку перехода к Echo AI. ' +
            'Сомневаетесь: пропустите шаг.', 'muted');
-         add(card, 'button', other ? 'Войти в другой аккаунт' : 'Подключить ' + service.name, other ? 'secondary' : '')
+         add(card, 'button', other && !addSite ? 'Войти в другой аккаунт' : 'Подключить ' + service.name, other ? 'secondary' : '')
            .onclick = () => connect(id, addSite);
        }
        if (!['skipped', 'lost'].includes(status) && !other) {

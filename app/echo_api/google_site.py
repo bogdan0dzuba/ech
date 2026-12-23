@@ -53,7 +53,7 @@ CHECK_INTERVAL = 30  # секунд между нажатиями «Провер
 BLIND = 3  # столько раз ждем, что сайт ответит, дальше берем адрес из проекта
 BATCH = 20
 NO_PLUGIN = {"not_found": "install_plugin", "forbidden": "allow_plugin"}
-MANUAL = ("install_code", "install_plugin", "allow_plugin", "plugin_other_value", "plugin_blocked",
+MANUAL = ("install_code", "code_not_visible", "install_plugin", "allow_plugin", "plugin_other_value", "plugin_blocked",
           "reconnect_wordpress")  # код можно поставить руками, показываем его
 
 
@@ -155,7 +155,8 @@ def arm(db: Session, client_id, user_id) -> bool:
         db.add(row)
     if row.host != host or row.conn_version != version:
         row.host, row.conn_version, row.account_checked = host, version, False
-        row.property_url = row.tag = None
+        row.property_url, row.url_seen, row.tag = None, False, None
+        row.lease_token = row.lease_until = None  # идущий проход начат с другим доступом: его код сюда не относится
     row.status, row.need, row.checks = "active", None, 0
     row.started_by, row.next_at, row.deadline_at, row.updated_at = user_id, moment, moment + DEADLINE, moment
     db.commit()
@@ -195,7 +196,7 @@ def check_now(db: Session, client_id, user_id) -> None:
         fresh = db.execute(update(GoogleSite).where(
             GoogleSite.site_id == row.site_id, GoogleSite.status == "active",
             or_(GoogleSite.checked_at.is_(None), GoogleSite.checked_at <= func.now() - _seconds(CHECK_INTERVAL)))
-            .values(next_at=func.now(), checks=0)).rowcount
+            .values(next_at=func.now(), checks=0, started_by=user_id)).rowcount
         db.commit()
         if fresh != 1:
             raise Refused("rate_limited", 429, CHECK_INTERVAL)
@@ -291,7 +292,7 @@ def _begin(client_id, deps) -> "Pass | None":
             row.status, row.next_at = "expired", None
             db.commit()
             return None
-        token = uuid.uuid4()
+        token, row_site = uuid.uuid4(), row.site_id
         taken = db.execute(update(GoogleSite).where(
             GoogleSite.site_id == row.site_id, GoogleSite.status == "active",
             or_(GoogleSite.lease_until.is_(None), GoogleSite.lease_until < func.now()))
@@ -299,8 +300,9 @@ def _begin(client_id, deps) -> "Pass | None":
         db.commit()
         if taken != 1:
             return None
-        db.refresh(row)
-        return Pass(deps, row, token)
+        row = db.scalar(select(GoogleSite).where(GoogleSite.site_id == row_site, GoogleSite.lease_token == token)
+                        .execution_options(populate_existing=True))
+        return None if row is None else Pass(deps, row, token)
 
 
 class Pass:
@@ -308,7 +310,7 @@ class Pass:
         self.deps, self.factory, self.lease = deps, deps.factory(), lease
         self.client_id, self.site_id, self.host = row.client_id, row.site_id, row.host
         self.version, self.user_id, self.checked = row.conn_version, row.started_by, row.account_checked
-        self.url, self.tag, self.need = row.property_url, row.tag, row.need
+        self.url, self.seen, self.tag, self.need = row.property_url, row.url_seen, row.tag, row.need
         self.checks, self.next_at = row.checks, row.next_at
         self.token, self.used = "", b""
         self.gateway, self.api = deps.google()
@@ -329,18 +331,31 @@ class Pass:
         with self.factory() as db:
             held = db.execute(update(GoogleSite).where(
                 GoogleSite.site_id == self.site_id, GoogleSite.lease_token == self.lease,
-                GoogleSite.status == "active", GoogleSite.host == self.host)
+                GoogleSite.status == "active", *self._mine())
                 .values(lease_until=func.now() + _seconds(int(LEASE.total_seconds())))).rowcount
             db.commit()
             url = db.scalar(select(Site.url).where(Site.id == self.site_id, Site.client_id == self.client_id))
             if held != 1 or host_of(url) != self.host or service_hold.is_held(db, self.client_id):
                 raise Stopped()
             self._conn(db)
+            self._owner(db)
+
+    def _mine(self) -> tuple:
+        """Строка того же сайта и того же доступа: код другого аккаунта в нее не пишем."""
+        return GoogleSite.host == self.host, GoogleSite.conn_version == self.version
+
+    def _owner(self, db: Session) -> None:
+        """Тот, кто начал, все еще ведет проект. Иначе продолжит кнопкой тот, кто ведет его теперь."""
+        ours = self.user_id is not None and auth_service.lock_owner(db, self.user_id, self.client_id)
+        db.rollback()  # строки человека и клиента на время вызова Google не держим
+        if not ours:
+            raise Need("restart")
 
     def _keep(self, **values) -> None:
         with self.factory() as db:
             done = db.execute(update(GoogleSite).where(
-                GoogleSite.site_id == self.site_id, GoogleSite.lease_token == self.lease).values(**values)).rowcount
+                GoogleSite.site_id == self.site_id, GoogleSite.lease_token == self.lease, *self._mine())
+                .values(**values)).rowcount
             db.commit()
         if done != 1:
             raise Stopped()
@@ -404,11 +419,16 @@ class Pass:
                 return self._finish(None)
             if not self.checked and _doubted(db, conn):
                 raise Need("check_account")
+            by_link = bool(conn.delegated_domain)
+            self._owner(db)
         self._open()
         sites = self._google(self.api.gsc_sites)
         mine = [s["site_url"] for s in sites if s["verified"] and self._own(s["site_url"])]
         if mine:
             return self._finish(min(mine, key=lambda s: gsc_order(s, self.url or "https://" + self.host)))
+        if by_link and not self.checked and any(
+                s["verified"] and gsc_exact(s["site_url"], "https://" + self.host) for s in sites):
+            raise Need("check_account")  # права только на раздел сайта: владельцем всего сайта такой аккаунт не делаем
         if len(sites) >= MAX_ITEMS:  # список обрезан: сайт мог остаться за пределом
             raise Need("too_many")
         self._address()
@@ -423,7 +443,7 @@ class Pass:
             self._guard()
             if not self._google(self.api.gsc_verify_site, self.url):
                 # код только что поставлен: Google увидит его, когда обновится кэш сайта
-                raise Need("waiting") if placed else Need("install_code")
+                raise Need("install_code" if not placed else "waiting" if self.checks < BLIND else "code_not_visible")
         self._audit("verified")
         self._guard()
         self._google(self.api.gsc_add_site, self.url)
@@ -436,7 +456,7 @@ class Pass:
     def _address(self) -> None:
         """Адрес, на котором сайт открывается на самом деле: с www или без, http или https. Добавленный с другим именем
         сайт показывал бы в Search Console нули."""
-        if self.url is not None:
+        if self.url is not None and self.seen:
             return
         with self.factory() as db:
             url = db.scalar(select(Site.url).where(Site.id == self.site_id))
@@ -448,11 +468,15 @@ class Pass:
                 site_check.release()
             if view.get("status") == "ok" and host_of(view.get("final_url")) == self.host:
                 final = view["final_url"]
+        if final is None and self.url is not None:
+            return  # адрес взят из проекта, и сайт по-прежнему не отвечает
         if final is None and self.checks < BLIND:
             raise Later()
         parts = urlsplit(final or url)
         found = "%s://%s/" % (parts.scheme, parts.netloc.lower())
-        self._keep(property_url=found)
+        if found != self.url:
+            self.tag = None  # код выдан для другого адреса
+        self._keep(property_url=found, url_seen=final is not None, tag=self.tag)
         self.url = found
 
     def _place(self) -> bool:
@@ -549,7 +573,8 @@ class Pass:
         delay = timedelta(seconds=DELAYS[min(self.checks, len(DELAYS) - 1)])
         with self.factory() as db:
             row = db.scalar(select(GoogleSite).where(
-                GoogleSite.site_id == self.site_id, GoogleSite.lease_token == self.lease).with_for_update())
+                GoogleSite.site_id == self.site_id, GoogleSite.lease_token == self.lease, *self._mine())
+                .with_for_update())
             if row is None:
                 db.rollback()
                 return

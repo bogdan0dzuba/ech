@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
-import type { GithubAppChoice, RepoAccess as Access } from "../api/types";
+import { ApiRequestError, type GithubAppChoice, type RepoAccess as Access } from "../api/types";
 import { githubAppErrorText } from "../errors";
 import { APP_CONSENT_LABEL, APP_CONSENT_RISKS } from "../repoAccess";
 import { Banner, LoadingBlock } from "../ui/kit";
@@ -64,7 +64,7 @@ export function GithubAppConnect({ stale, busy, onStart }: { stale: boolean; bus
 }
 
 /** Выбор репозитория, когда приложение видит несколько (?connected=github&choose=1): список живет у нас 10 минут. */
-export function RepoChooser({ onChosen, onClose }: { onChosen: (data: Access) => void; onClose: () => void }) {
+export function RepoChooser({ onChosen, onChanged, onClose }: { onChosen: (data: Access) => void; onChanged: () => void; onClose: () => void }) {
   const api = useApi();
   const [items, setItems] = useState<GithubAppChoice[] | null>(null);
   const [notes, setNotes] = useState({ more: false, wholeAccount: false });
@@ -100,7 +100,12 @@ export function RepoChooser({ onChosen, onClose }: { onChosen: (data: Access) =>
       const saved = await api.chooseGithubAppRepo(c.installation_id, c.repository_id);
       if (alive.current) onChosen(saved);
     } catch (err) {
-      if (alive.current) setError(githubAppErrorText(err));
+      if (!alive.current) return;
+      setError(githubAppErrorText(err));
+      if (err instanceof ApiRequestError && (err.code === "superseded" || err.code === "site_changed")) {
+        setItems([]); // список относился к прежнему подключению: выбирать из него больше нечего
+        onChanged();
+      }
     } finally {
       if (alive.current) setBusy(false);
     }

@@ -152,7 +152,7 @@ def forge(web, db, *, client_id=None, url="https://client.example", session_id=N
         client_id = db.scalar(select(WpCredential.client_id)) or db.scalar(select(Membership.client_id))
     if session_id is None:
         session_id = db.scalars(select(UserSession.id).order_by(UserSession.created_at.desc())).first()
-    state, nonce = y.make_state(y.state_key(), ref or wa.ref(client_id, url), str(session_id),
+    state, nonce = y.make_state(y.state_key(), ref or wa.ref(client_id, url, 0), str(session_id),
                                 y.MemoryNonceStore(), now)
     if cookie:
         web.cookies.set(wa.NONCE_COOKIE, nonce, path="/")
@@ -771,7 +771,7 @@ def test_forged_and_garbage_state_refused(web, db, gw, wp):
     for bad in (flipped, "", "x", "a.b", body, body + "." + sig + "x", ".", "..", state.replace(".", "..")):
         assert result_of(grant(web, bad)) == "state_invalid", bad
     nonce = web.cookies.get(wa.NONCE_COOKIE)
-    other = forge(web, db, ref=wa.ref(db.scalar(select(WpCredential.client_id)), "https://evil.example"))
+    other = forge(web, db, ref=wa.ref(db.scalar(select(WpCredential.client_id)), "https://evil.example", 0))
     assert result_of(grant(web, other.replace(".", "x."))) == "state_invalid"
     assert row(db).app_password_enc is None
     web.cookies.set(wa.NONCE_COOKIE, nonce, path="/")
@@ -783,7 +783,7 @@ def test_state_signed_with_other_key_is_refused(web, db, gw, wp):
     begin(web)
     cid = row(db).client_id
     sid = db.scalars(select(UserSession.id)).first()
-    state, nonce = y.make_state(b"Z" * 40, wa.ref(cid, "https://client.example"), str(sid), y.MemoryNonceStore())
+    state, nonce = y.make_state(b"Z" * 40, wa.ref(cid, "https://client.example", 0), str(sid), y.MemoryNonceStore())
     web.cookies.set(wa.NONCE_COOKIE, nonce, path="/")
     assert result_of(grant(web, state)) == "state_invalid"
 

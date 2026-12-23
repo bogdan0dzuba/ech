@@ -499,14 +499,15 @@ def test_recheck_that_finds_the_access_alive_continues_the_setup(web, owner, pho
     with session_factory()() as other:  # а настройка тем временем его сняла
         assert wpc.mark_lost(other, cid(owner), read.app_password_enc, "credentials")
     change(db, text("UPDATE site_setup SET next_at = now() + interval '1 day'"))
-    found = wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None)
+    attempt = wpc.begin_attempt(db, cid(owner))  # номер взят после отказа, сама строка прочитана раньше
+    found = wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, attempt)
     assert found.status == "active"
     assert db.scalar(text("SELECT next_at <= now() FROM site_setup"))
     assert seen(phone, token)["site"]["wordpress"]["status"] == "reconnect_wordpress"  # до прохода это не «Подключено»
 
 
 @pytest.mark.parametrize("act", [
-    lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None),
+    lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, 9),
     lambda db, read: wpc.mark_lost(db, read.client_id, read.app_password_enc, "credentials"),
     lambda db, read: wpc.revoke(db, read.client_id, None)])
 def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # noqa: F811

@@ -293,3 +293,37 @@ describe("тексты ошибок WordPress", () => {
     expect(wordpressErrorText(new ApiRequestError("owner_only", 403))).toMatch(/владелец/);
   });
 });
+
+describe("подключение изменили в другом окне (раунд 14, п. 6, 7)", () => {
+  it.each(["superseded", "site_changed"])("сохранение опоздало (%s): текст и действующий доступ", async (code) => {
+    const getWordPressAccess = vi.fn().mockResolvedValueOnce(empty).mockResolvedValue({ ...connected, username: "second" });
+    await show(owner, { getWordPressAccess, saveWordPressAccess: vi.fn().mockRejectedValue(new ApiRequestError(code, 409)) });
+    await fill();
+    await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
+    expect(await screen.findByText("second")).toBeTruthy();
+    expect(screen.getByText(wordpressReasonText(code) as string)).toBeTruthy();
+  });
+
+  it("«Проверить» после отключения в другом окне показывает отключенное", async () => {
+    const getWordPressAccess = vi.fn().mockResolvedValueOnce(connected).mockResolvedValue({ ...empty, status: "revoked", reason: "client" });
+    await show(owner, { getWordPressAccess, checkWordPressAccess: vi.fn().mockRejectedValue(new ApiRequestError("not_connected", 409)) });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    expect(await screen.findByText("Отозвано")).toBeTruthy();
+  });
+
+  it("чтение, начатое до сохранения, сохраненное не затирает", async () => {
+    let old: (a: Access) => void = () => {};
+    const getWordPressAccess = vi.fn().mockResolvedValueOnce(connected).mockReturnValue(new Promise<Access>((r) => (old = r)));
+    await show(owner, { getWordPressAccess, disconnectWordPress: vi.fn().mockResolvedValue({ remote_revoked: true }), saveWordPressAccess: vi.fn().mockResolvedValue({ ...connected, username: "second" }) });
+    await userEvent.click(await screen.findByRole("button", { name: "Отключить" }));
+    await userEvent.click(screen.getByRole("button", { name: "Да, отключить" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Заменить вручную" }));
+    await userEvent.type(screen.getByLabelText("Логин WordPress"), "second");
+    await userEvent.type(screen.getByLabelText("Пароль приложения"), "abcd efgh ijkl mnop qrst uvwx");
+    await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
+    await screen.findByText("second");
+    old({ ...empty, status: "revoked", reason: "client" });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByText("second")).toBeTruthy();
+  });
+});

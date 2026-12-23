@@ -32,6 +32,10 @@ function startErrorText(err: unknown): string {
   return text;
 }
 
+/** Пока шел запрос, подключение изменили в другом окне: показать то, что действует на самом деле (Issue #1206). */
+const CHANGED = new Set(["superseded", "site_changed", "not_connected", "owner_only"]);
+const isChanged = (err: unknown) => err instanceof ApiRequestError && CHANGED.has(err.code);
+
 /** Подкаталог установки из адреса сохраненного доступа (https://хост/blog даст /blog), чтобы заменить доступ на том же адресе. */
 function pathOf(siteUrl: string | null): string {
   try {
@@ -73,12 +77,20 @@ export function WordPressAccess() {
     };
   }, []);
 
+  // Номер показанного состояния: чтение, начатое до сохранения или нового чтения, его не затирает
+  const shown = useRef(0);
+  const put = useCallback((next: Load) => {
+    shown.current += 1;
+    setLoad(next);
+  }, []);
   const fetchState = useCallback(() => {
+    const mine = ++shown.current;
+    const actual = () => alive.current && mine === shown.current;
     api.getWordPressAccess().then(
-      (data) => alive.current && setLoad({ status: "ready", data }),
-      (e) => alive.current && setLoad({ status: "failed", message: wordpressErrorText(e) }),
+      (data) => actual() && put({ status: "ready", data }),
+      (e) => actual() && put({ status: "failed", message: wordpressErrorText(e) }),
     );
-  }, [api]);
+  }, [api, put]);
   useEffect(() => {
     fetchState();
   }, [fetchState]);
@@ -120,12 +132,14 @@ export function WordPressAccess() {
     try {
       const data = await api.saveWordPressAccess(input);
       if (!alive.current) return;
-      setLoad({ status: "ready", data });
+      put({ status: "ready", data });
       setFormOpen(false);
       setUsername("");
       setPath("");
     } catch (err) {
-      if (alive.current) setError(wordpressErrorText(err));
+      if (!alive.current) return;
+      setError(wordpressErrorText(err));
+      if (isChanged(err)) fetchState();
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -137,9 +151,11 @@ export function WordPressAccess() {
     setNote(null);
     try {
       const data = await api.checkWordPressAccess();
-      if (alive.current) setLoad({ status: "ready", data });
+      if (alive.current) put({ status: "ready", data });
     } catch (err) {
-      if (alive.current) setError(wordpressErrorText(err));
+      if (!alive.current) return;
+      setError(wordpressErrorText(err));
+      if (isChanged(err)) fetchState();
     } finally {
       if (alive.current) setBusy(false);
     }

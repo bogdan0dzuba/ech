@@ -187,7 +187,7 @@ const CONTRIB_REASON: Record<string, string> = {
   days_missing: "Числа статей за эти даты еще собираются по дням: недостающие дни добавятся в ближайшие запуски сбора. Неполную сумму не показываем.",
   range_not_final: "Данные последних трех дней сервисы еще уточняют: числа по статьям за эти даты появятся, когда дни станут окончательными.",
 };
-/** Причины закрытого блока у сервера (article_contribution._google_gate и _metrika_gate): у каждого источника свои. */
+/** Причины закрытого блока у сервера (site_health.gsc_closed и _metrika_gate): у каждого источника свои. */
 const SOURCE_REASON: Record<"google_search" | "metrika", Record<string, string>> = {
   google_search: {
     not_connected: "Google не подключен.",

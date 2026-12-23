@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
 import type { AiKey } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
+import { useAlive } from "../ui/useAlive";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
 import {
   aiKeyErrorText,
@@ -188,13 +189,7 @@ export default function AiKeys({ canEdit = true }: { canEdit?: boolean }) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
 
   const fetchList = useCallback(async () => {
     const r = await api.listAiKeys();

@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type TotpSetup, type TotpState } from "../api/types";
 import { beginLogin } from "../auth/login";
 import { clearReturn, rememberReturn } from "../auth/returnTo";
 import { useSessionOptional } from "../auth/session";
 import { Banner, ErrorState, LoadingBlock, PageHead, fmtDate } from "../ui/kit";
+import { useAlive } from "../ui/useAlive";
 import {
   BLOCKED_TEXT,
   DISABLE_HINT,
@@ -32,8 +33,7 @@ export function CodeForm({ submit, label = "Код из приложения", b
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const alive = useRef(true);
-  useEffect(() => () => void (alive.current = false), []);
+  const alive = useAlive();
 
   async function onSubmit(e: FormEvent) {
     e.preventDefault();

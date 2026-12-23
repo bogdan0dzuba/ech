@@ -1048,35 +1048,37 @@ class WorkflowTests(unittest.TestCase):
         for i, s in enumerate(bb["steps"]):
             self.assertTrue(s.get("continue-on-error"), s.get("name"))
             self.assertTrue(i == 0 or ".outcome == 'success'" in s["if"], s.get("name"))
+        # выкат о блоге не знает: ни ожидания, ни отката из-за него; откат и следующий выкат в очереди блог не ждут
         d = self.jobs["deploy"]
-        self.assertIn("verify", d["needs"])
-        self.assertIn("build", d["needs"])
-        ids = [s.get("id") or s.get("name") for s in d["steps"]]
+        self.assertEqual(d["needs"], ["verify", "build"])
+        self.assertNotIn("site-live", yaml.safe_dump(d, allow_unicode=True))
+        bd = self.jobs["blog-deliver"]
+        self.assertEqual(bd["needs"], ["verify", "deploy", "blog-build"])
+        self.assertNotIn("concurrency", bd)
+        self.assertEqual(bd["environment"], "production")
+        self.assertEqual(bd["if"], "${{ !cancelled() && github.ref == 'refs/heads/main' && needs.verify.result == 'success' "
+                                   "&& needs.deploy.result == 'success' && needs.deploy.outputs.switched == 'true' }}")
+        self.assertEqual(bd["env"]["SHA"], "${{ needs.verify.outputs.sha }}")
+        self.assertEqual(bd["steps"][0]["with"]["ref"], "${{ github.sha }}")
+        self.assertNotIn("blog", self.jobs["live-checks"]["needs"])
+        ids = [s.get("id") or s.get("name") for s in bd["steps"]]
         deliver = "Блог echo-ai.tech: выкладка сборки под новый код"
         follow = "Блог echo-ai.tech: страницы по текущему релизу (site-live-follow)"
-        self.assertLess(ids.index("apihealth"), ids.index(deliver))
-        self.assertLess(ids.index(deliver), ids.index(follow))
-        self.assertLess(ids.index(follow), ids.index("Откат при сбое (по фактическому состоянию сервера)"))
-        st = {s.get("id") or s.get("name"): s for s in d["steps"]}
-        self.assertTrue(st[deliver].get("continue-on-error"))
-        self.assertIn("env.GO == '1'", st[deliver]["if"])
-        self.assertIn("env.GO == '1'", st[follow]["if"])
-        # приемка «сломай» PR 1001, С1: зависание ssh в шагах блога не валит выкат и не запускает откат
-        self.assertTrue(st[follow].get("continue-on-error"))
-        for k in (deliver, follow, "livewait", "livedl"):
-            self.assertIsInstance(st[k].get("timeout-minutes"), int, k)
-        # сборку страниц ждем только после переключения и проверок здоровья, и ожидание выкат не валит
-        self.assertLess(ids.index("apihealth"), ids.index("livewait"))
-        self.assertLess(ids.index("livewait"), ids.index("livedl"))
-        self.assertLess(ids.index("livedl"), ids.index(deliver))
-        for k in ("livewait", "livedl"):
+        self.assertEqual(ids[-3:], ["livedl", deliver, follow])
+        st = {s.get("id") or s.get("name"): s for s in bd["steps"]}
+        self.assertEqual(st["livedl"]["if"], "${{ needs.blog-build.outputs.ok == 'true' }}")
+        self.assertEqual(st[deliver]["if"], "${{ steps.livedl.outcome == 'success' }}")
+        for k in ("livedl", deliver, follow):
             self.assertTrue(st[k].get("continue-on-error"), k)
-            self.assertIn("env.GO == '1'", st[k]["if"])
-            self.assertIn("success()", st[k]["if"])
-        self.assertIn("steps.livewait.outputs.ready == 'true'", st["livedl"]["if"])
-        self.assertIn("'%s' site-live" % bb["name"], st["livewait"]["run"])
+        # follow идет и без сборки, но только если релиз все еще наш: иначе сайт остался бы без статей
+        self.assertNotIn("if", st[follow])
+        self.assertLess(st[follow]["run"].index('[ "$cur" = "$SHA" ] ||'), st[follow]["run"].index("site-live-follow"))
+        self.assertEqual(bb["outputs"], {"ok": "${{ steps.liveup.outcome == 'success' }}"})
         self.assertEqual([s["with"]["name"] for s in bb["steps"] if s.get("id") == "liveup"], ["site-live"])
         self.assertEqual(st["livedl"]["with"]["name"], "site-live")
+        self.assertEqual([s["with"]["ref"] for s in bb["steps"] if s.get("id") == "bloguse"], ["${{ github.sha }}"])
+        for part in ("!inputs.rollback", "github.ref == 'refs/heads/main'"):
+            self.assertIn(part, bb["if"])
         # шаги блога в blog-fetch и blog-build с пределом, сумма пределов меньше предела задания
         bf_limits = [s.get("timeout-minutes") for s in bf["steps"]]
         self.assertTrue(all(isinstance(x, int) for x in bf_limits), bf_limits)
@@ -1084,8 +1086,9 @@ class WorkflowTests(unittest.TestCase):
         blog_limits = [s.get("timeout-minutes") for s in bb["steps"]]
         self.assertTrue(all(isinstance(x, int) for x in blog_limits), blog_limits)
         self.assertLess(sum(blog_limits), bb["timeout-minutes"])
-        # follow сам не падает: любой код дает предупреждение (иначе откат после успешного выката)
-        self.assertNotIn("exit", st[follow]["run"])
+        self.assertLess(sum(s["timeout-minutes"] for s in bd["steps"]), bd["timeout-minutes"])
+        # follow сам не падает: любой код дает предупреждение
+        self.assertNotIn("exit 1", st[follow]["run"])
 
     def test_deploy_explicit_status_condition(self):
         """Приемка «сломай» PR 1001, С1: без функции статуса неявный success() смотрит всю цепочку needs, и сбой
@@ -1127,7 +1130,7 @@ class WorkflowTests(unittest.TestCase):
     def test_pages_catchup_after_deploy(self):
         """Правка текстовой страницы, вышедшая во время выката, и откат: задание без секретов сверяет сайт с main."""
         j = self.jobs["pages-catchup"]
-        self.assertEqual(j["needs"], ["deploy", "rollback"])
+        self.assertEqual(j["needs"], ["deploy", "rollback", "blog-deliver"])
         # без !cancelled() неявный success() пропустил бы сверку при сбое blog-fetch, автооткате и ручном откате
         self.assertEqual(j["if"], "${{ !cancelled() && (needs.deploy.outputs.switched == 'true' || needs.deploy.result == 'failure' "
                                   "|| needs.rollback.result == 'success' || needs.rollback.result == 'failure') }}")

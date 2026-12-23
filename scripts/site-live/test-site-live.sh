@@ -17,7 +17,7 @@ import sys
 root = pathlib.Path(sys.argv[1])
 expected = {
     "site-blog-sync.yml": {"freeze", "ssh-setup", "fetch", "need-build", "build", "deliver"},
-    "deploy.yml": {"freeze", "ssh-setup", "fetch", "build", "wait-build", "deliver"},
+    "deploy.yml": {"freeze", "ssh-setup", "fetch", "build", "deliver"},
 }
 for workflow, required in expected.items():
     found = set()
@@ -32,34 +32,6 @@ for workflow, required in expected.items():
     if required - found:
         sys.exit(f"{workflow}: нет вызовов {sorted(required - found)}")
 PYTEST
-
-# wait-build.sh: ответы API по очереди из $W/jobs.N (последний повторяется), число артефактов в $W/artifacts
-W=$T/wait; mkdir -p "$W"
-cat > "$W/gh" <<'GH'
-#!/usr/bin/env bash
-[[ "$2" == repos/o/r/actions/runs/7/* ]] || exit 9
-case "$2" in
-  */artifacts\?name=site-live) cat "$W/artifacts" ;;
-  */jobs*) n=$(($(cat "$W/n") + 1)); [ -f "$W/jobs.$n" ] || n=$((n - 1)); echo "$n" > "$W/n"; grep -v '^сбой$' "$W/jobs.$n" ;;
-esac
-GH
-chmod +x "$W/gh"
-waits() {  # waits ОЖИДАЕМО АРТЕФАКТОВ ОТВЕТ...
-  local want=$1 k=0 rc=0; echo "$2" > "$W/artifacts"; shift 2
-  rm -f "$W"/jobs.* "$W/out"; echo 0 > "$W/n"
-  for a in "$@"; do k=$((k + 1)); echo "$a" > "$W/jobs.$k"; done
-  W=$W GH_BIN=$W/gh GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 GITHUB_OUTPUT=$W/out LIMIT=${LIMIT:-30} DELAY=0.1 \
-    bash "$here/wait-build.sh" 'Страницы' site-live > "$W/log" || rc=$?
-  [[ "$rc" == 0 && "$(cat "$W/out")" == "ready=$want" ]] || { cat "$W/log" "$W/out"; fail "wait-build: ждали $want при $*"; }
-}
-j() { printf '{"jobs": [{"name": "Сборка", "status": "completed"}, {"name": "Страницы", "status": "%s"}]}' "$1"; }
-waits true 1 "$(j completed)"
-waits true 1 "$(j queued)" "$(j in_progress)" "$(j completed)"
-waits true 1 сбой '{"jobs": []}' "$(j completed)"          # сбой API и еще не созданное задание: спросить снова
-waits false 0 "$(j in_progress)" "$(j completed)"          # задание упало или пропущено: сборки нет
-LIMIT=1 waits false 1 "$(j in_progress)"                           # не дождались: старый артефакт за готовый не считается
-LIMIT=1 waits false сбой "$(j completed)"
-echo "ok: ожидание сборки страниц"
 
 O=$T/opt; mkdir -p "$O/site-builds" "$O/bin" "$T/bin" "$T/state"
 CODE=$(printf 'c%.0s' {1..40}); echo "$CODE" > "$T/state/current"

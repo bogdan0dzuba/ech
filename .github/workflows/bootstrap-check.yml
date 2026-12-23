@@ -168,6 +168,7 @@ jobs:
             test "$(grep -c "^/var/lib/echo-swap/swapfile " /etc/fstab)" -eq 1
             swapon --show=NAME --noheadings | grep -Fxq /var/lib/echo-swap/swapfile
             test "$(runuser -u postgres -- psql -Atqc "SHOW listen_addresses;")" = localhost
+            test "$(runuser -u postgres -- psql -d echo -Atqc "SHOW server_encoding;")" = UTF8
             runuser -u postgres -- psql -Atqc "SELECT NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) FROM pg_roles WHERE rolname = '\''echo_app'\'';" | grep -qx t
             denied runuser -u echo-deploy -- sudo -n /usr/bin/id
             denied runuser -u echo-deploy -- test -w /opt/echo/bin/deploy-switch

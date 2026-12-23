@@ -42,7 +42,120 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(siteDomain("https://www.example.com/path")).toBe("www.example.com");
     expect(siteDomain("javascript:alert(1)")).toBeNull();
     expect(siteDomain("https://user@example.com")).toBeNull();
-    expect(invitationMessage("Это Дарья из Echo AI.", "example.com", issued.url)).toContain(issued.url);
+    expect(invitationMessage("Это Дарья из Echo AI.", "example.com", issued.url, "https://g.test/")).toMatch(/\nhttps:\/\/api\.echo-ai\.tech\/access-link#token\n[^]*\nhttps:\/\/g\.test\/$/);
+  });
+
+  const setupOf = (channel: string) => ({ site: "https://www.example.com", status: "active", held: false, channel, steps: {}, needs: [], values: {}, offer: { version: "1", actions: [] }, consent: null });
+  const guideLink = () => document.querySelector<HTMLAnchorElement>("[data-connect-guide] a[target=_blank]")?.href;
+  const G = "https://echo-ai.tech/podklyuchenie/";
+
+  it.each([
+    ["wordpress", "wordpress/", /^Сайт на WordPress\./],
+    ["tilda", "tilda/", /^Сайт на Тильде\./],
+    ["bitrix", "drugoy/", /^Сайт на Битриксе\./],
+    ["static", "drugoy/", /^Сайт собран из файлов\./],
+    ["repo", "drugoy/", /^Сайт из репозитория GitHub\./],
+    ["other", "drugoy/", /^На чем сделан сайт, не определили, инструкция общая\. Знаете: укажите\./],
+  ])("тип сайта %s: своя инструкция на экране и в сообщении клиенту", async (channel, page, text) => {
+    mocks.api.getSiteSetup.mockResolvedValue(setupOf(channel));
+    draw();
+    await waitFor(() => expect(guideLink()).toBe(G + page));
+    expect(document.querySelector("[data-connect-guide] p")!.textContent).toMatch(text);
+    fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
+    fireEvent.click(await screen.findByText("Текст сообщения"));
+    expect((screen.getByLabelText("Сообщение клиенту") as HTMLTextAreaElement).value).toMatch(new RegExp(`access-link#token\\n[^]*${page}$`));
+  });
+
+  it("тип сайта не забывается, когда кнопка запустила настройку", async () => {
+    mocks.api.getSiteSetup.mockResolvedValue({ ...setupOf("wordpress"), status: "off" });
+    draw();
+    await waitFor(() => expect(guideLink()).toBe(G + "wordpress/"));
+    fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
+    await screen.findByText(/^Ссылка готова/);
+    expect(guideLink()).toBe(G + "wordpress/");
+  });
+
+  it("настройка не прочиталась: инструкция общая, ссылку выдать можно", async () => {
+    mocks.api.getSiteSetup.mockRejectedValue(new Error("сеть"));
+    draw();
+    await waitFor(() => expect(guideLink()).toBe(G + "drugoy/"));
+  });
+
+  it("сайт осмотрели после открытия экрана: инструкция меняется на нужную", async () => {
+    let done: (v: unknown) => void = () => undefined;
+    Object.assign(mocks.api, { getProbe: vi.fn().mockResolvedValue(null), probeSite: vi.fn(() => new Promise((ok) => { done = ok; })) });
+    try {
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
+      draw();
+      await screen.findByText(/^Проверяем сайт, до полуминуты/);
+      expect(guideLink()).toBeUndefined(); // пока не знаем, чужую инструкцию не предлагаем
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("tilda"));
+      done({});
+      await waitFor(() => expect(guideLink()).toBe(G + "tilda/"));
+    } finally {
+      for (const k of ["getProbe", "probeSite"]) delete (mocks.api as Record<string, unknown>)[k];
+    }
+  });
+
+  it("движок выбрали на этом же экране: инструкция меняется без перезагрузки", async () => {
+    const site = mocks.me.site as { url: string; engine?: string };
+    mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
+    const view = draw();
+    await waitFor(() => expect(guideLink()).toBe(G + "drugoy/"));
+    mocks.api.getSiteSetup.mockResolvedValue(setupOf("wordpress"));
+    site.engine = "wordpress";
+    try {
+      view.rerender(<MemoryRouter initialEntries={["/connect"]}><AccessInvite /></MemoryRouter>);
+      await waitFor(() => expect(guideLink()).toBe(G + "wordpress/"));
+    } finally {
+      delete site.engine;
+    }
+  });
+
+  it("«Скопировать инструкцию» копирует только ее; ссылки клиента еще нет, это не ошибка", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    mocks.api.getSiteSetup.mockResolvedValue(setupOf("tilda"));
+    draw();
+    await waitFor(() => expect(guideLink()).toBe(G + "tilda/"));
+    fireEvent.click(screen.getByRole("button", { name: "Скопировать инструкцию" }));
+    await screen.findByText("Скопировано.");
+    expect(writeText).toHaveBeenCalledWith(G + "tilda/");
+  });
+
+  it("ссылку отозвали, пока копировалась инструкция: она от ссылки не зависит, «скопировано»", async () => {
+    let written: () => void = () => undefined;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: () => new Promise<void>((ok) => { written = ok; }) } });
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: null });
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Скопировать инструкцию" }));
+    fireEvent.click(screen.getByRole("button", { name: "Отозвать ссылку" }));
+    fireEvent.click(screen.getByRole("button", { name: "Да, отозвать" }));
+    await screen.findByText(/^Ссылка отозвана/);
+    written();
+    await screen.findByText("Скопировано.");
+  });
+
+  it("браузер не дал скопировать инструкцию: ее адрес виден, текст сообщения не раскрываем", async () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) } });
+    draw();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Запросить доступы" })).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
+    await screen.findByText(/^Ссылка готова/);
+    fireEvent.click(screen.getByRole("button", { name: "Скопировать инструкцию" }));
+    await screen.findByText(/^Копирование недоступно/);
+    expect(screen.getByText(guideLink()!)).toBeTruthy();
+    expect(screen.queryByLabelText("Сообщение клиенту")).toBeNull();
+  });
+
+  it("повторное чтение настройки сорвалось: прочитанный тип сайта остается", async () => {
+    mocks.api.getSiteSetup.mockResolvedValue(setupOf("tilda"));
+    draw();
+    await waitFor(() => expect(guideLink()).toBe(G + "tilda/"));
+    mocks.api.getSiteSetup.mockRejectedValue(new Error("сеть"));
+    setupChanged("setup");
+    await screen.findByText(/^Не удалось узнать, запущена ли настройка/);
+    expect(guideLink()).toBe(G + "tilda/");
   });
 
   const withBlog = { ...empty, blog: { status: "offer" as const, host: "blog.example.com", name: "blog.example.com" } };

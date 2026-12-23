@@ -51,6 +51,13 @@ describe("заявки на удаление данных в админке", ()
     await waitFor(() => expect(listDeletionRequests).toHaveBeenCalledTimes(2));
   });
 
+  it("сбой по ссылке #deletion: после «Повторить» блок открыт", async () => {
+    const failing = vi.fn().mockRejectedValueOnce(new Error("нет связи")).mockResolvedValue(list([row()]));
+    render(<MemoryRouter initialEntries={["/admin/clients#deletion"]}><ApiProvider api={{ listDeletionRequests: failing } as unknown as Api}><DeletionRequests /></ApiProvider></MemoryRouter>);
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    expect((await screen.findByRole("heading", { name: "Заявки на удаление данных" })).closest("details")!.open).toBe(true);
+  });
+
   it("без заявок блока нет; с заявкой он свернут, а новые и просроченные видны в строке", async () => {
     const empty = vi.fn().mockResolvedValue(list([]));
     const failing = vi.fn().mockRejectedValueOnce(new Error("нет связи")).mockResolvedValue(list([row()]));

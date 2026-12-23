@@ -1185,6 +1185,7 @@ export function normalizeAdminClients(raw: unknown): AdminClientList {
   const counts = r.counts && typeof r.counts === "object" ? asObj(r.counts) : {};
   return {
     total: countOr0(r.total),
+    new: countOr0(r.new),
     with_site: countOr0(r.with_site),
     yandex_connected: countOr0(r.yandex_connected),
     matched: typeof r.matched === "number" ? countOr0(r.matched) : r.items.length,

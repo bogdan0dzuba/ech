@@ -8,7 +8,7 @@
 """
 import uuid
 from collections.abc import Set
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
@@ -156,6 +156,18 @@ def empty_staff_ids(db: Session) -> set[uuid.UUID]:
             Client.contact_name.is_(None), Client.contact_email.is_(None), Client.contact_phone.is_(None),
             Client.id.not_in(select(ServicePackage.client_id)))).all()
     return {cid for cid, owner in owners(db, ids).items() if owner["is_staff"] and owner["members"] == 1}
+
+
+NEW_DAYS = 7
+
+
+def new_clients(db: Session, skip: Set[uuid.UUID] = frozenset()) -> int:
+    """Сколько клиентов пришли сами за последние NEW_DAYS дней: владелец не сотрудник, проект не внутренний и не закрыт.
+    Число стоит в заголовке свернутого списка (Issue #1206, замечание 31), от поиска и фильтров не зависит."""
+    ids = set(db.scalars(select(Client.id).where(
+        Client.created_at >= datetime.now(UTC) - timedelta(days=NEW_DAYS), Client.internal.is_(False),
+        or_(Client.status.is_(None), Client.status.not_in(("closed", "deleted")))))) - skip
+    return sum(1 for owner in owners(db, ids).values() if not owner["is_staff"])
 
 
 def _matching(db: Session, q: str) -> list[tuple]:

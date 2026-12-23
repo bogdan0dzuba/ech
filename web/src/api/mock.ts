@@ -4588,7 +4588,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const sign = query.dir === "asc" ? 1 : -1;
       const have = rows.filter((c) => key(c) !== null).sort((a, b) => sign * String(key(a)).localeCompare(String(key(b))));
       const sorted = [...have, ...rows.filter((c) => key(c) === null)];
-      return { total: demoClients.length, with_site: 2, yandex_connected: 1, matched: sorted.length, counts, can_rename_slug: state.scenario === "admin", items: sorted.slice(query.offset ?? 0, (query.offset ?? 0) + 100).map((c) => ({ ...c })) };
+      return { total: demoClients.length, new: 1, with_site: 2, yandex_connected: 1, matched: sorted.length, counts, can_rename_slug: state.scenario === "admin", items: sorted.slice(query.offset ?? 0, (query.offset ?? 0) + 100).map((c) => ({ ...c })) };
     },
     async getAdminCompanyProfile(clientId: string): Promise<AdminCompanyProfile> {
       await delay(120);

@@ -76,6 +76,32 @@ describe("экран «Ждет решения»", () => {
     await waitFor(() => expect(document.body.textContent).toBe(""));
   });
 
+  it("пришли по ссылке из оповещения, а решений уже нет: одна строка об этом", async () => {
+    show({}, data([]), "/admin/clients#decisions");
+    expect((await screen.findByRole("status")).textContent).toBe("Сейчас ничего не ждет решения.");
+  });
+
+  it("сбой по ссылке #decisions: после «Повторить» раздел открыт, без ссылки свернут", async () => {
+    for (const path of ["/admin/clients#decisions", "/admin/clients"]) {
+      show({ listAttention: vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue(data([pub()])) }, undefined, path);
+      await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+      const box = (await screen.findByRole("heading", { name: "Ждет решения" })).closest("details")!;
+      expect(box.open).toBe(path.includes("#"));
+      cleanup();
+    }
+  });
+
+  it("пока решение отправляется, второй раз оно не нажимается", async () => {
+    let finish!: (v: unknown) => void;
+    const decidePublication = vi.fn().mockReturnValue(new Promise((r) => { finish = r; }));
+    const api = show({ decidePublication });
+    await userEvent.click(await screen.findByRole("button", { name: "Не выйдет" }));
+    for (const name of ["Вышла", "Не вышла", "Не выйдет", "Повторить"]) expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+    expect(api.listAttention).toHaveBeenCalledTimes(1); // список еще не перечитывали: держит именно отправка
+    finish({ status: "failed" });
+    await waitFor(() => expect(api.listAttention).toHaveBeenCalledTimes(2));
+  });
+
   it("свернут, в заголовке число; по ссылке #decisions открыт сразу", async () => {
     show();
     const box = (await screen.findByRole("heading", { name: "Ждет решения" })).closest("details")!;

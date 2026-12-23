@@ -477,13 +477,15 @@ describe("Главная: график показателей", () => {
     expect(screen.queryByTestId("v10-wait")).toBeNull();
   });
 
-  const setup = (code: boolean, status = "active") => ({ site: "https://ventprom.example", yandex: true, held: false, status, steps: { counter: true, webmaster: false, code, data: false }, needs: [], consent: null, offer: { version: "1", actions: [] } });
+  const setup = (code: boolean, status = "active", needs: string[] = []) => ({ site: "https://ventprom.example", yandex: true, held: false, status, steps: { counter: true, webmaster: false, code, data: false }, needs: needs.map((code) => ({ code })), consent: null, offer: { version: "1", actions: [] } });
   const never = (reason: string) => vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(closed(s, p, reason === "first_collect" ? "pending" : "no_data", reason)));
   it.each([
     ["счетчика на сайте нет", "not_collected_yet", {}, setup(false), "Числа появятся после установки счетчика.", false],
-    ["счетчик не выбран, настройка видит, что его нет", "counter_not_selected", { metrika_counter_id: null }, setup(false), "Числа появятся после установки счетчика.", false],
-    ["счетчик не выбран, но на сайте стоит", "counter_not_selected", { metrika_counter_id: null }, setup(true), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
-    ["счетчик не выбран, стоит ли он, не знаем", "counter_not_selected", { metrika_counter_id: null }, setup(false, "off"), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
+    ["счетчик не выбран, его ведет настройка", "counter_not_selected", { metrika_counter_id: null }, setup(false), "Числа появятся после настройки счетчика.", false],
+    ["счетчик не выбран, настройка ждет https", "counter_not_selected", { metrika_counter_id: null }, setup(false, "active", ["site_no_https"]), "Числа появятся после настройки счетчика.", false],
+    ["подходящих счетчиков два, выбирает человек", "counter_not_selected", { metrika_counter_id: null }, setup(false, "active", ["choose_counter"]), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
+    ["счетчик не выбран, настройка остановилась", "counter_not_selected", { metrika_counter_id: null }, setup(false, "expired"), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
+    ["счетчик не выбран, настройка не идет", "counter_not_selected", { metrika_counter_id: null }, setup(false, "off"), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
     ["счетчик стоит", "not_collected_yet", {}, setup(true), "Числа появятся после первого сбора, он идет раз в сутки.", true],
     ["счетчик выбран руками, настройка не идет", "not_collected_yet", {}, setup(false, "off"), "Числа появятся после первого сбора, он идет раз в сутки.", true],
     ["идет первый сбор", "first_collect", {}, setup(false), "Собираем первые числа, обычно это несколько минут.", true],
@@ -529,7 +531,7 @@ describe("Главная: график показателей", () => {
     await show(base, { getMetricPeriods: never("not_collected_yet"), getSiteSetup: vi.fn().mockResolvedValue(setup(false, "expired")) });
     expect((await screen.findByTestId("v10-wait")).textContent).toBe("Числа появятся после установки счетчика.");
     const flowing = setup(false);
-    expect(numbersWait(base.site!, true, { ...flowing, steps: { ...flowing.steps, data: true } } as never)).toBe("collect");
+    expect(numbersWait(base, { ...flowing, steps: { ...flowing.steps, data: true } } as never)).toBe("collect");
     cleanup();
     await show(base, { getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve({ ...ok(s, p, { visits_no_robots: 5, clicks: 2 }), status: "no_data", reason: "not_collected_yet" })) });
     expect(await screen.findByText("Собираем первые данные")).toBeTruthy();

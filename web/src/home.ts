@@ -1,7 +1,8 @@
 // Главная: экран владельца бизнеса (решение 134, docs/SERVICE-CABINET.md, B14.11). Чистые функции, каждый случай проверяется тестом.
 // Правила чисел (AGENTS.md, «Честность» и «Отчеты клиентам»): null = «нет данных», не ноль; Яндекс и Google не складываются;
 // изменение «с начала работы» это наблюдение без контрольного сравнения, нашим результатом не называется.
-import type { AiResults, HomeDone, HomeResults, Me, MetricPeriod, MetricPeriods, Site, SiteSetup, StrategyState } from "./api/types";
+import type { AiResults, HomeDone, HomeResults, Me, MetricPeriod, MetricPeriods, SiteSetup, StrategyState } from "./api/types";
+import { metrikaLead } from "./setupLead";
 import type { SetupStep } from "./setup";
 import type { ChartPoint } from "./ui/LineChart";
 import { reasonText } from "./screens/siteHealthModel";
@@ -79,16 +80,20 @@ export const yandexState = (me: Pick<Me, "connections">): "on" | "none" | "broke
   return status === "connected" ? "on" : status === "not_connected" ? "none" : "broken";
 };
 /** Чего ждут первые числа (Issue #1206). setup: ход настройки сайта, null: его не прочитать или она не идет. */
-export type NumbersWait = "collecting" | "yandex" | "choose" | "counter" | "collect";
-export function numbersWait(site: Pick<Site, "metrika_counter_id">, yandexOn: boolean, setup: Pick<SiteSetup, "status" | "steps"> | null): NumbersWait {
-  if (!yandexOn) return "yandex";
-  // счетчик мог стоять на сайте и раньше, выбран он или нет: о коде судим только по идущей настройке, иначе поставят второй
+export type NumbersWait = "collecting" | "yandex" | "setup" | "choose" | "counter" | "collect";
+export function numbersWait(me: Me, setup: SiteSetup | null): NumbersWait {
+  if (yandexState(me) !== "on") return "yandex";
+  // Счетчик не выбран: на сайте он может давно стоять, шаг «код» без выбора ничего о нем не знает. Об установке молчим, иначе
+  // поставят второй. Пока счетчик находит или создает идущая настройка, выбирать нечего; иначе выбирает человек.
+  if (!me.site?.metrika_counter_id) return setup?.status === "active" && metrikaLead(me, setup) ? "setup" : "choose";
+  // счетчик, выбранный руками, мог стоять на сайте и раньше: о коде судим только по идущей настройке
   const missing = setup !== null && (setup.status === "active" || setup.status === "expired") && !setup.steps.code && !setup.steps.data;
-  return missing ? "counter" : site.metrika_counter_id ? "collect" : "choose";
+  return missing ? "counter" : "collect";
 }
 export const NUMBERS_WAIT: Record<NumbersWait, string> = {
   collecting: "Собираем первые числа, обычно это несколько минут.",
   yandex: "Числа появятся после подключения Яндекса.",
+  setup: "Числа появятся после настройки счетчика.",
   choose: "Числа появятся, когда вы выберете счетчик Метрики.",
   counter: "Числа появятся после установки счетчика.",
   collect: "Числа появятся после первого сбора, он идет раз в сутки.",

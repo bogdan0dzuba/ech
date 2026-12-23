@@ -72,7 +72,7 @@ function FirstNumbers({ counter }: { counter: boolean }) {
   const yandexOn = yandexState(me) === "on";
   const setup = useLoadable(() => api.getSiteSetup(), counter && yandexOn);
   if (counter && yandexOn && setup.status === "loading") return null;
-  const wait = counter && me.site ? numbersWait(me.site, yandexOn, setup.status === "ready" ? setup.data : null) : "collect";
+  const wait = counter && me.site ? numbersWait(me, setup.status === "ready" ? setup.data : null) : "collect";
   return <p className="muted" role="status" data-group="first">{NUMBERS_WAIT[wait]}</p>;
 }
 

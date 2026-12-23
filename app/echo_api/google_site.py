@@ -141,7 +141,7 @@ def arm(db: Session, client_id, user_id) -> bool:
     conn = connections.get(db, client_id, lock=True, provider=connections.GOOGLE)
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
                      .execution_options(populate_existing=True))
-    host = host_of(site.url) if site is not None else ""
+    host = (host_of(site.url) or "") if site is not None else ""
     row = _row(db, client_id, lock=True)
     if not (go.add_enabled() and site is not None and site.gsc_site_url is None and _allowed(conn, host)):
         # проход мог идти с прежним доступом: незаконченное к новому не относится
@@ -149,7 +149,7 @@ def arm(db: Session, client_id, user_id) -> bool:
             db.delete(row)
         db.commit()
         return False
-    version, moment = shown_version.of(conn), now()
+    version, moment = shown_version.of(conn) or "", now()
     if row is None:
         row = GoogleSite(site_id=site.id, client_id=client_id, host=host, conn_version=version)
         db.add(row)
@@ -196,9 +196,9 @@ def check_now(db: Session, client_id, user_id) -> None:
         fresh = db.execute(update(GoogleSite).where(
             GoogleSite.site_id == row.site_id, GoogleSite.status == "active",
             or_(GoogleSite.checked_at.is_(None), GoogleSite.checked_at <= func.now() - _seconds(CHECK_INTERVAL)))
-            .values(next_at=func.now(), checks=0, started_by=user_id)).rowcount
+            .values(next_at=func.now(), checks=0, started_by=user_id).returning(GoogleSite.site_id)).first()
         db.commit()
-        if fresh != 1:
+        if fresh is None:
             raise Refused("rate_limited", 429, CHECK_INTERVAL)
         return
     db.rollback()
@@ -288,7 +288,7 @@ def _begin(client_id, deps) -> "Pass | None":
             row.next_at = now() + HELD_DELAY
             db.commit()
             return None
-        if row.deadline_at <= now():
+        if row.deadline_at is None or row.deadline_at <= now():
             row.status, row.next_at = "expired", None
             db.commit()
             return None

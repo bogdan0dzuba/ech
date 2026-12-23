@@ -171,6 +171,14 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
   );
 }
 
+/** Поля настроек по ответу сервера (у неподключенного блога: предложенное имя). */
+const fieldsOf = (v: BlogView | null) => ({
+  host: v?.host ?? v?.suggested_host ?? "",
+  description: v?.description ?? "",
+  counter: v?.metrika_id ?? "",
+  indexable: v?.indexable ?? true,
+});
+
 export const AUTO_CHECK_MS = 15_000;
 const AUTO_CHECKS = 20;
 const CHECK_LIMIT_MS = 11_000; // предел сервера: проверка не чаще раза в 10 секунд на клиента, секунда запаса
@@ -210,14 +218,47 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
   const [settingsOpen, setSettingsOpen] = useState(onlyIfEnabled);
   const hostRef = useRef<HTMLInputElement>(null);
 
+  // Блог изменился, пока здесь правили поля или отвечали на вопрос. refused: сервер поэтому не выполнил нажатую кнопку.
+  const [changedNote, setChangedNote] = useState<"refused" | "seen" | null>(null);
+  // Последний показанный ответ и поля формы: поздний ответ сравнивает с ними, а не со значениями на момент запроса.
+  const shown = useRef<BlogView | null>(null);
+  const form = useRef({ host, description, counter, indexable, confirmOff });
+  form.current = { host, description, counter, indexable, confirmOff };
+
+  /** Свой итог (загрузка, сохранение, выключение): форма целиком по ответу. */
   const fill = (v: BlogView) => {
+    shown.current = v;
     setView(v);
-    if (v.configured) {
-      setHost(v.host ?? "");
-      setDescription(v.description);
-      setCounter(v.metrika_id ?? "");
-      setIndexable(v.indexable);
-    } else if (!host) setHost(v.suggested_host ?? "");
+    const f = fieldsOf(v);
+    setHost(f.host);
+    setDescription(f.description);
+    setCounter(f.counter);
+    setIndexable(f.indexable);
+    setConfirmOff(false);
+    setChangedNote(null);
+  };
+
+  /**
+   * Чужое изменение (проверка домена, перечитывание после отказа): нетронутые поля показывают новые значения, введенное
+   * человеком остается, вопрос «Выключить?» о прежнем блоге закрывается. refused: сервер отказал в нажатой кнопке.
+   */
+  const accept = (v: BlogView, refused = false) => {
+    const was = fieldsOf(shown.current);
+    const old = shown.current;
+    const now = fieldsOf(v);
+    const f = form.current;
+    shown.current = v;
+    setView(v);
+    if (f.host === was.host) setHost(now.host);
+    if (f.description === was.description) setDescription(now.description);
+    if (f.counter === was.counter) setCounter(now.counter);
+    if (f.indexable === was.indexable) setIndexable(now.indexable);
+    const settings = old !== null && old.version !== v.version;
+    const other = settings || old?.ownership.verified !== v.ownership.verified;
+    const edited = f.host !== was.host || f.description !== was.description || f.counter !== was.counter || f.indexable !== was.indexable;
+    if (other) setConfirmOff(false);
+    if (refused) setChangedNote("refused");
+    else if ((settings && edited) || (other && f.confirmOff)) setChangedNote("seen");
   };
 
   useEffect(() => {
@@ -269,7 +310,7 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
         .then(
           (v) => {
             if (!alive) return;
-            setView(v);
+            accept(v);
             // Итог решился без кнопки: статус подключения над карточкой перечитываем, как после ручной проверки (№1206)
             if (v.state !== "unverified") changed.current?.();
           },
@@ -302,13 +343,24 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
   async function run(name: string, call: () => Promise<BlogView>, done?: string) {
     setBusy(name);
     setError(null);
+    setChangedNote(null);
     try {
-      fill(await call());
-      setConfirmOff(false);
+      const v = await call();
+      if (name === "check") accept(v);
+      else fill(v);
       onChange?.();
       if (done) toast(done);
     } catch (e) {
-      if (name === "save" && e instanceof ApiRequestError && HOST_ERRORS.has(e.code)) {
+      if (e instanceof ApiRequestError && e.code === "blog_changed") {
+        setConfirmOff(false);
+        try {
+          accept(await api.getBlog(), true);
+          onChange?.();
+          void refreshQuiet();
+        } catch {
+          setError(blogErrorText(e)); // перечитать не вышло: просим обновить страницу
+        }
+      } else if (name === "save" && e instanceof ApiRequestError && HOST_ERRORS.has(e.code)) {
         setHostError(blogErrorText(e));
         focusHost();
       } else setError(blogErrorText(e));
@@ -345,7 +397,7 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
     const place = me.site?.blog_place ?? null;
     const answer = !onlyIfEnabled && (place === null || place === "path"); // нажатие «Подключить блог» и есть ответ «на поддомене»
     return run("save", async () => {
-      const saved = await api.saveBlog({ host: clean, description, metrika_id: counter.trim() || null, indexable, ...(answer ? { place: "subdomain" as const } : {}) });
+      const saved = await api.saveBlog({ host: clean, description, metrika_id: counter.trim() || null, indexable, ...(view?.version ? { version: view.version } : {}), ...(answer ? { place: "subdomain" as const } : {}) });
       if (answer) void refreshQuiet();
       return saved;
     }, "Настройки блога сохранены");
@@ -399,6 +451,16 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
     </div>
   );
 
+  // Введенное, для которого на экране сейчас нет поля (блог выключили в другом окне), показываем текстом: не пропадет.
+  const lost = changedNote && view && !active && description !== view.description ? description : null;
+  const changedBanner = changedNote && view && (
+    <Banner kind="warn">
+      Пока экран был открыт, блог изменился: его настроили в другом окне или подтвердился домен. {changedNote === "refused" && "Поэтому ваше действие не выполнено. "}
+      {active ? <>Сейчас блог на адресе <b>{view.host}</b>. Проверьте настройки и повторите, если это еще нужно.</> : "Сейчас блог выключен."}
+      {lost && <> Ваше описание не сохранено: «{lost}».</>}
+    </Banner>
+  );
+
   if (onlyIfEnabled && !(view?.configured && view.enabled)) return null;
 
   // Остаток прежнего блога на поддомене, не подтвержденный: клиент ответил «в разделе сайта», блог статьям не мешает (публикатор
@@ -410,6 +472,7 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
         <summary>Дополнительно: блог на поддомене {view.host}</summary>
         <div className="stack" style={{ marginTop: 12 }}>
           {error && <Banner kind="crit">{error}</Banner>}
+          {changedBanner}
           <p className="small muted" style={{ margin: 0 }}>
             Блог на поддомене начат, но не подключен и для статей не нужен: вы ответили, что они выходят в разделе сайта. Записи домена добавлять не надо. Если блог на поддомене не нужен, выключите его.
           </p>
@@ -424,7 +487,7 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
             <div className="stack">
               <p className="small muted">Заявка на блог снимется, имя освободится. Основной сайт и статьи в разделе сайта не затрагиваются.</p>
               <div className="row">
-                <button className="btn danger sm" disabled={busy !== null} onClick={() => void run("off", () => api.disableBlog(), "Блог выключен")}>
+                <button className="btn danger sm" disabled={busy !== null} onClick={() => void run("off", () => api.disableBlog(view), "Блог выключен")}>
                   {busy === "off" ? "Выключаем…" : "Да, выключить"}
                 </button>
                 <button className="btn sm" onClick={() => setConfirmOff(false)}>
@@ -456,6 +519,7 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
         </Banner>
       )}
       {error && <Banner kind="crit">{error}</Banner>}
+      {changedBanner}
       {!view && !error && <p className="small muted">Загружаем…</p>}
       {view && (
         <>
@@ -528,7 +592,7 @@ export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: 
                   <div className="stack">
                     <p className="small muted">Блог перестанет выкладываться, подтверждение домена снимется, имя освободится, страницы мы снимем с адреса при ближайшей выгрузке. Основной сайт и статьи на нем не затрагиваются.</p>
                     <div className="row">
-                      <button className="btn danger sm" disabled={busy !== null} onClick={() => void run("off", () => api.disableBlog(), "Блог выключен")}>
+                      <button className="btn danger sm" disabled={busy !== null} onClick={() => void run("off", () => api.disableBlog(view), "Блог выключен")}>
                         {busy === "off" ? "Выключаем…" : "Да, выключить"}
                       </button>
                       <button className="btn sm" onClick={() => setConfirmOff(false)}>

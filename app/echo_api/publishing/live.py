@@ -46,7 +46,7 @@ from echo_api.telegram_publisher import OK as TELEGRAM_OK
 from echo_api.telegram_publisher import TelegramApi, TelegramConfig, TelegramError
 
 from . import live_page
-from .channels import TelegramChannel, WordPressChannel
+from .channels import TelegramChannel, WordPressChannel, wordpress_target
 from .github_repo import GitHubClient, RepoChannel
 from .vk_channel import VkChannel
 from .wordpress import WordPressAdapter
@@ -145,6 +145,12 @@ class LiveSource:
         if blog is not None and place_conflict(_place(db, client_id), "blog"):
             return None  # клиент ставит статьи в раздел сайта сам, а блог не выключен: дубль на двух адресах не делаем
         return blog
+
+    def still_current(self, db, client_id, channel, adapter) -> bool:
+        """Тот ли это способ, который `get` выбрал бы сейчас: адаптер открывают в начале прохода, а клиент мог за это
+        время выключить блог, сменить имя, площадку или ответ «где выходят статьи» (решение __PR__). Без сети и ключей.
+        Анонсы (`tg`, `vk`) сверяет `crosspost.allows`."""
+        return channel != CHANNEL_SITE or adapter.target() == current_target(db, client_id)
 
     def _tilda_factory_get(self):
         """Фабрика каналов Тильды один раз на запуск: None, если учетка на сервере не настроена."""
@@ -325,3 +331,23 @@ def site_target(db, client_id) -> dict:
         if place == "path":
             return {"ready": False, "kind": "blog", "reason": "manual_section"}
     return {"ready": False, "kind": kind, "reason": "no_access"}
+
+
+def current_target(db, client_id) -> str | None:
+    """Назначение строк (`adapter.target()`) у способа, который `LiveSource.get` выбрал бы сейчас, или None: публиковать
+    некуда. Без сети и ключей."""
+    chosen = site_target(db, client_id)
+    if chosen["kind"] == "tilda":  # server_pending только для кабинета: учетку Тильды публикатор видит сам
+        site = client_rows.one(db, Site, client_id)
+        if site is None or tilda_blocker(site, repo_access.state(db, client_id)) is not None:
+            return None
+        return "tilda:%s" % site.tilda_project_id
+    if not chosen["ready"]:
+        return None
+    if chosen["kind"] == "wordpress":
+        row = wp_credentials.get(db, client_id)
+        return wordpress_target(row.site_url) if row is not None else None
+    if chosen["kind"] == "repo":
+        return repo_access.target(db, client_id)
+    blog = blog_channel_for(db, client_id)
+    return blog.target() if blog is not None else None

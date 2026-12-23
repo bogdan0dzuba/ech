@@ -1951,11 +1951,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     const url = state.site?.url ?? null;
     const domain = url ? url.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "") : null;
     if (!blog)
-      return { configured: false, state: "not_configured", site_url: url, suggested_host: domain ? `blog.${domain}` : null, enabled: false, host: null, description: "", metrika_id: null, indexable: true, records: null, primary_records: "a_txt", ownership: { verified: false, verified_at: null, method: null }, dns: { status: null, problems: [], checked_at: null }, issues: [] };
+      return { configured: false, state: "not_configured", version: null, site_url: url, suggested_host: domain ? `blog.${domain}` : null, enabled: false, host: null, description: "", metrika_id: null, indexable: true, records: null, primary_records: "a_txt", ownership: { verified: false, verified_at: null, method: null }, dns: { status: null, problems: [], checked_at: null }, issues: [] };
     const seen = blog.checks > 0;
     return {
       configured: true,
       state: !blog.enabled ? "disabled" : blog.verified ? "ready" : "unverified",
+      version: null, // демо в одном окне: сверять не с чем
       site_url: url,
       suggested_host: domain ? `blog.${domain}` : null,
       enabled: blog.enabled,

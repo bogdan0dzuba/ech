@@ -99,13 +99,14 @@ def test_requires_login(web):
 
 def test_no_blog_yet_and_no_site(web, db, gw, dns):
     sign_in(web)
-    assert web.get("/api/blog").json() == {"configured": False, "state": "not_configured", "site_url": None, "suggested_host": None}
+    assert web.get("/api/blog").json() == {
+        "configured": False, "state": "not_configured", "version": "none", "site_url": None, "suggested_host": None}
     r = put(web)
     assert (r.status_code, r.json()) == (409, {"error": "no_site"})
     assert web.post("/api/blog/check", headers=H).json() == {"error": "no_blog"}
     ready(web)
-    assert web.get("/api/blog").json() == {"configured": False, "state": "not_configured", "site_url": "https://example.ru",
-                                           "suggested_host": "blog.example.ru"}
+    assert web.get("/api/blog").json() == {"configured": False, "state": "not_configured", "version": "none",
+                                           "site_url": "https://example.ru", "suggested_host": "blog.example.ru"}
 
 
 def test_save_label_builds_host_and_shows_records(web, db, gw, dns):
@@ -691,7 +692,7 @@ def test_check_result_is_not_written_if_host_changed_during_dns_queries(web, db,
             return super().lookup(name, rtype)
 
     resolver = Racing(cname_to=d.cname_target(old_token))
-    b.run_check(db, blog, resolver, None)
+    b.run_check(db, blog, resolver, None, now())
     db.commit()
     after = row(db)
     assert after.host == "news.example.ru" and after.verified_at is None and after.verify_method is None
@@ -708,7 +709,7 @@ def test_check_result_is_not_written_if_host_changed_during_dns_queries(web, db,
                     other.commit()
             return super().lookup(name, rtype)
 
-    b.run_check(db, row(db), Disabling(cname_to=d.cname_target(old_token)), None)
+    b.run_check(db, row(db), Disabling(cname_to=d.cname_target(old_token)), None, now())
     db.commit()
     assert row(db).verified_at is None
 
@@ -887,3 +888,106 @@ def test_sweep_skips_held_client(web, db, dns):
     db.execute(text("UPDATE client SET status = 'suspended'"))
     db.commit()
     assert s.due(db, later) == []
+
+
+# ---------- очередность проверок и старый экран (решение __PR__) ----------
+
+
+@pytest.mark.parametrize("late_ok", [True, False])
+def test_older_check_does_not_override_the_newer_answer(web, db, gw, late_ok):
+    """Проверка длиннее предела частоты: вторая началась позже и уже ответила. Итог ставит она, а не поздний первый ответ."""
+    from sqlalchemy.orm import Session
+
+    ready(web)
+    put(web)
+    good, bad = [txt_of(web)], []
+    seen = {}
+
+    class Slow(FakeResolver):
+        def lookup(self, name, rtype):
+            if not seen:
+                with Session(bind=db.get_bind()) as other:  # второе окно: предел частоты прошел, запись уже другая
+                    seen["later"] = True
+                    other.execute(text("UPDATE client_blog SET dns_checked_at = dns_checked_at - interval '11 seconds'"))
+                    other.commit()
+                    blog = b.get(other, row(other).client_id)
+                    started = b.allow_check(other, blog)
+                    b.run_check(other, blog, FakeResolver(txt=bad if late_ok else good, a=() if late_ok else (IP,)),
+                                None, started)
+                    other.commit()
+            return super().lookup(name, rtype)
+
+    slow = Slow(txt=good if late_ok else bad, a=(IP,) if late_ok else ())
+    app.dependency_overrides[b.get_resolver] = lambda: slow
+    try:
+        v = web.post("/api/blog/check", headers=H).json()
+    finally:
+        app.dependency_overrides.pop(b.get_resolver, None)
+    assert v["state"] == ("unverified" if late_ok else "ready")
+    assert v["dns"]["status"] == ("problem" if late_ok else "ok")
+    again = web.get("/api/blog").json()
+    assert (again["state"], again["dns"]["status"]) == (v["state"], v["dns"]["status"])
+
+
+def _version(web):
+    return web.get("/api/blog").json()["version"]
+
+
+def _no_blog_change(web, before, resp):
+    assert (resp.status_code, resp.json()) == (409, {"error": "blog_changed"})
+    assert web.get("/api/blog").json() == before
+
+
+def test_disable_from_old_screen_keeps_the_other_verified_blog(web, db, gw, dns):
+    ready(web)
+    put(web)
+    old = _version(web)
+    put(web, "news")
+    dns.txt = [txt_of(web)]
+    assert web.post("/api/blog/check", headers=H).json()["state"] == "ready"
+    before = web.get("/api/blog").json()
+    _no_blog_change(web, before, web.delete("/api/blog", params={"version": old}, headers=H))
+    # спросили про неподтвержденный блог, а он уже работает
+    _no_blog_change(web, before, web.delete("/api/blog", params={"version": before["version"], "verified": False}, headers=H))
+    now_seen = {"version": before["version"], "verified": True}
+    assert web.delete("/api/blog", params=now_seen, headers=H).json()["state"] == "disabled"
+    # ответ потерялся, человек нажал еще раз: блог уже выключен, это не отказ
+    assert web.delete("/api/blog", params=now_seen, headers=H).json()["state"] == "disabled"
+
+
+def test_save_from_old_form_returns_neither_old_name_nor_disabled_blog(web, db, gw, dns):
+    ready(web)
+    assert _version(web) == "none"
+    v = put(web, description="было", version="none").json()
+    dns.txt = [txt_of(web)]
+    checked = web.post("/api/blog/check", headers=H).json()
+    assert checked["state"] == "ready" and checked["version"] == v["version"]  # подтверждение форму не устаревает
+    put(web, "news")
+    before = web.get("/api/blog").json()
+    _no_blog_change(web, before, put(web, description="стало", version=v["version"]))
+    web.delete("/api/blog", headers=H)
+    off = web.get("/api/blog").json()
+    _no_blog_change(web, off, put(web, "news", description="стало", version=before["version"]))
+    # A -> B -> A: имя прежнее, но это новая заявка
+    put(web)
+    _no_blog_change(web, web.get("/api/blog").json(), put(web, description="стало", version=v["version"]))
+    fresh = put(web, description="стало", version=_version(web))
+    assert fresh.status_code == 200 and fresh.json()["description"] == "стало"
+
+
+def test_refused_connect_does_not_change_the_place_answer(web, db, gw, dns):
+    """«Подключить блог» со старого экрана: ответ «на поддомене» пишется вместе с блогом, при отказе не пишется и он."""
+    ready(web)
+    put(web)
+    r = put(web, "news", place="subdomain", version="none")
+    assert r.status_code == 409
+    assert db.scalar(select(Site.blog_place).execution_options(populate_existing=True)) is None
+
+
+@pytest.mark.parametrize("field,value", [("description", "x"), ("metrika_id", 12345), ("indexable", False),
+                                         ("enabled", False), ("host", "news.example.ru"), ("verify_token", "b" * 32)])
+def test_version_changes_with_every_setting(field, value):
+    blog = ClientBlog(host=HOST, enabled=True, verify_token="a" * 32, description="", metrika_id=None, indexable=True)
+    old = b.version(blog)
+    setattr(blog, field, value)
+    assert b.version(blog) != old

@@ -9,6 +9,7 @@ from datetime import timedelta
 import httpx
 import pytest
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 from test_publisher import (
     SECRET,
     T0,
@@ -30,7 +31,7 @@ from test_publishing_wordpress import resolve_public
 
 from echo_api import blog as b
 from echo_api import wp_credentials as wpc
-from echo_api.models import Article, ClientBlog, Publication, Site, WpCredential, now
+from echo_api.models import Article, Client, ClientBlog, Publication, Site, WpCredential, now
 from echo_api.publishing import content as c
 from echo_api.publishing import live_page
 from echo_api.publishing.channels import BlogChannel, WordPressChannel, blog_target
@@ -883,3 +884,112 @@ def test_longest_blog_host_fits_the_target_field_without_hash(db):
     assert p.status == "awaiting" and p.target == "blog:" + host and len(p.target) <= 255
     assert blog_export_map(db, cid, host) == {"kak-vybrat": db.get(Article, aid).content_sha256}
     assert blog_export_map(db, cid, host[:-1] + "x") == {}
+
+
+# ---------- способ сменился, пока проход уже шел (решение __PR__) ----------
+
+def _leave_blog(db, cid, place="path"):
+    """DELETE /api/blog и ответ «в разделе сайта» другим запросом."""
+    with Session(bind=db.get_bind()) as other:
+        b.disable(other, other.get(Client, cid), None)
+        site = other.scalar(select(Site).where(Site.client_id == cid))
+        site.blog_place, site.blog_url = place, SITE + "/blog/" if place == "path" else None
+        other.commit()
+
+
+def _untouched(db, aid):
+    row = pub(db, aid)
+    return (row.status, row.target, row.attempt_id, row.attempt_started_at, row.attempt_sha256, row.maybe_posted, row.url
+            ) == ("pending", None, None, None, None, False, None)
+
+
+def test_blog_left_between_adapter_and_claim_keeps_article_for_the_new_way(db):
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+
+    class Late(LiveSource):
+        def get(self, *a):
+            adapter = super().get(*a)
+            _leave_blog(db, cid)
+            return adapter
+
+    rep = publisher(Late(SECRET), FakeClock(now())).run_once()
+    assert rep.counts["way_changed"] == 1 and not rep.counts.get("claimed")
+    assert _untouched(db, aid)
+    # клиент вернул блог под другим именем: статья выходит туда, прежнего назначения у нее нет
+    with Session(bind=db.get_bind()) as other:
+        site = other.scalar(select(Site).where(Site.client_id == cid))
+        site.blog_place, site.blog_url = "subdomain", None
+        blog = b.get(other, cid)
+        blog.host, blog.enabled, blog.verified_at = "news.kuhni.ru", True, now()
+        other.commit()
+    publisher(live(), FakeClock(now())).run_once()
+    db.expire_all()
+    assert (pub(db, aid).status, pub(db, aid).target) == ("awaiting", "blog:news.kuhni.ru")
+
+
+@pytest.mark.parametrize("when", ["before_send", "in_send"])
+def test_blog_left_after_claim_returns_article_as_it_was(db, monkeypatch, when):
+    cid = blog_client(db)
+    aid = new_article(db, cid)
+    clock = FakeClock(now())
+    p = publisher(live(), clock)
+    if when == "before_send":
+        real = p.publish_claimed
+        p.publish_claimed = lambda *a: (_leave_blog(db, cid), real(*a))[1]
+    else:
+        send = BlogChannel.publish
+        monkeypatch.setattr(BlogChannel, "publish", lambda self, item: (_leave_blog(db, cid), send(self, item))[1])
+    rep = p.run_once()
+    db.expire_all()
+    assert rep.counts["claimed"] == 1 and rep.counts["pending"] == 1 and not rep.counts.get("awaiting")
+    assert _untouched(db, aid) and pub(db, aid).last_reason == "way_changed"
+    assert blog_export_map(db, cid, HOST) == {}
+
+
+def test_still_current_follows_the_same_choice_as_get(db):
+    """WordPress отключили, а блог остался: адаптер WordPress устарел, блог действует."""
+    cid = blog_client(db, slug="cur", site="https://client.example", host="blog.client.example", engine="wordpress")
+    connect(db, cid, site_url="https://client.example")
+    src = wp_source()
+    wp = src.get(db, cid, "site")
+    blog = BlogChannel("blog.client.example")
+    assert src.still_current(db, cid, "site", wp) and not src.still_current(db, cid, "site", blog)
+    wpc.revoke(db, cid, None)
+    db.commit()
+    assert not src.still_current(db, cid, "site", wp) and src.still_current(db, cid, "site", blog)
+    assert not src.still_current(db, cid, "site", BlogChannel("news.client.example"))
+    assert src.still_current(db, cid, "tg", wp)  # анонсы сверяет crosspost.allows
+
+
+def test_wordpress_disconnected_after_claim_gets_no_request(db):
+    """Правило общее: WordPress отключили между захватом и отправкой, запроса на сайт нет, статья ждет в очереди."""
+    cid = blog_client(db, slug="cut", site="https://client.example", host="blog.client.example", engine="wordpress")
+    connect(db, cid, site_url="https://client.example")
+    aid = new_article(db, cid)
+    asked = []
+
+    def factory(creds):
+        def refuse(request):
+            asked.append(request.url)
+            return httpx.Response(500)
+        return WordPressAdapter(creds, marker_secret=SECRET, transport=httpx.MockTransport(refuse),
+                                resolver=resolve_public)
+
+    clock = FakeClock(now())
+    p = publisher(wp_source(adapter_factory=factory), clock)
+    real = p.publish_claimed
+
+    def cut(*a):
+        with Session(bind=db.get_bind()) as other:
+            wpc.revoke(other, cid, None)
+            other.commit()
+        return real(*a)
+
+    p.publish_claimed = cut
+    p.run_once()
+    db.expire_all()
+    assert asked == [] and _untouched(db, aid)
+    publisher(live(), clock).run_once()  # следующий проход: действует блог
+    db.expire_all()
+    assert pub(db, aid).target == "blog:blog.client.example"

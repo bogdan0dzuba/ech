@@ -76,13 +76,13 @@ def table_to_list(rows: list[str]) -> list[str]:
     names = cells(rows[0])
     out = ["*%s*" % " · ".join(names), ""]
     for row in rows[2:]:
-        first, *rest = cells(row)
+        first, *rest = cells(row) or [""]
         bold = 0 < len(first) <= LONG and "**" not in first
         out += split_line("- " + ("**%s**" % first if bold else first))
         for name, cell in zip_longest(names[1:], rest, fillvalue=""):
             if cell:  # лишняя ячейка (таблица ее не показывала) идет без названия столбца
                 text = "%s: %s" % (name, cell) if len(names) > 2 and name else cell
-                out += ["  " + p for p in (phrases(text) if len(text) > LONG else [text])]
+                out += ["  " + p for p in (phrases(text) if len("  " + text) > LONG else [text])]
     return out
 
 
@@ -164,12 +164,21 @@ def _mark_conflict(name: str, versions: list[str]) -> None:
     subprocess.run(["git", "update-index", "--index-info"], cwd=ROOT, check=True, text=True, input="\n".join(rows) + "\n")
 
 
+def _merging() -> bool:
+    return not _git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode
+
+
 def merge(ref: str) -> int:
     """Слить ref, а документы свести от разложенных копий базы, своей и чужой: раскладка не дает ложных конфликтов."""
+    if _merging():  # иначе прежнее слияние сошло бы за начатое здесь
+        raise SystemExit("Прежнее слияние не закончено: git commit или git merge --abort")
     if _git("status", "--porcelain", "--untracked-files=no").stdout.strip():
         raise SystemExit("Сначала закоммить свою правку")
     ours, theirs = _git("rev-parse", "HEAD").stdout.strip(), _git("rev-parse", ref).stdout.strip()
-    base = _git("merge-base", ours, theirs).stdout.strip()
+    bases = _git("merge-base", "--all", ours, theirs, check=False).stdout.split()
+    if len(bases) != 1:  # от одного из нескольких предков отмененная правка вернулась бы без конфликта
+        raise SystemExit(f"Общих предков {len(bases)}, нужен один: " + ("обычный git merge" if bases else "git fetch --unshallow"))
+    base = bases[0]
     if base == theirs:
         print(f"{ref} уже влит")
         return 0
@@ -179,7 +188,7 @@ def merge(ref: str) -> int:
         if None not in versions:  # удаленный или новый документ сводит сам git
             joined[name] = (versions, *_join(name, versions))
     started = _git("merge", "--no-ff", "--no-commit", theirs, check=False)
-    if _git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode:
+    if not _merging():
         raise SystemExit("git не начал слияние: " + (started.stderr or started.stdout).strip())
     for name, (versions, text, conflict) in joined.items():
         (ROOT / name).write_text(text, encoding="utf-8")

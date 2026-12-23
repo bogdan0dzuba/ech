@@ -81,7 +81,7 @@ def main(argv=None):
         raise SystemExit("PR не открыт: " + "; ".join(errors))
     git("fetch", "-q", "origin", "main")
     if git("merge-base", "origin/main", "HEAD") != git("rev-parse", "origin/main"):
-        raise SystemExit("PR не открыт: main ушел вперед, сначала git merge origin/main (REVIEW-TIERS §6, У7)")
+        raise SystemExit("PR не открыт: main ушел вперед, сначала python3 scripts/doc_lines.py --merge origin/main (REVIEW-TIERS §6, У7)")
     opened = api("GET", f"pulls?state=open&base=main&head={REPO.split('/')[1]}:{branch}")
     if opened:  # до push: новый коммит с миграцией или с --draft не должен слиться по прежнему согласию
         if opened[0]["auto_merge"]:

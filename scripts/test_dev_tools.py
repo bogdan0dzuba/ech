@@ -573,7 +573,7 @@ class DocLinesTests(unittest.TestCase):
             once = doc_lines.layout(text)
             self.assertEqual(doc_lines.layout(once), once, name)
 
-    def merge(self, ours, theirs, base=None):
+    def merge(self, ours, theirs, base=None, before=lambda git, root: None):
         """Ветка от прежней раскладки правит документ, main его тем временем переложил и тоже поправил."""
         doc = doc_lines.DOCS[0]
         base = base or self.long("Первое.") + "\n\nВторой абзац.\n"
@@ -598,6 +598,7 @@ class DocLinesTests(unittest.TestCase):
             (root / "new.txt").write_text("1", encoding="utf-8")
             git("add", "-A")
             git("commit", "-qm", "work")
+            before(git, root)
             with mock.patch.object(doc_lines, "ROOT", root), contextlib.redirect_stdout(io.StringIO()):
                 code = doc_lines.merge("main")
             return code, (root / doc).exists() and (root / doc).read_text(encoding="utf-8"), git("status", "--porcelain"), git("rev-list", "--parents", "-1", "HEAD")
@@ -626,6 +627,74 @@ class DocLinesTests(unittest.TestCase):
         self.assertEqual((code, len(parents.split())), (1, 2))
         self.assertIn("UU " + doc_lines.DOCS[0], status)
         self.assertIn("<<<<", text)
+
+    def refuse(self, why, before):
+        """Отказ до начала: ни коммита, ни правки в документе."""
+        doc, seen = doc_lines.DOCS[0], {}
+
+        def spy(git, root):
+            before(git, root)
+            seen.update(root=root, git=git, state=(git("rev-parse", "HEAD"), git("status", "--porcelain"), (root / doc).read_text(encoding="utf-8")))
+
+        def after():
+            git, root = seen["git"], seen["root"]
+            return git("rev-parse", "HEAD"), git("status", "--porcelain"), (root / doc).read_text(encoding="utf-8")
+
+        real = doc_lines.merge
+
+        def merge(ref):
+            with self.assertRaisesRegex(SystemExit, why):
+                real(ref)
+            self.assertEqual(after(), seen["state"])
+            return 2
+
+        with mock.patch.object(doc_lines, "merge", merge):
+            code, *_ = self.merge(lambda t: t.replace("Первое.", "Первое наше."), lambda t: t.replace("Второй", "Второй их"), before=spy)
+        self.assertEqual(code, 2)
+
+    def test_refuses_unfinished_merge(self):
+        self.refuse("не закончено", lambda git, root: git("merge", "-q", "-s", "ours", "--no-commit", "main"))
+
+    def test_refuses_uncommitted_edit(self):
+        self.refuse("закоммить", lambda git, root: (root / doc_lines.DOCS[0]).write_text("правка", encoding="utf-8"))
+
+    def test_refuses_when_git_did_not_start(self):
+        def before(git, root):  # на пути слияния лежит посторонний файл
+            git("checkout", "-q", "main")
+            (root / "stray.txt").write_text("main", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "stray")
+            git("checkout", "-q", "work")
+            (root / "stray.txt").write_text("мое", encoding="utf-8")
+
+        self.refuse("не начал", before)
+
+    def test_refuses_several_or_no_common_bases(self):
+        def cross(git, root):
+            work, main = git("rev-parse", "work").strip(), git("rev-parse", "main").strip()
+            git("merge", "-q", "--no-edit", main)
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-edit", work)
+            git("checkout", "-q", "work")
+
+        self.refuse("предков 2", cross)
+        self.refuse("предков 0", lambda git, root: (git("checkout", "-q", "--orphan", "alone"), git("commit", "-qm", "alone")))
+
+    def test_conflict_sides_are_named_right(self):
+        """git checkout --ours и --theirs берут свою сторону."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {"a.md": "x"})
+            with mock.patch.object(doc_lines, "ROOT", root):
+                doc_lines._mark_conflict("a.md", ["наше", "база", "их"])
+            shown = [subprocess.run(["git", "show", f":{n}:a.md"], cwd=root, check=True, capture_output=True, text=True).stdout for n in (1, 2, 3)]
+        self.assertEqual(shown, ["база", "наше", "их"])
+
+    def test_table_edges(self):
+        cell = "Верно. " + "А" * (doc_lines.LONG - 8) + "."
+        text = "| a | b |\n|---|---|\n| к | " + cell + " |\n| к2 | " + "б" * doc_lines.LONG_ROW + " |\n|"
+        once = doc_lines.layout(text)
+        self.assertIn("  Верно.\n", once)
+        self.assertEqual(doc_lines.layout(once), once)
 
     def test_document_deleted_in_main(self):
         code, text, _, parents = self.merge(lambda t: t, lambda t: None)

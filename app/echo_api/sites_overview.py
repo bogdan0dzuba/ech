@@ -293,7 +293,7 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("stopped", "paused", facts["paused"])
     publish = facts["publish"]
     if publish in ("action_required", "error"):
-        return step("act", "publish_" + publish, "me")
+        return step("act", "publish_" + publish, "me", reason="dns_pending" if facts.get("dns") else None)
     if facts["brief"]:
         return step("act", facts["brief"], "me")
     if articles["in_review"] and facts["access"] == "ok":  # раньше пакета: остаток закончившегося выходит без доплаты
@@ -372,13 +372,20 @@ def build(db: Session, user: AppUser) -> list[dict]:
     return out
 
 
+def one(db: Session, user: AppUser, member: tuple) -> list[dict]:
+    """Строка одного сайта из того же расчета: «Обзор» и «Подключения» сотрудника называют то же следующее действие,
+    что «Мои сайты» (№1206). member: пара (клиент, роль)."""
+    return _rows(db, user, [member])
+
+
 def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
     clients, owned = {c.id: c for c, _ in members}, {c.id for c, role in members if role == "owner"}
     ids = list(clients)
     if not ids:
         return []
     staff = user.platform_role != "client"
-    infos = stage_mod.stages(db, ids, pc.states)
+    dns: set = set()  # блог заведен, осталась запись домена: «некуда публиковать» про такой сайт неправда
+    infos = stage_mod.stages(db, ids, lambda session, some: pc.states(session, some, dns))
     counts = client_progress.article_counts(db, ids)
     sites = {s.client_id: s for s in db.scalars(sa.select(Site).where(Site.client_id.in_(ids)))}
     packages, visits = client_overview.plans(db, ids), _visits(db, sites, ids)
@@ -400,7 +407,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
         analytics = stage_mod.next_action(info["stage"], sources, info["setup"])
         group, step = _next({
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
-            "analytics": analytics, "publish": publish,
+            "analytics": analytics, "publish": publish, "dns": cid in dns,
             "paused": _paused(client, user.id),
             "merge": count["pubs"]["awaiting"] > count["page_wait"] + count["index_wait"],
             "brief": _brief(db, cid, briefs.get(cid)),

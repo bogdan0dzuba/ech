@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupOp, type SiteSummary } from "../api/types";
+import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupOp } from "../api/types";
 import { beginConnect } from "../auth/login";
 import { useMe, useSession, useTeam } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
@@ -13,7 +13,6 @@ import { badge, blogLag, codeSteps, common, consentStale, developerTask, INSTALL
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
-import { siteStep } from "./siteNext";
 import { withContact } from "../ui/contact";
 
 const POLL_MS = 5000;
@@ -25,7 +24,7 @@ type Load = { status: "loading"; place?: string } | { status: "failed"; place: s
  * «Настройка сайта» в «Подключениях» (Issue #1207): что сделано, что делаем сами, что нужно от человека. Одна главная кнопка,
  * журнал изменений с отменой. Сайт и аккаунт клиента меняет только сервер и только по показанному здесь согласию.
  */
-export function SiteSetupCard({ onState }: { onState?: (state: Loadable<SiteSetup | null>) => void } = {}) {
+export function SiteSetupCard({ onState, quiet = false }: { onState?: (state: Loadable<SiteSetup | null>) => void; quiet?: boolean } = {}) {
   const api = useApi();
   const me = useMe();
   const { refreshQuiet } = useSession();
@@ -254,7 +253,7 @@ export function SiteSetupCard({ onState }: { onState?: (state: Loadable<SiteSetu
             </span>
             <span>
               {step.title}
-              <span className="small muted">{data.steps[step.id] ? ": готово" : step.id === "data" && !data.yandex && (data.status === "done" || data.status === "active") ? ": без доступа к Яндексу мы их не получаем" : data.status === "done" ? "" : `: ${step.wait}`}</span>
+              {stepNote(data, step) && <span className="small muted">: {stepNote(data, step)}</span>}
             </span>
           </li>
         ))}
@@ -272,20 +271,20 @@ export function SiteSetupCard({ onState }: { onState?: (state: Loadable<SiteSetu
       {data.held ? (
         <Banner kind="info">Обслуживание сайта остановлено, поэтому сейчас мы ничего на нем не меняем.</Banner>
       ) : data.status === "off" ? (
-        <StartBlock key={offerMark(data)} data={data} owner={owner} lock={lock} onYandex={connectAndStart} onStart={start} />
+        <StartBlock key={offerMark(data)} quiet={quiet} data={data} owner={owner} lock={lock} onYandex={connectAndStart} onStart={start} />
       ) : data.status === "expired" ? (
         <div className="stack">
           <p>За 30 дней настройка не завершилась, и мы перестали проверять сайт. Нажмите «Продолжить», когда будете готовы.</p>
           {data.blog_counter && <p>{blogLag(data)}</p>}
           {consentStale(data) && <Consent title="Список действий изменился. Нажимая «Продолжить», вы разрешаете нам:" list={common(data)} />}
           <div className="row">
-            <button type="button" className="btn primary" disabled={lock} onClick={() => start(consentStale(data) ? common(data).map((a) => a.code) : [])}>
+            <button type="button" className={quiet ? "btn" : "btn primary"} disabled={lock} onClick={() => start(consentStale(data) ? common(data).map((a) => a.code) : [])}>
               Продолжить
             </button>
           </div>
         </div>
       ) : (
-        <Active key={place} saved={saved !== null} data={data} plugin={api.sitePluginUrl()} lock={lock} onYandex={yandex} onStart={start} onCheck={check} onChoose={choose} />
+        <Active key={place} quiet={quiet} saved={saved !== null} data={data} plugin={api.sitePluginUrl()} lock={lock} onYandex={yandex} onStart={start} onCheck={check} onChoose={choose} />
       )}
       {!owner && <p className="small muted">Запускает и отменяет настройку владелец проекта.</p>}
       <Journal rows={data.journal} lock={lock || data.held} onUndo={(id) => void act(() => api.undoSiteSetup(id), "Отменяем изменение")} />
@@ -303,6 +302,13 @@ export function SiteSetupCard({ onState }: { onState?: (state: Loadable<SiteSetu
       )}
     </section>
   );
+}
+
+/** Пояснение только у текущего шага: у сделанного хватает галочки, до следующих очередь не дошла (№1206, замечание 20). */
+function stepNote(data: SiteSetup, step: (typeof STEPS)[number]): string | null {
+  if (data.steps[step.id]) return null;
+  if (step.id === "data" && !data.yandex && (data.status === "done" || data.status === "active")) return "без доступа к Яндексу мы их не получаем";
+  return data.status !== "done" && STEPS.find((x) => !data.steps[x.id])?.id === step.id ? step.wait : null;
 }
 
 /** Показанный список: кнопка рядом отправляет ровно его. */
@@ -324,7 +330,7 @@ export function Consent({ title, list }: { title: string; list: SiteSetupAction[
 const offerMark = (s: SiteSetup) => JSON.stringify([s.site, s.offer.version, s.offer.actions.map((a) => [a.code, a.text])]);
 
 /** До запуска: что именно сделаем и на что человек соглашается. Запрос в репозиторий отмечается отдельно. */
-function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup; owner: boolean; lock: boolean; onYandex: (add: string[]) => void; onStart: (add: string[]) => void }) {
+function StartBlock({ quiet, data, owner, lock, onYandex, onStart }: { quiet: boolean; data: SiteSetup; owner: boolean; lock: boolean; onYandex: (add: string[]) => void; onStart: (add: string[]) => void }) {
   const team = useTeam();
   const [repo, setRepo] = useState(false);
   const [asking, setAsking] = useState(false); // список согласия открывает кнопка: такой же уже стоит у «Запросить доступы»
@@ -348,7 +354,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
             <div className="stack" role="group" aria-label="Согласие на настройку">
               <Consent title="Нажимая «Разрешить и перейти в Яндекс», вы разрешаете нам:" list={list} />
               <div className="row">
-                <button type="button" className="btn primary" disabled={lock} onClick={() => onYandex(list.map((a) => a.code))}>
+                <button type="button" className={quiet ? "btn" : "btn primary"} disabled={lock} onClick={() => onYandex(list.map((a) => a.code))}>
                   Разрешить и перейти в Яндекс
                 </button>
                 <button type="button" className="btn ghost" disabled={lock} onClick={() => setAsking(false)}>
@@ -369,7 +375,7 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
           )}
           {owner && (
             <div className="row">
-              <button type="button" className="btn primary" disabled={lock} onClick={() => onStart([...list.map((a) => a.code), ...(repo ? [INSTALL_REPO] : [])])}>
+              <button type="button" className={quiet ? "btn" : "btn primary"} disabled={lock} onClick={() => onStart([...list.map((a) => a.code), ...(repo ? [INSTALL_REPO] : [])])}>
                 Настроить сайт
               </button>
             </div>
@@ -380,49 +386,14 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
   );
 }
 
-/**
- * Сайт настроен, а до первой статьи еще анкета, тариф и блог. Сотруднику здесь же называем следующий шаг, тот же, что в
- * «Моих сайтах» (№1206). Не прочиталось: молчим, «Мои сайты» его покажут.
- */
-function NextStep() {
-  const api = useApi();
-  const me = useMe();
-  const staff = useTeam() && !me.support;
-  const [site, setSite] = useState<SiteSummary | null>(null);
-  const [dns, setDns] = useState(false); // блог заведен, ждем запись домена: «некуда публиковать» неправда
-  const id = me.client.id;
-  useEffect(() => {
-    if (!staff) return;
-    let live = true;
-    Promise.resolve().then(() => api.sitesOverview()).then(async (rows) => {
-      const row = rows.find((r) => r.id === id) ?? null;
-      const waits = row?.next.code === "publish_action_required" && (await api.getPublishConnection()).fix === "dns_pending";
-      if (!live) return;
-      setDns(waits);
-      setSite(row);
-    }).catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [api, id, staff]);
-  const project = me.projects?.find((p) => p.id === id);
-  if (!staff || !project || site?.id !== id || site.group !== "act") return null;
-  const step = dns ? { text: "Добавить запись домена для блога: ее видит и клиент по своей ссылке", action: { label: "Показать запись", to: "/connect?step=access" } } : siteStep(site, project, me);
-  return (
-    <div className="stack ss-need" data-next-step={site.next.code}>
-      <p>Следующий шаг: <b>{step.text}</b>.</p>
-      {step.action && <div className="row"><Link className="btn primary" to={step.action.to}>{step.action.label}</Link></div>}
-    </div>
-  );
-}
-
-function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoose }: { data: SiteSetup; saved: boolean; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: (closed?: number) => void; onChoose: (id: string) => void }) {
+function Active({ quiet, data, saved, plugin, lock, onYandex, onStart, onCheck, onChoose }: { quiet: boolean; data: SiteSetup; saved: boolean; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: (closed?: number) => void; onChoose: (id: string) => void }) {
   const needs = data.needs.map((n) => ({ need: n, text: needText(n, data) }));
   // Главная кнопка одна: у первой причины, где человек может что-то сделать; остальные причины строками ниже.
   const main = needs.find((x) => x.text.act !== null) ?? needs[0];
   const rest = needs.filter((x) => x !== main);
   const stale = consentStale(data); // сначала согласие на новый текст (список ниже), затем кнопки с отдельным действием
   const [chosen, setChosen] = useState<string | null>(null);
+  const blue = quiet ? "btn" : "btn primary";
   const a = main?.text.act ?? null;
   // действие главной кнопки второй раз ниже не предлагаем, кроме нового текста согласия: там список показываем целиком
   const extra = missingConsent(data).filter((x) => stale || !(a?.kind === "start" && a.add === x.code));
@@ -437,7 +408,6 @@ function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoos
     <div className="stack">
       {data.busy && <p role="status">Работаем с сайтом. Страница обновится сама.</p>}
       {data.status === "done" && !main && <p>Все готово: счетчик работает, данные о посещениях идут. Дальше мы собираем их сами.</p>}
-      {data.status === "done" && !main && <NextStep />}
       {data.status === "active" && !main && !data.busy && <p>Сейчас от вас ничего не нужно. Мы проверяем сайт сами и напишем здесь, если понадобится ваш шаг.</p>}
       {main && (
         <div className="stack ss-need" data-need={main.need.code}>
@@ -475,37 +445,37 @@ function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoos
             ))}
           <div className="row">
             {a?.kind === "yandex" && (
-              <button type="button" className="btn primary" disabled={lock} onClick={onYandex}>
+              <button type="button" className={blue} disabled={lock} onClick={onYandex}>
                 {a.label}
               </button>
             )}
             {a?.kind === "to" && (
-              <Link className="btn primary" to={a.to}>
+              <Link className={blue} to={a.to}>
                 {a.label}
               </Link>
             )}
             {a?.kind === "href" && (
-              <a className="btn primary" href={a.href} target="_blank" rel="noopener noreferrer">
+              <a className={blue} href={a.href} target="_blank" rel="noopener noreferrer">
                 {a.label}
               </a>
             )}
             {a?.kind === "plugin" && (
-              <a className="btn primary" href={plugin}>
+              <a className={blue} href={plugin}>
                 {a.label}
               </a>
             )}
             {a?.kind === "start" && startable && (
-              <button type="button" className="btn primary" disabled={lock} onClick={() => onStart(a.add ? [a.add] : [])}>
+              <button type="button" className={blue} disabled={lock} onClick={() => onStart(a.add ? [a.add] : [])}>
                 {a.label}
               </button>
             )}
             {a?.kind === "choose" && !saved && (
-              <button type="button" className="btn primary" disabled={lock || !chosen || gone} onClick={() => chosen && onChoose(chosen)}>
+              <button type="button" className={blue} disabled={lock || !chosen || gone} onClick={() => chosen && onChoose(chosen)}>
                 Использовать этот счетчик
               </button>
             )}
             {a?.kind === "closed" && (
-              <button type="button" className="btn primary" disabled={lock} onClick={() => onCheck(a.number)}>
+              <button type="button" className={blue} disabled={lock} onClick={() => onCheck(a.number)}>
                 {a.label}
               </button>
             )}
@@ -520,7 +490,7 @@ function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoos
               </button>
             )}
             {data.status === "active" && (
-              <button type="button" className={`btn ${a?.kind === "check" && !main.text.code ? "primary" : "ghost"}`} disabled={lock} onClick={() => onCheck()}>
+              <button type="button" className={`btn ${a?.kind === "check" && !main.text.code ? (quiet ? "" : "primary") : "ghost"}`} disabled={lock} onClick={() => onCheck()}>
                 Проверить сейчас
               </button>
             )}

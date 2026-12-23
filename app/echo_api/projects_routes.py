@@ -73,6 +73,12 @@ def _member(db: Session, acc: Account, project_id: UUID) -> tuple:
     return found
 
 
+@router.get("/{project_id}/overview")
+def site_summary(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
+    """Строка одного сайта из `/overview`: следующее действие для «Обзора» и «Подключений» сотрудника (№1206)."""
+    return JSONResponse({"sites": sites_overview.one(db, acc.user, _member(db, acc, project_id))}, headers=NO_STORE)
+
+
 @router.get("/{project_id}/connections")
 def get_site_connections(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
     """Что именно подключено на сайте из списка (Issue #1316): названия и состояния, без ключей и чисел."""

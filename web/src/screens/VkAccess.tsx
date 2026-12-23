@@ -8,10 +8,11 @@ import { isOwner } from "../roles";
 import { Badge, Banner, fmtDate } from "../ui/kit";
 import { VK_CONSENT_TEXT, VK_CONSENT_VERSION, vkError, vkHidden, vkReason } from "../vkChannel";
 import { useAsked } from "../ui/useAsked";
+import { type ChannelState, useChannelState } from "./channelState";
 import { useHashAnchor } from "../ui/useHashAnchor";
 
 /** Сообщество ВКонтакте клиента: ключ сообщества вставляют один раз. Ключ живет только в поле ввода до отправки. */
-export function VkAccess() {
+export function VkAccess({ onState }: { onState?: (s: ChannelState) => void } = {}) {
   const api = useApi();
   const me = useMe();
   const owner = isOwner(me) && !me.support;
@@ -109,9 +110,11 @@ export function VkAccess() {
     if (alive.current) setNotice("Сообщество отключено, ключ у нас стерт. Удалите его и в настройках сообщества.");
   });
 
+  const gone = (!data && loading) || (vkHidden(me, data) && !(data && error));
+  useChannelState(onState, data?.status ?? null, loading, gone && !loading, data?.group ?? null);
   const live = data?.status === "active" || data?.status === "needs_action";
   const outdated = data !== null && data.consent_version !== VK_CONSENT_VERSION;
-  if ((!data && loading) || (vkHidden(me, data) && !(data && error))) return null; // до ответа сервера карточка не мелькает, итог нажатия не пропадает
+  if (gone) return null; // до ответа сервера карточка не мелькает, итог нажатия не пропадает
   return (
     <section className="card stack tg-card" id="vk" ref={root} aria-labelledby="vk-h">
       <div className="panel-title">

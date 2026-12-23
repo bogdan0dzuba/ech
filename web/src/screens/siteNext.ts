@@ -66,6 +66,14 @@ function tariffStep(me: Me, text: string, label: string, card: string): SiteStep
     : { text: `${text} (решают в «Финансах»)` };
 }
 
+/** Дело сотрудника по коду шага. Ссылку создали, но клиент по ней не заходил, или вход не закончен вовремя: передать ее или попросить снова. Дальше ждем клиента. */
+export const ownStep = ({ group, next }: SiteSummary): boolean => group === "act" || (next.code === "wait_access" && ["pending", "expired"].includes(next.reason ?? "pending"));
+
+/** Google и соцсети необязательны и группу сайта не меняют, но при их сбое «ничего не нужно» неправда. Яндекс берем только при ok: пока его настраиваем или ждем клиента, он требует действия по праву. */
+export function brokenService(site: SiteSummary) {
+  return site.group === "stopped" || ownStep(site) ? undefined : SERVICES.find((s) => (site.next.code === "ok" || ["google", "telegram", "vk"].includes(s.key)) && site.services[s.key] === "act");
+}
+
 export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep {
   const staff = me.platform_role !== "client";
   const { code, reason, count, who, date } = site.next;
@@ -109,7 +117,8 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     paused: () => who === "me"
       ? { text: "Публикации на паузе", action: { label: "Снять паузу", to: "/settings#publishing" } }
       : { text: who === "team" ? "Публикации приостановила команда Echo AI" : "Публикации приостановил другой владелец сайта", action: inAdmin(me, "clients", "Карточка клиента", card) },
-    publish_action_required: () => ({ text: "Некуда публиковать статьи", action: { label: "Подключить сайт", to: BLOG } }),
+    // блог заведен: запись домена видит и клиент по своей ссылке
+    publish_action_required: () => reason === "dns_pending" ? { text: "Добавьте запись домена для блога", action: { label: "Показать запись", to: BLOG } } : ({ text: "Некуда публиковать статьи", action: { label: "Подключить сайт", to: BLOG } }),
     publish_error: () => ({ text: "Подключение блога нужно исправить", action: { label: "Исправить", to: BLOG } }),
     wait_helper: () => ({ text: "Ждем настройку блога на сайте", action: { label: "Что осталось", to: BLOG } }),
     wait_merge: () => ({ text: staff ? "Статья отправлена, ждем сборку на сайте клиента" : "Статья отправлена на ваш сайт и ждет сборки", action: { label: "Открыть статьи", to: "/articles" } }),
@@ -150,16 +159,13 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
       ? project.role === "owner" ? { text: PREPARE_STUCK.pages, action: { label: "Проверить сайт", to: "/plan" } } : { text: `${PREPARE_STUCK.pages}: проверку сайта запускает владелец` }
       : reason === "limit" ? tariffStep(me, PREPARE_STUCK.limit, "Проверить тариф", card)
       : { text: (reason && PREPARE_STUCK[reason]) || "Подготовка статей остановилась", action: inAdmin(me, "clients", "Карточка клиента", card) },
-    // Google и соцсети необязательны и группу сайта не меняют, но «все работает» при их сбое неправда.
-    ok: () => {
-      const broken = SERVICES.find((s) => site.services[s.key] === "act");
-      return broken ? { text: `${broken.name}: нужно действие`, action: { label: "Проверить", to: broken.to } }
-        : reason === "google_missing" ? { text: "Все работает, но сайта нет в Google Search Console", action: { label: "Как добавить", to: ACCESS_INVITE_PATH } }
-        : reason === "google_choice" ? { text: "Все работает, но в Google выбрано не все", action: { label: "Проверить", to: "/connect?step=google" } }
-          : { text: "Все работает" };
-    },
+    ok: () => reason === "google_missing" ? { text: "Все работает, но сайта нет в Google Search Console", action: { label: "Как добавить", to: ACCESS_INVITE_PATH } }
+      : reason === "google_choice" ? { text: "Все работает, но в Google выбрано не все", action: { label: "Проверить", to: "/connect?step=google" } }
+        : { text: "Все работает" },
   };
-  const step = Object.prototype.hasOwnProperty.call(steps, code) ? steps[code]() : { text: "Нет данных о следующем шаге" };
+  const usual = Object.prototype.hasOwnProperty.call(steps, code) ? steps[code]() : { text: "Нет данных о следующем шаге" };
+  const broken = brokenService(site);
+  const step: SiteStep = broken ? { text: `${broken.name}: нужно действие${code === "ok" ? "" : `. ${usual.text}`}`, action: { label: "Проверить", to: broken.to } } : usual;
   // Менять подключения и согласовывать может только владелец проекта: участнику остается текст.
   return project.role === "owner" || step.action?.account ? step : { text: step.text };
 }
@@ -206,8 +212,8 @@ export const SERVICE_STATE: Record<SiteServiceState, { mark: string; text: strin
 };
 
 /**
- * Подключения сайта одной строкой. «Работает» и «сервисов», а не «Подключено N из M»: так считает экран «Подключения», и
- * там другие строки (вход в Яндекс, счетчик и Вебмастер отдельно, без соцсетей). «Ждем»: клиенту нажать
+ * Подключения сайта одной строкой. «Работает» и «сервисов», а не «Подключено N из M»: так считает экран «Подключения» у клиента, и
+ * там другие строки (вход в Яндекс, счетчик и Вебмастер отдельно, без соцсетей; у сотрудника счета там нет). «Ждем»: клиенту нажать
  * нечего, ждем данных, ответа сервиса, разработчика сайта или нашу команду.
  */
 export function servicesLine(states: { name: string; state: SiteServiceState }[]): string {

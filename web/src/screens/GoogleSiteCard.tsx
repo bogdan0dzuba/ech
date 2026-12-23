@@ -20,7 +20,7 @@ const WAIT_MS = 15000;
  * «Сайт в Google» (Issue #357): сервер сам добавляет сайт в Search Console, здесь ход и то, что нужно от человека. Карточки
  * нет, пока сервер этого не умеет, Google не подключен или сайт уже выбран. inside: внутри шага Google, без своей рамки.
  */
-export function GoogleSiteCard({ inside = false, onShown, onDone }: { inside?: boolean; onShown?: (shown: boolean) => void; onDone?: () => void }) {
+export function GoogleSiteCard({ inside = false, quiet = false, onShown, onDone }: { inside?: boolean; quiet?: boolean; onShown?: (shown: boolean) => void; onDone?: () => void }) {
   const me = useMe();
   const g = google(me);
   const on = me.google_site_add === true && me.site !== null && !me.site.gsc_site_url && (g?.status === "connected" || g?.status === "action_required");
@@ -29,14 +29,15 @@ export function GoogleSiteCard({ inside = false, onShown, onDone }: { inside?: b
   useEffect(() => {
     if (!on) onShown?.(false);
   }, [on, onShown]);
-  return on ? <Card key={key} inside={inside} onShown={onShown} onDone={onDone} /> : null;
+  return on ? <Card key={key} inside={inside} quiet={quiet} onShown={onShown} onDone={onDone} /> : null;
 }
 
-function Card({ inside, onShown, onDone }: { inside: boolean; onShown?: (shown: boolean) => void; onDone?: () => void }) {
+function Card({ inside, quiet, onShown, onDone }: { inside: boolean; quiet: boolean; onShown?: (shown: boolean) => void; onDone?: () => void }) {
   const api = useApi();
   const me = useMe();
   const { refreshQuiet } = useSession();
   const owner = isOwner(me);
+  const blue = quiet ? "btn" : "btn primary"; // quiet: главная кнопка экрана стоит в другом месте
   const connect = useGoogleConnect(CONNECTIONS_PATH);
   const [data, setData] = useState<GoogleSiteAdd | null>(null);
   const [failed, setFailed] = useState(false);
@@ -144,12 +145,12 @@ function Card({ inside, onShown, onDone }: { inside: boolean; onShown?: (shown: 
       {owner && (
         <div className="row">
           {data.need === "check_account" && (
-            <button type="button" className="btn primary" disabled={lock} onClick={() => void act(() => api.confirmGoogleAccount(data.version))}>
+            <button type="button" className={blue} disabled={lock} onClick={() => void act(() => api.confirmGoogleAccount(data.version))}>
               Да, это аккаунт клиента
             </button>
           )}
           {(data.need === "grant" || data.need === "reconnect") && !data.by_link && me.google_available && (
-            <button type="button" className="btn primary" disabled={connect.busy} onClick={() => void connect.start(true)}>
+            <button type="button" className={blue} disabled={connect.busy} onClick={() => void connect.start(true)}>
               {connect.busy ? "Переходим в Google…" : "Подключить Google заново"}
             </button>
           )}
@@ -159,7 +160,7 @@ function Card({ inside, onShown, onDone }: { inside: boolean; onShown?: (shown: 
             </Link>
           )}
           {data.need === "reconnect" && data.by_link && (
-            <Link className="btn primary" to={ACCESS_INVITE_PATH}>
+            <Link className={blue} to={ACCESS_INVITE_PATH}>
               Запросить доступ
             </Link>
           )}
@@ -174,12 +175,12 @@ function Card({ inside, onShown, onDone }: { inside: boolean; onShown?: (shown: 
             </Link>
           )}
           {starts && (
-            <button type="button" className="btn primary" disabled={lock} onClick={() => void act(() => api.checkGoogleSiteAdd())}>
+            <button type="button" className={blue} disabled={lock} onClick={() => void act(() => api.checkGoogleSiteAdd())}>
               {data.status === "expired" ? "Продолжить" : "Добавить"}
             </button>
           )}
           {data.status === "active" && data.need !== "check_account" && data.need !== "reconnect" && data.need !== "grant" && (
-            <button type="button" className={manual ? "btn primary" : "btn"} disabled={lock} onClick={() => void act(() => api.checkGoogleSiteAdd())}>
+            <button type="button" className={manual ? blue : "btn"} disabled={lock} onClick={() => void act(() => api.checkGoogleSiteAdd())}>
               {data.busy ? "Проверяем…" : manual ? "Код вставлен, проверить" : "Проверить сейчас"}
             </button>
           )}

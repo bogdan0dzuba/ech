@@ -544,7 +544,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .help-q[open] { padding-bottom: 6px; }
 .help-msg { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; min-height: 200px; }
 
-/* Шаги с записями домена и «Скопировать для ИИ» (Issue #669): шаги отдельными блоками с номером, запись как в панели. */
+/* Шаги с записями домена и «Скопировать задание» (Issue #669): шаги отдельными блоками с номером, запись как в панели. */
 .steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
 .step { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px 18px; display: grid; gap: 12px; min-width: 0; }
 .step-head { display: flex; gap: 12px; align-items: center; }

@@ -2,7 +2,7 @@ import { useState, type ReactNode } from "react";
 import { toast } from "../ui/kit";
 
 /**
- * Блок «Скопировать для ИИ»: одна кнопка копирует готовое задание для ИИ-ассистента или помощника. Текст виден целиком
+ * Блок «Скопировать задание»: одна кнопка копирует готовое задание для ИИ-ассистента или помощника. Текст виден целиком
  * по раскрытию: человек видит, что именно отдает. Буфер недоступен: раскрываем текст и просим выделить вручную.
  * В текст попадает только то, что уже показано на экране (имена и значения записей, код подтверждения), без паролей и ключей.
  */
@@ -25,7 +25,7 @@ export function CopyForAi({ text, children }: { text: string; children?: ReactNo
           <span className="small muted">{children ?? "Скопируйте задание и отправьте в чат с ИИ или тому, кто ведет ваш сайт. Паролей в нем нет."}</span>
         </div>
         <button type="button" className="btn primary" onClick={() => void copy()}>
-          Скопировать для ИИ
+          Скопировать задание
         </button>
       </div>
       <details open={open} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>

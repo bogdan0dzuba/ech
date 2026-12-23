@@ -14,6 +14,11 @@ describe("следующее действие по сайту", () => {
     expect(siteStep(row("constructor"), project, me("admin")).action).toBeUndefined();
   });
 
+  it("блог заведен, осталась запись домена: не «некуда публиковать»", () => {
+    expect(siteStep(row("publish_action_required", { reason: "dns_pending" }), project, me("admin")).text).toBe("Добавьте запись домена для блога");
+    expect(siteStep(row("publish_action_required"), project, me("admin")).text).toBe("Некуда публиковать статьи");
+  });
+
   it("сотрудник просит доступ ссылкой, владелец сайта подключает сам", () => {
     expect(siteStep(row("ask_access"), project, me("admin")).action?.to).toBe("/connect#access-invite");
     expect(siteStep(row("ask_access", { reason: "missing" }), project, me("admin")).text).toBe("В Яндексе клиента нет этого сайта");
@@ -60,8 +65,22 @@ describe("следующее действие по сайту", () => {
 
   it("«Все работает» не говорит, если Google или соцсеть требует внимания", () => {
     expect(siteStep(row("ok"), project, me("admin")).text).toBe("Все работает");
-    const broken = { ...row("ok"), services: { ...row("ok").services, telegram: "act" as const } };
+    const broken = { ...row("ok"), group: "run" as const, services: { ...row("ok").services, telegram: "act" as const } };
     expect(siteStep(broken, project, me("admin"))).toEqual({ text: "Telegram: нужно действие", action: { label: "Проверить", to: "/connect#telegram" } });
+  });
+
+  it("сбой подключения называем и у сайта с назначенной статьей и пока ждем клиента, но свое дело сотрудника важнее", () => {
+    const broken = (code: string, group: SiteSummary["group"], reason: string | null = null) => ({ ...row(code, { reason }), group, services: { ...row(code).services, google: "act" as const } });
+    const check = { label: "Проверить", to: "/connect?step=google" };
+    expect(siteStep(broken("scheduled", "run"), project, me("admin"))).toEqual({ text: "Google: нужно действие. Статья выйдет по календарю", action: check });
+    expect(siteStep(broken("wait_merge", "wait"), project, me("admin")).action).toEqual(check);
+    expect(siteStep(broken("wait_access", "wait", "waiting"), project, me("admin")).text).toBe("Google: нужно действие. Клиент начал вход в Яндекс, ждем доступ");
+    expect(siteStep(broken("wait_access", "wait", "pending"), project, me("admin")).text).toBe("Ссылка создана, Яндекс по ней еще не подключали");
+    expect(siteStep(broken("closed", "stopped"), project, me("admin")).text).toBe("Договор закрыт");
+    const yandex = { ...row("setup_running"), group: "run" as const, services: { ...row("ok").services, yandex: "act" as const } };
+    expect(siteStep(yandex, project, me("admin"))).toEqual({ text: "Настраиваем счетчик и Вебмастер сами" });
+    expect(siteStep({ ...yandex, next: row("ok").next }, project, me("admin")).text).toBe("Яндекс: нужно действие");
+    expect(siteStep(broken("fill_company", "act"), project, me("admin")).text).toBe("Не заполнены сведения о компании");
   });
 
   it("снять паузу предлагает только тому, кто ее поставил", () => {
@@ -84,7 +103,7 @@ describe("следующее действие по сайту", () => {
   it("сайта нет в Google: сотрудник видит шаг, но сбой подключенного сервиса важнее", () => {
     const missing = row("ok", { reason: "google_missing" });
     expect(siteStep(missing, project, me("admin"))).toEqual({ text: "Все работает, но сайта нет в Google Search Console", action: { label: "Как добавить", to: "/connect#access-invite" } });
-    expect(siteStep({ ...missing, services: { ...missing.services, telegram: "act" as const } }, project, me("admin")).text).toBe("Telegram: нужно действие");
+    expect(siteStep({ ...missing, group: "run", services: { ...missing.services, telegram: "act" as const } }, project, me("admin")).text).toBe("Telegram: нужно действие");
   });
 
   it("в Google выбрано не все: сотрудника ведем на шаг Google", () => {

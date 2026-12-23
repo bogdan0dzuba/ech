@@ -492,7 +492,7 @@ export const scenarios = {
     await page.getByText("Другие способы и настройки").click();
     check(await page.getByRole("group", { name: "Где будут выходить статьи?" }).isVisible(), "вопрос, где выходят статьи, в «Других способах»");
     check((await page.getByRole("heading", { name: "Блог на вашем поддомене" }).count()) === 0, "поддомен не навязывается до ответа");
-    check((await page.getByRole("button", { name: "Скопировать для ИИ" }).count()) === 0, "задания про записи домена до ответа нет");
+    check((await page.getByRole("button", { name: "Скопировать задание" }).count()) === 0, "задания про записи домена до ответа нет");
     await page.getByRole("radio", { name: /На поддомене/ }).check();
     await page.getByRole("button", { name: "Сохранить ответ" }).click();
     await page.getByRole("heading", { name: "Блог на вашем поддомене" }).waitFor();
@@ -633,7 +633,7 @@ export const scenarios = {
     check((await page.getByText(/https:\/\/nocounter\.example\/blog\//).count()) === 0, "при поддомене адреса раздела /blog/ нет");
   },
 
-  // Issue #669: записи домена шагами «как в панели», состояние у каждой записи и «Скопировать для ИИ».
+  // Issue #669: записи домена шагами «как в панели», состояние у каждой записи и «Скопировать задание».
   async blogDnsGuide({ page, check, go, noOverflow, noYo, shot, start }) {
     await start("fresh", "/connect?step=site&guided=1");
     await page.locator("#site-url").fill("https://nocounter.example");
@@ -688,7 +688,7 @@ export const scenarios = {
     check(task.includes("Значение: 0123456789abcdef0123456789abcdef.b.echo-ai.tech."), "задание с точным значением");
     check(task.includes("Нельзя:") && task.includes("dig +short CNAME blog.nocounter.example @1.1.1.1"), "задание: что не менять и как проверить");
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => undefined);
-    await page.getByRole("button", { name: "Скопировать для ИИ" }).click();
+    await page.getByRole("button", { name: "Скопировать задание" }).click();
     await page.getByText(/Задание скопировано|выделите его вручную/).first().waitFor();
     const copied = await page.evaluate(() => navigator.clipboard.readText()).catch(() => null);
     if (copied !== null) check(copied === task, "в буфере ровно текст задания");
@@ -2518,8 +2518,8 @@ export const scenarios = {
     await card.getByRole("img", { name: /QR/ }).waitFor();
     await button("Текст сообщения").click();
     check((await card.getByLabel("Сообщение клиенту").inputValue()).includes(await link.inputValue()), "в сообщении есть ссылка");
-    const guide = await card.getByRole("link", { name: /echo-ai\.tech\/podklyuchenie\// }).getAttribute("href");
-    check((await card.getByLabel("Сообщение клиенту").inputValue()).endsWith(guide), "в сообщении есть инструкция для типа сайта");
+    const guide = await card.getByRole("link", { name: "Инструкция клиенту" }).getAttribute("href");
+    check(/echo-ai\.tech\/podklyuchenie\//.test(guide) && (await card.getByLabel("Сообщение клиенту").inputValue()).endsWith(guide), "в сообщении есть инструкция для типа сайта");
     check(await card.getByText("Telegram-канал: ждем клиента").isVisible(), "в списке сервисов есть Telegram-канал");
     await noOverflow("ссылка, QR-код и сообщение");
     await noYo("запрос доступов");

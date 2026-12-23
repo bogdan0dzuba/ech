@@ -1,10 +1,11 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type Connection, type DiscoverResponse, type Me, type SiteInput } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
+import { setupChanged } from "../siteSetup";
 import Connect from "./Connect";
 
 const ya: Connection = { provider: "yandex", status: "connected", scopes: [], updated_at: null };
@@ -572,7 +573,7 @@ describe("«Подключения» глазами сотрудника (Issue 
   it("с подключенным Яндексом первым стоит список; у клиента порядок прежний", async () => {
     await show(staff, "/connect", days);
     days.getMetricPeriods.mockClear();
-    expect(order()[0]).toMatch(/^Подключено/);
+    expect(order()[0]).toBe("Что подключено");
     expect(screen.queryByText(/Основные пароли мы не просим/)).toBeNull();
     document.body.innerHTML = "";
     await show({ ...staff, platform_role: "client", connections: [] }, "/connect", days);
@@ -582,6 +583,142 @@ describe("«Подключения» глазами сотрудника (Issue 
     expect(days.getMetricPeriods).not.toHaveBeenCalled();
     expect(order()).not.toContain("Запросить доступы у клиента");
     expect(order()).not.toContain("Данные по дням");
+  });
+
+  describe("одно дело на сейчас (№1206, замечания 16 и 24)", () => {
+    const row = (code: string, group = "act", reason: string | null = null) => ({ id: "c1", group, next: { code, who: "me", reason, count: null, date: null }, package: null, visits: null, services: {}, report: null, articles: { published: 0, in_review: 0 } });
+    const mine: Me = { ...staff, projects: [{ id: "c1", name: "ВентПром", role: "owner", site_url: site.url }] } as Me;
+    const setupView = { site: site.url, host: "ventprom.example", status: "active", busy: false, held: false, yandex: true, channel: "wordpress", consent: { at: null, version: "1", actions: [], source: "owner" }, offer: { version: "1", actions: [] }, steps: {}, values: {}, journal: [], checked_at: null, next_at: null, deadline_at: null, needs: [{ code: "check_account", reason: null, counters: [], url: null, connected: false, link: true }] };
+    const primaries = () => [...document.querySelectorAll(".cx-wrap .btn.primary")].filter((x) => !x.closest("[hidden]")).map((x) => x.textContent);
+
+    it("сверху шаг «Моих сайтов» с одной кнопкой, в списке синих кнопок нет", async () => {
+      const siteSummary = vi.fn(async () => row("fill_company"));
+      await show(mine, "/connect", { ...days, siteSummary });
+      await waitFor(() => expect(order()[0]).toBe("Что сделать сейчас"));
+      expect(siteSummary).toHaveBeenCalledWith("c1");
+      expect(screen.getByText("Не заполнены сведения о компании")).toBeTruthy();
+      expect(primaries()).toEqual(["Заполнить"]);
+      expect(document.querySelector(".cx-list .is-open")).toBeNull();
+    });
+
+    it("дело делают в «Настройке сайта»: первой стоит она сама, второй плашки о том же нет", async () => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("site_setup", "act", "check_account")), getSiteSetup: vi.fn(async () => setupView), sitePluginUrl: () => "#" });
+      await waitFor(() => expect(order()[0]).toBe("Настройка сайта"));
+      expect(document.querySelector("[data-next-step]")).toBeNull();
+      expect(primaries()).toEqual(["Это аккаунт клиента"]);
+    });
+
+    it("дело сделать ссылку клиенту: ее кнопка единственная синяя", async () => {
+      await show({ ...mine, connections: [] }, "/connect", { ...days, siteSummary: vi.fn(async () => row("ask_access")) });
+      await waitFor(() => expect(primaries()).toEqual(["Запросить доступы"]));
+      expect(order()[0]).toBe("Запросить доступы у клиента");
+      expect(document.querySelector("[data-next-step]")).toBeNull();
+    });
+
+    it.each([["wait_merge", "wait", null], ["wait_access", "wait", "waiting"], ["wait_helper", "wait", null]])("%s: дело не за сотрудником, кнопка не синяя", async (code, group, reason) => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row(code, group, reason)) });
+      await screen.findAllByText(/Сейчас от вас ничего не нужно|Запросить доступы у клиента/);
+      await waitFor(() => expect(document.querySelector(".cx-list .is-open")).toBeNull());
+      expect(screen.queryByText("Что сделать сейчас")).toBeNull();
+      expect(primaries()).toEqual([]);
+    });
+
+    it("работы остановлены: так и пишем, а не «ничего не нужно»", async () => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("suspended", "stopped")) });
+      await waitFor(() => expect(order()[0]).toBe("Работы остановлены"));
+      expect(primaries()).toEqual([]);
+    });
+
+    it.each(["ok", "scheduled"])("подключение сломалось (%s): шаг назван делом", async (code) => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => ({ ...row(code, "run"), services: { telegram: "act" } })) });
+      await waitFor(() => expect(order()[0]).toBe("Что сделать сейчас"));
+      expect(primaries()).toEqual(["Проверить"]);
+    });
+
+    it("ждем вход клиента, а Google сломан: дело названо сверху, кнопка ссылки не синяя", async () => {
+      await show({ ...mine, connections: [] }, "/connect", { ...days, siteSummary: vi.fn(async () => ({ ...row("wait_access", "wait", "waiting"), services: { yandex: "act", google: "act" } })) });
+      await waitFor(() => expect(order()[0]).toBe("Что сделать сейчас"));
+      expect(primaries()).toEqual(["Проверить"]);
+    });
+
+    it("клиент подтвердил доступ, пока экран открыт: карточка настройки не первая, синяя кнопка одна, у плашки сверху", async () => {
+      await show({ ...mine, connections: [] }, "/connect", { ...days, siteSummary: vi.fn(async () => row("site_setup", "act", "check_account")), getSiteSetup: vi.fn(async () => setupView), sitePluginUrl: () => "#" });
+      await screen.findByRole("button", { name: "Это аккаунт клиента" });
+      await waitFor(() => expect(primaries()).toEqual(["Что сделать"]));
+    });
+
+    it.each([["install_plugin", /Скачать плагин/], ["site_closed", /Проверить/]])("шаг не про настройку (%s): главная кнопка идущей настройки не синяя", async (code, button) => {
+      const needs = [{ code, reason: null, counters: [], url: null, connected: false, link: false }];
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("fill_company")), getSiteSetup: vi.fn(async () => ({ ...setupView, needs })), sitePluginUrl: () => "#" });
+      await waitFor(() => expect([...document.querySelectorAll("#site-setup .btn")].some((x) => button.test(x.textContent ?? ""))).toBe(true));
+      await waitFor(() => expect(primaries()).toEqual(["Заполнить"]));
+    });
+
+    it.each([[{ need: "check_account" }, "Да, это аккаунт клиента"], [{ need: "install_code", tag: '<meta name="google-site-verification" content="abcdefghijklmnop" />' }, "Код вставлен, проверить"], [{ need: "reconnect" }, "Подключить Google заново"], [{ status: "off", can_start: true }, "Добавить"]])("«Сайт в Google» не спорит с делом сверху: %o", async (over, button) => {
+      const google = { provider: "google", status: "connected", scopes: [], updated_at: null, services: { gsc: true, ga4: true } };
+      const getGoogleSiteAdd = vi.fn(async () => ({ status: "active", need: null, busy: false, can_start: false, tag: null, site: site.url, channel: "tilda", by_link: false, version: "v1", checked_at: null, ...over }));
+      await show({ ...mine, site: { ...site, gsc_site_url: null }, google_available: true, google_site_add: true, connections: [...mine.connections, google] } as Me, "/connect", { ...days, siteSummary: vi.fn(async () => row("fill_company")), getGoogleSiteAdd });
+      await screen.findByRole("button", { name: button });
+      await waitFor(() => expect(primaries()).toEqual(["Заполнить"]));
+    });
+
+    it("ответ о прежнем или чужом сайте не показываем", async () => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => ({ ...row("fill_company"), id: "c2" })) });
+      await waitFor(() => expect(document.querySelector(".cx-list .is-open")).toBeTruthy());
+      expect(screen.queryByText("Не заполнены сведения о компании")).toBeNull();
+    });
+
+    it("шаг не про настройку: кнопка запуска настройки не спорит с ним", async () => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("fill_company")), getSiteSetup: vi.fn(async () => ({ ...setupView, status: "off", consent: null, needs: [], can: true })), sitePluginUrl: () => "#" });
+      await screen.findByRole("button", { name: /настроить сайт|Настроить/i });
+      expect(primaries()).toEqual(["Заполнить"]);
+    });
+
+    it("сводка читается один раз, пока карточки грузятся; сбой повторного чтения шаг не стирает", async () => {
+      const siteSummary = vi.fn().mockResolvedValueOnce(row("fill_company")).mockRejectedValue(new Error("сбой"));
+      await show(mine, "/connect", { ...days, siteSummary, getSiteSetup: vi.fn(() => new Promise((done) => setTimeout(() => done(setupView), 60))), sitePluginUrl: () => "#" });
+      await screen.findByText("Проверьте, что доступ дал клиент");
+      expect(siteSummary).toHaveBeenCalledTimes(1);
+      act(() => setupChanged("invite"));
+      await waitFor(() => expect(siteSummary).toHaveBeenCalledTimes(2));
+      expect(screen.getByText("Не заполнены сведения о компании")).toBeTruthy();
+    });
+
+    it("ход настройки не прочитан: шаг назван сверху, а не спрятан в карточке со сбоем", async () => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("site_setup", "act", "check_account")), getSiteSetup: vi.fn().mockRejectedValue(new Error("сбой")), sitePluginUrl: () => "#" });
+      await waitFor(() => expect(document.querySelector("[data-next-step]")).toBeTruthy());
+    });
+
+    it("ничего не нужно: так и пишем, без кнопки; ответа нет: первый неподключенный раскрыт, как раньше", async () => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("setup_running", "run")) });
+      await waitFor(() => expect(order()[0]).toBe("Сейчас от вас ничего не нужно"));
+      expect(primaries()).toEqual([]);
+      cleanup();
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn().mockRejectedValue(new Error("сбой")) });
+      await waitFor(() => expect(document.querySelector(".cx-list .is-open")).toBeTruthy());
+      expect(document.querySelector("[data-next-step]")).toBeNull();
+    });
+
+    it("клиенту сводка не запрашивается, экран прежний", async () => {
+      const siteSummary = vi.fn();
+      await show({ ...mine, platform_role: "client" }, "/connect", { ...days, siteSummary });
+      expect(order()[0]).toMatch(/^Подключено/);
+      expect(siteSummary).not.toHaveBeenCalled();
+      expect(document.querySelector('[data-service="telegram"]')).toBeNull();
+    });
+
+    it("Telegram и ВКонтакте строками того же списка: состояние видно свернутым, карточка раскрывается на месте и по ссылке", async () => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")) });
+      const tg = card("telegram");
+      await waitFor(() => expect(within(tg).getByText("Не подключено")).toBeTruthy());
+      expect(tg.querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(true);
+      await userEvent.click(within(tg).getByRole("button", { name: "Telegram-канал: открыть" }));
+      expect(tg.querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(false);
+      expect(document.querySelector(".cx-social")).toBeNull();
+      cleanup();
+      await show(mine, "/connect#vk", { ...days, siteSummary: vi.fn(async () => row("ok", "run")) });
+      await waitFor(() => expect(card("vk").querySelector<HTMLElement>("#b-vk")!.hidden).toBe(false));
+    });
   });
 
   it("клиент видит карточку ссылки, только если доступ выдан по ней или к ней ведет плашка", async () => {

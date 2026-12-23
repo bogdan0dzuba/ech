@@ -103,6 +103,28 @@ def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue)
     assert PLAIN not in journal and PASSWORD not in journal and token not in journal and '"by_link": true' in journal
 
 
+def test_allow_button_lets_the_plugin_take_the_counter(web, owner, phone, wp, db, queue):  # noqa: F811
+    """Сотрудник нажал «Запросить доступы» раньше, чем узнали движок: действия «передать плагину» в его согласии нет.
+    Его дает человек на своем сайте, второй раз сотрудника не спрашиваем. Без согласия сотрудника ничего не меняем."""
+    before = ["counter_create", "webmaster_add"]
+    actions = lambda: db.scalar(select(SiteSetup.consent_actions)  # noqa: E731
+                                .execution_options(populate_existing=True))
+    for active, source, host, want in ((True, "owner", WP_HOST, [*before, "install_wordpress"]),
+                                       (True, "link", WP_HOST, before), (True, "owner", "drugoi.example", before),
+                                       (False, "owner", WP_HOST, before)):
+        setup_state(db, owner, needs=[], consent_actions=before, consent_source=source, host=host,
+                    status="active" if active else "off")
+        site_setup.allow_plugin(db, cid(owner), None)
+        assert actions() == want, (active, source, host)
+    setup_state(db, owner, needs=[], consent_actions=before, consent_source="owner", host=WP_HOST, status="active")
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token)), rejected="true") != "ok" and actions() == before
+    unlimit(db)
+    assert allow(phone, state_of(press(phone, token))) == "ok" and actions() == [*before, "install_wordpress"]
+    journal = [a for a in db.scalars(select(AuditLog)) if a.action == "site_setup.allow_plugin"]
+    assert len(journal) == 2 and journal[-1].detail["by_link"] is True
+
+
 def test_without_the_plugin_or_for_another_engine(web, owner, phone, wp, db):  # noqa: F811
     token = issue(web, owner, WP_HOST)
     wp.plugin = False  # встроенная страница WordPress дала бы доступ самого администратора

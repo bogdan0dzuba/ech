@@ -1192,6 +1192,21 @@ def test_other_code_on_the_page_is_reported(db, world):
     assert "webmaster_other_code" in codes(db, cid) and ss.site_of(db, cid).wm_state == "VERIFICATION_FAILED"
 
 
+def test_plugin_is_asked_even_before_its_own_consent(db, world):
+    """Движок узнали после согласия: клиент ставит плагин по ссылке, вставлять код руками не просим. Доступ есть, а
+    согласия передавать номера нет: прежняя просьба, номера плагину не пишем."""
+    cid, uid = make(db, world)
+    begin(db, cid, uid, ["counter_create", "webmaster_add"])
+    go(db, cid, world)
+    need = [n for n in ss.setup_of(db, cid).needs if n["code"] in ("install_plugin", "install_code")]
+    assert need == [{"code": "install_plugin", "connected": False}]
+    world.plugin = dict(EMPTY)
+    wp_access(db, cid, uid, world)
+    again(db, cid)
+    go(db, cid, world)
+    assert "install_code" in codes(db, cid) and world.plugin_writes == 0
+
+
 def test_rights_are_confirmed_only_with_consent(db, world):
     """Проверка прав в Вебмастере тоже запись в аккаунт: без согласия на нее Яндекс не просим."""
     cid, uid = make(db, world)

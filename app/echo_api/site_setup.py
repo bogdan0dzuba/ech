@@ -1044,6 +1044,9 @@ class Pass:
         elif (channel == "repo" or cut_off) and "install_repo" in self.actions and (missing or open_repo):
             self.install_repo(missing)
             open_repo = False
+        elif missing and channel == "wordpress" and not self._wordpress_given():
+            self.need("install_plugin", connected=False)  # клиент ставит плагин по ссылке, вставлять код руками рано
+            self._ask_tag(missing)
         elif missing:
             self.need("install_code")
             self._ask_tag(missing)
@@ -1092,6 +1095,10 @@ class Pass:
         """Код поставлен, а на главной его не видно."""
         if missing and self.checks >= HIDDEN_AFTER:
             self.need("code_not_visible")
+
+    def _wordpress_given(self) -> bool:
+        with self.factory() as db:
+            return wp_credentials.get(db, self.client_id) is not None
 
     def install_wordpress(self, missing: dict) -> None:
         with self.factory() as db:
@@ -1652,6 +1659,26 @@ def start(db: Session, client_id, *, user_id, actions, version: str, source: str
     if not with_link:
         db.commit()
     return setup
+
+
+def allow_plugin(db: Session, client_id, user_id) -> None:
+    """Человек нажал «Разрешить» в админке своего WordPress по ссылке клиента: там названы ровно эти три поля, и писать
+    в них плагин дает только выбранному пользователю. Добавляем действие к идущей настройке, которую запустил
+    сотрудник (в минуту запуска движок сайта еще не известен, и в список оно не попадает). Согласия сотрудника нет:
+    не добавляем, настройку не запускаем. Остальной список, срок и отметка аккаунта прежние."""
+    _lock_people(db, client_id, user_id)
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update())
+    setup = setup_of(db, client_id, lock=True)
+    if (site is None or setup is None or setup.status != "active" or setup.consent_source != "owner"
+            or setup.host != host_of(site.url) or "install_wordpress" in setup.consent_actions):
+        db.rollback()
+        return
+    setup.consent_actions = [a for a in CONSENT if a in setup.consent_actions or a == "install_wordpress"]
+    setup.updated_at = now()
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.allow_plugin",
+                    detail={"actions": setup.consent_actions, "consent_version": setup.consent_version,
+                            "by_link": True}))
+    db.commit()
 
 
 def _switch_off(setup: SiteSetup) -> None:

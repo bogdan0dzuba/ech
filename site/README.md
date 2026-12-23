@@ -36,6 +36,9 @@ status: published       # draft не публикуется
 Страница из одного текста лежит в `site/pages/<имя>.md` и открывается по адресу `/<имя>/` (сейчас `oferta.md`). Такому PR нужна одна короткая приемка: docs/REVIEW-TIERS.md, раздел 1в; выкладка: docs/SITE-REPO-ISOLATION.md, раздел 3а.
 Поля и запреты проверяет `lib/text-pages.mjs`: образец полей смотреть в `pages/oferta.md`. Нельзя HTML, картинки, заголовок первого уровня, адреса `soglasie` и `politika-konfidencialnosti`. Поле `footer: yes` ставит ссылку в подвал всех страниц.
 
+## Инструкции клиенту «Как подключить сайт»
+`/podklyuchenie/wordpress/`, `/tilda/`, `/drugoy/`: `lib/connect-guide.mjs`, снимки в `assets/podklyuchenie/`, ссылку в сообщение клиенту подставляет кабинет (docs/CABINET.md, «Запросить доступы у клиента»). Поменялась страница клиента `/access-link` или плагин: поправить слова и переснять, `tools/connect-shots.cjs`.
+
 ## Разметка
 JSON-LD (Organization, WebSite, WebPage, BreadcrumbList, Blog, BlogPosting, ContactPage), Open Graph, canonical, title и description, `robots.txt`, `sitemap.xml`, `llms.txt`.
 

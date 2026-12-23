@@ -1,8 +1,14 @@
-import type { Api, Site, SiteProbe } from "./api/types";
+import { ApiRequestError, type Api, type Site, type SiteProbe } from "./api/types";
 import { engineFromProbe, probeIsFor } from "./wizard";
 
 /** Проба без движка старше этого устарела: страницу могли опубликовать после нее. */
 const RETRY_MS = 10 * 60_000;
+
+/** Сколько ждем пробу, начатую не здесь: окно «проба идет» на сервере (`RUNNING_WINDOW`, app/echo_api/site_check.py). */
+const RUNNING_MS = 45_000;
+const POLL_MS = 3000;
+/** Проба закончилась только что: настройку могли прочитать до нее. */
+const JUST_MS = 60_000;
 
 /** Идущие пробы: ушли с экрана и вернулись, ждем тот же ответ, вторую сервер отклонил бы по частоте. */
 const running = new WeakMap<Api, Map<string, Promise<SiteProbe>>>();
@@ -17,21 +23,39 @@ function probeOnce(api: Api, url: string): Promise<SiteProbe> {
 
 /**
  * Сайт только что добавили в «Моих сайтах», и его еще никто не смотрел: без пробы сервер не знает, предлагать ли блог
- * (решение 1446). Смотрим один раз. true: появилась новая проба, показанное пора перечитать.
+ * (решение 1446). Смотрим один раз. true: проба новая или могла появиться, показанное пора перечитать.
+ * wanted: экран еще открыт и проект тот же, иначе проба ушла бы в другой проект.
  */
-export async function firstProbe(api: Api, url: string, looking: (on: boolean) => void): Promise<boolean> {
+export async function firstProbe(api: Api, url: string, looking: (on: boolean) => void, wanted: () => boolean): Promise<boolean> {
   const last = await Promise.resolve().then(() => api.getProbe()).catch(() => undefined);
-  if (last === undefined) return false;
-  if (last && probeIsFor(last, url) && (last.status === "ok" || !last.checked_at || Date.now() - Date.parse(last.checked_at) < RETRY_MS)) return false; // неудачную повторяем не сразу
+  if (last === undefined || !wanted()) return false;
+  if (last && probeIsFor(last, url)) {
+    const age = last.checked_at ? Date.now() - Date.parse(last.checked_at) : Infinity;
+    if (last.status === "ok" || !last.checked_at || age < RETRY_MS) return age < JUST_MS; // неудачную повторяем не сразу
+  }
   looking(true);
   try {
     await probeOnce(api, url);
     return true;
-  } catch {
-    return false; // частота или сбой: ссылку можно выдать и так
+  } catch (e) {
+    // отказ по частоте: сайт смотрят прямо сейчас, запустила соседняя вкладка или эта же до обновления страницы
+    if (e instanceof ApiRequestError && e.status === 429) return await othersProbe(api, url, last, wanted);
+    return false; // сбой: ссылку можно выдать и так
   } finally {
     looking(false);
   }
+}
+
+/** Ждем чужую пробу. Не дождались: все равно true, настройку стоит прочитать последний раз. */
+async function othersProbe(api: Api, url: string, last: SiteProbe | null, wanted: () => boolean): Promise<boolean> {
+  const end = Date.now() + RUNNING_MS;
+  while (Date.now() < end) {
+    await new Promise((next) => setTimeout(next, POLL_MS));
+    if (!wanted()) break;
+    const now = await api.getProbe().catch(() => null);
+    if (now && probeIsFor(now, url) && now.checked_at !== last?.checked_at) break;
+  }
+  return true;
 }
 
 /**

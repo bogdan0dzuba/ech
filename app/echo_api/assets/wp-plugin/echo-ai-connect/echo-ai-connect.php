@@ -3,7 +3,7 @@
  * Plugin Name: Echo AI Connect
  * Plugin URI: https://echo-ai.tech/
  * Description: Подключает сайт к Echo AI: по кнопке администратора создает отдельного пользователя с ролью «Автор», ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google. Произвольный код не принимает.
- * Version: 1.1.0
+ * Version: 1.1.1
  * Requires at least: 5.6
  * Requires PHP: 7.2
  * Author: Echo AI
@@ -119,7 +119,7 @@ ym(<?php echo esc_js($id); ?>,"init",{clickmap:true,trackLinks:true,accurateTrac
 function echo_ai_connect_reply($status = 200, $extra = array()) {
     $data = array(
         'plugin' => 'echo-ai-connect',
-        'version' => '1.1.0',
+        'version' => '1.1.1',
         'can_write' => echo_ai_connect_can_write(),
         'values' => echo_ai_connect_values(),
     );
@@ -134,7 +134,7 @@ add_action('rest_api_init', function () {
         'methods' => 'GET',
         'permission_callback' => '__return_true',
         'callback' => function () {
-            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.1.0'));
+            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.1.1'));
         },
     ));
     register_rest_route('echo-ai-connect/v1', '/settings', array(
@@ -285,6 +285,35 @@ function echo_ai_connect_allow_form($state) {
     echo '</form></div>';
 }
 
+/**
+ * Что записать из формы настроек: меняем только поля, которые изменил человек. $was: что форма показывала, когда ее
+ * открыли. Пока она была открыта, Echo AI мог поставить коды. Одно поле изменили и он, и человек: null, не гадаем.
+ */
+function echo_ai_connect_merge($was, $sent, $now) {
+    foreach ($sent as $key => $value) {
+        if ($value === $was[$key] || $value === $now[$key]) {
+            continue;
+        }
+        if ($now[$key] !== $was[$key]) {
+            return null;
+        }
+        $now[$key] = $value;
+    }
+    return $now;
+}
+
+/** Поля формы настроек вместе с выбранным пользователем; приставка was_ у того, что форма показывала. */
+function echo_ai_connect_posted($prefix) {
+    $raw = array();
+    foreach (array_keys(echo_ai_connect_rules()) as $key) {
+        $value = isset($_POST[$prefix . $key]) ? $_POST[$prefix . $key] : null;
+        $raw[$key] = is_string($value) ? trim(wp_unslash($value)) : ($prefix === '' ? '' : null);
+    }
+    $values = echo_ai_connect_clean($raw);
+    $user = isset($_POST[$prefix . 'echo_ai_user']) ? absint($_POST[$prefix . 'echo_ai_user']) : 0;
+    return $values === null ? null : $values + array('user' => $user);
+}
+
 function echo_ai_connect_page() {
     if (!current_user_can('manage_options')) {
         return;
@@ -293,16 +322,18 @@ function echo_ai_connect_page() {
     $notice = '';
     if (isset($_POST['echo_ai_connect_nonce'])) {
         check_admin_referer('echo_ai_connect_save', 'echo_ai_connect_nonce');
-        $raw = array();
-        foreach (array_keys(echo_ai_connect_rules()) as $key) {
-            $raw[$key] = isset($_POST[$key]) && is_string($_POST[$key]) ? trim(wp_unslash($_POST[$key])) : '';
-        }
-        $values = echo_ai_connect_clean($raw);
-        if ($values === null) {
+        $sent = echo_ai_connect_posted('');
+        $was = echo_ai_connect_posted('was_'); // null: форма прежней версии плагина, что в ней было, неизвестно
+        $values = $sent === null || $was === null ? null : echo_ai_connect_merge($was, $sent,
+            echo_ai_connect_values() + array('user' => (int) get_option(ECHO_AI_CONNECT_USER, 0)));
+        if ($sent === null) {
             $notice = '<div class="notice notice-error"><p>Не сохранено: номер счетчика состоит только из цифр, а код подтверждения вставляется без тега, только значение content.</p></div>';
+        } elseif ($values === null) {
+            $notice = '<div class="notice notice-error"><p>Не сохранено: пока страница была открыта, настройки изменились. Ниже то, что записано сейчас. Проверьте и, если нужно, внесите свою правку еще раз.</p></div>';
         } else {
+            $user = $values['user'];
+            unset($values['user']);
             echo_ai_connect_save($values);
-            $user = isset($_POST['echo_ai_user']) ? absint($_POST['echo_ai_user']) : 0;
             if ($user > 0 && user_can($user, 'edit_posts')) {
                 update_option(ECHO_AI_CONNECT_USER, $user, false);
             } else {
@@ -321,8 +352,12 @@ function echo_ai_connect_page() {
     if ($state !== '') {
         echo_ai_connect_allow_form($state);
     }
-    echo '<form method="post">';
+    echo '<form method="post" autocomplete="off">'; // иначе браузер при обновлении вернет в поля прежнее
     wp_nonce_field('echo_ai_connect_save', 'echo_ai_connect_nonce');
+    $chosen = (int) get_option(ECHO_AI_CONNECT_USER, 0);
+    foreach ($values + array('echo_ai_user' => (string) $chosen) as $key => $value) {
+        printf('<input type="hidden" name="was_%s" value="%s" autocomplete="off">', esc_attr($key), esc_attr($value));
+    }
     echo '<table class="form-table" role="presentation">';
     foreach ($labels as $key => $label) {
         printf(
@@ -334,7 +369,7 @@ function echo_ai_connect_page() {
     wp_dropdown_users(array(
         'name' => 'echo_ai_user',
         'id' => 'echo_ai_user',
-        'selected' => (int) get_option(ECHO_AI_CONNECT_USER, 0),
+        'selected' => $chosen,
         'show_option_none' => 'Только администратору',
         'option_none_value' => 0,
         'show' => 'display_name_with_login',

@@ -63,7 +63,11 @@ function SitesForAccount() {
   // Под строкой сайта раскрыто одно: отчет или подключения
   const [open, setOpen] = useState<{ id: string; what: "report" | "links" } | null>(null);
   const opened = (id: string, what: "report" | "links") => open?.id === id && open.what === what;
-  const toggle = (id: string, what: "report" | "links") => setOpen(opened(id, what) ? null : { id, what });
+  // Раскрытый блок это новое действие: еще идущее переключение сайта отменяется, иначе оно закрыло бы его и увело на обзор
+  const toggle = (id: string, what: "report" | "links") => {
+    setOpen(opened(id, what) ? null : { id, what });
+    if (!opened(id, what)) void switchProject(me.client.id).catch((e) => setError(projectErrorText(e)));
+  };
   // При смене проекта оболочка пересоздает экран. Передаем цель фокуса через переход.
   const focused = location.state?.focusSite;
   const cards = useRef(new Map<string, HTMLElement>());
@@ -119,7 +123,7 @@ function SitesForAccount() {
     setError(null);
     const movedTo = watchMoves();
     try {
-      if (project.id !== me.client.id) await switchProject(project.id);
+      if (!(await switchProject(project.id))) return;
       const moved = movedTo();
       if (moved) {
         // Человек уже ушел со списка сам: поздний ответ его не уводит (№1206)

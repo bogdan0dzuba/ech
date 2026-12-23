@@ -38,4 +38,4 @@ def test_reply_copies_only_shrink():
     copy = re.compile(r"^def _?reply\(body\b", re.MULTILINE)
     found = {p.name for p in Path(echo_api.__file__).parent.rglob("*.py")
              if p.name != "route_tools.py" and copy.search(p.read_text(encoding="utf-8"))}
-    assert found <= left, "ответ без кэша уже есть в echo_api/route_tools.py"
+    assert found == left, "новой копии не заводить (echo_api/route_tools.py), перенесенный модуль убрать из списка"

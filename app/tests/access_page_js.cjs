@@ -1058,6 +1058,12 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   assert.match(words(last(maybe)), /Файлы вашего сайта лежат на GitHub\?.*пропустите шаг или перешлите/);
   assert.equal(maybe.elements.done.hidden, false);
+  const asked2 = last(maybe).children.find(c => c.tag === 'details'); // условия свернуты под «Да», «Пропустить» на виду
+  assert.equal(asked2.children[0].textContent, 'Да, сайт лежит на GitHub');
+  assert.equal(asked2.open, false);
+  assert.match(words(asked2), /перешлите ему.*Что попросим.*Как отозвать.*Разрешаю приложению.*Подключить GitHub/);
+  assert.ok(last(maybe).children.find(c => c.textContent === 'Пропустить'));
+  assert.equal(last(repoStep).children.filter(c => c.tag === 'details').length, 1); // главный шаг: только «Полные условия»
   // пропуск, передумать можно
   const passHub = setup('#secret', {replies: [hub('pending'), {github:hub('skipped').github}]});
   await settle();

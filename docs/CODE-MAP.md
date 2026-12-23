@@ -20,7 +20,7 @@
 
 Вход (Яндекс ID, почта, пароль, TOTP), сеансы, роли, приглашения по ссылке, режим поддержки, команда админов.
 
-- Сервер: `access` `access_invites` `access_page` `access_providers` `access_routes` `access_site` `access_telegram` `account_*` `auth_*` `email_*` `mail` `mail_check` `mail_templates` `mfa*` `totp*` `passwords` `support*` `team_routes` `work_access` `admin_routes` `admin_invite_mail` `admin_audit_routes`
+- Сервер: `access` `access_github` `access_github_page` `access_invites` `access_page` `access_providers` `access_routes` `access_site` `access_telegram` `account_*` `auth_*` `email_*` `mail` `mail_check` `mail_templates` `mfa*` `totp*` `passwords` `support*` `team_routes` `work_access` `admin_routes` `admin_invite_mail` `admin_audit_routes`
 - Кабинет: `auth/` `screens/Login*` `screens/AccessInvite*` `screens/Account*` `screens/Sessions*` `screens/Email*` `screens/Support*` `accessLink*` `roles*` `admin/Team.*` `admin/Audit*` `admin/Totp*` `admin/totp*` `admin/team*` `admin/Admin*` `admin/reauthText*`
 - Документы: `CABINET.md` `ADMIN.md` `ACCOUNT-SWITCH.md` `EMAIL.md` `oauth-yandex.md`
 - Тесты сервера: `cd app && pytest -q tests/test_access_*.py tests/test_account_*.py tests/test_login.py tests/test_logout_all.py tests/test_email_login.py tests/test_mail.py tests/test_password_*.py tests/test_admin_totp*.py tests/test_admin_team.py tests/test_admin_audit.py tests/test_support_*.py tests/test_owner_from_code.py tests/test_work_*.py`

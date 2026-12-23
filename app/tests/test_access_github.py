@@ -407,6 +407,52 @@ def test_choice_belongs_to_the_link(web, owner, phone, fake, db):  # noqa: F811
     assert choose(phone, token).json() == {"error": "no_choice"} and row(db, owner).status == "revoked"
 
 
+def test_connection_changed_while_choosing(web, owner, phone, fake, db):  # noqa: F811
+    several(fake, "acme-web/two")
+    token = issue(web, owner, SITE)
+    assert back(phone, go(phone, token)) == "choose"
+    change(db, text("UPDATE repo_access SET changed_seq = attempt_seq + 1, attempt_seq = attempt_seq + 1"))
+    got = choose(phone, token)
+    assert got.status_code == 409 and got.json() == {"error": "superseded"}
+    assert row(db, owner).status == "revoked"
+
+
+def test_change_before_return_offers_no_list(web, owner, phone, fake, db):  # noqa: F811
+    several(fake, "acme-web/two")
+    token = issue(web, owner, SITE)
+    state = go(phone, token)
+    change(db, text("UPDATE repo_access SET changed_seq = attempt_seq + 1, attempt_seq = attempt_seq + 1"))
+    assert back(phone, state) == "superseded" and fake.token_requests == []
+    assert step(phone, token) == {**step(phone, token), "status": "failed", "reason": "superseded"}
+    assert listed(phone, token).json() == {"error": "no_choice"}
+
+
+def test_new_text_during_the_trip_asks_again(web, owner, phone, fake, db, monkeypatch):  # noqa: F811
+    """Текст согласия сменился, пока клиент был на GitHub или выбирал: прежнее согласие не годится."""
+    several(fake, "acme-web/two")
+    token = issue(web, owner, SITE)
+    assert back(phone, go(phone, token)) == "choose"
+    state = go(phone, token)
+    monkeypatch.setattr(repo_access, "LINK_CONSENT_VERSION", "2099-01-01.link9")
+    assert choose(phone, token).json() == {"error": "no_choice"}
+    assert back(phone, state) == "consent_outdated" and row(db, owner).status == "revoked"
+
+
+def test_return_works_once_even_with_the_cookie(web, owner, phone, fake, db):  # noqa: F811
+    token = issue(web, owner, SITE)
+    state = go(phone, token)
+    kept = phone.cookies.get(ag.COOKIE)
+    assert back(phone, state, code=None, error="access_denied") == "denied"
+    phone.cookies.set(ag.COOKIE, kept, domain="api.echo-ai.tech", path="/auth/github")
+    assert back(phone, state) == "state_invalid" and row(db, owner).status == "revoked"
+
+
+def test_engine_named_by_a_person_stays(web, owner, phone, fake, db):  # noqa: F811
+    engine(db, owner, "other")
+    assert back(phone, go(phone, issue(web, owner, SITE))) == "ok"
+    assert db.scalar(select(Site.engine).where(Site.client_id == cid(owner))) == "other"
+
+
 # ---- отказы, «назад», закрытая вкладка, одобрение --------------------------------------------------------------------
 
 def test_denied_and_again(web, owner, phone, fake, db):  # noqa: F811

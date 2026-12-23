@@ -204,10 +204,12 @@ SCRIPT = r"""
      if (!failed) add(card, 'p', github.main ? 'Чтобы новые статьи сами появлялись на сайте, нужен доступ к его ' +
        'файлам на GitHub.' : 'Файлы вашего сайта лежат на GitHub? Тогда новые статьи смогут появляться на нем сами. ' +
        'Не знаете, что это, пропустите шаг или перешлите ссылку тому, кто делал сайт.');
-     add(card, 'p', 'Подключает тот, кто ведет сайт и входит в GitHub. Если это не вы, перешлите ему эту ссылку ' +
+     // только спрашиваем: у кого сайт не на GitHub, тот видит вопрос и «Пропустить», а не условия
+     const place = !github.main && ['pending', 'skipped'].includes(status) ? fold(card, 'Да, сайт лежит на GitHub') : card;
+     add(place, 'p', 'Подключает тот, кто ведет сайт и входит в GitHub. Если это не вы, перешлите ему эту ссылку ' +
        'кнопкой внизу. Входить в Echo AI не нужно.');
      const ready = ['no_repo', 'app_repo_removed', 'app_suspended', 'not_this_site', 'pulls_unreadable', 'forbidden'];
-     ghForm(card, ready.includes(reason) ? [ghReady, ghInstall] : [ghInstall, ghReady]);
+     ghForm(place, ready.includes(reason) ? [ghReady, ghInstall] : [ghInstall, ghReady]);
    }
    if (status !== 'skipped') ghSkip(card);
    return {...done, open: github.main && status !== 'skipped' ? 1 : 0};

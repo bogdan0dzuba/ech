@@ -54,9 +54,9 @@ APP_CONSENT_VERSION = "2026-12-23.2"
 LINK_CONSENT_VERSION = "2026-12-23.link1"
 # версия текста согласия на автослияние для доступа через приложение (блок app-auto-merge-text в web/src/repoAccess.ts)
 APP_AUTO_MERGE_VERSION = "2026-12-18.1"
+LINK_CONSENTS = frozenset({LINK_CONSENT_VERSION})  # с этими текстами по ссылке подключенный доступ действует
 # прежние тексты, которые для уже подключенных остаются в силе: новый текст добавил к ним только автослияние, а его у
 # подключенных включает сам клиент (выбор Кати 23.12.2026). Подключиться с прежним текстом нельзя
-LINK_CONSENTS = frozenset({LINK_CONSENT_VERSION})  # с этими текстами по ссылке подключенный доступ действует
 EARLIER_CONSENTS = {"token": frozenset({"2026-12-16.5"}), "app": frozenset({"2026-12-17.1"})}
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4

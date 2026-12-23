@@ -37,7 +37,8 @@ def load_check_articles():
 QUERIES = [
     "ремонт газового котла", "Ремонт газовых котлов в Москве", "сколько стоит ремонт котла", "котел не греет",
     "котёл не греет воду", "как выбрать диван-кровать", "купить матрас недорого спб", "диваны с доставкой по Москве",
-    "чек-лист проверки котла", "цена установки бойлера", "что такое конденсационный котел", "",
+    "чек-лист проверки котла", "цена установки бойлера", "что такое конденсационный котел", "", "шкаф купе", "маска для роста волос",
+    "казан для плова в Казани", "нижнее белье", "ремонт котла в Нижнем Новгороде", "как выбрать сто", "уф печать",
 ]
 
 
@@ -47,6 +48,7 @@ def test_query_norm_matches_check_articles():
     # пока quality.toml не добавляет слов, обе стороны считают одинаково; добавленные слова надо внести и в сервер
     assert cfg["query"].get("geo_extra", []) == [] and cfg["query"].get("commercial_extra", []) == []
     assert ca.STOP_WORDS == query_norm.STOP_WORDS
+    assert ca.KEEP_WORDS == query_norm.KEEP_WORDS
     assert ca.COMMERCIAL_WORDS == query_norm.COMMERCIAL_WORDS and ca.GEO_WORDS == query_norm.GEO_WORDS
     assert tomllib.loads((ROOT / "content" / "quality.toml").read_text())["query"]["similarity_review"] == query_norm.SIMILARITY
     for q in QUERIES:
@@ -59,6 +61,21 @@ def test_key_catches_word_forms_city_and_price():
     assert query_norm.key("сколько стоит ремонт котла") == query_norm.key("ремонт котлов")
     assert query_norm.key("котёл не греет") == query_norm.key("котел не греет")
     assert query_norm.key("и в на") == ""
+
+
+@pytest.mark.parametrize("full, short", [
+    ("шкаф купе", "шкаф"), ("маска для роста волос", "маска для волос"), ("рост продаж", "продажи"),
+    ("УФ печать на стекле", "печать на стекле"), ("ценные бумаги", "бумага"), ("ростовая кукла", "кукла"),
+    ("нижнее белье", "белье"), ("ремонт сто", "ремонт")])
+def test_ordinary_words_are_not_taken_for_city_or_price(full, short):
+    """Основа «купе» та же, что у «купить», «рост» как у «Ростов»: два разных запроса становились одной темой."""
+    assert query_norm.key(full) != query_norm.key(short)
+
+
+def test_cauldron_is_a_word_and_cities_still_do_not_count():
+    assert query_norm.key("какой казан лучше") == query_norm.key("какие казаны лучше в Казани") != ""
+    assert query_norm.key("купить шкаф в Ростове") == query_norm.key("шкаф Ростов") == query_norm.key("шкаф")
+    assert query_norm.key("ремонт котла в Нижнем Новгороде") == query_norm.key("ремонт котла")
 
 
 # ---------------------------------------------------------------- набор тем
@@ -759,3 +776,51 @@ def test_other_article_slug_does_not_block_new_topic():
         "url": None,
     }])
     assert result["decision"] == "new"
+
+
+# ---------------------------------------------------------------- какая своя страница ближе (симуляция 23.12.2026)
+
+def indexed(*pages):
+    return {"complete": True, "near": False, "total": len(pages), "sitemap": len(pages), "sitemap_state": "complete",
+            "cut": False, "read": len(pages), "unreadable": 0, "lost": 0, "pending": 0,
+            "pages": [{"url": "https://zub.example" + path, "title": title, "h1": h1} for path, title, h1 in pages]}
+
+
+HOME = ("/", "Клиника Улыбка: имплантация, протезирование, лечение кариеса", "Стоматология Улыбка")
+
+
+def decided(query, intent, *pages, articles=()):
+    result = st.build(brief={}, site_url="https://zub.example", health=None, plan_row=None,
+                      topic_set=st.validate_topic_set(body(topic(query, intent=intent)), today=TODAY), articles=list(articles),
+                      vetoes={}, month_articles=5, brief_sha=BRIEF_SHA, page_index=indexed(*pages))
+    return result["topics"][0]
+
+
+def test_topic_goes_to_its_service_page_not_to_first_similar():
+    card = decided("лечение кариеса", "покупка", HOME, ("/uslugi", "Услуги: лечение кариеса и пломбы", "Услуги"),
+                   ("/karies", "Лечение кариеса | Улыбка", "Лечение кариеса"))
+    assert (card["decision"], card["nearest"]["url"]) == ("update", "https://zub.example/karies")
+
+
+@pytest.mark.parametrize("path", ["", "/", "/?utm=1"])
+def test_service_named_only_on_home_gets_its_own_page(path):
+    assert decided("протезирование", "покупка", (path, *HOME[1:]))["decision"] == "new"
+
+
+def test_home_about_the_same_query_is_still_own_page():
+    card = decided("стоматология улыбка", "навигация", HOME)
+    assert (card["decision"], card["nearest"]["url"]) == ("update", "https://zub.example/")
+
+
+@pytest.mark.parametrize("intent, kind", [("обучение", "article"), ("покупка", "page")])
+def test_equally_close_page_and_article_are_chosen_by_intent(intent, kind):
+    art = {"title": "Лечение кариеса", "slug": "karies-statya", "url": "https://blog.example/karies"}
+    card = decided("лечение кариеса", intent, ("/karies", "Лечение кариеса", ""), articles=[art])
+    assert (card["decision"], card["nearest"]["kind"]) == ("update", kind)
+
+
+def test_own_article_found_in_sitemap_is_updated_not_sent_to_human():
+    """Вышедшая статья есть и в карте сайта. Раньше ее там принимали за страницу услуги, и тема ждала человека."""
+    art = {"title": "Как выровнять зубы", "slug": "brekety", "url": "https://www.zub.example/blog/brekety/"}
+    card = decided("брекеты или элайнеры", "сравнение", ("/blog/brekety", "Брекеты или элайнеры | Улыбка", ""), articles=[art])
+    assert (card["decision"], card["nearest"]["kind"], card["nearest"]["slug"]) == ("update", "article", "brekety")

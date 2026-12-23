@@ -189,12 +189,21 @@ def close_topics(a: frozenset, a_segment: frozenset, b: frozenset, b_segment: fr
     return query_norm.jaccard(a, b) >= query_norm.SIMILARITY
 
 
-def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: frozenset = frozenset()) -> bool:
+def is_home(url) -> bool:
+    return isinstance(url, str) and "/" not in re.split(r"[?#]", url.split("://", 1)[-1])[0].rstrip("/")
+
+
+def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: frozenset = frozenset(),
+           home: bool = False) -> bool:
     """Своя страница уже отвечает на запрос. Для страницы отрасли это любая страница, где названы и отрасль, и хоть что-то
     еще из запроса («Клиенты для юристов: компании под вашу практику» для «поиск клиентов для юристов»); общая страница
     услуги без отрасли ее не заменяет. Обратно тоже: наша статья под отрасль (page_segment) общую тему услуги не закрывает.
     Слова «сайт», «услуга», «компания» сами по себе услугу не называют; но почти тот же
-    заголовок («Сайты для клиник» для «создание сайта клиники») это та же страница, как и у обычной темы."""
+    заголовок («Сайты для клиник» для «создание сайта клиники») это та же страница, как и у обычной темы.
+    home: заголовок главной перечисляет все услуги сразу, и слова темы внутри него еще не страница этой услуги. Главная
+    отвечает на запрос, только если заголовок почти тот же."""
+    if home and query_norm.jaccard(stems, page) < query_norm.SIMILARITY:
+        return False
     if segment:
         return segment <= page and (bool((stems - segment - _SEGMENT_COMMON) & page) or _similar(stems, page))
     if not page_segment <= stems:
@@ -377,11 +386,24 @@ def pages_state(plan_row: dict | None, index: dict | None) -> str:
     return "unanswered" if index["unreadable"] else "links_lost" if index["lost"] else "no_pages"
 
 
+def _address(url: str) -> str:
+    return url.split("://", 1)[-1].removeprefix("www.").rstrip("/")
+
+
+def _nearest(pages: list, stems: frozenset, segment: frozenset, intent: str) -> dict | None:
+    """Самая близкая своя страница под запрос, а не первая по списку: тему «лечение кариеса» закрывает страница услуги,
+    а не общий список. При равной близости: для покупки страница услуги, для остальных намерений статья."""
+    found = [p for p in pages if covers(stems, segment, p["key"], p.get("segment", frozenset()), is_home(p["url"]))]
+    first = "page" if intent in PAGE_UPDATE_INTENTS else "article"
+    return max(found, key=lambda p: (query_norm.jaccard(stems, p["key"]), p["kind"] == first), default=None)
+
+
 def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None):
     """Свои страницы для проверки дублей: индекс страниц сайта (карта сайта целиком и дочитывание, Issue #624), индекс
     обхода плана оптимизации того же адреса и статьи клиента. status: ok (список полный: индекс по карте сайта полный
     или почти полный, либо обход полный), partial (что-то прочитано, но не все), none (списка страниц нет). Только ok
-    допускает «новую» статью (приемка схемы, Д1). Страницы под noindex тоже свои (Issue #624). why: чего не хватает в
+    допускает «новую» статью (приемка схемы, Д1). Страницы под noindex тоже свои (Issue #624). Страница списка с адресом
+    нашей статьи это статья, а не страница услуги: иначе тема по ней уходила бы человеку. why: чего не хватает в
     списке: причина для «нужна проверка», а при ok пробелы почти полного индекса (их видно в карточке темы)."""
     pages, seen, full, near = [], set(), False, False
     plan = (plan_row or {}).get("plan") if plan_row else None
@@ -396,18 +418,21 @@ def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None)
         full = full or bool(index.get("complete"))
         near = not full and bool(index.get("near"))
         listed.extend(index.get("pages") or [])
+    ours = {_address(a["url"]): a for a in articles if isinstance(a.get("url"), str)}
     for p in listed:
         if not isinstance(p, dict) or not isinstance(p.get("url"), str):
             continue
-        k = p["url"].split("://", 1)[-1].removeprefix("www.").rstrip("/")
+        k = _address(p["url"])
         if k in seen:
             continue
         seen.add(k)
+        ours_here = ours.get(k)
         for text in (p.get("title"), p.get("h1")):
             stems = stemset(text)
             if stems:
-                pages.append({"url": p["url"], "slug": None, "title": p.get("title") or p.get("h1"), "key": stems,
-                              "kind": "page", "noindex": bool(p.get("noindex"))})
+                pages.append({"url": p["url"], "slug": ours_here.get("slug") if ours_here else None,
+                              "title": p.get("title") or p.get("h1"), "key": stems,
+                              "kind": "article" if ours_here else "page", "noindex": bool(p.get("noindex"))})
     checked = len(seen)
     status = "ok" if (full or near) and checked else "partial" if checked or index else "none"
     why = None if status == "ok" and not near else ("нет списка страниц сайта" if status == "none" else _index_why(index, crawl, checked))
@@ -481,7 +506,7 @@ def _decide(card: dict, stems: frozenset, segment: frozenset, pages: list, page_
     slug = translit(card["query"])
     match = next((p for p in pages if slug and p["kind"] == "article" and p["slug"] == slug), None)
     if match is None:
-        match = next((p for p in pages if covers(stems, segment, p["key"], p.get("segment", frozenset()))), None)
+        match = _nearest(pages, stems, segment, card["intent"])
     if match is not None:
         card["nearest"] = {"url": match["url"], "slug": match["slug"], "title": match["title"], "kind": match["kind"]}
         if match.get("noindex"):

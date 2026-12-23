@@ -101,6 +101,7 @@ function Form({ state, request, served, onDone }: { state: PageEditState; reques
       {page && (
         <>
           <label className="stack small">Заголовок, до {state.limits.title_max} знаков<textarea className="input" rows={2} maxLength={Math.max(state.limits.title_max, page.title.length)} value={title} disabled={busy} onChange={(e) => setTitle(e.target.value)} /></label>
+          {page.search_title && <p className="small muted">Это заголовок для поиска. На самой странице заголовок статьи другой, он останется прежним.</p>}
           {page.description_editable
             ? <label className="stack small">Описание, до {state.limits.description_max} знаков<textarea className="input" rows={3} maxLength={Math.max(state.limits.description_max, page.description?.length ?? 0)} value={description} disabled={busy} onChange={(e) => setDescription(e.target.value)} /></label>
             : <p className="small muted">{page.description === null ? "Описания в файле нет, и поле для него в формате статей не задано, поэтому меняем только заголовок." : "Описание на странице берется не из файла, поэтому меняем только заголовок."}</p>}

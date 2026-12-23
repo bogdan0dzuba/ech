@@ -2986,6 +2986,8 @@ export interface PageEditPage {
   page_title: string;
   description: string | null;
   description_editable: boolean;
+  /** Заголовок для поиска лежит отдельно: правим его, заголовок самой статьи остается. */
+  search_title: boolean;
 }
 
 export type PageTaskKind = "fix" | "title" | "merge" | "rework" | "links";

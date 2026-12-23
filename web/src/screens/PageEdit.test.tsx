@@ -75,6 +75,14 @@ describe("Правка страниц", () => {
     await waitFor(() => expect(api.proposePageEdit).toHaveBeenCalledWith(expect.objectContaining({ description: null })));
   });
 
+  it("заголовок для поиска задан отдельно: говорим, что заголовок статьи не изменится", async () => {
+    show(demoPageEdit({ edits: [] }), "owner", { readPageForEdit: vi.fn(async (u: string) => ({ ...demoReadPage(u), search_title: true })) });
+    fireEvent.change(await screen.findByLabelText("Адрес страницы"), { target: { value: URL } });
+    expect(screen.queryByText(/Это заголовок для поиска/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Открыть страницу" }));
+    expect(await screen.findByText(/Это заголовок для поиска/)).toBeTruthy();
+  });
+
   it("отказы сервера словами", async () => {
     show(demoPageEdit({ edits: [proposed] }), "owner", {
       readPageForEdit: vi.fn(async () => { throw new ApiRequestError("title_not_used", 409); }), approvePageEdit: vi.fn(async () => { throw new ApiRequestError("daily_limit", 429); }),

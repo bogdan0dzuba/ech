@@ -17,6 +17,7 @@ from echo_api import ai_panel as ap
 from echo_api import domain_names as dn
 from echo_api import strategy_service
 from echo_api.ai_panel import PanelError
+from echo_api.db_locks import person_first
 from echo_api.models import AiBrandAlias, AiPanel, AiPanelQuestion, AuditLog, Brief, Client, Site, now
 
 BRAND, DOMAIN, COMP_NAME, COMP_DOMAIN = "brand", "domain", "competitor_name", "competitor_domain"
@@ -306,6 +307,7 @@ def approve(db: Session, client_id, user_id) -> AiPanel:
 def suggest(db: Session, client_id, user_id, key, text) -> AiPanelQuestion:
     """Предложение клиента заменить формулировку вопроса утвержденной панели. Хранится рядом, ничего не меняет. Проверки
     те же, что у вопроса: длина, персональные данные, для `general` нет названия и домена клиента."""
+    person_first(db, user_id)
     _lock(db, client_id)
     panel = approved(db, client_id)
     if panel is None:

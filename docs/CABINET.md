@@ -677,7 +677,8 @@ GA4 дополнительный: доступ к нему просится вм
   уникален (client_id, provider)
 - **access_invite, access_invite_provider (решение 1241, миграция 0104)**
   ссылка на подключение одного сайта (client_id CASCADE, domain, хеш секрета, created_by, срок, отзыв;
-  действующая одна на клиента) и шаги Яндекс и Google (status, reason, create_allowed, хеши одноразового state и браузера)
+  действующая одна на клиента) и шаги Яндекс и Google (status, reason, create_allowed, хеши одноразового state и браузера);
+  шаг GitHub (решение 1497, миграция 0122): repo_status, repo_reason, repo_at, repo_attempt, чем кончилась последняя попытка; подключен ли репозиторий, знает repo_access
 - **site (PR 2)**
   id, client_id NOT NULL, url, engine (wordpress, tilda, bitrix, static, other, unknown;
   static: сайт из репозитория GitHub, миграция 0048), metrika_counter_id, webmaster_host_id;
@@ -2823,7 +2824,7 @@ Telegram-канал (решение 1317): блок после Google, если 
 Метрика не ответила или счетчик другого адреса: «проверяем сами»), и запись домена, если блог на поддомене заведен: сотрудником в кабинете или вместе со ссылкой (решение 1446).
 Это дело того, кто ведет сайт: главная кнопка копирует готовое задание (нужны и код, и запись домена: одно на оба дела), шаги «самому» свернуты, а страница говорит, что от клиента больше ничего не нужно;
 пока сайт не проверен, код не просит (решение 1366).
-Доступа к таким сайтам не просим.
+Доступа к таким сайтам не просим, кроме сайта из репозитория GitHub (ниже).
 Тильда на своем домене: у «Запросить доступы» стоит отметка «Завести блог blog.<домен>», она включена и ее можно снять;
 с ней та же кнопка сохраняет ответ «на поддомене» и заводит блог (решение 1446).
 Сайт еще не смотрели: карточка сама запускает проверку и показывает отметку, когда придет ответ.
@@ -2850,6 +2851,21 @@ WordPress в подкаталоге известен из прежнего до�
 чинить нам или резолверы не ответили: «проверяем» (решение 1403).
 Состояние записи открытая страница тоже перечитывает;
 после «Запись добавлена, проверить» сервер проверяет ее сам еще 48 часов (решение 1405).
+
+Сайт из репозитория GitHub (решение 1497, `access_github.py`, docs/GITHUB-APP.md, раздел 3а).
+Клиент ставит приложение Echo AI на GitHub и возвращается на `/access-link?github=<код>`, входа в кабинет нет.
+Карточка до нажатия говорит, какие права просим, что меняем на сайте и как отозвать;
+согласие это отдельная отметка, полные условия раскрываются.
+Подключает тот, кто ведет сайт: карточка предлагает переслать ему эту же ссылку.
+Шаг главный, если сайт собирают из репозитория или доступ к репозиторию пропал: пока он не сделан и не пропущен, «Готово» нет.
+Движок не узнали, а сайт открылся: страница спрашивает, лежит ли сайт на GitHub, и никого не держит: условия раскрывает «Да, сайт лежит на GitHub».
+WordPress, Тильда, Битрикс, блог на поддомене, ответ «без блога» и сайт, который еще не смотрели: шага нет.
+Репозиторий обязан сам называть адрес этого сайта, иначе `not_this_site` с подсказкой, где его вписать.
+Работающий доступ ссылка не заменяет, отключенный в кабинете после ее выпуска не возвращает (`off`).
+После подключения сервер сам изучает репозиторий;
+вид статей подтверждает сотрудник или команда Echo AI, до этого в репозиторий ничего не уходит.
+Сотрудник видит под ссылкой имя репозитория и чей следующий шаг;
+ждем команду: так и написано, задача стоит в «Ждет решения», имя клиента там ведет в его карточку.
 
 Что берем: только ресурсы этого домена (`connection.delegated_domain`).
 Свойство Search Console родительского домена и ресурс GA4 с потоками других сайтов не берутся и вручную не выбираются.
@@ -2908,6 +2924,10 @@ WordPress потерял доступ (это узнает и сама наст�
   `ended`: `revoked` или `expired`, если ссылка кончилась (незаконченные шаги тогда `missing`, клиента не ждем), иначе null;
   `telegram`: `pending`, `waiting`, `connected`, `missing`, `lost` или null (бот не настроен или работа по проекту остановлена);
   `wordpress`: `pending`, `connected`, `missing`, `lost` или null (сайт на другом движке);
+  `github`: `{status, reason, main, repo, next}` или null (шаг сайту не нужен, приложение не настроено, работа остановлена);
+  `status` `pending`, `waiting` (причина `expired`: не закончили за 10 минут), `choosing`, `requested` (ждем владельца организации), `connected`, `skipped`, `failed`, `missing`, `lost`, `off`;
+  `main`: без этого шага статьям некуда выходить;
+  `next` после подключения: `study` (кабинет еще не изучил репозиторий), `confirm` (предложение подтверждает сотрудник), `team` (команда Echo AI), null (все подтверждено);
   `blog`: `{status, host, name}`, `status` `offer` (заведет кнопка), `pending` (ждем, когда клиент добавит запись домена), `fix` (домен подтвержден, но запись пропала или с ошибкой: клиент ее исправляет, что именно, видно на странице ссылки;
   строка видна и без действующей ссылки), `wait` (проверяем или доделываем мы), `done`, или null;
   `telegram_channel`: название или имя подключенного канала, чтобы сотрудник заметил чужой;
@@ -2935,7 +2955,8 @@ WordPress потерял доступ (это узнает и сама наст�
   в ответе status `domain` и `name` (домен буквами, только для показа), `held`: работа по проекту остановлена, `counter_offered`, `telegram`: `status` `none`, `waiting`, `found`, `connected` или `off`, имя бота и канала, у подключенного `autopost`: выходят ли анонсы сами;
   `yandex` и `google` `{status, reason}`, статусы как у сотрудника и `off`, `tried`: почему не удалась последняя попытка изменить работающий доступ;
   `yandex.ask` и `yandex_extend`: клиента просят или он может разрешить добавить недостающее;
-  `google` при неполных правах еще `gap` и `gap_skipped`, и `site`: `review` (ждем сотрудника), `checking` (смотрим сайт), `stopped` (настройка за 30 дней не закончилась, продолжает сотрудник), `wordpress` `{status: pending, connected, install_plugin, allow_plugin, plugin_blocked, plugin_other_values, code_not_visible, reconnect_wordpress; again: доступ был и пропал; tag: счетчик работает, нет только кода подтверждения Яндекса; upload_url, settings_url}`, `code` `{status: preparing, ready, check, wait, staff, done; text, steps, counter, replace; у check еще check: off или unseen и counter_id; у staff еще tag, как у wordpress}`, `dns` `{status, host, name, records}`, каждого может не быть)
+  `google` при неполных правах еще `gap` и `gap_skipped`, и `site`: `review` (ждем сотрудника), `checking` (смотрим сайт), `stopped` (настройка за 30 дней не закончилась, продолжает сотрудник), `wordpress` `{status: pending, connected, install_plugin, allow_plugin, plugin_blocked, plugin_other_values, code_not_visible, reconnect_wordpress; again: доступ был и пропал; tag: счетчик работает, нет только кода подтверждения Яндекса; upload_url, settings_url}`, `code` `{status: preparing, ready, check, wait, staff, done; text, steps, counter, replace; у check еще check: off или unseen и counter_id; у staff еще tag, как у wordpress}`, `dns` `{status, host, name, records}`, каждого может не быть;
+  `github` `{status, reason, main, ready, merge, app, app_page}` или null, статусы как у сотрудника, `ready`: вид статей уже подтвержден, `merge`: статьи выходят сами, иначе запросы принимает человек, `app`: доступ через приложение, а не ключом)
   для страницы клиента, только с Origin самого API;
   410 `invalid_link` (отозвана, истекла или домен сменился), у skip и start 409 `step_done` (шаг уже завершен) и `disconnected` (сервис отключили после выпуска ссылки), у start еще 409 `service_hold`, 503 `not_configured`
 - **POST /access-link/site/wordpress (тело `{token, path?}`, `path`: папка WordPress, например `/blog`; негодная 422 `bad_path`)**
@@ -2944,6 +2965,14 @@ WordPress потерял доступ (это узнает и сама наст�
   Возврат приходит на обычный `/api/connections/wordpress/callback`, `state` начинается с `wplink` и привязан к приглашению и браузеру
 - **POST /access-link/site/check (тело `{token}`)**
   проверить код, плагин и запись сейчас, частота как у кнопок кабинета; ответ `{site, soon}`: `site` как в status, `soon`: только что проверяли, нового прохода нет
+- **POST /access-link/github/start (тело `{token, consent, consent_version, mode}`, `mode`: `install` или `authorize`)**
+  адрес GitHub `{url}` и cookie `echo_github_link`;
+  410 `invalid_link`, 409 `service_hold`, `not_offered` (шаг сайту не нужен), `already_connected`, `disconnected`, `consent_outdated`, 422 `consent_required`, `mode`, 503 `network`.
+  Возврат приходит на обычный `/auth/github/callback`, `state` начинается с `ghlink` и привязан к приглашению и браузеру
+- **POST /access-link/github/choices (тело `{token}`), /github/choose (`{token, installation_id, repository_id}`), /github/skip (`{token}`)**
+  список репозиториев `{items, more, whole_account}` из подписанной cookie на 10 минут, выбор одного из них и пропуск шага;
+  у двух последних ответ `{github}` как в status;
+  404 `no_choice` (список устарел или открыт в другом браузере), 409 `superseded`, `site_changed`, остальные коды как у `/api/repo-access/github-app/choose` и еще 422 `not_this_site`
 - **POST /access-link/telegram/code (тело `{token}`), /telegram/confirm (`{token, found_at, consent, consent_version}`)**
   код для канала (в ответе один раз) и подтверждение найденного канала; 410 `invalid_link`, 409 `already_connected`, `service_hold`, остальные коды как у `/api/connections/telegram` (docs/TELEGRAM.md)
 

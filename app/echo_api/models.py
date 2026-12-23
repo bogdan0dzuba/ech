@@ -3628,6 +3628,11 @@ access_invite = sa.Table(
     sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
     sa.Column("expires_at", sa.DateTime(timezone=True), nullable=False),
     sa.Column("revoked_at", sa.DateTime(timezone=True)),
+    # шаг GitHub (access_github): последняя попытка по этой ссылке. Подключен ли репозиторий, знает repo_access
+    sa.Column("repo_status", sa.String(16)),
+    sa.Column("repo_reason", sa.String(32)),
+    sa.Column("repo_at", sa.DateTime(timezone=True)),
+    sa.Column("repo_attempt", sa.Integer),
 )
 access_invite_provider = sa.Table(
     "access_invite_provider", Base.metadata,

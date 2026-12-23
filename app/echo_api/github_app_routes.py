@@ -25,7 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import attempts, service_hold
+from echo_api import attempts, repo_suggest, service_hold
 from echo_api import auth_service as svc
 from echo_api import github_app as app_gh
 from echo_api import repo_access as ra
@@ -144,11 +144,41 @@ def _hint(raw) -> int | None:
 
 @router.get("/auth/github/callback")
 def callback(request: Request, db: Session = Depends(get_db), settings: Settings = Depends(get_settings),
-             gateway: app_gh.Gateway = Depends(get_app_gateway), checker: ra.Checker = Depends(ra.get_checker)):
+             gateway: app_gh.Gateway = Depends(get_app_gateway), checker: ra.Checker = Depends(ra.get_checker),
+             detector: repo_suggest.Detector = Depends(repo_suggest.get_detector)):
+    from echo_api import access_github  # подключение по ссылке клиента; импорт на месте, без цикла
+
+    if access_github.owns(request):
+        return access_github.callback(request, db, settings, gateway, checker, detector)
     result = _finish(request, dict(request.query_params), request.cookies.get(NONCE_COOKIE, ""), db, settings, gateway,
                      checker)
     result.delete_cookie(NONCE_COOKIE, path=OAUTH_PATH)
     return result
+
+
+def find_repos(gateway: app_gh.Gateway, query: dict, site_host: str) -> tuple[list[app_gh.Candidate], bool]:
+    """Репозитории, которые этот человек может подключить (код возврата -> ключ пользователя, он сразу отзывается), и
+    есть ли среди установок «All repositories». Общее для кабинета и ссылки клиента (`access_github`). ConnectError:
+    oauth_failed, network, no_repo, причина охраны репозиториев Echo AI."""
+    try:
+        user_token = gateway.exchange_code(query["code"])
+    except app_gh.AppError as e:
+        raise ra.ConnectError("oauth_failed" if e.code != "network" else "network") from None
+    try:
+        found = gateway.candidates(user_token, _hint(query.get("installation_id")), site_host)
+    except app_gh.AppError as e:
+        raise ra.ConnectError("network" if e.code in ("network", "rate_limited") else "oauth_failed") from None
+    finally:
+        gateway.revoke_user_token(user_token)  # ключ пользователя больше не нужен; сбой отзыва не ошибка
+    # репозитории продукта Echo AI (решение 895, (1)) не предлагаются; если других нет, клиент видит причину
+    # «All repositories» считается до фильтра охраны: установка на весь аккаунт владельца, где из разрешенных один
+    # репозиторий статей, иначе подключалась бы молча, а приложение на GitHub сохраняло бы запись во все репозитории
+    # аккаунта (приемка «сломай» PR 944, п. 2). Тогда клиент проходит через выбор с советом «Only select repositories».
+    whole = any(c.whole_account for c in found)
+    allowed = [c for c in found if c.guard is None]
+    if not allowed:
+        raise ra.ConnectError((found[0].guard if found else None) or "no_repo")
+    return allowed, whole
 
 
 def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
@@ -186,24 +216,9 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
     if late is not None:
         return _back(settings, late)
     try:
-        user_token = gateway.exchange_code(query["code"])
-    except app_gh.AppError as e:
-        return _back(settings, "oauth_failed" if e.code != "network" else "network")
-    try:
-        found_repos = gateway.candidates(user_token, _hint(query.get("installation_id")), site_host)
-    except app_gh.AppError as e:
-        return _back(settings, "network" if e.code in ("network", "rate_limited") else "oauth_failed")
-    finally:
-        gateway.revoke_user_token(user_token)  # ключ пользователя больше не нужен; сбой отзыва не ошибка
-    # репозитории продукта Echo AI (решение 895, (1)) не предлагаются; если других нет, клиент видит причину
-    # «All repositories» считается до фильтра охраны: установка на весь аккаунт владельца, где из разрешенных один
-    # репозиторий статей, иначе подключалась бы молча, а приложение на GitHub сохраняло бы запись во все репозитории
-    # аккаунта (приемка «сломай» PR 944, п. 2). Тогда клиент проходит через выбор с советом «Only select repositories».
-    whole = any(c.whole_account for c in found_repos)
-    allowed = [c for c in found_repos if c.guard is None]
-    if not allowed:
-        return _back(settings, found_repos[0].guard if found_repos else "no_repo")
-    found_repos = allowed
+        found_repos, whole = find_repos(gateway, query, site_host)
+    except ra.ConnectError as e:
+        return _back(settings, e.code)
     if len(found_repos) == 1 and not whole:
         try:
             ra.connect_app(db, checker, client.id, user.id, found_repos[0],
@@ -218,26 +233,27 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
 
 
 def _fit_choice(client_id, session_id: str, items: list[app_gh.Candidate], whole: bool = False,
-                attempt: int = 0, host: str = "") -> str:
+                attempt: int = 0, host: str = "", version: str = ra.APP_CONSENT_VERSION) -> str:
     """Подпись выбора не длиннее CHOICE_MAX (браузер не примет cookie больше ~4 КБ): лишние варианты с конца
     отбрасываются, похожие на адрес сайта стоят первыми (candidates). Отметка «список неполный» в самой подписи."""
     total = len(items)
     items = items[:app_gh.MAX_CANDIDATES]
     while True:
         raw = _sign_choice(client_id, session_id, items, more=len(items) < total, whole=whole, attempt=attempt,
-                           host=host)
+                           host=host, version=version)
         if len(raw) <= CHOICE_MAX or len(items) <= 1:
             return raw
         items = items[:-1]
 
 
 def _sign_choice(client_id, session_id: str, items: list[app_gh.Candidate], now: float | None = None,
-                 more: bool = False, whole: bool = False, attempt: int = 0, host: str = "") -> str:
+                 more: bool = False, whole: bool = False, attempt: int = 0, host: str = "",
+                 version: str = ra.APP_CONSENT_VERSION) -> str:
     """whole: среди найденных до фильтра охраны и обрезки была установка «All repositories»."""
     key = y.state_key()
     body = y._b64(json.dumps({  # noqa: SLF001 - общая подпись state
         "c": str(client_id), "s": y._session_hash(key, session_id),  # noqa: SLF001
-        "e": int(now if now is not None else time.time()) + CHOICE_TTL, "v": ra.APP_CONSENT_VERSION,
+        "e": int(now if now is not None else time.time()) + CHOICE_TTL, "v": version,
         "n": attempt, "h": host, "m": 1 if more else 0, "w": 1 if whole or any(c.whole_account for c in items) else 0,
         "o": [[c.installation_id, c.repository_id, c.repo, c.account] for c in items]}, separators=(",", ":")).encode())
     return body + "." + y._sign(key, body)  # noqa: SLF001
@@ -251,7 +267,8 @@ class Choice(NamedTuple):
     host: str
 
 
-def _read_choice(raw: str | None, client_id, session_id: str, now: float | None = None) -> Choice | None:
+def _read_choice(raw: str | None, client_id, session_id: str, now: float | None = None,
+                 version: str = ra.APP_CONSENT_VERSION) -> Choice | None:
     """Список из cookie, если подпись, проект, сессия, срок и версия текста согласия сходятся. Иначе None."""
     if not raw or len(raw) > CHOICE_MAX:
         return None
@@ -265,7 +282,7 @@ def _read_choice(raw: str | None, client_id, session_id: str, now: float | None 
                                                                       y._session_hash(key, session_id)):  # noqa: SLF001
             return None
         moment = int(now if now is not None else time.time())
-        if int(data.get("e", 0)) < moment or data.get("v") != ra.APP_CONSENT_VERSION:
+        if int(data.get("e", 0)) < moment or data.get("v") != version:
             return None
         items = []
         for iid, rid, repo, account in data.get("o", []):

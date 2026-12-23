@@ -5,7 +5,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 
-from echo_api import access_site, access_telegram
+from echo_api import access_github, access_site, access_telegram
 from echo_api.admin_routes import api_routes
 from echo_api.main import app
 from echo_api.routers import routers
@@ -51,7 +51,7 @@ def test_every_subrouter_is_included():
     served = {(path, frozenset(methods)) for path, methods, _ in api_routes(app)}
     declared = {p.stem for p in PACKAGE.rglob("*.py")
                 if re.search(r"^subrouter = APIRouter\(", p.read_text(encoding="utf-8"), re.MULTILINE)}
-    modules = (access_site, access_telegram)
+    modules = (access_github, access_site, access_telegram)
     assert declared == {m.__name__.rsplit(".", 1)[1] for m in modules}  # новый вложенный роутер добавить сюда
     for module in modules:
         for route in module.subrouter.routes:

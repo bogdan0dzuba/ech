@@ -7,7 +7,7 @@ import { setActiveProject } from "../api/project";
 import { ApiRequestError } from "../api/types";
 
 const mocks = vi.hoisted(() => ({
-  me: { client: { id: "p1" }, platform_role: "admin", user: { id: "u1", display_name: "Дарья", yandex_login: "darya-k", email: null, yandex_linked: true }, site: { url: "https://www.example.com/path", engine: "unknown" }, membership_role: "owner", support: null as null | object },
+  me: { client: { id: "p1" }, platform_role: "admin", admin_sections: ["clients"], user: { id: "u1", display_name: "Дарья", yandex_login: "darya-k", email: null, yandex_linked: true }, site: { url: "https://www.example.com/path", engine: "unknown" }, membership_role: "owner", support: null as null | object },
   refreshQuiet: vi.fn().mockResolvedValue(true),
   api: {
     getAccessLink: vi.fn(),
@@ -664,6 +664,51 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     const rows = screen.queryAllByRole("listitem").map((x) => x.textContent ?? "");
     expect(rows).toHaveLength(expected.length);
     expected.forEach((want, i) => expect(rows[i]).toMatch(want));
+  });
+
+  const hub = { status: "pending" as const, reason: null, main: true, repo: null, next: null };
+  it.each([
+    [{ status: "pending" }, /ждем клиента/], [{ status: "pending", main: false }, /спросим клиента, лежит ли сайт на GitHub/],
+    [{ status: "waiting" }, /ушел на GitHub и еще не вернулся/], [{ status: "waiting", reason: "expired" }, /не закончил.*ту же ссылку/],
+    [{ status: "choosing" }, /выбирает репозиторий/], [{ status: "requested" }, /владелец организации одобрит.*«Владелец одобрил, продолжить»/],
+    [{ status: "skipped" }, /статьям пока некуда выходить/], [{ status: "skipped", main: false }, /не обязательно/],
+    [{ status: "failed", reason: "not_this_site" }, /не указан адрес этого сайта.*Website/], [{ status: "failed", reason: "xyz" }, /GitHub отказал или не ответил/],
+    [{ status: "failed", reason: "constructor" }, /GitHub отказал или не ответил/],
+    [{ status: "lost", reason: "app_removed" }, /перестал работать.*ту же ссылку/], [{ status: "off" }, /отключен в кабинете.*отправьте новую/],
+    [{ status: "novoe" }, /нет данных/],
+  ])("GitHub: состояние шага словами, %o", async (over, want) => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, github: { ...hub, ...over } });
+    draw();
+    expect((await screen.findByText(/^Сайт на GitHub: /)).textContent).toMatch(want);
+    expect(screen.getByText(/он подключит/).textContent).toContain("сайт");
+    expect(document.querySelector("[data-github-next]")).toBeNull();
+  });
+
+  it.each([
+    ["study", ["clients"], /кабинет изучит репозиторий/, "/connect?step=access"], ["confirm", ["clients"], /Предложение готово/, "/connect?step=access"],
+    ["team", ["clients"], /ждет подтверждения команды Echo AI.*«Ждет решения»/, "/admin/clients/p1"],
+    ["team", [], /формат статей проверяет команда Echo AI/, "/connect?step=access"],
+  ])("GitHub подключен, дальше %s: шаг и ссылка, без «ничего не нужно»", async (next, sections, want, to) => {
+    mocks.me.admin_sections = sections;
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, github: { ...hub, status: "connected", repo: "acme/site", next } });
+    draw();
+    expect((await screen.findByText(/^Сайт на GitHub: /)).textContent).toMatch(/подключен репозиторий acme\/site\. Проверьте/);
+    const line = document.querySelector("[data-github-next]")!;
+    expect(line.textContent).toMatch(want);
+    expect(line.textContent).not.toMatch(/ничего не нужно/);
+    expect(line.querySelector("a")?.getAttribute("href")).toBe(to);
+    mocks.me.admin_sections = ["clients"];
+  });
+
+  it("GitHub: без ссылки и для другого движка строки нет, потерянный доступ виден", async () => {
+    for (const [github, active, shown] of [[null, true, 0], [{ ...hub, status: "missing" }, false, 0], [{ ...hub, status: "lost" }, false, 1]] as const) {
+      mocks.api.getAccessLink.mockResolvedValue({ ...empty, active, github });
+      draw();
+      await screen.findByRole("button", { name: /Запросить доступы|Создать новую ссылку/ });
+      expect(screen.queryAllByText(/^Сайт на GitHub: /)).toHaveLength(shown);
+      if (shown) screen.getByText(/Отправьте новую ссылку/);
+      cleanup();
+    }
   });
 
   it("клиент подключил сервис: остальные строки экрана перечитываются", async () => {

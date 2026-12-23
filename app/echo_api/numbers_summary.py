@@ -47,6 +47,11 @@
   подтверждения, последней правки анкеты, выгрузки и согласования плана. Хешей и текста нет;
 - строка `baseline` (Issue #625): состояние исходного среза сайта (`site_baseline.list_states`). Нужен `sealed`: без
   него первая публикация на сайт не пойдет. `late` (первая публикация была раньше среза) выпуск не держит.
+- строка `google data` (Issue #1508): как подключен Google (`via=link` по ссылке клиента, `cabinet` из кабинета, `none`
+  подключения нет) и с какого времени, и сколько строк с данными Google лежит у проекта без действующего подключения:
+  `strategies` версии стратегии с числами Google, `rows` остальные таблицы, которые стирает
+  `connections.erase_google_data`. При действующем подключении обе `-`: сколько данных отдал Google, не печатаем
+  (решение 110). `baseline` это записанные вручную до Issue #502 строки Google исходного среза, считаются у всех.
 """
 import os
 import re
@@ -54,7 +59,8 @@ import sys
 from collections import Counter
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, text
+from sqlalchemy import cast, func, literal, select, text
+from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
 from echo_api import brief, client_analysis, repo_access, service_hold
@@ -67,22 +73,31 @@ from echo_api import service_package as spk
 from echo_api import site_baseline as sb
 from echo_api import site_health as sh
 from echo_api import site_pages as sp
+from echo_api import strategy as st
 from echo_api import traffic_sources as ts
 from echo_api import webmaster_sitemap as wms
 from echo_api.database import get_engine
 from echo_api.models import (
     AppUser,
     Article,
+    ArticleDay,
+    ArticleResult,
+    ArticleWindow,
     Brief,
     Client,
     Connection,
     Membership,
+    MonthlyReportPart,
     Site,
+    SiteBaselineItem,
     SiteMetric,
+    SiteMetricHistory,
     SitePageWindow,
     SiteTrafficDay,
     SiteTrafficState,
     Strategy,
+    WeeklyReportPart,
+    WeeklySignal,
     WmSync,
     now,
 )
@@ -368,6 +383,7 @@ def client_view(db: Session, number: int, client: Client) -> dict:
     out["auto"] = _auto(db, client)
     out["brief"] = _brief(db, client.id)
     out["baseline"] = _baseline(db, client.id)
+    out["google_data"] = _google_data(db, client.id, google)
     return out
 
 
@@ -497,6 +513,40 @@ def _baseline(db: Session, client_id) -> str:
     except Exception:  # noqa: BLE001 - строка необязательна; текст ошибки наружу не идет
         db.rollback()
         return "failed"
+
+
+# строки Google исходного среза: запись закрыта в Issue #502, прежние остались (site_baseline.ORIGINS)
+BASELINE_GOOGLE = ("google_search_console", "google_ga4")
+# версия стратегии хранит числа Google: у строки источника Google в «Текущем состоянии» непустой список показателей
+_STRATEGY_GOOGLE = "$.state[*] ? (%s).items[*]" % " || ".join('@.key == "%s"' % key for key, _, _ in st.GOOGLE_SOURCES)
+
+
+def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
+    """Способ подключения Google и остатки его данных (Issue #1508) счетчиками; свой сбой не роняет сводку клиента."""
+    live = conn is not None and conn.status != "revoked"
+    try:
+        def count(model, *where) -> int:
+            return db.scalar(select(func.count()).select_from(model).where(model.client_id == client_id, *where))
+
+        out = {"via": "none" if not live else "link" if conn.delegated_domain else "cabinet",
+               "since": _moment(conn.attempt_at or conn.created_at) if live else "-", "strategies": "-", "rows": "-",
+               "baseline": count(SiteBaselineItem, SiteBaselineItem.origin.in_(BASELINE_GOOGLE))}
+        if not live:
+            out["strategies"] = count(Strategy, func.jsonb_path_exists(
+                Strategy.result, cast(literal(_STRATEGY_GOOGLE), JSONPATH)))
+            out["rows"] = sum((
+                count(SiteMetric, SiteMetric.source.in_(conns.GOOGLE_METRIC_SOURCES)),
+                count(SiteMetricHistory, SiteMetricHistory.source.in_(conns.GOOGLE_METRIC_SOURCES)),
+                count(ArticleResult, ArticleResult.source == "google_search"),
+                count(ArticleWindow, ArticleWindow.source == "google_search"),
+                count(ArticleDay, ArticleDay.source == "google_search"),
+                count(WeeklyReportPart, WeeklyReportPart.google),
+                count(MonthlyReportPart, MonthlyReportPart.google),
+                count(WeeklySignal, WeeklySignal.google)))
+        return out
+    except Exception as exc:  # noqa: BLE001 - строка необязательна; текст ошибки наружу не идет, только имя класса
+        db.rollback()
+        return {"error": _code(type(exc).__name__.lower())}
 
 
 def _members(db: Session, client_id) -> dict:
@@ -764,6 +814,12 @@ def render(views: list[dict], moment: datetime) -> list[str]:
                 b["approval"], b["approved"], b["saved"], b["exported"], b["plan_approved"]))
         if v.get("baseline"):
             lines.append("  baseline: state=%s" % v["baseline"])
+        gd = v.get("google_data")
+        if gd is not None and "error" in gd:
+            lines.append("  google data: failed (%s)" % gd["error"])
+        elif gd is not None:
+            lines.append("  google data: via=%s since=%s strategies=%s rows=%s baseline=%d" % (
+                gd["via"], gd["since"], gd["strategies"], gd["rows"], gd["baseline"]))
     lines.append("totals (first source of each group: goals, indexing, google_search, google_traffic, speed):")
     for group, _ in GROUPS:
         lines.append("  %s: %s" % (group, " ".join("%s=%d" % kv for kv in sorted(totals[group].items())) or "-"))

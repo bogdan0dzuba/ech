@@ -450,12 +450,22 @@ def kinds(*items):
     return {i["url"][len(SITE):]: (i["kind"], i["reason"]) for i in pw.classify(list(items))}
 
 
+def test_title_needs_enough_shows_to_rule_out_chance():
+    """Обычная страница на 8-10 месте при 50-150 показах часто остается без кликов: это еще не плохой заголовок."""
+    got = kinds(item("/few/", shows=80, position=5.0), item("/enough/", shows=81, position=5.0),
+                item("/one-few/", shows=140, clicks=1, position=5.0), item("/one/", shows=200, clicks=1, position=5.0),
+                item("/many/", shows=5000, clicks=80, position=5.0),
+                item("/weak/", "crawled_not_indexed", shows=60, position=5.0))
+    assert got == {"/enough/": ("title", "low_ctr"), "/one/": ("title", "low_ctr"), "/many/": ("title", "low_ctr"),
+                   "/weak/": ("rework", "google_not_taken")}
+
+
 def test_queue_kinds():
     assert kinds(
         item("/", "noindex", shows=5000, position=2.0),  # главную очередь не предлагает никогда
         item("/ok/", shows=500, clicks=50, position=3.0),
         item("/noindex/", "noindex"), item("/dup/", "canonical"),
-        item("/ctr/", shows=50, clicks=0, position=10.0),
+        item("/ctr/", shows=81, clicks=0, position=10.0),
         item("/ctr-ok/", shows=100, clicks=2, position=5.0),  # ровно 2%: не мало
         item("/ctr-few/", shows=49, position=5.0), item("/ctr-deep/", shows=500, position=10.1),
         item("/crawled/", "crawled_not_indexed"),

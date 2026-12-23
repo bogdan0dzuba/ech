@@ -821,6 +821,7 @@ WORK = {"works/acme/index.html": '<link rel="canonical" href="https://acme.examp
     ({"package.json": '{"homepage": "https://github.com/acme/web#readme"}', "public/CNAME": SITE}, None, True),
     ({"package.json": '{"homepage": "."}', "public/CNAME": SITE}, "сайт", True),
     ({"astro.config.mjs": "site: 'https://example.com'", "public/robots.txt": "Host: acme.example"}, None, True),
+    ({"CNAME": "dev.example", "robots.txt": "Host: acme.example"}, None, True),
     ({"CNAME": SITE}, "https://dev.example", True), ({"public/CNAME": SITE}, "https://dev.example", False),
     # общий репозиторий: рядом лежат сайты одного домена, но не разных
     ({"apps/web/CNAME": SITE, "apps/docs/CNAME": "docs.acme.example"}, None, True),

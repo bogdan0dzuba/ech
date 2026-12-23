@@ -433,7 +433,7 @@ def _orphan():
 def _profile_due(db: Session, client_id, site: Site) -> bool:
     """«О компании» (решение 935): нет запуска извлечения для текущего хоста сайта. Пока сама проверка сайта закончилась
     «нет данных», извлекать не из чего: ее повторяет расписание RETRY_HOURS и ведет извлечение тем же запуском, а свой
-    повтор извлечения раз в 6 часов тратил бы попытки раньше времени и не кончался бы (решение __PR__)."""
+    повтор извлечения раз в 6 часов тратил бы попытки раньше времени и не кончался бы (решение 1518)."""
     if not company_profile_service.needs_run(db, client_id, site):
         return False
     row = db.get(SitePlan, client_id)
@@ -442,7 +442,7 @@ def _profile_due(db: Session, client_id, site: Site) -> bool:
 
 def waiting(db: Session, client_id, site: Site | None) -> bool:
     """Проверку этого адреса пора поставить: строки плана нет, она относится к другому адресу, запуск оборван без
-    результата (решение 958) или закончился «нет данных» и пауза перед повтором прошла (решение __PR__, retry_at)."""
+    результата (решение 958) или закончился «нет данных» и пауза перед повтором прошла (решение 1518, retry_at)."""
     if site is None:
         return False
     row = db.execute(select(SitePlan.site_url, _orphan() | _retry_due()).where(SitePlan.client_id == client_id)).first()

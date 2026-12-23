@@ -663,7 +663,7 @@ def test_unpaid_site_not_run_manually_automatically_or_after_logout(web, db, gw,
     assert db.scalar(select(SitePlan.client_id)) is None
 
 
-# ---- повтор проверки, закончившейся «нет данных» (решение __PR__) ---------------------------------------------------
+# ---- повтор проверки, закончившейся «нет данных» (решение 1518) ---------------------------------------------------
 
 
 CLOSED = {"status": "unavailable", "reason_code": "timeout", "reason": "Сайт не ответил вовремя"}

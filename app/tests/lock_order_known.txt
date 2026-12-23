@@ -29,7 +29,8 @@ app_user client auth_service.py link_identity
 # в слиянии человек уже взят link_identity; пару дает только тест, который зовет _drop_account напрямую
 client app_user auth_service.py _drop_account
 # первый вход по приглашению: строку человека вставил этот же вход, чужим она не видна. Выпуск приглашения сотрудником
-# после клиента пишет только журнал (KEY SHARE), навстречу ему остались лишь держатели FOR UPDATE выше
+# после клиента пишет журнал (KEY SHARE), а если адрес приглашенного уже зарегистрирован, берет его строку FOR UPDATE
+# (users_by_identity) и сразу отвечает 409 с откатом. Навстречу никого: у карточки до первого входа участников нет
 client app_user client_invites.py paid_client
 app_user company_profile_change
 app_user company_profile_draft

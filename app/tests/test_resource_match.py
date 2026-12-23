@@ -8,6 +8,7 @@ from helpers import ORIGIN, TOKEN, sign_in
 from sqlalchemy import select, update
 from test_connections import FakeApi
 from test_google import BOTH, G_ACCESS, G_REFRESH, FakeGoogleApi
+from test_person_locks import meet
 
 from echo_api import api_routes, google_routes
 from echo_api import connections as conn_svc
@@ -613,6 +614,21 @@ def test_ga4_property_of_another_project_of_the_same_account_is_conflict(genv, w
         {"measurement_id": None, "uri": "https://lida-ai.ru"}]})
     assert put_google(web, {"ga4_property_id": "888"}, at(second)).status_code == 200
     assert put_google(web, {"ga4_property_id": "222"}, at(second)).status_code == 422  # чужой домен: 422 раньше 409
+
+
+def test_ga4_property_chosen_in_two_projects_at_once_goes_to_one(genv, web, db, gw, gapi):
+    """Оба проекта сверили ресурс, пока он был свободен. Второй ждет строку человека и видит, что ресурс уже занят."""
+    sign_in(web)
+    assert put_site(web).status_code == 200
+    first = client_of(web)
+    attach(db, first, google=True)
+    second = new_project(web, "Лида", "lida-ai.ru")
+    attach(db, second, google=True)
+    gapi.props[0]["streams"].append({"measurement_id": None, "uri": "https://lida-ai.ru"})
+    body = {"ga4_property_id": "111"}
+    one, two = meet(db, lambda: put_google(web, body, at(first)), r"^UPDATE site SET",
+                    lambda: put_google(web, body, at(second)))
+    assert one.status_code == 200 and err(two) == (409, {"error": "resource_in_other_project"})
 
 
 def test_ga4_client_a_does_not_collide_with_client_b(genv, web, db, gw, gapi):

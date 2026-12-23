@@ -8,6 +8,7 @@ import json
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -16,6 +17,8 @@ import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
 from helpers import FakeGateway
 from sqlalchemy import event, func, select, text, update
+from sqlalchemy.orm import Session
+from test_person_locks import until_waits
 from test_publisher import make_client
 
 from echo_api import access_site, connections, repo_access, site_check, site_probe
@@ -759,7 +762,7 @@ def test_break_between_steps_continues(db, world, write_on, monkeypatch):
     cid, uid = make(db, world)
     begin(db, cid, uid)
     real = ss.Pass.attach
-    monkeypatch.setattr(ss.Pass, "attach", lambda self, c: (_ for _ in ()).throw(MemoryError()))
+    monkeypatch.setattr(ss.Pass, "attach", lambda self, *a: (_ for _ in ()).throw(MemoryError()))
     assert go(db, cid, world) == "error"
     assert ops(db, cid, "counter_create")[0].resource == "70001"  # номер созданного уже в журнале
     monkeypatch.setattr(ss.Pass, "attach", real)
@@ -2649,7 +2652,7 @@ def created_then_broken(db, world, monkeypatch):
     cid, uid = make(db, world)
     begin(db, cid, uid)
     with monkeypatch.context() as m:
-        m.setattr(ss.Pass, "attach", lambda self, counter: 1 / 0)
+        m.setattr(ss.Pass, "attach", lambda self, *a: 1 / 0)
         go(db, cid, world)
     assert [o.status for o in ops(db, cid, "counter_create")] == ["done"]
     world.counters = []
@@ -3803,6 +3806,49 @@ def test_counter_of_another_own_project_is_not_taken(db, world, write_on):
     begin(db, cid, uid)
     go(db, cid, world)
     assert "counter_in_other_project" in codes(db, cid) and world.created == 0
+
+
+def twin_project(db, world):
+    """Второй проект того же человека с тем же сайтом: (проект, человек, другой проект, свободный счетчик)."""
+    cid, uid = make(db, world)
+    other = make_client(db, "twin", world.url, baseline=False)
+    db.add(Membership(user_id=uid, client_id=other, role="owner"))
+    db.commit()
+    begin(db, cid, uid)
+    return cid, uid, other, {"id": 555001, "name": "Наш", "site": world.host, "mirrors": []}
+
+
+@pytest.mark.parametrize("case", ["listed", "just_created", "consent_giver_gone"])
+def test_counter_taken_by_the_form_of_another_project_meanwhile(db, world, case):
+    """Настройка ждет строку человека, а держит ее форма другого его проекта и сохраняет тот же счетчик."""
+    cid, uid, other, item = twin_project(db, world)
+    run = pass_of(db, cid, world)
+    if case == "consent_giver_gone":
+        run.user_id = None
+    assert run._free([item]) == [item]
+    db.rollback()
+    with ThreadPoolExecutor(1) as pool, Session(bind=db.get_bind()) as form:
+        form.execute(select(AppUser.id).where(AppUser.id == uid).with_for_update(key_share=True))
+        form.execute(update(Site).where(Site.client_id == other).values(metrika_counter_id=555001))
+        job = pool.submit(run.attach, 555001, None if case == "just_created" else item)
+        until_waits(db, job)
+        form.commit()
+        job.result(timeout=20)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None and run.counter is None
+    assert [n["code"] for n in run.needs] == ["counter_in_other_project"] and world.collected == []
+
+
+@pytest.mark.parametrize("more", [[], [{"id": 555002, "name": "Второй", "site": "a.example", "mirrors": []}]])
+def test_taken_counter_is_not_offered_after_an_unclear_creation(db, world, more):
+    cid, _, other, item = twin_project(db, world)
+    run = pass_of(db, cid, world)
+    db.execute(update(Site).where(Site.client_id == other).values(metrika_counter_id=555001))
+    db.commit()
+    op = SimpleNamespace(id=None, created_at=now())
+    assert run._settle_unsure(op, [item], [item, *more], frozenset({"555001"}), ask=True) is False
+    asked = {n["code"]: [c["id"] for c in n.get("counters", ())] for n in run.needs}
+    assert asked == {"counter_in_other_project": [], **({"choose_counter": ["555002"]} if more else {})}
 
 
 def test_schedule_grows_and_expires(db, world):

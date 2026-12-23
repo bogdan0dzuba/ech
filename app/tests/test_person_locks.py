@@ -176,8 +176,9 @@ def test_setup_and_the_form_write_counters_of_one_person_in_turn(web, db, monkey
     def lock_site(s):
         return s.scalar(select(Site).where(Site.client_id == cid).with_for_update())
 
-    run = SimpleNamespace(factory=session_factory(), client_id=cid, user_id=user, lock_site=lock_site,
-                          deps=SimpleNamespace(collect=lambda *a: None))
+    run = SimpleNamespace(factory=session_factory(), client_id=cid, url="https://shop.ru", user_id=user,
+                          lock_site=lock_site, deps=SimpleNamespace(collect=lambda *a: None),
+                          _owner=lambda: user, _free_in=lambda s, found: found)
     with ThreadPoolExecutor(1) as pool, paused_at(r"^UPDATE site SET") as (reached, go):
         job = pool.submit(site_setup.Pass.attach, run, 345)
         assert reached.wait(15)

@@ -389,6 +389,13 @@ class AutoMutateTests(unittest.TestCase):
         for _, _, (_, old, new) in mutate.auto_mutations(text, "m.py", set(range(1, 9))):
             compile(text.replace(old, new), "m.py", "exec")
 
+    def test_joining_word_and_short_view(self):
+        for word in ("and", "or"):
+            got = self.made(f"def a(x, y, z):\n    return x {word} y {word} z\n", {2})
+            self.assertIn(f"return ((x) {word} (y))", [g[2] for g in got])
+        self.assertEqual(mutate.shown("a = 1\nif x:\n    pass\n", "a = 1\nif True:\n    pass\n"), ("if x:", "if True:"))
+        self.assertEqual(self.made("def a(rows, c):\n    return rows.where(*c)\n", {2}), [])
+
     def test_only_changed_lines_and_old_is_unique(self):
         text = "def a(x):\n    if x:\n        return 1\n\n\ndef b(x):\n    if x:\n        return 2\n"
         found = mutate.auto_mutations(text, "m.py", {7})
@@ -407,6 +414,7 @@ class AutoMutateTests(unittest.TestCase):
             (root / "scripts").mkdir()
             (root / "scripts/new.py").write_text("if 1:\n    pass\n", encoding="utf-8")
             (root / "scripts/test_new.py").write_text("if 1:\n    pass\n", encoding="utf-8")
+            (root / "scripts/new.sh").write_text("if true; then :; fi\n", encoding="utf-8")
             made, left = mutate.auto_plan("origin/main", root)
             self.assertEqual((left, {m[0] for m in made}), (0, {"app/echo_api/m.py", "scripts/new.py"}))
             self.assertIn("where", made[0][1])  # условия запросов первыми: при пределе они не выпадают

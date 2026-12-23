@@ -4066,8 +4066,9 @@ def test_unread_page_by_client_link_does_not_ask(db, world, by_link):
 def test_page_not_probed_yet_waits_without_a_question(db, world, monkeypatch):
     """Свежей пробы нет и прежнего результата тоже: не выбираем и не спрашиваем, проверяем скоро."""
     cid, _ = unread_site(db, world, [OURS, THEIRS])
+    world.visits[555001] = 0
     monkeypatch.setattr(ss.site_check, "claim", lambda *a: ss.site_check.Claim("limited"))
     go(db, cid, world)
     setup = ss.setup_of(db, cid)
     assert ss.site_of(db, cid).metrika_counter_id is None and choice(db, cid) == []
-    assert setup.next_at - now() < timedelta(minutes=10)
+    assert setup.next_at - now() < timedelta(seconds=ss.SOON + 5)

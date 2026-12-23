@@ -12,7 +12,7 @@ publication.decision, publication.retry, publication.revisions_export, без а
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,20 +22,16 @@ from echo_api.admin_routes import Admin, fresh_until, require_admin, require_sec
 from echo_api.database import get_db
 from echo_api.models import Client, now
 from echo_api.publishing import attention
+from echo_api.route_tools import NO_STORE, reply
 
 router = APIRouter(prefix="/api/admin/publications", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 def require_clients_fresh(admin: Admin = Depends(require_clients)) -> Admin:
     if fresh_until(admin.session) is None:
         raise HTTPException(403, "reauth_required")
     return admin
-
-
-def reply(body, status: int = 200) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
 
 
 def _uuid(raw: str):

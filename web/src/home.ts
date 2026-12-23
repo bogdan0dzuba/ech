@@ -1,7 +1,8 @@
 // Главная: экран владельца бизнеса (решение 134, docs/SERVICE-CABINET.md, B14.11). Чистые функции, каждый случай проверяется тестом.
 // Правила чисел (AGENTS.md, «Честность» и «Отчеты клиентам»): null = «нет данных», не ноль; Яндекс и Google не складываются;
 // изменение «с начала работы» это наблюдение без контрольного сравнения, нашим результатом не называется.
-import type { AiResults, HomeDone, HomeResults, MetricPeriod, MetricPeriods, StrategyState } from "./api/types";
+import type { AiResults, HomeDone, HomeResults, Me, MetricPeriod, MetricPeriods, SiteSetup, StrategyState } from "./api/types";
+import { metrikaLead } from "./setupLead";
 import type { SetupStep } from "./setup";
 import type { ChartPoint } from "./ui/LineChart";
 import { reasonText } from "./screens/siteHealthModel";
@@ -67,6 +68,36 @@ const SHORT_REASON: Record<string, string> = {
 
 /** Нужна ли ссылка на «Подключения» рядом с причиной. */
 const CONNECT_REASONS = ["google_not_connected", "site_missing", "google_scope_not_granted", "gsc_not_selected", "host_not_selected", "counter_not_selected"];
+
+/** Чисел у источника еще не было ни разу: он не подключен, не выбран или первый сбор впереди. Сбой и отказ сюда не входят. */
+const NEVER = ["not_collected_yet", "counter_not_selected", "host_not_selected", "google_not_connected", "google_scope_not_granted", "gsc_not_selected"];
+export const neverCollected = (s: { status: string; reason: string | null }): boolean =>
+  s.status === "not_connected" || s.reason === "first_collect" || ((s.status === "no_data" || s.status === "action_required") && NEVER.includes(s.reason ?? ""));
+
+/** Яндекс отвалился (broken): это неполадка, а не ожидание первых чисел, экран говорит о ней сам. */
+export const yandexState = (me: Pick<Me, "connections">): "on" | "none" | "broken" => {
+  const status = me.connections.find((c) => c.provider === "yandex")?.status ?? "not_connected";
+  return status === "connected" ? "on" : status === "not_connected" ? "none" : "broken";
+};
+/** Чего ждут первые числа (Issue #1206). setup: ход настройки сайта, null: его не прочитать или она не идет. */
+export type NumbersWait = "collecting" | "yandex" | "setup" | "choose" | "counter" | "collect";
+export function numbersWait(me: Me, setup: SiteSetup | null): NumbersWait {
+  if (yandexState(me) !== "on") return "yandex";
+  // Счетчик не выбран: на сайте он может давно стоять, шаг «код» без выбора ничего о нем не знает. Об установке молчим, иначе
+  // поставят второй. Пока счетчик находит или создает идущая настройка, выбирать нечего; иначе выбирает человек.
+  if (!me.site?.metrika_counter_id) return setup?.status === "active" && metrikaLead(me, setup) ? "setup" : "choose";
+  // счетчик, выбранный руками, мог стоять на сайте и раньше: о коде судим только по идущей настройке
+  const missing = setup !== null && (setup.status === "active" || setup.status === "expired") && !setup.steps.code && !setup.steps.data;
+  return missing ? "counter" : "collect";
+}
+export const NUMBERS_WAIT: Record<NumbersWait, string> = {
+  collecting: "Собираем первые числа, обычно это несколько минут.",
+  yandex: "Числа появятся после подключения Яндекса.",
+  setup: "Числа появятся после настройки счетчика.",
+  choose: "Числа появятся, когда вы выберете счетчик Метрики.",
+  counter: "Числа появятся после установки счетчика.",
+  collect: "Числа появятся после первого сбора, он идет раз в сутки.",
+};
 
 /** Причина без чисел словами и ссылка, если исправляется на «Подключениях». */
 export function periodReason(p: Pick<MetricPeriods, "status" | "reason" | "source">): { text: string; link: string | null } {

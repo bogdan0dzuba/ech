@@ -11,7 +11,7 @@ import { hasSection } from "../roles";
 import { Badge, fmtDate } from "../ui/kit";
 import { Segmented } from "../ui/Segmented";
 import { promotionLabel } from "./ProjectSwitcher";
-import { SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
+import { emptyOwn, SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
 import { SiteConnections } from "./SiteConnections";
 import { useTrackMoves, watchMoves } from "./lastMove";
 import { reportNote, SERVICE_STATE, SERVICES, servicesLine, type SiteStep, siteStep, siteTariff, visitsChange } from "./siteNext";
@@ -92,20 +92,24 @@ function SitesForAccount() {
     card?.focus();
   }, [focused, list]);
 
-  const owned = list?.projects.filter((p) => p.role === "owner") ?? [];
-  const member = list?.projects.filter((p) => p.role === "member") ?? [];
-  const team = list?.projects.filter((p) => p.team_shared || (p.role === "team_viewer" && !p.lead)) ?? [];
-  const led = list?.projects.filter((p) => p.lead) ?? [];
+  const projects = list?.projects.filter((p) => !emptyOwn(me, p)) ?? [];
+  const hidden = (list?.projects.length ?? 0) - projects.length;
+  // Сервер считает и скрытый пустой проект: места для новых сайтов на него меньше
+  const limit = (list?.limit ?? 0) - hidden;
+  const owned = projects.filter((p) => p.role === "owner");
+  const member = projects.filter((p) => p.role === "member");
+  const team = projects.filter((p) => p.team_shared || (p.role === "team_viewer" && !p.lead));
+  const led = projects.filter((p) => p.lead);
   const firstSite = me.platform_role === "client" && owned.length === 1 && owned[0].id === me.client.id &&
     !owned[0].site_url && !member.length;
-  const atLimit = list !== null && owned.length >= list.limit;
+  const atLimit = list !== null && owned.length >= limit;
   const states = summary instanceof Map ? summary : null;
   // Сайты коллег в отборы не входят: «Нужно действие» это дела самого человека
-  const inGroup = (g: SiteGroup) => (list?.projects ?? []).filter((p) => p.role !== "team_viewer" && states?.get(p.id)?.group === g).length;
+  const inGroup = (g: SiteGroup) => projects.filter((p) => p.role !== "team_viewer" && states?.get(p.id)?.group === g).length;
   const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || (p.role !== "team_viewer" && states.get(p.id)?.group === filter));
-  const nothing = Boolean(list?.projects.length) && !list?.projects.some(visible);
+  const nothing = projects.length > 0 && !projects.some(visible);
   // Сайт коллеги добавить второй раз можно, как и раньше: решает сервер
-  const matchingSite = duplicate ?? existingSite((list?.projects ?? []).filter((p) => !p.lead), address);
+  const matchingSite = duplicate ?? existingSite(projects.filter((p) => !p.lead), address);
 
   useEffect(() => {
     if (addRequested) setAdding(true);
@@ -229,17 +233,17 @@ function SitesForAccount() {
   }
 
   function group(title: string | null, all: Project[]) {
-    const projects = all.filter(visible);
-    if (all.length > 0 && projects.length === 0) return null;
+    const rows = all.filter(visible);
+    if (all.length > 0 && rows.length === 0) return null;
     return (
       <div className="stack">
         {title && <h3>{title}</h3>}
-        {projects.length === 0 && <p className="small muted">Сайтов нет.</p>}
+        {rows.length === 0 && <p className="small muted">Сайтов нет.</p>}
         <div className="site-rows">
-          {states && projects.some((p) => states.has(p.id)) && <div className="site-columns" aria-hidden="true">
+          {states && rows.some((p) => states.has(p.id)) && <div className="site-columns" aria-hidden="true">
             <span>Сайт</span><span>Тариф</span><span>Визиты за неделю, без роботов</span><span>Отчет в Telegram</span><span>Подключения</span>
           </div>}
-          {projects.map((p) => {
+          {rows.map((p) => {
             const promotion = p.role === "owner" && (p.promotion ? promotionLabel[p.promotion] : "Нет данных о продвижении");
             // Крупно сам сайт: имя проекта часто повторяет почту аккаунта. Имя рядом, только если адрес у двух проектов один
             const address = (x: Project) => x.site_url ? siteHost(x.site_url) ?? x.site_url : null;
@@ -333,13 +337,13 @@ function SitesForAccount() {
             <button type="button" className="btn" disabled={busy} onClick={() => { setAdding(false); setDuplicate(null); setError(null); }}>Отмена</button>
           </div>
         </form>}
-        {list.projects.length > 1 && <div className="site-filters">
+        {projects.length > 1 && <div className="site-filters">
           {states && <Segmented label="Какие сайты показать" size="sm" value={filter} onChange={setFilter} options={[
-            { id: "all" as const, label: `Все ${list.projects.length}` },
+            { id: "all" as const, label: `Все ${projects.length}` },
             ...FILTERS.filter((f) => f.id === filter || inGroup(f.id) > 0)
               .map((f) => ({ id: f.id, label: `${me.platform_role === "client" && f.client ? f.client : f.label} ${inGroup(f.id)}`, short: `${f.short} ${inGroup(f.id)}` })),
           ]} />}
-          {list.projects.length >= SEARCH_FROM && <input className="input" type="search" aria-label="Найти сайт" placeholder="Найти сайт"
+          {projects.length >= SEARCH_FROM && <input className="input" type="search" aria-label="Найти сайт" placeholder="Найти сайт"
             value={query} onChange={(e) => setQuery(e.target.value)} maxLength={200} />}
         </div>}
         {summary === "error" && <p className="small" role="status">Не удалось узнать состояние сайтов.{" "}
@@ -350,7 +354,7 @@ function SitesForAccount() {
         {member.some((p) => !p.team_shared) && group("Вы участник", member.filter((p) => !p.team_shared))}
         {led.length > 0 && group("Ведут другие администраторы", led)}
         {error && <div className="err" role="alert">{withContact(error)}</div>}
-        <p className="small muted">Своих сайтов: {owned.length} из {list.limit}.{atLimit ? " Больше добавить нельзя." : ""}</p>
+        <p className="small muted">Своих сайтов: {owned.length} из {limit}.{atLimit ? " Больше добавить нельзя." : ""}</p>
         {me.platform_role === "super_admin" && <TeamSettings projects={list.projects} onChanged={() => setAttempt((n) => n + 1)} />}
       </>}
     </section>

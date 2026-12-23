@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     article_review,
+    connections,
     pii,
     service_hold,
     site_health,
@@ -430,6 +431,14 @@ def calculate(db: Session, client_id, site: Site, ts: StrategyTopicSet | None, *
     return result, inputs, _veto_sha(vetoes, pins)
 
 
+def _without_changed_google(health: dict | None, before: dict, after: dict) -> dict | None:
+    """Здоровье без источников Google, выбор которых сняли или сменили, пока оно собиралось: числа уже стерты."""
+    gone = {_GOOGLE_HEALTH_KEYS[key] for key in before if before[key] != after[key]}
+    if health is None or not gone:
+        return health
+    return {**health, "sources": [s for s in health.get("sources") or [] if s.get("key") not in gone]}
+
+
 def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None = None,
           follow_up: bool = False) -> Strategy:
     """Ручная сборка читает здоровье до блокировки. При доставке блокировка уже взята вместе с записью набора.
@@ -439,7 +448,8 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
     from echo_api import strategy_next  # модули ссылаются друг на друга
 
     system = delivery is not None or follow_up
-    _site_required(db, client_id)
+    site = _site_required(db, client_id)
+    google = {"gsc": site.gsc_site_url, "ga4": site.ga4_property_id}  # чьи числа Google войдут в здоровье
     if not work_access.allows(db, client_id, "strategy"):
         raise StrategyError("work_unavailable")
     health = None
@@ -466,6 +476,13 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
         if ts is None or ts.id != delivery.id:
             raise StrategyError("draft_not_ready")
     known = strategy_next.check(db, client_id, site, ts) if follow_up else None
+    # Отключение Google берет ту же блокировку (erase_google_data): оно либо дождется этой версии и сотрет в ней числа,
+    # либо уже сняло выбор сайта, и числа из здоровья, собранного раньше, в версию не попадут (решение 1507). Строка
+    # подключения Яндекса раньше нее, как у connections.revoke: иначе сборка и отключение Яндекса ждут друг друга
+    webmaster_queries.hold_connection(db, client_id)
+    db.execute(select(func.pg_advisory_xact_lock(connections.REPORT_LOCK_NS, connections.report_lock_key(client_id))))
+    db.refresh(site, ["gsc_site_url", "ga4_property_id"])
+    health = _without_changed_google(health, google, {"gsc": site.gsc_site_url, "ga4": site.ga4_property_id})
     result, inputs, veto_sha = calculate(
         db, client_id, site, ts, health=health,
         writable=strategy_next.writable(db, client_id, ts) if follow_up else None)
@@ -577,6 +594,21 @@ def _hide_google(source):
         return source
     hidden = site_health.hide_google_numbers({**source, "key": _GOOGLE_HEALTH_KEYS[source["key"]]})
     return {**hidden, "key": source["key"]}
+
+
+def erase_google(db: Session, client_id) -> None:
+    """Стереть числа Google из сохраненных версий стратегии (решение 1507). Зовет connections.erase_google_data под
+    блокировкой, которую берет и сборка: версия с числами после стирания не появится. Решения по темам, план и
+    согласование не меняются. Не фиксирует транзакцию."""
+    for row in db.scalars(select(Strategy).where(Strategy.client_id == client_id).with_for_update()):
+        state = row.result.get("state") if isinstance(row.result, dict) else None
+        if not isinstance(state, list) or not any(
+                isinstance(s, dict) and s.get("key") in _GOOGLE_HEALTH_KEYS and s.get("items") for s in state):
+            continue
+        row.result = {**row.result, "state": [
+            {**s, "status": "not_connected", "reason": None, "observed_at": None, "period": None, "items": []}
+            if isinstance(s, dict) and s.get("key") in _GOOGLE_HEALTH_KEYS else s for s in state]}
+    db.flush()
 
 
 def view(db: Session, client_id, hide_google: bool = False) -> dict:

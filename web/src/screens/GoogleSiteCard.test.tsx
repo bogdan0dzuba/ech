@@ -151,8 +151,15 @@ describe("шаг Google с добавлением сайта", () => {
     expect(document.querySelector("[data-google-setup]")).toBeNull();
     expect(screen.queryByText(/только на чтение/)).toBeNull();
   });
+  it("право добавить сайт уже выдано, а сайт выбран: слов «только на чтение» нет (решение 1507)", async () => {
+    const scopes = [GSC_WRITE_SCOPE, GA4_SCOPE];
+    const me = { ...base, site: { ...base.site!, gsc_site_url: "sc-domain:lida.ru" }, connections: [{ provider: "google", status: "connected", scopes, updated_at: "2026-12-08T12:00:00Z" }] } as Me;
+    show(add(), me, {}, <Connect />, "/connect?step=google&guided=1");
+    expect((await screen.findAllByText(/Это доступ к данным, а не вход в кабинет/)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/только на чтение/)).toBeNull();
+  });
   it("выключатель снят: шаги и слова прежние", async () => {
-    show(add(), { ...base, google_site_add: false }, {}, <Connect />, "/connect?step=google&guided=1");
+    show(add(), { ...base, google_site_add: false, connections: [{ ...g, scopes: [GSC_SCOPE, GA4_SCOPE] }] }, {}, <Connect />, "/connect?step=google&guided=1");
     await waitFor(() => expect(document.querySelector("[data-google-setup]")).toBeTruthy());
     expect(screen.getByText("Доступ только на чтение, это не вход в кабинет.")).toBeTruthy();
     expect(card()).toBeNull();

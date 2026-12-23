@@ -11,7 +11,7 @@ import { errorText, googleErrorText } from "../errors";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { readableSite } from "../domain";
 import { reconnectNotice } from "../setup";
-import { asksAdd, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
+import { asksAdd, mayAdd, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
@@ -180,11 +180,14 @@ function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 function SiteTools({ onNavigate }: { onNavigate?: () => void }) {
+  const me = useMe();
+  // Правка страниц работает только у WordPress (Issue #1206)
+  const items = WORK_NAV.filter((item) => item.to !== "/edit" || me.site?.engine === "wordpress");
   const ref = useRef<HTMLDetailsElement>(null);
   return <details className="v10-tools" ref={ref}>
     <summary>Работа по сайту</summary>
     <div role="group" aria-label="Работа по сайту">
-      {WORK_NAV.map((item) => <NavigationLink key={item.to} item={item} onNavigate={() => { if (ref.current) ref.current.open = false; onNavigate?.(); }} />)}
+      {items.map((item) => <NavigationLink key={item.to} item={item} onNavigate={() => { if (ref.current) ref.current.open = false; onNavigate?.(); }} />)}
     </div>
   </details>;
 }
@@ -232,7 +235,7 @@ export function ReconnectBanner() {
           )}
           {googleNotice.canReconnect && !asksAdd(me) && me.site?.ga4_property_id && (
             <p className="small" data-google-unverified>
-              {GOOGLE_UNVERIFIED_NOTE}
+              {mayAdd(me) ? GOOGLE_UNVERIFIED_ADD_NOTE : GOOGLE_UNVERIFIED_NOTE}
             </p>
           )}
         </Banner>

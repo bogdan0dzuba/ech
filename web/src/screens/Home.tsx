@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ArticleSummary, MetricPeriod } from "../api/types";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
@@ -16,7 +16,7 @@ import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, r
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { needsDecision } from "../ui/status";
 import { isOwner, isTeam } from "../roles";
-import { launchMode, launchProgress, PERIOD_LABEL, planSummary, siteHost, spanText } from "../home";
+import { launchMode, launchProgress, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
 import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics from "./FirstDiagnostics";
@@ -36,7 +36,7 @@ import { Segmented } from "../ui/Segmented";
 import { periodRange } from "./analyticsModel";
 import { V10Period, type HomeRange } from "./home/V10Period";
 import { V10Health } from "./home/V10Health";
-import { V10Metrics, type SourceDates } from "./home/V10Metrics";
+import { V10Metrics, type FirstAnswer, type SourceDates } from "./home/V10Metrics";
 import "../styles/home.css";
 import "../styles/v10-home.css";
 import { withContact } from "../ui/contact";
@@ -189,7 +189,10 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const pc = useLoadable(() => api.getPublishConnection(), Boolean(me.site));
   // Метрику и Вебмастер может вести «Настройка сайта»: тогда просим ее шаг, а не выбор счетчика (Issue #1206).
   const setupOn = setupMatters(me);
-  const setupRaw = useLoadable(() => api.getSiteSetup(), setupOn);
+  // Чисел еще не было: ход настройки говорит, стоит ли на сайте счетчик (Issue #1206)
+  const [blank, setBlank] = useState<{ first: FirstAnswer } | null>(null);
+  const yandexOn = yandexState(me) === "on";
+  const setupRaw = useLoadable(() => api.getSiteSetup(), setupOn || (blank !== null && yandexOn));
   const setup = setupOn ? setupRaw : undefined;
   const next = useNextStep(me);
   const views = serviceViews(me, skipped, {
@@ -247,6 +250,16 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const [metricRange, setMetricRange] = useState<HomeRange>({ choice: "28", period: "28", range: null });
   const [sourceDates, setSourceDates] = useState<SourceDates | null>(null);
   const [noNumbers, setNoNumbers] = useState(false);
+  const onEmpty = useCallback((empty: boolean, none: boolean, first: FirstAnswer) => {
+    setNoNumbers(empty);
+    setBlank((b) => (none ? (b?.first === first ? b : { first }) : null));
+  }, []);
+  const wait = !me.site || !blank ? null
+    : blank.first ? (blank.first === "google" ? "collect" : "collecting")
+    : yandexOn && setupRaw.status === "loading" ? "loading"
+      : numbersWait(me, setupRaw.status === "ready" ? setupRaw.data : null);
+  // Счетчика на сайте нет: свежих чисел тоже нет, пустой блок не показываем
+  const freshShown = wait !== "loading" && wait !== "yandex" && wait !== "setup" && wait !== "choose" && wait !== "counter";
   const rangeKey = `${metricRange.period}:${metricRange.range ? `${metricRange.range.from}/${metricRange.range.to}` : ""}`;
   const dates = sourceDates?.key === rangeKey ? sourceDates : null;
   const changeMetricRange = (v: HomeRange) => {
@@ -451,7 +464,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         {v10 && pub.status === "error" && <BlockError what="не удалось проверить паузу выпуска" onRetry={pub.retry} />}
         {v10 && Boolean(me.site) && pc.status === "failed" && steps.find((s) => s.id === "access")?.state !== "skipped" && <BlockError what="не удалось проверить место публикации" onRetry={pc.retry} />}
         {v10 && strategy.status === "error" && <BlockError what="не удалось проверить согласование плана" onRetry={strategy.retry} />}
-        {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={setNoNumbers} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
+        {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={onEmpty} wait={wait === "loading" ? null : wait} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
         {v10 && insights.status === "ready" && (() => {
           const changes = insights.data.changes.filter((c) => c.trend === "up" || c.trend === "down").slice(0, 2);
           const checks = insights.data.actions.filter((a) => a.kind === "check" && isTeam(me)).slice(0, 1);
@@ -482,7 +495,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           {isTeam(me) && <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />}
         </div>}
         {v10 && <SiteLinks />}
-        {v10 && noNumbers && freshNow}
+        {v10 && noNumbers && freshShown && freshNow}
         <More wrap={v10}>
         {v10 && <p className="small muted" data-testid="home-launch-summary">{head}</p>}
         {!me.site && launchCard}

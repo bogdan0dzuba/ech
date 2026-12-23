@@ -1,9 +1,10 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeSiteHealth } from "../api/client";
 import { ApiRequestError, type Api, type HealthSource, type SiteHealth } from "../api/types";
+import { SessionProvider, useSession } from "../auth/session";
 import SiteHealthScreen from "./SiteHealth";
 import { HEALTH_STATUS, itemValue, needsConnectLink, reasonText, setupReason } from "./siteHealthModel";
 
@@ -78,6 +79,28 @@ describe("Здоровье сайта", () => {
     expect(page).toMatch(/позиции не обещаем/);
     expect(page).not.toMatch(/гарант|рост трафика|топ-/i);
     expect(page).not.toMatch(/\u0451/i);
+  });
+
+  it.each([[false, "Числа появятся после установки счетчика."], [true, "Числа появятся после первого сбора, он идет раз в сутки."]])("первых чисел еще не было, код на сайте %s: одна строка вместо пустых карточек (Issue #1206)", async (code, text) => {
+    const wait = (key: string, title: string) => src({ key, title, status: "no_data", reason: "not_collected_yet", items: [], observed_at: null, period: null });
+    const data = health([src({ key: "probe", title: "Проверка сайта" }), wait("search", "Показы и клики в Яндексе"), wait("goals", "Цели и визиты"), wait("speed", "Скорость главной страницы")]);
+    const me = { user: { id: "u", display_name: "Д" }, client: { id: "c", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: [],
+      connections: [{ provider: "yandex", status: "connected" }], site: { url: "https://example.ru", engine: "other", metrika_counter_id: "11", webmaster_host_id: null } };
+    const api = { me: vi.fn().mockResolvedValue(me), getSiteHealth: vi.fn().mockResolvedValue(data), getSiteSetup: vi.fn().mockResolvedValue({ status: "active", steps: { counter: true, webmaster: false, code, data: false } }) };
+    const Ready = () => (useSession().state.status === "ready" ? <SiteHealthScreen /> : null);
+    render(<MemoryRouter><ApiProvider api={api as unknown as Api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);
+    expect(await screen.findByText(text)).toBeTruthy();
+    expect(screen.getAllByRole("article").map((a) => a.getAttribute("data-source"))).toEqual(["probe"]);
+  });
+
+  it("карточки остаются: ждет один источник, есть прежние числа, это Google или доступ Яндекса отвалился", async () => {
+    const wait = (key: string, over: Partial<HealthSource> = {}) => src({ key, title: key, status: "no_data", reason: "not_collected_yet", items: [], observed_at: null, period: null, ...over });
+    for (const list of [[wait("search")], [wait("search"), wait("goals", { observed_at: "2026-12-10T00:00:00Z" })], [wait("search"), wait("goals", { items: [{ key: "a", label: "А", value: 1, text: null, unit: "" }] })],
+      [wait("google_search"), wait("google_traffic")], [wait("search"), wait("goals"), wait("connection", { status: "action_required", reason: "refresh_rejected" })]]) {
+      show(health(list));
+      expect(await screen.findAllByRole("article")).toHaveLength(list.length);
+      cleanup();
+    }
   });
 
   it("нет сайта: одна карточка вместо блока на каждый источник (Issue #569)", async () => {

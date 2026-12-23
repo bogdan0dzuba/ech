@@ -3,7 +3,10 @@ import { useApi } from "../api/context";
 import type { HealthSource } from "../api/types";
 import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { errorText } from "../errors";
-import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText } from "./siteHealthModel";
+import { useMe } from "../auth/session";
+import { NUMBERS_WAIT, numbersWait, yandexState } from "../home";
+import { useLoadable } from "./Connections";
+import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText, waitsFirst } from "./siteHealthModel";
 import { withContact } from "../ui/contact";
 
 export function SourceCard({ s }: { s: HealthSource }) {
@@ -62,6 +65,17 @@ function SetupCard({ sources, id, title, why = true }: { sources: HealthSource[]
   );
 }
 
+/** Одна строка вместо одинаковых пустых карточек (Issue #1206). counter: среди них есть числа Метрики, им нужен счетчик на сайте. */
+function FirstNumbers({ counter }: { counter: boolean }) {
+  const api = useApi();
+  const me = useMe();
+  const yandexOn = yandexState(me) === "on";
+  const setup = useLoadable(() => api.getSiteSetup(), counter && yandexOn);
+  if (counter && yandexOn && setup.status === "loading") return null;
+  const wait = counter && me.site ? numbersWait(me, setup.status === "ready" ? setup.data : null) : "collect";
+  return <p className="muted" role="status" data-group="first">{NUMBERS_WAIT[wait]}</p>;
+}
+
 /** Google без подключения: это по желанию (решение 110), поэтому такие источники собираются в разделе «Google», а не наверху. */
 const googleOptional = (s: HealthSource) => isGoogleSource(s.key) && setupReason(s) === "google_not_connected";
 
@@ -75,7 +89,10 @@ export default function SiteHealth() {
   const googleWaiting = all.filter(googleOptional);
   const grouped = waiting.length >= 2;
   const googleGrouped = googleWaiting.length >= 2;
-  const hidden = new Set([...(grouped ? waiting : []), ...(googleGrouped ? googleWaiting : [])]);
+  const first = all.filter((s) => waitsFirst(s) && !isGoogleSource(s.key));
+  // Доступ к Яндексу отвалился: это неполадка, а не ожидание первого сбора
+  const firstGrouped = first.length >= 2 && !all.some((s) => s.key === "connection" && (s.status === "action_required" || s.status === "error"));
+  const hidden = new Set([...(firstGrouped ? first : []), ...(grouped ? waiting : []), ...(googleGrouped ? googleWaiting : [])]);
   const shown = all.filter((s) => !hidden.has(s));
   const google = shown.filter((s) => isGoogleSource(s.key));
   return (
@@ -92,6 +109,7 @@ export default function SiteHealth() {
             Позиции: в Яндексе из Вебмастера, в Google из Search Console. Выдачу сами не снимаем, позиции не обещаем.
           </p>
           {grouped && <SetupCard sources={waiting} id="health-setup" title="Нет данных" />}
+          {firstGrouped && <FirstNumbers counter={first.some((s) => s.key === "goals")} />}
           <div className="health-grid">
             {shown
               .filter((s) => !isGoogleSource(s.key))

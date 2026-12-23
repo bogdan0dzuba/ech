@@ -1,4 +1,4 @@
-import type { Project } from "../api/types";
+import type { Me, Project } from "../api/types";
 import { decodeHost } from "../domain";
 
 /** Имя сайта для подсказки о дубле совпадает с проверкой сервера: без www, пути и протокола. */
@@ -24,4 +24,12 @@ export function siteMatches(p: Project, query: string): boolean {
   // вставленный из браузера адрес целиком тоже находит сайт
   const asked = q.includes("/") || q.startsWith("www.") ? siteHost(q) ?? q : q;
   return !q || [p.name, host, host && decodeHost(host)].some((v) => v?.toLowerCase().includes(asked));
+}
+
+/**
+ * Проект, который создался сотруднику при входе и остался без адреса: сайта и тарифа в нем нет, в списках он лишний (Issue #1206).
+ * У клиента такой проект это его будущий сайт, он остается.
+ */
+export function emptyOwn(me: Me, p: Project): boolean {
+  return me.platform_role !== "client" && p.role === "owner" && !p.site_url && !p.team_shared && (!p.promotion || p.promotion === "setup");
 }

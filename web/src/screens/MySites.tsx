@@ -101,8 +101,8 @@ function SitesForAccount() {
   const atLimit = list !== null && owned.length >= list.limit;
   const states = summary instanceof Map ? summary : null;
   // Сайты коллег в отборы не входят: «Нужно действие» это дела самого человека
-  const inGroup = (g: SiteGroup) => (list?.projects ?? []).filter((p) => !p.lead && states?.get(p.id)?.group === g).length;
-  const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || (!p.lead && states.get(p.id)?.group === filter));
+  const inGroup = (g: SiteGroup) => (list?.projects ?? []).filter((p) => p.role !== "team_viewer" && states?.get(p.id)?.group === g).length;
+  const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || (p.role !== "team_viewer" && states.get(p.id)?.group === filter));
   const nothing = Boolean(list?.projects.length) && !list?.projects.some(visible);
   // Сайт коллеги добавить второй раз можно, как и раньше: решает сервер
   const matchingSite = duplicate ?? existingSite((list?.projects ?? []).filter((p) => !p.lead), address);
@@ -182,7 +182,7 @@ function SitesForAccount() {
         try {
           const fresh = await api.listProjects();
           setList(fresh);
-          const found = existingSite(fresh.projects, address);
+          const found = existingSite(fresh.projects.filter((p) => !p.lead), address);
           if (found) setDuplicate(found);
           else setError(projectErrorText(e));
         } catch {

@@ -137,6 +137,17 @@ describe("Мои сайты", () => {
     expect(activeProject()).toBe("p1");
   });
 
+  it("внутренний сайт компании не попадает в «Нужно действие» у того, кто его не ведет", async () => {
+    const api = fixture(10, "admin");
+    const inner: Project = { ...next, role: "team_viewer", team_shared: true };
+    api.listProjects.mockResolvedValue({ projects: [inner, own], current: own.id, limit: 10 });
+    api.sitesOverview.mockResolvedValue([{ ...p3sum, group: "act", next: { code: "ask_access", who: "me", reason: null, count: null, date: null }, services: { ...p3sum.services, yandex: "act" } }]);
+    mount(api, "/sites");
+    const card = await screen.findByRole("article", { name: "Сайт new.ru" });
+    expect(await within(card).findByText("Нет доступа к Яндексу")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: /Нужно действие/ }) ?? screen.queryByRole("button", { name: /Нужно действие/ })).toBeNull();
+  });
+
   it("для первого адреса из списка открывает подключение без создания еще одного проекта", async () => {
     const api = fixture();
     api.listProjects.mockResolvedValueOnce({ projects: [{ ...own, site_url: null }], current: own.id, limit: 10 });

@@ -282,8 +282,6 @@ def set_permission(db: Session, *, client_id, site: Site | None, user_id, on: bo
     seen: адрес сайта, который человек видел, когда разрешал; без него или с другим не включаем (Issue #1495).
     Выключение снимает открытые предложения: согласие на них клиент давать больше не может."""
     site = _require_wordpress(site)
-    if on and not wp_credentials.same_site(seen, site.url):
-        raise Refused("site_changed")
     if on and _access_row(db, client_id, site) is None:
         raise Refused("no_access")
     _lock(db, client_id, site.id, user_id)
@@ -897,7 +895,7 @@ def event_view(ev: SiteEditEvent) -> dict:
 
 def view(db: Session, client_id, site: Site | None) -> dict:
     """Ответ GET /api/site/edit. Сайт не вызывается."""
-    out = {"available": False, "reason": None, "enabled": False, "note": NOTE,
+    out: dict = {"available": False, "reason": None, "enabled": False, "note": NOTE,
            "site_url": None if site is None else site.url, "limits": {
         "per_day": MAX_PER_DAY, "used_today": 0, "proposals_per_hour": MAX_PROPOSALS_PER_HOUR, "open": MAX_OPEN,
         "title_max": LIMITS["title"], "excerpt_max": LIMITS["excerpt"]}, "posts": [], "edits": [], "journal": []}

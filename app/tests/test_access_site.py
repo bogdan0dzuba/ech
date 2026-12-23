@@ -139,7 +139,7 @@ def test_allow_button_lets_the_plugin_take_the_counter(web, owner, phone, wp, db
     assert allow(phone, state_of(press(phone, token)), rejected="true") != "ok" and actions() == before
     unlimit(db)
     assert allow(phone, state_of(press(phone, token))) == "ok" and actions() == [*before, "install_wordpress"]
-    journal = [a for a in db.scalars(select(AuditLog)) if a.action == "site_setup.allow_plugin"]
+    journal = [a for a in db.scalars(select(AuditLog).order_by(AuditLog.id)) if a.action == "site_setup.allow_plugin"]
     assert len(journal) == 2 and journal[-1].detail["by_link"] is True
     assert journal[-1].actor_user_id == row(db).created_by is not None
     assert db.scalar(select(SiteSetup.needs)) == []  # прежняя просьба не висит до следующего прохода

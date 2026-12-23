@@ -1178,11 +1178,13 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle(); await settle();
   assert.match(words(last(elsewhere)), /устарел или открыт в другом браузере.*Приложение уже установлено/);
   // охрана убрала репозитории аккаунта Echo AI: сказано до кнопки, и чужой выбирать не просим
-  for (const hidden of [true, false]) {
-    const cut = backHub('choose', hub('choosing'), [{items, more:false, whole_account:false, hidden}]);
+  // список обрезан: нужный репозиторий мог не поместиться, совет один, про «показаны не все»
+  for (const [hidden, more, want] of [[true, false, true], [false, false, false], [true, true, false]]) {
+    const cut = backHub('choose', hub('choosing'), [{items, more, whole_account:false, hidden}]);
     await settle();
     const said = words(last(cut));
-    assert.equal(/где лежит программа Echo AI, подключить нельзя.*ничего не выбирайте.*Подключить выбранный/.test(said), hidden, said);
+    assert.equal(/где лежит программа Echo AI, подключить нельзя.*ничего не выбирайте.*Подключить выбранный/.test(said), want, said);
+    assert.equal(/Показаны не все\. Оставьте приложению/.test(said), more, said);
   }
   const slow = setup('#secret', {replies: [hub('choosing'), 502, {items, more:false, whole_account:false}]});
   await settle(); await settle();

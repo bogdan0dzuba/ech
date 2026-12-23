@@ -132,7 +132,7 @@ def site_plan_row():
 
 
 def build(*topics, plan_row="default", month=5, vetoes=None, articles=(), brief=None, brief_sha=BRIEF_SHA,
-          health=None, feedback=None, page_feedback=None):
+          health=None, feedback=None, page_feedback=None, **over):
     ts = st.validate_topic_set(body(*topics), today=TODAY) if topics else None
     if ts:
         ts["imported_at"] = "2026-12-15T09:00:00Z"
@@ -141,7 +141,7 @@ def build(*topics, plan_row="default", month=5, vetoes=None, articles=(), brief=
                     site_url="https://shop.ru", health=health,
                     plan_row=site_plan_row() if plan_row == "default" else plan_row, topic_set=ts,
                     articles=list(articles), vetoes=vetoes or {}, month_articles=month, brief_sha=brief_sha,
-                    feedback=feedback, page_feedback=page_feedback)
+                    feedback=feedback, page_feedback=page_feedback, **over)
 
 
 def card(result, query):
@@ -241,19 +241,24 @@ def test_priority_reasons_and_plan_cap():
 
 def test_equal_topics_take_turns_between_clusters():
     """Без спроса темы равны: план не уходит в одну группу по алфавиту, первой идет группа, где статей меньше."""
-    from echo_api.generation_input import translit
-
     boilers = [topic("бойлер %s" % x, cluster="Бойлеры") for x in ("гудит", "капает", "ржавеет")]
     pumps = [topic("насос %s" % x, cluster="Насосы") for x in ("шумит", "греется")]
 
-    def queries(*topics, month, articles=()):
-        r = build(*topics, month=month, articles=list(articles))
+    def queries(*topics, month, articles=(), **over):
+        r = build(*topics, month=month, articles=list(articles), **over)
         by_key = {t["key"]: t["query"] for t in r["topics"]}
         return [by_key[k] for k in r["month_plan"]["topics"]]
 
     assert queries(*boilers, *pumps, month=4) == ["бойлер гудит", "насос греется", "бойлер капает", "насос шумит"]
-    written = [{"title": "бойлер гудит", "slug": translit("бойлер гудит")}]
-    assert queries(*boilers, *pumps, month=2, articles=written) == ["насос греется", "бойлер капает"]
+    # статьи по прежнему набору: их тем в новом наборе нет, а группа известна
+    written = [{"title": "бойлер %s" % x, "slug": "boiler-%s" % x, "cluster": "Бойлеры"} for x in ("свистит", "шипит")]
+    assert queries(*boilers, *pumps, month=2, articles=written) == ["насос греется", "насос шумит"]
+    # закрепленная тема займет место в плане сама: второе место у другой группы
+    key = next(t["key"] for t in build(*boilers)["topics"] if t["query"] == "бойлер ржавеет")
+    assert queries(*boilers, *pumps, month=2, pins={key: {"slot": 0, "replaces": "x"}}) == ["бойлер ржавеет", "насос греется"]
+    # балл сильнее очереди: обе темы с намерением «покупка» идут раньше «обучения» другой группы
+    buy = [{**t, "intent": "покупка"} for t in boilers[:2]]
+    assert queries(*buy, *pumps, month=2) == ["бойлер гудит", "бойлер капает"]
     # «Бойлер» и «бойлеры» это одна группа, как в выводах по статьям
     named = [{**t, "cluster": name} for t, name in zip(boilers, ("Бойлеры", "бойлеры", "Бойлер"), strict=True)]
     assert queries(*named, *pumps, month=2) == ["бойлер гудит", "насос греется"]

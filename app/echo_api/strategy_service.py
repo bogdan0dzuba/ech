@@ -378,8 +378,10 @@ def calculate(db: Session, client_id, site: Site, ts: StrategyTopicSet | None, *
     yandex = webmaster_queries.by_key(db, client_id, lock=lock)
     feedback = article_review.topic_feedback(db, client_id, now().date())
     page_feedback = article_review.page_feedback(db, client_id, ts.topics if ts is not None else [])
+    by_slug = article_review.topics_by_slug(db, client_id, site)  # группа статьи, написанной и по прежнему набору тем
+    articles = [{**a, "cluster": (by_slug.get(a["slug"]) or {}).get("cluster")} for a in _articles(db, client_id)]
     result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
-                      articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
+                      articles=articles, vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),
                       google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
                       page_index=index, reviews=reviews, yandex=yandex, month_note=month_note,

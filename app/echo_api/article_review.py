@@ -387,15 +387,12 @@ def part(ctx, change, google: bool = False) -> dict:
 
 # ---------- обратная связь в выбор тем ----------
 
-def topics_by_publication(db: Session, client_id, site: Site | None) -> dict:
-    """{id публикации: {"cluster", "intent"}} вышедших статей: тема узнается по slug (выгрузка дает автору slug из
-    запроса темы, generation_input.translit) в наборах тем этого сайта, новые наборы первыми.
-    Статья без темы не попадает."""
-    if site is None:
-        return {}
+def topics_by_slug(db: Session, client_id, site: Site) -> dict:
+    """{slug: {"cluster", "intent"}}: темы всех недавних наборов этого сайта, новые наборы первыми. Выгрузка дает автору
+    slug из запроса темы (generation_input.translit), поэтому по нему статья узнает свою тему и после смены набора."""
     from echo_api.generation_input import translit  # модули ссылаются друг на друга
 
-    by_slug = {}
+    by_slug: dict[str, dict] = {}
     for topics in db.scalars(select(StrategyTopicSet.topics).where(
             StrategyTopicSet.client_id == client_id, StrategyTopicSet.site_id == site.id)
             .order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()).limit(MAX_TOPIC_SETS)):
@@ -403,6 +400,14 @@ def topics_by_publication(db: Session, client_id, site: Site | None) -> dict:
             slug = translit(t["query"]) if isinstance(t, dict) and isinstance(t.get("query"), str) else ""
             if slug:
                 by_slug.setdefault(slug, {"cluster": t.get("cluster"), "intent": t.get("intent")})
+    return by_slug
+
+
+def topics_by_publication(db: Session, client_id, site: Site | None) -> dict:
+    """{id публикации: {"cluster", "intent"}} вышедших статей (topics_by_slug). Статья без темы не попадает."""
+    if site is None:
+        return {}
+    by_slug = topics_by_slug(db, client_id, site)
     rows = db.execute(select(Publication.id, Article.slug).join(Article, Article.id == Publication.article_id).where(
         Publication.client_id == client_id, Publication.channel == "site", Publication.status == "published"))
     return {pid: by_slug[slug] for pid, slug in rows if slug in by_slug}
@@ -416,7 +421,8 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     это время видел хоть один визит на какую-нибудь статью того же адреса: иначе счетчика там может не быть вовсе.
     Группа поднимается, только если на одну ее статью приходится не меньше визитов (заявок), чем в среднем по всем
     группам: иначе выше стояла бы группа, где статей просто больше, и следующие статьи снова шли бы в нее. Ниже
-    среднего: below, балл не меняется. Статьи на адресе, где счетчик визитов не видел, в среднее не входят.
+    среднего: below, балл не меняется. Сравниваем за день жизни статьи в окне, иначе новая группа проигрывала бы
+    возрастом. Статьи на адресе, где счетчик визитов не видел, в среднее не входят.
     Только полные дни; группа без вывода не попадает."""
     last = today - timedelta(days=ac.LAG_DAYS)
     first = last - timedelta(days=FEEDBACK_DAYS - 1)
@@ -438,19 +444,19 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
         key = st.topic_key((topics.get(pid) or {}).get("cluster") or "")
         if not key or age < ao.MIN_AGE_DAYS:
             continue
-        g = groups.setdefault(key, {"articles": 0, "visits": 0, "leads": 0, "old": 0})
+        g = groups.setdefault(key, {"days": 0, "visits": 0, "leads": 0, "old": 0})
         seen = ya.host_of(url) in seen_hosts
-        g["articles"] += seen
+        g["days"] += min(age, FEEDBACK_DAYS) if seen else 0  # новая статья собрала меньше только из-за возраста
         row = rows.get(pid)
         g["visits"] += row.visits if row else 0
         g["leads"] += (row.leads or 0) if row else 0
         g["old"] += age >= FEEDBACK_OLD_DAYS and seen
     period = "Метрика, %s-%s" % tuple(date.fromisoformat(out[k]).strftime("%d.%m.%Y") for k in ("from", "to"))
     with_leads = block["site"]["leads"] is not None
-    total = {k: sum(g[k] for g in groups.values()) for k in ("articles", "visits", "leads")}
+    total = {k: sum(g[k] for g in groups.values()) for k in ("days", "visits", "leads")}
 
     def not_below_average(g: dict, what: str) -> bool:
-        return g[what] * total["articles"] >= total[what] * g["articles"]
+        return g[what] * total["days"] >= total[what] * g["days"]
 
     for key, g in groups.items():
         if with_leads and g["leads"] > 0 and g["visits"] >= FEEDBACK_VISITS and not_below_average(g, "leads"):

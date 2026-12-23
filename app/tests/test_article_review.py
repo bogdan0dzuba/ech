@@ -543,6 +543,16 @@ def test_group_is_raised_by_visits_per_article_not_by_their_number(db, full):  #
     assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Мало"): "leads", st.topic_key("Много"): "below"}
 
 
+def test_new_group_does_not_lose_by_age(db, full):  # noqa: F811
+    """По полвизита в день у обеих групп: статья старой собрала 45, новой 16, поднимаются обе."""
+    topic_set(db, full, topic("staraya a", cluster="Старая"), topic("novaya a", cluster="Новая"))
+    old_one, new_one = published(db, full, "staraya-a", END - 95 * DAY), published(db, full, "novaya-a", END - 32 * DAY)
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, None), {}, leads_set=None)
+    put_days(db, full, "metrika", END, END, (100, None), {old_one: (45, None), new_one: (16, None)}, leads_set=None)
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    assert {v["verdict"] for v in got.values()} == {"visits"} and len(got) == 2
+
+
 def test_group_below_average_is_not_raised_by_former_pages():
     one = topic("замена насоса", cluster="Насосы")
     key = st.topic_key("Насосы")
@@ -652,6 +662,23 @@ def test_strategy_reads_feedback_and_names_the_input(db, full, old, monkeypatch)
         "name": "article_feedback", "status": "ok", "at": END.isoformat(), "reason": None}
     assert result["article_feedback"]["groups"] == {"leads": 0, "visits": 1, "silent": 0}
     assert any("приводят людей из поиска" in r for r in card(result, "котел шумит")["reasons"])
+
+
+def test_new_topic_set_remembers_groups_of_written_articles(db, full, monkeypatch):  # noqa: F811
+    """После смены набора написанных тем в нем нет, но группа, по которой статья уже есть, уступает очередь."""
+    monkeypatch.setattr(svc, "now", lambda: NOW)
+    topic_set(db, full, topic("boiler gudit", cluster="Бойлеры"))
+    published(db, full, "boiler-gudit", END - 40 * DAY)
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
+    db.commit()
+    topic_set(db, full, topic("бойлер капает", cluster="Бойлеры"), topic("насос шумит", cluster="Насосы"))
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    ts = db.scalar(select(StrategyTopicSet).order_by(StrategyTopicSet.imported_at.desc()))
+    seen = {}
+    real = st._written
+    monkeypatch.setattr(st, "_written", lambda articles: seen.setdefault("n", real(articles)))
+    svc.calculate(db, full, site, ts)
+    assert seen["n"] == {st.topic_key("Бойлеры"): 1}
 
 
 def test_telegram_does_not_call_a_technical_check_an_edit():

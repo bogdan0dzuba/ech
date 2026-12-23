@@ -828,6 +828,10 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     assert.doesNotMatch(text + done, /не поставлен|не видно на сайте|не работает|Готово/);
     assert.match(done, end);
   }
+  // вход помог бы и предложен в карточке Яндекса: не говорим, что он не нужен
+  const useful = setup('#secret', {replies: [{...code('staff', {tag:true, why:'grant'}), yandex_extend:true}]});
+  await settle();
+  assert.doesNotMatch(last(useful).children[1].textContent, /заново/);
   const verify = setup('#secret', {replies: [plugin('reconnect_wordpress')]});
   await settle();
   assert.match(verify.text(2), /Доступ проверяем/);

@@ -178,6 +178,8 @@ def _staff(data, asks: bool) -> dict | None:
     """Шаг за сотрудником: {status, why, tag} или None. why: вид причины (`WHY`), его нет, если слов о ней у страницы
     нет. tag: счетчик работает, не хватает только подтверждения в Яндексе. asks: разрешения просит карточка Яндекса."""
     done = data["steps"]
+    if any(n["code"] == "counter_no_access" for n in data["needs"]):  # данных нет, даже если код на сайте работает
+        return {"status": "staff", "why": "no_access"}
     if done["code"] and done["webmaster"]:
         return None
     if done["code"]:

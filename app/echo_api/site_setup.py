@@ -491,6 +491,7 @@ class Pass:
             except crypto.KeyUnavailable:
                 raise
             except (y.OAuthError, crypto.CryptoError):
+                db.rollback()  # строку подключения могли оставить заблокированной
                 self.lost()
             db.refresh(conn)
             if not self.same_account(db):

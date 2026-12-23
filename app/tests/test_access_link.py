@@ -961,8 +961,13 @@ def test_refused_webmaster_does_not_send_the_client_to_sign_in_blindly(web, staf
     change(db, update(Connection).values(scopes="login:info metrika:read webmaster:hostinfo"))
     assert seen(phone, token)["yandex_extend"] is True  # права на Вебмастер нет: новый вход поможет
     change(db, update(Connection).values(scopes=scopes))
-    fresh = seen(phone, issue(web, staff))
+    token = issue(web, staff)
+    fresh = seen(phone, token)
     assert fresh["yandex_extend"] is True and fresh["yandex"]["ask"] is True
+    state = begin(phone, token, create=True)["state"][0]
+    back(phone, state, error="access_denied")  # отменил случайно: просим повторить, значит кнопка на месте
+    got = seen(phone, token)
+    assert got["yandex"]["tried"] == "denied" and got["yandex_extend"] is True
 
 
 def test_rejected_yandex_token_gives_the_client_the_button_back(web, staff, phone, ya, db):

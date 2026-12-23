@@ -595,6 +595,10 @@ def test_unconfirmed_site_with_a_working_counter_is_not_ready(db, world, monkeyp
         assert state["code"] == {"status": "staff", "tag": True, **({"why": why} if why else {})}
         assert state["checking"] is False
     monkeypatch.setattr(site_setup, "view", lambda *a: {
+        **real(*a), "status": "active", "needs": [{"code": "counter_no_access"}],
+        "steps": {**steps, "webmaster": True, "data": False}, "channel": engine})
+    assert access_site.page_state(db, client)["code"] == {"status": "staff", "why": "no_access"}
+    monkeypatch.setattr(site_setup, "view", lambda *a: {
         **real(*a), "status": "active", "needs": [{"code": "webmaster_limit"}], "steps": {**steps, "webmaster": True},
         "channel": engine})
     assert (access_site.page_state(db, client) or {}).get("code") in (None, {"status": "done"})

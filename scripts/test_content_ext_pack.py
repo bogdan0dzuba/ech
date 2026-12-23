@@ -471,6 +471,12 @@ class Workflow(unittest.TestCase):
         # stderr упаковки (трассировка с путем) в публичный журнал не идет
         self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" "\$\{demand\[@\]\}" 2>/dev/null\)')
 
+    def test_reimport_packs_again(self):
+        """Каталог, собранный до выката или отката, reimport заменяет: удаление стоит до проверки «уже на сервере»."""
+        i = self.code.index('if [ "$REIMPORT" = true ]; then ssh $SSH_OPTS echo "rm -rf -- $d 2>/dev/null"')
+        self.assertLess(self.code.index("d=/opt/echo/content-ext/$TIP"), i)
+        self.assertLess(i, self.code.index('echo "test -d $d"'))
+
     def test_demand_is_asked_from_the_current_release(self):
         """Признак, по которому доставка узнает новый сервер, есть в коде сервера."""
         import re as _re

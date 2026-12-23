@@ -97,7 +97,8 @@ def test_same_set_is_not_loaded_twice_and_manual_set_is_not_overwritten(db, tmp_
 
 
 def demand(count, day="2026-12-16"):
-    return {"count": count, "phrase": "выбрать кухню", "month": day[:7], "region": "Россия", "checked_at": day, "source": "wordstat",
+    return {"count": count, "phrase": "выбрать кухню", "month": day[:7], "region": "Россия", "checked_at": day,
+            "source": "wordstat",
             "snapshot": "content/kuhni/wordstat/%s.tsv@sha256:%s" % (day, "b" * 64)}
 
 
@@ -114,7 +115,9 @@ def test_delivered_demand_reaches_the_card_but_pasted_model_demand_does_not(db, 
     db.commit()
     [card] = svc.latest(db, cid, svc.site_of(db, cid)).result["topics"]
     assert card["demand"]["count"] == 900
-    assert card["reasons"][0] == "спрос 900 в месяц по запросу «выбрать кухню» (Яндекс Вордстат, 2026-12, Россия, снято 2026-12-16)"
+    assert card["reasons"][0] == (
+        "спрос 900 в месяц по запросу «выбрать кухню» (Яндекс Вордстат, 2026-12, Россия, снято 2026-12-16)"
+    )
 
 
 def test_current_set_gets_demand_once(db, tmp_path):

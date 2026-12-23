@@ -1,6 +1,6 @@
 """Письмо клиенту без Telegram о том, что нужно действие (echo_api.client_mail, Issue #626). SMTP не вызывается."""
 from collections import Counter
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from notify_support import HEADERS, client_of, make_article, make_chat, make_client, web_user
@@ -8,7 +8,16 @@ from sqlalchemy import select
 
 from echo_api import client_mail, client_stall, mail
 from echo_api.database import session_factory
-from echo_api.models import AppUser, AuditLog, Client, Connection, Membership
+from echo_api.models import (
+    AppUser,
+    AuditLog,
+    Client,
+    Connection,
+    Membership,
+    MonthlyReportPart,
+    NotifyChat,
+    WeeklyReportPart,
+)
 from echo_api.notify import sender
 
 DAY = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)  # 12:00 по Москве
@@ -308,3 +317,127 @@ def test_member_cannot_read_or_change(db, gw, monkeypatch):
     db.commit()
     assert web.get("/api/notify/mail").status_code == 403
     assert web.put("/api/notify/mail", json={"on": False}, headers=HEADERS).status_code == 403
+
+
+# ---------- письмо о готовом отчете (выключатель ECHO_REPORT_MAIL) ----------
+
+def weekly(db, client, built=DAY - timedelta(hours=1), week=date(2026, 11, 30), late=False, status="ok",
+           part="summary_yandex"):
+    db.add(WeeklyReportPart(client_id=client.id, week_start=week, part=part, google=False, status=status, body={},
+                            rules_version=1, built_at=built, late=late))
+    db.commit()
+
+
+def monthly(db, client, built=DAY - timedelta(hours=1), month=date(2026, 11, 1)):
+    db.add(MonthlyReportPart(client_id=client.id, month_start=month, part="header", google=False, status="ok", body={},
+                             rules_version=1, built_at=built, late=False))
+    db.commit()
+
+
+@pytest.fixture
+def report_mail(monkeypatch):
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "on")
+
+
+def test_report_letter_is_off_by_default(db, monkeypatch):
+    monkeypatch.delenv("ECHO_REPORT_MAIL", raising=False)
+    client, _ = world(db)
+    weekly(db, client)
+    monthly(db, client)
+    box = Box()
+    go(box)
+    assert box.sent == []
+
+
+def test_ready_reports_give_one_letter_and_are_not_repeated(db, report_mail):
+    client, _ = world(db)
+    weekly(db, client)
+    monthly(db, client)
+    box = Box()
+    assert go(box)["sent"] == 1
+    _, subject, body = box.sent[0]
+    assert subject == "Echo AI: готов отчет"
+    assert "за неделю с 30.11 по 06.12" in body and "отчет за ноябрь 2026" in body
+    go(box, DAY + timedelta(minutes=5))
+    go(box, DAY + timedelta(days=2))
+    assert len(box.sent) == 1
+
+
+def test_report_is_not_repeated_after_switch_or_chat_changes(db, report_mail, monkeypatch):
+    client, _ = world(db)
+    weekly(db, client)
+    box = Box()
+    go(box)
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "off")
+    go(box, DAY + timedelta(days=1))
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "on")
+    go(box, DAY + timedelta(days=2))
+    make_chat(db, client, kinds=("weekly_report",))
+    go(box, DAY + timedelta(days=3))
+    db.query(NotifyChat).delete()
+    db.commit()
+    go(box, DAY + timedelta(days=4))
+    assert len(box.sent) == 1
+
+
+def test_weekly_in_telegram_is_not_mailed_but_monthly_is(db, report_mail):
+    client, _ = world(db)
+    make_chat(db, client, kinds=("weekly_report",))
+    weekly(db, client)
+    box = Box()
+    go(box)
+    assert box.sent == []
+    monthly(db, client)
+    go(box)
+    assert len(box.sent) == 1 and "неделю" not in box.sent[0][2]
+
+
+@pytest.mark.parametrize("extra", [
+    {"late": True}, {"status": "no_data"}, {"part": "header"},
+    {"week": date(2026, 11, 23)},  # не последняя неделя
+    {"built": DAY - timedelta(days=2)},  # раньше отметки о письмах (она за сутки до DAY)
+])
+def test_weekly_report_that_is_not_news_gives_no_letter(db, report_mail, extra):
+    client, _ = world(db)
+    weekly(db, client, **extra)
+    box = Box()
+    go(box)
+    assert box.sent == []
+
+
+def test_old_monthly_report_gives_no_letter(db, report_mail):
+    client, user = world(db)
+    db.get(Membership, (user.id, client.id)).mail_notify_at = DAY - timedelta(days=30)
+    db.commit()
+    monthly(db, client, built=DAY - timedelta(days=8))
+    box = Box()
+    go(box)
+    assert box.sent == []
+
+
+def test_report_and_action_go_in_one_letter(db, report_mail):
+    client, _ = world(db)
+    weekly(db, client)
+    make_article(db, client, "Статья")
+    box = Box()
+    go(box)
+    assert len(box.sent) == 1 and box.sent[0][1] == "Echo AI: нужно ваше действие"
+    assert "Статья ждет" in box.sent[0][2] and "Готов отчет за неделю" in box.sent[0][2]
+
+
+def test_rejected_report_letter_is_retried_next_day(db, report_mail):
+    client, _ = world(db)
+    weekly(db, client)
+    go(Box(mail.MailRejected("нет")))
+    box = Box()
+    go(box, DAY + timedelta(hours=24))
+    assert len(box.sent) == 1
+
+
+def test_unknown_outcome_of_report_letter_is_not_repeated(db, report_mail):
+    client, _ = world(db)
+    weekly(db, client)
+    go(Box(mail.MailError("обрыв")))
+    box = Box()
+    go(box, DAY + timedelta(days=1))
+    assert box.sent == []

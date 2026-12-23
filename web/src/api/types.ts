@@ -1914,6 +1914,8 @@ export interface MailNotify {
   available: boolean;
   address: string | null;
   on: boolean;
+  /** Приходит ли письмо и о готовом отчете (выключатель на сервере). */
+  reports?: boolean;
 }
 
 export interface AdminAttention {

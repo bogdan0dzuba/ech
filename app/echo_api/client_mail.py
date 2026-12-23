@@ -5,6 +5,12 @@
 приходит в привязанный чат Telegram, письмом не повторяется. Правила отбора статей и подключений те же, что у сводки
 (`notify.digest`).
 
+Готовый отчет (выключатель ECHO_REPORT_MAIL, по умолчанию выключен): собранный в свой срок недельный отчет с числами
+Яндекса (кроме клиента, у которого он уходит в Telegram) и месячный отчет. Только о последнем полном периоде, не старше
+REPORT_FRESH и только об отчете, собранном после того, как человек включил письма. Ключ отправленного отчета
+запоминается и тогда, когда пункта больше нет в списке (выключатель, привязка и отвязка чата): второго письма об одном
+периоде нет.
+
 Когда: проход `echo-notify` (раз в 5 минут) с 10:00 до 20:00 по Москве. Письмо уходит, только когда появился пункт, о
 котором еще не писали, и не чаще раза в `MIN_GAP`. Пункт, который закрылся, забывается: при повторе напишем снова.
 Пункт резервируется до отправки. Неизвестный исход: письмо не повторяется. Отказ получателя или письма: повтор не раньше
@@ -21,9 +27,17 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from echo_api import mail, mail_templates, service_hold, strategy_service
+from echo_api import mail, mail_templates, monthly_report, service_hold, strategy_service, weekly_report
 from echo_api.config import get_settings
-from echo_api.models import AppUser, Client, Connection, Membership, NotifyChat
+from echo_api.models import (
+    AppUser,
+    Client,
+    Connection,
+    Membership,
+    MonthlyReportPart,
+    NotifyChat,
+    WeeklyReportPart,
+)
 from echo_api.notify import digest
 
 log = logging.getLogger("echo.client_mail")
@@ -35,6 +49,10 @@ MAX_PER_RUN = 100  # у Postbox бесплатно 2000 писем в месяц
 MAX_TITLES = 10
 RUN_SECONDS = 120  # у службы echo-notify предел 10 минут на весь проход: медленный Postbox не должен его съесть
 LOCK_KEY = 626_001
+REPORT_FRESH = timedelta(days=7)  # об отчете, собранном раньше, уже не пишем: это не новость
+REPORT = "report:"  # начало ключа пункта о готовом отчете
+MONTHS = ("январь", "февраль", "март", "апрель", "май", "июнь", "июль", "август", "сентябрь", "октябрь", "ноябрь",
+          "декабрь")
 
 
 def available() -> bool:
@@ -73,6 +91,39 @@ def items(db: Session, client_id, covered: set[str], moment: datetime) -> list[t
     return out
 
 
+def report_items(db: Session, client_id, covered: set[str], moment: datetime, since: datetime) -> list[tuple[str, str]]:
+    """Пункты о готовых отчетах, собранных после `since` и не раньше REPORT_FRESH назад."""
+    today = moment.astimezone(MSK).date()
+    since = max(since, moment - REPORT_FRESH)
+    out: list[tuple[str, str]] = []
+    week = weekly_report.last_complete_week(today)
+    if "weekly_report" not in covered and db.scalar(
+            select(func.count()).select_from(WeeklyReportPart).where(
+                WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == week,
+                WeeklyReportPart.late.is_(False), WeeklyReportPart.built_at > since,
+                # без чисел Яндекса писать не о чем: кнопки «Отчет» в «Моих сайтах» без него нет
+                WeeklyReportPart.part.in_(("summary_yandex", "traffic")),
+                WeeklyReportPart.status.in_(("ok", "partial")))):
+        out.append(("%sweek:%s" % (REPORT, week.isoformat()),
+                    "Готов отчет за неделю с %s по %s: в кабинете «Мои сайты», кнопка «Отчет»."
+                    % (week.strftime("%d.%m"), (week + timedelta(days=6)).strftime("%d.%m"))))
+    month = monthly_report.last_complete_month(today)
+    head = db.get(MonthlyReportPart, (client_id, month, "header"))
+    if head is not None and head.built_at > since:
+        out.append(("%smonth:%s" % (REPORT, month.isoformat()[:7]),
+                    "Готов отчет за %s %d: в кабинете «Аналитика», вкладка «Отчеты по месяцам»."
+                    % (MONTHS[month.month - 1], month.year)))
+    return out
+
+
+def with_reports(keys: set[str], known: set[str]) -> list[str]:
+    """Ключи для записи: текущие пункты и последний отправленный отчет каждого вида."""
+    reports: dict[str, str] = {}
+    for key in sorted(k for k in keys | known if k.startswith(REPORT)):
+        reports[key.rsplit(":", 1)[0]] = key  # даты в ключах одной длины: последняя по порядку самая новая
+    return sorted({k for k in keys if not k.startswith(REPORT)} | set(reports.values()))
+
+
 def lines_of(found: list[tuple[str, str]]) -> list[str]:
     articles = [text for key, text in found if key.startswith("article:")]
     other = [text for key, text in found if not key.startswith("article:")]
@@ -86,7 +137,8 @@ def _membership(db: Session, user_id, client_id):
         Membership.user_id == user_id, Membership.client_id == client_id).with_for_update()).scalar_one_or_none()
 
 
-def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str) -> str | None:
+def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str,
+         reports: bool = False) -> str | None:
     """Одно письмо одному человеку по одному проекту. Возвращает код исхода или None: писать не о чем."""
     with factory() as db, db.begin():
         member = _membership(db, user_id, client_id)
@@ -96,18 +148,22 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str) -
             return None
         if service_hold.is_held(db, client_id, service_hold.LIGHT, moment):
             return None
-        found = items(db, client_id, covered_by_telegram(db, client_id), moment)
+        covered = covered_by_telegram(db, client_id)
+        found = items(db, client_id, covered, moment)
+        if reports and member.mail_notify_at is not None:
+            found += report_items(db, client_id, covered, moment, member.mail_notify_at)
         keys = {key for key, _ in found}
         known = set(member.mail_sent_keys or ())
-        kept = sorted(known & keys)
+        kept = with_reports(known & keys, known)
         if not keys - known or (member.mail_sent_at is not None and moment - member.mail_sent_at < MIN_GAP):
             if kept != sorted(known):
                 member.mail_sent_keys = kept
             return None
         address, previous = user.email, member.mail_sent_at
-        subject, body = mail_templates.render("client_action", app_origin,
+        only_reports = all(key.startswith(REPORT) for key in keys)
+        subject, body = mail_templates.render("client_report" if only_reports else "client_action", app_origin,
                                               project=db.get(Client, client_id).name, items=lines_of(found))
-        member.mail_sent_keys, member.mail_sent_at = sorted(keys), moment  # резерв до сети
+        member.mail_sent_keys, member.mail_sent_at = with_reports(keys, known), moment  # резерв до сети
     try:
         send(address, subject, body)
     except (mail.MailRejected, mail.MailDisabled, mail.MailUnreachable) as exc:
@@ -136,16 +192,17 @@ def run(factory, send=None, now: datetime | None = None, app_origin: str | None 
             return Counter({"mail_off": 1})
         send = mail.send
     app_origin = app_origin or get_settings().app_origin
+    reports = get_settings().report_mail
     with factory() as lock_db:
         if not lock_db.scalar(select(func.pg_try_advisory_lock(LOCK_KEY))):
             return Counter({"skipped_busy": 1})
         try:
-            return _run(factory, send, moment, app_origin)
+            return _run(factory, send, moment, app_origin, reports)
         finally:
             lock_db.scalar(select(func.pg_advisory_unlock(LOCK_KEY)))
 
 
-def _run(factory, send, moment: datetime, app_origin: str) -> Counter:
+def _run(factory, send, moment: datetime, app_origin: str, reports: bool) -> Counter:
     counts: Counter = Counter()
     with factory() as db:
         targets = db.execute(
@@ -160,7 +217,7 @@ def _run(factory, send, moment: datetime, app_origin: str) -> Counter:
             counts["run_limit"] += 1
             break
         try:
-            outcome = _one(factory, send, user_id, client_id, moment, app_origin)
+            outcome = _one(factory, send, user_id, client_id, moment, app_origin, reports)
         except Exception as exc:  # noqa: BLE001 - один клиент не должен остановить остальных
             log.error("Письмо клиенту: сбой (%s)", type(exc).__name__)
             counts["failed"] += 1

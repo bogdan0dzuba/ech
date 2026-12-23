@@ -455,6 +455,18 @@ def require_beget_ns(zone):
                            "подействует. Ничего не изменено")
 
 
+def show_zone(zone):
+    """План: кто управляет доменом и что на нем живет сейчас (публичный DNS, значения нужны для отката смены серверов
+    имен). TXT только числом: там бывают коды подтверждения. Флаги Beget: может ли аккаунт сам менять эти серверы."""
+    server = PUBLIC_NS[0]
+    for rtype, fqdn in (("NS", zone), ("MX", zone), ("A", zone), ("A", f"www.{zone}"), ("TXT", zone)):
+        got = dig_cname(server, fqdn, rtype)
+        shown = "нет ответа" if got is None else len(got) if rtype == "TXT" else ", ".join(got) or "нет записей"
+        print(f"  сейчас в интернете {fqdn} {rtype}: {shown}")
+    data = call("dns/getData", {"fqdn": zone}) or {}
+    print("  Beget: " + ", ".join(f"{k}={data.get(k)}" for k in ("is_under_control", "is_beget_dns", "set_type")))
+
+
 def check_cname(fqdn, target, wait):
     if not shutil.which("dig"):
         raise DnsError("На раннере нет dig: проверка невозможна (это не ошибка DNS)")
@@ -477,6 +489,8 @@ def main_cname(a, names):
         return 0 if check_cname(fqdn, a.cname, a.wait) else 1
     if not any(d.get("fqdn") == a.zone for d in call("domain/getList") or []):
         raise DnsError(f"Зона {a.zone} не найдена в аккаунте Beget")
+    if a.action == "plan":
+        show_zone(a.zone)
     require_beget_ns(a.zone)
     p = plan_cname(fqdn, a.cname)
     print(describe(p) + (f" ({describe_values(p['state'])})" if p["state"] and p["state"]["other"] else ""))

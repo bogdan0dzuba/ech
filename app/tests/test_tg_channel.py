@@ -856,6 +856,131 @@ def test_event_during_check_makes_it_ask_again(web, db, bot, still_lost):
     assert len(asked) == 2 and row(db).status == ("needs_action" if still_lost else "active")
 
 
+class Around(tg_channel.Checker):
+    """Настоящая проверка поддельного Telegram; before и after выполняются в других сеансах вокруг первого ответа."""
+
+    def __init__(self, db, bot, before=None, after=None):
+        super().__init__(transport=bot.transport)
+        self.bind, self.before, self.after, self.asked = db.get_bind(), before, after, 0
+
+    def _run(self, step):
+        if step is not None and self.asked == 1:
+            with Session(bind=self.bind) as other:
+                step(other)
+                other.commit()
+
+    def check(self, token, chat_id):
+        self.asked += 1
+        self._run(self.before)
+        report = super().check(token, chat_id)
+        self._run(self.after)
+        return report
+
+
+LOST = {"status": "administrator", "can_post_messages": False}
+
+
+def test_overlapping_check_does_not_drop_newer_refusal(web, db, bot):
+    """Приемка 1431, Ж1: А видела «право есть» и записала первой, пока Б уже держала ответ «права нет»."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    cid = row(db).client_id
+    db.rollback()
+
+    def other_check_said_ok(other):
+        other.execute(text("UPDATE tg_channel SET checked_at = now(), updated_at = now()"))
+
+    bot.member = LOST
+    checker = Around(db, bot, after=other_check_said_ok)
+    stored, problem = tg_channel.recheck(db, checker, cid, None)
+    assert (stored.status, stored.reason, problem) == ("needs_action", "no_post_right", None)
+    assert checker.asked == 2 and tg_channel.load(db, cid) is None
+
+
+def test_second_loss_of_right_during_check_is_not_missed(web, db, bot):
+    """Приемка 1431, Ж2: право вернули, «Проверить» получила «есть», и до записи его сняли снова."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    deliver(web, make=rights, can_post=False)
+    assert row(db).reason == "no_post_right"
+    unlimit(db)
+    cid = row(db).client_id
+    db.rollback()
+
+    def lost_again(other):
+        bot.member = LOST
+        tg_channel.on_bot_member(other, CHAT, LOST, now())
+
+    checker = Around(db, bot, after=lost_again)
+    tg_channel.recheck(db, checker, cid, None)
+    assert checker.asked == 2 and row(db).reason == "no_post_right"
+
+
+def test_second_loss_of_right_during_confirm_is_not_missed(web, db, bot):
+    """То же при повторном подтверждении канала, который уже ждал права."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    deliver(web, make=rights, can_post=False)
+    unlimit(db)
+    post_code(web, take_code(web))
+    seen, cid = pending(web)["found_at"], row(db).client_id
+    user = owner_of(db, cid)
+    db.rollback()
+    checker = Around(db, bot, after=lambda other: tg_channel.on_bot_member(other, CHAT, LOST, now()))
+    with pytest.raises(tg_channel.ConnectError) as e:
+        tg_channel.confirm(db, checker, cid, user, seen, consent=True, consent_version=VERSION)
+    assert e.value.code == "no_post_right" and row(db).status == "needs_action"
+
+
+def test_removed_channel_stays_disconnected_after_repeated_loss(web, db, bot):
+    """Весть о праве действует только на живое подключение: отключенную строку она не оживляет."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    web.delete(URL, headers=H)
+    tg_channel.on_bot_member(db, CHAT, LOST, now())
+    db.commit()
+    assert row(db).status == "revoked"
+
+
+@pytest.mark.parametrize("way", ["check", "confirm"])
+def test_checked_at_is_when_the_question_was_asked(web, db, bot, way):
+    """Право сняли, пока Telegram отвечал: ответ мог быть собран раньше, поэтому отсчет от вопроса, а не от записи."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    if way == "confirm":
+        post_code(web, take_code(web))
+        seen = pending(web)["found_at"]
+    cid, asked = row(db).client_id, []
+    user = owner_of(db, cid)
+    db.rollback()
+    checker = Around(db, bot, before=lambda other: asked.append(now()))
+    if way == "check":
+        tg_channel.recheck(db, checker, cid, user)
+    else:
+        tg_channel.confirm(db, checker, cid, user, seen, consent=True, consent_version=VERSION)
+    stored = row(db)
+    assert stored.status == "active" and stored.checked_at <= asked[0]
+
+
+def test_row_deleted_during_confirm_is_a_plain_refusal(web, db, bot):
+    sign_in(web)
+    post_code(web, take_code(web))
+    seen, cid = pending(web)["found_at"], row(db).client_id
+    user = owner_of(db, cid)
+    db.rollback()
+    checker = Around(db, bot, after=lambda other: other.execute(text("DELETE FROM tg_channel")))
+    with pytest.raises(tg_channel.ConnectError) as e:
+        tg_channel.confirm(db, checker, cid, user, seen, consent=True, consent_version=VERSION)
+    assert e.value.code == "code_expired" and row(db) is None
+
+
 def test_bot_change_overrides_lost_right(web, db, bot):
     """«Нет права» снимается кнопкой «Проверить», но нового бота в канале нет: нужен новый код."""
     sign_in(web)
@@ -959,17 +1084,18 @@ def test_check_result_does_not_touch_new_connection(web, db, bot):
     sign_in(web)
     connect(web)
     unlimit(db)
-    cid, bind = row(db).client_id, db.get_bind()
+    cid, bind, asked = row(db).client_id, db.get_bind(), []
 
     class Late(tg_channel.Checker):
         def check(self, token, chat_id):
+            asked.append(1)
             with Session(bind=bind) as other:
                 other.execute(text("UPDATE tg_channel SET created_at = now() + interval '1 second'"))
                 other.commit()
             return tg_channel.Report("bot_not_admin", chat_id=chat_id)
 
     tg_channel.recheck(db, Late(), cid, None)
-    assert row(db).status == "active"
+    assert row(db).status == "active" and len(asked) == 1  # о новом подключении эта проверка не спрашивает
 
 
 def test_check_is_rate_limited(web, db, bot):
@@ -1092,6 +1218,19 @@ def test_switch_survives_checks_of_the_channel(web, db, bot):
     unlimit(db)
     web.post(URL + "/check", headers=H)
     assert switch(web, False, seen).json()["autopost"] is False
+
+
+def test_switch_version_does_not_depend_on_database_time_zone(web, db, bot):
+    """Приемка 1431, Ж3: сразу после подключения время из памяти в UTC, потом из базы в поясе ее сеанса."""
+    sign_in(web)
+    seen = connect(web).json()["autopost_version"]
+    db.rollback()
+    db.execute(text("SET LOCAL TIME ZONE 'Europe/Moscow'"))
+    db.expire_all()
+    stored = db.scalar(select(TgChannel))
+    assert stored.created_at.utcoffset() == timedelta(hours=3)
+    assert tg_channel.autopost_version(db, stored) == seen
+    db.rollback()
 
 
 def test_on_hold_switch_only_turns_off(web, db, bot):
@@ -1384,6 +1523,17 @@ def test_mark_problem_only_for_the_same_channel_and_client_reason(web, db, bot):
     assert row(db).status == "active"
     assert tg_channel.mark_problem(db, cid, row(db).chat_id, "bot_removed", now()) is True
     assert row(db).status == "needs_action"
+
+
+def test_refusal_at_the_very_moment_of_the_check_counts(web, db, bot):
+    """Отправка начата в тот же миг, что и проверка: порядок неизвестен, верим отказу."""
+    sign_in(web)
+    connect(web)
+    stored = row(db)
+    cid, chat, at = stored.client_id, stored.chat_id, stored.checked_at
+    db.rollback()
+    assert tg_channel.mark_problem(db, cid, chat, "no_post_right", at - timedelta(microseconds=1)) is False
+    assert tg_channel.mark_problem(db, cid, chat, "no_post_right", at) is True
 
 
 # ---- удаление данных -------------------------------------------------------------------------------------------------

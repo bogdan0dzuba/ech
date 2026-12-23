@@ -74,6 +74,13 @@ const primary = () => [...document.querySelectorAll(".btn.primary")].filter((b) 
 
 afterEach(() => vi.useRealTimers());
 
+it("сайт добавлен в Вебмастер (появился код подтверждения): строки «Подключений» перечитываются (№1206)", async () => {
+  const first = active({ needs: [need("check_account", { link: true })] });
+  const api = show(first, { checkSiteSetup: vi.fn().mockResolvedValue({ ...first, values: { ...first.values, verification_code: "abc" } }) });
+  await userEvent.click(await screen.findByRole("button", { name: "Проверить сейчас" }));
+  await waitFor(() => expect(api.me).toHaveBeenCalledTimes(2));
+});
+
 describe("Настройка сайта: переход из «Моих сайтов»", () => {
   it.each([["/connect#site-setup", true], ["/connect", false]])("адрес %s: фокус на карточке %s", async (path, led) => {
     show(active({ needs: [need("check_account", { link: true })] }), {}, me(), path);

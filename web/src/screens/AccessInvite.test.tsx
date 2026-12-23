@@ -7,7 +7,7 @@ import { setActiveProject } from "../api/project";
 import { ApiRequestError } from "../api/types";
 
 const mocks = vi.hoisted(() => ({
-  me: { client: { id: "p1" }, platform_role: "admin", user: { id: "u1", display_name: "Дарья", yandex_login: "darya-k", email: null, yandex_linked: true }, site: { url: "https://www.example.com/path", engine: "unknown" }, membership_role: "owner", support: null as null | object },
+  me: { client: { id: "p1" }, platform_role: "admin", admin_sections: ["clients"], user: { id: "u1", display_name: "Дарья", yandex_login: "darya-k", email: null, yandex_linked: true }, site: { url: "https://www.example.com/path", engine: "unknown" }, membership_role: "owner", support: null as null | object },
   refreshQuiet: vi.fn().mockResolvedValue(true),
   api: {
     getAccessLink: vi.fn(),
@@ -95,7 +95,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     try {
       mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
       draw();
-      await screen.findByText(/^Проверяем сайт, до полуминуты/);
+      await screen.findByText(/^Проверяем сайт, обычно до полуминуты/);
       expect(guideLink()).toBeUndefined(); // пока не знаем, чужую инструкцию не предлагаем
       await waitFor(() => expect(screen.getByRole("button", { name: "Запросить доступы" })).toHaveProperty("disabled", false));
       fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
@@ -166,6 +166,52 @@ describe("«Запросить доступы» (Issue #1206)", () => {
       expect([guideLink(), mocks.api.getSiteSetup.mock.calls.length]).toEqual([G + "drugoy/", read + 1]);
     });
 
+    it("сбой чтения и проба другого адреса ожидание не прерывают", async () => {
+      const getProbe = vi.fn().mockResolvedValueOnce(null).mockRejectedValueOnce(new Error("сеть")).mockResolvedValue({ ...probe(), url: "https://other.example" });
+      use(getProbe, vi.fn().mockRejectedValue(busy()));
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
+      draw();
+      await tick(9000);
+      expect([guideLink(), getProbe.mock.calls.length]).toEqual([undefined, 4]);
+      getProbe.mockResolvedValue(probe());
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("tilda"));
+      await tick(3000);
+      expect(guideLink()).toBe(G + "tilda/");
+    });
+
+    it("отказ был из-за пробы прежнего адреса: после ожидания смотрим сайт сами", async () => {
+      const probeSite = vi.fn().mockRejectedValueOnce(busy()).mockResolvedValue({});
+      use(vi.fn().mockResolvedValue(null), probeSite);
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
+      draw();
+      await tick(40_000);
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("wordpress"));
+      expect(probeSite).toHaveBeenCalledTimes(1);
+      await tick(6000);
+      expect([guideLink(), probeSite.mock.calls.length]).toEqual([G + "wordpress/", 2]);
+    });
+
+    it("чтение пробы зависло: через 45 секунд сообщение все равно отдаем", async () => {
+      use(vi.fn().mockResolvedValueOnce(null).mockReturnValue(new Promise(() => undefined)), vi.fn().mockRejectedValue(busy()));
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
+      draw();
+      await tick(40_000);
+      expect(guideLink()).toBeUndefined();
+      await tick(6000);
+      expect(guideLink()).toBe(G + "drugoy/");
+    });
+
+    it("клиенту сайт не смотрим и сообщение не держим", async () => {
+      const getProbe = vi.fn();
+      use(getProbe, vi.fn());
+      mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
+      mocks.api.getSiteSetup.mockResolvedValue(setupOf("tilda"));
+      render(<MemoryRouter><AccessInvite onlyActive /></MemoryRouter>);
+      await tick(0);
+      expect(guideLink()).toBe(G + "tilda/");
+      expect(getProbe).not.toHaveBeenCalled();
+    });
+
     it("ушли с экрана: опрос прекращен, а проба не уходит в другой проект", async () => {
       const getProbe = vi.fn().mockResolvedValue(null), probeSite = vi.fn().mockRejectedValue(busy());
       use(getProbe, probeSite);
@@ -174,7 +220,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
       unmount();
       const asked = getProbe.mock.calls.length;
       await tick(30_000);
-      expect(getProbe.mock.calls.length).toBe(asked);
+      expect([getProbe.mock.calls.length, probeSite.mock.calls.length]).toEqual([asked, 1]);
       let answer: (v: unknown) => void = () => undefined;
       getProbe.mockReturnValue(new Promise((ok) => { answer = ok; }));
       probeSite.mockClear();
@@ -618,6 +664,51 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     const rows = screen.queryAllByRole("listitem").map((x) => x.textContent ?? "");
     expect(rows).toHaveLength(expected.length);
     expected.forEach((want, i) => expect(rows[i]).toMatch(want));
+  });
+
+  const hub = { status: "pending" as const, reason: null, main: true, repo: null, next: null };
+  it.each([
+    [{ status: "pending" }, /ждем клиента/], [{ status: "pending", main: false }, /спросим клиента, лежит ли сайт на GitHub/],
+    [{ status: "waiting" }, /ушел на GitHub и еще не вернулся/], [{ status: "waiting", reason: "expired" }, /не закончил.*ту же ссылку/],
+    [{ status: "choosing" }, /выбирает репозиторий/], [{ status: "requested" }, /владелец организации одобрит.*«Владелец одобрил, продолжить»/],
+    [{ status: "skipped" }, /статьям пока некуда выходить/], [{ status: "skipped", main: false }, /не обязательно/],
+    [{ status: "failed", reason: "not_this_site" }, /не указан адрес этого сайта.*Website/], [{ status: "failed", reason: "xyz" }, /GitHub отказал или не ответил/],
+    [{ status: "failed", reason: "constructor" }, /GitHub отказал или не ответил/],
+    [{ status: "lost", reason: "app_removed" }, /перестал работать.*ту же ссылку/], [{ status: "off" }, /отключен в кабинете.*отправьте новую/],
+    [{ status: "novoe" }, /нет данных/],
+  ])("GitHub: состояние шага словами, %o", async (over, want) => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, github: { ...hub, ...over } });
+    draw();
+    expect((await screen.findByText(/^Сайт на GitHub: /)).textContent).toMatch(want);
+    expect(screen.getByText(/он подключит/).textContent).toContain("сайт");
+    expect(document.querySelector("[data-github-next]")).toBeNull();
+  });
+
+  it.each([
+    ["study", ["clients"], /кабинет изучит репозиторий/, "/connect?step=access"], ["confirm", ["clients"], /Предложение готово/, "/connect?step=access"],
+    ["team", ["clients"], /ждет подтверждения команды Echo AI.*«Ждет решения»/, "/admin/clients/p1"],
+    ["team", [], /формат статей проверяет команда Echo AI/, "/connect?step=access"],
+  ])("GitHub подключен, дальше %s: шаг и ссылка, без «ничего не нужно»", async (next, sections, want, to) => {
+    mocks.me.admin_sections = sections;
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, github: { ...hub, status: "connected", repo: "acme/site", next } });
+    draw();
+    expect((await screen.findByText(/^Сайт на GitHub: /)).textContent).toMatch(/подключен репозиторий acme\/site\. Проверьте/);
+    const line = document.querySelector("[data-github-next]")!;
+    expect(line.textContent).toMatch(want);
+    expect(line.textContent).not.toMatch(/ничего не нужно/);
+    expect(line.querySelector("a")?.getAttribute("href")).toBe(to);
+    mocks.me.admin_sections = ["clients"];
+  });
+
+  it("GitHub: без ссылки и для другого движка строки нет, потерянный доступ виден", async () => {
+    for (const [github, active, shown] of [[null, true, 0], [{ ...hub, status: "missing" }, false, 0], [{ ...hub, status: "lost" }, false, 1]] as const) {
+      mocks.api.getAccessLink.mockResolvedValue({ ...empty, active, github });
+      draw();
+      await screen.findByRole("button", { name: /Запросить доступы|Создать новую ссылку/ });
+      expect(screen.queryAllByText(/^Сайт на GitHub: /)).toHaveLength(shown);
+      if (shown) screen.getByText(/Отправьте новую ссылку/);
+      cleanup();
+    }
   });
 
   it("клиент подключил сервис: остальные строки экрана перечитываются", async () => {

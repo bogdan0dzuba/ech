@@ -218,6 +218,7 @@ export const SITE_SETUP_PATH = "/connect#site-setup";
 /** Шаг настройки одной строкой: сводка «Мои сайты» и карточка клиента. Порядок и причину выбирает сервер (client_stage). */
 const STEP_LINE: Record<string, string> = {
   check_account: "Подтвердите, что доступ дал клиент",
+  reconnect_yandex: "Доступ к Яндексу перестал работать",
   expired: "Настройка остановилась, нажмите «Продолжить»",
   grant_counter_write: "Нет разрешения создать счетчик",
   grant_webmaster: "Нет разрешения работать с Вебмастером",

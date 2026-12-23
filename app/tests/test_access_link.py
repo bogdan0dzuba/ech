@@ -230,7 +230,7 @@ def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, 
                                   "yandex": {"status": "pending", "reason": None}, "yandex_extend": False,
                                   "google": {"status": "pending", "reason": None},
                                   "telegram": {"status": "off"},  # общий бот в этом тесте не настроен
-                                  "site": None}  # на чем сайт, неизвестно, настройку не запускали
+                                  "site": None, "github": None}  # на чем сайт, неизвестно, настройку не запускали
     assert give(phone, token) == OK and give(phone, token, "google") == OK
     row = site(db, staff)
     assert (row.metrika_counter_id, row.webmaster_host_id) == (11, "https:example.org:443")

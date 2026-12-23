@@ -1,5 +1,6 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeAdminAttention } from "../api/client";
 import { ApiProvider } from "../api/context";
@@ -33,9 +34,11 @@ const data = (publications: AdminAttentionPublication[], articles: AdminAttentio
 function show(over: Record<string, unknown> = {}, d = data([pub()], [art()])) {
   const api = { listAttention: vi.fn().mockResolvedValue(d), ...over };
   render(
+    <MemoryRouter>
     <ApiProvider api={api as unknown as Api}>
       <Attention />
-    </ApiProvider>,
+    </ApiProvider>
+    </MemoryRouter>,
   );
   return api;
 }
@@ -64,6 +67,7 @@ describe("экран «Ждет решения»", () => {
     expect(section.textContent).toContain("4 дн.");
     expect(section.textContent).toContain("5 ч");
     expect(section.textContent).toContain("Клиент");
+    expect(within(section).getByRole("link", { name: "Кухни на заказ" }).getAttribute("href")).toBe("/admin/clients/c1");
   });
 
   it("пусто: «Решений не ждет ничего»", async () => {

@@ -69,19 +69,19 @@ export function pathWithReturn(path: string, params: URLSearchParams): string {
 /** Где показать итог возврата: «Обзор», мастер (короткая строка) или экран «Подключения» (выбор ниже на том же экране). */
 export type ReturnPlace = "home" | "wizard" | "list";
 
-/** Что сказать после подключения Яндекса. Выбор счетчика и сайта просим, только если его еще нет (Issue #577). */
+/** Что сказать после подключения Яндекса. Что осталось по счетчику и сайту, говорят строки «Подключений» (Issue #577, #1206). */
 export function yandexReturnNotice(me: Me, where: ReturnPlace): { ok: boolean; text: string } {
   if (where === "wizard") return { ok: true, text: "Яндекс подключен." };
   const counter = Boolean(me.site?.metrika_counter_id);
   const host = Boolean(me.site?.webmaster_host_id);
-  // На самом экране «Подключения» не отправляем «на экран «Подключения»»: выбор в строках ниже.
+  // На самом экране «Подключения» не отправляем «на экран «Подключения»».
   const there = where === "list" ? " ниже" : " на экране «Подключения»";
   const rights = webmasterRights(me.site);
   // сайт выбран, но прав на него нет: «выбирать заново не нужно» звучало бы как «все готово»
-  if (counter && host && rights && rights !== "ok") return { ok: true, text: `Яндекс подключен, счетчик и сайт в Вебмастере выбраны. ${WEBMASTER_RIGHTS[rights].note}.` };
-  if (counter && host) return { ok: true, text: "Яндекс подключен. Выбранные счетчик и сайт в Вебмастере сохранены, выбирать их заново не нужно." };
-  if (counter || host) return { ok: true, text: `Яндекс подключен. Осталось выбрать ${counter ? "сайт в Вебмастере" : "счетчик Метрики"}${there}.` };
-  return { ok: true, text: `Яндекс подключен. Теперь выберите счетчик и сайт${there}.` };
+  if (counter && host && rights && rights !== "ok" && rights !== "needs_confirm") return { ok: true, text: `Яндекс подключен, счетчик и сайт в Вебмастере выбраны. ${WEBMASTER_RIGHTS[rights].note}.` };
+  if (counter && host && rights !== "needs_confirm") return { ok: true, text: "Яндекс подключен. Выбранные счетчик и сайт в Вебмастере сохранены, выбирать их заново не нужно." };
+  // счетчик и сайт может найти, а права подтвердить сама «Настройка сайта» (Issue #1206): что осталось и кому, знают строки «Подключений»
+  return { ok: true, text: `Яндекс подключен. Что осталось сделать, видно${there}.` };
 }
 
 /** Что сказать после подключения Google: в мастере короткая строка, на «Обзоре» то, что осталось выбрать. */

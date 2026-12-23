@@ -2,6 +2,7 @@
 // и готовое сообщение разработчику сайта. Экран ничего не отправляет и не меняет: совет показан словами, текст копируется.
 import { useState } from "react";
 import { useSkipped, type ServiceId } from "../connections";
+import { LEAD_LOADING, type SetupLead, type SetupLeads } from "../setupLead";
 import { platformOf } from "../found";
 import { accessLostText } from "../accessLink";
 import type { Connection, Me, Site, SiteProbe } from "../api/types";
@@ -71,12 +72,14 @@ function unsavedSteps(me: Me, viewer: Viewer): string[] {
  * Что осталось сделать по доступам. Пустой список: обязательных шагов нет.
  * Google и GA4 не обязательны (решения 802, 1044): без подключения Google и без ресурса GA4 шагов не появляется.
  * skipped: отложенное человеком (пометки «Подключений»), выбор этих ресурсов шагом не называем.
+ * leads: счетчик и сайт ведет «Настройка сайта», тогда шаг это ее просьба, а не выбор руками (Issue #1206).
  */
-export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<ServiceId> = new Set()): string[] {
+export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<ServiceId> = new Set(), leads?: SetupLeads): string[] {
   const viewer = viewerOf(me);
   const site = siteOf(probe, me);
   if (!site) return unsavedSteps(me, viewer);
   const steps: string[] = [];
+  const counterLead = skipped.has("metrika") ? null : leads?.metrika ?? null;
   const ya = yandex(me);
   if (ya && BROKEN.includes(ya.status)) {
     steps.push(brokenText("Яндексу", ya, viewer));
@@ -86,13 +89,15 @@ export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<Servi
       : "Подключите Яндекс на экране «Подключения». Если счетчик и сайт в Вебмастере на аккаунте другого человека, отправьте ему ссылку: там же «Отправить ссылку владельцу».");
   } else {
     const rights = webmasterRights(site);
-    if (rights && rights !== "ok") steps.push(`${WEBMASTER_RIGHTS[rights].note}.`);
-    if (!site.metrika_counter_id && !skipped.has("metrika")) {
+    const hostLead = skipped.has("webmaster") && !site.webmaster_host_id ? null : leads?.webmaster ?? null;
+    steps.push(...new Set([counterLead, hostLead].filter((x) => x !== null).map(leadStep).filter((x) => x !== null)));
+    if (rights && rights !== "ok" && !hostLead) steps.push(`${WEBMASTER_RIGHTS[rights].note}.`);
+    if (!site.metrika_counter_id && !skipped.has("metrika") && !counterLead) {
       steps.push(probe.counters.status === "found" && probe.counters.ids.some((id) => !probe.counters.inactive?.includes(id))
         ? "На сайте стоит счетчик Метрики, но в проекте он не выбран. Выберите его на шаге «Яндекс Метрика». Если в списке его нет, он на другом аккаунте, например у прежнего подрядчика: попросите у него доступ."
         : "Выберите счетчик на шаге «Яндекс Метрика».");
     }
-    if (!site.webmaster_host_id && rights !== "host_missing" && !skipped.has("webmaster")) steps.push("Выберите сайт на шаге «Яндекс Вебмастер».");
+    if (!site.webmaster_host_id && rights !== "host_missing" && !skipped.has("webmaster") && !hostLead) steps.push("Выберите сайт на шаге «Яндекс Вебмастер».");
   }
   // Отозванный или не подключенный Google не держит блок: подключение по желанию, отключить мог сам клиент.
   const gg = google(me);
@@ -111,7 +116,7 @@ export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<Servi
     if (googleOffers(me).gsc && googleGrants(gg).gsc !== false && !site.gsc_site_url && !skipped.has("google")) steps.push("Выберите сайт Search Console на шаге «Google».");
   }
   // Только «не нашли» по коду главной: «не определили» и «нет данных» это не отсутствие счетчика.
-  if (!site.metrika_counter_id && !site.ga4_property_id && !skipped.has("metrika") && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") {
+  if (!site.metrika_counter_id && !site.ga4_property_id && !skipped.has("metrika") && !counterLead && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") {
     steps.push("В коде главной страницы счетчики не нашли: они могут стоять через диспетчер тегов. Если после получения доступа счетчика нет и в аккаунте, его нужно создать: для этого ниже есть сообщение разработчику «Не нашли ни одного счетчика».");
   }
   return steps;
@@ -158,11 +163,11 @@ function repairNeeded(probe: SiteProbe, me: Me): boolean {
 }
 
 /** Какое сообщение предложить первым; человек может выбрать другое. null: ничего не предлагаем, сначала шаг выше. */
-export function developerCase(probe: SiteProbe, me?: Me): DeveloperCase | null {
+export function developerCase(probe: SiteProbe, me?: Me, byUs = false): DeveloperCase | null {
   if (me && repairNeeded(probe, me)) return null;
   const site = siteOf(probe, me);
   const chosen = Boolean(site?.metrika_counter_id || site?.ga4_property_id);
-  if (!chosen && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") return "no_counter";
+  if (!chosen && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") return byUs ? null : "no_counter"; // счетчик создает «Настройка сайта»: второй разработчику не заказываем
   const yaOn = me ? yandex(me)?.status === "connected" : false;
   const running = probe.counters.ids.some((id) => !probe.counters.inactive?.includes(id)); // выключенная вставка о чужом аккаунте не говорит
   if (site && yaOn && !site.metrika_counter_id && probe.counters.status === "found" && running) return "contractor";
@@ -197,10 +202,10 @@ export function developerMessage(host: string, kind: DeveloperCase, site?: Site 
   return `Здравствуйте! Просьба помочь по сайту ${host}. ${request} Пароли и ключи передавать не нужно.`;
 }
 
-function DeveloperRequest({ probe, me }: { probe: SiteProbe; me?: Me }) {
+function DeveloperRequest({ probe, me, byUs }: { probe: SiteProbe; me?: Me; byUs: boolean }) {
   const [choice, setChoice] = useState<DeveloperCase | null>(null);
   const [notice, setNotice] = useState("");
-  const kind = choice ?? developerCase(probe, me);
+  const kind = choice ?? developerCase(probe, me, byUs);
   const message = kind ? developerMessage(domainForMessage(probe.url), kind, siteOf(probe, me)) : "";
   async function copy() {
     try {
@@ -238,11 +243,17 @@ function DeveloperRequest({ probe, me }: { probe: SiteProbe; me?: Me }) {
   );
 }
 
+/** Просьба настройки одной строкой. null: от человека сейчас ничего не нужно. */
+function leadStep(l: SetupLead | "loading"): string | null {
+  if (l === "loading") return `${LEAD_LOADING}.`;
+  return l.self ? null : `${l.ask}. Что сделать, написано в «Подключениях», в карточке «Настройка сайта».`;
+}
+
 /** Без сведений о вошедшем (сеанс еще не загружен) советов нет: остается только сообщение разработчику. */
-export function ConnectAccessHelp({ probe, me }: { probe: SiteProbe; me?: Me }) {
+export function ConnectAccessHelp({ probe, me, leads }: { probe: SiteProbe; me?: Me; leads?: SetupLeads }) {
   const skipped = useSkipped(me?.client.id ?? "");
-  const steps = me ? accessSteps(probe, me, skipped) : [];
-  const request = <DeveloperRequest probe={probe} me={me} />;
+  const steps = me ? accessSteps(probe, me, skipped, leads) : [];
+  const request = <DeveloperRequest probe={probe} me={me} byUs={Boolean(leads?.metrika)} />;
   if (me && steps.length === 0) {
     const site = siteOf(probe, me);
     const complete = Boolean(site?.metrika_counter_id && site.webmaster_host_id && googleWithoutRight(me, site, false).length === 0);

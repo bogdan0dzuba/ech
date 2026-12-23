@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AdminQueueItem, AttentionOutcome, BlogFileOutcome } from "../api/types";
 import { useMe } from "../auth/session";
@@ -49,7 +50,7 @@ function Queue({ items }: { items: AdminQueueItem[] }) {
           <tbody>
             {items.map((x) => (
               <tr key={x.client_id + "/" + x.step}>
-                <td>{x.client_name}</td>
+                <td><Link to={`/admin/clients/${encodeURIComponent(x.client_id)}`}>{x.client_name}</Link></td>
                 <td>
                   {x.title}
                   {x.text && <div className="xs muted">{x.text}</div>}

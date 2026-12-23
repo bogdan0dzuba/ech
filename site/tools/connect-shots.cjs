@@ -25,6 +25,7 @@ const dns = {
   records: [{ type: 'CNAME', name: 'blog.vash-sait.ru', short: 'blog', value: 'client.b.echo-ai.tech' }],
 };
 const wordpress = { status: 'pending', again: false, tag: false, upload_url: 'https://vash-sait.ru/wp-admin/plugin-install.php?tab=upload', settings_url: 'https://vash-sait.ru/wp-admin/' };
+const github = { status: 'pending', reason: null, main: false, app_page: 'https://github.com/apps/', ready: false, merge: false, app: true };
 const DOMAIN = 'vash-sait.ru';
 
 // имя файла, ответ сервера, заголовок карточки, что обвести
@@ -33,6 +34,8 @@ const SHOTS = [
   ['google', base(DOMAIN), 'Google', ['Подключить Google']],
   ['telegram', base(DOMAIN), 'Telegram-канал', ['Подключить Telegram']],
   ['wordpress', { ...base(DOMAIN), site: site({ wordpress }) }, 'Сайт на WordPress', ['Скачать плагин', 'Открыть загрузку плагинов', 'Подключить сайт']],
+  // движок не узнали: шаг свернут под вопросом, полный с условиями занял бы три экрана
+  ['github', { ...base(DOMAIN), github }, 'Сайт на GitHub', ['Да, сайт лежит на GitHub']],
   ['code', { ...base(DOMAIN), site: site({ code }) }, 'Счетчик на сайте', ['Скопировать задание с кодом']],
   ['code-dns', { ...base(DOMAIN), site: site({ code, dns }) }, 'Счетчик на сайте', ['Скопировать все задание: код и запись домена']],
 ];
@@ -41,7 +44,7 @@ const SHOTS = [
 function mark(card, names) {
   const single = names.length === 1;
   names.forEach((name, i) => {
-    const el = [...card.querySelectorAll('button, a')].find((x) => x.textContent === name);
+    const el = [...card.querySelectorAll('button, a, summary')].find((x) => x.textContent === name);
     if (!el) throw new Error('нет кнопки: ' + name);
     const r = el.getBoundingClientRect(), frame = document.createElement('div');
     Object.assign(frame.style, { position: 'absolute', left: r.left + scrollX - 5 + 'px', top: r.top + scrollY - 5 + 'px', width: r.width + 10 + 'px',

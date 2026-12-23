@@ -1,5 +1,5 @@
 // Шаги «Метрика» и «Вебмастер»: только подходящие ресурсы, единственный предвыбран, чужое скрыто и не выбирается (Issue #494).
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -311,5 +311,100 @@ describe("отчет #1206: инструкция и выбор говорят о
     expect(getProbe.mock.calls.length).toBe(before);
     expect(await screen.findByRole("radio", { name: /Сайт ВентПром/ })).toBeTruthy();
     expect((screen.getByRole("button", { name: "Проверить еще раз" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+});
+
+describe("счетчик и сайт ведет «Настройка сайта» (№1206)", () => {
+  const linked: Me = { ...meWith(), connections: [{ provider: "yandex", status: "connected", scopes: ["metrika:write", "webmaster:verify"], updated_at: null, delegated: true }] };
+  const setup = (code: string | null, over: object = {}) => ({
+    site: siteBase.url, host: "ventprom.example", status: "active", busy: false, held: false, yandex: true, channel: "tilda",
+    consent: { at: null, version: "1", actions: ["counter_create", "webmaster_add"], source: "owner" }, offer: { version: "1", actions: [] }, steps: {}, values: {}, journal: [],
+    needs: code ? [{ code, reason: null, counters: [], url: null, connected: false, link: true }] : [], ...over,
+  });
+  const empty: DiscoverResponse = { metrika: { status: "none", items: [] }, webmaster: { status: "none", items: [] } };
+  const withSetup = (path: string, code: string | null, d = empty, me = linked) => show(me, path, d, { getSiteSetup: vi.fn().mockResolvedValue(setup(code)), sitePluginUrl: () => "#" });
+
+  it("«Метрика»: вместо «как создать счетчик» шаг настройки, «Дальше» не ставит пропуск", async () => {
+    await withSetup("/connect?step=metrika&guided=1", "check_account");
+    expect(await screen.findByText(/Счетчик найдем или создадим сами\. Подтвердите, что доступ дал клиент/)).toBeTruthy();
+    expect(screen.queryByText(/Как создать и поставить/i)).toBeNull();
+    expect(screen.getByRole("link", { name: "Что сделать" }).getAttribute("href")).toBe("/connect#site-setup");
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(await screen.findByText(/Сайт добавим в Вебмастер сами/)).toBeTruthy();
+    expect(window.localStorage.getItem("echo.connections.skipped.v1:c") ?? "[]").toBe("[]");
+    expect(screen.queryByText(/Как добавить сайт/)).toBeNull();
+  });
+
+  it("сайт не читается: ручной путь остается", async () => {
+    await withSetup("/connect?step=metrika", "site_closed");
+    expect(await screen.findByRole("link", { name: "как создать и поставить счетчик самому" })).toBeTruthy();
+  });
+
+  it("сайт не читается: «Ниже счетчики» без списка ниже не пишем; «Что сделать» снимает пропуск", async () => {
+    window.localStorage.setItem("echo.connections.skipped.v1:c", '["metrika"]');
+    await withSetup("/connect?step=metrika&guided=1", "site_closed");
+    await screen.findByRole("link", { name: "Что сделать" });
+    expect(document.body.textContent).not.toContain("Ниже счетчики");
+    await userEvent.click(screen.getByRole("link", { name: "Что сделать" }));
+    expect(window.localStorage.getItem("echo.connections.skipped.v1:c")).toBe("[]");
+  });
+
+  it.each([
+    [{ status: "found", ids: ["99900001"] }, /Нашли на вашем сайте счетчик/],
+    [{ status: "not_determined", ids: [], unsure: "number" }, /Второй счетчик не ставьте/],
+  ])("на сайте чужой счетчик или непонятный код %#: создать новый не обещаем, шаг настройки называем", async (counters, said) => {
+    const probe = { url: siteBase.url, status: "ok", reason: null, checked_at: null, engine: "tilda", counters };
+    await show(linked, "/connect?step=metrika", empty, { getSiteSetup: vi.fn().mockResolvedValue(setup("check_account")), getProbe: vi.fn().mockResolvedValue(probe) });
+    expect(await screen.findByText(said)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Что сделать" })).toBeTruthy();
+    expect(document.body.textContent).toContain("Подтвердите, что доступ дал клиент");
+    expect(document.body.textContent).not.toContain("создадим сами");
+  });
+
+  it("пока ответ настройки идет, инструкция «создайте сами» не мелькает", async () => {
+    await show(linked, "/connect?step=metrika", empty, { getSiteSetup: vi.fn(() => new Promise(() => undefined)) });
+    expect(await screen.findByLabelText("Проверяем ход настройки сайта")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /создать и поставить счетчик/i })).toBeNull();
+  });
+
+  it("подходящий счетчик в аккаунте есть: выбор остается; ответа настройки нет: прежняя инструкция", async () => {
+    await withSetup("/connect?step=metrika", "check_account", metrika([counter()]));
+    expect(await screen.findByRole("button", { name: "Все верно" })).toBeTruthy();
+    expect(screen.queryByText(/создадим сами/)).toBeNull();
+  });
+
+  it("настройка не ответила: прежняя инструкция", async () => {
+    await show(linked, "/connect?step=metrika", empty, { getSiteSetup: vi.fn().mockRejectedValue(new Error("сбой")) });
+    expect((await screen.findAllByRole("link", { name: /создать и поставить счетчик/i })).length).toBe(1);
+    expect(screen.getByRole("button", { name: /Пропустить/ })).toBeTruthy();
+  });
+
+  it("сайт уже добавили мы, а список аккаунта еще прежний: не пишем, что сайтов нет", async () => {
+    const me = { ...linked, site: { ...linked.site!, webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "needs_confirm" as const, webmaster_by_setup: true } };
+    await withSetup("/connect?step=webmaster", "install_code", empty, me);
+    expect(await screen.findByText(/Ждет код на сайте: права подтвердим сами/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByRole("link", { name: "Что сделать" })).toBeTruthy());
+    expect(screen.queryByText(/сайтов нет/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Сохранить" })).toBeNull();
+  });
+
+  it("итог мастера и шаг «Сайт» говорят словами настройки, а не «Нет доступа» и «Выберите счетчик»", async () => {
+    const me = { ...linked, site: { ...linked.site!, webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "needs_confirm" as const } };
+    await withSetup("/connect?step=done&guided=1", "site_closed", empty, me);
+    expect(await screen.findByText(/Вебмастер: сайт есть в Вебмастере, осталось подтвердить/)).toBeTruthy();
+    expect(document.body.textContent).toContain("Метрика: счетчик найдем или создадим сами");
+    expect(document.body.textContent).not.toContain("Нет доступа");
+    cleanup();
+    const probe = { url: siteBase.url, status: "ok", reason: null, checked_at: null, engine: "tilda", counters: { status: "not_in_html", ids: [] }, ga4: { status: "not_in_html", ids: [] } };
+    await show(me, "/connect?step=site&guided=1", empty, { getSiteSetup: vi.fn().mockResolvedValue(setup("site_closed")), getProbe: vi.fn().mockResolvedValue(probe) });
+    expect(await screen.findByText(/Сайт не открылся для проверки\. Что сделать, написано в «Подключениях»/)).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/Нет доступа к данным|Выберите счетчик на шаге|его нужно создать/);
+  });
+
+  it("сайт в Вебмастере добавлен и не подтвержден: одна плашка настройки вместо «нет доступа к данным»", async () => {
+    const me = { ...linked, site: { ...linked.site!, webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "needs_confirm" as const } };
+    await withSetup("/connect?step=webmaster", "site_closed", webmaster([host({ verified: false, selected: true })]), me);
+    expect(await screen.findByText(/Сайт есть в Вебмастере, осталось подтвердить/)).toBeTruthy();
+    expect(screen.queryByText(/Яндекс не дал их прочитать/)).toBeNull();
   });
 });

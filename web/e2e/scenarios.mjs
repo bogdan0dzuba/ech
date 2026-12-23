@@ -1103,7 +1103,7 @@ export const scenarios = {
     await go("/?connect_error=strannyj");
     await page.getByText(/код: strannyj/).waitFor();
     await go("/?connected=1");
-    await page.getByText(/Яндекс подключен\. Теперь/).waitFor();
+    await page.getByText(/Яндекс подключен\. Что осталось сделать/).waitFor();
     // Подключали с шага мастера (Issue #577): возврат на тот же шаг, а не на «Обзор»
     await start("connected", "/connect?step=metrika&guided=1");
     await page.getByRole("heading", { name: "Яндекс Метрика" }).waitFor();

@@ -1,4 +1,6 @@
 """Сборка анонса из текста статьи (publishing/announce.py): только слова статьи, без сумм, призывов купить и адресов."""
+import time
+
 import pytest
 
 from echo_api import telegram_publisher as tp
@@ -46,7 +48,8 @@ def test_text_is_title_description_and_plain_paragraphs_with_one_link():
     assert [(e["type"], e.get("url")) for e in entities] == [("bold", None), ("text_link", LINK)]
 
 
-ARTICLE = """Измерьте стену в трех местах и берите меньшее число: в старых домах стены расходятся. Запас у пола и потолка оставляйте отдельно, иначе верхние шкафы не встанут по уровню и мастер вернется еще раз.
+ARTICLE = """Измерьте стену в трех местах и берите меньшее число: в старых домах стены расходятся. \
+Запас у пола и потолка оставляйте отдельно, иначе верхние шкафы не встанут по уровню и мастер вернется еще раз.
 
 ## Как снять размеры
 
@@ -99,7 +102,10 @@ def test_short_introduction_falls_back_to_description_and_paragraphs():
 
 @pytest.mark.parametrize("old,new", [
     ("Запишите три размера", "Закажите замер у нас. Запишите три размера"),  # реклама: дальше абзац не читается
-    ("Запишите три размера и сверьте их с таблицей до визита мастера.", "Измерьте стену в трех местах и берите меньшее число."),  # повтор
+    ("Запишите три размера и сверьте их с таблицей до визита мастера.",
+     "Измерьте стену в трех местах и берите меньшее число."),  # повтор
+    ("Запишите три размера", "- размеры\n- фото\n\nС ними запишите три размера"),  # речь о пропущенном списке
+    ("## Вывод", "## Заключение договора"), ("## Вывод", "## Коротко о мастерах"),  # раздел не о выводе
     ("Запишите три размера", "Как в примерах выше, запишите три размера"),
     ("Запишите три размера", "Запишите " + "очень " * 50 + "три размера"),
 ])
@@ -119,7 +125,49 @@ def test_one_heading_is_not_a_list_and_bad_headings_are_dropped():
 def test_address_in_parentheses_is_dropped_with_them():
     text = make(body=ARTICLE.replace("берите меньшее число:", "берите меньшее число (см. вашсайт.ru/zamer/):"))
     assert "берите меньшее число: в старых" in text and "вашсайт" not in text
-    assert "почт" not in make(body=ARTICLE.replace("Запас у пола", "Пишите на почту (a@kuhni.ru). Запас у пола") + "\n\n" + BODY)
+    mail = ARTICLE.replace("Запас у пола", "Пишите на почту (a@kuhni.ru). Запас у пола") + "\n\n" + BODY
+    assert "почт" not in make(body=mail)
+
+
+def test_whole_post_is_measured_with_the_visible_link_and_the_advice():
+    room = 1500 - announce.utf16(LINK) - len("Читать статью: ") - len(TITLE) - 4
+    fits = "Слово " + "а" * (room - 7) + "."
+    assert make(desc="", body=fits, channel="vk").count("а" * 100)
+    with pytest.raises(announce.NoText):
+        make(desc="", body=fits.replace("Слово ", "Слово а"), channel="vk")
+    advice = "Запишите три размера и сверьте их с таблицей до визита мастера."
+    text = make(body="Слово " + "а" * 900 + ".\n\n## Вывод\n\n" + advice)
+    assert "Запишите" not in text and "ааа" in text
+
+
+def test_advice_is_three_sentences_at_most():
+    text = make(body=ARTICLE.replace("Запишите три", "Возьмите рулетку. Позовите помощника. Запишите три"))
+    assert "Позовите помощника." in text and "до визита" in text and "сфотографируйте" not in text
+
+
+def test_telegram_channel_address_is_an_address():
+    body = ARTICLE.replace("Что взять с собой", "Наш канал t.me/kuhni")
+    text = make(body=body.replace("Запас у", "Есть t.me/kuhni. Запас у"))
+    assert "t.me" not in text
+
+
+def test_post_shorter_than_telegram_accepts_is_no_text():
+    for extra in range(140, 200):
+        try:
+            text = make(title="", desc="", body="Слово " + "а" * extra + ".")
+        except announce.NoText:
+            continue
+        tp.prepare_text(text.replace("{{article_url}}", LINK), LINK)  # собранный пост канал примет
+
+
+@pytest.mark.parametrize("evil", [
+    "(" + "a-" * 20_000, "[" + "a" * 40_000, "(" * 40_000, "## " + "a-" * 20_000, " " * 40_000 + "("])
+def test_hostile_text_does_not_hang(evil):
+    started = time.monotonic()
+    make(body=ARTICLE + "\n\n" + evil)
+    with pytest.raises(tp.PostError):
+        tp.prepare_text(evil * 2, LINK)
+    assert time.monotonic() - started < 3
 
 
 @pytest.mark.parametrize("bad", [

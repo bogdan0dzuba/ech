@@ -493,6 +493,14 @@ class Variants(Base):
         self.variant(words + "\n\nЧитать статью: {{article_url}}\n")
         self.assertIn("variant-length", codes(self.r.run()))
 
+    def test_telegram_list_dots_are_counted_as_sent(self):
+        head = "**Как посчитать SEO продвижение сайта**\n\n"
+        rows = "- Слово\n" * 100
+        room = ca.CHANNEL_LIMITS["tg"] - len(head) + 4 - 8 * 100 - len("\nЧитать статью")
+        for extra, bad in [(0, False), (1, True)]:
+            self.variant(head + "а" * (room - 1 + extra) + "\n" + rows + "\n[Читать статью]({{article_url}})\n")
+            self.assertEqual("variant-length" in codes(self.r.run()), bad, extra)
+
     def test_length_limits(self):
         self.variant("**Короткий анонс**\n\nЧитать: {{article_url}}\n")
         self.assertIn("variant-length", codes(self.r.run()))

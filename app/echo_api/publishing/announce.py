@@ -18,19 +18,19 @@ BODY_TARGET = 500  # набрали столько знаков текста с�
 TAIL = "Читать статью: " + ARTICLE_URL_MARK
 TAILS = {"tg": "[Читать статью](%s)" % ARTICLE_URL_MARK}  # ссылка внутри слов: Telegram это умеет, ВКонтакте нет
 LEAD_MIN = 150  # вводная часть короче сути не дает
-ADVICE_MAX = 260  # совет из «Вывода»: одно-два предложения
+ADVICE_MAX, ADVICE_SENTENCES = 260, 3  # совет из «Вывода»
 INSIDE, INSIDE_MAX, INSIDE_LEN = "**В статье**", 4, 90
 # подзаголовок, который читателю ленты ничего не обещает
 _SERVICE = re.compile(r"(?:вывод|итог|заключени|источник|введени|коротко|частые вопрос|вопросы и ответ|содержани)|.*\bпомо(?:га|ч|ж|щ)", re.I)
-_ADVICE = re.compile(r"(?:вывод|итог|заключени|коротко)", re.I)
+_ADVICE = re.compile(r"(?:вывод\w*|итог\w*|заключение|коротко)\s*(?::.*)?$", re.I)
 _ASSET = re.compile(r"таблиц|матриц|шаблон|чек-?лист|расчет|пример|сравнени", re.I)  # то, ради чего открывают статью
 
 _LINK = re.compile(r"(?<!!)\[([^\]\[]*)\]\([^()\s]*(?:\s+\"[^\"]*\")?\)")
 _NOT_PLAIN = re.compile(r"(?:\t| {2,})|\s*(?:#|\||>|[-*+•·▪–—]\s|\d+[.)]\s|```|~~~|<|!\[|\[|\{|:::)")  # заголовок, таблица, список, код, картинка, html
-_ADDRESS = r"https?:|www\.|(?<![\w.])[\w-]{2,}(?:\.[\w-]+)*\.[a-zа-я]{2,}(?!\w)"
+_ADDRESS = r"https?:|www\.|\bt\.me\b|(?<![\w.])[\w-]{2,}(?:\.[\w-]+)*\.[a-zа-я]{2,}(?!\w)"
 _RESIDUE = re.compile(r"[\[\]{}<>*_`|@#\\]|" + _ADDRESS, re.I)
 # пояснение в скобках с адресом: «каталог (вашсайт.ru/blog/)»; предложение целое и без него
-_PAREN = re.compile(r"\s*\((?=[^()@]*(?:%s))[^()@]*\)" % _ADDRESS, re.I)
+_PAREN = re.compile(r"\s*\((?=[^()@]{0,300}(?:%s))[^()@]{0,300}\)" % _ADDRESS, re.I)
 _MONEY = re.compile(r"\d[\s\u00a0\u202f]*(?:тыс[а-я.]*|млн\.?|млрд\.?|к)?[\s\u00a0\u202f]*(?:₽|руб|р\.|р\b|\$|€|£|¥|долл|евро|юан|тенге|rub|usd|eur)"
                     r"|[$€£¥₽][\s\u00a0\u202f]*\d|\b(?:рубл|доллар|тысяч|миллион)|\d\s*(?:тыс|млн|млрд|т\.\s*р|тр\b)"
                     r"|\d[\s\u00a0\u202f]*(?:в|/)\s*(?:месяц|мес\b|год|день|сутки|час\b|неделю)"
@@ -124,7 +124,7 @@ def sections(body_md: str) -> tuple[str, list[tuple[str, str]]]:
     text = re.sub(r"(?ms)^[ \t]*(```|~~~).*?(?:^[ \t]*\1[^\n]*$|\Z)", "", (body_md or "").replace("\r\n", "\n").replace("\r", "\n"))
     lead = re.split(r"(?m)^#{2,6}[ \t]", text, maxsplit=1)[0]
     parts = re.split(r"(?m)^##[ \t]+(.+)$", text)
-    return lead, [(_plain(h).rstrip("# ").strip(), t) for h, t in zip(parts[1::2], parts[2::2], strict=True)]
+    return lead, [(_plain(h[:500]).rstrip("# ").strip(), t) for h, t in zip(parts[1::2], parts[2::2], strict=True)]
 
 
 def inside(heads: list[str]) -> list[str]:
@@ -141,7 +141,8 @@ def advice(parts: list[tuple[str, str]], said: list[str]) -> str:
     for head, text in reversed(parts):
         if _ADVICE.match(head):
             kept: list[str] = []
-            for s in sentences(next(iter(paragraphs(text)), "")):
+            # только абзац, с которого раздел начинается: после пропущенного списка он говорил бы о нем
+            for s in sentences(next(iter(paragraphs(re.split(r"\n[ \t]*\n", text.strip(), maxsplit=1)[0])), ""))[:ADVICE_SENTENCES]:
                 if not _fits_feed(s) or _repeats(s, said) or utf16(" ".join([*kept, s])) > ADVICE_MAX:
                     break
                 kept.append(s)
@@ -153,7 +154,7 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
     """Текст анонса с одной меткой {{article_url}}. link_len: длина готовой ссылки с метками (UTF-16)."""
     tail = TAILS.get(channel, TAIL)
     # адрес, спрятанный в словах, в длину поста не входит
-    tail_len = utf16(TAIL.replace(ARTICLE_URL_MARK, "")) + (link_len if tail == TAIL else 0)
+    tail_len = utf16(TAIL.replace(ARTICLE_URL_MARK, "")) + link_len if tail == TAIL else utf16(_plain(tail))
     limit = LIMITS[channel] - tail_len
     title, description = _plain(title or ""), _plain(description or "")
     lead, parts = sections(body_md)

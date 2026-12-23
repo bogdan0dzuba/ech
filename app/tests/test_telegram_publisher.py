@@ -833,8 +833,10 @@ def test_link_inside_words_is_sent_without_the_address_and_keeps_the_card():
 
 @pytest.mark.parametrize("template", [
     HIDDEN + " {{article_url}}", HIDDEN + "\n\n[Еще раз]({{article_url}})",  # ссылка вторая
+    HIDDEN + " https://evil.example/go?to={{article_url}}",  # вторая внутри чужого адреса
     HIDDEN.replace("[Читать", "**[Читать") + "**",  # выделение вокруг ссылки
-    HIDDEN.replace("Читать статью", " "), HIDDEN.replace("Читать статью", "Читать **всю** статью"),
+    HIDDEN.replace("Читать статью", " "), HIDDEN.replace("Читать статью", "\u200b"),
+    HIDDEN.replace("Читать статью", "Читать **всю** статью"),
     HIDDEN.replace("({{article_url}})", "({{article_url}}&x=1)"), HIDDEN.replace("]({{", "](https://evil.example/?u={{"),
     HIDDEN.replace("({{article_url}})", "(https://evil.example/)"),  # ссылки статьи нет
 ])

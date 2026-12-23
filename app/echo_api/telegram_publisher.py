@@ -179,7 +179,8 @@ def render_variant(template: str, article_url: str, key: str, secret: str) -> st
     return template.replace(ARTICLE_URL_MARK, article_link(article_url, idempotency_token(key, secret)))
 
 
-HIDDEN_LINK = r"\[([^\[\]\n*]*[^\[\]\s*][^\[\]\n*]*)\]\(%s\)"  # то же правило в scripts/check_articles.py
+# то же правило в scripts/check_articles.py
+HIDDEN_LINK = r"\[([^\[\]\n*]{0,200}[0-9A-Za-zА-Яа-я][^\[\]\n*]{0,200})\]\(%s\)"
 
 
 def _bold(text: str) -> "tuple[str, list]":

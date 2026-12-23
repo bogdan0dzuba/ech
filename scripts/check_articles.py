@@ -51,7 +51,7 @@ YMYL = {"нет", "медицина", "право", "финансы", "безо�
 # границы ссылки в анонсе: те же, что у публикатора (app/echo_api/publishing/marker.py, LINK_START и LINK_END)
 VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\}\}(?=[.,;:!?)\]»"'”“’…]*(?:\s|$))""")
 # ссылка внутри слов, только Telegram: то же правило, что в app/echo_api/telegram_publisher.py (HIDDEN_LINK)
-HIDDEN_LINK = re.compile(r"\[([^\[\]\n*]*[^\[\]\s*][^\[\]\n*]*)\]\(\{\{article_url\}\}\)")
+HIDDEN_LINK = re.compile(r"\[([^\[\]\n*]{0,200}[0-9A-Za-zА-Яа-я][^\[\]\n*]{0,200})\]\(\{\{article_url\}\}\)")
 CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
 CHANNEL_MIN = 200
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
@@ -1504,7 +1504,10 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
     # длина: UTF-16 после снятия разметки, ссылка по длине настоящего адреса плюс метки и запас
     # адрес, спрятанный в словах, читатель не видит: в длину он не входит
     plain = re.sub(r"\*\*(.+?)\*\*", r"\1", HIDDEN_LINK.sub(r"\1", body.strip()) if code == "tg" else body.strip())
-    plain = re.sub(r"(?m)^\s*[-*]\s+", "", plain)
+    if code == "tg":  # публикатор ставит точку списка вместо «- »: длина та же, что у отправленного текста
+        plain = re.sub(r"(?m)^- (?=\S)", "• ", plain)
+    else:
+        plain = re.sub(r"(?m)^\s*[-*]\s+", "", plain)
     domain = brief_domain(c.brief)
     slug = re.sub(r"^\d+-", "", m.group("stem"))
     dlen = len(domain) if domain else v["domain_fallback_len"]

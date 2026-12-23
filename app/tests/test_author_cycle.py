@@ -30,6 +30,7 @@ ANSWER = """# Кухонный уголок для маленькой кухни
 Обозначьте контур сиденья на полу малярной лентой. Проверьте, удобно ли выйти из-за стола,
 когда соседнее место занято.
 """
+QUEUE_NOW = int(datetime(2026, 12, 17, 9, tzinfo=UTC).timestamp())  # день набора тем, а не настоящее сегодня
 QUERIES = ("кухонный уголок", "обеденный стол на кухню")  # первая в плане, вторая свободна
 
 
@@ -50,7 +51,7 @@ def test_approved_plan_to_fake_publication(web, db, gw, monkeypatch, tmp_path):
     for name in ("brief-public.md", "site-pages.tsv"):
         (directory / name).write_text(item["files"][name], encoding="utf-8")
     commit()
-    assert queue.build(repo, [])["next"]["action"] == "topics"
+    assert queue.build(repo, [], now=QUEUE_NOW)["next"]["action"] == "topics"
     # Имитируем поступление набора, уже согласованного в ready. Очередь читает из него версию брифа и запросы.
     brief_sha = hashlib.sha256(item["files"]["brief-public.md"].encode()).hexdigest()
     topics = directory / "topics"
@@ -58,10 +59,10 @@ def test_approved_plan_to_fake_publication(web, db, gw, monkeypatch, tmp_path):
     topic_set = {"brief_sha": brief_sha, "topics": [{"query": q} for q in QUERIES]}
     (topics / "2026-12-17.json").write_text(json.dumps(topic_set), encoding="utf-8")
     commit()
-    assert queue.build(repo, [])["clients"][0]["reason"] == "waiting_plan"
+    assert queue.build(repo, [], now=QUEUE_NOW)["clients"][0]["reason"] == "waiting_plan"
     (directory / "plan.tsv").write_text(item["files"]["plan.tsv"], encoding="utf-8")
     commit()
-    selected = queue.build(repo, [])["next"]
+    selected = queue.build(repo, [], now=QUEUE_NOW)["next"]
     assert selected["action"] == "articles" and selected["marked"] and selected["pending"] == 1
 
     writer = load_script("generate_articles")
@@ -79,7 +80,7 @@ def test_approved_plan_to_fake_publication(web, db, gw, monkeypatch, tmp_path):
     assert not [x["code"] for x in result["findings"] if x["level"] == "error"]
     assert result["files"] == [topic["file"]]
     commit()
-    assert queue.build(repo, [])["clients"][0]["reason"] == "plan_done"  # в наборе есть свободная тема
+    assert queue.build(repo, [], now=QUEUE_NOW)["clients"][0]["reason"] == "plan_done"  # в наборе есть свободная тема
     seal_baseline(db, cid)
 
     def deliver():

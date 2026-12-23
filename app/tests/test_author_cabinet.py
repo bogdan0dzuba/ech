@@ -2,6 +2,7 @@ import hashlib
 import json
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -127,7 +128,8 @@ def test_local_author_text_in_cabinet(web, db, gw, monkeypatch, tmp_path):
     [path] = directory.glob("*/*.md")
     raw = path.read_text()
     assert "brief_sha: " + brief_sha[:12] in raw
-    [report] = import_tree(session_factory(), item["slug"], directory, merge_sha="a" * 40)
+    [report] = import_tree(session_factory(), item["slug"], directory, merge_sha="a" * 40,
+                           now=datetime(2026, 12, 10, 9, tzinfo=UTC))  # месяц плана из образца, не от сегодня
     assert report.status == "created", report
     db.expire_all()
     art = db.scalar(select(Article).where(Article.client_id == cid, Article.slug == path.stem.split("-", 1)[1]))

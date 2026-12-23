@@ -967,11 +967,13 @@ def test_month_cap_dry_run_counts_new_articles_of_this_run(db, cid, tmp_path):
 
 def test_month_cap_cli_exit_code_three(db, cid, tmp_path, capsys):
     set_cap(db, cid, override=1)
-    write_n(tmp_path, 2)
+    now = datetime.now(UTC)  # у команды нет своих часов: прошлый месяц она отклонила бы как month_cap_past_month
+    month = "%d-%02d" % (now.year + 1, 1)
+    write_n(tmp_path, 2, month=month, day=month + "-15")
     code = cli.main(["import", "kuhni", str(tmp_path / "content" / "kuhni"), "--no-git-check", "--dry-run",
                      "--merge-sha", MERGE])
     out = capsys.readouterr().out
-    assert code == 3 and "итого: capped 1, created 1" in out and "capped\t2026-12/02-a2.md\tart-2026-12-2\tmonth_cap_exceeded 2026-12 1/1 override" in out
+    assert code == 3 and "итого: capped 1, created 1" in out and "capped\t%s/02-a2.md\tart-%s-2\tmonth_cap_exceeded %s 1/1 override" % (month, month, month) in out
 
 
 def test_month_cap_check_runs_after_brief_check_and_leaves_no_rows(db, cid, tmp_path):

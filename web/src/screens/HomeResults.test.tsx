@@ -481,7 +481,9 @@ describe("Главная: график показателей", () => {
   const never = (reason: string) => vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(closed(s, p, reason === "first_collect" ? "pending" : "no_data", reason)));
   it.each([
     ["счетчика на сайте нет", "not_collected_yet", {}, setup(false), "Числа появятся после установки счетчика.", false],
-    ["счетчик не выбран", "counter_not_selected", { metrika_counter_id: null }, setup(true), "Числа появятся после установки счетчика.", false],
+    ["счетчик не выбран, настройка видит, что его нет", "counter_not_selected", { metrika_counter_id: null }, setup(false), "Числа появятся после установки счетчика.", false],
+    ["счетчик не выбран, но на сайте стоит", "counter_not_selected", { metrika_counter_id: null }, setup(true), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
+    ["счетчик не выбран, стоит ли он, не знаем", "counter_not_selected", { metrika_counter_id: null }, setup(false, "off"), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
     ["счетчик стоит", "not_collected_yet", {}, setup(true), "Числа появятся после первого сбора, он идет раз в сутки.", true],
     ["счетчик выбран руками, настройка не идет", "not_collected_yet", {}, setup(false, "off"), "Числа появятся после первого сбора, он идет раз в сутки.", true],
     ["идет первый сбор", "first_collect", {}, setup(false), "Собираем первые числа, обычно это несколько минут.", true],

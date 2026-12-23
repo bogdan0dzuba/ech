@@ -16,7 +16,7 @@ import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, r
 import { Badge, Banner, fmtDate, PageHead, Skeleton, useAsync } from "../ui/kit";
 import { needsDecision } from "../ui/status";
 import { isOwner, isTeam } from "../roles";
-import { launchMode, launchProgress, NUMBERS_WAIT, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
+import { launchMode, launchProgress, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
 import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
 import FirstDiagnostics from "./FirstDiagnostics";
@@ -259,7 +259,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     : yandexOn && setupRaw.status === "loading" ? "loading"
       : numbersWait(me.site, yandexOn, setupRaw.status === "ready" ? setupRaw.data : null);
   // Счетчика на сайте нет: свежих чисел тоже нет, пустой блок не показываем
-  const freshShown = wait !== "loading" && wait !== "yandex" && wait !== "counter";
+  const freshShown = wait !== "loading" && wait !== "yandex" && wait !== "choose" && wait !== "counter";
   const rangeKey = `${metricRange.period}:${metricRange.range ? `${metricRange.range.from}/${metricRange.range.to}` : ""}`;
   const dates = sourceDates?.key === rangeKey ? sourceDates : null;
   const changeMetricRange = (v: HomeRange) => {
@@ -464,7 +464,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         {v10 && pub.status === "error" && <BlockError what="не удалось проверить паузу выпуска" onRetry={pub.retry} />}
         {v10 && Boolean(me.site) && pc.status === "failed" && steps.find((s) => s.id === "access")?.state !== "skipped" && <BlockError what="не удалось проверить место публикации" onRetry={pc.retry} />}
         {v10 && strategy.status === "error" && <BlockError what="не удалось проверить согласование плана" onRetry={strategy.retry} />}
-        {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={onEmpty} wait={wait && wait !== "loading" ? NUMBERS_WAIT[wait] : null} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
+        {v10 && <V10Metrics key={me.client.id} period={metricRange.period} range={metricRange.range} onDates={setSourceDates} onEmpty={onEmpty} wait={wait === "loading" ? null : wait} google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} support={support} />}
         {v10 && insights.status === "ready" && (() => {
           const changes = insights.data.changes.filter((c) => c.trend === "up" || c.trend === "down").slice(0, 2);
           const checks = insights.data.actions.filter((a) => a.kind === "check" && isTeam(me)).slice(0, 1);

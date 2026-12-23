@@ -5,7 +5,7 @@ import { useApi } from "../../api/context";
 import type { AnalyticsPeriod, DateRange } from "../../api/types";
 import { DayChart } from "../../ui/DayChart";
 import { KpiRow, KpiTile } from "../../ui/KpiTile";
-import { neverCollected, periodReason, yandexState } from "../../home";
+import { neverCollected, NUMBERS_WAIT, periodReason, yandexState, type NumbersWait } from "../../home";
 import { SumTile } from "./Summary";
 import { fmtDate } from "../../ui/kit";
 import { periodNotes, periodRange } from "../analyticsModel";
@@ -21,7 +21,7 @@ export type FirstAnswer = "first_collect" | "google" | null;
 export interface SourceDates { key: string; goals: DateRange | null; search: DateRange | null }
 
 /** Показатели сайта и график используют одни ответы, как в «Аналитике». */
-export function V10Metrics({ period, range, google, support, onDates, onEmpty, wait }: { period: AnalyticsPeriod; range: DateRange | null; google: GoogleShown; support: boolean; onDates: (dates: SourceDates) => void; onEmpty: (empty: boolean, blank: boolean, first: FirstAnswer) => void; wait: string | null }) {
+export function V10Metrics({ period, range, google, support, onDates, onEmpty, wait }: { period: AnalyticsPeriod; range: DateRange | null; google: GoogleShown; support: boolean; onDates: (dates: SourceDates) => void; onEmpty: (empty: boolean, blank: boolean, first: FirstAnswer) => void; wait: NumbersWait | null }) {
   const api = useApi();
   const me = useMe();
   const defaults = ["goals:visits_no_robots", "search:clicks", "goals:leads", "search:impressions"];
@@ -96,7 +96,7 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   const sources = [...new Set(ordered.map((d) => d.source))];
   if (blank) return (
     <section className="v10-metrics" aria-label="Показатели сайта" data-testid="v10-metrics">
-      {wait && <p className="muted" role="status" data-testid="v10-wait">{wait}</p>}
+      {wait && <p className="muted" role="status" data-testid="v10-wait">{NUMBERS_WAIT[wait]}{wait === "choose" && <> <Link to="/connect?step=metrika">Выбрать счетчик</Link></>}</p>}
     </section>
   );
   return (

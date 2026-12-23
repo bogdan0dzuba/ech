@@ -79,16 +79,17 @@ export const yandexState = (me: Pick<Me, "connections">): "on" | "none" | "broke
   return status === "connected" ? "on" : status === "not_connected" ? "none" : "broken";
 };
 /** Чего ждут первые числа (Issue #1206). setup: ход настройки сайта, null: его не прочитать или она не идет. */
-export type NumbersWait = "collecting" | "yandex" | "counter" | "collect";
+export type NumbersWait = "collecting" | "yandex" | "choose" | "counter" | "collect";
 export function numbersWait(site: Pick<Site, "metrika_counter_id">, yandexOn: boolean, setup: Pick<SiteSetup, "status" | "steps"> | null): NumbersWait {
   if (!yandexOn) return "yandex";
-  // счетчик, выбранный руками, мог стоять на сайте и раньше: о коде судим только по идущей настройке
+  // счетчик мог стоять на сайте и раньше, выбран он или нет: о коде судим только по идущей настройке, иначе поставят второй
   const missing = setup !== null && (setup.status === "active" || setup.status === "expired") && !setup.steps.code && !setup.steps.data;
-  return !site.metrika_counter_id || missing ? "counter" : "collect";
+  return missing ? "counter" : site.metrika_counter_id ? "collect" : "choose";
 }
 export const NUMBERS_WAIT: Record<NumbersWait, string> = {
   collecting: "Собираем первые числа, обычно это несколько минут.",
   yandex: "Числа появятся после подключения Яндекса.",
+  choose: "Числа появятся, когда вы выберете счетчик Метрики.",
   counter: "Числа появятся после установки счетчика.",
   collect: "Числа появятся после первого сбора, он идет раз в сутки.",
 };

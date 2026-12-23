@@ -179,4 +179,30 @@ describe("«Аналитика»: блоки, которые ждут настр
     await waitFor(() => expect(text()).toContain("первый сбор не прошел"));
     expect(text()).not.toContain(CODE);
   });
+
+  it("ход настройки еще читается: сбора не обещаем", async () => {
+    show("analytics", meOf(chosen), new Promise(() => {}), [], "/analytics?tab=pages", { getSitePages: from("not_collected_yet") });
+    await waitFor(() => expect(text()).toContain("Проверяем ход настройки сайта."));
+    expect(text()).not.toContain("в течение суток");
+  });
+
+  it("у Google свой первый сбор: о счетчике не говорим", async () => {
+    const api = show("analytics", { ...meOf({ ...chosen, gsc_site_url: "https://example.ru/" }, "connected") }, setupOf(), [], "/analytics", { getMetricPeriods: periods("not_collected_yet") });
+    await waitFor(() => expect(text()).toContain(CODE));
+    expect(api.getMetricPeriods.mock.calls.some(([s]) => s === "google_search")).toBe(true);
+    const notes = [...document.querySelectorAll('[data-role="source-notes"] li')].map((x) => x.textContent ?? "");
+    expect(notes.find((x) => x.includes("Google"))).not.toContain(CODE);
+    const ours = [...document.querySelectorAll('[data-role="source-notes"] li')].find((x) => x.textContent?.includes(CODE));
+    expect(ours?.querySelector("a")?.getAttribute("href")).toBe("/connect#site-setup");
+  });
+
+  it("«Сейчас на сайте» при подключенном Google: счетчик и сайт заводит настройка, выбирать не просим", async () => {
+    const fresh = (source: string, reason: string) => ({ source, title: "", origin: source, status: "action_required", reason, metrics: [], today: null, yesterday: null, week: null, days: [], fetched_at: null, last_error: null, latest_settled_day: null, settled_through: null });
+    show("analytics", meOf({}, "connected"), setupOf({}, ["check_account"]), [], "/analytics", { getFreshNumbers: vi.fn().mockResolvedValue({ today: "2026-12-18", generated_at: "2026-12-18T10:00:00Z", refreshing: false, sources: [fresh("goals", "counter_not_selected"), fresh("search", "host_not_selected")] }) });
+    const line = (key: string) => document.querySelector(`[data-fresh-source="${key}"]`);
+    await waitFor(() => expect(line("goals")?.textContent).toContain("Счетчик найдем или создадим сами"));
+    expect(line("search")?.textContent).toContain("Сайт добавим в Вебмастер сами");
+    expect(line("goals")?.querySelector("a")?.getAttribute("href")).toBe("/connect#site-setup");
+    expect(document.querySelector('[data-role="fresh-now"]')?.textContent).not.toMatch(/выберите/i);
+  });
 });

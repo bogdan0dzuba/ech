@@ -34,9 +34,11 @@ export function diagView(s: SitePlanState, owner: boolean, tries: number, failed
   return { kind: "ready", items: s.plan.totals.items, high: s.plan.totals.high, checked: s.plan.crawl.checked };
 }
 
-/** Проверка сайта не удалась, и сам сервер ее больше не повторит (№1206): причина словами. null: повтор еще будет или беды нет. */
+/** Проверка сайта не удалась, и сам сервер ее больше не повторит (№1206): причина словами, без советов после нее (что делать, говорит сам экран). null: повтор еще будет или беды нет. */
 export function siteGaveUp(s: SitePlanState): string | null {
-  return s.site && s.plan?.status === "no_data" && !s.running && !s.waiting && !s.outdated && !s.retry_at ? (s.plan.reason ?? "причина неизвестна") : null;
+  if (!s.site || s.plan?.status !== "no_data" || s.running || s.waiting || s.outdated || s.retry_at) return null;
+  const reason = s.plan.reason ?? "причина неизвестна";
+  return /^.*?[.!?](?=\s|$)/s.exec(reason)?.[0] ?? reason; // без lookbehind: Safari 16.0-16.3 его не знает, и экран не открылся бы
 }
 
 type Load = { status: "loading" } | { status: "error" } | { status: "ready"; data: SitePlanState };

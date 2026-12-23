@@ -83,6 +83,13 @@ describe("боевой клиент API", () => {
     });
   });
 
+  it("ответ 500 показывается своим текстом, а не «Нет связи» (Issue #1385)", async () => {
+    const api = createHttpApi("https://api.test", vi.fn(async () => json({ error: "internal_error" }, 500)));
+    const e = await api.me(undefined, true).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: "internal_error", status: 500 });
+    expect(errorText(e)).toBe("Сервер не смог выполнить запрос. Повторите чуть позже.");
+  });
+
   it("сбой сети дает код network", async () => {
     const f = vi.fn().mockRejectedValue(new TypeError("fail"));
     const e = await createHttpApi("https://api.test", f as unknown as typeof fetch).getBrief().catch((x) => x);

@@ -102,6 +102,12 @@ def test_new_counts_only_those_who_came_themselves(web, db, gw, monkeypatch):
     both = make(db, "Помогает сотрудник")
     db.execute(update(AppUser).where(AppUser.id == uid).values(created_at=now() - timedelta(days=90)))
     db.add(Membership(client_id=both, user_id=uid, role="owner"))
+    # второй владелец-клиент проект не удваивает, а клиент-участник в проекте сотрудника не делает его клиентским
+    guest = AppUser(display_name="Второй", email="second@example.test", email_verified_at=now())
+    db.add(guest)
+    db.flush()
+    db.add_all([Membership(client_id=both, user_id=guest.id, role="owner"),
+                Membership(client_id=staff, user_id=guest.id, role="member")])
     for name, values in (("Давний", {"created_at": now() - timedelta(days=7, minutes=1)}), ("Свой", {"internal": True}),
                          ("Закрыт", {"status": "closed"}), ("Удален", {"status": "deleted"})):
         db.execute(update(Client).where(Client.id == make(db, name)).values(**values))

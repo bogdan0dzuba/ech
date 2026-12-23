@@ -1,13 +1,14 @@
-// Что вместо «выберите счетчик» и «подтвердите права» говорят экраны с числами, пока это ведет «Настройка сайта» (Issue #1206, замечание 30).
+// Что вместо «выберите счетчик» и «подтвердите права» говорят экраны с числами, пока это ведет «Настройка сайта» (Issue #1206, замечания 30, 34, 35).
 import { useEffect, useState } from "react";
 import { useApi } from "../api/context";
 import type { HealthSource, Me, SiteSetup } from "../api/types";
 import { useSessionOptional } from "../auth/session";
 import type { Loadable } from "../connections";
 import { googleActive } from "../google";
-import { numbersWait, yandexState } from "../home";
+import { NUMBERS_WAIT, numbersWait, yandexState } from "../home";
 import { webmasterRights } from "../setup";
 import { LEAD_LOADING, metrikaLead, setupLeads, setupMatters, type SetupLead } from "../setupLead";
+import { SITE_SETUP_PATH } from "../siteSetup";
 
 const LATE_MS = 8000;
 const COUNTER = ["counter_not_selected"];
@@ -34,16 +35,38 @@ function useSetup(need: (me: Me) => boolean): { me: Me; setup: Loadable<SiteSetu
   return { me, setup: got?.run === run ? got.setup : { status: "loading" } };
 }
 
-/** Слова и ссылка для источников, которые ждут настройку сайта. null: действует причина источника. */
-export function useSetupWhy(sources: HealthSource[]): (s: HealthSource) => Pick<SetupLead, "note" | "to" | "label"> | null {
+/** Источник без чисел: чей он и почему пуст. */
+type Stop = Pick<HealthSource, "key" | "reason">;
+type Why = Pick<SetupLead, "note" | "to" | "label">;
+/** Первого сбора еще не было. Без кода на сайте он ничего не принесет: ждем не сбор, а код (Issue #1206, замечание 35). */
+const isFirst = (s: Stop) => s.reason === "not_collected_yet" && ["goals", "search", "indexing"].includes(s.key);
+const CODE_WAIT: Why = { note: NUMBERS_WAIT.counter, to: SITE_SETUP_PATH, label: "Что сделать" };
+
+/**
+ * Слова и ссылка для источников, которые ждут настройку сайта. null: действует причина источника.
+ * first: отвечать и за источники без первого сбора; «Здоровье сайта» говорит о них своей общей строкой.
+ */
+export function useSetupWhy(sources: Stop[], first = false): (s: Stop) => Why | null {
   const waits = sources.some((s) => [...COUNTER, ...WEBMASTER].includes(s.reason ?? ""));
-  const got = useSetup((me) => waits && setupMatters(me));
+  const empty = first && sources.some(isFirst);
+  const got = useSetup((me) => (waits && setupMatters(me)) || (empty && Boolean(me.site?.metrika_counter_id) && yandexState(me) === "on"));
   return (s) => {
     if (!got) return null;
+    if (first && isFirst(s)) {
+      const data = got.setup.status === "ready" ? got.setup.data : null;
+      if (s.key !== "goals" && data?.steps.webmaster) return null; // права подтверждены: числа Вебмастера кода не ждут
+      return numbersWait(got.me, data) === "counter" ? CODE_WAIT : null;
+    }
     const leads = setupLeads(got.me, got.setup);
     const lead = COUNTER.includes(s.reason ?? "") ? leads.metrika : WEBMASTER.includes(s.reason ?? "") ? leads.webmaster : null;
     return lead === "loading" ? { note: LEAD_LOADING, to: "/connect", label: "Открыть «Подключения»" } : lead;
   };
+}
+
+/** То же для одного источника. */
+export function useStopWhy(key: string, reason: string | null): Why | null {
+  const stop = { key, reason };
+  return useSetupWhy([stop], true)(stop);
 }
 
 /** Из Вебмастера числа поиска идут и без счетчика. */

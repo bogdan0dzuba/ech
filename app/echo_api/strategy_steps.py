@@ -96,7 +96,8 @@ def _site_failed(db: Session, cid) -> dict | None:
     again = plan_svc.promised_retry(db, cid, row, site)
     then = ("Сервер повторит проверку сам, %s." % (
         "ближайшая попытка " + again.astimezone(MSK).strftime("%d.%m в %H:%M МСК") if again > datetime.now(UTC)
-        else "в ближайшие минуты") if again else "Сам сервер ее больше не повторит.")
+        else "в ближайшие минуты") if again
+        else "Сейчас идет новая проверка." if plan_svc.in_progress(row) else "Сам сервер ее больше не повторит.")
     return _step("site", False, "admin", "Проверить сайт не удалось: %s. %s Проверьте, что сайт открывается: тогда "
                  "владелец проекта может запустить проверку заново в «Плане оптимизации»." % (why[:1].lower() + why[1:] if why[1:2].islower() else why, then),
                  code="plan_failed")

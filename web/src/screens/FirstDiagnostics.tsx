@@ -34,6 +34,11 @@ export function diagView(s: SitePlanState, owner: boolean, tries: number, failed
   return { kind: "ready", items: s.plan.totals.items, high: s.plan.totals.high, checked: s.plan.crawl.checked };
 }
 
+/** Проверка сайта не удалась, и сам сервер ее больше не повторит (№1206): причина словами. null: повтор еще будет или беды нет. */
+export function siteGaveUp(s: SitePlanState): string | null {
+  return s.site && s.plan?.status === "no_data" && !s.running && !s.waiting && !s.outdated && !s.retry_at ? (s.plan.reason ?? "причина неизвестна") : null;
+}
+
 type Load = { status: "loading" } | { status: "error" } | { status: "ready"; data: SitePlanState };
 
 /** Блок «Обзора»: первая диагностика сайта. Запускает ее сервер после сохранения сайта; если запуск отложен (лимит, занятость),

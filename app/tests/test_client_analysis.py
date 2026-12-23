@@ -719,6 +719,56 @@ def test_failed_first_check_is_repeated_with_growing_pauses_then_stops(web, db, 
     assert result_of(db, cid)["status"] == "ok" and one(db, cid)["site"]["state"] == "done"
 
 
+def test_button_does_not_spend_retries(web, db, gw, monkeypatch):
+    """Человек чинит сайт и проверяет его кнопкой: сколько бы он ни нажимал, автоповтор остается (№1206)."""
+    cid, t = fail_first(web, db, monkeypatch)
+    age(db, 61)
+    assert sweep(t) == 1 and result_of(db, cid)["retries"] == 1
+    for _ in range(len(svc.RETRY_HOURS) + 1):
+        age(db, 20)
+        assert web.post("/api/site/plan", headers=H).status_code == 202
+    assert result_of(db, cid)["retries"] == 1 and web.get("/api/site/plan").json()["retry_at"]
+    age(db, svc.RETRY_HOURS[1] * 60 + 2)
+    assert web.post("/api/site/plan/auto", headers=H).status_code == 200  # это ставит сервер, а не человек
+    assert result_of(db, cid)["retries"] == 2
+
+
+def test_count_survives_a_result_that_did_not_save(web, db, gw, monkeypatch):
+    """Итог не лег в базу: вместо него пишется «нет данных», счет повторов в нем прежний (failed_keeping_baseline)."""
+    cid, t = fail_first(web, db, monkeypatch)
+    real, broken = svc.store, []
+
+    def store(db_, client_id_, slot, plan):
+        if not broken:
+            broken.append(1)
+            raise RuntimeError("база")
+        return real(db_, client_id_, slot, plan)
+    monkeypatch.setattr(svc, "store", store)
+    age(db, 61)
+    assert sweep(t) == 1 and broken
+    r = result_of(db, cid)
+    assert "не удалось сохранить" in r["reason"] and r["retries"] == 1
+
+
+def test_foreign_result_is_not_a_failed_check_of_this_address(web, db, gw, monkeypatch):
+    """В строке нового адреса лежит неудача прежнего: повтором новый запуск не считается, «О компании» не ждет."""
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "all")
+    cid, t = fail_first(web, db, monkeypatch)
+    db.execute(text("UPDATE site_plan SET result = result || '{\"site_url\": \"https://old.ru\", \"retries\": 3}'"))
+    db.execute(text("DELETE FROM company_profile_run"))
+    db.commit()
+    age(db, 61)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    db.refresh(site)
+    assert svc._profile_due(db, cid, site)
+    assert sweep(t, Hold()) == 1
+    assert result_of(db, cid)["retries"] == 3  # счет прежнего адреса не тронут
+    db.execute(text("UPDATE site_plan SET result = result || '{\"site_url\": \"https://shop.ru\"}'"))
+    db.commit()
+    db.expire_all()
+    assert not svc._profile_due(db, cid, site)  # итог свой: извлечение ждет расписания проверки
+
+
 def test_success_and_new_address_start_the_count_again(web, db, gw, monkeypatch):
     cid, t = fail_first(web, db, monkeypatch)
     age(db, 61)
@@ -814,7 +864,8 @@ def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
     s = step()
     assert (s["who"], s["code"]) == ("team", "plan_failed")
     assert "сайт не ответил вовремя. Сервер повторит проверку сам, ближайшая попытка" in s["text"]
-    assert "МСК" in s["text"]
+    at = datetime.fromisoformat(web.get("/api/site/plan").json()["retry_at"])
+    assert (at + timedelta(hours=3)).strftime("%d.%m в %H:%M МСК") in s["text"]
     assert "shop.ru" not in s["text"]  # текст уходит в Telegram команды
     age(db, 70)
     assert "в ближайшие минуты" in step()["text"]
@@ -823,6 +874,11 @@ def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
     db.commit()
     assert "больше не повторит" in step()["text"]
     assert "владелец проекта может запустить проверку заново" in step()["text"]
+    db.execute(text("UPDATE site_plan SET running = true, started_at = now()"))
+    db.commit()
+    assert "Сейчас идет новая проверка" in step()["text"] and "больше не повторит" not in step()["text"]
+    db.execute(text("UPDATE site_plan SET running = false, started_at = now() - interval '70 minutes'"))
+    db.commit()
     db.execute(text("UPDATE site_plan SET result = result - 'retries'"))
     db.commit()
     with monkeypatch.context() as m:  # без оплаты сервер на сайт не ходит: повтора не обещаем

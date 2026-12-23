@@ -8,9 +8,10 @@ import { errorText } from "../../errors";
 import { DayChart } from "../../ui/DayChart";
 import { Hint, Section } from "../../ui/Hint";
 import { DeltaChip, KpiRow, KpiTile } from "../../ui/KpiTile";
-import { ErrorState, fmtDate, LoadingBlock, useAsync, type Async } from "../../ui/kit";
+import { ErrorState, fmtDate, LoadingBlock, sentence, useAsync, type Async } from "../../ui/kit";
 import { SortTable, type SortColumn } from "../../ui/SortTable";
 import { fmtValue, NO_DATA, periodLabel, periodNotes, periodRange, trafficBlocked, type System } from "../analyticsModel";
+import { useSetupWhy, useStopWhy } from "../setupWhy";
 import { needsConnectLink } from "../siteHealthModel";
 import { FreshNow } from "../FreshNow";
 import { WhatChanged } from "../WhatChanged";
@@ -90,10 +91,10 @@ function Notes({ notes: raw }: { notes: SourceNote[] }) {
       {notes.map((n) => (
         <li key={`${n.source}${n.text}`}>
           <strong>{n.source}:</strong> {n.text}
-          {n.connect && (
+          {(n.lead || n.connect) && (
             <>
               {" "}
-              <Link to="/connect">Открыть «Подключения»</Link>
+              <Link to={n.lead?.to ?? "/connect"}>{n.lead?.label ?? "Открыть «Подключения»"}</Link>
             </>
           )}
         </li>
@@ -119,12 +120,16 @@ function SiteOverview({ period, range, system, google, states, markers: marks, s
   const sel = chartable.find((x) => x.def.id === picked) ?? chartable.find((x) => x.def.key === "clicks") ?? chartable[0] ?? null;
   const used = [...new Set(defs.map((d) => d.source))];
   const failed = used.filter((s) => states[s].status === "error");
+  const stops = used.map((s) => { const st = states[s]; return { key: s, reason: st.status === "ready" && st.data && periodNotes(st.data).blocked ? st.data.reason : null }; });
+  const setupWhy = useSetupWhy(stops, true);
   const notes: SourceNote[] = [];
   for (const s of used) {
     const st = states[s];
     if (st.status !== "ready" || !st.data) continue;
     const n = periodNotes(st.data);
-    if (n.blocked) notes.push({ source: SOURCE_TITLE[s], text: n.blocked, connect: needsConnectLink({ status: st.data.status, reason: st.data.reason }) });
+    const lead = setupWhy(stops.find((x) => x.key === s)!);
+    if (lead) notes.push({ source: SOURCE_TITLE[s], text: sentence(lead.note), connect: false, lead });
+    else if (n.blocked) notes.push({ source: SOURCE_TITLE[s], text: n.blocked, connect: needsConnectLink({ status: st.data.status, reason: st.data.reason }) });
     else if (n.compare) notes.push({ source: SOURCE_TITLE[s], text: n.compare, connect: false });
   }
   if (system !== "all") notes.push({ source: "Визиты и заявки", text: `Метрика считает их по всем источникам вместе, по системам они не делятся, поэтому видны при «Все системы». Визиты из поиска ${system === "google" ? "Google" : "Яндекса"} в блоке «Откуда пришли».`, connect: false });
@@ -421,6 +426,8 @@ function SourcesMini({ period, range, system, scope, support, openTab }: { perio
 
 function SourceBars({ t, system }: { t: TrafficSources; system: System }) {
   const blocked = trafficBlocked(t);
+  const lead = useStopWhy("goals", blocked ? t.reason : null);
+  if (lead) return <p className="small">{sentence(lead.note)} <Link to={lead.to}>{lead.label}</Link></p>;
   if (blocked) return <p className="small">{blocked}{needsConnectLink({ status: t.status, reason: t.reason }) && <> <Link to="/connect">Открыть «Подключения»</Link></>}</p>;
   // при «Яндекс» и «Google» только строка поиска этой системы (визиты по последнему переходу Метрики, решение 879)
   const engine = system === "all" ? null : ENGINE_ROW[system];

@@ -136,8 +136,9 @@ def _fresh(column, seconds: int):
     return column > func.now() - text("interval '%d seconds'" % seconds)
 
 
-def claim(db: Session, client_id, host: str, url: str) -> Claim:
-    """Занять запуск под блокировкой домена: свой запуск уже идет, рано по интервалу или домен проверяет другой клиент."""
+def claim(db: Session, client_id, host: str, url: str, *, auto: bool = False) -> Claim:
+    """Занять запуск под блокировкой домена: свой запуск уже идет, рано по интервалу или домен проверяет другой клиент.
+    auto: запускает сервер, а не человек; только такие запуски тратят повторы после «нет данных» (№1206)."""
     db.execute(select(func.pg_advisory_xact_lock(LOCK_KEY, func.hashtext(host))))
     own = db.scalar(select(SitePlan).where(SitePlan.client_id == client_id).with_for_update()
                     .execution_options(populate_existing=True))
@@ -167,8 +168,9 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
             log.warning("первая диагностика прерывалась %d раз подряд, автоповтор после следующего обрыва остановлен", tries)
     elif own is not None and own.site_url != url and interrupted(own.result) > 0:
         values["result"] = null()  # метка обрывов прежнего адреса новому не переходит; SQL NULL, а не JSON null
-    elif own is not None and own.site_url == url and own.result and failed_result(own_result(own.result, url)):
-        # повтор после «нет данных» считаем при взятии, а не по итогу: обход, роняющий службу, тоже тратит попытку
+    elif auto and own is not None and own.site_url == url and own.result and failed_result(own_result(own.result, url)):
+        # повтор после «нет данных» считаем при взятии, а не по итогу: обход, роняющий службу, тоже тратит попытку.
+        # Нажатия не считаем: человек чинит сайт и проверяет его кнопкой, автоповтор ему еще понадобится
         values["result"] = {**own.result, "retries": retries(own.result) + 1}
     slot = db.scalar(
         insert(SitePlan).values(client_id=client_id, **values)
@@ -295,7 +297,8 @@ def run_job(client_id, slot, url: str, host: str, engine: str, tools, profile_ru
         release()
 
 
-def start(db: Session, client_id, site: Site, tools, runner, *, trigger: str = "site_saved", requested_by=None) -> Claim:
+def start(db: Session, client_id, site: Site, tools, runner, *, trigger: str = "site_saved", requested_by=None,
+          auto: bool = False) -> Claim:
     """Занять запуск и отдать работу потоку. Слот процесса (try_acquire) занят вызывающим; release здесь, если запуск не пошел.
     Для клиента в выключателе «О компании» тот же запуск ведет извлечение сведений (trigger: site_saved, start, refresh;
     company_profile_service.begin_run решает, нужен ли новый запуск извлечения)."""
@@ -304,7 +307,7 @@ def start(db: Session, client_id, site: Site, tools, runner, *, trigger: str = "
             release()
             return Claim("unavailable")
         host = host_of(site.url)
-        c = claim(db, client_id, host, site.url)
+        c = claim(db, client_id, host, site.url, auto=auto)
     except Exception:
         release()
         raise
@@ -459,7 +462,7 @@ def auto_start(db: Session, client_id, site: Site | None, tools, runner, *, trig
         return None
     if not try_acquire():
         return Claim("limited", retry_after=HOST_RETRY)
-    return start(db, client_id, site, tools, runner, trigger=trigger, requested_by=requested_by)
+    return start(db, client_id, site, tools, runner, trigger=trigger, requested_by=requested_by, auto=True)
 
 
 def after_save(db: Session, client_id, tools, runner, settings) -> None:
@@ -550,7 +553,7 @@ def sweep_once(tools=None, runner=None, factory=None, limit: int = SWEEP_BATCH) 
                 if not try_acquire():
                     seen["busy"] += 1
                     break
-                c = start(db, cid, site, tools, runner)
+                c = start(db, cid, site, tools, runner, auto=True)
                 seen[c.kind if c.kind in seen else "error"] += 1
         except Exception:  # noqa: BLE001 - один клиент не останавливает проход; в журнал только тип ошибки
             seen["error"] += 1

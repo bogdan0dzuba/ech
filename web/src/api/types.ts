@@ -1942,7 +1942,7 @@ export interface AdminAttention {
 
 export interface AdminClientList {
   total: number;
-  /** Пришли сами за последние 7 дней (владелец не сотрудник), от поиска и фильтров не зависит. */
+  /** Проекты клиентов, созданные за последние 7 дней (среди владельцев есть не сотрудник), от поиска и фильтров не зависит. */
   new: number;
   with_site: number;
   yandex_connected: number;

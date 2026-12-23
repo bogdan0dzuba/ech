@@ -637,6 +637,23 @@ describe("поздний ответ не возвращает прежнее п�
     expect(screen.queryByText("Проверили: доступ читается.")).toBeNull();
   });
 
+  it("ответ о новом согласии не отменяет чтение, начатое позже него", async () => {
+    const slow = later();
+    const consenting = later();
+    const old = { ...noFormat, consent_current: false };
+    const getRepoAccess = vi.fn().mockResolvedValueOnce(old).mockReturnValueOnce(later().promise).mockResolvedValue(none);
+    const reconfirmRepoConsent = vi.fn().mockReturnValue(consenting.promise);
+    await show(owner, { getRepoAccess, detectRepoFormat: vi.fn().mockReturnValue(slow.promise), reconfirmRepoConsent });
+    await screen.findByText("Изучаем ваш репозиторий…");
+    await userEvent.click(screen.getAllByLabelText(CONSENT_LABEL)[0]);
+    await userEvent.click(screen.getAllByRole("button", { name: "Подтвердить новый текст" })[0]);
+    await waitFor(() => expect(reconfirmRepoConsent).toHaveBeenCalledTimes(1));
+    slow.fail(new ApiRequestError("not_connected", 409));
+    await waitFor(() => expect(getRepoAccess).toHaveBeenCalledTimes(2));
+    consenting.done(noFormat);
+    expect(await screen.findByText("Не подключено")).toBeTruthy();
+  });
+
   it("чтение не удалось: ответ изучения показываем без нового чтения", async () => {
     const slow = later();
     const getRepoAccess = vi.fn().mockResolvedValueOnce(noFormat).mockRejectedValue(new ApiRequestError("network", 0));

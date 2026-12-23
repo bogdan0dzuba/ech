@@ -26,7 +26,7 @@ from echo_api import publish_connection, repo_access
 from echo_api import wp_credentials as wpc
 from echo_api.database import session_factory
 from echo_api.github_app_routes import REF_PREFIX
-from echo_api.models import AppUser, AuditLog, Client, RepoAccess, WpCredential
+from echo_api.models import AppUser, AuditLog, Client, RepoAccess, Site, WpCredential
 
 WP, GH = "/api/connections/wordpress", "/api/repo-access"
 OTHER_TOKEN = "github_pat_" + "B2" * 20
@@ -332,6 +332,7 @@ def test_no_deadlock_with_saving_the_site(svc, what):
             sleep(0.02)
         assert waiting(svc.db) == 1
         other.execute(select(Client.id).where(Client.id == client_id).with_for_update())
+        other.execute(select(Site.id).where(Site.client_id == client_id).with_for_update())
         other.execute(select(svc.model.id).with_for_update())
         other.commit()
         assert pending.result(10) == 200

@@ -507,7 +507,8 @@ class CommentedCodeTests(ProbeCase):
                      'const app={};app.later=()=>%s;app.b=1', 'class App{later(){%s}}', 'class App{static later(){%s}}',
                      'class App{b(){} later(){%s}};new App().b()', 'class App{#later(){%s}}', 'class App{later=()=>%s}',
                      'class App{constructor(){%s}}', 'const App=class{later(){%s}}', 'class App extends Base{later(){%s}}',
-                     'const later=()=>run\n  .a(%s)', 'const later=()=>({a:1,b:%s})',
+                     'const later=()=>run\n  .a(%s)', 'const later=()=>({a:1,b:%s})', 'const later=()=>run()+\n%s', 'const later=()=>run()\n\n  !=%s',
+                     'const app={part:{later(){%s},a(){}}};app.part.a()',
                      'function App(){} App.prototype.later=function(){%s};new App()'):
             with self.subTest(code):
                 self.check('<script>%s</script>' % code.replace('%s', call), ['12345678'], ['12345678'])
@@ -525,9 +526,14 @@ class CommentedCodeTests(ProbeCase):
                      'class App extends HTMLElement{connectedCallback(){%s}};customElements.define("x-app",App)',
                      'class App extends Base{later(){%s}};new App', 'export default {mounted(){%s}}', 'switch(a){case b:{%s}}', 'if(a){%s}',
                      'class App{static B=class extends Base{later(){%s}}};new App.B()', 'class App{a=run(1,\n  cb=()=>{%s})};new App',
-                     'for(;cb=()=>run(),a;)%s', 'const app={a:function(){%s}(),b:1}'):
+                     'for(;cb=()=>run(),a;)%s', 'const app={a:function(){%s}(),b:1}',
+                     'var app={init(){%s}}.init()', 'window.app={init:function(){%s}}["init"]()', 'var app={later(){%s}}?.later()',
+                     'class App{static later(){%s} static{this.later()}}', 'class App{static later(){%s} static a=this.later()}',
+                     'class App{constructor(){%s} static a=new this}', 'const app={a:{later(){%s}}};run(app.a)',
+                     'const inc=()=>i++\n%s', 'const dec=()=>i--\n%s', 'const re=()=>/x/\n%s', 'const f=()=>run()\n++i+%s'):
             with self.subTest(code):
                 self.check('<script>%s</script>' % code.replace('%s', call), ['12345678'])
+        self.check('<script>const later=()=>run()%s\n%s</script>' % (' ' * 200, call), ['12345678'])
         for code in ('const app={later(){%s}}', 'const app={};app.later=()=>%s'):
             self.check('<a onclick="run(this,\'later\')">x</a><script>%s</script>' % code.replace('%s', call), ['12345678'])
 
@@ -587,6 +593,13 @@ class CommentedCodeTests(ProbeCase):
             started = time.monotonic()
             sp.find_counters(piece * (size // len(piece)))
             self.assertLess(time.monotonic() - started, 5, piece)
+
+    def test_blank_lines_inside_a_short_function_are_read_quickly(self):
+        """Приемка 1414: перед продолжением на следующей строке каждый перенос проходил весь пробел заново."""
+        for blank in ('\n', '\n ', ' \n', '//\n'):
+            began = time.process_time()
+            self.check('<script>ym(12345678,"init",{});a=()=>b%s.c</script>' % (blank * (900_000 // len(blank))), ['12345678'])
+            self.assertLess(time.process_time() - began, 5, repr(blank))
 
     def test_long_type_is_read_quickly(self):
         page = '<script type="%s">ym(12345678,"init",{})</script>' % ('a' * 500_000)

@@ -938,8 +938,10 @@ def _declares(code, start, listed):
 
 _JS_INIT = re.compile(r',\s{0,20}(["\'`])init\1')  # параметр ym это не упоминание функции init
 _JS_LOOSE = re.compile(r'(?<![\w$])(new\s{1,20})?([A-Za-z_$][\w$]*+)(?!\s{0,20}\??\.)')
-_JS_MORE = re.compile(r'\s*+(?:[.(\[`+\-*/,?:&|=<>%^)\]};]|(?:in|instanceof)\b)')  # следующая строка продолжает выражение
-_JS_IMPLICIT = frozenset(('constructor', 'handleEvent', 'then', 'toString', 'valueOf', 'toJSON'))  # зовут без имени
+_JS_SPACE = re.compile(r'\s*+')
+_JS_MORE = re.compile(r'(?!\+\+|--)(?:[.(\[`+\-*/,?:&|=<>%^)\]};]|!=|(?:in|instanceof)\b)')  # следующая строка продолжает выражение
+_JS_ENDED = re.compile(r'(?:[^(,=:?!&|+\-*/%~^<>\[.{]|\+\+|--|/\./)\Z')  # здесь перенос строки может закончить выражение
+_JS_IMPLICIT = frozenset(('handleEvent', 'then', 'toString', 'valueOf', 'toJSON'))  # зовут без имени
 
 
 def _split_idle(active, latent):
@@ -964,6 +966,7 @@ def _split_idle(active, latent):
     stack, keep, idle, at, depth = [], [], [], 0, 0  # stack: (начало, объявление ли, box, имя); depth: открытые спящие
     inner = [0]  # сколько круглых и квадратных скобок открыто внутри каждого блока
     short = None  # начало спящей стрелочной функции без скобок и глубина блока, где она стоит
+    blank = 0  # конец прочитанного пробела: переносы строк до него уже проверены, иначе разбор квадратичный
 
     def cut(begin, end):
         nonlocal at, depth
@@ -972,11 +975,19 @@ def _split_idle(active, latent):
         idle.append(active[begin:end])
         at = end
 
+    def line_ends(start):
+        """Заканчивает ли перенос строки выражение (точки с запятой нет)."""
+        nonlocal blank
+        if start < blank:
+            return False
+        blank = _JS_SPACE.match(active, start).end()
+        head = active[max(0, start - 100):start].rstrip()
+        return (not head or bool(_JS_ENDED.search(head))) and not _JS_MORE.match(active, blank)
+
     for match in _JS_BLOCK.finditer(active):
         piece = match.group()
-        if short and len(stack) == short[1] and not inner[-1] and (piece in ('}', ')', ']', ';', ',') or piece == '\n' and (
-                active[max(0, match.start() - 100):match.start()].rstrip()[-1:] not in tuple('(,=:?!&|+-*/%~^<>[.{')
-                and not _JS_MORE.match(active, match.end()))):
+        if short and len(stack) == short[1] and not inner[-1] and (
+                piece in ('}', ')', ']', ';', ',') or piece == '\n' and line_ends(match.start())):
             cut(short[0], match.start())
             short = None
         if piece == '}':
@@ -1003,7 +1014,7 @@ def _split_idle(active, latent):
                 name = group['class'] or name
                 extends = 'extends' in piece
                 shape = 'object' if group['nested'] or group['kind'] == '{' else 'class'
-                if member and not extends:  # вложенный объект передан ровно тогда, когда передан внешний
+                if member and not extends and private(name):  # run(app.part) передает вложенный объект и без внешнего
                     opens = (shape, owner)
                 elif not group['key'] and private(name, extends) and _declares(active, start, not inner[-1]):
                     owners.add(name)
@@ -1012,7 +1023,8 @@ def _split_idle(active, latent):
                 waits = (group['owner'] in owners and seen[group['added']] == 1 and group['added'] not in asleep
                          and _declares(active, start, False))
             elif member:
-                waits = name not in asleep and (seen[name] == 1 and name not in _JS_IMPLICIT or seen[owner] == 1)
+                waits = name not in asleep and (seen[name] == 1 and name not in _JS_IMPLICIT if name != 'constructor'
+                                                else seen[owner] == 1 and not made['this'])
             elif name and not group['key']:
                 stated_here = _declares(active, start, group['function'] is None and not inner[-1])
                 waits = seen[name] == 1 and not name.startswith('on') and name not in asleep and stated_here

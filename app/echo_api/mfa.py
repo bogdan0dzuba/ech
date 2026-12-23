@@ -345,17 +345,5 @@ def reset(db: Session, target_id) -> bool:
 
 def rewrap_all(db: Session) -> tuple[int, int]:
     """Перешифровка секретов после смены TOKEN_ENC_KEY (python -m echo_api.rewrap)."""
-    done = unreadable = 0
-    for row in db.scalars(select(UserTotp).with_for_update()).all():
-        for field in ("secret_enc", "pending_enc"):
-            blob = getattr(row, field)
-            if blob is None:
-                continue
-            try:
-                if crypto.needs_rewrap(blob, row.user_id, "totp", "secret"):
-                    setattr(row, field, _seal(row.user_id, _open(row.user_id, blob)))
-                    done += 1
-            except crypto.CryptoError:
-                unreadable += 1
-    db.commit()
-    return done, unreadable
+    return crypto.rewrap_rows(db, select(UserTotp), lambda row: [("secret_enc", row.user_id, "totp", "secret"),
+                                                                 ("pending_enc", row.user_id, "totp", "secret")])

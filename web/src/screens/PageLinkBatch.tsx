@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import { ApiRequestError, type PageEditState } from "../api/types";
 import { pageEditError } from "../pageEdit";
+import { useAlive } from "../ui/useAlive";
 import { fmtValue } from "./analyticsModel";
 
 /** Страницы, на которые просят подобрать ссылки разом. n растет с каждым нажатием. */
@@ -23,13 +24,12 @@ export function LinkBatch({ state, request, served, busy, onState, onApprove }: 
   const [missed, setMissed] = useState<{ url: string; why: string }[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [found, setFound] = useState<number | null>(null);
-  const alive = useRef(true);
+  const alive = useAlive();
   const running = useRef(false);
   const box = useRef<HTMLDivElement>(null);
   const report = useRef(onState);
   report.current = onState;
 
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   useEffect(() => {
     if (!request || request.n <= served.current || running.current) return;
     served.current = request.n;

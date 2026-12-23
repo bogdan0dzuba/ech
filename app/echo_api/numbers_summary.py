@@ -38,9 +38,11 @@
 - строка `cycle auto` (Issue #625): выходят ли статьи внутреннего проекта без согласования (решения 1277 и 1364).
   `mode=on` или `off`, в `hold` причины через запятую: пауза, тариф, адрес и выключенный режим называются вместе,
   лимиты пакета только без них. `ready` статей система вправе принять, когда режим включен и `hold` пуст, `client`
-  ждут человека. Запреты самого публикатора (срез, индекс, восстановление базы, допуск, темп и дата выхода) здесь не
-  видны. У клиента без отметки «Внутренний проект компании» всегда `external`: журнал запуска публичный, а режим
-  выдал бы оплату. По той же причине `cycle articles` складывает принятое системой с ожидающим согласования, а
+  ждут человека. `new`: держит ли новые статьи доля страниц в индексе Google (docs/PAGE-WATCH.md, раздел 3): `auto`
+  остановила система, `owner` владелец проекта, `go` не держит, `-` проверка страниц выключена. Остальные запреты
+  публикатора (срез, восстановление базы, допуск, темп и дата выхода) здесь не видны.
+  У клиента без отметки «Внутренний проект компании» всегда `external`: журнал запуска публичный, а режим выдал бы
+  оплату. По той же причине `cycle articles` складывает принятое системой с ожидающим согласования, а
   `cycle blocked` у внешнего клиента называет `published` только при паузе, сбое и ожидании страницы или слияния;
 - строка `brief` (Issue #625): было ли подтверждение облачного брифа и к какой версии оно относится. `approval=none`
   не подтверждали ни разу, `current` подтверждена нынешняя версия, `stale` подтверждали прежний текст; времена
@@ -64,7 +66,7 @@ from sqlalchemy import cast, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
-from echo_api import brief, client_analysis, repo_access, service_hold
+from echo_api import brief, client_analysis, page_watch_gate, repo_access, service_hold
 from echo_api import client_progress as progress
 from echo_api import connections as conns
 from echo_api import google_oauth as go
@@ -487,11 +489,15 @@ def _auto(db: Session, client: Client) -> dict:
             Article.client_id == client.id, Article.status == "in_review", Article.withdrawn_at.is_(None))) or 0
         ready = len(service_publication.acceptable_ids(db, client.id))
         mode = service_publication.releases(db, client.id, moment)
+        watch = db.get(PageWatch, client.id)
+        blocked = page_watch_gate.holds(watch, moment)
+        new = ("-" if watch is None or not (watch.enabled or blocked) else "go" if not blocked
+               else "auto" if watch.auto_state == "held" else "owner")
     except Exception as exc:  # noqa: BLE001 - текст ошибки наружу не идет, только имя класса
         db.rollback()
         return {"error": _code(type(exc).__name__.lower())}
     return {"mode": "on" if mode else "off", "hold": ",".join(_code(x) for x in hold) or "-",
-            "ready": ready, "client": total - ready}
+            "ready": ready, "client": total - ready, "new": new}
 
 
 def _brief(db: Session, client_id) -> dict:
@@ -816,8 +822,8 @@ def render(views: list[dict], moment: datetime) -> list[str]:
         elif a is not None and "external" in a:
             lines.append("  cycle auto: external")
         elif a is not None:
-            lines.append(_fit("  cycle auto: mode=%s hold=%s ready=%d client=%d" % (
-                a["mode"], a["hold"], a["ready"], a["client"])))
+            lines.append(_fit("  cycle auto: mode=%s hold=%s ready=%d client=%d new=%s" % (
+                a["mode"], a["hold"], a["ready"], a["client"], a["new"])))
         b = v.get("brief")
         if b is not None and "error" in b:
             lines.append("  brief: failed (%s)" % b["error"])

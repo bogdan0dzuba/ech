@@ -197,6 +197,8 @@ export interface Project {
   team_shared?: boolean;
   /** Сайт ведет другой администратор: его имя. Только у team_viewer. */
   lead?: string;
+  /** Свой проект без адреса, у которого есть или был тариф. */
+  has_package?: boolean;
   site_url: string | null;
   current: boolean;
 }
@@ -3056,7 +3058,8 @@ export interface PageWatch {
   indexed: number | null;
   yandex_in_search: number | null;
   buckets: Record<string, number | null>;
-  gate: { hold_new: boolean; min_share: number; blocked: boolean; reason: string | null };
+  /** auto: held (запрет поставила сама проверка), released (владелец его снял), null. */
+  gate: { hold_new: boolean; auto: "held" | "released" | null; min_share: number; blocked: boolean; reason: string | null };
   numbers: { from: string; to: string } | null;
   visits: { search: number | null; previous: number | null; from: string | null; to: string | null };
   groups: { kind: PageTaskKind; count: number; rows: PageWatchRow[] }[];
@@ -3818,6 +3821,8 @@ export interface GithubAppChoices {
   items: GithubAppChoice[];
   more: boolean;
   wholeAccount: boolean;
+  /** Охрана убрала из списка репозитории аккаунта, где лежит программа Echo AI. */
+  hidden: boolean;
 }
 export interface RepoAccessInput {
   repo: string;

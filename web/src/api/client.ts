@@ -372,6 +372,7 @@ export function normalizeProject(raw: unknown): Project | null {
     ...(r.role === "team_viewer" && str(r.lead) ? { lead: str(r.lead) } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
+    ...(r.role === "owner" && r.has_package === true ? { has_package: true } : {}),
     ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
       (r.role === "owner" && typeof r.promotion === "string" &&
         ["enabled", "finishing", "completed", "scheduled", "setup", "awaiting_payment", "paused"].includes(r.promotion))
@@ -1677,7 +1678,7 @@ export function normalizeAppPage(v: unknown): string | null {
 
 export function normalizeGithubChoices(raw: unknown): GithubAppChoices {
   const r = asObj(raw);
-  return { items: normalizeGithubChoiceItems(r.items), more: r.more === true, wholeAccount: r.whole_account === true };
+  return { items: normalizeGithubChoiceItems(r.items), more: r.more === true, wholeAccount: r.whole_account === true, hidden: r.hidden === true };
 }
 
 function normalizeGithubChoiceItems(items: unknown): GithubAppChoice[] {
@@ -2535,7 +2536,7 @@ export function normalizePageWatch(raw: unknown): PageWatch {
     yandex_in_search: finiteOrNull(r.yandex_in_search),
     buckets: numMap(r.buckets),
     // запрет неизвестен = считаем, что он действует: обещать выпуск по битому ответу нельзя
-    gate: { hold_new: r.gate.hold_new === true, min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
+    gate: { hold_new: r.gate.hold_new === true, auto: r.gate.auto === "held" || r.gate.auto === "released" ? r.gate.auto : null, min_share: finiteOrNull(r.gate.min_share) ?? 60, blocked: r.gate.blocked !== false, reason: strOrNull(r.gate.reason) },
     numbers: dateRange(r.numbers),
     visits: { search: finiteOrNull(visits.search), previous: finiteOrNull(visits.previous), from: strOrNull(visits.from), to: strOrNull(visits.to) },
     groups: recs(r.groups).filter((g) => TASK_KINDS.includes(g.kind as PageTaskKind)).map((g) => ({

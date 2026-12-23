@@ -62,7 +62,7 @@ from echo_api.models import (
     WmSnapshot,
     now,
 )
-from echo_api.page_watch_gate import forget, holds
+from echo_api.page_watch_gate import decide_auto, forget, holds
 from echo_api.webmaster import origin_of
 from echo_api.webmaster_collect import url_key
 from echo_api.yandex_api import host_of
@@ -382,12 +382,15 @@ def _evaluate(db: Session, row: PageWatch, at: datetime) -> None:
     if state == "open" and holds(row, at):  # запрет держал выпуск до этого итога: сроки ждавших PR идут отсюда
         row.released_at = at
     row.gate_state, row.gate_reason, row.gate_at = state, reason, at
+    buckets = Counter(p.bucket for p in fresh)
+    if decide_auto(row, buckets):
+        _journal(db, row.client_id, None, "system", "page_watch.auto_hold", {"min_share": need})
     if not fresh:  # Google ничего не ответил: дня в истории нет, а не «0 в индексе»
         return
     seen = [p for p in pages if p.yandex_in_search is not None and p.yandex_at >= at - FRESH]
     values = {"total": total, "checked": row.checked, "indexed": row.indexed,
               "yandex_in_search": sum(1 for p in seen if p.yandex_in_search) if seen else None,
-              "buckets": dict(Counter(p.bucket for p in fresh))}
+              "buckets": dict(buckets)}
     db.execute(insert(PageWatchDay).values(client_id=row.client_id, day=at.date(), **values).on_conflict_do_update(
         index_elements=[PageWatchDay.client_id, PageWatchDay.day], set_=values))
 
@@ -690,7 +693,8 @@ def view(db: Session, client_id) -> dict:
         # ни один адрес не проверен: доля неизвестна, а не ноль
         "total": row.total, "checked": row.checked, "indexed": row.indexed if row.checked else None,
         "yandex_in_search": last.yandex_in_search if last else None, "buckets": last.buckets if last else {},
-        "gate": {"hold_new": row.hold_new, "min_share": row.min_share, "blocked": holds(row, now()),
+        "gate": {"hold_new": row.hold_new or row.auto_state == "held", "auto": row.auto_state,
+                 "min_share": row.min_share, "blocked": holds(row, now()),
                  "reason": row.gate_reason if row.gate_state else "no_data", "at": _iso(row.gate_at)},
         "numbers": {"from": _iso(row.numbers_from), "to": _iso(row.numbers_to)},
         "visits": {"search": visits["search"], "previous": visits["previous"], "from": _iso(visits["from"]),
@@ -713,19 +717,28 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     db.execute(insert(PageWatch).values(client_id=client_id, updated_at=now()).on_conflict_do_nothing())
     row = db.get(PageWatch, client_id, populate_existing=True, with_for_update=True)
+    assert row is not None  # создана строкой выше
     if enabled and not row.enabled:
         why = sh.gsc_closed(site, conns.get(db, client_id, provider=conns.GOOGLE))
         if why is not None:
             db.rollback()
             raise WatchError(why, 409)
-    if holds(row, now()) and not hold_new:
+    # Запрет проверки (held) снимает только отдельное действие «снять запрет»: включение и выключение проверки
+    # присылают hold_new заодно, а открытая с вечера страница о ночном запрете не знает.
+    auto = row.auto_state == "held" and enabled != row.enabled
+    own = hold_new
+    if row.auto_state == "held" and hold_new and not (enabled and not row.enabled):
+        own = row.hold_new  # кабинет вернул запрет проверки как включенный: запретом владельца он не становится
+    if holds(row, now()) and not hold_new and not auto:
         row.released_at = now()
+        if row.auto_state == "held" or row.gate_reason == "low":
+            row.auto_state = "released"  # решение при известном заторе: не остановим, пока доля не дойдет до порога
         db.flush()
     if row.enabled and not enabled:
         forget(db, client_id)
         db.refresh(row)
-    row.enabled, row.hold_new, row.updated_by, row.updated_at = enabled, hold_new, user_id, now()
-    _journal(db, client_id, user_id, "client", "page_watch.settings", {"enabled": enabled, "hold_new": hold_new})
+    row.enabled, row.hold_new, row.updated_by, row.updated_at = enabled, own, user_id, now()
+    _journal(db, client_id, user_id, "client", "page_watch.settings", {"enabled": enabled, "hold_new": own})
     db.commit()
 
 

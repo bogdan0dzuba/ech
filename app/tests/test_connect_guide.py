@@ -10,12 +10,14 @@ CABINET = (ROOT / "web/src/connectGuide.ts").read_text(encoding="utf-8")
 PLUGIN = (ROOT / "app/echo_api/assets/wp-plugin/echo-ai-connect/echo-ai-connect.php").read_text(encoding="utf-8")
 # кнопки самого WordPress: наших слов в них нет
 WORDPRESS = {"Установить", "Активировать плагин"}
+GITHUB = {"Save"}  # кнопка настроек приложения на GitHub, страница клиента называет ее так же
 
 
 def test_buttons_named_in_guides_exist_on_the_client_page():
     code = "\n".join(line for line in GUIDE.splitlines() if not line.startswith("//"))
-    named = set(re.findall(r"«([^»]+)»", code)) - WORDPRESS
+    named = set(re.findall(r"«([^»]+)»", code)) - WORDPRESS - GITHUB
     html = page().body.decode()
+    assert all(f"«{name}»" in html for name in GITHUB)
     assert "'Подключить ' + service.name" in html and "{name:'Google'" in html
     assert "submit_button('Разрешить')" in PLUGIN
     shown = {name for name in named if f"'{name}'" in html} | {"Подключить Google", "Разрешить"}

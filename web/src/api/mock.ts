@@ -3459,7 +3459,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay(100);
       if (githubMode !== "choose") throw new ApiRequestError("no_choice", 404);
-      return { items: GITHUB_CHOICES.map((c) => ({ ...c })), more: false, wholeAccount: false };
+      return { items: GITHUB_CHOICES.map((c) => ({ ...c })), more: false, wholeAccount: false, hidden: false };
     },
     async chooseGithubAppRepo(installationId: number, repositoryId: number): Promise<RepoAccess> {
       need();

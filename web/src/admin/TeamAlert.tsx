@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { TeamAlertChat, TeamAlertCode } from "../api/types";
+import { ConfirmOff } from "../ui/ConfirmOff";
 import { Badge, Banner, toast } from "../ui/kit";
+import { useAlive } from "../ui/useAlive";
 import { fmtDateTime } from "./aiKeysModel";
 import { isReauth, notifyBotErrorText } from "./notifyBotModel";
 
@@ -23,14 +25,8 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
   const [busy, setBusy] = useState<null | "code" | "test" | "unlink">(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
-  const alive = useRef(true);
+  const alive = useAlive();
   const linkedNow = useRef(false); // для текстов из таймера: он живет дольше одного рендера
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -159,21 +155,13 @@ export default function TeamAlert({ canEdit, onReauth }: { canEdit: boolean; onR
         </Banner>
       )}
       {canEdit && confirmUnlink && (
-        <Banner kind="warn">
+        <ConfirmOff busy={busy !== null} working={busy === "unlink"} onYes={() => void unlink()} onNo={() => setConfirmUnlink(false)}>
           <b>Отключить оповещения?</b>{" "}
           {state?.env_fallback
             ? "Оповещения пойдут в чат, который вручную задан на сервере."
             : "Оповещения будут попадать только в журнал сервера, в Telegram они приходить перестанут."}{" "}
           Подключить снова можно в любой момент.
-          <span className="row" style={{ marginTop: 10 }}>
-            <button className="btn danger sm" onClick={() => void unlink()} disabled={busy !== null}>
-              {busy === "unlink" ? "Отключаем…" : "Да, отключить"}
-            </button>
-            <button className="btn ghost sm" onClick={() => setConfirmUnlink(false)} disabled={busy !== null}>
-              Не отключать
-            </button>
-          </span>
-        </Banner>
+        </ConfirmOff>
       )}
       {canEdit && !confirmUnlink && !code && (
         <div className="row">

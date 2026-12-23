@@ -810,10 +810,11 @@ GA4 дополнительный: доступ к нему просится вм
   CASCADE по клиенту, при слиянии аккаунтов BLOCK
 - **page_trial (Issue #861, миграция 0115; docs/PAGE-TRIALS.md)**
   Проверка ссылок с контрольной группой: строка на проверку (вид, состояние, страницы с группами и парами, сроки, итог). Одна идущая на клиента. Данные Google: стирается с числами проверки страниц
-- **page_watch, page_watch_page, page_watch_day, page_task (решение 1344, B5.19, миграция 0112; docs/PAGE-WATCH.md)**
-  Проверка страниц сайта в поиске. page_watch: строка на клиента (enabled, hold_new, min_share, итог прохода run_*, total, checked, indexed, итог запрета gate_*, дата последнего снятия released_at, период чисел). page_watch_page: адрес карты сайта с состоянием у Google и Яндекса, показами и кликами за 28 дней и прежние 28. page_watch_day: доля по дням без адресов. page_task: решение человека по странице и визиты из поиска на его дату.
+- **page_watch, page_watch_page, page_watch_day, page_task (решения 1344 и 1546, B5.19, миграции 0112, 0123; docs/PAGE-WATCH.md)**
+  Проверка страниц сайта в поиске. page_watch: строка на клиента (enabled, hold_new, auto_state запрет самой проверки: held или released, min_share, итог прохода run_*, total, checked, indexed, итог запрета gate_*, дата последнего снятия released_at, период чисел). page_watch_page: адрес карты сайта с состоянием у Google и Яндекса, показами и кликами за 28 дней и прежние 28. page_watch_day: доля по дням без адресов. page_task: решение человека по странице и визиты из поиска на его дату.
   Пишет `echo_api.page_watch` (шаг `token_health`), состояние Яндекса `webmaster_collect`, решения и настройки кабинет.
-  Отключение Google, выключение проверки, смена адреса сайта и сайта Search Console стирают page_watch_page и page_watch_day и итог запрета (`page_watch_gate.forget`), запрет hold_new остается.
+  Отключение Google, выключение проверки, смена адреса сайта и сайта Search Console стирают page_watch_page и page_watch_day и итог запрета (`page_watch_gate.forget`), запрет hold_new остается;
+  запрет auto_state снимает только смена адреса сайта.
   При слиянии аккаунтов BLOCK, при удалении данных клиента удаляются
 - **page_edit_setting, page_edit (Issue #1359, миграции 0113, 0114; docs/PAGE-EDIT.md)**
   Правка вышедших страниц через репозиторий сайта. page_edit_setting: строка на сайт (enabled, version текста разрешения: действуют две, docs/PAGE-EDIT.md, раздел 4;
@@ -960,8 +961,9 @@ GA4 дополнительный: доступ к нему просится вм
 Смена ключа: новый в `TOKEN_ENC_KEY`, прежний в `TOKEN_ENC_KEY_PREV`;
 токены читаются обоими, `python -m echo_api.rewrap` перешифровывает их новым (выводит число полей и число нечитаемых;
 `PREV` убирают, когда нечитаемых 0).
+Ключа нет или он битый: команда останавливается с ошибкой, таблицы до этого места уже записаны, повторный запуск безопасен.
 На сервере весь порядок делает `ops/launch-setup.sh --rotate-token-key` под root (docs/BACKUP.md, «Смена ключа шифрования»).
-Новое поле `*_enc` обязано попасть в `rewrap` и `backup_check`: сторож `app/tests/test_enc_coverage.py`.
+Новое поле `*_enc` обязано попасть в `rewrap` (через `crypto.rewrap_rows`: столбец и привязка шифртекста) и `backup_check`: сторож `app/tests/test_enc_coverage.py`.
 Нет ключа или он неверный: ответ 503 `storage_unavailable`, статус подключения не меняется.
 
 Порядок выката: сначала миграции 0002 и далее (0002 вход, 0003 подключение и сайт, 0004 бриф, 0005 подтверждение прав в Вебмастере, 0006 живость подключений, 0007 проба сайта, 0008 публикатор, 0009 ключи ИИ, 0010 админы и допуск, 0011 вход по почте, 0028 просмотр и выгрузка облачного брифа (Issue #96), 0034 журнал выгрузки облачного брифа (Issue #371);
@@ -1369,7 +1371,7 @@ docs/PAGE-WATCH.md), внизу у команды свернуты «Инстр�
 если раздел не указан, внутри раздела с обычным именем blog, news, articles и похожими;
 сама страница раздела в «Страницах») и «Страницы»;
 так существующие материалы клиента видны с подключения Метрики.
-Показы и клики Google по страницам есть только в блоке «Страницы в поиске» (`PageWatch.tsx`, решение 1344, docs/PAGE-WATCH.md) и только после включения владельцем проекта: доля страниц в индексе, запрет новых статей, очередь слабых страниц с решениями;
+Показы и клики Google по страницам есть только в блоке «Страницы в поиске» (`PageWatch.tsx`, решение 1344, docs/PAGE-WATCH.md) и только после включения владельцем проекта: доля страниц в индексе, запрет новых статей (включает владелец или сама проверка при доказанном заторе, решение 1546), очередь слабых страниц с решениями;
 поддержке блок не показывается;
 показов Яндекса по адресам нет, пока выключен мониторинг запросов Вебмастера (решение 154).
 Режим поддержки видит страницы (числа Метрики), но не блок результатов статей ниже.
@@ -1635,7 +1637,8 @@ GA4: текущий день;
   в режиме поддержки null, решение 949), client (проект этого запроса;
   `site_off: {at}` у сайта, отключенного владельцем, иначе null, решение 917), `projects` (проекты человека с ролью и `current`, в режиме поддержки пусто;
   в строгом режиме у владельца каждого проекта есть `promotion`: `setup`, `awaiting_payment`, `scheduled`, `enabled`, `finishing`, `paused` или `completed`;
-  участникам это поле не передается), platform_role, membership_role, connections (статусы connected, action_required, revoked;
+  участникам это поле не передается;
+  `has_package: true` в любом режиме у своего проекта без адреса, если у него есть или был тариф), platform_role, membership_role, connections (статусы connected, action_required, revoked;
   `reason` при action_required: scopes_missing, refresh_rejected, no_refresh_token, api_rejected, иначе null;
   `checked_at` последней проверки живости или null), site, а для Google (Issue #354) `google_available`, `google_offered` (что сервер предлагает сейчас по `ECHO_GOOGLE_SCOPES`: `["gsc"]`, `["ga4"]`, `["gsc","ga4"]`, `[]` при недопустимой настройке или без ключей приложения) и `google_capabilities` (`gsc_read`, `ga4_read` и зарезервированные `gsc_write`, `site_verify`, `ga4_edit` по выданным правам: «право выдано», а не «работает»;
   состояние подключения в `connections[].status`;
@@ -1971,6 +1974,7 @@ GA4: текущий день;
   `not_ready` заполнен и при включенной проверке, если доступ Google пропал;
   `run.error` может быть `property_partial` или `property_mismatch` (сайт Search Console покрывает не все адреса карты или ни одного);
   `indexed` null, пока ни один адрес не проверен.
+  `gate`: `hold_new` true при запрете владельца или самой проверки, `auto` (`held`, `released`, null), `blocked`, `reason`, `min_share`, `at` (решение 1546).
   Все отвечают одним видом: `enabled`, `not_ready`, `run`, `total`, `checked`, `indexed`, `yandex_in_search`, `buckets`, `gate`, `numbers`, `visits`, `groups[]`, `decided[]`, `history[]`.
   Нет данных = null.
   Google и Яндекс не вызываются
@@ -2050,7 +2054,7 @@ GA4: текущий день;
   Что делает: этапы анализа бизнеса и сайта (решение 958, `app/echo_api/client_analysis.py`): `stages[]` по порядку `site, company, pages, tech, demand, sources, competitors, directions`, у каждого `state` (done, partial, running, queued, waiting, action, failed, off), `reason` (код, у done null), `at`, `detail` (счетчики);
   `candidates[]`: сайты из ответов нейросетей по вопросам клиента за 90 дней (только адреса, кандидаты, не проверенные конкуренты).
   Только чтение, любой участник клиента и режим поддержки.
-  Блок «Что Echo AI уже изучил» в «Обзоре» (при сохраненном сайте).
+  Блок «Что Echo AI уже изучил» в «Обзоре» (при сохраненном сайте; у отключенного его нет, как и «Нужно от вас» и «Запуска»: просить нечего, говорит плашка «Сайт отключен»).
   Пока счетчик и сайт в Вебмастере ведет «Настройка сайта», «Поисковый спрос» и «Данные Яндекса и Google» говорят ее шаг со ссылкой на нее (`useSetupWhy`);
   пометка «Нужно ваше действие» остается, только когда шаг за человеком.
   Источник без чисел (`no_visits`, `error` при подтвержденном доступе) считается подключенным: `sources_partial`, а не `sources_none`;
@@ -2550,7 +2554,8 @@ GA4: текущий день;
   Что делает: подключение репозитория через приложение Echo AI (решение 819, docs/GITHUB-APP.md): `start` (только владелец) `{consent: true, consent_version, mode: install|authorize}` отдает `{url}` установки приложения или подтверждения на GitHub с подписанным `state`;
   503 `not_configured` (нет ключа приложения на сервере), 422 `consent_required`, 409 `consent_outdated`, `service_hold`, `place_blog`, 422 `no_site`.
   Возврат `/auth/github/callback` проверяет `state` и установку ключом пользователя (`GET /user/installations`), ключ пользователя сразу отзывается;
-  один репозиторий = подключено (`?connected=github`), несколько = выбор (`&choose=1`, список в подписанной cookie на 10 минут, похожие на адрес сайта первыми: `choices` отдает `{items, more, whole_account}`, затем `choose {installation_id, repository_id}`;
+  один репозиторий = подключено (`?connected=github`), несколько = выбор (`&choose=1`, список в подписанной cookie на 10 минут, похожие на адрес сайта первыми: `choices` отдает `{items, more, whole_account, hidden}`;
+  `hidden`: охрана убрала репозитории аккаунта Echo AI, тогда выбор и при одном оставшемся, затем `choose {installation_id, repository_id}`;
   репозиторий другого клиента Echo AI 409 `repo_taken`, список относится к прежнему подключению или адресу сайта 409 `superseded`, `site_changed`);
   ошибки `?connect_error=<код>&provider=github` (`install_requested`, `install_updated`, `denied`, `no_repo`, `repo_taken`, `session_expired`, `oauth_failed`, `consent_outdated`, `network`, `site_changed`, `superseded` (решение 1432), коды отказа сохранения доступа и `service_hold`, `no_site`, `place_blog`).
   GET `/api/repo-access` дополнен полями `method` (`token`, `app` или null), `app_available`, `app_consent_version`, `app_page`;
@@ -2758,6 +2763,8 @@ GA4: текущий день;
 «Настройки», карточка «Отключить сайт» перед «Удалением данных» (`web/src/screens/SiteOff.tsx`): подтверждение с адресом сайта и перечнем, что стоит и что сохраняется;
 `POST /api/site/off` и `POST /api/site/on`, только владелец проекта.
 Пока сайт отключен (`/api/me`, `client.site_off`), на всех экранах плашка «Сайт отключен <дата>» с кнопкой «Включить сайт» у владельца и «Включить может владелец проекта» у остальных.
+«Обзор» отключенного сайта ничего не просит и сроков не обещает (№1206, замечание 41, `useSiteOff`): нет «Нужно от вас», «Осталось шагов», «Запуска», хода анализа, «Сейчас на сайте», строк готовности и подключений, «Делаем сейчас» и «Echo AI продолжает работу сам».
+Плитка без числа говорит «Нет данных» без причины и ссылки, статья в очереди «выйдет после включения сайта» (ждущая слияния в репозитории клиента так и названа), материалы и план на согласовании названы без просьбы.
 Это обратимая пауза: доступы к сервисам и данные сохраняются, вся работа по сайту стоит (причина `site_off` полной ступени, docs/DATA-DELETION.md, раздел 4);
 токены на паузе не обновляются, поэтому после долгой паузы Яндекс или Google могут попросить подключиться заново (карточка предупреждает).
 Без сайта карточки нет.
@@ -3019,7 +3026,7 @@ WordPress потерял доступ (это узнает и сама наст�
   410 `invalid_link`, 409 `service_hold`, `not_offered` (шаг сайту не нужен), `already_connected`, `disconnected`, `consent_outdated`, 422 `consent_required`, `mode`, 503 `network`.
   Возврат приходит на обычный `/auth/github/callback`, `state` начинается с `ghlink` и привязан к приглашению и браузеру
 - **POST /access-link/github/choices (тело `{token}`), /github/choose (`{token, installation_id, repository_id}`), /github/skip (`{token}`)**
-  список репозиториев `{items, more, whole_account}` из подписанной cookie на 10 минут, выбор одного из них и пропуск шага;
+  список репозиториев `{items, more, whole_account, hidden}` из подписанной cookie на 10 минут, выбор одного из них и пропуск шага;
   у двух последних ответ `{github}` как в status;
   404 `no_choice` (список устарел или открыт в другом браузере), 409 `superseded`, `site_changed`, остальные коды как у `/api/repo-access/github-app/choose` и еще 422 `not_this_site`
 - **POST /access-link/telegram/code (тело `{token}`), /telegram/confirm (`{token, found_at, consent, consent_version}`)**

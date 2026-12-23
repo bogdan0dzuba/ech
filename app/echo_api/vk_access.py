@@ -368,21 +368,8 @@ def mark_problem(db: Session, client_id, token_enc: bytes | None, reason: str) -
 
 def rewrap_all(db: Session) -> tuple[int, int]:
     """После смены TOKEN_ENC_KEY: перешифровать ключи сообществ."""
-    done = unreadable = 0
-    for row in db.scalars(select(VkChannelAccess).where(VkChannelAccess.token_enc.is_not(None)).with_for_update()):
-        field = _field(row.group_id)
-        try:
-            if crypto.needs_rewrap(row.token_enc, row.client_id, PROVIDER, field):
-                row.token_enc = crypto.encrypt(crypto.decrypt(row.token_enc, row.client_id, PROVIDER, field),
-                                               row.client_id, PROVIDER, field)
-                done += 1
-        except crypto.KeyUnavailable:
-            db.rollback()
-            raise
-        except crypto.CryptoError:
-            unreadable += 1
-    db.commit()
-    return done, unreadable
+    rows = select(VkChannelAccess).where(VkChannelAccess.token_enc.is_not(None))
+    return crypto.rewrap_rows(db, rows, lambda row: [("token_enc", row.client_id, PROVIDER, _field(row.group_id))])
 
 
 def view(db: Session, row: VkChannelAccess | None, user) -> dict:

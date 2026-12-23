@@ -241,10 +241,14 @@ def plan_tsv(rows: list, ymyl: dict) -> str:
     return "\n".join([head, *body]) + "\n"
 
 
-def site_pages_tsv(pages: list) -> str:
+# строка-комментарий в списке страниц: очередь (scripts/content_queue.py) не дает писать новое, тест сверяет текст
+HOLD_MARK = "# new_articles=index_share_hold"
+
+
+def site_pages_tsv(pages: list, hold: bool = False) -> str:
     if not pages:
         return "# нет списка страниц сайта: обход плана оптимизации не выполнен или устарел\n"
-    return "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
+    return (HOLD_MARK + "\n" if hold else "") + "# url\ttitle\th1\n" + "".join("\t".join(p) + "\n" for p in pages)
 
 
 def stored_ymyl(prep: dict) -> dict:

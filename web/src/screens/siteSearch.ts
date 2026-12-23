@@ -31,5 +31,5 @@ export function siteMatches(p: Project, query: string): boolean {
  * У клиента такой проект это его будущий сайт, он остается.
  */
 export function emptyOwn(me: Me, p: Project): boolean {
-  return me.platform_role !== "client" && p.role === "owner" && !p.site_url && !p.team_shared && (!p.promotion || p.promotion === "setup");
+  return me.platform_role !== "client" && p.role === "owner" && !p.site_url && !p.team_shared && !p.has_package && (!p.promotion || p.promotion === "setup");
 }

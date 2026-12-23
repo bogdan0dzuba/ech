@@ -611,6 +611,31 @@ describe("поздний ответ не возвращает прежнее п�
     expect(screen.getByText(text)).toBeTruthy();
   });
 
+  it("ответ о подтверждении формата не отменяет чтение, начатое позже него", async () => {
+    const slow = later();
+    const proposal: RepoFormatProposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "d", file: "{slug}.md", url: "https://a.ru/blog/{slug}/", body: "markdown", sample_url: null, stale: false };
+    const getRepoAccess = vi.fn().mockResolvedValueOnce({ ...noFormat, proposal }).mockReturnValueOnce(later().promise).mockResolvedValue(none);
+    await show(owner, { getRepoAccess, confirmRepoFormat: vi.fn().mockReturnValue(slow.promise), checkRepoAccess: vi.fn().mockRejectedValue(new ApiRequestError("not_connected", 409)) });
+    await userEvent.click(await screen.findByRole("button", { name: "Подтвердить" }));
+    await userEvent.click(screen.getByRole("button", { name: "Проверить доступ" }));
+    await waitFor(() => expect(getRepoAccess).toHaveBeenCalledTimes(2));
+    slow.done(active);
+    expect(await screen.findByText("Не подключено")).toBeTruthy();
+  });
+
+  it("чтение не удалось: ответ изучения показываем без нового чтения", async () => {
+    const slow = later();
+    const getRepoAccess = vi.fn().mockResolvedValueOnce(noFormat).mockRejectedValue(new ApiRequestError("network", 0));
+    await show(owner, { getRepoAccess, detectRepoFormat: vi.fn().mockReturnValue(slow.promise), checkRepoAccess: vi.fn().mockRejectedValue(new ApiRequestError("not_connected", 409)) });
+    await screen.findByText("Изучаем ваш репозиторий…");
+    await userEvent.click(screen.getByRole("button", { name: "Проверить доступ" }));
+    await waitFor(() => expect(getRepoAccess).toHaveBeenCalledTimes(2));
+    await settle();
+    slow.done({ ...noFormat, repo: "acme/site" });
+    expect(await screen.findByText("acme/site")).toBeTruthy();
+    expect(getRepoAccess).toHaveBeenCalledTimes(2);
+  });
+
   it("после отключения прежний репозиторий заново не изучается", async () => {
     const detect = vi.fn().mockReturnValue(later().promise);
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValueOnce(noFormat).mockReturnValue(later().promise), detectRepoFormat: detect, disconnectRepoAccess: vi.fn().mockResolvedValue({ remote_revoked: true }) });

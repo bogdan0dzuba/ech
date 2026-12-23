@@ -263,16 +263,40 @@ def test_refusal_of_the_check_started_during_the_trip_to_github(web, db, fake): 
         assert web.post(GH + "/check", headers=H).json()["status"] == "needs_action"
 
 
-@pytest.mark.parametrize("what", ["off", "check"])
+@pytest.mark.parametrize("what", ["off", "check", "consent", "merge", "propose", "format", "confirm"])
 def test_no_deadlock_with_saving_the_site(svc, what):
     """PUT /api/site держит человека, затем берет клиента и доступ: у отключения и проверки порядок тот же."""
+    if svc.name == "wp" and what not in ("off", "check"):
+        pytest.skip("формат и согласие есть только у репозитория")
     svc.during(lambda: None, svc.ok(), svc.ok())
     assert svc.put("a").status_code == 200
     svc.unlimit()
     client_id, user_id = svc.db.scalar(select(svc.model.client_id)), svc.db.scalar(select(AppUser.id))
+    fmt = {"generator": "astro", "dir": "src/blog", "file": "{slug}.md", "url": "https://client.example/blog/{slug}/",
+           "fields": {"title": "title", "description": "description", "date": "pubDate"}, "date_format": "date",
+           "static": {}, "body": "markdown"}
+    evidence = {"source": "contract", "url_confirmed": True, "deploy_workflows": ["deploy.yml"]}
+    proposal = {"repo": "acme-web/a", "format": fmt, "evidence": evidence, "warnings": []}
+    seen = None
+    if what == "confirm":
+        with session_factory()() as own:
+            row = repo_access.store_proposal(own, client_id, user_id, proposal, "client")
+            seen = repo_access.proposal_hash(row.format_proposal)
     svc.db.rollback()
-    call = (lambda: svc.web.delete(svc.url, headers=H)) if what == "off" else \
-        (lambda: svc.web.post(svc.url + "/check", headers=H))
+    direct = {"consent": lambda db: repo_access.reconfirm_consent(db, client_id, user_id, repo_access.CONSENT_VERSION),
+              "merge": lambda db: repo_access.set_auto_merge(db, client_id, user_id, False),
+              "propose": lambda db: repo_access.store_proposal(db, client_id, user_id, proposal, "client"),
+              "format": lambda db: repo_access.set_format(db, client_id, fmt, user_id),
+              "confirm": lambda db: repo_access.confirm_proposal(db, client_id, user_id, seen)}
+
+    def call():
+        if what == "off":
+            return svc.web.delete(svc.url, headers=H).status_code
+        if what == "check":
+            return svc.web.post(svc.url + "/check", headers=H).status_code
+        with session_factory()() as own:
+            return 200 if direct[what](own) is not None else 0
+
     with session_factory()() as other, ThreadPoolExecutor(1) as pool:
         other.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update())
         pending = pool.submit(call)
@@ -284,7 +308,7 @@ def test_no_deadlock_with_saving_the_site(svc, what):
         other.execute(select(Client.id).where(Client.id == client_id).with_for_update())
         other.execute(select(svc.model.id).with_for_update())
         other.commit()
-        assert pending.result(10).status_code == 200
+        assert pending.result(10) == 200
 
 
 # ---- возврат с чужого сайта -----------------------------------------------------------------------------------------

@@ -540,6 +540,14 @@ describe("Настройка сайта: что нужно от человека
     expect(screen.getByRole("radio")).toBeTruthy();
   });
 
+  it("главная не прочитана, а счетчиков в аккаунте несколько: человек подтверждает, «посещений нет» не говорим", async () => {
+    show(active({ needs: [need("choose_counter", { reason: "page_unread", counters: [{ id: "555001", name: "", site: "client.example" }] })] }));
+    expect(await screen.findByText("Проверьте, тот ли это счетчик")).toBeTruthy();
+    expect(screen.getByRole("radio")).toBeTruthy();
+    expect(document.body.textContent).toContain("целиком не удалось");
+    expect(document.body.textContent).not.toMatch(/посещений .*не видно|Уберите/);
+  });
+
   it("настройка закончилась, пока кнопка была на экране: «Готово» без «не запущена»", async () => {
     const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockResolvedValue(active(closed));
     show(null, { getSiteSetup, checkSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("not_active", 409)) });

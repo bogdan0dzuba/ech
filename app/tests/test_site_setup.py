@@ -4025,3 +4025,106 @@ def test_only_counter_of_a_cut_list_is_asked(db, world, write_on, ids, chosen):
     assert ss.site_of(db, cid).metrika_counter_id == chosen
     asked = [n["reason"] for n in ss.setup_of(db, cid).needs if n["code"] == "choose_counter"]
     assert asked == ([] if chosen else ["list_full"])
+
+
+# ---------- раунд 13: единственный свой счетчик, когда главную не прочитали целиком (решение __PR__) ----------
+
+def unread(world, how):
+    """Главная закрыта, на ней менеджер тегов, прочитана не вся или номер в коде не прочитан."""
+    real = SiteWorld.probe
+    if how == "closed":
+        world.probe_status = "unavailable"
+    elif how == "manager":
+        world.tag_manager = True
+    else:
+        world.probe = lambda url: real(world, url) | {"metrika": {"status": "not_determined", "ids": [], "unsure": how}}
+
+
+def readable(world, running):
+    world.probe_status, world.tag_manager, world.html_ids = "ok", False, running
+    world.__dict__.pop("probe", None)
+
+
+def unread_site(db, world, counters, how="closed"):
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin = dict(EMPTY)
+    world.counters = [dict(c) for c in counters]
+    unread(world, how)
+    begin(db, cid, uid)
+    return cid, uid
+
+
+def choice(db, cid):
+    return [(n.get("reason"), {c["id"] for c in n["counters"]}) for n in ss.view(db, cid)["needs"]
+            if n["code"] == "choose_counter"]
+
+
+@pytest.mark.parametrize("how", ["closed", "manager", "truncated", "number"])
+@pytest.mark.parametrize("running, chosen, asked", [
+    (["555002"], None, [(None, {"555001", "555002"})]),  # работает другой счетчик аккаунта: решает человек
+    ([], 555001, []),
+])
+def test_unread_page_leaves_the_only_own_counter_until_it_is_read(db, world, how, running, chosen, asked):
+    cid, _ = unread_site(db, world, [OURS, THEIRS], how)
+    world.visits[555001] = 0
+    go(db, cid, world)
+    assert choice(db, cid) == [("page_unread", {"555001"})]
+    assert ss.site_of(db, cid).metrika_counter_id is None and world.plugin["metrika_id"] == ""
+    readable(world, running)
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == chosen and choice(db, cid) == asked
+    assert world.plugin["metrika_id"] == (str(chosen) if chosen else "")
+
+
+@pytest.mark.parametrize("domains, silent, chosen", [
+    ({"client.example": 3}, None, 555001),  # визиты с этого сайта: счетчик верный, хотя страница закрыта
+    ({"other.example": 3}, None, None), ({"client.example": 3}, "unavailable", None),
+])
+def test_unread_page_visits_prove_the_only_own_counter(db, world, domains, silent, chosen):
+    cid, _ = unread_site(db, world, [OURS, THEIRS])
+    world.visits[555001], world.domains, world.table_error = 3, domains, silent
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == chosen
+    assert bool(choice(db, cid)) is (chosen is None)
+
+
+@pytest.mark.parametrize("case", ["alone", "busy", "on_page"])
+def test_unread_page_does_not_ask_when_reading_it_would_change_nothing(db, world, case):
+    """Других счетчиков нет, другой уже ведет соседний проект владельца или наш виден в прочитанной части."""
+    cid, uid = unread_site(db, world, [OURS] if case == "alone" else [OURS, THEIRS],
+                           "truncated" if case == "on_page" else "closed")
+    world.visits[555001] = 0
+    if case == "busy":
+        other = make_client(db, "sosed", "https://other.example", baseline=False)
+        db.add(Membership(user_id=uid, client_id=other, role="owner"))
+        db.execute(update(Site).where(Site.client_id == other).values(metrika_counter_id=555002))
+        db.commit()
+    if case == "on_page":
+        real = SiteWorld.probe
+        world.probe = lambda url: real(world, url) | {
+            "metrika": {"status": "found", "ids": ["555001"], "unsure": "truncated"}}
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == 555001 and choice(db, cid) == []
+
+
+def test_unread_page_by_client_link_does_not_ask(db, world, by_link):
+    """Доступ по ссылке дан к одному домену: чужие счетчики не берем и на открытой странице."""
+    cid, uid = by_link()
+    client_allows(db, cid, uid, WRITE)
+    world.counters, world.probe_status = [dict(OURS), dict(THEIRS)], "unavailable"
+    world.visits[555001] = 0
+    begin(db, cid, uid, CHECKED)
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == 555001 and choice(db, cid) == []
+
+
+def test_page_not_probed_yet_waits_without_a_question(db, world, monkeypatch):
+    """Свежей пробы нет и прежнего результата тоже: не выбираем и не спрашиваем, проверяем скоро."""
+    cid, _ = unread_site(db, world, [OURS, THEIRS])
+    world.visits[555001] = 0
+    monkeypatch.setattr(ss.site_check, "claim", lambda *a: ss.site_check.Claim("limited"))
+    go(db, cid, world)
+    setup = ss.setup_of(db, cid)
+    assert ss.site_of(db, cid).metrika_counter_id is None and choice(db, cid) == []
+    assert setup.next_at - now() < timedelta(seconds=ss.SOON + 5)

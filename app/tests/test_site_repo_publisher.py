@@ -368,6 +368,23 @@ def test_site_target_and_source_need_confirmed_format(db):
     assert adapter is not None and adapter.target() == TARGET
 
 
+def test_still_current_follows_the_connected_repository(db):
+    """Решение 1429: заменили репозиторий или клиент выбрал поддомен: открытый раньше адаптер статью не берет."""
+    cid, gh = setup_client(db)
+    src = LiveSource(SECRET, github_transport=gh.transport())
+    adapter = src.get(db, cid, "site")
+    assert src.still_current(db, cid, "site", adapter)
+    db.execute(text("UPDATE site SET blog_place = 'subdomain', blog_url = NULL WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    db.expire_all()
+    assert not src.still_current(db, cid, "site", adapter)
+    db.execute(text("UPDATE site SET blog_place = NULL WHERE client_id = :c"), {"c": cid})
+    db.execute(text("UPDATE repo_access SET repo = 'acme-web/other' WHERE client_id = :c"), {"c": cid})
+    db.commit()
+    db.expire_all()
+    assert not src.still_current(db, cid, "site", adapter)
+
+
 def test_wordpress_access_still_wins(db):
     cid, gh = setup_client(db)
     db.execute(text("UPDATE site SET engine = 'wordpress' WHERE client_id = :c"), {"c": cid})

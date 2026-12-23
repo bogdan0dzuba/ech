@@ -8,6 +8,7 @@
 в карточке и что уходит в WordPress, поэтому страница блога не зависит от файла в репозитории содержимого
 и второго разборщика Markdown.
 """
+import hashlib
 import json
 import os
 import re
@@ -159,9 +160,20 @@ def _log(db: Session, client_id, user_id, action: str, host: str):
                     action=action, detail={"host": host}))
 
 
+def version(blog: ClientBlog | None) -> str:
+    """Версия настроек, которые показывал экран (решение 1429). Меняется со сменой имени, выключением, повторным
+    включением (новый токен) и правкой любой настройки. Проверка DNS и подтверждение владения ее не меняют: они идут
+    сами, пока человек правит описание."""
+    if blog is None:
+        return "none"
+    parts = (blog.host, blog.enabled, blog.verify_token, blog.description, blog.metrika_id, blog.indexable)
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
 def save(db: Session, client: Client, site: Site | None, user_id, *, host, description, metrika_id,
-         indexable) -> ClientBlog:
-    """Создает или меняет настройки. Смена имени сбрасывает подтверждение владения и выдает новый токен."""
+         indexable, expected: str | None = None) -> ClientBlog:
+    """Создает или меняет настройки. Смена имени сбрасывает подтверждение владения и выдает новый токен.
+    expected: версия с экрана; настройки с тех пор изменили: blog_changed, ничего не записано."""
     if site is None:
         raise BlogError("no_site")
     host = normalize_host(host, site.url)
@@ -171,7 +183,12 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
         raise BlogError("bad_indexable")
     if _verified_elsewhere(db, host, client.id):
         raise BlogError("host_taken")
-    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update())
+    blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
+                     .execution_options(populate_existing=True))
+    if expected is not None and expected != version(blog):
+        stored = blog and (blog.enabled, blog.host, blog.description, blog.metrika_id, blog.indexable)
+        if stored != (True, host, description, counter, indexable):  # равны: повтор после потерянного ответа, это успех
+            raise BlogError("blog_changed")
     stamp = now()
     if blog is None:
         blog = ClientBlog(client_id=client.id, host=host, verify_token=secrets.token_hex(16),
@@ -196,13 +213,18 @@ def save(db: Session, client: Client, site: Site | None, user_id, *, host, descr
     return blog
 
 
-def disable(db: Session, client: Client, user_id) -> ClientBlog | None:
+def disable(db: Session, client: Client, user_id, *, expected: str | None = None,
+            verified: bool | None = None) -> ClientBlog | None:
     """Блог выключен: выгрузка скажет «снять», подтверждение владения снимается и имя освобождается.
+    expected, verified: версия настроек и подтверждение, которые показывал экран; действующий блог уже другой:
+    blog_changed, он не тронут.
     populate_existing: строка могла быть прочитана сессией раньше, а подтверждение зафиксировано другим запросом."""
     blog = db.scalar(select(ClientBlog).where(ClientBlog.client_id == client.id).with_for_update()
                      .execution_options(populate_existing=True))
     if blog is None or not blog.enabled:
         return blog
+    if (expected is not None and expected != version(blog)) or verified not in (None, blog.verified_at is not None):
+        raise BlogError("blog_changed")
     blog.enabled = False
     blog.verified_at = blog.verify_method = None
     blog.dns_status = blog.dns_problems = blog.dns_checked_at = None
@@ -226,23 +248,26 @@ def disable_unverified(db: Session, client: Client, user_id) -> bool | None:
     return True
 
 
-def allow_check(db: Session, blog: ClientBlog) -> bool:
-    """Не чаще одной проверки в CHECK_INTERVAL секунд на клиента (условный UPDATE, верно для нескольких процессов)."""
-    result = db.execute(
+def allow_check(db: Session, blog: ClientBlog) -> datetime | None:
+    """Не чаще одной проверки в CHECK_INTERVAL секунд на клиента (условный UPDATE, верно для нескольких процессов).
+    Начало разрешенной проверки (оно же ее очередность для `run_check`) или None: еще рано."""
+    started = db.scalar(
         update(ClientBlog)
         .where(
             ClientBlog.id == blog.id,
             (ClientBlog.dns_checked_at.is_(None))
             | (ClientBlog.dns_checked_at < func.now() - text("interval '%d seconds'" % CHECK_INTERVAL)),
         )
-        .values(dns_checked_at=func.now())
+        .values(dns_checked_at=func.now()).returning(ClientBlog.dns_checked_at)
     )
     db.commit()
-    return result.rowcount == 1
+    return started
 
 
-def run_check(db: Session, blog: ClientBlog, resolver, user_id) -> blog_dns.DnsCheck:
-    """Проверка DNS и владения. Нет ответов резолверов: статус «нет данных» (None), ничего не «подтверждается»."""
+def run_check(db: Session, blog: ClientBlog, resolver, user_id, started: datetime) -> blog_dns.DnsCheck:
+    """Проверка DNS и владения. Нет ответов резолверов: статус «нет данных» (None), ничего не «подтверждается».
+    started: ответ `allow_check`. Проверка бывает длиннее предела частоты, и следующая начинается раньше ее конца:
+    записывает итог только начатая последней, иначе старый ответ DNS подтвердил бы уже снятую запись."""
     db.refresh(blog)
     host, token = blog.host, blog.verify_token
     res = blog_dns.check_dns(host, server_ip(), token, resolver)
@@ -252,6 +277,8 @@ def run_check(db: Session, blog: ClientBlog, resolver, user_id) -> blog_dns.DnsC
                      .execution_options(populate_existing=True))
     if blog is None or blog.host != host or blog.verify_token != token or not blog.enabled:
         return res
+    if blog.dns_checked_at is not None and blog.dns_checked_at > started:
+        return res  # после нас начали (и, может быть, закончили) другую проверку: ее ответ свежее
     blog.dns_status = res.status
     blog.dns_problems = res.problems
     blog.dns_checked_at = now()
@@ -304,7 +331,8 @@ def records(blog: ClientBlog) -> dict:
 def view(blog: ClientBlog | None, site: Site | None) -> dict:
     domain = site_domain(site.url) if site is not None else None
     if blog is None:
-        return {"configured": False, "state": "not_configured", "site_url": site.url if site else None,
+        return {"configured": False, "state": "not_configured", "version": version(None),
+                "site_url": site.url if site else None,
                 "suggested_host": "blog.%s" % domain if domain else None}
     found = issues(blog, site)
     if not blog.enabled:
@@ -318,6 +346,7 @@ def view(blog: ClientBlog | None, site: Site | None) -> dict:
     return {
         "configured": True,
         "state": state,
+        "version": version(blog),
         "enabled": blog.enabled,
         "host": blog.host,
         "site_url": site.url if site else None,

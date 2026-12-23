@@ -240,10 +240,11 @@ def check_blog(db, client_id, user_id, resolver, blog, site) -> dict:
     if not blog_routes._slots.acquire(blocking=False):
         return result("busy")
     try:
-        if not blog_mod.allow_check(db, blog):
+        started = blog_mod.allow_check(db, blog)
+        if started is None:
             return result("rate_limited")
         try:
-            blog_mod.run_check(db, blog, resolver, user_id)
+            blog_mod.run_check(db, blog, resolver, user_id, started)
             db.commit()
         except blog_mod.BlogError as e:
             db.rollback()

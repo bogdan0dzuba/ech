@@ -285,13 +285,14 @@ def _section_values(row: WpCredential, found: list | None, fresh: bool) -> dict:
     """Что записать о разделе для статей после удачной проверки (строка заблокирована). found: разделы с сайта.
     fresh: новое подключение, раздел ищем сами. Прежнему подключению, где раздел не выбирали (source NULL), и выбору
     сотрудника решение не меняем; найденный нами раздел ищем заново, только если его на сайте больше нет."""
-    values = dict(NO_SECTION, section_source="auto") if fresh else {}
+    values: dict[str, Any] = {**NO_SECTION, "section_source": "auto"} if fresh else {}
     if found is None:
         return values
-    values["sections"] = wp_sections.shown(found)
+    shown = wp_sections.shown(found)
+    values["sections"] = shown
     source = values.get("section_source", row.section_source)
     current = values.get("section_id", row.section_id)
-    known = {s["id"]: s["name"] for s in values["sections"]}
+    known = {s["id"]: s["name"] for s in shown}
     if source == "auto" and current not in known and (current is None or len(found) < wp_sections.LIMIT):
         current = wp_sections.pick(found)
         values["section_id"] = current

@@ -70,7 +70,9 @@ def shown(sections: list[dict]) -> list[dict]:
     by_id = {s["id"]: s for s in sections}
     out = []
     for s in sorted(sections, key=lambda s: (-s["count"], s["name"].lower(), s["id"]))[:LIMIT]:
-        names, seen, cur = [], set(), s
+        names: list[str] = []
+        seen: set[int] = set()
+        cur: dict | None = s
         while cur is not None and cur["id"] not in seen and len(names) < DEPTH:
             names.append(cur["name"])
             seen.add(cur["id"])

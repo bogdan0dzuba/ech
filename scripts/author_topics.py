@@ -97,7 +97,7 @@ def _tidy(raw: dict) -> dict:
 def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), have_queries: list = ()) -> tuple[list, list]:
     """(пригодные темы, отброшенные [(запрос, причина)]). Правила сервера (strategy) и check_topic_set, но вместо «нужна
     проверка» тема отбрасывается: человека, который решил бы, в этом пути нет."""
-    pages = [s for _, t, h in pages_of(pages_tsv) for s in (st.stemset(t), st.stemset(h)) if s]
+    pages = [(st.stemset(text), st.home_head(u, text)) for u, t, h in pages_of(pages_tsv) for text in (t, h)]
     titles = [s for s in map(st.stemset, have_titles) if s]
     taken = [s for s in map(st.stemset, have_queries) if s]
     kept, dropped = [], []
@@ -130,7 +130,7 @@ def filter_topics(topics: list, pages_tsv: str = "", have_titles: list = (), hav
             reason = "повтор или близкая тема"
         elif any(st._similar(stems, s) for s in titles):
             reason = "статья уже написана"
-        elif any(st._similar(stems, s) for s in pages):
+        elif any(st.covers(stems, frozenset(), s, head=head) for s, head in pages if s):
             reason = "есть своя страница"
         if reason:
             dropped.append((t["query"][:200], reason))

@@ -465,9 +465,34 @@ class CommentedCodeTests(ProbeCase):
                      '$(function boot(){ %s })', '(function boot(){ %s }).call(this)', 'export default function boot(){ %s }',
                      'window.a=b=function(){ %s };a()', 'on("x",\n  function boot(){ %s })'):
             self.check('<script>%s</script>' % code % call, ['12345678'])
-        for code in ('a = 1\nfunction later(){ %s }', 'function other(){} function later(){ %s }', 'a();async function later(){ %s }', 'let later = x => { %s }'):
+        for code in ('a = 1\nfunction later(){ %s }', 'function other(){} function later(){ %s }', 'a();async function later(){ %s }', 'let later = x => { %s }',
+                     'const go=async()=>{%s}', 'var a=1,go=async()=>{%s}', 'export const go=async()=>{%s}'):
             self.check('<script>%s</script>' % code % call, ['12345678'], ['12345678'])
         self.check('<body onload="start()"><script>function start(){ %s }</script>' % call, ['12345678'])
+
+    def test_marks_inside_regular_expressions_and_nested_templates(self):
+        """Приемка 1395, п. 5: «//» внутри выражения после условия и во вложенной шаблонной строке не комментарий."""
+        call = 'ym(12345678,"init",{})'
+        for code in (r'if(a)/\/\//.test(b);%s', r'while ((a)) /[/*]/.test(b);%s', r'x=>/["\']\/\//.test(x);%s', r'return/`/;%s',
+                     'var s=`a${b?`//${c}`:""}`;%s', 'var s=`${`x${{a:1}.a}//`}`;%s', 'var s=`${"`"}//`;%s', '`${run(()=>{%s})}`',
+                     'var s=`\\${a}//`;%s', '$`//`;%s'):
+            self.check('<script>%s</script>' % code.replace('%s', call), ['12345678'])
+        for code in ('w=(a)/2;// %s', 'w=a.if(b)/2// %s', 'a++/b// %s /', 'w=`${a}`/2;// %s', '`${a/* %s */}`', 'x[1]/2 // %s /',
+                     '`<script>%s</`+`script>${a}`', '`${a}%s`', '`%s', '`%s${a',
+                     r'var f=()=>{r=/["{]/;%s}', r'r=/%s/'):
+            self.check('<script>%s</script>' % code.replace('%s', call), ['12345678'], ['12345678'])
+
+    def test_exported_and_listed_functions_nobody_calls(self):
+        """Приемка 1395: встроенный модуль никто не импортирует, а запятая в перечислении это не параметр вызова."""
+        call = 'ym(12345678,"init",{})'
+        for code in ('export function consent(){%s}', 'export async function consent(){%s}', 'let a;export function consent(){%s}',
+                     'var z=1,consent=function(){%s};', 'let z=[1,2],\n  consent=(a)=>{%s};', 'run(function(){var z=f(1),consent=function(){%s}});',
+                     'function consent(){%s}\n(function(){})()'):
+            self.check('<script type="module">%s</script>' % code.replace('%s', call), ['12345678'], ['12345678'])
+        for code in ('export default function(){%s}', 'export function go(){%s} go()', 'run(1,cb=function(){%s})', 'run([1,cb=function(){%s}])',
+                     'var z=1,cb=function(){%s};cb()', 'var z=1,cb=function(){%s}()', 'my.export=function(){%s}',
+                     'run(function(){},cb=function(){%s})', 'run(function(){return 1,function cb(){%s}})'):
+            self.check('<script type="module">%s</script>' % code.replace('%s', call), ['12345678'])
 
     def test_counter_started_by_another_file(self):
         """Приемка 1395: счетчик включает внешний файл, на странице только его следы."""
@@ -515,7 +540,8 @@ class CommentedCodeTests(ProbeCase):
     def test_hostile_page_is_read_quickly(self):
         size = 300_000
         for piece in ('\\', '/*', '(/[', 'ym(', 'ym(a,"init")', 'Ya.Metrika({id:a})', '"\\', '`', 'init function a(', 'init a=(', 'init a=a=>{', 'init {',
-                      'init function a(){}', 'ym.call(', '1234567,'):
+                      'init function a(){}', 'ym.call(', '1234567,', '`${', '=/[', 'if(a)/', '((', '))', 'init{', 'init z=1,f=a=>{},',
+                      'init export function a(){}'):
             started = time.monotonic()
             sp.find_counters('<script>' + piece * (size // len(piece)) + '</script>')
             self.assertLess(time.monotonic() - started, 5, piece)

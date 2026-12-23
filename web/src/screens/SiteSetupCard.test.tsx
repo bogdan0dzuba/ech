@@ -343,6 +343,68 @@ describe("Настройка сайта: что нужно от человека
     expect(await screen.findByText(": без доступа к Яндексу мы их не получаем")).toBeTruthy();
   });
 
+  const BLOG = { code: "install_blog", text: "Поставить счетчик на ваш блог.", separate: false };
+  const lagging = { values, blog_counter: "555001", offer: { version: "v1", actions: [...ACTIONS, BLOG] } };
+
+  it.each(["active", "done"] as const)("в блоге прежний номер (%s): оба номера, одна кнопка, «Готово» нет", async (status) => {
+    const start = vi.fn().mockResolvedValue(active());
+    show(active({ ...lagging, status, needs: [need("blog_old_counter")] }), { startSiteSetup: start });
+    expect(await screen.findByText(/прежний счетчик № 555001, а для сайта выбран № 98765432/)).toBeTruthy();
+    expect(screen.queryByText("Готово")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Разрешить" })).toBeNull(); // то же действие списком не повторяем
+    expect(primary()).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Разрешить замену" }));
+    expect(start).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "install_blog"]);
+  });
+
+  it("текст согласия сменился: замену номера в блоге разрешают вместе со всем списком", async () => {
+    show(active({ ...lagging, consent: { ...consent, version: "v0" }, needs: [need("blog_old_counter")] }));
+    expect(await screen.findByRole("button", { name: "Разрешить" })).toBeTruthy();
+    expect(screen.getByText("Поставить счетчик на ваш блог.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Разрешить замену" })).toBeNull();
+  });
+
+  it.each(["off", "expired"] as const)("настройка стоит (%s): расхождение с блогом видно до запуска", async (status) => {
+    show(setup({ ...lagging, status, consent: status === "off" ? null : consent }));
+    expect(await screen.findByText(/В блоге стоит прежний счетчик № 555001/)).toBeTruthy();
+  });
+
+  it("Яндекс еще не подключен: прежний номер в блоге назван раньше согласия на замену", async () => {
+    show(setup({ ...lagging, status: "off", consent: null, yandex: false }));
+    expect(await screen.findByText(/В блоге стоит прежний счетчик № 555001/)).toBeTruthy();
+  });
+
+  it("доступа к репозиторию нет, нужный запрос человек закрыл сам: об этом можно сказать", async () => {
+    const check = vi.fn().mockResolvedValue(active());
+    show(active({ needs: [need("reconnect_repo", { url: "https://github.com/owner/site/pull/7", number: 7 })] }), { checkSiteSetup: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Запрос закрыт" }));
+    expect(check).toHaveBeenCalledWith(7);
+  });
+
+  it("человек закрыл запрос сам: его слово уходит на сервер с номером", async () => {
+    const check = vi.fn().mockResolvedValue(active());
+    const url = "https://github.com/owner/site/pull/7";
+    show(active({ needs: [need("close_repo_pr", { url, number: 7, lost: true })] }), { checkSiteSetup: check });
+    expect((await screen.findByRole("link", { name: "Открыть запрос" })).getAttribute("href")).toBe(url);
+    expect(primary()).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Запрос закрыт" }));
+    expect(check).toHaveBeenCalledWith(7);
+  });
+
+  it("обычная проверка ничего о запросе не говорит", async () => {
+    const check = vi.fn().mockResolvedValue(active());
+    show(active(), { checkSiteSetup: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить сейчас" }));
+    expect(check).toHaveBeenCalledWith(undefined);
+  });
+
+  it("код чужого счетчика работает: ставить его не просим и код не даем", async () => {
+    const other = active({ needs: [need("counter_other_address")], values, steps: { counter: true, webmaster: true, code: true, data: false } });
+    show(other);
+    expect(await screen.findByText(/ставить его еще раз не нужно/)).toBeTruthy();
+    expect(snippet(other)).toBeNull();
+  });
+
   it("вставка есть, но не выполняется: просим проверить, а не вставлять второй код", async () => {
     show(active({ needs: [need("install_code", { reason: "inactive" })], values }));
     expect(await screen.findByText("Проверьте, включается ли счетчик")).toBeTruthy();
@@ -610,15 +672,29 @@ describe("Настройка сайта: журнал и отмена", () => {
 });
 
 describe("Настройка сайта: тексты и ответ сервера", () => {
-  const CODES = ["close_repo_pr", "check_account", "connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "counter_shared", "site_closed", "write_consent", "grant_counter_write", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible"];
+  const CODES = ["close_repo_pr", "check_account", "connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "counter_shared", "site_closed", "write_consent", "grant_counter_write", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible", "blog_old_counter", "counter_other_address"];
 
   it("у каждой причины сервера свой текст, служебных кодов на экране нет", () => {
     const unknown = needText(need("незнакомый"), active()).title;
     for (const code of CODES) {
-      const t = needText(need(code), active());
+      const t = needText(need(code), active({ values, blog_counter: "555001" }));
       expect(t.title, code).not.toBe(unknown);
       expect(`${t.title} ${t.text}`, code).not.toMatch(/_|undefined|null/);
     }
+  });
+
+  it("доступа к репозиторию нет, а запрос открыт: ссылка видна в любом случае, совет зависит от запроса", () => {
+    const url = "https://github.com/owner/site/pull/7";
+    const read = (n: Record<string, unknown>) => needText(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, needs: [{ url, number: 7, ...n }] })!.needs[0], active());
+    const good = read({ code: "reconnect_repo" });
+    const old = read({ code: "reconnect_repo", outdated: true });
+    expect([good.link?.href, old.link?.href]).toEqual([url, url]);
+    expect(good.text).toMatch(/можно принять его/);
+    expect(old.text).toMatch(/не принимайте его/);
+    expect([good.closed, old.closed]).toEqual([7, 7]);
+    expect(needText(need("reconnect_repo"), active())).toMatchObject({ link: undefined, closed: undefined });
+    expect(read({ code: "close_repo_pr", lost: true })).toMatchObject({ act: { kind: "closed", number: 7 }, link: { href: url } });
+    expect(read({ code: "close_repo_pr" }).act).toEqual({ kind: "href", label: "Открыть запрос", href: url });
   });
 
   it("запрос в репозиторий: карточка называет только то, что в нем есть", () => {

@@ -3842,6 +3842,12 @@ export interface SiteSetupNeed {
   adds?: string[];
   /** Номер прежнего счетчика, который этот запрос убирает. */
   drops?: string;
+  /** Номер нашего запроса в репозиторий. */
+  number?: number;
+  /** Доступа к репозиторию нет: закрыт ли запрос, мы не видим, верим слову человека. */
+  lost?: boolean;
+  /** Наш прежний запрос уже не нужен: принимать его нельзя. */
+  outdated?: boolean;
 }
 export interface SiteSetupAction {
   code: string;
@@ -3885,6 +3891,8 @@ export interface SiteSetup {
   steps: Record<SiteSetupStep, boolean>;
   needs: SiteSetupNeed[];
   values: SiteSetupValues;
+  /** В блоге стоит прежний счетчик, который поставили мы, а у сайта выбран уже другой. */
+  blog_counter?: string;
   checked_at: string | null;
   next_at: string | null;
   deadline_at: string | null;
@@ -3985,8 +3993,8 @@ export interface Api {
   getSiteSetup(): Promise<SiteSetup | null>;
   /** POST /api/site/setup (только владелец): согласие на показанные действия и запуск. */
   startSiteSetup(version: string, actions: string[]): Promise<SiteSetup | null>;
-  /** POST /api/site/setup/check (только владелец): проверить сейчас. */
-  checkSiteSetup(): Promise<SiteSetup | null>;
+  /** POST /api/site/setup/check (только владелец): проверить сейчас. closed: номер нашего запроса, который человек закрыл сам. */
+  checkSiteSetup(closed?: number): Promise<SiteSetup | null>;
   /** DELETE /api/site/setup (только владелец): остановить и отозвать согласие; сделанное остается. */
   stopSiteSetup(): Promise<SiteSetup | null>;
   /** POST /api/site/setup/ops/{id}/undo (только владелец): убрать наш код с сайта. */

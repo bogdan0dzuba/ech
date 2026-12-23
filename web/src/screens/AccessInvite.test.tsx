@@ -109,6 +109,12 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(screen.queryByText("Добавить сайт в Вебмастер.")).toBeNull();
   });
 
+  it("в блоге прежний номер: оба номера названы у списка согласия", async () => {
+    mocks.api.getSiteSetup.mockResolvedValue({ status: "off", held: false, offer, values: { counter_id: "555002" }, blog_counter: "555001" });
+    draw();
+    await screen.findByText(/прежний счетчик № 555001, а для сайта выбран № 555002/);
+  });
+
   it("новая ссылка при незапущенной настройке: список показан до подтверждения", async () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined });
     mocks.api.getSiteSetup.mockResolvedValue({ status: "off", held: false, yandex: true, offer });

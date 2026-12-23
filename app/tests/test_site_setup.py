@@ -9,12 +9,13 @@ import threading
 import time
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
 from helpers import FakeGateway
-from sqlalchemy import func, select, text, update
+from sqlalchemy import event, func, select, text, update
 from test_publisher import make_client
 
 from echo_api import access_site, connections, repo_access, site_check, site_probe
@@ -1216,6 +1217,7 @@ def test_counter_of_another_domain_goes_nowhere(db, world, visits):
     go(db, cid, world, 2)
     assert db.scalar(select(ClientBlog.metrika_id)) is None and world.plugin["metrika_id"] == ""
     assert reasons(db, cid) == ["other_site"] and ss.view(db, cid)["steps"]["code"] is False
+    assert "counter_other_address" not in codes(db, cid)  # кода на сайте нет: говорим об этом одной причиной
     world.counters[0]["mirrors"], world.totals_error = [world.host], None
     go(db, cid, world)
     assert db.scalar(select(ClientBlog.metrika_id)) == 555001 and world.plugin["metrika_id"] == "555001"
@@ -1699,6 +1701,159 @@ def test_blog_counter_written_back_by_a_person_after_undo_stays(db, world):
     begin(db, cid, uid)
     go(db, cid, world)
     assert in_blog(db) == 555001
+
+
+def offered(db, cid):
+    return [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
+
+
+def restarted(db, world, number=None):
+    """Раунд 9: счетчик сменили, пока настройка стояла, и запустили ее ровно с тем, что было в списке."""
+    cid, uid = blog_with(db, world, number)
+    ss.stop(db, cid, user_id=uid)
+    choose(db, cid, world, 555002)
+    return cid, uid
+
+
+def test_blog_replacement_is_offered_after_a_restart(db, world):
+    cid, uid = restarted(db, world)
+    view = ss.view(db, cid)
+    assert (view["status"], view["blog_counter"]) == ("off", "555001")  # расхождение видно и до запуска
+    assert "install_blog" in offered(db, cid)
+    begin(db, cid, uid, offered(db, cid))
+    go(db, cid, world, 2)
+    assert in_blog(db) == 555002 and ss.view(db, cid)["blog_counter"] is None
+    assert "blog_old_counter" not in codes(db, cid) and "install_blog" not in offered(db, cid)
+
+
+def test_blog_replacement_waits_for_the_consent(db, world):
+    """Настройку запустили старым списком или согласием клиента по ссылке: говорим о расхождении и не пишем «Готово»."""
+    cid, uid = restarted(db, world)
+    begin(db, cid, uid, ["webmaster_add"])
+    world.html_ids, world.html_meta, world.visits = ["555002"], True, {555002: 5}
+    go(db, cid, world, 3)
+    view = ss.view(db, cid)
+    assert in_blog(db) == 555001 and len(ops(db, cid, "install_blog")) == 1
+    assert (view["status"], view["needs"], view["blog_counter"]) == ("active", [{"code": "blog_old_counter"}], "555001")
+    assert view["steps"]["code"] and view["steps"]["data"]
+    begin(db, cid, uid, ["webmaster_add", "install_blog"])
+    go(db, cid, world)
+    assert in_blog(db) == 555002 and ss.view(db, cid)["status"] == "done"
+
+
+def test_empty_blog_without_the_consent_does_not_hold_the_setup(db, world):
+    """Номера в блоге нет: карточка предлагает поставить его, но расхождения нет и настройка заканчивается."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t" * 32, verified_at=now()))
+    db.commit()
+    world.html_ids, world.html_meta, world.visits = ["555001"], True, {555001: 5}
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world, 2)
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done" and "install_blog" in offered(db, cid)
+
+
+def test_blog_difference_is_said_after_what_the_site_needs(db, world):
+    cid, uid = restarted(db, world)
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world)
+    assert codes(db, cid) == ["install_code", "blog_old_counter"]
+
+
+def test_finished_setup_with_an_old_number_in_the_blog_is_not_ready(db, world):
+    """Так закончились настройки до раунда 9: проход их больше не берет, расхождение видно по базе."""
+    cid, uid = restarted(db, world)
+    begin(db, cid, uid, ["webmaster_add"])
+    db.execute(update(ss.SiteSetup).values(status="done", next_at=None))
+    db.commit()
+    view = ss.view(db, cid)
+    assert view["needs"] == [{"code": "blog_old_counter"}] and "install_blog" in offered(db, cid)
+    db.execute(update(ClientBlog).values(metrika_id=555002))
+    db.commit()
+    assert ss.view(db, cid)["needs"] == [] and ss.view(db, cid)["blog_counter"] is None
+
+
+@pytest.mark.parametrize("number", [777, 555001])
+def test_number_of_a_person_is_neither_offered_nor_reported(db, world, number):
+    """Номер вписал человек, в том числе тот, что раньше был счетчиком сайта: журнала о нем нет."""
+    cid, uid = restarted(db, world, number)
+    assert ops(db, cid, "install_blog") == []
+    assert "install_blog" not in offered(db, cid) and ss.view(db, cid)["blog_counter"] is None
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world, 2)
+    assert in_blog(db) == number and "blog_old_counter" not in codes(db, cid)
+
+
+def test_blog_number_changed_by_a_person_is_no_longer_reported(db, world):
+    cid, uid = restarted(db, world)
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world)
+    db.execute(update(ClientBlog).values(metrika_id=777))
+    db.commit()
+    assert "blog_old_counter" in codes(db, cid)  # записал прошлый проход
+    assert all(n["code"] != "blog_old_counter" for n in ss.view(db, cid)["needs"])
+
+
+@pytest.mark.parametrize("closed", ["enabled", "verified_at"])
+def test_closed_blog_is_not_reported(db, world, closed):
+    cid, uid = restarted(db, world)
+    db.execute(update(ClientBlog).values({closed: False if closed == "enabled" else None}))
+    db.commit()
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world)
+    assert "install_blog" not in offered(db, cid) and ss.view(db, cid)["blog_counter"] is None
+    assert "blog_old_counter" not in codes(db, cid)
+
+
+def test_blog_replacement_is_not_offered_for_a_foreign_counter(db, world):
+    cid, uid = restarted(db, world)
+    for c in world.counters:
+        c["site"] = "other.example"
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world)
+    assert reasons(db, cid) == ["other_site"] and "blog_old_counter" not in codes(db, cid)
+    assert "install_blog" not in offered(db, cid)
+
+
+def test_blog_write_broken_before_the_stop_is_settled_without_the_consent(db, world):
+    cid, uid = blog_with(db, world)
+    db.execute(update(SiteSetupOp).where(SiteSetupOp.action == "install_blog").values(status="sent"))
+    db.commit()
+    ss.stop(db, cid, user_id=uid)
+    choose(db, cid, world, 555002)
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world)
+    assert [o.status for o in ops(db, cid, "install_blog")] == ["done"] and "blog_old_counter" in codes(db, cid)
+
+
+def test_working_code_of_a_foreign_counter_is_explained_to_the_staff(db, world):
+    """Раунд 8, остаток: код работает, адрес в Метрике чужой. Код не просим, шаг не снимаем, клиент этого не видит."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.html_meta, world.html_ids = "tilda", True, ["555001"]
+    world.counters[0].update(site="other.example", mirrors=[])
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    assert codes(db, cid) == ["counter_other_address"]
+    assert ss.view(db, cid)["steps"]["code"] is True and ss.view(db, cid)["status"] == "active"
+    state = access_site.page_state(db, cid)
+    assert state["code"] == {"status": "done"} and not state["checking"]
+    world.visits, world.domains = {555001: 3}, {world.host: 3}
+    go(db, cid, world)
+    assert codes(db, cid) == [] and ss.view(db, cid)["steps"]["data"] is True
+
+
+def test_silent_metrika_is_not_told_as_no_visits(db, world, monkeypatch):
+    """Визиты прочитать не удалось: «посещений отсюда пока не видно» было бы выдумкой."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.html_meta, world.html_ids = True, ["555001"]
+    world.counters[0].update(site="other.example", mirrors=[])
+
+    def silent(*a):
+        raise ApiError("unavailable")
+
+    monkeypatch.setattr(world, "metrika_totals", silent)
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "active"
 
 
 def test_empty_verification_tag_is_replaced_not_doubled(db, world):
@@ -2718,6 +2873,7 @@ def test_needless_request_we_cannot_close_is_left_to_a_person(db, world, code):
     go(db, cid, world)
     need = ss.setup_of(db, cid).needs
     assert [n["code"] for n in need] == ["close_repo_pr"] and need[0]["url"].endswith("/pull/1")
+    assert "lost" not in need[0]  # читать GitHub дает: закрытие увидим сами, слова человека не ждем
     assert ss.view(db, cid)["status"] == "active"
     world.github.close(1)  # закрыл человек
     go(db, cid, world)
@@ -2815,20 +2971,218 @@ def test_accepted_request_is_not_asked_about_again(db, world):
     assert ss.view(db, cid)["steps"]["code"] is True
 
 
-def test_lost_repository_access_does_not_ask_when_nothing_is_needed(db, world, monkeypatch):
+def lose_repo(monkeypatch):
+    def lost(*a):
+        raise site_template.TemplateError("no_access")
+
+    monkeypatch.setattr(ss, "_open_repo", lost)
+
+
+PULL = "https://github.com/%s/pull/1"
+
+
+def test_open_request_is_shown_when_the_access_is_lost(db, world, monkeypatch):
+    """Остаток 1403: запрос отправлен, доступ отозван. Нужный запрос можно принять, ненужный просим не принимать."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    pull = {"number": 1, "url": PULL % world.github.repo}
+    lose_repo(monkeypatch)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "reconnect_repo", **pull}]
+    choose(db, cid, world)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "reconnect_repo", **pull, "outdated": True}]
+
+
+@pytest.mark.parametrize("only_tag", [True, False])
+def test_open_request_is_shown_when_another_way_is_taken(db, world, monkeypatch, only_tag):
+    cid, uid = repo_site(db, world)
+    world.html_ids = ["555001"] if only_tag else []
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    db.execute(update(Site).where(Site.client_id == cid).values(engine="tilda"))
+    db.commit()
+    lose_repo(monkeypatch)
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr", "install_code"]
+    assert access_site.page_state(db, cid)["code"]["status"] == "ready"
+
+
+@pytest.mark.parametrize("state", ["merged", "none"])
+def test_nothing_is_shown_without_an_open_request(db, world, monkeypatch, state):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    if state == "merged":
+        go(db, cid, world)
+        world.github.merge(1)
+        go(db, cid, world)
+        choose(db, cid, world)
+    lose_repo(monkeypatch)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "reconnect_repo"}]
+
+
+def test_lost_repository_access_asks_to_close_the_needless_request(db, world, monkeypatch):
+    """Код встал сам, доступ пропал, запрос открыт: просим закрыть и верим слову человека, иначе «Готово» не будет."""
     cid, uid = repo_site(db, world)
     begin(db, cid, uid, [*ALL, "install_repo"])
     go(db, cid, world)
     world.html_ids = ["555001"]
     world.hosts["https:client.example:443"] = "VERIFIED"
 
-    def lost(*a):
-        raise site_template.TemplateError("no_access")
-
-    monkeypatch.setattr(ss, "_open_repo", lost)
+    real = ss._open_repo
+    lose_repo(monkeypatch)
     world.visits[555001] = 5
     go(db, cid, world)
-    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"  # доступа не будет: ждать нечего
+    assert ss.setup_of(db, cid).needs == [
+        {"code": "close_repo_pr", "number": 1, "url": PULL % world.github.repo, "lost": True}]
+    assert ss.view(db, cid)["status"] == "active"
+    with pytest.raises(ss.Refused):  # чужой номер ничего не отмечает и частоту проверок не обходит
+        ss.check_now(db, cid, closed=2)
+    assert ss.check_now(db, cid, closed=1) is True  # проверяли только что, но слово человека принимаем сразу
+    with pytest.raises(ss.Refused):  # второй раз отмечать нечего
+        ss.check_now(db, cid, closed=1)
+    go(db, cid, world)
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"
+    monkeypatch.setattr(ss, "_open_repo", real)  # доступ вернули, а запрос на самом деле открыт: закроем сами
+    ss.nudge(db, cid, account_changed=True)
+    db.commit()
+    go(db, cid, world)
+    assert world.github.prs[1]["state"] == "closed" and ss.view(db, cid)["status"] == "done"
+
+
+@pytest.mark.parametrize("code", [401, 403, 404])
+@pytest.mark.parametrize("needless", [True, False])
+def test_access_refused_by_github_itself_is_a_lost_access(db, world, code, needless):
+    """В кабинете доступ рабочий, а GitHub его уже не принимает: то же, что отозванный доступ, а не «поставьте сами»."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    pull = {"number": 1, "url": PULL % world.github.repo}
+    if needless:
+        world.html_ids, world.visits[555001] = ["555001"], 5
+        world.hosts["https:client.example:443"] = "VERIFIED"
+    world.github.fail = [("GET", "", code), ("PATCH", "", code)]
+    go(db, cid, world, 2)
+    want = {"code": "close_repo_pr", **pull, "lost": True} if needless else {"code": "reconnect_repo", **pull}
+    assert ss.setup_of(db, cid).needs == [want]
+    ss.check_now(db, cid, closed=1)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == ([] if needless else [{"code": "reconnect_repo"}])
+    assert ss.view(db, cid)["status"] == ("done" if needless else "active")
+
+
+@pytest.mark.parametrize("how", ["revoked", "broken"])
+def test_disconnected_repository_with_an_open_request_asks_for_the_access(db, world, how):
+    """Доступ отключили в кабинете, код еще нужен: годный запрос не называем ненужным и второй код не выдаем. Человек
+    закрыл запрос: дальше ставит код сам."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    if how == "revoked":
+        repo_access.revoke(db, cid, uid)
+    else:
+        assert repo_access.mark_problem(db, cid, world.github.repo, "token_invalid")
+    db.commit()
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "reconnect_repo", "number": 1, "url": PULL % world.github.repo}]
+    ss.check_now(db, cid, closed=1)
+    go(db, cid, world)
+    assert codes(db, cid) == ["install_code"]
+
+
+def test_word_about_the_closed_request_ends_when_it_is_seen_open(db, world, monkeypatch):
+    """Доступ вернулся, запрос на деле открыт: доступ снова пропал, и о ненужном запросе просим опять."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    assert ss.check_now(db, cid, closed=1) is True
+    assert ops(db, cid, "install_repo")[0].after["closed_by_person"] is True
+    go(db, cid, world)
+    op = ops(db, cid, "install_repo")[0]
+    assert "closed_by_person" not in op.after and (op.status, op.resource) == ("done", "1")
+    world.html_ids = ["555001"]
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    lose_repo(monkeypatch)
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr"]
+
+
+@pytest.mark.parametrize("days, data", [(1, False), (8, True)])
+def test_visits_count_when_a_person_closed_the_request_long_ago(db, world, monkeypatch, days, data):
+    """Счетчик стоит в тег-менеджере, доступ к репозиторию снят, запрос закрыт со слов человека: предпросмотра нет."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    lose_repo(monkeypatch)
+    db.execute(update(SiteSetupOp).values(updated_at=func.now() - timedelta(days=20)))
+    db.commit()
+    assert ss.check_now(db, cid, closed=1) is True
+    assert ops(db, cid, "install_repo")[0].updated_at > now() - timedelta(days=1)  # срок идет от слова человека
+    db.execute(update(SiteSetupOp).values(updated_at=func.now() - timedelta(days=days)))
+    db.commit()
+    world.tag_manager, world.visits[555001] = True, 4
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["data"] is data
+
+
+@pytest.mark.parametrize("sent", [True, False])
+def test_restart_without_the_repository_consent_closes_the_open_request(db, world, sent):
+    """Настройку остановили и запустили снова без запроса в репозиторий: прежний закрываем, а не забываем."""
+    cid, uid = repo_site(db, world)
+    world.github.fail_after = [] if sent else [("POST", r"/pulls$", 502)]
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.fail_after = []
+    ss.stop(db, cid, user_id=uid)
+    begin(db, cid, uid)
+    world.github.fail = [("PATCH", r"/pulls/1$", 403)]  # закрыть не дали: называем запрос раньше кода
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr", "install_code"]
+    world.html_ids, world.html_meta, world.visits[555001] = ["555001"], True, 5
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr"] and ss.view(db, cid)["status"] == "active"
+    world.github.fail = []
+    go(db, cid, world)
+    assert world.github.prs[1]["state"] == "closed" and len(world.github.prs) == 1
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"
+
+
+def test_undo_and_the_word_about_the_request_lock_in_one_order(db, world):
+    """Отмена берет настройку раньше журнала, как и «Запрос закрыт»: иначе взаимная блокировка."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    seen: list[str] = []
+    runner = SimpleNamespace(submit=lambda job: None)
+
+    def note(conn, cursor, statement, *rest):
+        if "FOR UPDATE" in statement and "FROM site_setup " in statement.replace("\n", " "):
+            seen.append("setup")
+        if statement.startswith("UPDATE site_setup_op"):
+            seen.append("op")
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", note)
+    try:
+        ss.undo(db, cid, ops(db, cid, "install_repo")[0].id, user_id=uid, runner=runner, deps=world)
+    finally:
+        event.remove(engine, "before_cursor_execute", note)
+    assert seen[:2] == ["setup", "op"]
+
+
+def test_accepted_request_is_not_marked_as_closed(db, world):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.merge(1)
+    go(db, cid, world)
+    db.execute(update(ss.SiteSetup).values(checked_at=None))
+    db.commit()
+    assert ss.check_now(db, cid, closed=1) is True  # обычная проверка
+    assert "closed_by_person" not in ops(db, cid, "install_repo")[0].after
 
 
 def test_request_accepted_while_we_close_it_is_replaced(db, world):
@@ -3253,6 +3607,15 @@ def test_code_of_another_counter_in_the_file_does_not_stop_ours(db, world):
     ({"layout.html": PAGE.decode().replace("<title>", "<title>{{ title }} "), "about.html": PAGE.decode()}, 1),
     ({"index.html": PAGE.decode().replace("<body>", "<body>{{ content }}")}, 1),
     ({"_layouts/default.html": PAGE.decode().replace("<body>", "<body>{{ content }}"), "promo.html": PAGE.decode()}, 1),
+    *(({"src/pages/index." + kind: PAGE.decode(), "src/pages/%s.%s" % (name, kind): PAGE.decode()}, prs)
+      for kind, name, prs in (("astro", "about", 0), ("ejs", "blog/post", 0), ("astro", "404", 1), ("ejs", "_head", 1),
+                              ("ejs", "partials/top", 1), ("ejs", "emails/welcome", 1))),
+    ({"src/pages/index.astro": PAGE.decode(), "src/pages/about.astro": "<Layout><p>x</p></Layout>",
+      **{"src/components/c%d.astro" % i: PAGE.decode() for i in range(20)}}, 1),
+    ({"src/layouts/Layout.astro": PAGE.decode(), "src/pages/index.astro": "<Layout/>",
+      "src/pages/promo.astro": PAGE.decode()}, 1),
+    ({"index.ejs": PAGE.decode(), "public/promo.html": PAGE.decode()}, 1),
+    ({"index.ejs": PAGE.decode(), **{"p%d.ejs" % i: "<p>x</p>" for i in range(16)}}, 0),
 ])
 def test_separate_pages_are_not_a_template(db, world, files, prs):
     """Несколько готовых страниц со своим head: счетчик на одной из них это не установка на сайт."""

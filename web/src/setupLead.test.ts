@@ -124,6 +124,13 @@ describe("одни слова на всех экранах", () => {
     expect(need1(me(), { status: "failed" })).toMatchObject({ stepId: "metrika", note: "Не выбрано", link: "/connect?step=metrika" });
   });
 
+  it("пропуск действует на «Обзоре» и там, где шаг ведет настройка: и у счетчика, и у сайта, который мы добавили", () => {
+    const steps = (m: Me, id: string) => computeSteps(m, { briefFilled: true, skipped: new Set(["metrika", "webmaster"]), leads: setupLeads(m, { status: "ready", data: setup([need("site_closed")]) }) }).find((s) => s.id === id);
+    expect(steps(me(), "metrika")).toMatchObject({ state: "skipped" });
+    expect(steps(added(), "webmaster")).toMatchObject({ state: "skipped" });
+    expect(steps(added(), "webmaster")?.lead).toBeUndefined();
+  });
+
   it("«Пройти дальше» в помощи не зовет к тому, что делаем сами", () => {
     expect(firstOpenService(serviceViews(me(), none, ready(setup())))).toBeNull();
     expect(firstOpenService(serviceViews(me(), none, ready(setup([need("check_account")]))))).toBe("metrika");

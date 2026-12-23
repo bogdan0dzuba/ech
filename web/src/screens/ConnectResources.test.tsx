@@ -329,7 +329,6 @@ describe("счетчик и сайт ведет «Настройка сайта�
     expect(await screen.findByText(/Счетчик найдем или создадим сами\. Подтвердите, что доступ дал клиент/)).toBeTruthy();
     expect(screen.queryByText(/Как создать и поставить/i)).toBeNull();
     expect(screen.getByRole("link", { name: "Что сделать" }).getAttribute("href")).toBe("/connect#site-setup");
-    expect(screen.queryByRole("button", { name: /Пропустить/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
     expect(await screen.findByText(/Сайт добавим в Вебмастер сами/)).toBeTruthy();
     expect(window.localStorage.getItem("echo.connections.skipped.v1:c") ?? "[]").toBe("[]");
@@ -346,7 +345,7 @@ describe("счетчик и сайт ведет «Настройка сайта�
     await withSetup("/connect?step=metrika&guided=1", "site_closed");
     await screen.findByRole("link", { name: "Что сделать" });
     expect(document.body.textContent).not.toContain("Ниже счетчики");
-    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    await userEvent.click(screen.getByRole("link", { name: "Что сделать" }));
     expect(window.localStorage.getItem("echo.connections.skipped.v1:c")).toBe("[]");
   });
 
@@ -360,6 +359,12 @@ describe("счетчик и сайт ведет «Настройка сайта�
     expect(screen.getByRole("link", { name: "Что сделать" })).toBeTruthy();
     expect(document.body.textContent).toContain("Подтвердите, что доступ дал клиент");
     expect(document.body.textContent).not.toContain("создадим сами");
+  });
+
+  it("пока ответ настройки идет, инструкция «создайте сами» не мелькает", async () => {
+    await show(linked, "/connect?step=metrika", empty, { getSiteSetup: vi.fn(() => new Promise(() => undefined)) });
+    expect(await screen.findByLabelText("Проверяем ход настройки сайта")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /создать и поставить счетчик/i })).toBeNull();
   });
 
   it("подходящий счетчик в аккаунте есть: выбор остается; ответа настройки нет: прежняя инструкция", async () => {

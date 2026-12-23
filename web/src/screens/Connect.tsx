@@ -595,6 +595,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const counterLead = metrikaNoFit && mk && !(foreign && mk.self) ? (foreign ? { ...mk, note: mk.ask } : mk) : null;
   const wmLead = leads.webmaster !== "loading" ? leads.webmaster : null;
   const hostLead = webmasterNoFit ? wmLead : null;
+  // Кто ведет шаг, еще не знаем: инструкция «создайте сами» не мелькает.
+  const counterWait = metrikaNoFit && leads.metrika === "loading";
+  const hostWait = webmasterNoFit && leads.webmaster === "loading";
   const verifyShown = showVerify && !(hostLead && savedHost === null && !hostLead.manual);
   const counterAuto = counter === null && counterValue !== null && counterValue === counterSplit?.sole?.id;
   const hostAuto = host === null && hostValue !== null && hostValue === hostSplit?.sole?.id;
@@ -715,9 +718,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <h2 id="s2" style={{ fontSize: 18 }}>
               Яндекс Метрика
             </h2>
-            {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем счетчики на подключенном Яндексе" />}
+            {(disc.status === "loading" || counterWait) && <LoadingBlock rows={2} label={counterWait ? LEAD_LOADING : "Ищем счетчики на подключенном Яндексе"} />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти счетчики" hint={disc.message} onRetry={retry} />}
-            {disc.status === "ready" && (
+            {disc.status === "ready" && !counterWait && (
               <>
                 {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
                 {counterLead && <LeadBanner lead={counterLead} />}
@@ -808,7 +811,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
               {counterLead ? (
-                <LeadButtons lead={counterLead} onTake={() => unskip("metrika")} onNext={guided ? () => go("webmaster") : undefined} />
+                <LeadButtons lead={counterLead} onTake={() => unskip("metrika")} onSkip={() => skip("metrika", "webmaster")} onNext={guided ? () => go("webmaster") : undefined} />
               ) : (
                 <>
                   <button className="btn primary" disabled={busy || !counterValue || counterStale || counterUnsure} onClick={() => void save({ counter: counterValue }, "webmaster")}>
@@ -851,9 +854,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             {rightsProblem && !rightsRead && !rightsSaid && (rightsProblem === "setup" || !wmLead) && (rightsProblem === "setup"
               ? <Banner kind="info">{WEBMASTER_RIGHTS.setup.what}. Код в «Подключениях», в карточке <Link to={SITE_SETUP_PATH}>«Настройка сайта»</Link>.</Banner>
               : <Banner kind="warn">{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>)}
-            {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем сайты в Вебмастере" />}
+            {(disc.status === "loading" || hostWait) && <LoadingBlock rows={2} label={hostWait ? LEAD_LOADING : "Ищем сайты в Вебмастере"} />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти сайты" hint={disc.message} onRetry={retry} />}
-            {disc.status === "ready" && (
+            {disc.status === "ready" && !hostWait && (
               <>
                 {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
                 {hostLead && savedHost === null && <LeadBanner lead={hostLead} />}
@@ -929,7 +932,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
               {hostLead ? (
-                <LeadButtons lead={hostLead} onTake={() => unskip("webmaster")} onNext={guided ? () => go(afterWebmaster) : undefined} />
+                <LeadButtons lead={hostLead} onTake={() => unskip("webmaster")} onSkip={() => skip("webmaster", afterWebmaster)} onNext={guided ? () => go(afterWebmaster) : undefined} />
               ) : (
                 <>
                   <button className={rightsProblem ? "btn" : "btn primary"} disabled={busy || !hostValue || hostStale || hostUnsure} onClick={() => void save({ host: hostValue }, afterWebmaster)}>
@@ -1024,12 +1027,13 @@ const leadLine = (l: SetupLead | "loading" | null) => {
   const note = l === "loading" ? LEAD_LOADING : l?.note;
   return note ? `${note.charAt(0).toLowerCase()}${note.slice(1)}` : null;
 };
-/** Пропускать нечего: счетчик или сайт найдет настройка, поэтому «Дальше» не ставит пометку «пропущено». */
-function LeadButtons({ lead, onTake, onNext }: { lead: SetupLead; onTake: () => void; onNext?: () => void }) {
+/** «Дальше» пометку «пропущено» не ставит и не снимает: счетчик или сайт найдет настройка. */
+function LeadButtons({ lead, onTake, onSkip, onNext }: { lead: SetupLead; onTake: () => void; onSkip: () => void; onNext?: () => void }) {
   return (
     <>
       {!(lead.self && onNext) && <Link className="btn primary" to={lead.to} onClick={onTake}>{lead.label}</Link>}
-      {onNext && <button className={`btn ${lead.self ? "primary" : "ghost"}`} onClick={() => (onTake(), onNext())}>Дальше</button>}
+      {onNext && <button className={`btn ${lead.self ? "primary" : "ghost"}`} onClick={onNext}>Дальше</button>}
+      <button className="btn ghost" onClick={onSkip}>Пропустить, подключу позже</button>
     </>
   );
 }

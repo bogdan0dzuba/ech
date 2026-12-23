@@ -205,7 +205,7 @@ export function googleTrouble(me: Me): string | null {
 }
 
 /** Клиент отложил сервис: так показываем только то, что еще не подключено (подключенное и проблемное не прячем). */
-function withSkip(id: ServiceId, v: { state: ConnState; note: string }, skipped: ReadonlySet<ServiceId>) {
+function withSkip<T extends { state: ConnState; note: string }>(id: ServiceId, v: T, skipped: ReadonlySet<ServiceId>): T | { state: "skipped"; note: string } {
   if (skipped.has(id) && (v.state === "not_connected" || v.state === "no_data" || v.state === "in_progress")) {
     return { state: "skipped" as const, note: "Пропущено, можно подключить позже" };
   }
@@ -241,7 +241,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     id: "metrika",
     title: "Яндекс Метрика",
     about: "Посещаемость и заявки. Только чтение.",
-    ...withLead(mk, leads.metrika),
+    ...withSkip("metrika", withLead(mk, leads.metrika), skipped),
     needsSite: !site,
     skippable: true,
     canDisconnect: Boolean(site?.metrika_counter_id),
@@ -253,7 +253,8 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     id: "webmaster",
     title: "Яндекс Вебмастер",
     about: "Индексация и ошибки сайта. Только чтение.",
-    ...withLead(wk, leads.webmaster),
+    // пропуск еще раз: «нужно действие» настройка превращает в обычный шаг, а его можно отложить
+    ...withSkip("webmaster", withLead(wk, leads.webmaster), skipped),
     needsSite: !site,
     skippable: true,
     canDisconnect: Boolean(site?.webmaster_host_id),

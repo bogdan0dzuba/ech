@@ -346,11 +346,17 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
   // Настройка сайта сама ищет счетчик и подтверждает сайт: говорим ее словами, а не «Не выбрано». Ответ еще идет: нет данных.
   const led = (s: Pick<SetupStep, "state" | "note">, lead: SetupLead | "loading" | null | undefined): Pick<SetupStep, "state" | "note" | "lead"> =>
     !lead || s.state === "skipped" ? s : lead === "loading" ? { state: "unknown", note: LEAD_LOADING } : { state: "todo", note: lead.note, lead };
+  // пропуск до и после: «нужно действие» настройка превращает в обычный шаг, а его можно отложить
+  const skipLed = (id: "metrika" | "webmaster", s: Pick<SetupStep, "state" | "note">, lead: SetupLead | "loading" | null | undefined): Pick<SetupStep, "state" | "note" | "lead"> => {
+    const v = led(skipIfTodo(id, s), lead);
+    const kept = skipIfTodo(id, v);
+    return kept.state === "skipped" ? kept : v;
+  };
   return [
     { id: "login", title: me.user.yandex_login ? "Вход через Яндекс ID" : me.user.email ? "Вход по почте" : "Вход", state: "done", note: `Вы вошли как ${loginName(me)}` },
     { id: "site", title: "Сайт и движок", state: site ? "done" : "todo", note: site ? site.url : "Адрес сайта и на чем он сделан" },
-    { id: "metrika", title: "Яндекс Метрика", optional: true, ...led(skipIfTodo("metrika", bySite(Boolean(site?.metrika_counter_id), `Счетчик ${site?.metrika_counter_id ?? ""}`)), opts.leads?.metrika) },
-    { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...led(skipIfTodo("webmaster", webmasterStep(me, bySite(Boolean(site?.webmaster_host_id), webmasterHostName(site?.webmaster_host_id) ?? "Сайт выбран"))), opts.leads?.webmaster) },
+    { id: "metrika", title: "Яндекс Метрика", optional: true, ...skipLed("metrika", bySite(Boolean(site?.metrika_counter_id), `Счетчик ${site?.metrika_counter_id ?? ""}`), opts.leads?.metrika) },
+    { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...skipLed("webmaster", webmasterStep(me, bySite(Boolean(site?.webmaster_host_id), webmasterHostName(site?.webmaster_host_id) ?? "Сайт выбран")), opts.leads?.webmaster) },
     // Пропуск Google на экране «Подключения» один на два шага (карточка «google»).
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
     site && publishKind(site.engine, site.blog_place, site.repo_kept) === "repo"

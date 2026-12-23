@@ -170,6 +170,15 @@ describe("экран «Подключения»", () => {
     expect(started).toHaveBeenCalledTimes(1);
   });
 
+  it("сайт подтверждает настройка: «Пропустить» действует сразу и остается, когда она попросит код (№1206)", async () => {
+    const setup = { site: site.url, host: "ventprom.example", status: "active", busy: false, held: false, yandex: true, channel: "wordpress", consent: null, offer: { version: "1", actions: [] }, steps: {}, values: {}, journal: [], checked_at: null, next_at: null, deadline_at: null, needs: [{ code: "site_closed", reason: null, counters: [], url: null, connected: false, link: false }] };
+    await show({ ...baseMe, connections: [ya], site: { ...site, webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "needs_confirm", metrika_counter_id: "111" } }, "/connect", { getSiteSetup: vi.fn(async () => setup), sitePluginUrl: () => "#" });
+    await waitFor(() => expect(card("webmaster").textContent).toContain("Сайт есть в Вебмастере, осталось подтвердить"));
+    await userEvent.click(within(card("webmaster")).getByRole("button", { name: "Пропустить" }));
+    expect(within(card("webmaster")).getByText("Пропущено")).toBeTruthy();
+    expect(within(card("webmaster")).queryByRole("link", { name: "Что сделать" })).toBeNull();
+  });
+
   it("все подключено: ничего не раскрыто и ни одной синей кнопки; пропущенное не мешает сводке, но не выдается за подключенное", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c1", '["blog"]');
     await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", blog_place: "subdomain", metrika_counter_id: "111", webmaster_host_id: "h" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: true, state: "unverified", host: null }) });

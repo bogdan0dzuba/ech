@@ -629,8 +629,14 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(primaries()).toEqual([]);
     });
 
-    it("подключение сломалось: шаг назван делом", async () => {
-      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => ({ ...row("ok", "run"), services: { telegram: "act" } })) });
+    it.each(["ok", "scheduled"])("подключение сломалось (%s): шаг назван делом", async (code) => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => ({ ...row(code, "run"), services: { telegram: "act" } })) });
+      await waitFor(() => expect(order()[0]).toBe("Что сделать сейчас"));
+      expect(primaries()).toEqual(["Проверить"]);
+    });
+
+    it("ждем вход клиента, а Google сломан: дело названо сверху, кнопка ссылки не синяя", async () => {
+      await show({ ...mine, connections: [] }, "/connect", { ...days, siteSummary: vi.fn(async () => ({ ...row("wait_access", "wait", "waiting"), services: { yandex: "act", google: "act" } })) });
       await waitFor(() => expect(order()[0]).toBe("Что сделать сейчас"));
       expect(primaries()).toEqual(["Проверить"]);
     });
@@ -641,10 +647,18 @@ describe("«Подключения» глазами сотрудника (Issue 
       await waitFor(() => expect(primaries()).toEqual(["Что сделать"]));
     });
 
-    it("шаг не про настройку: главная кнопка идущей настройки не синяя", async () => {
-      const needs = [{ code: "install_plugin", reason: null, counters: [], url: null, connected: false, link: false }];
+    it.each([["install_plugin", /Скачать плагин/], ["site_closed", /Проверить/]])("шаг не про настройку (%s): главная кнопка идущей настройки не синяя", async (code, button) => {
+      const needs = [{ code, reason: null, counters: [], url: null, connected: false, link: false }];
       await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("fill_company")), getSiteSetup: vi.fn(async () => ({ ...setupView, needs })), sitePluginUrl: () => "#" });
-      await screen.findByRole("link", { name: /Скачать плагин/ });
+      await waitFor(() => expect([...document.querySelectorAll("#site-setup .btn")].some((x) => button.test(x.textContent ?? ""))).toBe(true));
+      await waitFor(() => expect(primaries()).toEqual(["Заполнить"]));
+    });
+
+    it.each([[{ need: "check_account" }, "Да, это аккаунт клиента"], [{ need: "install_code", tag: '<meta name="google-site-verification" content="abcdefghijklmnop" />' }, "Код вставлен, проверить"], [{ need: "reconnect" }, "Подключить Google заново"], [{ status: "off", can_start: true }, "Добавить"]])("«Сайт в Google» не спорит с делом сверху: %o", async (over, button) => {
+      const google = { provider: "google", status: "connected", scopes: [], updated_at: null, services: { gsc: true, ga4: true } };
+      const getGoogleSiteAdd = vi.fn(async () => ({ status: "active", need: null, busy: false, can_start: false, tag: null, site: site.url, channel: "tilda", by_link: false, version: "v1", checked_at: null, ...over }));
+      await show({ ...mine, site: { ...site, gsc_site_url: null }, google_available: true, google_site_add: true, connections: [...mine.connections, google] } as Me, "/connect", { ...days, siteSummary: vi.fn(async () => row("fill_company")), getGoogleSiteAdd });
+      await screen.findByRole("button", { name: button });
       await waitFor(() => expect(primaries()).toEqual(["Заполнить"]));
     });
 

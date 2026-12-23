@@ -323,7 +323,7 @@ export function Connections() {
     </p>
   );
   // Синяя кнопка одна: в карточке настройки, только когда дело в ней и она стоит первой. Иначе главная кнопка у плашки или у ссылки клиенту.
-  const setupCards = [<SiteSetupCard key="setup" onState={setSetup} quiet={next.status === "ready" && !(doneIn === "setup" && lead === "setup")} />, <GoogleSiteCard key="google-site" />];
+  const setupCards = [<SiteSetupCard key="setup" onState={setSetup} quiet={next.status === "ready" && !(doneIn === "setup" && lead === "setup")} />, <GoogleSiteCard key="google-site" quiet={next.status === "ready"} />];
   const now = next.status === "ready" && (doneIn === null || doneIn !== lead || (doneIn === "setup" && setup.status === "failed")) && <NowStep key="now" next={next} />;
   // Сотруднику сверху одно дело, ниже один список площадок, ниже ссылка клиенту (№1206, замечание 24). «Данные по дням» нужны редко: строкой внизу (Issue #1316).
   const order = !staff ? [list, other, setupCards, access, days, ...channels]

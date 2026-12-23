@@ -104,8 +104,8 @@ describe("обзор и пропущенные подключения (Issue #43
       expect(document.querySelector('[data-need="next"]')).toBeNull();
     });
 
-    it("подключение сломалось у работающего сайта: это дело, а не «ничего не нужно»", async () => {
-      const broken = await summary("ok", "run")();
+    it.each(["ok", "scheduled", "queued"])("подключение сломалось у работающего сайта (%s): это дело, а не «ничего не нужно»", async (code) => {
+      const broken = await summary(code, "run")();
       await show(staffOf(me.site), { siteSummary: vi.fn().mockResolvedValue({ ...broken, services: { telegram: "act" } }) });
       await waitFor(() => expect(document.querySelector('[data-need="next"]')?.textContent).toContain("Telegram: нужно действие"));
       expect(screen.queryByTestId("home-calm")).toBeNull();

@@ -4,15 +4,13 @@ import { useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import type { Me, SiteSummary } from "../api/types";
 import { connectionMark } from "../siteSetup";
-import { type SiteStep, siteStep } from "./siteNext";
+import { brokenService, ownStep, type SiteStep, siteStep } from "./siteNext";
 
-/** off: не сотрудник или ответ не получен, экран решает сам по прежним правилам. mine: дело за этим сотрудником, а не за клиентом или сборкой. */
+/** off: не сотрудник или ответ не получен, экран решает сам по прежним правилам. mine: дело за этим сотрудником, а не за клиентом или сборкой.
+ * code: шаг сервера или service_broken, если своего дела у сотрудника нет, а подключение сломано. */
 export type NextStep = { status: "off" } | { status: "loading" } | { status: "ready"; code: string; group: SiteSummary["group"]; mine: boolean; step: SiteStep };
 
 export const isStaff = (me: Me): boolean => me.platform_role !== "client" && !me.support;
-
-/** Ссылку создали, но клиент по ней не заходил, или вход не закончен вовремя: передать ее или попросить снова дело сотрудника. Дальше ждем клиента. */
-const isMine = ({ group, next, services }: SiteSummary): boolean => group === "act" || (next.code === "ok" && Object.values(services).includes("act")) || (next.code === "wait_access" && ["pending", "expired"].includes(next.reason ?? "pending"));
 
 /** Заголовок шага: один на «Подключениях» и в «Дальше» на «Обзоре». ok с кнопкой: все работает, но есть что улучшить. */
 export function stepTitle({ group, mine, code, step }: Extract<NextStep, { status: "ready" }>): string {
@@ -60,5 +58,7 @@ export function useNextStep(me: Me, parts: readonly (string | null)[] = NOTHING)
   }, [api, id, on, seen]);
   if (!on || !project) return { status: "off" };
   if (got?.id !== id) return { status: "loading" };
-  return got.row ? { status: "ready", code: got.row.next.code, group: got.row.group, mine: isMine(got.row), step: siteStep(got.row, project, me) } : { status: "off" };
+  if (!got.row) return { status: "off" };
+  const broken = brokenService(got.row) !== undefined;
+  return { status: "ready", code: broken ? "service_broken" : got.row.next.code, group: got.row.group, mine: broken || ownStep(got.row), step: siteStep(got.row, project, me) };
 }

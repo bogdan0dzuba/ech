@@ -31,7 +31,8 @@ describe("следующее действие по сайту", () => {
     expect(line("on", "off", "off")).toBe("Работает 1 из 3 сервисов");
     expect(line("wait", "off", "wait")).toBe("Ждем: Яндекс, Публикация");
     expect(line("off", "off", "off")).toBe("Не подключено");
-    expect(line("act", "off", "off")).toBe("Пока не работает");
+    expect(line("act", "off", "unknown")).toBe("Пока не работает");
+    expect(line("off", "off", "unknown")).toBe("Нет данных");
   });
 
   it("ссылка клиенту: «создана», а не «отправлена», пока клиент не входил (№1206)", () => {

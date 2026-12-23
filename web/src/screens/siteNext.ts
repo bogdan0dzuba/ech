@@ -215,7 +215,8 @@ export function servicesLine(states: { name: string; state: SiteServiceState }[]
   const waits = states.filter((s) => s.state === "wait").map((s) => s.name).join(", ");
   if (on) return waits ? `Работает ${on} из ${states.length}, ждем: ${waits}` : `Работает ${on} из ${states.length} сервисов`;
   if (waits) return `Ждем: ${waits}`;
-  return states.every((s) => s.state === "off") ? "Не подключено" : "Пока не работает";
+  if (states.some((s) => s.state === "act")) return "Пока не работает";
+  return states.some((s) => s.state === "unknown") ? "Нет данных" : "Не подключено";
 }
 
 const SITE_SCREENS = ["/overview", "/analytics", "/ai", "/articles", "/strategy", "/published", "/settings", "/brief", "/notifications",

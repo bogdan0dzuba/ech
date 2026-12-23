@@ -564,10 +564,10 @@ def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
     return True
 
 
-def works(db: Session, client_id, site_url: str) -> bool:
-    """Есть действующий доступ к этому сайту. Расшифровки и обращения к сайту нет."""
+def works(db: Session, client_id) -> bool:
+    """Доступ действует. Без сверки адреса: доступ к другому сайту уже стер `on_site_changed`."""
     row = get(db, client_id)
-    return row is not None and row.status == "active" and same_site(row.site_url, site_url)
+    return row is not None and row.status == "active"
 
 
 def load(db: Session, client_id) -> tuple[WordPressCredentials, bool] | None:

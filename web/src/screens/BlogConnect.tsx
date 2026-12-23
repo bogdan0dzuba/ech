@@ -245,6 +245,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       const r = await api.checkPublishConnection();
       setPc(r);
       setNote(checkNote(r));
+      if (site?.engine === "unknown" && r.kind === "wordpress") void refreshQuiet().catch(() => undefined); // движок узнала проверка
       setCardKey((n) => n + 1); // карточка блога читает помеху сама: после проверки прежний ответ устарел
     });
 

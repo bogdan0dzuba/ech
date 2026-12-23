@@ -588,7 +588,7 @@ def put_site(
     # иначе пароль приложения ушел бы на новый адрес
     wp_credentials.on_site_changed(db, cur.client.id, url, cur.user.id)
     # «Не знаю» при действующем доступе WordPress: движок известен (№1206), иначе статьи снова встали бы
-    engine = "wordpress" if body.engine == "unknown" and wp_credentials.works(db, cur.client.id, url) else body.engine
+    engine = "wordpress" if body.engine == "unknown" and wp_credentials.works(db, cur.client.id) else body.engine
     # доступ к репозиторию сайта и формат статьи тоже относились к прежнему сайту (решение 131)
     repo_access.on_site_changed(db, cur.client.id, url, cur.user.id)
     # разрешение на безопасную правку (Issue #365) тоже относилось к прежнему сайту: новому нужно новое согласие

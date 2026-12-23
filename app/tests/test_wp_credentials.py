@@ -341,6 +341,21 @@ def test_recheck_settles_the_engine_of_an_older_access(web, db, gw, site):
     assert engine_now(db) == "wordpress" and site_target(db, row(db).client_id)["ready"]
 
 
+@pytest.mark.parametrize("why", ["replaced", "other_site"])
+def test_late_check_does_not_settle_the_engine(web, db, gw, site, why):
+    """Итог проверки относится к прежнему паролю или к другому сайту: о движке нынешнего он ничего не говорит."""
+    owner_with_site(web)
+    connect(web)
+    engine_now(db, "unknown")
+    read = row(db)
+    used = b"earlier password" if why == "replaced" else read.app_password_enc
+    if why == "other_site":  # запись мимо put_site
+        db.execute(text("UPDATE site SET url = 'https://drugoi.example'"))
+        db.commit()
+    wpc.record_check(db, read, used, wpc.CheckResult(None), None, wpc.begin_attempt(db, read.client_id))
+    assert engine_now(db) == "unknown"
+
+
 def test_unknown_engine_does_not_replace_a_proven_one(web, db, gw, site):
     """«Не знаю» при работающем доступе не останавливает публикацию, другой движок человек выбрать может. Без доступа
     или для другого сайта «Не знаю» остается ответом."""
@@ -350,6 +365,11 @@ def test_unknown_engine_does_not_replace_a_proven_one(web, db, gw, site):
     assert save("unknown") == "unknown"
     connect(web)
     assert save("unknown") == "wordpress"
+    db.execute(text("UPDATE wp_credential SET status = 'needs_action'"))
+    db.commit()
+    assert save("unknown") == "unknown"
+    db.execute(text("UPDATE wp_credential SET status = 'active'"))
+    db.commit()
     assert save("tilda") == "tilda"
     assert save("unknown", "drugoi.example") == "unknown"
 

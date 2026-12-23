@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type WordPressAccess as Access } from "../api/types";
-import { useMe } from "../auth/session";
+import { useMe, useSession } from "../auth/session";
 import { wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
 import { isConnectionChanged } from "../expectedSite";
 import { isOwner } from "../roles";
@@ -57,6 +57,7 @@ function pathOf(siteUrl: string | null): string {
 export function WordPressAccess() {
   const api = useApi();
   const me = useMe();
+  const { refreshQuiet } = useSession();
   const siteUrl = me.site?.url ?? null;
   const owner = isOwner(me);
   const [load, setLoad] = useState<Load>({ status: "loading" });
@@ -122,6 +123,11 @@ export function WordPressAccess() {
     }
   }
 
+  /** Принятый доступ сам называет неизвестный движок сайта (№1206): кабинет перечитывает его, а не живет по старому. */
+  function learned() {
+    if (me.site?.engine === "unknown") void refreshQuiet().catch(() => undefined);
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     const input = { username: username.trim(), app_password: password, path: path.trim() };
@@ -133,6 +139,7 @@ export function WordPressAccess() {
       const data = await api.saveWordPressAccess(input);
       if (!alive.current) return;
       put({ status: "ready", data });
+      learned();
       setFormOpen(false);
       setUsername("");
       setPath("");
@@ -151,7 +158,9 @@ export function WordPressAccess() {
     setNote(null);
     try {
       const data = await api.checkWordPressAccess();
-      if (alive.current) put({ status: "ready", data });
+      if (!alive.current) return;
+      put({ status: "ready", data });
+      learned();
     } catch (err) {
       if (!alive.current) return;
       setError(wordpressErrorText(err));

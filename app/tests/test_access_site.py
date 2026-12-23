@@ -563,11 +563,12 @@ def test_recheck_that_finds_the_access_alive_continues_the_setup(web, owner, pho
     assert seen(phone, token)["site"]["wordpress"]["status"] == "reconnect_wordpress"  # до прохода это не «Подключено»
 
 
-@pytest.mark.parametrize("act", [
-    lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, 9),
-    lambda db, read: wpc.mark_lost(db, read.client_id, read.app_password_enc, "credentials"),
-    lambda db, read: wpc.revoke(db, read.client_id, None)])
-def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # noqa: F811
+@pytest.mark.parametrize("act, want", [
+    (lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, 9),
+     ["site", "wp_credential"]),  # проверка может записать движок сайта
+    (lambda db, read: wpc.mark_lost(db, read.client_id, read.app_password_enc, "credentials"), ["wp_credential"]),
+    (lambda db, read: wpc.revoke(db, read.client_id, None), ["wp_credential"])])
+def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act, want):  # noqa: F811
     """Порядок как в PUT /api/site: иначе «Проверить» или «Отключить» и сохранение сайта блокируют друг друга."""
     token = issue(web, owner, WP_HOST)
     assert allow(phone, state_of(press(phone, token))) == "ok"
@@ -580,8 +581,9 @@ def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # 
         event.remove(db.get_bind(), "before_cursor_execute", log)
     locks = [q for q in seen_sql if " FOR " in q or q.startswith("UPDATE")]
     assert "FROM client" in locks[0] and "FOR KEY SHARE" in locks[0]
-    order = [name for q in locks[1:] for name in ("FROM site", "wp_credential") if name in q]
-    assert order[0] == "wp_credential" or order[:2] == ["FROM site", "wp_credential"]
+    order = ["site" if re.search(r"FROM site\s", q) else "wp_credential" if "wp_credential" in q else q
+             for q in locks[1:]]
+    assert order[:len(want)] == want
 
 
 @pytest.mark.parametrize("engine", ["tilda", "wordpress"])

@@ -11,16 +11,20 @@ import pytest
 from fastapi import Depends, FastAPI
 from sqlalchemy import text
 
-from echo_api import database
+from echo_api import author_admission, database
+from echo_api.author_admission import PATH
 from echo_api.database import DB_REQUESTS, get_db, session_factory
 from echo_api.main import app as real_app
 
 REQUESTS = 150  # больше потоков FastAPI (40) и всех соединений пула вместе
+BACKGROUND = 19  # соединения фоновых работ API: 15 потоков и 4 обходчика
 
 
 @pytest.fixture
-def own_pool(db):
-    """Свой пул на тест: в общем могли остаться соединения других тестов."""
+def own_pool(db, monkeypatch):
+    """Свой пул на тест: в общем могли остаться соединения других тестов. Часть, которую на сервере берут
+    фоновые работы, из него вычтена."""
+    monkeypatch.setattr(database, "POOL_OVERFLOW", database.POOL_OVERFLOW - BACKGROUND)
     session_factory.cache_clear()
     yield
     session_factory().kw["bind"].dispose()
@@ -77,6 +81,38 @@ def test_failed_requests_give_the_turn_back(own_pool):
     assert session_factory().kw["bind"].pool.checkedout() == 0
 
 
+def test_unsent_body_does_not_take_a_turn(own_pool):
+    """Маршрут без входа читает тело до очереди: иначе 40 недосланных запросов без токена запирали весь API."""
+    small = _app()
+
+    async def run():
+        async def never():
+            await asyncio.Event().wait()
+
+        async def ignore(message):
+            pass
+
+        scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
+                 "scheme": "http", "path": PATH, "raw_path": PATH.encode(), "query_string": b"", "root_path": "",
+                 "headers": [(b"host", b"t"), (b"content-length", b"2000")], "client": ("203.0.113.1", 1),
+                 "server": ("t", 80)}
+        app = FastAPI()
+        app.include_router(author_admission.router)
+        hung = [asyncio.create_task(app({**scope}, never, ignore)) for _ in range(DB_REQUESTS * 2)]
+        await asyncio.sleep(0.3)
+        assert not any(t.done() for t in hung)
+        try:
+            transport = httpx.ASGITransport(app=small)
+            async with httpx.AsyncClient(transport=transport, base_url="http://t") as client:
+                return (await asyncio.wait_for(client.get("/two"), 5)).status_code
+        finally:
+            for t in hung:
+                t.cancel()
+            await asyncio.gather(*hung, return_exceptions=True)
+
+    assert asyncio.run(run()) == 200
+
+
 def test_all_routes_share_one_turn():
     """Предел считается по объекту Depends: у каждого маршрута с базой он должен быть один и тот же."""
     def walk(dependant):
@@ -102,4 +138,6 @@ def test_all_routes_share_one_turn():
 
 
 def test_pool_is_larger_than_the_queue():
-    assert database.POOL_SIZE + database.POOL_OVERFLOW >= 2 * DB_REQUESTS
+    total = database.POOL_SIZE + database.POOL_OVERFLOW
+    assert total > DB_REQUESTS + BACKGROUND  # иначе первые соединения разберут весь пул, вторых не будет никогда
+    assert total <= 75  # у PostgreSQL 97 на всех: еще таймеры, публикатор, резервная копия

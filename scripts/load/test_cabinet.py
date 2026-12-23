@@ -23,9 +23,10 @@ class CabinetTests(unittest.TestCase):
 
     def test_libpq_environment_cannot_override_host(self):
         with patch.dict(os.environ, {"PGHOSTADDR": "192.0.2.1", "PGSERVICE": "other",
-                                     "PGOPTIONS": "-c search_path=other"}):
+                                     "PGOPTIONS": "-c search_path=other", "HTTPS_PROXY": "http://127.0.0.1:1"}):
             clear_libpq_environment()
             self.assertFalse(any(key.startswith("PG") for key in os.environ))
+            self.assertNotIn("HTTPS_PROXY", os.environ)
 
     def test_metrics_include_errors_and_percentiles(self):
         paths = SCREENS["Статьи"]

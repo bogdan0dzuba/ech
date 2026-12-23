@@ -44,9 +44,9 @@ def local_host(host):
 
 
 def clear_libpq_environment():
-    """Не позволяем переменным libpq переопределить адрес из проверенного URL."""
+    """Не позволяем переменным libpq переопределить адрес из проверенного URL, а прокси вывести запросы наружу."""
     for name in list(os.environ):
-        if name.startswith("PG"):
+        if name.startswith("PG") or name.lower().endswith("_proxy"):
             del os.environ[name]
 
 

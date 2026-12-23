@@ -1463,6 +1463,8 @@ export interface BlogRecord {
 export interface BlogView {
   configured: boolean;
   state: BlogState;
+  /** Версия настроек, которые показывает ответ: ее же передают запись и выключение (409 blog_changed, если уже другая). */
+  version: string | null;
   site_url: string | null;
   suggested_host: string | null;
   enabled: boolean;
@@ -1479,6 +1481,8 @@ export interface BlogView {
   issues: string[];
 }
 export interface BlogInput {
+  /** BlogView.version с экрана. Нет: сервер не сверяет. */
+  version?: string;
   /** Кнопка «Подключить блог»: ответ «на поддомене» сохраняется вместе с блогом. */
   place?: "subdomain";
   host: string;
@@ -4426,8 +4430,8 @@ export interface Api {
   saveBlog(input: BlogInput): Promise<BlogView>;
   /** POST /api/blog/check (владелец): прочитать DNS и подтвердить владение доменом (не чаще раза в 10 секунд). */
   checkBlog(): Promise<BlogView>;
-  /** DELETE /api/blog (владелец): выключить блог и освободить имя. */
-  disableBlog(): Promise<BlogView>;
+  /** DELETE /api/blog (владелец): выключить блог и освободить имя. seen: блог, о котором спросили человека; действует уже другой: 409 blog_changed. */
+  disableBlog(seen: BlogView): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */

@@ -354,6 +354,7 @@ const BLOG_ERRORS: Record<string, string> = {
   bad_indexable: "Выберите, показывать ли блог поисковикам.",
   no_blog: "Блог еще не подключен: сначала нажмите «Подключить блог».",
   conflict: "Настройки блога меняли одновременно. Обновите страницу и повторите.",
+  blog_changed: "Пока экран был открыт, блог изменился, поэтому ваше действие не выполнено. Обновите страницу и повторите.",
 };
 export function blogErrorText(e: unknown): string {
   if (e instanceof ApiRequestError) {

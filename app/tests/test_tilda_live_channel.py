@@ -120,6 +120,23 @@ def test_cabinet_does_not_promise_without_server_account(db, tmp_path, monkeypat
     assert src.get(db, cid, "site") is not None  # публикатор решает по своему окружению (TILDA_*), а не по выключателю
 
 
+def test_still_current_follows_the_tilda_project_and_blockers(db, tmp_path, monkeypatch):
+    """Решение 1429: адаптер действует, пока подключен тот же проект и ничего не мешает, а выключатель кабинета
+    не в счет."""
+    monkeypatch.delenv("ECHO_TILDA_SERVER")
+    cid = tilda_client(db)
+    src, _ = source(tmp_path, Feed())
+    ch = src.get(db, cid, "site")
+    assert src.still_current(db, cid, "site", ch)
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    site.tilda_project_id = "5002"
+    db.commit()
+    assert not src.still_current(db, cid, "site", ch)
+    site.tilda_project_id, site.blog_place, site.blog_url = "5001", "none", None
+    db.commit()
+    assert not src.still_current(db, cid, "site", ch)
+
+
 def test_blocked_tilda_never_falls_through_to_blog(db, tmp_path, monkeypatch):
     """Подключенный канал не подменяется молча другим (решение 120): при блокере Тильды блог на поддомене не берется."""
     from echo_api.publishing import live

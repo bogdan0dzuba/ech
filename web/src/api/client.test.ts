@@ -982,3 +982,15 @@ describe("клиент ответа и режим поддержки (A10-01, A1
     setActiveProject(null);
   });
 });
+
+describe("блог на поддомене: выключение называет показанный блог", () => {
+  it("версия и подтверждение уходят в адресе запроса; без версии (прежний сервер) только подтверждение", async () => {
+    const f = vi.fn().mockImplementation(async () => json({ configured: true, state: "ready", version: "v1", ownership: { verified: true } }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const seen = await api.getBlog();
+    await api.disableBlog(seen);
+    await api.disableBlog({ ...seen, version: null });
+    expect(f.mock.calls.slice(1).map((c) => (c as [string, RequestInit])[0])).toEqual(["https://api.test/api/blog?version=v1&verified=true", "https://api.test/api/blog?verified=true"]);
+    expect((f.mock.calls[1] as [string, RequestInit])[1].method).toBe("DELETE");
+  });
+});

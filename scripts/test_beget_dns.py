@@ -313,6 +313,10 @@ class Cname(unittest.TestCase):
                 with self.subTest(ns=ns, action=action):
                     self.assertEqual(self.go(action, ns=ns), (1, []))
 
+    def test_zone_delegated_by_beget_button_is_accepted(self):
+        ns = tuple(f"ns{i}.beget.{z}" for z in ("com", "pro", "ru") for i in (1, 2))
+        self.assertEqual(self.go("plan", ns=ns), (0, []))
+
     def test_plan_and_ready_record_change_nothing(self):
         self.assertEqual(self.go("plan"), (0, []))
         self.assertEqual(self.go(subs={self.F: {"CNAME": [self.T + "."]}}), (0, []))

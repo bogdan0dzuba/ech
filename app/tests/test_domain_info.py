@@ -51,6 +51,8 @@ BEGET = ns_records("ns1.beget.com", "ns2.beget.com")
 @pytest.mark.parametrize("names,provider", [
     (("ns1.beget.com", "ns2.beget.com"), "beget"),
     (("ns1.beget.pro", "ns2.beget.pro"), "beget"),
+    # все шесть ставит кнопка «Делегировать NS Beget»
+    (("ns1.beget.com", "ns1.beget.pro", "ns1.beget.ru", "ns2.beget.com", "ns2.beget.pro", "ns2.beget.ru"), "beget"),
     (("ns1.timeweb.ru", "ns2.timeweb.ru", "ns3.timeweb.org", "ns4.timeweb.org"), "timeweb"),
     (("ns1.reg.ru", "ns2.reg.ru"), "regru"),
     (("ns1.hosting.reg.ru", "ns2.hosting.reg.ru"), "regru_hosting"),
@@ -70,7 +72,7 @@ def test_selectel_legacy_rules_are_marked():
 
 def test_every_table_rule_has_check_date_and_source():
     for rule in di.NS_TABLE:
-        assert rule.checked == "2026-12-15"
+        assert rule.checked == ("2026-12-23" if rule.name.endswith(".beget.ru") else "2026-12-15")
         assert rule.source.startswith("https://")
         assert rule.provider in di.PROVIDERS
 
@@ -87,7 +89,7 @@ def test_case_and_trailing_dot_are_normalized():
 
 @pytest.mark.parametrize("fake", [
     "evilbeget.com", "ns1.evilbeget.com", "beget.com.evil.ru", "ns1.beget.com.evil.ru", "xns1.beget.com",
-    "ns1.beget.com.", "ns3.beget.com", "ns1.beget.ru", "ns2.beget.ru",  # beget.ru: только пример старого API, без проверки
+    "ns1.beget.com.", "ns3.beget.com", "ns3.beget.ru", "ns1.beget.ru.evil.com",
     "ns1.timeweb.com", "ns5.timeweb.org", "ns1.reg.ru.evil.com", "ns3.reg.ru", "e.ns.selectel.ru", "ns5.selectel.ru",
     "dns3.yandex.net", "dns1.yandex.net.evil.ru", "ns.cloudflare.com", "evil-ns.cloudflare.com",
     "ns.cloudflare.com.evil.ru", "foundationdns.com", "xfoundationdns.com", "bob.ns.cloudflare.org",

@@ -3969,3 +3969,61 @@ def test_only_counter_of_a_cut_list_is_asked(db, world, write_on, ids, chosen):
     assert ss.site_of(db, cid).metrika_counter_id == chosen
     asked = [n["reason"] for n in ss.setup_of(db, cid).needs if n["code"] == "choose_counter"]
     assert asked == ([] if chosen else ["list_full"])
+
+
+# ---------- раунд 13: единственный свой счетчик, когда главная не открылась (решение __PR__) ----------
+
+def closed_site(db, world, counters):
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin, world.probe_status = dict(EMPTY), "unavailable"
+    world.counters = [dict(c) for c in counters]
+    begin(db, cid, uid)
+    return cid
+
+
+@pytest.mark.parametrize("running, chosen, asked", [
+    (["555002"], None, {"555001", "555002"}),  # работает другой счетчик аккаунта: решает человек, плагин пуст
+    ([], 555001, None),
+])
+def test_closed_page_leaves_the_only_own_counter_until_the_site_opens(db, world, running, chosen, asked):
+    cid = closed_site(db, world, [OURS, THEIRS])
+    world.visits[555001] = 0
+    go(db, cid, world)
+    [need] = [n for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"]
+    assert (need["reason"], [c["id"] for c in need["counters"]]) == ("site_closed", ["555001"])
+    assert ss.site_of(db, cid).metrika_counter_id is None and world.plugin == EMPTY
+    world.probe_status, world.html_ids = "ok", running
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == chosen
+    needs = [n for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"]
+    assert ([{c["id"] for c in n["counters"]} for n in needs] or [None]) == [asked]
+    assert world.plugin["metrika_id"] == (str(chosen) if chosen else "")
+
+
+@pytest.mark.parametrize("domains, silent, chosen", [
+    ({"client.example": 3}, None, 555001),  # визиты с этого сайта: счетчик верный, хотя страница закрыта
+    ({"other.example": 3}, None, None), ({"client.example": 3}, "unavailable", None),
+])
+def test_closed_page_visits_prove_the_only_own_counter(db, world, domains, silent, chosen):
+    cid = closed_site(db, world, [OURS, THEIRS])
+    world.visits[555001], world.domains, world.table_error = 3, domains, silent
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == chosen
+    assert ("choose_counter" in codes(db, cid)) is (chosen is None)
+
+
+def test_closed_page_with_nothing_else_in_the_account_does_not_ask(db, world):
+    """Других счетчиков в аккаунте нет: открытая страница выбора не изменит, лишнего нажатия не просим."""
+    cid = closed_site(db, world, [OURS])
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == 555001 and "choose_counter" not in codes(db, cid)
+
+
+def test_page_not_probed_yet_waits_without_a_question(db, world, monkeypatch):
+    """Проба занята другим проходом: не выбираем и не спрашиваем, проверяем снова."""
+    cid = closed_site(db, world, [OURS, THEIRS])
+    monkeypatch.setattr(ss.site_check, "try_acquire", lambda: False)
+    monkeypatch.setattr(ss.site_check, "release", lambda: None)
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id is None and "choose_counter" not in codes(db, cid)

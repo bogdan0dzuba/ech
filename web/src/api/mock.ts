@@ -2213,7 +2213,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       }));
       if (team === "team-demo") projects.unshift({ id: team, name: "Общий проект", slug: "team-demo",
         site_url: "https://team.example", role: "team_viewer", team_shared: true, current: false });
-      // ?mock_led=1: сайт другого администратора, только просмотр (решение __PR__)
+      // ?mock_led=1: сайт другого администратора, только просмотр (решение 1442)
       if (params.get("mock_led") === "1" && (state.scenario === "admin" || state.scenario === "staff"))
         projects.push({ id: "led-demo", name: "Клиент коллеги", slug: "led-demo", site_url: "https://colleague.example", role: "team_viewer", lead: "Анна", current: false });
       return {

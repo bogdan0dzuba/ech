@@ -103,7 +103,7 @@ def refused(admin, db, client_id, code, status=409, **over):
 
 
 def visible(who):
-    """Свои проекты: сайт коллеги открыт только на просмотр и сюда не входит (решение __PR__)."""
+    """Свои проекты: сайт коллеги открыт только на просмотр и сюда не входит (решение 1442)."""
     return {p["id"] for p in who.get("/api/me").json()["projects"] if p["role"] != "team_viewer"}
 
 

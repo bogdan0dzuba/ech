@@ -1,6 +1,7 @@
 """Чужие проекты, которые видит команда: общий проект (решение 1240), внутренние и те, что ведут администраторы
-(решение __PR__). Только просмотр показателей и статей."""
+(решение 1442). Только просмотр показателей и статей."""
 from html.parser import HTMLParser
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -99,7 +100,7 @@ def led(db: Session, user: AppUser, project_id=None):
         q = q.where(Client.internal.is_(True))
     if project_id is not None:
         q = q.where(Client.id == project_id)
-    found = {}
+    found: dict[UUID, tuple[Client, str, str | None]] = {}
     for client, url, person in db.execute(q):
         found.setdefault(client.id, (client, url, None if client.internal else person.display_name or "коллега"))
     return list(found.values())

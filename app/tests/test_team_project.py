@@ -282,7 +282,7 @@ def test_assignment_stops_when_assigning_owner_loses_authority(boss, db, gw, cha
     else:
         owner.disabled_at = now()
     db.commit()
-    if change == "super_role":  # назначение снято, но теперь это сайт, который ведет администратор (решение __PR__)
+    if change == "super_role":  # назначение снято, но теперь это сайт, который ведет администратор (решение 1442)
         row = next(p for p in listed(admin) if p["id"] == pid)
         assert "team_shared" not in row and row["lead"]
         assert viewer(admin, pid).status_code == 200
@@ -533,7 +533,7 @@ def test_plain_text_separates_table_cells():
 
 
 def test_staff_led_projects_are_visible_to_other_admins(boss, db, gw):
-    """Сайт, который ведет один администратор, остальные видят, но не управляют им (решение __PR__)."""
+    """Сайт, который ведет один администратор, остальные видят, но не управляют им (решение 1442)."""
     from notify_support import make_article
 
     daria = staff(boss, gw)

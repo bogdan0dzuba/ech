@@ -130,7 +130,7 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
         else:
             result.remove(own)
         top.append({**own, "team_shared": True})
-    # Внутренние проекты стоят рядом с общим сайтом, сайты коллег после своих (решение __PR__)
+    # Внутренние проекты стоят рядом с общим сайтом, сайты коллег после своих (решение 1442)
     for client, url, lead in team_project.led(db, user):
         item = view(client, "team_viewer", url)
         if lead is None:

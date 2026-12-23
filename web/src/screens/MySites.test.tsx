@@ -6,7 +6,8 @@ import { ApiProvider } from "../api/context";
 import { activeProject, setActiveProject } from "../api/project";
 import { ApiRequestError, type Api, type Me, type Project, type SiteConnection, type SiteSummary } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { existingSite, MySites } from "./MySites";
+import { existingSite, MySites, SitesScreen } from "./MySites";
+import { siteStep } from "./siteNext";
 import { siteHost } from "./siteSearch";
 
 vi.mock("./TeamOverview", () => ({
@@ -240,8 +241,9 @@ describe("Мои сайты", () => {
     expect(api.selectProject).not.toHaveBeenCalled();
   });
 
-  it("открывает карточку существующего сайта без создания дубля", async () => {
-    const api = fixture();
+  it.each(["client", "admin"] as const)("открывает карточку существующего сайта без создания дубля: роль %s", async (role) => {
+    const api = fixture(10, role);
+    api.sitesOverview.mockImplementation(() => new Promise((r) => setTimeout(() => r([]), 30))); // сводка медленнее списка
     mount(api);
     await userEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
     await userEvent.type(screen.getByLabelText("Адрес сайта"), "https://www.shared.ru/path");
@@ -298,6 +300,25 @@ describe("Мои сайты", () => {
     await userEvent.click(within(card).getByRole("button", { name: "Выбрать счетчик" }));
     await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/connect"));
     expect(activeProject()).toBe("p2");
+  });
+
+  it.each(["admin", "client"] as const)("строки не меняются местами под рукой: роль %s", async (role) => {
+    const api = fixture(10, role);
+    api.listProjects.mockResolvedValue({ projects: [own, { ...shared, role: "owner" }], current: own.id, limit: 10 });
+    let answer!: (rows: SiteSummary[]) => void;
+    api.sitesOverview.mockReturnValueOnce(new Promise<SiteSummary[]>((r) => { answer = r; }));
+    mount(api, "/sites");
+    await screen.findByText(/Своих сайтов/);
+    const names = () => screen.queryAllByRole("article").map((x) => x.getAttribute("aria-label"));
+    const before = names();
+    // сотруднику порядок задает сводка, поэтому до нее строк нет; у клиента порядок прежний и строки видны сразу
+    expect(before.length).toBe(role === "admin" ? 0 : 2);
+    expect(screen.queryByText("Проверяем, где нужно действие…") !== null).toBe(role === "admin");
+    answer([site("p1", "run", "ok"), site("p2", "act", "pick_counter")]);
+    await screen.findByText("Не выбран счетчик Метрики");
+    expect(names()).toEqual(role === "admin" ? [...names()].sort((a) => (a === "Сайт shared.ru" ? -1 : 1)) : before);
+    expect(names().length).toBe(2);
+    expect(screen.queryByText("Проверяем, где нужно действие…")).toBeNull();
   });
 
   it("состояние сервиса это кнопка к его подключению на этом сайте", async () => {
@@ -457,8 +478,8 @@ describe("Мои сайты", () => {
     expect(screen.getAllByRole("article")).toHaveLength(2);
   });
 
-  it("сбой сводки оставляет список рабочим и называет отсутствие данных", async () => {
-    const api = fixture();
+  it.each(["client", "admin"] as const)("сбой сводки оставляет список рабочим и называет отсутствие данных: роль %s", async (role) => {
+    const api = fixture(10, role);
     api.sitesOverview.mockRejectedValueOnce(new Error("нет связи"));
     mount(api, "/sites");
     expect(await screen.findByText(/Не удалось узнать состояние сайтов/)).toBeTruthy();
@@ -559,5 +580,36 @@ describe("Мои сайты", () => {
     expect(activeProject()).toBe("p1");
     expect(server()).toBe("p1");
     expect(button.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("адрес /sites (Issue #1206)", () => {
+  function Screen() {
+    return useSession().state.status === "ready" ? <SitesScreen /> : null;
+  }
+  const open = async (path: string, role: Me["platform_role"], sections: string[], support = false) => {
+    const api = fixture(10, role);
+    api.me.mockResolvedValue({ ...meOf(own, support), platform_role: role, admin_sections: sections });
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter initialEntries={[path]}><CurrentPath /><Screen /></MemoryRouter></SessionProvider></ApiProvider>);
+    await waitFor(() => expect(api.me).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    return screen.getByTestId("path").textContent;
+  };
+
+  it.each([
+    ["admin", ["clients"], false, "/admin/clients"], ["super_admin", [], false, "/admin/clients"],
+    ["admin", ["leads"], false, "/sites"], ["client", ["clients"], false, "/sites"], ["admin", ["clients"], true, "/sites"],
+  ] as const)("%s %j, поддержка %s: %s", async (role, sections, support, path) => {
+    expect(await open("/sites", role, [...sections], support)).toBe(path);
+  });
+
+  it("просмотр сайта коллеги остается на /sites", async () => {
+    expect(await open("/sites?team=p9", "admin", ["clients"])).toBe("/sites");
+  });
+
+  it("заявка на удаление и публикация ведут прямо к своему разделу", () => {
+    const me: Me = { ...meOf(own), platform_role: "super_admin" };
+    const to = (code: string) => siteStep({ ...summaryOf(own), next: { code } } as SiteSummary, own, me).action?.to;
+    expect(["deletion_request", "deletion_overdue", "publish_problem"].map(to)).toEqual(["/admin/clients#deletion", "/admin/clients#deletion", "/admin/clients#decisions"]);
   });
 });

@@ -35,7 +35,7 @@ async function show(role: Me["platform_role"], sections: string[] = ["finance", 
             <Route element={<RequireAuth />}>
               <Route element={<Layout />}>
                 <Route index element={<span>экран</span>} />
-                <Route path="admin/overview" element={<span>{start === "/" ? "экран" : "уведомления"}</span>} />
+                <Route path="admin/:section/*" element={<span>{start === "/" ? "экран" : "уведомления"}</span>} />
                 <Route path="settings" element={<Where />} />
                 <Route path="notifications" element={<span>уведомления</span>} />
                 {/* вкладки разделов: /brief, /published, /strategy */}
@@ -74,7 +74,7 @@ describe("пункт «Ключи ИИ» в меню", () => {
     try {
       await show("admin", undefined, undefined, "/analytics");
       expect(screen.queryByRole("link", { name: "В управление" })).toBeNull();
-      expect(screen.getAllByRole("link", { name: "Обзор бизнеса" }).length).toBeGreaterThan(0);
+      expect(screen.getAllByRole("link", { name: "Финансы" }).length).toBeGreaterThan(0);
     } finally {
       vi.unstubAllGlobals();
     }
@@ -397,22 +397,24 @@ describe("меню клиента: подписи и пункты", () => {
   });
 
   it("админ видит список сайтов в боковой панели управления", async () => {
-    await show("admin", undefined, undefined, "/admin/overview");
+    await show("admin", undefined, undefined, "/admin/clients");
     const card = within(document.querySelector(".v10-sidebar") as HTMLElement);
     expect(card.getByRole("link", { name: "Мои сайты" }).getAttribute("href")).toBe("/sites");
     expect(screen.getByRole("navigation", { name: "Управление" })).toBeTruthy();
     expect(screen.queryByRole("navigation", { name: "Разделы кабинета" })).toBeNull();
   });
 
-  it("админ открывает обзор сайта отдельно от обзора бизнеса", async () => {
-    await show("admin", ["clients"], undefined, "/admin/overview");
+  it("сотрудник с разделом «Клиенты» идет к своим сайтам одним пунктом «Клиенты»", async () => {
+    await show("admin", ["clients"], undefined, "/admin/clients");
     const sidebar = within(document.querySelector(".v10-sidebar") as HTMLElement);
-    expect(sidebar.getByRole("link", { name: /на главную/ }).getAttribute("href")).toBe("/admin/overview");
+    expect(sidebar.getByRole("link", { name: /на главную/ }).getAttribute("href")).toBe("/admin/clients");
     const header = within(document.querySelector(".v10-header") as HTMLElement);
-    expect(header.getByRole("link", { name: /Мои сайты.*ВентПром/ }).getAttribute("href")).toBe("/sites");
+    expect(header.getByRole("link", { name: /Клиенты.*ВентПром/ }).getAttribute("href")).toBe("/admin/clients");
+    // сайты стоят на экране «Клиенты»: второго пункта для них нет
+    expect(screen.queryByRole("link", { name: /Мои сайты/ })).toBeNull();
   });
 
-  it.each(["/overview", "/admin/overview"])("на широком экране сайт выбирают только под логотипом: %s", async (path) => {
+  it.each(["/overview", "/admin/clients"])("на широком экране сайт выбирают только под логотипом: %s", async (path) => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     try {
       await show("admin", ["clients"], undefined, path);
@@ -429,13 +431,15 @@ describe("меню клиента: подписи и пункты", () => {
     expect(screen.getByRole("button", { name: /Сменить сайт/ }).closest(".v10-project-bar")).toBeTruthy();
   });
 
-  it("обзор сайта активен по адресу /overview, возврат ведет в управление", async () => {
+  it("обзор сайта активен по адресу /overview, возврат один, в «Клиенты»", async () => {
     await show("admin", ["clients"], undefined, "/overview");
     const nav = within(screen.getByRole("navigation", { name: "Разделы кабинета" }));
     const overview = nav.getByRole("link", { name: "Обзор" });
     expect(overview.getAttribute("href")).toBe("/overview");
     expect(overview.getAttribute("aria-current")).toBe("page");
-    expect(screen.getByRole("link", { name: "В управление" }).getAttribute("href")).toBe("/admin/overview");
+    expect(screen.queryByRole("link", { name: "В управление" })).toBeNull();
+    const header = within(document.querySelector(".v10-header") as HTMLElement);
+    expect(header.getByRole("link", { name: /Клиенты.*ВентПром/ }).getAttribute("href")).toBe("/admin/clients");
   });
 
   it.each([
@@ -465,7 +469,7 @@ describe("меню клиента: подписи и пункты", () => {
   it("без выбранного проекта управление не показывает переход к сайту", async () => {
     const who = me("admin", ["clients"]);
     who.client.id = "";
-    await show("admin", [], who, "/admin/overview");
+    await show("admin", [], who, "/admin/clients");
     expect(screen.queryByRole("link", { name: /Мои сайты/ })).toBeNull();
     expect(document.querySelector(".v10-project")).toBeNull();
     expect(screen.getByRole("navigation", { name: "Управление" })).toBeTruthy();

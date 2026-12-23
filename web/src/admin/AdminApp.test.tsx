@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -18,14 +18,19 @@ const me = (role: Me["platform_role"], sections: string[]): Me => ({
 });
 
 function Where() {
-  return <span data-testid="where">{useLocation().pathname}</span>;
+  const { pathname, hash } = useLocation();
+  return <span data-testid="where">{pathname + hash}</span>;
 }
 
-async function open(path: string, role: Me["platform_role"], sections: string[]) {
+async function open(path: string, role: Me["platform_role"], sections: string[], more: Partial<Me> = {}) {
   const api = {
-    me: vi.fn().mockResolvedValue(me(role, sections)),
+    me: vi.fn().mockResolvedValue({ ...me(role, sections), ...more }),
     listAuditLeads: vi.fn().mockResolvedValue({ counts: { new: 2, in_work: 3, done: 1 } }),
-    listAttention: vi.fn().mockResolvedValue({ counts: { revision_requested: 1, rejected: 0, failed: 2, blog_files: 0 } }),
+    listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], limit: 200 }),
+    listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [] }),
+    sitesOverview: vi.fn().mockResolvedValue([]),
+    teamSetting: vi.fn().mockResolvedValue({ project_id: null }),
+    getSales: vi.fn().mockResolvedValue({ enabled: false }),
     listClients: vi.fn().mockResolvedValue({ total: 0, with_site: 0, yandex_connected: 0, matched: 0, counts: { registered: 0, site_added: 0, connecting: 0, analytics_connected: 0, problem: 0, no_email: 0 }, items: [] }),
     listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
     listPaymentClients: vi.fn().mockResolvedValue({ total: 0, active: 0, status_unset: 0, paid_now: 0, expiring: 0, expired: 0, upcoming: 0, no_data: 0, today: "2026-12-11", items: [] }),
@@ -123,22 +128,41 @@ describe("закрытые разделы админки", () => {
     expect(where()).toBe("/admin");
   });
 
-  it("суперадмин начинает с обзора, включая финансы, заявки и очередь", async () => {
-    const api = await open("/admin", "super_admin", []);
-    await screen.findByRole("heading", { name: "Обзор бизнеса" });
-    expect(where()).toBe("/admin/overview");
-    const leads = await screen.findByRole("region", { name: "Заявки аудита" });
-    expect(within(leads).getByText("Новые").parentElement?.textContent).toBe("Новые2");
-    await screen.findByText(/На доработке — 1/);
-    expect(api.listPaymentClients).toHaveBeenCalled();
+  it.each([
+    ["super_admin", [], "/admin/clients"], ["admin", ["finance", "clients", "leads"], "/admin/clients"],
+    ["admin", ["finance", "leads"], "/admin/finance/business"], ["admin", ["leads"], "/admin/leads"], ["admin", ["audit"], "/admin/audit"],
+  ] as const)("%s с разделами %j: и /admin, и прежний «Обзор бизнеса» ведут на %s", async (role, sections, home) => {
+    for (const path of ["/admin", "/admin/overview"]) {
+      await open(path, role, [...sections]);
+      await waitFor(() => expect(where()).toBe(home));
+      cleanup();
+    }
   });
 
-  it("прямая ссылка на обзор не дает продавцу сведения об оплатах и клиентах", async () => {
-    const api = await open("/admin/overview", "admin", ["leads"]);
+  it("прежний «Обзор бизнеса» у того, кто ведет несколько сайтов без раздела «Клиенты», ведет на «Мои сайты», как вход", async () => {
+    const mine = ["a", "b"].map((id) => ({ id, name: id, site_url: null, role: "owner" })) as Me["projects"];
+    await open("/admin/overview", "admin", ["finance"], { projects: mine });
+    await waitFor(() => expect(where()).toBe("/sites"));
+  });
+
+  it("прежний адрес «Ждет решения» ведет на «Клиенты», без раздела закрыт", async () => {
+    await open("/admin/attention", "admin", ["clients"]);
+    await waitFor(() => expect(where()).toBe("/admin/clients#decisions"));
+    cleanup();
+    const api = await open("/admin/attention", "admin", ["finance"]);
+    await screen.findByText("Раздел закрыт");
+    expect(api.listAttention).not.toHaveBeenCalled();
+  });
+
+  it("«Бизнес» в «Финансах»: деньги и заявки; без раздела «Финансы» закрыт и продавцу", async () => {
+    const api = await open("/admin/finance/business", "super_admin", []);
     const leads = await screen.findByRole("region", { name: "Заявки аудита" });
     expect(within(leads).getByText("Новые").parentElement?.textContent).toBe("Новые2");
-    expect(api.listPaymentClients).not.toHaveBeenCalled();
-    expect(api.listAttention).not.toHaveBeenCalled();
+    expect(api.listPaymentClients).toHaveBeenCalled();
+    cleanup();
+    const closed = await open("/admin/finance/business", "admin", ["leads"]);
+    await screen.findByText("Раздел закрыт");
+    expect(closed.listPaymentClients).not.toHaveBeenCalled();
   });
 
   it("неизвестный адрес ведет через индекс на первый доступный раздел", async () => {
@@ -153,10 +177,8 @@ describe("закрытые разделы админки", () => {
   });
 });
 
-it("показывает обзор по любому доступному блоку без открытия финансов продавцу", () => {
-  const links = (sections: string[]) => visibleAdminItems(me("admin", sections)).map((item) => item.to);
-  for (const section of ["clients", "finance", "leads"]) expect(links([section])).toContain("/admin/overview");
-  expect(links(["leads"])).not.toContain("/admin/finance");
-  expect(links(["audit"])).not.toContain("/admin/overview");
-  expect(links([])).not.toContain("/admin/overview");
+it("пунктов «Обзор бизнеса» и «Ждет решения» в меню больше нет", () => {
+  const items = visibleAdminItems(me("super_admin", []));
+  expect(items[0].label).toBe("Клиенты");
+  for (const old of ["/admin/overview", "/admin/attention"]) expect(items.map((item) => item.to)).not.toContain(old);
 });

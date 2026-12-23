@@ -341,11 +341,16 @@ export function siteOverviewPath(me: Me) {
   return isAdmin(me.platform_role) && !me.support ? "/overview" : "/";
 }
 
-/** Первый экран управления: сотрудник, который ведет несколько сайтов, начинает со своего списка (Issue #1316). null: сайт. */
+/** Начало управления: «Клиенты», где стоит и своя работа (Issue #1206), без этого раздела финансы или заявки. null: таких разделов нет. */
+export function adminStartPath(me: Me): string | null {
+  return hasSection(me, "clients") ? "/admin/clients" : hasSection(me, "finance") ? "/admin/finance/business" : hasSection(me, "leads") ? "/admin/leads" : null;
+}
+
+/** Первый экран сотрудника: без раздела «Клиенты» тот, кто ведет несколько сайтов, начинает со своего списка (Issue #1316). null: сайт. */
 export function staffStartPath(me: Me): string | null {
   const own = me.projects?.filter((p) => p.role === "owner").length ?? 0;
-  if (me.platform_role === "admin" && own > 1) return "/sites";
-  return ["finance", "clients", "leads"].some((section) => hasSection(me, section)) ? "/admin/overview" : null;
+  if (me.platform_role === "admin" && own > 1 && !hasSection(me, "clients")) return "/sites";
+  return adminStartPath(me);
 }
 
 /** Пускает только со входом. Решение о правах всегда у сервера: это лишь удобство интерфейса. */

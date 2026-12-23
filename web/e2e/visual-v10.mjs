@@ -54,13 +54,17 @@ async function journey(width, height, scenario) {
     const side = page.locator(".v10-sidebar");
     const header = page.locator(".v10-header");
     if (admin) {
-      await heading("Обзор бизнеса");
-      assert.equal(new URL(page.url()).pathname, "/admin/overview");
-      await page.locator(".business-attention").waitFor();
+      await heading("Клиенты");
+      assert.equal(new URL(page.url()).pathname, "/admin/clients");
+      await page.getByRole("region", { name: "Мои сайты" }).getByRole("article").first().waitFor();
+      await snap("clients");
+      if (mobile) await page.getByRole("button", { name: "Открыть меню" }).click();
+      await (mobile ? page.getByRole("dialog") : side).getByRole("link", { name: "Финансы" }).click();
+      await page.getByRole("link", { name: "Бизнес", exact: true }).click();
+      await heading("Финансы");
       await page.locator(".business-sales").waitFor();
       await page.locator(".business-chart").waitFor();
       assert.equal(await page.locator(".business-chart-point").count(), 7);
-      assert.equal(await page.locator(".business-overview .page-head a[href='/audit']").count(), 1);
       assert.equal(await page.locator(".business-sales a[href='/admin/leads']").count(), 1);
       await page.locator(".business-metric").first().waitFor();
       assert.equal(await page.locator(".business-metric").count(), 4);
@@ -72,7 +76,7 @@ async function journey(width, height, scenario) {
       await snap("business");
       if (mobile) {
         await page.getByRole("button", { name: "Открыть меню" }).click();
-        await page.getByRole("dialog").getByText("Обзор бизнеса", { exact: true }).waitFor();
+        await page.getByRole("dialog").getByText("Клиенты", { exact: true }).waitFor();
         await snap("menu");
         const dialog = page.getByRole("dialog");
         for (const key of ["Tab", "Shift+Tab"]) {
@@ -89,7 +93,7 @@ async function journey(width, height, scenario) {
         assert.ok(await page.getByRole("button", { name: "Открыть меню" }).evaluate(el => el === document.activeElement));
       }
       // На широком экране список сайтов открывает боковая панель, на узком кнопка в шапке.
-      const settings = mobile ? header.locator(".v10-sites-button") : side.getByRole("link", { name: "Мои сайты" });
+      const settings = mobile ? header.locator(".v10-sites-button") : side.getByRole("link", { name: "Клиенты" });
       await settings.click();
       await page.getByRole("region", { name: "Мои сайты" }).getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Открыть обзор" }).click();
       await heading("ventprom.example");
@@ -119,8 +123,10 @@ async function journey(width, height, scenario) {
       await sites.getByRole("article", { name: "Сайт ventprom.example" }).getByRole("button", { name: "Открыть обзор" }).click();
       await siteOverview("ventprom.example");
       await snap("settings-switch");
-      await settings.click();
-      await sites.waitFor();
+      if (!mobile) { // на узком экране выбор сайта стоит над кабинетом сайта, в управлении его нет
+        await settings.click();
+        await sites.waitFor();
+      }
       await page.getByRole("button", { name: /Сменить сайт/ }).click();
       await page.getByRole("menuitemradio", { name: /second\.example/ }).click();
       await siteOverview("second.example");
@@ -135,9 +141,9 @@ async function journey(width, height, scenario) {
       await page.getByRole("button", { name: "Создать сайт", exact: true }).click();
       await siteAccess("third.example");
       await snap("switcher-create");
-      // на широком экране разделы управления в боковой панели, кнопка в шапке только на узком
-      await page.getByRole("link", { name: width > 1050 ? "Обзор бизнеса" : "В управление" }).first().click();
-      await heading("Обзор бизнеса");
+      // на широком экране разделы управления в боковой панели, на узком «Клиенты» в шапке
+      await settings.click();
+      await heading("Клиенты");
     } else {
       await heading("ventprom.example");
       assert.equal(await page.locator(".v10-sidebar, a[href^='/admin']").count(), 0);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, Navigate } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type Project, type ProjectList, type SiteGroup, type SiteSummary } from "../api/types";
 import { ACCESS_INVITE_PATH } from "../accessLink";
@@ -35,6 +35,15 @@ const FILTERS: { id: SiteGroup; label: string; short: string; client?: string }[
 export function MySites() {
   const me = useMe();
   return me.support ? null : <SitesForAccount key={me.user.id} />;
+}
+
+/** Адрес /sites. У сотрудника с разделом «Клиенты» его сайты стоят на том экране (Issue #1206); просмотр сайта коллеги остается здесь. */
+export function SitesScreen() {
+  const me = useMe();
+  const location = useLocation();
+  if (!me.support && me.platform_role !== "client" && hasSection(me, "clients") && !new URLSearchParams(location.search).has("team"))
+    return <Navigate to={{ pathname: "/admin/clients", search: location.search, hash: location.hash }} state={location.state} replace />;
+  return <MySites />;
 }
 
 function SitesForAccount() {
@@ -84,13 +93,16 @@ function SitesForAccount() {
     return () => { active = false; };
   }, [api, attempt]);
 
+  // Сотруднику порядок строк задает сводка: до ее ответа строк нет, иначе они менялись бы местами под рукой (решение 1515)
+  const ready = list !== null && (me.platform_role === "client" || summary !== null);
+
   useEffect(() => {
-    if (!focused || !list) return;
+    if (!focused || !ready) return;
     const card = cards.current.get(focused);
     const group = card?.closest("details");
     if (group) group.open = true;
     card?.focus();
-  }, [focused, list]);
+  }, [focused, ready]);
 
   const projects = list?.projects.filter((p) => !emptyOwn(me, p)) ?? [];
   const hidden = (list?.projects.length ?? 0) - projects.length;
@@ -233,7 +245,10 @@ function SitesForAccount() {
   }
 
   function group(title: string | null, all: Project[]) {
+    // Сотруднику сверху сайты, где нужно действие (Issue #1206); внутри групп порядок прежний
+    const rank = (p: Project) => FILTERS.findIndex((f) => f.id === states?.get(p.id)?.group) + 1 || FILTERS.length + 1;
     const rows = all.filter(visible);
+    if (states && me.platform_role !== "client") rows.sort((a, b) => rank(a) - rank(b));
     if (all.length > 0 && rows.length === 0) return null;
     return (
       <div className="stack">
@@ -348,11 +363,14 @@ function SitesForAccount() {
         </div>}
         {summary === "error" && <p className="small" role="status">Не удалось узнать состояние сайтов.{" "}
           <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></p>}
-        {nothing && <p className="small muted" role="status">Таких сайтов нет.</p>}
+        {!ready && <p className="small muted" role="status">Проверяем, где нужно действие…</p>}
+        {ready && nothing && <p className="small muted" role="status">Таких сайтов нет.</p>}
+        {ready && <>
         {team.length > 0 && group(team.length > 1 ? "Общие сайты команды" : "Общий сайт команды", team)}
         {group(team.length > 0 || led.length > 0 || member.some((p) => !p.team_shared) ? "Вы владелец" : null, owned.filter((p) => !p.team_shared))}
         {member.some((p) => !p.team_shared) && group("Вы участник", member.filter((p) => !p.team_shared))}
         {led.length > 0 && group("Ведут другие администраторы", led)}
+        </>}
         {error && <div className="err" role="alert">{withContact(error)}</div>}
         <p className="small muted">Своих сайтов: {owned.length} из {limit}.{atLimit ? " Больше добавить нельзя." : ""}</p>
         {me.platform_role === "super_admin" && <TeamSettings projects={list.projects} onChanged={() => setAttempt((n) => n + 1)} />}

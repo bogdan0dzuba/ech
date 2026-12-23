@@ -1186,7 +1186,7 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Финансы", level: 1 }).waitFor();
     await page.getByText("Расчетный счет (демо)").first().waitFor();
     const tabs = page.getByRole("navigation", { name: "Финансы" });
-    check((await tabs.getByRole("link").count()) === 12, "полный доступ открывает двенадцать вкладок финансов");
+    check((await tabs.getByRole("link").count()) === 13, "полный доступ открывает тринадцать вкладок финансов");
     check(await tabs.getByRole("link", { name: "Тарифы" }).isVisible(), "вкладка «Тарифы» есть");
     for (const name of ["Организации", "Прибыльность", "Первые оплаты"]) {
       check(await tabs.getByRole("link", { name, exact: true }).isVisible(), "доступна вкладка " + name);
@@ -1198,6 +1198,10 @@ export const scenarios = {
     await page.getByText(/сайтов без подтвержденной организации — 1/).waitFor();
     await noOverflow("сайты без подтвержденной организации");
     await shot("1047-organizations");
+    await tabs.getByRole("link", { name: "Бизнес", exact: true }).click();
+    await page.locator(".business-kpis").getByRole("link", { name: /Выручка в месяц/ }).waitFor();
+    check(new URL(page.url()).pathname === "/admin/finance/business", "вкладка «Бизнес» открывает сводку");
+    await noOverflow("сводка бизнеса");
     await tabs.getByRole("link", { name: "Прибыльность" }).click();
     await page.getByRole("heading", { name: /Прямые затраты за месяц — нет данных/ }).waitFor();
     await page.getByRole("button", { name: "По организациям" }).click();
@@ -1234,7 +1238,7 @@ export const scenarios = {
     await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
     const widths = [375, 768, 1024, 1280, 1440, 1920];
     for (const [path, head, hold] of [
-      ["/admin/clients", "Клиенты", "ВентПром (демо)"],
+      ["/admin/clients#all-clients", "Клиенты", "ВентПром (демо)"],
       ["/admin/finance/payments", "Финансы", "ВентПром (демо)"],
     ]) {
       await go(path);
@@ -1270,7 +1274,7 @@ export const scenarios = {
     // На любой ширине без горизонтальной прокрутки страницы и без элементов, вышедших за рамку.
     await go("/?mock=admin&mock_login=1");
     await page.locator(".v10-admin-nav").waitFor({ state: "attached" });
-    await go("/admin/clients");
+    await go("/admin/clients#all-clients");
     await page.getByRole("link", { name: "ВентПром (демо)" }).waitFor();
     check(await page.getByText("director@ventprom.example").first().isVisible(), "в списке видна почта владельца");
     // состояния почты владельца (решение 949): не указана, ждет кода, только из Яндекс ID
@@ -1358,7 +1362,7 @@ export const scenarios = {
     for (const w of [375, 768, 1024, 1440]) {
       await page.setViewportSize({ width: w, height: 900 });
       await afterResize(page);
-      for (const path of ["/admin/clients", "/admin/clients/c2"]) {
+      for (const path of ["/admin/clients#all-clients", "/admin/clients/c2"]) {
         await go(path);
         // имя есть и в свернутых заявках на удаление над списком: ждем строку списка или заголовок карточки
         await page.getByRole(path.endsWith("c2") ? "heading" : "link", { name: "ВентПром (демо)" }).first().waitFor();
@@ -1525,7 +1529,7 @@ export const scenarios = {
     await shot("27-admin-staff-keys");
     // разделы, которые суперадмин не открыл: нет пункта «Финансы», прямой заход показывает «Раздел закрыт»
     await go("/admin");
-    await page.getByRole("heading", { name: "Клиенты" }).waitFor();
+    await page.getByRole("heading", { name: "Клиенты", exact: true }).waitFor();
     check(page.url().endsWith("/admin/clients"), "индекс /admin ведет на первый открытый раздел");
     const menu = await adminNav(page);
     check((await menu.getByRole("link", { name: "Финансы" }).count()) === 0, "админ не видит «Финансы»");
@@ -1873,7 +1877,7 @@ export const scenarios = {
     await go("/admin/users");
     await page.getByRole("heading", { name: "Команда" }).waitFor();
     await go("/admin/neizvestno");
-    await page.getByRole("heading", { name: "Обзор бизнеса" }).waitFor();
+    await page.getByRole("heading", { name: "Клиенты", exact: true }).waitFor();
   },
 
   async notifyClient({ page, check, go, noOverflow, noYo, shot, start }) {
@@ -2414,8 +2418,8 @@ export const scenarios = {
     check((await page.getByRole("link", { name: "На обзор" }).getAttribute("href")) === "/", "чужой адрес в from отброшен");
   },
   async businessAndAudit({ page, check, start, noOverflow, noYo, shot }) {
-    await start("admin", "/admin");
-    await page.getByRole("heading", { name: "Обзор бизнеса" }).waitFor();
+    await start("admin", "/admin/finance/business");
+    await page.getByRole("heading", { name: "Финансы" }).waitFor();
     const metrics = page.locator(".business-kpis");
     await metrics.getByRole("link", { name: /Платящие клиенты/ }).waitFor();
     check(await metrics.getByRole("link", { name: /Выручка в месяц/ }).isVisible(), "выручка показана в основных показателях");
@@ -2426,10 +2430,8 @@ export const scenarios = {
     const leads = page.getByRole("region", { name: "Заявки аудита" });
     await leads.getByText("Новые", { exact: true }).waitFor();
     check(await leads.getByText("Новые", { exact: true }).locator("..").getByText("1", { exact: true }).isVisible(), "одна новая заявка");
-    await page.getByText(/На доработке — /).waitFor();
-    await page.getByText(/Согласованы и остались в очереди после выпуска всего объема — 0/).waitFor();
-    await noOverflow("Обзор бизнеса");
-    await noYo("Обзор бизнеса");
+    await noOverflow("Финансы: «Бизнес»");
+    await noYo("Финансы: «Бизнес»");
     await shot("1047-business");
     await leads.getByRole("link", { name: "Все заявки" }).click();
     await page.getByRole("button", { name: "Доска", exact: true }).click();

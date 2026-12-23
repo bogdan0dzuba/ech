@@ -50,6 +50,10 @@ const card = (row: ReturnType<typeof item>, over = {}) => ({
 });
 // блок «Заявки на удаление данных» (Issue #195) живет в той же странице: пустой список, чтобы не мешать остальным проверкам
 const noDeletions = {
+  listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], limit: 200 }),
+  listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [] }),
+  sitesOverview: vi.fn().mockResolvedValue([]),
+  teamSetting: vi.fn().mockResolvedValue({ project_id: null }),
   listDeletionRequests: vi.fn().mockResolvedValue({ counts: { new: 0, approved: 0, done: 0, declined: 0, withdrawn: 0 }, response_working_days: 10, can_decide: false, items: [] }),
 };
 function Where() {
@@ -628,7 +632,7 @@ describe("Клиенты: карточка", () => {
   it("клиента нет: понятное сообщение и возврат к списку", async () => {
     mount({ getClientOverview: vi.fn().mockRejectedValue(new ApiRequestError("not_found", 404)) }, "/admin/clients/zzz");
     expect(await screen.findByText("Такого клиента нет")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "← Все клиенты" }).getAttribute("href")).toBe("/admin/clients");
+    expect(screen.getByRole("link", { name: "← Все клиенты" }).getAttribute("href")).toBe("/admin/clients#all-clients");
   });
 
   it("закрытый раздел в карточке", async () => {
@@ -830,6 +834,37 @@ describe("Клиенты: владелец, почта, контакт и дуб
     expect(c.owner_state).toBe("absent");
     expect(c.contacts).toBeNull();
     expect(c.duplicates).toEqual([]);
+  });
+});
+
+describe("Клиенты: один экран вместо четырех (Issue #1206)", () => {
+  const me = { user: { id: "u", display_name: "Помощник", yandex_login: "helper", email: null, yandex_linked: true }, client: { id: "a", name: "К", slug: "k" }, platform_role: "admin", membership_role: "owner", admin_sections: ["clients"], connections: [], site: null };
+  const project = (id: string) => ({ id, name: id, slug: id, role: "owner", site_url: `https://${id}.example`, current: id === "a" });
+  const services = { yandex: "off", google: "off", site: "off", telegram: "off", vk: "off" };
+  const row = (id: string, group: string) => ({ id, group, next: { code: "ok" }, services, package: null, visits: null, report: null });
+  const open = (path: string) => render(
+    <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(me), listClients: vi.fn().mockResolvedValue(list([item("1")])),
+      listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: ["a", "b", "c"].map(project) }),
+      sitesOverview: vi.fn().mockResolvedValue([row("a", "run"), row("b", "wait"), row("c", "act")]) } as unknown as Api}>
+      <SessionProvider>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes><Route path="/admin/clients/*" element={<Clients />} /></Routes>
+        </MemoryRouter>
+      </SessionProvider>
+    </ApiProvider>,
+  );
+  const all = () => screen.getByRole("heading", { name: "Все клиенты Echo AI" }).closest("details")!;
+
+  it("свои сайты сразу, первыми те, где нужно действие; список всех клиентов свернут", async () => {
+    open("/admin/clients");
+    await waitFor(() => expect(screen.getAllByRole("article").map((el) => el.getAttribute("aria-label"))).toEqual(["Сайт c.example", "Сайт b.example", "Сайт a.example"]));
+    expect(all().open).toBe(false);
+  });
+
+  it.each(["?q=вент", "?problem=1", "#all-clients"])("адрес %s открывает список всех клиентов сразу", async (tail) => {
+    open("/admin/clients" + tail);
+    await screen.findByRole("link", { name: "Клиент 1" });
+    expect(all().open).toBe(true);
   });
 });
 

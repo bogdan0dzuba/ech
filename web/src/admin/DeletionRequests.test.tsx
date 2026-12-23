@@ -1,5 +1,6 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type AdminDeletion, type AdminDeletionList, type Api } from "../api/types";
@@ -15,12 +16,12 @@ const list = (items: AdminDeletion[], can_decide = true): AdminDeletionList => (
   items,
 });
 
-async function show(role: "super_admin" | "admin", over: Record<string, unknown> = {}) {
+async function show(role: "super_admin" | "admin", over: Record<string, unknown> = {}, path = "/admin/clients") {
   const api = { listDeletionRequests: vi.fn().mockResolvedValue(list([row()], role === "super_admin")), ...over };
   render(
-    <ApiProvider api={api as unknown as Api}>
+    <MemoryRouter initialEntries={[path]}><ApiProvider api={api as unknown as Api}>
       <DeletionRequests />
-    </ApiProvider>,
+    </ApiProvider></MemoryRouter>,
   );
   await screen.findByRole("heading", { name: "Заявки на удаление данных" });
   return api;
@@ -52,7 +53,12 @@ describe("заявки на удаление данных в админке", ()
 
   it("без заявок блока нет; с заявкой он свернут, а новые и просроченные видны в строке", async () => {
     const empty = vi.fn().mockResolvedValue(list([]));
-    const { container, unmount } = render(<ApiProvider api={{ listDeletionRequests: empty } as unknown as Api}><DeletionRequests /></ApiProvider>);
+    const failing = vi.fn().mockRejectedValueOnce(new Error("нет связи")).mockResolvedValue(list([row()]));
+    const first = render(<MemoryRouter><ApiProvider api={{ listDeletionRequests: failing } as unknown as Api}><DeletionRequests /></ApiProvider></MemoryRouter>);
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    expect(await screen.findByRole("heading", { name: "Заявки на удаление данных" })).toBeTruthy();
+    first.unmount();
+    const { container, unmount } = render(<MemoryRouter><ApiProvider api={{ listDeletionRequests: empty } as unknown as Api}><DeletionRequests /></ApiProvider></MemoryRouter>);
     await waitFor(() => expect(empty).toHaveBeenCalled());
     expect(container.textContent).toBe("");
     unmount();
@@ -61,6 +67,11 @@ describe("заявки на удаление данных в админке", ()
     expect(fold.open).toBe(false);
     expect(within(fold.querySelector("summary")!).getByText("Новых: 1")).toBeTruthy();
     expect(within(fold.querySelector("summary")!).getByText("Есть просроченные")).toBeTruthy();
+  });
+
+  it("«Открыть заявку» со строки сайта (#deletion) открывает блок сразу", async () => {
+    await show("super_admin", {}, "/admin/clients#deletion");
+    await waitFor(() => expect(document.querySelector("details")!.open).toBe(true));
   });
 
   it("суперадмин одобряет заявку, список перечитывается; данные не трогаются", async () => {
@@ -165,9 +176,9 @@ describe("заявки на удаление данных в админке", ()
 
   it("список не загрузился: понятная ошибка", async () => {
     render(
-      <ApiProvider api={{ listDeletionRequests: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) } as unknown as Api}>
+      <MemoryRouter><ApiProvider api={{ listDeletionRequests: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) } as unknown as Api}>
         <DeletionRequests />
-      </ApiProvider>,
+      </ApiProvider></MemoryRouter>,
     );
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Нет связи"));
   });

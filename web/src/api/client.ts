@@ -1882,14 +1882,21 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
     if (!str(row.client_id) || !str(row.slug) || !str(row.title)) return [];
     return [{ client_id: str(row.client_id), client_name: str(row.client_name), slug: str(row.slug), title: str(row.title) }];
   }) : [];
+  const nonNullRows = <T,>(rows: unknown, one: (row: unknown) => T | null) => (Array.isArray(rows) ? rows.map(one).filter(nonNull) : []);
+  const publications = nonNullRows(r.publications, normalizeAttentionPublication);
+  const articles = nonNullRows(r.articles, normalizeAttentionArticle);
+  const queue = nonNullRows(r.queue, normalizeQueueItem);
+  const files = nonNullRows(r.files, normalizeBlogFile);
+  const dropped = [[r.publications, publications], [r.articles, articles], [r.queue, queue], [r.files, files]]
+    .some(([from, to]) => from !== undefined && (!Array.isArray(from) || from.length !== (to as unknown[]).length));
   return {
-    ...(!completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files"])
+    ...(dropped || !completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files"])
       || !Array.isArray(r.exhausted) || exhausted.length !== r.exhausted.length ? { counts_incomplete: true as const } : {}),
-    publications: Array.isArray(r.publications) ? r.publications.map(normalizeAttentionPublication).filter(nonNull) : [],
-    articles: Array.isArray(r.articles) ? r.articles.map(normalizeAttentionArticle).filter(nonNull) : [],
+    publications,
+    articles,
     exhausted,
-    queue: Array.isArray(r.queue) ? r.queue.map(normalizeQueueItem).filter(nonNull) : [],
-    files: Array.isArray(r.files) ? r.files.map(normalizeBlogFile).filter(nonNull) : [],
+    queue,
+    files,
     counts: {
       unknown: countOr0(c.unknown),
       unknown_needs_human: countOr0(c.unknown_needs_human),

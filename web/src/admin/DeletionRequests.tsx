@@ -5,6 +5,7 @@ import { DELETION_STATUS } from "../screens/deletion";
 import { Badge, Banner, fmtDate, useAsync } from "../ui/kit";
 import { deletionAdminErrorText, HOLD_REASON, holdList } from "./deletion";
 import { ActionError } from "./Totp";
+import { useHashFold } from "./hashFold";
 import { BriefExportsByRef } from "./BriefExports";
 
 /**
@@ -28,7 +29,8 @@ export function DeletionRequests() {
     if (q.status === "ready") setLast(q.data);
   }, [q]);
 
-  if (q.status === "error") return <Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)}</Banner>;
+  const fold = useHashFold("deletion", !!last?.items.length);
+  if (q.status === "error") return <Banner kind="crit">Заявки на удаление не загрузились: {deletionAdminErrorText(q.error)} <button className="btn sm" onClick={q.retry}>Повторить</button></Banner>;
   const data = q.status === "ready" ? q.data : last;
   if (!data?.items.length) return null;
   const { counts, items, response_working_days, can_decide: canDecide } = data;
@@ -64,7 +66,7 @@ export function DeletionRequests() {
   }
 
   return (
-    <details className="card cl-fold">
+    <details className="card cl-fold" id="deletion" ref={fold.ref} open={fold.open} onToggle={fold.onToggle}>
       <summary>
         <h2>Заявки на удаление данных</h2>
         <Badge tone={counts.new ? "warn" : undefined}>Новых: {counts.new}</Badge>

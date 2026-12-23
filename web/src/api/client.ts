@@ -893,6 +893,7 @@ export function normalizeBlog(raw: unknown): BlogView {
   return {
     configured: r.configured === true,
     state: (BLOG_STATES as readonly unknown[]).includes(r.state) ? (r.state as BlogState) : "not_configured",
+    version: strOrNull(r.version),
     site_url: strOrNull(r.site_url),
     suggested_host: strOrNull(r.suggested_host),
     enabled: r.enabled === true,
@@ -4239,7 +4240,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBlog: async () => normalizeBlog(await must<unknown>("GET", "/api/blog")),
     saveBlog: async (input: BlogInput) => normalizeBlog(await must<unknown>("PUT", "/api/blog", input)),
     checkBlog: async () => normalizeBlog(await must<unknown>("POST", "/api/blog/check")),
-    disableBlog: async () => normalizeBlog(await must<unknown>("DELETE", "/api/blog")),
+    disableBlog: async (seen) => {
+      const q = new URLSearchParams({ ...(seen.version ? { version: seen.version } : {}), verified: String(seen.ownership.verified) });
+      return normalizeBlog(await must<unknown>("DELETE", `/api/blog?${q}`));
+    },
     listAudit: async (q: AuditQuery = {}) => {
       const p = new URLSearchParams();
       if (q.before) p.set("before", q.before);

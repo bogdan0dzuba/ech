@@ -319,7 +319,8 @@ class Pass:
         self.progress = self.soon = False
         self.unsettled = False  # судьбу нашего запроса на изменение узнать не вышло: «готово» не пишем
         self.view = None  # свежая проба главной или None (нет данных)
-        self.token = self.token_enc = self.conn = None  # token_enc: шифртекст этого же токена
+        self.token = self.conn = None
+        self.token_enc: Any = None  # шифртекст этого же токена
         self.api: Any = None  # клиент Яндекса (в тестах поддельный)
         self.counter: int | None = site.metrika_counter_id
         self.uin = self.wm_state = None
@@ -684,7 +685,8 @@ class Pass:
         if young:
             self.soon = True
             return False
-        decided = self.counter is not None or "counter_new" in self.actions and self.consent_at > op.created_at
+        asked = "counter_new" in self.actions and self.consent_at is not None and self.consent_at > op.created_at
+        decided = self.counter is not None or asked
         if unlisted and not decided:
             # на сайте работал номер, которого в списке нет, и он мог быть нашим: другой счетчик сами не берем, пока
             # список его не покажет или человек не решит

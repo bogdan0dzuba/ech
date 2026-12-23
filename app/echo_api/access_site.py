@@ -131,7 +131,7 @@ def page_state(db: Session, client_id, link: dict | None = None) -> dict | None:
     if data["site"] is None or data["held"]:
         return None
     data["needs"] = [n for n in data["needs"] if n["code"] not in site_setup.STAFF_NEEDS]
-    looking = CHECKING_CODE
+    looking: tuple[str, ...] = CHECKING_CODE
     if data["steps"]["counter"]:
         looking = (*looking, "write_consent")  # счетчик выбран: согласие нужно только Вебмастеру
     asks = link is not None and yandex_asks(db, link)
@@ -178,14 +178,17 @@ def _staff(data, asks: bool) -> dict | None:
     """Шаг за сотрудником: {status, why, tag} или None. why: вид причины (`WHY`), его нет, если слов о ней у страницы
     нет. tag: счетчик работает, не хватает только подтверждения в Яндексе. asks: разрешения просит карточка Яндекса."""
     done = data["steps"]
+    codes: tuple[str, ...] = STAFF_CODE
+    grants: tuple[str, ...] = STAFF_TAG[2:]
+    kinds = WHY_TAG
     if any(n["code"] == "counter_no_access" for n in data["needs"]):  # данных нет, даже если код на сайте работает
         return {"status": "staff", "why": "no_access"}
     if done["code"] and done["webmaster"]:
         return None
     if done["code"]:
-        codes, grants, kinds = STAFF_CODE + STAFF_TAG[:2], STAFF_TAG[2:], WHY_TAG
+        codes += STAFF_TAG[:2]
     else:  # счетчик выбран: согласия ждет только Вебмастер
-        codes, grants, kinds = STAFF_CODE, () if done["counter"] else COUNTER_GRANTS, WHY
+        grants, kinds = () if done["counter"] else COUNTER_GRANTS, WHY
     need = next((n for n in data["needs"] if n["code"] in codes or n["code"] in grants and not asks), None)
     if need is None:
         return None

@@ -351,6 +351,8 @@ def main(argv=None):
                 jobs = [(n, d, c + ["--lf"] if n == "сервер" else c, w) for n, d, c, w in jobs if n in last]
             else:
                 print("Прошлого упавшего в этой правке нет: проверяю все")
+        if o.failed:
+            note += " Повтор только упавшего: порядок блокировок по всей правке покажет запуск без --failed."
         if any(SHARED.match(p) for p in changed):
             note += " Изменена общая обвязка сервера, отбор неполный: смотри CI."
         print(f"Файлов в правке {len(changed)}, проверок {len(jobs)}")
@@ -379,6 +381,8 @@ def main(argv=None):
         # app/tests/lock_order.py: в каком порядке транзакции берут блокировки
         locks = logs / "lock-order"
         failed = execute(jobs, dict(ready, ECHO_TEST_LOCK_ORDER=str(locks)), max(2, os.cpu_count() or 2), logs)
+    if not locks.exists() and any(j[0] == "сервер" for j in jobs):
+        note += " Порядок блокировок НЕ проверен: отчета нет."
     if crossed := locks.read_text(encoding="utf-8").strip() if locks.exists() else "":
         note += " Есть встречный порядок блокировок, выше."
         print("Две транзакции берут блокировки в разном порядке: одновременно они могут упереться друг в друга, ответ 500. "

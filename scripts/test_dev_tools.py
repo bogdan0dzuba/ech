@@ -614,8 +614,9 @@ class DocLinesTests(unittest.TestCase):
     def test_merge_leaves_real_conflict_to_author(self):
         code, text, status, _ = self.merge(lambda t: t.replace("Первое.", "Первое наше."), lambda t: doc_lines.layout(t.replace("Первое.", "Первое их.")))
         self.assertEqual(code, 1)
-        self.assertIn("Первое наше.", text)
-        self.assertIn("Первое их.", text)
+        self.assertLess(text.index("<<<<<<< "), text.index("Первое наше."))
+        self.assertLess(text.index("Первое наше."), text.index("======="))
+        self.assertLess(text.index("======="), text.index("Первое их."))
         self.assertIn("UU " + doc_lines.DOCS[0], status)
 
     def test_conflict_only_after_layout_is_not_committed(self):

@@ -2213,6 +2213,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       }));
       if (team === "team-demo") projects.unshift({ id: team, name: "Общий проект", slug: "team-demo",
         site_url: "https://team.example", role: "team_viewer", team_shared: true, current: false });
+      // ?mock_led=1: сайт другого администратора, только просмотр (решение __PR__)
+      if (params.get("mock_led") === "1" && (state.scenario === "admin" || state.scenario === "staff"))
+        projects.push({ id: "led-demo", name: "Клиент коллеги", slug: "led-demo", site_url: "https://colleague.example", role: "team_viewer", lead: "Анна", current: false });
       return {
         user: { id: "u1", display_name: "Иван Петров", yandex_login: state.account.yandexLinked ? "ivan.petrov" : null, email: state.account.email, yandex_linked: state.account.yandexLinked },
         client: { id: now.id, name: now.name, slug: now.id === "c1" ? "ventprom" : now.id, site_off: now.id === "c1" ? siteOff : null },
@@ -2234,7 +2237,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     async teamOverview(id) {
       need();
-      const p = (await this.me())?.projects?.find((item) => item.id === id && item.team_shared);
+      const p = (await this.me())?.projects?.find((item) => item.id === id && (item.team_shared || item.lead));
       if (!p?.site_url) throw new ApiRequestError("project_not_found", 404);
       const visits_trend = Array.from({ length: 28 }, (_, i) => ({
         day: new Date(Date.UTC(2026, 10, i + 1)).toISOString().slice(0, 10), visits: 35 + (i * 7) % 19 + i,
@@ -2277,7 +2280,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const me = (await this.me()) as Me;
       const main = me.connections.find((c) => c.provider === "yandex")?.status === "connected";
       const google = me.connections.find((c) => c.provider === "google")?.status === "connected";
-      return (me.projects ?? []).filter((p) => p.role !== "team_viewer").map((p) => {
+      return (me.projects ?? []).filter((p) => p.role !== "team_viewer" || p.lead).map((p) => {
+        if (p.lead) return { id: p.id, ...DEMO_SITES[0] };
         const other = state.extraProjects.findIndex((x) => x.id === p.id);
         if (!p.site_url) return { id: p.id, ...demoSite("act", "add_site", "off", "off", "off") };
         if (other >= 0) return { id: p.id, ...DEMO_SITES[other % DEMO_SITES.length] };

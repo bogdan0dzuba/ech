@@ -103,7 +103,8 @@ def refused(admin, db, client_id, code, status=409, **over):
 
 
 def visible(who):
-    return {p["id"] for p in who.get("/api/me").json()["projects"]}
+    """Свои проекты: сайт коллеги открыт только на просмотр и сюда не входит (решение __PR__)."""
+    return {p["id"] for p in who.get("/api/me").json()["projects"] if p["role"] != "team_viewer"}
 
 
 def test_only_the_owner_changes(boss, db, world):  # noqa: F811

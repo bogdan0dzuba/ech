@@ -35,6 +35,7 @@ from echo_api import (
     service_package,
     site_connections,
     strategy_service,
+    team_project,
     weekly_report,
     work_access,
 )
@@ -359,8 +360,11 @@ def _paused(client, user_id) -> str | None:
 
 
 def build(db: Session, user: AppUser) -> list[dict]:
-    """Строки в порядке списка проектов. Общий сайт команды, где человек не состоит, сюда не входит."""
+    """Строки в порядке списка проектов: сайты человека, затем сайты коллег, открытые ему на просмотр (решение __PR__).
+    Общий сайт команды по назначению (решение 1240) без членства сюда не входит."""
     members = projects.memberships(db, user)
+    if team_project.sees_clients(db, user):
+        members += [(client, "team_viewer") for client, _url, _lead in team_project.led(db, user)]
     clients, owned = {c.id: c for c, _ in members}, {c.id for c, role in members if role == "owner"}
     ids = list(clients)
     if not ids:

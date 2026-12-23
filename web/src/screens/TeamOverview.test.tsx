@@ -51,7 +51,7 @@ describe("общий сайт команды", () => {
     expect(screen.getByText("Текст статьи")).toBeTruthy();
     teamOverview.mockRejectedValueOnce(new ApiRequestError("project_not_found", 404));
     await returnToTab();
-    expect((await screen.findByRole("alert")).textContent).toBe("Общий сайт недоступен.");
+    expect((await screen.findByRole("alert")).textContent).toBe("Сайт недоступен.");
     expect(screen.queryByText("Текст статьи")).toBeNull();
   });
 
@@ -62,9 +62,9 @@ describe("общий сайт команды", () => {
     await screen.findByText("Текст статьи");
     teamOverview.mockRejectedValueOnce(new Error("network"));
     await returnToTab();
-    await screen.findByText("Не удалось загрузить общий сайт");
+    await screen.findByText("Не удалось загрузить сайт");
     expect(screen.queryByText("Текст статьи")).toBeNull();
-    expect(screen.queryByText("Общий сайт недоступен.")).toBeNull();
+    expect(screen.queryByText("Сайт недоступен.")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
     expect(await screen.findByText("Текст статьи")).toBeTruthy();
   });

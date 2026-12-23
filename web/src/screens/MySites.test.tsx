@@ -118,6 +118,24 @@ describe("Мои сайты", () => {
     expect(activeProject()).toBe("p1");
   });
 
+  it("сайт другого администратора: видно состояние и кто ведет, управлять нельзя", async () => {
+    const api = fixture(10, "admin");
+    const led: Project = { ...next, role: "team_viewer", lead: "Анна" };
+    api.listProjects.mockResolvedValue({ projects: [own, led], current: own.id, limit: 10 });
+    api.sitesOverview.mockResolvedValue([{ ...p3sum, group: "act", next: { code: "ask_access", who: "me", reason: null, count: null, date: null }, services: { ...p3sum.services, yandex: "act" } }]);
+    mount(api, "/sites");
+    expect(await screen.findByRole("heading", { name: "Ведут другие администраторы" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /Общи/ })).toBeNull();
+    const card = screen.getByRole("article", { name: "Сайт new.ru" });
+    expect(await within(card).findByText("Нет доступа к Яндексу")).toBeTruthy();
+    expect(within(card).getByText("Ведет Анна")).toBeTruthy();
+    expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual(["new.ru", "Открыть обзор"]);
+    await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
+    expect(await screen.findByText("Обзор p3")).toBeTruthy();
+    expect(api.selectProject).not.toHaveBeenCalled();
+    expect(activeProject()).toBe("p1");
+  });
+
   it("для первого адреса из списка открывает подключение без создания еще одного проекта", async () => {
     const api = fixture();
     api.listProjects.mockResolvedValueOnce({ projects: [{ ...own, site_url: null }], current: own.id, limit: 10 });

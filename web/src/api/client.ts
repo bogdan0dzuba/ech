@@ -361,6 +361,7 @@ export function normalizeProject(raw: unknown): Project | null {
     slug: str(r.slug),
     role: r.role === "team_viewer" ? "team_viewer" : r.role === "owner" ? "owner" : "member",
     ...(r.team_shared === true ? { team_shared: true } : {}),
+    ...(r.role === "team_viewer" && str(r.lead) ? { lead: str(r.lead) } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
     ...((r.role === "member" && r.current === true && r.promotion === "paused") ||

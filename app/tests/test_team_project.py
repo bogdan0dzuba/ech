@@ -282,6 +282,11 @@ def test_assignment_stops_when_assigning_owner_loses_authority(boss, db, gw, cha
     else:
         owner.disabled_at = now()
     db.commit()
+    if change == "super_role":  # назначение снято, но теперь это сайт, который ведет администратор (решение __PR__)
+        row = next(p for p in listed(admin) if p["id"] == pid)
+        assert "team_shared" not in row and row["lead"]
+        assert viewer(admin, pid).status_code == 200
+        return
     assert viewer(admin, pid).status_code == 404
     assert pid not in {p["id"] for p in listed(admin)}
 
@@ -525,3 +530,100 @@ def test_plain_text_separates_table_cells():
 
     assert plain_text("<table><tr><th>Услуга</th><th>Цена</th></tr><tr><td>Выезд</td><td>100</td></tr></table>") == \
         "Услуга\nЦена\nВыезд\n100"
+
+
+def test_staff_led_projects_are_visible_to_other_admins(boss, db, gw):
+    """Сайт, который ведет один администратор, остальные видят, но не управляют им (решение __PR__)."""
+    from notify_support import make_article
+
+    daria = staff(boss, gw)
+    pid = project(daria, "Клиент", "client.example")
+    foreign = login(gw, "4004", "petr")
+    outside = project(foreign, "Сам себе", "outside.example")
+    assert boss.post("/api/admin/admins", json={"login": "anna"}, headers=H).status_code == 201
+    anna = login(gw, "5005", "anna")
+    draft = str(make_article(db, db.get(Client, uuid.UUID(pid)), "Черновик").id)
+    for session in (boss, anna):
+        row = next(p for p in listed(session) if p["id"] == pid)
+        assert (row["role"], row["lead"]) == ("team_viewer", "Тест") and "team_shared" not in row
+        assert outside not in {p["id"] for p in listed(session)}
+        assert viewer(session, pid).status_code == 200
+        assert session.get(f"/api/projects/team/{pid}/articles/{draft}").status_code == 200
+        assert pid in {s["id"] for s in session.get("/api/projects/overview").json()["sites"]}
+        assert viewer(session, outside).status_code == 404
+        for method, path in (("GET", "/api/brief"), ("PUT", "/api/site"), ("POST", "/api/connections/yandex/start"),
+                             ("GET", "/api/articles")):
+            r = session.request(method, path, json={} if method != "GET" else None,
+                                headers={**H, projects.HEADER: pid})
+            assert (r.status_code, r.json()) == (404, {"error": "project_not_found"}), (method, path)
+        assert session.patch(f"/api/projects/{pid}", json={"name": "Подмена"}, headers=H).status_code == 404
+        assert session.get(f"/api/projects/{pid}/connections").status_code == 404
+        assert session.get(f"/api/projects/{pid}/weekly-report").status_code == 404
+        assert session.put("/api/projects/current", json={"id": pid}, headers=H).status_code == 404
+    # У того, кто ведет сайт, строка обычная и одна; клиент чужого не видит.
+    assert [p["role"] for p in listed(daria) if p["id"] == pid] == ["owner"]
+    assert pid not in {p["id"] for p in listed(foreign)} and viewer(foreign, pid).status_code == 404
+    # Свои сайты суперадмина команде сами не открываются.
+    bosses = project(boss, "Личный", "boss.example")
+    assert viewer(anna, bosses).status_code == 404 and bosses not in {p["id"] for p in listed(anna)}
+
+
+def test_staff_led_view_follows_rights_live(boss, db, gw):
+    daria = staff(boss, gw)
+    pid = project(daria, "Клиент", "client.example")
+    assert boss.post("/api/admin/admins", json={"login": "anna"}, headers=H).status_code == 201
+    anna = login(gw, "5005", "anna")
+
+    def seen():
+        inside = {pid in {p["id"] for p in listed(anna)}, viewer(anna, pid).status_code == 200,
+                  pid in {s["id"] for s in anna.get("/api/projects/overview").json()["sites"]}}
+        assert len(inside) == 1
+        return inside.pop()
+
+    assert seen()
+    # Без раздела «Клиенты» чужих клиентов не видно.
+    uid = user_id(db, "anna")
+    assert boss.put(f"/api/admin/admins/{uid}/sections", json={"sections": []}, headers=H).status_code == 200
+    assert not seen()
+    assert boss.put(f"/api/admin/admins/{uid}/sections", json={"sections": ["clients"]}, headers=H).status_code == 200
+    assert seen()
+    db.expire_all()
+    lead = db.get(AppUser, user_id(db, "olga"))
+    lead.disabled_at = now()  # коллега отключен: его клиентов команда не теряет
+    db.commit()
+    assert seen()
+    lead.platform_role = "client"
+    db.commit()
+    assert not seen()
+    lead.platform_role = "admin"
+    client = db.get(Client, uuid.UUID(pid))
+    client.site_off_at = now()
+    db.commit()
+    assert not seen()
+    client.site_off_at = None
+    db.add(DeletionRequest(client_id=client.id, client_ref=pid, status="new"))
+    db.commit()
+    assert not seen()
+
+
+def test_internal_project_is_shared_unless_super_admin_owns_it(boss, db, gw):
+    """Собственный сайт компании ведет обычный аккаунт с отметкой «внутренний»: его видят все администраторы."""
+    company = login(gw, "4004", "petr")
+    pid = project(company, "Наш сайт", "our.example")
+    bosses = project(boss, "Другой наш", "boss.example")
+    admin = staff(boss, gw)
+    assert boss.put(f"/api/admin/admins/{user_id(db, 'olga')}/sections", json={"sections": []},
+                    headers=H).status_code == 200
+    assert viewer(admin, pid).status_code == 404
+    db.expire_all()
+    for target in (pid, bosses):
+        db.get(Client, uuid.UUID(target)).internal = True
+    db.commit()
+    for session in (admin, boss):
+        first = listed(session)[0]
+        assert (first["id"], first["role"], first["team_shared"]) == (pid, "team_viewer", True)
+        assert viewer(session, pid).status_code == 200
+    assert "lead" not in listed(admin)[0]
+    assert viewer(admin, bosses).status_code == 404 and bosses not in {p["id"] for p in listed(admin)}
+    assert company.get("/api/projects").json()["projects"][0]["role"] == "owner"
+    assert viewer(company, bosses).status_code == 404

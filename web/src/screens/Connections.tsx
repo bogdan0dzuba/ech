@@ -18,6 +18,7 @@ import { CONNECTION_STATUS } from "../ui/status";
 import { QuickSite } from "./QuickSite";
 import AccessInvite from "./AccessInvite";
 import { BriefPartIfMoved } from "./BriefPart";
+import { GoogleSiteCard } from "./GoogleSiteCard";
 import { SiteSetupCard } from "./SiteSetupCard";
 import { TelegramAccess } from "./TelegramAccess";
 import { VkAccess } from "./VkAccess";
@@ -280,7 +281,7 @@ export function Connections() {
       Яндекс или Google на аккаунте другого человека? <Link to={ACCESS_INVITE_PATH}>Отправить ссылку владельцу</Link>
     </p>
   );
-  const setup = <SiteSetupCard key="setup" />;
+  const setup = [<SiteSetupCard key="setup" />, <GoogleSiteCard key="google-site" />];
   // Сотрудник начинает со ссылки клиенту, а «Данные по дням» ему нужны редко: строкой внизу (Issue #1316).
   const order = !staff ? [list, other, setup, access, days, ...channels]
     : accessFirst ? [access, list, setup, ...channels, days] : [list, setup, access, ...channels, days];

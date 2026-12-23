@@ -68,6 +68,8 @@ describe("кнопка приложения GitHub", () => {
     // решение 849: риски свернуты, но выход статьи до слияния виден над галочкой; подсказка называет организацию и Authorize
     const build = APP_CONSENT_RISKS.find((r) => r.includes("в любую ветку"))!;
     expect(screen.getByText(build).closest("details")).toBeNull();
+    // решение 1478: согласие включает выход статей без просмотра, это тоже видно до галочки
+    expect(screen.getByText(/^Статьи выходят сами.*без вашего участия/).closest("details")).toBeNull();
     expect(screen.getByText(APP_CONSENT_RISKS[0]).closest("details")).toBeTruthy();
     expect(screen.getByText(/выберите аккаунт или организацию.*«Install» и «Authorize».*ставит ее владелец/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Установить приложение Echo AI в GitHub" })).toBeTruthy();

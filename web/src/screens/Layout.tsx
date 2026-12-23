@@ -11,7 +11,7 @@ import { errorText, googleErrorText } from "../errors";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { readableSite } from "../domain";
 import { reconnectNotice } from "../setup";
-import { GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
+import { asksAdd, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
@@ -201,7 +201,7 @@ export function ReconnectBanner() {
   // при настройке `gsc` повторное согласие не отнимает (решение 103, п. 2).
   const here = () => window.location.pathname + window.location.search;
   const start = () => beginConnect(api, here()).catch((e) => toast(errorText(e)));
-  const startGoogle = () => beginGoogleConnect(api, here()).catch((e) => toast(googleErrorText(e)));
+  const startGoogle = () => beginGoogleConnect(api, here(), false, asksAdd(me)).catch((e) => toast(googleErrorText(e)));
   return (
     <>
       {notice && (
@@ -225,7 +225,12 @@ export function ReconnectBanner() {
           )}
           {googleNotice.byLink && <Link className="btn sm primary" to={ACCESS_INVITE_PATH}>Запросить доступ</Link>}
           {/* GA4 выбран: сервер попросит и GA4, а на нем Google может показать экран о непроверенном приложении (Issue #557) */}
-          {googleNotice.canReconnect && me.site?.ga4_property_id && (
+          {googleNotice.canReconnect && asksAdd(me) && (
+            <p className="small" data-google-add-note>
+              {GOOGLE_ADD_NOTE} {GOOGLE_UNVERIFIED_ADD_NOTE}
+            </p>
+          )}
+          {googleNotice.canReconnect && !asksAdd(me) && me.site?.ga4_property_id && (
             <p className="small" data-google-unverified>
               {GOOGLE_UNVERIFIED_NOTE}
             </p>

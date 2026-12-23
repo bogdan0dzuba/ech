@@ -313,6 +313,7 @@ MERGE_RULES = {
     # настройка сайта под ключ (Issue #1207): согласие, журнал и отмена установленного на сайт
     "site_setup": BLOCK,
     "site_setup_op": BLOCK,
+    "google_site": BLOCK,  # добавление сайта в Search Console доступом Google этого проекта (Issue #357)
     "client_blog": BLOCK,  # поддомен блога, подтвержденный TXT-записью, и настройки (решение 90)
     "brief": BLOCK,
     "article": BLOCK,

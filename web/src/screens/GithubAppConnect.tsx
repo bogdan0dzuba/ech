@@ -5,8 +5,8 @@ import { githubAppErrorText } from "../errors";
 import { APP_CONSENT_LABEL, APP_CONSENT_RISKS } from "../repoAccess";
 import { Banner, LoadingBlock } from "../ui/kit";
 
-/** Риск, который подпись согласия не покрывает (сборка на любой ветке выкладывает статью до слияния): виден всегда. */
-const BUILD_RISK = APP_CONSENT_RISKS.find((r) => r.includes("в любую ветку")) ?? null;
+/** Что подпись согласия не покрывает, видно всегда: статьи выходят без просмотра; сборка на любой ветке выкладывает до слияния. */
+const SHOWN_RISKS = APP_CONSENT_RISKS.filter((r) => r.startsWith("Статьи выходят сами") || r.includes("в любую ветку"));
 
 /**
  * Подключение репозитория сайта через приложение Echo AI на GitHub (docs/GITHUB-APP.md, раздел 3): рекомендуемый способ, токен
@@ -30,21 +30,21 @@ export function GithubAppConnect({ stale, busy, onStart }: { stale: boolean; bus
         </Banner>
       ) : (
         <>
-          {/* решение 849: риски свернуты, суть согласия в подписи галочки; риск выхода статьи до слияния подпись не покрывает,
-              поэтому он виден над галочкой всегда */}
+          {/* решение 849: риски свернуты, суть согласия в подписи галочки; выход статей без просмотра (решение 1478) и до слияния
+              подпись не покрывает, поэтому эти пункты видны над галочкой всегда */}
           <details className="stack" data-app-consent-risks>
             <summary className="small">Что получит приложение и что важно знать</summary>
             <ul className="stack small" style={{ margin: "8px 0 0", paddingLeft: 18 }}>
-              {APP_CONSENT_RISKS.filter((r) => r !== BUILD_RISK).map((r) => (
+              {APP_CONSENT_RISKS.filter((r) => !SHOWN_RISKS.includes(r)).map((r) => (
                 <li key={r}>{r}</li>
               ))}
             </ul>
           </details>
-          {BUILD_RISK && (
-            <p className="small" style={{ margin: 0 }} data-app-build-risk>
-              {BUILD_RISK}
+          {SHOWN_RISKS.map((r) => (
+            <p key={r} className="small" style={{ margin: 0 }} data-app-shown-risk>
+              {r}
             </p>
-          )}
+          ))}
           <label className="row small" style={{ alignItems: "flex-start", gap: 8 }}>
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
             <span>{APP_CONSENT_LABEL}</span>

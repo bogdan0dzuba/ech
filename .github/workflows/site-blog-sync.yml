@@ -99,7 +99,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      # код сайта и разбор статей того релиза, под который идет сборка (текущий на сервере); скрипты из main
+      # код сайта и разбор статей того релиза, под который идет сборка (текущий на сервере); скрипты из main.
+      # content/echo-ai/updates: данные справочника /obnovleniya/, без них сборщик молча пропускает эти страницы
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.fetch.outputs.code }}
@@ -107,6 +108,7 @@ jobs:
           sparse-checkout: |
             .nvmrc
             site
+            content/echo-ai/updates
           sparse-checkout-cone-mode: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

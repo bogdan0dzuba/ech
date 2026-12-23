@@ -215,6 +215,10 @@ rc=0; bash "$here/build.sh" "$site" "$T/bad" "$CODE" "$T/bb" > "$T/o" 2>&1 || rc
 printf 'live=none\ncommit=\ndecisions=%s\nmanifest=%s\nfallback=%s\nlast=\n' "$H1" "$H1" "$H1" > "$T/bad/meta"
 rc=0; bash "$here/build.sh" "$site" "$T/bad" "$CODE" "$T/bb" > "$T/o" 2>&1 || rc=$?
 [[ $rc == 1 ]] && grep -q 'не совпало с решением сервера' "$T/o" || fail "6: чужое дерево принято"
+# справочник: без его данных сборщик молча пропускает /obnovleniya/ (23.12.2026: 404 на живом сайте), такой сборки быть не должно
+printf 'live=none\ncommit=\ndecisions=%s\nmanifest=%s\nfallback=%s\nlast=\n' "$H1" "$h" "$EMPTY" > "$T/bad/meta"
+rc=0; UPDATES_DIR="$T/net" bash "$here/build.sh" "$site" "$T/bad" "$CODE" "$T/bu" > "$T/o" 2>&1 || rc=$?
+[[ $rc == 1 && ! -e "$T/bu/name" ]] && grep -q 'нет страниц /obnovleniya/' "$T/o" || { cat "$T/o"; fail "6: сборка без справочника принята"; }
 ln -s /etc/passwd "$T/bad/tree/blog/ssylka.md"
 rc=0; python3 -I "$here/blogtree.py" manifest "$T/bad/tree" "$T/x" >/dev/null 2>&1 || rc=$?; [[ $rc == 1 ]] || fail "6: симлинк в дереве принят"
 
@@ -395,7 +399,7 @@ ln -s /etc/passwd "$PAGES_SRC/ssylka.md"; bash "$here/fetch.sh" "$T/in" > "$T/o"
 # код без текстовых страниц (прежний релиз): сборка идет, отпечаток записан, повторов нет
 page raz ODIN; cp -R "$site" "$T/oldsite"; rm "$T/oldsite/lib/text-pages.mjs"; bash "$here/fetch.sh" "$T/in" > "$T/o" 2>&1
 sed -i '/text-pages/d; s/loadTextPages(pagesDir)/[]/' "$T/oldsite/build.mjs"
-rc=0; bash "$here/build.sh" "$T/oldsite" "$T/in" "$CODE" "$T/b4" > "$T/o" 2>&1 || rc=$?
+rc=0; UPDATES_DIR="$repo_root/content/echo-ai/updates" bash "$here/build.sh" "$T/oldsite" "$T/in" "$CODE" "$T/b4" > "$T/o" 2>&1 || rc=$?
 [[ $rc == 0 ]] && grep -q 'еще не знает' "$T/o" && grep -qx "pages=$(bash "$here/pages-hash.sh" "$PAGES_SRC")" "$T/b4/site/site-version.txt" || { cat "$T/o"; fail "11: прежний код rc=$rc"; }
 # сверка после выката: совпало, разошлось, нет ответа
 printf '#!/usr/bin/env bash\necho "$*" >> %q\n' "$T/gh.log" > "$T/bin/gh"; chmod +x "$T/bin/gh"

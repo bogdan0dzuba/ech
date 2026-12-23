@@ -2,6 +2,7 @@
 изоляция клиентов, блокировка. Сеть не используется: ответ PSI подменен имитацией."""
 import json
 import threading
+import time
 from collections import Counter
 from datetime import timedelta
 
@@ -442,6 +443,74 @@ def test_stop_in_one_thread_stops_the_queue(db):
     counts = pc.run(session_factory(), api)
     assert len(api.calls) == counts["stopped_rate_limited"] == pc.WORKERS  # начатые вместе, новых нет
     assert counts["not_collected"] == pc.WORKERS * 2
+
+
+def test_one_refusal_stops_other_threads(db):
+    """Квота кончилась у одного потока: остальные доделывают своего клиента и новых не берут."""
+    for n in range(pc.WORKERS * 3):
+        make_client(db, "q%d" % n, "https://q%d.ru" % n)
+    together, refused = threading.Barrier(pc.WORKERS), []
+
+    class Api(FakeApi):
+        def run(self, url, strategy):
+            if strategy == "mobile" and not refused:
+                if url == "https://q0.ru/":
+                    together.wait(timeout=10)
+                    refused.append(threading.current_thread())
+                    raise pc.PsiError("rate_limited", 429)
+                together.wait(timeout=10)
+                while not refused:
+                    time.sleep(0.01)
+                refused[0].join(10)  # ответ приходит, когда отказавший поток уже закрыл очередь
+            return super().run(url, strategy)
+
+    counts = pc.run(session_factory(), Api())
+    assert counts["stopped_rate_limited"] == 1 and counts["clients"] == counts["speed_ok"] == pc.WORKERS - 1
+    assert counts["not_collected"] == pc.WORKERS * 2
+
+
+def test_home_number_survives_a_stop_on_pages(db):
+    """Службу остановили на страницах сайта: число по главной уже записано (Issue #1475). Раньше его не было неделю:
+    следующий запуск свежую главную не меряет."""
+    cid = make_client(db)
+    with_index(db, cid, ["https://shop.ru/s%d/p" % i for i in range(3)])
+
+    class Killed(BaseException):
+        pass
+
+    class Api(FakeApi):
+        def run(self, url, strategy):
+            if url != "https://shop.ru/":
+                raise Killed
+            return super().run(url, strategy)
+
+    with pytest.raises(Killed):
+        collect(cid, Api())
+    row = metric(db, cid)
+    assert row.status == "ok" and row.data["perf_mobile"] == 62
+    api = FakeApi()
+    counts = collect(cid, api)
+    assert not [c for c in api.calls if c[0] == "https://shop.ru/"] and counts["measured"] == 6
+    db.expire_all()
+    assert metric(db, cid).status == "ok"
+    other = make_client(db, "other", "https://other.ru")
+    with_index(db, other, ["https://other.ru/s%d/p" % i for i in range(3)])
+    counts = collect(other, FakeApi())
+    assert counts["speed_ok"] == 1 and not counts["speed_older"]  # итог один на прогон, а не на каждую страницу
+
+
+def test_refusal_on_pages_keeps_the_home_result(db):
+    """Квота кончилась уже на страницах: итог главной записан один раз, причина ее собственная, а не квота."""
+    cid = make_client(db)
+    with_index(db, cid, ["https://shop.ru/s1/p"])
+    home = {("https://shop.ru/", s): pc.PsiError("unavailable") for s in pc.STRATEGIES}
+    written = []
+    with pytest.MonkeyPatch.context() as patch:
+        real = pc._speed_summary
+        patch.setattr(pc, "_speed_summary", lambda *args: written.append(1) or real(*args))
+        with pytest.raises(pc.Stop):
+            collect(cid, FakeApi(default=pc.PsiError("rate_limited", 429), by=home))
+    assert len(written) == 1 and metric(db, cid).error == "unavailable"
 
 
 def test_deadline_closes_the_queue(db, monkeypatch):

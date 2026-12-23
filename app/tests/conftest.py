@@ -31,6 +31,9 @@ def pytest_configure(config):
     report = os.getenv("ECHO_TEST_SHARD_REPORT")
     if report and not hasattr(config, "workerinput"):
         config.pluginmanager.register(ShardTimings(report), "echo-shard-timings")
+    if os.getenv("ECHO_TEST_LOCK_ORDER"):
+        import lock_order
+        lock_order.register(config, os.environ["ECHO_TEST_LOCK_ORDER"])
 
 
 def _worker_database(config):

@@ -80,7 +80,8 @@ a { color: #2358b8 }
  const by = id => document.getElementById(id);
  const key = 'echo_access_token';
  const fragment = location.hash.slice(1);
- let token = fragment, busy = false, counter = false, last = null, dead = false; // dead: ссылка больше не действует
+ let token = fragment, busy = false, counter = false, addSite = false, last = null;
+ let dead = false; // ссылка больше не действует
  // секрет остается в адресе, пока человек не ушел в сервис: иначе «Открыть в браузере» откроет пустую страницу
  const tgSkip = 'echo_access_tg_skip', folderKey = 'echo_wp_folder';
  if (fragment) { try { [key, tgSkip].forEach(k => sessionStorage.removeItem(k)); } catch (_) {} }
@@ -95,6 +96,14 @@ a { color: #2358b8 }
      'поиске Google, Analytics считает посещения. Мы только читаем. Если сайта там нет или вы о них не слышали, ' +
      'пропустите этот шаг.'}
  };
+ const addText = 'Если этого сайта в вашем Search Console нет, мы сами добавим его и подтвердим, что он ваш: на ' +
+   'WordPress можем поставить код подтверждения через плагин. Другие сайты и настройки мы не меняем. На странице ' +
+   'Google оставьте все отметки. Не хотите: выберите «Только чтение, ничего не добавлять».';
+ // отказ от добавления сайта: Google просит только чтение, как у второй кнопки Яндекса
+ const googleReadOnly = card => { if (addSite) add(card, 'button', 'Только чтение, ничего не добавлять', 'secondary')
+   .onclick = () => connect('google', false); };
+ const googleAbout = 'Search Console показывает, как сайт виден в поиске Google, Analytics считает посещения. ' +
+   addText + ' Нет аккаунта Google: пропустите этот шаг.';
  const unverified = 'Яндекс может предупредить, что сервис еще не верифицирован: эту проверку мы пока не прошли. ' +
    'Продолжайте, только если знаете того, кто прислал ссылку.';
  const labels = {connected:'Подключено', skipped:'Пропущено', failed:'Не подключилось',
@@ -171,7 +180,8 @@ a { color: #2358b8 }
        'обычном браузере или скопируйте ссылку кнопкой внизу.');
    }
    try { sessionStorage.setItem(key, token); } catch (_) { throw new Error('storage'); }
-   const result = await request('start', {token, provider:id, create, counter: create && counter});
+   const result = await request('start', {token, provider:id, create, counter: create && counter,
+     ...(create && id === 'google' && addSite ? {add: true} : {})});
    const url = new URL(result.url);
    if (url.protocol !== 'https:' || url.username || url.password ||
      url.hostname !== services[id].host || url.port) throw new Error('url');
@@ -354,7 +364,7 @@ a { color: #2358b8 }
    if (s.wordpress && pluginNeeds.includes(s.wordpress.status))
      return 'Проверяем плагин, обычно это минута. Страница обновится сама.';
    const cached = s.wordpress && s.wordpress.status === 'code_not_visible';
-   const coded = cached || s.code && ['ready', 'check'].includes(s.code.status);
+   const coded = cached || s.google || s.code && ['ready', 'check'].includes(s.code.status);
    const waits = [...(coded ? ['Код виден обычно через минуту.'] : []),
      ...(s.dns && s.dns.status === 'pending' ? ['Запись домена видна через несколько минут, иногда до суток.'] : [])];
    if (waits.length) return 'Проверяем. ' + waits.join(' ') + ' Страницу можно закрыть: мы проверим сами.';
@@ -441,7 +451,7 @@ a { color: #2358b8 }
    let open = 0, connected = 0, stuck = ''; // stuck: что не вышло, дальше сотрудник
    let checking = Boolean(site.checking); // сайт еще смотрим: нужен ли код, пока неизвестно
    const later = []; // работа того, кто ведет сайт: доступов от человека она не требует
-   const {wordpress: wp, code, dns} = site;
+   const {wordpress: wp, code, dns, google} = site;
    by('wpoff').hidden = !wp;
    if (wp) {
      const item = card('Сайт на WordPress');
@@ -503,7 +513,8 @@ a { color: #2358b8 }
      }
    }
    if (code) {
-     const item = card(code.status === 'ready' && !code.counter ? 'Подтверждение сайта в Яндексе' : 'Счетчик на сайте');
+     const item = card(code.status === 'ready' && !code.counter ? 'Подтверждение сайта в Яндексе' +
+       (code.google ? ' и Google' : '') : 'Счетчик на сайте');
      if (code.status === 'done') { add(item, 'p', 'Работает', 'status'); connected += 1; }
      else if (code.status === 'wait') { checking = true;
        add(item, 'p', 'Счетчик посещений проверяем сами: от вас сейчас ничего не нужно.'); }
@@ -515,7 +526,8 @@ a { color: #2358b8 }
      else {
        if (code.status === 'preparing') checking = true; else later.push('поставить код на сайт');
        add(item, 'p', code.status === 'ready' && !code.counter
-         ? 'Яндекс просит подтвердить, что сайт ваш: для этого на сайт ставят одну невидимую строку.'
+         ? code.google ? 'Яндекс и Google просят подтвердить, что сайт ваш: для этого на сайт ставят две невидимые ' +
+           'строки.' : 'Яндекс просит подтвердить, что сайт ваш: для этого на сайт ставят одну невидимую строку.'
          : 'Чтобы посещения считались, на сайт ставят небольшой код. Посетители его не видят.');
        if (code.status === 'preparing')
          add(item, 'p', 'Смотрим, стоит ли он уже. Если нет, код появится здесь через минуту или две.');
@@ -537,6 +549,22 @@ a { color: #2358b8 }
          if (code.check) add(item, 'p', checkText(code));
        }
      }
+   }
+   if (google) {
+     later.push('поставить код Google на сайт');
+     const item = card('Подтверждение сайта в Google');
+     add(item, 'p', 'Google просит подтвердить, что сайт ваш: для этого на сайт ставят одну невидимую строку. ' +
+       'Дальше мы сами добавим сайт в Search Console.');
+     add(item, 'p', techWork);
+     copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + siteName() + '.\\n\\n' +
+       google.text + '\\n\\n' + google.steps.map((text, i) => (i + 1) + '. ' + text).join('\\n') +
+       '\\n\\nДругие коды и настройки сайта не менять.');
+     const own = fold(item, 'Поставить код Google самому');
+     add(own, 'code', google.text);
+     copyButton(own, 'Скопировать код', google.text);
+     const steps = add(own, 'ol', '');
+     google.steps.forEach(text => add(steps, 'li', text));
+     add(own, 'button', 'Код вставлен, проверить').onclick = siteCheck;
    }
    if (dns) {
      const item = card('Адрес для статей');
@@ -583,7 +611,7 @@ a { color: #2358b8 }
  // То же с подтверждением аккаунта сотрудником и с плагином WordPress
  const sitePoll = () => {
    clearTimeout(siteTimer);
-   const wait = site => Boolean(site && (site.review || site.checking ||
+   const wait = site => Boolean(site && (site.review || site.checking || site.google ||
      (site.code && ['preparing', 'ready', 'check', 'wait', 'staff'].includes(site.code.status)) ||
      (site.dns && ['pending', 'wait'].includes(site.dns.status)) ||
      (site.wordpress && (pluginNeeds.includes(site.wordpress.status) ||
@@ -618,7 +646,7 @@ a { color: #2358b8 }
    if (codeGone) tgCode = '';
    last = data; by('retry').hidden = true;
    by('domain').textContent = data.name || data.domain;
-   counter = data.counter_offered === true;
+   counter = data.counter_offered === true; addSite = data.google_add === true;
    const cards = by('cards'); cards.replaceChildren(); by('inapp').hidden = true;
    by('intro').hidden = data.held === true;
    if (data.held === true) return showHeld(cards, data);
@@ -651,7 +679,9 @@ a { color: #2358b8 }
          const names = gap.map(name => rightNames[name]).join(' и ');
          if (gapSkipped) {
            add(card, 'p', 'Без ' + names + ': этот доступ вы пропустили.');
-           add(card, 'button', 'Дать доступ', 'secondary').onclick = () => connect(id, false);
+           if (addSite) add(card, 'p', addText);
+           add(card, 'button', 'Дать доступ', 'secondary').onclick = () => connect(id, addSite);
+           googleReadOnly(card);
          } else {
            open += 1;
            if (reasons[reason]) add(card, 'p', reason === 'other_account'
@@ -659,7 +689,9 @@ a { color: #2358b8 }
               'Google, что и в первый раз.' : reasons[reason]);
            add(card, 'p', 'Не дан доступ: ' + names + '. На странице Google поставьте все отметки. То, что уже ' +
              'подключено, продолжит работать. Если вы этим не пользуетесь, пропустите.');
-           add(card, 'button', 'Дать недостающий доступ').onclick = () => connect(id, false);
+           if (addSite) add(card, 'p', addText);
+           add(card, 'button', 'Дать недостающий доступ').onclick = () => connect(id, addSite);
+           googleReadOnly(card);
            add(card, 'button', 'Пропустить', 'secondary').onclick =
              () => stepRun(async () => show(await request('skip', {token, provider:id})));
          }
@@ -676,11 +708,13 @@ a { color: #2358b8 }
          : 'Вход начат, но не завершен. Если окно входа закрылось, нажмите кнопку еще раз.');
        if (status === 'failed' && reasons[reason]) add(card, 'p', reasons[reason]);
        if (status === 'missing' && reasons[reason]) add(card, 'p', reasons[reason]);
+       else if (status === 'missing' && id === 'google' && addSite) add(card, 'p',
+         'Если сайт есть в другом вашем аккаунте Google, войдите в него. Если нет, войдите в этот же.');
        else if (status === 'missing') add(card, 'p', id === 'yandex'
          ? 'Войдите в другой аккаунт или разрешите нам добавить ' + (counter ? 'недостающее.' : 'сайт в Вебмастер.')
          : 'Так часто бывает: сайт просто не добавляли в Google. Создавать ничего не нужно, дальше этим займется ' +
            'тот, кто прислал ссылку. Если сайт есть в другом вашем аккаунте Google, войдите в него.');
-       add(card, 'p', service.about);
+       add(card, 'p', id === 'google' && addSite ? googleAbout : service.about);
        if (id === 'yandex') {
          add(card, 'p', counter
            ? 'Счетчик это небольшой код на сайте, он считает посещения. ' +
@@ -706,8 +740,10 @@ a { color: #2358b8 }
          add(card, 'p', 'Google может предупредить, что приложение не прошло его проверку: мы ее еще не прошли. ' +
            'Чтобы продолжить, нажмите «Дополнительные настройки» и ссылку перехода к Echo AI. ' +
            'Сомневаетесь: пропустите шаг.', 'muted');
-         add(card, 'button', other ? 'Войти в другой аккаунт' : 'Подключить ' + service.name, other ? 'secondary' : '')
-           .onclick = () => connect(id, false);
+         add(card, 'button', other && !addSite ? 'Войти в другой аккаунт' : 'Подключить ' + service.name,
+           other ? 'secondary' : '')
+           .onclick = () => connect(id, addSite);
+         googleReadOnly(card);
        }
        if (!['skipped', 'lost'].includes(status) && !other) {
          add(card, 'button', 'Пропустить', 'secondary').onclick =

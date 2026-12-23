@@ -49,7 +49,7 @@ def suggest_format(db: Session, detector: Detector, client_id) -> dict:
         raise repo_access.ConnectError("no_access", 409)
     if row.status != "active":
         raise repo_access.ConnectError("needs_action", 409)  # сначала клиент сохраняет доступ заново
-    if repo_access.consent_version(db, client_id) != repo_access.expected_consent(row):
+    if not repo_access.consent_valid(row, repo_access.consent_version(db, client_id)):
         # клиент согласился с прежним текстом: чтения настроек сборки и образцов страниц в нем могло не быть
         raise repo_access.ConnectError("consent_outdated", 409)
     site = repo_access.site_of(db, client_id)

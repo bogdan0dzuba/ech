@@ -4,7 +4,8 @@ import { useApi } from "../api/context";
 import type { FreshNumbers, FreshSource } from "../api/types";
 import { errorText } from "../errors";
 import { dayText, dayValue, FRESH_ROWS, freshFoot, freshNeedsConnect, freshReason, shownSources, weekValue } from "../fresh";
-import { ErrorState, LoadingBlock } from "../ui/kit";
+import { ErrorState, LoadingBlock, sentence } from "../ui/kit";
+import { type SetupWhy, useSetupWhy } from "./setupWhy";
 
 /** Сколько раз переспрашивать, пока сервер обновляет числа в фоне, и с каким шагом. */
 const POLL_TRIES = 4;
@@ -41,6 +42,7 @@ export function FreshNow({ system = "all", google = { gsc: true, ga4: true } }: 
     }, POLL_MS);
     return () => clearTimeout(t);
   }, [refreshing, state.data]);
+  const setupWhy = useSetupWhy((state.data?.sources ?? []).map(stopOf));
   if (!state.data && state.error) {
     return <ErrorState title="Не удалось загрузить свежие числа" hint={errorText(state.error)} onRetry={() => setN((x) => x + 1)} />;
   }
@@ -59,7 +61,7 @@ export function FreshNow({ system = "all", google = { gsc: true, ga4: true } }: 
   return (
     <div className="stack fresh-now" data-role="fresh-now">
       {sources.map((s) => (
-        <FreshSourceBlock key={s.source} s={s} today={data.today} />
+        <FreshSourceBlock key={s.source} s={s} today={data.today} lead={setupWhy(stopOf(s))} />
       ))}
       {refreshing && tries.current < POLL_TRIES && <p className="small muted" role="status">Обновляем числа: блок обновится сам.</p>}
       {refreshing && tries.current >= POLL_TRIES && <p className="small muted" role="status">Обновление идет дольше обычного: откройте страницу позже.</p>}
@@ -67,12 +69,15 @@ export function FreshNow({ system = "all", google = { gsc: true, ga4: true } }: 
   );
 }
 
-function FreshSourceBlock({ s, today }: { s: FreshSource; today: string }) {
+const stopOf = (s: FreshSource) => ({ key: s.source, reason: s.reason });
+
+/** lead: счетчик или сайт в Вебмастере еще заводит «Настройка сайта», ее шаг вместо просьбы выбрать. */
+function FreshSourceBlock({ s, today, lead }: { s: FreshSource; today: string; lead: SetupWhy | null }) {
   const all = (FRESH_ROWS[s.source] ?? []).filter((r) => s.metrics.some((m) => m.key === r.key));
   // роботов не было: «все» и «без роботов» совпали, вторая одинаковая строка ничего не добавляет
   const cells = (key: string) => [dayValue(s.today, key).text, dayValue(s.yesterday, key).text, weekValue(s, key).text].join();
   const rows = all.filter((r) => r.key !== "visits" || !all.some((x) => x.key === "visits_no_robots") || cells("visits") !== cells("visits_no_robots"));
-  const why = freshReason(s);
+  const why = lead ? sentence(lead.note) : freshReason(s);
   const hasNumbers = s.status === "ok";
   return (
     <div className={`stack fresh-src${hasNumbers ? "" : " fresh-line"}`} data-fresh-source={s.source} data-status={s.status} style={{ gap: 6 }}>
@@ -115,7 +120,7 @@ function FreshSourceBlock({ s, today }: { s: FreshSource; today: string }) {
           {freshNeedsConnect(s) && (
             <>
               {" "}
-              <Link to="/connect">Открыть «Подключения»</Link>
+              <Link to={lead?.to ?? "/connect"}>{lead?.label ?? "Открыть «Подключения»"}</Link>
             </>
           )}
         </p>

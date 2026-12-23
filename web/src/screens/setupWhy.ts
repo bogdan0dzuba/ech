@@ -37,34 +37,36 @@ function useSetup(need: (me: Me) => boolean): { me: Me; setup: Loadable<SiteSetu
 
 /** Источник без чисел: чей он и почему пуст. */
 type Stop = Pick<HealthSource, "key" | "reason">;
-type Why = Pick<SetupLead, "note" | "to" | "label">;
+export type SetupWhy = Pick<SetupLead, "note" | "to" | "label">;
 /** Первого сбора еще не было. Без кода на сайте он ничего не принесет: ждем не сбор, а код (Issue #1206, замечание 35). */
 const isFirst = (s: Stop) => s.reason === "not_collected_yet" && ["goals", "search", "indexing"].includes(s.key);
-const CODE_WAIT: Why = { note: NUMBERS_WAIT.counter, to: SITE_SETUP_PATH, label: "Что сделать" };
+const CODE_WAIT: SetupWhy = { note: NUMBERS_WAIT.counter, to: SITE_SETUP_PATH, label: "Что сделать" };
+const CHECKING: SetupWhy = { note: LEAD_LOADING, to: "/connect", label: "Открыть «Подключения»" };
 
 /**
  * Слова и ссылка для источников, которые ждут настройку сайта. null: действует причина источника.
  * first: отвечать и за источники без первого сбора; «Здоровье сайта» говорит о них своей общей строкой.
  */
-export function useSetupWhy(sources: Stop[], first = false): (s: Stop) => Why | null {
+export function useSetupWhy(sources: Stop[], first = false): (s: Stop) => SetupWhy | null {
   const waits = sources.some((s) => [...COUNTER, ...WEBMASTER].includes(s.reason ?? ""));
   const empty = first && sources.some(isFirst);
   const got = useSetup((me) => (waits && setupMatters(me)) || (empty && Boolean(me.site?.metrika_counter_id) && yandexState(me) === "on"));
   return (s) => {
     if (!got) return null;
     if (first && isFirst(s)) {
+      if (got.setup.status === "loading") return CHECKING; // не мелькаем обещанием сбора
       const data = got.setup.status === "ready" ? got.setup.data : null;
       if (s.key !== "goals" && data?.steps.webmaster) return null; // права подтверждены: числа Вебмастера кода не ждут
       return numbersWait(got.me, data) === "counter" ? CODE_WAIT : null;
     }
     const leads = setupLeads(got.me, got.setup);
     const lead = COUNTER.includes(s.reason ?? "") ? leads.metrika : WEBMASTER.includes(s.reason ?? "") ? leads.webmaster : null;
-    return lead === "loading" ? { note: LEAD_LOADING, to: "/connect", label: "Открыть «Подключения»" } : lead;
+    return lead === "loading" ? CHECKING : lead;
   };
 }
 
 /** То же для одного источника. */
-export function useStopWhy(key: string, reason: string | null): Why | null {
+export function useStopWhy(key: string, reason: string | null): SetupWhy | null {
   const stop = { key, reason };
   return useSetupWhy([stop], true)(stop);
 }

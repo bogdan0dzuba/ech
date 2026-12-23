@@ -84,6 +84,19 @@ describe("Обзор: первый экран без раскрытия", () => 
     expect(siteLine()).toBeNull();
   });
 
+  it("проверка несколько раз обрывалась: о повторном запуске просим один раз", async () => {
+    const reason = "Проверка сайта несколько раз подряд прервалась. Запустите ее заново кнопкой или напишите нам";
+    await show({ getSitePlan: vi.fn().mockResolvedValue({ ...failed, plan: { ...failed.plan, reason } }) });
+    await waitFor(() => expect(siteLine()?.textContent).toContain("Причина: проверка сайта несколько раз подряд прервалась. Убедитесь"));
+    expect(siteLine()?.textContent?.match(/запустите/gi)).toHaveLength(1);
+  });
+
+  it("состояние проверки сайта не прочиталось: «ничего не нужно» не пишем", async () => {
+    await show({ getSitePlan: vi.fn().mockRejectedValue(new Error("500")) });
+    expect(await screen.findByTestId("home-need-unknown")).toBeTruthy();
+    expect(screen.queryByTestId("home-calm")).toBeNull();
+  });
+
   it("сотруднику тот же путь уже назвал сервер: второй строки нет", async () => {
     const row = { id: "c1", group: "act", next: { code: "prepare_stuck", who: "me", reason: "pages", count: null, date: null }, package: null, visits: null, services: {}, report: null, articles: { published: 0, in_review: 0 } };
     await show({ me: vi.fn().mockResolvedValue({ ...me, platform_role: "admin", projects: [{ id: "c1", name: "ВентПром", role: "owner", site_url: site.url }] }), siteSummary: vi.fn().mockResolvedValue(row), getSitePlan: vi.fn().mockResolvedValue(failed) });

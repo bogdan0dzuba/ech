@@ -721,9 +721,14 @@ def test_failed_first_check_is_repeated_with_growing_pauses_then_stops(web, db, 
 
 def test_button_does_not_spend_retries(web, db, gw, monkeypatch):
     """Человек чинит сайт и проверяет его кнопкой: сколько бы он ни нажимал, автоповтор остается (№1206)."""
+    monkeypatch.setenv("ECHO_COMPANY_PROFILE", "all")
     cid, t = fail_first(web, db, monkeypatch)
     age(db, 61)
     assert sweep(t) == 1 and result_of(db, cid)["retries"] == 1
+    age(db, 20)
+    checked = len(t.probe_calls)
+    assert web.post("/api/company-profile/refresh", headers=H).status_code == 202  # «Обновить с сайта» тоже нажатие
+    assert len(t.probe_calls) == checked + 1 and result_of(db, cid)["retries"] == 1
     for _ in range(len(svc.RETRY_HOURS) + 1):
         age(db, 20)
         assert web.post("/api/site/plan", headers=H).status_code == 202
@@ -877,6 +882,9 @@ def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
     db.execute(text("UPDATE site_plan SET running = true, started_at = now()"))
     db.commit()
     assert "Сейчас идет новая проверка" in step()["text"] and "больше не повторит" not in step()["text"]
+    db.execute(text("UPDATE site_plan SET started_at = now() - interval '70 minutes'"))
+    db.commit()
+    assert "больше не повторит" in step()["text"]  # последняя попытка оборвалась: она уже не идет
     db.execute(text("UPDATE site_plan SET running = false, started_at = now() - interval '70 minutes'"))
     db.commit()
     db.execute(text("UPDATE site_plan SET result = result - 'retries'"))

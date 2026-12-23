@@ -66,7 +66,8 @@ def _text(row) -> tuple[str, int]:
         lines.append("%s\t%d\t%s\t%s" % (query, r["shows"], _number(r.get("clicks"), "%d"),
                                          _number(r.get("position"), "%.1f")))
     head = [HEAD, "# fetched=%s" % row.fetched_at.date().isoformat(),
-            "# period=%s..%s" % (row.period_from, row.period_to), "# min_shows=%d" % MIN_SHOWS,
+            "# period=%s" % ("%s..%s" % (row.period_from, row.period_to) if row.period_from else "нет данных"),
+            "# min_shows=%d" % MIN_SHOWS,
             "# запрос<TAB>показы<TAB>клики<TAB>средняя позиция"]
     return "\n".join(head + lines) + "\n", len(lines)
 

@@ -15,7 +15,9 @@ from test_strategy_api import admin_import, setup_site, sign_boss, t, topics_bod
 from test_webmaster_collect import HOST, FakeWm, collect, setup_client
 from test_webmaster_sitemap_api import BASE, api_with
 
+from echo_api import collect_budget
 from echo_api import connections as conn_svc
+from echo_api import queries_export as qe
 from echo_api import strategy as st
 from echo_api import webmaster_queries as wq
 from echo_api.database import database_url, session_factory
@@ -102,14 +104,15 @@ class QWm(FakeWm):
     def __init__(self, rows=None):
         super().__init__()
         self.week, self.listed = None, 0  # ответ без дат; строк в ответе Яндекса до отбора
+        self.week_listed, self.week_dates = 0, ("2026-12-14", "2026-12-20")
         self.rows = [{"query": "ремонт газового котла", "shows": 120, "clicks": 9, "position": 2.5},
                      {"query": "котел купить", "shows": 300, "clicks": None, "position": 5.0}] if rows is None else rows
 
     def webmaster_popular_queries(self, token, host_id, date_from=None, date_to=None):
         self._hit("popular", token, host_id, (date_from, date_to))
         if date_from is None and self.week is not None:
-            return {"rows": [dict(r) for r in self.week], "total": len(self.week), "date_from": "2026-12-14",
-                    "date_to": "2026-12-20"}
+            return {"rows": [dict(r) for r in self.week], "listed": self.week_listed, "total": len(self.week),
+                    "date_from": self.week_dates[0], "date_to": self.week_dates[1]}
         return {"rows": [dict(r) for r in self.rows], "listed": self.listed, "total": len(self.rows),
                     "date_from": None, "date_to": None}
 
@@ -189,6 +192,38 @@ def test_empty_month_is_asked_again_for_the_week(web, db, gw, on, listed, why):
     row = snap(db, cid)
     assert [r["query"] for r in row.rows] == ["котел купить"]
     assert (row.period_from, row.period_to) == (date(2026, 12, 14), date(2026, 12, 20))  # период из ответа Яндекса
+
+
+@pytest.mark.parametrize("dates", [(None, None), (None, "2026-12-14"), ("2026-12-14", None)])
+def test_week_without_dates_has_no_invented_period(web, db, gw, on, dates):
+    cid, _ = setup_client(web, db, gw)
+    api = QWm([])
+    api.week, api.week_dates = [{"query": "котел купить", "shows": 30, "clicks": 1, "position": 5.0}], dates
+    collect(gw, api)
+    row = snap(db, cid)
+    assert row.status == "ok" and (row.period_from, row.period_to) == (None, None)
+    assert "\n# period=нет данных\n" in qe._text(row)[0]
+
+
+@pytest.mark.parametrize("listed, why", [(0, "queries_week_no_rows"), (7, "queries_week_no_shows")])
+def test_empty_week_says_what_came(web, db, gw, on, listed, why):
+    setup_client(web, db, gw)
+    api = QWm([])
+    api.week, api.week_listed = [], listed
+    counts = collect(gw, api)
+    assert (counts[why], counts["queries_empty"], counts["queries_week"]) == (1, 1, 0)
+
+
+def test_week_is_not_asked_when_client_time_is_over(web, db, gw, on, monkeypatch):
+    setup_client(web, db, gw)
+    api = QWm([])
+
+    def check(self, *a, **kw):
+        if "popular" in api.names():
+            raise collect_budget.ClientTimeout()
+
+    monkeypatch.setattr(collect_budget.Budget, "check", check)
+    assert collect(gw, api)["client_timeout"] == 1 and api.names().count("popular") == 1
 
 
 def test_month_with_queries_is_not_asked_twice(web, db, gw, on):

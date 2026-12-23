@@ -555,9 +555,10 @@ class ClientRun:
 
     def queries(self) -> None:
         """Популярные запросы сайта (Issue #679, решение 153 предв.): снимок до 500 запросов за то же окно, что у
-        источника search (28 дней с отступом 3 дня), в wm_query. Не site_metric: свой замок, своя пауза
-        (QUERIES_GAP), свои исходы queries_* в итоге (без запросов и чисел, решение 110). 429 и отвергнутый токен
-        останавливают клиента, как у остальных вызовов; прочий сбой пишет код, прежний снимок остается."""
+        источника search (28 дней с отступом 3 дня), а если оно пусто, за период Яндекса (неделя), в wm_query. Не
+        site_metric: свой замок, своя пауза (QUERIES_GAP), свои исходы queries_* в итоге (без запросов и чисел,
+        решение 110). 429 и отвергнутый токен останавливают клиента, как у остальных вызовов; прочий сбой пишет код,
+        прежний снимок остается."""
         self.budget.check()
         with self.lock("queries") as got:
             if not got:
@@ -571,16 +572,18 @@ class ClientRun:
                 return
             end = started.date() - timedelta(days=SEARCH_LAG_DAYS)
             begin = end - timedelta(days=SEARCH_WINDOW_DAYS - 1)
+            period = (begin, end)
             try:
                 got_rows = self.api.webmaster_popular_queries(self.token(), self.host_id, begin, end)
                 if not got_rows["rows"]:
                     # 18.12.2026 за 28 дней пришел пустой список у всех сайтов, хотя показы у сайта есть. Справочник
                     # описывает этот список за последнюю неделю, поэтому второй вопрос без дат.
-                    self.counts["queries_retry_no_shows" if got_rows.get("listed") else "queries_retry_no_rows"] += 1
+                    self.counts["queries_retry_no_shows" if got_rows["listed"] else "queries_retry_no_rows"] += 1
+                    self.budget.check()
                     got_rows = self.api.webmaster_popular_queries(self.token(), self.host_id)
-                    begin, end = started.date() - timedelta(days=7), started.date() - timedelta(days=1)
-                    if got_rows["rows"]:
-                        self.counts["queries_week"] += 1
+                    period = (None, None)  # дат мы не называли: период только из ответа
+                    self.counts["queries_week" if got_rows["rows"] else "queries_week_no_shows" if got_rows["listed"]
+                                else "queries_week_no_rows"] += 1
             except ApiError as e:
                 code = "not_indexed" if e.code == "not_indexed" else CODE_MAP.get(e.code, "error")
                 self._queries_error(code, started)
@@ -601,7 +604,7 @@ class ClientRun:
                 return
             try:
                 with self.factory() as db:
-                    outcome = wq.record(db, self.client_id, self.host_id, got_rows, (begin, end), started,
+                    outcome = wq.record(db, self.client_id, self.host_id, got_rows, period, started,
                                         issued=self._issued)
                     db.commit()
             except (Stop, crypto.KeyUnavailable, ClientTimeout):

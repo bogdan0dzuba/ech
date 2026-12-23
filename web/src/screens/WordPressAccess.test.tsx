@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -70,6 +70,19 @@ describe("доступ к WordPress в кабинете", () => {
     expect(screen.queryByLabelText("Пароль приложения")).toBeNull();
     expect(screen.queryByRole("button", { name: "Отключить" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Проверить доступ" })).toBeNull();
+  });
+
+  it("движок был неизвестен, доступ принят: кабинет перечитывает сайт (№1206)", async () => {
+    const unknown = { ...owner, site: { ...owner.site!, engine: "unknown" as const } };
+    const ok = vi.fn().mockResolvedValue(connected);
+    const saved = await show(unknown, { saveWordPressAccess: ok });
+    await fill();
+    await userEvent.click(screen.getByRole("button", { name: "Проверить и сохранить" }));
+    await waitFor(() => expect(saved.me).toHaveBeenCalledTimes(2));
+    cleanup();
+    const checked = await show(unknown, { getWordPressAccess: vi.fn().mockResolvedValue(connected), checkWordPressAccess: ok });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    await waitFor(() => expect(checked.me).toHaveBeenCalledTimes(2));
   });
 
   it("успешное сохранение показывает «Подключено», пароль стерт и нигде не сохранен", async () => {

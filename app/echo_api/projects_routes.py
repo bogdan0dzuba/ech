@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import mfa, projects, site_connections, site_plan_service, site_report, sites_overview, team_project
 from echo_api.admin_routes import Admin, require_super, require_super_fresh
-from echo_api.api_routes import Account, account, normalize_site_url
+from echo_api.api_routes import Account, account, bad_url, normalize_site_url
 from echo_api.auth_routes import put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -76,8 +76,8 @@ def _member(db: Session, acc: Account, project_id: UUID) -> tuple:
 @router.get("/{project_id}/connections")
 def get_site_connections(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
     """Что именно подключено на сайте из списка (Issue #1316): названия и состояния, без ключей и чисел."""
-    client, _role = _member(db, acc, project_id)
-    return JSONResponse({"items": site_connections.view(db, client.id)}, headers=NO_STORE)
+    client, role = _member(db, acc, project_id)
+    return JSONResponse({"items": site_connections.view(db, client.id, role == "owner")}, headers=NO_STORE)
 
 
 @router.get("/{project_id}/weekly-report")
@@ -145,8 +145,8 @@ def create_project(
         if body.site_url is not None and body.site_url.strip():
             try:
                 url = normalize_site_url(body.site_url)
-            except ValueError:
-                raise HTTPException(422, "bad_url") from None
+            except ValueError as e:
+                raise bad_url(e) from None
         client = projects.create(db, acc.user, name, url)
     except projects.ProjectError as e:
         status = 409 if e.code in ("project_limit", "project_exists") else 422

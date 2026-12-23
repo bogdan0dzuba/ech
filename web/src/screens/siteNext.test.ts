@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeSites } from "../api/client";
-import type { Me, Project, SiteSummary } from "../api/types";
-import { sectionFor, siteStep, siteTariff, visitsChange } from "./siteNext";
+import type { Me, Project, SiteServiceState, SiteSummary } from "../api/types";
+import { sectionFor, servicesLine, siteStep, siteTariff, visitsChange } from "./siteNext";
 import { siteMatches } from "./siteSearch";
 
 const project = { id: "p1", name: "Сайт", slug: "s", role: "owner", site_url: "https://example.ru", current: true } as Project;
@@ -18,6 +18,21 @@ describe("следующее действие по сайту", () => {
     expect(siteStep(row("ask_access"), project, me("admin")).action?.to).toBe("/connect#access-invite");
     expect(siteStep(row("ask_access", { reason: "missing" }), project, me("admin")).text).toBe("В Яндексе клиента нет этого сайта");
     expect(siteStep(row("ask_access"), project, me("client")).action?.to).toBe("/connect?step=metrika");
+    // чужой сайт ведет и тот, кто не сотрудник: войти в свой Яндекс не единственный путь (№1206)
+    expect(siteStep(row("ask_access"), project, me("client")).other?.to).toBe("/connect#access-invite");
+    expect(siteStep(row("ask_access"), project, me("admin")).other).toBeUndefined();
+    expect(siteStep(row("ask_access"), { ...project, role: "member" }, me("client"))).toEqual({ text: "Яндекс не подключен" });
+  });
+
+  it("строка подключений: что ждем, не выдается за «Не подключено»", () => {
+    const line = (...states: SiteServiceState[]) => servicesLine(states.map((state, i) => ({ name: ["Яндекс", "Google", "Публикация"][i], state })));
+    expect(line("on", "on", "on")).toBe("Все подключено");
+    expect(line("on", "wait", "off")).toBe("Работает 1 из 3, ждем: Google");
+    expect(line("on", "off", "off")).toBe("Работает 1 из 3 сервисов");
+    expect(line("wait", "off", "wait")).toBe("Ждем: Яндекс, Публикация");
+    expect(line("off", "off", "off")).toBe("Не подключено");
+    expect(line("act", "off", "unknown")).toBe("Пока не работает");
+    expect(line("off", "off", "unknown")).toBe("Нет данных");
   });
 
   it("ссылка клиенту: «создана», а не «отправлена», пока клиент не входил (№1206)", () => {

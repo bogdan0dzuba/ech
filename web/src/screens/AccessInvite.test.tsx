@@ -45,6 +45,51 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(invitationMessage("Это Дарья из Echo AI.", "example.com", issued.url)).toContain(issued.url);
   });
 
+  const withBlog = { ...empty, blog: { status: "offer" as const, host: "blog.example.com", name: "blog.example.com" } };
+
+  it("Тильда на своем домене: блог заводится той же кнопкой, имя видно до нажатия", async () => {
+    mocks.api.getAccessLink.mockResolvedValue(withBlog);
+    mocks.api.issueAccessLink.mockResolvedValue({ ...issued, blog: { ...withBlog.blog, status: "pending" } });
+    draw();
+    expect(await screen.findByRole("checkbox", { name: /Завести блог blog\.example\.com/ })).toHaveProperty("checked", true);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Запросить доступы" })).toHaveProperty("disabled", false));
+    fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
+    await screen.findByText(/^Блог blog\.example\.com: ждем, когда клиент добавит запись домена/);
+    expect(mocks.api.issueAccessLink).toHaveBeenCalledWith("www.example.com", null, false, undefined, "blog.example.com");
+    expect(mocks.refreshQuiet).toHaveBeenCalled();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(document.body.textContent).not.toMatch(/завести не вышло/);
+  });
+
+  it.each([
+    [true, /^Блог blog\.example\.com: домен подтвержден, но блог не откроется.*Что исправить, написано на странице по ссылке/],
+    [false, /^Блог blog\.example\.com: домен подтвержден, но блог не откроется.*Создайте новую ссылку/],
+  ])("запись домена с ошибкой: просим исправить, а не добавить; ссылка действует: %s", async (active, text) => {
+    const blog = { ...withBlog.blog, status: "fix" as const };
+    mocks.api.getAccessLink.mockResolvedValue(active ? { ...issued, url: null, blog } : { ...empty, ended: "expired", expires_at: "2026-01-01T00:00:00Z", blog });
+    draw();
+    await screen.findByText(text);
+    expect(document.body.textContent).not.toMatch(/добавит запись домена/);
+  });
+
+  it("отметку сняли: только ссылка; сервер блог не завел: говорим об этом", async () => {
+    mocks.api.getAccessLink.mockResolvedValue(withBlog);
+    mocks.api.issueAccessLink.mockResolvedValue({ ...issued, blog: withBlog.blog });
+    draw();
+    const box = await screen.findByRole("checkbox");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Запросить доступы" })).toHaveProperty("disabled", false));
+    fireEvent.click(box);
+    fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
+    await screen.findByText(/^Ссылка готова/);
+    expect(mocks.api.issueAccessLink.mock.calls[0][4]).toBeUndefined();
+    expect(document.body.textContent).not.toMatch(/завести не вышло/);
+    fireEvent.click(screen.getByRole("button", { name: "Создать новую ссылку" }));
+    fireEvent.click(screen.getByRole("checkbox"));
+    fireEvent.click(screen.getByRole("button", { name: "Да, создать" }));
+    await screen.findByText(/Блог завести не вышло/);
+    expect(mocks.api.issueAccessLink.mock.calls[1][4]).toBe("blog.example.com");
+  });
+
   it("ссылка кончилась: причина названа, клиента не ждем, подключенное видно (№1206)", async () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...empty, ended: "expired", yandex: "connected", expires_at: "2026-01-01T00:00:00Z" });
     draw();
@@ -330,6 +375,18 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(document.activeElement?.id).toBe("access-invite");
   });
 
+  it("подводит к карточке после того, как оболочка вернула страницу в начало", async () => {
+    const calls: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) { calls.push(this.id); };
+    try {
+      draw("/connect#access-invite");
+      expect(calls).toEqual([]); // сразу при показе бесполезно: оболочка прокрутит в начало следом
+      await waitFor(() => expect(calls).toContain("access-invite"));
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it("участнику и поддержке карточка не показывается", () => {
     mocks.me.membership_role = "member";
     const view = draw();
@@ -564,5 +621,63 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     done[0]();
     await screen.findByText(/прежняя копия, в том числе ссылка другого сайта/);
     expect(screen.queryByText("Скопировано.")).toBeNull();
+  });
+});
+
+describe("блог вместе со ссылкой у только что добавленного сайта (№1206)", () => {
+  const offer = { status: "offer" as const, host: "blog.www.example.com", name: "blog.www.example.com" };
+  beforeEach(() => Object.assign(mocks.api, { getProbe: vi.fn().mockResolvedValue(null), probeSite: vi.fn().mockResolvedValue({}), addAccessBlog: vi.fn().mockResolvedValue({}) }));
+  afterEach(() => { for (const k of ["getProbe", "probeSite", "addAccessBlog"]) delete (mocks.api as Record<string, unknown>)[k]; });
+  const probes = () => (mocks.api as unknown as { probeSite: ReturnType<typeof vi.fn>; getProbe: ReturnType<typeof vi.fn>; addAccessBlog: ReturnType<typeof vi.fn> });
+
+  it("сайт еще не смотрели: смотрим сами и показываем отметку", async () => {
+    mocks.api.getAccessLink.mockResolvedValueOnce(empty).mockResolvedValue({ ...empty, blog: offer });
+    draw();
+    expect(await screen.findByRole("checkbox", { name: /Завести блог/ })).toBeTruthy();
+    expect(probes().probeSite).toHaveBeenCalledTimes(1);
+  });
+
+  it("проба этого сайта уже есть: второй раз не смотрим", async () => {
+    probes().getProbe.mockResolvedValue({ url: "https://www.example.com", status: "ok" });
+    draw();
+    await waitFor(() => expect(probes().getProbe).toHaveBeenCalled());
+    await screen.findByRole("button", { name: /Запросить доступы/ });
+    expect(probes().probeSite).not.toHaveBeenCalled();
+  });
+
+  it("прошлая проверка не удалась: недавнюю не повторяем, старую повторяем", async () => {
+    const failed = (ago: number) => ({ url: "https://www.example.com", status: "no_data", checked_at: new Date(Date.now() - ago).toISOString() });
+    probes().getProbe.mockResolvedValue(failed(60_000));
+    draw();
+    await screen.findByRole("button", { name: /Запросить доступы/ });
+    expect(probes().probeSite).not.toHaveBeenCalled();
+    cleanup();
+    probes().getProbe.mockResolvedValue(failed(3_600_000));
+    probes().probeSite.mockRejectedValue(new Error("limit"));
+    draw();
+    await waitFor(() => expect(probes().probeSite).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByText(/Проверяем сайт/)).toBeNull()); // отказ выдаче ссылки не мешает
+    expect(screen.getByRole("button", { name: /Запросить доступы/ })).toBeTruthy();
+  });
+
+  it("предложение устарело: блог не заведен, карточка перечитана", async () => {
+    probes().getProbe.mockResolvedValue({ url: "https://www.example.com", status: "ok" });
+    probes().addAccessBlog.mockRejectedValue(new ApiRequestError("blog_offer_changed", 409));
+    mocks.api.getAccessLink.mockResolvedValueOnce({ ...issued, blog: offer }).mockResolvedValue(issued);
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Завести блог" }));
+    await screen.findByText(/настройки блога изменились, поэтому блог не заведен/);
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Завести блог" })).toBeNull());
+  });
+
+  it("ссылка уже выдана: блог добавляется к ней, новая ссылка не нужна", async () => {
+    probes().getProbe.mockResolvedValue({ url: "https://www.example.com", status: "ok" });
+    mocks.api.getAccessLink.mockResolvedValueOnce({ ...issued, blog: offer }).mockResolvedValue({ ...issued, blog: { ...offer, status: "pending" } });
+    draw();
+    fireEvent.click(await screen.findByRole("button", { name: "Завести блог" }));
+    await screen.findByText(/Блог заведен/);
+    expect(probes().addAccessBlog).toHaveBeenCalledWith("www.example.com", offer.host);
+    expect(mocks.api.issueAccessLink).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Завести блог" })).toBeNull());
   });
 });

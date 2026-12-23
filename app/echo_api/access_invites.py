@@ -70,7 +70,7 @@ def _active(row):
     return row is not None and row.revoked_at is None and row.expires_at > _now()
 
 
-def _lock_client(db, client_id):
+def lock_client(db, client_id):
     # key_share: вставки с внешним ключом на клиента (журнал) не ждут, иначе webhook, который держит tg_channel и пишет
     # журнал, и подключение канала по ссылке ждали бы друг друга
     return db.scalar(sa.select(Client.id).where(Client.id == client_id).with_for_update(key_share=True))
@@ -95,7 +95,7 @@ def issue(db, client_id, domain, actor_id, ttl=TTL, ask=(), seen=ANY):
     if not 1 <= ttl <= MAX_TTL:
         raise ValueError("Некорректный срок приглашения")
     # Блокировка клиента сериализует выпуск, в том числе когда приглашений еще нет.
-    if _lock_client(db, client_id) is None:
+    if lock_client(db, client_id) is None:
         raise ValueError("Клиент не найден")
     if _site_domain(db, client_id) != domain_of(domain):
         raise ValueError("Домен сайта изменился")
@@ -126,7 +126,7 @@ def _revoke(db, client_id):
 
 def revoke(db, client_id, seen=ANY):
     """Отозвать ссылки клиента. Уже подключенные сервисы остаются. seen: `_same`."""
-    _lock_client(db, client_id)
+    lock_client(db, client_id)
     _same(statuses(db, client_id), seen)
     return _revoke(db, client_id)
 
@@ -139,7 +139,7 @@ def _find(db, raw):
 
 def _locked(db, invite_id, client_id):
     """Действующее приглашение под блокировкой клиента и строки приглашения, иначе None."""
-    _lock_client(db, client_id)
+    lock_client(db, client_id)
     row = db.execute(sa.select(_inv).where(_inv.c.id == invite_id).with_for_update()).one_or_none()
     return row if _active(row) and _site_domain(db, row.client_id) == row.domain else None
 

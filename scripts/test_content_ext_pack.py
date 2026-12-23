@@ -1,5 +1,6 @@
 """Упаковка статей ech-content для сервера и workflow доставки (решение 83, Issue 348)."""
 import io
+import json
 import os
 import re
 import subprocess
@@ -18,6 +19,7 @@ WORKFLOW = REPO / ".github" / "workflows" / "content-deliver.yml"
 ECHO_CTL = REPO / "ops" / "echo-ctl"
 SERVER_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$")  # check_content_tree
 CT = "1765700000"
+LISTS = ("manifest.sha256", "reuse.list")   # списки в корне архива, в каталоге коммита не остаются
 
 
 def write(root: Path, rel: str, text: str = "---\ntitle: x\n---\nтекст\n") -> Path:
@@ -46,7 +48,7 @@ class Pack(unittest.TestCase):
 
     def names(self):
         with tarfile.open(self.out) as t:
-            return [m.name for m in t.getmembers() if m.isfile()]
+            return [m.name for m in t.getmembers() if m.isfile() and m.name not in LISTS]
 
     def test_selects_articles_of_external_clients_only(self):
         write(self.root, "content/echo-ai/2026-12/01-x.md")          # публичный клиент: его несет релиз кода
@@ -91,6 +93,114 @@ class Pack(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(r.stdout.startswith("файлов: 1, "), r.stdout)
         self.assertEqual(self.names(), ["content/kuhni/topics/2026-12-17.json"])
+
+    def topic_set(self, slug="kuhni", *, demand=None, snapshot="top\tкухни на заказ\t900\n", head="# checked_at=2026-12-16\n# region=Россия\n",
+                  listed="kuhni auto\n", reason=""):
+        """Набор из двух тем, снимок и список клиентов с замером."""
+        topics = [{"cluster": "Кухни", "query": q, "intent": "покупка", "asset": "таблица размеров кухонь", "reason": reason}
+                  for q in ("кухня на заказ", "ремонт кухни")]
+        if demand is not None:
+            topics[1]["demand"] = demand
+        body = {"source": "model", "generator": "тред", "brief_sha": "a" * 64, "topics": topics}
+        self.topic_rel = f"content/{slug}/topics/2026-12-17.json"
+        raw = json.dumps(body, ensure_ascii=False, indent=1)
+        write(self.root, self.topic_rel, raw)
+        write(self.root, f"content/{slug}/wordstat/2026-12-16.tsv", head + snapshot)
+        write(self.root, "wordstat-clients.txt", listed)
+        return raw
+
+    def packed(self, *flags):
+        r = subprocess.run([sys.executable, "-I", str(HERE / "content_ext_pack.py"), str(self.root), str(self.out), CT, *flags],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with tarfile.open(self.out) as tar:
+            return tar.extractfile(self.topic_rel).read().decode("utf-8"), r.stdout
+
+    def test_demand_comes_from_the_snapshot(self):
+        self.topic_set()
+        text, out = self.packed("--demand")
+        first, second = json.loads(text)["topics"]
+        self.assertEqual((first["demand"]["count"], first["demand"]["checked_at"]), (900, "2026-12-16"))
+        self.assertNotIn("demand", second)
+        self.assertIn("тем с числом спроса 1 из 2", out)
+        self.assertNotIn("кухн", out)
+        self.assertNotIn("kuhni", out)
+
+    def test_number_written_by_the_author_never_leaves(self):
+        """Число модели не доходит до сервера ни с замером, ни без него, ни до выката нового сервера."""
+        for listed in ("kuhni auto\n", "", "не по формату !\n"):
+            for flags in ((), ("--demand",)):
+                with self.subTest(listed=listed, flags=flags):
+                    self.topic_set(demand={"count": 777777}, listed=listed)
+                    self.assertNotIn("777777", self.packed(*flags)[0])
+
+    def test_without_flag_or_permission_the_set_is_untouched(self):
+        for listed, flags in (("kuhni auto\n", ()), ("drugoy auto\n", ("--demand",)), ("", ("--demand",))):
+            with self.subTest(listed=listed, flags=flags):
+                raw = self.topic_set(listed=listed)
+                self.assertEqual(self.packed(*flags)[0], raw)
+
+    def test_bad_snapshot_does_not_reject_the_set(self):
+        for head in ("", "# checked_at=2126-12-16\n", "# checked_at=16.12.2026\n"):
+            with self.subTest(head=head):
+                raw = self.topic_set(head=head)
+                self.assertEqual(self.packed("--demand")[0], raw)
+
+    def test_broken_sets_go_to_the_server_as_is(self):
+        self.topic_set()
+        for raw in ("не json", "[]", '{"topics": 5}', '{"topics": [5]}', '{"topics": [{"query": 5}]}'):
+            with self.subTest(raw=raw):
+                write(self.root, self.topic_rel, raw)
+                self.assertEqual(self.packed("--demand")[0], raw)
+
+    def test_large_set_does_not_stop_everyone(self):
+        """Перезапись не раздувает файл выше предела доставки, а набор больше предела сервера уходит ему как есть."""
+        api = Path(__file__).resolve().parents[1] / "app/echo_api"
+        self.assertIn("\nMAX_BYTES = 256 * 1024\n", (api / "strategy.py").read_text(encoding="utf-8"))
+        self.assertIn("\nMAX_FILE = st.MAX_BYTES * 2 ", (api / "publishing/topic_sets.py").read_text(encoding="utf-8"))
+        self.assertEqual(pack.MAX_TOPICS_FILE, 512 * 1024)
+        self.topic_set(demand={})
+        body = json.loads((self.root / self.topic_rel).read_text(encoding="utf-8"))
+        body["note"] = "я" * (pack.MAX_TOPICS_FILE // 2 - 2000)
+        write(self.root, self.topic_rel, json.dumps(body, ensure_ascii=False, separators=(",", ":")))
+        before = (self.root / self.topic_rel).stat().st_size
+        self.assertLess(before, pack.MAX_TOPICS_FILE)
+        self.assertLess(len(self.packed("--demand")[0].encode()), before + 1000)
+        raw = json.dumps({**body, "note": "я" * (pack.MAX_TOPICS_FILE // 2)}, ensure_ascii=False)
+        write(self.root, self.topic_rel, raw)
+        self.assertEqual(self.packed("--demand")[0], raw)
+
+    def test_size_limit_counts_what_is_sent(self):
+        self.topic_set(demand={})
+        text, out = self.packed("--demand")
+        self.assertNotEqual(len(text.encode()), (self.root / self.topic_rel).stat().st_size)
+        with tarfile.open(self.out) as tar:
+            sent = sum(m.size for m in tar if m.isfile() and m.name not in LISTS)
+        self.assertIn(", байт: %d," % sent, out.split("\n")[0])
+
+    def test_hash_is_taken_from_what_is_sent(self):
+        """Манифест и сверка с сервером (Issue 893) считаются по набору с числами: второй раз он не едет, без чисел едет снова."""
+        import hashlib
+        self.topic_set(demand={})
+        self.assertIn('"demand"', self.packed("--demand")[0])
+        with tarfile.open(self.out) as tar:
+            sent = tar.extractfile(self.topic_rel).read()
+            manifest = tar.extractfile("manifest.sha256").read().decode()
+        line = f"{hashlib.sha256(sent).hexdigest()}  {self.topic_rel}\n"
+        self.assertIn(line, manifest)
+        have = Path(self.tmp.name) / "have.txt"
+        have.write_text(line, encoding="utf-8")
+        for flags, travels in (((str(have), "--demand"), False), ((str(have),), True)):
+            r = subprocess.run([sys.executable, "-I", str(HERE / "content_ext_pack.py"), str(self.root), str(self.out), CT, *flags],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(self.topic_rel in self.names(), travels, flags)
+
+    def test_lone_surrogate_does_not_stop_everyone(self):
+        self.topic_set(demand={})
+        path = self.root / self.topic_rel
+        path.write_text(path.read_text(encoding="utf-8").replace('"тред"', '"\\ud800"'), encoding="utf-8")
+        self.assertEqual(json.loads(self.packed("--demand")[0])["generator"], "")
 
     def test_topic_set_symlink_is_not_packed(self):
         write(self.root, "content/kuhni/outside.json", "{}")
@@ -157,13 +267,13 @@ class Pack(unittest.TestCase):
         lines = out.strip().splitlines()
         self.assertEqual(rc, 0)
         self.assertRegex(lines[0], r"^файлов: 3, байт: [0-9]+, пропущено .md не по шаблону: 0$")  # workflow сверяет префикс
-        self.assertEqual(len(lines), 2)
-        self.assertRegex(lines[1], r"^::warning::архив доставки занят больше 70% предела: байт [0-9]+ из [0-9]+ \(Issue 893\)$")
+        self.assertEqual(len(lines), 3)
+        self.assertRegex(lines[1], r"^::warning::снимок доставки занял больше 70% предела: байт [0-9]+ из [0-9]+ \(Issue 893\)$")
         self.assertNotIn("kuhni", out)
         rc, out = run_main(int(total / 0.6))           # занято 60%: предупреждения нет
-        self.assertEqual((rc, len(out.strip().splitlines())), (0, 1))
-        rc, out = run_main(total)                      # ровно предел: еще не превышен, предупреждение есть
         self.assertEqual((rc, len(out.strip().splitlines())), (0, 2))
+        rc, out = run_main(total)                      # ровно предел: еще не превышен, предупреждение есть
+        self.assertEqual((rc, len(out.strip().splitlines())), (0, 3))
 
     def test_name_with_trailing_newline_is_skipped(self):
         # в Python `$` совпадает перед последним \n, сервер (bash =~) такое имя отвергает и останавливает весь каталог
@@ -211,7 +321,7 @@ class Pack(unittest.TestCase):
     def test_output_has_counts_only(self):
         r = run(self.root, self.out)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertRegex(r.stdout, r"^файлов: 3, байт: [0-9]+, пропущено \.md не по шаблону: 0\n$")
+        self.assertRegex(r.stdout, r"^файлов: 3, байт: [0-9]+, пропущено \.md не по шаблону: 0\nв архиве файлов: 3, байт: [0-9]+; уже на сервере: 0\n$")
         self.assertEqual(r.stderr, "")
 
     def test_deterministic_and_normalized(self):
@@ -226,7 +336,7 @@ class Pack(unittest.TestCase):
             for m in t.getmembers():
                 self.assertEqual((m.uid, m.gid, m.uname, m.gname, m.mtime), (0, 0, "", "", int(CT)))
                 self.assertEqual(m.mode, 0o755 if m.isdir() else 0o644)
-                self.assertTrue(m.name == "content" or m.name.startswith("content/"))
+                self.assertTrue(m.name == "content" or m.name.startswith("content/") or m.name in LISTS)
                 self.assertNotIn("..", m.name.split("/"))
 
     def test_limits_fail_without_names(self):
@@ -247,7 +357,8 @@ class Pack(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertTrue(r.stdout.startswith("файлов: 0, "))
             with tarfile.open(fileobj=io.BytesIO(self.out.read_bytes())) as t:
-                self.assertEqual([(m.name, m.isdir()) for m in t.getmembers()], [("content", True)])
+                self.assertEqual([(m.name, m.isdir(), m.size) for m in t.getmembers()],
+                                 [("content", True, 0), ("manifest.sha256", False, 0), ("reuse.list", False, 0)])
 
     def test_unexpected_error_hides_path(self):
         import contextlib
@@ -269,6 +380,212 @@ class Pack(unittest.TestCase):
             self.assertEqual(r.returncode, 2, args)
 
 
+class OnlyNew(unittest.TestCase):
+    """Issue 893: едут только новые и измененные файлы, на сервере собирается полный снимок. Шаги «упаковка» и «загрузка»
+    выполняются прямо из workflow, ssh подменен: команда идет локально, /opt/echo/content-ext это временный каталог."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        t = Path(self.tmp.name)
+        self.src, self.ext, self.bin = t / "content-repo", t / "content-ext", t / "bin"
+        for d in (self.src, self.ext, self.bin):
+            d.mkdir()
+        self.git("init", "-q", "-b", "main")
+        self.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        ssh = self.bin / "ssh"
+        ssh.write_text('#!/usr/bin/env bash\nc=${!#}\n[ -n "${SSH_FAIL:-}" ] && [[ $c == *"$SSH_FAIL"* ]] && drop=1\n'
+                       'EXT_ROOT="$FAKE_EXT" bash -c "${c//\\/opt\\/echo\\/content-ext/$FAKE_EXT}"; rc=$?\n'
+                       '[ -z "${drop:-}" ] || exit 255; exit "$rc"\n')
+        ssh.chmod(0o755)
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.src), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                               "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    def put(self, rel, data: bytes):
+        p = self.src / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "c")
+        return self.git("rev-parse", "HEAD")
+
+    def fake_df(self, free):
+        p = self.bin / "df"
+        p.write_text(f"#!/bin/sh\necho Avail\necho {free}\n")
+        p.chmod(0o755)
+
+    def deliver(self, tip, fail=""):
+        """Возвращает (код, вывод обоих шагов, имена файлов в архиве)."""
+        text = WORKFLOW.read_text(encoding="utf-8")
+        temp = Path(tempfile.mkdtemp(dir=self.tmp.name))
+        env = {**os.environ, "PATH": f"{self.bin}{os.pathsep}{os.environ['PATH']}", "FAKE_EXT": str(self.ext), "SSH_FAIL": fail,
+               "TIP": tip, "CONTENT_REPO": "test/content-repo", "RUNNER_TEMP": str(temp), "SSH_OPTS": "-o BatchMode=yes",
+               "GITHUB_STEP_SUMMARY": str(temp / "summary"), "GITHUB_OUTPUT": str(temp / "output"), "CHUNK_TRIES": "1",
+               "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": f"url.{self.src}.insteadOf",
+               "GIT_CONFIG_VALUE_0": "git@github.com:test/content-repo.git"}
+        log = ""
+        for step in ("Взять коммит и собрать архив", "Загрузить на сервер"):
+            body = text.split("      - name: " + step)[1].split("\n      - name:")[0].split("        run: |\n")[1]
+            body = "\n".join(l[10:] for l in body.splitlines())
+            r = subprocess.run(["bash", "-eo", "pipefail", "-c", body], cwd=REPO, env=env, capture_output=True, text=True)
+            log += r.stdout + r.stderr
+            if r.returncode:
+                break
+            out = dict(l.split("=", 1) for l in (temp / "output").read_text().splitlines())
+            env.update(BASE=out["base"], BYTES=out["bytes"])
+        arc, names = temp / "content-ext.tgz", []
+        if arc.exists():
+            with tarfile.open(arc) as t:
+                names = [m.name for m in t.getmembers() if m.isfile() and m.name not in LISTS]
+        return r.returncode, log, names
+
+    def tree(self, sha):
+        d = self.ext / sha
+        return {p.relative_to(d).as_posix(): p.read_bytes() for p in d.rglob("*") if p.is_file()}
+
+    A, B = "content/kuhni/2026-12/01-a", "content/okna/2026-12/01-a"
+
+    def first(self):
+        for stem in (self.A, self.B):
+            self.put(stem + ".md", b"text\n")
+            self.put(stem + ".media/hero.png", b"PNG-" + stem.encode())
+        tip = self.commit()
+        rc, log, names = self.deliver(tip)
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(len(names), 4)
+        return tip
+
+    def test_second_delivery_carries_only_new_and_changed(self):
+        one = self.first()
+        self.put(self.A + ".media/hero.png", b"NEW")                  # изменена на месте
+        self.put("content/kuhni/2026-12/02-b.md", b"new\n")
+        self.git("rm", "-q", self.B + ".md", self.B + ".media/hero.png")   # удалена: в новый снимок не попадает
+        self.put("content/okna/2026-12/03-c.md", b"text\n")
+        two = self.commit()
+        rc, log, names = self.deliver(two)
+        self.assertEqual(rc, 0, log)
+        self.assertEqual(sorted(names), [self.A + ".media/hero.png", "content/kuhni/2026-12/02-b.md", "content/okna/2026-12/03-c.md"])
+        self.assertEqual(self.tree(two), {self.A + ".md": b"text\n", self.A + ".media/hero.png": b"NEW",
+                                          "content/kuhni/2026-12/02-b.md": b"new\n", "content/okna/2026-12/03-c.md": b"text\n"})
+        self.assertEqual(self.tree(one)[self.A + ".media/hero.png"], b"PNG-" + self.A.encode())   # готовый каталог не изменен
+        self.assertEqual((self.ext / one / (self.A + ".md")).stat().st_ino, (self.ext / two / (self.A + ".md")).stat().st_ino)
+        self.assertEqual(sorted(p.name for p in self.ext.iterdir()), sorted([one, two]))
+        for word in ("kuhni", "okna", "hero", "01-a", "02-b"):       # журнал публичный
+            self.assertNotIn(word, log)
+
+    def test_same_picture_of_another_client_is_not_taken(self):
+        self.first()
+        self.put("content/dveri/2026-12/01-a.media/hero.png", b"PNG-" + self.A.encode())   # те же байты, что у kuhni
+        rc, log, names = self.deliver(self.commit())
+        self.assertEqual((rc, names), (0, ["content/dveri/2026-12/01-a.media/hero.png"]), log)
+
+    def test_damaged_server_file_is_sent_again(self):
+        one = self.first()
+        (self.ext / one / (self.A + ".media/hero.png")).write_bytes(b"BROKEN")
+        self.put("README.md", b"x")
+        two = self.commit()
+        rc, log, names = self.deliver(two)
+        self.assertEqual((rc, names), (0, [self.A + ".media/hero.png"]), log)
+        self.assertEqual(self.tree(two)[self.A + ".media/hero.png"], b"PNG-" + self.A.encode())
+
+    def test_no_list_from_server_sends_everything(self):
+        self.first()
+        self.put("README.md", b"x")
+        two = self.commit()
+        rc, log, names = self.deliver(two, fail="-- have")
+        self.assertEqual((rc, len(names)), (0, 4), log)
+        self.assertEqual(len(self.tree(two)), 4)
+
+    def test_disk_without_room_stops_before_upload(self):
+        self.put(self.A + ".md", b"text\n")
+        tip = self.commit()
+        self.fake_df(2147483648 + 2 * 5 - 1)
+        rc, log, _ = self.deliver(tip)
+        self.assertEqual(rc, 1, log)
+        self.assertIn("мало места на диске", log)
+        self.assertEqual(list(self.ext.iterdir()), [])
+        self.fake_df(2147483648 + 2 * 5)
+        rc, log, _ = self.deliver(tip)
+        self.assertEqual(rc, 0, log)
+
+    def test_abandoned_uploads_are_removed_before_space_check(self):
+        tip = "c" * 40
+        keep, old, fresh, ready = tip + ".up-" + "1" * 12, "d" * 40 + ".up-" + "2" * 12, "e" * 40 + ".tmp", "f" * 40
+        for n in (keep, old, fresh, ready):
+            (self.ext / n).mkdir()
+            if n != fresh:
+                os.utime(self.ext / n, (1, 1))
+        r = self.build("space", "1", keep)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(sorted(p.name for p in self.ext.iterdir()), sorted([keep, fresh, ready]))
+
+    @unittest.skipUnless(os.getuid() == 0, "смена владельца и группы только от root")
+    def test_foreign_owner_or_group_file_is_sent_again(self):
+        """Ссылку на чужой файл сделать нельзя (fs.protected_hardlinks), а чужая группа закрыла бы его от импорта."""
+        one = self.first()
+        os.chown(self.ext / one / (self.A + ".md"), 12345, -1)
+        os.chown(self.ext / one / (self.B + ".md"), -1, 12345)
+        self.put("README.md", b"x")
+        two = self.commit()
+        rc, log, names = self.deliver(two)
+        self.assertEqual((rc, sorted(names)), (0, [self.A + ".md", self.B + ".md"]), log)
+        for f in (self.A, self.B):
+            st = (self.ext / two / (f + ".md")).stat()
+            self.assertEqual((st.st_uid, st.st_gid), (0, self.ext.stat().st_gid))
+
+    def build(self, *args):
+        with open(HERE / "content-repo" / "ext-remote.sh", encoding="utf-8") as fh:
+            return subprocess.run(["bash", "-s", "--", *args], stdin=fh, env={**os.environ, "EXT_ROOT": str(self.ext)},
+                                  capture_output=True, text=True)
+
+    def test_build_refuses_what_does_not_match_the_list(self):
+        import hashlib
+        import io as _io
+        base, tip = "b" * 40, "c" * 40
+        good = hashlib.sha256(b"x").hexdigest()
+        f, g = "content/kuhni/2026-12/01-a.md", "content/kuhni/2026-12/02-b.md"
+
+        def attempt(manifest, reuse, files, base_bytes=b"x"):
+            import shutil
+            shutil.rmtree(self.ext)
+            (self.ext / base / f).parent.mkdir(parents=True)
+            (self.ext / base / f).write_bytes(base_bytes)
+            buf = _io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as t:
+                for d in ("content", "content/kuhni", "content/kuhni/2026-12"):
+                    i = tarfile.TarInfo(d)
+                    i.type, i.mode = tarfile.DIRTYPE, 0o755
+                    t.addfile(i)
+                for n, data in {**files, "manifest.sha256": manifest, "reuse.list": reuse}.items():
+                    i = tarfile.TarInfo(n)
+                    i.size = len(data)
+                    t.addfile(i, _io.BytesIO(data))
+            full = hashlib.sha256(buf.getvalue()).hexdigest()
+            up = self.ext / f"{tip}.up-{full[:12]}"
+            up.mkdir()
+            (up / "p.0000").write_bytes(buf.getvalue())
+            r = self.build("build", tip, base, full)
+            self.assertNotIn("kuhni", r.stdout + r.stderr)
+            self.assertEqual(r.returncode == 0, (self.ext / tip).exists())
+            return r.returncode
+        line, reuse = f"{good}  {f}\n".encode(), f"{f}\n".encode()
+        self.assertEqual(attempt(line, reuse, {}), 0)
+        self.assertEqual(attempt(line, reuse, {}, base_bytes=b"y"), 1)          # файл изменился после списка
+        self.assertEqual(attempt(line, f"{g}\n".encode(), {}), 1)              # файла в прошлом каталоге нет
+        self.assertEqual(attempt(line, reuse, {g: b"x"}), 1)                    # лишний файл, которого нет в списке
+        self.assertEqual(attempt(line + f"{good}  {g}\n".encode(), reuse, {}), 1)   # файла не хватает
+        self.assertEqual(attempt(b"", b"", {}), 0)                              # пустой снимок (Issue 619)
+
+    def test_bad_arguments(self):
+        for args in ([], ["rm"], ["space", "-1"], ["space", "1"], ["space", "1", "../x"], ["build", "c" * 40, "../x", "d" * 64],
+                     ["build", "x", "none", "d" * 64], ["build", "c" * 40, "none", "d"]):
+            self.assertEqual(self.build(*args).returncode, 1, args)
+
+
 class Boundary(unittest.TestCase):
     def test_public_clients_same_in_echo_ctl(self):
         m = re.search(r'^PUBLIC_CLIENTS="([a-z0-9 -]*)"', ECHO_CTL.read_text(encoding="utf-8"), re.M)
@@ -281,6 +598,7 @@ class Boundary(unittest.TestCase):
         m = re.search(r"^EXT_MAX_ENTRIES=([0-9]+) EXT_MAX_BYTES=([0-9]+)$", ctl, re.M)
         self.assertIsNotNone(m)
         self.assertEqual((int(m.group(1)), int(m.group(2))), (pack.MAX_ENTRIES, pack.MAX_TOTAL))
+        self.assertNotIn('printf "%d", s', ctl)   # %d у части версий awk обрезает сумму на 2^31-1: предел 2 ГБ не сработал бы
         self.assertIn("-size +1024k", ctl)
         self.assertEqual(pack.MAX_FILE, 1024 * 1024)
 
@@ -386,7 +704,22 @@ class Workflow(unittest.TestCase):
         self.assertIn("/opt/echo/content-ext/$TIP", self.code)
         self.assertIn("python3 -I scripts/content_ext_pack.py", self.code)
         # stderr упаковки (трассировка с путем) в публичный журнал не идет
-        self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" 2>/dev/null\)')
+        self.assertRegex(self.code, r'content_ext_pack\.py "\$RUNNER_TEMP/ext" "\$RUNNER_TEMP/content-ext\.tgz" "\$ct" "\$have" "\$\{demand\[@\]\}" 2>/dev/null\)')
+
+    def test_reimport_packs_again(self):
+        """reimport собирает каталог вершины заново: без файлов из нее самой, прежний каталог убирается перед сборкой."""
+        have = self.code.index('if [ "$REIMPORT" = true ]; then : > "$have"')
+        self.assertRegex(self.code[have:], r'^[^\n]+\n +elif ssh \$SSH_OPTS echo "bash -s -- have"')
+        self.assertIn('if [ "$REIMPORT" != true ] && ssh $SSH_OPTS echo "test -d $d"; then', self.code)
+        i = self.code.index('if [ "$REIMPORT" = true ]; then ssh $SSH_OPTS echo "rm -rf -- $d 2>/dev/null"')
+        self.assertLess(self.code.index("ops/upload-chunks.sh"), i)
+        self.assertLess(i, self.code.index('"bash -s -- build $TIP $BASE $full"'))
+
+    def test_demand_is_asked_from_the_current_release(self):
+        """Признак, по которому доставка узнает новый сервер, есть в коде сервера."""
+        import re as _re
+        sign = _re.search(r"grep -q '([^']+)' /opt/echo/current/api/echo_api/strategy\.py", self.code).group(1)
+        self.assertIn(sign, (REPO / "app/echo_api/strategy.py").read_text(encoding="utf-8"))
 
     def test_old_dirs_removed_also_without_files(self):
         self.assertIn("if: ${{ !cancelled() && steps.upload.outcome == 'success' }}", self.code)

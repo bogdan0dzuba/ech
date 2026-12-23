@@ -657,9 +657,9 @@ def _not_control(db: Session, client_id, target: str) -> None:
 
 
 def find_links(db: Session, *, client_id, url: str, source: str | None, deps, reading=_reading,
-               skip: frozenset[str] = frozenset(), staff: bool = False) -> dict:
+               skip: frozenset[str] = frozenset(), staff: bool = False, failed: list[str] | None = None) -> dict:
     """Где поставить ссылку на страницу url: места на страницах, которые Google уже читает, или на названной source.
-    skip: страницы, которые не предлагать. Ничего не пишет."""
+    skip: страницы, которые не предлагать. failed: сюда идут причины, по которым страницы пропущены. Ничего не пишет."""
     site_id = _require_on(db, client_id, staff).id
     fmt = _access(db, client_id)[1]
     target = _target(fmt, url)
@@ -690,6 +690,8 @@ def find_links(db: Session, *, client_id, url: str, source: str | None, deps, re
                     if chosen is not None:
                         status = e.status if isinstance(e, Refused) else 502 if getattr(e, "transient", False) else 409
                         raise Refused(e.code, status) from None
+                    if failed is not None:
+                        failed.append(e.code)
                     if getattr(e, "transient", False):
                         break  # GitHub не отвечает: остальные файлы он тоже не отдаст
         finally:
@@ -789,11 +791,13 @@ def auto_link(db: Session, *, client_id, user_id, url: str, deps, staff: bool = 
         PageEdit.site_id == site_id, PageEdit.kind == "edit", PageEdit.status == "rejected",
         PageEdit.error.is_(None), PageEdit.links.is_not(None)))
         if any(page_links.page_id(link["url"]) == page_links.page_id(target) for link in links or ()))
+    failed: list[str] = []
     found = find_links(db, client_id=client_id, url=target, source=None, deps=deps, reading=_reading_place, skip=skip,
-                       staff=staff)
+                       staff=staff, failed=failed)
     best = _best_place(found)
     if best is None:
-        raise Refused("no_sources")
+        # у прочитанных страниц нет файлов в основной ветке: либо там нет исходников статей, либо остались одни рубрики
+        raise Refused("sources_not_in_repo" if failed and set(failed) == {"file_not_found"} else "no_sources")
     source, place = best
     return propose_link(db, client_id=client_id, user_id=user_id, url=target, source=source["url"],
                         file_sha=source["file_sha"], mode=place["mode"], at=place["at"], text=place["text"], deps=deps,

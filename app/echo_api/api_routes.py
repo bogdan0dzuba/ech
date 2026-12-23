@@ -17,6 +17,7 @@ from echo_api import (
     client_slug,
     connections,
     crypto,
+    domain_names,
     first_collect,
     google_oauth,
     lead_goals,
@@ -220,7 +221,9 @@ def _site_view(site, db=None):
         "tilda_connected": site.tilda_project_id is not None,
         # права на сайт Вебмастера по последней проверке и последнему сбору: ok, needs_confirm, host_missing, checking,
         # unavailable; null = нет данных (Issue #454). Без db поле не передается.
-        **({"webmaster_rights": site_health.webmaster_rights(db, site)} if db is not None else {}),
+        # webmaster_by_setup: права подтвердит наша настройка, когда на сайте появится код
+        **({"webmaster_rights": site_health.webmaster_rights(db, site),
+            "webmaster_by_setup": site_setup.confirms_webmaster(db, site)} if db is not None else {}),
         # доступ к репозиторию сайта сохранен (любое состояние, кроме отключенного): публикатор выбирает его раньше
         # блога и ручной публикации и при смене движка, поэтому кабинет ведет по нему, а не по движку (решение 768)
         **({"repo_kept": repo_access.state(db, site.client_id) != "none"} if db is not None else {}),
@@ -260,6 +263,8 @@ def me(cur: Current = Depends(current), db: Session = Depends(get_db)):
         "support": None if cur.support is None else {"expires_at": cur.support.expires_at.isoformat()},
         "connections": connections.summary(connections.get(db, cur.client.id), google),
         "google_available": google_oauth.configured(),  # ключи приложения Google на сервере (Issue #332)
+        # добавляем ли сайт клиента в Search Console сами (Issue #357): кнопка подключения говорит об этом
+        "google_site_add": google_oauth.add_enabled(),
         # какие сервисы Google предлагаем сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
         "google_offered": list(google_oauth.offered() or ()) if google_oauth.configured() else [],
         # возможности по фактически выданным правам; нет подключения или оно отключено: все false
@@ -422,6 +427,18 @@ def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db),
 _HOST = re.compile(r"^(?=.{1,253}$)([a-z0-9-]{1,63}\.)+[a-z0-9-]{2,63}$")
 
 
+class SocialUrl(ValueError):
+    """Страница в соцсети или мессенджере: своего сайта за этим адресом нет."""
+
+    def __init__(self, host: str):
+        super().__init__(host)
+        self.host = host_of("https://" + host)
+
+
+def bad_url(error: ValueError) -> HTTPException:
+    return HTTPException(422, "social_url" if isinstance(error, SocialUrl) else "bad_url")
+
+
 def normalize_site_url(raw: str) -> str:
     """https://хост без пути. Кириллические домены в punycode. IP-адреса, localhost и внутренние имена отклоняются."""
     value = raw.strip()
@@ -443,6 +460,8 @@ def normalize_site_url(raw: str) -> str:
         raise ValueError from None
     if not _HOST.match(host) or host.endswith((".local", ".internal", ".localhost")):
         raise ValueError
+    if domain_names.is_social(host):
+        raise SocialUrl(host)
     return "https://" + host
 
 
@@ -523,10 +542,18 @@ def put_site(
         raise HTTPException(422, "bad_engine")
     try:
         url = normalize_site_url(body.url)
-    except ValueError:
-        raise HTTPException(422, "bad_url") from None
-    counter = _counter_id(body.metrika_counter_id)
+    except ValueError as e:
+        stored = _site(db, cur.client.id)
+        # проект завели на странице соцсети до этой проверки: остальное у него сохранять можно
+        if not isinstance(e, SocialUrl) or stored is None or host_of(stored.url) != e.host:
+            raise bad_url(e) from None
+        url = stored.url
     stored = _site(db, cur.client.id)
+    # счетчик не передан, а сайт тот же: запрос его не меняет (движок выбирают, пока наша настройка записывает счетчик);
+    # у другого сайта прежнего счетчика нет
+    kept = (stored if stored is not None and "metrika_counter_id" not in body.model_fields_set
+            and host_of(stored.url) == host_of(url) else None)
+    counter = _counter_id(body.metrika_counter_id) if kept is None else kept.metrika_counter_id
     if body.expected is not None and body.expected.outdated(stored):
         raise HTTPException(409, "site_changed")
     _check_site_domain(db, cur.client, stored, url)
@@ -559,6 +586,12 @@ def put_site(
     _check_site_domain(db, cur.client, site, url)
     # снимок сверен и без сверки: запрос, который оставляет счетчик как был, не должен молча вернуть старое значение,
     # если за время ожидания блокировки его изменили (адрес или счетчик); явная смена или снятие счетчика пишет как есть
+    if snapshot is not None and kept is not None:
+        if site is None or site.url != snapshot[0]:
+            db.rollback()
+            raise HTTPException(409, "site_changed")
+        counter = site.metrika_counter_id  # записали, пока ждали: берем новое, а не отказываем
+        snapshot = (site.url, counter)
     keeps = counter is not None and snapshot is not None and counter == snapshot[1]  # без счетчика беречь нечего
     if (verified or keeps) and snapshot != (None if site is None else (site.url, site.metrika_counter_id)):
         db.rollback()
@@ -585,10 +618,12 @@ def put_site(
     # доступ WordPress относится к прежнему сайту: другой хост стирает его в той же транзакции (решение 76),
     # иначе пароль приложения ушел бы на новый адрес
     wp_credentials.on_site_changed(db, cur.client.id, url, cur.user.id)
+    # «Не знаю» при действующем доступе WordPress: движок известен (№1206), иначе статьи снова встали бы
+    engine = "wordpress" if body.engine == "unknown" and wp_credentials.works(db, cur.client.id) else body.engine
     # доступ к репозиторию сайта и формат статьи тоже относились к прежнему сайту (решение 131)
     repo_access.on_site_changed(db, cur.client.id, url, cur.user.id)
     # разрешение на безопасную правку (Issue #365) тоже относилось к прежнему сайту: новому нужно новое согласие
-    site_edit.on_site_changed(db, cur.client.id, site, url, body.engine, cur.user.id)
+    site_edit.on_site_changed(db, cur.client.id, site, url, engine, cur.user.id)
     # согласие на настройку сайта (Issue #1207) тоже дано для прежнего адреса; тот же адрес: ближайший проход сразу
     site_setup.on_site_changed(db, cur.client.id, url)
     site_setup.nudge(db, cur.client.id, counter_changed=site.metrika_counter_id != counter)
@@ -613,7 +648,7 @@ def put_site(
     fresh = [name for name, before, after in (("metrika", site.metrika_counter_id, counter),
                                               ("webmaster", site.webmaster_host_id, new_host))
              if after is not None and after != before]
-    site.url, site.engine = url, body.engine
+    site.url, site.engine = url, engine
     lead_goals.reset_on_counter_change(site, counter)  # выбор целей-заявок относился к прежнему счетчику (Issue #603)
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host
     site.updated_at = now()
@@ -738,8 +773,8 @@ def probe_site(
     status no_data и причиной."""
     try:
         url = normalize_site_url(body.url)
-    except ValueError:
-        raise HTTPException(422, "bad_url") from None
+    except ValueError as e:
+        raise bad_url(e) from None
     if not site_check.try_acquire():  # слот проб занят до запроса к базе: у клиента лимит не тратится
         return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "10"})
     try:

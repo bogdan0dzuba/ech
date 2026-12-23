@@ -1,6 +1,8 @@
 """Сборщик скорости PageSpeed Insights (Issue #38): разбор ответа, пороги важности аудитов Lighthouse, ошибки, пауза,
 изоляция клиентов, блокировка. Сеть не используется: ответ PSI подменен имитацией."""
 import json
+import threading
+import time
 from collections import Counter
 from datetime import timedelta
 
@@ -405,12 +407,160 @@ def test_run_429_stops_all_clients_forbidden_alerts(db, monkeypatch):
     make_client(db, "a", "https://a.ru")
     make_client(db, "b", "https://b.ru")
     api = FakeApi(default=pc.PsiError("rate_limited", 429))
-    counts = pc.run(session_factory(), api)
+    counts = pc.run(session_factory(), api, workers=1)
     assert counts["stopped_rate_limited"] == 1 and counts["not_collected"] == 1 and len(api.calls) == 1
     assert not pc.failed(counts)
     api = FakeApi(default=pc.PsiError("forbidden", 403))
-    counts = pc.run(session_factory(), api)
+    counts = pc.run(session_factory(), api, workers=1)
     assert counts["stopped_forbidden"] == 1 and pc.failed(counts)
+
+
+class TogetherApi(FakeApi):
+    """Помнит, сколько замеров шло одновременно; первый ждет, пока начнутся остальные."""
+
+    def __init__(self, together, **kwargs):
+        super().__init__(**kwargs)
+        self.barrier = threading.Barrier(together)
+
+    def run(self, url, strategy):
+        if strategy == "mobile":
+            self.barrier.wait(timeout=10)  # BrokenBarrierError = замеры идут по одному
+        return super().run(url, strategy)
+
+
+def test_clients_are_measured_together(db):
+    """На 50 клиентах замеры по одному занимали бы почти 3 часа в неделю (Issue #1099)."""
+    cids = [make_client(db, "c%d" % n, "https://c%d.ru" % n) for n in range(pc.WORKERS * 2)]
+    counts = pc.run(session_factory(), TogetherApi(pc.WORKERS))
+    assert counts["clients"] == counts["speed_ok"] == len(cids) and not counts["client_failed"]
+    assert all(metric(db, cid).status == "ok" for cid in cids)
+
+
+def test_stop_in_one_thread_stops_the_queue(db):
+    for n in range(pc.WORKERS * 3):
+        make_client(db, "s%d" % n, "https://s%d.ru" % n)
+    api = TogetherApi(pc.WORKERS, default=pc.PsiError("rate_limited", 429))
+    counts = pc.run(session_factory(), api)
+    assert len(api.calls) == counts["stopped_rate_limited"] == pc.WORKERS  # начатые вместе, новых нет
+    assert counts["not_collected"] == pc.WORKERS * 2
+
+
+def test_one_refusal_stops_other_threads(db):
+    """Квота кончилась у одного потока: остальные доделывают своего клиента и новых не берут."""
+    for n in range(pc.WORKERS * 3):
+        make_client(db, "q%d" % n, "https://q%d.ru" % n)
+    together, refused = threading.Barrier(pc.WORKERS), []
+
+    class Api(FakeApi):
+        def run(self, url, strategy):
+            if strategy == "mobile" and not refused:
+                if url == "https://q0.ru/":
+                    together.wait(timeout=10)
+                    refused.append(threading.current_thread())
+                    raise pc.PsiError("rate_limited", 429)
+                together.wait(timeout=10)
+                while not refused:
+                    time.sleep(0.01)
+                refused[0].join(10)  # ответ приходит, когда отказавший поток уже закрыл очередь
+            return super().run(url, strategy)
+
+    counts = pc.run(session_factory(), Api())
+    assert counts["stopped_rate_limited"] == 1 and counts["clients"] == counts["speed_ok"] == pc.WORKERS - 1
+    assert counts["not_collected"] == pc.WORKERS * 2
+
+
+def test_home_number_survives_a_stop_on_pages(db):
+    """Службу остановили на страницах сайта: число по главной уже записано (Issue #1475). Раньше его не было неделю:
+    следующий запуск свежую главную не меряет."""
+    cid = make_client(db)
+    with_index(db, cid, ["https://shop.ru/s%d/p" % i for i in range(3)])
+
+    class Killed(BaseException):
+        pass
+
+    class Api(FakeApi):
+        def run(self, url, strategy):
+            if url != "https://shop.ru/":
+                raise Killed
+            return super().run(url, strategy)
+
+    with pytest.raises(Killed):
+        collect(cid, Api())
+    row = metric(db, cid)
+    assert row.status == "ok" and row.data["perf_mobile"] == 62
+    api = FakeApi()
+    counts = collect(cid, api)
+    assert not [c for c in api.calls if c[0] == "https://shop.ru/"] and counts["measured"] == 6
+    db.expire_all()
+    assert metric(db, cid).status == "ok"
+    other = make_client(db, "other", "https://other.ru")
+    with_index(db, other, ["https://other.ru/s%d/p" % i for i in range(3)])
+    counts = collect(other, FakeApi())
+    assert counts["speed_ok"] == 1 and not counts["speed_older"]  # итог один на прогон, а не на каждую страницу
+
+
+def test_refusal_on_pages_keeps_the_home_result(db):
+    """Квота кончилась уже на страницах: итог главной записан один раз, причина ее собственная, а не квота."""
+    cid = make_client(db)
+    with_index(db, cid, ["https://shop.ru/s1/p"])
+    home = {("https://shop.ru/", s): pc.PsiError("unavailable") for s in pc.STRATEGIES}
+    written = []
+    with pytest.MonkeyPatch.context() as patch:
+        real = pc._speed_summary
+        patch.setattr(pc, "_speed_summary", lambda *args: written.append(1) or real(*args))
+        with pytest.raises(pc.Stop):
+            collect(cid, FakeApi(default=pc.PsiError("rate_limited", 429), by=home))
+    assert len(written) == 1 and metric(db, cid).error == "unavailable"
+
+
+def test_deadline_closes_the_queue(db, monkeypatch):
+    """После срока новых клиентов не берет ни один поток, остальные посчитаны как недошедшие."""
+    for n in range(4):
+        make_client(db, "d%d" % n, "https://d%d.ru" % n)
+    clock = [1000.0]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr("echo_api.collect_budget.time.monotonic", lambda: clock[0])
+    counts = pc.run(session_factory(), SlowApi(clock, 60), deadline=1100.0, workers=1)
+    assert counts["clients"] == 1 and counts["not_collected"] == 3 and pc.failed(counts)
+
+
+def test_threads_do_not_hold_a_stopped_service(db):
+    """Служба, остановленная сигналом, не ждет ответа PageSpeed: все потоки daemon."""
+    make_client(db)
+    daemons = []
+
+    class Api(FakeApi):
+        def run(self, url, strategy):
+            daemons.append(threading.current_thread().daemon)
+            return super().run(url, strategy)
+
+    pc.run(session_factory(), Api())
+    token_health._alongside(lambda: daemons.append(threading.current_thread().daemon))()
+    assert len(daemons) == 3 and all(daemons)
+
+
+def test_slow_speed_does_not_hold_the_numbers(monkeypatch):
+    """Пока идет замер скорости, остальные сборщики работают; сбой скорости остается в коде возврата."""
+    order, others = [], threading.Event()
+
+    def speed(*args):
+        assert others.wait(10), "числа ждут скорость"
+        order.append("speed")
+        return True
+
+    monkeypatch.setattr(token_health, "_collect_speed", speed)
+    for name in ("_collect_google_numbers", "_collect_yandex", "_collect_days", "_collect_contribution",
+                 "_collect_fresh", "_collect_reading"):
+        monkeypatch.setattr(token_health, name, lambda *args, name=name: order.append(name) or False)
+    monkeypatch.setattr(token_health, "_collect_pages", lambda *args: others.set())
+    assert token_health._collect_numbers(None, 0.0, Counter()) is True
+    assert order[-1] == "speed" and "_collect_reading" in order
+
+
+def test_crash_of_speed_is_a_failure(monkeypatch):
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    assert token_health._alongside(lambda: 1 / 0)() is True
+    assert token_health._alongside(lambda: False)() is False
 
 
 def test_clients_are_isolated(db):

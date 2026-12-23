@@ -530,9 +530,9 @@ function MailRow() {
           <>
             <label className="check-row">
               <input type="checkbox" checked={state.on} disabled={busy} onChange={(e) => void change(e.target.checked)} />
-              <span>Присылать на {state.address}, когда нужно ваше действие</span>
+              <span>Присылать на {state.address}, когда нужно ваше действие{state.reports ? " или готов отчет" : ""}</span>
             </label>
-            <p className="small muted">Статья ждет согласования или подключение перестало работать. Не чаще письма в день.</p>
+            <p className="small muted">Статья ждет согласования{state.reports ? ", подключение перестало работать или собран отчет" : " или подключение перестало работать"}. Не чаще письма в день.</p>
           </>
         )}
         {failed && <p className="error-text" role="alert">Не сохранилось. Попробуйте еще раз.</p>}

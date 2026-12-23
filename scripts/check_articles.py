@@ -50,6 +50,8 @@ INTENTS = {"обучение", "сравнение", "покупка", "нави
 YMYL = {"нет", "медицина", "право", "финансы", "безопасность"}
 # границы ссылки в анонсе: те же, что у публикатора (app/echo_api/publishing/marker.py, LINK_START и LINK_END)
 VARIANT_LINK = re.compile(r"""(?<![0-9A-Za-z/._~%?&=:;,+!*@$#-])\{\{article_url\}\}(?=[.,;:!?)\]»"'”“’…]*(?:\s|$))""")
+# ссылка внутри слов, только Telegram: то же правило, что в app/echo_api/telegram_publisher.py (HIDDEN_LINK)
+HIDDEN_LINK = re.compile(r"\[([^\[\]\n*]{0,200}[0-9A-Za-zА-Яа-я][^\[\]\n*]{0,200})\]\(\{\{article_url\}\}\)")
 CHANNEL_LIMITS = {"tg": 1000, "max": 1000, "vk": 1500, "ok": 1500, "dzen": 1500}
 CHANNEL_MIN = 200
 ALL_CHANNELS = {"site"} | set(CHANNEL_LIMITS)
@@ -634,10 +636,24 @@ _NEG = re.compile(r"(?<!\w)(?:не|нет|нельзя|невозможно|ни
 _NOT_NEG = re.compile(r"(?<!\w)(?:без\s+(?:лишн\w+|долг\w+|обиняк\w+)\s+(?:слов\w*|разговор\w*)|"
                       r"не\s+(?:секрет|скрою|скрываем|стесняемся|боимся|побоимся|шутка|только|просто|столько|раз)|"
                       r"ни\s+(?:больше|меньше)\s+ни)(?!\w)")
+# обещание лечения, исхода дела и превосходства без слова «гарантируем»: усиление до или после глагола
+_CURE = (r"(?:(?:вылечи|избави|излечи)(?:м|те|т)|(?:вылеч|излеч)(?:у|ат)|избав(?:лю|ят)|спиш(?:у|ем|ете|ут|ите)|"
+         r"выигра(?:ю|ем|ете|ют))(?!\w)")
+_FOR_GOOD = r"(?:навсегда|полностью|без\s+боли)(?!\w)"
+_CONTRA = r"противопоказани(?:й|я|е|ям)(?!\w)"
 # одно слово или короткая фраза без глагола обещания: проверяющему
 PROMISE_WORDS = re.compile(
     r"(?<!\w)(?:перв\w+\s+(?:мест|позици|страниц|строчк)\w*|(?:в\s+)?топ[е]?(?:[-\s]?\d+)?(?!\w)|гарант\w+|100\s*%|"
-    r"самы[йеаяо]\w*\s+(?:лучш|дешев|быстр|надежн|выгодн)\w*|номер\s+один|№\s*1)")
+    r"самы[йеаяо]\w*\s+(?:лучш|дешев|быстр|надежн|выгодн)\w*|номер\s+один|№\s*1|"
+    rf"{_CURE}(?:,?\s+\w+){{0,8}}?(?:\s*[,–—-])?\s+{_FOR_GOOD}|{_FOR_GOOD}(?:\s+\w+){{0,3}}?\s+{_CURE}|"
+    rf"без\s+(?:{_CONTRA}|побочных\s+эффектов)|(?:не\s+име(?:ет|ют)|нет)\s+(?:никаких\s+|ни\s+одного\s+)?{_CONTRA}|"
+    rf"{_CONTRA}\s+(?:\w+\s+){{0,3}}?(?:нет|не\s+имеет|не\s+имеют|отсутствуют)(?!\w)|"
+    r"(?:абсолютно|полностью)\s+безопас(?:ен|н(?:а|о|ы|ая|ое|ый|ые))(?!\w)|"
+    r"(?:мы|наш\w*(?:\s+\w+)?)\s+(?:[-–—]\s+)?лучш(?:ие|ая|ий|ее)(?!\w))")
+# условие и вопрос о противопоказаниях («если противопоказаний нет», «нет ли», «убедитесь, что у вас нет») не обещание
+# только прямо перед ними, в той же части предложения: «если болит спина, приходите: противопоказаний нет» обещание
+_CONTRA_ASK = re.compile(r"(?<!\w)(?:если|когда|при\s+условии|при\s+отсутствии|убедитесь|убедиться|проверьте|проверит\w*)"
+                         r"(?!\w)(?:,\s*что)?[^,.;:–—]*$")
 _SENT = re.compile(r"(?<=[.!?…])\s+|\n")
 _SOFT_WRAP = re.compile(r"(?<!\n)\n(?!\s*(?:\n|[-*•+|#>]|\d+[.)]\s))")  # перенос строки внутри абзаца это пробел
 MAX_SENT = 1500  # длиннее режется по пробелу: оговорка и отрицание живут в пределах предложения
@@ -737,6 +753,8 @@ def promises(text: str):
                 elif event:
                     found.append((None, sent[:70]))
             for m in PROMISE_WORDS.finditer(sent):
+                if "противопоказ" in m.group(0) and _CONTRA_ASK.search(sent[:m.start()]):
+                    continue
                 if not cl.negated(m.start()):
                     found.append((None, m.group(0)[:70]))
             for kind, frag in found:
@@ -1469,8 +1487,14 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         err("variant-orphan", f"канала «{code}» нет в channels статьи: удалить файл варианта")
 
     n_url = body.count("{{article_url}}")
+    hidden = HIDDEN_LINK.search(body)
     if n_url != 1:
         err("variant-url", f"метка {{{{article_url}}}} должна быть ровно одна, найдено {n_url}")
+    elif "]({{article_url}}" in body and (code != "tg" or not hidden):
+        err("variant-url", "ссылку в словах «[слова]({{article_url}})» понимает только Telegram; слова в одну строку, без ** и скобок внутри")
+    elif hidden:
+        if body[:hidden.start()].count("**") % 2:
+            err("variant-url", "ссылка в словах не может стоять внутри выделения **")
     elif not VARIANT_LINK.search(body.replace("**", "")):
         err("variant-url", "вокруг метки {{article_url}} нужны пробелы, после нее допустим и знак препинания: иначе площадка прочтет другой адрес")
     rest = body.replace("{{article_url}}", " ")
@@ -1478,14 +1502,18 @@ def check_variant(doc: Doc, c: Client, cfg: dict, out: list):
         err("variant-url", "в варианте есть адрес кроме метки {{article_url}}")
 
     # длина: UTF-16 после снятия разметки, ссылка по длине настоящего адреса плюс метки и запас
-    plain = re.sub(r"\*\*(.+?)\*\*", r"\1", body.strip())
-    plain = re.sub(r"(?m)^\s*[-*]\s+", "", plain)
+    # адрес, спрятанный в словах, читатель не видит: в длину он не входит
+    plain = re.sub(r"\*\*(.+?)\*\*", r"\1", HIDDEN_LINK.sub(r"\1", body.strip()) if code == "tg" else body.strip())
+    if code == "tg":  # публикатор ставит точку списка вместо «- »: длина та же, что у отправленного текста
+        plain = re.sub(r"(?m)^- (?=\S)", "• ", plain)
+    else:
+        plain = re.sub(r"(?m)^\s*[-*]\s+", "", plain)
     domain = brief_domain(c.brief)
     slug = re.sub(r"^\d+-", "", m.group("stem"))
     dlen = len(domain) if domain else v["domain_fallback_len"]
     url_len = len(f"https://{'x' * dlen}/{slug}/") + len(
         f"?utm_source={code}&utm_medium=social&utm_campaign=echo&utm_content={'0' * 24}") + v["slug_reserve"]
-    length = _utf16_len(plain.replace("{{article_url}}", "")) + url_len * n_url
+    length = _utf16_len(plain.replace("{{article_url}}", "")) + url_len * plain.count("{{article_url}}")
     limit = CHANNEL_LIMITS[code]
     if not CHANNEL_MIN <= length <= limit:
         err("variant-length", f"длина {length} (UTF-16, с адресом и метками), нужно {CHANNEL_MIN}-{limit} для «{code}»")

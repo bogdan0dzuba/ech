@@ -10,36 +10,20 @@ status (ok, error, no_data), даты, код ошибки, api_count, truncated
 «нет данных», а не ноль и не пустой список.
 """
 from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import site_baseline as sb
 from echo_api import wm_details
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
-from echo_api.models import Client
+from echo_api.route_tools import client_id_or_none, reply
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-
-
-def _reply(body, status: int = 200) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
-
-
-def _client_id(db: Session, raw: str):
-    try:
-        cid = sb.parse_id(raw)
-    except sb.BaselineError:
-        return None
-    return cid if db.scalar(select(Client.id).where(Client.id == cid)) is not None else None
 
 
 @router.get("/{client_id}/webmaster-details")
 def webmaster_details(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
-    return _reply(wm_details.view(db, cid))
+        return reply({"error": "not_found"}, 404)
+    return reply(wm_details.view(db, cid))

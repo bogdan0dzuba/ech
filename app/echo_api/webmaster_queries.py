@@ -11,8 +11,9 @@
   dropped_pii; это первая ступень, а не гарантия (pii.py);
 - «нет данных» не ноль: Яндекс ответил без запросов = status empty, сбой = status error с кодом, прежний снимок того
   же сайта и его дата остаются; показатель, которого нет у строки, None;
-- наружу (ech-content на GitHub, тред на подписке, внешние модели) снимок не выгружается: это решение владельца и
-  юриста (локализация и трансграничная передача), выгрузки в коде нет;
+- наружу (ech-content на GitHub, тред на подписке, внешние модели) уходят только запросы двух наших сайтов
+  и только через queries_export (#679); по остальным нужно решение владельца и юриста (локализация,
+  трансграничная передача);
 - в публичные журналы (итог token-health-run) идут только счетчики исходов, без запросов и чисел (решение 110).
 """
 import copy
@@ -38,8 +39,7 @@ STALE_DAYS = 7  # снимок старше: в админке помечен «
 
 def enabled() -> bool:
     """Сбор популярных запросов включен (переменная окружения служб echo-token-health и echo-api). С решения 958 включен
-    по умолчанию: спрос сайта нужен анализу с первого дня; выключается ECHO_WM_QUERIES=0 (или off). Наружу снимок
-    по-прежнему не выгружается (решение 153)."""
+    по умолчанию: спрос сайта нужен анализу с первого дня; выключается ECHO_WM_QUERIES=0 (или off)."""
     return os.getenv("ECHO_WM_QUERIES", "1").strip().lower() not in ("0", "off")
 
 
@@ -152,13 +152,14 @@ def _row(db: Session, client_id) -> WmQuery | None:
     return db.scalar(select(WmQuery).where(WmQuery.client_id == client_id).with_for_update())
 
 
-def record(db: Session, client_id, host_id: str, got: dict, period: tuple[date, date], started: datetime, *,
+def record(db: Session, client_id, host_id: str, got: dict,
+           period: tuple[date | None, date | None], started: datetime, *,
            issued: tuple | None) -> str:
     """Записать снимок. got: ответ yandex_api.webmaster_popular_queries. period: запрошенный период (если Яндекс
-    своего не прислал). issued: поколение токенов (generation), с которым сделан запрос. Запись ложится, только если
-    подключение Яндекса активно, поколение то же и в базе нет попытки новее started. Возвращает итог: ok, empty,
-    older (в базе попытка новее), revoked (подключение отозвано) или reissued (токены выданы заново). Не фиксирует
-    транзакцию."""
+    своего не прислал; пара None: период неизвестен). issued: поколение токенов (generation), с которым сделан запрос.
+    Запись ложится, только если подключение Яндекса активно, поколение то же и в базе нет попытки новее started.
+    Возвращает итог: ok, empty, older (в базе попытка новее), revoked (подключение отозвано) или reissued (токены
+    выданы заново). Не фиксирует транзакцию."""
     host = sh.norm_subject(host_id)
     rows, dropped = clean_rows(got.get("rows") or [])
     refused = _writable(db, client_id, issued)
@@ -168,10 +169,12 @@ def record(db: Session, client_id, host_id: str, got: dict, period: tuple[date, 
     if row is not None and row.attempted_at > started:
         return "older"
     status = "ok" if rows else "empty"
+    named = (_day(got.get("date_from")), _day(got.get("date_to")))
+    first, last = named if None not in named else period
     values = {"host_id": host, "status": status, "error": None, "rows": rows if rows else None,
               "total": got.get("total"), "dropped_pii": dropped,
-              "period_from": _day(got.get("date_from")) or period[0],
-              "period_to": _day(got.get("date_to")) or period[1],
+              "period_from": first,
+              "period_to": last,
               "fetched_at": started, "attempted_at": started}
     if row is None:
         db.add(WmQuery(client_id=client_id, **values))
@@ -385,9 +388,9 @@ def _round_half_up(value: float) -> int:
     return int(value + 0.5)
 
 
-def _cand_reason(db: Session, client_id) -> tuple[WmQuery | None, str | None]:
-    """Снимок для отбора и причина «нет данных»: как by_key (подключение живо, снимок нынешнего сайта, не старше
-    STALE_DAYS), но с кодом причины для сотрудника."""
+def fresh(db: Session, client_id) -> tuple[WmQuery | None, str | None]:
+    """Свежий снимок (кандидаты тем и queries_export) и причина «нет данных»: как by_key
+    (подключение живо, снимок нынешнего сайта, не старше STALE_DAYS), но с кодом причины для сотрудника."""
     if _status(db, client_id) not in ("active", "needs_action"):
         return None, "not_connected"
     row, why = _current(db, client_id)
@@ -416,8 +419,8 @@ def candidates(db: Session, client_id, exclude=frozenset()) -> dict:
     группируются по ключу темы (strategy.topic_key): показы складываются, позиция средняя, взвешенная показами; нужна
     сумма показов не меньше CAND_MIN_SHOWS. В полосе по CAND_PER_BAND по убыванию показов, всего не больше CAND_TOTAL.
     exclude: ключи тем, которые уже в наборе или отклонены. Нет свежего снимка: status no_data с причиной, а не пустой
-    список, будто кандидатов нет. Только просмотр: выгрузки наружу нет (решение 153)."""
-    row, why = _cand_reason(db, client_id)
+    список, будто кандидатов нет. Только просмотр на экране."""
+    row, why = fresh(db, client_id)
     out = {"status": "no_data", "reason": why, "reason_text": CAND_REASONS.get(why), "fetched_at": None,
            "min_shows": CAND_MIN_SHOWS, "max_words": CAND_MAX_WORDS, "per_band": CAND_PER_BAND, "total": CAND_TOTAL,
            "bands": [{"band": b, "from": lo, "to": hi, "text": text} for b, lo, hi, text in CAND_BANDS], "items": []}

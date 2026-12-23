@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
+import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
 import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject, setTabView } from "./project";
@@ -8,6 +8,12 @@ import { ApiRequestError } from "./types";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 describe("боевой клиент API", () => {
+  it("подключения сайта: ссылка только http(s), старый сервер без новых полей не ломает список", () => {
+    const row = { key: "telegram", state: "on", name: "Новости", kind: null, checked_at: null, checked: null, note: null, optional: false };
+    const got = normalizeSiteConnections({ items: [{ ...row, url: "https://t.me/news", autopost: false }, { ...row, url: "javascript:alert(1)", autopost: "да" }, row] });
+    expect(got.map((c) => [c.url, c.autopost])).toEqual([["https://t.me/news", false], [null, null], [null, null]]);
+  });
+
   it("дополнительное право Вебмастера запрашиваем только по отдельной кнопке", async () => {
     const f = vi.fn().mockImplementation(async () => json({ url: "https://oauth.yandex.ru/authorize?x=1" }));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
@@ -81,6 +87,13 @@ describe("боевой клиент API", () => {
       code: "invalid_url",
       status: 422,
     });
+  });
+
+  it("ответ 500 показывается своим текстом, а не «Нет связи» (Issue #1385)", async () => {
+    const api = createHttpApi("https://api.test", vi.fn(async () => json({ error: "internal_error" }, 500)));
+    const e = await api.me(undefined, true).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: "internal_error", status: 500 });
+    expect(errorText(e)).toBe("Сервер не смог выполнить запрос. Повторите чуть позже.");
   });
 
   it("сбой сети дает код network", async () => {
@@ -354,8 +367,11 @@ describe("доступ к WordPress", () => {
 
   it("normalizeWordPress копирует только известные поля и не пропускает пароль", () => {
     const n = normalizeWordPress({ ...view, app_password: "abcd efgh", secret: "x" });
-    expect(n).toEqual({ ...view });
+    expect(n).toEqual({ ...view, section: null, sections: null });
     expect(JSON.stringify(n)).not.toContain("abcd");
+    const chosen = normalizeWordPress({ ...view, section: { source: "auto", id: 7, name: "Статьи", x: 1 }, sections: [{ id: 7, name: "Статьи", count: 43, x: 1 }, { id: "8", name: "Б" }, null] });
+    expect(chosen.section).toEqual({ source: "auto", id: 7, name: "Статьи" });
+    expect(chosen.sections).toEqual([{ id: 7, name: "Статьи", count: 43 }]);
     expect(normalizeWordPress({ status: "strange" }).status).toBe("not_connected");
     expect(normalizeWordPress({})).toMatchObject({ status: "not_connected", site_url: null, can_reconcile: false });
     expect(() => normalizeWordPress(null)).toThrow();
@@ -383,6 +399,17 @@ describe("доступ к WordPress", () => {
     expect((f.mock.calls[3] as [string, RequestInit])[1].method).toBe("DELETE");
     await expect(api.saveWordPressAccess({ username: "admin", app_password: "x" })).rejects.toMatchObject({ code: "excessive_rights", status: 422 });
     await expect(api.checkWordPressAccess()).rejects.toMatchObject({ code: "not_connected", status: 409 });
+  });
+
+  it("setWordPressSection: PUT с версией доступа, null это рубрика по умолчанию", async () => {
+    const f = vi.fn().mockImplementation(async () => json(view));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    await api.setWordPressSection(7, "2026-12-23T10:00:00+00:00");
+    await api.setWordPressSection(null);
+    const [first, second] = f.mock.calls as [string, RequestInit][];
+    expect(first![0]).toBe("https://api.test/api/connections/wordpress/section?expected=2026-12-23T10%3A00%3A00%2B00%3A00");
+    expect([first![1].method, JSON.parse(first![1].body as string)]).toEqual(["PUT", { section_id: 7 }]);
+    expect([second![0], JSON.parse(second![1].body as string)]).toEqual(["https://api.test/api/connections/wordpress/section", { section_id: null }]);
   });
 });
 

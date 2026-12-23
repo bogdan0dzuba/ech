@@ -3,6 +3,8 @@
 Сайт клиента поддельный, запросов наружу нет. Настоящий WordPress с плагином: test_wp_stand_setup_live.py."""
 import json
 import re
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -21,7 +23,8 @@ from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, Membership, Site, SiteSetup
+from echo_api.models import AuditLog, Client, ClientBlog, Membership, Site, SiteProbe, SiteSetup
+from echo_api.publishing.live import site_target
 
 WP_HOST = "client.example"
 PAGE = "https://client.example/wp-admin/options-general.php"
@@ -103,6 +106,16 @@ def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue)
     assert PLAIN not in journal and PASSWORD not in journal and token not in journal and '"by_link": true' in journal
 
 
+def test_allow_button_settles_the_engine(web, owner, phone, wp, db, queue):  # noqa: F811
+    """«Создать сайт» движок не спрашивает: «Разрешить» по ссылке ставит его само, и статьям есть куда выходить."""
+    token = issue(web, owner, WP_HOST)
+    state = state_of(press(phone, token))
+    engine(db, owner, "unknown")
+    assert allow(phone, state) == "ok"
+    assert db.scalar(select(Site.engine).where(Site.client_id == cid(owner))) == "wordpress"
+    assert site_target(db, cid(owner)) == {"ready": True, "kind": "wordpress", "reason": None}
+
+
 def test_allow_button_lets_the_plugin_take_the_counter(web, owner, phone, wp, db, queue):  # noqa: F811
     """Сотрудник нажал «Запросить доступы» раньше, чем узнали движок: действия «передать плагину» в его согласии нет.
     Его дает человек на своем сайте, второй раз сотрудника не спрашиваем. Без согласия сотрудника ничего не меняем."""
@@ -115,14 +128,38 @@ def test_allow_button_lets_the_plugin_take_the_counter(web, owner, phone, wp, db
         setup_state(db, owner, needs=[], consent_actions=before, consent_source=source, host=host,
                     status="active" if active else "off")
         site_setup.allow_plugin(db, cid(owner), None)
+        db.commit()
         assert actions() == want, (active, source, host)
-    setup_state(db, owner, needs=[], consent_actions=before, consent_source="owner", host=WP_HOST, status="active")
+    setup_state(db, owner, needs=[{"code": "install_plugin", "connected": False}], consent_actions=before,
+                consent_source="owner", host=WP_HOST, status="active")
+    asked = lambda: site_setup.view(db, cid(owner))["needs"][0].get("link")  # noqa: E731
+    assert asked() is None  # ссылки нет: плагин ставит сотрудник
     token = issue(web, owner, WP_HOST)
+    assert asked() is True
     assert allow(phone, state_of(press(phone, token)), rejected="true") != "ok" and actions() == before
     unlimit(db)
     assert allow(phone, state_of(press(phone, token))) == "ok" and actions() == [*before, "install_wordpress"]
     journal = [a for a in db.scalars(select(AuditLog)) if a.action == "site_setup.allow_plugin"]
     assert len(journal) == 2 and journal[-1].detail["by_link"] is True
+    assert journal[-1].actor_user_id == row(db).created_by is not None
+    assert db.scalar(select(SiteSetup.needs)) == []  # прежняя просьба не висит до следующего прохода
+
+
+def test_access_and_the_plugin_action_are_saved_together(web, owner, phone, wp, db, monkeypatch):  # noqa: F811
+    """Сбой посередине не оставляет доступ без действия: повторное «Разрешить» ответило бы already_connected."""
+    before = ["counter_create", "webmaster_add"]
+    setup_state(db, owner, needs=[], consent_actions=before, consent_source="owner", host=WP_HOST, status="active")
+    token = issue(web, owner, WP_HOST)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("обрыв")
+
+    monkeypatch.setattr(site_setup, "nudge", broken)  # последнее, что делает сохранение перед commit
+    assert allow(phone, state_of(press(phone, token))) != "ok"
+    db.rollback()
+    saved = row(db)
+    assert saved is None or saved.status != "active"
+    assert db.scalar(select(SiteSetup.consent_actions)) == before
 
 
 def test_without_the_plugin_or_for_another_engine(web, owner, phone, wp, db):  # noqa: F811
@@ -528,11 +565,12 @@ def test_recheck_that_finds_the_access_alive_continues_the_setup(web, owner, pho
     assert seen(phone, token)["site"]["wordpress"]["status"] == "reconnect_wordpress"  # до прохода это не «Подключено»
 
 
-@pytest.mark.parametrize("act", [
-    lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, 9),
-    lambda db, read: wpc.mark_lost(db, read.client_id, read.app_password_enc, "credentials"),
-    lambda db, read: wpc.revoke(db, read.client_id, None)])
-def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # noqa: F811
+@pytest.mark.parametrize("act, want", [
+    (lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, 9),
+     ["site", "wp_credential"]),  # проверка может записать движок сайта
+    (lambda db, read: wpc.mark_lost(db, read.client_id, read.app_password_enc, "credentials"), ["wp_credential"]),
+    (lambda db, read: wpc.revoke(db, read.client_id, None), ["wp_credential"])])
+def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act, want):  # noqa: F811
     """Порядок как в PUT /api/site: иначе «Проверить» или «Отключить» и сохранение сайта блокируют друг друга."""
     token = issue(web, owner, WP_HOST)
     assert allow(phone, state_of(press(phone, token))) == "ok"
@@ -545,7 +583,9 @@ def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # 
         event.remove(db.get_bind(), "before_cursor_execute", log)
     locks = [q for q in seen_sql if " FOR " in q or q.startswith("UPDATE")]
     assert "FROM client" in locks[0] and "FOR KEY SHARE" in locks[0]
-    assert "wp_credential" in locks[1]
+    order = ["site" if re.search(r"FROM site\s", q) else "wp_credential" if "wp_credential" in q else q
+             for q in locks[1:]]
+    assert order[:len(want)] == want
 
 
 @pytest.mark.parametrize("engine", ["tilda", "wordpress"])
@@ -781,3 +821,191 @@ def test_code_steps_are_the_words_of_the_cabinet():
     shown = {name or "other": tuple(re.findall(r'"((?:[^"\\]|\\.)*)"', items)) for name, _, items in cases}
     for channel, steps in access_site.CODE_STEPS.items():
         assert shown[channel] == steps, channel
+
+
+# ---------- блог вместе со ссылкой: Тильда на своем домене (Issue #807) ----------
+
+
+NO_BLOG = {"status": "none", "url": None, "via": None}
+
+
+def probe(db, headers, host=WP_HOST, blog=NO_BLOG, **over):
+    result = {"status": "ok", "url": f"https://{host}/", "engine": "tilda", "blog": blog, **over}
+    change(db, text("DELETE FROM site_probe"))
+    db.add(SiteProbe(client_id=cid(headers), host=host, result=result))
+    db.commit()
+
+
+@pytest.fixture
+def tilda(web, staff, db):  # noqa: F811
+    headers = create(web, WP_HOST)
+    engine(db, headers, "tilda")
+    probe(db, headers)
+    return headers
+
+
+def ask(web, headers, blog=None, host=WP_HOST):
+    resp = web.post("/api/access-link", headers=headers, json={"domain": host, **({"blog": blog} if blog else {})})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+BLOG = "blog." + WP_HOST
+
+
+def test_blog_for_tilda_starts_with_the_link(web, tilda, phone, db, dns):  # noqa: F811
+    assert status(web, tilda)["blog"] == {"status": "offer", "host": BLOG, "name": BLOG}
+    got = ask(web, tilda, BLOG)
+    assert got["blog"] == {"status": "pending", "host": BLOG, "name": BLOG}
+    site = db.scalar(select(Site).where(Site.client_id == cid(tilda)))
+    assert (site.blog_place, site.blog_url) == ("subdomain", None)
+    assert web.get("/api/blog", headers=tilda).json()["state"] == "unverified"
+    record = seen(phone, urlsplit(got["url"]).fragment)["site"]["dns"]
+    assert (record["status"], record["host"]) == ("pending", BLOG) and record["records"]
+    token = db.scalar(text("SELECT verify_token FROM client_blog"))
+    assert ask(web, tilda, BLOG)["blog"]["status"] == "pending"  # новая ссылка записи клиента не меняет
+    assert db.scalar(text("SELECT verify_token FROM client_blog")) == token
+    change(db, text("UPDATE client_blog SET verified_at = now(), dns_status = 'ok', dns_problems = '[]'"))
+    assert status(web, tilda)["blog"]["status"] == "done"
+
+
+@pytest.mark.parametrize("problem", sorted(access_site.DNS_FIX))
+def test_staff_sees_a_broken_record_as_fix(web, tilda, phone, db, dns, problem):  # noqa: F811
+    url = ask(web, tilda, BLOG)["url"]
+    change(db, text("UPDATE client_blog SET verified_at = now(), dns_status = 'problem', "
+                    "dns_problems = to_jsonb(ARRAY[:p])").bindparams(p=problem))
+    assert status(web, tilda)["blog"] == {"status": "fix", "host": BLOG, "name": BLOG}
+    assert seen(phone, urlsplit(url).fragment)["site"]["dns"]["fix"] == [access_site.DNS_FIX[problem]]
+    # не подтвержден: записи еще ждем, прошлые замечания не важны
+    change(db, text("UPDATE client_blog SET verified_at = NULL"))
+    assert status(web, tilda)["blog"]["status"] == "pending"
+
+
+def test_blog_is_added_to_the_issued_link(web, tilda, phone, db, dns):  # noqa: F811
+    """№1206: сайт осмотрели, когда ссылка уже у клиента: блог добавляется к ней, новая ссылка не нужна."""
+    url = ask(web, tilda)["url"]
+
+    def add(host=BLOG, **headers):
+        return web.post("/api/access-link/blog", headers=headers or tilda, json={"domain": WP_HOST, "blog": host})
+
+    other = web.post("/api/access-link/blog", headers=tilda, json={"domain": "other.example", "blog": BLOG})
+    assert (other.status_code, other.json()) == (409, {"error": "site_changed"})
+    refused = add("news." + WP_HOST)
+    assert (refused.status_code, refused.json()) == (409, {"error": "blog_offer_changed"})
+    change(db, text("UPDATE site SET blog_place = 'path', blog_url = 'https://x.ru/blog/'"))
+    assert add().status_code == 409  # пока карточка была открыта, ответили «в разделе сайта»: ответ не меняем
+    assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) == "path"
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+    change(db, text("UPDATE site SET blog_place = NULL, blog_url = NULL"))
+    got = add()
+    assert got.status_code == 200 and got.json()["blog"]["status"] == "pending" and got.json()["active"] is True
+    assert seen(phone, urlsplit(url).fragment)["site"]["dns"]["status"] == "pending"
+    token = db.scalar(text("SELECT verify_token FROM client_blog"))
+    assert add().status_code == 409  # второе нажатие заведенный блог не трогает
+    assert db.scalar(text("SELECT verify_token FROM client_blog")) == token
+
+
+def test_blog_waits_for_the_client_row_before_the_site(web, tilda, db, dns, monkeypatch):  # noqa: F811
+    """Порядок как у `put_site`: человек, клиент, сайт. Клиент занят: строка сайта свободна, взаимной блокировки нет.
+    Работу остановили, пока ждали: блога нет."""
+    ask(web, tilda)
+    db.rollback()
+    db.execute(select(Client.id).where(Client.id == cid(tilda)).with_for_update())
+    got = []
+    worker = threading.Thread(target=lambda: got.append(
+        web.post("/api/access-link/blog", headers=tilda, json={"domain": WP_HOST, "blog": BLOG})))
+    worker.start()
+    try:
+        with session_factory()() as watch:
+            for _ in range(100):
+                if watch.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                     "AND wait_event_type = 'Lock'")):
+                    break
+                watch.rollback()
+                time.sleep(0.05)
+            else:
+                pytest.fail("запрос не дождался строки клиента")
+        db.execute(select(Site.id).where(Site.client_id == cid(tilda)).with_for_update(nowait=True))
+        monkeypatch.setattr(service_hold, "is_held", lambda *a: True)
+    finally:
+        db.rollback()
+        worker.join(30)
+    assert (got[0].status_code, got[0].json()) == (409, {"error": "service_hold"})
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+
+
+def test_blog_is_not_added_to_a_revoked_link(web, tilda, db, dns):  # noqa: F811
+    ask(web, tilda)
+    assert web.post("/api/access-link/revoke", headers=tilda, json={"domain": WP_HOST}).status_code == 200
+    assert status(web, tilda)["blog"]["status"] == "offer"
+    resp = web.post("/api/access-link/blog", headers=tilda, json={"domain": WP_HOST, "blog": BLOG})
+    assert (resp.status_code, resp.json()) == (409, {"error": "blog_offer_changed"})
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+
+
+def test_link_without_consent_starts_no_blog(web, tilda, db):  # noqa: F811
+    assert ask(web, tilda)["blog"]["status"] == "offer"
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+    # имя не то, что предлагали: ссылка выпущена, блога нет
+    got = ask(web, tilda, "blog.other.example")
+    assert got["active"] is True and got["blog"]["status"] == "offer"
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+    assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) is None
+
+
+def test_name_confirmed_by_another_project_does_not_break_the_link(web, tilda, db):  # noqa: F811
+    other = create(web, "other.example")
+    db.add(ClientBlog(client_id=cid(other), host=BLOG, verify_token="t" * 32, enabled=True,
+                      verified_at=datetime.now(timezone.utc)))
+    db.commit()
+    got = ask(web, tilda, BLOG)
+    assert got["active"] is True and got["blog"]["status"] == "offer"
+    assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) is None
+
+
+@pytest.mark.parametrize("case", [
+    "wordpress", "bitrix", "place", "disabled", "found", "busy_name", "unchecked", "failed", "no_probe", "other_site",
+    "server", "repo"])
+def test_blog_is_not_offered(web, tilda, db, monkeypatch, case):  # noqa: F811
+    client = cid(tilda)
+    if case in ("wordpress", "bitrix"):
+        engine(db, tilda, case)
+    elif case == "place":
+        change(db, update(Site).where(Site.client_id == client).values(blog_place="none"))
+    elif case == "disabled":  # блог заводили и выключили: сами снова не заводим
+        assert ask(web, tilda, BLOG)["blog"]["status"] == "pending"
+        assert web.delete("/api/blog", headers=tilda).status_code == 200
+        change(db, update(Site).where(Site.client_id == client).values(blog_place=None))
+    elif case == "found":
+        probe(db, tilda, blog={"status": "found", "url": f"https://{WP_HOST}/blog", "via": "link"})
+    elif case == "busy_name":
+        probe(db, tilda, blog={"status": "subdomain_found", "url": f"https://{BLOG}/", "via": "subdomain"})
+    elif case == "unchecked":
+        probe(db, tilda, blog={"status": "no_data", "url": None, "via": None})
+    elif case == "failed":
+        probe(db, tilda, status="error")
+    elif case == "no_probe":
+        change(db, text("DELETE FROM site_probe"))
+    elif case == "other_site":
+        probe(db, tilda, host="old.example")
+    elif case == "server":
+        monkeypatch.setenv("ECHO_TILDA_SERVER", "on")
+    elif case == "repo":
+        monkeypatch.setattr(access_site.repo_access, "state", lambda *a: "active")
+    assert status(web, tilda)["blog"] is None
+    assert ask(web, tilda, BLOG)["blog"] is None
+
+
+def test_blog_is_not_offered_on_a_platform_address(web, staff, db):  # noqa: F811
+    headers = create(web, "client.tilda.ws")
+    engine(db, headers, "tilda")
+    probe(db, headers, host="client.tilda.ws")
+    assert status(web, headers)["blog"] is None
+    assert ask(web, headers, "blog.client.tilda.ws", "client.tilda.ws")["blog"] is None
+
+
+def test_engine_from_the_probe_is_enough(web, tilda, db):  # noqa: F811
+    engine(db, tilda, "unknown")
+    assert status(web, tilda)["blog"]["status"] == "offer"
+    probe(db, tilda, engine="other")
+    assert status(web, tilda)["blog"] is None

@@ -1082,20 +1082,23 @@ class YandexApi:
             out[name] = days
         return out
 
-    def webmaster_popular_queries(self, token, host_id, date_from, date_to):
+    def webmaster_popular_queries(self, token, host_id, date_from=None, date_to=None):
         """GET .../search-queries/popular (Issue #679, справочник Вебмастера «host-search-queries-popular»; чтение,
         право webmaster:hostinfo): популярные запросы сайта за период, сортировка по показам, одна страница до
-        POPULAR_LIMIT строк (Яндекс отдает не больше 3000 лучших запросов, страница до 500). date_from, date_to: date.
+        POPULAR_LIMIT строк (Яндекс отдает не больше 3000 лучших запросов, страница до 500). date_from, date_to: date;
+        без них Яндекс берет свой период (по справочнику последняя неделя).
 
-        Возвращает {"rows": [{"query", "shows", "clicks", "position"}], "total", "date_from", "date_to"}: total это
+        Возвращает {"rows": [{"query", "shows", "clicks", "position"}], "listed", "total", "date_from", "date_to"}:
+        listed это число строк в ответе до отбрасывания строк без показов, total это
         поле count ответа (сколько запросов у Яндекса всего, None если нет), даты периода из ответа (YYYY-MM-DD или
         None). Показатель, которого нет у строки, это None («нет данных»), не 0; строка без показов отбрасывается
         (сортировать и сравнивать ее не по чему). 404 HOST_NOT_INDEXED (сайт еще не в поиске): ApiError("not_indexed").
         Форма ответа по справочнику и клиентам npm и PyPI, живьем на нашем приложении не проверена: любое отклонение
         (не словарь, не список, число вне формы) дает ApiError("bad_response"), строки не выдумываются."""
         query = [("order_by", "TOTAL_SHOWS"), *[("query_indicator", name) for name in SEARCH_INDICATORS],
-                 ("device_type_indicator", "ALL"), ("date_from", date_from.isoformat()),
-                 ("date_to", date_to.isoformat()), ("offset", 0), ("limit", POPULAR_LIMIT)]
+                 ("device_type_indicator", "ALL"), ("offset", 0), ("limit", POPULAR_LIMIT)]
+        if date_from is not None and date_to is not None:
+            query += [("date_from", date_from.isoformat()), ("date_to", date_to.isoformat())]
         url = self._wm_url(token, host_id, "search-queries/popular") + "?" + urllib.parse.urlencode(query)
         status, data = self._write_call("GET", url, token)
         if status == 404 and _error_code(data) == "HOST_NOT_INDEXED":
@@ -1132,8 +1135,8 @@ class YandexApi:
         def day(value):
             return value[:10] if isinstance(value, str) and DAY_RE.match(value) else None
 
-        return {"rows": rows, "total": _count(data.get("count")), "date_from": day(data.get("date_from")),
-                "date_to": day(data.get("date_to"))}
+        return {"rows": rows, "listed": len(items), "total": _count(data.get("count")),
+                "date_from": day(data.get("date_from")), "date_to": day(data.get("date_to"))}
 
     # Истории для свежести (Issue #607, уточнение решения 117): даты и значения, чтобы найти последний ненулевой день.
     # Пути и параметры НЕ из реестра и НЕ проверены на живом аккаунте (из облачной среды Яндекс недоступен): любое

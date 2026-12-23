@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BlogView, Connection, Me, WordPressAccess } from "./api/types";
-import { badgeOf, connectionsSummary, firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
+import { badgeOf, blogState, connectionsSummary, firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
 import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE } from "./google";
 
 const site = (over: Partial<NonNullable<Me["site"]>> = {}): Me["site"] => ({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, ...over });
@@ -82,6 +82,20 @@ describe("состояния сервисов на экране «Подключ
     }
   });
 
+  it("сайт на адресе Тильды: сразу говорим о своем домене, движок еще не сохранен (№1206)", () => {
+    const note = (over: object) => blogState(me({ site: site({ url: "https://kuhni-proba.tilda.ws", ...over }) }), undefined).note;
+    expect(note({ engine: "unknown" })).toMatch(/нужен свой домен.*tilda\.ws/);
+    expect(note({ engine: "tilda" })).toMatch(/нужен свой домен/);
+    expect(note({ engine: "tilda", url: "https://kuhni-proba.ru" })).toMatch(/кабинет сам найдет/);
+    expect(note({ engine: "static", url: "https://kuhni.github.io" })).toMatch(/кабинет сам найдет/); // раздел на GitHub Pages бывает
+  });
+
+  it("права подтвердит идущая настройка: ждем код, отдельного действия не просим (№1206)", () => {
+    const v = (over: object) => by(me({ connections: [ya()], site: site({ webmaster_host_id: "https:lida-ai.ru:443", webmaster_by_setup: true, ...over }) })).webmaster;
+    expect(v({ webmaster_rights: "needs_confirm" })).toMatchObject({ state: "in_progress", note: expect.stringMatching(/^Ждет код на сайте/) });
+    expect(v({ webmaster_rights: "host_missing" }).state).toBe("action_required"); // сайта в Вебмастере нет: код не поможет
+  });
+
   it("проблема с доступом к Яндексу главнее прав на сайт; без выбранного сайта права не показываются", () => {
     expect(by(me({ connections: [ya("revoked")], site: site({ webmaster_host_id: "h", webmaster_rights: "needs_confirm" }) })).webmaster.note).toMatch(/подключите Яндекс заново/);
     expect(by(me({ connections: [ya()], site: site({ webmaster_rights: "needs_confirm" }) })).webmaster.state).toBe("in_progress"); // сайт не выбран
@@ -134,6 +148,13 @@ describe("состояния сервисов на экране «Подключ
     expect(by(m, none, { wordpress: { status: "loading" } }).access.state).toBe("loading");
     expect(by(m, none, { wordpress: { status: "failed" } }).access.state).toBe("no_data");
     expect(by(m, none, { wordpress: wp("connected") }).access.state).toBe("connected");
+    const chosen = (source: "auto" | "manual" | null, id: number | null, sections: WordPressAccess["sections"] = []) =>
+      by(m, none, { wordpress: { status: "ready" as const, data: { status: "connected", section: { source, id, name: null }, sections } as unknown as WordPressAccess } }).access;
+    expect(chosen("auto", null)).toMatchObject({ state: "connected", note: expect.stringContaining("Раздел для статей не нашли") });
+    expect(chosen("auto", null, null).note).toContain("Разделы сайта прочитать не удалось");
+    expect(chosen(null, null, null).note).toBe("Пароль приложения WordPress сохранен");
+    expect(chosen("auto", 7).note).not.toContain("не нашли");
+    expect(chosen("manual", null).note).not.toContain("не нашли");
     expect(by(m, none, { wordpress: wp("action_required") }).access.state).toBe("action_required");
     expect(by(m, none, { wordpress: wp("not_connected") }).access.state).toBe("not_connected");
     expect(by(m, none, { wordpress: wp("revoked") }).access.state).toBe("not_connected");

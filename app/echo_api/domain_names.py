@@ -116,6 +116,25 @@ _SHARED_SUFFIXES = frozenset((
     "onrender.com fly.dev weebly.com repl.co").split())
 
 
+def on_platform(host: str) -> bool:
+    """Сайт на адресе конструктора или хостинга (client.tilda.ws): своего домена нет, записи добавить негде."""
+    low = host.lower().rstrip(".")
+    return any(low == s or low.endswith("." + s) for s in _SHARED_SUFFIXES)
+
+
+# Страница в соцсети или мессенджере: сайта, который можно подключить, за таким адресом нет
+_SOCIAL = frozenset((
+    "instagram.com vk.com vk.ru vk.me vk.link vkontakte.ru vkvideo.ru "
+    "t.me telegram.me telegram.org ok.ru facebook.com fb.com youtube.com youtu.be tiktok.com "
+    "dzen.ru rutube.ru threads.net threads.com x.com twitter.com pinterest.com linkedin.com wa.me whatsapp.com "
+    "max.ru").split())
+
+
+def is_social(host: str) -> bool:
+    low = host.lower().rstrip(".")
+    return any(low == s or low.endswith("." + s) for s in _SOCIAL)
+
+
 def registrable_domain(host: str) -> str:
     """Домен, который считается одним сайтом: s0.victim.ru и s1.victim.ru это victim.ru. Хост в ASCII (punycode)."""
     labels = [x for x in host.lower().rstrip(".").split(".") if x]

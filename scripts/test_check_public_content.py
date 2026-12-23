@@ -51,7 +51,7 @@ class Names(unittest.TestCase):
     def test_client_names_outside_content_block(self):
         # приемка «сломай» 350, п. 3: любое расширение и имя в любом месте файла
         for p in ["pilot/brief-public.md", "docs/acme/brief.md", "tmp/prices-acme.tsv", "x/plan.tsv", "x/site-pages.tsv",
-                  "x/BRIEF-public.MD", "pilot/acme/prices.csv", "pilot/acme/prices.json", "pilot/acme/prices.xlsx",
+                  "x/queries-yandex.tsv", "x/BRIEF-public.MD", "pilot/acme/prices.csv", "pilot/acme/prices.json", "pilot/acme/prices.xlsx",
                   "pilot/acme/prices", "tmp/acme-brief.md", "tmp/acme_prices.tsv", "tmp/acme-plan.tsv",
                   "tmp/brief-public.txt", "tmp/brief-public.pdf", "tmp/brief.markdown", "tmp/бриф-acme.md", "tmp/цены.tsv",
                   "docs/BRIEF.md", "docs/PRICES.md",

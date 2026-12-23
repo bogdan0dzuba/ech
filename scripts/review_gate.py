@@ -93,7 +93,7 @@ ROOT_SENSITIVE = frozenset({"app", "layout", "roles", "setup", "config", "connec
                             "pageedit"})  # тексты согласия на правку вышедших страниц
 SCREEN_SENSITIVE = frozenset({
     "accessinvite",  # создание и отзыв ссылки на подключение одного сайта (решение 1241)
-    "layout", "googleaccess", "wordpressaccess", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
+    "layout", "googleaccess", "wordpressaccess", "wordpresssection", "webmasterverify", "publishingcard", "manualpublishing", "published", "siteedit",
     "login", "settings", "notify", "projectswitcher", "strategy", "articles", "articleview", "articlecard", "cardview", "readerslot",
     "packagecard", "packagetext", "blogcard", "quicksite", "leadgoals", "siteplan", "firstdiagnostics", "audit",
     # экраны с изменяющими методами api (REVIEW-TIERS §1 п. 2): токен и согласие на автослияние, место блога (#801, С2), выбор репозитория приложения GitHub (решение 819), экран «Подключение блога» (docs/CONNECT-BLOG.md), отключение сайта владельцем (решение 917).
@@ -101,6 +101,8 @@ SCREEN_SENSITIVE = frozenset({
     "repoaccess", "blogplace", "githubappconnect", "blogconnect", "siteoff",
     # Telegram-канал клиента: код владения, согласие на публикации и отключение (Refs #817, #1127).
     "telegramaccess",
+    # Добавление сайта клиента в Google: подтверждение аккаунта и код подтверждения (Issue #357).
+    "googlesitecard",
     # Проверка страниц в поиске: согласие хранить числа Google, запрет новых статей, решения по страницам (решение 1344).
     "pagewatch",
     # итог по страницам: отзыв разрешений и снятие паузы выпуска владельцем (решение 1400)

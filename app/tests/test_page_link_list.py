@@ -92,6 +92,19 @@ def test_words_with_half_of_the_topic_are_enough():
     assert pe._best_place({"title": "а", "sources": []}) is None
 
 
+def test_missing_sources_in_the_repo_are_named(st):
+    """Google страницы знает, а их файлов в основной ветке нет: причина своя, а не «нет подходящих»."""
+    watch(st, "a1", "Письмо поставщику"), watch(st, "a2", "Письмо поставщику")
+    files = st.gh.branches["main"]["files"]
+    first, second = (PATH.replace("kak-vybrat", s) for s in ("a1", "a2"))
+    kept = files.pop(first), files.pop(second)
+    refused("sources_not_in_repo", auto, st)
+    files[first] = b"---\ntitle: x\n---\n"  # файл есть, места в нем нет: причина уже не только в файлах
+    refused("no_sources", auto, st)
+    files[second] = kept[1]
+    assert auto(st).path == second
+
+
 def test_rejected_page_is_not_offered_again(st):
     first, second = watch(st, "a1", "Письмо поставщику"), watch(st, "a2", "Письмо поставщику")
     edit = auto(st)

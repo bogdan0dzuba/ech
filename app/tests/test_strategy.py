@@ -132,7 +132,7 @@ def site_plan_row():
 
 
 def build(*topics, plan_row="default", month=5, vetoes=None, articles=(), brief=None, brief_sha=BRIEF_SHA,
-          health=None, feedback=None, page_feedback=None):
+          health=None, feedback=None, page_feedback=None, **over):
     ts = st.validate_topic_set(body(*topics), today=TODAY) if topics else None
     if ts:
         ts["imported_at"] = "2026-12-15T09:00:00Z"
@@ -141,7 +141,7 @@ def build(*topics, plan_row="default", month=5, vetoes=None, articles=(), brief=
                     site_url="https://shop.ru", health=health,
                     plan_row=site_plan_row() if plan_row == "default" else plan_row, topic_set=ts,
                     articles=list(articles), vetoes=vetoes or {}, month_articles=month, brief_sha=brief_sha,
-                    feedback=feedback, page_feedback=page_feedback)
+                    feedback=feedback, page_feedback=page_feedback, **over)
 
 
 def card(result, query):
@@ -237,6 +237,34 @@ def test_priority_reasons_and_plan_cap():
     assert r["month_plan"]["status"] == "ok" and len(r["month_plan"]["topics"]) == 2
     assert r["month_plan"]["topics"][0] == hi["key"]
     assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("нет тарифа")
+
+
+def test_equal_topics_take_turns_between_clusters():
+    """Без спроса темы равны: план не уходит в одну группу по алфавиту, первой идет группа, где статей меньше."""
+    boilers = [topic("бойлер %s" % x, cluster="Бойлеры") for x in ("гудит", "капает", "ржавеет")]
+    pumps = [topic("насос %s" % x, cluster="Насосы") for x in ("шумит", "греется")]
+
+    def queries(*topics, month, articles=(), **over):
+        r = build(*topics, month=month, articles=list(articles), **over)
+        by_key = {t["key"]: t["query"] for t in r["topics"]}
+        return [by_key[k] for k in r["month_plan"]["topics"]]
+
+    assert queries(*boilers, *pumps, month=4) == ["бойлер гудит", "насос греется", "бойлер капает", "насос шумит"]
+    # статьи по прежнему набору: их тем в новом наборе нет, а группа известна
+    written = [{"title": "бойлер %s" % x, "slug": "boiler-%s" % x, "cluster": "Бойлеры"} for x in ("свистит", "шипит")]
+    assert queries(*boilers, *pumps, month=2, articles=written) == ["насос греется", "насос шумит"]
+    # закрепленная тема займет место в плане сама: второе место у другой группы
+    key = next(t["key"] for t in build(*boilers)["topics"] if t["query"] == "бойлер ржавеет")
+    assert queries(*boilers, *pumps, month=2, pins={key: {"slot": 0, "replaces": "x"}}) == ["бойлер ржавеет", "насос греется"]
+    # балл сильнее очереди: обе темы с намерением «покупка» идут раньше «обучения» другой группы
+    buy = [{**t, "intent": "покупка"} for t in boilers[:2]]
+    assert queries(*buy, *pumps, month=2) == ["бойлер гудит", "бойлер капает"]
+    # «Бойлер» и «бойлеры» это одна группа, как в выводах по статьям
+    named = [{**t, "cluster": name} for t, name in zip(boilers, ("Бойлеры", "бойлеры", "Бойлер"), strict=True)]
+    assert queries(*named, *pumps, month=2) == ["бойлер гудит", "насос греется"]
+    # спрос сильнее очереди групп: темы одной группы с большим спросом остаются первыми
+    popular = [topic("бойлер %s" % x, cluster="Бойлеры", demand=demand(900)) for x in ("гудит", "капает")]
+    assert queries(*popular, *pumps, month=2) == ["бойлер гудит", "бойлер капает"]
 
 
 def test_month_two_prefers_new_article_to_updates_unless_pinned():
@@ -759,3 +787,77 @@ def test_other_article_slug_does_not_block_new_topic():
         "url": None,
     }])
     assert result["decision"] == "new"
+
+
+# ---------------------------------------------------------------- какая своя страница ближе (симуляция 23.12.2026)
+
+def indexed(*pages):
+    return {"complete": True, "near": False, "total": len(pages), "sitemap": len(pages), "sitemap_state": "complete",
+            "cut": False, "read": len(pages), "unreadable": 0, "lost": 0, "pending": 0,
+            "pages": [{"url": "https://zub.example" + path, "title": title, "h1": h1} for path, title, h1 in pages]}
+
+
+HOME = ("/", "Клиника Улыбка: имплантация, протезирование, лечение кариеса", "Стоматология Улыбка")
+
+
+def decided(query, intent, *pages, articles=()):
+    result = st.build(brief={}, site_url="https://zub.example", health=None, plan_row=None,
+                      topic_set=st.validate_topic_set(body(topic(query, intent=intent)), today=TODAY), articles=list(articles),
+                      vetoes={}, month_articles=5, brief_sha=BRIEF_SHA, page_index=indexed(*pages))
+    return result["topics"][0]
+
+
+def test_topic_goes_to_its_service_page_not_to_first_similar():
+    card = decided("лечение кариеса", "покупка", HOME, ("/uslugi", "Услуги: лечение кариеса и пломбы", "Услуги"),
+                   ("/karies", "Лечение кариеса | Улыбка", "Лечение кариеса"))
+    assert (card["decision"], card["nearest"]["url"]) == ("update", "https://zub.example/karies")
+
+
+def test_closer_article_wins_over_a_wide_service_page():
+    """Близость важнее вида страницы: широкая страница услуг не перебивает статью ровно о том же."""
+    art = {"title": "Лечение кариеса", "slug": "karies-statya", "url": "https://blog.example/karies"}
+    card = decided("лечение кариеса", "покупка", ("/uslugi", "Лечение кариеса, пломбы, коронки и отбеливание", ""), articles=[art])
+    assert card["nearest"]["kind"] == "article"
+
+
+@pytest.mark.parametrize("path", ["", "/", "/?utm=1", "/index.html", "/index.php", "/ru/", "/EN"])
+def test_service_named_only_on_home_gets_its_own_page(path):
+    assert decided("протезирование", "покупка", (path, *HOME[1:]))["decision"] == "new"
+
+
+@pytest.mark.parametrize("path, home", [("/en/index.html", True), ("/de", True), ("/it/", False), ("/pr", False), ("/hr/", False),
+                                        ("/uslugi", False), ("/ru/ceny", False)])
+def test_two_letter_service_section_is_not_home(path, home):
+    assert st.is_home("https://zub.example" + path) is home
+
+
+@pytest.mark.parametrize("title", [
+    "Стоматология Улыбка: имплантация, лечение кариеса, брекеты, отбеливание", "Стоматология | Имплантация, брекеты, кариес, отбеливание",
+    "Стоматология в Казани - имплантация, брекеты, кариес и отбеливание"])
+def test_main_query_of_the_business_stays_with_home(title):
+    """Начало заголовка главной называет сам бизнес: статья под такой запрос соперничала бы с главной."""
+    deti = ("/deti", "Детская стоматология | Улыбка", "")
+    card = decided("стоматология", "покупка", ("/", title, ""), deti)
+    assert (card["decision"], card["nearest"]["url"]) == ("update", "https://zub.example/")
+    card = decided("стоматология", "покупка", ("/", title, ""), deti, ("/stomatologiya", "Стоматология", ""))
+    assert card["nearest"]["url"] == "https://zub.example/stomatologiya"
+    assert decided("отбеливание", "покупка", ("/", title, ""), deti)["decision"] == "new"
+
+
+def test_home_about_the_same_query_is_still_own_page():
+    card = decided("стоматология улыбка", "навигация", HOME)
+    assert (card["decision"], card["nearest"]["url"]) == ("update", "https://zub.example/")
+
+
+@pytest.mark.parametrize("intent, kind", [("обучение", "article"), ("покупка", "page")])
+def test_equally_close_page_and_article_are_chosen_by_intent(intent, kind):
+    art = {"title": "Лечение кариеса", "slug": "karies-statya", "url": "https://blog.example/karies"}
+    card = decided("лечение кариеса", intent, ("/karies", "Лечение кариеса", ""), articles=[art])
+    assert (card["decision"], card["nearest"]["kind"]) == ("update", kind)
+
+
+def test_own_article_found_in_sitemap_is_updated_not_sent_to_human():
+    """Вышедшая статья есть и в карте сайта. Раньше ее там принимали за страницу услуги, и тема ждала человека."""
+    art = {"title": "Как выровнять зубы", "slug": "brekety", "url": "https://WWW.Zub.example/blog/brekety/"}
+    card = decided("брекеты или элайнеры", "сравнение", ("/blog/brekety", "Брекеты или элайнеры | Улыбка", ""), articles=[art])
+    assert (card["decision"], card["nearest"]["kind"], card["nearest"]["slug"]) == ("update", "article", "brekety")

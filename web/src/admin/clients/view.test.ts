@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
-import { activityText, nextActionText, whenText } from "./view";
+import { activityText, nextActionText, publishLabel, READY_LABEL, whenText } from "./view";
 
 // 18.12.2026 12:00 по Москве = 09:00 UTC
 const NOW = Date.parse("2026-12-18T09:00:00Z");
@@ -26,6 +26,20 @@ describe("следующий шаг: настройка сайта", () => {
   it("называет причину настройки, а не общий код", () => {
     expect(nextActionText({ code: "site_setup", who: "team", reason: "check_account" }).title).toBe("Подтвердите, что доступ дал клиент");
     expect(nextActionText({ code: "site_setup", who: "client", reason: null }).title).toBe("Настройка сайта ждет вас");
+    expect(nextActionText({ code: "publish_action_required", who: "team", reason: "place_unknown" }).hint).toMatch(/^Выберите за клиента/);
+    expect(nextActionText({ code: "publish_action_required", who: "client", reason: "place_unknown" }).hint).toMatch(/^Клиент не ответил/);
     expect(nextActionText({ code: "setup_running", who: "team" }).title).toBe("Настройка сайта идет");
+  });
+});
+
+describe("готовность подключений и канал публикации", () => {
+  it("различает подключенный, ручной, отключенный и неизвестный канал", () => {
+    expect(READY_LABEL).toBe("Подключения готовы");
+    expect(publishLabel("connected").label).toBe("Канал подключен");
+    expect(publishLabel("manual").label).toBe("Публикует клиент");
+    expect(publishLabel("action_required").label).toBe("Не подключена");
+    expect(publishLabel("error").label).toBe("Сбой доступа");
+    expect(publishLabel(null).label).toBe("Нет данных");
+    expect(publishLabel("unexpected").label).toBe("Нет данных");
   });
 });

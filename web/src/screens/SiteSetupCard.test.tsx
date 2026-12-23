@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -322,6 +322,36 @@ describe("Настройка сайта: что нужно от человека
   });
 
   const closed = { status: "done" as const, steps: { counter: true, webmaster: true, code: true, data: true } };
+
+  it("после «Все готово» сотруднику назван следующий шаг, клиенту нет (№1206)", async () => {
+    const row = (code: string, group = "act") => ({ id: "c", group, next: { code, who: "me", reason: null, count: null, date: null }, package: null, visits: null, services: {}, report: null, articles: { published: 0, in_review: 0 } });
+    const projects = [{ id: "c", name: "Магазин", role: "owner", site_url: "https://shop.example" }];
+    const staff = { ...me(), platform_role: "admin", projects } as unknown as Me;
+    const sitesOverview = vi.fn().mockResolvedValue([row("fill_company")]);
+    show(active(closed), { sitesOverview }, staff);
+    expect((await screen.findByRole("link", { name: "Заполнить" })).getAttribute("href")).toBe("/brief");
+    expect(screen.getByText("Не заполнены сведения о компании")).toBeTruthy();
+    cleanup();
+    // блог заведен, ждем запись домена: «некуда публиковать» было бы неправдой
+    show(active(closed), { sitesOverview: vi.fn().mockResolvedValue([row("publish_action_required")]), getPublishConnection: vi.fn().mockResolvedValue({ fix: "dns_pending" }) }, staff);
+    expect(await screen.findByText(/Добавить запись домена для блога/)).toBeTruthy();
+    cleanup();
+    show(active(closed), { sitesOverview: vi.fn().mockResolvedValue([row("ok", "run")]) }, staff);
+    await screen.findByText(/Все готово/);
+    await waitFor(() => expect(document.querySelector("[data-next-step]")).toBeNull());
+    cleanup();
+    sitesOverview.mockClear();
+    show(active(closed), { sitesOverview }, { ...staff, platform_role: "client" } as Me);
+    await screen.findByText(/Все готово/);
+    expect(sitesOverview).not.toHaveBeenCalled();
+  });
+
+  it("клиент пропустил Яндекс: сотруднику названы оба пути (№1206)", async () => {
+    show(active({ yandex: false, needs: [need("connect_yandex", { skipped: true })] }));
+    expect(await screen.findByText("Клиент пропустил Яндекс")).toBeTruthy();
+    expect(screen.getByText(/заведет его бесплатно.*рабочий аккаунт/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Подключить рабочий Яндекс" })).toBeTruthy();
+  });
 
   it("законченная настройка без доступа к Яндексу не обещает сбор и предлагает подключить", async () => {
     show(active({ ...closed, yandex: false, steps: { ...closed.steps, data: false }, needs: [need("connect_yandex")] }));
@@ -822,6 +852,20 @@ describe("Настройка сайта: тексты и ответ сервер
     // согласия сотрудника на счетчик еще нет: разрешает он сам, клиента не беспокоим
     expect(needText(need("create_counter", { reason: "consent" }), active())).toMatchObject({ title: "Разрешите создать счетчик", act: null });
     expect(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, journal: [], needs: [{ code: "x", link: true }, { code: "y", link: "да" }] })!.needs.map((n) => n.link)).toEqual([true, false]);
+  });
+
+  it("чей аккаунт: логин виден сразу, без него просим спросить клиента", () => {
+    const [known] = normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, journal: [], needs: [{ code: "check_account", account: "ivan.petrov" }] })!.needs;
+    expect(needText(known, active()).text).toContain("«ivan.petrov»");
+    const blind = needText(need("check_account"), active()).text;
+    expect(blind).toContain("Спросите клиента");
+    expect(blind).not.toContain("undefined");
+  });
+
+  it("плагин может поставить клиент: говорим, только пока действует ссылка", () => {
+    expect(needText(need("install_plugin", { link: true }), active()).text).toContain("на странице по вашей ссылке");
+    expect(needText(need("install_plugin"), active()).text).not.toContain("ссылке");
+    expect(needText(need("install_plugin", { link: true, connected: true }), active()).text).not.toContain("ссылке");
   });
 
   it("«это аккаунт клиента» уходит только по своей кнопке, прежнее подтверждение само не повторяется", async () => {

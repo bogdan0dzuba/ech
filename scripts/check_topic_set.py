@@ -52,7 +52,7 @@ CODES = {
     "too_many_segments": "страниц под отрасли больше %d: оставить отрасли, которые ищут чаще" % st.MAX_SEGMENTS,
     "no_segment_demand": "отрасль без доказанного спроса: такого запроса нет в снимке Вордстата или его ищут реже %d раз в "
                          "месяц (словоформа и порядок слов не важны)" % SEGMENT_SHOWS,
-    "demand_from_model": "в наборе от модели спрос не принимается: число модели не проверить",
+    "demand_from_model": "в наборе от модели спрос не пишется: число из снимка Вордстата ставит доставка",
     "not_model": "набор треда пишется с source: model (manual только для набора сотрудника, флаг --manual)",
     "brief_mismatch": "brief_sha не равен sha256 файла brief-public.md входа: набор сделан не по этому брифу",
     "no_brief": "во входе нет brief-public.md",
@@ -131,11 +131,11 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
         for text in (title, h1):
             stems = st.stemset(text)
             if stems:
-                page_keys.append(("страницу " + url, stems))
+                page_keys.append(("страницу " + url, stems, st.home_head(url, text)))
     for path, title in articles:
         stems = st.stemset(title)
         if stems:
-            page_keys.append(("статью %s «%s»" % (path, title), stems))
+            page_keys.append(("статью %s «%s»" % (path, title), stems, None))
     known, groups = {_page(url) for url, _, _ in pages}, {}
     for t in clean["topics"]:
         for url in t.get("pages", ()):
@@ -176,7 +176,7 @@ def check(body_bytes: bytes, brief: bytes | None, pages: list, manual: bool = Fa
         if near is not None:
             notes.append((i, "query", "близка к теме %d: сервер поставит «нужна проверка»" % near))
         kept.append((i, stems, segment))
-        page = next((u for u, s in page_keys if st.covers(stems, segment, s)), None)
+        page = next((u for u, s, head in page_keys if st.covers(stems, segment, s, head=head)), None)
         if page is not None:
             notes.append((i, "query", "похожа на свою %s: сервер поставит «обновление», «нужна проверка» "
                                       "или отказ, новой статьи не будет" % page))
@@ -208,6 +208,9 @@ def main(argv=None) -> int:
     for n in notes:
         print(_line("замечание", n))
     if clean is not None:
+        found = wk.demands(args.input, [t["query"] for t in clean["topics"]])
+        if wk.client_rows(args.input)[1]:  # числа в карточки поставит доставка, здесь только сколько тем их получит
+            print("тем, чей запрос есть в снимке Вордстата: %d из %d (им доставка поставит число, если клиент в wordstat-clients.txt)" % (sum(d is not None for d in found), len(found)))
         clusters = sorted({t["cluster"] for t in clean["topics"]})
         intents = {k: sum(1 for t in clean["topics"] if t["intent"] == k) for k in st.INTENTS}
         print("тем: %d, из них страниц под отрасль: %d, кластеров: %d, намерения: %s" % (

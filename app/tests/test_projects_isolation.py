@@ -398,6 +398,7 @@ ISOLATION = {
     "site_edit_event": ROUTE + " (журнал безопасной правки)",
     "site_setup": ROUTE + " (настройка сайта, Issue 1207); запись: " + WORKER,
     "site_setup_op": ROUTE + " (журнал настройки сайта); запись: " + WORKER,
+    "google_site": ROUTE + " (добавление сайта в Search Console, Issue 357); запись: " + WORKER,
     # репозиторий сайта (решение 131): формат подтверждает админка, токен читает публикатор; кабинет этапом 3 (ROUTE)
     "repo_access": ADMIN + "; " + WORKER,
     # решения по файлам блога echo-ai.tech (решение 895, часть 5а): пишет сверка выкладки (echo-ctl), решает админка

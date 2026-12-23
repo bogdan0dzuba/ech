@@ -689,6 +689,8 @@ class WpCredential(Base):
             "credentials", "not_logged_in", "excessive_rights", "insufficient_rights", "forbidden", "rest_disabled",
             "redirect", "url", "resolve", "tls", "network", "unexpected", "not_app_password", "site_changed",
             "client")), name="ck_wp_credential_reason"),
+        CheckConstraint("section_source IS NULL OR section_source IN ('auto', 'manual')",
+                        name="ck_wp_credential_section"),
     )
     id: Mapped[uuid.UUID] = _id()
     client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
@@ -708,6 +710,12 @@ class WpCredential(Base):
     attempt_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     changed_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     checked_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # раздел (рубрика) сайта для статей: source auto (нашли сами, id пуст: не нашли), manual (выбрал сотрудник, id пуст:
+    # рубрика по умолчанию), NULL: не выбирали. sections: список с сайта на последней проверке [{id, name, count}]
+    section_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    section_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    section_source: Mapped[str | None] = mapped_column(String(8), nullable=True)
+    sections: Mapped[list | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
 
 class Brief(Base):
@@ -1397,6 +1405,46 @@ class SiteSetupOp(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+GOOGLE_SITE_STATUSES = ("active", "done", "expired")
+
+
+class GoogleSite(Base):
+    """Добавление сайта клиента в Search Console за него (Issue #357, echo_api.google_site): одна строка на сайт, пока
+    подключен тот же Google. conn_version: какое подключение (shown_version), с другим прежние код и подтверждение
+    аккаунта не действуют. tag: значение метатега google-site-verification, на сайте оно публичное."""
+
+    __tablename__ = "google_site"
+    __table_args__ = (
+        ForeignKeyConstraint(["site_id", "client_id"], ["site.id", "site.client_id"], ondelete="CASCADE",
+                             name="fk_google_site_site"),
+        CheckConstraint("status IN %s" % (GOOGLE_SITE_STATUSES,), name="ck_google_site_status"),
+        CheckConstraint("status <> 'active' OR (next_at IS NOT NULL AND deadline_at IS NOT NULL)",
+                        name="ck_google_site_active"),
+        Index("ix_google_site_due", "next_at", postgresql_where=text("status = 'active'")),
+    )
+    site_id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True)
+    client_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("client.id", ondelete="CASCADE"))
+    host: Mapped[str] = mapped_column(String(253))
+    conn_version: Mapped[str] = mapped_column(String(64))
+    status: Mapped[str] = mapped_column(String(8), default="active")
+    # чей доступ и кто запустил; доступ по ссылке: сотрудник, который ее выпустил
+    started_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    account_checked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    property_url: Mapped[str | None] = mapped_column(String(300), nullable=True)  # https://имя/, как сайт открывается
+    # адрес показал сам сайт; False: сайт не ответил, адрес взят из проекта и перепроверяется
+    url_seen: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    tag: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    need: Mapped[str | None] = mapped_column(String(24), nullable=True)  # чего ждем от человека, короткий код
+    checks: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    next_at: Mapped[datetime | None] = _ts(nullable=True)
+    deadline_at: Mapped[datetime | None] = _ts(nullable=True)
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
+    lease_until: Mapped[datetime | None] = _ts(nullable=True)
+    checked_at: Mapped[datetime | None] = _ts(nullable=True)
+    created_at: Mapped[datetime] = _ts(default=now)
+    updated_at: Mapped[datetime] = _ts(default=now)
+
+
 class SiteMetric(Base):
     """Последние числа для страницы «Здоровье сайта» (Issue #114): одна строка на клиента и источник.
 
@@ -1542,15 +1590,15 @@ class WmSync(Base):
 
 class WmQuery(Base):
     """Популярные запросы Яндекс Вебмастера по сайту клиента (Issue #679, решение 153 предв., миграция 0061 предв.).
-    Строка на клиента: последний снимок до 500 запросов за окно 28 дней, только агрегаты (запрос, показы, клики,
-    средняя позиция), без данных посетителей и без связи запроса со страницей.
+    Строка на клиента: последний снимок до 500 запросов за окно 28 дней (пусто: за последнюю неделю), только агрегаты
+    (запрос, показы, клики, средняя позиция), без данных посетителей и без связи запроса со страницей.
 
     Пишет только сборщик Вебмастера (webmaster_collect, флаг ECHO_WM_QUERIES); читают админка («Набор тем») и
     стратегия. host_id: сайт Вебмастера снимка; сменился сайт: снимок к новому не относится (не показывается).
     status: ok (строки есть), empty (Яндекс ответил без запросов: «нет данных», не ноль), error (код в error; прежние
     строки того же сайта и их дата остаются). Запросы, похожие на ПДн (pii.kinds), не сохраняются: считаются в
     dropped_pii. Стирается при отключении Яндекса (connections.revoke), при слиянии аккаунтов (DROP) и с клиентом
-    (каскад). Наружу (ech-content, внешние модели) не выгружается до решения владельца и юриста."""
+    (каскад). Наружу (ech-content, внешние модели) уходят только запросы двух наших сайтов (queries_export.py)."""
 
     __tablename__ = "wm_query"
     __table_args__ = (

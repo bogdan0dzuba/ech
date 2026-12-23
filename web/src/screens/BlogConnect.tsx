@@ -9,15 +9,16 @@ import { agentConnectPrompt, developerSpec, HANDOFF_NO_LINK, handoffLink, selfSt
 import { githubChoosePending } from "../connectReturn";
 import { loadProbe } from "../loadProbe";
 import { errorText } from "../errors";
-import { expectedButHost } from "../expectedSite";
+import { expectedEngine } from "../expectedSite";
 import { platformOf } from "../found";
 import { ENGINE_LABEL } from "../guides";
-import { isOwner } from "../roles";
+import { hasSection, isOwner } from "../roles";
 import { Badge, toast, type Tone as BadgeTone } from "../ui/kit";
 import { BlogCard } from "./BlogCard";
 import { BlogPlaceQuestion } from "./BlogPlace";
 import { RepoAccess } from "./RepoAccess";
 import { WordPressAccess } from "./WordPressAccess";
+import { WordPressSection } from "./WordPressSection";
 import { withContact } from "../ui/contact";
 
 type Panel = "auto" | "agent" | "developer" | null;
@@ -153,6 +154,8 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   // домен подтвержден, а блог не откроется: подключать заново нечего, помеху и запись домена показывает карточка блога
   const blocked = blogBlocked(pc);
   const connected = pc?.state === "connected" || pc?.state === "team_pending" || blocked;
+  // формат подтверждает сотрудник с разделом «Клиенты», а не безымянные «мы»
+  const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && !me.support && hasSection(me, "clients");
   const cardInPanel = panel === "auto" && method === "subdomain";
   const platform = platformOf(site.url);
   const primary = primaryAction(method, engine, platform);
@@ -185,7 +188,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       const hint = placeHint(probe, cur.url);
       let changed = false;
       if (method === "github_app" && engine === "static" && cur.engine !== "static") {
-        await api.saveSite({ url: cur.url, engine: "static", metrika_counter_id: cur.metrika_counter_id, expected: expectedButHost(cur) });
+        await api.saveSite({ url: cur.url, engine: "static", expected: expectedEngine(cur) });
         changed = true;
       }
       if ((method === "github_app" || method === "wordpress" || method === "tilda") && !cur.blog_place && hint?.place === "path" && hint.url) {
@@ -208,7 +211,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
     run("engine", async () => {
       const cur = me.site!;
       if (cur.engine !== e) {
-        await api.saveSite({ url: cur.url, engine: e, metrika_counter_id: cur.metrika_counter_id, expected: expectedButHost(cur) });
+        await api.saveSite({ url: cur.url, engine: e, expected: expectedEngine(cur) });
         await refresh();
       }
       setPanel(null);
@@ -240,11 +243,17 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       else toast("Хорошо, подключить можно в любой момент здесь же");
     });
 
+  const wordpressChanged = () => {
+    void load();
+    setCardKey((n) => n + 1); // раздел для статей читает список разделов заново
+  };
+
   const check = () =>
     run("check", async () => {
       const r = await api.checkPublishConnection();
       setPc(r);
       setNote(checkNote(r));
+      if (site?.engine === "unknown" && r.kind === "wordpress") void refreshQuiet().catch(() => undefined); // движок узнала проверка
       setCardKey((n) => n + 1); // карточка блога читает помеху сама: после проверки прежний ответ устарел
     });
 
@@ -264,7 +273,11 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
         </p>
       )}
       {loadError && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(loadError)}</p>}
-      {view && view.text && <p style={{ margin: 0 }} data-status-text>{withContact(view.text)}</p>}
+      {confirmsFormat ? (
+        <p style={{ margin: 0 }} data-status-text>
+          Доступ к репозиторию есть. Статьи пойдут, когда вы подтвердите их формат: <Link to={`/admin/clients/${encodeURIComponent(me.client.id)}`}>карточка клиента</Link>, «Действия», «Формат статьи».
+        </p>
+      ) : view && view.text && <p style={{ margin: 0 }} data-status-text>{withContact(view.text)}</p>}
       {!connected && pc && pc.state !== "developer_pending" && (pc.state !== "manual" || primary === "later") && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found), engine, platform)}</p>}
 
       {owner && !connected && panel === "auto" && (
@@ -298,7 +311,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           </button>
         </div>
       )}
-      {panel === "auto" && <AutoPanel method={method} onChange={load} />}
+      {panel === "auto" && <AutoPanel method={method} onChange={load} onWordPress={wordpressChanged} />}
       {panel === "agent" && (
         <div className="ai-task" data-handoff-panel="agent">
           <b>{copied ? "Задание скопировано" : "Скопируйте задание вручную"}</b>
@@ -341,6 +354,8 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       {note && <p className="small" role="status" style={{ margin: 0 }}>{note}</p>}
       {error && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(error)}</p>}
 
+      {pc?.kind === "wordpress" && pc.checkable && <WordPressSection key={`section-${cardKey}`} />}
+
       {blocked && !cardInPanel && <BlogCard key={cardKey} onChange={load} />}
 
       <details data-blog-more>
@@ -367,7 +382,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           )}
           <BlogPlaceQuestion connected={pc?.kind === "blog" && (pc.state === "connected" || blocked)} />
           {(panel !== "auto" || method !== "github_app") && <RepoAccess hideWhenNone={method !== "github_app"} />}
-          {(panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess />}
+          {(panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess onChange={wordpressChanged} />}
           {site.blog_place === "path" && <BlogCard onlyIfEnabled onChange={load} />}
           {/* на адресе платформы карточка нужна, только чтобы выключить начатый раньше блог */}
           {!blocked && !cardInPanel && (!platform || (pc?.kind === "blog" && pc.checkable)) && (site.blog_place === "subdomain" || site.blog_place === "none") && <BlogCard onChange={load} />}
@@ -386,9 +401,9 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 }
 
 /** Блок главного действия: только выбранный способ. */
-function AutoPanel({ method, onChange }: { method: ReturnType<typeof bestMethod>; onChange: () => void }) {
+function AutoPanel({ method, onChange, onWordPress }: { method: ReturnType<typeof bestMethod>; onChange: () => void; onWordPress: () => void }) {
   if (method === "github_app") return <RepoAccess />;
-  if (method === "wordpress") return <WordPressAccess />;
+  if (method === "wordpress") return <WordPressAccess onChange={onWordPress} />;
   if (method === "subdomain") return <BlogCard onChange={onChange} />;
   if (method === "tilda") return <TildaPanel />;
   return null;

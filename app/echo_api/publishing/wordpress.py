@@ -43,7 +43,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from . import media
+from . import media, wp_sections
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -65,6 +65,7 @@ TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=5.0)
 RECONCILE_DEADLINE = 120.0  # секунд на всю сверку (обычно 6 запросов)
 TOTAL_DEADLINE = 110.0       # секунд на один вызов: меньше 2 минут правила 3
 LEARN_DEADLINE = 20.0       # секунд на оба чтения корней: зависший корень не съедает срок самой записи
+SECTION_DEADLINE = 20.0     # секунд на проверку раздела перед записью
 MAX_BODY = 4 * 1024 * 1024   # байт ответа, который мы готовы читать (после распаковки: предел один и тот же)
 SMALL_BODY = 1024 * 1024     # ответы «кто я», проверка пароля, отзыв пароля: в них нет списков и текстов записей
 MAX_PAGES = 5                # страниц по 100 записей при сверке; больше значит, что что-то не так
@@ -417,6 +418,8 @@ class WordPressAdapter:
     def publish(self, article):
         marker = _marker(self._token(article.key))
         html, featured, urls = article.html, None, {}
+        if article.section_id is not None:
+            self._require_section(article.section_id)
         if article.images:
             # картинки грузятся до записи: любой сбой здесь это NotSent (записи еще нет, повтор находит загруженное по
             # метке в описании), а MediaUnresolved публикатор переводит в failed до создания записи (docs/ARTICLE-MEDIA.md)
@@ -434,6 +437,8 @@ class WordPressAdapter:
         body = {"title": article.title, "slug": article.slug, "status": "publish", "content": marker + "\n" + html}
         if featured is not None:
             body["featured_media"] = featured
+        if article.section_id is not None:
+            body["categories"] = [article.section_id]
         if article.excerpt:
             body["excerpt"] = article.excerpt
         err = None
@@ -448,6 +453,44 @@ class WordPressAdapter:
             self._verify_images(post, featured, [urls[n] for n in inline if n in urls])
         return post
 
+    # --- раздел (рубрика) для статей -------------------------------------------------------------------------------
+
+    def _require_section(self, section_id):
+        """Раздел на сайте еще есть. Несуществующий WordPress молча пропускает, и запись выходит без раздела (стенд,
+        6.4.3), поэтому проверяем до загрузки картинок и создания записи. id в ответе не сверяем: на многоязычном сайте
+        плагин языков может ответить переводом раздела. Отказ (3xx, 4xx) значит то же, что при создании записи."""
+        status, headers, raw = self._media_call("GET", "/categories/%d" % section_id, self._clock() + SECTION_DEADLINE,
+                                                what="раздел", params={"_fields": "id"})
+        if status == 200:
+            found = _safe_json(raw)
+            if isinstance(found, dict) and type(found.get("id")) is int:
+                return
+            raise NotSent("раздел: ответ площадки не разобран, записи еще нет")
+        if status == 404 and _code(raw) == "rest_term_invalid":
+            raise Rejected("раздела для статей на сайте больше нет: выберите другой на экране «Подключение блога» и повторите")
+        if 300 <= status < 500 and status not in (408, 425, 429):
+            _post_result(status, headers, raw)
+        _media_status_error(status, headers, raw, "раздел")
+
+    def sections(self, deadline=None):
+        """Разделы сайта (`wp_sections.parse`), самые наполненные первыми. Больше 300: только первые 300. None: прочитать
+        не удалось. Только чтение, исключений нет: без списка доступ все равно годится."""
+        out = []
+        try:
+            for page in range(1, wp_sections.LIMIT // 100 + 1):
+                status, _, raw = self._request("GET", "/categories", deadline=deadline, params={
+                    "per_page": 100, "page": page, "orderby": "count", "order": "desc",
+                    "_fields": "id,name,slug,parent,count"})
+                part = wp_sections.parse(_loads(raw)) if status == 200 else None
+                if part is None:
+                    return None
+                out += part
+                if len(part) < 100:
+                    break
+        except Exception:  # noqa: BLE001 - без цепочки: в ней запрос с паролем
+            return None
+        return list({s["id"]: s for s in out}.values())
+
     # --- картинки в медиатеке --------------------------------------------------------------------------------------
 
     def _media_token(self, key, img):
@@ -456,7 +499,7 @@ class WordPressAdapter:
         alt = hashlib.sha256(img.alt.encode("utf-8")).hexdigest()[:16]
         return self._token("media:%s:%s:%s:%s" % (key, img.name, img.sha256, alt))
 
-    def _media_call(self, method, route, deadline, **kw):
+    def _media_call(self, method, route, deadline, what="картинка", **kw):
         """Вызов до создания записи: любой сбой связи или ответа 5xx это NotSent (записи нет), постоянные отказы Rejected."""
         err = None
         try:
@@ -464,7 +507,7 @@ class WordPressAdapter:
         except Exception as e:
             err = _publish_error(e)
             if isinstance(err, Unknown):
-                err = NotSent("картинка: ответ площадки не получен (%s), записи еще нет" % type(e).__name__)
+                err = NotSent("%s: ответ площадки не получен (%s), записи еще нет" % (what, type(e).__name__))
         raise err
 
     def _ensure_media(self, article, img, deadline):
@@ -884,8 +927,8 @@ def _media_item(d):
     return d["id"], url
 
 
-def _media_status_error(status, headers, raw):
-    """Ответ на загрузку файла без успеха: постоянный отказ Rejected, временный NotSent (записи еще нет)."""
+def _media_status_error(status, headers, raw, what="картинка"):
+    """Ответ на загрузку файла (what: или проверку раздела) без успеха: постоянный отказ Rejected, временный NotSent (записи еще нет)."""
     if status == 429:
         try:
             wait = max(0, min(int(headers.get("Retry-After", "")), 3600))
@@ -893,11 +936,11 @@ def _media_status_error(status, headers, raw):
             wait = None
         raise NotSent("площадка просит подождать (429)", retry_after=wait)
     if status >= 500 or status in (408, 425):
-        raise NotSent("картинка: ответ площадки HTTP %d, записи еще нет" % status)
+        raise NotSent("%s: ответ площадки HTTP %d, записи еще нет" % (what, status))
     code = _code(raw)
     if status == 413:
         raise Rejected("картинка слишком велика для сайта (HTTP 413)")
-    raise Rejected("картинку площадка не приняла (HTTP %d%s)" % (status, ", " + code if code else ""))
+    raise Rejected("%s: площадка отказала (HTTP %d%s)" % (what, status, ", " + code if code else ""))
 
 
 def _marker(token):

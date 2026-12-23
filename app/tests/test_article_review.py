@@ -514,6 +514,56 @@ def test_feedback_raises_and_lowers_groups(db, full):  # noqa: F811
     assert not any("визит" in v["reason"] or "ё" in v["reason"] for v in got["clusters"].values())
 
 
+def test_group_is_raised_by_visits_per_article_not_by_their_number(db, full):  # noqa: F811
+    """У «Много» 12 визитов на четыре статьи, у «Мало» 11 на одну: поднимается только вторая."""
+    fp = pick_goals(db, full)
+    topic_set(db, full, *[topic("mnogo %s" % x, cluster="Много") for x in "abcd"],
+              *[topic("malo %s" % x, cluster="Мало") for x in "abcde"])
+    long_ago = END - 40 * DAY
+    many = [published(db, full, "mnogo-%s" % x, long_ago) for x in "abcd"]
+    few = published(db, full, "malo-a", long_ago)
+    for x in "bcde":  # на этом адресе счетчик никого не видел: среднее «Мало» эти статьи не занижают
+        published(db, full, "malo-%s" % x, long_ago, url="https://old.example.ru/malo-%s/" % x)
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, 1), {}, leads_set=fp)
+    put_days(db, full, "metrika", END, END, (100, 9), {**dict.fromkeys(many, (3, 1)), few: (11, 0)}, leads_set=fp)
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    # заявки есть только у «Много»: на статью их больше среднего, поэтому группа поднята за заявки, а не за визиты
+    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Много"): "leads", st.topic_key("Мало"): "visits"}
+    db.execute(ArticleDayPage.__table__.update().values(leads=0))
+    db.commit()
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    assert {k: v["verdict"] for k, v in got.items()} == {
+        st.topic_key("Мало"): "visits", st.topic_key("Много"): "below"}
+    assert got[st.topic_key("Много")]["points"] == 0
+    # одна заявка на четыре статьи против трех на одну: меньше среднего, за заявки поднята только «Мало»
+    db.execute(ArticleDayPage.__table__.update().where(ArticleDayPage.publication_id == many[0]).values(leads=1))
+    db.execute(ArticleDayPage.__table__.update().where(ArticleDayPage.publication_id == few).values(leads=3))
+    db.commit()
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Мало"): "leads", st.topic_key("Много"): "below"}
+
+
+def test_new_group_does_not_lose_by_age(db, full):  # noqa: F811
+    """По полвизита в день у обеих групп: статья старой собрала 45, новой 16, поднимаются обе."""
+    topic_set(db, full, topic("staraya a", cluster="Старая"), topic("novaya a", cluster="Новая"))
+    old_one, new_one = published(db, full, "staraya-a", END - 95 * DAY), published(db, full, "novaya-a", END - 32 * DAY)
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, None), {}, leads_set=None)
+    put_days(db, full, "metrika", END, END, (100, None), {old_one: (45, None), new_one: (16, None)}, leads_set=None)
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    assert {v["verdict"] for v in got.values()} == {"visits"} and len(got) == 2
+
+
+def test_group_below_average_is_not_raised_by_former_pages():
+    one = topic("замена насоса", cluster="Насосы")
+    key = st.topic_key("Насосы")
+    fb = {"status": "ok", "clusters": {key: {"verdict": "below", "points": 0.0, "reason": "меньше среднего"}}}
+    pages = {"status": "ok", "clusters": {key: {"verdict": "leads", "points": 1.0, "reason": "прежние страницы"}}}
+    got, plain = build_strategy(one, feedback=fb, page_feedback=pages), build_strategy(one)
+    assert card(got, one["query"])["priority"] == card(plain, one["query"])["priority"]
+    assert "прежние страницы" not in card(got, one["query"])["reasons"]
+    assert got["article_feedback"]["groups"] == {"leads": 0, "visits": 0, "silent": 0}
+
+
 def test_silent_group_needs_enough_old_articles_and_a_visible_site(db, full):  # noqa: F811
     topic_set(db, full, *[topic("tiho %s" % x, cluster="Тихо") for x in "abc"])
     for x, day in (("a", FIRST90 - DAY), ("b", FIRST90 - DAY), ("c", END - 40 * DAY)):
@@ -612,6 +662,23 @@ def test_strategy_reads_feedback_and_names_the_input(db, full, old, monkeypatch)
         "name": "article_feedback", "status": "ok", "at": END.isoformat(), "reason": None}
     assert result["article_feedback"]["groups"] == {"leads": 0, "visits": 1, "silent": 0}
     assert any("приводят людей из поиска" in r for r in card(result, "котел шумит")["reasons"])
+
+
+def test_new_topic_set_remembers_groups_of_written_articles(db, full, monkeypatch):  # noqa: F811
+    """После смены набора написанных тем в нем нет, но группа, по которой статья уже есть, уступает очередь."""
+    monkeypatch.setattr(svc, "now", lambda: NOW)
+    topic_set(db, full, topic("boiler gudit", cluster="Бойлеры"))
+    published(db, full, "boiler-gudit", END - 40 * DAY)
+    db.execute(StrategyTopicSet.__table__.update().values(imported_at=NOW - timedelta(days=30)))
+    db.commit()
+    topic_set(db, full, topic("бойлер капает", cluster="Бойлеры"), topic("насос шумит", cluster="Насосы"))
+    site = db.scalar(select(Site).where(Site.client_id == full))
+    ts = db.scalar(select(StrategyTopicSet).order_by(StrategyTopicSet.imported_at.desc()))
+    seen = {}
+    real = st._written
+    monkeypatch.setattr(st, "_written", lambda articles: seen.setdefault("n", real(articles)))
+    svc.calculate(db, full, site, ts)
+    assert seen["n"] == {st.topic_key("Бойлеры"): 1}
 
 
 def test_telegram_does_not_call_a_technical_check_an_edit():

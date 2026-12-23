@@ -6,7 +6,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, RepoAccess, WordPressAccess } from "./api/types";
 import { repoStateNote } from "./repoAccess";
 import { GA4_NOT_CONNECTED, google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, googleReconnectLoses, gscLabel } from "./google";
-import { WEBMASTER_RIGHTS, yandex } from "./setup";
+import { WEBMASTER_RIGHTS, webmasterRights, yandex } from "./setup";
 import { webmasterHostName } from "./domain/url";
 import { platformOf } from "./found";
 import { BLOG_BLOCKED_NOTE, blogBlockedByDns } from "./dnsGuide";
@@ -172,10 +172,10 @@ function viaYandex(me: Me, picked: boolean, what: string): { state: ConnState; n
  * Нет данных о правах (null) ничего не меняет: утверждать «не подтверждено» без ответа сервера нельзя.
  */
 export function webmasterState(me: Me, base: { state: ConnState; note: string }): { state: ConnState; note: string } {
-  const rights = me.site?.webmaster_rights;
+  const rights = webmasterRights(me.site);
   if (base.state !== "connected" || !rights || rights === "ok") return base;
   const note = WEBMASTER_RIGHTS[rights].note;
-  if (rights === "checking") return { state: "in_progress", note };
+  if (rights === "checking" || rights === "setup") return { state: "in_progress", note };
   if (rights === "unavailable") return { state: "no_data", note };
   return { state: "action_required", note };
 }
@@ -188,7 +188,7 @@ export function metrikaLine(me: Me): string | null {
 export function webmasterLine(me: Me): string | null {
   const id = me.site?.webmaster_host_id;
   if (!id) return null;
-  const rights = me.site?.webmaster_rights;
+  const rights = webmasterRights(me.site);
   const problem = viaYandex(me, true, "").note || (rights && rights !== "ok" ? WEBMASTER_RIGHTS[rights].what : "");
   return [webmasterHostName(id) ?? "сайт выбран", problem].filter(Boolean).join(". ");
 }
@@ -251,7 +251,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     out.push({
       id: "google",
       title: "Google: Search Console и GA4",
-      about: "Поиск и посещаемость из Google, числа раз в сутки. По желанию, только чтение.",
+      about: me.google_site_add ? "Поиск и посещаемость из Google, числа раз в сутки. По желанию. Если сайта в Search Console нет, добавим его сами." : "Поиск и посещаемость из Google, числа раз в сутки. По желанию, только чтение.",
       ...withSkip("google", googleState(me), skipped),
       needsSite: !site,
       skippable: true,
@@ -363,6 +363,12 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   return { state: "in_progress", note: [`Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };
 }
 
+/** Раздел для статей искали и не выбрали: что сделать сотруднику. Выбран или не искали (прежние подключения): молчим. */
+function sectionNote({ section, sections }: WordPressAccess): string {
+  if (section?.source !== "auto" || section.id !== null) return "";
+  return sections ? ". Раздел для статей не нашли: выберите его" : ". Разделы сайта прочитать не удалось: статьи выйдут в рубрику по умолчанию";
+}
+
 function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: Loadable<RepoAccess>): { state: ConnState; note: string } {
   const site = me.site;
   if (!site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
@@ -377,7 +383,7 @@ function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: L
   if (wp.status === "failed") return { state: "no_data", note: "Состояние доступа получить не удалось" };
   switch (wp.data.status) {
     case "connected":
-      return { state: "connected", note: "Пароль приложения WordPress сохранен" };
+      return { state: "connected", note: `Пароль приложения WordPress сохранен${sectionNote(wp.data)}` };
     case "action_required":
       return { state: "action_required", note: "Доступ к WordPress перестал работать: проверьте или выдайте заново" };
     default:
@@ -388,7 +394,10 @@ function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: L
 export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state: ConnState; note: string } {
   if (!me.site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
   // Ответа «где выходят статьи» нет: поддомен не предлагаем, просим ответить (решение 768).
-  if (!me.site.blog_place) return { state: "not_connected", note: "Блог не подключен: кабинет сам найдет его на сайте" };
+  if (!me.site.blog_place) {
+    const own = !me.site.repo_kept ? platformOf(me.site.url) : null; // tilda.ws: блог завести негде
+    return { state: "not_connected", note: own && (own === "tilda.ws" || me.site.engine === "tilda") ? `Для статей нужен свой домен: у сайта на ${own} его нет. Подключите домен в Тильде и смените адрес сайта здесь` : "Блог не подключен: кабинет сам найдет его на сайте" };
+  }
   // Раздел сайта, куда сами мы класть статьи не умеем: настраивать нечего, публикует клиент (решение 94).
   if (me.site.blog_place === "path") {
     // блог на поддомене остался включенным: публикатор ждет, чтобы статья не вышла на двух адресах (place_conflict)
@@ -498,7 +507,7 @@ export function publishingLine(me: Me, extras: Extras, skipped: ReadonlySet<Serv
   if (publishKind(site.engine, site.blog_place, site.repo_kept) === "repo") {
     const r = accessState(me, undefined, extras.repo);
     const tail: Record<ConnState, string> = {
-      connected: "доступ выдан, сливаете запросы вы",
+      connected: extras.repo?.status === "ready" && extras.repo.data.auto_merge ? "доступ выдан, запросы сливаем мы" : "доступ выдан, сливаете запросы вы",
       configured: "доступ настроен",
       action_required: "доступ перестал работать, проверьте или выдайте заново",
       not_connected: skipped.has("access") ? "доступ пропущен, статьи на сайт пока не выйдут" : "блог пока не подключен, без этого статьи на сайт не выйдут",

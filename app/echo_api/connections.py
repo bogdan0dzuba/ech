@@ -365,6 +365,9 @@ def erase_google_data(db: Session, client_id) -> None:
     # (hold_new) остается, иначе отключение Google молча открыло бы выпуск. После Site: тот же порядок блокировок,
     # что у смены адреса сайта
     page_watch_gate.forget(db, client_id, enabled=False)
+    from echo_api import google_site  # google_site -> connections: импорт на месте, без цикла
+
+    google_site.forget(db, client_id)  # незаконченное добавление сайта шло с этим доступом (Issue #357)
 
 
 def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = True,
@@ -407,6 +410,9 @@ def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = T
         # чтение статей из контентной аналитики Метрики (Issue #858): недели и строки статей (каскадом) стираются при
         # отключении Яндекса; сборщик пишет под блокировкой строки подключения (article_reading._still_same)
         db.execute(delete(ArticleReadingWeek).where(ArticleReadingWeek.client_id == client_id))
+        from echo_api import site_setup  # site_setup -> connections: импорт на месте, без цикла
+
+        site_setup.forget_login(site_setup.setup_of(db, client_id, lock=True))
     if commit:
         db.commit()
     return result.rowcount == 1

@@ -10,7 +10,7 @@
 #   content-import SHA       импорт статей из content/ ТЕКУЩЕГО релиза в базу (python -m echo_api.publishing import-release); коды 0, 1, 3; успех виден в status
 #   blog-export              настройки блогов ВСЕХ клиентов на поддомене и карты согласованных хешей: одна строка JSON в stdout (Issue #323); имена в журнал не идут; только чтение базы; код 0 или отказ (любой другой код; при запрете публикатора или чужом опознании базы python дает код 4, Issue #622)
 #   blog-articles SLUG       тексты статей блога одного клиента (html из базы, Issue #620): одна строка JSON не больше 64 МБ; только чтение базы; код 0, 3 (блог не готов: тоже JSON) или отказ
-#   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
+#   content-input            вход для тредов набора тем и статей в ech-content (PR 829, З6, решение 829): из stdin манифест того, что уже лежит в ech-content (строки «slug TAB файл TAB sha256 или manual», до 5000 строк), в stdout одна строка JSON: только отсутствующие или устаревшие brief-public.md, site-pages.tsv, plan.tsv, queries-yandex.tsv клиентов; пишет журнал выгрузки брифа (получатель ech-content); вывод содержит облачные брифы, workflow пишет его только в файл раннера
 #   numbers                  сводка чисел клиентов без входа в кабинет (Метрика, Вебмастер, Search Console, GA4: статус, даты, итог последней попытки, Issue #553); только счетчики, даты и коды, без значений, имен и адресов; только чтение базы
 #   metrika-probe МЕТКА      проба контентной аналитики Метрики на счетчике разрешенного сайта (Issue #857, решение 866; МЕТКА из закрытого списка кода, сейчас lida): только чтение (GET к Метрике, база READ ONLY, токен читается и НЕ обновляется), пробы по одной с ростом состава полей; в канал только строки кодов (статус, закрытый код ошибки, число строк, признаки), без адресов страниц, значений, номеров счетчика и целей; коды 0 (пробы выполнены, исходы в строках), 3 (запуск невозможен, причина в первой строке)
 #   content-ext-prepare      каталог /opt/echo/content-ext для echo-deploy (создается один раз) и строка отметки последнего импорта ech-content (из базы, иначе с диска)
@@ -76,7 +76,8 @@ PUBLIC_CLIENTS="echo-ai"
 CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
 CT_TOPICS=0   # наборы тем только в снимке ech-content (content_import_ext); значение из окружения вызова не берется
 CT_MEDIA=0    # картинки статей (<основа>.media) только в снимке ech-content (content_import_ext), как CT_TOPICS
-EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
+EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=2147483648
+EXT_DISK_RESERVE=2147483648   # импорт ech-content не начинается, если после двух копий снимка останется меньше 2 ГБ (база на том же диске, Issue 893)
 
 # Выключатели и несекретные настройки службы, которые ставит и снимает `set-public`/`unset-public` (Issue 636, A11-05):
 # имя и допустимые значения (расширенное регулярное выражение на всю строку, без повторов {n}: mawk на раннере их во
@@ -89,8 +90,8 @@ EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
 # ECHO_TILDA_SERVER (вместе с учеткой, Issue 280) и ECHO_SUPERADMIN_YANDEX_LOGIN.
 # Флаг, включение которого относится к пяти случаям обращения к владельцу (решение 98: расходы, юридическое,
 # необратимое), входит в перечень только с выключающим значением (off или 0) и не снимается. ECHO_INDEXNOW,
-# ECHO_ADMIN_INVITE_MAIL и ECHO_METRIKA_WRITE ставятся во включающее значение только после слова владельца (решения 52,
-# 128, 1247): координатор ставит со ссылкой на это слово в Issue.
+# ECHO_ADMIN_INVITE_MAIL, ECHO_REPORT_MAIL, ECHO_METRIKA_WRITE и ECHO_GOOGLE_SITE_ADD ставятся во включающее значение только
+# после слова владельца (решения 52, 128, 1247 и docs/oauth-google.md, раздел «Добавление сайта за клиента»): координатор ставит со ссылкой на это слово в Issue.
 # BEGIN PUBLIC_SWITCHES
 PUBLIC_SWITCHES='ECHO_ADMIN_INVITE_MAIL on|off
 ECHO_AI_PROBE_MODE off
@@ -100,14 +101,17 @@ ECHO_EMAIL_LOGIN on|off
 ECHO_FIRST_COLLECT on|off
 ECHO_FRESH_NUMBERS on|off
 ECHO_GOOGLE_SCOPES gsc|gsc,ga4
+ECHO_GOOGLE_SITE_ADD on|off
 ECHO_INDEXNOW 1|0
 ECHO_MAX_OWNED [1-9][0-9]?[0-9]?[0-9]?[0-9]?
 ECHO_METRIKA_WRITE on|off
+ECHO_REPORT_MAIL on|off
 ECHO_SITE_AUTO_PLAN on|off
 ECHO_SITE_PLAN_SWEEP on|off
 ECHO_SITE_SETUP_SWEEP on|off
 ECHO_WM_DETAILS on|off
 ECHO_WM_QUERIES 1|0
+ECHO_WM_QUERIES_EXPORT on|off
 ECHO_YANDEX_ARTICLE_SEARCH on|off'
 # END PUBLIC_SWITCHES
 # Имя только ^ECHO_[A-Z0-9_]+$ и передается в awk через окружение: awk -v раскрывает \137 и подобное.
@@ -377,7 +381,7 @@ check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES 
   [[ $n -le $max_n ]] || die "content: больше $max_n файлов и каталогов"
   [[ -z "$(find "$d" -type f -size +1024k -print -quit)" ]] || die "content: файл больше 1 МБ"
   [[ -z "$(find "$d" -type f -links +1 -print -quit)" ]] || die "content: жесткая ссылка"
-  size=$(find "$d" -type f -printf '%s\n' | awk '{ s += $1 } END { printf "%d", s }')   # сумма размеров файлов (du -sb у coreutils и uutils считает каталоги по-разному)
+  size=$(find "$d" -type f -printf '%s\n' | awk '{ s += $1 } END { printf "%.0f", s }')   # сумма размеров файлов (du -sb у coreutils и uutils считает каталоги по-разному); %.0f: %d у части версий awk обрезает сумму на 2^31-1
   [[ "$size" =~ ^[0-9]+$ && $size -le $max_b ]] || die "content: больше $max_b байт"
 }
 id_taken() {  # id_taken ЧИСЛО: есть ли учетная запись или группа с таким uid/gid ИЛИ с таким ИМЕНЕМ (setpriv ищет имя раньше номера)
@@ -524,6 +528,13 @@ stale_work_clean() {  # снимки /var/tmp/echo-content.* прошлых за
   find /var/tmp -mindepth 1 -maxdepth 1 -type d -user 0 -name 'echo-content.*' -exec rm -rf -- {} + 2>/dev/null \
     || log "ПРЕДУПРЕЖДЕНИЕ: старые снимки /var/tmp/echo-content.* убрать не удалось"
 }
+ext_space_check() {  # ext_space_check DIR: место под две копии снимка (hold/d и hold/r в snapshot_content) и запас; только числа, без имен
+  local size free
+  size=$(find "$1" -type f -printf '%s\n' 2>>"$LOG" | awk '{ s += $1 } END { printf "%.0f", s }') || die "размер каталога коммита не определен"
+  free=$(df --output=avail -B1 /var/tmp | tail -n 1 | tr -d ' ') || die "свободное место не определено"
+  [[ "$size" =~ ^[0-9]{1,15}$ && "$free" =~ ^[0-9]{1,18}$ ]] || die "размер каталога коммита или свободное место не определены"
+  (( free >= 2 * size + EXT_DISK_RESERVE )) || die "мало места на диске для снимка: свободно $free, нужно $((2 * size + EXT_DISK_RESERVE)) байт"
+}
 content_import_ext() {  # content_import_ext SHA CT
   local sha=$1 ct=$2 m last cur api vid heads src rc missing summary
   check_sha "$sha"
@@ -543,6 +554,7 @@ content_import_ext() {  # content_import_ext SHA CT
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
   stale_work_clean   # под общей блокировкой echo-ctl другого импорта сейчас нет: любой echo-content.* остался от прерванного запуска
+  ext_space_check "$src"
   work=$(mktemp -d /var/tmp/echo-content.XXXXXX) || die "не удалось создать рабочий каталог"
   trap 'rm -rf -- "$work"' EXIT
   # Каталог снимка виден в /var/tmp (1777): проходит только группа (на время снимка идентификатор копирования, его основная группа;
@@ -696,6 +708,12 @@ sales_workspace_mode() {
   local public=${1:-$ETC/api-public.env}
   public_mode_from_files ECHO_SALES_WORKSPACE "$public" "$ETC/api.env" "$ETC/token.env" "$ETC/database.env"
 }
+wm_queries_export() {  # вывод запросов Вебмастера в ech-content (#679): нет строки: on; любое значение кроме on выключает
+  local v
+  [[ -f $ETC/api-public.env ]] || { printf on; return; }
+  v=$(sed -n 's/^ECHO_WM_QUERIES_EXPORT=//p' "$ETC/api-public.env" | tail -n 1) || return 1
+  if [[ ${v:-on} == on ]]; then printf on; else printf off; fi
+}
 run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от пользователя echo, пароль базы только в окружении процесса
   local vid=$1 apidir=$2 url; shift 2
   url=$(db_url) || exit 1   # отдельной строкой и с явным выходом: функция вызывается и там, где errexit подавлен (|| rc=$?, конвейер), и пустой DATABASE_URL уходить в python не должен
@@ -706,6 +724,11 @@ run_py_as_echo() {  # run_py_as_echo VENV_ID APIDIR args...  : python от по�
       ECHO_PAID_ACCESS=$(paid_access_mode) || die "не удалось определить ECHO_PAID_ACCESS, проверьте настройки служб"
       export ECHO_PAID_ACCESS ;;
   esac
+  if [[ "${2:-}" == echo_api.content_input ]]; then
+    local ECHO_WM_QUERIES_EXPORT
+    ECHO_WM_QUERIES_EXPORT=$(wm_queries_export) || die "не удалось прочитать ECHO_WM_QUERIES_EXPORT"
+    export ECHO_WM_QUERIES_EXPORT
+  fi
   DATABASE_URL=$url PYTHONPATH=$apidir PYTHONDONTWRITEBYTECODE=1 HOME=/var/lib/echo \
     runuser -u echo -m -- /bin/sh -c 'cd "$1" && shift && exec "$@"' sh "$apidir" "$VENVS/$vid/bin/python" "$@"
 }
@@ -1336,7 +1359,7 @@ content_input() {  # content_input: вход для тредов в ech-content 
   # имен; ошибки python с redaction адреса базы только в журнал сервера $LOG. В отличие от blog_export пишет в базу (журнал выгрузки брифа
   # brief_export и журнал платформы, от пользователя echo): запись идет ДО выдачи файла, повтор той же версии новую строку не пишет.
   local cur api vid heads line rc=0 tab=$'\t'
-  local line_re="^[a-z0-9][a-z0-9-]{0,63}${tab}((brief-public\\.md|site-pages\\.tsv)${tab}[0-9a-f]{64}|plan\\.tsv${tab}([0-9a-f]{64}|manual))\$"
+  local line_re="^[a-z0-9][a-z0-9-]{0,63}${tab}((brief-public\\.md|site-pages\\.tsv|queries-yandex\\.tsv)${tab}[0-9a-f]{64}|plan\\.tsv${tab}([0-9a-f]{64}|manual))\$"
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"

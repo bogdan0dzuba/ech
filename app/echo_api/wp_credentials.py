@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from echo_api import attempts, client_rows, crypto, shown_version
 from echo_api import auth_service as svc
 from echo_api.models import AppUser, AuditLog, Client, Site, WpCredential, now
+from echo_api.publishing import wp_sections
 from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 
 PROVIDER = "wordpress"
@@ -66,6 +67,7 @@ class CheckResult:
     problem: str | None
     can_reconcile: bool = False
     app_password_uuid: str | None = None
+    sections: list | None = None  # разделы сайта (wp_sections.parse); None: не прочитали, доступ все равно годится
 
 
 def normalize_password(raw: str) -> str:
@@ -97,7 +99,7 @@ def wp_url(site_url: str, path: str = "") -> str:
     return "https://%s%s" % (parts.hostname, path)
 
 
-def same_site(wp_site_url: str, site_url: str) -> bool:
+def same_site(wp_site_url: str | None, site_url: str) -> bool:
     """Доступ относится к сайту: тот же хост, что у сайта клиента в кабинете (подкаталог не важен)."""
     a, b = urlsplit(wp_site_url or ""), urlsplit(site_url or "")
     return bool(a.hostname) and a.scheme == b.scheme == "https" and a.hostname == b.hostname
@@ -148,9 +150,10 @@ class Checker:
             if not report.can_publish:
                 return CheckResult("insufficient_rights")
             kind, uuid = adapter.introspect(deadline=deadline)
-        if kind == "not_app_password":
-            return CheckResult("not_app_password")
-        return CheckResult(None, can_reconcile=report.can_reconcile, app_password_uuid=uuid)
+            if kind == "not_app_password":
+                return CheckResult("not_app_password")
+            sections = adapter.sections(deadline=deadline)
+        return CheckResult(None, can_reconcile=report.can_reconcile, app_password_uuid=uuid, sections=sections)
 
     def find_authorize(self, site_url: str, plugin: bool = False) -> tuple[str | None, str | None]:
         """Адрес страницы «Разрешить» на сайте клиента без пароля: (адрес или None, problem). Busy, если слотов нет.
@@ -226,6 +229,16 @@ def site_of(db: Session, client_id) -> Site | None:
     return db.scalar(select(Site).where(Site.client_id == client_id))
 
 
+def learn_engine(site: Site | None) -> dict:
+    """WordPress принял доступ, значит, сайт на нем: неизвестный движок записываем сами (№1206), иначе публикатор
+    ждет ответа, который мы уже знаем. Движок, который назвал человек, не трогаем. Строка site заблокирована вызывающим,
+    commit за ним. Возвращает добавку к записи журнала."""
+    if site is None or site.engine != "unknown":
+        return {}
+    site.engine, site.updated_at = "wordpress", now()
+    return {"engine_set": True}
+
+
 def begin_attempt(db: Session, client_id) -> int:
     """Номер попытки без учета частоты обращений (`attempts`)."""
     attempts.ensure(db, WpCredential, client_id, get(db, client_id))
@@ -275,6 +288,51 @@ class LinkClosed(Exception):
         self.code = code
 
 
+NO_SECTION: dict[str, Any] = {"section_id": None, "section_name": None, "section_source": None, "sections": None}
+
+
+def _section_values(row: WpCredential, found: list | None, fresh: bool) -> dict:
+    """Что записать о разделе для статей после удачной проверки (строка заблокирована). found: разделы с сайта.
+    fresh: новое подключение, раздел ищем сами. Прежнему подключению, где раздел не выбирали (source NULL), и выбору
+    сотрудника решение не меняем; найденный нами раздел ищем заново, только если его на сайте больше нет."""
+    values: dict[str, Any] = {**NO_SECTION, "section_source": "auto"} if fresh else {}
+    if found is None:
+        return values
+    shown = wp_sections.shown(found)
+    values["sections"] = shown
+    source = values.get("section_source", row.section_source)
+    current = values.get("section_id", row.section_id)
+    known = {s["id"]: s["name"] for s in shown}
+    if source == "auto" and current not in known and (current is None or len(found) < wp_sections.LIMIT):
+        current = wp_sections.pick(found)
+        values["section_id"] = current
+    if current in known:
+        values["section_name"] = known[current]
+    elif current is None:
+        values["section_name"] = None
+    return values
+
+
+def set_section(db: Session, client_id, user_id, section_id: int | None, expected: str | None = None) -> WpCredential:
+    """Сотрудник выбрал раздел для статей из списка, прочитанного на последней проверке. None: рубрика по умолчанию
+    сайта. На сайт не ходим: есть ли раздел, публикатор проверяет перед каждой записью."""
+    _lock_client(db, client_id, user_id)
+    row = get(db, client_id, lock=True)
+    if row is None or row.status == "revoked":
+        db.rollback()
+        raise ConnectError("not_connected", 409)
+    shown_version.check(db, row, expected)
+    known = {s["id"]: s["name"] for s in row.sections or []}
+    if section_id is not None and section_id not in known:
+        db.rollback()
+        raise ConnectError("section_unknown", 422)
+    row.section_id, row.section_name = section_id, known.get(section_id)
+    row.section_source, row.updated_at = "manual", now()
+    _audit(db, client_id, user_id, "wordpress.section", section_id=section_id)
+    db.commit()
+    return row
+
+
 def save(db: Session, client_id, user_id, site_url: str, username: str, password: str, result: CheckResult, *,
          attempt: int | None = None, link_valid=None):
     """Сохранить проверенный доступ (result.problem is None). Заменяет прежний доступ клиента целиком.
@@ -311,6 +369,8 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     if attempt is None:
         attempt = row.attempt_seq = (row.attempt_seq or 0) + 1
     replaced = row.status != "revoked"
+    for name, value in _section_values(row, result.sections, not replaced or row.site_url != site_url).items():
+        setattr(row, name, value)
     row.site_url, row.username = site_url, username
     row.app_password_enc = _encrypt(client_id, site_url, username, password)
     row.app_password_uuid = result.app_password_uuid
@@ -321,9 +381,12 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     row.revoked_at = None
     attempts.saved(row, attempt)
     _audit(db, client_id, user_id, "wordpress.connect", replaced=replaced, can_reconcile=result.can_reconcile,
-           confirmed=result.app_password_uuid is not None, **({"by_link": True} if link_valid is not None else {}))
+           confirmed=result.app_password_uuid is not None, **({"by_link": True} if link_valid is not None else {}),
+           **learn_engine(site))
     from echo_api import site_setup  # site_setup -> wp_credentials: импорт на месте, без цикла
 
+    if link_valid is not None:
+        site_setup.allow_plugin(db, client_id, user_id)
     site_setup.nudge(db, client_id)  # настройка сайта могла ждать доступа к WordPress (Issue #1207)
     db.commit()
     return row
@@ -431,10 +494,13 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
     успел заменить или отключить доступ, и итог проверки старого пароля к новой строке не относится. Итог проверки,
     начатой позже (attempt), тоже не затирается: в ответе остается то, что записано."""
     _lock_client(db, row.client_id, user_id)
+    site = db.scalar(select(Site).where(Site.client_id == row.client_id).with_for_update()
+                     .execution_options(populate_existing=True))  # до доступа: порядок как в save
     db.refresh(row, with_for_update=True)  # пока шла проверка, настройка могла снять доступ (`mark_lost`)
     values: dict[str, Any] = {"checked_at": now(), "updated_at": now()}
     if result.problem is None:
-        values.update(status="active", reason=None, can_reconcile=result.can_reconcile)
+        values.update(status="active", reason=None, can_reconcile=result.can_reconcile,
+                      **_section_values(row, result.sections, fresh=False))
         if result.app_password_uuid:
             values["app_password_uuid"] = result.app_password_uuid
     elif result.problem in PERMANENT:
@@ -446,7 +512,9 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
                       .where(WpCredential.id == row.id, WpCredential.status != "revoked",
                              WpCredential.app_password_enc == used, WpCredential.checked_seq <= attempt)
                       .values(**values).returning(WpCredential.id)).first() is not None
-    _audit(db, row.client_id, user_id, "wordpress.check", problem=result.problem, **({} if done else {"stale": True}))
+    fits = done and result.problem is None and site is not None and same_site(row.site_url, site.url)
+    _audit(db, row.client_id, user_id, "wordpress.check", problem=result.problem, **({} if done else {"stale": True}),
+           **(learn_engine(site) if fits else {}))
     if result.problem is None and waited and done:  # доступ снова годится: настройка его ждала
         from echo_api import site_setup  # как в save: импорт на месте, без цикла
 
@@ -521,7 +589,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client", expected: st
     uuid = row.app_password_uuid
     db.execute(update(WpCredential).where(WpCredential.id == row.id).values(
         status="revoked", reason=reason, site_url=None, username=None, app_password_enc=None,
-        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now(),
+        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now(), **NO_SECTION,
         **attempts.changed(WpCredential)))
     _audit(db, client_id, user_id, "wordpress.disconnect", reason=reason)
     db.commit()
@@ -541,10 +609,16 @@ def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
         return False
     db.execute(update(WpCredential).where(WpCredential.id == row.id).values(
         status="revoked", reason="site_changed", site_url=None, username=None, app_password_enc=None,
-        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now(),
+        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now(), **NO_SECTION,
         **attempts.changed(WpCredential)))
     _audit(db, client_id, user_id, "wordpress.disconnect", reason="site_changed")
     return True
+
+
+def works(db: Session, client_id) -> bool:
+    """Доступ действует. Без сверки адреса: доступ к другому сайту уже стер `on_site_changed`."""
+    row = get(db, client_id)
+    return row is not None and row.status == "active"
 
 
 def load(db: Session, client_id) -> tuple[WordPressCredentials, bool] | None:
@@ -570,7 +644,8 @@ def view(row: WpCredential | None) -> dict:
     """Форма как WordPressAccess в web/src/api/types.ts. Пароля и его шифртекста нет."""
     if row is None or (row.status == "revoked" and row.revoked_at is None):
         return {"status": "not_connected", "site_url": None, "username": None, "can_reconcile": False,
-                "app_password_confirmed": False, "reason": None, "checked_at": None, "updated_at": None}
+                "app_password_confirmed": False, "reason": None, "checked_at": None, "updated_at": None,
+                "section": {"source": None, "id": None, "name": None}, "sections": None}
     return {
         "status": STATUS_VIEW[row.status],
         "version": shown_version.of(row),
@@ -581,6 +656,8 @@ def view(row: WpCredential | None) -> dict:
         "reason": row.reason,
         "checked_at": _iso(row.checked_at),
         "updated_at": _iso(row.updated_at),
+        "section": {"source": row.section_source, "id": row.section_id, "name": row.section_name},
+        "sections": row.sections,
     }
 
 

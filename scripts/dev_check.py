@@ -29,6 +29,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import migration_gate
+
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "echo-dev"
 LOCKS = ("app/requirements.lock", "scripts/requirements-articles.txt")
@@ -125,6 +127,20 @@ def uncovered(changed, files, graph):
     return [p for p in changed if not areas.search(p) and not select_tests([p], files, graph)]
 
 
+def manual_migrations(changed, base="origin/main", root=ROOT):
+    """Файлы миграций, с которыми автовыкат остановится и будет ждать человека, и почему (как deploy_auto_gate.manual_changes)."""
+    files = [p for p in changed if p.startswith("app/migrations/")]
+    old = set(git("ls-tree", "-r", "--name-only", "-z", git("merge-base", base, "HEAD", root=root).strip(), "--", "app/migrations/",
+                  root=root).split("\0")) if files else set()
+    found = []
+    for p in files:
+        if p in old or not migration_gate.VERSION_RE.match(p) or not (root / p).is_file():
+            found.append(f"{p}: без человека едет только новый файл миграции с обычным именем")
+        elif why := migration_gate.reasons((root / p).read_bytes()):
+            found.append(f"{p}: {'; '.join(why)}")
+    return found
+
+
 def test_command(path):
     name = path[len("scripts/"):]
     if path.endswith(".py"):
@@ -155,7 +171,8 @@ def plan(changed, files, graph=None):
     if under("web/"):
         src = [p[4:] for p in under("web/src/") if p.endswith((".ts", ".tsx")) and (ROOT / p).is_file()]
         jobs.append(("кабинет: типы", "web", ["npx", "tsc", "--noEmit"], 1))
-        if any(WEB_CONFIG.match(p) for p in changed):
+        # инструкции (guides/*.md) тесты читают через import.meta.glob: такую связь vitest related не видит
+        if any(WEB_CONFIG.match(p) or p.endswith(".md") for p in under("web/")):
             jobs.append(("кабинет: все тесты", "web", ["npx", "vitest", "run"], 3))
         elif src:
             jobs.append(("кабинет: связанные тесты", "web", ["npx", "vitest", "related", "--run", "--passWithNoTests", *src], 3))
@@ -334,12 +351,18 @@ def main(argv=None):
                 jobs = [(n, d, c + ["--lf"] if n == "сервер" else c, w) for n, d, c, w in jobs if n in last]
             else:
                 print("Прошлого упавшего в этой правке нет: проверяю все")
+        if o.failed:
+            note += " Повтор только упавшего: порядок блокировок по всей правке покажет запуск без --failed."
         if any(SHARED.match(p) for p in changed):
             note += " Изменена общая обвязка сервера, отбор неполный: смотри CI."
         print(f"Файлов в правке {len(changed)}, проверок {len(jobs)}")
         if blind:
             note += f" Без проверки здесь: {len(blind)}, список выше."
             print("Для этих файлов тестов не нашел (ops/ проверяет только CI, bootstrap: его тесты меняют систему):\n  " + "\n  ".join(blind))
+        if held := manual_migrations(changed, o.base):
+            note += " Миграция сама на сервер не уедет."
+            print("Автовыкат остановится и вместе со всеми следующими PR будет ждать человека. Если правка только добавляет, "
+                  "перепиши: прямые op.add_column и op.create_table без циклов и своих функций:\n  " + "\n  ".join(held))
         if o.list or not jobs:
             for name, cwd, cmd, _ in jobs:
                 print(f"  {name}: (cd {cwd} && {' '.join(cmd)})")
@@ -355,7 +378,15 @@ def main(argv=None):
         if o.env:
             return subprocess.run(o.command, cwd=ROOT / "app", env=ready).returncode
         logs, start = Path(tempfile.mkdtemp(prefix="echo-dev-check.")), time.time()
-        failed = execute(jobs, ready, max(2, os.cpu_count() or 2), logs)
+        # app/tests/lock_order.py: в каком порядке транзакции берут блокировки
+        locks = logs / "lock-order"
+        failed = execute(jobs, dict(ready, ECHO_TEST_LOCK_ORDER=str(locks)), max(2, os.cpu_count() or 2), logs)
+    if not locks.exists() and any(j[0] == "сервер" for j in jobs):
+        note += " Порядок блокировок НЕ проверен: отчета нет."
+    if crossed := locks.read_text(encoding="utf-8").strip() if locks.exists() else "":
+        note += " Есть встречный порядок блокировок, выше."
+        print("Две транзакции берут блокировки в разном порядке: одновременно они могут упереться друг в друга, ответ 500. "
+              "Возьми одну и ту же строку первой в обеих; если это уже так, см. app/tests/lock_order.py:\n" + crossed)
     CACHE.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps(failed, ensure_ascii=False), encoding="utf-8")
     print(f"Итог за {time.time() - start:.0f} с: " + (f"упало {len(failed)}: {', '.join(failed)}" if failed else "все прошло")

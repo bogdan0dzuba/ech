@@ -14,7 +14,7 @@ import { promotionLabel } from "./ProjectSwitcher";
 import { SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
 import { SiteConnections } from "./SiteConnections";
 import { useTrackMoves, watchMoves } from "./lastMove";
-import { reportNote, SERVICE_STATE, SERVICES, type SiteStep, siteStep, siteTariff, visitsChange } from "./siteNext";
+import { reportNote, SERVICE_STATE, SERVICES, servicesLine, type SiteStep, siteStep, siteTariff, visitsChange } from "./siteNext";
 import { SiteReport } from "./SiteReport";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
 import "./MySites.css";
@@ -203,12 +203,9 @@ function SitesForAccount() {
     return key !== "google" || googleVisible(me) || site.services.google !== "off";
   }
 
-  /** Подключения одним словом: что именно, видно по нажатию. */
-  function working(site: SiteSummary) {
-    const all = SERVICES.filter((s) => shownService(s.key, site));
-    const on = all.filter((s) => site.services[s.key] === "on").length;
-    return on === all.length ? "Все подключено" : on ? `Подключено ${on} из ${all.length}` : "Не подключено";
-  }
+  /** Подключения одной строкой: что именно, видно по нажатию. */
+  const working = (site: SiteSummary) =>
+    servicesLine(SERVICES.filter((s) => shownService(s.key, site)).map((s) => ({ name: s.name, state: site.services[s.key] })));
 
   function facts(site: SiteSummary, p: Project) {
     const plan = siteTariff(site.package);
@@ -286,6 +283,8 @@ function SitesForAccount() {
                 <div className="site-card-actions">
                   {step?.action && <button type="button" className={`btn sm${site?.group === "act" ? " primary" : ""}`} disabled={busy}
                     onClick={() => { if (step.action?.account) navigate(step.action.to); else void choose(p, false, step.action?.to); }}>{step.action.label}</button>}
+                  {step?.other && <button type="button" className="btn ghost sm" disabled={busy}
+                    onClick={() => void choose(p, false, step.other?.to)}>{step.other.label}</button>}
                   {!step?.action && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void choose(p)}>Открыть обзор</button>}
                   {!site && p.role !== "team_viewer" && <Link className="btn ghost sm" to="/connect" aria-disabled={busy}
                     onClick={(e) => { e.preventDefault(); if (!busy) void choose(p, false, "/connect"); }}>Подключения</Link>}

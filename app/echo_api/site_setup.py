@@ -22,8 +22,9 @@
   metrika:write (его просит только кнопка со словами про счетчик, решение 1284). Если связь аккаунта с сайтом не
   доказана (`_unproven`), сначала сотрудник подтверждает, что это аккаунт клиента (`account_checked`). Подтверждение
   привязано к аккаунту и к другому аккаунту не переходит.
-- GA4 не создается и на сайт не ставится (решения 802 и 1044), Search Console ждет проверки приложения Google (#343,
-  #357): здесь их нет. Правка записей клиента это другой механизм (site_edit, решение 109), он не используется.
+- GA4 не создается и на сайт не ставится (решения 802 и 1044). Search Console добавляет отдельный модуль google_site
+  (#343, #357), здесь только его события и обход. Правка записей клиента это другой механизм (site_edit,
+  решение 109), он не используется.
 Журнал службы: id клиента и короткие коды, без номеров, адресов и ответов сервисов."""
 import hashlib
 import io
@@ -69,7 +70,7 @@ from echo_api.yandex_api import MAX_ITEMS, UIN_RE, ApiError, clean_text, host_of
 
 log = logging.getLogger("echo_api.site_setup")
 
-CONSENT_VERSION = "2026-12-22.1"  # меняется вместе с любым текстом CONSENT: прежнее согласие новых действий не дает
+CONSENT_VERSION = "2026-12-23.1"  # меняется вместе с любым текстом CONSENT: прежнее согласие новых действий не дает
 CONSENT = {
     "counter_create": ("Создать счетчик Метрики в подключенном аккаунте Яндекса, если подходящего нет. "
                        "Вебвизор будет выключен."),
@@ -80,7 +81,7 @@ CONSENT = {
                      "счетчика и код подтверждения. "
                      "На сайт он попадет, только когда вы его примете."),
     "counter_new": "Создать новый счетчик, хотя на сайте может стоять другой, к которому у вас нет доступа.",
-    "account_checked": "Я спросил клиента: ссылку открыл он сам, это его аккаунт Яндекса.",
+    "account_checked": "Доступ дал клиент: я узнал его логин Яндекса или спросил у него самого.",
 }
 ACCOUNT_CHECKED = "account_checked"
 # в общее согласие не входят, человек отмечает их отдельно
@@ -437,9 +438,9 @@ class Pass:
         if not self.connect():
             return
         self.probe()
-        if not self.account_known():
-            return
         try:
+            if not self.account_known():
+                return
             self.find_counter()
             self.webmaster()
             self.data()
@@ -544,15 +545,40 @@ class Pass:
             site_check.release()
 
     def account_known(self) -> bool:
-        """Нет: списки аккаунта не читаем, ничего не выбираем и не добавляем, пока сотрудник не ответит, чей он."""
+        """Нет: ничего не выбираем и не добавляем, пока сотрудник не ответит, чей он. Список счетчиков читаем, только
+        если на сайте работают счетчики, а не выбран ни один (их два, и который главный, решает человек): номер из
+        списка, который стоит на сайте, доказывает связь."""
         with self.factory() as db:
             if not _unproven(db, self.conn, site_of(db, self.client_id), db.get(SiteSetup, self.site_id)):
                 return True
         if self.view is None:
             self.soon = True  # сайт еще не прочитан: счетчик в его коде может доказать связь без вопроса
+        elif (listed := self._listed_on_site()) is not False:
+            self.soon = self.soon or listed is None
+            return bool(listed)
         else:
-            self.need("check_account")
+            login = self._login()
+            self.need("check_account", **({"account": login} if login else {}))
         return False
+
+    def _listed_on_site(self) -> bool | None:
+        """None: Метрика не ответила. Сначала повторяем сами, потом все же спрашиваем."""
+        block = self._found("counters")
+        running = frozenset(block.get("ids") or ()) - frozenset(block.get("inactive") or ())
+        if self.counter is not None or not running:
+            return False
+        try:
+            items = self.read(self.api.metrika_counters)
+        except ApiError:
+            return None if self.checks < SOON_CHECKS else False
+        return any(str(c["id"]) in running and host_of(c["site"]) == self.host for c in items)
+
+    def _login(self) -> str | None:
+        """Логин аккаунта для вопроса сотруднику. Хранится в причинах, пока вопрос открыт. Не узнали: None."""
+        try:
+            return clean_text(self.deps.yandex()[0].user_info(self.token).login, 128) or None
+        except y.OAuthError:
+            return None
 
     def _found(self, block: str) -> dict:
         ok = self.view if isinstance(self.view, dict) and self.view.get("status") == "ok" else {}
@@ -1558,6 +1584,12 @@ def run(client_id, deps=None) -> str:
             getattr(current.api, "forget_tokens", lambda: None)()
 
 
+def forget_login(setup: SiteSetup | None) -> None:
+    """Логин аккаунта (`Pass._login`) нужен, только пока вопрос открыт и настройка идет. Без commit."""
+    if setup is not None:
+        setup.needs = [{k: v for k, v in n.items() if k != "account"} for n in setup.needs or ()]
+
+
 def _begin(client_id, deps) -> Pass | None:
     with deps.factory()() as db:
         site, setup = site_of(db, client_id), setup_of(db, client_id)
@@ -1569,10 +1601,12 @@ def _begin(client_id, deps) -> Pass | None:
             return None
         if service_hold.is_held(db, client_id):
             setup.next_at = now() + HELD_DELAY
+            forget_login(setup)
             db.commit()
             return None
         if setup.deadline_at is not None and setup.deadline_at <= now():
             setup.status, setup.next_at = "expired", None
+            forget_login(setup)
             db.commit()
             return None
         lease = _take_lease(db, site.id)
@@ -1670,13 +1704,13 @@ def allow_plugin(db: Session, client_id, user_id) -> None:
     """Человек нажал «Разрешить» в админке своего WordPress по ссылке клиента: там названы ровно эти три поля, и писать
     в них плагин дает только выбранному пользователю. Добавляем действие к идущей настройке, которую запустил
     сотрудник (в минуту запуска движок сайта еще не известен, и в список оно не попадает). Согласия сотрудника нет:
-    не добавляем, настройку не запускаем. Остальной список, срок и отметка аккаунта прежние."""
+    не добавляем, настройку не запускаем. Остальной список, срок и отметка аккаунта прежние. Без commit: одна
+    транзакция с сохранением доступа (`wp_credentials.save`)."""
     _lock_people(db, client_id, user_id)
     site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update())
     setup = setup_of(db, client_id, lock=True)
     if (site is None or setup is None or setup.status != "active" or setup.consent_source != "owner"
             or setup.host != host_of(site.url) or "install_wordpress" in setup.consent_actions):
-        db.rollback()
         return
     setup.consent_actions = [a for a in CONSENT if a in setup.consent_actions or a == "install_wordpress"]
     # причины прошлого прохода сложились без этого действия; идущий проход увидит новый срок и повторится сразу
@@ -1685,7 +1719,6 @@ def allow_plugin(db: Session, client_id, user_id) -> None:
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.allow_plugin",
                     detail={"actions": setup.consent_actions, "consent_version": setup.consent_version,
                             "by_link": True}))
-    db.commit()
 
 
 def _switch_off(setup: SiteSetup) -> None:
@@ -1746,10 +1779,17 @@ def _closed_by_person(db: Session, setup: SiteSetup, number: int) -> bool:
     return True
 
 
+def _google():
+    from echo_api import google_site  # google_site -> site_setup: импорт на месте, без цикла
+
+    return google_site
+
+
 def nudge(db: Session, client_id, *, counter_changed: bool = False, account_changed: bool = False,
           access_renewed: bool = False) -> None:
     """Человек сделал свою часть (подключил Яндекс, выбрал счетчик, подключил WordPress или репозиторий): ближайший
     обход пройдет сразу. Без commit. Настройка не запущена: ничего не меняется."""
+    _google().nudge(db, client_id)
     values = {"next_at": func.now(), "checks": 0, "updated_at": func.now()}
     if access_renewed:  # причины прошлого прохода относились к прежнему доступу: не просим подключить уже подключенное
         values["needs"] = []
@@ -1778,6 +1818,7 @@ def resume(db: Session, client_id, runner=None, deps=None) -> None:
 
 def on_site_changed(db: Session, client_id, new_url: str) -> None:
     """Адрес сайта в кабинете сменился: согласие было для прежнего. Без commit (одна транзакция с сохранением сайта)."""
+    _google().on_site_changed(db, client_id, new_url)
     setup = setup_of(db, client_id, lock=True)
     if setup is not None and setup.host != host_of(new_url):
         _switch_off(setup)
@@ -1787,6 +1828,7 @@ def on_site_changed(db: Session, client_id, new_url: str) -> None:
 def on_owner_changed(db: Session, client_id) -> bool:
     """Проект передали другому сотруднику: согласие давал прежний. Журнал и отмена остаются. Без commit (одна
     транзакция с передачей). True: настройка шла и остановлена."""
+    _google().forget(db, client_id)
     setup = setup_of(db, client_id, lock=True)
     if setup is None or setup.status == "off":
         return False
@@ -1987,6 +2029,7 @@ def _sweep_loop(interval: int, first: int) -> None:
     while True:
         try:
             sweep_once()
+            _google().sweep_once()
         except Exception:  # noqa: BLE001 - база недоступна: следующий обход
             log.warning("настройка сайтов: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
         time.sleep(interval)
@@ -2082,14 +2125,36 @@ def _needs_now(db: Session, client_id, setup: SiteSetup, conn, lag: str | None) 
         needs = [{"code": "connect_yandex"}]
     elif setup.status == "done":
         return [{"code": BLOG_LAG}] if lag else []
+    plugin = [n for n in needs if n["code"] == "install_plugin" and not n.get("connected")]
+    if plugin:  # плагин может поставить сам клиент: на странице действующей ссылки этот шаг есть
+        link = access_invites.statuses(db, client_id)
+        if link is not None and link["active"]:
+            needs = [{**n, "link": True} if n in plugin else n for n in needs]
     if not any(n["code"] == "connect_yandex" for n in needs):
         return needs
     if connected:
         return [n for n in needs if n["code"] != "connect_yandex"]
     link = access_invites.statuses(db, client_id)
-    waits = link is not None and link["active"] and (
-        link["steps"]["yandex"]["status"] in ("pending", "waiting", "failed"))
-    return [{**n, "link": True} if waits and n["code"] == "connect_yandex" else n for n in needs]
+    status = link["steps"]["yandex"]["status"] if link is not None and link["active"] else None
+    mark = ({"link": True} if status in ("pending", "waiting", "failed")
+            else {"skipped": True} if status == "skipped" else {})  # отложил клиент: сотруднику нужны варианты
+    return [{**n, **mark} if n["code"] == "connect_yandex" else n for n in needs]
+
+
+CODE_NEEDS = frozenset(("install_code", "install_plugin", "allow_plugin", "approve_repo_pr"))
+WM_STUCK = frozenset(("connect_yandex", "add_webmaster", "grant_webmaster", "webmaster_limit", "webmaster_other_code"))
+
+
+def confirms_webmaster(db: Session, site: Site) -> bool:
+    """Права на сайт в Вебмастере подтвердит идущая настройка, когда на сайте появится код: о нем просит ее карточка.
+    Подтвержденные раньше права настройка заново не проверяет. Вебмастеру мешает другое или
+    клиент дал доступ только на чтение: сами не подтвердим."""
+    setup, conn = setup_of(db, site.client_id), connections.get(db, site.client_id)
+    codes = {n["code"] for n in setup.needs} if setup is not None else set()
+    return (setup is not None and setup.status == "active" and setup.host == host_of(site.url)
+            and site.wm_state != "VERIFIED" and "webmaster_add" in (setup.consent_actions or ())
+            and bool(codes & CODE_NEEDS) and not codes & WM_STUCK
+            and conn is not None and conn.status == "active" and _may_write_account(conn, setup))
 
 
 def view(db: Session, client_id) -> dict:

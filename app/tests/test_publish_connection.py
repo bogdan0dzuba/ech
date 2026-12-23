@@ -445,9 +445,7 @@ def test_merge_only_for_repo_and_follows_consent(web, db, remote):
     assert state(web)["merge"] is None  # доступа к репозиторию нет: и слияния нет
     connect_repo(web, db)
     j = state(web)
-    assert (j["state"], j["kind"], j["merge"]) == ("connected", "repo", "manual")
-    repo_access.set_auto_merge(db, cid(db), None, True, repo_access.AUTO_MERGE_VERSION)
-    assert state(web)["merge"] == "auto"
+    assert (j["state"], j["kind"], j["merge"]) == ("connected", "repo", "auto")  # согласие входит в подключение
     repo_access.set_auto_merge(db, cid(db), None, False)
     assert state(web)["merge"] == "manual"
 

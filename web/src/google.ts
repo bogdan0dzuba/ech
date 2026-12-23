@@ -6,6 +6,16 @@ import { CONNECT_SUPERSEDED } from "./expectedSite";
 export const GSC_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly";
 export const GA4_SCOPE = "https://www.googleapis.com/auth/analytics.readonly";
 
+/** Право добавить сайт в Search Console; чтение в него входит. Просим его только у кнопки с GOOGLE_ADD_NOTE. */
+export const GSC_WRITE_SCOPE = "https://www.googleapis.com/auth/webmasters";
+
+/** Стоит у каждой кнопки подключения, пока сервер сам добавляет сайт (`Me.google_site_add`): это и есть согласие. */
+export const GOOGLE_ADD_NOTE =
+  "Если этого сайта в вашем Search Console нет, мы сами добавим его и подтвердим, что он ваш: на WordPress поставим код подтверждения через плагин, на другом сайте дадим готовый код. Другие сайты и настройки не меняем. На странице Google оставьте все отметки.";
+
+/** Просить ли право добавить сайт: сервер умеет, сайт задан, а в Search Console еще не выбран. */
+export const asksAdd = (me: Pick<Me, "google_site_add" | "site">): boolean => me.google_site_add === true && !!me.site && !me.site.gsc_site_url;
+
 export const GOOGLE_PERMISSIONS_URL = "https://myaccount.google.com/permissions";
 
 export function google(me: Me): Connection | undefined {
@@ -182,6 +192,7 @@ export function googleReturnNotice(me: Me): { ok: boolean; text: string } {
   // Ресурс GA4 выбрать не зовем: счетчик GA4 есть не у всех сайтов, подходящий ресурс шаг Google выбирает сам.
   // Исключение: сервер предлагает только GA4, Search Console нет.
   const left = [offers.gsc && !me.site?.gsc_site_url ? "сайт Search Console" : null, !offers.gsc && offers.ga4 && !me.site?.ga4_property_id ? "ресурс GA4" : null].filter((x): x is string => x !== null);
+  if (me.google_site_add && g.scopes.includes(GSC_WRITE_SCOPE) && offers.gsc && me.site && !me.site.gsc_site_url) return { ok: true, text: "Google подключен. Если этого сайта в вашем Search Console нет, мы его добавим: ход и что нужно от вас видно в карточке «Сайт в Google»." };
   if (left.length === 0) return { ok: true, text: me.site?.gsc_site_url || me.site?.ga4_property_id ? `Google подключен. Выбрано: ${[me.site.gsc_site_url && `Search Console ${gscLabel(me.site.gsc_site_url).title}`, me.site.ga4_property_id && `GA4 №${me.site.ga4_property_id}`].filter(Boolean).join(", ")}. Изменить выбор можно на шаге Google.` : "Google подключен." };
   return { ok: true, text: `Google подключен. Теперь выберите ${left.join(" и ")} в мастере подключения.` };
 }
@@ -192,6 +203,7 @@ const CONNECT_ERRORS: Record<string, string> = {
   scopes_missing: "Google не выдал ни одного права на чтение: нужен хотя бы Search Console или GA4. Подключите еще раз и отметьте нужные права.",
   session_expired: "Время подключения вышло. Начните еще раз.",
   superseded: CONNECT_SUPERSEDED,
+  gsc_unticked: "На странице Google снята отметка Search Console, поэтому доступ оставили прежним. Нажмите «Подключить Google» еще раз и оставьте все отметки.",
   storage: "Хранилище доступов временно недоступно. Подключение не изменилось: повторите позже.",
   oauth_failed: "Подключение к Google не удалось. Повторите позже.",
 };
@@ -233,6 +245,8 @@ export const GOOGLE_NOW = "Первые числа Search Console собираю
  * (`webmasters.readonly`) не чувствительное: если сервер предлагает только Search Console, экрана нет и пояснения тоже.
  * Показывается у каждой кнопки, которая просит GA4, и в плашке «Подключить Google заново» при выбранном GA4.
  * Названия ссылок Google на этом экране не сверены живьем: называем только «Дополнительные настройки» и переход к Echo AI. */
+export const GOOGLE_UNVERIFIED_ADD_NOTE =
+  "Google может показать экран о том, что приложение не прошло проверку Google: наше приложение ее еще не прошло. Чтобы продолжить, нажмите на этом экране «Дополнительные настройки» и ссылку перехода к Echo AI. Отключить доступ можно в любой момент.";
 export const GOOGLE_UNVERIFIED_NOTE =
   "С доступом к GA4 Google может показать экран о том, что приложение не прошло проверку Google: наше приложение ее еще не прошло. Чтобы продолжить, нажмите на этом экране «Дополнительные настройки» и ссылку перехода к Echo AI. Доступ только на чтение, отключить его можно в любой момент.";
 
@@ -240,13 +254,13 @@ export const GOOGLE_UNVERIFIED_NOTE =
 export const GOOGLE_REVOKE_OK = "Google отключен: токены и данные Google стерты у нас, доступ отозван у Google.";
 /** Что удалит «Отключить Google» (Issue #502): показывается на экране подтверждения. Яндекс и остальное не затрагиваются. */
 export const GOOGLE_DISCONNECT_ERASES =
-  "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google (Search Console и GA4, включая отметки «нет данных») и попросим Google отозвать доступ Echo AI. Данные Яндекса и других сайтов в вашем аккаунте не изменятся. Подключить Google заново можно в любой момент: сайт и ресурс нужно будет выбрать заново, числа соберутся после выбора.";
+  "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google (Search Console и GA4, включая отметки «нет данных») и попросим Google отозвать доступ Echo AI. Если мы добавляли сайт в Search Console, он там останется, код подтверждения на сайте тоже. Данные Яндекса и других сайтов в вашем аккаунте не изменятся. Подключить Google заново можно в любой момент: сайт и ресурс нужно будет выбрать заново, числа соберутся после выбора.";
 export const GOOGLE_REVOKE_UNCONFIRMED =
   "Токены стерты у нас, но Google не подтвердил отзыв доступа. Проверьте доступы в аккаунте Google и, если Echo AI там остался, уберите его вручную.";
 
 /** Отключение доступа, который дал клиент по ссылке: разрешение в его аккаунте Google общее для всех его сайтов, поэтому сами его не отзываем. */
 export const GOOGLE_DISCONNECT_ERASES_LINK =
-  "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google. Разрешение для Echo AI в аккаунте Google останется: его убирает тот, кто давал доступ. Чтобы подключить Google снова, отправьте клиенту новую ссылку.";
+  "Мы сотрем у нас токены, выбор сайта Search Console и ресурса GA4 и собранные числа Google. Разрешение для Echo AI в аккаунте Google останется: его убирает тот, кто давал доступ. Если мы добавляли сайт в Search Console, он там останется, код подтверждения на сайте тоже. Чтобы подключить Google снова, отправьте клиенту новую ссылку.";
 export const GOOGLE_REVOKE_LINK =
   "Google отключен: токены и данные Google стерты у нас. Разрешение для Echo AI в аккаунте Google убирает тот, кто давал доступ.";
 

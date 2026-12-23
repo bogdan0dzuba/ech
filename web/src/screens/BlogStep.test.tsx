@@ -212,6 +212,17 @@ describe("шаг «Блог»: экран «Подключение блога»"
     await waitFor(() => expect(screen.getByTestId("where").textContent).toContain("step=done"));
   });
 
+  it("проверка узнала, что сайт на WordPress: кабинет перечитывает движок (№1206)", async () => {
+    const wp = { state: "connected", kind: "wordpress", reason: null, fix: null, checkable: true } as const;
+    const api = await show(meWith("unknown"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "error", kind: "blog", reason: "engine_unknown", fix: "engine_unknown", checkable: true })),
+      checkPublishConnection: vi.fn().mockResolvedValue({ ...pc(wp), check: { ran: true, kind: "wordpress", error: null, problem: null } }),
+    });
+    const before = api.me.mock.calls.length;
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить подключение" }));
+    await waitFor(() => expect(api.me.mock.calls.length).toBe(before + 1));
+  });
+
   it("«Проверить подключение» есть только при сохраненном доступе, спрашивает сервер и показывает свежий статус", async () => {
     const api = await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
       getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "team_pending", kind: "repo", reason: "format_pending", fix: null, checkable: true })),
@@ -301,6 +312,28 @@ describe("шаг «Блог»: экран «Подключение блога»"
       getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "connected", kind: "wordpress", reason: null, fix: null, blog_place: "none" })),
     });
     expect((await screen.findByText(/Статьи выходят:/)).textContent).toContain("блога на сайте пока нет");
+  });
+
+  it("раздел для статей виден сразу при подключенном WordPress, «Проверить подключение» перечитывает список", async () => {
+    const access = { status: "connected", version: "v1", section: { source: "auto", id: 7, name: "Статьи" }, sections: [{ id: 7, name: "Статьи", count: 43 }] };
+    const live = pc({ state: "connected", kind: "wordpress", reason: null, fix: null, checkable: true });
+    const getWordPressAccess = vi.fn().mockResolvedValue(access);
+    await show(meWith("wordpress", null), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(live),
+      checkPublishConnection: vi.fn().mockResolvedValue({ ...live, check: { ran: true, kind: "wordpress", error: null, problem: null } }),
+      getWordPressAccess,
+    });
+    const field = await screen.findByLabelText("Раздел для статей");
+    expect(field.closest("details")).toBeNull();
+    getWordPressAccess.mockResolvedValue({ ...access, sections: [...access.sections, { id: 9, name: "Новости", count: 1 }] });
+    await userEvent.click(screen.getByRole("button", { name: "Проверить подключение" }));
+    expect(await screen.findByRole("option", { name: "Новости (1)" })).toBeTruthy();
+  });
+
+  it("WordPress не подключен: раздела нет", async () => {
+    await show(meWith("wordpress", null), "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(pc({ kind: "wordpress", reason: "no_access", fix: "no_access" })) });
+    await screen.findByRole("heading", { name: "Подключение блога" });
+    expect(screen.queryByLabelText("Раздел для статей")).toBeNull();
   });
 
   it("там же с сохраненным «блога нет»: поддомен не предлагаем, ответ можно убрать", async () => {

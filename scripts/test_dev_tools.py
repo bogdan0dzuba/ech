@@ -16,6 +16,7 @@ from unittest import mock
 import yaml
 
 import dev_check as dc
+import doc_lines
 import mutate
 import open_pr
 import update_deps as ud
@@ -122,6 +123,28 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.names("ops/deploy-switch"), [])
         self.assertEqual(self.names("api/seo/wordstat.py"), ["api"])
 
+    def test_guides_reach_their_tests(self):
+        """PR 1417: правку guides/*.md инструмент называл проверенной, а тест инструкций падал уже в CI."""
+        for path in ("web/src/guides/google-ga4-find.md", "web/src/guides/deleted.md"):
+            self.assertIn("кабинет: все тесты", self.names(path))
+
+    def test_migration_that_waits_for_a_person_is_named(self):
+        head = "import sqlalchemy as sa\nfrom alembic import op\nrevision = '1'\ndown_revision = '0'\n\n\ndef upgrade():\n"
+        add = "op.add_column('t', sa.Column('a', sa.Integer(), nullable=True))\n"
+        place, plain = "app/migrations/versions/", head + "    " + add
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {place + "0001_old.py": plain, place + "0002_gone.py": plain, "app/migrations/env.py": "a = 1\n"})
+            new = {"0001_old.py": plain + "\n", "0003_ok.py": plain, "0004-Bad.py": plain,
+                   "0005_loop.py": head + "    for t in 'ab':\n        " + add}
+            for name, text in new.items():
+                (root / place / name).write_text(text, encoding="utf-8")
+            (root / place / "0002_gone.py").unlink()
+            paths = [place + n for n in (*new, "0002_gone.py")] + ["app/migrations/env.py", "app/echo_api/x.py"]
+            held = dc.manual_migrations(paths, "HEAD", root)
+        self.assertEqual([h.split(": ")[0].split("/")[-1] for h in held],
+                         ["0001_old.py", "0004-Bad.py", "0005_loop.py", "0002_gone.py", "env.py"])
+        self.assertIn("For", held[2])
+
     def test_api_runs_without_root(self):
         for uid, first in ((0, "runuser"), (1000, sys.executable)):
             with mock.patch.object(dc.os, "geteuid", return_value=uid):
@@ -193,6 +216,32 @@ class PlanTests(unittest.TestCase):
         first, second = (c[0] for c in seen.call_args_list)
         self.assertEqual([j[0][2] for j in (first[0], second[0])], [["pytest"], ["pytest", "--lf"]])
         self.assertFalse({"DATABASE_URL", "PYTHONPATH"} & set(first[1]))
+
+    def test_missing_lock_report_and_held_migration_are_said(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), \
+                mock.patch.multiple(dc, CACHE=Path(tmp), changed_files=lambda _: ["x"], read_sources=dict, uncovered=lambda *_: [],
+                                    plan=lambda *_: [("сервер", "app", ["pytest"], 1)], catch_signals=lambda: None,
+                                    execute=lambda *_: [], python_env=lambda: Path(tmp), database=contextlib.nullcontext,
+                                    manual_migrations=lambda *_: ["0999.py: цикл"]):
+            self.assertEqual(dc.main([]), 0)
+            self.assertNotIn("Повтор только упавшего", out.getvalue())
+            dc.main(["--failed"])
+        for text in ("Порядок блокировок НЕ проверен", "0999.py: цикл", "Миграция сама на сервер не уедет", "Повтор только упавшего"):
+            self.assertIn(text, out.getvalue())
+
+    def test_crossed_locks_are_shown_even_when_tests_pass(self):
+        def run(jobs, env, cores, logs):
+            Path(env["ECHO_TEST_LOCK_ORDER"]).write_text(text, encoding="utf-8")
+            return []
+        for text in ("page и state\n", ""):
+            out = io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), \
+                    mock.patch.multiple(dc, CACHE=Path(tmp), changed_files=lambda _: ["x"], read_sources=dict, uncovered=lambda *_: [],
+                                        plan=lambda *_: [("а", ".", ["true"], 1)], catch_signals=lambda: None, execute=run):
+                self.assertEqual(dc.main([]), 0)
+            self.assertEqual("page и state" in out.getvalue(), bool(text))
+            self.assertEqual("Есть встречный порядок блокировок" in out.getvalue(), bool(text))
 
     def test_failed_reruns_only_failed_and_never_nothing(self):
         jobs = [("а", ".", ["true"], 1), ("б", ".", ["true"], 1)]
@@ -329,11 +378,15 @@ class OpenPrTests(unittest.TestCase):
                 return mock.Mock(returncode=docs)
             return mock.Mock(returncode=0)
 
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed), \
-                mock.patch.object(open_pr.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed,
+                                                                                 manual_migrations=lambda _: ['причина'],
+                                                                                 fill_number=lambda *_: []), \
+                mock.patch.object(open_pr.subprocess, "run", side_effect=run), contextlib.redirect_stdout(out):
             body = Path(tmp) / "b.md"
             body.write_text(self.BODY, encoding="utf-8")
             open_pr.main(["--title", "т", "--body", str(body), *extra])
+        self.printed = out.getvalue()
         return calls
 
     def test_auto_merge_only_when_ready_and_without_migrations(self):
@@ -342,7 +395,17 @@ class OpenPrTests(unittest.TestCase):
         calls = self.open(["app/migrations/versions/1.py"])
         self.assertIn(ready, calls)
         self.assertNotIn(merge, calls)
+        self.assertIn("не пропустит, напиши это координатору вместе с SHA: причина", self.printed)
         self.assertFalse({merge, ready} & set(self.open(["site/x"], "--draft")))
+
+    def test_edited_documents_are_laid_out(self):
+        commit = ("git", "commit")
+        with mock.patch.object(open_pr.doc_lines, "lay_file", return_value=True) as lay:
+            calls = self.open([doc_lines.DOCS[0], "site/x"])
+        self.assertEqual([c.args[0] for c in lay.call_args_list], [open_pr.ROOT / doc_lines.DOCS[0]])
+        self.assertLess(calls.index(("node", "scripts/check-docs.mjs")), calls.index(commit))
+        with mock.patch.object(open_pr.doc_lines, "lay_file", return_value=False):
+            self.assertNotIn(commit, self.open([doc_lines.DOCS[0]]))
 
     def test_continues_opened_pr(self):
         off, draft = ("DELETE", "pulls/78/ccr/auto_merge"), ("POST", "pulls/78/ccr/convert_to_draft")
@@ -508,6 +571,195 @@ class UpdateDepsTests(unittest.TestCase):
             run.return_value = mock.Mock(stdout='{"message": "нет сети"}', stderr="")
             with self.assertRaisesRegex(SystemExit, "не ответил"):
                 ud.vulnerable()
+
+
+class DocLinesTests(unittest.TestCase):
+    TAIL = "Второе предложение про то же самое, чтобы строка стала длиннее двухсот знаков и ее пришлось делить. "
+
+    def long(self, *parts):
+        text = " ".join(parts) + " " + self.TAIL * 3
+        return text.strip()
+
+    def test_paragraph_and_nested_item(self):
+        text = self.long("Первое. ")
+        out = doc_lines.layout(text).split("\n")
+        self.assertEqual(out, ["Первое."] + [self.TAIL.strip()] * 3)
+        item = doc_lines.layout("  - " + text).split("\n")
+        self.assertEqual(item[0], "  - Первое.")
+        self.assertEqual(set(item[1:]), {"    " + self.TAIL.strip()})
+        self.assertEqual(doc_lines.layout("Первое. Второе."), "Первое. Второе.")
+
+    def test_where_not_to_split(self):
+        for part in ("см. Раздел", "п. 3 и т. Д", "`a; b. C`", "конец. - Не пункт", "конец. 1. Не номер", "конец. # Не заголовок",
+                     "конец. > Не цитата", "конец. | Не таблица", "слово. со строчной"):
+            line = doc_lines.layout(self.long(part)).split("\n")[0]
+            self.assertTrue(line.startswith(part), (part, line))
+
+    def test_code_heading_and_short_table_stay(self):
+        long = self.long("Первое.")
+        for text in ("```\n" + long + "\n```", "## " + long, "| a | b |\n|---|---|\n| 1 | 2 |"):
+            self.assertEqual(doc_lines.layout(text), text)
+
+    def test_long_table_becomes_list(self):
+        rows = ["| Путь | Что | PR |", "|---|---|---|", "| GET /a | " + self.long("Верно.") + self.TAIL * 2 + " `x|y` и `p\\|q` | 5 |",
+                "| POST /b | коротко |", "| **c** | d | 6 | лишнее |"]
+        out = doc_lines.layout("Текст\n" + "\n".join(rows) + "\n\nПосле").split("\n")
+        self.assertEqual(out[:6], ["Текст", "", "*Путь · Что · PR*", "", "- **GET /a**", "  Что: Верно."])
+        self.assertEqual(out[-10:], ["  `x|y` и `p|q`", "  PR: 5", "- **POST /b**", "  Что: коротко", "- **c**", "  Что: d", "  PR: 6",
+                                    "  лишнее", "", "После"])
+
+    def test_other_markup_stays(self):
+        long = self.long("Первое.")
+        for text in ("~~~\n```\n" + long + "\n~~~", "````\n```\n" + long + "\n````", "```\n```py\n" + long + "\n```",
+                     "a | b\n---|---\n" + long + " | 2", "  | a | b |\n  |---|---|\n  | " + long + " | 2 |", "    " + long):
+            self.assertEqual(doc_lines.layout(text), text)
+        self.assertIn("\nПервое.\n", doc_lines.layout("```\nx\n```\n" + long))  # после блока снова делим
+
+    def test_row_without_closing_bar_keeps_last_cell(self):
+        out = doc_lines.layout("| a | b |\n|---|---|\n| к | " + self.long("Верно.") + self.TAIL * 2 + "хвост\n| к2 | конец")
+        self.assertIn("хвост", out)
+        self.assertTrue(out.endswith("- **к2**\n  конец"))
+
+    def test_repeat_changes_nothing_and_docs_are_laid(self):
+        for name in doc_lines.DOCS:
+            text = (doc_lines.ROOT / name).read_text(encoding="utf-8")
+            once = doc_lines.layout(text)
+            self.assertEqual(doc_lines.layout(once), once, name)
+
+    def merge(self, ours, theirs, base=None, before=lambda git, root: None):
+        """Ветка от прежней раскладки правит документ, main его тем временем переложил и тоже поправил."""
+        doc = doc_lines.DOCS[0]
+        base = base or self.long("Первое.") + "\n\nВторой абзац.\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {name: base for name in doc_lines.DOCS})
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=root, check=True,
+                                      capture_output=True, text=True).stdout
+
+            git("config", "user.name", "t")
+            git("config", "user.email", "t@example.com")
+            git("branch", "work")
+            new = theirs(base)
+            if new is None:
+                (root / doc).unlink()
+            else:
+                (root / doc).write_text(new, encoding="utf-8")
+            git("commit", "-qam", "main")
+            git("checkout", "-q", "work")
+            (root / doc).write_text(ours(base), encoding="utf-8")
+            (root / "new.txt").write_text("1", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "work")
+            before(git, root)
+            with mock.patch.object(doc_lines, "ROOT", root), contextlib.redirect_stdout(io.StringIO()):
+                code = doc_lines.merge("main")
+            return code, (root / doc).exists() and (root / doc).read_text(encoding="utf-8"), git("status", "--porcelain"), git("rev-list", "--parents", "-1", "HEAD")
+
+    def test_merge_keeps_both_edits(self):
+        code, text, status, parents = self.merge(lambda t: t.replace("Первое.", "Первое наше."),
+                                                 lambda t: doc_lines.layout(t.replace("Второй", "Второй их")))
+        self.assertEqual((code, status, len(parents.split())), (0, "", 3))
+        self.assertTrue(text.startswith("Первое наше.\nВторое"))
+        self.assertIn("Второй их абзац.", text)
+        self.assertNotIn("<<<<", text)
+
+    def test_merge_leaves_real_conflict_to_author(self):
+        code, text, status, _ = self.merge(lambda t: t.replace("Первое.", "Первое наше."), lambda t: doc_lines.layout(t.replace("Первое.", "Первое их.")))
+        self.assertEqual(code, 1)
+        self.assertLess(text.index("<<<<<<< "), text.index("Первое наше."))
+        self.assertLess(text.index("Первое наше."), text.index("======="))
+        self.assertLess(text.index("======="), text.index("Первое их."))
+        self.assertIn("UU " + doc_lines.DOCS[0], status)
+
+    def test_conflict_only_after_layout_is_not_committed(self):
+        """git свел бы версии сам, а разложенные спорят: ветка удлинила строку, и таблица стала списком."""
+        rows = ["| a%d | b |" % i for i in range(9)]
+        base = "| Что | Как |\n|---|---|\n" + "\n".join(rows) + "\n"
+        code, text, status, parents = self.merge(lambda t: t.replace("| a0 | b |", "| a0 | " + self.TAIL * 5 + "|"),
+                                                 lambda t: t.replace("| a8 | b |", "| a8 | их |"), base)
+        self.assertEqual((code, len(parents.split())), (1, 2))
+        self.assertIn("UU " + doc_lines.DOCS[0], status)
+        self.assertIn("<<<<", text)
+
+    def refuse(self, why, before):
+        """Отказ до начала: ни коммита, ни правки в документе."""
+        doc, seen = doc_lines.DOCS[0], {}
+
+        def spy(git, root):
+            before(git, root)
+            seen.update(root=root, git=git, state=(git("rev-parse", "HEAD"), git("status", "--porcelain"), (root / doc).read_text(encoding="utf-8")))
+
+        def after():
+            git, root = seen["git"], seen["root"]
+            return git("rev-parse", "HEAD"), git("status", "--porcelain"), (root / doc).read_text(encoding="utf-8")
+
+        real = doc_lines.merge
+
+        def merge(ref):
+            with self.assertRaisesRegex(SystemExit, why):
+                real(ref)
+            self.assertEqual(after(), seen["state"])
+            return 2
+
+        with mock.patch.object(doc_lines, "merge", merge):
+            code, *_ = self.merge(lambda t: t.replace("Первое.", "Первое наше."), lambda t: t.replace("Второй", "Второй их"), before=spy)
+        self.assertEqual(code, 2)
+
+    def test_refuses_unfinished_merge(self):
+        self.refuse("не закончено", lambda git, root: git("merge", "-q", "-s", "ours", "--no-commit", "main"))
+
+    def test_refuses_uncommitted_edit(self):
+        self.refuse("закоммить", lambda git, root: (root / doc_lines.DOCS[0]).write_text("правка", encoding="utf-8"))
+
+    def test_refuses_when_git_did_not_start(self):
+        def before(git, root):  # на пути слияния лежит посторонний файл
+            git("checkout", "-q", "main")
+            (root / "stray.txt").write_text("main", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "stray")
+            git("checkout", "-q", "work")
+            (root / "stray.txt").write_text("мое", encoding="utf-8")
+
+        self.refuse("не начал", before)
+
+    def test_refuses_several_or_no_common_bases(self):
+        def cross(git, root):
+            work, main = git("rev-parse", "work").strip(), git("rev-parse", "main").strip()
+            git("merge", "-q", "--no-edit", main)
+            git("checkout", "-q", "main")
+            git("merge", "-q", "--no-edit", work)
+            git("checkout", "-q", "work")
+
+        self.refuse("предков 2", cross)
+        self.refuse("предков 0", lambda git, root: (git("checkout", "-q", "--orphan", "alone"), git("commit", "-qm", "alone")))
+
+    def test_conflict_sides_are_named_right(self):
+        """git checkout --ours и --theirs берут свою сторону."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {"a.md": "x"})
+            with mock.patch.object(doc_lines, "ROOT", root):
+                doc_lines._mark_conflict("a.md", ["наше", "база", "их"])
+            shown = [subprocess.run(["git", "show", f":{n}:a.md"], cwd=root, check=True, capture_output=True, text=True).stdout for n in (1, 2, 3)]
+        self.assertEqual(shown, ["база", "наше", "их"])
+
+    def test_table_edges(self):
+        cell = "Верно. " + "А" * (doc_lines.LONG - 8) + "."
+        text = "| a | b |\n|---|---|\n| к | " + cell + " |\n| к2 | " + "б" * doc_lines.LONG_ROW + " |\n|"
+        once = doc_lines.layout(text)
+        self.assertIn("  Верно.\n", once)
+        self.assertEqual(doc_lines.layout(once), once)
+
+    def test_document_deleted_in_main(self):
+        code, text, _, parents = self.merge(lambda t: t, lambda t: None)
+        self.assertEqual((code, text, len(parents.split())), (0, False, 3))
+
+    def test_runs_from_git_show_in_branch_without_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {name: self.long("Первое.") for name in doc_lines.DOCS})
+            done = subprocess.run([sys.executable, "-", "--merge", "main"], cwd=root, capture_output=True, text=True,
+                                  input=Path(doc_lines.__file__).read_text(encoding="utf-8"))
+            self.assertEqual((done.returncode, done.stdout), (0, "main уже влит\n"), done.stderr)
 
 
 if __name__ == "__main__":

@@ -74,6 +74,11 @@ out7b=$("$here/redact-status.sh" <<< "$in7b")
 grep -q 'fakewrite' <<< "$out7b" && fail "ECHO_METRIKA_WRITE: постороннее значение прошло"
 for v in on off 'не задан'; do grep -qxF "ECHO_METRIKA_WRITE: $v" <<< "$out7b" || fail "ECHO_METRIKA_WRITE: «$v» потерян"; done
 [[ $(grep -cxF 'ECHO_METRIKA_WRITE: задан' <<< "$out7b") -eq 2 ]] || fail "ECHO_METRIKA_WRITE: ожидалось 2 строки «задан»"
+# ECHO_GOOGLE_SITE_ADD (не секрет, Issue 357): то же правило
+in7c=$'== несекретные настройки (значения)\nECHO_GOOGLE_SITE_ADD=on\nECHO_GOOGLE_SITE_ADD=fakeadd31\n== несекретные настройки (режим)\nECHO_GOOGLE_SITE_ADD: off\n'
+out7c=$("$here/redact-status.sh" <<< "$in7c")
+grep -q 'fakeadd' <<< "$out7c" && fail "ECHO_GOOGLE_SITE_ADD: постороннее значение прошло"
+for v in on off задан; do grep -qxF "ECHO_GOOGLE_SITE_ADD: $v" <<< "$out7c" || fail "ECHO_GOOGLE_SITE_ADD: «$v» потерян"; done
 # ECHO_COMPANY_PROFILE (решение 935): off, all и число клиентов проходят, id клиентов и посторонние значения нет
 in8=$'== несекретные настройки (значения)\nECHO_COMPANY_PROFILE=all\n ECHO_COMPANY_PROFILE = "off"\nECHO_COMPANY_PROFILE=clients:fa000001-0000-4000-8000-00000000fa01,fa000002-0000-4000-8000-00000000fa02\nECHO_COMPANY_PROFILE=fakeprofile23\n== несекретные настройки (режим)\nECHO_COMPANY_PROFILE: off\nECHO_COMPANY_PROFILE: clients, клиентов: 2\nECHO_COMPANY_PROFILE: не задан\nECHO_COMPANY_PROFILE: clients:fa000003-0000-4000-8000-00000000fa03\nECHO_COMPANY_PROFILE: fakeprofile24\n'
 out8=$("$here/redact-status.sh" <<< "$in8")

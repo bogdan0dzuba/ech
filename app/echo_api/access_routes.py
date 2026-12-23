@@ -18,6 +18,7 @@ from echo_api import (
     connections,
     first_collect,
     google_oauth,
+    google_site,
     projects,
     service_hold,
     site_check,
@@ -61,6 +62,12 @@ class Issue(Seen):
     setup: Setup | None = None
     # прежний доступ к Яндексу потерян насовсем: снять выбранные счетчик и сайт Вебмастера (`access_providers.forget`)
     forget: StrictBool = False
+    # блог, имя которого показали у кнопки (`access_site.blog_offer`): запись домена клиент увидит по этой же ссылке
+    blog: str | None = Field(default=None, max_length=300)
+
+
+class Blog(Target):
+    blog: str = Field(min_length=1, max_length=300)
 
 
 class Secret(BaseModel):
@@ -73,10 +80,12 @@ class Step(Secret):
 
 
 class Start(Step):
-    # человек на странице разрешил создать в своем аккаунте недостающее для этого сайта; только Яндекс
+    # человек на странице разрешил создать в своем аккаунте недостающее для этого сайта
     create: StrictBool = False
     # страница показала слова про счетчик Метрики: без них право на него не просим, даже если выключатель уже включен
     counter: StrictBool = False
+    # страница сказала, что сайт добавим в Search Console сами: без этих слов прав на запись у Google не просим
+    add: StrictBool = False
 
 
 def _project(request: Request, cur: Current = Depends(owner), db=Depends(get_db)):
@@ -188,12 +197,32 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
             raise HTTPException(409, "still_connected")
         invites.restart(db, ident)  # это отключение сделано ради новой ссылки, она действует после него
     started = body.setup is not None and _begin_setup(db, cur, body.setup)
+    if body.blog:  # не вышло: ссылка все равно нужна, а карточка покажет, что блога нет
+        access_site.begin_blog(db, cur.client, cur.user.id, body.blog)
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.issue", object_id=str(ident), detail={"forget": body.forget}))
     db.commit()
     if started:
         site_setup.submit(cur.client.id, runner, deps)
     return {**_status(db, cur, domain), "url": get_settings().api_origin + "/access-link#" + token}
+
+
+@router.post("/api/access-link/blog")
+def add_blog(body: Blog, cur: Current = Depends(_project), db=Depends(get_db)):
+    """Завести предложенный блог, когда ссылка уже выдана: клиент увидит запись домена по ней же."""
+    domain = _target(db, cur, body.domain)
+    _lock_actor(db, cur)
+    invites.lock_client(db, cur.client.id)  # до сайта, как в `put_site`: журнал и блог ссылаются на клиента
+    if service_hold.is_held(db, cur.client.id):  # под блокировкой: остановка могла прийти, пока ждали
+        db.rollback()
+        raise HTTPException(409, "service_hold")
+    last = invites.statuses(db, cur.client.id)  # ссылку отозвали в другом окне: записи по ней клиент не увидит
+    if (last is None or not last["active"] or last["domain"] != domain
+            or not access_site.begin_blog(db, cur.client, cur.user.id, body.blog)):
+        db.rollback()
+        raise HTTPException(409, "blog_offer_changed")
+    db.commit()
+    return _status(db, cur, domain)
 
 
 @router.post("/api/access-link/revoke")
@@ -261,7 +290,8 @@ def _view(db, token):
                 "ask" in steps["yandex"] or "tried" in steps["yandex"]
                 or access_site.login_helps(db, data["client_id"])),
             "google_available": google_oauth.configured(),
-            "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
+            "counter_offered": y.write_enabled(), "google_add": google_site.wanted(db, data["client_id"]),
+            "telegram": access_telegram.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"], data)}
 
 
@@ -308,13 +338,15 @@ def _cookie(provider):
 @router.post("/access-link/start")
 def start(body: Start, db=Depends(get_db)):
     browser = secrets.token_urlsafe(32)
-    create = body.create and body.provider == "yandex"
-    counter = create and body.counter and y.write_enabled()
     data = _opened(db, body.token)
+    add = body.provider == "google" and body.create and body.add and google_site.wanted(db, data["client_id"])
+    create = add or (body.create and body.provider == "yandex")
+    counter = create and body.provider == "yandex" and body.counter and y.write_enabled()
     if service_hold.is_held(db, data["client_id"]):
         raise HTTPException(409, "service_hold")
     step = _step(db, data, body.provider)
-    more = create and step["status"] == "connected" and access_site.extendable(db, data["client_id"])
+    more = (create and body.provider == "yandex" and step["status"] == "connected"
+            and access_site.extendable(db, data["client_id"]))
     if not (step.get("gap") or more):
         _refuse_done(step)
     state = invites.begin(db, body.token, body.provider, browser, create, counter,
@@ -322,7 +354,7 @@ def start(body: Start, db=Depends(get_db)):
     if not state:
         _late(db, body)
     try:
-        url = access_providers.start(body.provider, state, counter=counter)
+        url = access_providers.start(body.provider, state, counter=counter, add=add)
     except (RuntimeError, ValueError):
         raise HTTPException(503, "not_configured") from None
     db.commit()
@@ -358,8 +390,10 @@ def _save(db, data, provider, found):
     return access_providers.save(db, provider, found, cid, user, conn, site, data["create_allowed"], doubt)
 
 
-def callback(request, db, provider, gateway, api, collector, deps, resume=None, prober=None):
+def callback(request, db, provider, gateway, api, collector, deps, resume=None, prober=None,
+             added=None):
     """Возврат из сервиса по ссылке. Сеансы кабинета этого браузера не читаются и не меняются.
+    added(client_id, user_id): после Google добавить сайт в Search Console, если его там нет (google_site).
     resume(client_id): продолжить настройку сайта после Яндекса. prober: проверка сайта перед выбором ресурса GA4."""
     response = RedirectResponse("/access-link", status_code=303, headers={"Referrer-Policy": "no-referrer"})
     query = request.query_params
@@ -402,4 +436,6 @@ def callback(request, db, provider, gateway, api, collector, deps, resume=None, 
         first_collect.safely(cid, sources, collector, deps)
         if resume is not None:
             resume(cid)
+        if added is not None:
+            added(cid, data["actor_id"])
     return response

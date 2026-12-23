@@ -11,8 +11,8 @@ export const STAGE: Record<ClientStage, { label: string; hint: string }> = {
   connecting: { label: "Подключает аналитику", hint: "Подключение начато, счетчик или сайт в Вебмастере не выбраны" },
   analytics_connected: { label: "Аналитика подключена", hint: "Метрика и Вебмастер выбраны: клиент готов к сбору чисел; публикация статей готовится отдельно" },
 };
-/** «Готов к работе» (поручение владельца 18.12, п. 4): не этап, а итог двух готовностей, сервер дает поле ready. */
-export const READY_LABEL = "Готов к работе";
+/** Готовность подключений: аналитика и подключенный либо ручной канал, сервер дает поле ready. */
+export const READY_LABEL = "Подключения готовы";
 /** Этап это готовность аналитики (решение 926): публикация статей своей строкой и своим следующим действием. */
 export const STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 
@@ -113,8 +113,8 @@ export function loginText(methods: ClientLoginMethod[] | undefined): string {
 }
 
 export const PUBLISH: Record<string, { label: string; tone?: Tone }> = {
-  connected: { label: "Автоматически", tone: "ok" },
-  manual: { label: "Клиент ставит сам", tone: "ok" },
+  connected: { label: "Канал подключен", tone: "ok" },
+  manual: { label: "Публикует клиент", tone: "ok" },
   team_pending: { label: "Настраиваем мы", tone: "warn" },
   developer_pending: { label: "Ждем помощника клиента", tone: "warn" },
   action_required: { label: "Не подключена", tone: "warn" },
@@ -193,8 +193,8 @@ export interface NextText {
   hint: string;
 }
 export function nextActionText(action: AdminClientCard["next_action"]): NextText {
-  const { code, reason } = action;
-  const why = reasonText(reason) ?? publishFixText(reason);
+  const { code, reason, who } = action;
+  const why = code.startsWith("publish_") ? publishFixText(reason) : reasonText(reason);
   switch (code) {
     case "add_site":
       return { title: "Клиент еще не добавил сайт", hint: "Напишите клиенту: сайт добавляется на первом шаге в «Подключениях». Пока его нет, остальное не начнется." };
@@ -225,6 +225,7 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
     case "pick_host":
       return { title: "Клиент не выбрал сайт в Вебмастере", hint: "В «Подключениях» нужно выбрать сайт или добавить его в Вебмастер." };
     case "publish_action_required":
+      if (who === "team") return { title: "Публикация статей не подключена", hint: "Выберите за клиента, как статьи будут выходить на сайт: «Подключения», «Подключение блога»." };
       return { title: "Публикация статей не подключена", hint: why ?? "Клиенту нужно выбрать, как статьи будут выходить на его сайт." };
     case "publish_developer_pending":
       return { title: "Публикацию подключает помощник клиента", hint: "Клиент передал задачу ИИ-агенту или разработчику. Если долго тихо, напишите клиенту." };

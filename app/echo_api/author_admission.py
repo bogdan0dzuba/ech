@@ -161,8 +161,8 @@ def _refuse(status: int, code: str) -> JSONResponse:
 
 
 @router.post(PATH)
-async def admission(request: Request, db: Session = Depends(get_db)):
-    body = await _read(request)
+async def admission(request: Request, body: bytes | None = Depends(_read), db: Session = Depends(get_db)):
+    # тело читается до очереди к базе (решение 1462): недосланное тело без токена не занимает в ней место
     if body is None:
         return _refuse(413, "too_large")
     scheme, _, token = request.headers.get("authorization", "").partition(" ")

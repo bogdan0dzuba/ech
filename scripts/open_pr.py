@@ -4,7 +4,8 @@
   python3 scripts/open_pr.py --title "Заголовок" --body /tmp/body.md [--draft]
 
 Пока номера PR нет, пиши вместо него __PR__: в имени файла (docs/decisions/__PR__.md), в тексте документов docs/ и в описании PR.
-Скрипт открывает черновик, подставляет номер, проверяет документы, отправляет коммит, снимает черновик и включает
+Скрипт открывает черновик, подставляет номер, раскладывает правленые документы по фразе на строку
+(scripts/doc_lines.py), проверяет документы, отправляет коммит, снимает черновик и включает
 автослияние. После сбоя исправь, закоммить и запусти снова: открытый PR ветки он продолжит. С --draft PR становится
 черновиком без автослияния, и уже открытый тоже. PR с миграциями автослияние не получает: его включает координатор.
 """
@@ -16,7 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from dev_check import ROOT, changed_files, git
+import doc_lines
+from dev_check import ROOT, changed_files, git, manual_migrations
 
 REPO = "repos/bogdan0dzuba/ech"
 MARK = "__PR__"
@@ -79,7 +81,7 @@ def main(argv=None):
         raise SystemExit("PR не открыт: " + "; ".join(errors))
     git("fetch", "-q", "origin", "main")
     if git("merge-base", "origin/main", "HEAD") != git("rev-parse", "origin/main"):
-        raise SystemExit("PR не открыт: main ушел вперед, сначала git merge origin/main (REVIEW-TIERS §6, У7)")
+        raise SystemExit("PR не открыт: main ушел вперед, сначала python3 scripts/doc_lines.py --merge origin/main (REVIEW-TIERS §6, У7)")
     opened = api("GET", f"pulls?state=open&base=main&head={REPO.split('/')[1]}:{branch}")
     if opened:  # до push: новый коммит с миграцией или с --draft не должен слиться по прежнему согласию
         if opened[0]["auto_merge"]:
@@ -93,12 +95,13 @@ def main(argv=None):
         api("PATCH", f"pulls/{number}", title=o.title.replace(MARK, str(number)), body=body.replace(MARK, str(number)))
     changed = changed_files()
     filled = fill_number(number, changed)
+    lined = [d for d in doc_lines.DOCS if d in changed and (ROOT / d).is_file() and doc_lines.lay_file(ROOT / d)]
     # с базой сверяется и номер решения: «Проверка документов» в CI слияние не держит
     if subprocess.run(["node", "scripts/check-docs.mjs"], cwd=ROOT,
                       env=dict(os.environ, ECHO_PR_NUMBER=str(number), ECHO_DOCS_BASE="origin/main")).returncode:
         raise SystemExit("Документы не прошли проверку: исправь, закоммить и запусти снова; автослияние не включено")
-    if filled:
-        message = f"Номер решения {number}"
+    if filled or lined:
+        message = f"Номер решения {number}" if filled else "Документы по фразе на строку"
         trailers = git("log", "-1", "--format=%(trailers:only)").strip()
         subprocess.run(["git", "add", "-A"], cwd=ROOT, check=True)
         subprocess.run(["git", "commit", "-qm", message + ("\n\n" + trailers if trailers else "")], cwd=ROOT, check=True)
@@ -110,6 +113,8 @@ def main(argv=None):
         api("POST", f"pulls/{number}/ccr/ready_for_review")
     if any(p.startswith("app/migrations/") for p in changed):
         print("Есть миграция: автослияние включает координатор")
+        for why in manual_migrations(changed):
+            print(f"Автовыкат ее не пропустит, напиши это координатору вместе с SHA: {why}")
     else:
         api("PUT", f"pulls/{number}/ccr/auto_merge", merge_method="squash")
         print("Автослияние включено")

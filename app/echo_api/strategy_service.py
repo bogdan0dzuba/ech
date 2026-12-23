@@ -285,13 +285,14 @@ def import_topic_set(db: Session, client_id, admin_user, body) -> StrategyTopicS
 def import_delivered_topic_set(db: Session, client_id, body, *, merge_sha: str) -> tuple[StrategyTopicSet, bool]:
     """Набор тем из ech-content (доставка статей, docs/CONTENT-REPO.md, раздел 4, пункт 7): те же проверки, что у ручной вставки
     (validate_topic_set, brief_sha равен текущему облачному брифу, предел наборов в сутки), и сверх них те, что при
-    ручном пути делает человек и скрипт check_topic_set: source только `model` (спрос и числа от модели не берутся,
-    решение 116), ПДн в запросе и активе (модуль pii). Возвращает (набор, новый). Набор с тем же хешем, который у сайта
-    уже загружался (любой, не только последний), не грузится заново и бриф для него не сверяется: ручная загрузка после
-    него не затирается файлом, который остался в ech-content, а смена брифа не делает его отказом. Сайта нет, бриф сменился или набор не принят: StrategyError с кодом. Коммит делает
+    ручном пути делает человек и скрипт check_topic_set: source только `model`, ПДн в запросе и активе (модуль pii). Число
+    спроса здесь поставила упаковка из снимка Вордстата, а не модель (#769). Возвращает (набор, новый). Набор
+    с теми же темами, который у сайта уже загружался (любой, не только последний), не грузится заново и бриф для него не
+    сверяется: ручная загрузка после него не затирается файлом, который остался в ech-content, а смена брифа не делает
+    его отказом. Исключение одно: действующий набор без чисел получает их один раз новой записью. Сайта нет, бриф сменился или набор не принят: StrategyError с кодом. Коммит делает
     вызывающий; журнал платформы: strategy.topics_delivery (id, число тем, хеши, без текста тем)."""
     try:
-        clean = st.validate_topic_set(body)
+        clean = st.validate_topic_set(body, measured=True)
     except st.TopicSetError as exc:
         raise StrategyError(exc.code, 422, index=exc.index, field=exc.field) from None
     if clean["source"] != "model":
@@ -304,13 +305,19 @@ def import_delivered_topic_set(db: Session, client_id, body, *, merge_sha: str) 
     _lock(db, site)
     if not work_access.allows(db, client_id, "topics"):
         raise StrategyError("work_unavailable")
-    digest = st.sha(clean)
-    known = db.scalar(select(StrategyTopicSet).where(StrategyTopicSet.client_id == client_id,
-                                                     StrategyTopicSet.site_id == site.id,
-                                                     StrategyTopicSet.sha256 == digest).limit(1))
-    if known is not None:  # раньше сверки брифа: после новой версии брифа уже загруженный набор не становится отказом
-        return known, False
-    if clean["brief_sha"] != cloud_brief_sha(db, client_id):
+    digest = st.sha(st.without_demand(clean))  # без чисел: набор узнает и прежний код после отката
+    same = [r for r in db.scalars(select(StrategyTopicSet).where(
+        StrategyTopicSet.client_id == client_id, StrategyTopicSet.site_id == site.id, StrategyTopicSet.source == "model",
+        StrategyTopicSet.brief_sha == clean["brief_sha"]).order_by(StrategyTopicSet.imported_at.desc(), StrategyTopicSet.id.desc()))
+        if st.sha(st.without_demand({"source": r.source, "generator": r.generator, "brief_sha": r.brief_sha,
+                                     "topics": r.topics})) == digest]
+    fresh_brief = clean["brief_sha"] == cloud_brief_sha(db, client_id)
+    if same:  # раньше отказа по брифу: после новой версии брифа уже загруженный набор не становится отказом
+        current = topic_set_of(db, client_id, site)
+        gets_demand = st.has_demand(clean["topics"]) and not st.has_demand(same[0].topics)
+        if not (gets_demand and fresh_brief and current is not None and current.id == same[0].id):
+            return same[0], False
+    if not fresh_brief:
         raise StrategyError("brief_mismatch")
     if _today_count(db, StrategyTopicSet, StrategyTopicSet.imported_at, client_id, site.id) >= SETS_PER_DAY:
         raise StrategyError("rate_limited", 429)
@@ -378,8 +385,10 @@ def calculate(db: Session, client_id, site: Site, ts: StrategyTopicSet | None, *
     yandex = webmaster_queries.by_key(db, client_id, lock=lock)
     feedback = article_review.topic_feedback(db, client_id, now().date())
     page_feedback = article_review.page_feedback(db, client_id, ts.topics if ts is not None else [])
+    by_slug = article_review.topics_by_slug(db, client_id, site)  # группа статьи, написанной и по прежнему набору тем
+    articles = [{**a, "cluster": (by_slug.get(a["slug"]) or {}).get("cluster")} for a in _articles(db, client_id)]
     result = st.build(brief=brief, site_url=site.url, health=health, plan_row=plan_row, topic_set=topic_set,
-                      articles=_articles(db, client_id), vetoes=vetoes, month_articles=month,
+                      articles=articles, vetoes=vetoes, month_articles=month,
                       brief_sha=cloud_brief_sha(db, client_id),
                       google={"gsc": bool(site.gsc_site_url), "ga4": bool(site.ga4_property_id)},
                       page_index=index, reviews=reviews, yandex=yandex, month_note=month_note,

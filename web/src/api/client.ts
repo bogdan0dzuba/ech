@@ -80,6 +80,7 @@ import {
   type SiteEditProposal,
   type SiteEditState,
   type SiteEditStatus,
+  type GoogleSiteAdd,
   type SiteSetup,
   type SiteSetupChannel,
   type SiteSetupOp,
@@ -138,6 +139,8 @@ import {
   type VkConnect,
   type WordPressAccess,
   type WordPressInput,
+  type WordPressSection,
+  type WordPressSectionChoice,
   type WebmasterStatus,
   type AuditConsent,
   type BlogInput,
@@ -413,7 +416,7 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
   });
 }
 
-const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk"];
+const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk", "notify"];
 
 export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
   const rows = asObj(raw).items;
@@ -423,7 +426,8 @@ export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
     return key ? [{
       key, state: SERVICE_STATES.find((s) => s === r.state) ?? "unknown", name: strOrNull(r.name), kind: strOrNull(r.kind),
       checked_at: strOrNull(r.checked_at), checked: r.checked === "data" || r.checked === "access" ? r.checked : null,
-      note: r.note === "no_visits" || r.note === "stale" ? r.note : null, optional: r.optional === true,
+      note: r.note === "no_visits" || r.note === "stale" || r.note === "silent" ? r.note : null, optional: r.optional === true,
+      url: httpUrl(r.url), autopost: typeof r.autopost === "boolean" ? r.autopost : null,
     }] : [];
   });
 }
@@ -481,6 +485,7 @@ export function normalizeMe(raw: unknown): Me {
     site: (r.site ?? null) as Me["site"],
     // Только явное true: нет поля или иное значение = кнопку Google не показываем.
     google_available: r.google_available === true,
+    google_site_add: r.google_site_add === true,
     // Нет поля или не список: оставляем undefined, экран считает «предлагаются оба» (старый сервер). Незнакомые названия отбрасываем.
     google_offered: Array.isArray(r.google_offered) ? r.google_offered.filter((x: unknown): x is GoogleService => x === "gsc" || x === "ga4") : undefined,
     // Нет объекта: undefined (это «нет данных», а не «ничего не выдано»). Поле есть: только явное true считаем правом.
@@ -1569,6 +1574,20 @@ export function normalizeTelegram(raw: unknown): TelegramAccess {
   };
 }
 
+const isId = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
+
+function wpSection(raw: unknown): WordPressSectionChoice | null {
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw as Record<string, unknown>;
+  return { source: s.source === "auto" || s.source === "manual" ? s.source : null, id: isId(s.id) ? s.id : null, name: strOrNull(s.name) };
+}
+
+function wpSections(raw: unknown): WordPressSection[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw.filter((s): s is Record<string, unknown> => Boolean(s) && typeof s === "object").filter((s) => isId(s.id) && typeof s.name === "string")
+    .map((s) => ({ id: s.id as number, name: s.name as string, count: typeof s.count === "number" ? s.count : 0 }));
+}
+
 /** Ответ доступа к WordPress: копируем только известные поля, пароль до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = not_connected. */
 export function normalizeWordPress(raw: unknown): WordPressAccess {
   const r = asObj(raw);
@@ -1583,6 +1602,8 @@ export function normalizeWordPress(raw: unknown): WordPressAccess {
     reason: strOrNull(r.reason),
     checked_at: strOrNull(r.checked_at),
     updated_at: strOrNull(r.updated_at),
+    section: wpSection(r.section),
+    sections: wpSections(r.sections),
   };
 }
 
@@ -1843,7 +1864,7 @@ function normalizeQueueItem(raw: unknown): AdminQueueItem | null {
 
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
-  return { available: r.available === true, address: str(r.address) || null, on: r.on === true };
+  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true };
 }
 
 export function normalizeAdminAttention(raw: unknown): AdminAttention {
@@ -2857,6 +2878,23 @@ const SETUP_OP_STATUSES: SiteSetupOp["status"][] = ["sent", "unknown", "done", "
 /** Ссылка из журнала и из шага «примите запрос»: только страница запроса на GitHub, иначе ссылки нет. */
 const pullLink = (v: unknown): string | null => (typeof v === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d{1,10}$/.test(v) ? v : null);
 
+/** Ход добавления сайта в Google (Issue #357). Незнакомое состояние читается как «не идет», метатег берем только в ожидаемом виде. */
+export function normalizeGoogleSiteAdd(raw: unknown): GoogleSiteAdd {
+  const r = asObj(raw);
+  return {
+    status: SETUP_STATUSES.includes(r.status as SiteSetupStatus) ? (r.status as SiteSetupStatus) : "off",
+    need: strOrNull(r.need),
+    busy: r.busy === true,
+    can_start: r.can_start === true,
+    tag: typeof r.tag === "string" && /^<meta name="google-site-verification" content="[\w=-]{16,100}" \/>$/.test(r.tag) ? r.tag : null,
+    site: strOrNull(r.site),
+    channel: SETUP_CHANNELS.includes(r.channel as SiteSetupChannel) ? (r.channel as SiteSetupChannel) : "other",
+    by_link: r.by_link === true,
+    version: str(r.version),
+    checked_at: strOrNull(r.checked_at),
+  };
+}
+
 /** Ответ «Настройки сайта» (Issue #1207). Незнакомое состояние записи читается как «исход неизвестен», кнопки без явного true выключены. */
 export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
   const r = asObj(raw);
@@ -2884,6 +2922,8 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       url: pullLink(n.url),
       connected: n.connected === true,
       link: n.link === true,
+      ...(n.skipped === true ? { skipped: true } : {}),
+      ...(typeof n.account === "string" && n.account ? { account: n.account } : {}),
       ...(n.tag === true ? { tag: true } : {}),
       ...(n.empty_tag === true ? { empty_tag: true } : {}),
       ...(Array.isArray(n.adds) ? { adds: strings(n.adds).filter((a) => a === "counter" || a === "tag") } : {}),
@@ -3006,7 +3046,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       intent_text: str(o.intent_text),
       asset: strOrNull(o.asset),
       reason_external: strOrNull(o.reason_external),
-      demand: d ? { count: count(d.count), month: str(d.month), region: strOrNull(d.region), checked_at: str(d.checked_at), source: str(d.source) } : null,
+      demand: d ? { count: count(d.count), month: str(d.month), region: strOrNull(d.region), checked_at: str(d.checked_at), source: str(d.source), phrase: strOrNull(d.phrase) } : null,
       nearest: n ? { url: strOrNull(n.url), slug: strOrNull(n.slug), title: strOrNull(n.title), kind: str(n.kind), noindex: n.noindex === true } : null,
       decision: STRATEGY_DECISIONS.includes(o.decision as StrategyDecision) ? (o.decision as StrategyDecision) : "check",
       decision_reason: str(o.decision_reason),
@@ -3974,8 +4014,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return r.url;
     },
     discover: () => must<DiscoverResponse>("POST", "/api/connections/yandex/discover"),
-    startGoogleConnect: async (opts?: { ga4?: boolean }) => {
-      const r = await must<{ url?: unknown }>("POST", "/api/connections/google/start", opts?.ga4 ? { ga4: true } : undefined);
+    startGoogleConnect: async (opts?: { ga4?: boolean; add?: boolean }) => {
+      const body = { ...(opts?.ga4 ? { ga4: true } : {}), ...(opts?.add ? { add: true } : {}) };
+      const r = await must<{ url?: unknown }>("POST", "/api/connections/google/start", Object.keys(body).length ? body : undefined);
       if (typeof r.url !== "string" || !isGoogleUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },
@@ -3992,7 +4033,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     chooseLeadGoals: (counterId: string, ids: string[]) => must<Site>("PUT", "/api/site/lead-goals", { counter_id: counterId, goal_ids: ids }),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getAccessLink: () => must<AccessLink>("GET", "/api/access-link"),
-    issueAccessLink: (domain, link, forget, setup) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}) }),
+    issueAccessLink: (domain, link, forget, setup, blog) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}), ...(blog ? { blog } : {}) }),
+    addAccessBlog: (domain, blog) => must<AccessLink>("POST", "/api/access-link/blog", { domain, blog }),
     revokeAccessLink: (domain, link) => must<AccessLink>("POST", "/api/access-link/revoke", { domain, ...(link === undefined ? {} : { link }) }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
@@ -4093,6 +4135,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/approve", { version, plan_sha: planSha })),
     setStrategyApprovalMode: async (auto: boolean) => normalizeStrategy(await must<unknown>("PUT", "/api/strategy/approval-mode", { auto })),
     sitePluginUrl: () => `${origin}/api/public/echo-ai-connect.zip`,
+    getGoogleSiteAdd: async () => normalizeGoogleSiteAdd(await must<unknown>("GET", "/api/site/google/add")),
+    checkGoogleSiteAdd: async () => normalizeGoogleSiteAdd(await must<unknown>("POST", "/api/site/google/add")),
+    confirmGoogleAccount: async (version: string) => normalizeGoogleSiteAdd(await must<unknown>("POST", "/api/site/google/add/account", { version })),
     getSiteSetup: async () => normalizeSiteSetup(await must<unknown>("GET", "/api/site/setup")),
     startSiteSetup: async (version: string, actions: string[]) =>
       normalizeSiteSetup(await must<unknown>("POST", "/api/site/setup", { version, actions })),
@@ -4167,6 +4212,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return { authorize_url: r.authorize_url };
     },
     checkWordPressAccess: async () => normalizeWordPress(await must<unknown>("POST", "/api/connections/wordpress/check")),
+    setWordPressSection: async (sectionId, expected) =>
+      normalizeWordPress(await must<unknown>("PUT", ifShown("/api/connections/wordpress/section", expected), { section_id: sectionId })),
     disconnectWordPress: async (expected) => {
       const r = asObj(await must<unknown>("DELETE", ifShown("/api/connections/wordpress", expected)));
       return { remote_revoked: r.remote_revoked === true };

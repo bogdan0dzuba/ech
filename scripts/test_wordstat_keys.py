@@ -253,6 +253,53 @@ class RelatedTests(unittest.TestCase):
     def test_top_is_sorted_and_deduplicated(self):
         self.assertEqual(wk.top(self.ROWS, 100, 2), [("компании", 90000), ("база отдыха компаний недорого рядом", 800)])
 
+    def test_hyphen_is_a_space_but_the_city_stays_a_city(self):
+        rows = [("top", "контент план для магазина", 40)]
+        self.assertEqual(wk.related("контент-план магазина", rows), [("контент план для магазина", 40)])
+        self.assertEqual(wk.asked("аудит сайта санкт-петербург", [("top", "аудит сайта", 7)]), 7)
+
+
+class DemandTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cdir = Path(tmp.name) / "client-a"
+        (self.cdir / "wordstat").mkdir(parents=True)
+
+    def snap(self, name, *rows):
+        head = "# checked_at=2026-12-22\n# region=Россия\n"
+        (self.cdir / "wordstat" / name).write_text(head + "".join("%s\t%s\t%d\n" % r for r in rows), encoding="utf-8")
+
+    def counts(self, *queries):
+        return [d and d["count"] for d in wk.demands(self.cdir, list(queries))]
+
+    def test_number_belongs_to_the_same_query_only(self):
+        self.snap("2026-12-22.tsv", ("total", "ремонт котлов", 5000), ("top", "ремонт котла", 4000), ("top", "контент план", 30),
+                  ("top", "цена ремонта котлов", 70), ("top", "дверь без ручки", 9), ("similar", "чистка котлов", 99))
+        self.assertEqual(self.counts("Ремонт котлов", "котлы ремонт", "контент-план"), [5000, 5000, 30])
+        # город, «цена», предлог и лишнее слово это другой запрос; похожие запросы Яндекса не его слова
+        self.assertEqual(self.counts("Ремонт котлов: с чего начать", "Котлы: ремонт котлов"), [5000, None])
+        self.assertEqual(wk.demands(self.cdir, ["контент-план: пример"])[0]["phrase"], "контент план")
+        self.assertEqual(self.counts("ремонт котлов москва", "стоимость ремонта котлов", "дверь с ручкой", "ремонт котлов своими руками",
+                                     "чистка котлов", "?"), [None] * 6)
+
+    def test_latest_snapshot_with_numbers_and_its_hash(self):
+        import hashlib
+        self.snap("2026-11-01.tsv", ("top", "ремонт котлов", 1))
+        self.snap("2026-12-22.tsv", ("top", "ремонт котлов", 0))
+        self.snap("2026-12-23.tsv")
+        data = (self.cdir / "wordstat/2026-12-22.tsv").read_bytes()
+        self.assertEqual(wk.demands(self.cdir, ["ремонт котлов"]), [{
+            "count": 0, "phrase": "ремонт котлов", "month": "2026-12", "region": "Россия", "checked_at": "2026-12-22", "source": "wordstat",
+            "snapshot": "content/client-a/wordstat/2026-12-22.tsv@sha256:" + hashlib.sha256(data).hexdigest()}])
+
+    def test_words_that_only_look_alike(self):
+        self.snap("2026-12-22.tsv", ("top", "шкаф купе", 900), ("top", "курсы c", 50), ("top", "котлы", 8000))
+        self.assertEqual(self.counts("купить шкаф", "курсы c++", "Котлы: как выбрать"), [None] * 3)
+
+    def test_no_snapshot(self):
+        self.assertEqual(self.counts("ремонт котлов"), [None])
+
 
 class WriterTests(unittest.TestCase):
     TOPIC = ("t", "база компаний", "обучение", "таблица отбора компаний", "новая", "нет", "нет данных", "нет")
@@ -299,6 +346,40 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(ga.load_plan(cdir)[0][0].keys, [])
             (cdir / "wordstat/2026-12-22.tsv").write_text("top\tсобрать базу компаний\t10\n", encoding="utf-8")
             self.assertEqual(ga.load_plan(cdir)[0][0].keys, ["собрать базу компаний"])
+
+
+class SiteQueries(unittest.TestCase):
+    HEAD = "# queries_yandex=1\n# fetched=2026-12-20\n# запрос<TAB>показы\n"
+
+    def found(self, text, today=TODAY):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / wk.SITE_FILE).write_text(text, encoding="utf-8")
+            return wk.site_queries(Path(tmp), today)
+
+    def test_first_page_is_left_out_and_forms_are_summed(self):
+        fetched, _period, rows = self.found(self.HEAD + "база компаний\t100\t3\t30.0\nбазы компаний\t50\t0\t15.0\nпоиск клиентов\t900\t9\t10.0\n"
+                                   "список фирм\t20\tнет данных\tнет данных\nремонт котла\t10\t1\t3.0\nремонт котлов\t300\t0\t30.0\n")
+        self.assertEqual(fetched, "2026-12-20")
+        self.assertEqual(rows, [("база компаний", 150, "25.0"), ("список фирм", 20, "нет данных")])
+
+    def test_withdrawn_old_and_missing_are_refused(self):
+        for text, today in (("# queries_yandex=1\n# withdrawn=1\n", TODAY), (self.HEAD, dt.date(2027, 2, 4))):
+            with self.subTest(text=text), self.assertRaises(wk.Refuse):
+                self.found(text, today)
+        self.found(self.HEAD, dt.date(2027, 2, 3))
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(wk.Refuse):
+            wk.site_queries(Path(tmp), TODAY)
+
+    def test_command_prints_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            today = dt.datetime.now(dt.timezone.utc).date()
+            (Path(tmp) / wk.SITE_FILE).write_text("# fetched=%s\n# period=2026-12-14..2026-12-20\nбаза компаний\t100\t3\t30.0\n" % today, encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(wk.main(["site", "--dir", tmp]), 0)
+            self.assertIn("100\t30.0\tбаза компаний", out.getvalue())
+            self.assertIn("период показов 2026-12-14..2026-12-20", out.getvalue())
+            self.assertNotIn("28 дней", out.getvalue())
 
 
 if __name__ == "__main__":

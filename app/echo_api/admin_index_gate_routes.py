@@ -4,22 +4,20 @@
 Паузу ставит человек существующей кнопкой паузы (POST /api/admin/clients/{id}/publishing/pause, решение 35): этот
 модуль выпуск не останавливает. Журнал платформы: index_gate.settings (id клиента, включено, пороги).
 """
-import uuid
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, StrictBool, StrictInt
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import access, index_gate
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
-from echo_api.models import Client
+from echo_api.route_tools import client_id_or_none
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-NO_STORE = {"Cache-Control": "no-store"}
+NO_STORE = {"Cache-Control": "no-store"}  # не route_tools.reply: там еще Referrer-Policy, ответ изменился бы
 
 
 class GateIn(BaseModel):
@@ -33,17 +31,9 @@ def reply(body, status: int = 200) -> JSONResponse:
     return JSONResponse(body, status_code=status, headers=NO_STORE)
 
 
-def _client(db: Session, raw: str):
-    try:
-        cid = uuid.UUID(raw)
-    except (ValueError, AttributeError, TypeError):
-        return None
-    return cid if db.scalar(select(Client.id).where(Client.id == cid)) is not None else None
-
-
 @router.get("/{client_id}/index-gate")
 def index_gate_get(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
-    cid = _client(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)
     return reply(index_gate.view(db, cid))
@@ -52,7 +42,7 @@ def index_gate_get(client_id: str, admin: Admin = Depends(require_clients), db: 
 @router.put("/{client_id}/index-gate")
 def index_gate_put(client_id: str, body: GateIn, admin: Admin = Depends(require_clients),
                    db: Session = Depends(get_db)):
-    cid = _client(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)
     try:

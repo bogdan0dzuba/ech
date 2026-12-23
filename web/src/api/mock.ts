@@ -6,6 +6,7 @@
 // Google (Issue #333): по умолчанию настроен и не подключен; ?mock_google=0 выключает его (кнопки нет, как на сервере без ключей),
 //   connected (уже подключен), partial (выдан только Search Console), expired (нужно действие), denied (отказ в согласии),
 //   failing (GA4 не ответил), empty (сайтов и ресурсов нет), unconfirmed (Google не подтвердил отзыв при отключении),
+//   add (сервер сам добавляет сайт в Search Console, Issue #357: код Google вставляет человек, вторая проверка успешна),
 //   gsc (сервер предлагает только Search Console, как при ECHO_GOOGLE_SCOPES=gsc: google_offered ["gsc"], GA4 в discover not_offered).
 // Вход по почте: код в демо всегда 123456. ?mock_email=0 выключает вход по почте (как переключатель на сервере).
 // Адрес с «ratelimited» дает 429, «taken@» при привязке дает merge_needs_support, «merge@» объединяет аккаунты.
@@ -129,6 +130,7 @@ import {
   type SiteEditItem,
   type SiteEditProposal,
   type SiteEditState,
+  type GoogleSiteAdd,
   type SiteSetup,
   type SiteSetupOp,
   type SitePlanState,
@@ -232,8 +234,15 @@ const publishingView = (): PublishingState => ({
 });
 const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
+/** Демо: раздел «Статьи» нашли сами. */
+const WP_SECTIONS: Pick<WordPressAccess, "section" | "sections"> = {
+  section: { source: "auto", id: 7, name: "Статьи" },
+  sections: [{ id: 7, name: "Статьи", count: 43 }, { id: 9, name: "Новости", count: 12 }, { id: 1, name: "Без рубрики", count: 0 }],
+};
 let wpAccess: WordPressAccess = WP_EMPTY;
 const REPO_VERSION = CONSENT_VERSION;
+/** Как на сервере: новое подключение включает автослияние, выключенное у подключенного остается выключенным. */
+const mergeOnConnect = () => repoAccess.status === "none" || repoAccess.auto_merge;
 const REPO_EMPTY: RepoAccess = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, format_source: null, proposal: null, consent_version: REPO_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: "https://github.com/apps/echo-ai-clients" };
 /** Приложение GitHub в демо (?mock_github=...): on, 0 (не настроено), choose (несколько репозиториев при возврате), denied (клиент не разрешил). */
 let githubMode: "on" | "off" | "choose" | "denied" = "on";
@@ -276,6 +285,18 @@ const setEdit = (id: string, patch: Partial<SiteEditItem>): SiteEditItem => {
 };
 
 /** Демо настройки сайта (Issue #1207): в памяти, сайт и Яндекс не вызываются. Запуск создает счетчик, первая проверка ждет код или плагин, вторая видит данные. */
+/** ?mock_google=add: сервер сам добавляет сайт в Search Console (Issue #357). Код вставляет человек, вторая проверка успешна. */
+let googleAddDemo = 0;
+function googleAddView(mode: GoogleMode, g: Connection | null, site: Site | null): GoogleSiteAdd {
+  const on = mode === "add" && g?.status === "connected" && site !== null;
+  const status = !on ? "off" : site.gsc_site_url ? "done" : "active";
+  return {
+    status, need: status === "active" ? "install_code" : null, busy: false, can_start: false, by_link: false, version: "demo",
+    tag: status === "active" ? '<meta name="google-site-verification" content="DemoDemoDemoDemoDemoDemo" />' : null,
+    site: site?.url ?? null, channel: "tilda", checked_at: status === "active" ? NOW : null,
+  };
+}
+
 interface SetupDemo { status: SiteSetup["status"]; actions: string[]; checks: number; journal: SiteSetupOp[]; }
 let setupDemo: SetupDemo = { status: "off", actions: [], checks: 0, journal: [] };
 const SETUP_VERSION = "demo.1";
@@ -323,8 +344,8 @@ function setupView(site: Site | null, yandex: boolean, link = false): SiteSetup 
 const delay = (ms = 220) => new Promise((r) => setTimeout(r, ms));
 
 /** Режим демо-Google (?mock_google=...): off, on и особые случаи из шапки файла. */
-type GoogleMode = "off" | "on" | "partial" | "denied" | "failing" | "empty" | "unconfirmed" | "gsc";
-const GOOGLE_MODES: GoogleMode[] = ["off", "on", "partial", "denied", "failing", "empty", "unconfirmed", "gsc"];
+type GoogleMode = "off" | "on" | "add" | "partial" | "denied" | "failing" | "empty" | "unconfirmed" | "gsc";
+const GOOGLE_MODES: GoogleMode[] = ["off", "on", "add", "partial", "denied", "failing", "empty", "unconfirmed", "gsc"];
 
 interface State {
   signedIn: boolean;
@@ -988,7 +1009,7 @@ function demoTopics(): StrategyTopic[] {
   });
   return [
     base({ key: "вентиляц расчет склад", query: "расчет вентиляции склада", intent: "сравнение", intent_text: "Сравнить и выбрать", asset: "калькулятор воздухообмена", priority: "high",
-      demand: { count: 880, month: "2026-11", region: "Челябинск", checked_at: "2026-12-09", source: "wordstat" },
+      demand: { count: 880, month: "2026-11", region: "Челябинск", checked_at: "2026-12-09", source: "wordstat", phrase: "расчет вентиляции склада" },
       reasons: ["спрос 880 в месяц (Яндекс Вордстат, 2026-11, Челябинск, снято 2026-12-09)", "намерение: сравнить и выбрать", "связана с услугами из анкеты"] }),
     base({ key: "обслуживан приточн установк", query: "обслуживание приточной установки", asset: "чек-лист сезонного обслуживания" }),
     base({ key: "монтаж приточн вентиляц", query: "монтаж приточной вентиляции", intent: "покупка", intent_text: "Купить или заказать", asset: "таблица сроков монтажа", decision: "update",
@@ -1136,7 +1157,7 @@ function googleDiscoverFor(g: Connection, mode: GoogleMode, site: Site | null): 
   const has = (scope: string) => g.scopes.includes(scope);
   // Сервер предлагает только Search Console: GA4 без выданного права отвечает not_offered (не not_granted и не ошибка), как при ECHO_GOOGLE_SCOPES=gsc.
   const ga4Off: GoogleDiscoverResponse["analytics"] = { status: "not_offered", items: [] };
-  if (mode === "empty") {
+  if (mode === "empty" || (mode === "add" && !site?.gsc_site_url)) {
     return { search_console: has(GSC_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] }, analytics: has(GA4_SCOPE) ? { status: "none", items: [] } : { status: "not_granted", items: [] } };
   }
   const sc = (url: string, verified: boolean): GscSite => ({
@@ -1504,7 +1525,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
     if (declinedAnnouncements.has(a.id)) return { ...a, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
     const on = telegramStates.get(telegramKey())?.autopost && ["in_review", "approved", "scheduled"].includes(a.status);
-    const body = `**${a.title}**\n\nРазбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\nЧитать статью: {{article_url}}`;
+    const body = `**${a.title}**\n\nРазбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета\n\n[Читать статью]({{article_url}})`;
     return { ...a, announcements: on ? [{ channel: "tg", state: "planned", body, url: null, waits_channel: false }] : [] };
   };
   const handedOver = new Set<string>();
@@ -2226,6 +2247,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         connections: params.get("mock_many") === "agency" && now.id !== main.id && DEMO_SITES[(all.indexOf(now) - 1) % DEMO_SITES.length].services.yandex === "off"
           ? [] : state.google ? [state.connection, state.google] : [state.connection],
         google_available: state.googleMode !== "off",
+        google_site_add: state.googleMode === "add",
         google_offered: state.googleMode === "off" ? [] : state.googleMode === "gsc" ? ["gsc"] : ["gsc", "ga4"],
         google_capabilities: googleCapabilities(state.google),
         site: now.id === "c1" ? (state.site ? { ...state.site, repo_kept: repoAccess.status !== "none" } : null) : now.site_url ? { url: now.site_url, engine: "unknown", metrika_counter_id: null, webmaster_host_id: null } : null,
@@ -2295,13 +2317,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const project = ((await this.me()) as Me).projects?.find((p) => p.id === id);
       if (!site || !project) throw new ApiRequestError("project_not_found", 404);
       const host = project.site_url?.replace(/^https?:\/\//, "") ?? null, at = new Date(Date.now() - 86_400_000).toISOString(), s = site.services;
-      const row = (key: SiteConnection["key"], state: SiteServiceState, name: string | null, kind: string | null = null, checked: SiteConnection["checked"] = "access"): SiteConnection => {
+      const row = (key: SiteConnection["key"], state: SiteServiceState, name: string | null, kind: string | null = null, checked: SiteConnection["checked"] = "access", url: string | null = null): SiteConnection => {
         const off = state === "off";
-        return { key, state, name: off ? null : name, kind: off ? null : kind, checked_at: off || key === "site" ? null : at, checked: off || key === "site" ? null : checked, note: null, optional: key === "ga4" };
+        return { key, state, name: off ? null : name, kind: off ? null : kind, checked_at: off || key === "site" || key === "notify" ? null : at, checked: off || key === "site" || key === "notify" ? null : checked, note: null, optional: key === "ga4" || (key === "notify" && off), url: off ? null : url, autopost: off || (key !== "telegram" && key !== "vk") ? null : true };
       };
       return [
         row("metrika", s.yandex, "10000001", null, "data"), row("webmaster", s.yandex, host, null, "data"), row("gsc", s.google, host), row("ga4", "off", null),
-        row("site", s.site, null, "wordpress"), row("telegram", s.telegram, "Новости компании"), row("vk", s.vk, "Сообщество"),
+        row("site", s.site, null, "wordpress", null, project.site_url ?? null), row("telegram", s.telegram, "Новости компании", null, "access", "https://t.me/example_news"), row("vk", s.vk, "Сообщество", null, "access", "https://vk.com/club1"),
+        ...(project.role === "owner" ? [row("notify", s.telegram === "on" ? "on" : "off", "личный чат", null, null)] : []),
       ];
     },
     async siteReport(id) {
@@ -2668,6 +2691,26 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       save();
       return `${location.origin}/?connected=google`;
     },
+    async getGoogleSiteAdd() {
+      need();
+      await delay(80);
+      return googleAddView(state.googleMode, state.google, state.site);
+    },
+    async checkGoogleSiteAdd() {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      await delay(200);
+      googleAddDemo += 1;
+      if (googleAddDemo > 1 && state.site) {
+        state.site = { ...state.site, gsc_site_url: state.site.url.replace(/\/?$/, "/") };
+        save();
+      }
+      return googleAddView(state.googleMode, state.google, state.site);
+    },
+    async confirmGoogleAccount() {
+      need();
+      return googleAddView(state.googleMode, state.google, state.site);
+    },
     async discoverGoogle() {
       need();
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
@@ -2722,13 +2765,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay();
       if (!/^https?:\/\/[^\s/]+\.[^\s/]+/.test(input.url)) throw new ApiRequestError("invalid_url", 422);
-      const { expected, ...next } = input;
+      const { expected, ...given } = input;
+      const next = { ...given, metrika_counter_id: given.metrika_counter_id === undefined ? (state.site?.metrika_counter_id ?? null) : given.metrika_counter_id };
       const now = expectedSite(state.site);
       if (expected && Object.entries(expected).some(([k, v]) => now[k as keyof typeof now] !== v)) throw new ApiRequestError("site_changed", 409);
       // Как на сервере: выбор Google сохраняется, пока домен тот же, и снимается при смене домена.
       const sameHost = state.site ? googleHost(state.site.url) === googleHost(input.url) : false;
       // Как на сервере (Issue #603): выбор целей-заявок относится к счетчику; другой или снятый счетчик его сбрасывает.
-      const sameCounter = state.site?.metrika_counter_id === input.metrika_counter_id;
+      const sameCounter = state.site?.metrika_counter_id === next.metrika_counter_id;
       state.site = {
         ...next,
         webmaster_host_id: next.webmaster_host_id === undefined ? (state.site?.webmaster_host_id ?? null) : next.webmaster_host_id,
@@ -2822,6 +2866,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       accessLinks.set(state.currentProject ?? "c1", result);
       if (setup && setupDemo.status === "off") setupDemo = { ...setupDemo, status: "active", actions: setup.actions, checks: 0 };
       return { ...result, url: `https://api.echo-ai.tech/access-link#demo-${encodeURIComponent(state.currentProject ?? "c1")}` };
+    },
+    async addAccessBlog() {
+      need();
+      throw new ApiRequestError("blog_offer_changed", 409); // в демо блог не предлагаем
     },
     async revokeAccessLink(domain) {
       need();
@@ -3394,7 +3442,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       // Демо: GitHub «отвечает» сразу, возврат на кабинет (mode не меняет итог)
       if (githubMode === "denied") return { url: `${location.origin}/?connect_error=denied&provider=github` };
       if (githubMode === "choose") return { url: `${location.origin}/?connected=github&choose=1` };
-      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: GITHUB_CHOICES[0].repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: GITHUB_CHOICES[0].repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge: mergeOnConnect(), auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
       return { url: `${location.origin}/?connected=github` };
     },
     async getGithubAppChoices() {
@@ -3410,7 +3458,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const c = GITHUB_CHOICES.find((x) => x.installation_id === installationId && x.repository_id === repositoryId);
       if (githubMode !== "choose" || !c) throw new ApiRequestError("no_choice", 404);
       await delay(150);
-      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: c.repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: c.repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge: mergeOnConnect(), auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
       return withApp(repoAccess);
     },
     async saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess> {
@@ -3426,7 +3474,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const m = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/.exec(input.repo.trim());
       if (!m) throw new ApiRequestError("repo", 422);
       // Демо: как на сервере, формат статьи подтверждает команда Echo AI позже; токен нигде не хранится, только маска
-      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString(), method: "token" };
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString(), method: "token", auto_merge: mergeOnConnect() };
       return withApp(repoAccess);
     },
     async getPublishConnection(): Promise<PublishConnection> {
@@ -3617,6 +3665,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         reason: null,
         checked_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
+        ...WP_SECTIONS,
       };
       return wpAccess;
     },
@@ -3636,6 +3685,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         reason: null,
         checked_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
+        ...WP_SECTIONS,
       };
       return { authorize_url: `${location.origin}/connect?step=access&wordpress=ok` };
     },
@@ -3645,6 +3695,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (wpAccess.status !== "connected" && wpAccess.status !== "action_required") throw new ApiRequestError("not_connected", 409);
       await delay(250);
       wpAccess = { ...wpAccess, checked_at: new Date().toISOString() };
+      return wpAccess;
+    },
+    async setWordPressSection(sectionId: number | null) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (wpAccess.status !== "connected" && wpAccess.status !== "action_required") throw new ApiRequestError("not_connected", 409);
+      await delay(150);
+      const found = (wpAccess.sections ?? []).find((s) => s.id === sectionId);
+      if (sectionId !== null && !found) throw new ApiRequestError("section_unknown", 422);
+      wpAccess = { ...wpAccess, section: { source: "manual", id: sectionId, name: found?.name ?? null } };
       return wpAccess;
     },
     async disconnectWordPress() {

@@ -54,6 +54,8 @@ export interface Site {
    * checking: Яндекс проверяет. unavailable: Яндекс не ответил. null или нет поля: нет данных, ничего не утверждаем.
    */
   webmaster_rights?: WebmasterRights | null;
+  /** Права подтвердит идущая настройка сайта, когда на нем появится код: отдельного действия не просим. */
+  webmaster_by_setup?: boolean;
   /**
    * Где выходят статьи, по ответу клиента в шаге «Как будут выходить статьи» (решение 768). path: раздел основного сайта
    * (blog_url, например https://lida-ai.ru/blog/); subdomain: блог на поддомене, который ведем мы; none: блога нет.
@@ -147,6 +149,8 @@ export interface Me {
   admin_mfa?: AdminMfa | null;
   /** Подключение Google настроено на сервере (Issue #332). false или нет поля: кнопку Google не показывать. */
   google_available?: boolean;
+  /** Сервер сам добавляет сайт клиента в Search Console, если его там нет (Issue #357). Нет поля: не добавляет. */
+  google_site_add?: boolean;
   /**
    * Какие сервисы Google сервер предлагает сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
    * (также ["ga4"]); [] при недопустимой настройке или без ключей приложения (google_available false). Нет поля: считать оба. Не звать переподключаться ради сервиса,
@@ -222,7 +226,8 @@ export interface SiteSummary {
 }
 /** GET /api/projects/{id}/connections: что именно подключено. name null: не подключено или имени нет. */
 export interface SiteConnection {
-  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk";
+  /** notify: чаты уведомлений, приходит только владельцу. */
+  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk" | "notify";
   state: SiteServiceState;
   name: string | null;
   kind: string | null;
@@ -230,9 +235,13 @@ export interface SiteConnection {
   /** data: дата сбора чисел, access: дата проверки доступа. */
   checked: "data" | "access" | null;
   /** no_visits: счетчик отвечает, но посещений нет; stale: числа давно не обновлялись. Только у источников Яндекса. */
-  note: "no_visits" | "stale" | null;
-  /** Не подключено, но и не обязательно: второй источник Google уже работает. */
+  note: "no_visits" | "stale" | "silent" | null;
+  /** Не подключено, но и не обязательно: второй источник Google уже работает, чаты уведомлений по желанию. */
   optional: boolean;
+  /** Публичный адрес, где читают статьи или анонсы. */
+  url: string | null;
+  /** Разрешены ли анонсы в канале; null: строка не про канал. */
+  autopost: boolean | null;
 }
 export interface SiteReportChat {
   id: string;
@@ -387,7 +396,8 @@ export interface GoogleRevokeResult {
 export interface SiteInput {
   url: string;
   engine: Engine;
-  metrika_counter_id: string | null;
+  /** Не передано: сохраненный выбор остается, даже если его только что записала наша настройка. */
+  metrika_counter_id?: string | null;
   /** Не передано: сохраненный выбор остается. */
   webmaster_host_id?: string | null;
   /** Что показывал экран. Сайт с тех пор изменили (другое окно, наша настройка): 409 site_changed, ничего не записано. */
@@ -396,8 +406,8 @@ export interface SiteInput {
 export interface SiteExpected {
   url: string | null;
   engine: Engine | null;
-  metrika_counter_id: string | null;
   /** Не передано: не сверяется. */
+  metrika_counter_id?: string | null;
   webmaster_host_id?: string | null;
 }
 
@@ -1546,7 +1556,7 @@ export interface AdminClient {
   source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
   publish: string | null;
-  /** «Готов к работе» (поручение владельца 18.12, п. 4): аналитика подключена и публикация работает; производная отметка, этап не держит (решение 926). */
+  /** «Подключения готовы» (поручение владельца 18.12, п. 4): аналитика подключена, канал подключен или статьи ставит клиент; выход статей не подтверждает, этап не держит (решение 926). */
   ready: boolean;
   /** Нужно внимание (решение 946): Метрика или Вебмастер требуют действия (повторное разрешение, действие клиента, неразовая техническая ошибка) или публикация сломана; GSC и GA4 флаг не ставят. */
   problem: boolean;
@@ -1618,7 +1628,7 @@ export interface AdminClientCard {
   owner: (AdminClientOwner & { yandex_login: string | null; disabled: boolean; last_login_at: string | null; last_activity_at: string | null }) | null;
   plan: { title: string; articles_per_month: number; term_months: number; started_on: string } | null;
   stage: ClientStage;
-  /** «Готов к работе»: аналитика подключена и публикация работает (решение 926). */
+  /** «Подключения готовы»: аналитика подключена, канал подключен или статьи ставит клиент (решение 926). */
   ready: boolean;
   sources: AdminClientSource[];
   publish: { state: string | null; kind: string | null; reason: string | null; fix: string | null; handoff: string | null; blog_place: string | null } | null;
@@ -1914,6 +1924,8 @@ export interface MailNotify {
   available: boolean;
   address: string | null;
   on: boolean;
+  /** Приходит ли письмо и о готовом отчете (выключатель на сервере). */
+  reports?: boolean;
 }
 
 export interface AdminAttention {
@@ -3196,6 +3208,8 @@ export interface StrategyDemand {
   region: string | null;
   checked_at: string;
   source: string;
+  /** чей это спрос: запрос людей из снимка; у ручного набора его может не быть */
+  phrase?: string | null;
 }
 export interface StrategyTopic {
   key: string;
@@ -3637,6 +3651,23 @@ export interface WordPressAccess {
   reason: string | null;
   checked_at: string | null;
   updated_at: string | null;
+  /** Раздел сайта для статей. Нет: старый сервер. */
+  section?: WordPressSectionChoice | null;
+  /** Разделы сайта на последней проверке, самые наполненные первыми, не больше WP_SECTIONS_MAX. null: еще не читали. */
+  sections?: WordPressSection[] | null;
+}
+export const WP_SECTIONS_MAX = 300;
+export interface WordPressSection {
+  id: number;
+  /** С родителями: «Блог / Ремонт». */
+  name: string;
+  count: number;
+}
+export interface WordPressSectionChoice {
+  /** auto: искали сами (id null: не нашли); manual: выбрал человек (id null: рубрика по умолчанию); null: не выбирали. */
+  source: "auto" | "manual" | null;
+  id: number | null;
+  name: string | null;
 }
 export interface WordPressInput {
   username: string;
@@ -3866,6 +3897,10 @@ export interface SiteSetupNeed {
   connected: boolean;
   /** Доступ к Яндексу дал клиент по ссылке: шаг за ним, а не за сотрудником. */
   link: boolean;
+  /** Клиент отложил Яндекс по действующей ссылке. */
+  skipped?: boolean;
+  /** Логин Яндекса, которым дали доступ по ссылке: сотрудник узнает по нему клиента. */
+  account?: string;
   /** Строки Вебмастера на главной точно нет (страница прочитана вся). */
   tag?: boolean;
   /** На главной есть строка yandex-verification без кода: ее заменить, а не ставить вторую. */
@@ -3908,6 +3943,24 @@ export interface SiteSetupValues {
   verification_tag: string | null;
 }
 /** GET /api/site/setup. null: сайт еще не указан. */
+/** Добавление сайта в Search Console за клиента (Issue #357). need: причина словом сервера, тексты в src/googleSite.ts. */
+export interface GoogleSiteAdd {
+  status: "off" | "active" | "done" | "expired";
+  need: string | null;
+  busy: boolean;
+  /** Начать можно кнопкой: доступ есть, сайт не выбран, проверка не идет. */
+  can_start: boolean;
+  /** Готовый метатег, если его вставляет человек. Поддержке не приходит. */
+  tag: string | null;
+  site: string | null;
+  channel: SiteSetupChannel;
+  /** Доступ давал клиент по ссылке: заново его дает тоже он. */
+  by_link: boolean;
+  /** Какое подключение на экране: его отправляем с подтверждением аккаунта. */
+  version: string;
+  checked_at: string | null;
+}
+
 export interface SiteSetup {
   site: string;
   host: string;
@@ -3949,6 +4002,9 @@ export interface AccessLink {
   telegram_channel?: string | null;
   /** Сайт на WordPress, доступ к нему дает плагин по той же ссылке. null: сайт на другом движке, строки нет. */
   wordpress?: "pending" | "connected" | "missing" | "lost" | null;
+  /** Блог на поддомене. offer: кнопка заведет его вместе со ссылкой; дальше состояние записи домена: pending (ждем клиента),
+   *  fix (домен подтвержден, но запись пропала или с ошибкой, исправляет клиент), wait (запись есть, проверяем или доделываем мы), done. null: предлагать и ждать нечего. */
+  blog?: { status: "offer" | "pending" | "fix" | "wait" | "done"; host: string; name: string } | null;
   /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
   reasons: Record<"yandex" | "google", AccessLinkReason | null>;
   /** Каких прав не хватает работающему доступу Google; пусто или нет поля: выданы все. */
@@ -3973,8 +4029,11 @@ export interface Api {
   getAccessLink(): Promise<AccessLink>;
   /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера.
    * link: действующая ссылка с экрана, null: ее не было. Действует уже другая: 409 `link_changed`.
-   * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента. */
-  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }): Promise<AccessLink>;
+   * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента.
+   * blog: имя блога, показанное у кнопки (`AccessLink.blog`, offer): завести его вместе со ссылкой. */
+  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }, blog?: string): Promise<AccessLink>;
+  /** Предложенный блог к уже выданной ссылке; 409 blog_offer_changed: предложение изменилось, ничего не записано. */
+  addAccessBlog(domain: string, host: string): Promise<AccessLink>;
   revokeAccessLink(domain: string, link: string | null | undefined): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
@@ -4071,6 +4130,8 @@ export interface Api {
   authorizeWordPress(input?: { path?: string }): Promise<{ authorize_url: string }>;
   /** POST /api/connections/wordpress/check (только владелец): повторная проверка доступа. */
   checkWordPressAccess(): Promise<WordPressAccess>;
+  /** PUT /api/connections/wordpress/section (только владелец): раздел для следующих статей, null: рубрика по умолчанию. */
+  setWordPressSection(sectionId: number | null, expected?: string | null): Promise<WordPressAccess>;
   /** DELETE /api/connections/wordpress (только владелец). remote_revoked: пароль удален и на сайте. */
   disconnectWordPress(expected?: string | null): Promise<{ remote_revoked: boolean }>;
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
@@ -4188,8 +4249,15 @@ export interface Api {
   /**
    * POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено.
    * Сервер всегда просит все предложенные права на чтение: Search Console и GA4 (решение владельца 19.12.2026); ga4 остался для совместимости.
+   * add: у кнопки сказано, что сайт добавим сами; только тогда сервер просит права на это.
    */
-  startGoogleConnect(opts?: { ga4?: boolean }): Promise<string>;
+  startGoogleConnect(opts?: { ga4?: boolean; add?: boolean }): Promise<string>;
+  /** GET /api/site/google/add: ход добавления сайта в Search Console (читают все участники клиента). */
+  getGoogleSiteAdd(): Promise<GoogleSiteAdd>;
+  /** POST /api/site/google/add (только владелец): начать или проверить сейчас. 429 rate_limited, 409 not_available, service_hold. */
+  checkGoogleSiteAdd(): Promise<GoogleSiteAdd>;
+  /** POST /api/site/google/add/account (только владелец): доступ дал сам клиент. 409 connection_changed. */
+  confirmGoogleAccount(version: string): Promise<GoogleSiteAdd>;
   /** POST /api/connections/google/discover (только владелец): сайты Search Console и ресурсы GA4 на доступе клиента. */
   discoverGoogle(): Promise<GoogleDiscoverResponse>;
   /** PUT /api/site/google (только владелец): выбрать или снять сайт Search Console и ресурс GA4. */
@@ -4249,7 +4317,7 @@ export interface Api {
   findPageLinks(url: string, source: string | null): Promise<PageLinkOptions>;
   /** POST /api/site/page-edit/links/proposals: предпросмотр ссылки со страницы source на url. */
   proposePageLink(input: { url: string; source: string; file_sha: string; mode: "wrap" | "line"; at: number; text: string }): Promise<PageEditState>;
-  /** POST /api/site/page-edit/links/auto: сервер сам выбирает страницу и место и готовит предпросмотр. 409 no_sources, link_exists. */
+  /** POST /api/site/page-edit/links/auto: сервер сам выбирает страницу и место и готовит предпросмотр. 409 no_sources, sources_not_in_repo, link_exists. */
   autoPageLink(url: string): Promise<PageEditState>;
   /** POST /api/site/page-edit/links/approve: одно согласие на все показанные ссылки или ни на одну. */
   approvePageLinks(items: { id: string; preview_sha: string }[]): Promise<PageEditState>;

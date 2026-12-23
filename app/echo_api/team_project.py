@@ -101,8 +101,7 @@ def led(db: Session, user: AppUser, project_id=None):
         q = q.where(Client.id == project_id)
     found = {}
     for client, url, person in db.execute(q):
-        if url:
-            found.setdefault(client.id, (client, url, None if client.internal else person.display_name or "коллега"))
+        found.setdefault(client.id, (client, url, None if client.internal else person.display_name or "коллега"))
     return list(found.values())
 
 

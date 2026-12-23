@@ -624,6 +624,46 @@ def test_internal_project_is_shared_unless_super_admin_owns_it(boss, db, gw):
         assert (first["id"], first["role"], first["team_shared"]) == (pid, "team_viewer", True)
         assert viewer(session, pid).status_code == 200
     assert "lead" not in listed(admin)[0]
+    outsider = login(gw, "6006", "oleg")  # обычный клиент внутренний сайт не видит
+    assert viewer(outsider, pid).status_code == 404 and pid not in {p["id"] for p in listed(outsider)}
+    # Сводка с тарифом и подключениями только с разделом «Клиенты».
+    assert pid not in {s["id"] for s in admin.get("/api/projects/overview").json()["sites"]}
+    assert pid in {s["id"] for s in boss.get("/api/projects/overview").json()["sites"]}
     assert viewer(admin, bosses).status_code == 404 and bosses not in {p["id"] for p in listed(admin)}
     assert company.get("/api/projects").json()["projects"][0]["role"] == "owner"
     assert viewer(company, bosses).status_code == 404
+
+
+def test_only_ownership_by_admin_opens_project(boss, db, gw):
+    """Админ участником чужого проекта команде его не открывает; суперадмин участником сайт коллеги не прячет."""
+    admin = staff(boss, gw)
+    assert boss.post("/api/admin/admins", json={"login": "anna"}, headers=H).status_code == 201
+    anna = login(gw, "5005", "anna")
+    outside = project(login(gw, "4004", "petr"), "Сам себе", "outside.example")
+    pid = project(admin, "Клиент", "client.example")
+    db.add(Membership(user_id=user_id(db, "olga"), client_id=uuid.UUID(outside), role="member"))
+    db.add(Membership(user_id=user_id(db, "ivan"), client_id=uuid.UUID(pid), role="member"))
+    db.commit()
+    assert viewer(anna, outside).status_code == 404 and outside not in {p["id"] for p in listed(anna)}
+    assert viewer(anna, pid).status_code == 200
+    db.query(Membership).filter(Membership.user_id == user_id(db, "ivan"),
+                                Membership.client_id == uuid.UUID(pid)).update({"role": "owner"})
+    db.commit()
+    assert viewer(anna, pid).status_code == 404
+
+
+def test_failed_colleague_row_keeps_own_summary(boss, db, gw, monkeypatch):
+    from echo_api import sites_overview
+
+    pid = project(staff(boss, gw), "Клиент", "client.example")
+    own = project(boss, "Свой", "own.example")
+    real = sites_overview._brief
+
+    def broken(db, cid, row):
+        if str(cid) == pid:
+            raise RuntimeError("сбой")
+        return real(db, cid, row)
+
+    monkeypatch.setattr(sites_overview, "_brief", broken)
+    ids = {s["id"] for s in boss.get("/api/projects/overview").json()["sites"]}
+    assert own in ids and pid not in ids

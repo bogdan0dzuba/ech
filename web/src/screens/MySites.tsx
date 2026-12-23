@@ -100,10 +100,12 @@ function SitesForAccount() {
     !owned[0].site_url && !member.length;
   const atLimit = list !== null && owned.length >= list.limit;
   const states = summary instanceof Map ? summary : null;
-  const inGroup = (g: SiteGroup) => (list?.projects ?? []).filter((p) => states?.get(p.id)?.group === g).length;
-  const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || states.get(p.id)?.group === filter);
+  // Сайты коллег в отборы не входят: «Нужно действие» это дела самого человека
+  const inGroup = (g: SiteGroup) => (list?.projects ?? []).filter((p) => !p.lead && states?.get(p.id)?.group === g).length;
+  const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || (!p.lead && states.get(p.id)?.group === filter));
   const nothing = Boolean(list?.projects.length) && !list?.projects.some(visible);
-  const matchingSite = duplicate ?? existingSite(list?.projects ?? [], address);
+  // Сайт коллеги добавить второй раз можно, как и раньше: решает сервер
+  const matchingSite = duplicate ?? existingSite((list?.projects ?? []).filter((p) => !p.lead), address);
 
   useEffect(() => {
     if (addRequested) setAdding(true);
@@ -151,7 +153,7 @@ function SitesForAccount() {
   async function create(e: FormEvent) {
     e.preventDefault();
     if (busy || !list || atLimit || !siteHost(address)) return;
-    const match = existingSite(list.projects, address);
+    const match = existingSite(list.projects.filter((p) => !p.lead), address);
     if (match) {
       setDuplicate(match);
       setError(null);

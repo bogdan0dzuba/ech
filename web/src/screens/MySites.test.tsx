@@ -130,6 +130,7 @@ describe("Мои сайты", () => {
     expect(await within(card).findByText("Нет доступа к Яндексу")).toBeTruthy();
     expect(within(card).getByText("Ведет Анна")).toBeTruthy();
     expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual(["new.ru", "Открыть обзор"]);
+    expect(screen.queryByRole("radio", { name: /Нужно действие/ }) ?? screen.queryByRole("button", { name: /Нужно действие/ })).toBeNull(); // чужое дело не в счет
     await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
     expect(await screen.findByText("Обзор p3")).toBeTruthy();
     expect(api.selectProject).not.toHaveBeenCalled();

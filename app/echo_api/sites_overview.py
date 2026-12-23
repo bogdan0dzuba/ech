@@ -1,6 +1,6 @@
 """Сводка по всем сайтам человека для экрана «Мои сайты» (Issue #1316): что подключено, что мешает, что делать дальше.
 
-Только чтение и только членства человека. Своих правил здесь нет: состояния источников и публикации берутся из
+Только чтение: членства человека и, для администратора, сайты коллег на просмотр (`team_project.led`). Своих правил здесь нет: состояния источников и публикации берутся из
 `client_stage` и `publish_connection`, счетчики статей из `client_progress`, готовность брифа из `brief`, причина
 остановки из `service_hold`, очередь публикатора из `client_progress.queue_state`, визиты из собранного недельного
 отчета. Модуль выбирает из них одно следующее действие и группу сайта. Списки читаются пакетно, по каждому сайту
@@ -362,9 +362,17 @@ def _paused(client, user_id) -> str | None:
 def build(db: Session, user: AppUser) -> list[dict]:
     """Строки в порядке списка проектов: сайты человека, затем сайты коллег, открытые ему на просмотр (решение __PR__).
     Общий сайт команды по назначению (решение 1240) без членства сюда не входит."""
-    members = projects.memberships(db, user)
+    out = _rows(db, user, projects.memberships(db, user))
     if team_project.sees_clients(db, user):
-        members += [(client, "team_viewer") for client, _url, _lead in team_project.led(db, user)]
+        try:
+            with db.begin_nested():
+                out += _rows(db, user, [(client, "team_viewer") for client, _url, _lead in team_project.led(db, user)])
+        except Exception as exc:  # noqa: BLE001 - чужой сайт не роняет сводку по своим, в журнале только тип ошибки
+            log.warning("сводка сайтов коллег не прочитана (%s)", type(exc).__name__)
+    return out
+
+
+def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
     clients, owned = {c.id: c for c, _ in members}, {c.id for c, role in members if role == "owner"}
     ids = list(clients)
     if not ids:

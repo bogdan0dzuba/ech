@@ -121,7 +121,8 @@ def test_cabinet_does_not_promise_without_server_account(db, tmp_path, monkeypat
 
 
 def test_still_current_follows_the_tilda_project_and_blockers(db, tmp_path, monkeypatch):
-    """Решение __PR__: адаптер действует, пока подключен тот же проект и ничего не мешает; выключатель кабинета не в счет."""
+    """Решение __PR__: адаптер действует, пока подключен тот же проект и ничего не мешает, а выключатель кабинета
+    не в счет."""
     monkeypatch.delenv("ECHO_TILDA_SERVER")
     cid = tilda_client(db)
     src, _ = source(tmp_path, Feed())

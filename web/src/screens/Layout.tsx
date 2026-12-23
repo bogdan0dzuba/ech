@@ -180,11 +180,14 @@ function AdminNav({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 function SiteTools({ onNavigate }: { onNavigate?: () => void }) {
+  const me = useMe();
+  // Правка страниц работает только у WordPress (Issue #1206)
+  const items = WORK_NAV.filter((item) => item.to !== "/edit" || me.site?.engine === "wordpress");
   const ref = useRef<HTMLDetailsElement>(null);
   return <details className="v10-tools" ref={ref}>
     <summary>Работа по сайту</summary>
     <div role="group" aria-label="Работа по сайту">
-      {WORK_NAV.map((item) => <NavigationLink key={item.to} item={item} onNavigate={() => { if (ref.current) ref.current.open = false; onNavigate?.(); }} />)}
+      {items.map((item) => <NavigationLink key={item.to} item={item} onNavigate={() => { if (ref.current) ref.current.open = false; onNavigate?.(); }} />)}
     </div>
   </details>;
 }

@@ -5,12 +5,12 @@ import uuid
 
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in, stable_text
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from test_client_stage import CHOSEN, make, rec
 
 from echo_api import yandex_oauth as y
 from echo_api.main import app
-from echo_api.models import AppUser, Client, Membership, ServicePackage, now
+from echo_api.models import AppUser, Client, Membership, ServicePackage, Site, now
 
 H = {"Origin": ORIGIN}
 
@@ -43,8 +43,9 @@ def test_owner_email_and_login_methods(web, db, gw, monkeypatch):
     mine = items["С почтой"]["owner"]
     assert mine["email"] == "owner.one@example.test" and mine["login_methods"] == ["email"] and mine["members"] == 1
     # владелец, вошедший через Яндекс ID и без почты: честно «нет почты», а не пустая строка
-    boss_item = next(i for n, i in items.items() if n != "С почтой")
-    assert boss_item["owner"]["email"] is None and boss_item["owner"]["login_methods"] == ["yandex"]
+    set_email(db, make(db, "Без почты"), None)
+    item = next(i for i in b.get("/api/admin/clients").json()["items"] if i["name"] == "Без почты")
+    assert item["owner"]["email"] is None and item["owner"]["login_methods"] == ["yandex"]
     assert "yandex_login" not in b.get("/api/admin/clients").text
 
 
@@ -63,7 +64,7 @@ def test_search_by_email_domain_name(web, db, gw, monkeypatch):
     assert names(b.get("/api/admin/clients", params={"q": "_"})) == []
     assert b.get("/api/admin/clients", params={"q": "x" * 101}).status_code == 422
     r = b.get("/api/admin/clients", params={"q": "vent"}).json()
-    assert r["matched"] == 1 and r["total"] == 3 and r["counts"]["site_added"] == 1
+    assert r["matched"] == 1 and r["total"] == 2 and r["counts"]["site_added"] == 1
 
 
 def test_search_does_not_reveal_member_emails_and_rejects_control_chars(web, db, gw, monkeypatch):
@@ -88,17 +89,59 @@ def test_filters_counts_and_pages(web, db, gw, monkeypatch):
     broken = make(db, "Сломано", yandex="needs_action", **CHOSEN)
     set_email(db, broken, "broken@example.test")
     out = b.get("/api/admin/clients").json()
-    assert out["counts"]["registered"] == 2 and out["counts"]["site_added"] == 1  # владелец без сайта и «Без сайта»
+    assert out["counts"]["registered"] == 1 and out["counts"]["site_added"] == 1
     assert out["counts"]["connecting"] == 2 and out["counts"]["problem"] == 1
     assert names(b.get("/api/admin/clients", params={"stage": "site_added"})) == ["Только сайт"]
     assert names(b.get("/api/admin/clients", params={"problem": "true"})) == ["Сломано"]
     no_mail = names(b.get("/api/admin/clients", params={"no_email": "true"}))
     assert "Сломано" not in no_mail and {"Без сайта", "Только сайт", "Начато"} <= set(no_mail)
-    assert out["counts"]["no_email"] == len(no_mail) == 4  # три клиента и владелец, вошедший через Яндекс ID
+    assert out["counts"]["no_email"] == len(no_mail) == 3
     assert b.get("/api/admin/clients", params={"stage": "bogus"}).status_code == 422
     assert b.get("/api/admin/clients", params={"stage": "ready"}).status_code == 422  # этапа ready нет (926)
     page = b.get("/api/admin/clients", params={"limit": 2, "offset": 2, "sort": "name", "dir": "asc"}).json()
-    assert page["matched"] == 5 and len(page["items"]) == 2
+    assert page["matched"] == 4 and len(page["items"]) == 2
+
+
+def test_empty_staff_project_is_not_a_client(web, db, gw, monkeypatch):
+    """Проект, созданный сотруднику при входе, в списке и счетчиках не виден (Issue #1206). Любой след работы (сайт,
+    контакт, тариф, статус, «внутренний») его возвращает, а пустой проект клиента виден всегда."""
+    b = boss(web, monkeypatch)
+    make(db, "Клиент без сайта", site=False)
+    mine = db.scalar(select(Membership.client_id).join(AppUser, AppUser.id == Membership.user_id)
+                     .where(AppUser.platform_role != "client"))
+    out = b.get("/api/admin/clients").json()
+    assert [i["name"] for i in out["items"]] == ["Клиент без сайта"]
+    assert out["total"] == out["matched"] == out["counts"]["registered"] == 1 and out["yandex_connected"] == 0
+    assert b.get("/api/admin/clients/%s/overview" % mine).status_code == 200  # карточка по ссылке остается
+
+    def seen():
+        db.commit()
+        got = b.get("/api/admin/clients").json()
+        assert got["total"] == len(got["items"])
+        return str(mine) in {i["id"] for i in got["items"]}
+
+    client = lambda **v: db.execute(update(Client).where(Client.id == mine).values(**v))  # noqa: E731
+    for field, on, off in (("contact_name", "Анна", None), ("contact_email", "a@example.test", None),
+                           ("contact_phone", "+79000000000", None), ("internal", True, False),
+                           ("status", "active", None)):
+        client(**{field: on})
+        assert seen(), field
+        client(**{field: off})
+        assert not seen(), field
+    guest = AppUser(display_name="Клиент", email="guest@example.test", email_verified_at=now())
+    db.add(guest)
+    db.flush()
+    db.add(Membership(user_id=guest.id, client_id=mine, role="member"))
+    assert seen()  # в проект пришел второй человек
+    db.execute(delete(Membership).where(Membership.user_id == guest.id))
+    assert not seen()
+    pack = ServicePackage(client_id=mine, plan_title="Старт", articles_per_month=8, term_months=3,
+                          started_on=now().date())
+    db.add(pack)
+    assert seen()
+    db.delete(pack)
+    db.add(Site(client_id=mine, url="https://mine.example.test", engine="other"))
+    assert seen()
 
 
 def test_sort_puts_missing_last_in_both_directions(web, db, gw, monkeypatch):
@@ -107,7 +150,7 @@ def test_sort_puts_missing_last_in_both_directions(web, db, gw, monkeypatch):
         set_email(db, make(db, name), email)
     for direction in ("asc", "desc"):
         got = names(b.get("/api/admin/clients", params={"sort": "email", "dir": direction}))
-        assert set(got[-2:]) == {"Гамма", next(n for n in got if n not in ("Бета", "Альфа", "Гамма"))}, direction
+        assert got[-1] == "Гамма", direction
     assert names(b.get("/api/admin/clients", params={"sort": "email", "dir": "asc"}))[:2] == ["Альфа", "Бета"]
     assert names(b.get("/api/admin/clients", params={"sort": "email", "dir": "desc"}))[:2] == ["Бета", "Альфа"]
     assert names(b.get("/api/admin/clients", params={"sort": "name", "dir": "asc"}))[:3] == ["Альфа", "Бета", "Гамма"]

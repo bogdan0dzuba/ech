@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AdminClient, AdminClientPlan, ClientSourceDetail, ClientSourceKey, ClientSourceState, ClientStage, FinClient } from "../../api/types";
@@ -46,21 +46,29 @@ function place(btn: HTMLElement, pop: HTMLElement): { left: number; top: number 
   return { left, top };
 }
 
+export type SourcePart = { source: ClientSourceKey; state: ClientSourceState; detail?: ClientSourceDetail };
+
+/** Что важнее показать на общем значке Google: сперва то, где нужно действие, потом то, что работает. */
+const GOOGLE_ORDER: ClientSourceState[] = ["reauth", "problem", "error", "stale", "waiting", "no_visits", "ok", "todo", "off"];
+
 /**
- * Один источник значком: метка, короткое имя. Наведение показывает подсказку, нажатие (и с телефона) открывает окошко с
- * причиной, датой последней проверки и рекомендуемым действием (решение 946). Окошко стоит поверх страницы
+ * Источник значком: метка, короткое имя. Наведение показывает подсказку, нажатие (и с телефона) открывает окошко с
+ * причиной, датой последней проверки и рекомендуемым действием (решение 946). Search Console и Analytics 4 стоят одним
+ * значком «Google», в подсказке и окошке они названы оба (Issue #1206). Окошко стоит поверх страницы
  * (position: fixed от значка, прижато к краям экрана), поэтому не раздвигает таблицу и не дает ей прокрутки вбок.
  * Закрывается повторным нажатием, Esc, нажатием вне окошка и уходом фокуса; при прокрутке едет за значком.
  */
-export function SourceChip({ source, state, detail = NO_DETAIL }: { source: ClientSourceKey; state: ClientSourceState; detail?: ClientSourceDetail }) {
+export function SourceChip({ name, parts }: { name: string; parts: SourcePart[] }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
   const id = useId();
   const box = useRef<HTMLSpanElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const pop = useRef<HTMLSpanElement>(null);
-  const look = sourceLook(source, state, detail);
-  const l = sourceLines(source, state, detail);
+  const main = [...parts].sort((a, b) => GOOGLE_ORDER.indexOf(a.state) - GOOGLE_ORDER.indexOf(b.state))[0];
+  const look = sourceLook(main.source, main.state, main.detail);
+  const lines = parts.map((p) => ({ source: p.source, ...sourceLines(p.source, p.state, p.detail ?? NO_DETAIL) }));
+  const title = lines.map((l) => l.title).join("; ");
   useLayoutEffect(() => {
     if (!open) {
       setPos(null);
@@ -92,7 +100,7 @@ export function SourceChip({ source, state, detail = NO_DETAIL }: { source: Clie
       window.removeEventListener("resize", follow);
     };
   }, [open]);
-  const hover = [l.title, l.reason, l.checked, `Что делать: ${l.advice}`].filter(Boolean).join("\n");
+  const hover = lines.map((l) => [l.title, l.reason, l.checked, `Что делать: ${l.advice}`].filter(Boolean).join("\n")).join("\n\n");
   return (
     <span
       className="cl-chip-box"
@@ -106,16 +114,16 @@ export function SourceChip({ source, state, detail = NO_DETAIL }: { source: Clie
         ref={btn}
         type="button"
         className={`cl-chip ${look.tone ?? "plain"}`}
-        data-source={source}
-        data-state={state}
+        data-source={main.source}
+        data-state={main.state}
         title={hover}
-        aria-label={l.title}
+        aria-label={title}
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen((v) => !v)}
       >
         <span aria-hidden="true">{look.mark}</span>
-        <span aria-hidden="true">{SOURCE[source].short}</span>
+        <span aria-hidden="true">{name}</span>
       </button>
       {open && (
         <span
@@ -123,17 +131,21 @@ export function SourceChip({ source, state, detail = NO_DETAIL }: { source: Clie
           id={id}
           className="cl-pop"
           role="group"
-          aria-label={l.title}
+          aria-label={title}
           tabIndex={-1}
           style={pos ? { left: pos.left, top: pos.top } : { left: 0, top: 0, visibility: "hidden" }}
         >
-          <b>{l.title}</b>
-          {l.reason && <span>{l.reason}</span>}
-          <span className="muted">{l.checked}</span>
-          <span>
-            <span className="muted">Что делать: </span>
-            {l.advice}
-          </span>
+          {lines.map((l) => (
+            <Fragment key={l.source}>
+              <b>{l.title}</b>
+              {l.reason && <span>{l.reason}</span>}
+              <span className="muted">{l.checked}</span>
+              <span>
+                <span className="muted">Что делать: </span>
+                {l.advice}
+              </span>
+            </Fragment>
+          ))}
         </span>
       )}
     </span>
@@ -141,11 +153,12 @@ export function SourceChip({ source, state, detail = NO_DETAIL }: { source: Clie
 }
 
 export function Sources({ c }: { c: Pick<AdminClient, "sources"> & Partial<Pick<AdminClient, "source_details">> }) {
+  const part = (source: ClientSourceKey): SourcePart => ({ source, state: c.sources[source], detail: c.source_details?.[source] });
   return (
     <span className="cl-chips" role="group" aria-label="Источники данных">
-      {(Object.keys(SOURCE) as ClientSourceKey[]).map((k) => (
-        <SourceChip key={k} source={k} state={c.sources[k]} detail={c.source_details?.[k]} />
-      ))}
+      <SourceChip name={SOURCE.metrika.short} parts={[part("metrika")]} />
+      <SourceChip name={SOURCE.webmaster.short} parts={[part("webmaster")]} />
+      <SourceChip name="Google" parts={[part("gsc"), part("ga4")]} />
     </span>
   );
 }
@@ -223,7 +236,7 @@ function PlanAssign({ c, tariffs, onAssigned }: { c: Pick<AdminClient, "id" | "n
   );
 }
 
-/** Тариф и оплата одной ячейкой. Оплата только у админа с разделом «ДДС и финансы»; нет раздела и нет данных называются по-разному.
+/** Тариф и оплата одной ячейкой. Оплата только у админа с разделом «ДДС и финансы»; без раздела об оплате молчим (Issue #1206).
  * Без тарифа и с разделом «ДДС и финансы» тариф выбирается здесь же (tariffs); без tariffs ячейка только показывает. */
 export function PlanCell({ c, payments, tariffs }: { c: Pick<AdminClient, "id" | "plan"> & Partial<Pick<AdminClient, "name" | "internal" | "commerce">>; payments: PaymentsView; tariffs?: TariffsView }) {
   const fin: FinClient | undefined = payments.status === "ready" ? payments.byId[c.id] : undefined;
@@ -253,7 +266,6 @@ export function PlanCell({ c, payments, tariffs }: { c: Pick<AdminClient, "id" |
           <Link to={`/admin/clients/${c.id}`}>Изменить в карточке</Link>
         </span>
       )}
-      {payments.status === "off" && <span className="xs muted">Оплата: нужен раздел «ДДС и финансы»</span>}
       {payments.status === "loading" && <span className="xs muted">Оплата загружается</span>}
       {payments.status === "error" && <span className="xs muted">Оплата не загрузилась</span>}
       {payments.status === "ready" && (pay ? <Badge tone={pay.tone} plain={!pay.tone}>{pay.label}</Badge> : <span className="xs muted">Оплата: нет данных</span>)}

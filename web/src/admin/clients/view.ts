@@ -19,8 +19,8 @@ export const STAGES: ClientStage[] = ["registered", "site_added", "connecting", 
 export const SOURCE: Record<ClientSourceKey, { label: string; short: string; optional?: boolean }> = {
   metrika: { label: "Яндекс Метрика", short: "Метрика" },
   webmaster: { label: "Яндекс Вебмастер", short: "Вебмастер" },
-  gsc: { label: "Google Search Console", short: "GSC", optional: true },
-  ga4: { label: "Google Analytics 4", short: "GA4", optional: true },
+  gsc: { label: "Google Search Console", short: "Google Search Console", optional: true },
+  ga4: { label: "Google Analytics 4", short: "Google Analytics 4", optional: true },
 };
 export const SOURCE_KEYS: ClientSourceKey[] = ["metrika", "webmaster", "gsc", "ga4"];
 

@@ -145,6 +145,18 @@ def _like(text: str) -> str:
     return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
+def empty_staff_ids(db: Session) -> set[uuid.UUID]:
+    """Проекты, которые создались сотруднику при входе и остались пустыми (Issue #1206): единственный участник
+    сотрудник, сайта, тарифа, статуса, контакта и отметки «внутренний» нет. Это не клиенты:
+    список их не показывает и не считает."""
+    ids = db.scalars(
+        select(Client.id).outerjoin(Site, Site.client_id == Client.id).where(
+            Site.id.is_(None), Client.status.is_(None), Client.internal.is_(False),
+            Client.contact_name.is_(None), Client.contact_email.is_(None), Client.contact_phone.is_(None),
+            Client.id.not_in(select(ServicePackage.client_id)))).all()
+    return {cid for cid, owner in owners(db, ids).items() if owner["is_staff"] and owner["members"] == 1}
+
+
 def _matching(db: Session, q: str) -> list[tuple]:
     """Клиенты, у которых название, адрес сайта, почта владельца (подтвержденная или из Яндекс ID), имя владельца или
     контакт клиента (имя, почта, телефон по цифрам) содержит q (без учета регистра). Без q все."""
@@ -259,11 +271,12 @@ def rows_for(db: Session, client_ids) -> list[dict]:
 
 
 def build_rows(db: Session, q: str = "", stage: str | None = None, problem: bool = False, no_email: bool = False,
-               sort: str = "created", desc: bool = True, dup: bool = False) -> tuple[list[dict], dict]:
+               sort: str = "created", desc: bool = True, dup: bool = False,
+               skip: set[uuid.UUID] = frozenset()) -> tuple[list[dict], dict]:
     """Все подходящие клиенты с производными полями, отфильтрованные и отсортированные, и счетчики этапов по поиску.
     Размер ограничен числом клиентов. Проверка публикации (решение 926) идет у каждого клиента с сайтом, но строки
     читаются одним проходом: число запросов от числа клиентов не зависит (publish_connection.states, решение 1263)."""
-    rows = _derive(db, _matching(db, q))
+    rows = _derive(db, [r for r in _matching(db, q) if r[0] not in skip])
     counts = {k: 0 for k in stage_mod.STAGES}
     for r in rows:
         counts[r["stage"]] += 1

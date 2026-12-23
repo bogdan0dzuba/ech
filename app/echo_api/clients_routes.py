@@ -127,8 +127,9 @@ def clients_list(
     сайта, входов) в конце сортировки и в ответе null."""
     if re.search(r"[\x00-\x1f\x7f]", q):
         raise HTTPException(422, "bad_q")  # управляющие символы (NUL роняет базу) в поиске не нужны
-    total = db.scalar(select(func.count()).select_from(Client))
-    rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc", dup)
+    empty = client_overview.empty_staff_ids(db)
+    total = db.scalar(select(func.count()).select_from(Client).where(Client.id.not_in(empty)))
+    rows, counts = client_overview.build_rows(db, q, stage, problem, no_email, sort, dir == "desc", dup, empty)
     items = _items(db, rows[offset:offset + limit])
     summary = db.execute(
         select(
@@ -138,6 +139,7 @@ def clients_list(
         .select_from(Client)
         .outerjoin(Site, Site.client_id == Client.id)
         .outerjoin(Connection, (Connection.client_id == Client.id) & (Connection.provider == "yandex"))
+        .where(Client.id.not_in(empty))
     ).one()
     return {
         "total": total,

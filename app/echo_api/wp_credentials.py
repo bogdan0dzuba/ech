@@ -275,12 +275,13 @@ class LinkClosed(Exception):
 
 
 def save(db: Session, client_id, user_id, site_url: str, username: str, password: str, result: CheckResult, *,
-         attempt: int, link_valid=None):
+         attempt: int | None = None, link_valid=None):
     """Сохранить проверенный доступ (result.problem is None). Заменяет прежний доступ клиента целиком.
 
     Строка site блокируется первой (тот же порядок, что в PUT /api/site: site, затем wp_credential) и хост сверяется
     под блокировкой: смена сайта либо закончилась до сверки (SiteChanged), либо ждет и потом сотрет этот доступ.
-    attempt: номер попытки, взятый до обращения к сайту; доступ с тех пор меняли: Superseded.
+    attempt: номер попытки, взятый до обращения к сайту; доступ с тех пор меняли: Superseded. None: ждать было
+    нечего, номер берется здесь же под блокировкой.
     link_valid(db): доступ дают по ссылке клиента (`access_site`): ссылка еще действует. Работающий доступ ссылка не
     заменяет."""
     if result.problem is not None:
@@ -300,12 +301,14 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     if link_valid is not None and row is not None and row.status == "active":
         db.rollback()
         raise LinkClosed("already_connected")
-    if row is not None and attempt < row.changed_seq:
+    if row is not None and attempt is not None and attempt < row.changed_seq:
         db.rollback()
         raise Superseded()
     if row is None:
         row = WpCredential(client_id=client_id, status="revoked")
         db.add(row)
+    if attempt is None:
+        attempt = row.attempt_seq = (row.attempt_seq or 0) + 1
     replaced = row.status != "revoked"
     row.site_url, row.username = site_url, username
     row.app_password_enc = _encrypt(client_id, site_url, username, password)

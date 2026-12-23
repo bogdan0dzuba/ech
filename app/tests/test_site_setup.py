@@ -269,8 +269,7 @@ def ops(db, cid, action=None):
 
 def wp_access(db, cid, uid, world):
     row = wpc.save(db, cid, uid, world.url, WP_USER, WP_PASS,
-                   wpc.CheckResult(None, True) if hasattr(wpc, "CheckResult") else _report(),
-                   attempt=wpc.begin_attempt(db, cid))
+                   wpc.CheckResult(None, True) if hasattr(wpc, "CheckResult") else _report())
     return row
 
 

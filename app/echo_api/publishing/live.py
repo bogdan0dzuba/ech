@@ -111,7 +111,7 @@ class LiveSource:
         self._gh_transport = github_transport
         self._tg_transport = telegram_transport
         self._vk_transport = vk_transport
-        self._tg_bot_ok = None  # отвечает ли общий бот: проверяется один раз на запуск
+        self._tg_bot_ok: bool | None = None  # отвечает ли общий бот: проверяется один раз на запуск
         self._live_check = live_check or (lambda url: live_page.check(url))
         self._tilda_factory_fn = tilda_factory
         self._tilda_notify = tilda_notify

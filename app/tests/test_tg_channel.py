@@ -749,14 +749,47 @@ def test_late_loss_of_right_does_not_override_newer_check(web, db, bot):
     assert row(db).reason == "no_post_right"
 
 
-def test_right_lost_while_connection_was_being_saved_counts(web, db, bot):
+@pytest.mark.parametrize("member,reason", [({"status": "left"}, "bot_removed"),
+                                           ({"status": "administrator", "can_post_messages": False}, "no_post_right")])
+def test_loss_during_repeated_confirm_is_not_overwritten(web, db, bot, member, reason):
+    """Тот же канал подключают заново, а весть о потере доступа пришла, пока Telegram отвечал: «подключен» не пишем."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    post_code(web, take_code(web))
+    seen, bind, cid = pending(web)["found_at"], db.get_bind(), row(db).client_id
+
+    class Late(tg_channel.Checker):
+        def check(self, token, chat_id):
+            with Session(bind=bind) as other:
+                tg_channel.on_bot_member(other, CHAT, member, now())
+                other.commit()
+            return super().check(token, chat_id)
+
+    user = owner_of(db, cid)
+    db.rollback()
+    with pytest.raises(tg_channel.ConnectError) as e:
+        tg_channel.confirm(db, Late(transport=bot.transport), cid, user, seen, consent=True, consent_version=VERSION)
+    assert e.value.code == reason and row(db).status == "needs_action"
+    unlimit(db)
+    assert confirm(web, seen).json()["status"] == "active"  # тупика нет: тот же найденный канал подтверждают снова
+
+
+@pytest.mark.parametrize("lost,reason", [
+    ({"make": member_update, "status": "left", "chat_type": "channel"}, "bot_removed"),
+    ({"make": rights, "can_post": False}, "no_post_right"),
+])
+def test_loss_while_connection_was_being_saved_counts(web, db, bot, lost, reason):
     """Telegram ответил, запись подключения ждала блокировку, а право за это время сняли."""
     sign_in(web)
     connect(web)
     db.execute(text("UPDATE tg_channel SET created_at = created_at + interval '30 seconds'"))
     db.commit()
-    deliver(web, make=rights, can_post=False)
-    assert row(db).reason == "no_post_right"
+    if reason == "bot_removed":
+        lost = {**lost, "chat_id": CHAT}
+    deliver(web, **lost)
+    assert row(db).reason == reason
 
 
 def test_failed_check_does_not_vouch_for_the_right(web, db, bot):

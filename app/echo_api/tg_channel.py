@@ -312,9 +312,12 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
         raise ConnectError("channel_taken", 409)
     row = get(db, client_id, lock=True)
     _keep_active(db, row, link_valid)
-    if _found(row, found_at) != chat_id:  # пока шла проверка, выдали новый код или подтвердили в другой вкладке
+    if row is None or _found(row, found_at) != chat_id:  # тем временем новый код или другая вкладка
         db.rollback()
         raise ConnectError("code_expired", 409)
+    if row.chat_id == chat_id and row.status == "needs_action" and row.reason and row.updated_at >= asked_at:
+        db.rollback()  # пока Telegram отвечал, пришла весть о потере доступа: найденный канал ждет, подтвердят снова
+        raise ConnectError(row.reason)
     replaced, same_channel = row.status != "revoked", row.chat_id == chat_id
     row.bot_username, row.chat_id = bot_name, chat_id
     row.chat_username, row.chat_title = report.chat_username, report.chat_title
@@ -395,12 +398,15 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[TgChanne
         if report.problem is None:
             values.update(status="active", chat_username=report.chat_username, chat_title=report.chat_title)
         # пока шла проверка, канал могли переподключить, отключить или webhook узнал, что бота убрали: их итог сильнее
-        if db.execute(update(TgChannel).where(TgChannel.id == row.id, TgChannel.chat_id == used,
-                                              TgChannel.created_at == connected_at, TgChannel.updated_at == seen)
-                      .values(**values)).rowcount:
+        if db.scalar(update(TgChannel).where(TgChannel.id == row.id, TgChannel.chat_id == used,
+                                             TgChannel.created_at == connected_at, TgChannel.updated_at == seen)
+                     .values(**values).returning(TgChannel.id)) is not None:
             break
         db.rollback()
-        row = get(db, client_id)
+        fresh = get(db, client_id)
+        if fresh is None:  # клиента удалили, пока шла проверка
+            raise ConnectError("not_connected", 409)
+        row = fresh
         # пришла весть о праве публиковать: новее она проверки или старее, неизвестно, спрашиваем Telegram еще раз
         if row.created_at != connected_at or row.reason not in RESTORABLE:
             break
@@ -414,8 +420,10 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[TgChanne
 
 def _proved_at(reason: str):
     """С какого момента известно обратное причине отказа. Право публиковать подтверждает любая удачная проверка. Бота
-    убирали: подтверждает только новый код, проверка его возвращения в канал не доказывает (RESTORABLE)."""
-    return func.coalesce(TgChannel.checked_at, TgChannel.created_at) if reason in RESTORABLE else TgChannel.created_at
+    убирали: подтверждает только новый код, проверка его возвращения в канал не доказывает (RESTORABLE); отсчет от
+    ответа Telegram при подключении, а не от записи строки. LEAST пустое значение пропускает."""
+    return (func.coalesce(TgChannel.checked_at, TgChannel.created_at) if reason in RESTORABLE
+            else func.least(TgChannel.created_at, TgChannel.checked_at))
 
 
 def mark_problem(db: Session, client_id, chat_id: str, reason: str, sent_at: datetime) -> bool:

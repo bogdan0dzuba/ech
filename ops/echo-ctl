@@ -90,7 +90,7 @@ EXT_DISK_RESERVE=2147483648   # импорт ech-content не начинаетс
 # ECHO_TILDA_SERVER (вместе с учеткой, Issue 280) и ECHO_SUPERADMIN_YANDEX_LOGIN.
 # Флаг, включение которого относится к пяти случаям обращения к владельцу (решение 98: расходы, юридическое,
 # необратимое), входит в перечень только с выключающим значением (off или 0) и не снимается. ECHO_INDEXNOW,
-# ECHO_ADMIN_INVITE_MAIL и ECHO_METRIKA_WRITE ставятся во включающее значение только после слова владельца (решения 52,
+# ECHO_ADMIN_INVITE_MAIL, ECHO_REPORT_MAIL и ECHO_METRIKA_WRITE ставятся во включающее значение только после слова владельца (решения 52,
 # 128, 1247): координатор ставит со ссылкой на это слово в Issue.
 # BEGIN PUBLIC_SWITCHES
 PUBLIC_SWITCHES='ECHO_ADMIN_INVITE_MAIL on|off
@@ -104,6 +104,7 @@ ECHO_GOOGLE_SCOPES gsc|gsc,ga4
 ECHO_INDEXNOW 1|0
 ECHO_MAX_OWNED [1-9][0-9]?[0-9]?[0-9]?[0-9]?
 ECHO_METRIKA_WRITE on|off
+ECHO_REPORT_MAIL on|off
 ECHO_SITE_AUTO_PLAN on|off
 ECHO_SITE_PLAN_SWEEP on|off
 ECHO_SITE_SETUP_SWEEP on|off

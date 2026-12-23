@@ -410,6 +410,11 @@ describe("письма на почту (Issue #626)", () => {
     expect((box as HTMLInputElement).checked).toBe(false);
   });
 
+  it("письмо о готовом отчете названо, только когда сервер его шлет", async () => {
+    await show({ getMailNotify: vi.fn().mockResolvedValue({ available: true, address: "a@example.ru", on: false, reports: true }) });
+    await screen.findByRole("checkbox", { name: /или готов отчет/ });
+  });
+
   it("отправка писем не настроена: блока нет", async () => {
     await show();
     expect(screen.queryByText("Письма на почту")).toBeNull();

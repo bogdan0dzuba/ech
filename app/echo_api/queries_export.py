@@ -111,7 +111,7 @@ def pending(db: Session, client_id, have: str | None) -> str | None:
     row, why = wq.fresh(db, client_id)  # блокирует строку подключения: отзыв ждет этой записи
     host = _ours(db, client_id)
     if row is not None and row.error in LOST:
-        row, why = None, row.error
+        why, row = row.error, None
     if host is None or row is None:
         return withdrawal(db, client_id, have, why)
     text, count = _text(row)

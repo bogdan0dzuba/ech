@@ -399,11 +399,16 @@ def credentials(row: WpCredential) -> WordPressCredentials:
     return WordPressCredentials(row.site_url, row.username, _decrypt(row))
 
 
+def _lock_client(db: Session, client_id) -> None:
+    """Перед блокировкой доступа: порядок как в PUT /api/site, клиент и только потом доступ. Иначе запись в журнал
+    (внешний ключ на клиента) берет их наоборот, и две операции блокируют друг друга."""
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
+
+
 def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResult, user_id) -> WpCredential:
     """Итог повторной проверки. Условный UPDATE: только если в строке все тот же пароль (used), иначе клиент
     успел заменить или отключить доступ, и итог проверки старого пароля к новой строке не относится."""
-    # порядок блокировок как в PUT /api/site и `mark_lost`: клиент, потом доступ
-    db.execute(select(Client.id).where(Client.id == row.client_id).with_for_update(read=True, key_share=True))
+    _lock_client(db, row.client_id)
     db.refresh(row, with_for_update=True)  # пока шла проверка, настройка могла снять доступ (`mark_lost`)
     values = {"checked_at": now(), "updated_at": now()}
     if result.problem is None:
@@ -432,8 +437,7 @@ def mark_lost(db: Session, client_id, used: bytes, problem: str) -> bool:
     временем заменили или доступ отключили, отказ относился к прежнему."""
     if problem not in LOST:
         raise ValueError("не потеря доступа")
-    # журнал ссылается на клиента внешним ключом: берем его строку раньше доступа, как остальные
-    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
+    _lock_client(db, client_id)
     done = db.execute(update(WpCredential)
                       .where(WpCredential.client_id == client_id, WpCredential.status == "active",
                              WpCredential.app_password_enc == used)
@@ -474,6 +478,7 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> WpCredential:
 def revoke(db: Session, client_id, user_id, reason: str = "client"):
     """Стереть доступ у нас. Возвращает (доступ до стирания, uuid) для отзыва на сайте или None, если стирать нечего.
     Один условный UPDATE ... RETURNING по строке в базе, не по объекту в памяти."""
+    _lock_client(db, client_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()

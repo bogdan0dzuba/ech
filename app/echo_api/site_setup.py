@@ -545,8 +545,8 @@ class Pass:
             return self.need("choose_counter", reason="list_full", counters=_choices([one]))
         if one is not None:
             # счетчик другого адреса: что код работает, разбор страницы только предполагает, доказывают визиты отсюда
-            if not resource_match.counter_fits(one, self.url) and not self._counts_us(one["id"]):
-                return self.need("choose_counter", reason="other_address", counters=_choices([one]))
+            if not resource_match.counter_fits(one, self.url) and (doubt := self._not_ours(one["id"])):
+                return self.need("choose_counter", reason=doubt, counters=_choices([one]))
             return self.attach(one["id"])
         if free:
             return self.need("choose_counter", counters=_choices(free))
@@ -807,13 +807,14 @@ class Pass:
             return "new"
         return "foreign" if found and hosts else "unknown"
 
-    def _counts_us(self, counter: int) -> bool:
-        """Шли ли визиты этого сайта в счетчик, который еще не выбран. Метрика не ответила: спросим человека."""
+    def _not_ours(self, counter: int) -> str | None:
+        """Почему счетчик другого адреса нельзя взять самим; None: визиты этого сайта в нем есть. Метрика не ответила:
+        «посещений нет» не говорим."""
         try:
-            return self._visits_here(now().astimezone(MSK).date(), counter)
+            return None if self._visits_here(now().astimezone(MSK).date(), counter) else "other_address"
         except ApiError:
             self.soon = True
-            return False
+            return "metrika_silent"
 
     def _visits_here(self, today, counter: int | None = None) -> bool:
         """Есть ли среди визитов счетчика (по умолчанию выбранного) те, что начались на этом сайте."""

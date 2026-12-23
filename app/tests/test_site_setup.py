@@ -1204,7 +1204,7 @@ def test_running_code_of_another_domain_needs_visits_from_here(db, world, domain
     db.expire_all()
     assert db.scalar(select(Site.metrika_counter_id).where(Site.client_id == cid)) == chosen and world.created == 0
     assert [n["reason"] for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"] == (
-        [] if chosen else ["other_address"])
+        [] if chosen else ["metrika_silent" if error else "other_address"])
     if not chosen:  # человек ответил или визиты пошли: выбор идет дальше сам
         world.table_error, world.domains = None, {"www." + world.host: 1}
         go(db, cid, world)

@@ -35,8 +35,10 @@ import {
 import { isConnectionChanged } from "../expectedSite";
 import { isOwner, isTeam } from "../roles";
 import { repoAiTask } from "../setupTasks";
+import { ConfirmOff } from "../ui/ConfirmOff";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { useAsked } from "../ui/useAsked";
+import { useAlive } from "../ui/useAlive";
 import { CopyForAi } from "./CopyForAi";
 import { GithubAppConnect, RepoChooser } from "./GithubAppConnect";
 import { PageEditAsk } from "./PageEditConsent";
@@ -92,13 +94,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   const [params] = useSearchParams();
   const [choosing, setChoosing] = useState(() => (params.get("connected") === "github" && params.get("choose") === "1") || githubChoosePending());
   const loc = useLocation();
-  const alive = useRef(true);
-  useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
+  const alive = useAlive();
 
   // Подключение, которое сейчас на экране. link.no меняется вместе с ним (сохранили, отключили, перечитали другое): ответ об
   // изучении или подтверждении формата, начатом раньше, к новому не относится. read: номер последнего чтения или записи.
@@ -586,17 +582,9 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
             </div>
           )}
           {owner && confirm && (
-            <Banner kind="warn">
+            <ConfirmOff busy={busy} onYes={() => void disconnect()} onNo={() => setConfirm(false)}>
               <b>Отключить доступ к репозиторию?</b> {app ? APP_DISCONNECT_NOTE : DISCONNECT_NOTE}
-              <span className="row" style={{ marginTop: 10 }}>
-                <button className="btn danger sm" onClick={() => void disconnect()} disabled={busy}>
-                  {busy ? "Отключаем…" : "Да, отключить"}
-                </button>
-                <button className="btn ghost sm" onClick={() => setConfirm(false)} disabled={busy}>
-                  Не отключать
-                </button>
-              </span>
-            </Banner>
+            </ConfirmOff>
           )}
 
           {owner && data !== null && choosing && <RepoChooser onChosen={chosen} onChanged={fetchState} onClose={closeChooser} />}

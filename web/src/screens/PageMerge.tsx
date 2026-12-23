@@ -6,6 +6,7 @@ import { errorText } from "../errors";
 import { PAGE_MERGE_LABEL, PAGE_MERGE_STATUS, PAGE_MERGE_TERMS, PAGE_MERGE_VERSION, pageMergeBusy, pageMergeError, pageMergeReason, parseMergeRows } from "../pageMerge";
 import { isOwner } from "../roles";
 import { Badge, ErrorState, fmtDate, useAsync } from "../ui/kit";
+import { useAlive } from "../ui/useAlive";
 import { fmtValue } from "./analyticsModel";
 
 const PAUSE_MS = 3200; // сервер читает страницы не чаще раза в 3 секунды
@@ -25,8 +26,7 @@ function Form({ state, onState }: { state: PageMergeState; onState: (s: PageMerg
   const [at, setAt] = useState<{ done: number; total: number } | null>(null);
   const [missed, setMissed] = useState<Missed[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
-  const alive = useRef(true);
-  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const alive = useAlive();
   const { rows, bad } = parseMergeRows(text);
   const one = rows.length === 1 && rows[0].target !== null && !bad.length;
 

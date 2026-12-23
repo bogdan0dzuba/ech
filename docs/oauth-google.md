@@ -43,6 +43,26 @@
 
 Порядок доставки значения: на сервере должен стоять новый `echo-ctl` (системное обновление или `ops-upload`, иначе «имя не из белого списка»), затем владелец или координатор выполняет действие `set-public` в `launch-api.yml` (`public_name=ECHO_GOOGLE_SCOPES`, значение выбором из списка), затем действие `start-api`, которое перезапускает службу (это не выкат кода). `set-public` только пишет `/etc/echo/api-public.env`; пока служба не перезапущена, действует прежнее значение. Удалить значение через `set-public` нельзя, а ручная правка файла запрещена (docs/LAUNCH-CABINET.md в PR #475 (заменил #433)); вернуть оба права: `gsc,ga4`.
 
+## Добавление сайта за клиента (Issues #343, #357)
+
+Катя 23.12.2026 на карточке: «Да, добавлять за клиента». Устройство: docs/SITE-SETUP.md, раздел 10.
+
+| Что | Как |
+|---|---|
+| Права | `webmasters` вместо `webmasters.readonly` (чтение в него входит) и `siteverification.verify_only` (только подтвердить новый сайт). Полное `siteverification`, которое меняет и удаляет владельцев, не просим никогда |
+| Когда просим | `ECHO_GOOGLE_SITE_ADD=on` и в теле `/start` пришло `add: true` (по ссылке еще `create: true`): его шлет только страница, где сказано про добавление |
+| Что пишем | ровно три вызова: `siteVerification/v1/token`, `siteVerification/v1/webResource?verificationMethod=META`, `PUT webmasters/v3/sites/{адрес}`. Сторож: `test_google_whitelist.py` |
+| GA4 | не создаем и на сайт не ставим: решения 802 и 1044 (передача данных посетителей за границу), это юридическое решение |
+
+Включение, по порядку:
+1. Владелец в проекте Google Cloud `echo-ai-517121` включает Google Site Verification API (Google Search Console API уже нужен для чтения): https://console.cloud.google.com/apis/library/siteverification.googleapis.com?project=echo-ai-517121
+2. Владелец в Data Access добавляет `https://www.googleapis.com/auth/webmasters` и `https://www.googleapis.com/auth/siteverification.verify_only`, прежние два права не убирает: https://console.cloud.google.com/auth/scopes?project=echo-ai-517121
+3. Политика конфиденциальности и страницы сайта (`site/lib/home.mjs`, `site/lib/pages.mjs`) сейчас обещают «только чтение»: слова меняются до включения, текст политики утверждает юрист.
+4. Слово владельца, затем `set-public ECHO_GOOGLE_SITE_ADD=on` в `launch-api.yml` и перезапуск службы.
+5. Первая живая проверка на своем сайте, не на клиенте. Неудача: `off` и перезапуск; прежние подключения продолжают работать.
+
+Проверка приложения у Google (docs/google-verification.md) включению не мешает, но пока ее нет, Google показывает экран «приложение не проверено», и действует общий предел 100 новых пользователей на все время жизни проекта. Класс двух новых прав Google показывает в консоли при добавлении. Подавать заявку нужно сразу с новым набором прав.
+
 ## GA4 вместе с Search Console (решение 1044, заменяет согласие решения 802)
 
 - Кнопка «Подключить Google» просит все предложенные права на чтение сразу: `webmasters.readonly` и `analytics.readonly`. Тело `/start` (`{"ga4": true}` или пустое) на набор не влияет. Отдельной галочки согласия на GA4 нет. Настройка `ECHO_GOOGLE_SCOPES` ограничивает сверху: при `gsc` GA4 не просится; если в настройке нет ни одного права, `/start` отвечает 503 `not_configured`.

@@ -90,6 +90,19 @@ analytics.readonly: то же для GA4. Вызываем accountSummaries.list
 
 Оговорка. Чтение показателей (пункт 2) подключено к экрану с PR #485 (решение 110), но форматы ответов Google на живом аккаунте не проверены (#336), а без ключей приложения на сервере сборщик ничего не собирает. Перед подачей владельцу проверить на живом аккаунте, что «Аналитика» (вкладка «Обзор», система Google) в видео показывает числа, иначе в видео будет только список и выбор, а обоснование заявит больше. Правило решения 100: на проверку подаются права, функция которых показана в видео.
 
+### Дополнение: добавление сайта за клиента (Issue #357)
+Если заявка подается вместе с `ECHO_GOOGLE_SITE_ADD` (docs/oauth-google.md, «Добавление сайта за клиента»), прав четыре: к чтению GA4 и Search Console добавляются два, а фраза «never changes anything in the customer's Search Console» выше становится неверной и заменяется.
+
+```
+Scope: https://www.googleapis.com/auth/webmasters
+Echo AI adds the customer's own website to the customer's Search Console (sites.add) when it is not there yet, after the customer pressed a button that says so. The same scope covers reading performance data. Echo AI never deletes sites, sitemaps or users. webmasters.readonly is not enough because it cannot add a site.
+
+Scope: https://www.googleapis.com/auth/siteverification.verify_only
+Echo AI requests a META verification token, places it on the customer's website and asks Google to verify the site. We use verify_only, not the full siteverification scope, because we never read, change or remove site owners.
+```
+
+В видео добавить: слова у кнопки, экран согласия с новыми правами, карточку «Сайт в Google» и сайт, появившийся в Search Console.
+
 ## 3. Сценарий видео
 
 Язык кабинета русский, английского интерфейса нет (`web/index.html` `lang="ru"`, переключателя нет, подтверждено по коду 15.12.2026). Google требует видео на английском, поэтому записываем так.

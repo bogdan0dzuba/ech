@@ -148,7 +148,8 @@ def _listing_items(db, items, current_id):
     # Тариф, в том числе завершенный, у своих проектов без адреса: такой проект сотруднику не лишний (Issue #1206).
     # promotion не годится: без строгого режима его нет, а бесплатный тариф в нем выглядит как «setup».
     bare = [c.id for c, role in items if role == "owner" and not urls.get(c.id)]
-    packaged = set(db.scalars(select(ServicePackage.client_id).where(ServicePackage.client_id.in_(bare)))) if bare else set()
+    packaged = set(db.scalars(select(ServicePackage.client_id).where(ServicePackage.client_id.in_(bare)))
+                   if bare else ())
     result = []
     for client, role in items:
         item = view(client, role, urls.get(client.id), current_id)

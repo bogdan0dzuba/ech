@@ -389,8 +389,8 @@ export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state
   if (!me.site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
   // Ответа «где выходят статьи» нет: поддомен не предлагаем, просим ответить (решение 768).
   if (!me.site.blog_place) {
-    const own = me.site.engine === "tilda" && !me.site.repo_kept ? platformOf(me.site.url) : null; // tilda.ws: блог завести негде
-    return { state: "not_connected", note: own ? `Для статей нужен свой домен: у сайта на ${own} его нет. Подключите домен в Тильде и смените адрес сайта здесь` : "Блог не подключен: кабинет сам найдет его на сайте" };
+    const own = !me.site.repo_kept ? platformOf(me.site.url) : null; // tilda.ws: блог завести негде
+    return { state: "not_connected", note: own && (own === "tilda.ws" || me.site.engine === "tilda") ? `Для статей нужен свой домен: у сайта на ${own} его нет. Подключите домен в Тильде и смените адрес сайта здесь` : "Блог не подключен: кабинет сам найдет его на сайте" };
   }
   // Раздел сайта, куда сами мы класть статьи не умеем: настраивать нечего, публикует клиент (решение 94).
   if (me.site.blog_place === "path") {

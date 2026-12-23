@@ -193,6 +193,8 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(line.text(2), /Нашли канал «Кухни» \(@kuhni\)\. Это ваш\?.*Вы разрешаете Echo AI публиковать/);
   await line.press(2, 'Да, разрешить и подключить');
   assert.match(line.elements.notice.textContent, /Дайте боту право/);
+  // боту не хватает прав: ссылка, чтобы их дать, рядом с ошибкой
+  assert.equal(line.card(2).children.find(c => c.tag === 'a').href, 'https://t.me/echo_bot?startchannel');
   await line.press(2, 'Да, разрешить и подключить');
   const sent = line.calls.at(-1);
   assert.equal(sent[0], '/access-link/telegram/confirm');

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { BlogView, Connection, Me, WordPressAccess } from "./api/types";
-import { badgeOf, connectionsSummary, firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
+import { badgeOf, blogState, connectionsSummary, firstOpenService, parseSkipped, publishingLine, readSkipped, serviceViews, setSkipped, summary, type ServiceId } from "./connections";
 import { GA4_SCOPE, GOOGLE_NOW, GSC_SCOPE } from "./google";
 
 const site = (over: Partial<NonNullable<Me["site"]>> = {}): Me["site"] => ({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, ...over });
@@ -80,6 +80,14 @@ describe("состояния сервисов на экране «Подключ
       expect(v.webmaster.state).toBe("connected");
       expect(v.webmaster.note).toBe("lida-ai.ru");
     }
+  });
+
+  it("сайт на адресе Тильды: сразу говорим о своем домене, движок еще не сохранен (№1206)", () => {
+    const note = (over: object) => blogState(me({ site: site({ url: "https://kuhni-proba.tilda.ws", ...over }) }), undefined).note;
+    expect(note({ engine: "unknown" })).toMatch(/нужен свой домен.*tilda\.ws/);
+    expect(note({ engine: "tilda" })).toMatch(/нужен свой домен/);
+    expect(note({ engine: "tilda", url: "https://kuhni-proba.ru" })).toMatch(/кабинет сам найдет/);
+    expect(note({ engine: "static", url: "https://kuhni.github.io" })).toMatch(/кабинет сам найдет/); // раздел на GitHub Pages бывает
   });
 
   it("права подтвердит идущая настройка: ждем код, отдельного действия не просим (№1206)", () => {

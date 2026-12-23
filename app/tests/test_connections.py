@@ -294,6 +294,13 @@ def test_webmaster_rights_wait_for_the_running_setup(web, db, gw, status, needs,
                      needs=[{"code": c} for c in needs]))
     db.commit()
     assert web.get("/api/me").json()["site"]["webmaster_by_setup"] is by_setup
+    # доступ по ссылке «только чтение»: код появится, а подтвердить права клиент не разрешал
+    db.execute(update(Connection).values(delegated_domain="example.ru", write_consent_at=None))
+    db.commit()
+    assert web.get("/api/me").json()["site"]["webmaster_by_setup"] is False
+    db.execute(update(Connection).values(write_consent_at=now()))
+    db.commit()
+    assert web.get("/api/me").json()["site"]["webmaster_by_setup"] is by_setup
     db.execute(update(SiteSetup).values(consent_actions=[]))  # добавлять и подтверждать не разрешали
     db.commit()
     assert web.get("/api/me").json()["site"]["webmaster_by_setup"] is False

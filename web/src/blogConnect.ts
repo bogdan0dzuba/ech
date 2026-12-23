@@ -104,7 +104,7 @@ export const AUTO_LABEL: Record<"github_app" | "wordpress" | "subdomain" | "tild
 
 /**
  * Одно главное действие экрана: auto, кнопка способа (AUTO_LABEL); engine, движок неизвестен, спросить его (без ответа
- * способ не выбрать); agent, движок известен, а своего канала у нас нет (Битрикс, «другое»): подключает помощник;
+ * способ не выбрать); agent, движок известен, статьи выходят в разделе сайта, а своего канала у нас нет (Битрикс, «другое»): подключает помощник;
  * later, на адресе платформы подключать сейчас нечего ни нам, ни помощнику.
  */
 export function primaryAction(method: ConnectMethod | null, engine: Engine | null, platform: string | null = null): "auto" | "engine" | "agent" | "later" {

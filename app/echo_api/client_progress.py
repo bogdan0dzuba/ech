@@ -178,6 +178,8 @@ def _publish_channel(has_site: bool, publish: dict | None) -> dict:
     text = {
         "blog_dns": "Домен блога подтвержден, но блог пока не откроется: клиенту нужно исправить запись домена.",
         "blog_address": "Домен блога подтвержден, но блог пока не откроется: адрес не готов с нашей стороны.",
+        "dns_pending": "Блог заведен, ждем запись домена: ее добавляет тот, кто управляет доменом клиента.",
+        "no_access": "Доступа к сайту для публикации нет: его дает клиент («Подключение блога»).",
     }.get(nxt.get("reason") or "", text)
     code = nxt["code"] + ("." + nxt["reason"] if nxt.get("reason") else "")
     return _step("publish_channel", False, code, nxt["who"], text)
@@ -519,6 +521,13 @@ def _staff_runs(db: Session, client_id) -> bool:
     roles = db.scalars(select(AppUser.platform_role).join(Membership, Membership.user_id == AppUser.id).where(
         Membership.client_id == client_id, Membership.role == "owner")).all()
     return bool(roles) and "client" not in roles
+
+
+def staff_publish(db: Session, client_id, nxt: dict) -> dict:
+    """Ответ `client_stage.next_publish` для карточки: исполнитель тот же, что у шага «публикация» в «Ходе работы»."""
+    code = nxt["code"] + ("." + nxt["reason"] if nxt.get("reason") else "")
+    ours = nxt["who"] == "client" and ("publish_channel", code) in STAFF_DOES and _staff_runs(db, client_id)
+    return {**nxt, "who": "team"} if ours else nxt
 
 
 def build(db: Session, client: Client, info: dict | None = None, publish: dict | None = None,

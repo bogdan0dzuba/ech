@@ -19,6 +19,7 @@ import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, webmasterRights, yandex } from "../setup";
+import { SITE_SETUP_PATH } from "../siteSetup";
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
@@ -550,7 +551,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const confirmed = wmStatus !== null && wmStatus.state !== "not_started" && wmStatus.state !== "failed";
   const rightsRead = rightsProblem === "needs_confirm" && wv.kind === "verified" && confirmed;
   const rightsSaid = rightsProblem === "needs_confirm" && (wv.kind === "unverified" || wv.kind === "absent");
-  const showVerify = Boolean(me.site) && (Boolean(rightsProblem) || (disc.status === "ready" && (wv.kind === "absent" || wv.kind === "unverified")));
+  // setup: код и проверка в карточке «Настройка сайта», вторую просьбу и вторую кнопку не показываем
+  const showVerify = Boolean(me.site) && rightsProblem !== "setup" && (Boolean(rightsProblem) || (disc.status === "ready" && (wv.kind === "absent" || wv.kind === "unverified")));
   // Выбирается заранее только единственный подходящий и ничем не занятый (Issue #494); сохранение только по кнопке «Все верно».
   const savedCounter = me.site?.metrika_counter_id ?? null;
   const savedHost = me.site?.webmaster_host_id ?? null;
@@ -812,7 +814,9 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               </div>
             )}
             {rightsRead && <RightsReadRefused onReconnect={me.membership_role === "owner" ? () => void beginConnect(api, back, "statistics").catch((e) => setSaveError(errorText(e))) : undefined} />}
-            {rightsProblem && !rightsRead && !rightsSaid && <Banner kind={rightsProblem === "setup" ? "info" : "warn"}>{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>}
+            {rightsProblem && !rightsRead && !rightsSaid && (rightsProblem === "setup"
+              ? <Banner kind="info">{WEBMASTER_RIGHTS.setup.what}. Код в «Подключениях», в карточке <Link to={SITE_SETUP_PATH}>«Настройка сайта»</Link>.</Banner>
+              : <Banner kind="warn">{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>)}
             {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем сайты в Вебмастере" />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти сайты" hint={disc.message} onRetry={retry} />}
             {disc.status === "ready" && (

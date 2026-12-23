@@ -3994,9 +3994,9 @@ export interface Api {
    * link: действующая ссылка с экрана, null: ее не было. Действует уже другая: 409 `link_changed`.
    * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента.
    * blog: имя блога, показанное у кнопки (`AccessLink.blog`, offer): завести его вместе со ссылкой. */
+  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }, blog?: string): Promise<AccessLink>;
   /** Предложенный блог к уже выданной ссылке; 409 blog_offer_changed: предложение изменилось, ничего не записано. */
   addAccessBlog(domain: string, host: string): Promise<AccessLink>;
-  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }, blog?: string): Promise<AccessLink>;
   revokeAccessLink(domain: string, link: string | null | undefined): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;

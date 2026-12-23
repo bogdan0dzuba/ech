@@ -2136,12 +2136,14 @@ WM_STUCK = frozenset(("connect_yandex", "add_webmaster", "grant_webmaster", "web
 
 def confirms_webmaster(db: Session, site: Site) -> bool:
     """Права на сайт в Вебмастере подтвердит идущая настройка, когда на сайте появится код: о нем просит ее карточка.
-    Подтвержденные раньше права настройка заново не проверяет. Вебмастеру мешает другое: сами не подтвердим."""
-    setup = setup_of(db, site.client_id)
+    Подтвержденные раньше права настройка заново не проверяет. Вебмастеру мешает другое или
+    клиент дал доступ только на чтение: сами не подтвердим."""
+    setup, conn = setup_of(db, site.client_id), connections.get(db, site.client_id)
     codes = {n["code"] for n in setup.needs} if setup is not None else set()
     return (setup is not None and setup.status == "active" and setup.host == host_of(site.url)
             and site.wm_state != "VERIFIED" and "webmaster_add" in (setup.consent_actions or ())
-            and bool(codes & CODE_NEEDS) and not codes & WM_STUCK)
+            and bool(codes & CODE_NEEDS) and not codes & WM_STUCK
+            and conn is not None and conn.status == "active" and _may_write_account(conn, setup))
 
 
 def view(db: Session, client_id) -> dict:

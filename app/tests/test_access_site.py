@@ -887,6 +887,15 @@ def test_blog_is_added_to_the_issued_link(web, tilda, phone, db, dns):  # noqa: 
     assert db.scalar(text("SELECT verify_token FROM client_blog")) == token
 
 
+def test_blog_is_not_added_to_a_revoked_link(web, tilda, db, dns):  # noqa: F811
+    ask(web, tilda)
+    assert web.post("/api/access-link/revoke", headers=tilda, json={"domain": WP_HOST}).status_code == 200
+    assert status(web, tilda)["blog"]["status"] == "offer"
+    resp = web.post("/api/access-link/blog", headers=tilda, json={"domain": WP_HOST, "blog": BLOG})
+    assert (resp.status_code, resp.json()) == (409, {"error": "blog_offer_changed"})
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+
+
 def test_link_without_consent_starts_no_blog(web, tilda, db):  # noqa: F811
     assert ask(web, tilda)["blog"]["status"] == "offer"
     assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0

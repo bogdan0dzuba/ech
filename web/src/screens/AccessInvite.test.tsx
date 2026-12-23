@@ -654,7 +654,7 @@ describe("блог вместе со ссылкой у только что до�
     mocks.api.getAccessLink.mockResolvedValueOnce({ ...issued, blog: offer }).mockResolvedValue(issued);
     draw();
     fireEvent.click(await screen.findByRole("button", { name: "Завести блог" }));
-    await screen.findByText(/настройки блога изменились/);
+    await screen.findByText(/настройки блога изменились, поэтому блог не заведен/);
     await waitFor(() => expect(screen.queryByRole("button", { name: "Завести блог" })).toBeNull());
   });
 

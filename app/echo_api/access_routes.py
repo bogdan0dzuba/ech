@@ -211,7 +211,9 @@ def add_blog(body: Blog, cur: Current = Depends(_project), db=Depends(get_db)):
     if service_hold.is_held(db, cur.client.id):
         raise HTTPException(409, "service_hold")
     _lock_actor(db, cur)
-    if not access_site.begin_blog(db, cur.client, cur.user.id, body.blog):
+    last = invites.statuses(db, cur.client.id)  # ссылку отозвали в другом окне: записи по ней клиент не увидит
+    if (last is None or not last["active"] or last["domain"] != domain
+            or not access_site.begin_blog(db, cur.client, cur.user.id, body.blog)):
         db.rollback()
         raise HTTPException(409, "blog_offer_changed")
     db.commit()

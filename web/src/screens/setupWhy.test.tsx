@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -32,7 +32,7 @@ function show(screen_: "health" | "analytics", me: Me, setup: SiteSetup | null |
     getSiteSetup: vi.fn(() => (setup instanceof Error ? Promise.reject(setup) : Promise.resolve(setup))),
     getSiteHealth: vi.fn().mockResolvedValue({ generated_at: "2026-12-16T10:00:00Z", site: URL, sources }),
     getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(demo, s, p, o)), getFreshNumbers: vi.fn(async () => demoFresh(demo)),
-    getMetricHistory: vi.fn(never), getInsights: vi.fn(never), getTrafficSources: vi.fn(never), getArticlesContribution: vi.fn(never), getChartMarkers: vi.fn(never), listPublished: vi.fn(never),
+    getMetricHistory: vi.fn(never), getInsights: vi.fn(never), getTrafficSources: vi.fn(never), getArticlesContribution: vi.fn(never), getChartMarkers: vi.fn(never), listPublished: vi.fn(never), getPageWatch: vi.fn(never), getPageEdit: vi.fn(never), getPageMerge: vi.fn(never), getSitePages: vi.fn(never), listPublishedResults: vi.fn(never),
   };
   const Ready = () => (useSession().state.status === "ready" ? screen_ === "health" ? <SiteHealthScreen /> : <Analytics /> : null);
   render(<MemoryRouter initialEntries={[path]}><ApiProvider api={api as unknown as Api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);
@@ -74,13 +74,37 @@ describe("«Здоровье сайта» во время настройки (�
 describe("«Аналитика» во время настройки (№1206, замечание 30)", () => {
   const LINE = "Числа появятся после настройки счетчика.";
 
-  it.each(["/analytics", "/analytics?tab=sources", "/analytics?tab=pages"])("счетчик заводит настройка (%s): одна строка, фильтров и просьб выбрать нет", async (path) => {
+  it.each(["/analytics", "/analytics?tab=sources"])("счетчик заводит настройка (%s): одна строка со ссылкой на шаг, фильтров и просьб выбрать нет", async (path) => {
     const api = show("analytics", meOf({}), setupOf({}, ["check_account"]), [], path);
-    expect(await screen.findByText(LINE)).toBeTruthy();
+    expect((await screen.findByText(LINE, { exact: false })).querySelector("a")?.getAttribute("href")).toBe("/connect#site-setup");
     expect(screen.queryByRole("toolbar")).toBeNull();
     expect(screen.getAllByRole("tab").length).toBeGreaterThan(3);
     expect(document.body.textContent).not.toMatch(/[Вв]ыберите/);
     expect(api.getMetricPeriods).not.toHaveBeenCalled();
+  });
+
+  it("сайт в Вебмастере добавлен, но не подтвержден: чисел оттуда нет, строка остается", async () => {
+    show("analytics", meOf({ webmaster_host_id: "https:example.ru:443", webmaster_rights: "needs_confirm" } as Partial<Site>), setupOf());
+    expect(await screen.findByText(LINE, { exact: false })).toBeTruthy();
+  });
+
+  it("«Страницы и статьи» не прячем: от счетчика они не зависят", async () => {
+    const api = show("analytics", meOf({}), setupOf(), [], "/analytics?tab=pages");
+    expect(await screen.findByText("Статьи Echo AI: что стало после выхода")).toBeTruthy();
+    await waitFor(() => expect(api.getSiteSetup).toHaveBeenCalled());
+    expect(screen.queryByText(LINE, { exact: false })).toBeNull();
+  });
+
+  it("ответ о настройке завис: через восемь секунд экран прежний", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const api = show("analytics", meOf({}), new Promise(() => {}));
+      await screen.findByLabelText("Загружаем аналитику");
+      await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+      expect(api.getMetricPeriods).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("ответа о настройке ждем без мелькания пустых плиток", async () => {
@@ -93,10 +117,11 @@ describe("«Аналитика» во время настройки (№1206, з
     ["настройка не идет", meOf({}), null], ["ход настройки не прочитан", meOf({}), new Error("нет связи")],
     ["счетчик выбирает человек", meOf({}), setupOf({}, ["choose_counter"])],
     ["счетчик выбран", meOf({ metrika_counter_id: "11" }), setupOf()], ["подключен Google", meOf({}, "connected"), setupOf()],
+    ["числа поиска идут из Вебмастера", meOf({ webmaster_host_id: "https:example.ru:443", webmaster_rights: "ok" } as Partial<Site>), setupOf()],
   ] as const)("%s: экран прежний", async (_name, me, setup) => {
     const api = show("analytics", me, setup);
     await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalled());
-    expect(screen.queryByText(LINE)).toBeNull();
+    expect(screen.queryByText(LINE, { exact: false })).toBeNull();
     if (me.site?.metrika_counter_id) expect(api.getSiteSetup).not.toHaveBeenCalled(); // выбранный счетчик ответа не ждет
   });
 

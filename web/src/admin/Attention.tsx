@@ -144,7 +144,7 @@ export default function Attention() {
   // сервер прислал строки, которых эта версия кабинета не понимает: молчать нельзя, это не «решений нет»
   const partial = data.counts_incomplete && <Banner kind="warn">«Ждет решения» прочитано не полностью: могут быть строки, которых здесь не видно. <button className="btn sm" disabled={q.status !== "ready"} onClick={() => q.status === "ready" && q.retry()}>Повторить</button></Banner>;
   // по ссылке из оповещения пришли, а решать уже нечего: говорим об этом, а не молчим
-  if (count === 0) return partial || (fold.asked ? <p className="card" id="decisions" role="status">Сейчас ничего не ждет решения.</p> : null);
+  if (count === 0) return partial || (fold.asked ? <p className="card" id="decisions" role="status">В «Ждет решения» сейчас пусто.</p> : null);
   // список сервера обрезан пределом: точного числа нет
   const cut = [publications, articles, files, exhausted].some((rows) => rows.length >= data.limit);
   // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта

@@ -101,7 +101,8 @@ def test_new_counts_only_those_who_came_themselves(web, db, gw, monkeypatch):
     for name, values in (("Давний", {"created_at": now() - timedelta(days=7, minutes=1)}), ("Свой", {"internal": True}),
                          ("Закрыт", {"status": "closed"}), ("Удален", {"status": "deleted"})):
         db.execute(update(Client).where(Client.id == make(db, name)).values(**values))
-    for name, values in (("Почти неделя", {"created_at": now() - timedelta(days=6, hours=23)}), ("Пробный", {"status": "trial"})):
+    almost = {"created_at": now() - timedelta(days=6, hours=23)}
+    for name, values in (("Почти неделя", almost), ("Пробный", {"status": "trial"})):
         db.execute(update(Client).where(Client.id == make(db, name)).values(**values))
     db.commit()
     assert new() == new(q="нет такого") == new(stage="registered") == 4

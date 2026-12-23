@@ -194,8 +194,10 @@ export default function Analytics() {
   }));
   const numbers = tab === "overview" || tab === "sources" || tab === "pages";
   // Счетчик еще заводит настройка: одна строка вместо просьб выбрать его в каждом блоке, как на «Обзоре» (Issue #1206)
-  const pending = useSetupPending();
-  const filters = numbers && pending === false;
+  // Страницы и статьи не прячем: их список, итоги и правки от счетчика не зависят
+  const waiting = useSetupPending();
+  const pending = tab === "overview" || tab === "sources" ? waiting : null;
+  const filters = numbers && pending === null;
   // сервер Google не предлагает (и это не режим поддержки): переключателя систем нет, только Яндекс
   const googleOffered = support || !me || googleVisible(me);
   return (
@@ -217,8 +219,8 @@ export default function Analytics() {
         )}
         {filters && shownPeriod === "custom" && range && <p className="small muted" data-role="range-shown">Период: {periodLabel("custom", range)}. Сравнение с предыдущими датами той же длины.</p>}
         <div id="an-panel" role="tabpanel" aria-labelledby={`an-tab-${tab}`} className="stack-lg">
-          {numbers && pending === "loading" && <LoadingBlock rows={4} label="Загружаем аналитику" />}
-          {numbers && pending === true && <p className="muted" role="status">{NUMBERS_WAIT.setup}</p>}
+          {pending === "loading" && <LoadingBlock rows={4} label="Загружаем аналитику" />}
+          {pending !== null && pending !== "loading" && <p className="muted" role="status">{NUMBERS_WAIT.setup} {!support && <Link to={pending.to}>{pending.label}</Link>}</p>}
           {filters && tab === "overview" && <Overview period={shownPeriod} range={range} system={system} scope={support ? "site" : scope} google={shown} support={support} openTab={go} />}
           {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
               запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}

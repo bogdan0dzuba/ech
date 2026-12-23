@@ -6,8 +6,10 @@ import { useSessionOptional } from "../auth/session";
 import type { Loadable } from "../connections";
 import { googleActive } from "../google";
 import { numbersWait, yandexState } from "../home";
-import { LEAD_LOADING, setupLeads, setupMatters, type SetupLead } from "../setupLead";
+import { webmasterRights } from "../setup";
+import { LEAD_LOADING, metrikaLead, setupLeads, setupMatters, type SetupLead } from "../setupLead";
 
+const LATE_MS = 8000;
 const COUNTER = ["counter_not_selected"];
 const WEBMASTER = ["host_not_selected", "verification_needed"];
 
@@ -22,8 +24,11 @@ function useSetup(need: (me: Me) => boolean): { me: Me; setup: Loadable<SiteSetu
     if (run === null) return;
     let on = true;
     const set = (setup: Loadable<SiteSetup | null>) => { if (on) setGot({ run, setup }); };
-    api.getSiteSetup().then((data) => set({ status: "ready", data }), () => set({ status: "failed" }));
-    return () => { on = false; };
+    const done = (setup: Loadable<SiteSetup | null>) => { set(setup); clearTimeout(late); on = false; };
+    // Ответ завис: действуют прежние слова, опоздавший ответ экран уже не меняет
+    const late = setTimeout(() => done({ status: "failed" }), LATE_MS);
+    api.getSiteSetup().then((data) => done({ status: "ready", data }), () => done({ status: "failed" }));
+    return () => { on = false; clearTimeout(late); };
   }, [api, run]);
   if (!me || run === null) return null;
   return { me, setup: got?.run === run ? got.setup : { status: "loading" } };
@@ -41,10 +46,17 @@ export function useSetupWhy(sources: HealthSource[]): (s: HealthSource) => Pick<
   };
 }
 
-/** Чисел нет, потому что счетчик еще заводит настройка: «Аналитике» показывать нечего. С подключенным Google его числа есть. */
-export function useSetupPending(): "loading" | boolean {
-  const got = useSetup((me) => Boolean(me.site) && !me.site?.metrika_counter_id && yandexState(me) === "on" && !googleActive(me.connections.find((c) => c.provider === "google")));
-  if (!got) return false;
+/** Из Вебмастера числа поиска идут и без счетчика. */
+function searchOn(me: Me): boolean {
+  const rights = webmasterRights(me.site);
+  return Boolean(me.site?.webmaster_host_id) && rights !== "needs_confirm" && rights !== "setup";
+}
+
+/** Чисел нет ни у одного источника, потому что счетчик еще заводит настройка: ее шаг для «Аналитики». null: экран прежний. */
+export function useSetupPending(): "loading" | SetupLead | null {
+  const got = useSetup((me) => Boolean(me.site) && !me.site?.metrika_counter_id && !searchOn(me) && yandexState(me) === "on" && !googleActive(me.connections.find((c) => c.provider === "google")));
+  if (!got) return null;
   if (got.setup.status === "loading") return "loading";
-  return numbersWait(got.me, got.setup.status === "ready" ? got.setup.data : null) === "setup";
+  const data = got.setup.status === "ready" ? got.setup.data : null;
+  return numbersWait(got.me, data) === "setup" ? metrikaLead(got.me, data) : null;
 }

@@ -78,7 +78,7 @@ describe("экран «Ждет решения»", () => {
 
   it("пришли по ссылке из оповещения, а решений уже нет: одна строка об этом", async () => {
     show({}, data([]), "/admin/clients#decisions");
-    expect((await screen.findByRole("status")).textContent).toBe("Сейчас ничего не ждет решения.");
+    expect((await screen.findByRole("status")).textContent).toBe("В «Ждет решения» сейчас пусто.");
   });
 
   it("сбой по ссылке #decisions: после «Повторить» раздел открыт, без ссылки свернут", async () => {

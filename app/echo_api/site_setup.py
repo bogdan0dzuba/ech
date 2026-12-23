@@ -671,8 +671,12 @@ class Pass:
         with self.factory() as db:
             return self._free_in(db, fits)
 
+    def _owner(self):
+        """Чьи проекты сверяем: кто дал согласие, а если его уже нет, кто подключил Яндекс."""
+        return self.user_id or self.conn.created_by
+
     def _free_in(self, db: Session, fits: list) -> list:
-        owner = self.user_id or self.conn.created_by
+        owner = self._owner()
         user = db.get(AppUser, owner) if owner else None
         if user is None:
             return fits
@@ -735,10 +739,11 @@ class Pass:
         in_code = [c for c in own if str(c["id"]) in running]
         if self.counter is None and len(in_code) == 1:
             self.attach(in_code[0]["id"], in_code[0])
+            free = self._free(free)  # не записали: его успел занять другой проект, предлагать его нельзя
         if self.counter is None:
             if now() - op.created_at < RECONCILE_AFTER:  # список Яндекса мог еще не показать наш
                 self.soon = True
-            if ask:
+            if ask and free:
                 self.need("choose_counter", reason="created_unknown", counters=_choices(free))
             return False
         self.finish_op(op.id, "failed", error="not_identified")
@@ -805,8 +810,8 @@ class Pass:
         """Записать счетчик в сайт проекта, только если его там все еще нет, сайт тот же и счетчик не успел занять
         другой проект этого человека. item: счетчик из списка Яндекса; нет: его только что создали для этого сайта."""
         with self.factory() as db:
-            if self.user_id is not None:  # как в put_site: счетчики двух проектов человека пишем по очереди
-                db.execute(select(AppUser.id).where(AppUser.id == self.user_id).with_for_update(key_share=True))
+            if (owner := self._owner()) is not None:  # как в put_site: счетчики двух его проектов пишем по очереди
+                db.execute(select(AppUser.id).where(AppUser.id == owner).with_for_update(key_share=True))
             _lock_people(db, self.client_id, self.user_id)
             site = self.lock_site(db)
             if site.metrika_counter_id is None:

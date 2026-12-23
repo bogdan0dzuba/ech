@@ -110,7 +110,8 @@ class QWm(FakeWm):
         if date_from is None and self.week is not None:
             return {"rows": [dict(r) for r in self.week], "total": len(self.week), "date_from": "2026-12-14",
                     "date_to": "2026-12-20"}
-        return {"rows": [dict(r) for r in self.rows], "listed": self.listed, "total": len(self.rows), "date_from": None, "date_to": None}
+        return {"rows": [dict(r) for r in self.rows], "listed": self.listed, "total": len(self.rows),
+                    "date_from": None, "date_to": None}
 
 
 def snap(db, cid):

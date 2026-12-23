@@ -23,12 +23,13 @@
     <script>
       /* Страница открыта до смены версии, а ее файлов на сервере уже нет: берем свежую страницу сами, адрес сохраняется
          (Issue 1206, раунд 14, п. 28). Перезагрузка только когда сервер ответил страницей без этого файла, поэтому цикла
-         нет, а без связи остается надпись ниже. Код этой сборки еще не пришел, поэтому скрипт встроен в страницу. */
+         нет, а без связи остается надпись ниже. Только пока видна надпись загрузки (ввод не потеряется) и только свои
+         файлы: расширения браузера вставляют в страницу чужие. */
       document.addEventListener("error", function (e) {
         var t = e.target;
         var file = t && t.tagName === "SCRIPT" ? t.src : t && t.tagName === "LINK" && t.rel === "stylesheet" ? t.href : "";
-        var path = file && new URL(file).pathname;
-        if (!path || path.indexOf("/assets/") !== 0) return;
+        if (!file || file.indexOf(location.origin + "/assets/") !== 0 || !document.querySelector(".boot")) return;
+        var path = new URL(file).pathname;
         fetch("/index.html", { cache: "no-store", credentials: "omit" })
           .then(function (r) { return r.ok ? r.text() : ""; })
           .then(function (html) {

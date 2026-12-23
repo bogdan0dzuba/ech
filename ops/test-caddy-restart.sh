@@ -3,8 +3,8 @@
 # Берет боевой ops/Caddyfile (caddy adapt), оставляет сервер с api.echo-ai.tech, переносит его на обычный http на
 # 127.0.0.1 и подменяет службу поддельной, которую останавливает и поднимает снова на том же порту.
 # Проверяет: запросы, пришедшие во время перерыва (GET и POST с телом), дожидаются службы и получают 200; каждый POST
-# выполнен ровно один раз; запрос, оборванный службой после получения, не повторяется (и GET); тело больше предела
-# request_buffers выполняется один раз целиком или получает 502; службы нет дольше срока: 502.
+# выполнен ровно один раз; запрос, оборванный службой после получения, не повторяется (и GET, и по
+# прежде открытому соединению, и когда служба упала и поднялась), кроме чтения /access-link и /health; службы нет дольше срока: 502.
 # Нужен Caddy 2.11 (на сервере 2.11.9): 2.10 тело при повторе теряет, и запись во время перерыва получает 502, как раньше.
 # Запуск: CADDY=/путь/к/caddy ops/test-caddy-restart.sh (без CADDY берется caddy из PATH). Права root не нужны.
 set -Eeuo pipefail
@@ -48,6 +48,7 @@ def config(source, port, up):
 
 up_port, dead_port, port, short_port = free_port(), free_port(), free_port(), free_port()
 seen, lock = [], threading.Lock()
+crash, flaky = threading.Event(), threading.Event()
 
 
 class Api(http.server.BaseHTTPRequestHandler):
@@ -60,20 +61,27 @@ class Api(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         with lock:
             seen.append((self.command, self.path, body))
-        if self.path == "/drop":       # служба погибла, уже приняв запрос
+        if self.path == "/crash" and crash.is_set():
+            crash.clear()
+            self.server.socket.close()    # новых соединений больше нет, как у погибшей службы
+        drop = self.path in ("/drop", "/crash")
+        if self.path == "/access-link" and flaky.is_set():
+            flaky.clear()
+            drop = True
+        if drop:       # служба погибла, уже приняв запрос
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
             return
         self.send_response(200)
         self.send_header("Content-Length", "2")
-        self.send_header("Connection", "close")   # остановленная служба не отвечает и по прежним соединениям
         self.end_headers()
-        self.wfile.write(b"ok")
+        self.wfile.write(b"" if self.command == "HEAD" else b"ok")
 
-    do_GET = do_POST = reply
+    do_GET = do_POST = do_HEAD = reply
 
 
 class Server(http.server.ThreadingHTTPServer):
+    request_queue_size = 256   # как у настоящей службы: ожидавшие приходят разом
     allow_reuse_address = True
     daemon_threads = True
 
@@ -121,35 +129,46 @@ try:
     check(ask("GET", "/health")[0] == 200, "до перезапуска: 200")
     service.shutdown()
     service.server_close()
-    with concurrent.futures.ThreadPoolExecutor(20) as pool:
+    with concurrent.futures.ThreadPoolExecutor(30) as pool:
         jobs = []
         for i in range(8):
             jobs.append(pool.submit(ask, "GET", "/access-link?%d" % i))
             jobs.append(pool.submit(ask, "POST", "/access-link/status?%d" % i, b"body-%d" % i))
-        jobs.append(pool.submit(ask, "POST", "/api/admin/finance/imports", b"x" * 100000))
-        big = pool.submit(ask, "POST", "/big", b"y" * 400000)
+        for i in range(6):
+            jobs.append(pool.submit(ask, "POST", "/api/admin/finance/imports?%d" % i, b"x" * 60000))
+        jobs.append(pool.submit(ask, "POST", "/big", b"y" * 400000))
         time.sleep(GAP)
         check(not any(j.done() for j in jobs), "во время перерыва запросы ждут, а не получают 502")
         up_at = time.monotonic()
         service = start()
         got = [j.result() for j in jobs]
-        big = big.result()[0]
         late = time.monotonic() - up_at
     check(all(s == 200 for s, _ in got), "после запуска все получили 200: %s" % sorted({s for s, _ in got}))
     check(late < 2, "ответ сразу после запуска службы (%.1f с)" % late)
-    posts = [(p, b) for m, p, b in seen if m == "POST" and p != "/big"]
-    bigs = [b for _, p, b in seen if p == "/big"]
-    # больше предела request_buffers: либо выполнен один раз целиком, либо честный 502, но не обрезанная запись
-    check((big, bigs) == (200, [b"y" * 400000]) or (big == 502 and b"y" * 400000 not in bigs),
-          "тело больше предела: %s, до службы дошло %s" % (big, [len(b) for b in bigs]))
+    posts = [(p, b) for m, p, b in seen if m == "POST"]
     gets = sorted(p for m, p, _ in seen if m == "GET" and p != "/health")
     check(gets == ["/access-link?%d" % i for i in range(8)], "каждый GET выполнен ровно один раз (%d)" % len(gets))
-    want = [("/access-link/status?%d" % i, b"body-%d" % i) for i in range(8)] + [("/api/admin/finance/imports", b"x" * 100000)]
+    want = [("/access-link/status?%d" % i, b"body-%d" % i) for i in range(8)] + [("/api/admin/finance/imports?%d" % i, b"x" * 60000) for i in range(6)] + [("/big", b"y" * 400000)]
     check(sorted(posts) == sorted(want), "каждый POST выполнен ровно один раз и с полным телом (%d)" % len(posts))
-    for method, body in (("POST", b"once"), ("GET", None)):
+    for method, body in (("POST", b"once"), ("GET", None), ("HEAD", None)):
+        ask("GET", "/health")          # прогрев: соединение со службой могло остаться открытым
         status, _ = ask(method, "/drop", body)
         drops = sum(1 for m, p, _ in seen if p == "/drop" and m == method)
         check(status == 502 and drops == 1, "%s, оборванный после получения: %s, выполнен %d раз" % (method, status, drops))
+    # служба упала целиком во время запроса и поднялась через секунду
+    ask("GET", "/health")
+    crash.set()
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        job = pool.submit(ask, "GET", "/crash")
+        time.sleep(1)
+        service = start()
+        status, _ = job.result()
+    runs = sum(1 for _, p, _ in seen if p == "/crash")
+    check(status == 502 and runs == 1, "GET, на котором служба упала: %s, выполнен %d раз" % (status, runs))
+    # начальную страницу приглашения повторять безопасно: обрыв посетитель не видит
+    flaky.set()
+    status, _ = ask("GET", "/access-link")
+    check(status == 200 and not flaky.is_set(), "страница приглашения после обрыва открылась: %s" % status)
     status, took = ask("GET", "/health", to=short_port)
     check(status == 502 and SHORT - 0.5 <= took < SHORT + 3, "службы нет дольше срока: %s через %.1f с" % (status, took))
 finally:

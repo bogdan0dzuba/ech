@@ -139,6 +139,8 @@ import {
   type VkConnect,
   type WordPressAccess,
   type WordPressInput,
+  type WordPressSection,
+  type WordPressSectionChoice,
   type WebmasterStatus,
   type AuditConsent,
   type BlogInput,
@@ -1572,6 +1574,20 @@ export function normalizeTelegram(raw: unknown): TelegramAccess {
   };
 }
 
+const isId = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v) && v > 0;
+
+function wpSection(raw: unknown): WordPressSectionChoice | null {
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw as Record<string, unknown>;
+  return { source: s.source === "auto" || s.source === "manual" ? s.source : null, id: isId(s.id) ? s.id : null, name: strOrNull(s.name) };
+}
+
+function wpSections(raw: unknown): WordPressSection[] | null {
+  if (!Array.isArray(raw)) return null;
+  return raw.filter((s): s is Record<string, unknown> => Boolean(s) && typeof s === "object").filter((s) => isId(s.id) && typeof s.name === "string")
+    .map((s) => ({ id: s.id as number, name: s.name as string, count: typeof s.count === "number" ? s.count : 0 }));
+}
+
 /** Ответ доступа к WordPress: копируем только известные поля, пароль до экрана не дойдет, даже если сервер его по ошибке пришлет. Неизвестный статус = not_connected. */
 export function normalizeWordPress(raw: unknown): WordPressAccess {
   const r = asObj(raw);
@@ -1586,6 +1602,8 @@ export function normalizeWordPress(raw: unknown): WordPressAccess {
     reason: strOrNull(r.reason),
     checked_at: strOrNull(r.checked_at),
     updated_at: strOrNull(r.updated_at),
+    section: wpSection(r.section),
+    sections: wpSections(r.sections),
   };
 }
 
@@ -4194,6 +4212,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return { authorize_url: r.authorize_url };
     },
     checkWordPressAccess: async () => normalizeWordPress(await must<unknown>("POST", "/api/connections/wordpress/check")),
+    setWordPressSection: async (sectionId, expected) =>
+      normalizeWordPress(await must<unknown>("PUT", ifShown("/api/connections/wordpress/section", expected), { section_id: sectionId })),
     disconnectWordPress: async (expected) => {
       const r = asObj(await must<unknown>("DELETE", ifShown("/api/connections/wordpress", expected)));
       return { remote_revoked: r.remote_revoked === true };

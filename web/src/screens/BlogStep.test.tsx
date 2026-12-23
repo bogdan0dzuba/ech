@@ -314,6 +314,28 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect((await screen.findByText(/Статьи выходят:/)).textContent).toContain("блога на сайте пока нет");
   });
 
+  it("раздел для статей виден сразу при подключенном WordPress, «Проверить подключение» перечитывает список", async () => {
+    const access = { status: "connected", version: "v1", section: { source: "auto", id: 7, name: "Статьи" }, sections: [{ id: 7, name: "Статьи", count: 43 }] };
+    const live = pc({ state: "connected", kind: "wordpress", reason: null, fix: null, checkable: true });
+    const getWordPressAccess = vi.fn().mockResolvedValue(access);
+    await show(meWith("wordpress", null), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(live),
+      checkPublishConnection: vi.fn().mockResolvedValue({ ...live, check: { ran: true, kind: "wordpress", error: null, problem: null } }),
+      getWordPressAccess,
+    });
+    const field = await screen.findByLabelText("Раздел для статей");
+    expect(field.closest("details")).toBeNull();
+    getWordPressAccess.mockResolvedValue({ ...access, sections: [...access.sections, { id: 9, name: "Новости", count: 1 }] });
+    await userEvent.click(screen.getByRole("button", { name: "Проверить подключение" }));
+    expect(await screen.findByRole("option", { name: "Новости (1)" })).toBeTruthy();
+  });
+
+  it("WordPress не подключен: раздела нет", async () => {
+    await show(meWith("wordpress", null), "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(pc({ kind: "wordpress", reason: "no_access", fix: "no_access" })) });
+    await screen.findByRole("heading", { name: "Подключение блога" });
+    expect(screen.queryByLabelText("Раздел для статей")).toBeNull();
+  });
+
   it("там же с сохраненным «блога нет»: поддомен не предлагаем, ответ можно убрать", async () => {
     const api = await show(at("https://ventprom.tilda.ws", "tilda", "none"), "/connect?step=access", {
       getPublishConnection: vi.fn().mockResolvedValue(pc({ fix: "dns_pending", blog_place: "none", tilda_ready: false })),

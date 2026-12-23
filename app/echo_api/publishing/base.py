@@ -106,6 +106,7 @@ class ArticlePayload:
     excerpt: str = ""
     images: tuple = ()   # Image: картинки текста и обложка; в html ссылки `echo-media:<имя>`, адрес подставляет адаптер
     markdown: str = ""   # текст статьи после front matter (каналы, где тело уходит в markdown)
+    section_id: int | None = None  # раздел (рубрика) сайта на WordPress; None: рубрика по умолчанию сайта
 
     def __post_init__(self):
         if not KEY_RE.match(self.key):

@@ -657,7 +657,7 @@ GA4 дополнительный: доступ к нему просится вм
 - **membership**
   user_id, client_id, role (owner, member);
   ключ (user_id, client_id).
-  С 0111 (Issue #626): `mail_notify` и `mail_notify_at` (согласие владельца на письма о нужном действии), `mail_sent_at` и `mail_sent_keys` (о каких пунктах уже писали, без адресов и текстов)
+  С 0111 (Issue #626): `mail_notify` и `mail_notify_at` (согласие владельца на письма о нужном действии и, при `ECHO_REPORT_MAIL`, о готовом отчете), `mail_sent_at` и `mail_sent_keys` (о каких пунктах уже писали, без адресов и текстов)
 - **session**
   id, user_id, token_hash (уникален), created_at, last_seen_at, expires_at, method (yandex, email, password, merge; 0085), device (браузер и система по User-Agent, до 64 знаков; 0085)
 - **user_password (0085)**
@@ -2257,8 +2257,9 @@ GA4: текущий день;
   поддержке открыт, части Google ей приходят как `support_hidden` без чисел (решение 110).
   Экран: «Аналитика» → «Отчеты по месяцам» и `/analytics/months/ГГГГ-ММ`
 - **GET /api/notify/mail, PUT /api/notify/mail**
-  Что делает: письма о том, что нужно действие (Issue #626, docs/EMAIL.md).
-  GET: `{available, address, on}`;
+  Что делает: письма о том, что нужно действие, и о готовом отчете (Issue #626, docs/EMAIL.md).
+  GET: `{available, address, on, reports}`;
+  `reports` true, когда включен `ECHO_REPORT_MAIL`;
   `available` false, если отправка писем на сервере не настроена;
   `address` подтвержденная почта входа или null.
   PUT `{on}` меняет выбор и пишет `notify.mail` в журнал клиента;

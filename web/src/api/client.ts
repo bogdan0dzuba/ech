@@ -1888,7 +1888,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
   const queue = nonNullRows(r.queue, normalizeQueueItem);
   const files = nonNullRows(r.files, normalizeBlogFile);
   const dropped = [[r.publications, publications], [r.articles, articles], [r.queue, queue], [r.files, files]]
-    .some(([from, to]) => Array.isArray(from) && from.length !== (to as unknown[]).length);
+    .some(([from, to]) => from !== undefined && (!Array.isArray(from) || from.length !== (to as unknown[]).length));
   return {
     ...(dropped || !completeCounts(c, ["unknown", "unknown_needs_human", "failed", "awaiting_needs_human", "revision_requested", "rejected", "blog_files"])
       || !Array.isArray(r.exhausted) || exhausted.length !== r.exhausted.length ? { counts_incomplete: true as const } : {}),

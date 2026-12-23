@@ -111,6 +111,9 @@ describe("экран «Ждет решения»", () => {
     show({}, normalizeAdminAttention({ ...data([]), exhausted: [], publications: [{ ...pub(), channel: "fax" }] }));
     expect(await screen.findByText(/прочитано не полностью/)).toBeTruthy();
     cleanup();
+    show({}, normalizeAdminAttention({ ...data([]), exhausted: [], publications: null }));
+    expect(await screen.findByText(/прочитано не полностью/)).toBeTruthy();
+    cleanup();
     const full = normalizeAdminAttention({ ...data([pub()]), exhausted: [] });
     expect(full.counts_incomplete).toBeUndefined();
   });
@@ -134,6 +137,8 @@ describe("экран «Ждет решения»", () => {
     await waitFor(() => expect(listAttention).toHaveBeenCalledTimes(2));
     const box = () => screen.getByRole("heading", { name: "Ждет решения" }).closest("details")!;
     expect(box().open).toBe(true);
+    // решенная строка еще видна, но второй раз не нажимается
+    expect((screen.getByRole("button", { name: "Вышла" }) as HTMLButtonElement).disabled).toBe(true);
     finish(data([], [art()]));
     await waitFor(() => expect(screen.queryByText("Как выбрать столешницу")).toBeNull());
     expect(box().open).toBe(true);

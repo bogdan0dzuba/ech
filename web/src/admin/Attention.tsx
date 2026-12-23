@@ -91,9 +91,11 @@ export default function Attention() {
   const [asking, setAsking] = useState<Asking | null>(null);
   const [url, setUrl] = useState("");
   const [checked, setChecked] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // пока список перечитывается, решенная строка еще видна: второе нажатие по ней сервер отклонил бы
+  const busy = saving || q.status === "loading";
   const [last, setLast] = useState<AdminAttention | null>(null);
   useEffect(() => {
     if (q.status === "ready") setLast(q.data);
@@ -104,7 +106,7 @@ export default function Attention() {
   const isSuper = me.platform_role === "super_admin";
 
   async function run(fn: () => Promise<unknown>, errorText: (e: unknown) => string = attentionErrorText) {
-    setBusy(true);
+    setSaving(true);
     setError(null);
     try {
       await fn();
@@ -115,7 +117,7 @@ export default function Attention() {
     } catch (e) {
       setError(errorText(e));
     } finally {
-      setBusy(false);
+      setSaving(false);
     }
   }
 

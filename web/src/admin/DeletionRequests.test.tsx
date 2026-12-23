@@ -53,6 +53,11 @@ describe("заявки на удаление данных в админке", ()
 
   it("без заявок блока нет; с заявкой он свернут, а новые и просроченные видны в строке", async () => {
     const empty = vi.fn().mockResolvedValue(list([]));
+    const failing = vi.fn().mockRejectedValueOnce(new Error("нет связи")).mockResolvedValue(list([row()]));
+    const first = render(<MemoryRouter><ApiProvider api={{ listDeletionRequests: failing } as unknown as Api}><DeletionRequests /></ApiProvider></MemoryRouter>);
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    expect(await screen.findByRole("heading", { name: "Заявки на удаление данных" })).toBeTruthy();
+    first.unmount();
     const { container, unmount } = render(<MemoryRouter><ApiProvider api={{ listDeletionRequests: empty } as unknown as Api}><DeletionRequests /></ApiProvider></MemoryRouter>);
     await waitFor(() => expect(empty).toHaveBeenCalled());
     expect(container.textContent).toBe("");

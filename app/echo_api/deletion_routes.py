@@ -29,6 +29,7 @@ from echo_api.admin_routes import Admin, require_admin, require_section, require
 from echo_api.api_routes import Current, current
 from echo_api.client_delete import execution_enabled
 from echo_api.database import get_db
+from echo_api.db_locks import person_first
 from echo_api.deletion_revoke import Gateways, revoke_all
 from echo_api.models import AuditLog, BriefExport, Client, DeletionRequest, now
 from echo_api.service_hold import DECISION_DAY, RESPONSE_WORKING_DAYS, due_on, processes, reason_for
@@ -118,6 +119,7 @@ def get_state(cur: Current = Depends(member), db: Session = Depends(get_db)):
 def create(body: RequestIn, cur: Current = Depends(owner_fresh), db: Session = Depends(get_db)):
     if " ".join(body.confirm.split()).casefold() != WORD:
         raise HTTPException(400, "confirm_required")
+    person_first(db, cur.user.id)
     # блокировка строки клиента: две заявки одновременно не пройдут проверку «нет действующей»
     if db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update()) is None:
         db.rollback()

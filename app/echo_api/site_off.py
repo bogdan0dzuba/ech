@@ -11,6 +11,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api.db_locks import person_first
 from echo_api.models import AuditLog, Client, Site, now
 
 
@@ -29,7 +30,8 @@ def view(client: Client) -> dict | None:
     return {"at": client.site_off_at.isoformat()}
 
 
-def _locked(db: Session, client_id) -> Client:
+def _locked(db: Session, client_id, user_id) -> Client:
+    person_first(db, user_id)
     # строка клиента под FOR UPDATE: два нажатия подряд не дают двух записей журнала
     return db.scalar(select(Client).where(Client.id == client_id).with_for_update().execution_options(
         populate_existing=True))
@@ -37,7 +39,7 @@ def _locked(db: Session, client_id) -> Client:
 
 def turn_off(db: Session, client_id, user_id) -> Client:
     """Отключить: работа по клиенту останавливается со следующего захвата работы каждым процессом. Commit внутри."""
-    client = _locked(db, client_id)
+    client = _locked(db, client_id, user_id)
     if db.scalar(select(Site.id).where(Site.client_id == client_id)) is None:
         db.rollback()
         raise SiteOffError("no_site")
@@ -53,7 +55,7 @@ def turn_off(db: Session, client_id, user_id) -> Client:
 
 def turn_on(db: Session, client_id, user_id) -> Client:
     """Включить: снимается только эта причина остановки; заявка на удаление и статус аккаунта действуют как раньше."""
-    client = _locked(db, client_id)
+    client = _locked(db, client_id, user_id)
     if client.site_off_at is None:
         db.rollback()
         raise SiteOffError("not_off")

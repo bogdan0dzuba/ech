@@ -47,6 +47,7 @@ from echo_api import yandex_oauth as y
 from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.db_locks import person_first
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
 from echo_api.models import AppUser, AuditLog, Client, ClientBlog, Membership, Site, now
@@ -858,6 +859,7 @@ class BriefApproveBody(BaseModel):
 @router.post("/brief/public/approve")
 def approve_brief_public(body: BriefApproveBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Владелец утверждает сохраненную анкету по полному хешу просмотренной версии."""
+    person_first(db, cur.user.id)
     db.execute(select(Client.id).where(Client.id == cur.client.id).with_for_update(read=True))
     # Повторная проверка под блокировкой защищает от одновременного отзыва членства.
     role = db.scalar(select(Membership.role).where(Membership.client_id == cur.client.id,

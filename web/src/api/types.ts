@@ -3618,6 +3618,8 @@ export interface SiteEditState {
   /** no_site, not_wordpress, no_access или null. */
   reason: string | null;
   enabled: boolean;
+  /** Сайт, к которому относится разрешение: экран показывает его рядом с условиями и возвращает при включении. */
+  site_url: string | null;
   note: string;
   limits: { per_day: number; used_today: number; title_max: number; excerpt_max: number };
   posts: SiteEditPost[];
@@ -4143,8 +4145,8 @@ export interface Api {
   undoSiteSetup(id: string): Promise<SiteSetup | null>;
   /** GET /api/site/edit: разрешение, записи, которые можно править, правки и журнал (читают все участники клиента). */
   getSiteEdit(): Promise<SiteEditState>;
-  /** PUT /api/site/edit/permission (только владелец): включить или выключить безопасную правку. */
-  setSiteEditEnabled(enabled: boolean): Promise<SiteEditState>;
+  /** PUT /api/site/edit/permission (только владелец): включить или выключить безопасную правку. site: адрес, который видел человек; сменился: 409 site_changed. */
+  setSiteEditEnabled(enabled: boolean, site?: string | null): Promise<SiteEditState>;
   /** POST /api/site/edit/proposals (только владелец): предпросмотр «было / станет», на сайте ничего не меняется. */
   proposeSiteEdit(input: SiteEditProposal): Promise<SiteEditItem>;
   /** POST /api/site/edit/{id}/approve (только владелец): согласие на запись на сайт. */

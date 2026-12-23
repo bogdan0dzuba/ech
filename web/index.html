@@ -22,8 +22,8 @@
     </style>
     <script>
       /* Страница открыта до смены версии, а ее файлов на сервере уже нет: берем свежую страницу сами, адрес сохраняется
-         (Issue 1206, раунд 14, п. 28). Перезагрузка только когда сервер ответил страницей без этого файла, поэтому цикла
-         нет, а без связи остается надпись ниже. Только пока видна надпись загрузки (ввод не потеряется) и только свои
+         (Issue 1206, раунд 14, п. 28). Перезагрузка только когда сервер ответил страницей без этого файла, и один раз на
+         файл за вкладку, поэтому цикла нет; без связи остается надпись ниже. Только пока видна надпись загрузки (ввод не потеряется) и только свои
          файлы: расширения браузера вставляют в страницу чужие. */
       document.addEventListener("error", function (e) {
         var t = e.target;
@@ -33,7 +33,10 @@
         fetch("/index.html", { cache: "no-store", credentials: "omit" })
           .then(function (r) { return r.ok ? r.text() : ""; })
           .then(function (html) {
-            if (html.indexOf('id="root"') > 0 && html.indexOf(path) < 0) location.reload();
+            if (html.indexOf('id="root"') > 0 && html.indexOf(path) < 0 && sessionStorage.getItem("echo-boot") !== path) {
+              sessionStorage.setItem("echo-boot", path);
+              location.reload();
+            }
           })
           .catch(function () {});
       }, true);

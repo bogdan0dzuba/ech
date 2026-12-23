@@ -5,19 +5,30 @@ import { useApi } from "../api/context";
 import type { AnalysisStage, AnalysisState } from "../api/types";
 import { Badge, sentence } from "../ui/kit";
 import { withContact } from "../ui/contact";
-import { useSetupWhy } from "./setupWhy";
+import { type SetupWhy, useSetupWhy } from "./setupWhy";
 
 const POLL_MS = 15000;
 const MAX_POLLS = 40; // 10 минут: дальше состояние обновится при следующем открытии
 
-const SOURCES = ["sources_none", "sources_partial", "sources_waiting"];
+const SOURCES = ["sources_none", "sources_partial", "sources_no_numbers", "sources_waiting"];
 
-/** Какого источника Яндекса ждет этап: пока его ведет «Настройка сайта», строка говорит ее шаг, а не «подключите» (Issue #1206, замечание 40). */
-function stopOf(s: AnalysisStage): { key: string; reason: string } | null {
-  if (s.reason === "wm_not_connected") return { key: "search", reason: "host_not_selected" };
-  if (!SOURCES.includes(s.reason ?? "")) return null;
-  // Счетчик не выбран: говорим о нем. Его выбирает человек: действуют прежние слова, шаг Вебмастера их не заслоняет
-  return s.detail.metrika === "todo" ? { key: "goals", reason: "counter_not_selected" } : { key: "search", reason: "host_not_selected" };
+type Stop = { key: string; reason: string };
+const COUNTER: Stop = { key: "goals", reason: "counter_not_selected" };
+const HOST: Stop = { key: "search", reason: "host_not_selected" };
+
+/** Каких источников Яндекса ждет этап: пока его ведет «Настройка сайта», строка говорит ее шаг, а не «подключите» (Issue #1206, замечание 40). */
+function stopsOf(s: AnalysisStage): Stop[] {
+  if (s.reason === "wm_not_connected") return [HOST];
+  if (!SOURCES.includes(s.reason ?? "")) return [];
+  // Доступ к Метрике потерян: это важнее шага Вебмастера, действуют прежние слова
+  if (["problem", "reauth"].includes(String(s.detail.metrika))) return [];
+  return s.detail.metrika === "todo" ? [COUNTER, HOST] : [HOST];
+}
+
+/** Главный источник первый: его ведет не настройка, значит действуют прежние слова. Шаг человека важнее того, что делаем мы. */
+function whyOf(s: AnalysisStage, setupWhy: (s: Stop) => SetupWhy | null): SetupWhy | null {
+  const [main, ...rest] = stopsOf(s).map(setupWhy);
+  return main?.self ? (rest.find((w) => w && !w.self) ?? main) : (main ?? null);
 }
 
 type Load = { status: "loading" } | { status: "error" } | { status: "ready"; data: AnalysisState };
@@ -53,7 +64,7 @@ export default function AnalysisSteps() {
     return () => clearTimeout(t);
   }, [view, moving, load]);
 
-  const setupWhy = useSetupWhy((data?.stages ?? []).flatMap((s) => stopOf(s) ?? []));
+  const setupWhy = useSetupWhy((data?.stages ?? []).flatMap(stopsOf));
 
   // Пока ответа нет или этапов нет, блок не занимает место на Главной (там свои «Загружаем…» и «Нет данных»).
   if (view.status === "loading" || (data && data.stages.length === 0)) return null;
@@ -74,8 +85,7 @@ export default function AnalysisSteps() {
       {data && data.stages.length > 0 && (
         <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>
           {data.stages.map((s) => {
-            const stop = stopOf(s);
-            const why = stop && setupWhy(stop);
+            const why = whyOf(s, setupWhy);
             const link = why ?? stageLink(s);
             const state = why?.self && s.state === "action" ? "waiting" : s.state;
             return (

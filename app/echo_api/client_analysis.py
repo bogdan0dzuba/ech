@@ -42,7 +42,7 @@ REASONS = frozenset({
     "crawl_partial", "index_reading", "index_none",
     "brief_empty", "brief_partial", "brief_review", "brief_pii", "deletion_pending", "company_draft_pending",
     "wm_queries_off", "wm_not_connected", "wm_waiting", "wm_empty", "wm_error", "wordstat_manual",
-    "sources_none", "sources_partial", "sources_waiting",
+    "sources_none", "sources_partial", "sources_no_numbers", "sources_waiting",
     "competitors_none", "competitors_candidates", "ai_probe_off",
     "topic_set_missing", "strategy_not_built", "strategy_stale",
 })
@@ -177,12 +177,15 @@ def _sources_stage(site: Site | None, src: dict) -> dict:
     detail = {k: states[k] for k in client_stage.SOURCE_KEYS}
     if all(states[k] in ("ok", "stale") for k in ("metrika", "webmaster")):
         return _s("done", None, **detail)
+    linked = {k for k, v in src.items() if v["state"] in client_stage.CONNECTED and not v.get("unproven")}
+    if linked >= set(client_stage.REQUIRED) and (good or "waiting" not in states.values()):
+        return _s("partial", "sources_no_numbers", **detail)  # добавлять нечего, просто чисел пока не хватает
     if good:
         return _s("partial", "sources_partial", **detail)
     if any(v == "waiting" for v in states.values()):
         return _s("queued", "sources_waiting", **detail)
     # Подключен, но чисел нет: Метрика не насчитала визитов или сбой у нас. Подключать нечего (#1206, замечание 40)
-    if any(v["state"] in client_stage.CONNECTED and not v.get("unproven") for v in src.values()):
+    if linked:
         return _s("partial", "sources_partial", **detail)
     return _s("action", "sources_none", **detail)
 

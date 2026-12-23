@@ -15,7 +15,7 @@ const SERVER_REASONS = [
   "no_site", "service_held", "site_pending", "plan_queued", "plan_running", "plan_failed", "plan_interrupted", "crawl_partial", "index_reading", "index_none",
   "brief_empty", "brief_partial", "brief_review", "brief_pii", "deletion_pending", "company_draft_pending",
   "wm_queries_off", "wm_not_connected", "wm_waiting", "wm_empty", "wm_error", "wordstat_manual",
-  "sources_none", "sources_partial", "sources_waiting", "competitors_none", "competitors_candidates", "ai_probe_off",
+  "sources_none", "sources_partial", "sources_no_numbers", "sources_waiting", "competitors_none", "competitors_candidates", "ai_probe_off",
   "topic_set_missing", "strategy_not_built", "strategy_stale",
 ];
 
@@ -156,6 +156,25 @@ describe("этапы во время «Настройки сайта» (№1206,
     await waitFor(() => expect(row("demand")?.textContent).toContain("Сайт добавим в Вебмастер сами."));
     expect(row("sources")?.textContent).toContain(REASON_TEXT.sources_none);
     expect([row("sources")?.getAttribute("data-state"), href("sources")]).toEqual(["action", "/connect"]);
+  });
+
+  it("доступ к Метрике потерян: шаг Вебмастера его не заслоняет, действие остается", async () => {
+    for (const lost of ["problem", "reauth"]) {
+      show(meOf(waitsCode), Promise.resolve(setupOf(["counter_no_access"])), [demand, sources("sources_none", lost)]);
+      await waitFor(() => expect(row("demand")?.textContent).toContain("осталось подтвердить"));
+      expect(row("sources")?.textContent).toContain(REASON_TEXT.sources_none);
+      expect([row("sources")?.getAttribute("data-state"), href("sources")]).toEqual(["action", "/connect"]);
+      cleanup();
+    }
+  });
+
+  it("счетчик ведем мы, а Вебмастеру нужен человек: строка источников говорит шаг человека", async () => {
+    show(meOf({}), Promise.resolve(setupOf(["grant_webmaster"])), [demand, sources("sources_none", "todo")]);
+    await waitFor(() => expect(href("demand")).toBe("/connect#site-setup"));
+    const said = (key: string) => row(key)?.querySelector("p")?.textContent?.split(". ").slice(1).join(". ");
+    expect(row("sources")?.getAttribute("data-state")).toBe("action");
+    expect(said("sources")).toBe(said("demand"));
+    expect(said("sources")).not.toContain("Счетчик найдем");
   });
 
   it("ход настройки читается: «подключите» не мелькает; источники ждут первых данных: говорим шаг Вебмастера", async () => {

@@ -144,6 +144,13 @@ def test_demand_from_webmaster_queries(db, monkeypatch):
     ({"metrika": "no_visits", "webmaster": "problem"}, ("partial", "sources_partial")),  # замечание 40
     ({"metrika": "error", "webmaster": "off"}, ("partial", "sources_partial")),  # сбой у нас: подключать нечего
     ({"metrika": "todo", "webmaster": "error"}, ("partial", "sources_partial")),
+    ({"metrika": "error", "webmaster": "error"}, ("partial", "sources_no_numbers")),  # добавлять нечего
+    ({"metrika": "ok", "webmaster": "error"}, ("partial", "sources_no_numbers")),
+    ({"metrika": "ok", "webmaster": "waiting"}, ("partial", "sources_no_numbers")),
+    ({"metrika": "waiting", "webmaster": "waiting"}, ("queued", "sources_waiting")),
+    ({"metrika": "ok", "webmaster": "stale"}, ("done", None)),
+    ({"metrika": "ok", "webmaster": "unproven"}, ("partial", "sources_partial")),
+    ({"metrika": "ok", "webmaster": "off"}, ("partial", "sources_partial")),
     ({"metrika": "todo", "webmaster": "unproven"}, ("action", "sources_none")),  # права ничем не подтверждены
     ({"metrika": "no_visits", "webmaster": "waiting"}, ("queued", "sources_waiting")),
     ({"metrika": "todo", "webmaster": "problem"}, ("action", "sources_none")),

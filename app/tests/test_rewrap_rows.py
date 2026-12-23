@@ -18,7 +18,9 @@ from echo_api import (
     wp_credentials,
 )
 from echo_api.models import (
+    AppUser,
     AuditReport,
+    Client,
     Connection,
     PlatformSecret,
     RepoAccess,
@@ -26,6 +28,7 @@ from echo_api.models import (
     UserTotp,
     VkChannelAccess,
     WpCredential,
+    now,
 )
 from echo_api.notify import bot
 
@@ -113,3 +116,31 @@ def test_without_a_key_nothing_is_written(monkeypatch, name):
     with pytest.raises(crypto.KeyUnavailable):
         module.rewrap_all(db)
     assert db.done == ["rollback"]
+
+
+def test_rows_of_every_state_are_selected(db, monkeypatch):
+    """На настоящей базе: отобраны и строки, требующие действия, начатая настройка TOTP, второй столбец после
+    нечитаемого первого, а ключ другого вида не тронут."""
+    keys(monkeypatch, OLD)
+    client, user, gate, tg = (uuid.uuid4() for _ in range(4))
+    db.add_all([Client(id=client, name="a", slug="a"),
+                AppUser(id=user, yandex_uid="1", yandex_login="a", display_name="a")])
+    db.flush()
+    db.add_all([
+        Connection(client_id=client, provider="google", provider_uid="", status="needs_action", access_token_enc=b"x",
+                   refresh_token_enc=crypto.encrypt("google", client, "google", "refresh")),
+        RepoAccess(client_id=client, repo="Owner/Site", status="needs_action", reason="token_invalid",
+                   token_last4="abcd", consented_at=now(),
+                   token_enc=crypto.encrypt("repo", client, repo_access.PROVIDER,
+                                            repo_access._aad_field("Owner/Site"))),
+        UserTotp(user_id=user, pending_enc=crypto.encrypt("totp", user, "totp", "secret"), pending_at=now()),
+        PlatformSecret(id=gate, kind="ai_gateway", name="g", base_url="https://ai.example/v1",
+                       key_enc=crypto.encrypt("ai", "platform", "ai_gateway", f"key|{gate}|https://ai.example/v1")),
+        PlatformSecret(id=tg, kind="telegram_notify", name="t", base_url="https://api.telegram.org",
+                       key_enc=crypto.encrypt("bot", "platform", "telegram_notify",
+                                              f"key|{tg}|https://api.telegram.org")),
+    ])
+    db.commit()
+    keys(monkeypatch, NEW, OLD)
+    assert connections.rewrap_all(db) == (1, 1)
+    assert [m.rewrap_all(db) for m in (repo_access, mfa, bot, ai_keys)] == [(1, 0)] * 4

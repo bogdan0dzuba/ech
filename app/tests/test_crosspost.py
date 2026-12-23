@@ -715,3 +715,10 @@ def test_shared_bot_refusal_keeps_the_announcement_waiting(db):
     run()
     run()
     assert w.tg_row(aid).status == "published" and len(sent) == count + 1
+
+
+def test_composed_telegram_post_is_checked_by_the_channel_rules(monkeypatch):
+    art = crosspost.Article(title="Как выбрать", meta_description="", body_md="")
+    monkeypatch.setattr(crosspost.announce, "build", lambda *_, **__: "**Обрыв " + "слово " * 40 + "{{article_url}}")
+    with pytest.raises(crosspost.telegram_publisher.PostError):
+        crosspost.compose(art, "https://kuhni.ru/a/", "https://kuhni.ru", "tg")

@@ -14,14 +14,13 @@
   «вышла» ставит только живая проверка адреса статьи публикатором (`Publisher._follow_blog`). Строка получает назначение
   `blog:хост` (blog_target), по нему выгрузка отличает блог от WordPress и ручных отметок (решение 120).
 """
-import re
 import sys
 from dataclasses import replace
 from urllib.parse import urlsplit
 
 from echo_api.models import now
 
-from . import marker, media
+from . import media
 from .base import (
     AMBIGUOUS,
     FOUND,
@@ -337,14 +336,10 @@ class TelegramChannel:
         if item.channel != "tg" or not tp.KEY_RE.fullmatch(item.key) or item.key.startswith("echo-check-"):
             raise Rejected("telegram: неверный ключ канала")
         try:
-            plain, entities = tp.prepare_text(item.body)
-            preview = tp.article_link(item.article_url, tp.idempotency_token(item.key, self._secret))
+            plain, entities, preview = tp.article_post(
+                item.body, tp.article_link(item.article_url, tp.idempotency_token(item.key, self._secret)))
         except tp.PostError as e:
             raise Rejected("telegram: пост не принят к отправке: %s" % e) from None
-        # ссылка не вложена в чужой адрес и не продолжена текстом (правило общее с ВКонтакте и check_articles.py)
-        boundary = marker.LINK_START + re.escape(preview) + marker.LINK_END
-        if plain.count(preview) != 1 or len(re.findall(boundary, plain)) != 1:
-            raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
         # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью
         cover = self._cover(item)
         sent_at = now()

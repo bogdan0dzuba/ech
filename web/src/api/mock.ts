@@ -1525,7 +1525,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const withAnnouncements = (a: import("./types").ArticleDetail): import("./types").ArticleDetail => {
     if (declinedAnnouncements.has(a.id)) return { ...a, announcements: [{ channel: "tg", state: "declined", body: null, url: null, waits_channel: false }] };
     const on = telegramStates.get(telegramKey())?.autopost && ["in_review", "approved", "scheduled"].includes(a.status);
-    const body = `**${a.title}**\n\nРазбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\nЧитать статью: {{article_url}}`;
+    const body = `**${a.title}**\n\nРазбираем расчет по шагам: какие данные собрать, что проверить на месте и где чаще всего ошибаются.\n\n**В статье**\n- Что подготовить до расчета\n- Таблица расчета\n\n[Читать статью]({{article_url}})`;
     return { ...a, announcements: on ? [{ channel: "tg", state: "planned", body, url: null, waits_channel: false }] : [] };
   };
   const handedOver = new Set<string>();

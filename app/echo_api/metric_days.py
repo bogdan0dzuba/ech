@@ -157,7 +157,7 @@ def remember_days_safely(factory, client_id, source: str, subject: str, days: di
 
 # ---------- чтение и периоды ----------
 
-def day_rows(db: Session, client_id, source: str, subject: str, first: date, last: date,
+def day_rows(db: Session, client_id, source: str, subject: str | None, first: date, last: date,
              grain: str = GRAIN) -> dict:
     rows = db.scalars(select(SiteMetricHistory).where(
         SiteMetricHistory.client_id == client_id, SiteMetricHistory.source == source,

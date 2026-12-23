@@ -153,7 +153,7 @@ export const scenarios = {
     const url = `${process.env.BASE ?? "http://127.0.0.1:5174"}/handoff#v=1`;
     const gone = "/assets/index-OLDBUILD.js";
     const fresh = await (await page.request.get(url)).text();
-    const stale = fresh.replace(/src="\/(assets\/index-[^"]+|src\/main\.tsx[^"]*)"/, `src="${gone}"`)
+    let stale = fresh.replace(/src="\/(assets\/index-[^"]+|src\/main\.tsx[^"]*)"/, `src="${gone}"`)
       .replace(/<script type="module"(?: src="\/@vite\/client")?>[^<]*<\/script>/g, ""); // служебный код Vite: из подмененной страницы его сокет закрыт браузером
     check(stale.includes(gone), "в странице подменен адрес кода");
     let docs = 0;
@@ -172,6 +172,8 @@ export const scenarios = {
     check(docs === 2, `страница запрошена ровно дважды (${docs})`);
     check(page.url() === url, `часть адреса после # на месте (${page.url()})`);
     // свежая страница ссылается на тот же недоступный файл: перезагрузка не поможет, остается надпись
+    const forget = () => page.evaluate(() => sessionStorage.clear()); // отметка «уже перезагружали» от прошлого случая
+    await forget();
     docs = 0;
     old = Infinity;
     await page.route("**/index.html", (route) => route.fulfill({ contentType: "text/html", body: stale }));
@@ -188,6 +190,23 @@ export const scenarios = {
     await page.evaluate(() => new Promise((done) => document.head.append(Object.assign(document.createElement("script"), { src: "https://ext.example/assets/content.js", onerror: done }))));
     await page.waitForTimeout(300);
     check(asks === 0 && docs === 1, `чужой скрипт перезагрузки не вызывает (${asks}, ${docs})`);
+    // сервер знает о свежей, а браузер из своего кэша снова получает прежнюю: перезагрузка одна
+    await forget();
+    docs = 0;
+    await page.unroute("**/index.html");
+    await page.goto("about:blank");
+    await page.goto(url, { waitUntil: "commit" });
+    await page.waitForTimeout(1500);
+    check(docs === 2, `прежняя страница из кэша: одна перезагрузка (${docs})`);
+    // то же, когда пропали и код, и стили: не больше одной на каждый файл
+    await forget();
+    docs = 0;
+    await page.route("**/assets/style-OLDBUILD.css", (route) => route.abort("connectionfailed"));
+    stale = stale.replace("</body>", '<link rel="stylesheet" href="/assets/style-OLDBUILD.css"></body>');
+    await page.goto("about:blank");
+    await page.goto(url, { waitUntil: "commit" });
+    await page.waitForTimeout(1500);
+    check(docs === 2 || docs === 3, `пропали код и стили: цикла нет (${docs})`);
   },
   async loginEmail({ page, check, go, noOverflow, noYo, shot }) {
     // Вход по почте: код в демо 123456; Яндекс не привязан, привязка в настройках

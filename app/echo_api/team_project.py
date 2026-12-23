@@ -1,9 +1,11 @@
-"""Один общий проект команды. Только просмотр показателей и статей."""
+"""Чужие проекты, которые видит команда: общий проект (решение 1240), внутренние и те, что ведут администраторы
+(решение 1442). Только просмотр показателей и статей."""
 from html.parser import HTMLParser
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, aliased, defer
 
 from echo_api import access, projects
 from echo_api.models import (
@@ -25,18 +27,21 @@ def configured_id(db: Session):
     return projects.parse_id(db.scalar(select(PlatformSetting.value).where(PlatformSetting.key == SETTING)))
 
 
-def available(db: Session, project_id):
+def _open():
     """Отключенный проект и проект с действующей заявкой на удаление недоступны команде."""
-    if project_id is None:
-        return None
-    client = db.scalar(select(Client).where(
-        Client.id == project_id,
+    return (
         Client.site_off_at.is_(None),
         (Client.status.is_(None) | Client.status.in_(("trial", "active"))),
         ~select(DeletionRequest.id).where(
             DeletionRequest.client_id == Client.id, DeletionRequest.status.in_(("new", "approved"))
         ).exists(),
-    ))
+    )
+
+
+def available(db: Session, project_id):
+    if project_id is None:
+        return None
+    client = db.scalar(select(Client).where(Client.id == project_id, *_open()))
     if client is None:
         return None
     url = db.scalar(select(Site.url).where(Site.client_id == project_id))
@@ -59,6 +64,54 @@ def shared(db: Session, user: AppUser):
     )) != "owner":
         return None
     return available(db, project_id)
+
+
+def _is_staff(user: AppUser) -> bool:
+    return user.disabled_at is None and user.platform_role in ("admin", "super_admin")
+
+
+def sees_clients(db: Session, user: AppUser) -> bool:
+    """Сайты клиентов видит администратор с разделом «Клиенты» (открыт всем по умолчанию), как и режим поддержки."""
+    return _is_staff(user) and (user.platform_role == "super_admin" or "clients" in access.sections_of(db, user))
+
+
+def led(db: Session, user: AppUser, project_id=None):
+    """Проекты коллег без членства человека: [(клиент, адрес, кто ведет)]. Кто ведет None: внутренний проект компании.
+
+    Права считаются на каждый запрос: проект ведет владелец с ролью admin (отключенный тоже: его клиентов кто-то должен
+    видеть). Внутренний проект виден, если его владелец не суперадмин. Свои проекты суперадмин открывает команде сам,
+    назначением общего сайта.
+    """
+    if not _is_staff(user):
+        return []
+    lead, boss = aliased(AppUser), aliased(AppUser)
+    owner, mine, other = aliased(Membership), aliased(Membership), aliased(Membership)
+    q = (select(Client, Site.url, lead).join(Site, Site.client_id == Client.id)
+         .join(owner, (owner.client_id == Client.id) & (owner.role == "owner")).join(lead, lead.id == owner.user_id)
+         .where(*_open(),
+                ~select(mine.user_id).where(mine.client_id == Client.id, mine.user_id == user.id).exists(),
+                ~select(other.user_id).join(boss, boss.id == other.user_id).where(
+                    other.client_id == Client.id, other.role == "owner",
+                    boss.platform_role == "super_admin").exists())
+         .order_by(Client.created_at, Client.id, lead.created_at, lead.id))
+    if sees_clients(db, user):
+        q = q.where(Client.internal.is_(True) | (lead.platform_role == "admin"))
+    else:
+        q = q.where(Client.internal.is_(True))
+    if project_id is not None:
+        q = q.where(Client.id == project_id)
+    found: dict[UUID, tuple[Client, str, str | None]] = {}
+    for client, url, person in db.execute(q):
+        found.setdefault(client.id, (client, url, None if client.internal else person.display_name or "коллега"))
+    return list(found.values())
+
+
+def visible(db: Session, user: AppUser, project_id):
+    """(клиент, адрес), если этот проект открыт человеку на просмотр: общий сайт или проект коллеги."""
+    found = shared(db, user)
+    if found is not None and found[0].id == project_id:
+        return found
+    return next(((client, url) for client, url, _ in led(db, user, project_id)), None)
 
 
 def view(client: Client, url: str):

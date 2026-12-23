@@ -172,7 +172,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
             // имя проекта только там, где без него два пункта не различить или сайта нет
             const extra = [
               !site ? "сайт не указан" : projects.filter((x) => domain(x) === site).length > 1 ? p.name : "",
-              p.team_shared || p.role === "team_viewer" ? "общий сайт команды" : p.role === "member" ? "вы участник" : "",
+              p.lead ? `ведет ${p.lead}` : p.team_shared || p.role === "team_viewer" ? "общий сайт команды" : p.role === "member" ? "вы участник" : "",
             ].filter(Boolean).join(" · ");
             return (
             <button key={p.id} type="button" role="menuitemradio" aria-checked={p.id === selected.id} className="it proj-item" disabled={busy} onClick={() => void choose(p)}>

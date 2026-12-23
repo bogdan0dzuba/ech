@@ -41,8 +41,8 @@ export function TeamOverview({ projectId }: { projectId: string }) {
       window.removeEventListener("pageshow", load);
     };
   }, [api, projectId, attempt]);
-  if (result.status === "denied") return <p role="alert">Общий сайт недоступен.</p>;
-  if (result.status === "error") return <ErrorState title="Не удалось загрузить общий сайт" hint="Проверьте связь и повторите."
+  if (result.status === "denied") return <p role="alert">Сайт недоступен.</p>;
+  if (result.status === "error") return <ErrorState title="Не удалось загрузить сайт" hint="Проверьте связь и повторите."
     onRetry={() => { setResult({ status: "loading" }); setAttempt((n) => n + 1); }} />;
   if (result.status === "loading") return <p role="status">Проверяем доступ…</p>;
   const { data } = result;

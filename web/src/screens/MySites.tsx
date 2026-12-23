@@ -14,7 +14,7 @@ import { promotionLabel } from "./ProjectSwitcher";
 import { SEARCH_FROM, siteHost, siteMatches } from "./siteSearch";
 import { SiteConnections } from "./SiteConnections";
 import { useTrackMoves, watchMoves } from "./lastMove";
-import { reportNote, SERVICE_STATE, SERVICES, siteStep, siteTariff, visitsChange } from "./siteNext";
+import { reportNote, SERVICE_STATE, SERVICES, type SiteStep, siteStep, siteTariff, visitsChange } from "./siteNext";
 import { SiteReport } from "./SiteReport";
 import { TeamOverview, TeamSettings } from "./TeamOverview";
 import "./MySites.css";
@@ -94,15 +94,18 @@ function SitesForAccount() {
 
   const owned = list?.projects.filter((p) => p.role === "owner") ?? [];
   const member = list?.projects.filter((p) => p.role === "member") ?? [];
-  const team = list?.projects.filter((p) => p.team_shared || p.role === "team_viewer") ?? [];
+  const team = list?.projects.filter((p) => p.team_shared || (p.role === "team_viewer" && !p.lead)) ?? [];
+  const led = list?.projects.filter((p) => p.lead) ?? [];
   const firstSite = me.platform_role === "client" && owned.length === 1 && owned[0].id === me.client.id &&
     !owned[0].site_url && !member.length;
   const atLimit = list !== null && owned.length >= list.limit;
   const states = summary instanceof Map ? summary : null;
-  const inGroup = (g: SiteGroup) => (list?.projects ?? []).filter((p) => states?.get(p.id)?.group === g).length;
-  const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || states.get(p.id)?.group === filter);
+  // Сайты коллег в отборы не входят: «Нужно действие» это дела самого человека
+  const inGroup = (g: SiteGroup) => (list?.projects ?? []).filter((p) => !p.lead && states?.get(p.id)?.group === g).length;
+  const visible = (p: Project) => siteMatches(p, query) && (!states || filter === "all" || (!p.lead && states.get(p.id)?.group === filter));
   const nothing = Boolean(list?.projects.length) && !list?.projects.some(visible);
-  const matchingSite = duplicate ?? existingSite(list?.projects ?? [], address);
+  // Сайт коллеги добавить второй раз можно, как и раньше: решает сервер
+  const matchingSite = duplicate ?? existingSite((list?.projects ?? []).filter((p) => !p.lead), address);
 
   useEffect(() => {
     if (addRequested) setAdding(true);
@@ -150,7 +153,7 @@ function SitesForAccount() {
   async function create(e: FormEvent) {
     e.preventDefault();
     if (busy || !list || atLimit || !siteHost(address)) return;
-    const match = existingSite(list.projects, address);
+    const match = existingSite(list.projects.filter((p) => !p.lead), address);
     if (match) {
       setDuplicate(match);
       setError(null);
@@ -222,7 +225,7 @@ function SitesForAccount() {
         {site.visits ? <><b>{site.visits.count.toLocaleString("ru-RU")}</b> {change && <small>{change}</small>}</> : <small>нет данных</small>}
       </div>
       <div className={`site-fact site-bot${note?.warn ? " warn" : ""}`}>
-        {site.services.yandex !== "off" ? <button type="button" className="site-report-open" aria-label={`Отчет ${name}`} aria-expanded={opened(p.id, "report")}
+        {site.services.yandex !== "off" && p.role !== "team_viewer" ? <button type="button" className="site-report-open" aria-label={`Отчет ${name}`} aria-expanded={opened(p.id, "report")}
           onClick={() => toggle(p.id, "report")}>Отчет</button> : <span>Отчет: </span>}
         {note && <small>{note.text}</small>}</div>
     </>;
@@ -246,7 +249,10 @@ function SitesForAccount() {
             const host = address(p);
             const shown = host && decodeHost(host);
             const site = states?.get(p.id);
-            const step = site && siteStep(site, p, me);
+            // Чужой сайт только для просмотра: действия внутри его кабинета не предлагаем
+            const view = p.role === "team_viewer";
+            const full = site && siteStep(site, p, me);
+            const step: SiteStep | undefined = full && view && !full.action?.account ? { text: full.text } : full;
             const twin = host !== null && (list?.projects ?? []).filter((x) => address(x) === host).length > 1;
             return (
               <article key={p.id} className={`site-row${site ? " site-row-full" : ""}`} tabIndex={-1}
@@ -259,16 +265,18 @@ function SitesForAccount() {
                   {step
                     ? <>
                       {(host === null || twin) && <span className="small muted">{host === null ? "Адрес не указан" : p.name}</span>}
-                      <span className={`site-next site-${site.group}`}>{withContact(step.text)}</span>
+                      <span className={`site-next site-${site?.group}`}>{withContact(step.text)}</span>
+                      {p.lead && <span className="small muted">Ведет {p.lead}</span>}
                     </>
-                    : <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion].filter(Boolean).join(" · ")}</span>}
+                    : <span className="small muted">{[host === null ? "Адрес не указан" : twin && p.name, promotion, p.lead && `Ведет ${p.lead}`].filter(Boolean).join(" · ")}</span>}
                 </div>
                 {site && facts(site, p)}
                 {site && <ul className="site-services" aria-label="Подключения">
-                  <li><button type="button" className="site-report-open" aria-expanded={opened(p.id, "links")} aria-label={`Подключения ${shown ?? p.name}: ${working(site)}`}
-                    onClick={() => toggle(p.id, "links")}>{working(site)}</button></li>
+                  <li>{view ? <span className="small">{working(site)}</span> : <button type="button" className="site-report-open" aria-expanded={opened(p.id, "links")} aria-label={`Подключения ${shown ?? p.name}: ${working(site)}`}
+                    onClick={() => toggle(p.id, "links")}>{working(site)}</button>}</li>
                   {SERVICES.filter((s) => shownService(s.key, site) && ["act", "unknown"].includes(site.services[s.key])).map((s) => {
                     const state = SERVICE_STATE[site.services[s.key]];
+                    if (view) return <li key={s.key}><span className="small muted" title={`${s.name}: ${state.text}`}>{s.name}: {state.text}</span></li>;
                     return <li key={s.key}><button type="button" className={`site-service svc-${site.services[s.key]}`} disabled={busy}
                       title={`${s.name}: ${state.text}`} aria-label={`${s.name}: ${state.text}`} onClick={() => void choose(p, false, s.to)}>
                       <span aria-hidden="true">{state.mark}</span>{s.name}
@@ -298,7 +306,7 @@ function SitesForAccount() {
     const allowed = list.projects.some((p) => p.id === teamId && p.role === "team_viewer");
     return <section className="stack">
       <div><Link className="btn sm" to="/sites">Все мои сайты</Link></div>
-      {allowed ? <TeamOverview key={teamId} projectId={teamId} /> : <p role="alert">Общий сайт недоступен.</p>}
+      {allowed ? <TeamOverview key={teamId} projectId={teamId} /> : <p role="alert">Сайт недоступен.</p>}
     </section>;
   }
 
@@ -338,9 +346,10 @@ function SitesForAccount() {
         {summary === "error" && <p className="small" role="status">Не удалось узнать состояние сайтов.{" "}
           <button type="button" className="btn sm" onClick={() => setAttempt((n) => n + 1)}>Повторить</button></p>}
         {nothing && <p className="small muted" role="status">Таких сайтов нет.</p>}
-        {team.length > 0 && group("Общий сайт команды", team)}
-        {group(team.length > 0 || member.some((p) => !p.team_shared) ? "Вы владелец" : null, owned.filter((p) => !p.team_shared))}
+        {team.length > 0 && group(team.length > 1 ? "Общие сайты команды" : "Общий сайт команды", team)}
+        {group(team.length > 0 || led.length > 0 || member.some((p) => !p.team_shared) ? "Вы владелец" : null, owned.filter((p) => !p.team_shared))}
         {member.some((p) => !p.team_shared) && group("Вы участник", member.filter((p) => !p.team_shared))}
+        {led.length > 0 && group("Ведут другие администраторы", led)}
         {error && <div className="err" role="alert">{withContact(error)}</div>}
         <p className="small muted">Своих сайтов: {owned.length} из {list.limit}.{atLimit ? " Больше добавить нельзя." : ""}</p>
         {me.platform_role === "super_admin" && <TeamSettings projects={list.projects} onChanged={() => setAttempt((n) => n + 1)} />}

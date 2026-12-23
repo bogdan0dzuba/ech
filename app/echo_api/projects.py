@@ -121,14 +121,23 @@ def listing(db: Session, user: AppUser, current_id: uuid.UUID) -> list[dict]:
     result = _listing_items(db, memberships(db, user), current_id)
     # Общий проект остается вне членств и выбора текущего проекта, поэтому поиск по страницам (page) его не считает.
     shared = team_project.shared(db, user)
-    if shared is None:
-        return result
-    client, url = shared
-    own = next((item for item in result if item["id"] == str(client.id)), None)
-    if own is None:
-        return [{**view(client, "team_viewer", url), "team_shared": True}, *result]
-    own["team_shared"] = True
-    return sorted(result, key=lambda item: item is not own)
+    top, rest = [], []
+    if shared is not None:
+        client, url = shared
+        own = next((item for item in result if item["id"] == str(client.id)), None)
+        if own is None:
+            own = view(client, "team_viewer", url)
+        else:
+            result.remove(own)
+        top.append({**own, "team_shared": True})
+    # Внутренние проекты стоят рядом с общим сайтом, сайты коллег после своих (решение 1442)
+    for client, url, lead in team_project.led(db, user):
+        item = view(client, "team_viewer", url)
+        if lead is None:
+            top.append({**item, "team_shared": True})
+        else:
+            rest.append({**item, "lead": lead})
+    return [*top, *result, *rest]
 
 
 def _listing_items(db, items, current_id):

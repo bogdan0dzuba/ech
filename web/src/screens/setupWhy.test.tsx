@@ -118,6 +118,8 @@ describe("«Аналитика» во время настройки (№1206, з
     ["счетчик выбирает человек", meOf({}), setupOf({}, ["choose_counter"])],
     ["счетчик выбран", meOf({ metrika_counter_id: "11" }), setupOf()], ["подключен Google", meOf({}, "connected"), setupOf()],
     ["числа поиска идут из Вебмастера", meOf({ webmaster_host_id: "https:example.ru:443", webmaster_rights: "ok" } as Partial<Site>), setupOf()],
+    ["права подтверждены, отказал один запрос Вебмастера", meOf({ webmaster_host_id: "https:example.ru:443", webmaster_rights: "needs_confirm" } as Partial<Site>), setupOf({ steps: { counter: false, webmaster: true, code: false, data: false } })],
+    ...(["host_missing", "checking", "unavailable"] as const).map((rights) => [`права Вебмастера ${rights}: числа могли быть собраны`, meOf({ webmaster_host_id: "https:example.ru:443", webmaster_rights: rights } as Partial<Site>), setupOf()] as const),
   ] as const)("%s: экран прежний", async (_name, me, setup) => {
     const api = show("analytics", me, setup);
     await waitFor(() => expect(api.getMetricPeriods).toHaveBeenCalled());

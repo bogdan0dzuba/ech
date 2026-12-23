@@ -58,5 +58,7 @@ export function useSetupPending(): "loading" | SetupLead | null {
   if (!got) return null;
   if (got.setup.status === "loading") return "loading";
   const data = got.setup.status === "ready" ? got.setup.data : null;
+  // needs_confirm бывает и у подтвержденного сайта, если отказал один запрос Вебмастера: собранные числа поиска не прячем
+  if (data?.steps.webmaster) return null;
   return numbersWait(got.me, data) === "setup" ? metrikaLead(got.me, data) : null;
 }

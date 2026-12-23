@@ -98,6 +98,10 @@ def test_new_counts_only_those_who_came_themselves(web, db, gw, monkeypatch):
     staff = make(db, "Завел сотрудник")
     uid = db.scalar(select(Membership.user_id).where(Membership.client_id == staff))
     db.execute(update(AppUser).where(AppUser.id == uid).values(platform_role="admin"))
+    # клиент остался владельцем рядом с сотрудником, чей аккаунт старше: его проект по-прежнему новый
+    both = make(db, "Помогает сотрудник")
+    db.execute(update(AppUser).where(AppUser.id == uid).values(created_at=now() - timedelta(days=90)))
+    db.add(Membership(client_id=both, user_id=uid, role="owner"))
     for name, values in (("Давний", {"created_at": now() - timedelta(days=7, minutes=1)}), ("Свой", {"internal": True}),
                          ("Закрыт", {"status": "closed"}), ("Удален", {"status": "deleted"})):
         db.execute(update(Client).where(Client.id == make(db, name)).values(**values))
@@ -105,7 +109,7 @@ def test_new_counts_only_those_who_came_themselves(web, db, gw, monkeypatch):
     for name, values in (("Почти неделя", almost), ("Пробный", {"status": "trial"})):
         db.execute(update(Client).where(Client.id == make(db, name)).values(**values))
     db.commit()
-    assert new() == new(q="нет такого") == new(stage="registered") == 4
+    assert new() == new(q="нет такого") == new(stage="registered") == 5
 
 
 def test_filters_counts_and_pages(web, db, gw, monkeypatch):

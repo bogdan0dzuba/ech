@@ -143,7 +143,7 @@ def clients_list(
     ).one()
     return {
         "total": total,
-        "new": client_overview.new_clients(db, empty),  # пришли сами за 7 дней, от поиска не зависит
+        "new": client_overview.new_clients(db),  # проекты клиентов за 7 дней, от поиска не зависит
         "with_site": summary[0],
         "yandex_connected": summary[1],
         "matched": len(rows),

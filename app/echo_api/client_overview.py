@@ -161,13 +161,16 @@ def empty_staff_ids(db: Session) -> set[uuid.UUID]:
 NEW_DAYS = 7
 
 
-def new_clients(db: Session, skip: Set[uuid.UUID] = frozenset()) -> int:
-    """Сколько клиентов пришли сами за последние NEW_DAYS дней: владелец не сотрудник, проект не внутренний и не закрыт.
+def new_clients(db: Session) -> int:
+    """Сколько проектов клиентов создано за последние NEW_DAYS дней: среди владельцев есть не сотрудник (то же правило, что
+    `client_progress._staff_runs`: клиент со вторым владельцем-сотрудником остается клиентом), проект не внутренний и не закрыт.
     Число стоит в заголовке свернутого списка (Issue #1206, замечание 31), от поиска и фильтров не зависит."""
-    ids = set(db.scalars(select(Client.id).where(
-        Client.created_at >= datetime.now(UTC) - timedelta(days=NEW_DAYS), Client.internal.is_(False),
-        or_(Client.status.is_(None), Client.status.not_in(("closed", "deleted")))))) - skip
-    return sum(1 for owner in owners(db, ids).values() if not owner["is_staff"])
+    return db.scalar(
+        select(func.count(Client.id.distinct())).join(Membership, Membership.client_id == Client.id)
+        .join(AppUser, AppUser.id == Membership.user_id)
+        .where(Client.created_at >= datetime.now(UTC) - timedelta(days=NEW_DAYS), Client.internal.is_(False),
+               or_(Client.status.is_(None), Client.status.not_in(("closed", "deleted"))),
+               Membership.role == "owner", AppUser.platform_role == "client")) or 0
 
 
 def _matching(db: Session, q: str) -> list[tuple]:

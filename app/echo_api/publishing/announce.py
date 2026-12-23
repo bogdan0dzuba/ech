@@ -1,7 +1,8 @@
 """Анонс вышедшей статьи для канала клиента: сервер собирает его из текста самой статьи (решение 1272, #1131).
 
-Нейросеть не вызывается (решение 3). Берутся заголовок, описание и целые предложения первых обычных абзацев. Ни одного
-нового факта: все слова уже есть в согласованной статье. Правила раздела 14.3 CONTENT-QUALITY.md: без сумм и призывов
+Нейросеть не вызывается (решение 3). Берутся заголовок, вводная часть статьи (наши статьи отвечают на вопрос сразу, до
+первого подзаголовка) и подзаголовки списком «В статье». Вводной части нет или она коротка: описание и первые обычные
+абзацы. Ни одного нового факта: все слова уже есть в согласованной статье. Правила раздела 14.3 CONTENT-QUALITY.md: без сумм и призывов
 купить, без посторонних адресов; предложение, которое им не подходит, не берется, и абзац дальше не читается (следующее
 предложение без него теряет смысл). Текст с меткой {{article_url}}, ссылку подставляет публикатор.
 """
@@ -14,6 +15,12 @@ LIMITS = {"tg": 1000, "vk": 1500}  # раздел 14.1: UTF-16 вместе со
 MIN_LEN = 200
 BODY_TARGET = 500  # набрали столько знаков текста статьи: анонс готов
 TAIL = "Читать статью: " + ARTICLE_URL_MARK
+TAILS = {"tg": "[Читать статью](%s)" % ARTICLE_URL_MARK}  # ссылка внутри слов: Telegram это умеет, ВКонтакте нет
+LEAD_MIN = 150  # вводная часть короче сути не дает
+INSIDE, INSIDE_MAX, INSIDE_LEN = "**В статье**", 4, 90
+# подзаголовок, который читателю ленты ничего не обещает
+_SERVICE = re.compile(r"(?:вывод|итог|заключени|источник|введени|коротко|частые вопрос|вопросы и ответ|содержани)|.*\bпомо(?:га|ч|ж|щ)", re.I)
+_ASSET = re.compile(r"таблиц|матриц|шаблон|чек-?лист|расчет|пример|сравнени", re.I)  # то, ради чего открывают статью
 
 _LINK = re.compile(r"(?<!!)\[([^\]\[]*)\]\([^()\s]*(?:\s+\"[^\"]*\")?\)")
 _NOT_PLAIN = re.compile(r"(?:\t| {2,})|\s*(?:#|\||>|[-*+•·▪–—]\s|\d+[.)]\s|```|~~~|<|!\[|\[|\{|:::)")  # заголовок, таблица, список, код, картинка, html
@@ -100,9 +107,28 @@ def paragraphs(body_md: str) -> list[str]:
     return out
 
 
+def lead(body_md: str) -> str:
+    """Вводная часть: все до первого подзаголовка."""
+    return re.split(r"(?m)^#{2,6}\s", (body_md or "").replace("\r\n", "\n").replace("\r", "\n"), maxsplit=1)[0]
+
+
+def inside(body_md: str) -> list[str]:
+    """Подзаголовки статьи для списка «В статье»: до четырех, в порядке статьи, таблицы и шаблоны не теряются."""
+    text = re.sub(r"(?ms)^\s*(```|~~~).*?(?:^\s*\1|\Z)", "", (body_md or "").replace("\r\n", "\n").replace("\r", "\n"))
+    heads = [_plain(h).rstrip("# ").strip() for h in re.findall(r"(?m)^##[ \t]+(.+)$", text)]
+    heads = [h.rstrip(".:") for h in heads if h and utf16(h) <= INSIDE_LEN and clean(h) and not _SERVICE.match(h)
+             and not _CONTEXT.search(h)]
+    heads = list(dict.fromkeys(heads))
+    best = sorted(range(len(heads)), key=lambda i: (not _ASSET.search(heads[i]), i))[:INSIDE_MAX]
+    return [heads[i] for i in sorted(best)]
+
+
 def build(title: str, description: str, body_md: str, channel: str, *, link_len: int) -> str:
     """Текст анонса с одной меткой {{article_url}}. link_len: длина готовой ссылки с метками (UTF-16)."""
-    limit = LIMITS[channel] - link_len - utf16(TAIL.replace(ARTICLE_URL_MARK, ""))
+    tail = TAILS.get(channel, TAIL)
+    link_len = link_len if tail == TAIL else 0  # адрес спрятан в словах и в длину не входит
+    tail_len = utf16(TAIL.replace(ARTICLE_URL_MARK, ""))
+    limit = LIMITS[channel] - link_len - tail_len
     title, description = _plain(title or ""), _plain(description or "")
     blocks, said = [], []
 
@@ -112,29 +138,46 @@ def build(title: str, description: str, body_md: str, channel: str, *, link_len:
     if clean(title) and utf16(title) <= limit:
         blocks.append("**%s**" % title)
         said.append(title)
-    if description and not _repeats(description, said) and all(clean(s) for s in sentences(description)) and size(description) + 2 <= limit:
-        blocks.append(description)
-        said += sentences(description)
-    taken = utf16(description) if description in blocks else 0
-    for paragraph in paragraphs(body_md):
-        if taken >= BODY_TARGET:
-            break
-        kept: list[str] = []
-        for s in sentences(paragraph):
-            if not clean(s) or _CONTEXT.search(s) or s.endswith(":") or not s.endswith((".", "!", "?", "…", "»", ")")):
+    def take(md: str) -> None:
+        nonlocal taken
+        for paragraph in paragraphs(md):
+            if taken >= BODY_TARGET:
                 break
-            if _repeats(s, said):
-                if kept:
+            kept: list[str] = []
+            for s in sentences(paragraph):
+                if not clean(s) or _CONTEXT.search(s) or s.endswith(":") or not s.endswith((".", "!", "?", "…", "»", ")")):
                     break
-                continue
-            if taken >= BODY_TARGET or size(" ".join([*kept, s])) + 2 > limit:
-                break
-            kept.append(s)
-            taken += utf16(s) + 1
-        if kept:
-            blocks.append(" ".join(kept))
-            said += kept
-    if not blocks or size() + utf16(TAIL.replace(ARTICLE_URL_MARK, "")) + link_len < MIN_LEN or not (
-            any(not b.startswith("**") for b in blocks)):
+                if _repeats(s, said):
+                    if kept:
+                        break
+                    continue
+                if taken >= BODY_TARGET or size(" ".join([*kept, s])) + 2 > limit:
+                    break
+                kept.append(s)
+                taken += utf16(s) + 1
+            if kept:
+                blocks.append(" ".join(kept))
+                said.extend(kept)
+
+    taken = 0
+    head, start = list(blocks), list(said)
+    take(lead(body_md))
+    if taken < LEAD_MIN:  # сути до первого подзаголовка нет: описание и первые абзацы всей статьи
+        blocks[:], said[:], taken = head, start, 0
+        if description and not _repeats(description, said) and all(clean(s) for s in sentences(description)) \
+                and size(description) + 2 <= limit:
+            blocks.append(description)
+            said += sentences(description)
+            taken = utf16(description)
+        take(body_md)
+    if not any(not b.startswith("**") for b in blocks):
         raise NoText("no_text")
-    return "\n\n".join([*blocks, TAIL])
+    items: list[str] = []
+    for h in inside(body_md):
+        if size("\n".join([INSIDE.replace("**", ""), *items, "- " + h])) + 2 <= limit:
+            items.append("- " + h)
+    if len(items) >= 2:  # одна строка списком не выглядит
+        blocks.append("\n".join([INSIDE, *items]))
+    if size() + tail_len + link_len < MIN_LEN:
+        raise NoText("no_text")
+    return "\n\n".join([*blocks, tail])

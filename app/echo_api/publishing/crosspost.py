@@ -295,7 +295,7 @@ def compose(art: Article, article_url: str, site_url: str, channel: str) -> str:
     body = announce.build(art.title, art.meta_description or "", art.body_md or "", channel,
                           link_len=announce.utf16(link))
     if channel == "tg":
-        telegram_publisher.prepare_text(body.replace(announce.ARTICLE_URL_MARK, link))
+        telegram_publisher.prepare_text(body.replace(announce.ARTICLE_URL_MARK, link), link)
     return body
 
 

@@ -26,10 +26,16 @@ def test_tilda_path_repeats_the_steps_of_the_client_page():
     from echo_api.access_site import CODE_STEPS
 
     path = re.search(r"path: \[([^\]]+)\]", GUIDE).group(1)
-    steps = " ".join(CODE_STEPS["tilda"]).lower()
+    steps, seen = [text.lower() for text in CODE_STEPS["tilda"]], set()
     for item in re.findall(r"'([^']+)'", path):
-        stem = item.lower().replace("сохранить", "сохраните").replace("опубликовать", "опубликуйте")
-        assert stem in steps, item
+        stem = item.lower()
+        for word, said in (("вставить", "вставьте"), ("сохранить", "сохраните"), ("опубликовать", "опубликуйте")):
+            stem = stem.replace(word, said)
+        where = {i for i, text in enumerate(steps) if stem in text}
+        assert where, item
+        seen |= where
+    assert seen == set(range(len(steps)))  # шаг страницы в инструкции не потерян
+    assert "ничего не удаляя" in path  # в HEAD бывают чужие коды
 
 
 def test_cabinet_links_only_to_existing_guides():

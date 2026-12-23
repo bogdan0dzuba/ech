@@ -219,9 +219,11 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
   const [readError, setReadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [setup, setSetup] = useState<SiteSetup | null | "loading" | "failed">("loading");
-  const [channel, setChannel] = useState<SiteSetupChannel | null>(null); // тип сайта для инструкции: переживает запуск настройки
-  const [probed, setProbed] = useState(false); // сайт только что осмотрели: тип мог стать известен
-  const [typing, setTyping] = useState(false); // тип сайта выясняем: сообщение с чужой инструкцией не отдаем
+  // Тип сайта для инструкции, вместе с движком, при котором его прочитали: переживает запуск настройки
+  const [typed, setTyped] = useState<{ channel: SiteSetupChannel; engine: Engine } | null>(null);
+  const [probing, setProbing] = useState(true); // узнаем, смотрели ли сайт, или смотрим его
+  const [probes, setProbes] = useState(0); // сколько раз сайт осмотрели на этом экране: после каждого тип мог стать известен
+  const [readProbes, setReadProbes] = useState(0); // после какого осмотра прочитана настройка
   const [notice, setNotice] = useState<string | null>(null);
   const [looking, setLooking] = useState(false); // смотрим сайт первый раз: от ответа зависит, предложим ли блог
   const [noBlog, setNoBlog] = useState(false); // сотрудник снял отметку: блог вместе со ссылкой не заводим
@@ -318,7 +320,14 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
   useEffect(() => {
     if (onlyActive) return;
     let live = true;
-    void firstProbe(api, site, (on) => { if (!live) return; setLooking(on); if (on) setTyping(true); }).then((fresh) => { if (!live) return; if (!fresh) return setTyping(false); setProbed(true); void reread.current(); });
+    setProbing(true);
+    void firstProbe(api, site, (on) => { if (live) setLooking(on); }, () => live && activeProject() === project).then((fresh) => {
+      if (!live) return;
+      setProbing(false);
+      if (!fresh) return;
+      setProbes((n) => n + 1);
+      void reread.current();
+    });
     return () => {
       live = false;
     };
@@ -332,8 +341,8 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
       const got = await Promise.resolve().then(() => api.getSiteSetup()).catch(() => "failed" as const);
       if (!live) return;
       setSetup(got);
-      if (got && got !== "failed") setChannel(got.channel);
-      if (probed) setTyping(false);
+      if (got && got !== "failed") setTyped({ channel: got.channel, engine });
+      setReadProbes(probes);
     };
     void load();
     const off = onSetupChanged("setup", () => void load());
@@ -341,7 +350,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
       live = false;
       off();
     };
-  }, [api, project, domain, yandexNow, engine, probed]);
+  }, [api, project, domain, yandexNow, engine, probes]);
   const plan = setup && typeof setup === "object" && setup.status === "off" && !setup.held ? setup : null;
   const actions = plan ? common(plan) : [];
   const consent = setup === "failed"
@@ -407,7 +416,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
         const fresh = await api.getSiteSetup().catch(() => "failed" as const); // список действий изменился: показываем новый
         if (validScope()) {
           setSetup(fresh);
-          if (fresh && fresh !== "failed") setChannel(fresh.channel);
+          if (fresh && fresh !== "failed") setTyped({ channel: fresh.channel, engine });
           setError("Список действий изменился. Прочитайте его и нажмите кнопку еще раз.");
         }
       } else if (validScope()) setError(e instanceof ApiRequestError ? errorText(e) : "Не удалось создать ссылку. Повторите попытку.");
@@ -489,7 +498,11 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
 
   const asks = ["Яндекс", data?.google_available !== false && "Google", data?.wordpress && "сайт", data?.telegram && "Telegram-канал"].filter(Boolean);
 
-  const guide = connectGuideUrl(channel ?? engineChannel(engine));
+  // пока тип сайта выясняем, сообщение с чужой инструкцией не отдаем
+  const typing = setup === "loading" || !onlyActive && (probing || readProbes < probes);
+  // движок сменили, а настройку перечитать не вышло: прежний тип уже неверен
+  const channel = typed?.engine === engine ? typed.channel : engineChannel(engine);
+  const guide = connectGuideUrl(channel);
   const message = url ? invitationMessage(sender, domain, url, guide) : "";
 
   if (!onlyActive || data?.active) seen.current = true;
@@ -509,8 +522,8 @@ function InviteCard({ onlyActive, project, domain, site, sender, engine, yandexN
     {notice && <p role="status">{notice}</p>}
     {!data && !readError && <p role="status">Проверяем…</p>}
     {data && <>
-      {!typing && setup !== "loading" && <div className="stack small" data-connect-guide>
-        <p>{siteKindText(channel ?? engineChannel(engine), engine) ?? <>Не знаем, на чем сделан сайт, инструкция общая. Знаете: <Link to="/connect?step=site">укажите</Link></>}. Инструкция клиенту с картинками, в сообщение она уже входит: <a href={guide} target="_blank" rel="noopener noreferrer">{guide}</a></p>
+      {!typing && <div className="stack small" data-connect-guide>
+        <p>{siteKindText(channel, engine) ?? <>Не знаем, на чем сделан сайт, инструкция общая. Знаете: <Link to="/connect?step=site">укажите</Link></>}. Инструкция клиенту с картинками, в сообщение она уже входит: <a href={guide} target="_blank" rel="noopener noreferrer">{guide}</a></p>
         <div className="row"><button type="button" className="btn sm" onClick={() => void copy(guide, true)}>Скопировать инструкцию</button></div>
       </div>}
       {rows.length > 0 && <ul>{rows.map((row) => <li key={row}>{row}</li>)}</ul>}

@@ -494,6 +494,12 @@ describe("Клиенты: карточка", () => {
     expect(within(pub).getByText("Канал подключен")).toBeTruthy();
     expect(screen.getAllByText("Подключения готовы").length).toBeGreaterThan(0);
   });
+  it("#1033: у отключенного клиентом сайта остановка видна в шапке, отметки «Подключения готовы» нет", async () => {
+    const row = item("6", { name: "Отключенный", stage: "analytics_connected", publish: "connected", ready: false, site_off: { at: "2026-12-10T10:00:00Z" } });
+    openCard(row, {}, { ready: false });
+    expect(await screen.findByText(/^Сайт отключен клиентом/)).toBeTruthy();
+    expect(screen.queryByText("Подключения готовы")).toBeNull();
+  });
   it("кто, как связаться, что подключено, что дальше", async () => {
     const row = item("7", { name: "Ромашка", stage: "connecting", sources: { metrika: "problem", webmaster: "todo", gsc: "off", ga4: "off" }, last_activity_at: "2026-12-10T10:00:00Z" });
     openCard(row, {}, {

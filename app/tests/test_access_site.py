@@ -505,21 +505,39 @@ def test_recheck_that_finds_the_access_alive_continues_the_setup(web, owner, pho
     assert seen(phone, token)["site"]["wordpress"]["status"] == "reconnect_wordpress"  # до прохода это не «Подключено»
 
 
-def test_recheck_locks_the_client_before_the_access(web, owner, phone, wp, db):  # noqa: F811
-    """Порядок как в PUT /api/site: иначе «Проверить» и сохранение сайта блокируют друг друга."""
+@pytest.mark.parametrize("act", [
+    lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None),
+    lambda db, read: wpc.mark_lost(db, read.client_id, read.app_password_enc, "credentials"),
+    lambda db, read: wpc.revoke(db, read.client_id, None)])
+def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # noqa: F811
+    """Порядок как в PUT /api/site: иначе «Проверить» или «Отключить» и сохранение сайта блокируют друг друга."""
     token = issue(web, owner, WP_HOST)
     assert allow(phone, state_of(press(phone, token))) == "ok"
     read, seen_sql = row(db), []
-    used = read.app_password_enc
     log = lambda conn, cur, sql, *a: seen_sql.append(sql)  # noqa: E731
     event.listen(db.get_bind(), "before_cursor_execute", log)
     try:
-        wpc.record_check(db, read, used, wpc.CheckResult(None), None)
+        assert act(db, read)
     finally:
         event.remove(db.get_bind(), "before_cursor_execute", log)
     locks = [q for q in seen_sql if " FOR " in q or q.startswith("UPDATE")]
     assert "FROM client" in locks[0] and "FOR KEY SHARE" in locks[0]
-    assert "wp_credential" in locks[1] and "FOR UPDATE" in locks[1]
+    assert "wp_credential" in locks[1]
+
+
+@pytest.mark.parametrize("engine", ["tilda", "wordpress"])
+def test_counter_that_waits_for_the_staff_is_not_ready(db, world, monkeypatch, engine):  # noqa: F811
+    """Счетчика на сайте нет, решает сотрудник: «Готово» рано. Разрешение клиента просит карточка Яндекса."""
+    client, user = with_counter(db, world, engine=engine)
+    begin(db, client, user)
+    real, steps = site_setup.view, {"code": False, "webmaster": True, "counter": False, "data": False}
+    waits = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared",
+             "foreign_counter", "counter_in_other_project", "counter_no_access")
+    for need, want in (*((n, {"status": "staff"}) for n in waits),
+                       ("write_consent", None), ("grant_counter_write", None)):
+        monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {
+            **real(*a), "status": "active", "needs": [{"code": need}], "steps": steps})
+        assert (access_site.page_state(db, client) or {}).get("code") == want, need
 
 
 def test_link_restores_the_access_the_site_refused(web, owner, phone, wp, db):  # noqa: F811

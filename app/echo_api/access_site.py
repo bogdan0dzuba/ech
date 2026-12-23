@@ -70,8 +70,10 @@ PLUGIN_TROUBLE = ("plugin_blocked", "plugin_other_values", "code_not_visible", "
 # причины, при которых мы еще смотрим сайт; вторые две, только пока на сайте нет счетчика
 CHECKING = ("counter_unknown",)
 CHECKING_CODE = ("add_webmaster", "site_closed")
-# код ставим мы, а мешает то, что решает сотрудник: выбрать счетчик, принять наш запрос в репозитории, вернуть доступ
-STAFF_CODE = ("choose_counter", "approve_repo_pr", "reconnect_repo")
+# счетчика на сайте нет, а следующий шаг за сотрудником: какой счетчик брать, наш запрос или доступ в репозитории.
+# Разрешений Яндекса (`write_consent`, `grant_*`) здесь нет: их просит у клиента карточка Яндекса
+STAFF_CODE = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared",
+              "foreign_counter", "counter_in_other_project", "counter_no_access", "approve_repo_pr", "reconnect_repo")
 
 
 class Secret(BaseModel):
@@ -161,6 +163,8 @@ def _code(data) -> dict | None:
             return {**extra, "status": "check"}
         if wait:
             return {"status": "wait"}
+        if not done["code"] and any(n["code"] in STAFF_CODE for n in data["needs"]):
+            return {"status": "staff"}
         if not data["needs"] and not done["code"]:
             return {"status": "preparing"}
     return {"status": "done"} if data["steps"]["code"] else None

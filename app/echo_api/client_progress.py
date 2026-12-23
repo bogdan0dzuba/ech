@@ -154,7 +154,7 @@ def _data(stage: str, sources: dict, setup: dict | None = None) -> dict:
 def _publish_channel(has_site: bool, publish: dict | None) -> dict:
     nxt = stage_mod.next_publish(has_site, publish)
     if nxt["code"] == "none":
-        return _step("publish_channel", True, "ok", text="Статьи выходят сами или клиент ставит их сам.")
+        return _step("publish_channel", True, "ok", text="Канал публикации подключен или статьи ставит клиент.")
     text = {
         "publish_unknown": "Состояние публикации не прочиталось: нет данных.",
         "publish_action_required": "Клиент не выбрал, как статьи будут выходить на сайт («Подключение блога»).",

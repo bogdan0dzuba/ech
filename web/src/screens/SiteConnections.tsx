@@ -33,13 +33,18 @@ export function shownRows(items: SiteConnection[], shown: (key: SiteService) => 
 }
 
 /** Адрес коротко: без схемы и хвостовой черты. */
-const short = (url: string) => { const u = new URL(url); return decodeHost(u.host) + u.pathname.replace(/\/$/, ""); };
+function short(url: string): string {
+  const u = new URL(url), path = u.pathname.replace(/\/$/, "");
+  try { return decodeHost(u.host) + decodeURI(path); } catch { return decodeHost(u.host) + path; }
+}
 
 function status(c: SiteConnection): string {
   if (c.optional && c.state === "off") return "не подключено, необязательно";
+  if (c.note === "silent") return "сообщения не приходят";
   if (c.state !== "on") return SERVICE_STATE[c.state].text;
   if (c.autopost === false) return "анонсы выключены";
   if (c.note === "no_visits") return "посещений пока не видно";
+  if (c.key === "site") return "подключено"; // выпускаются ли статьи сейчас, говорит «Выпуск статей», а не эта строка
   if (!c.checked_at) return SERVICE_STATE.on.text;
   if (c.note === "stale") return `данные не обновлялись с ${fmtDate(c.checked_at)}`;
   return `${c.checked === "data" ? "данные получены" : "проверено"} ${fmtDate(c.checked_at)}`;
@@ -50,12 +55,13 @@ export function ConnectionRows({ rows, canAct, busy, onOpen }: { rows: SiteConne
   return (
     <ul className="site-links">
       {rows.map((c) => {
-        const item = ITEMS[c.key], text = detail(c);
+        const item = ITEMS[c.key], text = detail(c), address = c.url && (c.kind ? short(c.url) : text || short(c.url));
+        const mark = c.state === "on" && c.autopost === false ? "act" : c.state; // анонсы не уходят: галочки «готово» нет
         return (
-          <li key={c.key} className={`svc-${c.state}`}>
-            <span className="site-link-mark" aria-hidden="true">{SERVICE_STATE[c.state].mark}</span>
+          <li key={c.key} className={`svc-${mark}`}>
+            <span className="site-link-mark" aria-hidden="true">{SERVICE_STATE[mark].mark}</span>
             <b>{item.name}</b>
-            <span>{c.url ? <a href={c.url} target="_blank" rel="noreferrer">{c.kind ? short(c.url) : text || short(c.url)}</a> : text}</span>
+            <span>{c.url ? <a href={c.url} target="_blank" rel="noreferrer" aria-label={`${item.name}: ${address}, в новой вкладке`}>{address}</a> : text}{c.url && c.kind && text ? `, ${text}` : ""}</span>
             <small>{status(c)}</small>
             {canAct && <button type="button" className={`btn sm${(c.state === "off" && !c.optional) || c.state === "act" ? "" : " ghost"}`} disabled={busy}
               aria-label={`${ACTION[c.state]}: ${item.name}`}

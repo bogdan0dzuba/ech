@@ -57,22 +57,27 @@ def _site_url(db: Session, site: Site, kind: str | None) -> str | None:
     return site.url if kind == "wordpress" else None
 
 
-def _notify(db: Session, client_id) -> tuple[str, str | None]:
-    """Чаты уведомлений этого сайта: (состояние, названия). Паузу включил человек, это не сбой."""
-    chats = db.execute(select(NotifyChat.status, NotifyChat.title, NotifyChat.chat_type).where(
-        NotifyChat.client_id == client_id, NotifyChat.status.in_(("active", "blocked")))
-        .order_by(NotifyChat.linked_at, NotifyChat.id)).all()
+def _notify(db: Session, client_id) -> tuple[str, str | None, str | None]:
+    """Чаты уведомлений этого сайта: (состояние, названия, пометка). Работает чат, в который отправка пишет: та же
+    проверка, что в `notify/sender.py`. silent: чаты есть, но ни в один сообщения не уходят (пауза, /stop, нет согласия
+    или не выбрано, что присылать)."""
+    chats = db.scalars(select(NotifyChat).where(NotifyChat.client_id == client_id, NotifyChat.status != "unlinked")
+                       .order_by(NotifyChat.linked_at, NotifyChat.id)).all()
     if not chats:
-        return "off", None
-    names = ["личный чат" if c.chat_type == "private" else c.title or "группа" for c in chats]
-    return "act" if any(c.status == "blocked" for c in chats) else "on", ", ".join(dict.fromkeys(names))
+        return "off", None, None
+    names = ", ".join(dict.fromkeys("личный чат" if c.chat_type == "private" else c.title or "группа" for c in chats))
+    if any(c.status == "blocked" for c in chats):
+        return "act", names, None
+    live = any(c.status == "active" and c.paused_at is None and c.consent_at is not None and c.kinds for c in chats)
+    return ("on", names, None) if live else ("act", names, "silent")
 
 
 def view(db: Session, client_id, owner: bool = False) -> list[dict]:
     """[{key, state, name, kind, url, autopost, checked_at, checked, note, optional}] в порядке показа, состояния как в
-    сводке `sites_overview`. name None: имени нет или не подключено. note: no_visits или stale, только у Яндекса
-    (свежесть чисел Google не отдаем). optional: можно не подключать (второй источник Google уже есть, чаты
-    уведомлений). url: публичный адрес, где читают статьи или анонсы. autopost: разрешены ли анонсы в канале.
+    сводке `sites_overview`. name None: имени нет или не подключено. note: no_visits или stale только у Яндекса
+    (свежесть чисел Google не отдаем), silent у чатов: сообщения не уходят. optional: можно не подключать (второй
+    источник Google уже есть, чаты уведомлений). url: публичный адрес, где читают статьи или анонсы; у сайта только при
+    готовом подключении: сломанный поддомен и блог прежнего сайта не показываем. autopost: разрешены ли анонсы в канале.
     Строка notify только владельцу, как чаты в `site_report.view`."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     sources = client_stage.source_states(db, [client_id])[client_id]
@@ -103,7 +108,7 @@ def view(db: Session, client_id, owner: bool = False) -> list[dict]:
         state = PUBLISH.get(publish_connection.states(db, [client_id])[client_id], "unknown")
         kind = None if state in ("off", "unknown") else publish_connection.status(db, client_id)
         add("site", state, kind=kind and ("manual" if kind["state"] == "manual" else kind["kind"]),
-            url=_site_url(db, site, kind and kind["kind"]))
+            url=_site_url(db, site, kind and kind["kind"]) if state == "on" else None)
     tg = db.scalar(select(TgChannel).where(TgChannel.client_id == client_id))
     vk = db.scalar(select(VkChannelAccess).where(VkChannelAccess.client_id == client_id))
     for key, channel, row, name, url in (
@@ -115,8 +120,8 @@ def view(db: Session, client_id, owner: bool = False) -> list[dict]:
         add(key, CHANNEL.get(row.status, "off") if row is not None else "off", name, at=at, checked="access",
             url=url or None, autopost=crosspost.enabled(db, client_id, channel) if row is not None else None)
     if owner:
-        state, name = _notify(db, client_id)
-        add("notify", state, name, optional=state == "off")
+        state, name, note = _notify(db, client_id)
+        add("notify", state, name, note=note, optional=state == "off")
     return out
 
 

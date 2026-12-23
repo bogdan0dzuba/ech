@@ -265,7 +265,8 @@ def test_connections_link_to_where_posts_go(db):
                 VkChannelAccess(client_id=one, status="active", group_id=77, group_name="Окна", token_enc=b"x"),
                 ChannelAutopost(client_id=one, channel="tg", enabled=True, target="-1001",
                                 site_url="https://one.example.test", since=now()),
-                NotifyChat(client_id=one, tg_chat_id=1, chat_type="group", title="Сводки", status="active", kinds=[]),
+                NotifyChat(client_id=one, tg_chat_id=1, chat_type="group", title="Сводки", status="active",
+                           kinds=["weekly_report"], consent_at=now()),
                 NotifyChat(client_id=one, tg_chat_id=2, chat_type="private", status="active", kinds=[]),
                 NotifyChat(client_id=one, tg_chat_id=3, chat_type="group", title="Старая", status="unlinked", kinds=[]),
                 NotifyChat(client_id=two, tg_chat_id=4, chat_type="group", title="Чужая", status="blocked", kinds=[])])
@@ -293,6 +294,31 @@ def test_site_address_for_readers(db):
     assert sc._site_url(db, site, "blog") == "https://blog.one.example.test/"
     site.blog_place, site.blog_url = "path", "https://one.example.test/news/"
     assert sc._site_url(db, site, "blog") == "https://one.example.test/news/"
+
+
+@pytest.mark.parametrize(("over", "state", "note"), [
+    ({}, "on", None), ({"kinds": []}, "act", "silent"), ({"consent_at": None}, "act", "silent"),
+    ({"paused_at": now()}, "act", "silent"), ({"status": "stopped"}, "act", "silent"),
+    ({"status": "blocked"}, "act", None), ({"status": "unlinked"}, "off", None)])
+def test_chat_works_only_when_bot_writes_to_it(db, over, state, note):
+    cid = make(db, url="https://one.example.test")
+    db.add(NotifyChat(**{"client_id": cid, "tg_chat_id": 1, "chat_type": "group", "title": "Сводки", "status": "active",
+                         "kinds": ["weekly_report"], "consent_at": now()} | over))
+    db.commit()
+    row = sc.view(db, cid, True)[-1]
+    assert (row["key"], row["state"], row["note"]) == ("notify", state, note)
+    assert row["name"] == (None if state == "off" else "Сводки")
+
+
+@pytest.mark.parametrize(("status", "kind", "state", "url"), [
+    ("connected", "repo", "on", "https://one.example.test/blog/"), ("manual", "manual", "on", "https://one.example.test/blog/"),
+    ("action_required", "blog", "off", None), ("developer_pending", "blog", "wait", None)])
+def test_site_link_only_when_connected(db, monkeypatch, status, kind, state, url):
+    cid = make(db, url="https://one.example.test", blog_place="path", blog_url="https://one.example.test/blog/")
+    monkeypatch.setattr(sc.publish_connection, "states", lambda _db, ids: dict.fromkeys(ids, status))
+    monkeypatch.setattr(sc.publish_connection, "status", lambda _db, _id: {"state": status, "kind": kind})
+    row = {x["key"]: x for x in sc.view(db, cid)}["site"]
+    assert (row["state"], row["url"]) == (state, url) and row["kind"] == (None if state == "off" else kind)
 
 
 @pytest.mark.parametrize("name", [None, "", "abc", "a/b?c=dd", "имя_канала", "x" * 33, "good_name\n"])

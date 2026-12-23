@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -46,21 +46,28 @@ describe("куда выходят статьи на обзоре сайта", ()
   it("видно, чего не хватает и что анонсы в канал выключены", async () => {
     show(vi.fn().mockResolvedValue([link("metrika", "off"), link("telegram", "on", { name: "Новости", autopost: false }), link("vk", "on", { name: "Окна", url: "https://vk.com/club7", autopost: true }), link("notify", "off", { optional: true })]));
     const row = (await screen.findByText("Telegram-канал")).closest("li")!;
-    expect(within(row).getByText("анонсы выключены")).toBeTruthy();
-    expect(within(row).queryByRole("link")).toBeNull(); // у закрытого канала адреса для всех нет
-    expect(screen.getByRole("link", { name: "Окна" })).toBeTruthy(); // подключенное сообщество клиент видит
+    expect(row.textContent).toBe("!Telegram-каналНовостианонсы выключеныОткрыть");
+    expect(row.querySelector("a")).toBeNull(); // у закрытого канала адреса для всех нет
+    expect(screen.getByRole("link", { name: /Окна/ })).toBeTruthy(); // подключенное сообщество клиент видит
     expect(screen.queryByText("Все подключено")).toBeNull();
   });
 
-  it.each([["метрика не подключена", link("metrika", "off")], ["анонсы выключены", link("telegram", "on", { name: "Новости", autopost: false })]])("%s: «Все подключено» не пишем", async (_name, row) => {
+  it.each([["метрика не подключена", link("metrika", "off")], ["анонсы выключены", link("telegram", "on", { name: "Новости", autopost: false })],
+    ["чат молчит", link("notify", "act", { name: "Сводки", note: "silent" })]])("%s: «Все подключено» не пишем", async (_name, row) => {
     show(vi.fn().mockResolvedValue([...ready.filter((c) => c.key !== row.key), row]));
-    await screen.findByRole("link", { name: "ventprom.example/blog" });
+    await screen.findByRole("link", { name: /ventprom\.example\/blog/ });
     expect(screen.queryByText("Все подключено")).toBeNull();
+  });
+
+  it("ручная публикация и молчащий чат не выдаются за работающие, кириллица читается", async () => {
+    show(vi.fn().mockResolvedValue([link("site", "on", { kind: "manual", url: "https://xn--80atjc.xn--p1ai/%D0%B1%D0%BB%D0%BE%D0%B3/" }), link("notify", "act", { name: "Сводки", note: "silent" })]));
+    expect((await screen.findByText("Публикация статей")).closest("li")!.textContent).toBe("✓Публикация статейокна.рф/блог, статьи ставит человекподключеноОткрыть");
+    expect(screen.getByText("Уведомления в Telegram").closest("li")!.textContent).toBe("!Уведомления в TelegramСводкисообщения не приходятИсправить");
   });
 
   it("участник видит ссылки без кнопок", async () => {
     show(vi.fn().mockResolvedValue(ready), { membership_role: "member" });
-    expect(await screen.findByRole("link", { name: "Новости" })).toBeTruthy();
+    expect(await screen.findByRole("link", { name: /Новости/ })).toBeTruthy();
     expect(screen.queryByRole("button")).toBeNull();
   });
 

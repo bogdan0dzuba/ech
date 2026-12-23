@@ -27,7 +27,7 @@
 .site-links .svc-act small {
   color: var(--warn);
 }
-@media (max-width: 620px) {
+@media (max-width: 820px) {
   .site-links li {
     grid-template-columns: 1rem minmax(0, 1fr) auto;
     padding: 0.35rem 0;

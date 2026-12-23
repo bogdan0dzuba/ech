@@ -231,7 +231,7 @@ export interface SiteConnection {
   /** data: дата сбора чисел, access: дата проверки доступа. */
   checked: "data" | "access" | null;
   /** no_visits: счетчик отвечает, но посещений нет; stale: числа давно не обновлялись. Только у источников Яндекса. */
-  note: "no_visits" | "stale" | null;
+  note: "no_visits" | "stale" | "silent" | null;
   /** Не подключено, но и не обязательно: второй источник Google уже работает, чаты уведомлений по желанию. */
   optional: boolean;
   /** Публичный адрес, где читают статьи или анонсы. */

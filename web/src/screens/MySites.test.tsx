@@ -307,9 +307,9 @@ describe("Мои сайты", () => {
     expect(within(list).getAllByRole("listitem").map((x) => x.textContent)).toEqual([
       "✓Яндекс Метрикасчетчик 10000001данные получены 21.12.2026Открыть", "✓Яндекс Вебмастерокна.рфданные не обновлялись с 01.12.2026Открыть",
       "✓Google Search Consoleshared.ruработаетОткрыть", "+Google Analytics 4не подключено, необязательноПодключить",
-      "✓Публикация статейshared.ru/blogработаетОткрыть", "+Telegram-каналне подключеноПодключить", "+Сообщество ВКонтактене подключеноПодключить", "+Уведомления в Telegramне подключено, необязательноПодключить",
+      "✓Публикация статейshared.ru/blog, WordPressподключеноОткрыть", "+Telegram-каналне подключеноПодключить", "+Сообщество ВКонтактене подключеноПодключить", "+Уведомления в Telegramне подключено, необязательноПодключить",
     ]);
-    expect(within(list).getByRole("link", { name: "shared.ru/blog" }).getAttribute("href")).toBe("https://shared.ru/blog/");
+    expect(within(list).getByRole("link", { name: "Публикация статей: shared.ru/blog, в новой вкладке" }).getAttribute("href")).toBe("https://shared.ru/blog/");
     expect(siteConnections).toHaveBeenLastCalledWith("p2");
     expect(activeProject()).not.toBe("p2");
     await userEvent.click(within(list).getByRole("button", { name: "Подключить: Telegram-канал" }));

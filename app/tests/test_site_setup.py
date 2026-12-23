@@ -758,7 +758,7 @@ def test_break_between_steps_continues(db, world, write_on, monkeypatch):
     cid, uid = make(db, world)
     begin(db, cid, uid)
     real = ss.Pass.attach
-    monkeypatch.setattr(ss.Pass, "attach", lambda self, c: (_ for _ in ()).throw(MemoryError()))
+    monkeypatch.setattr(ss.Pass, "attach", lambda self, *a: (_ for _ in ()).throw(MemoryError()))
     assert go(db, cid, world) == "error"
     assert ops(db, cid, "counter_create")[0].resource == "70001"  # номер созданного уже в журнале
     monkeypatch.setattr(ss.Pass, "attach", real)
@@ -2648,7 +2648,7 @@ def created_then_broken(db, world, monkeypatch):
     cid, uid = make(db, world)
     begin(db, cid, uid)
     with monkeypatch.context() as m:
-        m.setattr(ss.Pass, "attach", lambda self, counter: 1 / 0)
+        m.setattr(ss.Pass, "attach", lambda self, *a: 1 / 0)
         go(db, cid, world)
     assert [o.status for o in ops(db, cid, "counter_create")] == ["done"]
     world.counters = []
@@ -3802,6 +3802,25 @@ def test_counter_of_another_own_project_is_not_taken(db, world, write_on):
     begin(db, cid, uid)
     go(db, cid, world)
     assert "counter_in_other_project" in codes(db, cid) and world.created == 0
+
+
+@pytest.mark.parametrize("just_created", [False, True])
+def test_counter_taken_by_the_form_of_another_project_meanwhile(db, world, just_created):
+    """Счетчик был свободен, но пока настройка ждала строку человека, форма другого его проекта сохранила тот же."""
+    cid, uid = make(db, world)
+    other = make_client(db, "twin", world.url, baseline=False)
+    db.add(Membership(user_id=uid, client_id=other, role="owner"))
+    db.commit()
+    begin(db, cid, uid)
+    run = pass_of(db, cid, world)
+    item = {"id": 555001, "name": "Наш", "site": world.host, "mirrors": []}
+    assert run._free([item]) == [item]
+    db.execute(update(Site).where(Site.client_id == other).values(metrika_counter_id=555001))
+    db.commit()
+    run.attach(555001, None if just_created else item)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None and run.counter is None
+    assert [n["code"] for n in run.needs] == ["counter_in_other_project"] and world.collected == []
 
 
 def test_schedule_grows_and_expires(db, world):

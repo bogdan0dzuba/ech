@@ -622,7 +622,7 @@ class Pass:
             return
         made = self._created(op)
         if made is not None:
-            return self.attach(made)
+            return self.attach(made, next((c for c in items if c["id"] == made), None))
         free = self._free(fits)
         in_code = [c for c in free if str(c["id"]) in running]
         if len(free) > 1 and in_code and not resource_match.counter_fits(in_code[0], self.url):
@@ -642,7 +642,7 @@ class Pass:
                     return None
                 if self._not_ours(one["id"]):
                     return self.need("choose_counter", reason="page_unread", counters=_choices([one]))
-            return self.attach(one["id"])
+            return self.attach(one["id"], one)
         if free:
             return self.need("choose_counter", counters=_choices(free))
         if fits:
@@ -664,13 +664,16 @@ class Pass:
 
     def _free(self, fits: list) -> list:
         """Без счетчиков, которые уже ведут другой проект этого же человека (правило выбора в кабинете)."""
-        owner = self.user_id or self.conn.created_by
         with self.factory() as db:
-            user = db.get(AppUser, owner) if owner else None
-            if user is None:
-                return fits
-            others = resource_match.other_projects(db, user, self.client_id)
-            return [c for c in fits if resource_match.counter_holder(db, others, c) is None]
+            return self._free_in(db, fits)
+
+    def _free_in(self, db: Session, fits: list) -> list:
+        owner = self.user_id or self.conn.created_by
+        user = db.get(AppUser, owner) if owner else None
+        if user is None:
+            return fits
+        others = resource_match.other_projects(db, user, self.client_id)
+        return [c for c in fits if resource_match.counter_holder(db, others, c) is None]
 
     def _remember(self, op: SiteSetupOp, running: frozenset) -> frozenset:
         """Номера, которые заработали на главной после начала создания, вместе с замеченными раньше: страница без них
@@ -727,7 +730,7 @@ class Pass:
         второй счетчик не создаем. ask: пора спрашивать, а не ждать, пока прочитается главная."""
         in_code = [c for c in own if str(c["id"]) in running]
         if self.counter is None and len(in_code) == 1:
-            self.attach(in_code[0]["id"])
+            self.attach(in_code[0]["id"], in_code[0])
         if self.counter is None:
             if now() - op.created_at < RECONCILE_AFTER:  # список Яндекса мог еще не показать наш
                 self.soon = True
@@ -794,14 +797,18 @@ class Pass:
         self.finish_op(op_id, "done", resource=str(counter))  # номер в журнале остается при любом сбое дальше
         return self.attach(counter)
 
-    def attach(self, counter: int) -> None:
-        """Записать счетчик в сайт проекта, только если его там все еще нет и сайт тот же."""
+    def attach(self, counter: int, item: dict | None = None) -> None:
+        """Записать счетчик в сайт проекта, только если его там все еще нет, сайт тот же и счетчик не успел занять
+        другой проект этого человека. item: счетчик из списка Яндекса; нет: его только что создали для этого сайта."""
         with self.factory() as db:
             if self.user_id is not None:  # как в put_site: счетчики двух проектов человека пишем по очереди
                 db.execute(select(AppUser.id).where(AppUser.id == self.user_id).with_for_update(key_share=True))
             _lock_people(db, self.client_id, self.user_id)
             site = self.lock_site(db)
             if site.metrika_counter_id is None:
+                if not self._free_in(db, [item or {"id": counter, "site": self.url}]):  # заняли, пока ждали человека
+                    db.rollback()
+                    return self.need("counter_in_other_project")
                 lead_goals.reset_on_counter_change(site, counter)
                 site.metrika_counter_id, site.updated_at = counter, now()
                 db.add(AuditLog(client_id=self.client_id, actor_user_id=self.user_id, actor_role="system",

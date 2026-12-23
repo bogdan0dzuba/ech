@@ -596,6 +596,21 @@ describe("поздний ответ не возвращает прежнее п�
     expect(screen.getByText("Изучаем ваш репозиторий…")).toBeTruthy();
   });
 
+  it.each([["отключен", none, "Не подключено"], ["к другому репозиторию", { ...noFormat, repo: "acme/site2" }, "acme/site2"]])("ответ изучения не отменяет чтение, начатое позже него (доступ %s)", async (_n, next, text) => {
+    const slow = later();
+    const reread = later();
+    const getRepoAccess = vi.fn().mockResolvedValueOnce(noFormat).mockReturnValueOnce(reread.promise).mockResolvedValue(next);
+    await show(owner, { getRepoAccess, detectRepoFormat: vi.fn().mockReturnValueOnce(slow.promise).mockReturnValue(later().promise), checkRepoAccess: vi.fn().mockRejectedValue(new ApiRequestError("not_connected", 409)) });
+    await screen.findByText("Изучаем ваш репозиторий…");
+    await userEvent.click(screen.getByRole("button", { name: "Проверить доступ" }));
+    await waitFor(() => expect(getRepoAccess).toHaveBeenCalledTimes(2));
+    slow.done({ ...noFormat, checked_at: "2026-12-15T10:00:00Z" });
+    expect(await screen.findByText(text)).toBeTruthy();
+    reread.done(noFormat); // чтение, замененное новым, на экран не попадает
+    await settle();
+    expect(screen.getByText(text)).toBeTruthy();
+  });
+
   it("после отключения прежний репозиторий заново не изучается", async () => {
     const detect = vi.fn().mockReturnValue(later().promise);
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValueOnce(noFormat).mockReturnValue(later().promise), detectRepoFormat: detect, disconnectRepoAccess: vi.fn().mockResolvedValue({ remote_revoked: true }) });

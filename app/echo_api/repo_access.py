@@ -449,6 +449,7 @@ def recheck(db: Session, checker: Checker, client_id, user_id,
     same = (RepoAccess.token_enc == used) if method == METHOD_TOKEN else \
         ((RepoAccess.method == METHOD_APP) & (RepoAccess.installation_id == installation)
          & (func.lower(RepoAccess.repo) == (repo or "").lower()))
+    hold_place(db, client_id, user_id)  # журнал ниже ссылается на человека и клиента
     done = db.execute(update(RepoAccess).where(RepoAccess.id == row.id, RepoAccess.status != "revoked", same,
                                                RepoAccess.checked_seq <= attempt).values(**values)).rowcount == 1
     _audit(db, client_id, user_id, "repo.check", role=role, problem=report.problem, **({} if done else {"stale": True}))
@@ -593,7 +594,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | Non
 def _revoke(db: Session, client_id, user_id, reason: str,
             expected: str | None = None) -> tuple[bool, str | None, str | None]:
     """(был ли доступ, токен, способ). «Был ли» решается под блокировкой строки: два отключения подряд дают одно."""
-    _hold_site(db, client_id)
+    hold_place(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)
     if row is None or row.status == "revoked":

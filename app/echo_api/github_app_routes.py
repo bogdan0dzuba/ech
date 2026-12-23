@@ -25,10 +25,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import attempts, service_hold
 from echo_api import auth_service as svc
 from echo_api import github_app as app_gh
 from echo_api import repo_access as ra
-from echo_api import service_hold
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, owner
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
@@ -132,9 +132,10 @@ def _peek(state: str) -> tuple[str, str, int, str] | None:
     if ref is None or not ref.startswith(REF_PREFIX):
         return None
     parts = ref[len(REF_PREFIX):].split("|")
-    if len(parts) != 4 or not (parts[2].isascii() and parts[2].isdigit()):
+    if len(parts) != 4:
         return None
-    return parts[0], parts[1], int(parts[2]), parts[3]
+    attempt = attempts.number(parts[2])
+    return None if attempt is None else (parts[0], parts[1], attempt, parts[3])
 
 
 def _hint(raw) -> int | None:

@@ -2,6 +2,11 @@
 
 Второе окно работает, пока внешний сервис отвечает первому: `During` придерживает первую проверку и выполняет в это
 время действие второго. Маршруты и PostgreSQL настоящие, сайт клиента и GitHub поддельные."""
+import base64
+import json
+from concurrent.futures import ThreadPoolExecutor
+from time import sleep
+
 import pytest
 from fake_github import REPO, TOKEN
 from sqlalchemy import select, text
@@ -9,6 +14,7 @@ from test_access_link import cid, issue, phone, staff  # noqa: F401
 from test_access_site import WP_HOST, allow, owner, press, queue, state_of  # noqa: F401
 from test_github_app import INSTALL, REPO_ID, appenv, back, callback, fake  # noqa: F401
 from test_github_app import start as app_start
+from test_project_handoff import waiting
 from test_repo_routes import body as repo_body
 from test_repo_routes import remote  # noqa: F401
 from test_wp_authorize import UUID, begin, grant, result_of, wp  # noqa: F401
@@ -18,7 +24,9 @@ from test_wp_credentials import connect as wp_connect
 from echo_api import github_app as app_gh
 from echo_api import repo_access
 from echo_api import wp_credentials as wpc
-from echo_api.models import AuditLog, RepoAccess, WpCredential
+from echo_api.database import session_factory
+from echo_api.github_app_routes import REF_PREFIX
+from echo_api.models import AppUser, AuditLog, Client, RepoAccess, WpCredential
 
 WP, GH = "/api/connections/wordpress", "/api/repo-access"
 OTHER_TOKEN = "github_pat_" + "B2" * 20
@@ -232,6 +240,53 @@ def test_result_of_the_check_does_not_touch_the_same_repository_connected_again(
     assert db.scalar(select(RepoAccess.status)) == "active"
 
 
+def test_refusal_of_the_check_started_during_the_trip_to_github(web, db, fake):  # noqa: F811
+    """Ушли на GitHub подключать заново, в другом окне начали проверку, вернулись с GitHub раньше ее отказа."""
+    owner_with_site(web)
+    assert back(callback(web, app_start(web))) == {"connected": "github"}
+    url = app_start(web, mode="authorize")
+    db.execute(text("UPDATE repo_access SET last_check_at = NULL"))
+    db.commit()
+    ok = repo_access.gh.AccessReport(None, base_branch="main")
+    hook = During(lambda: callback(web, url), repo_access.gh.AccessReport("repo_not_found"), ok)
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(repo_access.Checker, "check", lambda checker, *a: hook(checker, *a))
+        assert web.post(GH + "/check", headers=H).json()["status"] == "no_format"
+    assert hook.calls == 2
+    db.expire_all()
+    assert db.scalar(select(RepoAccess.status)) == "active"
+    db.execute(text("UPDATE repo_access SET last_check_at = NULL"))
+    db.commit()
+    bad = repo_access.gh.AccessReport("repo_not_found")
+    with pytest.MonkeyPatch.context() as m:  # проверка, начатая после подключения, записывается
+        m.setattr(repo_access.Checker, "check", lambda *a: bad)
+        assert web.post(GH + "/check", headers=H).json()["status"] == "needs_action"
+
+
+@pytest.mark.parametrize("what", ["off", "check"])
+def test_no_deadlock_with_saving_the_site(svc, what):
+    """PUT /api/site держит человека, затем берет клиента и доступ: у отключения и проверки порядок тот же."""
+    svc.during(lambda: None, svc.ok(), svc.ok())
+    assert svc.put("a").status_code == 200
+    svc.unlimit()
+    client_id, user_id = svc.db.scalar(select(svc.model.client_id)), svc.db.scalar(select(AppUser.id))
+    svc.db.rollback()
+    call = (lambda: svc.web.delete(svc.url, headers=H)) if what == "off" else \
+        (lambda: svc.web.post(svc.url + "/check", headers=H))
+    with session_factory()() as other, ThreadPoolExecutor(1) as pool:
+        other.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update())
+        pending = pool.submit(call)
+        for _ in range(200):
+            if waiting(svc.db):
+                break
+            sleep(0.02)
+        assert waiting(svc.db) == 1
+        other.execute(select(Client.id).where(Client.id == client_id).with_for_update())
+        other.execute(select(svc.model.id).with_for_update())
+        other.commit()
+        assert pending.result(10).status_code == 200
+
+
 # ---- возврат с чужого сайта -----------------------------------------------------------------------------------------
 
 def move_site(web, *hosts):
@@ -371,3 +426,17 @@ def test_wordpress_return_by_link_after_staff_disconnected(web, owner, phone, wp
     wp.deleted.clear()
     assert allow(phone, state) == "superseded" and wp.deleted == [UUID]
     assert web.get(WP, headers=owner).json()["status"] == "revoked"
+
+
+@pytest.mark.parametrize("path, ref", [(WP + "/callback", "wp|%s|%s|https://client.example"),
+                                       (WP + "/callback", "wplink|%s|%s|https://client.example"),
+                                       ("/auth/github/callback", "%s%%s|v|%%s|client.example" % REF_PREFIX)])
+@pytest.mark.parametrize("number", ["9" * 5000, "9" * 10, "\u0661", "-1", ""])
+def test_strange_attempt_number_in_a_forged_state(web, db, fake, path, ref, number):  # noqa: F811
+    """Номер попытки читается до проверки подписи: чужая строка дает обычный отказ, а не ошибку сервера."""
+    owner_with_site(web)
+    client_id = db.scalar(select(Client.id))
+    body = json.dumps({"c": ref % (client_id, number)}).encode()
+    r = web.get(path, params={"code": "x", "state": base64.urlsafe_b64encode(body).decode().rstrip("=") + ".x"})
+    assert r.status_code in (302, 303), r.text
+    assert "state_invalid" in r.headers["location"] or "oauth_failed" in r.headers["location"]

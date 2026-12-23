@@ -104,6 +104,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   // изучении или подтверждении формата, начатом раньше, к новому не относится. read: номер последнего чтения или записи.
   const link = useRef({ no: 0, key: "" });
   const read = useRef(0);
+  const reading = useRef(0); // номер чтения, которое еще идет
   const [linkNo, setLinkNo] = useState(0); // то же число для эффекта автоизучения
   const replaced = useCallback((key: string, study = true) => {
     link.current = { no: link.current.no + 1, key };
@@ -119,12 +120,23 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   }, [replaced]);
   const fetchState = useCallback(() => {
     const mine = ++read.current;
+    reading.current = mine;
     const actual = () => alive.current && mine === read.current;
     api.getRepoAccess().then(
       (data) => actual() && show(data),
-      (e) => actual() && setLoad({ status: "failed", message: repoErrorText(e) }),
+      (e) => {
+        if (!actual()) return;
+        reading.current = 0;
+        setLoad({ status: "failed", message: repoErrorText(e) });
+      },
     );
   }, [api, show]);
+  // Ответ об изучении или подтверждении формата. Пока его ждали, начали перечитывать доступ (его могли отключить): ответ мог
+  // задержаться в сети и быть старше, поэтому чтение им не отменяем, а начинаем заново
+  const showStudied = useCallback((data: Access) => {
+    if (reading.current === read.current) fetchState();
+    else show(data);
+  }, [fetchState, show]);
   useEffect(() => {
     fetchState();
   }, [fetchState]);
@@ -153,7 +165,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
         if (!actual()) return;
         saved = await api.detectRepoFormat();
       }
-      if (actual()) show(saved);
+      if (actual()) showStudied(saved);
     } catch (err) {
       if (!actual()) return;
       setError(repoErrorText(err));
@@ -173,7 +185,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     setProblem(null);
     try {
       const saved = await api.confirmRepoFormat(hash);
-      if (actual()) show(saved);
+      if (actual()) showStudied(saved);
     } catch (err) {
       if (!actual()) return;
       setError(repoErrorText(err));

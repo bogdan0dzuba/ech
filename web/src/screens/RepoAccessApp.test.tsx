@@ -24,7 +24,7 @@ const owner: Me = {
 const PAGE = "https://github.com/apps/echo-ai-clients";
 const none: Access = { status: "none", reason: null, repo: null, token_mask: null, expires_at: null, checked_at: null, format: null, format_source: null, proposal: null, consent_version: CONSENT_VERSION, consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: AUTO_MERGE_VERSION, method: null, app_available: true, app_consent_version: APP_CONSENT_VERSION, app_page: PAGE };
 const appRow: Access = { ...none, status: "active", method: "app", repo: "acme/site", checked_at: "2026-12-17T10:00:00Z", consent_version: APP_CONSENT_VERSION, auto_merge_version: APP_AUTO_MERGE_VERSION, format: { dir: "src/content/blog", url: "https://a.ru/blog/{slug}/" } };
-const tokenRow: Access = { ...none, status: "active", method: "token", repo: "acme/site", token_mask: "…A1A1", expires_at: "2027-06-01T00:00:00Z" };
+const tokenRow: Access = { ...none, status: "active", method: "token", repo: "acme/site", token_mask: "…A1A1", expires_at: "2099-06-01T00:00:00Z" };
 
 const assign = vi.fn();
 

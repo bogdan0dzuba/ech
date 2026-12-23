@@ -58,7 +58,7 @@ def test_slot_dates_one_per_day_for_thirty_in_a_month():
 def test_schedule_follows_package_month_and_never_invents(db, web):
     sign_in(web)
     cid = client_of(db)
-    today = sp.today()
+    today = date(2026, 12, 23)  # постоянный день: в феврале график 30 статей другой
     plan = {"status": "ok", "month_articles": 30, "reason": None, "topics": []}
     # нет начавшегося пакета: календарный месяц первой даты, график только ориентир
     sched, dates = plan_mod.schedule(db, cid, plan, None, 3, today=today)
@@ -66,7 +66,7 @@ def test_schedule_follows_package_month_and_never_invents(db, web):
     assert sched["status"] == "ok" and sched["basis"] == "preview" and sched["from"] == first.isoformat()
     assert dates == [first, first + timedelta(days=1), first + timedelta(days=2)]
     # согласованный план идет от даты согласования, а не от сегодня
-    approved = datetime.now(UTC) - timedelta(days=10)
+    approved = datetime(2026, 12, 13, 12, tzinfo=UTC)
     sched, dates = plan_mod.schedule(db, cid, plan, approved, 2)
     assert sched["basis"] == "approved"
     assert sched["from"] == (sp.local_day(approved) + timedelta(days=plan_mod.LEAD_DAYS)).isoformat()

@@ -17,7 +17,12 @@ from echo_api.publishing import live_page
 
 @pytest.fixture
 def st(db):
-    return link_env(db)
+    e = link_env(db)
+    # время слияния у подделки по умолчанию постоянное (10.12.2026): через LIVE_MAX (14 дней) только что слитая
+    # правка считалась давней и переставала держать место в очереди, тест упал бы у всех с 24.12.2026
+    merge = e.gh.merge
+    e.gh.merge = lambda number, at=None: merge(number, at or now().strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return e
 
 
 def target(e, n):

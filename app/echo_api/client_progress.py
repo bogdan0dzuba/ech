@@ -350,6 +350,19 @@ def site_queue(db: Session, client: Client, now: datetime) -> tuple[str, date | 
     return {"seal": "go", "wait": "baseline_wait"}.get(plan, gate), None
 
 
+def numbers_wait(db: Session, client: Client, now: datetime) -> bool:
+    """Наступившие статьи стоят только потому, что перед первой статьей ждем числа сайта для среза (решение 1313).
+    False, если есть причина важнее: пауза, остановка обслуживания, нет рабочей площадки."""
+    return (client.publishing_paused_at is None and site_queue(db, client, now)[0] == "baseline_wait"
+            and service_hold.service_hold(db, client.id, now) is None and bool(site_target(db, client.id)["ready"]))
+
+
+def held_by_numbers(pub: Publication | None, publish_after: datetime | None, now: datetime) -> bool:
+    """Строка из тех, кого держит `numbers_wait`: дата наступила, публикатор ее еще не брал."""
+    return (pub is not None and pub.status == "pending" and pub.mode == "auto" and not pub.restore_check
+            and (publish_after is None or publish_after <= now))
+
+
 def unqueued(db: Session, client: Client) -> bool:
     """У согласованной статьи нет строки публикации или текст изменился после согласования: публикатор ее не возьмет,
     сколько бы других статей ни вышло и ни стояло в очереди."""

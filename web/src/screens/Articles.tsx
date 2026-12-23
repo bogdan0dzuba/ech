@@ -24,7 +24,7 @@ const FILTERS: { id: Filter; label: string; match: (a: ArticleSummary) => boolea
 
 const caption = (a: ArticleSummary) =>
   (a.status === "awaiting_merge" || a.status === "awaiting_page" || a.site_state?.kind === "published_note" ? articleSiteNote(a.site_state) : null) ??
-  articleDateCaption(releaseStatus(a), a.publish_at, fmtDate, a.publish_target) ??
+  articleDateCaption(releaseStatus(a), a.publish_at, fmtDate, a.publish_target, a.waits_numbers) ??
   `Обновлена: ${fmtDate(a.updated_at)}`;
 
 const draftStatus = (s: ArticleStatus) => ["draft", "in_review", "revision_requested"].includes(s);

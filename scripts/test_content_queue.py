@@ -105,7 +105,7 @@ class Base(unittest.TestCase):
 class Queue(Base):
     def test_empty_repo(self):
         self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": [],
-                                            "needs_specialist": [], "plan_error": [], "tips": {}})
+                                            "needs_specialist": [], "plan_error": [], "no_services": [], "tips": {}})
 
     def test_no_input_until_both_files(self):
         self.client(pages=False)
@@ -531,6 +531,155 @@ class Queue(Base):
         for n in range(cq.MAX_REJECTS):
             self.branch(f"rejected/topics/kuhni/old-{n}", age_h=cq.REJECT_DAYS * 24 + 1)
         self.assertEqual(self.one(self.run_queue())["action"], "topics")
+
+    def no_services(self, slug="kuhni", age_h=1.0):
+        name = f"rejected/topics/{slug}/{self.stamp(age_h)}-no_services-2026-12-18"
+        self.branch(name, age_h=age_h)
+        return name
+
+    def test_failed_topic_set_does_not_overtake_articles(self):
+        self.client("a-empty")
+        self.client("b-articles")
+        self.plan("b-articles", [ROW])
+        self.commit()
+        self.assertEqual(self.run_queue()["next"]["slug"], "a-empty")
+        self.branch(f"rejected/topics/a-empty/{self.stamp(1)}-2026-12-18")
+        self.assertEqual(self.run_queue()["next"]["slug"], "b-articles")
+        # общий круг: у клиента со статьями работа была позже, очередь доходит и до повтора
+        self.branch(f"rejected/gen/b-articles/{self.stamp(0.5)}-2026-12-18-1")
+        self.assertEqual((self.run_queue()["next"]["slug"], self.run_queue()["next"]["action"]), ("a-empty", "topics"))
+
+    def test_rejected_articles_do_not_lower_topic_set(self):
+        self.client("a-topics")
+        self.client("b-articles")
+        self.plan("b-articles", [ROW])
+        self.commit()
+        self.branch(f"rejected/gen/a-topics/{self.stamp(1)}-2026-12-18-1")
+        self.assertEqual(self.run_queue()["next"]["slug"], "a-topics")
+
+    def test_no_services_holds_topics_until_brief_changes(self):
+        self.client()
+        self.commit()
+        mark = self.no_services(age_h=1)
+        res = self.run_queue()
+        self.assertEqual((res["next"], self.one(res)["reason"], res["no_services"]), (None, "no_services", ["kuhni"]))
+        self.assertIn("no_services: kuhni", cq.text(res))
+        self.git("update-ref", "-d", f"refs/remotes/origin/{mark}")
+        old = self.no_services(age_h=60 * 24)  # срок rejected/ вышел, отметка держится
+        res = self.run_queue()
+        self.assertEqual((res["next"], res["expired"], res["no_services"]), (None, [], ["kuhni"]))
+        self.client(brief=BRIEF + "\nУслуга: замер.\n")
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual((res["next"]["action"], res["expired"], res["no_services"]), ("topics", [old], []))
+        self.assertIn(old, res["tips"])
+
+    def test_no_services_branch_with_files_expires(self):
+        # тексты клиента вне main дольше срока не хранятся, даже под именем отметки
+        self.client()
+        self.commit()
+        old = f"rejected/topics/kuhni/{self.stamp(8 * 24)}-no_services-2026-12-18"
+        self.work_branch(old, {"content/kuhni/topics/2026-12-18.json": "{}"})
+        self.assertEqual(self.run_queue()["expired"], [old])
+
+    def test_no_services_branch_with_reverted_files_expires(self):
+        self.client()
+        self.commit()
+        old = f"rejected/topics/kuhni/{self.stamp(8 * 24)}-no_services-2026-12-18"
+        self.work_branch(old, {"content/kuhni/topics/2026-12-18.json": "{}"})
+        self.git("update-ref", "refs/tmp/with-file", f"refs/remotes/origin/{old}")
+        sha = subprocess.run(["git", "-C", str(self.repo), "commit-tree", "HEAD^{tree}", "-p", "refs/tmp/with-file",
+                              "-m", "откат"], check=True, env=GIT_ENV, capture_output=True, text=True).stdout.strip()
+        self.git("update-ref", f"refs/remotes/origin/{old}", sha)
+        self.assertEqual(self.run_queue()["expired"], [old])
+
+    def test_topic_rejections_of_old_brief_do_not_count(self):
+        self.client()
+        self.commit()
+        self.no_services()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/topics/kuhni/{self.stamp(n + 2)}-2026-12-18")
+        self.client(brief=BRIEF + "\nУслуга: замер.\n")
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"], i["rejected"]), ("topics", None, {}))
+
+    def test_rejection_that_touched_brief_still_counts(self):
+        # приемка «сломай»: правка брифа в самой ветке не должна обходить предел отказов
+        self.client()
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.work_branch(f"rejected/topics/kuhni/{self.stamp(n + 1)}-2026-12-18",
+                             {"content/kuhni/brief-public.md": BRIEF + " "})
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
+
+    def test_no_services_survives_new_pages_and_later_rejections(self):
+        self.client()
+        self.commit()
+        self.no_services(age_h=5)
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/topics/kuhni/{self.stamp(n + 1)}-topics_failed-x")
+        self.put("content/kuhni/site-pages.tsv", "https://kuhni.example/novaya\tНовая\tНовая\n")
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["reason"], res["no_services"]), ("no_services", ["kuhni"]))
+
+    def test_article_rejections_count_after_brief_change(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/gen/kuhni/{self.stamp(n + 1)}-2026-12-18-1")
+        self.client(brief=BRIEF + "\nУслуга: замер.\n")
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
+
+    def test_no_services_leaves_list_when_set_exists(self):
+        sha = self.client()
+        self.commit()
+        self.no_services()
+        self.topics("kuhni", sha)
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["reason"], res["no_services"]), ("waiting_plan", []))
+
+    def test_no_services_is_listed_while_it_holds_next_set(self):
+        # приемка «документы», Д3: набор по брифу есть, план написан, следующий набор держит отметка: человек это видит
+        self.written_plan((28, ["размеры кухни на заказ", "монтаж кухни"]))
+        self.no_services()
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["reason"], res["no_services"]), ("no_services", ["kuhni"]))
+
+    def test_set_for_old_brief_does_not_hide_no_services(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.topics("kuhni", "0" * 64)
+        self.commit()
+        self.no_services()
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], res["no_services"]), ("articles", ["kuhni"]))
+
+    def test_no_services_of_removed_client_expires(self):
+        self.client()
+        self.client("shkafy")
+        self.commit()
+        old = self.no_services(age_h=8 * 24)
+        self.git("rm", "-rq", "content/kuhni")
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual((res["expired"], res["no_services"]), ([old], []))
+
+    def test_no_services_keeps_existing_plan_and_other_kinds(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.client("shkafy")
+        self.commit()
+        self.no_services()
+        self.branch(f"rejected/gen/shkafy/{self.stamp(1)}-no_services-1")  # отметка только у вида topics
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], self.one(res, "shkafy")["action"]), ("articles", "topics"))
+        self.assertEqual(res["no_services"], ["kuhni"])
 
     def test_article_rejections_limit(self):
         self.client()

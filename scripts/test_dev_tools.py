@@ -217,6 +217,19 @@ class PlanTests(unittest.TestCase):
         self.assertEqual([j[0][2] for j in (first[0], second[0])], [["pytest"], ["pytest", "--lf"]])
         self.assertFalse({"DATABASE_URL", "PYTHONPATH"} & set(first[1]))
 
+    def test_missing_lock_report_and_held_migration_are_said(self):
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), \
+                mock.patch.multiple(dc, CACHE=Path(tmp), changed_files=lambda _: ["x"], read_sources=dict, uncovered=lambda *_: [],
+                                    plan=lambda *_: [("сервер", "app", ["pytest"], 1)], catch_signals=lambda: None,
+                                    execute=lambda *_: [], python_env=lambda: Path(tmp), database=contextlib.nullcontext,
+                                    manual_migrations=lambda *_: ["0999.py: цикл"]):
+            self.assertEqual(dc.main([]), 0)
+            self.assertNotIn("Повтор только упавшего", out.getvalue())
+            dc.main(["--failed"])
+        for text in ("Порядок блокировок НЕ проверен", "0999.py: цикл", "Миграция сама на сервер не уедет", "Повтор только упавшего"):
+            self.assertIn(text, out.getvalue())
+
     def test_crossed_locks_are_shown_even_when_tests_pass(self):
         def run(jobs, env, cores, logs):
             Path(env["ECHO_TEST_LOCK_ORDER"]).write_text(text, encoding="utf-8")
@@ -365,13 +378,15 @@ class OpenPrTests(unittest.TestCase):
                 return mock.Mock(returncode=docs)
             return mock.Mock(returncode=0)
 
+        out = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed,
                                                                                  manual_migrations=lambda _: ['причина'],
                                                                                  fill_number=lambda *_: []), \
-                mock.patch.object(open_pr.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+                mock.patch.object(open_pr.subprocess, "run", side_effect=run), contextlib.redirect_stdout(out):
             body = Path(tmp) / "b.md"
             body.write_text(self.BODY, encoding="utf-8")
             open_pr.main(["--title", "т", "--body", str(body), *extra])
+        self.printed = out.getvalue()
         return calls
 
     def test_auto_merge_only_when_ready_and_without_migrations(self):
@@ -380,6 +395,7 @@ class OpenPrTests(unittest.TestCase):
         calls = self.open(["app/migrations/versions/1.py"])
         self.assertIn(ready, calls)
         self.assertNotIn(merge, calls)
+        self.assertIn("не пропустит, напиши это координатору вместе с SHA: причина", self.printed)
         self.assertFalse({merge, ready} & set(self.open(["site/x"], "--draft")))
 
     def test_edited_documents_are_laid_out(self):

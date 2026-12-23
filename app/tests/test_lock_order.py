@@ -1,4 +1,9 @@
 """Подсказка о встречном порядке блокировок (lock_order.py)."""
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 import lock_order as lo
 import pytest
 from lock_order import KEY_SHARE, NO_KEY_UPDATE, SHARE, UPDATE
@@ -77,3 +82,43 @@ def test_records_only_server_code_and_only_touched_rows(db, monkeypatch):
         assert not watch.open
     finally:
         watch.close()
+
+
+SAMPLE = {
+    "echo_api/models.py": "from sqlalchemy.orm import DeclarativeBase\n\n\nclass Base(DeclarativeBase):\n    pass\n",
+    "echo_api/code.py": """
+from sqlalchemy import create_engine, text
+
+
+def run(*names):
+    with create_engine("sqlite://").connect() as c:
+        for n in ("a_row", "b_row"):
+            c.execute(text(f"CREATE TABLE {n} (v)"))
+            c.execute(text(f"INSERT INTO {n} VALUES (1)"))
+        c.commit()
+        for n in names:
+            c.execute(text(f"UPDATE {n} SET v=2"))
+        c.commit()
+""",
+    "test_one.py": "from echo_api.code import run\n\n\ndef test_one():\n    run('a_row', 'b_row')\n",
+    "test_two.py": "from echo_api.code import run\n\n\ndef test_two():\n    run('b_row', 'a_row')\n",
+}
+
+
+@pytest.mark.parametrize("workers", [(), ("-n", "2")])
+def test_pair_reaches_the_report(tmp_path, workers):
+    """Весь путь: conftest по переменной, запись в процессах pytest, отчет. Иначе подсказка отключилась бы молча."""
+    (tmp_path / "echo_api").mkdir()
+    # строки настоящего conftest, которые включают подсказку
+    real = Path(__file__).with_name("conftest.py").read_text(encoding="utf-8")
+    switch = real[real.index('    if os.getenv("ECHO_TEST_LOCK_ORDER"):'):].split("\n\n")[0]
+    conftest = "import os\n\n\ndef pytest_configure(config):\n" + switch + "\n"
+    for name, code in (SAMPLE | {"conftest.py": conftest}).items():
+        (tmp_path / name).write_text(code, encoding="utf-8")
+    out = tmp_path / "report"
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("ECHO_TEST", "PYTEST", "DATABASE_URL"))}
+    env |= {"PYTHONPATH": f"{tmp_path}{os.pathsep}{Path(__file__).parent}", "ECHO_TEST_LOCK_ORDER": str(out)}
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *workers, str(tmp_path)],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout
+    assert out.read_text(encoding="utf-8").splitlines()[0] == "a_row и b_row", done.stdout

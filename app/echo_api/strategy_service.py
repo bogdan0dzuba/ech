@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import (
     article_review,
+    connections,
     pii,
     service_hold,
     site_health,
@@ -455,6 +456,10 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
         if ts is None or ts.id != delivery.id:
             raise StrategyError("draft_not_ready")
     known = strategy_next.check(db, client_id, site, ts) if follow_up else None
+    # Отключение Google берет ту же блокировку первой (erase_google_data): оно либо дождется этой версии и сотрет в ней
+    # числа, либо уже сняло выбор сайта, и числа из здоровья, собранного раньше, в версию не попадут (решение __PR__)
+    db.execute(select(func.pg_advisory_xact_lock(connections.REPORT_LOCK_NS, connections.report_lock_key(client_id))))
+    db.refresh(site, ["gsc_site_url", "ga4_property_id"])
     result, inputs, veto_sha = calculate(
         db, client_id, site, ts, health=health,
         writable=strategy_next.writable(db, client_id, ts) if follow_up else None)
@@ -565,6 +570,20 @@ def _hide_google(source):
         return source
     hidden = site_health.hide_google_numbers({**source, "key": _GOOGLE_HEALTH_KEYS[source["key"]]})
     return {**hidden, "key": source["key"]}
+
+
+def erase_google(db: Session, client_id) -> None:
+    """Стереть числа Google из сохраненных версий стратегии (решение __PR__). Зовет connections.erase_google_data под
+    блокировкой, которую берет и сборка: версия с числами после стирания не появится. Решения по темам, план и
+    согласование не меняются. Не фиксирует транзакцию."""
+    for row in db.scalars(select(Strategy).where(Strategy.client_id == client_id).with_for_update()):
+        state = row.result.get("state") if isinstance(row.result, dict) else None
+        if not any(isinstance(s, dict) and s.get("key") in _GOOGLE_HEALTH_KEYS and s.get("items") for s in state or []):
+            continue
+        row.result = {**row.result, "state": [
+            {**s, "status": "not_connected", "reason": None, "observed_at": None, "period": None, "items": []}
+            if isinstance(s, dict) and s.get("key") in _GOOGLE_HEALTH_KEYS else s for s in state]}
+    db.flush()
 
 
 def view(db: Session, client_id, hide_google: bool = False) -> dict:

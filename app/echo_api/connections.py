@@ -361,6 +361,9 @@ def erase_google_data(db: Session, client_id) -> None:
                                            ArticleWindow.source == "google_search"))
     db.execute(delete(ArticleDay).where(ArticleDay.client_id == client_id, ArticleDay.source == "google_search"))
     db.execute(update(Site).where(Site.client_id == client_id).values(gsc_site_url=None, ga4_property_id=None))
+    from echo_api import strategy_service  # strategy_service -> connections: импорт на месте, без цикла
+
+    strategy_service.erase_google(db, client_id)
     # проверка страниц (решение 1344): состояния и показы Google стираются, согласие снимается; запрет новых статей
     # (hold_new) остается, иначе отключение Google молча открыло бы выпуск. После Site: тот же порядок блокировок,
     # что у смены адреса сайта

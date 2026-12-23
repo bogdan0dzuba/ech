@@ -16,6 +16,10 @@ export const GOOGLE_ADD_NOTE =
 /** Просить ли право добавить сайт: сервер умеет, сайт задан, а в Search Console еще не выбран. */
 export const asksAdd = (me: Pick<Me, "google_site_add" | "site">): boolean => me.google_site_add === true && !!me.site && !me.site.gsc_site_url;
 
+/** Просим или уже имеем право добавить сайт: слов «только на чтение» рядом быть не должно (решение __PR__). */
+export const mayAdd = (me: Pick<Me, "google_site_add" | "site" | "connections">): boolean =>
+  asksAdd(me) || me.connections.some((c) => c.provider === "google" && c.status !== "revoked" && c.scopes.includes(GSC_WRITE_SCOPE));
+
 export const GOOGLE_PERMISSIONS_URL = "https://myaccount.google.com/permissions";
 
 export function google(me: Me): Connection | undefined {

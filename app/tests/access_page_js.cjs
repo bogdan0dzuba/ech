@@ -107,13 +107,14 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   assert.match(warned.text(1), /не прошло его проверку.*Дополнительные настройки.*Подключить Google/);
   // Google: «Мы только читаем» и «сами добавим сайт» не показываем вместе; право писать просим только с этими словами
-  assert.match(warned.text(1), /Мы только читаем/);
+  assert.match(warned.text(1), /Мы только читаем.*увидит сотрудник Echo AI.*вы соглашаетесь/);
   await warned.press(1, 'Подключить Google');
   assert.deepEqual(warned.calls[1], ['/access-link/start', {token:'secret', provider:'google', create:false, counter:false}]);
   const adds = setup('#secret', {replies: [{...status, google_add:true}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});
   await settle();
   assert.doesNotMatch(adds.text(1), /только читаем/);
   assert.match(adds.text(1), /сами добавим его и подтвердим.*оставьте все отметки/);
+  assert.match(adds.text(1), /увидит сотрудник Echo AI.*вы соглашаетесь/);
   await adds.press(1, 'Подключить Google');
   assert.deepEqual(adds.calls.at(-1), ['/access-link/start', {token:'secret', provider:'google', create:true, counter:false, add:true}]);
   const reads = setup('#secret', {replies: [{...status, google_add:true}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});

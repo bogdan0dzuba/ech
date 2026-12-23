@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { AdminInvite, AdminSection, AdminUser, SignupAllowItem, SignupMode, SignupSettings } from "../api/types";
 import { Badge, Banner, ErrorState, LoadingBlock, PageHead, toast } from "../ui/kit";
@@ -251,7 +252,7 @@ export default function Team() {
     setRevoking(true);
     setAdminNotice(null);
     try {
-      await api.revokeAdmin(u.id);
+      await api.revokeAdmin(u.id, u.projects.map((p) => p.id));
       if (!alive.current) return;
       setReauth(false);
       setAdmins((xs) => xs.filter((x) => x.id !== u.id));
@@ -481,9 +482,21 @@ export default function Team() {
                 {confirmId === u.id && (
                   <Banner kind="warn">
                     <b>Снять права админа у «{u.login}»?</b> Доступ к админке пропадет сразу. Вернуть права можно, выдав их заново.
+                    {u.projects.length > 0 && (
+                      <>
+                        <p>За этим человеком сайты клиентов. Без прав админа он останется их владельцем: сможет войти и видеть их данные. Если человек уходит, отключите ему вход и передайте каждый сайт: откройте его и нажмите «Передать другому сотруднику». Передать нельзя: оставьте вход отключенным, а права не снимайте.</p>
+                        <ul aria-label="Сайты этого человека">
+                          {u.projects.map((p) => (
+                            <li key={p.id}>
+                              <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{p.url || `${p.name} (адреса сайта нет)`}</Link>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    )}
                     <span className="row" style={{ marginTop: 10 }}>
                       <button className="btn danger sm" onClick={() => void revoke(u)} disabled={revoking}>
-                        {revoking ? "Снимаем…" : "Да, снять права"}
+                        {revoking ? "Снимаем…" : u.projects.length > 0 ? "Снять права, сайты оставить ему" : "Да, снять права"}
                       </button>
                       <button className="btn ghost sm" onClick={() => setConfirmId(null)} disabled={revoking}>
                         Не снимать

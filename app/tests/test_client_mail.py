@@ -93,6 +93,19 @@ def test_telegram_chat_covers_only_its_kinds(db):
     assert box.sent == []
 
 
+def test_private_chat_of_disabled_person_does_not_count(db):
+    """Сводка в чат, привязанный по коду отключенного сотрудника, не идет: клиент узнает о деле письмом."""
+    client, _ = world(db)
+    make_article(db, client)
+    chat = make_chat(db, client, kinds=("awaiting",))
+    _, person = make_client(db, name="Другой", owner="petr")
+    chat.linked_by, person.disabled_at = person.id, DAY
+    db.commit()
+    box = Box()
+    go(box)
+    assert len(box.sent) == 1
+
+
 def test_paused_or_unconsented_chat_does_not_count(db):
     client, _ = world(db)
     make_article(db, client)

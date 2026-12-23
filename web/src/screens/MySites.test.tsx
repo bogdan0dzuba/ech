@@ -290,10 +290,10 @@ describe("Мои сайты", () => {
     api.listProjects.mockResolvedValueOnce({ projects: [own, { ...shared, role: "owner" }], current: own.id, limit: 10 });
     const base = site("p2", "run", "ok");
     api.sitesOverview.mockResolvedValueOnce([{ ...base, services: { ...base.services, google: "act" } }]);
-    const link = (key: SiteConnection["key"], state: SiteConnection["state"], more: Partial<SiteConnection> = {}): SiteConnection => ({ key, state, name: null, kind: null, checked_at: null, checked: null, note: null, optional: false, ...more });
+    const link = (key: SiteConnection["key"], state: SiteConnection["state"], more: Partial<SiteConnection> = {}): SiteConnection => ({ key, state, name: null, kind: null, checked_at: null, checked: null, note: null, optional: false, url: null, autopost: null, ...more });
     const siteConnections = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue([
       link("metrika", "on", { name: "10000001", checked: "data", checked_at: "2026-12-21T09:00:00Z" }),
-      link("webmaster", "on", { name: "xn--80atjc.xn--p1ai", note: "stale", checked: "data", checked_at: "2026-12-01T09:00:00Z" }), link("gsc", "on", { name: "shared.ru" }), link("ga4", "off", { optional: true }), link("site", "on", { kind: "wordpress" }), link("telegram", "off"), link("vk", "off"),
+      link("webmaster", "on", { name: "xn--80atjc.xn--p1ai", note: "stale", checked: "data", checked_at: "2026-12-01T09:00:00Z" }), link("gsc", "on", { name: "shared.ru" }), link("ga4", "off", { optional: true }), link("site", "on", { kind: "wordpress", url: "https://shared.ru/blog/" }), link("telegram", "off"), link("vk", "off"), link("notify", "off", { optional: true }),
     ]);
     mount({ ...api, siteConnections } as typeof api, "/sites");
     const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
@@ -307,8 +307,9 @@ describe("Мои сайты", () => {
     expect(within(list).getAllByRole("listitem").map((x) => x.textContent)).toEqual([
       "✓Яндекс Метрикасчетчик 10000001данные получены 21.12.2026Открыть", "✓Яндекс Вебмастерокна.рфданные не обновлялись с 01.12.2026Открыть",
       "✓Google Search Consoleshared.ruработаетОткрыть", "+Google Analytics 4не подключено, необязательноПодключить",
-      "✓Публикация статейWordPressработаетОткрыть", "+Telegram-каналне подключеноПодключить", "+Сообщество ВКонтактене подключеноПодключить",
+      "✓Публикация статейshared.ru/blog, WordPressподключеноОткрыть", "+Telegram-каналне подключеноПодключить", "+Сообщество ВКонтактене подключеноПодключить", "+Уведомления в Telegramне подключено, необязательноПодключить",
     ]);
+    expect(within(list).getByRole("link", { name: "Публикация статей: shared.ru/blog, в новой вкладке" }).getAttribute("href")).toBe("https://shared.ru/blog/");
     expect(siteConnections).toHaveBeenLastCalledWith("p2");
     expect(activeProject()).not.toBe("p2");
     await userEvent.click(within(list).getByRole("button", { name: "Подключить: Telegram-канал" }));

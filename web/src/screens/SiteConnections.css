@@ -1,0 +1,46 @@
+/* Строки подключений: «Мои сайты» и обзор сайта. */
+.site-links {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+.site-links li {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 13rem) minmax(0, 1fr) minmax(0, 13rem) 7rem;
+  align-items: center;
+  gap: 0 0.75rem;
+  min-height: 36px;
+}
+.site-links b {
+  font-weight: 500;
+}
+.site-links small {
+  color: var(--muted);
+}
+.site-links .svc-on .site-link-mark {
+  color: var(--ok);
+}
+.site-links .svc-act .site-link-mark,
+.site-links .svc-act small {
+  color: var(--warn);
+}
+@media (max-width: 820px) {
+  .site-links li {
+    grid-template-columns: 1rem minmax(0, 1fr) auto;
+    padding: 0.35rem 0;
+  }
+  .site-links li > span:nth-of-type(2),
+  .site-links small {
+    grid-column: 2;
+  }
+  .site-links .btn {
+    grid-area: 1 / 3 / span 3;
+  }
+}
+.site-links li > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

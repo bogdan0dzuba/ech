@@ -19,7 +19,9 @@ from echo_api.google_oauth import SCOPES as GOOGLE_SCOPES
 from echo_api.models import (
     AppUser,
     Brief,
+    ChannelAutopost,
     Client,
+    ClientBlog,
     Connection,
     DeletionRequest,
     Membership,
@@ -209,8 +211,10 @@ def test_connections_name_what_is_connected(web, db):
     r = web.get("/api/projects/%s/connections" % cid)
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     items = r.json()["items"]
+    # участнику чаты не показаны
     assert [x["key"] for x in items] == ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk"]
-    assert all(set(x) == {"key", "state", "name", "kind", "checked_at", "checked", "note", "optional"} for x in items)
+    fields = {"key", "state", "name", "kind", "checked_at", "checked", "note", "optional", "url", "autopost"}
+    assert all(set(x) == fields for x in items)
     got = {x["key"]: x for x in items}
     assert (got["metrika"]["state"], got["metrika"]["name"], got["metrika"]["checked"]) == ("on", "11", "data")
     assert got["webmaster"]["name"] == got["gsc"]["name"] == "ready.example.test"
@@ -220,7 +224,8 @@ def test_connections_name_what_is_connected(web, db):
     assert (got["site"]["state"], got["site"]["kind"]) == ("off", None)  # ожидаемый канал не выдаем за подключенный
     # пустой проект без сайта: ничего не подключено и имен нет
     empty = web.get("/api/projects/%s/connections" % own).json()["items"]
-    assert {(x["state"], x["name"]) for x in empty} == {("off", None)}
+    assert {(x["state"], x["name"], x["url"], x["autopost"]) for x in empty} == {("off", None, None, None)}
+    assert empty[-1]["key"] == "notify" and empty[-1]["optional"]
     assert web.get("/api/projects/%s/connections" % foreign).status_code == 404
     assert web.get("/api/projects/%s/connections" % uuid.uuid4()).status_code == 404
 
@@ -245,7 +250,120 @@ def test_connections_agree_with_overview(db, monkeypatch, gsc, ga4, states, opti
     assert got["gsc"]["note"] is None  # давность чисел Google не отдаем (решение 110)
     monkeypatch.setattr(sc.publish_connection, "states", lambda _db, ids: dict.fromkeys(ids))
     assert sc.view(db, cid)[4] | {"key": ""} == {"key": "", "state": "unknown", "name": None, "kind": None,
-                                                "checked_at": None, "checked": None, "note": None, "optional": False}
+                                                "checked_at": None, "checked": None, "note": None, "optional": False,
+                                                "url": None, "autopost": None}
+
+
+def test_connections_link_to_where_posts_go(db):
+    """Ссылка ведет туда, где читают статьи и анонсы именно этого сайта."""
+    one = make(db, url="https://one.example.test", blog_place="path",
+               blog_url="https://one.example.test/blog/")
+    two = make(db, url="https://two.example.test")
+    db.add_all([TgChannel(client_id=one, chat_id="-1001", status="active", chat_title="Первый",
+                          chat_username="one_news"),
+                TgChannel(client_id=two, chat_id="-1002", status="active", chat_title="Закрытый"),
+                VkChannelAccess(client_id=one, status="active", group_id=77, group_name="Окна", token_enc=b"x"),
+                ChannelAutopost(client_id=one, channel="tg", enabled=True, target="-1001",
+                                site_url="https://one.example.test", since=now()),
+                NotifyChat(client_id=one, tg_chat_id=1, chat_type="group", title="Сводки", status="active",
+                           kinds=["weekly_report"], consent_at=now()),
+                NotifyChat(client_id=one, tg_chat_id=2, chat_type="private", status="active", kinds=[]),
+                NotifyChat(client_id=one, tg_chat_id=3, chat_type="group", title="Старая", status="unlinked", kinds=[]),
+                NotifyChat(client_id=two, tg_chat_id=4, chat_type="group", title="Чужая", status="blocked", kinds=[])])
+    db.commit()
+    a, b = ({x["key"]: x for x in sc.view(db, c, True)} for c in (one, two))
+    assert (a["telegram"]["url"], a["telegram"]["autopost"]) == ("https://t.me/one_news", True)
+    assert (a["vk"]["url"], a["vk"]["autopost"]) == ("https://vk.com/club77", False)
+    assert (b["telegram"]["name"], b["telegram"]["url"], b["telegram"]["autopost"]) == ("Закрытый", None, False)
+    assert (a["notify"]["state"], a["notify"]["name"]) == ("on", "Сводки")  # молчащий личный чат не назван
+    assert (b["notify"]["state"], b["notify"]["name"], b["notify"]["optional"]) == ("act", "Чужая", False)
+    assert "notify" not in {x["key"] for x in sc.view(db, one)}
+
+
+def test_site_address_for_readers(db):
+    cid = make(db, url="https://one.example.test")
+    site = db.scalar(select(Site).where(Site.client_id == cid))
+    assert sc._site_url(db, site, "wordpress") == "https://one.example.test" and sc._site_url(db, site, "tilda") is None
+    assert sc._site_url(db, site, "repo") == "https://one.example.test"
+    blog = ClientBlog(client_id=cid, host="blog.one.example.test", verify_token="t")
+    other = make(db, url="https://two.example.test")
+    db.add_all([blog, ClientBlog(client_id=other, host="blog.two.example.test", verify_token="u", verified_at=now())])
+    db.commit()
+    assert sc._site_url(db, site, "blog") is None  # адрес не подтвержден, страница не откроется
+    blog.verified_at = now()
+    db.commit()
+    assert sc._site_url(db, site, "blog") == "https://blog.one.example.test/"
+    site.blog_place, site.blog_url = "path", "https://one.example.test/news/"
+    assert sc._site_url(db, site, "blog") == "https://one.example.test/news/"
+
+
+@pytest.mark.parametrize(("over", "state", "note"), [
+    ({}, "on", None), ({"kinds": []}, "act", "silent"), ({"consent_at": None}, "act", "silent"),
+    ({"paused_at": now()}, "act", "silent"), ({"status": "stopped"}, "act", "silent"),
+    ({"status": "blocked"}, "act", None), ({"status": "unlinked"}, "off", None)])
+def test_chat_works_only_when_bot_writes_to_it(db, over, state, note):
+    cid = make(db, url="https://one.example.test")
+    db.add(NotifyChat(**{"client_id": cid, "tg_chat_id": 1, "chat_type": "group", "title": "Сводки", "status": "active",
+                         "kinds": ["weekly_report"], "consent_at": now()} | over))
+    db.commit()
+    row = sc.view(db, cid, True)[-1]
+    assert (row["key"], row["state"], row["note"]) == ("notify", state, note)
+    assert row["name"] == (None if state == "off" else "Сводки")
+
+
+def test_one_blocked_chat_needs_action_and_private_has_no_name(db):
+    cid = make(db, url="https://one.example.test")
+    ok = {"client_id": cid, "kinds": ["weekly_report"], "consent_at": now()}
+    db.add_all([NotifyChat(tg_chat_id=1, chat_type="private", title="Иван", status="active", **ok),
+                NotifyChat(tg_chat_id=2, chat_type="group", title="Сводки", status="blocked", **ok)])
+    db.commit()
+    row = sc.view(db, cid, True)[-1]
+    assert (row["state"], row["note"], set(row["name"].split(", "))) == ("act", None, {"личный чат", "Сводки"})
+
+
+@pytest.mark.parametrize(("why", "state"), [("site_off", "act"), ("closed", "act"), ("suspended", "on")])
+def test_chat_is_silent_while_client_is_stopped(db, why, state):
+    """Полная остановка: бот не пишет (`notify/sender.py`), легкая сводкам не мешает."""
+    cid = make(db, url="https://one.example.test")
+    db.add(NotifyChat(client_id=cid, tg_chat_id=1, chat_type="group", title="Сводки", status="active",
+                      kinds=["weekly_report"], consent_at=now()))
+    client = db.get(Client, cid)
+    if why == "site_off":
+        client.site_off_at = now()
+    else:
+        client.status = why
+    db.commit()
+    row = sc.view(db, cid, True)[-1]
+    assert (row["state"], row["note"]) == (state, "silent" if state == "act" else None)
+
+
+@pytest.mark.parametrize(("enabled", "site", "autopost"), [
+    (True, "https://one.example.test", True), (False, "https://one.example.test", False),
+    (True, "https://old.example.test", False)])
+def test_autopost_is_permission_for_this_site(db, enabled, site, autopost):
+    cid = make(db, url="https://one.example.test")
+    db.add_all([TgChannel(client_id=cid, chat_id="-1001", status="active", chat_title="Новости"),
+                ChannelAutopost(client_id=cid, channel="tg", enabled=enabled, target="-1001", site_url=site,
+                                since=now())])
+    db.commit()
+    assert {x["key"]: x for x in sc.view(db, cid)}["telegram"]["autopost"] is autopost
+
+
+@pytest.mark.parametrize(("status", "kind", "state", "url"), [
+    ("connected", "repo", "on", "https://one.example.test/blog/"), ("manual", "manual", "on", "https://one.example.test/blog/"),
+    ("action_required", "blog", "off", None), ("developer_pending", "blog", "wait", None),
+    ("error", "blog", "act", None)])
+def test_site_link_only_when_connected(db, monkeypatch, status, kind, state, url):
+    cid = make(db, url="https://one.example.test", blog_place="path", blog_url="https://one.example.test/blog/")
+    monkeypatch.setattr(sc.publish_connection, "states", lambda _db, ids: dict.fromkeys(ids, status))
+    monkeypatch.setattr(sc.publish_connection, "status", lambda _db, _id: {"state": status, "kind": kind})
+    row = {x["key"]: x for x in sc.view(db, cid)}["site"]
+    assert (row["state"], row["url"]) == (state, url) and row["kind"] == (None if state == "off" else kind)
+
+
+@pytest.mark.parametrize("name", [None, "", "abc", "a/b?c=dd", "имя_канала", "x" * 33, "good_name\n"])
+def test_no_link_from_bad_channel_name(name):
+    assert sc._telegram_url(name) is None
 
 
 @pytest.mark.parametrize(("value", "name"), [

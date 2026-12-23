@@ -59,6 +59,7 @@ from echo_api import connections as conns
 from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
+from echo_api.collect_run import each_client
 from echo_api.models import (
     Article,
     ArticleReadingPage,
@@ -551,22 +552,12 @@ def run(factory, yandex=None, deadline: float | None = None, hard_stop: float | 
     counts = Counter()
     ids = ac.due_clients(factory)
     stop_at = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
-    for n, client_id in enumerate(ids):
-        if time.monotonic() > stop_at:
-            counts["not_collected"] = len(ids) - n
-            break
-        try:
-            counts.update(collect_client(factory, client_id, yandex, Budget(CLIENT_LIMIT, hard_stop)))
-        except crypto.KeyUnavailable:
-            counts["key_unavailable"] += 1
-            log.error("ключ шифрования токенов недоступен: чтение статей не читалось")
-            break
-        except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
-            counts["client_failed"] += 1
-            log.error("чтение статей: клиент упал (%s)", type(e).__name__)
-        finally:
-            if yandex is not None:
-                getattr(yandex[1], "forget_tokens", lambda: None)()
+
+    def collect(client_id) -> None:
+        counts.update(collect_client(factory, client_id, yandex, Budget(CLIENT_LIMIT, hard_stop)))
+
+    each_client(ids, stop_at, counts, collect, log, "чтение статей: клиент упал (%(error)s)",
+                "ключ шифрования токенов недоступен: чтение статей не читалось", yandex)
     return counts
 
 

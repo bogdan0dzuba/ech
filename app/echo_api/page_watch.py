@@ -34,19 +34,20 @@ from datetime import date, datetime, timedelta
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
-from sqlalchemy import case, delete, or_, select, text, update
+from sqlalchemy import case, delete, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
-from echo_api import crypto, google_metrics, learning_cycle, page_trials, service_hold, site_pages
 from echo_api import google_api as ga
+from echo_api import google_metrics, learning_cycle, page_trials, service_hold, site_pages
 from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
 from echo_api.article_opportunities import wilson
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
+from echo_api.collect_run import each_client, run_lock
 from echo_api.models import (
     AuditLog,
     Client,
@@ -467,31 +468,17 @@ def run(factory, gateway, api, fetch=None, deadline: float | None = None, hard_s
         counts["not_configured"] = 1
         return counts
     deadline = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
-    with factory.kw["bind"].connect() as lock:
-        if not lock.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": LOCK_KEY}):
-            lock.commit()
+    with run_lock(factory, LOCK_KEY) as got:
+        if not got:
             return Counter(busy=1)
-        lock.commit()
-        try:
-            with factory() as db:
-                ids = list(db.scalars(select(PageWatch.client_id).where(PageWatch.enabled.is_(True))
-                                      .order_by(PageWatch.run_at.asc().nulls_first(), PageWatch.client_id)))
-            for n, client_id in enumerate(ids):
-                if time.monotonic() > deadline:
-                    counts["not_collected"] = len(ids) - n
-                    break
-                try:
-                    counts.update(collect_one(factory, client_id, gateway, api, fetch,
-                                              budget=Budget(CLIENT_LIMIT, hard_stop)))
-                except crypto.KeyUnavailable:
-                    counts["key_unavailable"] += 1
-                    break
-                except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
-                    log.error("Проверка страниц: клиент упал (%s)", type(e).__name__)
-                    counts["client_failed"] += 1
-        finally:
-            lock.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK_KEY})
-            lock.commit()
+        with factory() as db:
+            ids = list(db.scalars(select(PageWatch.client_id).where(PageWatch.enabled.is_(True))
+                                  .order_by(PageWatch.run_at.asc().nulls_first(), PageWatch.client_id)))
+
+        def collect(client_id) -> None:
+            counts.update(collect_one(factory, client_id, gateway, api, fetch, budget=Budget(CLIENT_LIMIT, hard_stop)))
+
+        each_client(ids, deadline, counts, collect, log, "Проверка страниц: клиент упал (%(error)s)")
     return counts
 
 

@@ -27,6 +27,7 @@ from echo_api import (
     resource_match,
     service_activation,
     service_hold,
+    shown_version,
     site_check,
     site_edit,
     site_health,
@@ -411,8 +412,10 @@ def _verify_counter(db, cur, gateway, api, counter, url):
 
 
 @router.delete("/connections/yandex", status_code=204)
-def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    connections.revoke(db, cur.client.id)
+def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db),
+               expected: shown_version.Expected = None):
+    """expected: версия подключения с экрана; оно уже другое: 409 connection_changed, ничего не стерто."""
+    connections.revoke(db, cur.client.id, expected=expected)
     return Response(status_code=204)
 
 
@@ -461,6 +464,8 @@ class SiteExpected(BaseModel):
     engine: str | None = Field(default=None, max_length=20)
     metrika_counter_id: str | None = Field(default=None, max_length=20)
     webmaster_host_id: str | None = Field(default=None, max_length=300)
+    gsc_site_url: str | None = Field(default=None, max_length=300)
+    ga4_property_id: str | None = Field(default=None, max_length=20)
 
     def outdated(self, site: Site | None) -> bool:
         """Сайт с тех пор изменили (другое окно, наша настройка): действие относилось к прежним данным."""

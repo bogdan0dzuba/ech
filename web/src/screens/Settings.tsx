@@ -7,12 +7,14 @@ import type { DeletionStatus } from "../api/types";
 import { DELETION_STATUS } from "./deletion";
 import { useMe, useSession } from "../auth/session";
 import { errorText, linkErrorText } from "../errors";
+import { isConnectionChanged } from "../expectedSite";
 import { vkHidden } from "../vkChannel";
 import { GUIDE, guideUrl } from "../guides";
 import { google, googleVisible } from "../google";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
 import { Badge, Banner, fmtDate, PageHead, toast, useAsync } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
+import { useAsked } from "../ui/useAsked";
 import { BlogConnect, type BlogStatus } from "./BlogConnect";
 import { BriefPartIfMoved } from "./BriefPart";
 import { useCompanyOn } from "./companyProfile/useCompanyOn";
@@ -44,8 +46,8 @@ export default function Settings() {
   const ya = yandex(me);
   const st = CONNECTION_STATUS[ya?.status ?? "not_connected"];
   const api = useApi();
-  const { refresh } = useSession();
-  const [confirm, setConfirm] = useState(false);
+  const { refresh, refreshQuiet } = useSession();
+  const [confirm, setConfirm] = useAsked(ya?.version);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const owner = isOwner(me);
@@ -123,12 +125,16 @@ export default function Settings() {
     setBusy(true);
     setError(null);
     try {
-      await api.revokeYandex();
+      await api.revokeYandex(ya?.version);
       await refresh();
       setConfirm(false);
       toast("Доступ отозван у нас: токены стерты");
     } catch (e) {
       setError(errorText(e));
+      if (isConnectionChanged(e)) {
+        setConfirm(false);
+        void refreshQuiet().catch(() => undefined);
+      }
     } finally {
       setBusy(false);
     }

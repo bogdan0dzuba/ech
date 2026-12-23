@@ -3,10 +3,12 @@ import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
 import { ApiRequestError, type TelegramAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
+import { isConnectionChanged } from "../expectedSite";
 import { isOwner } from "../roles";
 import { TELEGRAM_CHANGED, TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION, telegramError, telegramReason } from "../tgChannel";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { CopyButton } from "./ProviderGuide";
+import { useAsked } from "../ui/useAsked";
 import { useHashAnchor } from "../ui/useHashAnchor";
 import { hostOf } from "../wizard";
 
@@ -31,7 +33,7 @@ export function TelegramAccess() {
   const [notice, setNotice] = useState<string | null>(null);
   const [code, setCode] = useState<string | null>(null); // сервер показывает код один раз, после перезагрузки нужен новый
   const [hidden, setHidden] = useState(false); // «Отмена»: шаги свернуты, выданный код догорит сам
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useAsked(data?.version);
   const alive = useRef(false);
   const root = useRef<HTMLElement>(null);
   useHashAnchor("#telegram", root, !loading);
@@ -173,7 +175,13 @@ export function TelegramAccess() {
   });
 
   const disconnect = () => act(async () => {
-    const r = await api.disconnectTelegram();
+    const r = await api.disconnectTelegram(data?.version).catch(async (e) => {
+      if (isConnectionChanged(e) && alive.current) {
+        setConfirm(false);
+        await read().catch(() => null); // показать, что подключено сейчас; ошибку покажет act
+      }
+      throw e;
+    });
     if (!r.disconnected) throw new Error();
     if (!alive.current) return;
     setCode(null);

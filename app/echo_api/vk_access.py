@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import crypto
+from echo_api import crypto, shown_version
 from echo_api.models import AuditLog, Site, VkChannelAccess, now
 from echo_api.publishing import crosspost
 from echo_api.publishing.content import lock_clients
@@ -317,9 +317,11 @@ def set_autopost(db: Session, client_id, user_id, on: bool) -> VkChannelAccess:
     return row
 
 
-def revoke(db: Session, client_id, user_id, reason: str = "client") -> bool:
-    """Стереть ключ у нас. True, если доступ был. Сам ключ в сообществе удаляет владелец."""
+def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None) -> bool:
+    """Стереть ключ у нас. True, если доступ был. Сам ключ в сообществе удаляет владелец.
+    expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
     row = get(db, client_id, lock=True)
+    shown_version.check(db, row, expected)
     had = row is not None and row.status != "revoked"
     if had:
         db.execute(update(VkChannelAccess).where(VkChannelAccess.id == row.id).values(
@@ -384,7 +386,8 @@ def view(db: Session, row: VkChannelAccess | None, user) -> dict:
     out = {"status": "none", "reason": row.reason if row is not None else None, "consent_version": CONSENT_VERSION,
            "available": available(user)}
     if row is not None and row.status != "revoked":
-        out.update(status=row.status, group=row.group_name, group_url="https://vk.com/club%d" % row.group_id,
+        out.update(status=row.status, version=shown_version.of(row), group=row.group_name,
+                   group_url="https://vk.com/club%d" % row.group_id,
                    checked_at=row.checked_at.isoformat() if row.checked_at else None,
                    autopost=crosspost.enabled(db, row.client_id, CHANNEL))
     return out

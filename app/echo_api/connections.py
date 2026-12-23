@@ -5,11 +5,12 @@ Console и GA4, Issue #332). Токены шифруются с привязко
 одного сервиса нельзя подставить в строку другого."""
 import hashlib
 import time
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, page_watch_gate
+from echo_api import crypto, page_watch_gate, shown_version
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.models import (
@@ -60,17 +61,28 @@ def get(db: Session, client_id, lock: bool = False, provider: str = PROVIDER) ->
     return db.scalar(query)
 
 
+class Superseded(RuntimeError):
+    """Пока человек был в сервисе, доступ отключили или дали заново: эта попытка началась раньше и его не меняет."""
+
+
 def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
-                provider: str = PROVIDER, *, commit: bool = True) -> Connection:
+                provider: str = PROVIDER, *, commit: bool = True, started: datetime | None = None) -> Connection:
     """Создать или заменить подключение. Права аналитики не выданы полностью: статус needs_action, токены хранятся.
 
     Google: provider_uid пустой (личность в Google не запрашиваем, google_oauth.py), выбор сайта и ресурса при смене
-    аккаунта не сбрасывается здесь: поиск показывает, есть ли выбранное в списке нового доступа."""
+    аккаунта не сбрасывается здесь: поиск показывает, есть ли выбранное в списке нового доступа.
+
+    started: когда человек начал подключение в кабинете (y.started_at). Доступ с тех пор отключили или дали заново:
+    Superseded, ничего не записано. None: вызывающий сверяет сам (вход, ссылка клиента)."""
     if provider not in PROVIDERS:
         raise ValueError(provider)
     granted = set((tokens.scope or "").split())
     full = complete(provider, tokens.scope)
     conn = get(db, client_id, lock=True, provider=provider)
+    last = None if conn is None else conn.attempt_at or conn.revoked_at
+    if started is not None and last is not None and started < last:
+        db.rollback()
+        raise Superseded()
     if conn is None:
         conn = Connection(client_id=client_id, provider=provider, created_by=user_id)
         db.add(conn)
@@ -105,6 +117,7 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
     conn.status = "active" if full and not no_refresh else "needs_action"
     conn.reason = None if full and not no_refresh else ("scopes_missing" if not full else "no_refresh_token")
     conn.revoked_at = None
+    conn.attempt_at = started or now()
     conn.updated_at = conn.refreshed_at = now()
     # новое подключение: прежние итоги проверки и отметка оповещения к нему не относятся (новый сбой должен прийти нам)
     conn.check_failures, conn.checked_at, conn.check_result, conn.alert_kind = 0, None, None, None
@@ -121,8 +134,6 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
 
 
 def _dt(ts):
-    from datetime import UTC, datetime
-
     return datetime.fromtimestamp(ts, UTC)
 
 
@@ -356,7 +367,8 @@ def erase_google_data(db: Session, client_id) -> None:
     page_watch_gate.forget(db, client_id, enabled=False)
 
 
-def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = True) -> bool:
+def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = True,
+           expected: str | None = None) -> bool:
     """Стереть токены у нас. У Яндекса клиент отзывает доступ в настройках Яндекс ID (инструкция в кабинете);
     у Google доступ дополнительно отзывает маршрут отключения (google_routes.py) по прочитанному до стирания токену.
 
@@ -370,14 +382,18 @@ def revoke(db: Session, client_id, provider: str = PROVIDER, *, commit: bool = T
 
     Яндекс (Issue #679): стираются популярные запросы Вебмастера (wm_query) и их следы в версиях стратегии
     (webmaster_queries.erase) и недели чтения статей (article_reading_week, Issue #858); числа «Здоровья сайта»
-    остаются, как раньше (итоги по сайту без запросов)."""
+    остаются, как раньше (итоги по сайту без запросов).
+
+    expected: версия подключения, которую видел человек (shown_version). Оно уже другое: Changed, ничего не стерто."""
+    if expected is not None:
+        shown_version.check(db, get(db, client_id, lock=True, provider=provider), expected)
     result = db.execute(
         update(Connection)
         .where(Connection.client_id == client_id, Connection.provider == provider, Connection.status != "revoked")
         .values(
             access_token_enc=None, refresh_token_enc=None, expires_at=None, status="revoked", reason=None,
-            delegated_domain=None, write_consent_at=None, revoked_at=now(), updated_at=now(), alert_kind=None,
-            check_failures=0,
+            delegated_domain=None, write_consent_at=None, revoked_at=now(), attempt_at=now(), updated_at=now(),
+            alert_kind=None, check_failures=0,
         )
     )
     if provider == GOOGLE:
@@ -406,6 +422,7 @@ def summary(*conns: Connection | None):
         {
             "provider": conn.provider,
             "status": STATUS_VIEW[conn.status],
+            "version": shown_version.of(conn),  # возвращается при отключении
             "scopes": conn.scopes.split(),
             "updated_at": _aware(conn.updated_at).isoformat(),
             "reason": conn.reason if conn.status == "needs_action" else None,  # null = нет данных или не нужно

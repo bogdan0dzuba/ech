@@ -1,5 +1,6 @@
 import { ApiRequestError } from "./api/types";
 import { GOOGLE_MERGE_HINT } from "./google";
+import { CONNECT_SUPERSEDED, CONNECTION_CHANGED } from "./expectedSite";
 
 // Коды ошибок входа (?auth_error=<код>): denied, oauth_failed, signup_closed, disabled (docs/CABINET.md, раздел 4). Незнакомый код показываем как есть, без догадок.
 const AUTH_ERRORS: Record<string, string> = {
@@ -275,6 +276,7 @@ export function errorText(e: unknown): string {
     if (e.code === "host_mismatch") return "Выбранный сайт Вебмастера не совпадает с адресом вашего сайта. Выберите сайт с тем же адресом.";
     if (e.code === "link_changed") return "Эту ссылку уже заменили новой, например в другом окне. Новая действует, ее мы не тронули. Проверьте карточку и повторите, если нужно.";
     if (e.code === "site_changed") return "Данные сайта изменились: в другом окне или нашей настройкой. Поэтому мы ничего не сохранили. Проверьте новые данные и повторите.";
+    if (e.code === "connection_changed") return CONNECTION_CHANGED;
     // Привязка ресурса аналитики (Issue #494): сервер сверяет ресурс с сайтом клиента и с другими проектами этого же аккаунта.
     if (e.code === "resource_mismatch") return "Этот ресурс относится к другому сайту. Выберите подходящий из списка.";
     if (e.code === "resource_in_other_project") return "Этот ресурс уже подключен к другому вашему сайту. Выберите другой ресурс или сначала отключите его в том проекте.";
@@ -367,6 +369,7 @@ const CONNECT_ERRORS: Record<string, string> = {
   denied: "Вы не дали доступ в Яндексе. Без него мы не увидим Метрику и Вебмастер.",
   scopes_missing: "Яндекс выдал не все права: нужны чтение Метрики и Вебмастера. Подключите еще раз и отметьте оба права.",
   session_expired: "Время подключения вышло. Начните еще раз.",
+  superseded: CONNECT_SUPERSEDED,
   storage: "Хранилище доступов временно недоступно. Подключение не изменилось: повторите позже.",
   oauth_failed: "Подключение к Яндексу не удалось. Повторите позже.",
 };

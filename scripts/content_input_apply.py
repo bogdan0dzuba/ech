@@ -2,11 +2,11 @@
 """Сторона раннера канала входа в ech-content (PR 829, З6, решение 829, docs/CONTENT-REPO.md, раздел 6а).
 
 Работа `content-input.yml` вызывает два действия над рабочей копией закрытого репозитория содержимого:
-  manifest --repo R --out F   что УЖЕ лежит в `content/<slug>/` (brief-public.md, site-pages.tsv, plan.tsv): строки
+  manifest --repo R --out F   что УЖЕ лежит в `content/<slug>/` (brief-public.md, site-pages.tsv, plan.tsv, queries-yandex.tsv): строки
                               `slug<TAB>файл<TAB>признак` для `echo-ctl content-input` (sha256 файла; у plan.tsv значение
                               отметки `# plan_sha=` или `manual`, если отметки нет: файл положил человек)
   apply --repo R --json F     разложить ответ сервера по файлам и закоммитить КАЖДОГО клиента отдельным коммитом (граница
-                              клиента, scripts/check_content_range.py): только три имени файла в `content/<slug>/`, пути и
+                              клиента, scripts/check_content_range.py): только четыре имени файла в `content/<slug>/`, пути и
                               размеры проверяются здесь, а не только на сервере (ответ пришел по каналу, это не доверенный ввод)
   publish --repo R --ech E --base B
                               проверить КАЖДОГО клиента отдельно правилами статей и границей клиента (скрипты текущего main
@@ -33,7 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_public_content import PUBLIC_CLIENTS  # noqa: E402  публичные клиенты в ech-content не лежат
 
-FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv")  # те же имена и порядок, что app/echo_api/content_input.py
+FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv")  # те же имена и порядок, что app/echo_api/content_input.py
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MARK_PREFIX = "# plan_sha="
 MARK_RE = re.compile(r"# plan_sha=([0-9a-f]{64})")

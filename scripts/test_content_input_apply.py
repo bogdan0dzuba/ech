@@ -253,11 +253,11 @@ class Apply(unittest.TestCase):
     def test_files_equal_server_constants(self):
         """Имена, отметка и пределы совпадают с серверным модулем (тот же тест в app/tests/test_content_input.py)."""
         src = (HERE.parent / "app" / "echo_api" / "content_input.py").read_text(encoding="utf-8")
-        self.assertIn('FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv")', src)
+        self.assertIn('FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME)', src)
         self.assertIn('MARK_PREFIX = "# plan_sha="', src)
         self.assertIn("MAX_LINES = %d" % cia.MAX_MANIFEST_LINES, src)
         self.assertIn('SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")', src)
-        self.assertEqual(cia.FILES, ("brief-public.md", "site-pages.tsv", "plan.tsv"))
+        self.assertEqual(cia.FILES, ("brief-public.md", "site-pages.tsv", "plan.tsv", "queries-yandex.tsv"))
 
 
 import test_check_articles as tca  # noqa: E402  фикстуры настоящих правил статей

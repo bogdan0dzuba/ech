@@ -6,7 +6,8 @@ const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 
 function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStorage = false, noClipboard = false, search = ''} = {}) {
-  const calls = [], visits = [], replaced = [], copied = [], timers = [], heard = {};
+  const calls = [], visits = [], replaced = [], copied = [], timers = [], heard = {}, limits = new Map();
+  let limitId = 0; // ограничение ожидания ответа: отдельно от опроса
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.hidden = true; }
     append(child) { this.children.push(child); }
@@ -15,7 +16,7 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
     select() { this.selected = true; }
   }
   const elements = Object.fromEntries(
-    ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done', 'wpoff'].map(id => [id, new Element()])
+    ['notice', 'domain', 'cards', 'content', 'copy', 'inapp', 'done', 'wpoff', 'intro', 'retry'].map(id => [id, new Element()])
   );
   const document = {
     getElementById: id => elements[id],
@@ -34,18 +35,23 @@ function setup(hash, {storage = {}, replies = [], agent = 'Mozilla/5.0', noStora
   const fetch = async (url, options) => {
     calls.push([url, JSON.parse(options.body)]);
     const reply = replies.shift();
-    if (!reply) throw Error('network');
+    if (reply === 'hang') return new Promise((_, no) => options.signal.addEventListener('abort', () => no(Error('aborted'))));
+    if (!reply) throw TypeError('Failed to fetch');
     if (typeof reply === 'number') return {ok: false, status: reply};
     if (reply.error) return {ok: false, status: 409, json: async () => reply};
     return {ok: true, json: async () => reply};
   };
-  const window = {addEventListener: () => {}};
-  vm.runInNewContext(source, {document, sessionStorage, location, history, navigator, window, fetch, URL, URLSearchParams,
-    setTimeout: run => timers.push(run), clearTimeout: id => { timers[id - 1] = null; }});
+  const window = {addEventListener: (name, run) => { heard[name] = run; }};
+  vm.runInNewContext(source, {document, sessionStorage, location, history, navigator, window, fetch, URL, URLSearchParams, AbortController,
+    setTimeout: (run, ms) => { if (ms < 15000) return timers.push(run); limits.set(++limitId, [run, ms]); return 'limit' + limitId; },
+    clearTimeout: id => { if (String(id).startsWith('limit')) limits.delete(Number(id.slice(5))); else timers[id - 1] = null; }});
   const card = index => elements.cards.children[index];
   return {
     storage, calls, visits, replaced, copied, elements, card, document,
     back: () => heard.visibilitychange(),
+    online: () => heard.online(),
+    limits: () => [...limits.values()].map(([, ms]) => ms),
+    expire: () => [...limits.values()].forEach(([run]) => run()),
     tick: async () => { const run = timers.filter(Boolean).at(-1); timers.length = 0; if (run) await run(); return Boolean(run); },
     text: index => card(index).children.map(c => c.textContent).join(' | '),
     press: (index, label) => card(index).children.find(c => c.tag === 'button' && c.textContent === label).onclick()
@@ -700,5 +706,119 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(cyr.text(2), /по адресу blog\.окна\.рф.*управляют доменом окна\.рф/);
   await button(cyr.card(2), 'Скопировать задание с записью').onclick();
   assert.match(cyr.copied[0], /для blog\.окна\.рф \(blog\.xn--80atjc\.xn--p1ai\)/);
+  // ---- раунд 13 (№1206) ----
+  // первая загрузка сорвалась: повтор кнопкой, при возврате сети и на вкладку; погашенную ссылку не повторяем
+  for (const reply of [undefined, 503]) {
+    const heal = [page => page.elements.retry.onclick(), page => page.online(), page => page.back()];
+    for (const again of heal) {
+      const page = setup('#secret', {replies: [reply, status], search:'?login=yandex'});
+      await settle(); await settle();
+      assert.equal(page.elements.retry.hidden, false);
+      assert.match(page.elements.notice.textContent, /не загрузилась.*«Повторить»/);
+      await again(page); await settle();
+      assert.equal(page.calls.length, 2);
+      assert.equal(page.elements.retry.hidden, true);
+      assert.equal(page.elements.content.hidden, false);
+      assert.match(page.elements.notice.textContent, /Вход в Яндекс не завершился/); // причина возврата не потерялась
+    }
+  }
+  const over = setup('#secret', {replies: [410, status]});
+  await settle();
+  assert.equal(over.elements.retry.hidden, true);
+  await over.online(); await over.back(); await settle();
+  assert.equal(over.calls.length, 1);
+  const net = setup('#secret', {replies: [status, half]});
+  await settle();
+  await net.online(); await settle();
+  assert.equal(net.text(0), 'Яндекс | Подключено');
+  // ответа нет: ждем ограниченное время, действие не повторяем, состояние перечитываем
+  const entered = {...status, yandex:step('waiting')};
+  for (const [after, words, busy] of [[entered, /перестали ждать.*известно сейчас/, /Вход начат/], [undefined, /обновить страницу не вышло/, /Метрика/],
+    [410, /больше не действует/, null]]) {
+    const hung = setup('#secret', {replies: [status, 'hang', after]});
+    await settle();
+    assert.deepEqual(hung.limits(), []); // ответ пришел: ограничение снято
+    const pressed = hung.press(0, CREATE);
+    await settle();
+    assert.deepEqual(hung.limits(), [20000]);
+    hung.expire();
+    await pressed;
+    assert.deepEqual(hung.calls.map(c => c[0]), ['/access-link/status', '/access-link/start', '/access-link/status']);
+    assert.match(hung.elements.notice.textContent, words);
+    assert.deepEqual(hung.visits, []);
+    if (busy) assert.match(hung.text(0), busy);
+    else assert.equal(hung.elements.content.hidden, true);
+  }
+  const slow = setup('#secret', {replies: [{...both, site:wordpress('pending')}, 'hang', both]});
+  await settle();
+  const asking = button(last(slow), 'Подключить сайт').onclick();
+  await settle();
+  assert.deepEqual(slow.limits(), [45000]); // сервер сам ждет сайт клиента до 25 секунд
+  slow.expire(); await asking;
+  const cold = setup('#secret', {replies: ['hang', status]});
+  await settle();
+  cold.expire(); await settle();
+  assert.equal(cold.elements.retry.hidden, false);
+  // работа остановлена: входа не предлагаем, анонсов не обещаем; сняли остановку, и страница прежняя
+  const paused = {...status, held:true, google:step('connected'), site:null,
+    telegram:{status:'connected', channel:'kuhni', channel_title:'Кухни', autopost:true}};
+  const halt = setup('#secret', {replies: [paused, {...paused, held:false}]});
+  await settle();
+  const cardsText = halt.elements.cards.children.map(c => c.children.map(n => n.textContent).join(' | '));
+  assert.deepEqual(cardsText, ['Google | Подключено', 'Telegram-канал | Подключено']);
+  assert.equal(halt.elements.intro.hidden, true);
+  assert.equal(halt.elements.done.hidden, false);
+  assert.match(halt.elements.done.textContent, /приостановлена.*не сохранится, анонсы не выходят/);
+  assert.equal(await halt.tick(), false);
+  await halt.back(); await settle();
+  assert.equal(halt.elements.intro.hidden, false);
+  assert.ok(button(halt.card(0), READ));
+  assert.equal(halt.elements.done.hidden, true);
+  const cached = plugin('code_not_visible');
+  // остановили, пока страница была открыта: любое действие приводит к тому же экрану
+  for (const [index, label] of [[0, READ], [2, 'Подключить Telegram'], [3, 'Кэш очищен, проверить']]) {
+    const page = setup('#secret', {replies: [{...status, telegram:tg('none'), site:cached.site}, {error:'service_hold'}, paused]});
+    await settle();
+    await page.press(index, label);
+    assert.match(page.elements.done.textContent, /приостановлена/);
+    assert.equal(page.elements.notice.textContent, '');
+    assert.deepEqual(page.visits, []);
+    assert.equal(await page.tick(), false); // опрос сайта прекращен
+  }
+  // доступ для статей есть, а счетчик не встал: не «Готово», назван тот, за кем следующий шаг
+  for (const [state, words, end] of [['plugin_blocked', /не принимает его от нас.*займется тот, кто прислал/, /счетчик на сайте пока не работает.*займется тот/],
+    ['plugin_other_values', /вписаны другие значения, а чужое мы не меняем/, /счетчик на сайте пока не работает.*займется тот/],
+    ['code_not_visible', /мешает кэш/, /Осталось очистить кэш сайта/]]) {
+    const page = setup('#secret', {replies: state === 'code_not_visible' ? [plugin(state), {site:plugin(state).site}] : [plugin(state), plugin('connected')]});
+    await settle();
+    assert.match(page.text(2), /Доступ для статей есть, счетчик на сайте пока не работает/);
+    assert.match(page.text(2), words);
+    assert.match(page.elements.done.textContent, end);
+    assert.doesNotMatch(page.elements.done.textContent, /Готово/);
+    const check = button(last(page), 'Кэш очищен, проверить');
+    assert.equal(Boolean(check), state === 'code_not_visible');
+    if (check) { await check.onclick(); assert.match(page.elements.notice.textContent, /Код виден обычно через минуту/); }
+    else { // разберут без клиента: страница обновится сама
+      assert.equal(await page.tick(), true);
+      assert.match(page.elements.done.textContent, /^Готово/);
+    }
+  }
+  // счетчик работает, не хватает подтверждения в Яндексе: счетчик не ругаем
+  const tagged = plugin('plugin_blocked'); tagged.site.wordpress.tag = true;
+  for (const reply of [tagged, code('staff', {tag:true})]) {
+    const page = setup('#secret', {replies: [reply]});
+    await settle();
+    assert.match(page.elements.done.textContent, /^Доступ получен, но сайт в Яндексе пока не подтвержден\./);
+    assert.doesNotMatch(page.text(2) + page.elements.done.textContent, /[Сс]четчик[^.]*не (работает|поставлен)/);
+  }
+  const verify = setup('#secret', {replies: [plugin('reconnect_wordpress')]});
+  await settle();
+  assert.match(verify.text(2), /Доступ проверяем/);
+  assert.match(verify.elements.done.textContent, /доступ к сайту нужно проверить еще раз/);
+  const team = setup('#secret', {replies: [code('staff'), code('done')]});
+  await settle();
+  assert.match(last(team).children[1].textContent, /займется тот, кто прислал ссылку/);
+  assert.match(team.elements.done.textContent, /^Доступ получен, но счетчик/);
+  assert.equal(await team.tick(), true);
   console.log('Переходы страницы проверены');
 })().catch(error => { console.error(error); process.exitCode = 1; });

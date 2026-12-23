@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { agentConnectPrompt, developerSpec, handoffLink, type ConnectContext, type HandoffKind } from "../connectPrompts";
+import { agentConnectPrompt, developerSpec, HANDOFF_NO_LINK, handoffLink, type ConnectContext, type HandoffKind } from "../connectPrompts";
 import { toast } from "../ui/kit";
 
 async function copyText(text: string, ok: string): Promise<boolean> {
@@ -29,6 +29,7 @@ export function HandoffActions({ ctx }: { ctx: ConnectContext }) {
     if (!ok) setOpen(kind);
   }
   async function share() {
+    if (!link) return;
     // на телефоне системное меню «Поделиться», иначе ссылка в буфер
     if (typeof navigator.share === "function") {
       try {
@@ -54,10 +55,17 @@ export function HandoffActions({ ctx }: { ctx: ConnectContext }) {
         <button type="button" className="btn" onClick={() => void copy("dev")}>
           Инструкция для разработчика
         </button>
-        <button type="button" className="btn ghost" onClick={() => void share()}>
-          Отправить ссылку разработчику
-        </button>
+        {link && (
+          <button type="button" className="btn ghost" onClick={() => void share()}>
+            Отправить ссылку разработчику
+          </button>
+        )}
       </div>
+      {!link && (
+        <p className="small muted" style={{ margin: 0 }} data-handoff-no-link>
+          {HANDOFF_NO_LINK}
+        </p>
+      )}
       <details open={open === "agent"} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open ? "agent" : open === "agent" ? null : open)}>
         <summary className="small">Показать задание для ИИ-агента</summary>
         <pre className="ai-task-text mono small" data-handoff-text="agent">{agent}</pre>
@@ -65,9 +73,11 @@ export function HandoffActions({ ctx }: { ctx: ConnectContext }) {
       <details open={open === "dev"} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open ? "dev" : open === "dev" ? null : open)}>
         <summary className="small">Показать инструкцию для разработчика</summary>
         <pre className="ai-task-text mono small" data-handoff-text="dev">{dev}</pre>
-        <p className="small muted" style={{ margin: "8px 0 0", overflowWrap: "anywhere" }}>
-          Ссылка: <a href={link}>{link}</a>
-        </p>
+        {link && (
+          <p className="small muted" style={{ margin: "8px 0 0", overflowWrap: "anywhere" }}>
+            Ссылка: <a href={link}>{link}</a>
+          </p>
+        )}
       </details>
     </div>
   );

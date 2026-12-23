@@ -597,10 +597,16 @@ export function handoffHash(ctx: Pick<ConnectContext, "siteUrl" | "blogUrl" | "e
   return p.toString();
 }
 
-/** Полная ссылка на страницу задания: origin кабинета + /handoff#... */
-export function handoffLink(origin: string, ctx: Pick<ConnectContext, "siteUrl" | "blogUrl" | "engine" | "generator" | "method" | "engineBy">, kind: HandoffKind): string {
-  return `${origin.replace(/\/+$/, "")}/handoff#${handoffHash(ctx, kind)}`;
+/**
+ * Полная ссылка на страницу задания: origin кабинета + /handoff#... null: получатель такой адрес раздела или сайта не
+ * примет (parseHandoffHash), ссылку не предлагаем, отправлять нужно текст (HANDOFF_NO_LINK).
+ */
+export function handoffLink(origin: string, ctx: Pick<ConnectContext, "siteUrl" | "blogUrl" | "engine" | "generator" | "method" | "engineBy">, kind: HandoffKind): string | null {
+  const hash = handoffHash(ctx, kind);
+  return parseHandoffHash(hash, "") ? `${origin.replace(/\/+$/, "")}/handoff#${hash}` : null;
 }
+
+export const HANDOFF_NO_LINK = "Ссылкой эту инструкцию не отправить: адрес раздела или сайта в нее не помещается. Отправьте скопированный текст, адреса в нем верные.";
 
 /**
  * Разбор ссылки: только известные значения, адреса https без логина, порта и запроса, раздел на том же хосте, что сайт.

@@ -64,6 +64,12 @@ CODE_STEPS = {
 
 # Причины настройки (`site_setup.needs`), которые закрывает администратор WordPress по той же ссылке
 PLUGIN_NEEDS = ("install_plugin", "allow_plugin")
+# доступ есть, а код на сайт не встал. Мешает кэш: его чистит тот, кто ведет сайт, остальное разбирает сотрудник.
+# reconnect_wordpress при работающем доступе: доступ вернули, а прохода еще не было, или пароль не читается у нас
+PLUGIN_TROUBLE = ("plugin_blocked", "plugin_other_values", "code_not_visible", "reconnect_wordpress")
+# причины, при которых мы еще смотрим сайт; вторые две, только пока на сайте нет счетчика
+CHECKING = ("counter_unknown",)
+CHECKING_CODE = ("add_webmaster", "site_closed")
 
 
 class Secret(BaseModel):
@@ -87,7 +93,8 @@ def page_state(db: Session, client_id) -> dict | None:
     running = data["status"] == "active" and data["yandex"]
     out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])
     out["checking"] = (running and data["channel"] not in CODE_STEPS  # остальным скажет _code
-                       and all(n["code"] == "counter_unknown" for n in data["needs"])  # разберемся сами
+                       and all(n["code"] in CHECKING or n["code"] in CHECKING_CODE and not data["steps"]["code"]
+                               for n in data["needs"])
                        and not all(data["steps"][k] for k in ("code", "webmaster")))
     # настройка за 30 дней не закончилась и больше не смотрит: «дальше все сделаем мы» неправда
     out["stopped"] = data["status"] == "expired" and data["yandex"]
@@ -100,10 +107,12 @@ def _wordpress(db, client_id, data) -> dict | None:
     row = wpc.get(db, client_id)
     base = _install(row, data["site"])
     status = "connected" if row is not None and row.status == "active" else "pending"
-    if status == "connected":  # доступ для статей есть, а плагин со счетчиком еще ждет администратора сайта
-        status = next((n["code"] for n in data["needs"] if n["code"] in PLUGIN_NEEDS), status)
+    if status == "connected":  # доступ для статей есть, а счетчика через плагин на сайте еще нет
+        status = next((n["code"] for n in data["needs"] if n["code"] in PLUGIN_NEEDS + PLUGIN_TROUBLE), status)
     again = row is not None and row.status == "needs_action"  # доступ был: плагин, скорее всего, на месте
-    return {"status": status, "again": again, "upload_url": base + "/wp-admin/plugin-install.php?tab=upload",
+    # tag: счетчик на сайте работает, плагину осталось поставить только код подтверждения Яндекса
+    return {"status": status, "again": again, "tag": status in PLUGIN_TROUBLE and data["steps"]["code"],
+            "upload_url": base + "/wp-admin/plugin-install.php?tab=upload",
             "settings_url": base + wa.PLUGIN_FILE + "?page=echo-ai-connect"}
 
 
@@ -121,8 +130,10 @@ def _code(data) -> dict | None:
     """Код для вставки. Только то, чего ждет настройка сайта: второй счетчик рядом с работающим не предлагаем, а
     работающий счетчик без кода подтверждения Вебмастера это еще не «готово»."""
     steps = CODE_STEPS.get(data["channel"])
-    if steps is None or data["status"] == "off":
+    if data["status"] == "off":
         return None
+    if steps is None:
+        return _code_by_us(data)
     if data["status"] == "active" and data["yandex"]:
         code_needs = [n for n in data["needs"] if n["code"] == "install_code"]
         asked = [n.get("reason") for n in code_needs]
@@ -151,6 +162,25 @@ def _code(data) -> dict | None:
         if not data["needs"] and not done["code"]:
             return {"status": "preparing"}
     return {"status": "done"} if data["steps"]["code"] else None
+
+
+def _code_by_us(data) -> dict | None:
+    """WordPress и репозиторий: код ставим мы, вставлять его клиенту не даем. Показываем только то, из-за чего не
+    поставили: вставка на сайте уже есть или может быть (check), проверяем сами (wait), разбирает сотрудник (staff)."""
+    if data["status"] != "active" or not data["yandex"]:
+        return None
+    reasons = [n.get("reason") for n in data["needs"] if n["code"] == "install_code"]
+    if data["steps"]["code"]:  # счетчик работает: не хватать может только кода подтверждения Яндекса
+        reasons = [] if data["steps"]["webmaster"] else [r for r in reasons if r not in (
+            *site_setup.COUNTER_REASONS, "metrika_silent")]
+        return {"status": "staff", "tag": True} if reasons else None
+    if any(r in STAFF_REASONS for r in reasons):
+        return {"status": "wait"}
+    if any(r in site_setup.COUNTER_REASONS for r in reasons):
+        return {"status": "check", "check": "off" if "inactive" in reasons else "unseen",
+                "counter_id": data["values"]["counter_id"]}
+    hidden = data["channel"] == "repo" and any(n["code"] == "code_not_visible" for n in data["needs"])
+    return {"status": "staff"} if reasons or hidden else None
 
 
 # что мешает адресу подтвержденного блога и что с этим сделать. Кодов нет здесь: запись клиента верна, чинить нам
@@ -257,7 +287,7 @@ def check(body: Secret, db: Session = Depends(get_db), resolver=Depends(blog.get
     cid = link["client_id"]
     state, soon = page_state(db, cid) or {}, False
     if (state.get("code") or {}).get("status") in ("ready", "check") or (
-            state.get("wordpress") or {}).get("status") in PLUGIN_NEEDS:
+            state.get("wordpress") or {}).get("status") in (*PLUGIN_NEEDS, "code_not_visible"):
         try:
             if site_setup.check_now(db, cid):
                 site_setup.submit(cid, runner, deps)

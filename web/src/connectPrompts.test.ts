@@ -232,7 +232,7 @@ describe("шаги для человека и выбор способа", () => 
 
 describe("ссылка на задание", () => {
   it("туда и обратно: только адрес, раздел, движок, способ", () => {
-    const link = handoffLink("https://app.echo-ai.tech/", LIDA, "dev");
+    const link = handoffLink("https://app.echo-ai.tech/", LIDA, "dev")!;
     expect(link.startsWith("https://app.echo-ai.tech/handoff#v=1&for=dev&site=")).toBe(true);
     const back = parseHandoffHash(link.slice(link.indexOf("#")), CAB)!;
     expect(back.kind).toBe("dev");

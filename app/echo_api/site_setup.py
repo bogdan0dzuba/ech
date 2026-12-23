@@ -1003,6 +1003,10 @@ class Pass:
 
     def install_wordpress(self, missing: dict) -> None:
         with self.factory() as db:
+            row = wp_credentials.get(db, self.client_id)
+            if row is not None and row.status == "needs_action":  # доступ был и пропал: возвращает его клиент
+                return self.need("reconnect_wordpress")
+            used = row.app_password_enc if row is not None else None
             try:
                 loaded = wp_credentials.load(db, self.client_id)
             except crypto.KeyUnavailable:
@@ -1019,8 +1023,9 @@ class Pass:
             try:
                 state = adapter.connect_state()
             except EditError as e:
-                code = {"not_found": "install_plugin", "forbidden": "allow_plugin",
-                        "auth": "reconnect_wordpress"}.get(e.code)
+                if e.code == "auth" and used is not None and self._wordpress_lost(adapter, used):
+                    return self.need("reconnect_wordpress")
+                code = {"not_found": "install_plugin", "forbidden": "allow_plugin"}.get(e.code)
                 if code == "install_plugin":
                     self.need(code, connected=True)
                 elif code:
@@ -1058,6 +1063,15 @@ class Pass:
                 self.soon = True
                 return None
             return self.finish_op(op_id, "done")
+
+    def _wordpress_lost(self, adapter, used: bytes) -> bool:
+        """Плагин ответил 401. Доступ потерян, только если сам WordPress тоже не узнал пароль: тогда это видят кабинет,
+        публикатор и ссылка клиента. Сбой сети, защита одного адреса или доступ, который тем временем вернули: False."""
+        report = adapter.check_access()
+        if report.problem not in wp_credentials.LOST:
+            return False
+        with self.factory() as db:
+            return wp_credentials.mark_lost(db, self.client_id, used, report.problem)
 
     def _settle_plugin(self, op: SiteSetupOp, have: dict) -> None:
         """Запись с неизвестным исходом решает чтение. Повтор безопасен: плагин сам сверяет прежние значения."""

@@ -26,6 +26,7 @@ from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.models import (
     AppUser,
+    AuditLog,
     Client,
     ClientBlog,
     Connection,
@@ -2654,6 +2655,59 @@ def test_plugin_refusing_writes_asks_a_person(db, world):
     begin(db, cid, uid)  # человек нажал «Проверить»: пробуем снова
     go(db, cid, world)
     assert world.plugin["metrika_id"] == "555001" and codes(db, cid) == []
+
+
+def refusing(world, me, plugin=401):
+    """Плагин не узнает пароль; что при этом отвечает сам WordPress, задает me."""
+    asked = []
+
+    def answer(request):
+        asked.append(request.url.path.rsplit("/", 1)[-1])
+        if asked[-1] == "me":
+            if me is None:
+                raise httpx.ConnectTimeout("сеть")
+            return me
+        return httpx.Response(plugin, json={"code": "incorrect_password"})
+
+    world.wp = answer
+    return asked
+
+
+@pytest.mark.parametrize("code, reason", [
+    ("incorrect_password", "credentials"), ("rest_not_logged_in", "not_logged_in")])
+def test_refused_wordpress_password_is_a_lost_access(db, world, code, reason):
+    """Раунд 13, п. 4: отказ подтвердил сам WordPress. Это видят кабинет, публикатор и ссылка, а не только настройка."""
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    asked = refusing(world, httpx.Response(401, json={"code": code}))
+    begin(db, cid, uid)
+    go(db, cid, world)
+    row = wpc.get(db, cid)
+    assert (row.status, row.reason) == ("needs_action", reason) and codes(db, cid) == ["reconnect_wordpress"]
+    assert wpc.load(db, cid) is None
+    seen = len(asked)
+    go(db, cid, world, 2)  # дальше пароль, который не приняли, не шлем и плагин ставить не просим
+    assert len(asked) == seen and codes(db, cid) == ["reconnect_wordpress"]
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "wordpress.lost")) == 1
+    del world.wp
+    world.plugin = dict(EMPTY)
+    wp_access(db, cid, uid, world)
+    go(db, cid, world)
+    assert world.plugin["metrika_id"] == "555001" and codes(db, cid) == []
+
+
+@pytest.mark.parametrize("me", [
+    None, httpx.Response(503), httpx.Response(200, json={"capabilities": {"publish_posts": True}})])
+def test_unconfirmed_refusal_keeps_the_access(db, world, me):
+    """Сеть, сбой сайта или защита адреса плагина: доступ работает, повторяется раз за разом: разбирает человек."""
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    refusing(world, me)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert wpc.get(db, cid).status == "active" and codes(db, cid) == []
+    go(db, cid, world, ss.HIDDEN_AFTER + 1)
+    assert wpc.get(db, cid).status == "active" and codes(db, cid) == ["plugin_blocked"]
 
 
 def test_plugin_refusals_are_forgotten_in_a_day(db, world):

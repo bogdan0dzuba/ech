@@ -43,6 +43,25 @@ describe("кнопки передачи подключения", () => {
     expect(link).not.toMatch(/token|brief|client/i);
   });
 
+  // раунд 13 (Issue 1206), п. 16: кабинет принимает и такие разделы, а получатель ссылки нет
+  it.each(["/%D0%B1%D0%BB%D0%BE%D0%B3/", "/Blog/", "/ru/a/b/c/blog/", `/${"a".repeat(83)}/`])("раздел %s: ссылки, которая не откроется, нет, а текст копируется с верным разделом", async (path) => {
+    const user = userEvent.setup();
+    const writeText = clipboard();
+    const ctx = { ...LIDA, blogUrl: `https://lida-ai.ru${path}` };
+    const { container } = render(<HandoffActions ctx={ctx} />);
+    expect(screen.queryByRole("button", { name: "Отправить ссылку разработчику" })).toBeNull();
+    expect(container.querySelector('a[href*="/handoff"]')).toBeNull();
+    expect(screen.getByText(/Ссылкой эту инструкцию не отправить/)).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Инструкция для разработчика" }));
+    expect(writeText.mock.calls.at(-1)![0]).toContain(ctx.blogUrl);
+  });
+
+  it("обычный раздел: ссылка есть, о ее отсутствии не говорим", () => {
+    render(<HandoffActions ctx={LIDA} />);
+    expect(screen.getByRole("button", { name: "Отправить ссылку разработчику" })).toBeTruthy();
+    expect(screen.queryByText(/Ссылкой эту инструкцию не отправить/)).toBeNull();
+  });
+
   it("буфер недоступен: текст раскрывается, чтобы выделить вручную", async () => {
     const user = userEvent.setup();
     Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) }, configurable: true });

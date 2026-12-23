@@ -115,14 +115,38 @@ def test_allow_button_lets_the_plugin_take_the_counter(web, owner, phone, wp, db
         setup_state(db, owner, needs=[], consent_actions=before, consent_source=source, host=host,
                     status="active" if active else "off")
         site_setup.allow_plugin(db, cid(owner), None)
+        db.commit()
         assert actions() == want, (active, source, host)
-    setup_state(db, owner, needs=[], consent_actions=before, consent_source="owner", host=WP_HOST, status="active")
+    setup_state(db, owner, needs=[{"code": "install_plugin", "connected": False}], consent_actions=before,
+                consent_source="owner", host=WP_HOST, status="active")
+    asked = lambda: site_setup.view(db, cid(owner))["needs"][0].get("link")  # noqa: E731
+    assert asked() is None  # ссылки нет: плагин ставит сотрудник
     token = issue(web, owner, WP_HOST)
+    assert asked() is True
     assert allow(phone, state_of(press(phone, token)), rejected="true") != "ok" and actions() == before
     unlimit(db)
     assert allow(phone, state_of(press(phone, token))) == "ok" and actions() == [*before, "install_wordpress"]
     journal = [a for a in db.scalars(select(AuditLog)) if a.action == "site_setup.allow_plugin"]
     assert len(journal) == 2 and journal[-1].detail["by_link"] is True
+    assert journal[-1].actor_user_id == row(db).created_by is not None
+    assert db.scalar(select(SiteSetup.needs)) == []  # прежняя просьба не висит до следующего прохода
+
+
+def test_access_and_the_plugin_action_are_saved_together(web, owner, phone, wp, db, monkeypatch):  # noqa: F811
+    """Сбой посередине не оставляет доступ без действия: повторное «Разрешить» ответило бы already_connected."""
+    before = ["counter_create", "webmaster_add"]
+    setup_state(db, owner, needs=[], consent_actions=before, consent_source="owner", host=WP_HOST, status="active")
+    token = issue(web, owner, WP_HOST)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("обрыв")
+
+    monkeypatch.setattr(site_setup, "nudge", broken)  # последнее, что делает сохранение перед commit
+    assert allow(phone, state_of(press(phone, token))) != "ok"
+    db.rollback()
+    saved = row(db)
+    assert saved is None or saved.status != "active"
+    assert db.scalar(select(SiteSetup.consent_actions)) == before
 
 
 def test_without_the_plugin_or_for_another_engine(web, owner, phone, wp, db):  # noqa: F811

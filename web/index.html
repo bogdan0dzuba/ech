@@ -20,6 +20,23 @@
       @keyframes boot-show { to { opacity: 1; } }
       @keyframes boot-late { to { visibility: visible; } }
     </style>
+    <script>
+      /* Страница открыта до смены версии, а ее файлов на сервере уже нет: берем свежую страницу сами, адрес сохраняется
+         (Issue 1206, раунд 14, п. 28). Перезагрузка только когда сервер ответил страницей без этого файла, поэтому цикла
+         нет, а без связи остается надпись ниже. Код этой сборки еще не пришел, поэтому скрипт встроен в страницу. */
+      document.addEventListener("error", function (e) {
+        var t = e.target;
+        var file = t && t.tagName === "SCRIPT" ? t.src : t && t.tagName === "LINK" && t.rel === "stylesheet" ? t.href : "";
+        var path = file && new URL(file).pathname;
+        if (!path || path.indexOf("/assets/") !== 0) return;
+        fetch("/index.html", { cache: "no-store", credentials: "omit" })
+          .then(function (r) { return r.ok ? r.text() : ""; })
+          .then(function (html) {
+            if (html.indexOf('id="root"') > 0 && html.indexOf(path) < 0) location.reload();
+          })
+          .catch(function () {});
+      }, true);
+    </script>
   </head>
   <body>
     <div id="root">

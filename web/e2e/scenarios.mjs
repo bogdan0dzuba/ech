@@ -148,6 +148,35 @@ export const scenarios = {
       await page.unroute(file);
     }
   },
+  async bootStale({ page, check }) {
+    // Страница получена до смены версии, ее кода на сервере уже нет: открывается свежая сама, без нажатий и без цикла
+    const url = `${process.env.BASE ?? "http://127.0.0.1:5174"}/handoff#v=1`;
+    const gone = "/assets/index-OLDBUILD.js";
+    const fresh = await (await page.request.get(url)).text();
+    const stale = fresh.replace(/src="\/(assets\/index-[^"]+|src\/main\.tsx[^"]*)"/, `src="${gone}"`)
+      .replace(/<script type="module" src="\/@vite\/client"><\/script>/, ""); // в разработке: из подмененной страницы его сокет закрыт браузером
+    check(stale.includes(gone), "в странице подменен адрес кода");
+    let docs = 0;
+    let old = 1; // сколько раз подряд сервер отдает прежнюю страницу
+    await page.route(`**${gone}`, (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "import '/assets/index-OLDCHUNK.js'" }));
+    await page.route("**/assets/index-OLDCHUNK.js", (route) => route.abort("connectionfailed"));
+    await page.route("**/handoff", (route) => (docs++ < old ? route.fulfill({ contentType: "text/html", body: stale }) : route.continue()));
+    await page.goto(url, { waitUntil: "commit" });
+    check(await visible(page.getByRole("heading").first()), "свежая страница открылась сама");
+    check(docs === 2, `страница запрошена ровно дважды (${docs})`);
+    check(page.url() === url, `часть адреса после # на месте (${page.url()})`);
+    // свежая страница ссылается на тот же недоступный файл: перезагрузка не поможет, остается надпись
+    docs = 0;
+    old = Infinity;
+    await page.route("**/index.html", (route) => route.fulfill({ contentType: "text/html", body: stale }));
+    await page.goto("about:blank");
+    const asked = page.waitForResponse("**/index.html");
+    await page.goto(url, { waitUntil: "commit" });
+    await (await asked).finished();
+    await page.waitForTimeout(500);
+    check(docs === 1, `без новой версии перезагрузки нет (${docs})`);
+    check(await visible(page.getByText("Загружаем кабинет…")), "надпись загрузки на месте");
+  },
   async loginEmail({ page, check, go, noOverflow, noYo, shot }) {
     // Вход по почте: код в демо 123456; Яндекс не привязан, привязка в настройках
     await go("/?mock=fresh&mock_login=0");

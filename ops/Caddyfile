@@ -100,21 +100,61 @@ app.echo-ai.tech {
 		header Cache-Control "no-store"
 		respond "Кабинет скоро откроется." 503
 	}
+	# Файлы сборки (имя с хэшем) только из релизов: сначала текущий, затем любой из хранимых (их 5, deploy.yml), чтобы страница,
+	# открытая до смены версии, догрузила свой код (Issue 1206, раунд 14, п. 28). Файла нет нигде: 404, а не index.html с кодом
+	# 200, иначе браузер получает разметку вместо кода. Имя берется из регулярного выражения без косых черт, из каталога assets
+	# выйти нельзя; 40 знаков «?» это ровно полный sha: недокачанные <sha>.tmp и <sha>.up-... не подходят.
+	handle /assets/* {
+		@asset path_regexp asset ^/assets/([A-Za-z0-9_-][A-Za-z0-9._-]*)$
+		handle @asset {
+			@kept {
+				not file /assets/{re.asset.1}
+				file {
+					root /opt/echo/releases
+					try_files /????????????????????????????????????????/web/assets/{re.asset.1}
+				}
+			}
+			handle @kept {
+				root * /opt/echo/releases
+				rewrite * {file_match.relative}
+				file_server
+			}
+			handle {
+				@gone not file /assets/{re.asset.1}
+				header @gone Cache-Control "no-store"
+				file_server
+			}
+		}
+		handle {
+			header Cache-Control "no-store"
+			respond 404
+		}
+	}
 	handle {
 		# index.html и version.txt каждый раз сверяются с сервером: иначе после выката браузер по эвристике кэша
-		# открывает прежний кабинет (решение 939); файлы /assets/ с хэшем в имени кэшируются как раньше
-		@notassets not path /assets/*
-		header @notassets Cache-Control "no-cache"
+		# открывает прежний кабинет (решение 939); файлы /assets/ с хэшем в имени отдает блок выше
+		header Cache-Control "no-cache"
 		try_files {path} /index.html
 		file_server
 	}
 }
 
-# echo-api (FastAPI) слушает только локальный адрес. Пока службы нет, ответ 502.
+# echo-api (FastAPI) слушает только локальный адрес. При смене версии служба перезапускается и несколько секунд не принимает
+# соединения: запрос ждет ее до 30 секунд, а не получает 502 (Issue 1206, раунд 14, п. 27). Повторяется только
+# неудавшееся соединение, когда запрос до службы не дошел; начатый запрос не повторяется никогда (lb_retry_match не
+# совпадает ни с чем; без него Caddy повторял бы любой GET, в том числе возврат входа), поэтому дважды ничего не выполнится.
+# request_buffers: тело до 128 КиБ Caddy держит у себя, иначе повторить запрос с телом бывает нечем. Больше (выписка
+# банка): может остаться 502, как раньше. Предел мал намеренно: тела до проверки входа копятся в памяти Caddy.
+# Службы нет дольше 30 секунд: 502. Проверки здоровья (health_uri) нет намеренно: служба одна, выбирать не из кого, а
+# отметка «недоступна» держалась бы до следующей проверки и продлевала бы перерыв после запуска.
 (api_proxy) {
 	reverse_proxy 127.0.0.1:8000 {
-		health_uri /health
-		health_interval 10s
+		lb_try_duration 30s
+		lb_try_interval 250ms
+		lb_retry_match {
+			expression false
+		}
+		request_buffers 128KiB
 	}
 }
 

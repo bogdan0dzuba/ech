@@ -5,6 +5,8 @@
 # Проверяет: index.html (по корню и по адресу экрана через try_files) и version.txt отдаются с Cache-Control: no-cache,
 # то есть браузер сверяет их с сервером и после выката берет новый кабинет; файлы /assets/ (имя с хэшем) этого
 # заголовка не получают; ответы кабинета те же (200, содержимое файла).
+# Файлы прежних версий (Issue 1206, раунд 14, п. 28): файл /assets/ из хранимого релиза отдается как есть; файла нет ни в
+# одном релизе: 404 без кэша, а не index.html с кодом 200; недокачанные каталоги, другие файлы релиза и выход из assets закрыты.
 # Запуск: CADDY=/путь/к/caddy ops/test-caddy-cache.sh (без CADDY берется caddy из PATH). Права root не нужны.
 set -Eeuo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -27,6 +29,20 @@ for name, body in files.items():
     with open(os.path.join(web, name), "w") as f:
         f.write(body)
 
+releases = os.path.join(work, "releases")
+OLD = {"b" * 40 + "/web/assets/index-old111.js": "console.log('old')",
+       "c" * 40 + "/web/assets/style-old222.css": "body{}",
+       "c" * 40 + "/web/assets/index-abc123.js": "console.log('другой релиз')",
+       "d" * 40 + ".tmp/web/assets/index-partial.js": "conso",
+       "e" * 40 + ".up-0123456789ab/web/assets/index-up.js": "conso",
+       "b" * 40 + "/web/index.html": "<title>old</title>",
+       "b" * 40 + "/web/assets/sub/deep.js": "deep",
+       "b" * 40 + "/api/requirements.lock": "lock"}
+for name, body in OLD.items():
+    os.makedirs(os.path.dirname(os.path.join(releases, name)), exist_ok=True)
+    with open(os.path.join(releases, name), "w") as f:
+        f.write(body)
+
 adapted = json.load(open(work + "/adapted.json"))
 servers = adapted["apps"]["http"]["servers"]
 app = [s for s in servers.values()
@@ -34,7 +50,8 @@ app = [s for s in servers.values()
 assert len(app) == 1, "в Caddyfile нет единственного сервера с app.echo-ai.tech"
 text = json.dumps(app[0])
 assert "/opt/echo/current/web" in text, "у app.echo-ai.tech другой корень: проверка устарела"
-server = json.loads(text.replace("/opt/echo/current/web", web))
+assert "/opt/echo/releases" in text, "у app.echo-ai.tech нет файлов прежних релизов"
+server = json.loads(text.replace("/opt/echo/current/web", web).replace("/opt/echo/releases", releases))
 server.pop("logs", None)
 
 
@@ -68,12 +85,12 @@ try:
         r = c.getresponse()
         body = r.read().decode()
         c.close()
-        return r.status, r.getheader("Cache-Control"), body
+        return r.status, r.getheader("Cache-Control"), body, r.getheader("Content-Type") or ""
 
-    def case(name, path, want_cc, want_body):
+    def case(name, path, want_cc, want_body, want_status=200, want_type=""):
         global bad
-        status, cc, body = get(path)
-        ok = status == 200 and cc == want_cc and body == want_body
+        status, cc, body, ctype = get(path)
+        ok = status == want_status and cc == want_cc and body == want_body and want_type in ctype
         print(("ok  " if ok else "ПРОВАЛ ") + "%s: %s -> %s, Cache-Control=%r" % (name, path, status, cc))
         bad += 0 if ok else 1
 
@@ -82,10 +99,23 @@ try:
     case("index.html", "/index.html", "no-cache", files["index.html"])
     case("версия", "/version.txt", "no-cache", files["version.txt"])
     case("файл сборки", "/assets/index-abc123.js", None, files["assets/index-abc123.js"])
+    case("код прежнего релиза", "/assets/index-old111.js", None, "console.log('old')", want_type="javascript")
+    case("стили прежнего релиза", "/assets/style-old222.css?v=1", None, "body{}", want_type="text/css")
+    for name, path in (("файла нет ни в одном релизе", "/assets/index-none.js"), ("недокачанный релиз", "/assets/index-partial.js"),
+                       ("куски загрузки", "/assets/index-up.js"), ("шаблон в имени", "/assets/index-*.js"),
+                       ("шаблон, закодирован", "/assets/index-old11%3F.js"), ("каталог", "/assets/"),
+                       ("вложенный путь", "/assets/sub/deep.js"), ("имя с точки", "/assets/.hidden")):
+        case(name, path, "no-store", "", 404)
+    # выход из assets: путь сворачивается, ответ как у обычного адреса кабинета, файлов прежнего релиза нет
+    for path in ("/assets/../../api/requirements.lock", "/assets/%2e%2e/%2e%2e/api/requirements.lock", "/assets/..%2findex.html", "/api/requirements.lock"):
+        status, _, body, _ = get(path)
+        ok = "lock" not in body and "<title>old" not in body
+        print(("ok  " if ok else "ПРОВАЛ ") + "выход из assets: %s -> %s" % (path, status))
+        bad += 0 if ok else 1
 finally:
     caddy.terminate()
     caddy.wait(10)
 if bad:
     sys.exit("ПРОВАЛ: %d проверок" % bad)
-print("кэш кабинета: index.html и version.txt сверяются с сервером, файлы /assets/ без изменений")
+print("кэш кабинета: index.html и version.txt сверяются с сервером, файлы /assets/ берутся из хранимых релизов, иначе 404")
 PY

@@ -1011,3 +1011,38 @@ def test_ga4_holder_without_read_streams_still_blocks(web, db, gw, yapi):
     assert rm.ga4_holder(db, others, {"property_id": "444", "streams": None}) is not None  # нет данных не освобождает
     assert rm.ga4_holder(db, others, {"property_id": "444", "streams": [
         {"measurement_id": None, "uri": "https://lida-ai.ru"}]}) is None
+
+
+# ---------- старое окно (раунд 13, решение __PR__) ----------
+
+SEEN = {"url": "https://example.ru", "engine": "tilda", "metrika_counter_id": "11", "webmaster_host_id": None}
+
+
+@pytest.mark.parametrize("expected, status", [
+    (SEEN, 200), (None, 200), ({}, 200), ({"metrika_counter_id": "11"}, 200),
+    ({**SEEN, "url": "https://www.example.ru"}, 409),
+    ({**SEEN, "engine": "wordpress"}, 409), ({**SEEN, "metrika_counter_id": "13"}, 409),
+    ({"metrika_counter_id": None}, 409), ({**SEEN, "webmaster_host_id": "https:example.ru:443"}, 409)])
+def test_old_window_does_not_overwrite_the_site(web, db, yapi, expected, status):
+    sign_in(web)
+    base = {"url": "example.ru", "engine": "tilda", "metrika_counter_id": 11}
+    assert web.put("/api/site", headers=H, json=base).status_code == 200
+    body = {**base, "metrika_counter_id": None, "expected": expected}
+    r = web.put("/api/site", headers=H, json=body)
+    assert r.status_code == status, r.text
+    db.expire_all()
+    assert db.scalar(select(Site.metrika_counter_id)) == (
+        None if status == 200 else 11)
+
+
+def test_old_window_loses_the_race_too(web, db, gw, yapi, monkeypatch):
+    """Счетчик сменили, пока запрос на отключение прежнего ждал блокировку: отключать нечего."""
+    sign_in(web)
+    assert put_site(web, "example.ru", 11).status_code == 200
+    inner = TestClient(app, follow_redirects=False)
+    inner.cookies.update(web.cookies)
+    _after_site_read(monkeypatch, api_routes, lambda: put_site(inner, "example.ru", 13))
+    body = {"url": "example.ru", "metrika_counter_id": None, "expected": {"metrika_counter_id": "11"}}
+    assert err(web.put("/api/site", headers=H, json=body)) == (409, {"error": "site_changed"})
+    db.expire_all()
+    assert db.scalar(select(Site.metrika_counter_id)) == 13

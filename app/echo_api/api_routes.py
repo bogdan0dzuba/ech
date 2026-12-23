@@ -33,6 +33,7 @@ from echo_api import (
     site_off,
     site_plan_service,
     site_setup,
+    tg_channel,
     wp_credentials,
 )
 from echo_api import auth_service as svc
@@ -454,11 +455,28 @@ def _counter_id(value):
     return number
 
 
+class SiteExpected(BaseModel):
+    """Что экран показывал, когда человек нажал кнопку. Сверяются только переданные поля."""
+    url: str | None = Field(default=None, max_length=300)
+    engine: str | None = Field(default=None, max_length=20)
+    metrika_counter_id: str | None = Field(default=None, max_length=20)
+    webmaster_host_id: str | None = Field(default=None, max_length=300)
+
+    def outdated(self, site: Site | None) -> bool:
+        """Сайт с тех пор изменили в другом окне: действие относилось к прежним данным."""
+        for name in self.model_fields_set:
+            value = getattr(site, name, None)
+            if (None if value is None else str(value)) != getattr(self, name):
+                return True
+        return False
+
+
 class SiteBody(BaseModel):
     url: str = Field(max_length=300)
     engine: str = "unknown"
     metrika_counter_id: StrictInt | Annotated[StrictStr, Field(max_length=20)] | None = None
     webmaster_host_id: str | None = Field(default=None, max_length=300, pattern=r"^[A-Za-z0-9:._-]*$")
+    expected: SiteExpected | None = None
 
 
 def _check_site_domain(db: Session, client: Client, site: Site | None, url: str) -> None:
@@ -494,7 +512,8 @@ def put_site(
     409 not_connected и resource_unverifiable (сверить не с чем). Тот же счетчик, что уже сохранен, не сверяется:
     повторная правка сайта (Вебмастер, движок) не ломается и прежний выбор молча не снимается.
     Новый адрес сам ставит первую диагностику (Issue #439, site_plan_service.after_save), тот же адрес повторно нет.
-    Новый или другой счетчик Метрики или сайт Вебмастера сам ставит первый сбор их чисел (first_collect)."""
+    Новый или другой счетчик Метрики или сайт Вебмастера сам ставит первый сбор их чисел (first_collect).
+    expected: что показывал экран; в другом окне сайт с тех пор изменили: 409 site_changed, ничего не записано."""
     if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown", "static"):
         raise HTTPException(422, "bad_engine")
     try:
@@ -503,6 +522,8 @@ def put_site(
         raise HTTPException(422, "bad_url") from None
     counter = _counter_id(body.metrika_counter_id)
     stored = _site(db, cur.client.id)
+    if body.expected is not None and body.expected.outdated(stored):
+        raise HTTPException(409, "site_changed")
     _check_site_domain(db, cur.client, stored, url)
     snapshot = None if stored is None else (stored.url, stored.metrika_counter_id)  # по нему считается сверка
     counter_changed = counter is not None and (stored is None or stored.metrika_counter_id != counter)
@@ -526,6 +547,9 @@ def put_site(
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
     )
+    if body.expected is not None and body.expected.outdated(site):  # изменили, пока ждали Яндекс или блокировку
+        db.rollback()
+        raise HTTPException(409, "site_changed")
     # Повторная проверка под блокировкой закрывает гонку двух первых подключений.
     _check_site_domain(db, cur.client, site, url)
     # снимок сверен и без сверки: запрос, который оставляет счетчик как был, не должен молча вернуть старое значение,
@@ -564,6 +588,8 @@ def put_site(
     site_setup.on_site_changed(db, cur.client.id, url)
     site_setup.nudge(db, cur.client.id, counter_changed=site.metrika_counter_id != counter)
     if site.url != url:
+        # начатое подключение канала показывало прежний сайт: согласие на анонсы нового дают заново (решение __PR__)
+        tg_channel.drop_code(db, cur.client.id)
         service_activation.on_site_changed(db, cur.client.id, cur.user.id, "admin" if cur.support else "client")
         # выбор Google относился к прежнему сайту: сайт Search Console другого домена не подходит, ресурс GA4 тоже
         if site.gsc_site_url and not gsc_matches(site.gsc_site_url, url):

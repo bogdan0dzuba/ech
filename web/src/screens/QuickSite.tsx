@@ -4,6 +4,7 @@ import type { Engine } from "../api/types";
 import { useSession } from "../auth/session";
 import { checkSiteUrl } from "../domain/url";
 import { errorText } from "../errors";
+import { expectedSite, isSiteChanged } from "../expectedSite";
 import { engineFromProbe } from "../wizard";
 import { Banner, toast } from "../ui/kit";
 import { withContact } from "../ui/contact";
@@ -15,7 +16,7 @@ import { withContact } from "../ui/contact";
  */
 export function QuickSite({ onSaved, autoFocus = false, hint = true }: { onSaved?: () => void; autoFocus?: boolean; hint?: boolean }) {
   const api = useApi();
-  const { refresh } = useSession();
+  const { refresh, refreshQuiet } = useSession();
   const id = useId();
   const [url, setUrl] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -39,12 +40,13 @@ export function QuickSite({ onSaved, autoFocus = false, hint = true }: { onSaved
       } catch {
         /* проверка сайта недоступна или ограничена по частоте: сохраняем без нее */
       }
-      await api.saveSite({ url: c.url, engine: engine ?? "unknown", metrika_counter_id: null, webmaster_host_id: null });
+      await api.saveSite({ url: c.url, engine: engine ?? "unknown", metrika_counter_id: null, webmaster_host_id: null, expected: expectedSite(null) });
       await refresh();
       toast(engine ? "Сайт сохранен" : "Сайт сохранен. Движок уточните на шаге «Сайт»");
       onSaved?.();
     } catch (err) {
       setError(errorText(err));
+      if (isSiteChanged(err)) void refreshQuiet();
     } finally {
       setBusy(false);
     }

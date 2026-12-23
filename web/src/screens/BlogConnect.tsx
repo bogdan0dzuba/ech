@@ -9,6 +9,7 @@ import { agentConnectPrompt, developerSpec, handoffLink, selfSteps } from "../co
 import { githubChoosePending } from "../connectReturn";
 import { loadProbe } from "../loadProbe";
 import { errorText } from "../errors";
+import { expectedSite, isSiteChanged } from "../expectedSite";
 import { platformOf } from "../found";
 import { ENGINE_LABEL } from "../guides";
 import { isOwner } from "../roles";
@@ -80,7 +81,7 @@ async function copy(text: string, ok: string): Promise<boolean> {
 export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onStatus?: (status: BlogStatus | null) => void }) {
   const api = useApi();
   const me = useMe();
-  const { refresh } = useSession();
+  const { refresh, refreshQuiet } = useSession();
   const [params] = useSearchParams();
   const owner = isOwner(me);
   const site = me.site;
@@ -157,6 +158,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       await fn();
     } catch (e) {
       setError(errorText(e));
+      if (isSiteChanged(e)) void refreshQuiet();
     } finally {
       setBusy(null);
     }
@@ -172,7 +174,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       const hint = placeHint(probe, cur.url);
       let changed = false;
       if (method === "github_app" && engine === "static" && cur.engine !== "static") {
-        await api.saveSite({ url: cur.url, engine: "static", metrika_counter_id: cur.metrika_counter_id, webmaster_host_id: cur.webmaster_host_id });
+        await api.saveSite({ url: cur.url, engine: "static", metrika_counter_id: cur.metrika_counter_id, webmaster_host_id: cur.webmaster_host_id, expected: expectedSite(cur) });
         changed = true;
       }
       if ((method === "github_app" || method === "wordpress" || method === "tilda") && !cur.blog_place && hint?.place === "path" && hint.url) {
@@ -195,7 +197,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
     run("engine", async () => {
       const cur = me.site!;
       if (cur.engine !== e) {
-        await api.saveSite({ url: cur.url, engine: e, metrika_counter_id: cur.metrika_counter_id, webmaster_host_id: cur.webmaster_host_id });
+        await api.saveSite({ url: cur.url, engine: e, metrika_counter_id: cur.metrika_counter_id, webmaster_host_id: cur.webmaster_host_id, expected: expectedSite(cur) });
         await refresh();
       }
       setPanel(null);

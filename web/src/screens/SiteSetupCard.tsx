@@ -5,6 +5,8 @@ import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupOp
 import { beginConnect } from "../auth/login";
 import { useMe, useSession, useTeam } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
+import { errorText } from "../errors";
+import { expectedSite, isSiteChanged } from "../expectedSite";
 import { isOwner } from "../roles";
 import { badge, blogLag, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, pluginValues, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
@@ -15,7 +17,7 @@ import { withContact } from "../ui/contact";
 const POLL_MS = 5000;
 const WAIT_MS = 15000; // ждем клиента (Яндекс еще не подключен) или обхода сервера (настройка идет сама)
 
-type Load = { status: "loading" } | { status: "failed" } | { status: "ready"; data: SiteSetup | null };
+type Load = { status: "loading"; place?: string } | { status: "failed"; place: string } | { status: "ready"; place: string; data: SiteSetup | null };
 
 /**
  * «Настройка сайта» в «Подключениях» (Issue #1207): что сделано, что делаем сами, что нужно от человека. Одна главная кнопка,
@@ -26,11 +28,15 @@ export function SiteSetupCard() {
   const me = useMe();
   const { refreshQuiet } = useSession();
   const owner = isOwner(me);
-  const [view, setView] = useState<Load>({ status: "loading" });
+  const [loaded, setView] = useState<Load>({ status: "loading" });
+  const [stale, setStale] = useState(false); // перечитать не вышло: на экране прежние сведения
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Счетчик записан, а карточка после записи не прочиталась: показываем это и повторяем только чтение.
   const place = `${me.client.id}|${me.site?.url}`;
+  const view: Load = loaded.place === place ? loaded : { status: "loading" }; // карточку прежнего сайта не показываем
+  const here = useRef(place);
+  here.current = place;
   const [written, setWritten] = useState<{ place: string; id: string } | null>(null);
   const saved = written?.place === place ? written.id : null;
   const alive = useRef(true);
@@ -44,6 +50,8 @@ export function SiteSetupCard() {
   const acting = useRef(0);
   const acts = useRef(0);
   const missed = useRef(false);
+  const reads = useRef(0);
+  const shownRead = useRef(0); // номер чтения на экране: начатое раньше него его не заменяет
 
   // Без смены экрана: сбой /api/me стер бы выданную ссылку клиенту рядом (№1206). Не вышло: повторяем сами, карточка
   // законченной настройки сервер больше не опрашивает.
@@ -62,8 +70,9 @@ export function SiteSetupCard() {
       // «Не запущена» или «только что проверяли» рядом с «Готово» спорят. Отказы остальных кнопок остаются.
       if (passing.current && status.current !== null && data !== null && status.current !== data.status) setError(null);
       setWritten(null);
+      setStale(false);
       status.current = data?.status ?? null;
-      setView({ status: "ready", data });
+      setView({ status: "ready", place: here.current, data });
       // Сервер нашел счетчик или подтвердил сайт: строки «Подключений» выше берут это из /api/me.
       const mark = data ? `${data.values.counter_id}|${data.steps.webmaster}` : null;
       if (known.current !== null && mark !== null && known.current !== mark) sync();
@@ -73,11 +82,18 @@ export function SiteSetupCard() {
   );
   const read = useCallback(async () => {
     const mine = acts.current;
+    const from = here.current;
+    const number = ++reads.current;
+    const current = () => mine === acts.current && from === here.current && number > shownRead.current;
     try {
       const fresh = await api.getSiteSetup();
-      if (mine === acts.current) accept(fresh);
+      if (!current()) return;
+      shownRead.current = number;
+      accept(fresh);
     } catch {
-      if (alive.current) setView((v) => (v.status === "ready" ? v : { status: "failed" }));
+      if (!alive.current || !current()) return;
+      setView((v) => (v.status === "ready" && v.place === from ? v : { status: "failed", place: from }));
+      setStale(true);
     }
   }, [api, accept]);
   const load = useCallback(async () => {
@@ -134,19 +150,21 @@ export function SiteSetupCard() {
     return () => window.removeEventListener("online", back);
   }, [saved, load]);
 
-  async function act(fn: () => Promise<SiteSetup | null | undefined>, done?: string): Promise<boolean> {
+  async function act(fn: () => Promise<SiteSetup | null | undefined>, done?: string, say = setupErrorText): Promise<boolean> {
     setBusy(true);
     setError(null);
     acting.current = Date.now();
     acts.current += 1;
+    const from = here.current;
     try {
       const fresh = await fn();
-      if (fresh !== undefined) accept(fresh);
+      if (fresh !== undefined && from === here.current) accept(fresh);
       if (done) toast(done);
       return true;
     } catch (e) {
       passing.current = e instanceof ApiRequestError && (e.code === "not_active" || e.code === "rate_limited");
-      if (alive.current) setError(setupErrorText(e));
+      if (alive.current) setError(say(e));
+      if (isSiteChanged(e)) sync();
       await read();
       return false;
     } finally {
@@ -189,12 +207,13 @@ export function SiteSetupCard() {
   const choose = (id: string) =>
     void act(async () => {
       const s = me.site!;
-      await api.saveSite({ url: s.url, engine: s.engine, metrika_counter_id: id, webmaster_host_id: s.webmaster_host_id });
+      // выбранный сайт Вебмастера не передаем: сервер его сохранит
+      await api.saveSite({ url: s.url, engine: s.engine, metrika_counter_id: id, expected: expectedSite(s) });
       if (alive.current) setWritten({ place, id });
       toast("Счетчик выбран");
       sync(); // остальные карточки отправляют номер из /api/me: старый стер бы новый
       return reread();
-    });
+    }, undefined, (e) => (isSiteChanged(e) ? errorText(e) : setupErrorText(e)));
   const lock = busy || data.busy || !owner;
 
   return (
@@ -209,6 +228,14 @@ export function SiteSetupCard() {
           Счетчик № {saved} выбран и сохранен. Обновить карточку не получилось, выбирать заново не нужно.{" "}
           <button type="button" className="btn sm" onClick={() => void act(reread)}>
             Обновить
+          </button>
+        </Banner>
+      )}
+      {stale && saved === null && !busy && (
+        <Banner kind="warn">
+          Не получилось обновить карточку: сведения ниже могли устареть.{" "}
+          <button type="button" className="btn sm" onClick={() => void load()}>
+            Повторить
           </button>
         </Banner>
       )}
@@ -238,7 +265,7 @@ export function SiteSetupCard() {
       {data.held ? (
         <Banner kind="info">Обслуживание сайта остановлено, поэтому сейчас мы ничего на нем не меняем.</Banner>
       ) : data.status === "off" ? (
-        <StartBlock data={data} owner={owner} lock={lock} onYandex={connectAndStart} onStart={start} />
+        <StartBlock key={offerMark(data)} data={data} owner={owner} lock={lock} onYandex={connectAndStart} onStart={start} />
       ) : data.status === "expired" ? (
         <div className="stack">
           <p>За 30 дней настройка не завершилась, и мы перестали проверять сайт. Нажмите «Продолжить», когда будете готовы.</p>
@@ -285,6 +312,9 @@ export function Consent({ title, list }: { title: string; list: SiteSetupAction[
     </div>
   );
 }
+
+/** Согласие дано этому тексту: сменилась версия или список, отметка и открытый вопрос сбрасываются. */
+const offerMark = (s: SiteSetup) => JSON.stringify([s.site, s.offer.version, s.offer.actions.map((a) => [a.code, a.text])]);
 
 /** До запуска: что именно сделаем и на что человек соглашается. Запрос в репозиторий отмечается отдельно. */
 function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup; owner: boolean; lock: boolean; onYandex: (add: string[]) => void; onStart: (add: string[]) => void }) {

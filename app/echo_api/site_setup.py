@@ -586,7 +586,16 @@ class Pass:
             self.finish_op(op.id, "failed", error="account_changed")
             return True
         own = self._free([c for c in fits if resource_match.counter_fits(c, self.url)])
-        appeared = ids - frozenset(op.before.get("seen") or ())  # до создания их на сайте не было, спящие тоже
+        # новые номера: до создания их на сайте не было, спящие тоже. Работавший помним: страница без него могла
+        # прийти из кеша
+        seen, noted = frozenset(op.before.get("seen") or ()), frozenset(op.after.get("appeared") or ())
+        worked = noted | running - seen
+        if worked != noted:
+            with self.factory() as db:
+                db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op.id, SiteSetupOp.status.in_(OPEN)).values(
+                    after=SiteSetupOp.after.op("||")(cast({"appeared": sorted(worked)}, JSONB))))
+                db.commit()
+        appeared = worked | ids - seen
         page = self._found("counters")  # не прочитали главную целиком: другого работающего номера могли не увидеть
         read = page.get("status") in ("found", "not_in_html") and not page.get("unsure")
         young = now() - op.created_at < RECONCILE_AFTER

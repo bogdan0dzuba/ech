@@ -35,6 +35,7 @@ const setup = (over: Partial<SiteSetup> = {}): SiteSetup => ({
 });
 const consent = { at: "2026-12-21T10:00:00Z", version: "v1", actions: ["counter_create", "webmaster_add"], source: "owner" };
 const active = (over: Partial<SiteSetup> = {}) => setup({ status: "active", consent, ...over });
+const pair222 = () => active({ needs: [need("choose_counter", { counters: [{ id: "111", name: "", site: "" }, { id: "222", name: "", site: "" }] })] });
 const need = (code: string, over: Record<string, unknown> = {}) => ({ code, reason: null, counters: [], url: null, connected: false, link: false, ...over });
 const values = { counter_id: "98765432", counter_code: "<script>счетчик 98765432</script>", verification_code: "abc", verification_tag: '<meta name="yandex-verification" content="abc" />' };
 const op = { id: "o1", action: "install_wordpress", status: "done" as const, error: null, resource: null, url: null, undo_pull: null, at: "2026-12-21T10:00:00Z", undone_at: null, can_undo: true };
@@ -234,7 +235,7 @@ describe("Настройка сайта: что нужно от человека
     expect(go.disabled).toBe(true);
     await userEvent.click(screen.getByRole("radio", { name: /222222/ }));
     await userEvent.click(go);
-    expect(saveSite).toHaveBeenCalledWith({ url: "https://shop.example", engine: "tilda", metrika_counter_id: "222222", webmaster_host_id: "h1" });
+    expect(saveSite).toHaveBeenCalledWith({ url: "https://shop.example", engine: "tilda", metrika_counter_id: "222222", expected: { url: "https://shop.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: "h1" } });
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2)); // соседние карточки узнают новый номер
   });
 
@@ -569,6 +570,72 @@ describe("Настройка сайта: что нужно от человека
     await act(async () => late(active()));
     expect(screen.getByText("Готово")).toBeTruthy();
     expect(screen.queryByText("Идет настройка")).toBeNull();
+  });
+
+  it.each([
+    ["старое «готово» не прячет выбор", active(closed), pair222()],
+    ["старая настройка не отменяет «Готово»", pair222(), active(closed)],
+  ])("два чтения, раннее ответило позже: %s", async (_name, old, fresh) => {
+    let late: (s: SiteSetup) => void = () => {};
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockImplementationOnce(() => new Promise<SiteSetup>((r) => (late = r))).mockResolvedValue(fresh);
+    show(null, { getSiteSetup });
+    await screen.findByText(/Сейчас от вас ничего не нужно/);
+    act(() => setupChanged("invite"));
+    act(() => setupChanged("invite"));
+    const seen = () => (fresh.status === "done" ? screen.queryByText("Готово") : screen.queryByRole("radio", { name: /222/ }));
+    await waitFor(() => expect(seen()).toBeTruthy());
+    await act(async () => late(old));
+    expect(seen()).toBeTruthy();
+  });
+
+  it("сайт сменили в том же проекте: карточка и поздний ответ прежнего сайта не показываются", async () => {
+    let late: (s: SiteSetup) => void = () => {};
+    let mine: (s: SiteSetup) => void = () => {};
+    const who = vi.fn().mockResolvedValueOnce(me()).mockResolvedValue({ ...me(), site: { ...me().site!, url: "https://other.example" } });
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockImplementationOnce(() => new Promise<SiteSetup>((r) => (late = r))).mockImplementationOnce(() => new Promise<SiteSetup>((r) => (mine = r)));
+    show(null, { getSiteSetup, me: who });
+    await screen.findByText(/Сейчас от вас ничего не нужно/);
+    act(() => setupChanged("invite"));
+    await act(async () => void (await reload()));
+    await waitFor(() => expect(getSiteSetup).toHaveBeenCalledTimes(3));
+    await act(async () => late(active(closed)));
+    expect(screen.queryByText("Готово")).toBeNull();
+    await act(async () => mine(pair222()));
+    expect(screen.getByRole("radio", { name: /222/ })).toBeTruthy();
+  });
+
+  it("обновление не прошло: прежние сведения остаются с пометкой, повтор ее снимает", async () => {
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active(closed)).mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue(active(closed));
+    show(null, { getSiteSetup });
+    await screen.findByText("Готово");
+    expect(screen.queryByText(/могли устареть/)).toBeNull();
+    act(() => setupChanged("invite"));
+    expect(await screen.findByText(/могли устареть/)).toBeTruthy();
+    expect(screen.getByText("Готово")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(screen.queryByText(/могли устареть/)).toBeNull());
+  });
+
+  it("сайт изменили в другом окне: счетчик не записан, сказано почему, данные перечитаны", async () => {
+    const saveSite = vi.fn().mockRejectedValue(new ApiRequestError("site_changed", 409));
+    const { me: who } = show(pair222(), { saveSite });
+    await userEvent.click(await screen.findByRole("radio", { name: /222/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Использовать этот счетчик" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("изменились в другом окне");
+    await waitFor(() => expect(who).toHaveBeenCalledTimes(2));
+  });
+
+  it.each(["версия", "текст"])("отдельное согласие на запрос в репозиторий снимается, когда сменилось предложение: %s", async (what) => {
+    const offer = (version: string, text: string) => setup({ channel: "repo", offer: { version, actions: [...ACTIONS, { code: "install_repo", text, separate: true }] } });
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(offer("v1", "Прислать запрос.")).mockResolvedValue(offer(what === "версия" ? "v2" : "v1", "Прислать запрос и принять его."));
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(null, { getSiteSetup, startSiteSetup });
+    await userEvent.click(await screen.findByRole("checkbox"));
+    act(() => setupChanged("invite"));
+    await screen.findByText("Прислать запрос и принять его.");
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Настроить сайт" }));
+    expect(startSiteSetup.mock.calls[0][1]).not.toContain("install_repo");
   });
 
   it("просьба обновиться во время нажатия не теряется", async () => {

@@ -68,7 +68,7 @@ describe("шаг «Метрика»: подходящие счетчики", () 
     expect(screen.getByRole("button", { name: "Все верно" })).toBeTruthy();
     expect(api.saveSite).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
-    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111", webmaster_host_id: null }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111", webmaster_host_id: null, expected: expect.objectContaining({ url: "https://ventprom.example", metrika_counter_id: null }) }));
   });
 
   it("ссылка «Показать другие ресурсы этого аккаунта (N)» раскрывает чужое без выбора: «относятся к другому сайту»", async () => {

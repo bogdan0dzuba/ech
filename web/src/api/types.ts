@@ -382,6 +382,15 @@ export interface SiteInput {
   url: string;
   engine: Engine;
   metrika_counter_id: string | null;
+  /** Не передано: сохраненный выбор остается. */
+  webmaster_host_id?: string | null;
+  /** Что показывал экран. В другом окне сайт с тех пор изменили: 409 site_changed, ничего не записано. */
+  expected?: SiteExpected;
+}
+export interface SiteExpected {
+  url: string | null;
+  engine: Engine | null;
+  metrika_counter_id: string | null;
   webmaster_host_id: string | null;
 }
 

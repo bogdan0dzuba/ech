@@ -642,7 +642,7 @@ export const scenarios = {
     await noOverflow("запись не найдена");
     await shot("blog-dns-missing");
     await page.getByRole("button", { name: "Проверить запись" }).click();
-    await page.getByText(/Блог подключен: https:\/\/blog\.nocounter\.example\//).waitFor();
+    await page.getByText(/Домен подтвержден\. .*https:\/\/blog\.nocounter\.example\//).waitFor();
     check(!(await rec.isVisible()), "после подтверждения записи свернуты");
     check(await page.locator(".badge", { hasText: "Домен подтвержден" }).isVisible(), "домен подтвержден");
     check((await page.locator("[data-ai-task]").count()) === 0, "после подтверждения задание для ИИ не показывается");

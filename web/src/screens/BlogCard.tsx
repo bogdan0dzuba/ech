@@ -146,7 +146,7 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
     return (
       <div className="stack">
         <Banner kind="info">
-          Блог подключен: https://{view.host}/. Статьи выкладываем мы. Добавьте на основной сайт ссылку «Блог».
+          Домен подтвержден. Статьи выкладываем мы, по адресу https://{view.host}/ блог откроется после выхода первой статьи. Когда страница откроется, добавьте на основной сайт ссылку «Блог».
         </Banner>
         <details className="small">
           <summary>Записи домена</summary>

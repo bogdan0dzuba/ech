@@ -457,7 +457,7 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
             raise StrategyError("draft_not_ready")
     known = strategy_next.check(db, client_id, site, ts) if follow_up else None
     # Отключение Google берет ту же блокировку первой (erase_google_data): оно либо дождется этой версии и сотрет в ней
-    # числа, либо уже сняло выбор сайта, и числа из здоровья, собранного раньше, в версию не попадут (решение __PR__)
+    # числа, либо уже сняло выбор сайта, и числа из здоровья, собранного раньше, в версию не попадут (решение 1507)
     db.execute(select(func.pg_advisory_xact_lock(connections.REPORT_LOCK_NS, connections.report_lock_key(client_id))))
     db.refresh(site, ["gsc_site_url", "ga4_property_id"])
     result, inputs, veto_sha = calculate(
@@ -573,7 +573,7 @@ def _hide_google(source):
 
 
 def erase_google(db: Session, client_id) -> None:
-    """Стереть числа Google из сохраненных версий стратегии (решение __PR__). Зовет connections.erase_google_data под
+    """Стереть числа Google из сохраненных версий стратегии (решение 1507). Зовет connections.erase_google_data под
     блокировкой, которую берет и сборка: версия с числами после стирания не появится. Решения по темам, план и
     согласование не меняются. Не фиксирует транзакцию."""
     for row in db.scalars(select(Strategy).where(Strategy.client_id == client_id).with_for_update()):

@@ -339,7 +339,7 @@ def _state(health: dict | None, google: dict) -> list:
         out.append(_source_view(key, s))
     for key, health_key, title in GOOGLE_SOURCES:
         s = by_key.get(health_key)
-        # Google отключили, пока собиралось здоровье: числа уже стерты, в новую версию их не пишем (решение __PR__)
+        # Google отключили, пока собиралось здоровье: числа уже стерты, в новую версию их не пишем (решение 1507)
         if s is not None and (google.get(key) or not s.get("items")):
             out.append({**_source_view(key, s), "title": s.get("title") or title})
             continue

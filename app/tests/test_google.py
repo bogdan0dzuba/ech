@@ -1925,7 +1925,7 @@ def _strategy_state(seen):
 
 
 def test_disconnect_wipes_google_numbers_in_saved_strategies(genv, web, db, gw, ggw):
-    """Решение __PR__: политика обещает стереть числа Google при отключении, версии стратегии хранили их дальше."""
+    """Решение 1507: политика обещает стереть числа Google при отключении, версии стратегии хранили их дальше."""
     first, second, _ = _two_projects_and_a_stranger(genv, web, db, gw, ggw)
     rows = {}
     for cid in (first, second):

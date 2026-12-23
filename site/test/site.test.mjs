@@ -330,7 +330,7 @@ test('Google: главная описывает подключение и сог
   assert.ok(!/личный кабинет в разработке/.test(read(out, 'llms.txt')));
 });
 
-test('Политика: раздел о данных Google на двух языках, оператор как в оферте (решение __PR__)', () => {
+test('Политика: раздел о данных Google на двух языках, оператор как в оферте (решение 1507)', () => {
   const p = read(out, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0];
   const [ru, en] = [p.slice(p.indexOf('id="dannye-google"'), p.indexOf('<section lang="en"')), p.slice(p.indexOf('<section lang="en"'))];
   // права ровно те, что просит код (app/echo_api/google_oauth.py), и ни одного лишнего

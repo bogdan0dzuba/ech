@@ -316,7 +316,7 @@ def test_build_holds_site_lock_when_health_source_fails(web, db, gw, monkeypatch
     with session_factory()() as s:
         row = svc.build(s, cid, uid)
         held = s.scalar(text("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()"))
-        assert held == 2 and row.version == 1  # сайт и стирание данных Google (решение __PR__)
+        assert held == 2 and row.version == 1  # сайт и стирание данных Google (решение 1507)
         assert {x["name"]: x["status"] for x in row.inputs}["health"] == "ok"  # источник с ошибкой, остальное есть
         s.rollback()
 

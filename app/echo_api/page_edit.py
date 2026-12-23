@@ -796,7 +796,7 @@ def auto_link(db: Session, *, client_id, user_id, url: str, deps, staff: bool = 
                        staff=staff, failed=failed)
     best = _best_place(found)
     if best is None:
-        # ни одного файла в основной ветке: подбирать другую страницу бесполезно, причина в репозитории
+        # у прочитанных страниц нет файлов в основной ветке: либо там нет исходников статей, либо остались одни рубрики
         raise Refused("sources_not_in_repo" if failed and set(failed) == {"file_not_found"} else "no_sources")
     source, place = best
     return propose_link(db, client_id=client_id, user_id=user_id, url=target, source=source["url"],

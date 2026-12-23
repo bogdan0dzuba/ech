@@ -1929,7 +1929,7 @@ GA4: текущий день;
   GET читают участники проекта и поддержка, сайт и GitHub не вызываются.
   Остальное только владелец;
   сотрудник делает то же через админку (строка ниже). permission: `enabled`, `version` (409 `consent_outdated`). read: `url`, ответ `url`, `file_sha`, `title`, `page_title`, `description`, `description_editable`. proposals: `url`, `title` и `description` (null: не менять), `file_sha`. links (ничего не пишет): `url` страницы, на которую ставим ссылку, `source` (null: сервер подберет), ответ `url`, `title`, `sources[]` (`url`, `title`, `file_sha`, `places[]`: `mode` wrap или line, `at`, `text`, `before`, `after`). links/proposals: `url`, `source`, `file_sha`, `mode`, `at`, `text` выбранного места. links/auto: `url`, место выбирает сервер (409 `no_sources`;
-  `sources_not_in_repo`: ни одного файла подходящих страниц в основной ветке нет;
+  `sources_not_in_repo`: у прочитанных подходящих страниц нет файлов в основной ветке;
   `link_exists`). links/approve: `items[]` (`id`, `preview_sha`), от 1 до 20 ссылок, одно согласие на все или ни на одну (422 `bad_list`), дальше `status` `queued` до своей очереди (решение 1398). approve: `preview_sha`.
   Все, кроме read и links, отвечают одним видом: `available`, `reason`, `enabled`, `staff` (действует нынешний текст: согласует и сотрудник, решение 1404), `renew` (включали с прежним текстом разрешения), `version`, `url_pattern`, `limits`, `edits[]`.
   Отказы `{"error": код}`: 404 `not_found`;

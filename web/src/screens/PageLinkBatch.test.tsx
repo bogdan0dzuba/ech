@@ -69,7 +69,7 @@ describe("Общий список ссылок", () => {
     expect(await screen.findByText(/Подбираем места для ссылок/)).toBeTruthy();
     await tick(10000);
     expect(autoPageLink).toHaveBeenCalledTimes(2);
-    expect(within(box()).getAllByText(/в основной ветке репозитория сайта не нашли/)).toHaveLength(2);
+    expect(within(box()).getAllByText(/не нашли файлов в основной ветке репозитория сайта/)).toHaveLength(2);
     expect(box().querySelector("details")?.open).toBe(true);
   });
 

@@ -222,7 +222,8 @@ export interface SiteSummary {
 }
 /** GET /api/projects/{id}/connections: что именно подключено. name null: не подключено или имени нет. */
 export interface SiteConnection {
-  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk";
+  /** notify: чаты уведомлений, приходит только владельцу. */
+  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk" | "notify";
   state: SiteServiceState;
   name: string | null;
   kind: string | null;
@@ -230,9 +231,13 @@ export interface SiteConnection {
   /** data: дата сбора чисел, access: дата проверки доступа. */
   checked: "data" | "access" | null;
   /** no_visits: счетчик отвечает, но посещений нет; stale: числа давно не обновлялись. Только у источников Яндекса. */
-  note: "no_visits" | "stale" | null;
-  /** Не подключено, но и не обязательно: второй источник Google уже работает. */
+  note: "no_visits" | "stale" | "silent" | null;
+  /** Не подключено, но и не обязательно: второй источник Google уже работает, чаты уведомлений по желанию. */
   optional: boolean;
+  /** Публичный адрес, где читают статьи или анонсы. */
+  url: string | null;
+  /** Разрешены ли анонсы в канале; null: строка не про канал. */
+  autopost: boolean | null;
 }
 export interface SiteReportChat {
   id: string;
@@ -1914,6 +1919,8 @@ export interface MailNotify {
   available: boolean;
   address: string | null;
   on: boolean;
+  /** Приходит ли письмо и о готовом отчете (выключатель на сервере). */
+  reports?: boolean;
 }
 
 export interface AdminAttention {

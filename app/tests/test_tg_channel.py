@@ -388,6 +388,30 @@ def test_new_code_cancels_previous_code_and_found_channel(web, db, bot):
     assert confirm(web, found_at).json() == {"error": "code_expired"}
 
 
+@pytest.mark.parametrize("new", ["other.example", "www.example.org"])
+@pytest.mark.parametrize("found", [True, False])
+def test_code_taken_for_the_previous_site_does_not_allow_posts_about_the_new_one(web, db, bot, new, found):
+    """Раунд 13: старое окно подтверждало канал, а анонсы включались для другого сайта."""
+    sign_in(web)
+    assert web.put("/api/site", headers=H, json={"url": "example.org"}).status_code == 200
+    code = take_code(web)
+    if found:
+        post_code(web, code)
+    found_at = (pending(web) or {}).get("found_at")
+    assert web.put("/api/site", headers=H, json={"url": "example.org", "engine": "tilda"}).status_code == 200
+    assert pending(web)["state"] == ("found" if found else "waiting")  # адрес прежний: код действует
+    assert web.put("/api/site", headers=H, json={"url": new}).status_code == 200
+    if not found:
+        post_code(web, code)
+    assert pending(web) is None
+    assert confirm(web, found_at).json() == {"error": "code_expired"} and bot.calls == []
+    unlimit(db)
+    post_code(web, take_code(web))
+    assert pending(web)["site"] == f"https://{new}"  # новый сайт называет сервер, не окно
+    unlimit(db)
+    assert confirm(web).json()["autopost"] is True  # для нового сайта согласие дают заново
+
+
 def test_codes_are_not_issued_more_often_than_interval(web, db, bot):
     sign_in(web)
     take_code(web)

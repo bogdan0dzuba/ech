@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -20,8 +20,10 @@ const probe = (engine: SiteProbe["engine"]): SiteProbe => ({
   counters: { status: "no_data", ids: [] },
 });
 
+let reload: () => Promise<unknown>;
 function Ready({ children }: { children: React.ReactNode }) {
-  const { state } = useSession();
+  const { state, refreshQuiet } = useSession();
+  reload = refreshQuiet;
   return state.status === "ready" ? <>{children}</> : null;
 }
 
@@ -38,6 +40,24 @@ async function open(m: Me, p: SiteProbe | null) {
   );
   return api;
 }
+
+describe("шаг «Сайт»: адрес сменили в другом окне", () => {
+  it.each([[false, "https://www.new.example"], [true, "https://typed.example"]])("поле изменено человеком: %s, отправляется %s", async (touched, sent) => {
+    const old = me("static");
+    const api = await open(old, null);
+    const field = (await screen.findByLabelText(/Адрес сайта/)) as HTMLInputElement;
+    if (touched) {
+      await userEvent.clear(field);
+      await userEvent.type(field, sent);
+    }
+    api.me.mockResolvedValue({ ...old, site: { ...old.site!, url: "https://www.new.example" } });
+    await act(async () => void (await reload()));
+    expect(field.value).toBe(sent);
+    if (touched) return;
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith(expect.objectContaining({ url: sent, expected: expect.objectContaining({ url: sent }) })));
+  });
+});
 
 describe("шаг «Сайт»: выбор движка клиентом", () => {
   it("клиент указал «Сайт из репозитория GitHub», проба думает иначе: выбор остается, расхождение показано", async () => {

@@ -1,5 +1,5 @@
 // Шаги «Метрика» и «Вебмастер»: только подходящие ресурсы, единственный предвыбран, чужое скрыто и не выбирается (Issue #494).
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -25,8 +25,10 @@ const host = (over: Partial<WebmasterHost> = {}): WebmasterHost => ({ id: "https
 const foreignCounter = counter({ id: "222", name: "Чужой сайт", site: "other.example", suggested: false, fits: false });
 const foreignHost = host({ id: "https:other.example:443", url: "https://other.example", suggested: false, fits: false });
 
+let reload: () => Promise<unknown>;
 function Ready() {
-  const { state } = useSession();
+  const { state, refreshQuiet } = useSession();
+  reload = refreshQuiet;
   if (state.status !== "ready") return null;
   return <Connect />;
 }
@@ -68,7 +70,7 @@ describe("шаг «Метрика»: подходящие счетчики", () 
     expect(screen.getByRole("button", { name: "Все верно" })).toBeTruthy();
     expect(api.saveSite).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
-    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111", webmaster_host_id: null }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111", expected: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null } }));
   });
 
   it("ссылка «Показать другие ресурсы этого аккаунта (N)» раскрывает чужое без выбора: «относятся к другому сайту»", async () => {
@@ -187,6 +189,44 @@ describe("шаг «Вебмастер»: подходящие сайты", () =>
   });
 });
 
+describe("мастер в старом окне: нетронутый выбор не затирает новый", () => {
+  const two = metrika([counter(), counter({ id: "112", name: "Второй" })]);
+  const hosts = webmaster([host(), host({ id: "https:www.ventprom.example:443", url: "https://www.ventprom.example" })]);
+  const cases = [
+    ["metrika", two, { metrika_counter_id: "111" }, { metrika_counter_id: "112" }],
+    ["webmaster", hosts, { webmaster_host_id: "https:ventprom.example:443" }, { webmaster_host_id: "https:www.ventprom.example:443" }],
+  ] as const;
+
+  it.each(cases)("шаг %s: первое нажатие отклонено, второе отправляет новое значение", async (step, d, was, now) => {
+    const meFn = vi.fn().mockResolvedValue(meWith(was));
+    const saveSite = vi.fn().mockRejectedValueOnce(new ApiRequestError("site_changed", 409)).mockResolvedValue({});
+    await show(meWith(was), `/connect?step=${step}`, d, { me: meFn, saveSite });
+    const save = await screen.findByRole("button", { name: "Сохранить" });
+    meFn.mockResolvedValue(meWith(now));
+    await userEvent.click(save);
+    await screen.findByText(/Данные сайта изменились/);
+    await waitFor(() => expect(meFn).toHaveBeenCalledTimes(2));
+    await userEvent.click(await screen.findByRole("button", { name: "Сохранить" }));
+    await waitFor(() => expect(saveSite).toHaveBeenCalledTimes(2));
+    expect(saveSite).toHaveBeenLastCalledWith(expect.objectContaining({ ...now, expected: expect.objectContaining(now) }));
+  });
+
+  it.each(cases)("шаг %s: данные перечитались до нажатия, отмечено новое; выбранное человеком остается", async (step, d, was, now) => {
+    const meFn = vi.fn().mockResolvedValue(meWith(was));
+    await show(meWith(was), `/connect?step=${step}`, d, { me: meFn });
+    await screen.findByRole("button", { name: "Сохранить" });
+    const picked = () => screen.getAllByRole("radio").findIndex((r) => (r as HTMLInputElement).checked);
+    const before = picked();
+    meFn.mockResolvedValue(meWith(now));
+    await act(async () => void (await reload()));
+    expect(picked()).toBe(1 - before);
+    await userEvent.click(screen.getAllByRole("radio")[before]);
+    meFn.mockResolvedValue(meWith({ metrika_counter_id: null, webmaster_host_id: null }));
+    await act(async () => void (await reload()));
+    expect(picked()).toBe(before);
+  });
+});
+
 describe("отчет #1206: инструкция и выбор говорят об одном счетчике", () => {
   const probe = (counters: Record<string, unknown>) => ({ getProbe: vi.fn().mockResolvedValue({ url: "https://ventprom.example", status: "ok", reason: null, checked_at: null, engine: "wordpress", counters }) });
   const missing = probe({ status: "not_in_html", ids: [] });
@@ -241,7 +281,8 @@ describe("отчет #1206: инструкция и выбор говорят о
     await userEvent.click(await screen.findByRole("button", { name: "Дальше" }));
     await waitFor(() => expect(api.saveSite).toHaveBeenLastCalledWith(expect.objectContaining({ metrika_counter_id: null, webmaster_host_id: null })));
     await userEvent.click(await screen.findByRole("button", { name: "Все верно" }));
-    await waitFor(() => expect(api.saveSite).toHaveBeenLastCalledWith(expect.objectContaining({ url: "https://new.example", metrika_counter_id: "333", webmaster_host_id: null })));
+    await waitFor(() => expect(api.saveSite).toHaveBeenLastCalledWith(expect.objectContaining({ url: "https://new.example", metrika_counter_id: "333" })));
+    expect(api.saveSite.mock.lastCall![0]).not.toHaveProperty("webmaster_host_id"); // сохранен пустой, шаг его не меняет
     // в Вебмастере нового сайта подтвержденного нет: прежний не выбран и не отправляется
     await screen.findByRole("heading", { name: "Яндекс Вебмастер" });
     expect((screen.getByRole("button", { name: "Дальше" }) as HTMLButtonElement).disabled).toBe(true);

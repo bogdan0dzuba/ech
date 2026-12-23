@@ -8,6 +8,7 @@ import { TELEGRAM_CHANGED, TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION, tele
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { CopyButton } from "./ProviderGuide";
 import { useHashAnchor } from "../ui/useHashAnchor";
+import { hostOf } from "../wizard";
 
 /** Как часто спрашивать сервер, появился ли в канале пост с кодом. */
 export const POLL_MS = 4000;
@@ -214,6 +215,7 @@ export function TelegramAccess() {
 
         {pending?.state === "found" && <div className="stack" role="status">
           <p className="tg-now">Нашли канал <b>{channelName(pending)}</b>. Это ваш?</p>
+          {pending.site && <p className="small">Анонсы будут о статьях сайта <b>{hostOf(pending.site)}</b>.</p>}
           <p className="small muted">{TELEGRAM_CONSENT_TEXT}</p>
           {outdated && <Banner kind="warn">{telegramReason("consent_outdated")}</Banner>}
           {/* не синяя: на «Подключениях» единственная синяя кнопка у текущего шага (решение 101) */}

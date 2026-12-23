@@ -15,6 +15,7 @@
 // Логины для проб: existing.user (пользователь уже есть: права выдаются сразу), disabled.user (учетная запись отключена), любой другой верный логин дает приглашение.
 // ?mock_reauth=1 включает «нужен повторный вход» (изменения дают 403 reauth_required), ?mock_reauth=0 или новый вход выключает.
 // Сами ключи в демо не хранятся и не возвращаются: остается только маска из последних четырех знаков.
+import { expectedSite } from "../expectedSite";
 import { TELEGRAM_CONSENT_VERSION } from "../tgChannel";
 import { VK_CONSENT_VERSION } from "../vkChannel";
 import { activeProject } from "./project";
@@ -2716,12 +2717,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay();
       if (!/^https?:\/\/[^\s/]+\.[^\s/]+/.test(input.url)) throw new ApiRequestError("invalid_url", 422);
+      const { expected, ...next } = input;
+      const now = expectedSite(state.site);
+      if (expected && Object.entries(expected).some(([k, v]) => now[k as keyof typeof now] !== v)) throw new ApiRequestError("site_changed", 409);
       // Как на сервере: выбор Google сохраняется, пока домен тот же, и снимается при смене домена.
       const sameHost = state.site ? googleHost(state.site.url) === googleHost(input.url) : false;
       // Как на сервере (Issue #603): выбор целей-заявок относится к счетчику; другой или снятый счетчик его сбрасывает.
       const sameCounter = state.site?.metrika_counter_id === input.metrika_counter_id;
       state.site = {
-        ...input,
+        ...next,
+        webmaster_host_id: next.webmaster_host_id === undefined ? (state.site?.webmaster_host_id ?? null) : next.webmaster_host_id,
         gsc_site_url: sameHost ? (state.site?.gsc_site_url ?? null) : null,
         ga4_property_id: sameHost ? (state.site?.ga4_property_id ?? null) : null,
         lead_goal_ids: sameCounter ? (state.site?.lead_goal_ids ?? []) : [],
@@ -3500,7 +3505,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const now = telegramStates.get(key) ?? telegramEmpty();
       if (now.pending?.state === "waiting") {
         // в демо пост с кодом «появляется» в канале к следующему опросу
-        telegramStates.set(key, { ...now, pending: { state: "found", expires_at: now.pending.expires_at, found_at: new Date().toISOString(), channel: "ventprom", channel_title: "ВентПром: вентиляция" } });
+        telegramStates.set(key, { ...now, pending: { state: "found", expires_at: now.pending.expires_at, found_at: new Date().toISOString(), channel: "ventprom", channel_title: "ВентПром: вентиляция", site: state.site?.url ?? null } });
       }
       return { ...now };
     },

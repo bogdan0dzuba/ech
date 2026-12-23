@@ -9,6 +9,7 @@ import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
 import { badgeOf, connectionsSummary, publishKind, type ConnState, type Loadable, type ServiceId, serviceViews, type ServiceView, setSkipped, STATE_LABEL, useSkipped, yandexRow } from "../connections";
 import { errorText } from "../errors";
+import { expectedButHost, expectedSite, isSiteChanged } from "../expectedSite";
 import { google, googleVisible } from "../google";
 import { isOwner, isTeam } from "../roles";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, yandex } from "../setup";
@@ -133,13 +134,20 @@ export function Connections() {
   const api = useApi();
   const me = useMe();
   const { hash } = useLocation();
-  const { refresh } = useSession();
+  const { refresh, refreshQuiet } = useSession();
   const skipped = useSkipped(me.client.id);
   const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
   const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
   const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
   const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
-  const [confirming, setConfirming] = useState<ServiceId | null>(null);
+  // Подтверждение относится к номеру или сайту, который был на экране: его сменили в другом окне, и вопрос закрывается.
+  const [asked, setAsked] = useState<{ id: ServiceId; what: string | null } | null>(null);
+  const picked = (id: ServiceId) => (id === "metrika" ? me.site?.metrika_counter_id : id === "webmaster" ? me.site?.webmaster_host_id : null) ?? null;
+  const confirming = asked && asked.what === picked(asked.id) ? asked.id : null;
+  const setConfirming = (id: ServiceId | null) => setAsked(id && { id, what: picked(id) });
+  useEffect(() => {
+    if (asked && confirming === null) setAsked(null);
+  }, [asked, confirming]);
   const [busy, setBusy] = useState<ServiceId | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [focusReq, setFocusReq] = useState<FocusReq | null>(null);
@@ -196,7 +204,7 @@ export function Connections() {
         url: me.site.url,
         engine: me.site.engine,
         metrika_counter_id: id === "metrika" ? null : me.site.metrika_counter_id,
-        webmaster_host_id: id === "webmaster" ? null : me.site.webmaster_host_id,
+        ...(id === "webmaster" ? { webmaster_host_id: null, expected: expectedSite(me.site) } : { expected: expectedButHost(me.site) }),
       });
       setSkipped(me.client.id, id, false); // клиент отключил сам: устаревшая пометка «пропущено» не нужна
       await refresh();
@@ -205,6 +213,7 @@ export function Connections() {
       setFocusReq({ id, act: "heading" });
     } catch (e) {
       setError(errorText(e));
+      if (isSiteChanged(e)) void refreshQuiet().catch(() => undefined);
     } finally {
       setBusy(null);
     }

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
+import { ApiRequestError } from "../api/types";
 import type { Api, BlogPlace, Engine, Me, PublishConnection, SiteProbe } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { BlogConnect } from "./BlogConnect";
@@ -128,6 +129,19 @@ describe("шаг «Блог»: экран «Подключение блога»"
     // успеха нет: сохранен только найденный адрес
     expect(text).not.toContain("Подключено");
     expect(screen.getByText("Требуется ваше действие")).toBeTruthy();
+  });
+
+  it("движок сохранился, раздел нет: данные перечитаны, повтор не спорит с самим собой", async () => {
+    const before = meWith("unknown", null);
+    const meFn = vi.fn().mockResolvedValue(before);
+    const saveSite = vi.fn().mockImplementation(async () => void meFn.mockResolvedValue(meWith("static", null)));
+    const saveBlogPlace = vi.fn().mockRejectedValue(new ApiRequestError("unavailable", 503));
+    await show(before, "/connect?step=access", { me: meFn, saveSite, saveBlogPlace, getProbe: vi.fn().mockResolvedValue(astroProbe) });
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить через GitHub" }));
+    await waitFor(() => expect(meFn).toHaveBeenCalledTimes(2));
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить через GitHub" }));
+    await waitFor(() => expect(saveBlogPlace).toHaveBeenCalledTimes(2));
+    expect(saveSite).toHaveBeenCalledTimes(1);
   });
 
   it("«Подключить через GitHub» у сайта как у Лиды сам сохраняет движок и раздел, затем открывает установку приложения", async () => {

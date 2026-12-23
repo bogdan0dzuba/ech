@@ -507,6 +507,37 @@ def test_lost_reply_and_a_running_number_not_in_the_list_yet(db, world, write_on
     assert ss.site_of(db, cid).metrika_counter_id == 70001
 
 
+@pytest.mark.parametrize("engine", ["wordpress", "tilda"])
+@pytest.mark.parametrize("minutes", [0, 16])
+def test_number_seen_once_is_remembered_when_the_page_loses_it(db, world, write_on, engine, minutes):
+    """Раунд 13: 70001 работал на главной, а в списке был только 555002. Один проход страница пришла без кода (кеш), и
+    создание приписывалось 555002: на сайте оказывались оба."""
+    cid, uid = make(db, world, engine=engine)
+    if engine == "wordpress":
+        wp_access(db, cid, uid, world)
+        world.plugin = dict(EMPTY)
+    world.engine, world.create_mode = engine, "no:unavailable"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    other = {"id": 555002, "name": "Другой", "site": world.host, "mirrors": []}
+    world.counters = [other]
+    live = ['<script>ym(70001,"init",{})</script>']
+    real_scan(world, live)
+    go(db, cid, world)
+    live[0] = "<p>кода нет</p>"
+    db.execute(update(SiteSetupOp).values(created_at=SiteSetupOp.created_at - timedelta(minutes=minutes)))
+    db.commit()
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None and (world.plugin or EMPTY)["metrika_id"] == ""
+    assert [(o.status, o.after["appeared"]) for o in ops(db, cid, "counter_create")] == [("unknown", ["70001"])]
+    live[0] = '<script>ym(70001,"init",{})</script>'
+    world.counters = [other, {"id": 70001, "name": "", "site": world.host, "mirrors": []}]
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001 and (world.plugin or EMPTY)["metrika_id"] == ""
+
+
 @pytest.mark.parametrize("case", ["old_code", "held", "full", "both_live"])
 def test_lost_reply_when_one_candidate_is_enough_and_when_not(db, world, write_on, case):
     """Чужой код, стоявший до создания, и счетчик другого проекта не мешают узнать свой; обрезанный список и два

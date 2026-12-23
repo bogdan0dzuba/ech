@@ -8,6 +8,8 @@ import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { checkSiteUrl } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { connectErrorText, errorText, githubConnectErrorText, sourceErrorText } from "../errors";
+import { useSaved } from "../ui/useSaved";
+import { expectedButHost, expectedSite, isSiteChanged } from "../expectedSite";
 import { type CheckOutcome, WebmasterVerify } from "./WebmasterVerify";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
@@ -395,7 +397,8 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   }, [refuted, refreshQuiet]);
   const googleDiscover = useGoogleDiscover(Boolean(me.site) && showGoogle && step === "google" && google(me)?.status === "connected", me.site ? hostOf(me.site.url) : null);
 
-  const [url, setUrl] = useState(me.site?.url ?? "");
+  // Сохраненное сменили в другом окне: нетронутое поле показывает новое, иначе «Дальше» или «Сохранить» вернули бы прежнее.
+  const [url, setUrl] = useSaved(me.site?.url ?? "");
   // «не знаю» у сохраненного сайта клиент мог и не выбирать (так заводит сайт «Новый проект»): заранее его не отмечаем
   const [engine, setEngine] = useState<Engine | null>(me.site?.engine && me.site.engine !== "unknown" ? me.site.engine : null);
   const [urlError, setUrlError] = useState<string | null>(null);
@@ -460,7 +463,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
         url: next.url ?? me.site?.url ?? "",
         engine: next.engine ?? me.site?.engine ?? "unknown",
         metrika_counter_id: next.counter !== undefined ? next.counter : (me.site?.metrika_counter_id ?? null),
-        webmaster_host_id: next.host !== undefined ? next.host : (me.site?.webmaster_host_id ?? null),
+        ...(next.host !== undefined ? { webmaster_host_id: next.host, expected: expectedSite(me.site) } : { expected: expectedButHost(me.site) }),
       });
       await refresh();
       // Сохранено или сброшено вместе с адресом: дальше действует то, что на сервере, а не выбор в памяти экрана.
@@ -471,6 +474,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
       advance(to);
     } catch (e) {
       setSaveError(errorText(e));
+      if (isSiteChanged(e)) void refreshQuiet().catch(() => undefined);
     } finally {
       setBusy(false);
     }

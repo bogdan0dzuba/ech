@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMe } from "../../auth/session";
 import { useApi } from "../../api/context";
-import type { AnalyticsPeriod, DateRange } from "../../api/types";
+import type { AnalyticsPeriod, DateRange, MetricPeriods } from "../../api/types";
 import { DayChart } from "../../ui/DayChart";
 import { KpiRow, KpiTile } from "../../ui/KpiTile";
 import { neverCollected, NUMBERS_WAIT, periodReason, yandexState, type NumbersWait } from "../../home";
@@ -64,7 +64,11 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   const dataOf = (s: (typeof states)[SiteSource]) => ((s.status === "ready" || s.status === "loading") && s.data ? s.data : null);
   const yandexSilent = [goals, search].every((s) => { const d = dataOf(s); return d !== null && !d.current && !d.days?.some((x) => x.state === "ok"); });
   const gsc = dataOf(gs);
-  const instead = !own.length && yandexSilent && gsc?.current ? GOOGLE_TILES.filter((id) => gsc.current?.values[id.split(":")[1]] != null) : [];
+  const instead = !own.length && yandexSilent && gsc ? GOOGLE_TILES.filter((id) => {
+    const key = id.split(":")[1];
+    // итога за период может не быть, если у Google есть не все его дни: график по дням остается (замечание 38)
+    return gsc.current?.values[key] != null || seriesOf(gsc, key).current.some((v) => v !== null);
+  }) : [];
   const shown = own.length ? own : instead.length ? instead : defaults;
   const [edited, setDraft] = useState<string[] | null>(null);
   const draft = edited ?? shown;
@@ -163,13 +167,14 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
         const lead = leadOf(state.data);
         // шаг настройки уже стоит в каждой плитке источника: под плитками его не повторяем
         if (lead && models.some((m) => m.def.source === source && !m.model?.chartable)) return null;
-        const note = lead ? sentence(lead.note) : periodNotes(state.data).blocked;
+        const textOf = (d: MetricPeriods) => { const l = leadOf(d); return l ? sentence(l.note) : periodNotes(d).blocked; };
+        const note = textOf(state.data);
         // у плиток Яндекса ссылка была своя, вместо них ее дает строка
-        const link = lead ? { to: lead.to, label: lead.label } : instead.length && periodReason(state.data).link ? { to: periodReason(state.data).link!, label: "Подключения" } : null;
-        const twin = instead.length && !lead && (source === "goals" || source === "search") ? dataOf(source === "goals" ? search : goals) : null;
-        const same = note !== null && twin !== null && !leadOf(twin) && periodNotes(twin).blocked === note; // одна причина на весь Яндекс: одна строка
+        const link = lead ? { to: lead.to, label: lead.label } : instead.length && periodReason(state.data).link ? { to: periodReason(state.data).link!, label: note?.includes("«Подключения»") ? "Открыть" : "Подключения" } : null;
+        const twin = instead.length && (source === "goals" || source === "search") ? dataOf(source === "goals" ? search : goals) : null;
+        const same = note !== null && twin !== null && textOf(twin) === note; // одна причина на весь Яндекс: одна строка
         if (same && source === "search") return null;
-        return note ? <p key={source} className="small muted" data-note={source}>{same ? "Яндекс" : state.data.title}: {note}{link && <> <Link to={link.to}>{link.label}</Link></>}</p> : null;
+        return note ? <p key={source} className="small muted" data-note={source}>{same ? (note.includes("Яндекс") ? "" : "Яндекс: ") : `${state.data.title}: `}{note}{link && <> <Link to={link.to}>{link.label}</Link></>}</p> : null;
       })}
       <div className="v10-chart-layout">
       <section className="sec v10-chart" aria-label="График" data-testid="v10-chart">

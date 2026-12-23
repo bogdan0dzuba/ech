@@ -709,8 +709,28 @@ describe("«Обзор» с Google, пока счетчик заводит на�
       await waitFor(() => expect(labels()).toContain("Показы в Google"));
       const notes = document.querySelectorAll("[data-note]");
       expect(notes).toHaveLength(1);
-      expect(notes[0].textContent).toMatch(/^Яндекс: /);
+      expect(notes[0].textContent).toBe("Подключите Яндекс на странице «Подключения»: без этого данные Метрики и Вебмастера недоступны. Открыть");
       expect(notes[0].querySelector("a")?.getAttribute("href")).toBe("/connect");
+    });
+
+    it("источники Яндекса молчат по-разному: строк две, одинаково по вине счетчика: одна", async () => {
+      const differ = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? closed(s, p, "action_required", "refresh_rejected") : s === "search" ? closed(s, p, "error", "forbidden") : getMetricPeriods(s, p)));
+      await show(me, over(differ));
+      await waitFor(() => expect(document.querySelectorAll("[data-note]")).toHaveLength(2));
+      cleanup();
+      const both = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" || s === "search" ? closed(s, p, "no_data", "not_collected_yet") : getMetricPeriods(s, p)));
+      await show({ ...me, site: { ...me.site, metrika_counter_id: "11", webmaster_host_id: "h" } } as unknown as Me, { ...over(both), getSiteSetup: vi.fn().mockResolvedValue(setup([])) });
+      await waitFor(() => expect(document.querySelector("[data-note]")?.textContent).toBe("Яндекс: Числа появятся, когда счетчик заработает на сайте. Что сделать"));
+      expect(document.querySelectorAll("[data-note]")).toHaveLength(1);
+    });
+
+    it("у Google не все дни периода (замечание 38): плитки и график его, причина под ними; дни Яндекса без строк не мешают", async () => {
+      const part = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "google_search" ? { ...google(s, p), status: "no_data" as const, reason: "incomplete_period", current: null }
+        : { ...closed(s, p, "action_required", "counter_not_selected"), days: [{ day: "2026-12-10", state: "empty" as const, values: null }] }));
+      await show(me, over(part));
+      await waitFor(() => expect(labels()).toEqual(["Показы в Google", "Переходы из Google"]));
+      expect(screen.getByTestId("v10-chart").textContent).toContain("Показы в Google по дням");
+      expect(document.querySelector('[data-note="google_search"]')?.textContent?.length).toBeGreaterThan(20);
     });
 
     it("дни у Яндекса есть, а итога еще нет: график остается его", async () => {

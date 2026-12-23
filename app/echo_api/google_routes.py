@@ -17,12 +17,12 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import connections, crypto, first_collect, page_watch_gate, resource_match, site_check
+from echo_api import connections, crypto, first_collect, page_watch_gate, resource_match, shown_version, site_check
 from echo_api import google_api as ga
 from echo_api import google_oauth as g
 from echo_api import yandex_oauth as y
 from echo_api.access_providers import choose_google, exclusive_ga4, restrict_discovery
-from echo_api.api_routes import Current, _site, _site_view, owner
+from echo_api.api_routes import Current, SiteExpected, _site, _site_view, owner
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
@@ -128,7 +128,10 @@ def _finish(request, query, nonce, db, settings, gateway, api, prober, connected
             db.rollback()
             return _back(settings, "oauth_failed")
         # личность в Google не запрашиваем (google_oauth.py): provider_uid пустой
-        conn = connections.save_tokens(db, client.id, user.id, "", tokens, provider=PROVIDER)
+        conn = connections.save_tokens(db, client.id, user.id, "", tokens, provider=PROVIDER,
+                                       started=y.started_at(query["state"]))
+    except connections.Superseded:
+        return _back(settings, "superseded")
     except y.ScopesMissing:
         return _back(settings, "scopes_missing")
     except crypto.CryptoError:
@@ -305,12 +308,16 @@ def disconnect(
     cur: Current = Depends(owner),
     db: Session = Depends(get_db),
     gateway: GoogleGateway = Depends(get_google_gateway),
+    expected: shown_version.Expected = None,
 ):
     """Стереть токены у нас и отозвать доступ у Google. google_revoked: false, если Google не подтвердил отзыв
     (сеть, доступ уже отозван): тогда кабинет советует проверить доступы в аккаунте Google. Доступ
     по ссылке: у Google одно разрешение на аккаунт, а на нем могут быть подключены и другие сайты, поэтому стираем
-    только у себя, разрешение в аккаунте Google убирает тот, кто его дал."""
-    conn = connections.get(db, cur.client.id, provider=PROVIDER)
+    только у себя, разрешение в аккаунте Google убирает тот, кто его дал.
+    expected: версия подключения с экрана, оно уже другое: 409 connection_changed, у Google ничего не отзываем."""
+    # токен читаем под той же блокировкой, что и стираем: отзываем у Google ровно тот доступ, который отключили
+    conn = connections.get(db, cur.client.id, lock=True, provider=PROVIDER)
+    shown_version.check(db, conn, expected)
     secret, by_link = None, conn is not None and conn.status != "revoked" and bool(conn.delegated_domain)
     if conn is not None and conn.status != "revoked" and not by_link:
         blob, field = conn.refresh_token_enc, "refresh"
@@ -323,7 +330,6 @@ def disconnect(
                 raise  # без ключа не стираем: иначе отозвать доступ у Google потом будет нечем
             except crypto.CryptoError:
                 secret = None  # нечитаемый токен: у нас все равно стираем
-    db.rollback()
     connections.revoke(db, cur.client.id, provider=PROVIDER)
     revoked = bool(secret) and gateway.revoke(secret)
     return {"google_revoked": revoked}
@@ -334,6 +340,7 @@ class GoogleSiteBody(BaseModel):
     ga4_property_id: Annotated[StrictStr, Field(max_length=20)] | None = None
     # принимается для совместимости; с решения владельца 19.12 выбор уже установленного ресурса GA4 согласия не требует
     ga4_consent: StrictBool = False
+    expected: SiteExpected | None = None  # что показывал экран: сайт и выбор, который меняют
 
 
 def _check_delegated_gsc(db, client_id, value, site_url):
@@ -361,10 +368,12 @@ def put_site_google(
     GA4) и resource_unverifiable (сверить не с чем). Тот же ресурс, что уже сохранен, не сверяется: прежний выбор молча
     не снимается. Согласие на GA4 (ga4_consent) больше не требуется: подключение Google сразу дает право на чтение GA4
     (решение владельца 19.12). Новый или другой выбор ставит первый сбор чисел
-    Google (first_collect)."""
+    Google (first_collect). expected: адрес или выбор с тех пор изменили: 409 site_changed, ничего не записано."""
     site = _site(db, cur.client.id)
     if site is None:
         raise HTTPException(409, "no_site")
+    if body.expected is not None and body.expected.outdated(site):
+        raise HTTPException(409, "site_changed")
     fields = body.model_fields_set
     gsc_value = ga4_value = None
     if "gsc_site_url" in fields:
@@ -394,6 +403,9 @@ def put_site_google(
     if site is None:
         db.rollback()
         raise HTTPException(409, "no_site")
+    if body.expected is not None and body.expected.outdated(site):  # изменили, пока ждали Google или блокировку
+        db.rollback()
+        raise HTTPException(409, "site_changed")
     if gsc_value is not None and not ga.gsc_matches(gsc_value, site.url):  # адрес могли сменить до блокировки
         db.rollback()
         raise HTTPException(422, "host_mismatch")

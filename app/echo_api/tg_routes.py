@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import service_hold
+from echo_api import service_hold, shown_version
 from echo_api import tg_channel as tg
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
@@ -109,8 +109,10 @@ def check_channel(cur: Current = Depends(owner), db: Session = Depends(get_db),
 
 
 @router.delete("")
-def delete_channel(cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Отключить: стереть канал у нас. Бота из канала убирает клиент."""
-    if not tg.revoke(db, cur.client.id, cur.user.id):
+def delete_channel(cur: Current = Depends(owner), db: Session = Depends(get_db),
+                   expected: shown_version.Expected = None):
+    """Отключить: стереть канал у нас. Бота из канала убирает клиент. expected: версия подключения с экрана, оно уже
+    другое: 409 connection_changed."""
+    if not tg.revoke(db, cur.client.id, cur.user.id, expected=expected):
         return _error("not_connected", 409)
     return _reply({"disconnected": True})

@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import UTC, datetime
 
 AUTHORIZE_URL = 'https://oauth.yandex.ru/authorize'
 TOKEN_URL = 'https://oauth.yandex.ru/token'
@@ -146,11 +147,12 @@ def make_state(state_key, client_ref, session_id, store, now=None):
     """Подписанный state и nonce для cookie. Общий для Яндекса и Google (google_oauth.py): проверка check_state."""
     if not client_ref or not session_id:
         raise OAuthError('Нет клиента или сессии')
-    now = int(now if now is not None else time.time())
+    moment = now if now is not None else time.time()
+    now = int(moment)
     nonce = secrets.token_urlsafe(24)
     store.add(nonce, now + STATE_TTL)
-    body = _b64(json.dumps({'n': nonce, 'c': client_ref, 's': _session_hash(state_key, session_id), 'e': now + STATE_TTL},
-                           separators=(',', ':')).encode())
+    body = _b64(json.dumps({'n': nonce, 'c': client_ref, 's': _session_hash(state_key, session_id), 'e': now + STATE_TTL,
+                            't': moment}, separators=(',', ':')).encode())
     return body + '.' + _sign(state_key, body), nonce
 
 
@@ -189,6 +191,13 @@ def check_state(state_key, state, cookie_nonce, session_id, store, now=None):
         return data['c']
     except (ValueError, KeyError, TypeError, AttributeError):
         raise OAuthError('Неверный или просроченный state') from None
+
+
+def started_at(state):
+    """Когда человек начал подключение. Только после check_state: подпись здесь не проверяется."""
+    data = json.loads(_unb64(state.split('.', 1)[0]))
+    # state, выданный до решения __PR__, хранит только срок с точностью до секунды
+    return datetime.fromtimestamp(data['t'] if 't' in data else data['e'] - STATE_TTL, UTC)
 
 
 # Обновление идет под блокировкой строки, но короче 20 с не делаем: если Яндекс ответит позже и уже сменил

@@ -218,6 +218,19 @@ def test_switch_disconnect_and_rights(web, db, gw, fake):
         assert anon.get(URL).status_code == 401
 
 
+def test_disconnect_of_replaced_key_is_refused(web, db, fake):
+    """Вопрос «Отключить?» открыт до замены ключа (Issue #1206, раунд 14)."""
+    enter(web, db)
+    shown = put(web).json()["version"]
+    assert put(web).json()["version"] != shown
+    r = web.delete(URL, params={"expected": shown}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "connection_changed"})
+    assert row(db).status == "active" and row(db).token_enc and autopost(db).enabled
+    web.post(URL + "/check", headers=H)
+    fresh = web.get(URL).json()["version"]
+    assert web.delete(URL, params={"expected": fresh}, headers=H).json() == {"disconnected": True}
+
+
 def test_community_belongs_to_one_client(web, db, gw, fake):
     enter(web, db)
     put(web)

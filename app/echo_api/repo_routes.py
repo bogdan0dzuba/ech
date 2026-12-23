@@ -15,7 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import repo_access as ra
-from echo_api import repo_suggest, service_hold
+from echo_api import repo_suggest, service_hold, shown_version
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.models import Site
@@ -168,10 +168,11 @@ def confirm_format(body: ConfirmFormatBody, cur: Current = Depends(owner), db: S
 
 @router.delete("")
 def delete_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
-                  checker: ra.Checker = Depends(ra.get_checker)):
+                  checker: ra.Checker = Depends(ra.get_checker), expected: shown_version.Expected = None):
     """Отключить: стереть токен у нас (всегда), затем попытаться отозвать его в GitHub. Отзыв не ограничивается
-    частотой проверок: отключение не должно ждать."""
-    result = ra.disconnect(db, checker, cur.client.id, cur.user.id)
+    частотой проверок: отключение не должно ждать. expected: версия доступа с экрана, он уже другой:
+    409 connection_changed."""
+    result = ra.disconnect(db, checker, cur.client.id, cur.user.id, expected)
     if not result["disconnected"]:
         return _error("not_connected", 409)
     extra = {k: result[k] for k in ("method", "app_page") if k in result}  # приложение: удаляет клиент в GitHub

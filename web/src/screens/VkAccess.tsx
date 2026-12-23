@@ -3,9 +3,11 @@ import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
 import type { VkAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
+import { isConnectionChanged } from "../expectedSite";
 import { isOwner } from "../roles";
 import { Badge, Banner, fmtDate } from "../ui/kit";
 import { VK_CONSENT_TEXT, VK_CONSENT_VERSION, vkError, vkHidden, vkReason } from "../vkChannel";
+import { useAsked } from "../ui/useAsked";
 import { useHashAnchor } from "../ui/useHashAnchor";
 
 /** Сообщество ВКонтакте клиента: ключ сообщества вставляют один раз. Ключ живет только в поле ввода до отправки. */
@@ -20,7 +22,7 @@ export function VkAccess() {
   const [notice, setNotice] = useState<string | null>(null);
   const [form, setForm] = useState(false);
   const [key, setKey] = useState("");
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useAsked(data?.version);
   const alive = useRef(false);
   const root = useRef<HTMLElement>(null);
   useHashAnchor("#vk", root, !loading);
@@ -92,7 +94,14 @@ export function VkAccess() {
   });
 
   const disconnect = () => act(async () => {
-    const r = await api.disconnectVk();
+    const r = await api.disconnectVk(data?.version).catch(async (e) => {
+      if (isConnectionChanged(e) && alive.current) {
+        setConfirm(false);
+        const now = await api.getVkAccess().catch(() => null); // показать, что подключено сейчас; ошибку покажет act
+        if (now && alive.current) setData(now);
+      }
+      throw e;
+    });
     if (!r.disconnected) throw new Error();
     if (!alive.current) return;
     setConfirm(false);

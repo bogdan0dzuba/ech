@@ -1529,6 +1529,11 @@ function telegramPending(raw: unknown): TelegramPending | null {
   return { state: "found", expires_at: r.expires_at, found_at: r.found_at, channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title), site: strOrNull(r.site) };
 }
 
+/** Версия подключения (types.ts, Connection.version). Старый сервер ее не присылает: поля нет. */
+const versionOf = (r: Record<string, unknown>): { version?: string } => (typeof r.version === "string" ? { version: r.version } : {});
+/** Отключить то подключение, которое показано. Версия неизвестна (старый сервер): без сверки. */
+const ifShown = (path: string, expected?: string | null): string => (expected ? `${path}?expected=${encodeURIComponent(expected)}` : path);
+
 /** Сообщество ВКонтакте: только известные поля, адрес сообщества уходит в href. */
 export function normalizeVk(raw: unknown): VkAccess {
   const r = asObj(raw);
@@ -1536,7 +1541,7 @@ export function normalizeVk(raw: unknown): VkAccess {
     throw new ApiRequestError("unexpected", 502);
   }
   return {
-    status: r.status, reason: strOrNull(r.reason), group: strOrNull(r.group),
+    ...versionOf(r), status: r.status, reason: strOrNull(r.reason), group: strOrNull(r.group),
     group_url: typeof r.group_url === "string" && r.group_url.startsWith("https://vk.com/") ? r.group_url : null,
     checked_at: strOrNull(r.checked_at), autopost: r.autopost === true, available: r.available === true,
     consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
@@ -1551,7 +1556,7 @@ export function normalizeTelegram(raw: unknown): TelegramAccess {
     throw new ApiRequestError("unexpected", 502);
   }
   return {
-    status: r.status, reason: strOrNull(r.reason), bot: strOrNull(r.bot),
+    ...versionOf(r), status: r.status, reason: strOrNull(r.reason), bot: strOrNull(r.bot),
     // адрес уходит в href: только Telegram, что бы ни прислал сервер
     add_url: typeof r.add_url === "string" && r.add_url.startsWith("https://t.me/") ? r.add_url : null,
     channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title), checked_at: strOrNull(r.checked_at),
@@ -1566,6 +1571,7 @@ export function normalizeWordPress(raw: unknown): WordPressAccess {
   const r = asObj(raw);
   const status = (WP_STATUSES as readonly unknown[]).includes(r.status) ? (r.status as WordPressAccess["status"]) : "not_connected";
   return {
+    ...versionOf(r),
     status,
     site_url: strOrNull(r.site_url),
     username: strOrNull(r.username),
@@ -1587,6 +1593,7 @@ export function normalizeRepoAccess(raw: unknown): RepoAccess {
   return {
     status,
     reason: strOrNull(r.reason),
+    ...versionOf(r),
     repo: status === "none" ? null : strOrNull(r.repo),
     token_mask: status === "none" ? null : strOrNull(r.token_mask),
     expires_at: strOrNull(r.expires_at),
@@ -3971,9 +3978,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     discoverGoogle: async () => normalizeGoogleDiscover(await must<unknown>("POST", "/api/connections/google/discover")),
     saveGoogleSite: (input: GoogleSiteInput) => must<Site>("PUT", "/api/site/google", input),
-    revokeGoogle: async () => {
+    revokeGoogle: async (expected) => {
       // Нет явного true = Google отзыв не подтвердил: клиенту советуем проверить доступы, а не говорим «отозвано».
-      const r = asObj(await must<unknown>("DELETE", "/api/connections/google"));
+      const r = asObj(await must<unknown>("DELETE", ifShown("/api/connections/google", expected)));
       return { google_revoked: r.google_revoked === true };
     },
     saveSite: (input: SiteInput) => must<Site>("PUT", "/api/site", input),
@@ -4111,8 +4118,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     detectRepoFormat: async () => normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/format/detect")),
     confirmRepoFormat: async (hash: string) => normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/format/confirm", { proposal: hash })),
-    disconnectRepoAccess: async () => {
-      const r = asObj(await must<unknown>("DELETE", "/api/repo-access"));
+    disconnectRepoAccess: async (expected) => {
+      const r = asObj(await must<unknown>("DELETE", ifShown("/api/repo-access", expected)));
       return { remote_revoked: r.remote_revoked === true, ...(r.method === "app" || r.method === "token" ? { method: r.method } : {}), ...("app_page" in r ? { app_page: normalizeAppPage(r.app_page) } : {}) };
     },
     startGithubApp: async (mode: "install" | "authorize", consentVersion: string) => {
@@ -4137,15 +4144,15 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     confirmTelegram: async (input: TelegramConfirm) => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/confirm", input)),
     checkTelegramAccess: async () => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/check")),
     setTelegramAutopost: async (enabled: boolean) => normalizeTelegram(await must<unknown>("PUT", "/api/connections/telegram/autopost", { enabled })),
-    disconnectTelegram: async () => {
-      const r = asObj(await must<unknown>("DELETE", "/api/connections/telegram"));
+    disconnectTelegram: async (expected) => {
+      const r = asObj(await must<unknown>("DELETE", ifShown("/api/connections/telegram", expected)));
       return { disconnected: r.disconnected === true };
     },
     getVkAccess: async () => normalizeVk(await must<unknown>("GET", "/api/connections/vk")),
     connectVk: async (input: VkConnect) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk", input)),
     checkVkAccess: async () => normalizeVk(await must<unknown>("POST", "/api/connections/vk/check")),
     setVkAutopost: async (enabled: boolean) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk/autopost", { enabled })),
-    disconnectVk: async () => ({ disconnected: asObj(await must<unknown>("DELETE", "/api/connections/vk")).disconnected === true }),
+    disconnectVk: async (expected) => ({ disconnected: asObj(await must<unknown>("DELETE", ifShown("/api/connections/vk", expected))).disconnected === true }),
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),
@@ -4156,12 +4163,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return { authorize_url: r.authorize_url };
     },
     checkWordPressAccess: async () => normalizeWordPress(await must<unknown>("POST", "/api/connections/wordpress/check")),
-    disconnectWordPress: async () => {
-      const r = asObj(await must<unknown>("DELETE", "/api/connections/wordpress"));
+    disconnectWordPress: async (expected) => {
+      const r = asObj(await must<unknown>("DELETE", ifShown("/api/connections/wordpress", expected)));
       return { remote_revoked: r.remote_revoked === true };
     },
-    revokeYandex: async () => {
-      await call("DELETE", "/api/connections/yandex");
+    revokeYandex: async (expected) => {
+      await call("DELETE", ifShown("/api/connections/yandex", expected));
     },
     getBrief: () => must<Brief>("GET", "/api/brief"),
     saveBrief: (patch: BriefData) => must<Brief>("PUT", "/api/brief", { data: patch }),

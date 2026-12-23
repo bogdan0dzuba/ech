@@ -650,6 +650,87 @@ def test_disconnect_erases_and_revokes_at_google_only_google(genv, web, db, gw, 
     assert web.delete("/api/connections/google", headers=H).json() == {"google_revoked": False}
 
 
+# старое окно и поздний возврат из Google (Issue #1206, раунд 14)
+
+def _version(web):
+    return {c["provider"]: c for c in web.get("/api/me").json()["connections"]}["google"]["version"]
+
+
+def test_disconnect_of_replaced_google_neither_erases_nor_revokes(genv, web, db, gw, ggw):
+    sign_in(web)
+    connect(web)
+    shown = _version(web)
+    connect(web, "b")
+    r = web.delete("/api/connections/google", params={"expected": shown}, headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "connection_changed"}
+    assert ggw.revoked == [] and gconn(db).status == "active" and gconn(db).refresh_token_enc is not None
+    r = web.delete("/api/connections/google", params={"expected": _version(web)}, headers=H)
+    assert r.json() == {"google_revoked": True} and ggw.revoked == [G_REFRESH]
+
+
+def test_late_google_return_does_not_restore_access(genv, web, db, gw, ggw):
+    sign_in(web)
+    connect(web)
+    late = start(web)
+    web.delete("/api/connections/google", headers=H)
+    ggw.revoked.clear()
+    r = web.get("/auth/google/callback", params={"code": "c", "state": state_of(late)})
+    assert query_of(r)["connect_error"] == ["superseded"]
+    c = gconn(db)
+    assert c.status == "revoked" and c.access_token_enc is None and c.refresh_token_enc is None
+    assert ggw.revoked == []  # отзыв погасил бы все разрешения этого аккаунта, в том числе других проектов
+    connect(web)
+    assert gconn(db).status == "active"
+
+
+@pytest.mark.parametrize("field, old, new", [
+    ("gsc_site_url", "https://example.ru/", "sc-domain:example.ru"),
+    ("ga4_property_id", "111", "333"),
+])
+def test_old_clear_does_not_remove_new_google_choice(genv, web, db, gw, ggw, gapi, field, old, new):
+    sign_in(web)
+    put_site(web)
+    connect(web)
+    db.execute(update(Site).values({field: new}))
+    db.commit()
+    url = web.get("/api/me").json()["site"]["url"]
+
+    def clear(**expected):
+        return web.put("/api/site/google", json={field: None, "expected": expected}, headers=H)
+
+    def saved():
+        db.expire_all()
+        return db.scalar(select(getattr(Site, field)))
+
+    for stale in ({"url": url, field: old}, {"url": "https://www.example.ru", field: new}, {field: None}):
+        r = clear(**stale)
+        assert r.status_code == 409 and r.json() == {"error": "site_changed"}, stale
+        assert saved() == new
+    assert clear(url=url, **{field: new}).status_code == 200 and saved() is None
+
+
+def test_google_choice_changed_while_the_list_was_read_is_kept(genv, web, db, gw, ggw, gapi):
+    """Первая сверка прошла, но пока Google отвечал, в другом окне выбрали иное: вторая сверка под блокировкой."""
+    sign_in(web)
+    put_site(web)
+    connect(web)
+    read = gapi.ga4_properties
+
+    def changed_meanwhile(token):
+        with session_factory()() as second:
+            second.execute(update(Site).values(ga4_property_id="333"))
+            second.commit()
+        return read(token)
+
+    gapi.ga4_properties = changed_meanwhile
+    r = web.put("/api/site/google", json={"ga4_property_id": "111", "ga4_consent": True,
+                                          "expected": {"ga4_property_id": None}}, headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "site_changed"}
+    db.expire_all()
+    assert db.scalar(select(Site.ga4_property_id)) == "333"
+
+
+
 def test_disconnect_without_key_keeps_tokens(genv, web, db, gw, ggw, monkeypatch):
     sign_in(web)
     connect(web)

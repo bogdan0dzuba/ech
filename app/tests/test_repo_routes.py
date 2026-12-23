@@ -400,6 +400,22 @@ def test_disconnect_erases_everything_here_and_revokes_at_github(web, db, remote
     assert len(remote.revoked) == 1
 
 
+def test_disconnect_of_replaced_access_touches_nothing(web, db, remote):
+    """Вопрос «Отключить?» открыт до замены доступа (Issue #1206, раунд 14): новый доступ и GitHub не тронуты."""
+    owner_with_site(web)
+    connect(web)
+    shown = web.get(URL).json()["version"]
+    unlimit(db)
+    assert connect(web).json()["version"] != shown
+    r = web.delete(URL, params={"expected": shown}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "connection_changed"})
+    assert remote.revoked == [] and row(db).status == "active" and row(db).token_enc is not None
+    unlimit(db)
+    web.post(URL + "/check", headers=H)
+    fresh = web.get(URL).json()["version"]
+    assert web.delete(URL, params={"expected": fresh}, headers=H).status_code == 200 and len(remote.revoked) == 1
+
+
 def test_disconnect_when_github_refuses_revoke_still_erases_and_says_so(web, db, remote):
     owner_with_site(web)
     connect(web)

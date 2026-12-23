@@ -321,6 +321,21 @@ def test_disconnect_erases_here_and_revokes_on_site(web, db, gw, site):
     assert web.delete("/api/connections/wordpress", headers=H).status_code == 409
 
 
+def test_disconnect_of_replaced_access_touches_nothing(web, db, gw, site):
+    """Вопрос «Отключить?» открыт до замены доступа (Issue #1206, раунд 14): сайт не спрашиваем."""
+    owner_with_site(web)
+    shown = connect(web).json()["version"]
+    unlimit(db)
+    fresh = connect(web).json()["version"]
+    assert fresh != shown
+    n = len(site.requests)
+    r = web.delete("/api/connections/wordpress", params={"expected": shown}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "connection_changed"})
+    assert len(site.requests) == n and site.deleted == [] and row(db).app_password_enc is not None
+    r = web.delete("/api/connections/wordpress", params={"expected": fresh}, headers=H)
+    assert r.json() == {"remote_revoked": True}
+
+
 def test_disconnect_erases_even_if_site_refuses(web, db, gw, site):
     owner_with_site(web)
     connect(web)

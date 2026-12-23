@@ -30,7 +30,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import client_rows, crypto, gh_guard
+from echo_api import client_rows, crypto, gh_guard, shown_version
 from echo_api import github_app as app_gh
 from echo_api.models import AppUser, AuditLog, Client, RepoAccess, Site, now
 from echo_api.publishing import github_repo as gh
@@ -565,10 +565,12 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | Non
     return _revoke(db, client_id, user_id, reason)[1]
 
 
-def _revoke(db: Session, client_id, user_id, reason: str) -> tuple[bool, str | None, str | None]:
+def _revoke(db: Session, client_id, user_id, reason: str,
+            expected: str | None = None) -> tuple[bool, str | None, str | None]:
     """(был ли доступ, токен, способ). «Был ли» решается под блокировкой строки: два отключения подряд дают одно."""
     _hold_site(db, client_id)
     row = get(db, client_id, lock=True)
+    shown_version.check(db, row, expected)
     if row is None or row.status == "revoked":
         db.rollback()
         return False, None, None
@@ -590,10 +592,10 @@ def _revoke(db: Session, client_id, user_id, reason: str) -> tuple[bool, str | N
     return True, token, method
 
 
-def disconnect(db: Session, checker: Checker, client_id, user_id) -> dict:
+def disconnect(db: Session, checker: Checker, client_id, user_id, expected: str | None = None) -> dict:
     """Отключение клиентом: стереть у нас, затем отозвать токен в GitHub (необратимо, GitHub уведомит
-    владельца токена)."""
-    had, token, method = _revoke(db, client_id, user_id, "client")
+    владельца токена). expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
+    had, token, method = _revoke(db, client_id, user_id, "client", expected)
     if not had:
         return {"disconnected": False, "remote_revoked": False}
     if method == METHOD_APP:
@@ -808,6 +810,7 @@ def view(row: RepoAccess | None, client_state: str, consented: str | None = None
     app = row.method == METHOD_APP
     expected, merge_expected = expected_consent(row), expected_auto_merge(row)
     return {"status": client_state, "reason": row.reason, "repo": row.repo, "method": row.method,
+            "version": shown_version.of(row),
             "token_mask": None if app else "…" + (row.token_last4 or ""),
             "expires_at": _iso(row.token_expires_at), "checked_at": _iso(row.checked_at),
             "format": row.format if row.format_confirmed_at else None, "consent_version": expected,

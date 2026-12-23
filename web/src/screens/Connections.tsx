@@ -140,9 +140,9 @@ export function Connections() {
   const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
   const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
   const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
-  // Подтверждение относится к номеру или сайту, который был на экране: его сменили в другом окне, и вопрос закрывается.
-  const [asked, setAsked] = useState<{ id: ServiceId; what: string | null } | null>(null);
-  const picked = (id: ServiceId) => (id === "metrika" ? me.site?.metrika_counter_id : id === "webmaster" ? me.site?.webmaster_host_id : null) ?? null;
+  // Подтверждение относится к номеру или сайту Вебмастера и к адресу сайта, которые были на экране: их сменили в другом окне, и вопрос закрывается.
+  const [asked, setAsked] = useState<{ id: ServiceId; what: string } | null>(null);
+  const picked = (id: ServiceId) => JSON.stringify([me.site?.url ?? null, (id === "metrika" ? me.site?.metrika_counter_id : id === "webmaster" ? me.site?.webmaster_host_id : null) ?? null]);
   const confirming = asked && asked.what === picked(asked.id) ? asked.id : null;
   const setConfirming = (id: ServiceId | null) => setAsked(id && { id, what: picked(id) });
   useEffect(() => {

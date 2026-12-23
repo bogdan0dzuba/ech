@@ -225,7 +225,9 @@ def _finish_connect(request, query, nonce, db, settings, gateway, connected=None
         if not svc.lock_owner(db, user.id, client.id):  # проект передали, пока отвечал Яндекс
             db.rollback()
             return _back_connect(settings, "oauth_failed")
-        connections.save_tokens(db, client.id, user.id, info.uid, tokens)
+        connections.save_tokens(db, client.id, user.id, info.uid, tokens, started=y.started_at(query["state"]))
+    except connections.Superseded:
+        return _back_connect(settings, "superseded")
     except y.ScopesMissing:
         return _back_connect(settings, "scopes_missing")
     except crypto.CryptoError:

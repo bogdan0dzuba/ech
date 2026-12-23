@@ -1,6 +1,8 @@
 """Очередь сайта в «Ходе работы» клиента (client_progress.site_queue) против настоящего публикатора: если ход работы
 говорит «в очереди», публикатор берет статью, и наоборот (иначе ложный или пропущенный застой, client_stall)."""
+import uuid
 from datetime import UTC, timedelta
+from types import SimpleNamespace
 
 import pytest
 from helpers import seal_baseline
@@ -21,7 +23,7 @@ from test_publisher import (
 from test_service_publication import activate
 
 from echo_api import articles_routes, client_progress, echo_results, service_activation
-from echo_api.models import Article, Client, ClientBlog, PageWatch, Publication, ServicePackage
+from echo_api.models import Article, Client, ClientBlog, PageWatch, Publication, ServicePackage, now
 from echo_api.publishing import content
 
 
@@ -216,3 +218,50 @@ def test_client_sees_numbers_wait_only_when_it_is_the_reason(db):
     seal_baseline(db, cid)
     assert not waits()
     assert echo_results._planned(db, cid, T0.date())["queue"][0]["waits_numbers"] is False
+
+
+def cabinet(db, client):
+    """Признак ожидания по статьям в трех ответах кабинета: список, карточка, очередь «Обзора» (по заголовку)."""
+    db.commit()
+    db.expire_all()
+    cur = SimpleNamespace(client=client)
+    rows = {a["id"]: a["waits_numbers"] for a in articles_routes.list_articles(cur, db)}
+    cards = {i: articles_routes._card(db, cur, db.get(Article, uuid.UUID(i)))["waits_numbers"] for i in rows}
+    assert cards == rows
+    home = {q["title"]: q["waits_numbers"] for q in echo_results._planned(db, client.id, now().date())["queue"]}
+    return {db.get(Article, uuid.UUID(i)).slug: w for i, w in rows.items()}, home
+
+
+def test_numbers_wait_marks_only_due_automatic_rows(db, monkeypatch):
+    """Список, карточка и «Обзор» согласны: ждут чисел наступившие строки публикатора, а ручная, снятая, будущая и
+    несогласованная статьи нет. При остановке обслуживания не ждет никто."""
+    cid = make_client(db, baseline=False)
+    db.add(ClientBlog(client_id=cid, host="blog.kuhni.ru", verify_token="a" * 32, enabled=True, verified_at=T0))
+    ids = {}
+    for slug in ("due", "due-too", "hand", "gone", "future", "review"):
+        ids[slug] = imp(db, cid, slug=slug).article_id
+        db.get(Article, ids[slug]).title = slug
+        if slug != "review":
+            approve(db, cid, ids[slug])
+    pub(db, ids["hand"]).mode = "manual"
+    db.get(Article, ids["gone"]).withdrawn_at = T0
+    db.get(Article, ids["future"]).publish_after = now() + timedelta(days=3)
+    client = db.get(Client, cid)
+    listed, home = cabinet(db, client)
+    assert {s for s, w in listed.items() if w} == {"due", "due-too"} and len(listed) == 6
+    assert home == {"due": True, "due-too": True, "hand": False, "future": False}
+    monkeypatch.setattr(client_progress.service_hold, "service_hold", lambda *a, **k: "stopped")
+    listed, home = cabinet(db, client)
+    assert not any(listed.values()) and not any(home.values())
+
+
+def test_article_accepted_without_client_is_in_home_queue(db, monkeypatch):
+    """Статья, которая выйдет без решения клиента, до захвата остается in_review: «Обзор» показывает ее в очереди, а
+    не «Пока не запланирована» (решения 1277 и 1313). Без автоматического принятия ее в очереди нет."""
+    cid = make_client(db, baseline=False)
+    db.add(ClientBlog(client_id=cid, host="blog.kuhni.ru", verify_token="a" * 32, enabled=True, verified_at=T0))
+    db.get(Article, imp(db, cid, slug="auto").article_id).title = "auto"
+    client = db.get(Client, cid)
+    assert cabinet(db, client) == ({"auto": False}, {})
+    activate(db, monkeypatch, cid)
+    assert cabinet(db, client) == ({"auto": True}, {"auto": True})

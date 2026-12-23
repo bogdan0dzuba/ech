@@ -58,6 +58,7 @@ from echo_api import site_health as sh
 from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import Budget, ClientTimeout
+from echo_api.collect_run import each_client
 from echo_api.models import Site, SiteMetricHistory, now
 
 log = logging.getLogger("echo_api.fresh_numbers")
@@ -354,24 +355,14 @@ def run(factory, yandex=None, google=None, deadline: float | None = None, hard_s
     stop_at = time.monotonic() + RUN_DEADLINE
     if deadline is not None:
         stop_at = min(stop_at, deadline)
-    for n, client_id in enumerate(ids):
-        if time.monotonic() >= stop_at:
-            counts["not_collected"] = len(ids) - n
-            break
-        try:
-            with _lock:
-                _attempted[client_id] = time.monotonic()
-            counts.update(collect_client(factory, client_id, yandex, google, Budget(JOB_LIMIT, hard_stop)))
-        except crypto.KeyUnavailable:
-            counts["key_unavailable"] += 1
-            log.error("ключ шифрования токенов недоступен: оперативные числа не читались")
-            break
-        except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
-            counts["client_failed"] += 1
-            log.error("оперативные числа: клиент %s (%s)", client_id, type(e).__name__)
-        finally:
-            if yandex is not None:
-                getattr(yandex[1], "forget_tokens", lambda: None)()
+
+    def collect(client_id) -> None:
+        with _lock:
+            _attempted[client_id] = time.monotonic()
+        counts.update(collect_client(factory, client_id, yandex, google, Budget(JOB_LIMIT, hard_stop)))
+
+    each_client(ids, stop_at, counts, collect, log, "оперативные числа: клиент %(client)s (%(error)s)",
+                "ключ шифрования токенов недоступен: оперативные числа не читались", yandex)
     return counts
 
 

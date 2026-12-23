@@ -11,7 +11,6 @@ import uuid
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -24,20 +23,16 @@ from echo_api.models import Site, now
 from echo_api.publishers.tilda_config import TildaConfigError, check_project
 from echo_api.publishing.content import lock_client
 from echo_api.publishing.live import tilda_reason
+from echo_api.route_tools import reply
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 class TildaIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: str = Field(max_length=12)
     feed_url: str = Field(max_length=300)
-
-
-def reply(body, status: int = 200) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
 
 
 def _site(db: Session, raw: str):

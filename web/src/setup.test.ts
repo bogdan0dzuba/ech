@@ -159,7 +159,7 @@ describe("шаги запуска: Google и «по желанию»", () => {
     const me: Me = { ...base, google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })], site: ga4Site };
     const ga4 = get(me, "ga4");
     expect(ga4.state).toBe("not_offered");
-    expect(ga4.note).toContain("Пока подключаем только Search Console");
+    expect(ga4.note).toContain("GA4 сейчас не подключаем");
     expect(ga4.note).not.toMatch(/не выдан|отметьте|заново/);
     expect(get(me, "search_console").state).toBe("todo");
     // не предлагается, но право уже выдано раньше: шаг работает как обычно

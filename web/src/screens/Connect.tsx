@@ -21,7 +21,7 @@ import { ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, webmasterRights, yandex } from "../setup";
 import { LEAD_LOADING, type SetupLead, setupLeads, setupMatters } from "../setupLead";
 import { SITE_SETUP_PATH } from "../siteSetup";
-import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
+import { google, googleConnectErrorText, googleGrants, googleOffers, googleTitle, googleVisible, gscLabel, showsGa4 } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
 import { CompanyStep } from "./CompanyProfile";
@@ -331,7 +331,7 @@ function GoogleLines({ me }: { me: Me }) {
   return (
     <>
       <li>Search Console: {on ? gscNote : "не подключен"}</li>
-      <li>GA4: {on ? ga4Note : "не подключен"}</li>
+      {showsGa4(me) && <li>GA4: {on ? ga4Note : "не подключен"}</li>}
     </>
   );
 }
@@ -950,7 +950,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
           </section>
         )}
 
-        {step === "google" && showGoogle && !me.site && <NeedSite id="s-g" title="Google: Search Console и GA4" skippable onSkip={() => skip("google", afterGoogle)} onBack={leave} />}
+        {step === "google" && showGoogle && !me.site && <NeedSite id="s-g" title={googleTitle(me)} skippable onSkip={() => skip("google", afterGoogle)} onBack={leave} />}
         {step === "google" && showGoogle && me.site && (
           <GoogleStep
             key={hostOf(me.site.url)}

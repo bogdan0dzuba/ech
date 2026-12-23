@@ -5,7 +5,7 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, RepoAccess, SiteSetup, WordPressAccess } from "./api/types";
 import { repoStateNote } from "./repoAccess";
-import { GA4_NOT_CONNECTED, google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, googleReconnectLoses, gscLabel } from "./google";
+import { GA4_NOT_CONNECTED, google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, googleReconnectLoses, googleTitle, gscLabel, showsGa4 } from "./google";
 import { WEBMASTER_RIGHTS, webmasterRights, yandex } from "./setup";
 import { webmasterHostName } from "./domain/url";
 import { platformOf } from "./found";
@@ -263,8 +263,8 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
   if (googleVisible(me)) {
     out.push({
       id: "google",
-      title: "Google: Search Console и GA4",
-      about: me.google_site_add ? "Поиск и посещаемость из Google, числа раз в сутки. По желанию. Если сайта в Search Console нет, добавим его сами." : "Поиск и посещаемость из Google, числа раз в сутки. По желанию, только чтение.",
+      title: googleTitle(me),
+      about: `${showsGa4(me) ? "Поиск и посещаемость" : "Поиск"} из Google, числа раз в сутки. ${me.google_site_add ? "По желанию. Если сайта в Search Console нет, добавим его сами." : "По желанию, только чтение."}`,
       ...withSkip("google", googleState(me), skipped),
       needsSite: !site,
       skippable: true,

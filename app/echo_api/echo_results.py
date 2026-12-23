@@ -24,7 +24,7 @@ Echo AI не приписывается (вклад только по адрес
 from collections import Counter
 from datetime import date, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from echo_api import article_contribution, article_results, client_progress, metric_days
@@ -44,6 +44,7 @@ from echo_api.models import (
     YandexQaDay,
     now,
 )
+from echo_api.publishing import service_publication
 from echo_api.publishing.base import waits_page
 from echo_api.site_health import MSK
 
@@ -316,8 +317,8 @@ def _done(db: Session, client_id, site: Site | None, arts: dict, span) -> tuple[
 
 
 def _planned(db: Session, client_id, today: date) -> dict:
-    """Что будет дальше: обязательство текущего месяца пакета, утвержденные статьи до выхода на сайт, статьи на
-    доработке у Echo AI, правки страниц, ждущие согласия клиента."""
+    """Что будет дальше: обязательство текущего месяца пакета, статьи до выхода на сайт (утвержденные и те, что выйдут
+    без решения клиента, решение 1277), статьи на доработке у Echo AI, правки страниц, ждущие согласия клиента."""
     month = None
     pkg = sp.open_package(db, client_id)
     if pkg is not None:
@@ -326,14 +327,16 @@ def _planned(db: Session, client_id, today: date) -> dict:
                 month = {"from": m["from"], "to": m["to"], "due": m["due"], "published": m["published"],
                          "remaining": None if m["due"] is None or m["published"] is None
                          else max(0, m["due"] - m["published"])}
+    t0 = now()
+    auto = service_publication.automatic_ids(db, client_id, t0)
     rows = db.execute(
         select(Article.title, Article.publish_after, Publication)
         .join(Publication, Publication.article_id == Article.id)
         .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
-               Article.status == "approved", Article.withdrawn_at.is_(None), Publication.status.in_(OPEN_PUB))
+               or_(Article.status == "approved", and_(Article.status == "in_review", Article.id.in_(auto))),
+               Article.withdrawn_at.is_(None), Publication.status.in_(OPEN_PUB))
         .order_by(Article.publish_after.asc().nulls_last(), Article.approved_at.asc(), Article.title)
     ).all()
-    t0 = now()
     held = [client_progress.held_by_numbers(pub, after, t0) for _, after, pub in rows]
     client = db.get(Client, client_id) if any(held) else None
     waits = client is not None and client_progress.numbers_wait(db, client, t0)

@@ -168,6 +168,14 @@ describe("плашка «нужно действие» для Google отдел�
     await show({ ...both({}, {}), site: { ...site, ga4_property_id: null } });
     expect(screen.getByRole("button", { name: "Подключить Google заново" })).toBeTruthy();
     expect(screen.queryByText(GOOGLE_UNVERIFIED_NOTE)).toBeNull();
+    // сервер GA4 больше не просит (выбор Кати 24.12.2026): предупреждать не о чем, при добавлении сайта тоже
+    for (const over of [{}, { google_site_add: true, site: { ...site, gsc_site_url: null } }]) {
+      cleanup();
+      await show({ ...both({}, {}), site, google_offered: ["gsc"], ...over });
+      expect(screen.getByRole("button", { name: "Подключить Google заново" })).toBeTruthy();
+      expect(document.body.textContent).not.toContain("не прошло проверку");
+      expect(document.body.textContent).toContain("его числа перестанут обновляться"); // новое согласие отнимет GA4
+    }
   });
 
   it("GA4 выбран, но кнопки нет (участник): пояснения нет", async () => {

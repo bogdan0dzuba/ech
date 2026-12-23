@@ -83,7 +83,7 @@ a { color: #2358b8 }
  const by = id => document.getElementById(id);
  const key = 'echo_access_token';
  const fragment = location.hash.slice(1);
- let token = fragment, busy = false, counter = false, addSite = false, last = null;
+ let token = fragment, busy = false, counter = false, addSite = false, ga4 = false, last = null;
  let dead = false; // ссылка больше не действует
  // секрет остается в адресе, пока человек не ушел в сервис: иначе «Открыть в браузере» откроет пустую страницу
  const tgSkip = 'echo_access_tg_skip', folderKey = 'echo_wp_folder';
@@ -94,12 +94,14 @@ a { color: #2358b8 }
  const notice = message => { by('notice').textContent = message; by('notice').hidden = !message; };
  // согласие на просмотр сотрудником: его требует Google, политика (site/lib/google-policy.mjs) ссылается на эти слова
  const googleSeen = 'Числа Google увидит сотрудник Echo AI, который ведет ваш сайт: подключая, вы соглашаетесь.';
+ // Analytics называем, только если Google о нем спросит (ECHO_GOOGLE_SCOPES)
+ const googleWhat = () => 'Search Console показывает, как сайт виден в поиске Google' +
+   (ga4 ? ', Analytics считает посещения. ' : '. ');
  const services = {
    yandex: {name:'Яндекс', host:'oauth.yandex.ru', about:'Метрика считает, сколько людей зашло на ' +
      'сайт. Вебмастер показывает, как сайт виден в поиске Яндекса.'},
-   google: {name:'Google', host:'accounts.google.com', about:'Search Console показывает, как сайт виден в ' +
-     'поиске Google, Analytics считает посещения. Мы только читаем. Если сайта там нет или вы о них не слышали, ' +
-     'пропустите этот шаг. ' + googleSeen}
+   google: {name:'Google', host:'accounts.google.com', get about() { return googleWhat() + 'Мы только читаем. ' +
+     'Если сайта там нет или вы об этом не слышали, пропустите этот шаг. ' + googleSeen; }}
  };
  const addText = 'Если этого сайта в вашем Search Console нет, мы сами добавим его и подтвердим, что он ваш: на ' +
    'WordPress можем поставить код подтверждения через плагин. Другие сайты и настройки мы не меняем. На странице ' +
@@ -107,8 +109,7 @@ a { color: #2358b8 }
  // отказ от добавления сайта: Google просит только чтение, как у второй кнопки Яндекса
  const googleReadOnly = card => { if (addSite) add(card, 'button', 'Только чтение, ничего не добавлять', 'secondary')
    .onclick = () => connect('google', false); };
- const googleAbout = 'Search Console показывает, как сайт виден в поиске Google, Analytics считает посещения. ' +
-   addText + ' Нет аккаунта Google: пропустите этот шаг. ' + googleSeen;
+ const googleAbout = () => googleWhat() + addText + ' Нет аккаунта Google: пропустите этот шаг. ' + googleSeen;
  const unverified = 'Яндекс может предупредить, что сервис еще не верифицирован: эту проверку мы пока не прошли. ' +
    'Продолжайте, только если знаете того, кто прислал ссылку.';
  const labels = {connected:'Подключено', skipped:'Пропущено', failed:'Не подключилось',
@@ -684,6 +685,7 @@ GITHUBSCRIPT // состояние без действия человека: о�
    last = data; by('retry').hidden = true;
    by('domain').textContent = data.name || data.domain;
    counter = data.counter_offered === true; addSite = data.google_add === true;
+   ga4 = data.google_ga4 === true;
    const cards = by('cards'); cards.replaceChildren(); by('inapp').hidden = true;
    by('intro').hidden = data.held === true;
    if (data.held === true) return showHeld(cards, data);
@@ -753,7 +755,7 @@ GITHUBSCRIPT // состояние без действия человека: о�
          ? 'Войдите в другой аккаунт или разрешите нам добавить ' + (counter ? 'недостающее.' : 'сайт в Вебмастер.')
          : 'Так часто бывает: сайт просто не добавляли в Google. Создавать ничего не нужно, дальше этим займется ' +
            'тот, кто прислал ссылку. Если сайт есть в другом вашем аккаунте Google, войдите в него.');
-       add(card, 'p', id === 'google' && addSite ? googleAbout : service.about);
+       add(card, 'p', id === 'google' && addSite ? googleAbout() : service.about);
        if (id === 'yandex') {
          add(card, 'p', counter
            ? 'Счетчик это небольшой код на сайте, он считает посещения. ' +
@@ -776,8 +778,8 @@ GITHUBSCRIPT // состояние без действия человека: о�
            .onclick = () => connect(id, true);
          add(card, 'button', 'Только чтение, ничего не добавлять', 'secondary').onclick = () => connect(id, false);
        } else {
-         add(card, 'p', 'Google может предупредить, что приложение не прошло его проверку: мы ее еще не прошли. ' +
-           'Чтобы продолжить, нажмите «Дополнительные настройки» и ссылку перехода к Echo AI. ' +
+         if (ga4) add(card, 'p', 'Google может предупредить, что приложение не прошло его проверку: мы ее ' +
+           'еще не прошли. Чтобы продолжить, нажмите «Дополнительные настройки» и ссылку перехода к Echo AI. ' +
            'Сомневаетесь: пропустите шаг.', 'muted');
          add(card, 'button', other && !addSite ? 'Войти в другой аккаунт' : 'Подключить ' + service.name,
            other ? 'secondary' : '')

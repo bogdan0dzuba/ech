@@ -14,8 +14,9 @@ from echo_api.models import Client
 NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
-def reply(body, status: int = 200) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
+def reply(body, status: int = 200, extra: dict | None = None) -> JSONResponse:
+    """extra: дополнительные заголовки ответа, например Retry-After."""
+    return JSONResponse(body, status_code=status, headers={**NO_STORE, **(extra or {})})
 
 
 def client_id_or_none(db: Session, raw: str) -> uuid.UUID | None:

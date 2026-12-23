@@ -21,18 +21,14 @@ from echo_api.database import get_db
 from echo_api.models import Site
 from echo_api.publishing.live import place_conflict
 from echo_api.publishing.repo_format import FormatError
+from echo_api.route_tools import reply
 
 router = APIRouter(prefix="/api/repo-access")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
-
-
-def _reply(body, status: int = 200, extra: dict | None = None) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers={**NO_STORE, **(extra or {})})
 
 
 def _error(code: str, status: int = 422) -> JSONResponse:
     extra = {"Retry-After": str(ra.CHECK_INTERVAL)} if code in ("rate_limited", "busy") else None
-    return _reply({"error": code}, status, extra)
+    return reply({"error": code}, status, extra)
 
 
 def _view(db: Session, client_id) -> dict:
@@ -50,7 +46,7 @@ class AccessBody(BaseModel):
 
 @router.get("")
 def get_access(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    return _reply(_view(db, cur.client.id))
+    return reply(_view(db, cur.client.id))
 
 
 @router.put("")
@@ -69,7 +65,7 @@ def put_access(body: AccessBody, cur: Current = Depends(owner), db: Session = De
                    consent_version=body.consent_version)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
-    return _reply(_view(db, cur.client.id))
+    return reply(_view(db, cur.client.id))
 
 
 @router.post("/check")
@@ -83,7 +79,7 @@ def check_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
     body = _view(db, cur.client.id)
     if transient is not None:
         body["problem"] = transient
-    return _reply(body)
+    return reply(body)
 
 
 class ConsentBody(BaseModel):
@@ -101,7 +97,7 @@ def post_consent(body: ConsentBody, cur: Current = Depends(owner), db: Session =
         ra.reconfirm_consent(db, cur.client.id, cur.user.id, body.consent_version)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
-    return _reply(_view(db, cur.client.id))
+    return reply(_view(db, cur.client.id))
 
 
 class AutoMergeBody(BaseModel):
@@ -121,7 +117,7 @@ def put_auto_merge(body: AutoMergeBody, cur: Current = Depends(owner), db: Sessi
         ra.set_auto_merge(db, cur.client.id, cur.user.id, body.enabled, body.consent_version)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
-    return _reply(_view(db, cur.client.id))
+    return reply(_view(db, cur.client.id))
 
 
 @router.post("/format/detect")
@@ -142,7 +138,7 @@ def detect_format(cur: Current = Depends(owner), db: Session = Depends(get_db),
         return _error(e.code, e.status)
     if ra.store_proposal(db, cur.client.id, cur.user.id, body, "client") is None:
         return _error("repo_changed", 409)  # репозиторий сменили, пока читали: предложение отброшено
-    return _reply(_view(db, cur.client.id))
+    return reply(_view(db, cur.client.id))
 
 
 class ConfirmFormatBody(BaseModel):
@@ -162,8 +158,8 @@ def confirm_format(body: ConfirmFormatBody, cur: Current = Depends(owner), db: S
         return _error(e.code, e.status)
     except FormatError as e:
         db.rollback()
-        return _reply({"error": "format", "code": e.code}, 422)
-    return _reply(_view(db, cur.client.id))
+        return reply({"error": "format", "code": e.code}, 422)
+    return reply(_view(db, cur.client.id))
 
 
 @router.delete("")
@@ -176,4 +172,4 @@ def delete_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
     if not result["disconnected"]:
         return _error("not_connected", 409)
     extra = {k: result[k] for k in ("method", "app_page") if k in result}  # приложение: удаляет клиент в GitHub
-    return _reply({"remote_revoked": result["remote_revoked"], **extra})
+    return reply({"remote_revoked": result["remote_revoked"], **extra})

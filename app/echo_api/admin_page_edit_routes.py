@@ -8,10 +8,10 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from echo_api import page_edit as pe
-from echo_api.admin_repo_routes import _client, reply
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.page_edit_routes import ApproveIn, ApproveListIn, LinkFindIn, LinkIn, PageIn, ProposalIn
+from echo_api.route_tools import client_id_or_none, reply
 
 router = APIRouter(prefix="/api/admin/clients/{client_id}/page-edit", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
@@ -19,7 +19,7 @@ require_clients = require_section("clients")
 
 def _run(db: Session, client_id: str, fn, *, view: bool = True, **kw):
     """Действие, затем весь раздел заново. view False: ответ самого действия (чтение и подбор)."""
-    cid = _client(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
         return reply({"error": "not_found"}, 404)
     try:

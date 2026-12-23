@@ -1,7 +1,7 @@
 import type { AnalyticsPeriod, ArticlesContribution, ChartMarker, ContributionBlock, MetricBaseline, MetricDaySource, MetricPeriods } from "../../api/types";
 import { deltaView, type DeltaView } from "../../change";
 import type { DayMarker } from "../../ui/DayChart";
-import { fmtValue, NO_DATA, periodNotes, windowValue, type MetricKind, type System } from "../analyticsModel";
+import { fmtDay, fmtValue, NO_DATA, periodNotes, windowValue, type MetricKind, type System } from "../analyticsModel";
 import { needsConnectLink, reasonByCode } from "../siteHealthModel";
 
 /**
@@ -82,12 +82,25 @@ export function seriesOf(p: MetricPeriods | null | undefined, key: string) {
   return { days: days.map((d) => d.day), current: days.map(val), previous: prev.map(val), previousDays: prev.map((d) => d.day) };
 }
 
+/**
+ * Сумма с первого дня данных, когда сервис начал считать внутри периода (history_short: все дни прочитаны, дальше пропусков нет).
+ * Это не итог периода: плитка подписывает дату начала, сравнения нет. Среднюю позицию дни без веса не дают; день без числа: суммы нет.
+ */
+export function sinceTotal(def: Pick<TileDef, "key" | "kind">, p: MetricPeriods): number | null {
+  if (p.reason !== "history_short" || !p.data_from || def.kind !== "int") return null;
+  const from = p.data_from;
+  const days = (p.days ?? []).filter((d) => d.day >= from).map((d) => (d.state === "ok" ? d.values?.[def.key] : null));
+  return days.length && days.every((v) => typeof v === "number" && Number.isFinite(v)) ? (days as number[]).reduce((a, b) => a + b, 0) : null;
+}
+
 /** Плитка всего сайта по ответу /periods. Нет ответа: загрузка или сбой решает экран. */
 export function siteTile(def: TileDef, p: MetricPeriods): TileModel {
   const base = { id: def.id, label: def.label, lowerIsBetter: def.lowerIsBetter, source: def.source, metric: def.key };
   const notes = periodNotes(p);
   const chartable = okDays(p).some((d) => d.values?.[def.key] !== null && d.values?.[def.key] !== undefined);
   const spark = chartable ? seriesOf(p, def.key).current : undefined;
+  const since = sinceTotal(def, p);
+  if (since !== null) return { ...base, value: fmtValue(since, def.kind), delta: null, spark, foot: `${def.origin}, с ${fmtDay(p.data_from!)}`, warn: null, chartable };
   if (notes.blocked) return { ...base, value: NO_DATA, delta: null, spark, foot: def.origin, warn: "причина ниже", chartable, blocked: !chartable };
   const w = p.current;
   const cur = windowValue(w, def.key);

@@ -135,7 +135,7 @@ export interface SourceNote {
 }
 
 /** Дата дня YYYY-MM-DD как ДД.ММ.ГГГГ (день без времени, пояс не нужен); иная строка как есть. */
-const fmtDay = (iso: string): string => {
+export const fmtDay = (iso: string): string => {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   return m ? `${m[3]}.${m[2]}.${m[1]}` : iso;
 };

@@ -163,11 +163,11 @@ function repairNeeded(probe: SiteProbe, me: Me): boolean {
 }
 
 /** Какое сообщение предложить первым; человек может выбрать другое. null: ничего не предлагаем, сначала шаг выше. */
-export function developerCase(probe: SiteProbe, me?: Me): DeveloperCase | null {
+export function developerCase(probe: SiteProbe, me?: Me, byUs = false): DeveloperCase | null {
   if (me && repairNeeded(probe, me)) return null;
   const site = siteOf(probe, me);
   const chosen = Boolean(site?.metrika_counter_id || site?.ga4_property_id);
-  if (!chosen && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") return "no_counter";
+  if (!chosen && probe.counters.status === "not_in_html" && probe.ga4?.status === "not_in_html") return byUs ? null : "no_counter"; // счетчик создает «Настройка сайта»: второй разработчику не заказываем
   const yaOn = me ? yandex(me)?.status === "connected" : false;
   const running = probe.counters.ids.some((id) => !probe.counters.inactive?.includes(id)); // выключенная вставка о чужом аккаунте не говорит
   if (site && yaOn && !site.metrika_counter_id && probe.counters.status === "found" && running) return "contractor";
@@ -202,10 +202,10 @@ export function developerMessage(host: string, kind: DeveloperCase, site?: Site 
   return `Здравствуйте! Просьба помочь по сайту ${host}. ${request} Пароли и ключи передавать не нужно.`;
 }
 
-function DeveloperRequest({ probe, me }: { probe: SiteProbe; me?: Me }) {
+function DeveloperRequest({ probe, me, byUs }: { probe: SiteProbe; me?: Me; byUs: boolean }) {
   const [choice, setChoice] = useState<DeveloperCase | null>(null);
   const [notice, setNotice] = useState("");
-  const kind = choice ?? developerCase(probe, me);
+  const kind = choice ?? developerCase(probe, me, byUs);
   const message = kind ? developerMessage(domainForMessage(probe.url), kind, siteOf(probe, me)) : "";
   async function copy() {
     try {
@@ -253,7 +253,7 @@ function leadStep(l: SetupLead | "loading"): string | null {
 export function ConnectAccessHelp({ probe, me, leads }: { probe: SiteProbe; me?: Me; leads?: SetupLeads }) {
   const skipped = useSkipped(me?.client.id ?? "");
   const steps = me ? accessSteps(probe, me, skipped, leads) : [];
-  const request = <DeveloperRequest probe={probe} me={me} />;
+  const request = <DeveloperRequest probe={probe} me={me} byUs={Boolean(leads?.metrika)} />;
   if (me && steps.length === 0) {
     const site = siteOf(probe, me);
     const complete = Boolean(site?.metrika_counter_id && site.webmaster_host_id && googleWithoutRight(me, site, false).length === 0);

@@ -189,6 +189,7 @@ describe("Следующий шаг", () => {
     const m = me({ site: site({ metrika_counter_id: null }) });
     expect(text(probe({ counters: none, ga4: none }), m)).toContain("счетчики не нашли");
     expect(developerCase(probe({ counters: none, ga4: none }), m)).toBe("no_counter");
+    expect(developerCase(probe({ counters: none, ga4: none }), m, true)).toBeNull(); // счетчик создает настройка сайта
     for (const status of ["not_determined", "no_data"] as const) {
       const p = probe({ counters: { status, ids: [] }, ga4: none });
       expect(text(p, m)).not.toContain("не нашли");

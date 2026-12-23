@@ -3,13 +3,14 @@
 // пометка «пропущено» это выбор клиента, она хранится в браузере и никогда не выдается за факт подключения.
 // Правило честности: нет данных = «нет данных», а не «не подключено» и не ноль.
 import { useMemo, useSyncExternalStore } from "react";
-import type { BlogView, Me, RepoAccess, WordPressAccess } from "./api/types";
+import type { BlogView, Me, RepoAccess, SiteSetup, WordPressAccess } from "./api/types";
 import { repoStateNote } from "./repoAccess";
 import { GA4_NOT_CONNECTED, google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, googleReconnectLoses, gscLabel } from "./google";
 import { WEBMASTER_RIGHTS, webmasterRights, yandex } from "./setup";
 import { webmasterHostName } from "./domain/url";
 import { platformOf } from "./found";
 import { BLOG_BLOCKED_NOTE, blogBlockedByDns } from "./dnsGuide";
+import { LEAD_LOADING, type SetupLead, setupLeads } from "./setupLead";
 
 /** Сервисы экрана. Google (Search Console и GA4, Issue #333) есть, только если сервер его настроил или у клиента уже есть подключение. */
 export type ServiceId = "site" | "metrika" | "webmaster" | "google" | "access" | "blog";
@@ -102,11 +103,13 @@ export function useSkipped(clientId: string): ReadonlySet<ServiceId> {
 
 export type Loadable<T> = { status: "loading" } | { status: "failed" } | { status: "ready"; data: T };
 
-/** Ответы сервера, которых нет в /api/me: доступ WordPress и блог на поддомене. Без них эти сервисы «загружаем» или «нет данных». */
+/** Ответы сервера, которых нет в /api/me: доступ WordPress и блог на поддомене. Без них эти сервисы «загружаем» или «нет данных».
+ * setup: ход «Настройки сайта» для строк Метрики и Вебмастера, без него действуют слова по /api/me. */
 export interface Extras {
   wordpress?: Loadable<WordPressAccess>;
   blog?: Loadable<BlogView>;
   repo?: Loadable<RepoAccess>;
+  setup?: Loadable<SiteSetup | null>;
 }
 
 // publishKind живет в blogPlace.ts (его читает и setup.ts, который connections.ts импортирует): здесь тот же экспорт.
@@ -136,6 +139,8 @@ export interface ServiceView {
   badge?: { label: string; tone?: "ok" | "warn" | "crit" | "accent" };
   /** Заметка из нескольких частей (у Google: Search Console и строка «GA4: не подключен, по желанию»): на широком списке идет второй строкой с переносом, а не в многоточие. */
   longNote?: boolean;
+  /** Строку ведет «Настройка сайта»: кнопка открывает ее карточку, а не ручной выбор (Issue #1206). */
+  lead?: SetupLead;
 }
 
 /** Метка строки: у частично подключенного сервиса не общее «Подключено» (правило честности: неполное не выдаем за полное). */
@@ -207,9 +212,16 @@ function withSkip(id: ServiceId, v: { state: ConnState; note: string }, skipped:
   return v;
 }
 
+/** Метрику и Вебмастер ведет «Настройка сайта»: ее слова вместо «осталось выбрать». Пропущенное клиентом не трогаем. */
+function withLead(v: { state: ConnState; note: string }, lead: SetupLead | "loading" | null): { state: ConnState; note: string; lead?: SetupLead; longNote?: boolean } {
+  if (lead === null || v.state === "skipped") return v;
+  return lead === "loading" ? { state: "loading", note: LEAD_LOADING } : { state: "in_progress", note: lead.note, lead, longNote: true };
+}
+
 export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Extras = {}): ServiceView[] {
   const site = me.site;
   const out: ServiceView[] = [];
+  const leads = setupLeads(me, extras.setup);
 
   out.push({
     id: "site",
@@ -229,7 +241,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     id: "metrika",
     title: "Яндекс Метрика",
     about: "Посещаемость и заявки. Только чтение.",
-    ...mk,
+    ...withLead(mk, leads.metrika),
     needsSite: !site,
     skippable: true,
     canDisconnect: Boolean(site?.metrika_counter_id),
@@ -241,7 +253,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
     id: "webmaster",
     title: "Яндекс Вебмастер",
     about: "Индексация и ошибки сайта. Только чтение.",
-    ...wk,
+    ...withLead(wk, leads.webmaster),
     needsSite: !site,
     skippable: true,
     canDisconnect: Boolean(site?.webmaster_host_id),
@@ -486,13 +498,13 @@ export function summary(views: ServiceView[]): { connected: number; skipped: num
 
 /**
  * С какого шага начать «Пройти по шагам»: первый из сайта, Метрики, Вебмастера и Google (если он есть), который не подключен и не пропущен.
- * null = эти пройдены или отложены (дальше шаг «Доступ»). Доступ и блог зависят от ответов, которых в /api/me нет.
+ * Строку, которую настройка сайта ведет без человека, пропускаем. null = эти пройдены или отложены (дальше шаг «Доступ»). Доступ и блог зависят от ответов, которых в /api/me нет.
  */
 export function firstOpenService(views: ServiceView[]): ServiceId | null {
   const order: ServiceId[] = ["site", "metrika", "webmaster", "google"];
   for (const id of order) {
     const v = views.find((x) => x.id === id);
-    if (v && v.state !== "connected" && v.state !== "configured" && v.state !== "skipped" && v.state !== "no_data" && v.state !== "loading") return id;
+    if (v && !v.lead?.self && v.state !== "connected" && v.state !== "configured" && v.state !== "skipped" && v.state !== "no_data" && v.state !== "loading") return id;
   }
   return null;
 }

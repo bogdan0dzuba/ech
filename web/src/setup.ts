@@ -4,6 +4,7 @@ import { webmasterHostName } from "./domain/url";
 import { accessLostText } from "./accessLink";
 import { publishKind } from "./blogPlace";
 import { BLOG_BLOCKED_NOTE, blogBlockedByDns } from "./dnsGuide";
+import { LEAD_LOADING, type SetupLead, type SetupLeads } from "./setupLead";
 
 /** unknown: сервер этого не сообщает. Такой шаг не считается ни сделанным, ни оставшимся. */
 export type StepState = "done" | "todo" | "attention" | "unknown" | "skipped" | "not_offered";
@@ -21,6 +22,8 @@ export interface SetupStep {
   manual?: boolean;
   /** Подключение блога клиент передал помощнику (ИИ-агенту или разработчику), статьи пока не выходят: ждем его. */
   helper?: boolean;
+  /** Шаг ведет «Настройка сайта»: куда идти вместо ручного выбора и нужен ли сейчас человек (Issue #1206). */
+  lead?: SetupLead;
 }
 
 /**
@@ -328,7 +331,7 @@ function accessFromServer(s: SetupStep, pc: Exclude<PublishConnectionLoad, { sta
 }
 
 /** Шаги запуска по docs/CABINET.md, раздел 1. Состояние берется только из ответа сервера. */
-export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skipped?: ReadonlySet<string>; blog?: BlogLoad; wordpress?: WordPressLoad; repo?: RepoLoad }): SetupStep[] {
+export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skipped?: ReadonlySet<string>; blog?: BlogLoad; wordpress?: WordPressLoad; repo?: RepoLoad; leads?: SetupLeads }): SetupStep[] {
   const ya = yandex(me);
   const yaOk = ya?.status === "connected";
   const yaBad = ya && (ya.status === "error" || ya.status === "action_required" || ya.status === "revoked");
@@ -340,11 +343,14 @@ export function computeSteps(me: Me, opts: { briefFilled: boolean | null; skippe
   // Пропущенное клиентом не считается «не сделано» (Issue #437): так и показываем, подключить можно позже. Проблемное (отозван доступ) не прячем.
   const skipIfTodo = (id: string, s: Pick<SetupStep, "state" | "note">): Pick<SetupStep, "state" | "note"> =>
     opts.skipped?.has(id) && s.state === "todo" ? { state: "skipped", note: "Пропущено, можно подключить позже" } : s;
+  // Настройка сайта сама ищет счетчик и подтверждает сайт: говорим ее словами, а не «Не выбрано». Ответ еще идет: нет данных.
+  const led = (s: Pick<SetupStep, "state" | "note">, lead: SetupLead | "loading" | null | undefined): Pick<SetupStep, "state" | "note" | "lead"> =>
+    !lead || s.state === "skipped" ? s : lead === "loading" ? { state: "unknown", note: LEAD_LOADING } : { state: "todo", note: lead.note, lead };
   return [
     { id: "login", title: me.user.yandex_login ? "Вход через Яндекс ID" : me.user.email ? "Вход по почте" : "Вход", state: "done", note: `Вы вошли как ${loginName(me)}` },
     { id: "site", title: "Сайт и движок", state: site ? "done" : "todo", note: site ? site.url : "Адрес сайта и на чем он сделан" },
-    { id: "metrika", title: "Яндекс Метрика", optional: true, ...skipIfTodo("metrika", bySite(Boolean(site?.metrika_counter_id), `Счетчик ${site?.metrika_counter_id ?? ""}`)) },
-    { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...skipIfTodo("webmaster", webmasterStep(me, bySite(Boolean(site?.webmaster_host_id), webmasterHostName(site?.webmaster_host_id) ?? "Сайт выбран"))) },
+    { id: "metrika", title: "Яндекс Метрика", optional: true, ...led(skipIfTodo("metrika", bySite(Boolean(site?.metrika_counter_id), `Счетчик ${site?.metrika_counter_id ?? ""}`)), opts.leads?.metrika) },
+    { id: "webmaster", title: "Яндекс Вебмастер", optional: true, ...led(skipIfTodo("webmaster", webmasterStep(me, bySite(Boolean(site?.webmaster_host_id), webmasterHostName(site?.webmaster_host_id) ?? "Сайт выбран"))), opts.leads?.webmaster) },
     // Пропуск Google на экране «Подключения» один на два шага (карточка «google»).
     ...googleSteps(me).map((s) => ({ ...s, ...skipIfTodo("google", s) })),
     site && publishKind(site.engine, site.blog_place, site.repo_kept) === "repo"

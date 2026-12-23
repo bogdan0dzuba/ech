@@ -6,6 +6,7 @@ import { beginConnect } from "../auth/login";
 import { useMe, useSession, useTeam } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { errorText } from "../errors";
+import type { Loadable } from "../connections";
 import { expectedButHost, isSiteChanged } from "../expectedSite";
 import { isOwner } from "../roles";
 import { badge, blogLag, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, pluginValues, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
@@ -24,7 +25,7 @@ type Load = { status: "loading"; place?: string } | { status: "failed"; place: s
  * «Настройка сайта» в «Подключениях» (Issue #1207): что сделано, что делаем сами, что нужно от человека. Одна главная кнопка,
  * журнал изменений с отменой. Сайт и аккаунт клиента меняет только сервер и только по показанному здесь согласию.
  */
-export function SiteSetupCard() {
+export function SiteSetupCard({ onState }: { onState?: (state: Loadable<SiteSetup | null>) => void } = {}) {
   const api = useApi();
   const me = useMe();
   const { refreshQuiet } = useSession();
@@ -74,8 +75,8 @@ export function SiteSetupCard() {
       setStale(false);
       status.current = data?.status ?? null;
       setView({ status: "ready", place: here.current, data });
-      // Сервер нашел счетчик или подтвердил сайт: строки «Подключений» выше берут это из /api/me.
-      const mark = data ? `${data.values.counter_id}|${data.steps.webmaster}` : null;
+      // Сервер нашел счетчик, добавил или подтвердил сайт: строки «Подключений» выше берут это из /api/me.
+      const mark = data ? `${data.values.counter_id}|${data.steps.webmaster}|${data.values.verification_code}` : null;
       if (known.current !== null && mark !== null && known.current !== mark) sync();
       known.current = mark;
     },
@@ -125,6 +126,11 @@ export function SiteSetupCard() {
   }, [load, yandexNow]);
 
   const data = view.status === "ready" ? view.data : null;
+  // Строки Метрики и Вебмастера выше говорят то же, что карточка: один ответ на экран (Issue #1206).
+  const tell = useRef(onState);
+  tell.current = onState;
+  const step = view.status;
+  useEffect(() => tell.current?.(step === "ready" ? { status: "ready", data } : { status: step }), [step, data]);
   // Переход из «Моих сайтов» (#site-setup): карточка появляется после ответа сервера, тогда к ней и подводим, один раз.
   const { hash, key } = useLocation();
   const card = useRef<HTMLElement>(null);

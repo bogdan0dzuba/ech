@@ -118,14 +118,14 @@ describe("возврат на шаг мастера (Issue #577)", () => {
   it("шаг не запомнен или запомнен для другого поставщика: остается «Обзор» со старой плашкой", async () => {
     rememberReturn("google", "/connect?step=google&guided=1"); // а вернулись из Яндекса
     await show(meWith(), "/?connected=1");
-    await screen.findByText("Яндекс подключен. Теперь выберите счетчик и сайт на экране «Подключения».");
+    await screen.findByText("Яндекс подключен. Что осталось сделать, видно на экране «Подключения».");
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/"));
   });
 
   it("счетчик и сайт уже выбраны: плашка не просит выбирать заново", async () => {
     await show(meWith({ metrika_counter_id: "111", webmaster_host_id: "https:ventprom.example:443" }), "/?connected=1");
     await screen.findByText(/выбирать их заново не нужно/);
-    expect(screen.queryByText(/Теперь выберите/)).toBeNull();
+    expect(screen.queryByText(/Что осталось сделать/)).toBeNull();
   });
 
   it("кнопка «Подключить Яндекс» в мастере запоминает шаг перед уходом на согласие", async () => {
@@ -147,7 +147,7 @@ describe("возврат на экран «Подключения» (Issue #695)
   it("после согласия Яндекса возврат на «Подключения», не на «Обзор»; плашка не отправляет на тот же экран", async () => {
     rememberReturn("yandex", "/connect");
     await show(meWith(), "/?connected=1");
-    expect(await screen.findByText("Яндекс подключен. Теперь выберите счетчик и сайт ниже.")).toBeTruthy();
+    expect(await screen.findByText("Яндекс подключен. Что осталось сделать, видно ниже.")).toBeTruthy();
     await screen.findByRole("heading", { name: "Подключения" });
     await waitFor(() => expect(screen.getByTestId("where").textContent).toBe("/connect"));
   });

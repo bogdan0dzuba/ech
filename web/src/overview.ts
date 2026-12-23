@@ -115,8 +115,8 @@ export function needFromYou(steps: SetupStep[], articles: ArticlesLoad, pending:
     };
   }
   const step = (s: SetupStep | undefined): Need | null =>
-    s ? { kind: "step", title: s.title, note: s.note, link: STEP_LINKS[s.id] ?? "/connect", linkText: "Открыть", stepId: s.id, required: !s.optional, track: TRACK[s.id] } : null;
-  const pick = (f: (x: SetupStep) => boolean) => steps.find(f);
+    s ? { kind: "step", title: s.title, note: s.note, link: s.lead?.to ?? STEP_LINKS[s.id] ?? "/connect", linkText: s.lead?.label ?? "Открыть", stepId: s.id, required: !s.optional, track: TRACK[s.id] } : null;
+  const pick = (f: (x: SetupStep) => boolean) => steps.find((x) => !x.lead?.self && f(x)); // что настройка сайта делает сама, от человека не просим
   const attention = step(pick((x) => !x.optional && x.state === "attention") ?? pick((x) => x.state === "attention"));
   if (attention) return attention;
   const base = step(pick((x) => !x.optional && TRACK[x.id] === "base" && x.state === "todo"));

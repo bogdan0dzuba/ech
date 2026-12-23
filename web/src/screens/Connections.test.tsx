@@ -147,6 +147,29 @@ describe("экран «Подключения»", () => {
     expect(card("access").querySelector("p.cx-note")!.getAttribute("title")).toBeTruthy();
   });
 
+  it("счетчик и сайт ведет настройка: синяя кнопка зовет к ее шагу, а не выбирать счетчик (№1206)", async () => {
+    const setup = { site: site.url, host: "ventprom.example", status: "active", busy: false, held: false, yandex: true, channel: "wordpress", consent: { at: null, version: "1", actions: ["counter_create", "webmaster_add"], source: "owner" }, offer: { version: "1", actions: [] }, steps: {}, values: {}, journal: [], checked_at: null, next_at: null, deadline_at: null };
+    const need = { code: "check_account", reason: null, counters: [], url: null, connected: false, link: true };
+    const linked = { ...baseMe, connections: [{ ...ya, delegated: true, scopes: ["metrika:write", "webmaster:verify"] }], site };
+    let needs = [need];
+    const started = vi.fn(async () => ({ ...setup, needs: [] }));
+    await show(linked, "/connect", { getSiteSetup: vi.fn(async () => ({ ...setup, needs })), startSiteSetup: started, sitePluginUrl: () => "#" });
+    await waitFor(() => expect(card("metrika").classList.contains("is-open")).toBe(true));
+    const go = within(card("metrika")).getByRole("link", { name: "Что сделать" });
+    expect(go.getAttribute("href")).toBe("/connect#site-setup");
+    expect(card("metrika").textContent).toContain("Счетчик найдем или создадим сами. Подтвердите, что доступ дал клиент");
+    expect(within(card("webmaster")).getByRole("link", { name: "Что сделать" }).getAttribute("href")).toBe("/connect#site-setup");
+    expect(document.body.textContent).not.toContain("Осталось выбрать");
+    // шаг сделан в карточке ниже: строки говорят новое без перезагрузки, раскрыт следующий шаг человека
+    needs = [];
+    await userEvent.click(screen.getByRole("button", { name: "Это аккаунт клиента" }));
+    await waitFor(() => expect(card("metrika").classList.contains("is-open")).toBe(false));
+    expect(card("metrika").textContent).toContain("Счетчик найдем или создадим сами");
+    expect(within(card("metrika")).getByRole("link", { name: "Посмотреть" })).toBeTruthy();
+    expect(card("access").classList.contains("is-open")).toBe(true);
+    expect(started).toHaveBeenCalledTimes(1);
+  });
+
   it("все подключено: ничего не раскрыто и ни одной синей кнопки; пропущенное не мешает сводке, но не выдается за подключенное", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c1", '["blog"]');
     await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", blog_place: "subdomain", metrika_counter_id: "111", webmaster_host_id: "h" } }, "/connect", { getBlog: vi.fn().mockResolvedValue({ configured: true, state: "unverified", host: null }) });
@@ -239,7 +262,7 @@ describe("экран «Подключения»", () => {
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     await waitFor(() => expect(where()).toBe("/connect")); // заголовок рисуется раньше смены адреса
     expect(within(card("webmaster")).getByText("Подключено")).toBeTruthy();
-    expect(within(card("metrika")).getByText("В процессе")).toBeTruthy();
+    expect(await within(card("metrika")).findByText("В процессе")).toBeTruthy();
   });
 
   it("Метрика: пропуск на шаге возвращает на экран, а не ведет дальше по цепочке", async () => {
@@ -310,7 +333,7 @@ describe("экран «Подключения»", () => {
     await show({ ...baseMe, site: { url: "https://x.example", engine: "tilda", blog_place: "subdomain", metrika_counter_id: null, webmaster_host_id: null } }, "/connect", { getBlog: vi.fn().mockRejectedValue(new Error("500")) });
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     await waitFor(() => expect(within(card("blog")).getByText("Нет данных")).toBeTruthy());
-    expect(within(card("metrika")).getByText("В процессе")).toBeTruthy();
+    expect(await within(card("metrika")).findByText("В процессе")).toBeTruthy();
   });
 
   it("не владелец видит только пояснение, без форм и кнопок", async () => {

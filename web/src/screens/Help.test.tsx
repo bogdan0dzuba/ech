@@ -59,6 +59,12 @@ function show(me: Me, path: string, tree: "help" | "layout" = "help", over: Reco
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("счетчик ведет «Настройка сайта»: «Дальше» помощи зовет к ее карточке, а не к выбору счетчика (Issue #1206)", async () => {
+  const setup = { site: base.site!.url, status: "active", held: false, yandex: true, steps: {}, values: {}, needs: [{ code: "check_account" }], consent: { actions: ["counter_create"], source: "owner" } };
+  show({ ...base, connections: [{ provider: "yandex", status: "connected", scopes: ["metrika:write"], updated_at: null, delegated: true }] }, "/help/metrika", "help", { getSiteSetup: vi.fn().mockResolvedValue(setup) });
+  await waitFor(() => expect(document.querySelector('a[href="/connect#site-setup"]')).toBeTruthy());
+});
+
 describe("Страница «Помощь»", () => {
   it("по шагу Метрики показывает что сделать, зачем, куда нажать, ошибки и ссылки", async () => {
     show(base, "/help?from=%2Fconnect%3Fstep%3Dmetrika%26guided%3D1");

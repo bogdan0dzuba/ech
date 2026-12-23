@@ -470,7 +470,7 @@ table.t tbody tr.clickable:hover { background: var(--surface-2); }
 .cx-row .badge.st-partial { height: auto; min-height: 24px; max-width: 120px; padding: 3px 10px; white-space: normal; line-height: 1.25; } /* «Подключено частично» в две строки в своей колонке, на телефоне не скрывается (как st-connected) */
 .cx-row .badge { grid-area: badge; justify-self: end; }
 .cx-act { grid-area: act; display: flex; gap: 2px; align-items: center; justify-content: flex-end; min-width: 132px; }
-.cx-link { font: inherit; font-size: 14px; font-weight: 500; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--accent); cursor: pointer; text-decoration: none; }
+.cx-link { font: inherit; font-size: 14px; font-weight: 500; padding: 6px 8px; border: 0; border-radius: 8px; background: none; color: var(--accent); cursor: pointer; text-decoration: none; white-space: nowrap; }
 .cx-link:hover { background: var(--accent-soft); text-decoration: none; }
 .cx-menu { position: relative; display: inline-flex; }
 .cx-act > .cx-link:last-child { margin-right: 34px; } /* без «⋯» ссылка стоит в той же колонке, что у соседних строк */

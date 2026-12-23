@@ -20,13 +20,14 @@ function Ready() {
   const { state } = useSession();
   return state.status === "ready" ? <Home /> : null;
 }
-async function show(meOver: Me = me) {
+async function show(meOver: Me = me, over: Record<string, unknown> = {}) {
   const api = {
     ...homeStubs(),
     me: vi.fn().mockResolvedValue(meOver),
     getBrief: vi.fn().mockResolvedValue({ data: { company: "К", services: "У", regions: "Р" }, updated_at: null }),
     listArticles: vi.fn().mockResolvedValue([]),
     getSitePlan: vi.fn().mockResolvedValue({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false }),
+    ...over,
   };
   render(
     <ApiProvider api={api as unknown as Api}>
@@ -53,6 +54,19 @@ describe("обзор и пропущенные подключения (Issue #43
     await screen.findByText("Нет данных: Блог для публикации статей.");
     expect(screen.queryByText(/Осталось шагов до запуска/)).toBeNull();
     expect(screen.getAllByText("Пропущено").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("счетчик и сайт ведет «Настройка сайта»: шаги зовут к ее карточке, а сделанное нами не просим (Issue #1206)", async () => {
+    const linked: Me = { ...me, connections: [{ provider: "yandex", status: "connected", scopes: ["metrika:write", "webmaster:verify"], updated_at: null, delegated: true }] };
+    const setup = {
+      site: me.site!.url, host: "ventprom.example", status: "active", busy: false, held: false, yandex: true, channel: "tilda", offer: { version: "1", actions: [] }, steps: {}, values: {}, journal: [],
+      consent: { at: null, version: "1", actions: ["counter_create", "webmaster_add"], source: "owner" }, needs: [{ code: "check_account", reason: null, counters: [], url: null, connected: false, link: true }],
+    };
+    await show(linked, { getSiteSetup: vi.fn().mockResolvedValue(setup) });
+    const step = () => document.querySelector('[data-step="metrika"]')!;
+    await waitFor(() => expect(step().textContent).toContain("Счетчик найдем или создадим сами. Подтвердите, что доступ дал клиент"));
+    expect(step().querySelector("a")!.getAttribute("href")).toBe("/connect#site-setup");
+    expect(step().querySelector("a")!.textContent).toBe("Что сделать");
   });
 
   it("без пометок про пропуск ничего не сказано", async () => {

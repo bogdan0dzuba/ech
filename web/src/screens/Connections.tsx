@@ -3,7 +3,7 @@ import { ConnectionDays } from "./ConnectionDays";
 import { Link, useLocation } from "react-router-dom";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { useApi } from "../api/context";
-import type { Me } from "../api/types";
+import type { Me, SiteSetup } from "../api/types";
 import { beginConnect } from "../auth/login";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { useMe, useSession } from "../auth/session";
@@ -20,6 +20,7 @@ import AccessInvite from "./AccessInvite";
 import { BriefPartIfMoved } from "./BriefPart";
 import { GoogleSiteCard } from "./GoogleSiteCard";
 import { SiteSetupCard } from "./SiteSetupCard";
+import { setupMatters } from "../setupLead";
 import { TelegramAccess } from "./TelegramAccess";
 import { VkAccess } from "./VkAccess";
 import "./connections-screen.css";
@@ -73,6 +74,7 @@ const TARGET: Record<ServiceId, string> = {
 
 function primaryLabel(v: ServiceView): string {
   if (v.id === "site") return v.state === "connected" ? "Изменить" : "Указать сайт";
+  if (v.lead) return v.lead.label;
   switch (v.state) {
     case "connected":
     case "configured":
@@ -149,6 +151,7 @@ export function Connections() {
   useEffect(() => {
     if (asked && confirming === null) setAsked(null);
   }, [asked, confirming]);
+  const [setup, setSetup] = useState<Loadable<SiteSetup | null>>({ status: "loading" }); // читает карточка «Настройка сайта» ниже
   const [busy, setBusy] = useState<ServiceId | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [focusReq, setFocusReq] = useState<FocusReq | null>(null);
@@ -166,6 +169,7 @@ export function Connections() {
     wordpress: me.site && kind === "wordpress" ? wordpress : undefined,
     repo: me.site && kind === "repo" ? repo : undefined,
     blog: me.site && kind === "blog" ? blog : undefined,
+    setup: setupMatters(me) ? setup : undefined,
   });
 
   const ya = yandex(me);
@@ -184,7 +188,7 @@ export function Connections() {
 
   const isBad = (r: RowModel) => r.state === "action_required" || r.state === "error";
   let cur = rows.findIndex(isBad);
-  if (cur < 0) cur = rows.findIndex((r) => r.state !== "connected" && r.state !== "configured" && r.state !== "skipped" && r.state !== "no_data" && r.state !== "loading");
+  if (cur < 0) cur = rows.findIndex((r) => r.state !== "connected" && r.state !== "configured" && r.state !== "skipped" && r.state !== "no_data" && r.state !== "loading" && !r.v?.lead?.self);
   // Главная кнопка «Подключить Яндекс» подключила бы сотруднику его собственный аккаунт: сначала ссылка клиенту, строка остается со ссылкой.
   if (accessFirst && rows[cur]?.id === "yandex") cur = -1;
   // Сводка из той же функции, что у «Обзора» (Issue #568): одни числа на обоих экранах.
@@ -281,10 +285,10 @@ export function Connections() {
       Яндекс или Google на аккаунте другого человека? <Link to={ACCESS_INVITE_PATH}>Отправить ссылку владельцу</Link>
     </p>
   );
-  const setup = [<SiteSetupCard key="setup" />, <GoogleSiteCard key="google-site" />];
+  const setupCards = [<SiteSetupCard key="setup" onState={setSetup} />, <GoogleSiteCard key="google-site" />];
   // Сотрудник начинает со ссылки клиенту, а «Данные по дням» ему нужны редко: строкой внизу (Issue #1316).
-  const order = !staff ? [list, other, setup, access, days, ...channels]
-    : accessFirst ? [access, list, setup, ...channels, days] : [list, setup, access, ...channels, days];
+  const order = !staff ? [list, other, setupCards, access, days, ...channels]
+    : accessFirst ? [access, list, setupCards, ...channels, days] : [list, setupCards, access, ...channels, days];
 
   return (
     <>
@@ -424,7 +428,7 @@ function ServiceRow({
         );
     } else if (v) {
       action = (
-        <Link className="cx-link" to={TARGET[v.id]}>
+        <Link className="cx-link" to={v.lead?.to ?? TARGET[v.id]}>
           {primaryLabel(v)}
         </Link>
       );
@@ -455,7 +459,7 @@ function ServiceRow({
         <QuickSite hint={false} onSaved={onSiteSaved} />
       ) : (
         <div className="row">
-          <Link className="btn primary" to={guidedTarget(v.id)}>
+          <Link className="btn primary" to={v.lead?.to ?? guidedTarget(v.id)}>
             {primaryLabel(v)}
           </Link>
           {canSkip && (
@@ -468,7 +472,7 @@ function ServiceRow({
   }
 
   return (
-    <li className={`cx-row${open ? " is-open" : ""}${v?.partial && state === "connected" ? " cx-partial" : v?.longNote && state === "connected" ? " cx-long" : ""}`} data-service={row.id} data-state={state}>
+    <li className={`cx-row${open ? " is-open" : ""}${v?.partial && state === "connected" ? " cx-partial" : v?.longNote && (state === "connected" || (v.lead && !open)) ? " cx-long" : ""}`} data-service={row.id} data-state={state}>
       {icon}
       <h3 className="cx-name" id={heading} data-heading tabIndex={-1}>
         {row.title}

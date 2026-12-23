@@ -533,12 +533,27 @@ def test_counter_that_waits_for_the_staff_is_not_ready(db, world, monkeypatch, e
     begin(db, client, user)
     real, steps = site_setup.view, {"code": False, "webmaster": True, "counter": False, "data": False}
     waits = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared",
-             "foreign_counter", "counter_in_other_project", "counter_no_access", "webmaster_limit",
-             "write_consent", "grant_counter_write", "grant_webmaster")
+             "foreign_counter", "counter_in_other_project", "counter_no_access",
+             "write_consent", "grant_counter_write")
     for need, want in ((n, {"status": "staff"}) for n in waits):
         monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {
             **real(*a), "status": "active", "needs": [{"code": need}], "steps": steps})
         assert (access_site.page_state(db, client) or {}).get("code") == want, need
+
+
+@pytest.mark.parametrize("trouble", ["install_plugin", "allow_plugin", "code_not_visible"])
+@pytest.mark.parametrize("need", ["write_consent", "grant_webmaster", "webmaster_limit"])
+def test_webmaster_trouble_does_not_take_the_plugin_step_from_the_client(db, world, monkeypatch, trouble, need):  # noqa: F811
+    """Счетчик выбран и ждет плагина или кэша, а разрешения нет только на Вебмастер: про счетчик не говорим, что
+    дальше все сделает сотрудник."""
+    client, user = with_counter(db, world)
+    wp_access(db, client, user, world)
+    begin(db, client, user)
+    real, steps = site_setup.view, {"code": False, "webmaster": False, "counter": True, "data": False}
+    monkeypatch.setattr(site_setup, "view", lambda *a: {
+        **real(*a), "status": "active", "needs": [{"code": need}, {"code": trouble}], "steps": steps})
+    state = access_site.page_state(db, client)
+    assert (state["wordpress"]["status"], state["code"], state["checking"]) == (trouble, None, False)
 
 
 @pytest.mark.parametrize("channel", ["tilda", "bitrix", "other", "static"])
@@ -550,7 +565,9 @@ def test_site_we_still_look_at_is_not_ready_where_a_person_puts_the_code(db, wor
     for needs, code, want in ((["site_closed"], False, True), (["counter_unknown"], False, True),
                               (["add_webmaster", "site_closed"], False, True), ([], False, False),
                               (["site_closed", "choose_counter"], False, False), (["add_webmaster"], True, False),
-                              (["counter_unknown"], True, False), ([], True, False)):
+                              (["counter_unknown"], True, False), ([], True, False),
+                              (["write_consent", "site_closed"], False, True), (["grant_webmaster"], False, True),
+                              (["webmaster_limit", "site_closed"], False, True), (["grant_webmaster"], True, False)):
         steps = {"code": code, "webmaster": False, "counter": True, "data": code}
         monkeypatch.setattr(site_setup, "view", lambda *a, needs=needs, steps=steps: {
             **real(*a), "status": "active", "needs": [{"code": n} for n in needs], "steps": steps, "channel": channel})

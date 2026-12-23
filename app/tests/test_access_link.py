@@ -947,7 +947,7 @@ def test_extension_is_offered_only_when_something_is_missing(web, staff, phone, 
     assert seen(phone, token)["yandex_extend"] is False
 
 
-@pytest.mark.parametrize("need", ["write_consent", "grant_counter_write", "grant_webmaster"])
+@pytest.mark.parametrize("need", ["write_consent", "grant_counter_write"])
 def test_page_is_ready_only_after_the_yandex_permission_is_settled(web, staff, phone, ya, db, monkeypatch, need):
     """Карточка Яндекса просит разрешение: о счетчике молчим. Клиент отказался или Яндекс подключали в кабинете:
     просьбы нет, и вместо «Готово» дальше сотрудник (решение __PR__)."""

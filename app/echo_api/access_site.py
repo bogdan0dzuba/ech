@@ -67,15 +67,16 @@ PLUGIN_NEEDS = ("install_plugin", "allow_plugin")
 # доступ есть, а код на сайт не встал. Мешает кэш: его чистит тот, кто ведет сайт, остальное разбирает сотрудник.
 # reconnect_wordpress при работающем доступе: доступ вернули, а прохода еще не было, или пароль не читается у нас
 PLUGIN_TROUBLE = ("plugin_blocked", "plugin_other_values", "code_not_visible", "reconnect_wordpress")
-# причины, при которых мы еще смотрим сайт; вторые две, только пока на сайте нет счетчика
+# причины, при которых мы еще смотрим сайт; вторые, только пока на сайте нет счетчика: они держат лишь Вебмастер или
+# чтение главной, а не счетчик
 CHECKING = ("counter_unknown",)
-CHECKING_CODE = ("add_webmaster", "site_closed")
+CHECKING_CODE = ("add_webmaster", "site_closed", "grant_webmaster", "webmaster_limit")
 # счетчика на сайте нет, а следующий шаг за сотрудником: какой счетчик брать, наш запрос или доступ в репозитории.
-# Разрешения Яндекса (`GRANTS`) добавляет `page_state`, если карточка Яндекса их у клиента не просит
+# Разрешения Яндекса на счетчик (`COUNTER_GRANTS`) добавляет `page_state`, если карточка Яндекса их у клиента не просит
 STAFF_CODE = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared",
-              "foreign_counter", "counter_in_other_project", "counter_no_access", "approve_repo_pr", "reconnect_repo",
-              "webmaster_limit")
-GRANTS = ("write_consent", "grant_counter_write", "grant_webmaster")  # разрешения, которых ждет настройка сайта
+              "foreign_counter", "counter_in_other_project", "counter_no_access", "approve_repo_pr", "reconnect_repo")
+COUNTER_GRANTS = ("write_consent", "grant_counter_write")  # счетчик не выбран: без них его не создать
+GRANTS = (*COUNTER_GRANTS, "grant_webmaster")  # разрешения, которых ждет настройка сайта
 
 
 class Secret(BaseModel):
@@ -113,15 +114,19 @@ def page_state(db: Session, client_id, link: dict | None = None) -> dict | None:
     if data["site"] is None or data["held"]:
         return None
     data["needs"] = [n for n in data["needs"] if n["code"] not in site_setup.STAFF_NEEDS]
-    # разрешения Яндекса нет: просит карточка на этой странице, иначе (подключали в кабинете, клиент отказался) сотрудник
-    staff = STAFF_CODE if link is not None and yandex_asks(db, link) else STAFF_CODE + GRANTS
+    looking = CHECKING_CODE
+    staff = STAFF_CODE
+    if data["steps"]["counter"]:
+        looking = (*looking, "write_consent")  # счетчик выбран: согласие нужно только Вебмастеру
+    elif link is None or not yandex_asks(db, link):
+        staff = STAFF_CODE + COUNTER_GRANTS  # карточка Яндекса не просит: подключали в кабинете или клиент отказался
     out: dict = {"wordpress": _wordpress(db, client_id, data), "code": _code(data, staff),
                  "dns": _dns(db, client_id, data)}
     running = data["status"] == "active" and data["yandex"]
     out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])
     # где код вставляет человек, о работающем коде и о первом проходе уже сказал _code
     out["checking"] = (running and (data["channel"] not in CODE_STEPS or not out["code"])
-                       and all(n["code"] in CHECKING or n["code"] in CHECKING_CODE and not data["steps"]["code"]
+                       and all(n["code"] in CHECKING or n["code"] in looking and not data["steps"]["code"]
                                for n in data["needs"])
                        and not all(data["steps"][k] for k in ("code", "webmaster")))
     # настройка за 30 дней не закончилась и больше не смотрит: «дальше все сделаем мы» неправда
@@ -154,7 +159,7 @@ def _install(row, site_url: str) -> str:
 STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
 
 
-def _code(data, staff) -> dict | None:
+def _code(data, staff=STAFF_CODE) -> dict | None:
     """Код для вставки. Только то, чего ждет настройка сайта: второй счетчик рядом с работающим не предлагаем, а
     работающий счетчик без кода подтверждения Вебмастера это еще не «готово»."""
     steps = CODE_STEPS.get(data["channel"])

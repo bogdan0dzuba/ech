@@ -56,7 +56,7 @@ export function checkSiteUrl(input: string): UrlCheck {
     return { ok: false, reason: 'internal', message: 'Это внутренний или служебный адрес. Проверяем только публичные сайты' };
   }
   const labels = host.split('.');
-  const validLabel = (l: string) => /^(?!-)[a-z0-9Ѐ-ӿ-]{1,63}(?<!-)$/i.test(l) || /^xn--[a-z0-9-]+$/.test(l);
+  const validLabel = (l: string) => /^(?!-)(?!.*-$)[a-z0-9Ѐ-ӿ-]{1,63}$/i.test(l) || /^xn--[a-z0-9-]+$/.test(l);
   if (labels.length < 2 || !labels.every(validLabel) || !/^([a-z]{2,63}|xn--[a-z0-9-]+|[Ѐ-ӿ]{2,63})$/i.test(labels[labels.length - 1])) {
     return { ok: false, reason: 'format', message: 'Похоже, в адресе опечатка. Пример: company.ru или сайт.рф' };
   }

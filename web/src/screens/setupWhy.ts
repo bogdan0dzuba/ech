@@ -28,7 +28,8 @@ function useSetup(need: (me: Me) => boolean): { me: Me; setup: Loadable<SiteSetu
     const done = (setup: Loadable<SiteSetup | null>) => { set(setup); clearTimeout(late); on = false; };
     // Ответ завис: действуют прежние слова, опоздавший ответ экран уже не меняет
     const late = setTimeout(() => done({ status: "failed" }), LATE_MS);
-    api.getSiteSetup().then((data) => done({ status: "ready", data }), () => done({ status: "failed" }));
+    // сбой самого вызова тоже «ответа нет», а не падение экрана
+    new Promise<SiteSetup | null>((resolve) => resolve(api.getSiteSetup())).then((data) => done({ status: "ready", data }), () => done({ status: "failed" }));
     return () => { on = false; clearTimeout(late); };
   }, [api, run]);
   if (!me || run === null) return null;

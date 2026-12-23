@@ -32,6 +32,7 @@ describe('checkSiteUrl', () => {
     ['company', 'format'],
     ['comp any.ru', 'format'],
     ['-bad.ru', 'format'],
+    ['bad-.ru', 'format'],
   ])('rejects %s as %s', (v, reason) => {
     const r = checkSiteUrl(v);
     expect(r.ok).toBe(false);

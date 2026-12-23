@@ -322,7 +322,7 @@ describe("счетчик и сайт ведет «Настройка сайта�
     needs: code ? [{ code, reason: null, counters: [], url: null, connected: false, link: true }] : [], ...over,
   });
   const empty: DiscoverResponse = { metrika: { status: "none", items: [] }, webmaster: { status: "none", items: [] } };
-  const withSetup = (path: string, code: string | null, d = empty, me = linked) => show(me, path, d, { getSiteSetup: vi.fn().mockResolvedValue(setup(code)) });
+  const withSetup = (path: string, code: string | null, d = empty, me = linked) => show(me, path, d, { getSiteSetup: vi.fn().mockResolvedValue(setup(code)), sitePluginUrl: () => "#" });
 
   it("«Метрика»: вместо «как создать счетчик» шаг настройки, «Дальше» не ставит пропуск", async () => {
     await withSetup("/connect?step=metrika&guided=1", "check_account");
@@ -340,7 +340,7 @@ describe("счетчик и сайт ведет «Настройка сайта�
     expect(await screen.findByRole("link", { name: "как создать и поставить счетчик самому" })).toBeTruthy();
   });
 
-  it("сайт не читается: «Ниже счетчики» без списка ниже не пишем; снова открытый пропущенный шаг больше не пропущен", async () => {
+  it("сайт не читается: «Ниже счетчики» без списка ниже не пишем; «Что сделать» снимает пропуск", async () => {
     window.localStorage.setItem("echo.connections.skipped.v1:c", '["metrika"]');
     await withSetup("/connect?step=metrika&guided=1", "site_closed");
     await screen.findByRole("link", { name: "Что сделать" });

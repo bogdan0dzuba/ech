@@ -108,7 +108,7 @@ def view(db: Session, client_id, owner: bool = False) -> list[dict]:
         state = PUBLISH.get(publish_connection.states(db, [client_id])[client_id], "unknown")
         kind = None if state in ("off", "unknown") else publish_connection.status(db, client_id)
         add("site", state, kind=kind and ("manual" if kind["state"] == "manual" else kind["kind"]),
-            url=_site_url(db, site, kind and kind["kind"]) if state == "on" else None)
+            url=_site_url(db, site, kind["kind"] if kind else None) if state == "on" else None)
     tg = db.scalar(select(TgChannel).where(TgChannel.client_id == client_id))
     vk = db.scalar(select(VkChannelAccess).where(VkChannelAccess.client_id == client_id))
     for key, channel, row, name, url in (

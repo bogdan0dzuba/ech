@@ -1,3 +1,4 @@
+import ast
 import contextlib
 import datetime as dt
 import io
@@ -461,6 +462,36 @@ class Variants(Base):
         for wrap in ["%s.", "(%s).", "«%s»", '"%s"', "%s…", "**%s**"]:
             self.variant(VARIANT_TG.replace("{{article_url}}", wrap % "{{article_url}}"))
             self.assertNotIn("variant-url", codes(self.r.run()), wrap)
+
+    def test_link_rules_are_the_publisher_rules(self):
+        # правила записаны дважды: проверка статей не импортирует приложение
+        app = Path(__file__).resolve().parents[1] / "app/echo_api"
+        rule = {n.targets[0].id: ast.literal_eval(n.value) for f in ("publishing/marker.py", "telegram_publisher.py")
+                for n in ast.parse((app / f).read_text("utf-8")).body
+                if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") in ("LINK_START", "LINK_END", "HIDDEN_LINK")}
+        self.assertEqual(ca.VARIANT_LINK.pattern, rule["LINK_START"] + r"\{\{article_url\}\}" + rule["LINK_END"])
+        self.assertEqual(ca.HIDDEN_LINK.pattern, rule["HIDDEN_LINK"] % r"\{\{article_url\}\}")
+
+    def test_link_inside_words_is_for_telegram_only(self):
+        hidden = VARIANT_TG.replace("Читать: {{article_url}}", "[Читать статью]({{article_url}})")
+        self.variant(hidden)
+        self.assertEqual(codes(self.r.run()), [])
+        for bad in [hidden.replace("[Читать статью]", "[ ]"), hidden.replace("[Читать", "**[Читать").replace("}})", "}})**"),
+                    hidden.replace("[Читать статью]", "[Читать **всю** статью]"), hidden.replace("}})", "}}&x=1)"),
+                    hidden.replace("Читать статью", "Читать\nстатью"), hidden + "[Еще]({{article_url}})\n"]:
+            self.variant(bad)
+            self.assertIn("variant-url", codes(self.r.run()), bad[-60:])
+        self.r.art(meta=card(channels="site, vk"))
+        self.variant(VARIANT_TG).unlink()
+        self.variant(hidden, channel="vk")
+        self.assertIn("variant-url", codes(self.r.run()))
+
+    def test_hidden_address_is_not_counted_in_the_length(self):
+        words = "**Как посчитать SEO продвижение сайта**\n\n" + "Слово " * 150
+        self.variant(words + "\n\n[Читать статью]({{article_url}})\n")
+        self.assertNotIn("variant-length", codes(self.r.run()))
+        self.variant(words + "\n\nЧитать статью: {{article_url}}\n")
+        self.assertIn("variant-length", codes(self.r.run()))
 
     def test_length_limits(self):
         self.variant("**Короткий анонс**\n\nЧитать: {{article_url}}\n")

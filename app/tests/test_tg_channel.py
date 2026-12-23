@@ -1433,6 +1433,21 @@ def test_publish_cover_goes_as_photo_with_caption(bot):
     assert "link_preview_options" not in fields_
 
 
+def test_publish_hides_the_address_in_words_in_text_and_in_photo_caption(bot):
+    ordinary = item()
+    link = tp.article_link(ordinary.article_url, tp.idempotency_token(ordinary.key, SECRET))
+    assert ordinary.body.count(link) == 1
+    hidden = replace(ordinary, body=ordinary.body.replace(link, "и немного слов " * 10 + "[Читать статью](%s)" % link))
+    channel(bot).publish(hidden)
+    fields = bot.calls[-1][1]
+    assert link not in fields["text"] and fields["link_preview_options"] == {"url": link}
+    assert [e["url"] for e in fields["entities"] if e["type"] == "text_link"] == [link]
+    channel(bot).publish(with_images(hidden, cover_image()))
+    fields_, _ = bot.photos[-1]
+    assert link not in fields_["caption"]
+    assert [e["url"] for e in json.loads(fields_["caption_entities"]) if e["type"] == "text_link"] == [link]
+
+
 def test_adapter_declares_media_support_and_cover_only_images_do_not_make_photo(bot):
     assert channel(bot).supports_media is True
     channel(bot).publish(with_images(item(), cover_image(name="tablica.png", role="inline")))

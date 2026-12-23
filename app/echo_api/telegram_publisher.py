@@ -179,6 +179,9 @@ def render_variant(template: str, article_url: str, key: str, secret: str) -> st
     return template.replace(ARTICLE_URL_MARK, article_link(article_url, idempotency_token(key, secret)))
 
 
+HIDDEN_LINK = r"\[([^\[\]\n*]*[^\[\]\s*][^\[\]\n*]*)\]\(%s\)"  # то же правило в scripts/check_articles.py
+
+
 def _bold(text: str) -> "tuple[str, list]":
     """`**жирный**` -> entity bold. Смещения от начала этого куска текста."""
     parts = text.split("**")
@@ -210,7 +213,7 @@ def prepare_text(text: str, link: Optional[str] = None) -> "tuple[str, list]":
         if (c != "\n" and kind == "Cc") or kind in ("Cs", "Zl", "Zp") or c in _BIDI:
             raise PostError("В тексте управляющие символы или символы смены направления (U+%04X)" % ord(c))
     text = re.sub(r"(?m)^- (?=\S)", "• ", text)
-    hidden = re.search(r"\[([^\[\]\n*]*[^\[\]\s*][^\[\]\n*]*)\]\(%s\)" % re.escape(link), text) if link else None
+    hidden = re.search(HIDDEN_LINK % re.escape(link), text) if link else None
     if hidden is None:
         plain, entities = _bold(text)
     else:
@@ -239,6 +242,8 @@ def article_post(text: str, link: str) -> "tuple[str, list, str]":
     seen = len(re.findall(LINK_START + re.escape(link) + LINK_END, plain))
     if plain.count(link) != seen or hidden + seen != 1:
         raise PostError("в тексте нет ровно одной ссылки статьи с токеном")
+    if "](" + link in plain:  # разметка ссылки не разобрана: читатель увидел бы скобки
+        raise PostError("ссылка в словах записана неверно")
     return plain, entities, link
 
 

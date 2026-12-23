@@ -312,14 +312,14 @@ def test_connection_failure_reports_sent_false_but_429_reports_sent_true():
 # ---------- что уходит в канал: ровно согласованный вариант (раздел 14) ----------
 
 
-def test_sent_text_is_the_approved_variant_unchanged_and_sha_is_reported():
+def test_sent_words_are_the_approved_variant_and_sha_is_reported():
     fake, store, _, pub = make()
     result = send(pub)
     plain, entities = tp.prepare_text(TEXT)
     assert result.status == PUBLISHED and result.text_sha256 == hashlib.sha256(TEXT.encode()).hexdigest()
     sent = fake.payloads[0]
     assert sent["text"] == plain and "**" not in sent["text"]  # звездочки разметки в канал не выходят
-    assert "Как выбрать кухню: таблица размеров" in sent["text"] and "- расчет прохода" in sent["text"]
+    assert "Как выбрать кухню: таблица размеров" in sent["text"] and "• расчет прохода" in sent["text"]
     assert sent["entities"] == entities == [{"type": "bold", "offset": 0, "length": 35}]
     assert set(sent) == {"chat_id", "text", "entities", "link_preview_options"}  # parse_mode не задается
     assert fake.paths == ["/bot%s/sendMessage" % TOKEN]
@@ -812,6 +812,46 @@ def test_link_nested_in_a_foreign_address_is_failed_without_call():
     for ok in ("(", "«", '"', "\n"):
         fake, store, _, pub = make()
         assert send(pub, text=text_for(template=ok + "{{article_url}} " + "слова " * 40)).status == PUBLISHED
+
+
+LINK = tp.article_link(URL, tp.idempotency_token(KEY, SECRET))
+HIDDEN = TEMPLATE.replace("{{article_url}}", "[Читать статью]({{article_url}})")
+
+
+def test_link_inside_words_is_sent_without_the_address_and_keeps_the_card():
+    fake, *_, pub = make()
+    assert send(pub, text=text_for(template="😀 " + HIDDEN + " **и еще**")).status == PUBLISHED
+    sent = fake.payloads[0]
+    assert sent["text"].endswith("\n\nЧитать статью и еще") and "http" not in sent["text"]
+    units = sent["text"].encode("utf-16-le")
+    words = [(e["type"], units[2 * e["offset"]:2 * (e["offset"] + e["length"])].decode("utf-16-le"), e.get("url"))
+             for e in sent["entities"]]
+    assert words == [("bold", "Как выбрать кухню: таблица размеров", None), ("text_link", "Читать статью", LINK),
+                     ("bold", "и еще", None)]
+    assert sent["link_preview_options"] == {"url": LINK}
+
+
+@pytest.mark.parametrize("template", [
+    HIDDEN + " {{article_url}}", HIDDEN + "\n\n[Еще раз]({{article_url}})",  # ссылка вторая
+    HIDDEN.replace("[Читать", "**[Читать") + "**",  # выделение вокруг ссылки
+    HIDDEN.replace("Читать статью", " "), HIDDEN.replace("Читать статью", "Читать **всю** статью"),
+    HIDDEN.replace("({{article_url}})", "({{article_url}}&x=1)"), HIDDEN.replace("]({{", "](https://evil.example/?u={{"),
+    HIDDEN.replace("({{article_url}})", "(https://evil.example/)"),  # ссылки статьи нет
+])
+def test_wrong_link_inside_words_is_failed_without_call(template):
+    fake, store, _, pub = make()
+    text = template.replace("{{article_url}}", LINK)
+    assert send(pub, text=text).status == FAILED and fake.calls == []
+
+
+def test_hidden_address_is_not_counted_in_the_length():
+    template = "а" * 900 + " [Читать статью]({{article_url}})"
+    plain, _ = tp.prepare_text(text_for(template=template), LINK)
+    assert tp.tg_len(plain) == 914
+    with pytest.raises(tp.PostError):
+        tp.prepare_text(text_for(template="а" * 90 + template), LINK)
+    with pytest.raises(tp.PostError):  # виден только короткий текст: адрес его не удлиняет
+        tp.prepare_text(text_for(template="а" * 150 + " [Читать статью]({{article_url}})"), LINK)
 
 
 def test_store_outage_after_send_does_not_raise_from_a_retry():

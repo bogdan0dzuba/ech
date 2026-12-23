@@ -58,6 +58,19 @@ describe("анонс статьи", () => {
     expect(screen.getByRole("button", { name: "Утвердить" })).toBeTruthy(); // решение по статье отдельно
   });
 
+  it("ссылку внутри слов и список показывает как в Telegram, без разметки", async () => {
+    setup([{ ...planned, body: "**Заголовок**\n\nСуть.\n\n**В статье**\n- Таблица\n- Расчет\n\n[Читать статью]({{article_url}})" }]);
+    const b = await block();
+    expect(b.textContent).toContain("Заголовок\n\nСуть.\n\nВ статье\n• Таблица\n• Расчет\n\nЧитать статью");
+    expect(b.textContent).not.toMatch(/\*\*|\{\{|[[\]]/);
+    expect(b.querySelector("u")?.textContent).toBe("Читать статью");
+  });
+
+  it("у ВКонтакте список остается как отправим", async () => {
+    setup([{ ...planned, channel: "vk", body: "Суть.\n\n- Таблица\n\nЧитать статью: {{article_url}}" }]);
+    expect((await block()).textContent).toContain("- Таблица\n\nЧитать статью: [ссылка на статью]");
+  });
+
   it("опоздавший отказ загружает свежие данные", async () => {
     const { getArticle } = setup([planned], { extra: { declineAnnouncement: vi.fn().mockRejectedValue(new ApiRequestError("not_decidable", 409)) } });
     const b = await block();

@@ -896,14 +896,22 @@ def _split_js(body):
     return ''.join(out), notes
 
 
-# Функция с именем: объявление или присваивание. Свойство объекта (window.onload = function) сюда не входит: его вызывает
-# браузер. Строки названы первыми, чтобы скобки внутри них не считались.
+# Функция, которую вызывают по имени: объявление, присваивание, метод объекта или класса. Тело стрелочной функции бывает
+# и без скобок. Обработчики (window.onload = function) не спят: их вызывает браузер. Имя в кавычках (ключ объекта) и остальные строки названы раньше скобок, чтобы скобки внутри них не считались.
+_JS_ARGS = r'\([^(){}]{0,300}\)'
+_JS_FN = (r'(?:async\s{0,20})?(?:function\s{0,20}\*?\s{0,20}(?:[\w$]{1,60}\s{0,20})?' + _JS_ARGS + r'\s{0,20}\{'
+          r'|(?:' + _JS_ARGS + r'|[\w$]{1,60})\s{0,20}=>\s*+\{?+)')
+_JS_CLASS = r'(?:\s{1,20}extends\s[^{};]{1,100})?\s{0,20}\{'
 _JS_BLOCK = re.compile(
-    r'"(?:[^"\\\n\r]|\\.)*+"?|\'(?:[^\'\\\n\r]|\\.)*+\'?|`(?:[^`\\]|\\.)*+`?'
-    r'|\bfunction\s{1,20}([\w$]{1,60})\s{0,20}\([^(){}]{0,300}\)\s{0,20}\{'
-    r'|(?<![.\w$])([\w$]{1,60})\s{0,20}=\s{0,20}(?:async\s{0,20})?(?:function\s{0,20}\([^(){}]{0,300}\)'
-    r'|(?:\([^(){}]{0,300}\)|[\w$]{1,60})\s{0,20}=>)\s{0,20}\{'
-    r'|[{}()\[\]]', re.S)
+    r'\bfunction(?:\s{1,20}|\s{0,20}\*\s{0,20})(?P<function>[\w$]{1,60})\s{0,20}' + _JS_ARGS + r'\s{0,20}\{'
+    r'|(?<![.\w$])class\s{1,20}(?!extends\b)(?P<class>[\w$]{1,60})' + _JS_CLASS +
+    r'|(?<![.\w$])(?:(?:window|self|globalThis)\.)?(?P<assigned>[\w$]{1,60})\s{0,20}=\s{0,20}(?:' + _JS_FN +
+    r'|(?P<kind>class(?:\s{1,20}(?!extends\b)[\w$]{1,60})?' + _JS_CLASS + r'|\{))'
+    r'|(?<![.\w$])(?P<owner>[\w$]{1,60})(?:\.prototype)?\.(?P<added>[\w$]{1,60})\s{0,20}=\s{0,20}' + _JS_FN +
+    r'|(?<![.\w$"\'])(?P<quote>["\']?)(?P<key>[\w$]{1,60})(?P=quote)\s{0,20}'
+    r'(?:' + _JS_ARGS + r'\s{0,20}\{|:\s{0,20}(?:' + _JS_FN + r'|(?P<nested>\{)))'
+    r'|"(?:[^"\\\n\r]|\\.)*+"?|\'(?:[^\'\\\n\r]|\\.)*+\'?|`(?:[^`\\]|\\.)*+`?'
+    r'|[{}()\[\];,\n]', re.S)
 _JS_NAME = re.compile(r'[A-Za-z_$][\w$]*')
 _JS_EXPORT = re.compile(r'(?<![\w$.])export\Z')
 _JS_WORD_BEFORE = re.compile(r'(?<![\w$.])(?:var|let|const)\Z')
@@ -928,40 +936,98 @@ def _declares(code, start, listed):
         '\n' in before[len(head):] and head[-1] not in '(,=:?!&|+-*/%~^<>[.')
 
 
+_JS_INIT = re.compile(r',\s{0,20}(["\'`])init\1')  # параметр ym это не упоминание функции init
+_JS_LOOSE = re.compile(r'(?<![\w$])(new\s{1,20})?([A-Za-z_$][\w$]*+)(?!\s{0,20}\??\.)')
+_JS_MORE = re.compile(r'\s*+(?:[.(\[`+\-*/,?:&|=<>%^)\]};]|(?:in|instanceof)\b)')  # следующая строка продолжает выражение
+_JS_IMPLICIT = frozenset(('constructor', 'handleEvent', 'then', 'toString', 'valueOf', 'toJSON'))  # зовут без имени
+
+
 def _split_idle(active, latent):
     """(active без функций, которые никто не вызывает, эти функции). Имя встречается на странице один раз, при
-    объявлении: вызвать функцию может только внешний файл, а этого не видно (вставка ждет согласия посетителя)."""
+    объявлении: вызвать функцию может только внешний файл, а этого не видно (вставка ждет согласия посетителя). Метод
+    спит так же, но только у объекта или класса с именем, который никому не передан: переданный (new Vue(options))
+    вызывает методы сам."""
     if 'init' not in active and 'Metrika' not in active:
         return active, ''
-    seen = collections.Counter(_JS_NAME.findall(active))
-    asleep = set(_JS_NAME.findall(latent))
-    stack, keep, idle, at, depth = [], [], [], 0, 0  # stack: (начало, объявление ли); depth: открытые спящие функции
+    named = _JS_INIT.sub(',', active)
+    seen = collections.Counter(_JS_NAME.findall(named))
+    asleep = set(_JS_NAME.findall(_JS_INIT.sub(',', latent)))
+    loose, made = collections.Counter(), collections.Counter()
+    for new, name in _JS_LOOSE.findall(named):
+        (made if new else loose)[name] += 1
+    owners = set()  # объекты, классы и функции этой страницы, которые никому не переданы
+
+    def private(name, extends=False):
+        """Кроме объявления, имя стоит только перед точкой или после new (new наследника зовет методы родителя)."""
+        return loose[name] == 1 and name not in asleep and not (extends and seen[name] > 1)
+
+    stack, keep, idle, at, depth = [], [], [], 0, 0  # stack: (начало, объявление ли, box, имя); depth: открытые спящие
     inner = [0]  # сколько круглых и квадратных скобок открыто внутри каждого блока
+    short = None  # начало спящей стрелочной функции без скобок и глубина блока, где она стоит
+
+    def cut(begin, end):
+        nonlocal at, depth
+        depth -= 1
+        keep.append(active[at:begin])
+        idle.append(active[begin:end])
+        at = end
+
     for match in _JS_BLOCK.finditer(active):
         piece = match.group()
+        if short and len(stack) == short[1] and not inner[-1] and (piece in ('}', ')', ']', ';', ',') or piece == '\n' and (
+                active[max(0, match.start() - 100):match.start()].rstrip()[-1:] not in tuple('(,=:?!&|+-*/%~^<>[.{')
+                and not _JS_MORE.match(active, match.end()))):
+            cut(short[0], match.start())
+            short = None
         if piece == '}':
-            begin, stated = (stack.pop() if stack else None) or (None, False)
+            begin, stated, _box, _name = stack.pop() if stack else (None, False, None, None)
             if len(inner) > 1:
                 inner.pop()
             if begin is not None:
-                depth -= 1
                 rest = active[match.end():match.end() + 20].lstrip()
                 if stated or not rest.startswith(('(', ')(')):  # присвоена и тут же вызвана; объявление так не вызвать
-                    keep.append(active[at:begin])
-                    idle.append(active[begin:match.end()])
-                    at = match.end()
-        elif piece.endswith('{') and piece[0] not in '"\'`':
-            name = match.group(1) or match.group(2)
-            waits = (name is not None and seen[name] == 1 and not name.startswith('on')
-                     and name not in asleep and not depth
-                     and _declares(active, match.start(), match.group(2) is not None and not inner[-1]))
-            depth += waits
-            stack.append((match.start(), match.group(1) is not None) if waits else None)
-            inner.append(0)
+                    cut(begin, match.end())
+                else:
+                    depth -= 1
         elif piece in ('(', '['):
             inner[-1] += 1
-        elif piece in (')', ']') and inner[-1]:
-            inner[-1] -= 1
+        elif piece in (')', ']'):
+            inner[-1] -= inner[-1] > 0
+        elif piece not in (';', ',', '\n') and (piece == '{' or match.lastgroup):
+            start, group = match.start(), match.groupdict()
+            box, owner = (stack[-1][2:] if stack and not inner[-1] else (None, None))
+            stated = bool(group['function'] or group['key'] and ':' not in piece)
+            name, waits, opens = group['function'] or group['assigned'] or group['key'], False, None
+            member = bool(box) and bool(group['key'] or box == 'class' and group['assigned'])
+            if group['class'] or group['kind'] or group['nested']:
+                name = group['class'] or name
+                extends = 'extends' in piece
+                shape = 'object' if group['nested'] or group['kind'] == '{' else 'class'
+                if member and not extends:  # вложенный объект передан ровно тогда, когда передан внешний
+                    opens = (shape, owner)
+                elif not group['key'] and private(name, extends) and _declares(active, start, not inner[-1]):
+                    owners.add(name)
+                    opens = (shape, name)
+            elif group['added']:
+                waits = (group['owner'] in owners and seen[group['added']] == 1 and group['added'] not in asleep
+                         and _declares(active, start, False))
+            elif member:
+                waits = name not in asleep and (seen[name] == 1 and name not in _JS_IMPLICIT or seen[owner] == 1)
+            elif name and not group['key']:
+                stated_here = _declares(active, start, group['function'] is None and not inner[-1])
+                waits = seen[name] == 1 and not name.startswith('on') and name not in asleep and stated_here
+                if group['function'] and private(name) and stated_here:
+                    owners.add(name)
+            waits = bool(waits) and not depth
+            if piece.endswith('{'):
+                depth += waits
+                stack.append((start if waits else None, stated) + (opens or (None, None)))
+                inner.append(0)
+            elif waits and not inner[-1]:
+                depth += 1
+                short = (start, len(stack))
+    if short:
+        cut(short[0], len(active))
     return ''.join(keep) + active[at:], '\n'.join(idle)
 
 

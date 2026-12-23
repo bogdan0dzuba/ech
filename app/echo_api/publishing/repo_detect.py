@@ -732,8 +732,9 @@ def _contract(client: GitHubClient, paths: list[str], branch: str, site_url: str
     out.evidence["source"] = "contract"
     raw = _strict_json(_text(client, CONTRACT, branch))
     # две формы: обертка из задания агенту и ТЗ (`{"echo_ai": 1, "format": {...}}`, docs/CONNECT-HANDOFF.md, раздел 4)
-    # и сам формат (echo-ai-blog); у обертки других ключей нет, версия только 1 (целое: True и 1.0 не версия)
-    if isinstance(raw, dict) and "format" in raw and set(raw) <= {"echo_ai", "format"}:
+    # и сам формат (echo-ai-blog); у обертки кроме них только `redirects` (файл переадресаций, его читает page_merge),
+    # версия только 1 (целое: True и 1.0 не версия)
+    if isinstance(raw, dict) and "format" in raw and set(raw) <= {"echo_ai", "format", "redirects"}:
         version = raw.get("echo_ai")
         raw = raw["format"] if type(version) is int and version == 1 and isinstance(raw.get("format"), dict) else None
     try:

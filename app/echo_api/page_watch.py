@@ -786,7 +786,8 @@ def decide(db: Session, client_id, url: str, kind: str, status: str | None, user
 def set_trial(db: Session, client_id, on: bool, user_id) -> None:
     """Начать или остановить проверку ссылок (page_trials). Порядок блокировок: клиент, сайт (его же берет page_edit
     при согласии на ссылку), page_watch."""
-    from echo_api import page_edit  # тянет репозиторий сайта, сборщику он не нужен
+    from echo_api import page_edit, page_merge  # тянут репозиторий сайта, сборщику он не нужен
+    from echo_api.publishing.page_links import page_id
 
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     if site is not None:
@@ -799,7 +800,8 @@ def set_trial(db: Session, client_id, on: bool, user_id) -> None:
             raise WatchError("edit_off", 409)  # ссылки ставит и проверяет «Правка страниц», без нее итога не будет
         tasks = {(url, kind) for url, kind in db.execute(
             select(PageTask.url, PageTask.kind).where(PageTask.client_id == client_id))}
-        rows = _undecided(queue(db, client_id, site), "links", tasks)
+        leaving = page_merge.leaving(db, site.id)  # эти страницы уходят с сайта: сравнивать будет нечего
+        rows = [r for r in _undecided(queue(db, client_id, site), "links", tasks) if page_id(r["url"]) not in leaving]
         refused = page_trials.begin(db, client_id, rows, user_id, now())
         if refused is not None:
             raise WatchError(refused, 409)

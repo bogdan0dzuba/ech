@@ -680,9 +680,10 @@ def hold_place(db: Session, client_id, user_id) -> None:
 
 
 def _page_edits_lost(db: Session, client_id, user_id, reason: str) -> None:
-    from echo_api import page_edit  # page_edit -> repo_access: импорт на месте, без цикла
+    from echo_api import page_edit, page_merge  # page_edit -> repo_access: импорт на месте, без цикла
 
-    page_edit.on_access_lost(db, client_id, user_id, reason)  # разрешение на правку страниц было к этому репозиторию
+    page_edit.on_access_lost(db, client_id, user_id, reason)  # разрешения на правку страниц были к этому репозиторию
+    page_merge.on_access_lost(db, client_id, user_id, reason)
 
 
 def _erase(db: Session, row: RepoAccess, reason: str) -> None:

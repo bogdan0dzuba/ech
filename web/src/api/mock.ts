@@ -25,6 +25,7 @@ import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSEN
 import { createLedgerMock } from "./mockLedger";
 import { DEMO_ARTICLE_EXAMPLES, type ArticleOpportunityExamples } from "./articleOpportunities";
 import { demoPageEditApi } from "./mockPageEdit";
+import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
 import { demoContribution, demoInsights, demoMarkers, demoFresh, demoPeriods, demoSeries, demoSitePages, demoTrafficSources } from "./mockAnalytics";
 import { demoMonthlyReport, demoMonthlyReports } from "./mockMonthly";
@@ -2091,6 +2092,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   };
 
   const clientPages = demoPageEditApi(() => true, true);
+  const clientMerge = demoPageMergeApi(() => true, true);
   return {
     ...ledger,
     startLogin: async () => `${location.origin}/?mock_login=1`,
@@ -3037,6 +3039,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     },
     ...demoPageEditApi(() => repoAccess.status === "active"),
     clientPageEdit: () => clientPages,
+    ...demoPageMergeApi(() => repoAccess.status === "active"),
+    clientPageMerge: () => clientMerge,
     async getAiResults(): Promise<AiResults> {
       need();
       await delay(120);

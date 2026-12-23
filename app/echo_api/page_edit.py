@@ -1468,10 +1468,14 @@ _sweeper_lock = threading.Lock()
 _sweeper: threading.Thread | None = None
 
 
+def sweep_enabled() -> bool:
+    return os.getenv("ECHO_PAGE_EDIT_SWEEP", "on").strip().lower() != "off"
+
+
 def start_sweeper(interval: int = SWEEP_INTERVAL, first: int = SWEEP_FIRST) -> bool:
     """Поток обхода в процессе API (служба одна). Выключатель ECHO_PAGE_EDIT_SWEEP=off."""
     global _sweeper
-    if os.getenv("ECHO_PAGE_EDIT_SWEEP", "on").strip().lower() == "off":
+    if not sweep_enabled():
         return False
     with _sweeper_lock:
         if _sweeper is not None and _sweeper.is_alive():

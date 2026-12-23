@@ -312,6 +312,11 @@ import {
   type PageEditPage,
   type PageEditState,
   type PageEditStatus,
+  type PageMergeApi,
+  type PageMergeBatch,
+  type PageMergeItem,
+  type PageMergeState,
+  type PageMergeStatus,
   type PageLinkOptions,
   type PageLinkPlace,
   type PageWatch,
@@ -2569,6 +2574,31 @@ export function normalizePageEdit(raw: unknown): PageEditState {
   };
 }
 
+const PAGE_MERGE_STATUSES: PageMergeStatus[] = ["proposed", "queued", "moving", "verified", "returning", "rolled_back", "rejected", "expired", "stale", "failed", "closed"];
+const MERGE_BATCH_STATUSES: PageMergeBatch["status"][] = ["opening", "open", "merged", "verified", "stale", "failed", "closed", "diverged"];
+
+/** Объединение страниц (docs/PAGE-MERGE.md). Страница с неизвестным состоянием или без адреса пропускается. */
+export function normalizePageMerge(raw: unknown): PageMergeState {
+  const r = asObj(raw);
+  if (typeof r.enabled !== "boolean" || !Array.isArray(r.items) || !isRec(r.limits)) throw new ApiRequestError("bad_response", 502);
+  const l = r.limits;
+  return {
+    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, version: strOrNull(r.version),
+    paused: isRec(r.paused) && typeof r.paused.error === "string" ? { error: r.paused.error } : null,
+    limits: { rows: finiteOrNull(l.rows) || 10, open: finiteOrNull(l.open) ?? 300, batch: finiteOrNull(l.batch) ?? 20, per_day: finiteOrNull(l.per_day) ?? 40, section_max: finiteOrNull(l.section_max) ?? 6000 },
+    items: recs(r.items).filter((i) => httpUrl(i.url) && typeof i.id === "string" && (i.target === null || httpUrl(i.target)) && PAGE_MERGE_STATUSES.includes(i.status as PageMergeStatus)).map((i): PageMergeItem => ({
+      id: str(i.id), batch: strOrNull(i.batch), url: str(i.url), title: str(i.title), target: strOrNull(i.target), target_title: strOrNull(i.target_title),
+      section: strOrNull(i.section), has_section: i.has_section === true, status: i.status as PageMergeStatus, error: strOrNull(i.error),
+      info: isRec(i.info) ? { words: finiteOrNull(i.info.words) ?? 0, heads: Array.isArray(i.info.heads) ? i.info.heads.filter((h): h is string => typeof h === "string") : [], visited: typeof i.info.visited === "boolean" ? i.info.visited : null } : null,
+      preview_sha: str(i.preview_sha), expires_at: strOrNull(i.expires_at), approved_at: strOrNull(i.approved_at), verified_at: strOrNull(i.verified_at), can_rollback: i.can_rollback === true,
+    })),
+    batches: recs(r.batches).filter((b) => typeof b.id === "string" && MERGE_BATCH_STATUSES.includes(b.status as PageMergeBatch["status"])).map((b): PageMergeBatch => ({
+      id: str(b.id), kind: b.kind === "rollback" ? "rollback" : "merge", status: b.status as PageMergeBatch["status"], error: strOrNull(b.error), count: finiteOrNull(b.count) ?? 0,
+      pr_url: githubUrl(b.pr_url), created_at: strOrNull(b.created_at), merged_at: strOrNull(b.merged_at), checked_at: strOrNull(b.checked_at),
+    })),
+  };
+}
+
 export function normalizePageLinks(raw: unknown): PageLinkOptions {
   const r = asObj(raw);
   if (!httpUrl(r.url) || !Array.isArray(r.sources)) throw new ApiRequestError("bad_response", 502);
@@ -3859,6 +3889,17 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   }
 
   /** «Правка страниц» по одному адресу для владельца и по другому для сотрудника: действия и ответы одинаковы. */
+  const pageMergeApi = (base: string): PageMergeApi => ({
+    getPageMerge: async () => normalizePageMerge(await must<unknown>("GET", base)),
+    setPageMergePermission: async (enabled, version) => normalizePageMerge(await must<unknown>("PUT", `${base}/permission`, { enabled, version: version ?? null })),
+    proposePageMerge: async (rows) => {
+      const raw = await must<unknown>("POST", `${base}/proposals`, { rows });
+      return { state: normalizePageMerge(raw), results: recs(asObj(raw).results).map((r) => ({ url: str(r.url), error: strOrNull(r.error) })) };
+    },
+    approvePageMerge: async (items) => normalizePageMerge(await must<unknown>("POST", `${base}/approve`, { items })),
+    actPageMerge: async (kind, ids) => normalizePageMerge(await must<unknown>("POST", `${base}/${kind}`, { ids })),
+    nudgePageMerge: async (kind) => normalizePageMerge(await must<unknown>("POST", `${base}/${kind}`)),
+  });
   const pageEditApi = (base: string): PageEditApi => ({
     getPageEdit: async () => normalizePageEdit(await must<unknown>("GET", base)),
     setPageEditPermission: async (enabled, version) => normalizePageEdit(await must<unknown>("PUT", `${base}/permission`, { enabled, version: version ?? null })),
@@ -4065,6 +4106,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     decidePage: async (input) => normalizePageWatch(await must<unknown>("POST", "/api/site/page-watch/tasks", input)),
     setPageTrial: async (on) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/trial", { on })),
     ...pageEditApi("/api/site/page-edit"),
+    ...pageMergeApi("/api/site/page-merge"),
+    clientPageMerge: (clientId) => pageMergeApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-merge`),
     clientPageEdit: (clientId) => pageEditApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-edit`),
     listMonthlyReports: async () => normalizeMonthlyReports(await must<unknown>("GET", "/api/reports/monthly")),
     getMonthlyReport: async (month: string) => normalizeMonthlyReport(await must<unknown>("GET", `/api/reports/monthly/${encodeURIComponent(month)}`)),

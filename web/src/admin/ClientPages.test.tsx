@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createHttpApi } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { demoEdit, demoPageEdit, demoReadPage } from "../api/mockPageEdit";
+import { demoPageMerge } from "../api/mockPageMerge";
 import type { Api, PageEditState } from "../api/types";
 import ClientPagesPanel from "./ClientPages";
 
@@ -19,7 +20,8 @@ function show(first: PageEditState) {
   // те же действия своего кабинета: отсюда они вызываться не должны
   const own = { getPageEdit: vi.fn(), approvePageEdit: vi.fn(), setPageEditPermission: vi.fn() };
   const clientPageEdit = vi.fn(() => pages);
-  render(<MemoryRouter><ApiProvider api={{ ...own, clientPageEdit } as unknown as Api}><ClientPagesPanel clientId="c1" name="Кухни" onClose={() => {}} /></ApiProvider></MemoryRouter>);
+  const clientPageMerge = vi.fn(() => ({ getPageMerge: vi.fn(async () => demoPageMerge({ available: false, items: [] })) }));
+  render(<MemoryRouter><ApiProvider api={{ ...own, clientPageEdit, clientPageMerge } as unknown as Api}><ClientPagesPanel clientId="c1" name="Кухни" onClose={() => {}} /></ApiProvider></MemoryRouter>);
   return { pages, own, clientPageEdit };
 }
 

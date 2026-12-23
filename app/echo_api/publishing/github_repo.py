@@ -351,9 +351,21 @@ class RepoChannel:
 
     def merge_own(self, number: int, branch: str, path: str, mark: str, expected_blob: str, title: str, allowed=None,
                   base_blob: str | None = None) -> MergeResult:
-        """Проверки и слияние своего PR: общие для статьи (merge) и правки вышедшей страницы (page_repo, Issue #1359).
-        base_blob: файл в ветке по умолчанию обязан быть этой версии (правка страницы согласована для нее), иначе
-        base_changed."""
+        """Проверки и слияние своего PR с одним файлом: статья (merge) и правка вышедшей страницы (page_repo, Issue
+        #1359). base_blob: файл в ветке по умолчанию обязан быть этой версии (правка страницы согласована для нее),
+        иначе base_changed."""
+        def ours(head_sha: str) -> bool:
+            if self._pr_files(number) != [path]:
+                return False
+            current = self._contents(path, head_sha)
+            return bool(SHA_RE.match(expected_blob or "") and current and current.get("sha") == expected_blob)
+
+        return self._merge_checked(number, branch, mark, title, allowed, ours, None if base_blob is None else (
+            lambda base_branch: self._same_base(path, base_branch, base_blob)))
+
+    def _merge_checked(self, number: int, branch: str, mark: str, title: str, allowed, ours, same_base) -> MergeResult:
+        """Общие проверки и слияние. ours(вершина): в PR ровно согласованные файлы. same_base(ветка) или None: файлы в
+        ветке по умолчанию те, для которых согласовано."""
         self._gh.restart_budget()
         try:
             base_branch, _ = self._base()
@@ -375,12 +387,9 @@ class RepoChannel:
             if (not commits or len(commits) >= MAX_PR_COMMITS or not all(_has_mark(cm, mark) for cm in commits)
                     or (commits[-1] or {}).get("sha") != head_sha):
                 return MergeResult(False, "edited")  # владелец добавил свой коммит: сливает он сам
-            if self._pr_files(number) != [path]:
-                return MergeResult(False, "edited")
-            current = self._contents(path, head_sha)
-            if not SHA_RE.match(expected_blob or "") or not current or current.get("sha") != expected_blob:
-                return MergeResult(False, "edited")  # в вершине не наш текст статьи
-            if base_blob is not None and not self._same_base(path, base_branch, base_blob):
+            if not ours(head_sha):
+                return MergeResult(False, "edited")  # в вершине не наш текст
+            if same_base is not None and not same_base(base_branch):
                 return MergeResult(False, "base_changed")  # раньше защиты и конфликта: сливать этот PR уже незачем никому
             if self._base_protected(base_branch):
                 return MergeResult(False, "protected")
@@ -401,9 +410,9 @@ class RepoChannel:
             if method == "squash":  # одним коммитом: метка раунда остается в истории ветки по умолчанию (сверка)
                 body["commit_title"] = title
                 body["commit_message"] = mark_line(mark)
-            if base_blob is not None:  # последним чтением: между ним и слиянием остается только один запрос
-                if not self._same_base(path, base_branch, base_blob):
-                    return MergeResult(False, "base_changed")
+            # последним чтением: между ним и слиянием остается только один запрос
+            if same_base is not None and not same_base(base_branch):
+                return MergeResult(False, "base_changed")
             if allowed is not None and not allowed():
                 return MergeResult(False, "not_allowed")
             m = self._gh.call("PUT", self._gh.repo_path("/pulls/%d/merge" % number), body=body)

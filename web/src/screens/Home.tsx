@@ -19,7 +19,7 @@ import { isOwner, isTeam } from "../roles";
 import { launchMode, launchProgress, numbersWait, PERIOD_LABEL, planSummary, siteHost, spanText, yandexState } from "../home";
 import { decodeHost } from "../domain";
 import AnalysisSteps from "./AnalysisSteps";
-import FirstDiagnostics from "./FirstDiagnostics";
+import FirstDiagnostics, { midSentence, siteGaveUp } from "./FirstDiagnostics";
 import { EmailNudge } from "./EmailNudge";
 import { BlockError, useBlock } from "./home/block";
 import { nextFact, stopReason } from "./home/packageNowModel";
@@ -281,6 +281,10 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
       extra.push({ key: a.code, title: "Отметьте цели-заявки", note: a.text, link: a.link ?? "/settings#lead-goals", linkText: a.link_text ?? "Открыть" });
     }
   }
+  // Пока сервер повторяет проверку сам, человека не беспокоим; повторы кончились: открыть сайт и запустить проверку может только он (№1206, замечание 33)
+  const siteRun = useBlock(() => api.getSitePlan(), [api], Boolean(me.site) && canDecide);
+  const gaveUp = siteRun.status === "ready" ? siteGaveUp(siteRun.data) : null;
+  if (gaveUp !== null && need !== "loading" && need?.link !== "/plan") extra.push({ key: "site_check", title: "Проверить сайт не удалось", note: `Причина: ${midSentence(gaveUp).replace(/[.!?]$/, "")}. Убедитесь, что сайт открывается, и запустите проверку заново.`, link: "/plan", linkText: "К проверке сайта" });
   if (canDecide && res && res.planned.edits_waiting > 0) {
     const n = res.planned.edits_waiting;
     extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
@@ -308,9 +312,9 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const stop = stopReason({ siteOff: false, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : undefined, reasons: undefined });
   const stopNote = stop && ["publishing_paused", "publishing_paused_client", "publisher_hold", "publisher_off"].includes(stop) ? nextFact(null, "", stop).note : null;
   const notes = pending || articles.status === "loading" ? [] : publishNotes(steps, articles);
-  const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading" && !(canDecide && me.site && strategy.status === "loading");
+  const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading" && !(canDecide && me.site && (strategy.status === "loading" || siteRun.status === "loading"));
   // выводы или сводка не ответили: нужно ли что-то от клиента, неизвестно (нет данных), «ничего не нужно» не пишем
-  const needFailed = needResolved && (insights.status === "error" || results.status === "error" || strategy.status === "error");
+  const needFailed = needResolved && (insights.status === "error" || results.status === "error" || strategy.status === "error" || siteRun.status === "error");
   const needCount = needResolved && !needFailed ? (need ? 1 : 0) + extra.length : null;
   const summaryLine = (
     <p className="small muted" data-testid="conn-summary">

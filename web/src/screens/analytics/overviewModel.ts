@@ -115,6 +115,8 @@ export interface SourceNote {
   source: string;
   text: string;
   connect: boolean;
+  /** Числа ждут настройку сайта: ее шаг вместо «Подключений». */
+  lead?: { to: string; label: string };
 }
 
 /**

@@ -64,6 +64,39 @@ describe("Обзор: первый экран без раскрытия", () => 
     expect(outside(note)).toBe(true);
   });
 
+  const failed = { site: "https://ventprom.example", running: false, started_at: null, finished_at: null, plan: { status: "no_data", reason: "Сайт не ответил вовремя", items: [], coverage: [] }, outdated: false, retry_after: 0, waiting: false, retry_at: null };
+  const siteLine = () => document.querySelector('[data-need-extra="site_check"]');
+
+  it("сайт не открылся и сервер больше не повторит: причина и проверка в «Нужно от вас» (№1206, замечание 33)", async () => {
+    await show({ getSitePlan: vi.fn().mockResolvedValue(failed) });
+    await waitFor(() => expect(siteLine()?.textContent).toContain("Причина: сайт не ответил вовремя. Убедитесь, что сайт открывается"));
+    expect(siteLine()?.querySelector("a")?.getAttribute("href")).toBe("/plan");
+    expect(outside(siteLine()!)).toBe(true);
+  });
+
+  it.each([
+    ["сервер повторит сам", { retry_at: "2030-01-01T00:00:00Z" }], ["проверка идет", { running: true }], ["проверка ждет запуска", { waiting: true }],
+    ["итог прежнего адреса", { outdated: true }], ["сайт проверен", { plan: { ...failed.plan, status: "ok" } }], ["проверки не было", { plan: null }],
+  ])("%s: о проверке сайта не просим", async (_name, over) => {
+    const api = await show({ getSitePlan: vi.fn().mockResolvedValue({ ...failed, ...over }) });
+    await waitFor(() => expect(api.getSitePlan).toHaveBeenCalled());
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(siteLine()).toBeNull();
+  });
+
+  it("сотруднику тот же путь уже назвал сервер: второй строки нет", async () => {
+    const row = { id: "c1", group: "act", next: { code: "prepare_stuck", who: "me", reason: "pages", count: null, date: null }, package: null, visits: null, services: {}, report: null, articles: { published: 0, in_review: 0 } };
+    await show({ me: vi.fn().mockResolvedValue({ ...me, platform_role: "admin", projects: [{ id: "c1", name: "ВентПром", role: "owner", site_url: site.url }] }), siteSummary: vi.fn().mockResolvedValue(row), getSitePlan: vi.fn().mockResolvedValue(failed) });
+    expect((await screen.findByRole("link", { name: "Проверить сайт" })).getAttribute("href")).toBe("/plan");
+    expect(siteLine()).toBeNull();
+  });
+
+  it("не владелец проверку не запускает: не просим", async () => {
+    await show({ me: vi.fn().mockResolvedValue({ ...me, membership_role: "member" }), getSitePlan: vi.fn().mockResolvedValue(failed) });
+    await act(async () => { await new Promise((r) => setTimeout(r, 20)); });
+    expect(siteLine()).toBeNull();
+  });
+
   it("без остановки плашки нет", async () => {
     await show();
     await waitFor(() => expect(more().querySelector('[data-testid="package-now"]')).toBeTruthy());

@@ -24,7 +24,7 @@ const setupOf = (over: Partial<SiteSetup> = {}, needs: string[] = []): SiteSetup
 const src = (key: string, reason: string, status = "action_required"): HealthSource =>
   ({ key, title: key, origin: "Яндекс", status, reason, note: null, observed_at: null, period: null, items: [] }) as HealthSource;
 
-function show(screen_: "health" | "analytics", me: Me, setup: SiteSetup | null | Error | Promise<SiteSetup | null>, sources: HealthSource[] = [], path = "/analytics") {
+function show(screen_: "health" | "analytics", me: Me, setup: SiteSetup | null | Error | Promise<SiteSetup | null>, sources: HealthSource[] = [], path = "/analytics", over: Record<string, unknown> = {}) {
   const demo: MockAnalyticsState = { scenario: "connected", site: {} as Site, connection: "connected", google: null };
   const never = () => new Promise(() => {});
   const api = {
@@ -32,7 +32,7 @@ function show(screen_: "health" | "analytics", me: Me, setup: SiteSetup | null |
     getSiteSetup: vi.fn(() => (setup instanceof Error ? Promise.reject(setup) : Promise.resolve(setup))),
     getSiteHealth: vi.fn().mockResolvedValue({ generated_at: "2026-12-16T10:00:00Z", site: URL, sources }),
     getMetricPeriods: vi.fn(async (s, p, o) => demoPeriods(demo, s, p, o)), getFreshNumbers: vi.fn(async () => demoFresh(demo)),
-    getMetricHistory: vi.fn(never), getInsights: vi.fn(never), getTrafficSources: vi.fn(never), getArticlesContribution: vi.fn(never), getChartMarkers: vi.fn(never), listPublished: vi.fn(never), getPageWatch: vi.fn(never), getPageEdit: vi.fn(never), getPageMerge: vi.fn(never), getSitePages: vi.fn(never), listPublishedResults: vi.fn(never),
+    getMetricHistory: vi.fn(never), getInsights: vi.fn(never), getTrafficSources: vi.fn(never), getArticlesContribution: vi.fn(never), getChartMarkers: vi.fn(never), listPublished: vi.fn(never), getPageWatch: vi.fn(never), getPageEdit: vi.fn(never), getPageMerge: vi.fn(never), getSitePages: vi.fn(never), listPublishedResults: vi.fn(never), ...over,
   };
   const Ready = () => (useSession().state.status === "ready" ? screen_ === "health" ? <SiteHealthScreen /> : <Analytics /> : null);
   render(<MemoryRouter initialEntries={[path]}><ApiProvider api={api as unknown as Api}><SessionProvider><Ready /></SessionProvider></ApiProvider></MemoryRouter>);
@@ -130,5 +130,53 @@ describe("«Аналитика» во время настройки (№1206, з
   it("вкладка «Индексация» говорит то же, что «Здоровье сайта»", async () => {
     show("analytics", meOf({}), setupOf(), [src("indexing", "host_not_selected")], "/analytics?tab=indexing");
     await waitFor(() => expect(card("indexing")?.textContent).toContain("Сайт добавим в Вебмастер сами."));
+  });
+});
+
+describe("«Аналитика»: блоки, которые ждут настройку (№1206, замечания 34 и 35)", () => {
+  const stop = (reason: string, status = "no_data") => ({ status, reason, origin: "Яндекс Метрика", rows: [], groups: [], notes: [], points: [], metrics: [], ai: [], total: null, period: null, range: null, previous_range: null });
+  const from = (reason: string, status?: string) => vi.fn().mockResolvedValue(stop(reason, status));
+  const periods = (reason: string) => vi.fn(async (source: string, period: string) => ({ source, title: "", origin: "", period, status: "no_data", reason, metrics: [], current: null, previous: null, changes: null, compare_reason: null, no_control: null }));
+  const chosen = { metrika_counter_id: "11", webmaster_host_id: "https:example.ru:443", webmaster_rights: "ok" } as Partial<Site>;
+  const CODE = "Числа появятся после установки счетчика.";
+  const text = () => document.getElementById("an-panel")?.textContent ?? "";
+
+  it("«Страницы и статьи»: счетчик заводит настройка, выбирать не просим", async () => {
+    show("analytics", meOf({}), setupOf({}, ["check_account"]), [], "/analytics?tab=pages", { getSitePages: from("counter_not_selected", "action_required") });
+    expect((await screen.findByRole("link", { name: "Что сделать" })).getAttribute("href")).toBe("/connect#site-setup");
+    expect(text()).toContain("Счетчик найдем или создадим сами");
+    expect(text()).not.toContain("Выберите его");
+  });
+
+  it("«Индексация»: и карточка, и график говорят, что сайт добавит настройка", async () => {
+    show("analytics", meOf({}), setupOf(), [src("indexing", "host_not_selected")], "/analytics?tab=indexing", { getMetricHistory: from("host_not_selected", "action_required") });
+    await waitFor(() => expect(text().split("Сайт добавим в Вебмастер сами.").length).toBe(3));
+    expect(text()).not.toContain("Выберите его");
+  });
+
+  it.each([
+    ["pages", { getSitePages: from("not_collected_yet") }], ["sources", { getTrafficSources: from("not_collected_yet") }],
+    ["overview", { getTrafficSources: from("not_collected_yet") }], ["overview", { getMetricPeriods: periods("not_collected_yet") }],
+    ["indexing", { getMetricHistory: from("not_collected_yet") }],
+  ])("вкладка %s: счетчик есть, кода на сайте нет, ждем код, а не сбор", async (tab, over) => {
+    show("analytics", meOf({ ...chosen, webmaster_rights: null }), setupOf(), [], `/analytics?tab=${tab}`, over);
+    await waitFor(() => expect(text()).toContain(CODE));
+    expect(text()).not.toMatch(/первый сбор|в течение суток/);
+  });
+
+  it.each([
+    ["код уже стоит", setupOf({ steps: { counter: true, webmaster: false, code: true, data: false } })], ["настройки нет", null], ["ход настройки не прочитан", new Error("нет связи")],
+  ])("%s: прежние слова про сбор", async (_name, setup) => {
+    const api = show("analytics", meOf(chosen), setup, [], "/analytics?tab=pages", { getSitePages: from("not_collected_yet") });
+    await waitFor(() => expect(api.getSiteSetup).toHaveBeenCalled());
+    await waitFor(() => expect(text()).toContain("в течение суток"));
+    expect(text()).not.toContain(CODE);
+  });
+
+  it("права в Вебмастере подтверждены: его числа кода не ждут", async () => {
+    const api = show("analytics", meOf(chosen), setupOf({ steps: { counter: true, webmaster: true, code: false, data: false } }), [], "/analytics?tab=indexing", { getMetricHistory: from("not_collected_yet") });
+    await waitFor(() => expect(api.getSiteSetup).toHaveBeenCalled());
+    await waitFor(() => expect(text()).toContain("первый сбор не прошел"));
+    expect(text()).not.toContain(CODE);
   });
 });

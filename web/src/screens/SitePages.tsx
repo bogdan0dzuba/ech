@@ -5,8 +5,9 @@ import { SITE_URL } from "../brand";
 import { useTeam } from "../auth/session";
 import type { MetricPeriod, PageGroup, PageNumbers, SitePageRow, SitePages } from "../api/types";
 import { errorText } from "../errors";
-import { EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync } from "../ui/kit";
 import { fmtChange, fmtValue, periodRange } from "./analyticsModel";
+import { useStopWhy } from "./setupWhy";
 import { needsConnectLink } from "./siteHealthModel";
 import { pagesBlocked, pageChange, pagesNotes, pagesUpdates, type GroupFilter } from "./sitePagesModel";
 
@@ -50,10 +51,11 @@ export function SitePagesBody({ p }: { p: SitePages }) {
   const [group, setGroup] = useState<GroupFilter>("all");
   const [all, setAll] = useState(false);
   const blocked = pagesBlocked(p);
+  const lead = useStopWhy("goals", blocked ? p.reason : null);
   if (blocked) {
     return (
-      <EmptyState title="Нет данных о страницах сайта" action={needsConnectLink({ status: p.status, reason: p.reason }) ? <Link className="btn sm" to="/connect">Открыть «Подключения»</Link> : undefined}>
-        {blocked}
+      <EmptyState title="Нет данных о страницах сайта" action={lead ? <Link className="btn sm" to={lead.to}>{lead.label}</Link> : needsConnectLink({ status: p.status, reason: p.reason }) ? <Link className="btn sm" to="/connect">Открыть «Подключения»</Link> : undefined}>
+        {lead ? sentence(lead.note) : blocked}
       </EmptyState>
     );
   }

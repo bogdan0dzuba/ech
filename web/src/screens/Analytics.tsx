@@ -5,7 +5,7 @@ import { useSessionOptional, useTeam } from "../auth/session";
 import { googleAvailable, googleVisible } from "../google";
 import type { AnalyticsPeriod, DateRange, MetricPeriod, TrafficLine } from "../api/types";
 import { errorText } from "../errors";
-import { EmptyState, ErrorState, fmtDate, LoadingBlock, useAsync } from "../ui/kit";
+import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync } from "../ui/kit";
 import { LineChart } from "../ui/LineChart";
 import { ScrollTabs } from "../ui/ScrollTabs";
 import { Segmented, type SegOption } from "../ui/Segmented";
@@ -16,7 +16,7 @@ import { TrafficWindow, VisitComparison } from "./analytics/VisitComparison";
 import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analytics/overviewModel";
 import { MonthlyReportList } from "./MonthlyReport";
 import { NUMBERS_WAIT } from "../home";
-import { useSetupPending, useSetupWhy } from "./setupWhy";
+import { useSetupPending, useSetupWhy, useStopWhy } from "./setupWhy";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealthModel";
 import {
@@ -76,10 +76,11 @@ function Sources({ period, range, system }: { period: AnalyticsPeriod; range: Da
 
 function SourcesBody({ t, system }: { t: import("../api/types").TrafficSources; system: System }) {
   const blocked = trafficBlocked(t);
+  const lead = useStopWhy("goals", blocked ? t.reason : null);
   if (blocked) {
     return (
-      <EmptyState title="Нет данных об источниках визитов" action={needsConnectLink({ status: t.status, reason: t.reason }) ? <Link className="btn sm" to="/connect">Открыть «Подключения»</Link> : undefined}>
-        {blocked}
+      <EmptyState title="Нет данных об источниках визитов" action={lead ? <Link className="btn sm" to={lead.to}>{lead.label}</Link> : needsConnectLink({ status: t.status, reason: t.reason }) ? <Link className="btn sm" to="/connect">Открыть «Подключения»</Link> : undefined}>
+        {lead ? sentence(lead.note) : blocked}
       </EmptyState>
     );
   }
@@ -129,7 +130,9 @@ function Indexing() {
   const src = health.status === "ready" ? health.data.sources.find((s) => s.key === "indexing") : undefined;
   const lines = hist.status === "ready" ? indexingLines(hist.data) : [];
   const shown = lines.some(hasNumbers);
-  const setupWhy = useSetupWhy(src ? [src] : []);
+  const graph = { key: "indexing", reason: hist.status === "ready" && hist.data.status !== "ok" ? hist.data.reason : null };
+  const setupWhy = useSetupWhy(src ? [src, graph] : [graph], true);
+  const graphLead = setupWhy(graph);
   const notes = indexingNotes(src, lines, fmtDate);
   return (
     <div className="stack-lg">
@@ -142,7 +145,7 @@ function Indexing() {
         {hist.status === "loading" && <LoadingBlock rows={3} label="Загружаем график" />}
         {hist.status === "error" && <ErrorState title="Не удалось загрузить график" hint={errorText(hist.error)} onRetry={hist.retry} />}
         {hist.status === "ready" && hist.data.status !== "ok" && (
-          <p className="small">{blockedText(hist.data.status, hist.data.reason, "indexing")}</p>
+          <p className="small">{graphLead ? <>{sentence(graphLead.note)} <Link to={graphLead.to}>{graphLead.label}</Link></> : blockedText(hist.data.status, hist.data.reason, "indexing")}</p>
         )}
         {hist.status === "ready" && hist.data.status === "ok" && !shown && <p className="small">Нет данных за этот период: точек пока нет.</p>}
         {shown && (

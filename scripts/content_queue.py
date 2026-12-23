@@ -441,7 +441,7 @@ def build(repo: Path, prs: list, now: int | None = None, skip: tuple = ()) -> di
             "needs_specialist": [i["slug"] for i in items if i.get("needs_specialist")],
             "plan_error": [i["slug"] for i in items if i.get("plan") == "error"],
             "no_services": [i["slug"] for i in items if idx.get(i["slug"], {}).get("no_services")
-                            and not has_current_set(content / i["slug"])],
+                            and (i["reason"] == "no_services" or not has_current_set(content / i["slug"]))],
             "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired,
             "tips": {name: sha for name, _ts, sha in heads if name in drop}}
 

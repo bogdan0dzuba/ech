@@ -644,6 +644,13 @@ class Queue(Base):
         res = self.run_queue()
         self.assertEqual((self.one(res)["reason"], res["no_services"]), ("waiting_plan", []))
 
+    def test_no_services_is_listed_while_it_holds_next_set(self):
+        # приемка «документы», Д3: набор по брифу есть, план написан, следующий набор держит отметка: человек это видит
+        self.written_plan((28, ["размеры кухни на заказ", "монтаж кухни"]))
+        self.no_services()
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["reason"], res["no_services"]), ("no_services", ["kuhni"]))
+
     def test_no_services_of_removed_client_expires(self):
         self.client()
         self.client("shkafy")

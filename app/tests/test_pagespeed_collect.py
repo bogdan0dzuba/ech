@@ -1,6 +1,7 @@
 """Сборщик скорости PageSpeed Insights (Issue #38): разбор ответа, пороги важности аудитов Lighthouse, ошибки, пауза,
 изоляция клиентов, блокировка. Сеть не используется: ответ PSI подменен имитацией."""
 import json
+import threading
 from collections import Counter
 from datetime import timedelta
 
@@ -405,12 +406,92 @@ def test_run_429_stops_all_clients_forbidden_alerts(db, monkeypatch):
     make_client(db, "a", "https://a.ru")
     make_client(db, "b", "https://b.ru")
     api = FakeApi(default=pc.PsiError("rate_limited", 429))
-    counts = pc.run(session_factory(), api)
+    counts = pc.run(session_factory(), api, workers=1)
     assert counts["stopped_rate_limited"] == 1 and counts["not_collected"] == 1 and len(api.calls) == 1
     assert not pc.failed(counts)
     api = FakeApi(default=pc.PsiError("forbidden", 403))
-    counts = pc.run(session_factory(), api)
+    counts = pc.run(session_factory(), api, workers=1)
     assert counts["stopped_forbidden"] == 1 and pc.failed(counts)
+
+
+class TogetherApi(FakeApi):
+    """Помнит, сколько замеров шло одновременно; первый ждет, пока начнутся остальные."""
+
+    def __init__(self, together, **kwargs):
+        super().__init__(**kwargs)
+        self.barrier = threading.Barrier(together)
+
+    def run(self, url, strategy):
+        if strategy == "mobile":
+            self.barrier.wait(timeout=10)  # BrokenBarrierError = замеры идут по одному
+        return super().run(url, strategy)
+
+
+def test_clients_are_measured_together(db):
+    """На 50 клиентах замеры по одному занимали бы почти 3 часа в неделю (Issue #1099)."""
+    cids = [make_client(db, "c%d" % n, "https://c%d.ru" % n) for n in range(pc.WORKERS * 2)]
+    counts = pc.run(session_factory(), TogetherApi(pc.WORKERS))
+    assert counts["clients"] == counts["speed_ok"] == len(cids) and not counts["client_failed"]
+    assert all(metric(db, cid).status == "ok" for cid in cids)
+
+
+def test_stop_in_one_thread_stops_the_queue(db):
+    for n in range(pc.WORKERS * 3):
+        make_client(db, "s%d" % n, "https://s%d.ru" % n)
+    api = TogetherApi(pc.WORKERS, default=pc.PsiError("rate_limited", 429))
+    counts = pc.run(session_factory(), api)
+    assert len(api.calls) == counts["stopped_rate_limited"] == pc.WORKERS  # начатые вместе, новых нет
+    assert counts["not_collected"] == pc.WORKERS * 2
+
+
+def test_deadline_closes_the_queue(db, monkeypatch):
+    """После срока новых клиентов не берет ни один поток, остальные посчитаны как недошедшие."""
+    for n in range(4):
+        make_client(db, "d%d" % n, "https://d%d.ru" % n)
+    clock = [1000.0]
+    monkeypatch.setattr(pc.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr("echo_api.collect_budget.time.monotonic", lambda: clock[0])
+    counts = pc.run(session_factory(), SlowApi(clock, 60), deadline=1100.0, workers=1)
+    assert counts["clients"] == 1 and counts["not_collected"] == 3 and pc.failed(counts)
+
+
+def test_threads_do_not_hold_a_stopped_service(db):
+    """Служба, остановленная сигналом, не ждет ответа PageSpeed: все потоки daemon."""
+    make_client(db)
+    daemons = []
+
+    class Api(FakeApi):
+        def run(self, url, strategy):
+            daemons.append(threading.current_thread().daemon)
+            return super().run(url, strategy)
+
+    pc.run(session_factory(), Api())
+    token_health._alongside(lambda: daemons.append(threading.current_thread().daemon))()
+    assert len(daemons) == 3 and all(daemons)
+
+
+def test_slow_speed_does_not_hold_the_numbers(monkeypatch):
+    """Пока идет замер скорости, остальные сборщики работают; сбой скорости остается в коде возврата."""
+    order, others = [], threading.Event()
+
+    def speed(*args):
+        assert others.wait(10), "числа ждут скорость"
+        order.append("speed")
+        return True
+
+    monkeypatch.setattr(token_health, "_collect_speed", speed)
+    for name in ("_collect_google_numbers", "_collect_yandex", "_collect_days", "_collect_contribution",
+                 "_collect_fresh", "_collect_reading"):
+        monkeypatch.setattr(token_health, name, lambda *args, name=name: order.append(name) or False)
+    monkeypatch.setattr(token_health, "_collect_pages", lambda *args: others.set())
+    assert token_health._collect_numbers(None, 0.0, Counter()) is True
+    assert order[-1] == "speed" and "_collect_reading" in order
+
+
+def test_crash_of_speed_is_a_failure(monkeypatch):
+    monkeypatch.setattr(threading, "excepthook", lambda args: None)
+    assert token_health._alongside(lambda: 1 / 0)() is True
+    assert token_health._alongside(lambda: False)() is False
 
 
 def test_clients_are_isolated(db):

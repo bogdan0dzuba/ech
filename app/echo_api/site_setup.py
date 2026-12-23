@@ -1045,6 +1045,8 @@ class Pass:
         elif (channel == "repo" or cut_off) and "install_repo" in self.actions and (missing or open_repo):
             self.install_repo(missing)
             open_repo = False
+        elif missing and channel == "wordpress" and (step := self._wordpress_step()) is not None:
+            self.need(step, **({"connected": False} if step == "install_plugin" else {}))
         elif missing:
             self.need("install_code")
             self._ask_tag(missing)
@@ -1093,6 +1095,15 @@ class Pass:
         """Код поставлен, а на главной его не видно."""
         if missing and self.checks >= HIDDEN_AFTER:
             self.need("code_not_visible")
+
+    def _wordpress_step(self) -> str | None:
+        """Доступа к WordPress нет: чего ждем от клиента до согласия передать номера плагину. Вставлять код руками рано.
+        Начатое и отключенное подключение это строка revoked, а не доступ. None: доступ есть."""
+        with self.factory() as db:
+            row = wp_credentials.get(db, self.client_id)
+        if row is None or row.status == "revoked":
+            return "install_plugin"
+        return "reconnect_wordpress" if row.status == "needs_action" else None
 
     def install_wordpress(self, missing: dict) -> None:
         with self.factory() as db:
@@ -1368,7 +1379,8 @@ class Pass:
             # чтение до первого изменения row: вторая запись той же строки в транзакции заново проверяет внешний ключ и
             # ждет строку сайта, а put_site и ссылка держат ее и ждут нас (приемка 1322)
             counter = db.scalar(select(Site.metrika_counter_id).where(Site.id == self.site_id))
-            same = row.consent_at == self.consent_at and counter == self.counter and self.same_account(db)
+            same = (row.consent_at == self.consent_at and frozenset(row.consent_actions) == self.actions
+                    and counter == self.counter and self.same_account(db))
             row.lease_token = row.lease_until = None
             if row.status == "active" and row.host == self.host:
                 row.checked_at = row.updated_at = moment
@@ -1653,6 +1665,28 @@ def start(db: Session, client_id, *, user_id, actions, version: str, source: str
     if not with_link:
         db.commit()
     return setup
+
+
+def allow_plugin(db: Session, client_id, user_id) -> None:
+    """Человек нажал «Разрешить» в админке своего WordPress по ссылке клиента: там названы ровно эти три поля, и писать
+    в них плагин дает только выбранному пользователю. Добавляем действие к идущей настройке, которую запустил
+    сотрудник (в минуту запуска движок сайта еще не известен, и в список оно не попадает). Согласия сотрудника нет:
+    не добавляем, настройку не запускаем. Остальной список, срок и отметка аккаунта прежние."""
+    _lock_people(db, client_id, user_id)
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update())
+    setup = setup_of(db, client_id, lock=True)
+    if (site is None or setup is None or setup.status != "active" or setup.consent_source != "owner"
+            or setup.host != host_of(site.url) or "install_wordpress" in setup.consent_actions):
+        db.rollback()
+        return
+    setup.consent_actions = [a for a in CONSENT if a in setup.consent_actions or a == "install_wordpress"]
+    # причины прошлого прохода сложились без этого действия; идущий проход увидит новый срок и повторится сразу
+    setup.needs, setup.checks, setup.next_at = [], 0, now()
+    setup.updated_at = now()
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.allow_plugin",
+                    detail={"actions": setup.consent_actions, "consent_version": setup.consent_version,
+                            "by_link": True}))
+    db.commit()
 
 
 def _switch_off(setup: SiteSetup) -> None:

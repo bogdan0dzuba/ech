@@ -37,6 +37,7 @@ from echo_api.models import (
     SiteProbe,
     SiteSetup,
     SiteSetupOp,
+    WpCredential,
     now,
 )
 from echo_api.publishing import site_template
@@ -1190,6 +1191,48 @@ def test_other_code_on_the_page_is_reported(db, world):
     begin(db, cid, uid)
     go(db, cid, world)
     assert "webmaster_other_code" in codes(db, cid) and ss.site_of(db, cid).wm_state == "VERIFICATION_FAILED"
+
+
+def test_plugin_is_asked_even_before_its_own_consent(db, world):
+    """Движок узнали после согласия: клиент ставит плагин по ссылке, вставлять код руками не просим. Доступ есть, а
+    согласия передавать номера нет: прежняя просьба, номера плагину не пишем."""
+    cid, uid = make(db, world)
+    begin(db, cid, uid, ["counter_create", "webmaster_add"])
+    go(db, cid, world)
+    need = [n for n in ss.setup_of(db, cid).needs if n["code"] in ("install_plugin", "install_code")]
+    assert need == [{"code": "install_plugin", "connected": False}]
+    wpc.allow_call(db, cid)  # «Подключить сайт» до установки плагина: остается пустая строка, это не доступ
+    db.commit()
+    again(db, cid)
+    go(db, cid, world)
+    assert "install_plugin" in codes(db, cid)
+    world.plugin = dict(EMPTY)
+    wp_access(db, cid, uid, world)
+    for status, code in (("needs_action", "reconnect_wordpress"), ("active", "install_code")):
+        db.execute(update(WpCredential).where(WpCredential.client_id == cid).values(status=status, reason=None))
+        db.commit()
+        again(db, cid)
+        go(db, cid, world)
+        assert code in codes(db, cid) and world.plugin_writes == 0, (status, codes(db, cid))
+    assert "install_plugin" not in codes(db, cid)
+
+
+def test_plugin_allowed_during_a_pass_is_not_lost(db, world):
+    """Клиент нажал «Разрешить», пока шел проход: его причины без нового действия не записываем, повторяем сразу."""
+    cid, uid = make(db, world)
+    begin(db, cid, uid, ["counter_create", "webmaster_add"])
+    world.plugin = dict(EMPTY)
+    wp_access(db, cid, uid, world)
+    db.commit()
+    world.on_probe = lambda: aside(lambda s: ss.allow_plugin(s, cid, uid))
+    ss.run(cid, world)
+    world.on_probe = None
+    db.expire_all()
+    setup = ss.setup_of(db, cid)
+    assert setup.needs == [] and setup.next_at <= now() and world.plugin_writes == 0
+    again(db, cid)
+    go(db, cid, world)
+    assert world.plugin_writes == 1 and "install_code" not in codes(db, cid)
 
 
 def test_rights_are_confirmed_only_with_consent(db, world):

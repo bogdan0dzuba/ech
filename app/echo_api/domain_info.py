@@ -37,7 +37,7 @@ DNS_TIMEOUT = 2.0  # секунд на один ответ резолвера (U
 COMPOUND_FIRST_LABELS = frozenset({"co", "com", "net", "org", "gov", "edu", "ac", "mil", "nom", "msk", "spb", "pp"})
 
 # Дата получения исследования ChatGPT для Issue #498 (15.12.2026), из него взята вся таблица. Это не проверка живых
-# доменов: записи на реальных доменах не сверялись. Поле NsRule.checked хранит именно эту дату.
+# доменов: записи на реальных доменах не сверялись. Поле NsRule.checked хранит эту дату, у beget.ru дату живой сверки.
 CHECKED = "2026-12-15"
 
 
@@ -50,14 +50,15 @@ class NsRule(NamedTuple):
     source: str
 
 
-def _rule(provider, kind, name, source, legacy=False):
-    return NsRule(provider, kind, name, legacy, CHECKED, source)
+def _rule(provider, kind, name, source, legacy=False, checked=CHECKED):
+    return NsRule(provider, kind, name, legacy, checked, source)
 
 
 # Источник таблицы: исследование ChatGPT в Issue #498 от 15.12.2026 по открытым справкам провайдеров (без входа в
-# кабинеты). Живыми доменами не сверялось.
+# кабинеты). Живыми доменами не сверялось, кроме beget.ru (ниже).
 _BEGET = "https://beget.com/ru/kb/how-to/domains/izmenenie-ns-serverov-dlya-domennogo-imeni"
-# ns1/ns2.beget.ru встречаются только в примере старого API: без дополнительной проверки не учитываем (unknown).
+# ns1/ns2.beget.ru: панель Beget называет их в списке своих серверов и ставит всем шести при делегировании; живая сверка
+# 23.12.2026 на домене chuikoff-partners.ru. Без них домен с полным набором Beget давал unknown.
 # Timeweb хостинг и Timeweb Cloud используют одни NS: тип кабинета по NS не определить (id один, timeweb).
 _TIMEWEB = "https://timeweb.com/ru/docs/domeny/resursnye-zapisi-domena-dns-zapisi/nastrojka-dns-zapisej/ns/"
 _REGRU_BASE = "https://help.reg.ru/support/dns-servery-i-nastroyka-zony/nastroyka-resursnykh-zapisey-dns/"
@@ -74,6 +75,8 @@ NS_TABLE = (
     _rule("beget", "exact", "ns2.beget.com", _BEGET),
     _rule("beget", "exact", "ns1.beget.pro", _BEGET),
     _rule("beget", "exact", "ns2.beget.pro", _BEGET),
+    _rule("beget", "exact", "ns1.beget.ru", _BEGET, checked="2026-12-23"),
+    _rule("beget", "exact", "ns2.beget.ru", _BEGET, checked="2026-12-23"),
     _rule("timeweb", "exact", "ns1.timeweb.ru", _TIMEWEB),
     _rule("timeweb", "exact", "ns2.timeweb.ru", _TIMEWEB),
     _rule("timeweb", "exact", "ns3.timeweb.org", _TIMEWEB),

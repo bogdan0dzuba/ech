@@ -273,8 +273,8 @@ def wordpress(body: Folder, db: Session = Depends(get_db), settings: Settings = 
     site = wpc.site_of(db, link["client_id"])
     try:
         url = wpc.wp_url(site.url, body.path or urlsplit(_install(row, site.url)).path)
-        address, nonce = begin(db, settings, checker, link["client_id"], url, wa.link_ref(link["id"], url), link["id"],
-                               plugin_only=True)
+        address, nonce = begin(db, settings, checker, link["client_id"], url,
+                               lambda attempt: wa.link_ref(link["id"], url, attempt), link["id"], plugin_only=True)
     except wpc.InputError as e:
         return _error("bad_path" if body.path else e.code, 422)
     except BeginError as e:
@@ -332,10 +332,10 @@ def callback(request: Request, db: Session, checker: wpc.Checker, resume) -> Red
 
 def _finish(request: Request, db: Session, checker: wpc.Checker, used: list, resume) -> str:
     state = request.query_params.get("state", "")
-    invite_id, url = wa.parse_link_ref(_peek_ref(state))
+    invite_id, url, attempt = wa.parse_link_ref(_peek_ref(state))
     try:
         same = y.check_state(y.state_key(), state, request.cookies.get(wa.LINK_COOKIE, ""), invite_id,
-                             svc.DbNonceStore(db)) == wa.link_ref(invite_id, url)
+                             svc.DbNonceStore(db)) == wa.link_ref(invite_id, url, attempt)
     except y.OAuthError:
         same = False
     if not same:
@@ -350,7 +350,7 @@ def _finish(request: Request, db: Session, checker: wpc.Checker, used: list, res
     def valid(db: Session) -> bool:  # ссылку могли отозвать, а работу остановить, пока отвечал сайт
         return invites.confirm(db, link["id"], cid) and not service_hold.is_held(db, cid)
 
-    result = outcome(db, request, cid, author, url, checker, link_valid=valid)
+    result = outcome(db, request, cid, author, url, checker, attempt, link_valid=valid)
     if result == "owner_only":  # тот, кто дал ссылку, проект больше не ведет
         result = "invalid_link"
     if result != "ok":

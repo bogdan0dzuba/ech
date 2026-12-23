@@ -589,7 +589,8 @@ def test_wordpress_and_github_finished_after_the_handoff_are_not_saved(boss, db,
         repo_access.connect(db, Slow(), client, olga, "owner/site", "github_pat_" + "A1" * 20, consent=True,
                             limit=False)
     assert (wp.value.code, wp.value.status, repo.value.code, repo.value.status) == ("owner_only", 403) * 2
-    assert not db.scalar(select(WpCredential.id)) and not db.scalar(select(RepoAccess.id))
+    # строки учета попыток пустые: доступа в них нет
+    assert set(db.scalars(select(WpCredential.status))) | set(db.scalars(select(RepoAccess.status))) == {"revoked"}
 
 
 def test_github_app_and_issued_password_after_the_handoff_are_not_saved(boss, db, world):  # noqa: F811
@@ -617,11 +618,11 @@ def test_github_app_and_issued_password_after_the_handoff_are_not_saved(boss, db
     with pytest.raises(repo_access.ConnectError) as e:
         repo_access.connect_app(db, Apps(), client, olga, github_app.Candidate(1, 2, "owner/site", "owner"),
                                 consent_version=repo_access.APP_CONSENT_VERSION)
-    assert e.value.code == "owner_only" and not db.scalar(select(RepoAccess.id))
+    assert e.value.code == "owner_only" and db.scalar(select(RepoAccess.status)) == "revoked"
     with pytest.raises(wp_credentials.ConnectError):
         wp_credentials.connect(db, WordPress(), client, olga, URL, "echo-ai", "abcd efgh ijkl mnop qrst uvwx",
                                limit=False, issued=True)
-    assert dropped == ["echo-ai"] and not db.scalar(select(WpCredential.client_id))
+    assert dropped == ["echo-ai"] and db.scalar(select(WpCredential.status)) == "revoked"
 
 
 CHANNEL = -1001234567890

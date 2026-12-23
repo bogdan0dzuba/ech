@@ -115,7 +115,8 @@ def authorize(body: AuthorizeBody | None = None, cur: Current = Depends(owner), 
     except wpc.InputError as e:
         return _error(e.code)
     try:
-        address, nonce = begin(db, settings, checker, cur.client.id, url, wa.ref(cur.client.id, url), cur.session.id)
+        address, nonce = begin(db, settings, checker, cur.client.id, url,
+                               lambda attempt: wa.ref(cur.client.id, url, attempt), cur.session.id)
     except BeginError as e:
         return _error(e.code, e.status)
     response = JSONResponse({"authorize_url": address})
@@ -129,14 +130,16 @@ class BeginError(Exception):
         self.code, self.status = code, status
 
 
-def begin(db: Session, settings: Settings, checker: wpc.Checker, client_id, url: str, ref: str, session,
+def begin(db: Session, settings: Settings, checker: wpc.Checker, client_id, url: str, ref, session,
           plugin_only: bool = False) -> tuple[str, str]:
     """(адрес страницы «Разрешить» с подписанным state, nonce для cookie). Общее для кабинета и ссылки клиента.
+    ref(номер попытки): что подписать в state.
     plugin_only (ссылка клиента): годится только страница плагина Echo AI Connect, встроенная страница WordPress дала бы
     доступ вошедшего администратора, а такой мы не принимаем."""
     if wa.callback_urls(settings.api_origin, "x") is None:
         raise BeginError("not_configured", 503)  # адрес возврата обязан быть https: иначе WordPress его не примет
-    if not wpc.allow_call(db, client_id):
+    attempt = wpc.allow_call(db, client_id)
+    if not attempt:
         raise BeginError("rate_limited", 429)
     try:
         found, problem = checker.find_authorize(url, plugin=plugin_only)
@@ -150,7 +153,7 @@ def begin(db: Session, settings: Settings, checker: wpc.Checker, client_id, url:
     if plugin_only and not endpoint.endswith(wa.PLUGIN_FILE):
         raise BeginError("no_plugin")
     try:
-        state, nonce = y.make_state(y.state_key(), ref, str(session), svc.NoNonceStore())
+        state, nonce = y.make_state(y.state_key(), ref(attempt), str(session), svc.NoNonceStore())
     except y.OAuthError:
         raise BeginError("oauth_failed", 503) from None
     return wa.authorize_url(endpoint, *wa.callback_urls(settings.api_origin, state), state), nonce
@@ -211,16 +214,16 @@ def _finish(request: Request, db: Session, settings: Settings, checker: wpc.Chec
     client, role = membership
     if role != "owner":
         return "owner_only"
-    url = parsed[1]
+    url, attempt = parsed[1], parsed[2]
     try:
         ok = y.check_state(y.state_key(), state, request.cookies.get(wa.NONCE_COOKIE, ""), str(sess.id),
-                           svc.DbNonceStore(db)) == wa.ref(client.id, url)
+                           svc.DbNonceStore(db)) == wa.ref(client.id, url, attempt)
     except y.OAuthError:
         ok = False
     if not ok:
         return "state_invalid"
     used.append(True)
-    result = outcome(db, request, client.id, user.id, url, checker)
+    result = outcome(db, request, client.id, user.id, url, checker, attempt)
     if result != "ok":
         wpc.audit_authorize(db, client.id, user.id, result)
     return result
@@ -258,7 +261,7 @@ def _same_host_target(site_url: str, url: str) -> str | None:
         return None
 
 
-def outcome(db, request, client_id, user_id, url, checker, link_valid=None) -> str:
+def outcome(db, request, client_id, user_id, url, checker, attempt: int, link_valid=None) -> str:
     query = request.query_params
     if query.get("rejected") or query.get("success") == "false":
         return "rejected"
@@ -295,7 +298,7 @@ def outcome(db, request, client_id, user_id, url, checker, link_valid=None) -> s
         return result
     try:
         wpc.connect(db, checker, client_id, user_id, url, username, password, limit=False, issued=True,
-                    link_valid=link_valid)
+                    link_valid=link_valid, attempt=attempt)
     except wpc.ConnectError as e:
         return e.code
     return "ok"

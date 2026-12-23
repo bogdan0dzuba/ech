@@ -538,6 +538,10 @@ class RepoAccess(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
     checked_at: Mapped[datetime | None] = _ts(nullable=True)
     last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к GitHub
+    # номера попыток (echo_api.attempts): выданный последним, последнего изменения доступа, последнего итога проверки
+    attempt_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    changed_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    checked_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
     # согласие клиента «сливать статьи автоматически» (Issue #755): когда и с какой версией текста; пусто = выключено
     auto_merge_at: Mapped[datetime | None] = _ts(nullable=True)
@@ -697,6 +701,10 @@ class WpCredential(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
     checked_at: Mapped[datetime | None] = _ts(nullable=True)  # последняя проверка доступа на сайте
     last_check_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты обращений к сайту
+    # номера попыток (echo_api.attempts): выданный последним, последнего изменения доступа, последнего итога проверки
+    attempt_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    changed_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    checked_seq: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
 
 class Brief(Base):

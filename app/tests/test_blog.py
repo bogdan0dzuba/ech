@@ -873,7 +873,7 @@ def test_no_digest_promise_when_wordpress_publishes(web, db, dns):
     db.commit()
     assert len(digest.collect(db, client_id, *window)) == 1  # доступа WordPress нет: публикатор берет блог
     wp_credentials.save(db, client_id, None, "https://example.ru", "echo-ai", "abcd efgh ijkl mnop",
-                        wp_credentials.CheckResult(None))
+                        wp_credentials.CheckResult(None), attempt=0)
     assert digest.collect(db, client_id, *window) == []
 
 

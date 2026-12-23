@@ -29,8 +29,8 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import attempts, client_rows, crypto, gh_guard
 from echo_api import auth_service as svc
-from echo_api import client_rows, crypto, gh_guard
 from echo_api import github_app as app_gh
 from echo_api.models import AppUser, AuditLog, Client, RepoAccess, Site, now
 from echo_api.publishing import github_repo as gh
@@ -159,23 +159,36 @@ def consent_version(db: Session, client_id) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def allow_call(db: Session, client_id) -> bool:
-    """Одно обращение к GitHub из кабинета в CHECK_INTERVAL секунд на клиента.
-    Строки нет: создается пустая (revoked)."""
-    if get(db, client_id) is None:
-        try:
-            with db.begin_nested():
-                db.add(RepoAccess(client_id=client_id, status="revoked"))
-        except IntegrityError:
-            pass
-    result = db.execute(
-        update(RepoAccess)
-        .where(RepoAccess.client_id == client_id,
-               (RepoAccess.last_check_at.is_(None))
-               | (RepoAccess.last_check_at < func.now() - text("interval '%d seconds'" % CHECK_INTERVAL)))
-        .values(last_check_at=func.now()))
-    db.commit()
-    return result.rowcount == 1
+def begin_attempt(db: Session, client_id, after: int | None = None) -> int:
+    """Номер попытки без учета частоты обращений (`attempts`). after: номер начала, которое эта попытка продолжает
+    (выбор репозитория после возврата с GitHub); доступ с тех пор меняли: 0."""
+    attempts.ensure(db, RepoAccess, client_id, get(db, client_id))
+    return attempts.start(db, RepoAccess, client_id, *([] if after is None else [RepoAccess.changed_seq <= after]))
+
+
+def allow_call(db: Session, client_id) -> int:
+    """Одно обращение к GitHub из кабинета в CHECK_INTERVAL секунд на клиента: номер попытки (`attempts`) или 0, если
+    рано. Строки нет: создается пустая (revoked)."""
+    attempts.ensure(db, RepoAccess, client_id, get(db, client_id))
+    return attempts.start(
+        db, RepoAccess, client_id,
+        (RepoAccess.last_check_at.is_(None))
+        | (RepoAccess.last_check_at < func.now() - text("interval '%d seconds'" % CHECK_INTERVAL)),
+        last_check_at=func.now())
+
+
+def site_host(db: Session, client_id) -> str:
+    site = site_of(db, client_id)
+    return _host(site.url) if site is not None else ""
+
+
+def outdated(db: Session, client_id, attempt: int, host: str) -> str | None:
+    """Почему начатое подключение уже не к месту: site_changed (адрес сайта другой), superseded (доступ с тех пор
+    сохранили, отключили или меняли адрес). None: можно продолжать."""
+    if site_host(db, client_id) != host:
+        return "site_changed"
+    row = get(db, client_id)
+    return "superseded" if row is not None and attempt < row.changed_seq else None
 
 
 class Checker:
@@ -229,6 +242,24 @@ def _still_owner(db: Session, client_id, user_id) -> None:
         raise ConnectError("owner_only", 403)
 
 
+def _lock_current(db: Session, client_id, attempt: int, host: str) -> RepoAccess:
+    """Строка доступа под блокировкой (сайт, затем доступ), если попытка еще последняя и сайт тот же, для которого ее
+    начали. Иначе ConnectError 409: site_changed, superseded."""
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
+    if site is None or _host(site.url) != host:
+        db.rollback()
+        raise ConnectError("site_changed", 409)
+    row = get(db, client_id, lock=True)
+    if row is None:
+        row = RepoAccess(client_id=client_id, status="revoked")
+        db.add(row)
+    elif attempt < row.changed_seq:
+        db.rollback()
+        raise ConnectError("superseded", 409)
+    return row
+
+
 def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, token_raw: str, *, consent: bool,
             limit: bool = True, consent_version: str | None = None) -> RepoAccess:
     """Проверить доступ чтением и сохранить зашифрованным. Непроверенный доступ не сохраняется. ConnectError при отказе.
@@ -241,10 +272,11 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
         repo, token = normalize_repo(repo_raw), normalize_token(token_raw)
     except InputError as e:
         raise ConnectError(e.code) from None
-    site = site_of(db, client_id)
-    if site is None or not _host(site.url):
+    host = site_host(db, client_id)
+    if not host:
         raise ConnectError("no_site")
-    if limit and not allow_call(db, client_id):
+    attempt = allow_call(db, client_id) if limit else begin_attempt(db, client_id)
+    if not attempt:
         raise ConnectError("rate_limited", 429)
     directory = _directory(get(db, client_id), repo)
     try:
@@ -254,15 +286,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     if report.problem is not None:
         raise ConnectError(report.problem)
     _still_owner(db, client_id, user_id)
-    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
-                     .execution_options(populate_existing=True))
-    if site is None or not _host(site.url):
-        db.rollback()
-        raise ConnectError("site_changed", 409)
-    row = get(db, client_id, lock=True)
-    if row is None:
-        row = RepoAccess(client_id=client_id, status="revoked")
-        db.add(row)
+    row = _lock_current(db, client_id, attempt, host)
     replaced = row.status != "revoked"
     same_repo = row.repo is not None and row.repo.lower() == repo.lower()
     method_changed = row.status != "revoked" and row.method != METHOD_TOKEN
@@ -282,6 +306,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     row.created_by = user_id
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
+    attempts.saved(row, attempt)
     _audit(db, client_id, user_id, "repo.connect", method=METHOD_TOKEN, replaced=replaced, same_repo=same_repo,
            consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
@@ -293,19 +318,22 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
 
 
 def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.Candidate, *,
-                consent_version: str | None) -> RepoAccess:
+                consent_version: str | None, attempt: int | None = None, host: str | None = None) -> RepoAccess:
     """Сохранить доступ через установку GitHub App (этап 5). cand: установка и репозиторий, которые этот человек видит
     и куда может писать (проверено ключом пользователя при возврате с GitHub, github_app.Gateway.candidates). Доступ
     проверяется чтением ключом установки (только чтение, один репозиторий); непроверенный не сохраняется.
+    attempt и host: номер попытки и сайт, для которого подключение начали (None: начинается здесь).
     ConnectError как у connect, плюс коды приложения (app_removed, app_repo_removed, app_suspended, network)."""
     if consent_version != APP_CONSENT_VERSION:
         raise ConnectError("consent_outdated", 409)
     repo = cand.repo
     if not gh.valid_repo(repo):
         raise ConnectError("repo")
-    site = site_of(db, client_id)
-    if site is None or not _host(site.url):
+    host = host or site_host(db, client_id)
+    if not host:
         raise ConnectError("no_site")
+    if attempt is None:
+        attempt = begin_attempt(db, client_id)
     directory = _directory(get(db, client_id), repo)
     db.rollback()
     try:
@@ -320,11 +348,7 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     if report.problem is not None:
         raise ConnectError(report.problem)
     _still_owner(db, client_id, user_id)
-    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
-                     .execution_options(populate_existing=True))
-    if site is None or not _host(site.url):
-        db.rollback()
-        raise ConnectError("site_changed", 409)
+    row = _lock_current(db, client_id, attempt, host)
     taken = db.scalar(select(RepoAccess.id).where(RepoAccess.repository_id == cand.repository_id,
                                                   RepoAccess.client_id != client_id, RepoAccess.status != "revoked"))
     if taken is not None:
@@ -332,10 +356,6 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
         # приложения по установке, которую владелец репозитория ставил для своего клиента (уникальный индекс 0076)
         db.rollback()
         raise ConnectError("repo_taken", 409)
-    row = get(db, client_id, lock=True)
-    if row is None:
-        row = RepoAccess(client_id=client_id, status="revoked")
-        db.add(row)
     replaced = row.status != "revoked"
     same_repo = row.repo is not None and row.repo.lower() == repo.lower()
     method_changed = replaced and row.method != METHOD_APP
@@ -353,6 +373,7 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     row.created_by = user_id
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
+    attempts.saved(row, attempt)
     _audit(db, client_id, user_id, "repo.connect", method=METHOD_APP, replaced=replaced, same_repo=same_repo,
            installation_id=cand.installation_id, repository_id=cand.repository_id, account=cand.account,
            consent_version=consent_version)
@@ -375,12 +396,14 @@ def recheck(db: Session, checker: Checker, client_id, user_id,
     сбой сети или GitHub (`network`, `unexpected`) статус не меняет и возвращается отдельно, чтобы кабинет не молчал.
     Негодный доступ (токен отозван, репозиторий перенесен или закрыт) переводит строку в needs_action с причиной,
     годный возвращает active. Итог пишется условным UPDATE только если в строке все тот же токен: за время проверки
-    клиент мог заменить или отключить доступ. ConnectError: not_connected 409, rate_limited 429, reconnect_needed 409
+    клиент мог заменить или отключить доступ. Итог проверки, начатой позже, более ранняя не затирает: возвращается
+    то, что записано, без временного сбоя. ConnectError: not_connected 409, rate_limited 429, reconnect_needed 409
     (токен не читается), busy 503; KeyUnavailable идет наружу. role: system у суточной проверки (repo_health)."""
     row = get(db, client_id)
     if row is None or row.status == "revoked":
         raise ConnectError("not_connected", 409)
-    if not allow_call(db, client_id):
+    attempt = allow_call(db, client_id)
+    if not attempt:
         raise ConnectError("rate_limited", 429)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
@@ -414,23 +437,23 @@ def recheck(db: Session, checker: Checker, client_id, user_id,
     if report.problem is None and prior == ("needs_action", "forbidden") and method != METHOD_APP:
         # публикатор получил отказ на запись, а проверка читает ключом клиента: «читается» не доказывает, что запись
         # разрешена, поэтому прежняя причина остается, пока клиент не сохранит токен заново (с правами на запись)
-        pass
+        values["checked_seq"] = attempt
     elif report.problem is None:
         values.update(status="active", reason=None, token_expires_at=report.expires_at, base_branch=report.base_branch,
-                      updated_at=now())
+                      updated_at=now(), checked_seq=attempt)
     elif report.problem in PERMANENT:
-        values.update(status="needs_action", reason=report.problem, updated_at=now())
+        values.update(status="needs_action", reason=report.problem, updated_at=now(), checked_seq=attempt)
     else:
         transient = report.problem
     same = (RepoAccess.token_enc == used) if method == METHOD_TOKEN else \
         ((RepoAccess.method == METHOD_APP) & (RepoAccess.installation_id == installation)
          & (func.lower(RepoAccess.repo) == (repo or "").lower()))
-    db.execute(update(RepoAccess).where(RepoAccess.id == row.id, RepoAccess.status != "revoked", same)
-               .values(**values))
-    _audit(db, client_id, user_id, "repo.check", role=role, problem=report.problem)
+    done = db.execute(update(RepoAccess).where(RepoAccess.id == row.id, RepoAccess.status != "revoked", same,
+                                               RepoAccess.checked_seq <= attempt).values(**values)).rowcount == 1
+    _audit(db, client_id, user_id, "repo.check", role=role, problem=report.problem, **({} if done else {"stale": True}))
     db.commit()
     db.refresh(row)
-    return row, transient
+    return row, transient if done else None
 
 
 def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | None = None) -> RepoAccess:
@@ -552,7 +575,8 @@ def mark_problem(db: Session, client_id, repo: str, reason: str) -> bool:
         return False
     done = db.execute(update(RepoAccess).where(RepoAccess.client_id == client_id, RepoAccess.status == "active",
                                                func.lower(RepoAccess.repo) == repo.lower())
-                      .values(status="needs_action", reason=reason, updated_at=now())).rowcount
+                      .values(status="needs_action", reason=reason, updated_at=now(),
+                              **attempts.refused(RepoAccess))).rowcount
     if done:
         _audit(db, client_id, None, "repo.needs_action", role="system", reason=reason)
     db.commit()
@@ -637,7 +661,7 @@ def _erase(db: Session, row: RepoAccess, reason: str) -> None:
         status="revoked", reason=reason, repo=None, token_enc=None, token_last4=None, token_expires_at=None,
         installation_id=None, repository_id=None,
         base_branch=None, auto_merge_at=None, auto_merge_version=None, format_proposal=None, format_proposed_at=None,
-        revoked_at=now(), updated_at=now()))
+        revoked_at=now(), updated_at=now(), **attempts.changed(RepoAccess)))
 
 
 def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
@@ -645,10 +669,14 @@ def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
     Вызывается до сохранения нового адреса и без commit, как у WordPress: сайт и стирание в одной транзакции."""
     _hold_site(db, client_id)
     row = get(db, client_id, lock=True)
-    if row is None or row.status == "revoked":
+    if row is None:
         return False
     site = site_of(db, client_id)
     new = _host(new_site_url)
+    if row.status == "revoked":
+        if site is not None and new != _host(site.url):  # начатое для прежнего адреса не сохраняется
+            db.execute(update(RepoAccess).where(RepoAccess.id == row.id).values(**attempts.changed(RepoAccess)))
+        return False
     fmt_host = _host(row.format.get("url", "")) if isinstance(row.format, dict) else ""
     if new and site is not None and new == _host(site.url) and (not fmt_host or fmt_host == new):
         return False

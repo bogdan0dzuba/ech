@@ -23,11 +23,10 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from sqlalchemy import func, select, text, update
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from echo_api import attempts, client_rows, crypto
 from echo_api import auth_service as svc
-from echo_api import client_rows, crypto
 from echo_api.models import AuditLog, Client, Site, WpCredential, now
 from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 
@@ -226,23 +225,21 @@ def site_of(db: Session, client_id) -> Site | None:
     return db.scalar(select(Site).where(Site.client_id == client_id))
 
 
-def allow_call(db: Session, client_id) -> bool:
-    """Одно обращение к сайту клиента в CHECK_INTERVAL секунд. Строки нет: создается пустая (статус revoked)."""
-    if get(db, client_id) is None:
-        try:
-            with db.begin_nested():
-                db.add(WpCredential(client_id=client_id, status="revoked"))
-        except IntegrityError:
-            pass  # параллельный запрос уже создал строку
-    result = db.execute(
-        update(WpCredential)
-        .where(WpCredential.client_id == client_id,
-               (WpCredential.last_check_at.is_(None))
-               | (WpCredential.last_check_at < func.now() - text("interval '%d seconds'" % CHECK_INTERVAL)))
-        .values(last_check_at=func.now())
-    )
-    db.commit()
-    return result.rowcount == 1
+def begin_attempt(db: Session, client_id) -> int:
+    """Номер попытки без учета частоты обращений (`attempts`)."""
+    attempts.ensure(db, WpCredential, client_id, get(db, client_id))
+    return attempts.start(db, WpCredential, client_id)
+
+
+def allow_call(db: Session, client_id) -> int:
+    """Одно обращение к сайту клиента в CHECK_INTERVAL секунд: номер попытки (`attempts`) или 0, если рано.
+    Строки нет: создается пустая (статус revoked)."""
+    attempts.ensure(db, WpCredential, client_id, get(db, client_id))
+    return attempts.start(
+        db, WpCredential, client_id,
+        (WpCredential.last_check_at.is_(None))
+        | (WpCredential.last_check_at < func.now() - text("interval '%d seconds'" % CHECK_INTERVAL)),
+        last_check_at=func.now())
 
 
 def _audit(db: Session, client_id, user_id, action: str, **detail) -> None:
@@ -265,6 +262,10 @@ class OwnerChanged(SiteChanged):
     """Проект передали другому сотруднику, пока шла проверка: доступ прежнего не сохраняется."""
 
 
+class Superseded(Exception):
+    """Пока шла проверка, доступ заменили, отключили или сменили сайт: более ранняя попытка не сохраняется."""
+
+
 class LinkClosed(Exception):
     """Подключение по ссылке не сохраняется: ссылка больше не действует или доступ уже есть."""
 
@@ -274,11 +275,12 @@ class LinkClosed(Exception):
 
 
 def save(db: Session, client_id, user_id, site_url: str, username: str, password: str, result: CheckResult, *,
-         link_valid=None):
+         attempt: int, link_valid=None):
     """Сохранить проверенный доступ (result.problem is None). Заменяет прежний доступ клиента целиком.
 
     Строка site блокируется первой (тот же порядок, что в PUT /api/site: site, затем wp_credential) и хост сверяется
     под блокировкой: смена сайта либо закончилась до сверки (SiteChanged), либо ждет и потом сотрет этот доступ.
+    attempt: номер попытки, взятый до обращения к сайту; доступ с тех пор меняли: Superseded.
     link_valid(db): доступ дают по ссылке клиента (`access_site`): ссылка еще действует. Работающий доступ ссылка не
     заменяет."""
     if result.problem is not None:
@@ -298,6 +300,9 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     if link_valid is not None and row is not None and row.status == "active":
         db.rollback()
         raise LinkClosed("already_connected")
+    if row is not None and attempt < row.changed_seq:
+        db.rollback()
+        raise Superseded()
     if row is None:
         row = WpCredential(client_id=client_id, status="revoked")
         db.add(row)
@@ -310,6 +315,7 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     row.created_by = user_id
     row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
+    attempts.saved(row, attempt)
     _audit(db, client_id, user_id, "wordpress.connect", replaced=replaced, can_reconcile=result.can_reconcile,
            confirmed=result.app_password_uuid is not None, **({"by_link": True} if link_valid is not None else {}))
     from echo_api import site_setup  # site_setup -> wp_credentials: импорт на месте, без цикла
@@ -328,7 +334,7 @@ class ConnectError(Exception):
 
 
 def connect(db: Session, checker: Checker, client_id, user_id, url: str, username: str, password: str, *,
-            limit: bool = True, issued: bool = False, link_valid=None):
+            limit: bool = True, issued: bool = False, link_valid=None, attempt: int | None = None):
     """Проверить доступ на сайте тестовым запросом и сохранить зашифрованным: общий путь ручного ввода (PUT) и кнопки
     «Разрешить» (callback). Непроверенный доступ не сохраняется, прежний остается как был. ConnectError при отказе.
 
@@ -339,9 +345,14 @@ def connect(db: Session, checker: Checker, client_id, user_id, url: str, usernam
     при любом исходе, кроме сохранения (занято, сеть, права, смена сайта, сбой хранилища), он отзывается там же;
     после сохранения отзывается прежний пароль приложения этого клиента (каждый вход создает новый пароль). Отзыв
     best effort: его сбой наружу не идет и исход не меняет.
+    attempt: номер попытки из начала подключения (у кнопки «Разрешить» он в state). None: попытка начинается здесь.
     Права «Автор» и ниже, пароль приложения (introspect) и статусы те же, что у ручного ввода."""
-    if limit and not allow_call(db, client_id):
-        raise ConnectError("rate_limited", 429)
+    if limit:
+        attempt = allow_call(db, client_id)
+        if not attempt:
+            raise ConnectError("rate_limited", 429)
+    elif attempt is None:
+        attempt = begin_attempt(db, client_id)
     creds = WordPressCredentials(url, username, password)
 
     def drop():
@@ -362,13 +373,16 @@ def connect(db: Session, checker: Checker, client_id, user_id, url: str, usernam
         raise ConnectError(result.problem)
     try:  # сайт могли сменить, пока шла проверка: сохраняется только доступ к текущему сайту (сверка под блокировкой)
         old = _previous(db, client_id) if issued else None  # сбой базы здесь тоже отзывает выданный пароль (drop)
-        row = save(db, client_id, user_id, url, username, password, result, link_valid=link_valid)
+        row = save(db, client_id, user_id, url, username, password, result, attempt=attempt, link_valid=link_valid)
     except OwnerChanged:
         drop()
         raise ConnectError("owner_only", 403) from None
     except SiteChanged:
         drop()
         raise ConnectError("site_changed", 409) from None
+    except Superseded:
+        drop()
+        raise ConnectError("superseded", 409) from None
     except LinkClosed as e:
         drop()
         raise ConnectError(e.code, 409) from None
@@ -405,9 +419,11 @@ def _lock_client(db: Session, client_id) -> None:
     db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
 
 
-def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResult, user_id) -> WpCredential:
+def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResult, user_id,
+                 attempt: int) -> WpCredential:
     """Итог повторной проверки. Условный UPDATE: только если в строке все тот же пароль (used), иначе клиент
-    успел заменить или отключить доступ, и итог проверки старого пароля к новой строке не относится."""
+    успел заменить или отключить доступ, и итог проверки старого пароля к новой строке не относится. Итог проверки,
+    начатой позже (attempt), тоже не затирается: в ответе остается то, что записано."""
     _lock_client(db, row.client_id)
     db.refresh(row, with_for_update=True)  # пока шла проверка, настройка могла снять доступ (`mark_lost`)
     values = {"checked_at": now(), "updated_at": now()}
@@ -417,12 +433,14 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
             values["app_password_uuid"] = result.app_password_uuid
     elif result.problem in PERMANENT:
         values.update(status="needs_action", reason=result.problem)
+    if result.problem not in TEMPORARY:  # временный сбой ничего не доказал: ответ более ранней проверки еще годится
+        values["checked_seq"] = attempt
     waited = row.status == "needs_action"  # до UPDATE: он меняет и загруженную строку
     done = db.execute(update(WpCredential)
                       .where(WpCredential.id == row.id, WpCredential.status != "revoked",
-                             WpCredential.app_password_enc == used)
+                             WpCredential.app_password_enc == used, WpCredential.checked_seq <= attempt)
                       .values(**values).returning(WpCredential.id)).first() is not None
-    _audit(db, row.client_id, user_id, "wordpress.check", problem=result.problem)
+    _audit(db, row.client_id, user_id, "wordpress.check", problem=result.problem, **({} if done else {"stale": True}))
     if result.problem is None and waited and done:  # доступ снова годится: настройка его ждала
         from echo_api import site_setup  # как в save: импорт на месте, без цикла
 
@@ -441,7 +459,8 @@ def mark_lost(db: Session, client_id, used: bytes, problem: str) -> bool:
     done = db.execute(update(WpCredential)
                       .where(WpCredential.client_id == client_id, WpCredential.status == "active",
                              WpCredential.app_password_enc == used)
-                      .values(status="needs_action", reason=problem, checked_at=now(), updated_at=now())
+                      .values(status="needs_action", reason=problem, checked_at=now(), updated_at=now(),
+                              **attempts.refused(WpCredential))
                       .returning(WpCredential.id)).first() is not None
     if done:
         db.add(AuditLog(client_id=client_id, actor_role="system", action="wordpress.lost", detail={"problem": problem}))
@@ -456,7 +475,8 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> WpCredential:
     row = get(db, client_id)
     if row is None or row.status == "revoked":
         raise ConnectError("not_connected", 409)
-    if not allow_call(db, client_id):
+    attempt = allow_call(db, client_id)
+    if not attempt:
         raise ConnectError("rate_limited", 429)
     db.refresh(row)
     if row.status == "revoked":
@@ -472,7 +492,7 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> WpCredential:
         result = checker.check(creds)
     except Busy:
         raise ConnectError("busy", 503) from None
-    return record_check(db, row, used, result, user_id)
+    return record_check(db, row, used, result, user_id, attempt)
 
 
 def revoke(db: Session, client_id, user_id, reason: str = "client"):
@@ -493,7 +513,8 @@ def revoke(db: Session, client_id, user_id, reason: str = "client"):
     uuid = row.app_password_uuid
     db.execute(update(WpCredential).where(WpCredential.id == row.id).values(
         status="revoked", reason=reason, site_url=None, username=None, app_password_enc=None,
-        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now()))
+        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now(),
+        **attempts.changed(WpCredential)))
     _audit(db, client_id, user_id, "wordpress.disconnect", reason=reason)
     db.commit()
     return creds, uuid
@@ -503,11 +524,17 @@ def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
     """Адрес сайта в кабинете изменился (другой хост): доступ относится к прежнему сайту и стирается.
     Без commit: вызывающий сохраняет сайт и стирание в одной транзакции. Возвращает True, если стерт."""
     row = get(db, client_id, lock=True)
-    if row is None or row.status == "revoked" or same_site(row.site_url, new_site_url):
+    site = site_of(db, client_id)
+    if row is None:
+        return False
+    if row.status == "revoked" or same_site(row.site_url, new_site_url):
+        if site is not None and not same_site(site.url, new_site_url):  # начатое для прежнего адреса не сохраняется
+            db.execute(update(WpCredential).where(WpCredential.id == row.id).values(**attempts.changed(WpCredential)))
         return False
     db.execute(update(WpCredential).where(WpCredential.id == row.id).values(
         status="revoked", reason="site_changed", site_url=None, username=None, app_password_enc=None,
-        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now()))
+        app_password_uuid=None, can_reconcile=False, revoked_at=now(), updated_at=now(),
+        **attempts.changed(WpCredential)))
     _audit(db, client_id, user_id, "wordpress.disconnect", reason="site_changed")
     return True
 

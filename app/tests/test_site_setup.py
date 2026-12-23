@@ -269,7 +269,8 @@ def ops(db, cid, action=None):
 
 def wp_access(db, cid, uid, world):
     row = wpc.save(db, cid, uid, world.url, WP_USER, WP_PASS,
-                   wpc.CheckResult(None, True) if hasattr(wpc, "CheckResult") else _report())
+                   wpc.CheckResult(None, True) if hasattr(wpc, "CheckResult") else _report(),
+                   attempt=wpc.begin_attempt(db, cid))
     return row
 
 
@@ -4027,7 +4028,7 @@ def test_only_counter_of_a_cut_list_is_asked(db, world, write_on, ids, chosen):
     assert asked == ([] if chosen else ["list_full"])
 
 
-# ---------- раунд 13: единственный свой счетчик, когда главную не прочитали целиком (решение __PR__) ----------
+# ---------- раунд 13: единственный свой счетчик, когда главную не прочитали целиком (Issue #1206) ----------
 
 def unread(world, how):
     """Главная закрыта, на ней менеджер тегов, прочитана не вся или номер в коде не прочитан."""

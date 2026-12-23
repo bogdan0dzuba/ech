@@ -2246,13 +2246,13 @@ export const scenarios = {
     await noYo("обзор, Google только Search Console");
     await go("/settings");
     await openSetting(page, "connections");
-    await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
-    check(await page.getByText("GA4: пока не подключаем").isVisible(), "в настройках GA4 «пока не подключаем»");
+    await page.getByRole("heading", { name: "Google: Search Console", exact: true }).waitFor();
+    check((await page.getByText(/^GA4: /).count()) === 0, "в настройках GA4 не назван (решение 1531)");
     check((await page.getByText(/отметьте оба права|Выдан доступ только/).count()) === 0, "нет призыва отметить оба права");
     await noOverflow("настройки, Google только Search Console");
     await go("/connect?step=google");
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
-    check(await page.getByText(/Пока подключаем только Search Console, GA4 появится позже/).first().isVisible(), "GA4: нейтральный текст");
+    check((await page.getByText(/GA4|не прошло проверку Google/).count()) === 0, "ни GA4, ни предупреждения о проверке (решение 1531)");
     check((await page.getByText(/bad_response|Не удалось получить данные/).count()) === 0, "GA4 не ошибка");
     check((await page.getByRole("button", { name: "Повторить поиск" }).count()) === 0, "нет «Повторить поиск»");
     check((await page.getByText(/Доступ к GA4 вы не выдали/).count()) === 0, "нет «GA4 не выдан»");
@@ -2275,13 +2275,13 @@ export const scenarios = {
     await openSetting(page, "connections");
     await page.getByRole("heading", { name: "Google: Search Console и GA4" }).waitFor();
     check(await page.getByText("GA4: доступ выдан").isVisible(), "GA4 выдан раньше: «доступ выдан»");
-    check((await page.getByText(/Пока подключаем только|пока не подключаем/).count()) === 0, "нет «GA4 появится позже» и «пока не подключаем»");
+    check((await page.getByText(/GA4 сейчас не подключаем|пока не подключаем/).count()) === 0, "нет «сейчас не подключаем» и «пока не подключаем»");
     await noOverflow("настройки, gsc, GA4 выдан раньше");
     await go("/connect?step=google");
     await page.getByRole("radio", { name: /^ventprom\.example.*Сайт подтвержден/ }).waitFor();
     // GA4, выданный раньше, читается и выбирается без галочек (решение владельца 19.12.2026)
     await page.getByRole("group", { name: "Ресурс в GA4" }).getByRole("radio", { name: /ВентПром, сайт/ }).waitFor();
-    check((await page.getByText(/Пока подключаем только Search Console/).count()) === 0, "в мастере GA4 читается и выбирается");
+    check((await page.getByText(/GA4 сейчас не подключаем/).count()) === 0, "в мастере GA4 читается и выбирается");
   },
   async googleHidden({ page, check, go, noYo, start }) {
     await start("connected", "/settings?mock_google=0");

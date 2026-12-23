@@ -33,7 +33,7 @@ import time
 from collections import Counter
 from datetime import UTC, date, datetime, timedelta
 
-from sqlalchemy import delete, func, insert, select, text
+from sqlalchemy import delete, func, insert, select
 from sqlalchemy.orm import Session
 
 from echo_api import connections as conns
@@ -45,6 +45,7 @@ from echo_api import site_health as sh
 from echo_api import webmaster as wm
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget
+from echo_api.collect_run import each_client, run_lock
 from echo_api.models import (
     Article,
     ArticleResult,
@@ -524,44 +525,29 @@ def run(factory, gateway, api, deadline: float | None = None, hard_stop: float |
 
     deadline: после него новых клиентов не начинаем; hard_stop: общий жесткий срок службы (token_health.HARD_STOP), у
     каждого клиента свой предел CLIENT_LIMIT, ограниченный им сверху (как у google_metrics, решение 124)."""
-    engine = factory.kw["bind"]
     counts = Counter()
     if not go.configured():
         counts["not_configured"] = 1
         return counts
     deadline = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
-    with engine.connect() as lock:
-        if not lock.scalar(text("SELECT pg_try_advisory_lock(:k)"), {"k": LOCK_KEY}):
-            lock.commit()
+    with run_lock(factory, LOCK_KEY) as got:
+        if not got:
             return Counter(busy=1)
-        lock.commit()
-        try:
-            with factory() as db:
-                # давно не собиравшиеся первыми: по самой ПОЗДНЕЙ попытке сбора Google (отрезок пишется один раз,
-                # поэтому самая ранняя не растет), клиенты без записей первыми: прогон, упершийся
-                # в срок, начнет следующий с тех, до кого не дошел
-                last = (select(ArticleResult.client_id, func.max(ArticleResult.attempted_at).label("last"))
-                        .where(ArticleResult.source == SOURCE_GOOGLE).group_by(ArticleResult.client_id).subquery())
-                ids = list(db.scalars(
-                    select(Connection.client_id).outerjoin(last, last.c.client_id == Connection.client_id)
-                    .where(Connection.provider == conns.GOOGLE, Connection.status == "active")
-                    .order_by(last.c.last.asc().nulls_first(), Connection.created_at)))
-            for n, client_id in enumerate(ids):
-                if time.monotonic() > deadline:
-                    counts["not_collected"] = len(ids) - n
-                    break
-                try:
-                    counts.update(collect_one(factory, client_id, gateway, api,
-                                                budget=Budget(CLIENT_LIMIT, hard_stop)))
-                except crypto.KeyUnavailable:
-                    counts["key_unavailable"] += 1
-                    break
-                except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
-                    log.error("Результаты статей: сбор клиента упал (%s)", type(e).__name__)
-                    counts["client_failed"] += 1
-        finally:
-            lock.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK_KEY})
-            lock.commit()
+        with factory() as db:
+            # давно не собиравшиеся первыми: по самой ПОЗДНЕЙ попытке сбора Google (отрезок пишется один раз,
+            # поэтому самая ранняя не растет), клиенты без записей первыми: прогон, упершийся
+            # в срок, начнет следующий с тех, до кого не дошел
+            last = (select(ArticleResult.client_id, func.max(ArticleResult.attempted_at).label("last"))
+                    .where(ArticleResult.source == SOURCE_GOOGLE).group_by(ArticleResult.client_id).subquery())
+            ids = list(db.scalars(
+                select(Connection.client_id).outerjoin(last, last.c.client_id == Connection.client_id)
+                .where(Connection.provider == conns.GOOGLE, Connection.status == "active")
+                .order_by(last.c.last.asc().nulls_first(), Connection.created_at)))
+
+        def collect(client_id) -> None:
+            counts.update(collect_one(factory, client_id, gateway, api, budget=Budget(CLIENT_LIMIT, hard_stop)))
+
+        each_client(ids, deadline, counts, collect, log, "Результаты статей: сбор клиента упал (%(error)s)")
     return counts
 
 

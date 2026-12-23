@@ -340,7 +340,7 @@ describe("состояния сервисов на экране «Подключ
     expect(staleGa.state).toBe("in_progress");
     expect(staleGa.note).toContain("GA4: ресурс №123456 выбран, но доступ не выдан");
     // GA4 не предлагается: без призыва переподключиться, как «Обзор»; выданный Search Console не выбран
-    expect(staleGa.note).toContain("GA4 появится позже");
+    expect(staleGa.note).toContain("GA4 сейчас не подключаем");
     expect(staleGa.note).not.toContain("Подключите Google заново");
     expect(staleGa.note).not.toContain("..");
     expect(staleGa.note).toContain("Search Console: не подключен, выберите сайт в шаге Google");
@@ -365,7 +365,7 @@ describe("состояния сервисов на экране «Подключ
     const kept = gv(me({ site: site({ gsc_site_url: "a.ru", ga4_property_id: "9" }), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] }));
     expect(kept.note).toContain("Search Console: подключен, сайт a.ru");
     expect(kept.note).toContain("GA4: ресурс №9 выбран, но доступ не выдан");
-    expect(kept.note).toContain("Пока подключаем только Search Console");
+    expect(kept.note).toContain("GA4 сейчас не подключаем");
     // выбранный сервис не работает (право снято, сервер его не предлагает): «Подключено частично», а не «Подключено»
     expect(kept.state).toBe("connected");
     expect(kept.partial).toBe(true);

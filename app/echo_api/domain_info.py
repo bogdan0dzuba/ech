@@ -55,10 +55,11 @@ def _rule(provider, kind, name, source, legacy=False, checked=CHECKED):
 
 
 # Источник таблицы: исследование ChatGPT в Issue #498 от 15.12.2026 по открытым справкам провайдеров (без входа в
-# кабинеты). Живыми доменами не сверялось, кроме beget.ru (ниже).
+# кабинеты). Живыми доменами не сверялось, кроме Beget (ниже).
 _BEGET = "https://beget.com/ru/kb/how-to/domains/izmenenie-ns-serverov-dlya-domennogo-imeni"
-# ns1/ns2.beget.ru: панель Beget называет их в списке своих серверов и ставит всем шести при делегировании; живая сверка
-# 23.12.2026 на домене chuikoff-partners.ru. Без них домен с полным набором Beget давал unknown.
+# ns1/ns2.beget.ru: кнопка делегирования в панели Beget ставит все шесть серверов. Живая сверка 23.12.2026 на домене
+# chuikoff-partners.ru (dns.yml, запуск 51372424689). Без них домен с полным набором Beget давал unknown.
+_BEGET_LIVE = "https://github.com/bogdan0dzuba/ech/actions/runs/51372424689"
 # Timeweb хостинг и Timeweb Cloud используют одни NS: тип кабинета по NS не определить (id один, timeweb).
 _TIMEWEB = "https://timeweb.com/ru/docs/domeny/resursnye-zapisi-domena-dns-zapisi/nastrojka-dns-zapisej/ns/"
 _REGRU_BASE = "https://help.reg.ru/support/dns-servery-i-nastroyka-zony/nastroyka-resursnykh-zapisey-dns/"
@@ -75,8 +76,8 @@ NS_TABLE = (
     _rule("beget", "exact", "ns2.beget.com", _BEGET),
     _rule("beget", "exact", "ns1.beget.pro", _BEGET),
     _rule("beget", "exact", "ns2.beget.pro", _BEGET),
-    _rule("beget", "exact", "ns1.beget.ru", _BEGET, checked="2026-12-23"),
-    _rule("beget", "exact", "ns2.beget.ru", _BEGET, checked="2026-12-23"),
+    _rule("beget", "exact", "ns1.beget.ru", _BEGET_LIVE, checked="2026-12-23"),
+    _rule("beget", "exact", "ns2.beget.ru", _BEGET_LIVE, checked="2026-12-23"),
     _rule("timeweb", "exact", "ns1.timeweb.ru", _TIMEWEB),
     _rule("timeweb", "exact", "ns2.timeweb.ru", _TIMEWEB),
     _rule("timeweb", "exact", "ns3.timeweb.org", _TIMEWEB),

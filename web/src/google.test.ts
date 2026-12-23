@@ -153,8 +153,8 @@ describe("набор прав сервера (google_offered)", () => {
   });
   it("нейтральный текст про сервис, которого нет: без призыва переподключиться и без «оба права»", () => {
     const t = googleNotOfferedText("ga4");
-    expect(t).toContain("Пока подключаем только Search Console");
-    expect(t).toContain("GA4 появится позже");
+    expect(t).toContain("GA4 сейчас не подключаем");
+    expect(t).not.toContain("позже"); // выбор Кати 24.12.2026: возвращать GA4 не обещаем
     expect(t).not.toMatch(/отметьте|подключите Google заново/i);
     expect(googleNotOfferedText("gsc")).toContain("только GA4");
   });

@@ -30,6 +30,7 @@ import time
 import urllib.parse
 from collections import Counter
 from datetime import date, datetime, timedelta
+from functools import partial
 from types import SimpleNamespace
 
 from sqlalchemy import delete, select
@@ -44,6 +45,7 @@ from echo_api import site_health as sh
 from echo_api import yandex_api as ya
 from echo_api import yandex_oauth as y
 from echo_api.collect_budget import CLIENT_LIMIT, Budget, ClientTimeout
+from echo_api.collect_run import client_token, each_client
 from echo_api.models import Article, ArticleWindow, ArticleWindowPage, Publication, Site, now
 
 log = logging.getLogger("echo_api.article_contribution")
@@ -424,24 +426,7 @@ def _failure(factory, client_id, source, period, subject, code, started) -> None
 def _fetch(factory, client_id, source, subject, pages, first, last, service, tokens, lead_ids, budget) -> dict:
     provider = conns.GOOGLE if source == "google_search" else conns.PROVIDER
     gateway, api = service
-
-    def token(fresh: bool = False) -> str:
-        if provider in tokens and not fresh:
-            return tokens[provider][0]
-        budget.check()  # обновление токена это тоже вызов наружу
-        with factory() as db:
-            conn = conns.get(db, client_id, provider=provider)
-            if conn is None or conn.status != "active":
-                raise y.OAuthError("подключение не активно")
-            try:
-                if fresh:
-                    rejected = tokens[provider][1]
-                    tokens[provider] = conns.refresh(db, conn, gateway, lambda c: c.access_token_enc == rejected)
-                else:
-                    tokens[provider] = conns.access(db, conn, gateway)
-            finally:
-                db.rollback()
-        return tokens[provider][0]
+    token = partial(client_token, factory, client_id, provider, gateway, tokens, budget)
 
     if source == "google_search":
         try:
@@ -469,26 +454,16 @@ def run(factory, yandex=None, google=None, deadline: float | None = None, hard_s
         counts["google_not_configured"] = 1
     ids = due_clients(factory)
     stop_at = deadline if deadline is not None else time.monotonic() + RUN_DEADLINE
-    for n, client_id in enumerate(ids):
-        if time.monotonic() > stop_at:
-            counts["not_collected"] = len(ids) - n
-            break
-        try:
-            budget = Budget(CLIENT_LIMIT, hard_stop)
-            counts.update(collect_client(factory, client_id, yandex, google, budget))
-            # те же числа по дням для своих дат (article_days): после снимков периода, тем же пределом времени
-            from echo_api import article_days
-            counts.update(article_days.collect_client(factory, client_id, yandex, google, budget))
-        except crypto.KeyUnavailable:
-            counts["key_unavailable"] += 1
-            log.error("ключ шифрования токенов недоступен: вклад статей не читался")
-            break
-        except Exception as e:  # noqa: BLE001 - один клиент не останавливает остальных
-            counts["client_failed"] += 1
-            log.error("вклад статей: клиент упал (%s)", type(e).__name__)
-        finally:
-            if yandex is not None:
-                getattr(yandex[1], "forget_tokens", lambda: None)()
+
+    def collect(client_id) -> None:
+        budget = Budget(CLIENT_LIMIT, hard_stop)
+        counts.update(collect_client(factory, client_id, yandex, google, budget))
+        # те же числа по дням для своих дат (article_days): после снимков периода, тем же пределом времени
+        from echo_api import article_days
+        counts.update(article_days.collect_client(factory, client_id, yandex, google, budget))
+
+    each_client(ids, stop_at, counts, collect, log, "вклад статей: клиент упал (%(error)s)",
+                "ключ шифрования токенов недоступен: вклад статей не читался", yandex)
     return counts
 
 

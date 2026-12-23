@@ -38,13 +38,14 @@ function useSetup(need: (me: Me) => boolean): { me: Me; setup: Loadable<SiteSetu
 
 /** Источник без чисел: чей он и почему пуст. */
 type Stop = Pick<HealthSource, "key" | "reason">;
-export type SetupWhy = Pick<SetupLead, "note" | "to" | "label">;
+/** self: от человека сейчас ничего не нужно. */
+export type SetupWhy = Pick<SetupLead, "note" | "to" | "label" | "self">;
 /** Свежих визитов нет: еще не загружены или Метрика их не прислала («Сейчас на сайте»). */
 const FRESH_EMPTY = ["fresh_not_loaded", "fresh_no_visits"];
 /** Чисел еще не было. Без кода на сайте их и не будет: ждем не сбор, а код (Issue #1206, замечания 35, 36). */
 const isFirst = (s: Stop) => (s.reason === "not_collected_yet" && ["goals", "search", "indexing"].includes(s.key)) || (s.key === "goals" && FRESH_EMPTY.includes(s.reason ?? ""));
-const CODE_WAIT: SetupWhy = { note: NUMBERS_WAIT.counter, to: SITE_SETUP_PATH, label: "Что сделать" };
-const CHECKING: SetupWhy = { note: LEAD_LOADING, to: "/connect", label: "Открыть «Подключения»" };
+const CODE_WAIT: SetupWhy = { note: NUMBERS_WAIT.counter, to: SITE_SETUP_PATH, label: "Что сделать", self: false };
+const CHECKING: SetupWhy = { note: LEAD_LOADING, to: "/connect", label: "Открыть «Подключения»", self: true };
 
 /**
  * Слова и ссылка для источников, которые ждут настройку сайта. null: действует причина источника.

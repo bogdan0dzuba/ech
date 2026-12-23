@@ -73,6 +73,15 @@ export const REASON_TEXT: Record<string, string> = {
 
 const FALLBACK = "Подробности уточнит команда Echo AI.";
 
+/** Когда сервер сам повторит неудачную проверку сайта; null: сам не повторит, остается кнопка. */
+export function retryText(iso: unknown, now = Date.now()): string | null {
+  const at = typeof iso === "string" ? new Date(iso) : null;
+  if (!at || Number.isNaN(at.getTime())) return null;
+  if (at.getTime() <= now) return "Повторим проверку сами в ближайшие минуты.";
+  const f = (o: Intl.DateTimeFormatOptions) => at.toLocaleString("ru-RU", { ...o, timeZone: "Europe/Moscow" });
+  return `Повторим проверку сами ${f({ day: "2-digit", month: "2-digit" })} в ${f({ hour: "2-digit", minute: "2-digit" })} МСК.`;
+}
+
 /** Что показать в строке этапа: готовый этап короткой сводкой, остальные причиной. */
 export function stageText(s: AnalysisStage): string {
   const d = s.detail;
@@ -86,7 +95,10 @@ export function stageText(s: AnalysisStage): string {
     if (s.key === "site" && n("checked") !== null) return `Страниц проверено: ${n("checked")}.`;
     return "Готово.";
   }
-  if (s.state === "failed" && s.key === "site" && typeof d.text === "string" && d.text) return `Сайт проверить не удалось: ${d.text}`;
+  if (s.state === "failed" && s.key === "site" && typeof d.text === "string" && d.text) {
+    const again = retryText(d.retry_at);
+    return `Сайт проверить не удалось: ${d.text}${again ? `${/[.!?]$/.test(d.text) ? "" : "."} ${again}` : ""}`;
+  }
   return (s.reason && REASON_TEXT[s.reason]) || FALLBACK;
 }
 

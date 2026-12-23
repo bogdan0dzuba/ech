@@ -3401,6 +3401,8 @@ export interface SitePlanState {
   retry_after: number;
   /** Сайт сохранен, а диагностика этого адреса еще не запускалась (Issue #439): ее поставит сервер или экран «Обзор». */
   waiting: boolean;
+  /** Проверка закончилась «нет данных», сервер повторит ее сам в это время; null: сам не повторит. */
+  retry_at?: string | null;
 }
 
 /** «О компании» с автозаполнением с сайта (решение 935, docs/COMPANY-PROFILE.md, раздел 8.3). Пакет П0: контракт; экран и логика в П2 и П3.
@@ -4467,7 +4469,7 @@ export interface Api {
   setClientInternal(clientId: string, internal: boolean): Promise<PackageView>;
   /** GET /api/strategy: последняя версия стратегии, версии, набор тем, отклоненные темы. Только чтение. */
   getStrategy(): Promise<StrategyState>;
-  /** POST /api/site/plan/auto (только владелец): поставить первую диагностику сохраненного адреса, если ее еще не было. Лимиты те же, что у кнопки; retry_after > 0 значит «рано». */
+  /** POST /api/site/plan/auto (только владелец): поставить диагностику сохраненного адреса, если ее еще не было или пришло время повтора неудачной. Лимиты те же, что у кнопки; retry_after > 0 значит «рано». */
   autoSitePlan(): Promise<SitePlanState>;
   /** POST /api/strategy (только владелец): собрать новую версию. 409 no_site, 429 rate_limited. */
   buildStrategy(): Promise<StrategyState>;

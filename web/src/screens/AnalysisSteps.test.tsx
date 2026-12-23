@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
-import { REASON_TEXT, stageLink, stageText } from "../analysis";
+import { retryText, REASON_TEXT, stageLink, stageText } from "../analysis";
 import { normalizeAnalysis } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ANALYSIS_KEYS, type AnalysisStage, type Api } from "../api/types";
@@ -29,6 +29,16 @@ describe("тексты этапов анализа", () => {
     expect(stageText(stage({ key: "demand", state: "off", reason: "wm_queries_off" }))).toBe(REASON_TEXT.wm_queries_off);
     expect(stageText(stage({ state: "failed", reason: "plan_failed", detail: { text: "сайт не отвечает" } }))).toBe("Сайт проверить не удалось: сайт не отвечает");
     expect(stageText(stage({ state: "waiting", reason: "new_code" }))).toBe("Подробности уточнит команда Echo AI.");
+  });
+
+  it("неудачная проверка сайта говорит, когда сервер повторит ее сам", () => {
+    const now = Date.parse("2026-12-24T09:00:00Z");
+    expect(retryText("2026-12-24T12:05:00Z", now)).toBe("Повторим проверку сами 24.12 в 15:05 МСК.");
+    expect(retryText("2026-12-24T08:59:00Z", now)).toBe("Повторим проверку сами в ближайшие минуты.");
+    for (const none of [null, undefined, "", "не дата", 5]) expect(retryText(none, now)).toBeNull();
+    const failed = (text: string) => stageText(stage({ state: "failed", reason: "plan_failed", detail: { text, retry_at: "2020-01-01T00:00:00Z" } }));
+    expect(failed("Сайт не ответил вовремя")).toBe("Сайт проверить не удалось: Сайт не ответил вовремя. Повторим проверку сами в ближайшие минуты.");
+    expect(failed("Сайт недоступен.")).toContain("недоступен. Повторим");
   });
 
   it("ссылка только у шага клиента", () => {

@@ -3620,6 +3620,7 @@ export function normalizeSitePlan(raw: unknown): SitePlanState {
     outdated: r.outdated === true,
     retry_after: count(r.retry_after),
     waiting: r.waiting === true,
+    retry_at: strOrNull(r.retry_at),
   };
 }
 

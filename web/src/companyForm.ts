@@ -223,7 +223,7 @@ export function analysisLine(a: CompanyProfileState["analysis"]): { text: string
       return { text: a.reason_text ? sentence(a.reason_text).replace(/\.$/, "") : "Сайт показывает текст только после загрузки в браузере, поэтому мы прочитали не все. Проверьте найденное и дополните остальное", tone: "warn", running: false };
     case "unavailable":
     case "failed":
-      return { text: `Сайт не открылся${a.reason_text ? `: ${sentence(a.reason_text).replace(/\.$/, "").replace(/^./, (c) => c.toLowerCase())}` : ""}. Ответьте на вопросы, а сайт мы проверим еще раз позже`, tone: "warn", running: false };
+      return { text: `Сайт не открылся${a.reason_text ? `: ${sentence(a.reason_text).replace(/\.$/, "").replace(/^./, (c) => c.toLowerCase())}` : ""}. Ответьте на вопросы: заполнить анкету можно и без сайта`, tone: "warn", running: false };
     case "skipped":
       return { text: a.reason_text ? sentence(a.reason_text).replace(/\.$/, "") : "Сайт пока не изучали. Ответьте на вопросы и дополните поля", tone: "info", running: false };
     case "not_started":

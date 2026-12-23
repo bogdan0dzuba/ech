@@ -149,11 +149,11 @@ describe("блок «Первая диагностика»", () => {
   });
 
   it("сбой загрузки: «нет данных» и кнопка повторить, без выдуманных чисел", async () => {
-    const getSitePlan = vi.fn().mockRejectedValueOnce(new Error("x")).mockResolvedValue(state({ plan: plan({ status: "no_data", reason: "сайт не ответил" }) }));
+    const getSitePlan = vi.fn().mockRejectedValueOnce(new Error("x")).mockResolvedValue(state({ retry_at: "2020-01-01T00:00:00Z", plan: plan({ status: "no_data", reason: "сайт не ответил" }) }));
     show("owner", { getSitePlan });
     await screen.findByText(/Нет данных: не удалось загрузить состояние диагностики/);
     screen.getByRole("button", { name: "Повторить" }).click();
-    await screen.findByText(/Нет данных: сайт не ответил/);
+    await screen.findByText(/Нет данных: сайт не ответил.*Повторим проверку сами в ближайшие минуты\./);
   });
 });
 

@@ -153,7 +153,7 @@ describe("строка состояния изучения сайта", () => {
     expect(analysisLine({ status: "done", pages_read: 9, facts: 23, finished_at: "t", reason_text: null }).text).toBe("Готово: нашли 23 сведения на 9 страницах");
     expect(analysisLine({ status: "done", pages_read: 1, facts: 21, finished_at: "t", reason_text: null }).text).toBe("Готово: нашли 21 сведение на 1 странице");
     expect(analysisLine({ status: "unavailable", pages_read: 0, facts: 0, finished_at: "t", reason_text: "сайт не отвечает" })).toMatchObject({
-      text: "Сайт не открылся: сайт не отвечает. Ответьте на вопросы, а сайт мы проверим еще раз позже",
+      text: "Сайт не открылся: сайт не отвечает. Ответьте на вопросы: заполнить анкету можно и без сайта",
       tone: "warn",
     });
     expect(analysisLine({ status: "partial", pages_read: 1, facts: 1, finished_at: "t", reason_text: null }).text).toMatch(/^Сайт показывает текст только после загрузки в браузере/);

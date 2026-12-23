@@ -28,7 +28,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import ai_panel, client_stage, service_hold, site_plan_service, webmaster_queries
+from echo_api import ai_panel, client_stage, service_hold, site_plan_service, webmaster_queries, work_access
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import site_health as sh
@@ -86,7 +86,9 @@ def _site_stage(site: Site | None, row: SitePlan | None, auto: bool, now: dateti
         return _s("queued", "plan_queued") if auto else _s("action", "plan_queued")
     crawl = plan.get("crawl") if isinstance(plan.get("crawl"), dict) else {}
     if plan.get("status") != "ok":
-        return _s("failed", "plan_failed", row.finished_at, text=str(plan.get("reason") or "")[:200])
+        again = site_plan_service.retry_at(row, site) if auto and not held and site_plan_service.sweep_on() else None
+        return _s("failed", "plan_failed", row.finished_at, text=str(plan.get("reason") or "")[:200],
+                  **({"retry_at": again.isoformat()} if again else {}))
     checked = crawl.get("checked") if isinstance(crawl.get("checked"), int) else None
     if crawl.get("partial") or crawl.get("stop"):
         return _s("partial", "crawl_partial", row.finished_at, checked=checked)
@@ -260,6 +262,9 @@ def stages(db: Session, client_ids, auto: bool = True, now: datetime | None = No
     for cid in ids:
         site, plan = sites.get(cid), plans.get(cid)
         site_state = _guard(db, _site_stage, site, plan, auto, now, cid in held)
+        if (site_state["detail"].get("retry_at") and work_access.enforcing()
+                and not work_access.allows(db, cid, "diagnostics")):
+            del site_state["detail"]["retry_at"]  # без оплаты досылка сайт не берет: повтора не обещаем
         out[cid] = {
             "site": site_state,
             "company": _guard(db, _company_stage, db, cid, briefs.get(cid)),

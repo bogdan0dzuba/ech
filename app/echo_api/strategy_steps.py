@@ -8,17 +8,21 @@
 причина словами.
 """
 import logging
+from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import Session
 
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
+from echo_api import site_plan_service as plan_svc
 from echo_api import strategy_next
 from echo_api import strategy_service as svc
-from echo_api.models import Client
+from echo_api.models import Client, SitePlan
 from echo_api.service_package import month_cap_view
 
 log = logging.getLogger("echo_api.strategy_steps")
+MSK = ZoneInfo("Europe/Moscow")
 
 STEPS = ("tariff", "brief", "site", "topics", "review", "plan", "ymyl")
 TITLES = {
@@ -74,10 +78,37 @@ def _brief(db: Session, cid) -> dict:
     return _step("brief", True, text="Облачный бриф одобрен.", at=state["approved_at"], code="approved")
 
 
+def _site_failed(db: Session, cid) -> dict | None:
+    """Страниц нет, потому что последняя проверка сайта не удалась: причина ее словами и кто действует. Ждать один сервер
+    здесь нельзя: чаще всего не открывается сам сайт, это смотрит человек (решение 1518). Слова причины берутся из
+    закрытого набора site_probe и audit_crawl, адреса сайта в них нет: текст уходит и в Telegram команды."""
+    site = svc.site_of(db, cid)
+    row = db.get(SitePlan, cid)
+    if site is None or row is None or row.site_url != site.url:
+        return None
+    result = plan_svc.own_result(row.result, site.url) or {}
+    stopped = plan_svc.interrupted(result) >= plan_svc.INTERRUPT_RETRIES and not plan_svc.in_progress(row)
+    if not stopped and not plan_svc.failed_result(result):
+        return None
+    why = str(result.get("reason") or "причина неизвестна").rstrip(".")
+    if stopped:
+        return _step("site", False, "admin", why + ".", code="plan_interrupted")
+    again = plan_svc.promised_retry(db, cid, row, site)
+    then = ("Сервер повторит проверку сам, %s." % (
+        "ближайшая попытка " + again.astimezone(MSK).strftime("%d.%m в %H:%M МСК") if again > datetime.now(UTC)
+        else "в ближайшие минуты") if again else "Сам сервер ее больше не повторит.")
+    return _step("site", False, "admin", "Проверить сайт не удалось: %s. %s Проверьте, что сайт открывается: тогда "
+                 "владелец проекта может запустить проверку заново в «Плане оптимизации»." % (why[:1].lower() + why[1:] if why[1:2].islower() else why, then),
+                 code="plan_failed")
+
+
 def _site(db: Session, cid) -> dict:
     if svc.site_of(db, cid) is None:
         return _step("site", False, "client", "Клиент еще не сохранил адрес сайта.", code="no_site")
     if not gen.site_pages(db, cid):
+        failed = _site_failed(db, cid)
+        if failed is not None:
+            return failed
         return _step("site", False, "system", "Список страниц сайта еще не собран (план оптимизации или чтение карты "
                                               "сайта): без него темы получат «нужна проверка».", code="no_pages")
     return _step("site", True, text="Список страниц сайта собран.")

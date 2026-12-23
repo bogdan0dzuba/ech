@@ -78,7 +78,8 @@ def expire(db):
 def test_without_site_nothing_runs(web, db, gw, tools):
     sign_in(web)
     assert web.get("/api/site/plan").json() == {"site": None, "running": False, "started_at": None, "finished_at": None,
-                                                "plan": None, "outdated": False, "retry_after": 0, "waiting": False}
+                                                "plan": None, "outdated": False, "retry_after": 0, "waiting": False,
+                                                    "retry_at": None}
     r = run(web)
     assert r.status_code == 409 and r.json() == {"error": "no_site"}
     assert tools.probe_calls == []

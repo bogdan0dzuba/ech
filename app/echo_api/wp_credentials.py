@@ -666,17 +666,6 @@ def view(row: WpCredential | None) -> dict:
 
 def rewrap_all(db: Session) -> tuple[int, int]:
     """После смены TOKEN_ENC_KEY: перешифровать пароли приложений новым ключом (как connections.rewrap_all)."""
-    done = unreadable = 0
-    for row in db.scalars(select(WpCredential).where(WpCredential.app_password_enc.is_not(None)).with_for_update()):
-        field = _aad_field(row.site_url, row.username)
-        try:
-            if crypto.needs_rewrap(row.app_password_enc, row.client_id, PROVIDER, field):
-                row.app_password_enc = crypto.encrypt(_decrypt(row), row.client_id, PROVIDER, field)
-                done += 1
-        except crypto.KeyUnavailable:
-            db.rollback()
-            raise
-        except crypto.CryptoError:
-            unreadable += 1
-    db.commit()
-    return done, unreadable
+    rows = select(WpCredential).where(WpCredential.app_password_enc.is_not(None))
+    return crypto.rewrap_rows(db, rows, lambda row: [
+        ("app_password_enc", row.client_id, PROVIDER, _aad_field(row.site_url, row.username))])

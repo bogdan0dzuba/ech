@@ -78,15 +78,17 @@ def confirm_channel(body: ConfirmBody, cur: Current = Depends(owner), db: Sessio
 class AutopostBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
+    expected: StrictStr | None = Field(default=None, max_length=64)  # autopost_version, которую показывал экран
 
 
 @router.put("/autopost")
 def set_autopost(body: AutopostBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Автоматические анонсы новых статей в подключенном канале. Выключить можно и под остановкой."""
+    """Автоматические анонсы новых статей в подключенном канале. Выключить можно и под остановкой.
+    Канал, сайт или разрешение уже не те, что на экране: 409 autopost_changed, ничего не записано."""
     if body.enabled and (held := _held(db, cur.client.id)) is not None:
         return held
     try:
-        row = tg.set_autopost(db, cur.client.id, cur.user.id, body.enabled)
+        row = tg.set_autopost(db, cur.client.id, cur.user.id, body.enabled, body.expected)
     except tg.ConnectError as e:
         return _error(e.code, e.status)
     return _reply(tg.view(db, row))

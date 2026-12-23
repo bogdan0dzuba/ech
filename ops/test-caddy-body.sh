@@ -152,7 +152,6 @@ try:
     else:
         bad("временный Caddy не отвечает")
         raise SystemExit(1)
-    time.sleep(1)  # первая проверка здоровья службы: до нее Caddy отвечает 503
 
     def case(name, method, path, size, want, chunked=False, upstream_max=None):
         before = len(posts)

@@ -9,6 +9,7 @@ from sqlalchemy import func, select, update
 from test_announce import BODY, DESC
 from test_publisher import (
     MERGE,
+    SECRET,
     T0,
     Alerts,
     FakeChannel,
@@ -683,3 +684,34 @@ def test_revoke_without_permission_and_tables_state(db):
     assert not crosspost.enabled(db, w.cid, "tg") and db.scalar(select(func.count()).select_from(ChannelAutopost)) == 0
     assert db.scalar(select(func.count()).select_from(Publication)) == 0 and db.get(PublisherGuard, 1) is not None
     assert new_article(db, w.cid) and imp(db, w.cid).status == "unchanged"
+
+
+def test_shared_bot_refusal_keeps_the_announcement_waiting(db):
+    """Раунд 14, п. 25: getMe прошел, а на отправку 401. Анонс ждет, не тратя попыток, потом выходит."""
+    from echo_api import telegram_publisher as tp
+    from echo_api.publishing.channels import TelegramChannel
+
+    w, sent, broken = World(db), [], [True]
+    w.allow()
+    aid = article(db, w.cid)
+
+    def transport(path, body, content_type=None):
+        sent.append(path.rsplit("/", 1)[-1])
+        if broken[0]:
+            return 401, b'{"ok": false, "error_code": 401, "description": "Unauthorized"}'
+        return 200, b'{"ok": true, "result": {"message_id": 7}}'
+
+    def run():
+        api = tp.TelegramApi(tp.TelegramConfig("12345:" + "A" * 35), transport)
+        publisher(Source(site=FakeChannel(w.site), tg=TelegramChannel(api, CHAT, SECRET)), w.clock, w.alerts,
+                  page_ok=lambda url: True).run_once()
+        w.clock.advance(minutes=5)
+
+    for _ in range(6):
+        run()
+    row = w.tg_row(aid)
+    assert len(sent) >= 4 and row.status == "pending" and row.attempts == 0 and not w.alerts
+    broken[0], count = False, len(sent)
+    run()
+    run()
+    assert w.tg_row(aid).status == "published" and len(sent) == count + 1

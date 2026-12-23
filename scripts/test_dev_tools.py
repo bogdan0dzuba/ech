@@ -16,6 +16,7 @@ from unittest import mock
 import yaml
 
 import dev_check as dc
+import doc_lines
 import mutate
 import open_pr
 import update_deps as ud
@@ -344,6 +345,15 @@ class OpenPrTests(unittest.TestCase):
         self.assertNotIn(merge, calls)
         self.assertFalse({merge, ready} & set(self.open(["site/x"], "--draft")))
 
+    def test_edited_documents_are_laid_out(self):
+        commit = ("git", "commit")
+        with mock.patch.object(open_pr.doc_lines, "lay_file", return_value=True) as lay:
+            calls = self.open([doc_lines.DOCS[0], "docs/x.md"])
+        self.assertEqual([c.args[0] for c in lay.call_args_list], [open_pr.ROOT / doc_lines.DOCS[0]])
+        self.assertLess(calls.index(("node", "scripts/check-docs.mjs")), calls.index(commit))
+        with mock.patch.object(open_pr.doc_lines, "lay_file", return_value=False):
+            self.assertNotIn(commit, self.open([doc_lines.DOCS[0]]))
+
     def test_continues_opened_pr(self):
         off, draft = ("DELETE", "pulls/78/ccr/auto_merge"), ("POST", "pulls/78/ccr/convert_to_draft")
         ready = [{"number": 78, "draft": False, "auto_merge": {"merge_method": "squash"}}]
@@ -508,6 +518,88 @@ class UpdateDepsTests(unittest.TestCase):
             run.return_value = mock.Mock(stdout='{"message": "нет сети"}', stderr="")
             with self.assertRaisesRegex(SystemExit, "не ответил"):
                 ud.vulnerable()
+
+
+class DocLinesTests(unittest.TestCase):
+    TAIL = "Второе предложение про то же самое, чтобы строка стала длиннее двухсот знаков и ее пришлось делить. "
+
+    def long(self, *parts):
+        text = " ".join(parts) + " " + self.TAIL * 3
+        return text.strip()
+
+    def test_paragraph_and_nested_item(self):
+        text = self.long("Первое. ")
+        out = doc_lines.layout(text).split("\n")
+        self.assertEqual(out, ["Первое."] + [self.TAIL.strip()] * 3)
+        item = doc_lines.layout("  - " + text).split("\n")
+        self.assertEqual(item[0], "  - Первое.")
+        self.assertEqual(set(item[1:]), {"    " + self.TAIL.strip()})
+        self.assertEqual(doc_lines.layout("Первое. Второе."), "Первое. Второе.")
+
+    def test_where_not_to_split(self):
+        for part in ("см. Раздел", "п. 3 и т. Д", "`a; b. C`", "конец. - Не пункт", "конец. 1. Не номер", "конец. # Не заголовок",
+                     "конец. > Не цитата", "конец. | Не таблица", "слово. со строчной"):
+            line = doc_lines.layout(self.long(part)).split("\n")[0]
+            self.assertTrue(line.startswith(part), (part, line))
+
+    def test_code_heading_and_short_table_stay(self):
+        long = self.long("Первое.")
+        for text in ("```\n" + long + "\n```", "## " + long, "| a | b |\n|---|---|\n| 1 | 2 |"):
+            self.assertEqual(doc_lines.layout(text), text)
+
+    def test_long_table_becomes_list(self):
+        rows = ["| Путь | Что | PR |", "|---|---|---|", "| GET /a | " + self.long("Верно.") + self.TAIL * 2 + " `x|y` и `p\\|q` | 5 |",
+                "| POST /b | коротко |", "| **c** | d | 6 | лишнее |"]
+        out = doc_lines.layout("Текст\n" + "\n".join(rows) + "\n\nПосле").split("\n")
+        self.assertEqual(out[:6], ["Текст", "", "*Путь · Что · PR*", "", "- **GET /a**", "  Что: Верно."])
+        self.assertEqual(out[-10:], ["  `x|y` и `p|q`", "  PR: 5", "- **POST /b**", "  Что: коротко", "- **c**", "  Что: d", "  PR: 6",
+                                    "  лишнее", "", "После"])
+
+    def test_repeat_changes_nothing_and_docs_are_laid(self):
+        for name in doc_lines.DOCS:
+            text = (doc_lines.ROOT / name).read_text(encoding="utf-8")
+            once = doc_lines.layout(text)
+            self.assertEqual(doc_lines.layout(once), once, name)
+
+    def merge(self, ours, theirs):
+        """Ветка от прежней раскладки правит документ, main его тем временем переложил и тоже поправил."""
+        doc = doc_lines.DOCS[0]
+        base = self.long("Первое.") + "\n\nВторой абзац.\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {name: base for name in doc_lines.DOCS})
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=root, check=True,
+                                      capture_output=True, text=True).stdout
+
+            git("config", "user.name", "t")
+            git("config", "user.email", "t@example.com")
+            git("branch", "work")
+            (root / doc).write_text(doc_lines.layout(theirs(base)), encoding="utf-8")
+            git("commit", "-qam", "main")
+            git("checkout", "-q", "work")
+            (root / doc).write_text(ours(base), encoding="utf-8")
+            (root / "new.txt").write_text("1", encoding="utf-8")
+            git("add", "-A")
+            git("commit", "-qm", "work")
+            with mock.patch.object(doc_lines, "ROOT", root), contextlib.redirect_stdout(io.StringIO()):
+                code = doc_lines.merge("main")
+            return code, (root / doc).read_text(encoding="utf-8"), git("status", "--porcelain"), git("rev-list", "--parents", "-1", "HEAD")
+
+    def test_merge_keeps_both_edits(self):
+        code, text, status, parents = self.merge(lambda t: t.replace("Первое.", "Первое наше."),
+                                                 lambda t: t.replace("Второй", "Второй их"))
+        self.assertEqual((code, status, len(parents.split())), (0, "", 3))
+        self.assertTrue(text.startswith("Первое наше.\nВторое"))
+        self.assertIn("Второй их абзац.", text)
+        self.assertNotIn("<<<<", text)
+
+    def test_merge_leaves_real_conflict_to_author(self):
+        code, text, status, _ = self.merge(lambda t: t.replace("Первое.", "Первое наше."), lambda t: t.replace("Первое.", "Первое их."))
+        self.assertEqual(code, 1)
+        self.assertIn("Первое наше.", text)
+        self.assertIn("Первое их.", text)
+        self.assertIn("UU " + doc_lines.DOCS[0], status)
 
 
 if __name__ == "__main__":

@@ -4,7 +4,8 @@
   python3 scripts/open_pr.py --title "Заголовок" --body /tmp/body.md [--draft]
 
 Пока номера PR нет, пиши вместо него __PR__: в имени файла (docs/decisions/__PR__.md), в тексте документов docs/ и в описании PR.
-Скрипт открывает черновик, подставляет номер, проверяет документы, отправляет коммит, снимает черновик и включает
+Скрипт открывает черновик, подставляет номер, раскладывает правленые документы по фразе на строку
+(scripts/doc_lines.py), проверяет документы, отправляет коммит, снимает черновик и включает
 автослияние. После сбоя исправь, закоммить и запусти снова: открытый PR ветки он продолжит. С --draft PR становится
 черновиком без автослияния, и уже открытый тоже. PR с миграциями автослияние не получает: его включает координатор.
 """
@@ -16,6 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import doc_lines
 from dev_check import ROOT, changed_files, git
 
 REPO = "repos/bogdan0dzuba/ech"
@@ -93,12 +95,13 @@ def main(argv=None):
         api("PATCH", f"pulls/{number}", title=o.title.replace(MARK, str(number)), body=body.replace(MARK, str(number)))
     changed = changed_files()
     filled = fill_number(number, changed)
+    lined = [d for d in doc_lines.DOCS if d in changed and doc_lines.lay_file(ROOT / d)]
     # с базой сверяется и номер решения: «Проверка документов» в CI слияние не держит
     if subprocess.run(["node", "scripts/check-docs.mjs"], cwd=ROOT,
                       env=dict(os.environ, ECHO_PR_NUMBER=str(number), ECHO_DOCS_BASE="origin/main")).returncode:
         raise SystemExit("Документы не прошли проверку: исправь, закоммить и запусти снова; автослияние не включено")
-    if filled:
-        message = f"Номер решения {number}"
+    if filled or lined:
+        message = f"Номер решения {number}" if filled else "Документы по фразе на строку"
         trailers = git("log", "-1", "--format=%(trailers:only)").strip()
         subprocess.run(["git", "add", "-A"], cwd=ROOT, check=True)
         subprocess.run(["git", "commit", "-qm", message + ("\n\n" + trailers if trailers else "")], cwd=ROOT, check=True)

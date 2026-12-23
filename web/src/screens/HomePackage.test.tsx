@@ -243,6 +243,18 @@ describe("Главная: ваш пакет и ход работы", () => {
     expect(document.querySelector(".home")!.textContent).not.toMatch(promise);
   });
 
+  it("«Нейросети», замер без вывода: следующий замер обещаем только у работающего сайта", async () => {
+    const run = { measured_on: "2026-12-10", conclusion: false };
+    const over = { getAiResults: vi.fn().mockResolvedValue({ panel_version: 1, next_planned: null, systems: [{ system: "x", kind: "search", history: [run] }], questions: [] }) };
+    const text = () => document.querySelector("[data-ai='no_conclusion']")?.textContent;
+    await show(over);
+    await waitFor(() => expect(text()).toContain("после следующего замера"));
+    cleanup();
+    await show(over, { ...base, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
+    await waitFor(() => expect(text()).toContain("слишком мало."));
+    expect(text()).not.toContain("следующего замера");
+  });
+
   it("сайт отключен, сводка не ответила: «нужно ли что-то от вас» не гадаем", async () => {
     await show({ getInsights: vi.fn().mockRejectedValue(new Error("сбой")) }, { ...base, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
     await waitFor(() => expect(fact("next")).toBeTruthy());

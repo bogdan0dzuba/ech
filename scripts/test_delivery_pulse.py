@@ -138,6 +138,17 @@ class Main(unittest.TestCase):
         for quiet in ("cancelled", "skipped"):
             self.assertEqual(self.pulse(10, 30, [at(20, conclusion=quiet)])[0], 0)
 
+    def test_window_and_finish_time(self):
+        # доставка создана до прошлого пульса, а закончилась после него: сообщает этот
+        long = at(8, conclusion="failure", updated_at="2026-12-23T12:20:00Z")
+        self.assertEqual(self.pulse(10, 30, [long])[0], 1)
+        # окно от ближайшего отработавшего пульса, в том числе красного, а не от самого старого
+        pulses = [at(30, id=77, conclusion=None), at(25, id=76, conclusion="failure"), at(10, id=75)]
+        with mock.patch.object(dp, "gh", return_value=json.dumps({"workflow_runs": pulses})), \
+                mock.patch.dict(os.environ, GITHUB_RUN_ID="77"):
+            since, until = dp.window("b", NOW)
+        self.assertEqual((since.minute, until.minute), (25, 30))
+
     def test_first_pulse_is_quiet(self):
         code, _, _ = self.call({"delivery-pulse.yml/runs": {"workflow_runs": []},
                                 "content-deliver.yml/runs": {"workflow_runs": [at(20, conclusion="failure")]}})

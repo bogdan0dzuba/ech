@@ -6,43 +6,27 @@
 Режим `live` (по умолчанию) это настоящие замеры; `fake` это поддельные проверки, в ответе `demo: true`.
 """
 from fastapi import APIRouter, Depends, Query
-from fastapi.responses import JSONResponse
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import ai_insights as ins
-from echo_api import site_baseline as sb
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
-from echo_api.models import Client
+from echo_api.route_tools import client_id_or_none, reply
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 MODE = Query("live", pattern="^(live|fake)$")
 DAYS = Query(None, ge=1, le=ins.MAX_DAYS)
 
 
-def _reply(body, status: int = 200) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
-
-
-def _client_id(db: Session, raw: str):
-    try:
-        cid = sb.parse_id(raw)
-    except sb.BaselineError:
-        return None
-    return cid if db.scalar(select(Client.id).where(Client.id == cid)) is not None else None
-
-
 def _run(db: Session, client_id: str, fn, **kwargs):
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
+        return reply({"error": "not_found"}, 404)
     try:
-        return _reply(fn(db, cid, **kwargs))
+        return reply(fn(db, cid, **kwargs))
     except ins.InsightError as exc:
-        return _reply({"error": exc.code}, exc.status)
+        return reply({"error": exc.code}, exc.status)
 
 
 @router.get("/{client_id}/ai-insights/gaps")

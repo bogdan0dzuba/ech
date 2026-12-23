@@ -281,6 +281,9 @@ function CheckItem({ c }: { c: AuditCheck }) {
   );
 }
 
+/** Связь оборвалась или сервер сломался (5xx): про ключ ничего не известно, он остается для следующей попытки. */
+const keepsPendingKey = (e: unknown) => e instanceof ApiRequestError && (e.code === "network" || e.status >= 500);
+
 export function AuditReport() {
   const me = useMe();
   const { id = "" } = useParams();
@@ -505,7 +508,7 @@ export function AuditPendingClaim() {
         } else setInfo(r);
       },
       (e) => {
-        if (!(e instanceof ApiRequestError && e.code === "network")) clearPendingKey();
+        if (!keepsPendingKey(e)) clearPendingKey();
         else asked.current = false;
         setKey(null);
         toast(auditErrorText(e));
@@ -528,7 +531,7 @@ export function AuditPendingClaim() {
       toast(r.claimed ? "Отчет аудита привязан к вашему кабинету" : "Этот отчет уже в вашем кабинете");
       nav(`/audit/${r.report.id}`, { replace: true });
     } catch (e) {
-      if (!(e instanceof ApiRequestError && e.code === "network")) drop();
+      if (!keepsPendingKey(e)) drop();
       toast(auditErrorText(e));
     } finally {
       setBusy(false);

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import client_mail
 from echo_api.api_routes import Current, owner
+from echo_api.config import get_settings
 from echo_api.database import get_db
 from echo_api.models import Membership, NotifyChat, now
 from echo_api.notify import bot as bot_mod
@@ -170,7 +171,8 @@ def _member(db: Session, cur: Current, lock: bool = False) -> Membership:
 
 
 def _mail_view(cur: Current, member: Membership) -> dict:
-    return {"available": client_mail.available(), "address": cur.user.email, "on": member.mail_notify is True}
+    return {"available": client_mail.available(), "address": cur.user.email, "on": member.mail_notify is True,
+            "reports": get_settings().report_mail}
 
 
 @mail_router.get("")

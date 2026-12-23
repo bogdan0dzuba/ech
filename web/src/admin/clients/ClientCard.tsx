@@ -48,8 +48,8 @@ export default function ClientCard({ id }: { id: string }) {
   }
   const c = q.data;
   const next = nextActionText(c.next_action);
-  // connected еще не значит «выходят сами» (публикатор, слияние: решение 911), manual ставит клиент: нейтрально
-  const nextPub = c.next_publish.code === "none" ? { title: "Публикация подключена", hint: publishLabel(c.publish?.state).label } : nextActionText(c.next_publish);
+  // connected означает подключенный канал (публикатор, слияние: решение 911), manual ставит клиент: нейтрально
+  const nextPub = c.next_publish.code === "none" ? { title: "Канал публикации", hint: publishLabel(c.publish?.state).label } : nextActionText(c.next_publish);
   const domain = domainOf(c.site?.url ?? null);
   return (
     <div className="stack-lg">

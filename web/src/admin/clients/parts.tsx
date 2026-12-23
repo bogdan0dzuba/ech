@@ -12,7 +12,7 @@ import { checkedText, publishLabel, READY_LABEL, reasonText, SOURCE, sourceAdvic
 
 /** Этап подключения аналитики плашкой. Цвет по смыслу: подключена зеленый, остальное нейтральное; клиент с проблемой помечается отдельно. */
 export function StageBadge({ stage, ready = false }: { stage: ClientStage; ready?: boolean }) {
-  // «Готов к работе» (поручение 18.12, п. 4) итог двух готовностей: аналитика подключена и публикация работает (решение 926)
+  // ready означает готовность аналитики и канала, без подтверждения выхода статей.
   if (ready) return <Badge tone="ok">{READY_LABEL}</Badge>;
   return (
     <Badge tone={stage === "analytics_connected" ? "accent" : undefined} plain={stage === "registered" || stage === "site_added"}>

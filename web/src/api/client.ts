@@ -413,7 +413,7 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
   });
 }
 
-const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk"];
+const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk", "notify"];
 
 export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
   const rows = asObj(raw).items;
@@ -423,7 +423,8 @@ export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
     return key ? [{
       key, state: SERVICE_STATES.find((s) => s === r.state) ?? "unknown", name: strOrNull(r.name), kind: strOrNull(r.kind),
       checked_at: strOrNull(r.checked_at), checked: r.checked === "data" || r.checked === "access" ? r.checked : null,
-      note: r.note === "no_visits" || r.note === "stale" ? r.note : null, optional: r.optional === true,
+      note: r.note === "no_visits" || r.note === "stale" || r.note === "silent" ? r.note : null, optional: r.optional === true,
+      url: httpUrl(r.url), autopost: typeof r.autopost === "boolean" ? r.autopost : null,
     }] : [];
   });
 }
@@ -1843,7 +1844,7 @@ function normalizeQueueItem(raw: unknown): AdminQueueItem | null {
 
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
-  return { available: r.available === true, address: str(r.address) || null, on: r.on === true };
+  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true };
 }
 
 export function normalizeAdminAttention(raw: unknown): AdminAttention {
@@ -3992,7 +3993,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     chooseLeadGoals: (counterId: string, ids: string[]) => must<Site>("PUT", "/api/site/lead-goals", { counter_id: counterId, goal_ids: ids }),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getAccessLink: () => must<AccessLink>("GET", "/api/access-link"),
-    issueAccessLink: (domain, link, forget, setup) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}) }),
+    issueAccessLink: (domain, link, forget, setup, blog) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}), ...(blog ? { blog } : {}) }),
     revokeAccessLink: (domain, link) => must<AccessLink>("POST", "/api/access-link/revoke", { domain, ...(link === undefined ? {} : { link }) }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),

@@ -19,12 +19,12 @@ from echo_api.admin_routes import Admin, fresh_until, require_admin, require_sec
 from echo_api.audit_leads import LeadError
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
+from echo_api.route_tools import NO_STORE, reply
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_admin)])
 require_leads = require_section("leads")
 MAX_LIMIT = 100
 pdf_limiter = audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0])
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 class LeadActionIn(BaseModel):
@@ -49,10 +49,6 @@ class EraseByContactIn(BaseModel):
 class ConsentIn(BaseModel):
     version: StrictStr = Field(max_length=32)
     confirmed: list[StrictStr] = Field(max_length=16)
-
-
-def reply(body, status: int = 200) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
 
 
 def fail(exc: LeadError) -> JSONResponse:

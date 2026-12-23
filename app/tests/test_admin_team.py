@@ -197,11 +197,18 @@ def test_revoke_admin_with_client_sites_needs_explicit_consent(boss, db, gw, mon
     olga, _ = login_as(gw, "2", "olga")
     path = f"/api/admin/admins/{user(db, 'olga').id}"
     first = olga.get("/api/me").json()["client"]["id"]
+    projects = lambda: next(  # noqa: E731
+        x for x in boss.get("/api/admin/admins").json()["items"] if x["login"] == "olga")["projects"]
+    assert projects() == []  # проект создался сам при входе и пуст
+    assert olga.put("/api/brief", json={"data": {"company": "Клиент ООО"}},
+                    headers={**H, "X-Echo-Project": first}).status_code == 200
+    assert [(p["id"], p["url"]) for p in projects()] == [(first, "")]  # адреса нет, но бриф клиента уже там
+    assert boss.delete(path, headers=H).status_code == 409
     site = {"url": "https://klient.example", "engine": "unknown"}
     assert olga.put("/api/site", json=site, headers={**H, "X-Echo-Project": first}).status_code == 200
     boss.post(path + "/disable", headers=H)
 
-    shown = next(x for x in boss.get("/api/admin/admins").json()["items"] if x["login"] == "olga")["projects"]
+    shown = projects()
     assert [(p["id"], p["url"]) for p in shown] == [(first, "https://klient.example")]
     r = boss.delete(path, headers=H)
     assert r.status_code == 409 and r.json() == {"error": "has_projects", "projects": shown}

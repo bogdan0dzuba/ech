@@ -217,15 +217,16 @@ describe("экран «Команда»: админы", () => {
   });
 
   it("за человеком сайты клиентов: названы до снятия, кнопка говорит, что они останутся ему", async () => {
-    const api = makeApi({ listAdmins: vi.fn().mockResolvedValue({ items: [boss, { ...anna, projects: [{ id: "c/7", name: "Кухни", url: "https://kuhni.example" }] }], invites: [], catalog, fresh_until: FUTURE() }) });
+    const api = makeApi({ listAdmins: vi.fn().mockResolvedValue({ items: [boss, { ...anna, projects: [{ id: "c/7", name: "Кухни", url: "https://kuhni.example" }, { id: "c8", name: "Окна", url: "" }] }], invites: [], catalog, fresh_until: FUTURE() }) });
     api.revokeAdmin.mockRejectedValueOnce(new ApiRequestError("has_projects", 409));
     await show(api);
     await userEvent.click(screen.getByRole("button", { name: "Снять права у «anna.sidorova»" }));
     expect(screen.getByText(/останется их владельцем/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "https://kuhni.example" }).getAttribute("href")).toBe("/admin/clients/c%2F7");
+    expect(screen.getByRole("link", { name: "Окна (адреса сайта нет)" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Да, снять права" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Снять права, сайты оставить ему" }));
-    expect(api.revokeAdmin).toHaveBeenCalledWith("u2", ["c/7"]);
+    expect(api.revokeAdmin).toHaveBeenCalledWith("u2", ["c/7", "c8"]);
     // за это время за человеком появился еще сайт: сервер отказал, список перечитан
     await screen.findByText(/Список сайтов этого человека изменился/);
     expect(api.listAdmins).toHaveBeenCalledTimes(2);

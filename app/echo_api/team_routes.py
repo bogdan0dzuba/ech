@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from echo_api import access, admin_invite_mail, alerts, mail, mfa
+from echo_api import access, admin_invite_mail, alerts, client_overview, mail, mfa
 from echo_api import support as support_mod
 from echo_api.admin_routes import (
     STRICT_LOGIN,
@@ -34,6 +34,7 @@ from echo_api.models import (
     AccessGrant,
     AdminAccess,
     AppUser,
+    Brief,
     Client,
     Membership,
     PlatformSetting,
@@ -102,14 +103,18 @@ def _totp_on(db: Session, ids) -> set:
 
 
 def _projects(db: Session, ids) -> dict:
-    """{id человека: [сайты клиентов, которые за ним числятся]}. Проект без адреса сайта пустой, его не показываем."""
+    """{id человека: [проекты клиентов, которые за ним числятся]}. Нет адреса сайта: url пустой. Проект, который
+    создался сотруднику при входе и остался пустым (без сайта, контакта, тарифа и брифа), не показываем."""
+    empty = client_overview.empty_staff_ids(db)
     out: dict = {}
-    for uid, cid, name, url in db.execute(
-            select(Membership.user_id, Client.id, Client.name, Site.url)
-            .join(Client, Client.id == Membership.client_id).join(Site, Site.client_id == Client.id)
+    for uid, cid, name, url, brief in db.execute(
+            select(Membership.user_id, Client.id, Client.name, Site.url, Brief.data)
+            .join(Client, Client.id == Membership.client_id).outerjoin(Site, Site.client_id == Client.id)
+            .outerjoin(Brief, Brief.client_id == Client.id)
             .where(Membership.user_id.in_(list(ids)))
             .order_by(Site.url, Client.id)):
-        out.setdefault(uid, []).append({"id": str(cid), "name": name, "url": url})
+        if brief or cid not in empty:
+            out.setdefault(uid, []).append({"id": str(cid), "name": name, "url": url or ""})
     return out
 
 

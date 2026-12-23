@@ -163,9 +163,10 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
 
 
 def person_allowed(table: str = "notify_chat") -> str:
-    """Условие SQL на чат: личный Telegram человека, которому отключили вход, данных клиента не получает
-    (docs/TELEGRAM-NOTIFY.md, инвариант 1). Включили вход: сводки идут снова. Группы и каналы не трогаем, их видит
-    клиент. table: как таблица чата названа в запросе."""
+    """Условие SQL на чат: личный чат, привязанный по коду человека, которому отключили вход, данных клиента не получает
+    (docs/TELEGRAM-NOTIFY.md, инвариант 1). Включили вход: сводки идут снова. Чей это Telegram, сервер не знает: если по
+    коду сотрудника чат привязал клиент, сводки молчат и у него. Группы и каналы не трогаем.
+    table: как таблица чата названа в запросе."""
     return ("NOT (%s.chat_type = 'private' AND EXISTS (SELECT 1 FROM app_user u WHERE u.id = %s.linked_by "
             "AND u.disabled_at IS NOT NULL))" % (table, table))
 

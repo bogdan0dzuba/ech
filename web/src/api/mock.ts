@@ -268,6 +268,7 @@ const editView = (): SiteEditState => ({
   available: true,
   reason: null,
   enabled: editEnabled,
+  site_url: "https://echo-ai.tech",
   note: editNote,
   limits: { per_day: 5, used_today: editItems.filter((e) => e.status === "verified" || e.status === "rolled_back").length, title_max: 200, excerpt_max: 500 },
   posts: DEMO_POSTS,

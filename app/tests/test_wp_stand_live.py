@@ -180,7 +180,7 @@ def rollback(db, cid, edit):
 
 
 def enable(db, cid):
-    se.set_permission(db, client_id=cid, site=site_of(db, cid), user_id=None, on=True)
+    se.set_permission(db, client_id=cid, site=site_of(db, cid), user_id=None, on=True, seen=site_of(db, cid).url)
 
 
 # ---------- подключение ----------

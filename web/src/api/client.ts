@@ -2894,6 +2894,7 @@ export function normalizeSiteEdit(raw: unknown): SiteEditState {
     available: r.available === true,
     reason: strOrNull(r.reason),
     enabled: r.enabled === true,
+    site_url: strOrNull(r.site_url),
     note: str(r.note),
     limits: { per_day: count(lim.per_day), used_today: count(lim.used_today), title_max: count(lim.title_max), excerpt_max: count(lim.excerpt_max) },
     posts: list(r.posts).map((o) => ({ publication_id: str(o.publication_id), post_id: count(o.post_id), url: str(o.url), article_title: str(o.article_title) })),
@@ -4188,8 +4189,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     stopSiteSetup: async () => normalizeSiteSetup(await must<unknown>("DELETE", "/api/site/setup")),
     undoSiteSetup: async (id: string) => normalizeSiteSetup(await must<unknown>("POST", `/api/site/setup/ops/${encodeURIComponent(id)}/undo`)),
     getSiteEdit: async () => normalizeSiteEdit(await must<unknown>("GET", "/api/site/edit")),
-    setSiteEditEnabled: async (enabled: boolean) =>
-      normalizeSiteEdit(await must<unknown>("PUT", "/api/site/edit/permission", { enabled, confirm: enabled })),
+    setSiteEditEnabled: async (enabled: boolean, site?: string | null) =>
+      normalizeSiteEdit(await must<unknown>("PUT", "/api/site/edit/permission", { enabled, confirm: enabled, site: site ?? null })),
     proposeSiteEdit: async (input: SiteEditProposal) =>
       normalizeSiteEditItem(await must<unknown>("POST", "/api/site/edit/proposals", { publication_id: input.publication_id, field: input.field, value: input.value })),
     approveSiteEdit: async (id: string, beforeSha: string) =>

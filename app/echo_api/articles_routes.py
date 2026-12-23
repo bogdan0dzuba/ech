@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session, defer
 from echo_api import page_watch_gate, repo_access, service_activation, service_package, work_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
-from echo_api.models import AppUser, Article, ArticleMedia, Client, Publication, Site, now
+from echo_api.db_locks import person_first
+from echo_api.models import Article, ArticleMedia, Client, Publication, Site, now
 from echo_api.publishing import content, crosspost, service_publication
 from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
@@ -394,7 +395,7 @@ def put_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Session
     может. Уже начатую отправку выключение не отменяет."""
     # строка человека первой, как в put_site: журнал ссылается на нее, иначе одновременная смена адреса дала бы взаимную
     # блокировку. Только KEY SHARE: решение по статье держит блокировку клиента и тоже пишет журнал с этим человеком
-    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(read=True, key_share=True))
+    person_first(db, cur.user.id)
     content.lock_client(db, cur.client.id)
     db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update())
     state = _auto_accept(db, cur.client.id)
@@ -461,6 +462,7 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
         return _error("comment_required", 400)
     if len(comment) > MAX_COMMENT:
         return _error("comment_too_long", 400)
+    person_first(db, cur.user.id)
     if body.decision == "approve" and work_access.enforcing():
         # После ожидания импорта или публикации заново читаем версию статьи и остаток пакета.
         content.lock_client(db, cur.client.id)

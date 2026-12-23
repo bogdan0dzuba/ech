@@ -101,7 +101,10 @@ def wp_url(site_url: str, path: str = "") -> str:
 
 def same_site(wp_site_url: str | None, site_url: str) -> bool:
     """Доступ относится к сайту: тот же хост, что у сайта клиента в кабинете (подкаталог не важен)."""
-    a, b = urlsplit(wp_site_url or ""), urlsplit(site_url or "")
+    try:
+        a, b = urlsplit(wp_site_url or ""), urlsplit(site_url or "")
+    except ValueError:  # адрес из запроса, не из базы: «https://[bad»
+        return False
     return bool(a.hostname) and a.scheme == b.scheme == "https" and a.hostname == b.hostname
 
 

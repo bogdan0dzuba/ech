@@ -6,13 +6,18 @@
 сохранения читаем (ключом установки, только чтение) места, где сайт на GitHub называет свой адрес: поле Website
 страницы репозитория, `CNAME`, договор `.echo-ai.json`, настройку сборщика, `homepage` в package.json, карту сайта,
 robots.txt и канонический адрес главной. Имя хоста сравнивается целиком, `www.` не различаем. Адрес API, картинок,
-автора темы и похожее имя репозитория связью не считаются.
+автора темы, адрес в комментарии и похожее имя репозитория связью не считаются.
+
+Место ближе к корню важнее вложенного: если корень или Website называют другой сайт, копия нашего сайта в глубине (папка
+работ разработчика) ничего не доказывает. На одном уровне рядом могут лежать только сайты одного домена (acme.ru и
+docs.acme.ru в общем репозитории). Технические адреса хостинга (`HOSTING`) сайтом не считаются.
 
 Содержимое файлов не хранится и не возвращается: итог только да или нет.
 """
 import json
 import re
 from collections.abc import Sequence
+from itertools import groupby
 from urllib.parse import quote, urlsplit
 
 from echo_api.domain_names import ascii_domain
@@ -24,13 +29,16 @@ MAX_FILES = 14  # файлов на одну проверку: больше не
 MAX_DEPTH = 3  # каталогов над файлом: apps/web/astro.config.mjs в общем репозитории
 SKIP_DIRS = frozenset({"node_modules", "vendor", "dist", "build", "out", ".git", ".github", "test", "tests", "example",
                        "examples", "themes", "fixtures", "__tests__"})
+# адрес страницы кода, адреса, которые хостинг выдает сам, и заготовка из шаблона: они бывают и у настоящего сайта
+HOSTING = ("github.com", "gitlab.com", "bitbucket.org", "github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev",
+           "workers.dev", "web.app", "firebaseapp.com", "surge.sh", "onrender.com", "example.com", "example.org", "example.net")
 _JS = r"\.(?:js|mjs|cjs|ts|mts|cts)$"
 # порядок это и очередь чтения: сначала то, что пишут только ради адреса сайта
 _KINDS = (
     ("cname", re.compile(r"^cname$", re.I)),
     ("contract", re.compile("^" + re.escape(CONTRACT) + "$")),
     ("config", re.compile(r"^(?:astro|next|nuxt|gatsby|docusaurus|next-sitemap|eleventy|svelte|site)[.-]config" + _JS)),
-    ("config", re.compile(r"^(?:hugo|config|_config)\.(?:toml|ya?ml|json)$|^site\.(?:json|ya?ml|toml)$")),
+    ("config", re.compile(r"^(?:hugo|config|_config)\.(?:toml|ya?ml)$|^(?:hugo|site)\.json$|^site\.(?:ya?ml|toml)$")),
     ("package", re.compile(r"^package\.json$")),
     ("robots", re.compile(r"^robots\.txt$")),
     ("sitemap", re.compile(r"^sitemap(?:[-_](?:index|0|1))?\.xml$")),
@@ -52,6 +60,7 @@ _ADDRESS = re.compile(r"""https?://[^\s"'`<>)]{1,500}""", re.I)
 _ROBOTS = re.compile(
     r"^[ \t]{0,20}(?:sitemap[ \t]{0,20}:[ \t]{0,20}(https?://\S{1,500})|host[ \t]{0,20}:[ \t]{0,20}(\S{1,300}))",
     re.I | re.M)
+_LINE_COMMENT = re.compile(r"""(?<![:"'`])//[^\n]*|(?<!\S)#[^\n]*""")  # `https://` и "//cdn" не комментарии
 _LOC = re.compile(r"<loc>\s{0,100}(https?://[^\s<]{1,500})", re.I)
 
 
@@ -67,6 +76,22 @@ def _host(value) -> str | None:
         return None
 
 
+def _without(text: str, start: str, end: str) -> str:
+    """Текст без комментариев start…end. Начало комментария внутри пути или строки (`src/**/*.md`, '/*') не считается,
+    незакрытый комментарий остается. Каждый знак просматривается один раз."""
+    out, at, seek = [], 0, 0
+    while (begin := text.find(start, seek)) >= 0:
+        if start == "/*" and begin and not (text[begin - 1].isspace() or text[begin - 1] in ",;(){}[]>"):
+            seek = begin + len(start)
+            continue
+        stop = text.find(end, begin + len(start))
+        if stop < 0:
+            break
+        out.append(text[at:begin])
+        at = seek = stop + len(end)
+    return "".join(out) + text[at:]
+
+
 def _declared(kind: str, text: str) -> Sequence[str | None]:
     """Адреса, которые файл этого вида называет адресом сайта."""
     if kind == "cname":
@@ -80,11 +105,13 @@ def _declared(kind: str, text: str) -> Sequence[str | None]:
     if kind == "robots":
         return [a or b for a, b in _ROBOTS.findall(text)]
     if kind == "sitemap":
-        first = _LOC.search(text)
+        first = _LOC.search(_without(text, "<!--", "-->"))
         return [first[1]] if first else []
     if kind == "page":  # на странице `url:` и `site:` бывают у чужих работ и ссылок «поделиться»
+        text = _without(_without(text, "<!--", "-->"), "/*", "*/")
         return [m for tag in _TAG.findall(text) if _CANONICAL.search(tag) for m in _ADDRESS.findall(tag)] \
-            + _BASE_KEY.findall(text)
+            + _BASE_KEY.findall(_LINE_COMMENT.sub("", text))
+    text = _LINE_COMMENT.sub("", _without(text, "/*", "*/"))
     return _SITE_KEY.findall(text) or _URL_KEY.findall(text)
 
 
@@ -95,7 +122,7 @@ def _named(kind: str, text: str) -> str | None:
 
 
 def _files(paths: list[str]) -> list[tuple[str, str]]:
-    """(вид, путь) файлов, где искать адрес: по виду, внутри вида сначала ближе к корню."""
+    """(вид, путь) файлов, где искать адрес: сначала ближе к корню, на одном уровне по виду."""
     found = []
     for path in paths:
         *dirs, name = path.split("/")
@@ -103,8 +130,18 @@ def _files(paths: list[str]) -> list[tuple[str, str]]:
             continue
         rank = next((i for i, (_, rx) in enumerate(_KINDS) if rx.search(name)), None)
         if rank is not None:
-            found.append((rank, len(dirs), path))
-    return [(_KINDS[rank][0], path) for rank, _, path in sorted(found)[:MAX_FILES]]
+            found.append((len(dirs), rank, path))
+    return [(_KINDS[rank][0], path) for _, rank, path in sorted(found)[:MAX_FILES]]
+
+
+def _verdict(hosts: set[str], wanted: str, *, top: bool) -> bool | None:
+    """Что говорит один уровень: наш сайт, другой сайт или ничего (None: смотреть глубже)."""
+    hosts = {h for h in hosts if h == wanted or not any(h == t or h.endswith("." + t) for t in HOSTING)}
+    if top and wanted in hosts:  # Website старый или ведет на визитку автора, а корень называет сайт (и наоборот)
+        return True
+    if any(h != wanted and not h.endswith("." + wanted) and not wanted.endswith("." + h) for h in hosts):
+        return False
+    return True if wanted in hosts else None
 
 
 def names_site(client: GitHubClient, site_host: str) -> bool:
@@ -114,7 +151,8 @@ def names_site(client: GitHubClient, site_host: str) -> bool:
         return False
     repo = _get(client, "")
     data = repo.data if repo.status == 200 and isinstance(repo.data, dict) else {}
-    if _host(data.get("homepage")) == wanted:
+    page = _host(data.get("homepage"))
+    if page == wanted:
         return True
     branch = data.get("default_branch")
     if not isinstance(branch, str) or not branch:
@@ -123,4 +161,10 @@ def names_site(client: GitHubClient, site_host: str) -> bool:
     items = tree.data.get("tree") if tree.status == 200 and isinstance(tree.data, dict) else None
     paths = [i["path"] for i in (items or [])[:MAX_TREE] if isinstance(i, dict) and i.get("type") == "blob"
              and isinstance(i.get("path"), str)]
-    return any(_named(kind, _text(client, path, branch) or "") == wanted for kind, path in _files(paths))
+    hosts = {page} if page else set()  # Website говорит за весь репозиторий, как и файлы в корне
+    for depth, level in groupby(_files(paths), key=lambda f: f[1].count("/")):
+        named = [_named(kind, _text(client, path, branch) or "") for kind, path in level]
+        hosts |= {host for host in named if host}
+        if (verdict := _verdict(hosts, wanted, top=depth == 0)) is not None:
+            return verdict
+    return False

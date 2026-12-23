@@ -19,6 +19,7 @@ from test_github_app import APP_ID, INSTALL, REPO_ID, appenv, fake  # noqa: F401
 from echo_api import access_github as ag
 from echo_api import access_invites as invites
 from echo_api import client_progress, client_stall, repo_access, repo_suggest, service_hold, site_setup
+from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AuditLog, Client, Membership, RepoAccess, Site, SiteProbe, now
 from echo_api.publishing import repo_link
@@ -165,6 +166,32 @@ def test_study_runs_after_connect_and_keeps_the_proposal(web, owner, phone, fake
     assert back(phone, go(phone, issue(web, owner, SITE))) == "ok"
     assert row(db, owner).format_proposal["confidence"] == "team"
     assert status(web, owner)["github"]["next"] == "team"
+
+
+def test_study_after_the_choice_holds_no_connection(web, owner, phone, fake, study, db):  # noqa: F811
+    several(fake, "acme-web/two")
+    token = issue(web, owner, SITE)
+    assert back(phone, go(phone, token)) == "choose"
+    db.rollback()
+    held = []
+
+    def run(*_args, **_kw):
+        with session_factory()() as s:
+            held.append(s.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                                      "AND state LIKE 'idle in transaction%'")))
+        raise DetectError("network")
+    study.run = run
+    assert choose(phone, token).status_code == 200
+    assert held == [0]
+
+
+def test_study_leaves_a_confirmed_format(web, owner, phone, fake, study, db):  # noqa: F811
+    token = issue(web, owner, SITE)
+    assert back(phone, go(phone, token)) == "ok"
+    change(db, text("UPDATE repo_access SET format_confirmed_at = now(), format = '{}', format_source = 'admin', "
+                    "last_check_at = NULL"))
+    drop(db)
+    assert back(phone, go(phone, token)) == "ok" and study.runs == 1
 
 
 def test_waiting_format_reaches_the_team_queue(web, owner, phone, fake, db):  # noqa: F811
@@ -399,6 +426,14 @@ def test_choice_between_repositories(web, owner, phone, fake, db):  # noqa: F811
     assert row(db, owner).repo == REPO and listed(phone, token).json() == {"error": "no_choice"}
 
 
+def test_only_the_installation_just_made_is_considered(web, owner, phone, fake, db):  # noqa: F811
+    fake.installs[9002] = {"account": "acme-org", "repos": [(7003, "acme-org/site", True)], "app_id": int(APP_ID)}
+    fake.visible = [INSTALL, 9002]
+    token = issue(web, owner, SITE)
+    assert back(phone, go(phone, token), installation_id=None) == "choose"  # не знаем, что ставил: спрашиваем
+    assert back(phone, go(phone, token)) == "ok" and row(db, owner).repo == REPO
+
+
 def test_whole_account_asks_even_for_one(web, owner, phone, fake):  # noqa: F811
     fake.whole.add(INSTALL)
     token = issue(web, owner, SITE)
@@ -582,6 +617,60 @@ def test_lost_access_is_not_hidden_by_an_old_mark(web, owner, phone, fake, db): 
     assert status(web, owner)["github"] == {**status(web, owner)["github"], "status": "lost", "reason": "app_removed"}
 
 
+def drop(db):  # noqa: F811
+    change(db, update(RepoAccess).values(status="needs_action", reason="app_removed"))
+
+
+@pytest.mark.parametrize("end", [{"error": "access_denied"}, {"setup_action": "request"}])
+@pytest.mark.parametrize("when", ["works", "lost"])
+def test_other_browser_ends_after_the_connection(web, owner, phone, fake, db, end, when):  # noqa: F811
+    """Ссылку открыли двое, первый подключил, второй отказался или отправил заявку. Доступ пропал: видно именно это."""
+    token, other = issue(web, owner, SITE), browser()
+    first, second = go(phone, token), go(other, token)
+    assert back(phone, first) == "ok"
+    if when == "lost":
+        drop(db)
+    assert back(other, second, code=None, **end) in ("denied", "requested")
+    drop(db)
+    assert step(phone, token) == {**step(phone, token), "status": "lost", "reason": "app_removed"}
+    assert status(web, owner)["github"]["status"] == "lost"
+    assert back(phone, go(phone, token), code=None, error="access_denied") == "denied"  # начали уже после пропажи
+    assert step(phone, token)["reason"] == status(web, owner)["github"]["reason"] == "denied"
+
+
+def test_try_started_while_another_connects_leaves_no_mark(web, owner, phone, fake, db, monkeypatch):  # noqa: F811
+    token = issue(web, owner, SITE)
+    state, begin = go(phone, token), repo_access.begin_attempt
+
+    def late(*args, **kw):
+        monkeypatch.setattr(repo_access, "begin_attempt", begin)
+        assert back(phone, state) == "ok"
+        return begin(*args, **kw)
+    monkeypatch.setattr(repo_access, "begin_attempt", late)
+    other = browser()
+    second = go(other, token)
+    assert back(other, second, code=None, error="access_denied") == "denied"
+    drop(db)
+    assert step(phone, token)["status"] == "lost"
+
+
+def test_two_presses_on_the_list_leave_no_mark(web, owner, phone, fake, db, monkeypatch):  # noqa: F811
+    several(fake, "acme-web/two")
+    token = issue(web, owner, SITE)
+    assert back(phone, go(phone, token)) == "choose"
+    connect, codes = repo_access.connect_app, []
+
+    def both(*args, **kw):
+        monkeypatch.setattr(repo_access, "connect_app", connect)
+        codes.append(choose(phone, token).status_code)
+        return connect(*args, **kw)
+    monkeypatch.setattr(repo_access, "connect_app", both)
+    kept = phone.cookies.get(ag.CHOICE_COOKIE)
+    assert kept and choose(phone, token).status_code == 409 and codes == [200]
+    drop(db)
+    assert step(phone, token)["status"] == status(web, owner)["github"]["status"] == "lost"
+
+
 def test_page_says_who_publishes(web, owner, phone, fake, db):  # noqa: F811
     token = issue(web, owner, SITE)
     assert back(phone, go(phone, token)) == "ok"
@@ -635,8 +724,14 @@ def test_cabinet_flow_is_untouched(web, owner, phone, fake, db):  # noqa: F811
     """Подключение из кабинета в том же браузере идет своей дорогой, даже если рядом открыта ссылка клиента."""
     files(fake, {"CNAME": b"another.example\n"})  # кабинету адрес в репозитории не нужен: подключает владелец проекта
     go(web, issue(web, owner, SITE))
-    r = web.post("/api/repo-access/github-app/start", headers=owner, json={
-        "consent": True, "consent_version": repo_access.APP_CONSENT_VERSION, "mode": "install"})
+
+    def start():
+        return web.post("/api/repo-access/github-app/start", headers=owner, json={
+            "consent": True, "consent_version": repo_access.APP_CONSENT_VERSION, "mode": "install"})
+    start()
+    resp = web.get("/auth/github/callback", params={"setup_action": "request"})  # без state: начатое в кабинете важнее
+    assert resp.status_code == 302 and "app.echo-ai.tech" in resp.headers["location"]
+    r = start()
     state = parse_qs(urlsplit(r.json()["url"]).query)["state"][0]
     resp = web.get("/auth/github/callback", params={"code": "good", "state": state})
     assert resp.status_code == 302 and "connected=github" in resp.headers["location"]
@@ -699,6 +794,8 @@ def test_repository_names_the_site(fake, path, data, want):  # noqa: F811
     ("astro.config.mjs", "url:https://" * 20_000),
     ("astro.config.mjs", "url:" + "https://a" * 27_000), ("sitemap.xml", "<loc>" * 50_000),
     ("index.html", "<meta " * 40_000),
+    ("astro.config.mjs", " /*" * 80_000), ("astro.config.mjs", " /**/" * 50_000), ("astro.config.mjs", "/" * 250_000),
+    ("astro.config.mjs", " #" * 120_000), ("index.html", "<!--" * 60_000), ("sitemap.xml", "<!---->" * 35_000),
     ("sitemap.xml", "<loc>" + " " * 250_000), ("CNAME", "\n" * 250_000)])
 def test_hostile_files_are_read_fast(path, data):
     """Файл пишет чужой человек, а разбор держит весь процесс: время не растет быстрее длины."""
@@ -706,6 +803,54 @@ def test_hostile_files_are_read_fast(path, data):
     began = time.process_time()
     repo_link._named(kind, data)  # noqa: SLF001
     assert time.process_time() - began < 0.5
+
+
+DEV = {"CNAME": "dev.example"}
+WORK = {"works/acme/index.html": '<link rel="canonical" href="https://acme.example/">'}
+
+
+@pytest.mark.parametrize("tree,page,want", [
+    # репозиторий разработчика с копией нашего сайта: корень или Website называют другой сайт
+    ({**DEV, **WORK}, None, False), ({**DEV, "works/acme/CNAME": "acme.example"}, None, False),
+    ({"package.json": '{"homepage": "https://dev.example"}', "works/acme/CNAME": "acme.example"}, None, False),
+    (WORK, "https://dev.example", False),
+    ({"public/CNAME": "dev.example", "public/works/acme/CNAME": SITE}, None, False),
+    ({**WORK, "works/beta/index.html": '<link rel="canonical" href="https://beta.example/">'}, None, False),
+    # настоящий сайт: в Website и homepage остались адрес кода, хостинга, старый адрес или заготовка
+    ({"app/layout.tsx": "metadataBase: new URL('https://acme.example')"}, "https://acme-web.vercel.app", True),
+    ({"package.json": '{"homepage": "https://github.com/acme/web#readme"}', "public/CNAME": SITE}, None, True),
+    ({"package.json": '{"homepage": "."}', "public/CNAME": SITE}, "сайт", True),
+    ({"astro.config.mjs": "site: 'https://example.com'", "public/robots.txt": "Host: acme.example"}, None, True),
+    ({"CNAME": SITE}, "https://dev.example", True), ({"public/CNAME": SITE}, "https://dev.example", False),
+    # общий репозиторий: рядом лежат сайты одного домена, но не разных
+    ({"apps/web/CNAME": SITE, "apps/docs/CNAME": "docs.acme.example"}, None, True),
+    ({"docs/CNAME": "docs.acme.example", "apps/web/CNAME": SITE}, None, True),
+    ({"apps/web/CNAME": SITE, "apps/two/CNAME": "beta.example"}, None, False),
+    ({"docs/CNAME": "docs.acme.example"}, None, False),
+    # адрес в комментарии
+    ({"astro.config.mjs": "export default {\n  // site: 'https://acme.example',\n}"}, None, False),
+    ({"astro.config.mjs": "/* site: 'https://acme.example' */ export default {}"}, None, False),
+    ({"_config.yml": "# url: https://acme.example\ntitle: x"}, None, False),
+    ({"index.html": '<html><!-- <link rel="canonical" href="https://acme.example/"> -->'}, None, False),
+    ({"app/layout.tsx": "{/* <link rel='canonical' href='https://acme.example/' /> */}"}, None, False),
+    ({"app/layout.tsx": "// metadataBase: new URL('https://acme.example')"}, None, False),
+    ({"sitemap.xml": "<urlset><!-- <loc>https://acme.example/</loc> --></urlset>"}, None, False),
+    ({"astro.config.mjs": "// адрес\nglob: './src/**/*.md', /* a */ site: 'https://acme.example', // b"}, None, True),
+    ({"astro.config.mjs": "api: ['/api/*'], site: 'https://acme.example' /* не закрыт"}, None, True),
+    ({"astro.config.mjs": "api: ['/api/*'], site: 'https://acme.example', /* закрыт */"}, None, True),
+    # бот или приложение, которое к сайту обращается
+    ({"config.json": '{"site_url": "https://acme.example"}'}, None, False)])
+def test_whole_repository_speaks_for_the_site(fake, tree, page, want):  # noqa: F811
+    files(fake, {path: data.encode() for path, data in tree.items()})
+    fake.gh.repo_flags = {"homepage": page}
+    client = GitHubClient("github_pat_" + "A" * 60, REPO, transport=fake.gh.transport())
+    assert repo_link.names_site(client, SITE) is want
+
+
+def test_subdomain_in_the_repository_of_its_domain(fake):  # noqa: F811
+    files(fake, {"CNAME": b"acme.example", "apps/shop/CNAME": b"shop.acme.example"})
+    client = GitHubClient("github_pat_" + "A" * 60, REPO, transport=fake.gh.transport())
+    assert [repo_link.names_site(client, h) for h in ("shop.acme.example", "x.acme.example")] == [True, False]
 
 
 def test_two_addresses_in_one_file_are_no_answer():

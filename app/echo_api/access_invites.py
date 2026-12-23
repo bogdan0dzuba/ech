@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 import sqlalchemy as sa
 
 from echo_api import domain_names
-from echo_api.models import Base, Client, Connection, Site
+from echo_api.models import Base, Client, Connection, RepoAccess, Site
 
 _inv = Base.metadata.tables["access_invite"]
 _step = Base.metadata.tables["access_invite_provider"]
@@ -168,10 +168,15 @@ def _repo(row):
 
 def note_repo(db, invite_id, status, reason=None, *, attempt=None, start=False):
     """Записать, чем кончилась попытка шага GitHub. start: попытка attempt начата, дальше принимаются только ее итоги:
-    поздний ответ прежней вкладки новую не портит. attempt None: решение человека на странице (пропуск). Без commit."""
+    поздний ответ прежней вкладки новую не портит. Итог попытки, начатой до сохраненного доступа, не пишется (второй
+    браузер отказал или отправил заявку, когда первый уже подключил): иначе он закрыл бы собой потерю этого доступа.
+    attempt None: решение человека на странице (пропуск). Без commit."""
     where = [_inv.c.id == invite_id]
-    if attempt is not None and not start:
-        where.append(_inv.c.repo_attempt == attempt)
+    access = sa.select(RepoAccess.id).where(RepoAccess.client_id == _inv.c.client_id)
+    if start:
+        where.append(~access.where(RepoAccess.status == "active").exists())  # подключили, пока эта попытка начиналась
+    elif attempt is not None:
+        where += [_inv.c.repo_attempt == attempt, ~access.where(RepoAccess.consented_at >= _inv.c.repo_at).exists()]
     db.execute(_inv.update().where(*where).values(
         repo_status=status, repo_reason=reason, repo_at=_now(), **({"repo_attempt": attempt} if start else {})))
 

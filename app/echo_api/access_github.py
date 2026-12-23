@@ -302,8 +302,9 @@ def choose(body: Choose, request: Request, db: Session = Depends(get_db),
         invites.note_repo(db, link["id"], "choosing", e.code, attempt=got.attempt)
         db.commit()
         return _error(e.code, e.status)
-    response = JSONResponse({"github": page_state(db, cid, {**link, "repo": None})},
-                            background=BackgroundTask(repo_suggest.study, cid, link["created_by"], detector))
+    answer = {"github": page_state(db, cid, {**link, "repo": None})}
+    db.rollback()  # изучение после ответа идет до минуты: соединение с базой его не ждет
+    response = JSONResponse(answer, background=BackgroundTask(repo_suggest.study, cid, link["created_by"], detector))
     response.delete_cookie(CHOICE_COOKIE, path=CHOICE_PATH)
     return response
 

@@ -369,7 +369,7 @@ def test_site_target_and_source_need_confirmed_format(db):
 
 
 def test_still_current_follows_the_connected_repository(db):
-    """Решение __PR__: заменили репозиторий или клиент выбрал поддомен: открытый раньше адаптер статью не берет."""
+    """Решение 1429: заменили репозиторий или клиент выбрал поддомен: открытый раньше адаптер статью не берет."""
     cid, gh = setup_client(db)
     src = LiveSource(SECRET, github_transport=gh.transport())
     adapter = src.get(db, cid, "site")

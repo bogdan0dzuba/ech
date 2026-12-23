@@ -890,7 +890,7 @@ def test_sweep_skips_held_client(web, db, dns):
     assert s.due(db, later) == []
 
 
-# ---------- очередность проверок и старый экран (решение __PR__) ----------
+# ---------- очередность проверок и старый экран (решение 1429) ----------
 
 
 @pytest.mark.parametrize("late_ok", [True, False])

@@ -886,7 +886,7 @@ def test_longest_blog_host_fits_the_target_field_without_hash(db):
     assert blog_export_map(db, cid, host[:-1] + "x") == {}
 
 
-# ---------- способ сменился, пока проход уже шел (решение __PR__) ----------
+# ---------- способ сменился, пока проход уже шел (решение 1429) ----------
 
 def _leave_blog(db, cid, place="path"):
     """DELETE /api/blog и ответ «в разделе сайта» другим запросом."""

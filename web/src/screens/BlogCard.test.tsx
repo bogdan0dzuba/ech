@@ -457,7 +457,7 @@ describe("Проверка записи без кнопки (Issue #499)", () =>
     }));
 });
 
-describe("Блог изменился, пока экран был открыт (решение __PR__)", () => {
+describe("Блог изменился, пока экран был открыт (решение 1429)", () => {
   const news: BlogView = { ...saved, version: "v2", state: "ready", host: "news.a.ru", description: "Новости", ownership: { verified: true, verified_at: "2026-12-23T10:00:00+00:00", method: "txt" } };
   const off: BlogView = { ...saved, version: "v3", state: "disabled", enabled: false };
   const refuse = () => vi.fn().mockRejectedValue(new ApiRequestError("blog_changed", 409));

@@ -230,7 +230,7 @@ class Claimed:  # prev_*: значения строки до захвата, и�
 
 
 class _WayChanged(Exception):
-    """Клиент сменил способ публикации, пока статья была в работе: записывать итог нельзя (решение __PR__)."""
+    """Клиент сменил способ публикации, пока статья была в работе: записывать итог нельзя (решение 1429)."""
 
 
 @dataclass
@@ -1150,7 +1150,7 @@ class Publisher:
                 site_cap = min(site_cap, 1)
             # мало страниц в индексе Google (решение 1344)
             index_hold = bool(rows) and page_watch_gate.blocked(db, client_id, now)
-            # адаптер открыт в начале прохода: клиент мог с тех пор выключить блог или выбрать другое место (решение __PR__)
+            # адаптер открыт в начале прохода: клиент мог с тех пор выключить блог или выбрать другое место (решение 1429)
             moved = any(pub.channel == "site" for pub, _, _ in rows) and not self._current(
                 db, client_id, "site", adapters["site"])
             for pub, art, var in rows:

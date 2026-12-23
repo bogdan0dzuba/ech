@@ -28,7 +28,7 @@ class BlogBody(BaseModel):
     metrika_id: StrictInt | StrictStr | None = None
     indexable: StrictBool = True
     place: Literal["subdomain"] | None = None  # кнопка «Подключить блог»: она же ответ «на поддомене» (№1206)
-    version: StrictStr | None = Field(default=None, max_length=32)  # GET version: что показывал экран (решение __PR__)
+    version: StrictStr | None = Field(default=None, max_length=32)  # GET version: что показывал экран (решение 1429)
 
 
 def _fail(e: blog_mod.BlogError):

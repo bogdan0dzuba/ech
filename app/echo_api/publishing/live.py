@@ -148,7 +148,7 @@ class LiveSource:
 
     def still_current(self, db, client_id, channel, adapter) -> bool:
         """Тот ли это способ, который `get` выбрал бы сейчас: адаптер открывают в начале прохода, а клиент мог за это
-        время выключить блог, сменить имя, площадку или ответ «где выходят статьи» (решение __PR__). Без сети и ключей.
+        время выключить блог, сменить имя, площадку или ответ «где выходят статьи» (решение 1429). Без сети и ключей.
         Анонсы (`tg`, `vk`) сверяет `crosspost.allows`."""
         return channel != CHANNEL_SITE or adapter.target() == current_target(db, client_id)
 

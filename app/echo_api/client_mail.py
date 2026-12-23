@@ -5,9 +5,9 @@
 приходит в привязанный чат Telegram, письмом не повторяется. Правила отбора статей и подключений те же, что у сводки
 (`notify.digest`).
 
-Готовый отчет (выключатель ECHO_REPORT_MAIL, по умолчанию выключен): собранный в свой срок недельный отчет с числами
-Яндекса (кроме клиента, у которого он уходит в Telegram) и месячный отчет. Только о последнем полном периоде, не старше
-REPORT_FRESH и только об отчете, собранном после того, как человек включил письма. Ключ отправленного отчета
+Готовый отчет (выключатель ECHO_REPORT_MAIL, по умолчанию выключен): собранный в свой срок (не `late`) недельный
+отчет с числами Яндекса, если он не уходит и не ушел в Telegram, и месячный отчет. Только о последнем полном периоде,
+не старше REPORT_FRESH и только об отчете, собранном после того, как человек включил письма. Ключ отправленного отчета
 запоминается и тогда, когда пункта больше нет в списке (выключатель, привязка и отвязка чата): второго письма об одном
 периоде нет.
 
@@ -36,6 +36,7 @@ from echo_api.models import (
     Membership,
     MonthlyReportPart,
     NotifyChat,
+    NotifyReportMessage,
     WeeklyReportPart,
 )
 from echo_api.notify import digest
@@ -97,12 +98,15 @@ def report_items(db: Session, client_id, covered: set[str], moment: datetime, si
     since = max(since, moment - REPORT_FRESH)
     out: list[tuple[str, str]] = []
     week = weekly_report.last_complete_week(today)
-    if "weekly_report" not in covered and db.scalar(
+    in_telegram = "weekly_report" in covered or db.scalar(select(func.count()).select_from(NotifyReportMessage).where(
+        NotifyReportMessage.client_id == client_id, NotifyReportMessage.week_start == week,
+        NotifyReportMessage.status.in_(("sent", "unknown"))))  # паузу или отвязку чата письмом не догоняем
+    if not in_telegram and db.scalar(
             select(func.count()).select_from(WeeklyReportPart).where(
                 WeeklyReportPart.client_id == client_id, WeeklyReportPart.week_start == week,
                 WeeklyReportPart.late.is_(False), WeeklyReportPart.built_at > since,
                 # без чисел Яндекса писать не о чем: кнопки «Отчет» в «Моих сайтах» без него нет
-                WeeklyReportPart.part.in_(("summary_yandex", "traffic")),
+                WeeklyReportPart.part == "summary_yandex",
                 WeeklyReportPart.status.in_(("ok", "partial")))):
         out.append(("%sweek:%s" % (REPORT, week.isoformat()),
                     "Готов отчет за неделю с %s по %s: в кабинете «Мои сайты», кнопка «Отчет»."
@@ -160,7 +164,9 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str,
                 member.mail_sent_keys = kept
             return None
         address, previous = user.email, member.mail_sent_at
-        only_reports = all(key.startswith(REPORT) for key in keys)
+        # об отчете, о котором уже писали, второй строки нет; незакрытые действия повторяются в новом письме
+        found = [(key, text) for key, text in found if not (key.startswith(REPORT) and key in known)]
+        only_reports = all(key.startswith(REPORT) for key, _ in found)
         subject, body = mail_templates.render("client_report" if only_reports else "client_action", app_origin,
                                               project=db.get(Client, client_id).name, items=lines_of(found))
         member.mail_sent_keys, member.mail_sent_at = with_reports(keys, known), moment  # резерв до сети

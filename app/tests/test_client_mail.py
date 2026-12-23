@@ -16,6 +16,7 @@ from echo_api.models import (
     Membership,
     MonthlyReportPart,
     NotifyChat,
+    NotifyReportMessage,
     WeeklyReportPart,
 )
 from echo_api.notify import sender
@@ -441,3 +442,71 @@ def test_unknown_outcome_of_report_letter_is_not_repeated(db, report_mail):
     box = Box()
     go(box, DAY + timedelta(days=1))
     assert box.sent == []
+
+
+def test_report_of_another_client_is_not_mailed(db, report_mail):
+    world(db)
+    other, _ = world(db, on=False, name="Второй", owner="petr", email="petr@example.ru")
+    weekly(db, other)
+    monthly(db, other)
+    box = Box()
+    go(box)
+    assert box.sent == []
+
+
+@pytest.mark.parametrize("status", ["sent", "unknown"])
+def test_report_delivered_to_telegram_is_not_mailed_after_pause(db, report_mail, status):
+    client, _ = world(db)
+    chat = make_chat(db, client, kinds=("weekly_report",), paused=True)
+    weekly(db, client)
+    db.add(NotifyReportMessage(client_id=client.id, chat_id=chat.id, week_start=date(2026, 11, 30), text="т",
+                               text_sha256="0" * 64, status=status, attempts=1, not_before=DAY,
+                               expires_at=DAY + timedelta(days=2), created_at=DAY))
+    db.commit()
+    box = Box()
+    go(box)
+    assert box.sent == []
+
+
+def test_next_letter_does_not_repeat_report_line_and_switch_keeps_key(db, report_mail, monkeypatch):
+    client, _ = world(db)
+    weekly(db, client)
+    box = Box()
+    go(box)
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "off")
+    make_article(db, client, "Статья")
+    go(box, DAY + timedelta(days=1))  # письмо о статье при выключенном переключателе не забывает отчет
+    monkeypatch.setenv("ECHO_REPORT_MAIL", "on")
+    make_article(db, client, "Вторая")
+    go(box, DAY + timedelta(days=2))
+    assert len(box.sent) == 3
+    assert box.sent[2][1] == "Echo AI: нужно ваше действие" and "Готов отчет" not in box.sent[2][2]
+
+
+def test_monthly_report_built_before_consent_is_not_mailed(db, report_mail):
+    client, _ = world(db)
+    monthly(db, client, built=DAY - timedelta(days=2))  # отметка стоит за сутки до DAY
+    box = Box()
+    go(box)
+    assert box.sent == []
+
+
+def test_traffic_alone_and_missing_consent_time_give_no_letter(db, report_mail):
+    client, user = world(db)
+    weekly(db, client, part="traffic")
+    box = Box()
+    go(box)
+    assert box.sent == []
+    weekly(db, client)
+    db.get(Membership, (user.id, client.id)).mail_notify_at = None
+    db.commit()
+    go(box)
+    assert box.sent == []
+
+
+@pytest.mark.parametrize("value,expected", [(None, False), ("on", True)])
+def test_api_says_whether_reports_are_mailed(db, gw, monkeypatch, value, expected):
+    monkeypatch.delenv("ECHO_REPORT_MAIL", raising=False)
+    if value:
+        monkeypatch.setenv("ECHO_REPORT_MAIL", value)
+    assert web_user(gw, "u1", "ivan").get("/api/notify/mail").json()["reports"] is expected

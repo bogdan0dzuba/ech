@@ -212,6 +212,17 @@ describe("шаг «Блог»: экран «Подключение блога»"
     await waitFor(() => expect(screen.getByTestId("where").textContent).toContain("step=done"));
   });
 
+  it("проверка узнала, что сайт на WordPress: кабинет перечитывает движок (№1206)", async () => {
+    const wp = { state: "connected", kind: "wordpress", reason: null, fix: null, checkable: true } as const;
+    const api = await show(meWith("unknown"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "error", kind: "blog", reason: "engine_unknown", fix: "engine_unknown", checkable: true })),
+      checkPublishConnection: vi.fn().mockResolvedValue({ ...pc(wp), check: { ran: true, kind: "wordpress", error: null, problem: null } }),
+    });
+    const before = api.me.mock.calls.length;
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить подключение" }));
+    await waitFor(() => expect(api.me.mock.calls.length).toBe(before + 1));
+  });
+
   it("«Проверить подключение» есть только при сохраненном доступе, спрашивает сервер и показывает свежий статус", async () => {
     const api = await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
       getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "team_pending", kind: "repo", reason: "format_pending", fix: null, checkable: true })),

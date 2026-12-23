@@ -104,6 +104,15 @@ def test_full_flow_through_the_cabinet(web, db, gw, wp):
     assert web.get("/api/site/edit").json()["edits"][0]["status"] == "rolled_back" and post["title"]["raw"] == "Кухни"
 
 
+def test_unknown_engine_with_working_access_keeps_the_permission(web, db, gw, wp):
+    """«Не знаю» при работающем доступе: сайт остается на WordPress (№1206), разрешение на правки не снимается."""
+    connect_owner(web, db, wp)
+    web.put("/api/site/edit/permission", json={"enabled": True, "confirm": True}, headers=H)
+    for engine, kept in (("unknown", True), ("tilda", False)):
+        assert web.put("/api/site", json={"url": "client.example", "engine": engine}, headers=H).status_code == 200
+        assert web.get("/api/site/edit").json()["enabled"] is kept, engine
+
+
 def test_reject_and_unknown_ids(web, db, gw, wp):
     cid, pid, post = connect_owner(web, db, wp)
     web.put("/api/site/edit/permission", json={"enabled": True, "confirm": True}, headers=H)

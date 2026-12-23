@@ -618,10 +618,12 @@ def put_site(
     # доступ WordPress относится к прежнему сайту: другой хост стирает его в той же транзакции (решение 76),
     # иначе пароль приложения ушел бы на новый адрес
     wp_credentials.on_site_changed(db, cur.client.id, url, cur.user.id)
+    # «Не знаю» при действующем доступе WordPress: движок известен (№1206), иначе статьи снова встали бы
+    engine = "wordpress" if body.engine == "unknown" and wp_credentials.works(db, cur.client.id) else body.engine
     # доступ к репозиторию сайта и формат статьи тоже относились к прежнему сайту (решение 131)
     repo_access.on_site_changed(db, cur.client.id, url, cur.user.id)
     # разрешение на безопасную правку (Issue #365) тоже относилось к прежнему сайту: новому нужно новое согласие
-    site_edit.on_site_changed(db, cur.client.id, site, url, body.engine, cur.user.id)
+    site_edit.on_site_changed(db, cur.client.id, site, url, engine, cur.user.id)
     # согласие на настройку сайта (Issue #1207) тоже дано для прежнего адреса; тот же адрес: ближайший проход сразу
     site_setup.on_site_changed(db, cur.client.id, url)
     site_setup.nudge(db, cur.client.id, counter_changed=site.metrika_counter_id != counter)
@@ -646,7 +648,7 @@ def put_site(
     fresh = [name for name, before, after in (("metrika", site.metrika_counter_id, counter),
                                               ("webmaster", site.webmaster_host_id, new_host))
              if after is not None and after != before]
-    site.url, site.engine = url, body.engine
+    site.url, site.engine = url, engine
     lead_goals.reset_on_counter_change(site, counter)  # выбор целей-заявок относился к прежнему счетчику (Issue #603)
     site.metrika_counter_id, site.webmaster_host_id = counter, new_host
     site.updated_at = now()

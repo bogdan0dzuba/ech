@@ -14,6 +14,7 @@ import { blogLag, common, connectionMark, onSetupChanged, setupChanged } from ".
 import { firstProbe } from "../loadProbe";
 import { Consent } from "./SiteSetupCard";
 import { TELEGRAM_CHANGED } from "../tgChannel";
+import { useHashAnchor } from "../ui/useHashAnchor";
 
 const LABEL: Record<AccessLinkStatus, string> = {
   pending: "ждем клиента",
@@ -239,9 +240,10 @@ function InviteCard({ onlyActive, project, domain, site, sender, yandexNow, show
   const { hash } = useLocation();
   useEffect(() => {
     if (hash !== "#access-invite") return;
-    card.current?.scrollIntoView?.({ block: "start" });
-    card.current?.focus();
+    card.current?.focus({ preventScroll: true });
   }, [hash]);
+  // прокрутку держит общий прием: сразу после перехода оболочка возвращает страницу в начало, и карточка уезжала вниз
+  useHashAnchor("#access-invite", card, data !== null);
 
   function validScope() {
     return alive.current && activeProject() === project;

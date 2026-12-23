@@ -24,6 +24,7 @@ from echo_api import wp_credentials as wpc
 from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AuditLog, Client, ClientBlog, Membership, Site, SiteProbe, SiteSetup
+from echo_api.publishing.live import site_target
 
 WP_HOST = "client.example"
 PAGE = "https://client.example/wp-admin/options-general.php"
@@ -103,6 +104,16 @@ def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue)
     assert phone.get("/api/me").status_code == 401  # вход человеку не выдан
     journal = json.dumps([[a.action, a.object_id, a.detail] for a in db.scalars(select(AuditLog))], default=str)
     assert PLAIN not in journal and PASSWORD not in journal and token not in journal and '"by_link": true' in journal
+
+
+def test_allow_button_settles_the_engine(web, owner, phone, wp, db, queue):  # noqa: F811
+    """«Создать сайт» движок не спрашивает: «Разрешить» по ссылке ставит его само, и статьям есть куда выходить."""
+    token = issue(web, owner, WP_HOST)
+    state = state_of(press(phone, token))
+    engine(db, owner, "unknown")
+    assert allow(phone, state) == "ok"
+    assert db.scalar(select(Site.engine).where(Site.client_id == cid(owner))) == "wordpress"
+    assert site_target(db, cid(owner)) == {"ready": True, "kind": "wordpress", "reason": None}
 
 
 def test_allow_button_lets_the_plugin_take_the_counter(web, owner, phone, wp, db, queue):  # noqa: F811
@@ -554,11 +565,12 @@ def test_recheck_that_finds_the_access_alive_continues_the_setup(web, owner, pho
     assert seen(phone, token)["site"]["wordpress"]["status"] == "reconnect_wordpress"  # до прохода это не «Подключено»
 
 
-@pytest.mark.parametrize("act", [
-    lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, 9),
-    lambda db, read: wpc.mark_lost(db, read.client_id, read.app_password_enc, "credentials"),
-    lambda db, read: wpc.revoke(db, read.client_id, None)])
-def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # noqa: F811
+@pytest.mark.parametrize("act, want", [
+    (lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, 9),
+     ["site", "wp_credential"]),  # проверка может записать движок сайта
+    (lambda db, read: wpc.mark_lost(db, read.client_id, read.app_password_enc, "credentials"), ["wp_credential"]),
+    (lambda db, read: wpc.revoke(db, read.client_id, None), ["wp_credential"])])
+def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act, want):  # noqa: F811
     """Порядок как в PUT /api/site: иначе «Проверить» или «Отключить» и сохранение сайта блокируют друг друга."""
     token = issue(web, owner, WP_HOST)
     assert allow(phone, state_of(press(phone, token))) == "ok"
@@ -571,7 +583,9 @@ def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # 
         event.remove(db.get_bind(), "before_cursor_execute", log)
     locks = [q for q in seen_sql if " FOR " in q or q.startswith("UPDATE")]
     assert "FROM client" in locks[0] and "FOR KEY SHARE" in locks[0]
-    assert "wp_credential" in locks[1]
+    order = ["site" if re.search(r"FROM site\s", q) else "wp_credential" if "wp_credential" in q else q
+             for q in locks[1:]]
+    assert order[:len(want)] == want
 
 
 @pytest.mark.parametrize("engine", ["tilda", "wordpress"])

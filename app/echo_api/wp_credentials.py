@@ -99,7 +99,7 @@ def wp_url(site_url: str, path: str = "") -> str:
     return "https://%s%s" % (parts.hostname, path)
 
 
-def same_site(wp_site_url: str, site_url: str) -> bool:
+def same_site(wp_site_url: str | None, site_url: str) -> bool:
     """Доступ относится к сайту: тот же хост, что у сайта клиента в кабинете (подкаталог не важен)."""
     a, b = urlsplit(wp_site_url or ""), urlsplit(site_url or "")
     return bool(a.hostname) and a.scheme == b.scheme == "https" and a.hostname == b.hostname
@@ -227,6 +227,16 @@ def get(db: Session, client_id, lock: bool = False) -> WpCredential | None:
 
 def site_of(db: Session, client_id) -> Site | None:
     return db.scalar(select(Site).where(Site.client_id == client_id))
+
+
+def learn_engine(site: Site | None) -> dict:
+    """WordPress принял доступ, значит, сайт на нем: неизвестный движок записываем сами (№1206), иначе публикатор
+    ждет ответа, который мы уже знаем. Движок, который назвал человек, не трогаем. Строка site заблокирована вызывающим,
+    commit за ним. Возвращает добавку к записи журнала."""
+    if site is None or site.engine != "unknown":
+        return {}
+    site.engine, site.updated_at = "wordpress", now()
+    return {"engine_set": True}
 
 
 def begin_attempt(db: Session, client_id) -> int:
@@ -371,7 +381,8 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
     row.revoked_at = None
     attempts.saved(row, attempt)
     _audit(db, client_id, user_id, "wordpress.connect", replaced=replaced, can_reconcile=result.can_reconcile,
-           confirmed=result.app_password_uuid is not None, **({"by_link": True} if link_valid is not None else {}))
+           confirmed=result.app_password_uuid is not None, **({"by_link": True} if link_valid is not None else {}),
+           **learn_engine(site))
     from echo_api import site_setup  # site_setup -> wp_credentials: импорт на месте, без цикла
 
     if link_valid is not None:
@@ -483,6 +494,8 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
     успел заменить или отключить доступ, и итог проверки старого пароля к новой строке не относится. Итог проверки,
     начатой позже (attempt), тоже не затирается: в ответе остается то, что записано."""
     _lock_client(db, row.client_id, user_id)
+    site = db.scalar(select(Site).where(Site.client_id == row.client_id).with_for_update()
+                     .execution_options(populate_existing=True))  # до доступа: порядок как в save
     db.refresh(row, with_for_update=True)  # пока шла проверка, настройка могла снять доступ (`mark_lost`)
     values: dict[str, Any] = {"checked_at": now(), "updated_at": now()}
     if result.problem is None:
@@ -499,7 +512,9 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
                       .where(WpCredential.id == row.id, WpCredential.status != "revoked",
                              WpCredential.app_password_enc == used, WpCredential.checked_seq <= attempt)
                       .values(**values).returning(WpCredential.id)).first() is not None
-    _audit(db, row.client_id, user_id, "wordpress.check", problem=result.problem, **({} if done else {"stale": True}))
+    fits = done and result.problem is None and site is not None and same_site(row.site_url, site.url)
+    _audit(db, row.client_id, user_id, "wordpress.check", problem=result.problem, **({} if done else {"stale": True}),
+           **(learn_engine(site) if fits else {}))
     if result.problem is None and waited and done:  # доступ снова годится: настройка его ждала
         from echo_api import site_setup  # как в save: импорт на месте, без цикла
 
@@ -598,6 +613,12 @@ def on_site_changed(db: Session, client_id, new_site_url: str, user_id) -> bool:
         **attempts.changed(WpCredential)))
     _audit(db, client_id, user_id, "wordpress.disconnect", reason="site_changed")
     return True
+
+
+def works(db: Session, client_id) -> bool:
+    """Доступ действует. Без сверки адреса: доступ к другому сайту уже стер `on_site_changed`."""
+    row = get(db, client_id)
+    return row is not None and row.status == "active"
 
 
 def load(db: Session, client_id) -> tuple[WordPressCredentials, bool] | None:

@@ -375,6 +375,18 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     expect(document.activeElement?.id).toBe("access-invite");
   });
 
+  it("подводит к карточке после того, как оболочка вернула страницу в начало", async () => {
+    const calls: string[] = [];
+    Element.prototype.scrollIntoView = function (this: Element) { calls.push(this.id); };
+    try {
+      draw("/connect#access-invite");
+      expect(calls).toEqual([]); // сразу при показе бесполезно: оболочка прокрутит в начало следом
+      await waitFor(() => expect(calls).toContain("access-invite"));
+    } finally {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  });
+
   it("участнику и поддержке карточка не показывается", () => {
     mocks.me.membership_role = "member";
     const view = draw();

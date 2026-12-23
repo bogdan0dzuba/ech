@@ -297,7 +297,7 @@ describe("Мои сайты", () => {
     ]);
     mount({ ...api, siteConnections } as typeof api, "/sites");
     const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
-    const open = await within(card).findByRole("button", { name: "Подключения shared.ru: Подключено 1 из 5" });
+    const open = await within(card).findByRole("button", { name: "Подключения shared.ru: Работает 1 из 5 сервисов" });
     await userEvent.click(open);
     expect(await within(card).findByRole("alert")).toBeTruthy();
     await userEvent.click(open);
@@ -357,7 +357,7 @@ describe("Мои сайты", () => {
     await within(card).findByText(/^Тариф скоро закончится/);
     expect(card.textContent).toContain("Старт до 27.12.2026, осталось 6 дн.");
     expect(card.textContent).toContain("Визиты за неделю, без роботов: 312 +4%");
-    expect(within(card).getByText("Подключено 2 из 5")).toBeTruthy();
+    expect(within(card).getByText("Работает 2 из 5 сервисов")).toBeTruthy();
     expect(within(card).queryByRole("button", { name: /Яндекс/ })).toBeNull();
     expect(within(card).getByRole("button", { name: "Google: нужно действие" })).toBeTruthy();
     const empty = screen.getByRole("article", { name: "Сайт example.ru" });
@@ -385,8 +385,20 @@ describe("Мои сайты", () => {
     api.sitesOverview.mockResolvedValueOnce([site("p1", "run", "ok")]);
     mount(api, "/sites");
     const card = await screen.findByRole("article", { name: "Сайт example.ru" });
-    expect(await within(card).findByRole("button", { name: "Подключения example.ru: Подключено 1 из 3" })).toBeTruthy();
+    expect(await within(card).findByRole("button", { name: "Подключения example.ru: Работает 1 из 3 сервисов" })).toBeTruthy();
     expect(within(card).queryByText(/ВКонтакте/)).toBeNull();
+  });
+
+  it("владельцу без доступа к Яндексу рядом два пути: свой аккаунт и ссылка тому, у кого он есть", async () => {
+    for (const [name, to] of [["Подключить свой", "/connect"], ["Ссылка владельцу", "/connect#access-invite"]] as const) {
+      const api = fixture();
+      api.sitesOverview.mockResolvedValueOnce([site("p1", "act", "ask_access")]);
+      mount(api, "/sites");
+      const card = await screen.findByRole("article", { name: "Сайт example.ru" });
+      await userEvent.click(await within(card).findByRole("button", { name }));
+      await waitFor(() => expect(screen.getByTestId("path").textContent).toBe(to));
+      cleanup();
+    }
   });
 
   it("отбирает сайты по состоянию и находит по адресу буквами", async () => {

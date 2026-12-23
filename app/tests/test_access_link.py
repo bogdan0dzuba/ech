@@ -224,7 +224,8 @@ def failed(reason):
 def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, goo, db):
     token = issue(web, staff)
     assert phone.get("/access-link").status_code == 200
-    assert seen(phone, token) == {"domain": HOST, "name": HOST, "google_available": True, "counter_offered": False,
+    assert seen(phone, token) == {"domain": HOST, "name": HOST, "held": False,
+                                  "google_available": True, "counter_offered": False,
                                   "yandex": {"status": "pending", "reason": None}, "yandex_extend": False,
                                   "google": {"status": "pending", "reason": None},
                                   "telegram": {"status": "off"},  # общий бот в этом тесте не настроен
@@ -464,6 +465,24 @@ def test_no_link_while_the_service_is_stopped(web, staff, monkeypatch):
     monkeypatch.setattr(service_hold, "is_held", lambda *a: True)
     resp = web.post("/api/access-link", headers=staff, json={"domain": HOST})
     assert resp.status_code == 409 and resp.json() == {"error": "service_hold"}
+
+
+@pytest.mark.parametrize("how", ["suspended", "closed", "site_off"])
+@pytest.mark.parametrize("provider", ["yandex", "google"])
+def test_stopped_project_does_not_send_the_client_to_a_service(web, staff, phone, ya, goo, db, how, provider):
+    """Раунд 13, п. 9: доступ не сохранился бы. Страница узнает об остановке до ухода; сняли ее, и ссылка работает."""
+    token = issue(web, staff)
+    values = {"site_off_at": now()} if how == "site_off" else {"status": how}
+    assert seen(phone, token)["held"] is False
+    change(db, update(Client).where(Client.id == cid(staff)).values(**values))
+    shown = seen(phone, token)
+    assert shown["held"] is True and shown["site"] is None
+    resp = press(phone, token, provider=provider)
+    assert (resp.status_code, resp.json()) == (409, {"error": "service_hold"})
+    assert seen(phone, token)[provider]["status"] == "pending"  # вход не начат
+    change(db, update(Client).where(Client.id == cid(staff)).values(status="active", site_off_at=None))
+    give(phone, token, provider)
+    assert seen(phone, token)[provider]["status"] == "connected"
 
 
 # ---- что берем из аккаунта ------------------------------------------------------------------------------------------

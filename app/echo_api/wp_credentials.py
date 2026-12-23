@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
 from echo_api import client_rows, crypto
-from echo_api.models import AuditLog, Site, WpCredential, now
+from echo_api.models import AuditLog, Client, Site, WpCredential, now
 from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 
 PROVIDER = "wordpress"
@@ -44,6 +44,7 @@ PATH_RE = re.compile(r"^(/[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,39}){0,3}$")  # без
 # проблемы проверки, после которых доступ не годится до действия клиента (при повторной проверке: needs_action)
 PERMANENT = frozenset({"credentials", "not_logged_in", "excessive_rights", "insufficient_rights", "forbidden",
                        "rest_disabled", "redirect", "url", "tls", "not_app_password"})
+LOST = frozenset({"credentials", "not_logged_in"})  # WordPress не узнал сохраненный пароль (`mark_lost`)
 # временные: сеть, имя, неожиданный ответ; статус не меняется, клиенту показывается итог проверки
 TEMPORARY = frozenset({"network", "resolve", "unexpected"})
 # итоги проверки, при которых выданный кнопкой «Разрешить» пароль на сайте отзывать нечем или незачем (неверный пароль,
@@ -416,6 +417,23 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
     db.commit()
     db.refresh(row)
     return row
+
+
+def mark_lost(db: Session, client_id, used: bytes, problem: str) -> bool:
+    """Сайт отказал сохраненному паролю, и это подтверждено (`LOST`): доступ ждет действия клиента. False: пароль тем
+    временем заменили или доступ отключили, отказ относился к прежнему."""
+    if problem not in LOST:
+        raise ValueError("не потеря доступа")
+    # журнал ссылается на клиента внешним ключом: берем его строку раньше доступа, как остальные
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
+    done = db.execute(update(WpCredential)
+                      .where(WpCredential.client_id == client_id, WpCredential.status == "active",
+                             WpCredential.app_password_enc == used)
+                      .values(status="needs_action", reason=problem, checked_at=now(), updated_at=now())).rowcount == 1
+    if done:
+        db.add(AuditLog(client_id=client_id, actor_role="system", action="wordpress.lost", detail={"problem": problem}))
+    db.commit()
+    return done
 
 
 def recheck(db: Session, checker: Checker, client_id, user_id) -> WpCredential:

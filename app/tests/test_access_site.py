@@ -11,12 +11,13 @@ import pytest
 from sqlalchemy import select, text, update
 from test_access_link import H, browser, change, cid, create, issue, phone, seen, staff, status  # noqa: F401
 from test_blog import dns  # noqa: F401
-from test_site_setup import UIN, begin, codes, go, with_counter, world  # noqa: F401
+from test_site_setup import EMPTY, UIN, begin, codes, go, repo_row, with_counter, world, wp_access  # noqa: F401
 from test_wp_authorize import wp  # noqa: F401
 from test_wp_credentials import PASSWORD, PLAIN, UUID, row, unlimit
 
 from echo_api import access_site, blog_sweep, service_hold, site_setup
 from echo_api import wp_authorize as wa
+from echo_api import wp_credentials as wpc
 from echo_api.main import app
 from echo_api.models import AuditLog, Client, Membership, Site, SiteSetup
 
@@ -403,6 +404,73 @@ def test_plugin_step_is_shown_when_access_is_given(web, owner, phone, wp, db, qu
     resp = phone.post("/access-link/site/check", headers=H, json={"token": token})
     assert resp.status_code == 200 and len(queue.jobs) == 1  # «Сделано, проверить» запускает проход настройки
     assert status(web, owner)["wordpress"] == "connected"  # у сотрудника шаг плагина назван в карточке настройки
+
+
+@pytest.mark.parametrize("need", access_site.PLUGIN_TROUBLE)
+def test_plugin_that_did_not_take_the_counter_is_not_ready(web, owner, phone, wp, db, queue, need):  # noqa: F811
+    """Раунд 13, п. 8: доступ есть, а счетчика на сайте нет. «Подключено» это только про статьи."""
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    setup_state(db, owner, needs=[{"code": need}])
+    assert seen(phone, token)["site"]["wordpress"]["status"] == need
+    queue.jobs.clear()
+    site_setup._queued.clear()
+    phone.post("/access-link/site/check", headers=H, json={"token": token})
+    assert len(queue.jobs) == (need == "code_not_visible")  # очистить кэш может клиент, остальное сотрудник
+
+
+@pytest.mark.parametrize("channel", ["wordpress", "repo"])
+def test_sleeping_counter_is_shown_where_we_install_the_code(db, world, monkeypatch, channel):  # noqa: F811
+    """Раунд 13, п. 7: вставка не работает или стоит в тег-менеджере. Кода не даем, но и «готово» не пишем."""
+    client, user = with_counter(db, world)
+    if channel == "repo":
+        world.engine = "static"
+        change(db, update(Site).where(Site.client_id == client).values(engine="static"))
+        repo_row(db, client, user)
+    else:
+        world.plugin = dict(EMPTY)
+        wp_access(db, client, user, world)
+    world.tag_manager = True
+    begin(db, client, user)
+    go(db, client, world, 3)
+    assert codes(db, client) == ["install_code"]
+    code = lambda: access_site.page_state(db, client)["code"]  # noqa: E731
+    assert code() == {"status": "check", "check": "unseen", "counter_id": "555001"}
+    world.visits = {555001: 4}
+    go(db, client, world)
+    assert (access_site.page_state(db, client) or {}).get("code") is None  # данные идут: искать нечего
+    real = site_setup.view
+    steps = {"code": False, "webmaster": True, "counter": True, "data": False}
+    for needs, want in ((("install_code", "inactive"), "check"), (("install_code", "metrika_silent"), "wait"),
+                        (("install_code", "pr_closed"), "staff"), (("install_code", None), "staff"),
+                        (("code_not_visible", None), "staff" if channel == "repo" else None),
+                        (("choose_counter", None), None)):
+        need = {"code": needs[0], **({"reason": needs[1]} if needs[1] else {})}
+        monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {**real(*a), "status": "active", "needs": [need],
+                                                                       "steps": steps})
+        assert ((access_site.page_state(db, client) or {}).get("code") or {}).get("status") == want, needs
+        if needs[1] == "inactive":
+            assert code()["check"] == "off"
+
+
+def test_link_restores_the_access_the_site_refused(web, owner, phone, wp, db):  # noqa: F811
+    """Раунд 13, п. 4: настройка узнала, что пароль не принимают, и действующая ссылка предлагает вернуть доступ."""
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    used = row(db).app_password_enc
+    assert press(phone, token).status_code == 409
+    assert wpc.mark_lost(db, cid(owner), b"other", "credentials") is False  # доступ тем временем заменили
+    assert seen(phone, token)["site"]["wordpress"]["status"] == "connected"
+    assert wpc.mark_lost(db, cid(owner), used, "credentials") is True
+    assert wpc.mark_lost(db, cid(owner), used, "credentials") is False  # второй раз в журнал не пишем
+    assert status(web, owner)["wordpress"] == "lost"
+    shown = seen(phone, token)["site"]["wordpress"]
+    assert (shown["status"], shown["again"]) == ("pending", True)
+    unlimit(db)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    assert row(db).status == "active"
+    with pytest.raises(ValueError):
+        wpc.mark_lost(db, cid(owner), used, "network")
 
 
 def test_wordpress_in_a_folder_is_offered_at_its_address(web, owner, phone, wp, db):  # noqa: F811

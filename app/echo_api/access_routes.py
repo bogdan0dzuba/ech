@@ -270,8 +270,9 @@ def _opened(db, token):
 
 def _view(db, token):
     data = _opened(db, token)
+    held = service_hold.is_held(db, data["client_id"])  # доступ не сохранится (`_save`): страница ничего не просит
     steps = {p: _step(db, data, p) for p in data["steps"]}
-    return {"domain": data["domain"], "name": invites.readable(data["domain"]), **steps,
+    return {"domain": data["domain"], "name": invites.readable(data["domain"]), "held": held, **steps,
             "yandex_extend": _extendable(db, data["client_id"]),
             "google_available": google_oauth.configured(),
             "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
@@ -321,6 +322,8 @@ def start(body: Start, db=Depends(get_db)):
     create = body.create and body.provider == "yandex"
     counter = create and body.counter and y.write_enabled()
     data = _opened(db, body.token)
+    if service_hold.is_held(db, data["client_id"]):
+        raise HTTPException(409, "service_hold")
     step = _step(db, data, body.provider)
     if not (step.get("gap") or create and step["status"] == "connected" and _extendable(db, data["client_id"])):
         _refuse_done(step)

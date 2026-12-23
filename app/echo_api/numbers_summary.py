@@ -523,15 +523,15 @@ _STRATEGY_GOOGLE = "$.state[*] ? (%s).items[*]" % " || ".join('@.key == "%s"' % 
 
 def _google_data(db: Session, client_id, conn: Connection | None) -> dict:
     """Способ подключения Google и остатки его данных (Issue #1508) счетчиками; свой сбой не роняет сводку клиента."""
-    live = conn is not None and conn.status != "revoked"
+    live = conn if conn is not None and conn.status != "revoked" else None
     try:
         def count(model, *where) -> int:
-            return db.scalar(select(func.count()).select_from(model).where(model.client_id == client_id, *where))
+            return db.scalar(select(func.count()).select_from(model).where(model.client_id == client_id, *where)) or 0
 
-        out = {"via": "none" if not live else "link" if conn.delegated_domain else "cabinet",
-               "since": _moment(conn.attempt_at or conn.created_at) if live else "-", "strategies": "-", "rows": "-",
+        out = {"via": "none" if live is None else "link" if live.delegated_domain else "cabinet",
+               "since": _moment(live.attempt_at or live.created_at) if live else "-", "strategies": "-", "rows": "-",
                "baseline": count(SiteBaselineItem, SiteBaselineItem.origin.in_(BASELINE_GOOGLE))}
-        if not live:
+        if live is None:
             out["strategies"] = count(Strategy, func.jsonb_path_exists(
                 Strategy.result, cast(literal(_STRATEGY_GOOGLE), JSONPATH)))
             out["rows"] = sum((

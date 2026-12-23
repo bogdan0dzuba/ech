@@ -131,11 +131,13 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       },
     );
   }, [api, show]);
-  // Ответ об изучении или подтверждении формата. Пока его ждали, начали перечитывать доступ (его могли отключить): ответ мог
+  // Ответ на действие, которое подключения не меняет: проверка, изучение, формат, согласие. true: перечитываем. Пока его ждали, начали перечитывать доступ (его могли отключить): ответ мог
   // задержаться в сети и быть старше, поэтому чтение им не отменяем, а начинаем заново
-  const showStudied = useCallback((data: Access) => {
-    if (reading.current === read.current) fetchState();
+  const showAnswer = useCallback((data: Access) => {
+    const again = reading.current === read.current;
+    if (again) fetchState();
     else show(data);
+    return again;
   }, [fetchState, show]);
   useEffect(() => {
     fetchState();
@@ -165,7 +167,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
         if (!actual()) return;
         saved = await api.detectRepoFormat();
       }
-      if (actual()) showStudied(saved);
+      if (actual()) showAnswer(saved);
     } catch (err) {
       if (!actual()) return;
       setError(repoErrorText(err));
@@ -185,7 +187,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     setProblem(null);
     try {
       const saved = await api.confirmRepoFormat(hash);
-      if (actual()) showStudied(saved);
+      if (actual()) showAnswer(saved);
     } catch (err) {
       if (!actual()) return;
       setError(repoErrorText(err));
@@ -291,7 +293,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       const r = await api.checkRepoAccess();
       if (!alive.current) return;
       const { problem: p, ...rest } = r;
-      show(rest);
+      if (showAnswer(rest)) return; // доступ перечитывается: говорить об итоге прежней проверки рано
       if (p) setProblem(repoReasonText(p));
       else if (rest.status === "needs_action" && rest.reason === "forbidden") setNote(isApp(rest) ? "Проверили: репозиторий читается, но запись не подтверждена. Откройте страницу приложения на GitHub («Configure») и примите его права." : "Проверили: репозиторий читается, но запись не подтверждена. Сохраните токен с правом записи.");
       // отказ или отключение видны ниже своим текстом: «читается» рядом с ними было бы неправдой
@@ -319,7 +321,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     try {
       const saved = await run();
       if (!alive.current) return;
-      show(saved);
+      showAnswer(saved);
       setReconsent(false);
       setAmConsent(false);
       setAmOpen(false);

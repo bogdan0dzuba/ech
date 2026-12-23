@@ -623,6 +623,20 @@ describe("поздний ответ не возвращает прежнее п�
     expect(await screen.findByText("Не подключено")).toBeTruthy();
   });
 
+  it("ответ «Проверить доступ» не отменяет чтение, начатое позже него, и об итоге не говорит", async () => {
+    const slow = later();
+    const checking = later();
+    const getRepoAccess = vi.fn().mockResolvedValueOnce(noFormat).mockReturnValueOnce(later().promise).mockResolvedValue(none);
+    await show(owner, { getRepoAccess, detectRepoFormat: vi.fn().mockReturnValue(slow.promise), checkRepoAccess: vi.fn().mockReturnValue(checking.promise) });
+    await screen.findByText("Изучаем ваш репозиторий…");
+    await userEvent.click(screen.getByRole("button", { name: "Проверить доступ" }));
+    slow.fail(new ApiRequestError("not_connected", 409));
+    await waitFor(() => expect(getRepoAccess).toHaveBeenCalledTimes(2));
+    checking.done(noFormat);
+    expect(await screen.findByText("Не подключено")).toBeTruthy();
+    expect(screen.queryByText("Проверили: доступ читается.")).toBeNull();
+  });
+
   it("чтение не удалось: ответ изучения показываем без нового чтения", async () => {
     const slow = later();
     const getRepoAccess = vi.fn().mockResolvedValueOnce(noFormat).mockRejectedValue(new ApiRequestError("network", 0));

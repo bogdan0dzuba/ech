@@ -200,7 +200,9 @@ def set_handoff(db: Session, client_id, user_id, mode: str | None) -> dict:
     if service_hold.is_held(db, client_id, service_hold.FULL):
         db.rollback()
         raise PublishConnectionError("service_hold", 409)
-    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update())
+    repo_access.hold_place(db, client_id, user_id)
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
     if site is None:
         db.rollback()
         raise PublishConnectionError("no_site", 409)

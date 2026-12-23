@@ -123,6 +123,24 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.names("ops/deploy-switch"), [])
         self.assertEqual(self.names("api/seo/wordstat.py"), ["api"])
 
+    def test_guides_reach_their_tests(self):
+        """PR 1417: правку guides/*.md инструмент называл проверенной, а тест инструкций падал уже в CI."""
+        job = dc.plan(["web/src/guides/google-ga4-find.md", "web/src/deleted.md"], {})[-1]
+        self.assertEqual((job[0], job[2][-1]), ("кабинет: связанные тесты", "src/guides/google-ga4-find.md"))
+
+    def test_migration_that_waits_for_a_person_is_named(self):
+        head = "import sqlalchemy as sa\nfrom alembic import op\nrevision = '1'\ndown_revision = '0'\n\n\ndef upgrade():\n"
+        add = "op.add_column('t', sa.Column('a', sa.Integer(), nullable=True))\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root, place = Path(tmp), "app/migrations/versions/"
+            (root / place).mkdir(parents=True)
+            (root / place / "1.py").write_text(head + "    " + add, encoding="utf-8")
+            (root / place / "2.py").write_text(head + "    for t in 'ab':\n        " + add, encoding="utf-8")
+            held = dc.manual_migrations([place + "1.py", place + "2.py", place + "deleted.py", "app/echo_api/x.py"], root)
+        self.assertEqual(len(held), 1)
+        self.assertIn("2.py: ", held[0])
+        self.assertIn("For", held[0])
+
     def test_api_runs_without_root(self):
         for uid, first in ((0, "runuser"), (1000, sys.executable)):
             with mock.patch.object(dc.os, "geteuid", return_value=uid):
@@ -194,6 +212,19 @@ class PlanTests(unittest.TestCase):
         first, second = (c[0] for c in seen.call_args_list)
         self.assertEqual([j[0][2] for j in (first[0], second[0])], [["pytest"], ["pytest", "--lf"]])
         self.assertFalse({"DATABASE_URL", "PYTHONPATH"} & set(first[1]))
+
+    def test_crossed_locks_are_shown_even_when_tests_pass(self):
+        def run(jobs, env, cores, logs):
+            Path(env["ECHO_TEST_LOCK_ORDER"]).write_text(text, encoding="utf-8")
+            return []
+        for text in ("page и state\n", ""):
+            out = io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), \
+                    mock.patch.multiple(dc, CACHE=Path(tmp), changed_files=lambda _: ["x"], read_sources=dict, uncovered=lambda *_: [],
+                                        plan=lambda *_: [("а", ".", ["true"], 1)], catch_signals=lambda: None, execute=run):
+                self.assertEqual(dc.main([]), 0)
+            self.assertEqual("page и state" in out.getvalue(), bool(text))
+            self.assertEqual("Есть встречный порядок блокировок" in out.getvalue(), bool(text))
 
     def test_failed_reruns_only_failed_and_never_nothing(self):
         jobs = [("а", ".", ["true"], 1), ("б", ".", ["true"], 1)]

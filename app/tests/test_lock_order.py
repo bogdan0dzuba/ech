@@ -1,0 +1,75 @@
+"""Подсказка о встречном порядке блокировок (lock_order.py)."""
+import lock_order as lo
+import pytest
+from lock_order import KEY_SHARE, NO_KEY_UPDATE, SHARE, UPDATE
+from sqlalchemy import select, text, update
+
+from echo_api.models import Client
+
+PARENTS = {"page": {"client_id": "client", "parent_id": "page"}, "log": {"actor_id": "app_user", "client_id": "client"}}
+
+
+@pytest.mark.parametrize("sql, params, want", [
+    ("INSERT INTO log (id, actor_id, note) VALUES (1, 2, 3)", {}, [("app_user", KEY_SHARE)]),
+    ("INSERT INTO log (id, actor_id, client_id) VALUES (1, 2, 3)",
+     {"actor_id": None, "client_id": 3}, [("client", KEY_SHARE)]),
+    ("INSERT INTO page (id, parent_id) VALUES (1, 2)", {}, []),
+    ("UPDATE page SET note=1 WHERE page.client_id = 5", {}, [("page", NO_KEY_UPDATE)]),
+    ("UPDATE page SET client_id=1 WHERE id = 5", {}, [("page", NO_KEY_UPDATE), ("client", KEY_SHARE)]),
+    ("DELETE FROM page WHERE id = 1", {}, [("page", UPDATE)]),
+    ("SELECT page.id \nFROM page JOIN client ON true \nWHERE page.id = 1 FOR UPDATE", {},
+     [("page", UPDATE), ("client", UPDATE)]),
+    ("SELECT 1 FROM page JOIN client ON true WHERE true FOR KEY SHARE OF client", {}, [("client", KEY_SHARE)]),
+    ("SELECT 1 FROM page WHERE true FOR NO KEY UPDATE SKIP LOCKED", {}, [("page", NO_KEY_UPDATE)]),
+    ("SELECT id FROM page WHERE id = 1", {}, []),
+    ("SELECT pg_advisory_xact_lock(hashtext(%(k)s))", {"k": "strategy:7"}, [("adv:strategy", UPDATE)]),
+    ("SELECT pg_advisory_xact_lock(%(k)s)", {"k": 7}, [("adv:notify/team.py", UPDATE)]),
+])
+def test_statement_locks(sql, params, want):
+    assert lo.statement_locks(sql, params, PARENTS, "notify/team.py _lock") == want
+
+
+def tx(*locks):
+    return [(name, mode, "место " + name) for name, mode in locks], "тест"
+
+
+def test_crossed_order_is_found_and_common_first_lock_clears_it():
+    one, two = (("page", UPDATE), ("state", NO_KEY_UPDATE)), (("state", NO_KEY_UPDATE), ("page", UPDATE))
+    assert list(lo.crossed([tx(*one), tx(*two)])) == [("page", "state")]
+    assert not lo.crossed([tx(*one), tx(*one)])
+    gate = ("client", UPDATE)
+    assert not lo.crossed([tx(gate, *one), tx(("client", KEY_SHARE), *two)])
+    # общая блокировка в совместимых режимах или взятая позже никого не останавливает
+    assert lo.crossed([tx(("client", KEY_SHARE), *one), tx(("client", KEY_SHARE), *two)])
+    assert ("page", "state") in lo.crossed([tx(gate, *one), tx(*two, gate)])
+
+
+def test_compatible_modes_do_not_cross():
+    assert not lo.crossed([tx(("a", KEY_SHARE), ("b", UPDATE)), tx(("b", UPDATE), ("a", NO_KEY_UPDATE))])
+    assert not lo.crossed([tx(("a", SHARE), ("b", UPDATE)), tx(("b", UPDATE), ("a", SHARE))])
+
+
+def test_report_is_silent_about_known_pairs():
+    found = lo.crossed([tx(("page", UPDATE), ("state", UPDATE)), tx(("state", UPDATE), ("page", UPDATE))])
+    assert lo.report(found, {("page", "state")}) == ""
+    assert lo.report(found, set()).splitlines()[0] == "page и state"
+    assert ("app_user", "client") in lo.known_pairs()
+
+
+def test_records_only_server_code_and_only_touched_rows(db, monkeypatch):
+    watch = lo.LockOrder("нет", True)
+    try:
+        monkeypatch.setattr(watch, "place", lambda: "a.py f")
+        db.execute(select(Client.id).where(Client.slug == "нет").with_for_update())  # строк нет, блокировки тоже
+        db.execute(text("SELECT pg_advisory_xact_lock(1)"))
+        db.add(Client(slug="lock-order", name="x"))
+        db.flush()
+        db.execute(update(Client).where(Client.slug == "lock-order").values(name="y"))
+        monkeypatch.setattr(watch, "place", lambda: None)
+        db.execute(text("SELECT pg_advisory_xact_lock(2)"))
+        db.rollback()
+        seen = [[(n, m) for n, m, _ in locks] for locks in watch.seen]
+        assert seen == [[("adv:a.py", UPDATE), ("client", NO_KEY_UPDATE)]]
+        assert not watch.open
+    finally:
+        watch.close()

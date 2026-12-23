@@ -29,6 +29,8 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import migration_gate
+
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "echo-dev"
 LOCKS = ("app/requirements.lock", "scripts/requirements-articles.txt")
@@ -125,6 +127,13 @@ def uncovered(changed, files, graph):
     return [p for p in changed if not areas.search(p) and not select_tests([p], files, graph)]
 
 
+def manual_migrations(changed, root=ROOT):
+    """Новые миграции, с которыми автовыкат остановится и будет ждать человека, и почему (scripts/migration_gate.py)."""
+    files = [p for p in changed if re.match(r"app/migrations/versions/[^/]+\.py$", p) and (root / p).is_file()]
+    found = [(p, migration_gate.reasons((root / p).read_bytes())) for p in files]
+    return [f"{p}: {'; '.join(why)}" for p, why in found if why]
+
+
 def test_command(path):
     name = path[len("scripts/"):]
     if path.endswith(".py"):
@@ -153,7 +162,8 @@ def plan(changed, files, graph=None):
     if app:
         jobs.append(("сервер", "app", ["pytest", "-q", "-n", "3", "--dist", "loadfile", *app], 3))
     if under("web/"):
-        src = [p[4:] for p in under("web/src/") if p.endswith((".ts", ".tsx")) and (ROOT / p).is_file()]
+        # не только ts: тесты читают и инструкции (guides/*.md)
+        src = [p[4:] for p in under("web/src/") if (ROOT / p).is_file()]
         jobs.append(("кабинет: типы", "web", ["npx", "tsc", "--noEmit"], 1))
         if any(WEB_CONFIG.match(p) for p in changed):
             jobs.append(("кабинет: все тесты", "web", ["npx", "vitest", "run"], 3))
@@ -340,6 +350,10 @@ def main(argv=None):
         if blind:
             note += f" Без проверки здесь: {len(blind)}, список выше."
             print("Для этих файлов тестов не нашел (ops/ проверяет только CI, bootstrap: его тесты меняют систему):\n  " + "\n  ".join(blind))
+        if held := manual_migrations(changed):
+            note += " Миграция сама на сервер не уедет."
+            print("Автовыкат остановится и вместе со всеми следующими PR будет ждать человека. Если правка только добавляет, "
+                  "перепиши: прямые op.add_column и op.create_table без циклов и своих функций:\n  " + "\n  ".join(held))
         if o.list or not jobs:
             for name, cwd, cmd, _ in jobs:
                 print(f"  {name}: (cd {cwd} && {' '.join(cmd)})")
@@ -355,7 +369,13 @@ def main(argv=None):
         if o.env:
             return subprocess.run(o.command, cwd=ROOT / "app", env=ready).returncode
         logs, start = Path(tempfile.mkdtemp(prefix="echo-dev-check.")), time.time()
-        failed = execute(jobs, ready, max(2, os.cpu_count() or 2), logs)
+        # app/tests/lock_order.py: в каком порядке транзакции берут блокировки
+        locks = logs / "lock-order"
+        failed = execute(jobs, dict(ready, ECHO_TEST_LOCK_ORDER=str(locks)), max(2, os.cpu_count() or 2), logs)
+    if crossed := locks.read_text(encoding="utf-8").strip() if locks.exists() else "":
+        note += " Есть встречный порядок блокировок, выше."
+        print("Две транзакции берут блокировки в разном порядке: одновременно они могут упереться друг в друга, ответ 500. "
+              "Возьми одну и ту же строку первой в обеих; если это уже так, см. app/tests/lock_order.py:\n" + crossed)
     CACHE.mkdir(parents=True, exist_ok=True)
     state.write_text(json.dumps(failed, ensure_ascii=False), encoding="utf-8")
     print(f"Итог за {time.time() - start:.0f} с: " + (f"упало {len(failed)}: {', '.join(failed)}" if failed else "все прошло")

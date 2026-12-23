@@ -154,6 +154,28 @@ def test_demand_does_not_bring_back_a_replaced_or_outdated_set(db, tmp_path):
     assert svc.topic_set_of(db, cid, svc.site_of(db, cid)).source == "manual"
 
 
+def test_same_set_of_another_client_is_not_taken_for_own(db, tmp_path, monkeypatch):
+    """Одинаковые темы и бриф у двух клиентов: набор первого не мешает второму получить свой, числа не переходят."""
+    monkeypatch.setattr(svc, "cloud_brief_sha", lambda _db, _cid: "a" * 64)
+    one, two = make(db, "kuhni"), make(db, "okna")
+    bare = body_of(db, one)
+    put(tmp_path, "kuhni", "2026-12-17.json", {**bare, "topics": [{**bare["topics"][0], "demand": demand(900)}]})
+    put(tmp_path, "okna", "2026-12-17.json", bare)
+    assert run(tmp_path)[0].status == "topics_loaded"
+    assert run(tmp_path, "okna")[0].status == "topics_loaded"
+    assert [t["demand"] for t in svc.topic_set_of(db, two, svc.site_of(db, two)).topics] == [None]
+
+
+def test_same_set_pasted_again_by_hand_gets_demand_once(db, tmp_path):
+    cid = make(db)
+    bare = body_of(db, cid)
+    put(tmp_path, "kuhni", "2026-12-17.json", {**bare, "topics": [{**bare["topics"][0], "demand": demand(900)}]})
+    assert run(tmp_path)[0].status == "topics_loaded"
+    svc.import_topic_set(db, cid, None, bare)
+    db.commit()
+    assert [run(tmp_path)[0].status for _ in range(2)] == ["topics_loaded", "topics_unchanged"]
+
+
 def test_demand_for_a_set_of_the_previous_brief_is_not_a_refusal(db, tmp_path):
     cid = make(db)
     old = body_of(db, cid)

@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 from test_content_input import counts_of, full, item_of, manifest_of, run, sha  # noqa: F401  full это фикстура
 
 from echo_api import queries_export as qe
@@ -22,8 +22,8 @@ def put(db, cid, rows=ROWS, host=OWN, fetched=None, status="ok", error=None, yan
     if old is not None:
         db.delete(old)
         db.flush()
-    db.add(WmQuery(client_id=cid, host_id=host, status=status, error=error, dropped_pii=0, rows=rows, period_from=date(2026, 11, 23),
-                   period_to=date(2026, 12, 20), fetched_at=fetched or now(), attempted_at=now()))
+    db.add(WmQuery(client_id=cid, host_id=host, status=status, error=error, dropped_pii=0, rows=rows,
+                   period_from=date(2026, 11, 23), period_to=date(2026, 12, 20), fetched_at=fetched or now(), attempted_at=now()))
     db.commit()
 
 
@@ -173,6 +173,18 @@ def test_failure_does_not_stop_the_channel(own, db):
     put(db, own, rows=[{"query": "без показов"}])
     out = run(db)
     assert "brief-public.md" in item_of(out)["files"] and out["counts"]["queries_error"] == 1 and journal(db) == []
+
+
+def test_database_failure_does_not_stop_the_channel(own, db, monkeypatch):
+    monkeypatch.setattr(qe, "pending", lambda session, *_: session.execute(text("select 1/0")))
+    out = run(db)
+    assert "brief-public.md" in item_of(out)["files"] and out["counts"]["queries_error"] == 1
+
+
+def test_withdrawal_is_given_once_per_run(own, db):
+    have = manifest_of(item_of(run(db)))
+    put(db, own, yandex="needs_action")
+    assert [set(i["files"]) for i in run(db, have)["items"]] == [{qe.NAME}]
 
 
 @pytest.mark.parametrize("state", [{"fetched": now() - timedelta(days=8)}, {"status": "empty", "rows": None}])

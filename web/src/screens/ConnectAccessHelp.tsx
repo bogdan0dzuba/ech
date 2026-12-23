@@ -89,9 +89,11 @@ export function accessSteps(probe: SiteProbe, me: Me, skipped: ReadonlySet<Servi
       : "Подключите Яндекс на экране «Подключения». Если счетчик и сайт в Вебмастере на аккаунте другого человека, отправьте ему ссылку: там же «Отправить ссылку владельцу».");
   } else {
     const rights = webmasterRights(site);
-    const hostLead = skipped.has("webmaster") && !site.webmaster_host_id ? null : leads?.webmaster ?? null;
+    // Пропущенный Вебмастер не просим и тогда, когда сайт туда уже добавили мы: «Подключения» пишут «Пропущено»
+    const ours = leads?.webmaster ?? null;
+    const hostLead = skipped.has("webmaster") ? null : ours;
     steps.push(...new Set([counterLead, hostLead].filter((x) => x !== null).map(leadStep).filter((x) => x !== null)));
-    if (rights && rights !== "ok" && !hostLead) steps.push(`${WEBMASTER_RIGHTS[rights].note}.`);
+    if (rights && rights !== "ok" && !ours) steps.push(`${WEBMASTER_RIGHTS[rights].note}.`);
     if (!site.metrika_counter_id && !skipped.has("metrika") && !counterLead) {
       steps.push(probe.counters.status === "found" && probe.counters.ids.some((id) => !probe.counters.inactive?.includes(id))
         ? "На сайте стоит счетчик Метрики, но в проекте он не выбран. Выберите его на шаге «Яндекс Метрика». Если в списке его нет, он на другом аккаунте, например у прежнего подрядчика: попросите у него доступ."

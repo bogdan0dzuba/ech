@@ -258,8 +258,9 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     : blank.first ? (blank.first === "google" ? "collect" : "collecting")
     : yandexOn && setupRaw.status === "loading" ? "loading"
       : numbersWait(me, setupRaw.status === "ready" ? setupRaw.data : null);
-  // Счетчика на сайте нет: свежих чисел тоже нет, пустой блок не показываем
-  const freshShown = wait !== "loading" && wait !== "yandex" && wait !== "setup" && wait !== "choose" && wait !== "counter";
+  // Счетчика на сайте нет: свежих чисел тоже нет, пустой блок не показываем. Настройка остановилась по сроку: код могли поставить без нее
+  const codeLater = setupRaw.status === "ready" && setupRaw.data?.status === "expired";
+  const freshShown = wait !== "loading" && wait !== "yandex" && wait !== "setup" && wait !== "choose" && (wait !== "counter" || codeLater);
   const rangeKey = `${metricRange.period}:${metricRange.range ? `${metricRange.range.from}/${metricRange.range.to}` : ""}`;
   const dates = sourceDates?.key === rangeKey ? sourceDates : null;
   const changeMetricRange = (v: HomeRange) => {

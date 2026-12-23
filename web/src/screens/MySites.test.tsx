@@ -83,7 +83,7 @@ describe("Мои сайты", () => {
 
   it("клиенту его проект без адреса виден: это его будущий сайт", async () => {
     const api = fixture();
-    api.listProjects.mockResolvedValue({ projects: [{ ...own, name: "Пустой", site_url: null }, { ...shared, site_url: "https://b.example" }], current: own.id, limit: 10 });
+    api.listProjects.mockResolvedValue({ projects: [{ ...own, name: "Пустой", site_url: null, promotion: "setup" }, { ...shared, site_url: "https://b.example" }], current: own.id, limit: 10 });
     mount(api);
     expect(await screen.findByText("Пустой")).toBeTruthy();
     expect(screen.getByText(/Своих сайтов: 1 из 10/)).toBeTruthy();

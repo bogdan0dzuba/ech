@@ -1097,6 +1097,9 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     await settle();
     assert.match(words(last(page)), start);
     assert.doesNotMatch(words(last(page)), /Дальше этим займется/);
+    const total = page.elements.done.textContent;
+    assert.equal(total.split('(https)').length, 2, total); // причина названа и в итоге, один раз
+    if (tag) assert.match(total, /^Доступ получен, но сайт в Яндексе пока не подтвержден: на сайте не работает .*\(https\)\. Попросите/);
   }
   // возврат: подключено, вид статей еще проверяют; потом статьи выходят сами
   const backHub = (code, reply, more = []) => setup('', {storage:{echo_access_token:'secret'}, search:'?github=' + code, replies:[reply, ...more]});

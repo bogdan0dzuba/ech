@@ -5,9 +5,12 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError } from "../api/types";
-import type { Api, DiscoverResponse, MetrikaCounter, Me, WebmasterHost } from "../api/types";
+import type { Api, DiscoverResponse, MetrikaCounter, Me, SiteProbe, SiteSetup, WebmasterHost } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
+import { setSkipped } from "../connections";
+import { setupLeads } from "../setupLead";
 import Connect from "./Connect";
+import { accessSteps } from "./ConnectAccessHelp";
 
 const siteBase = { url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: null as string | null, webmaster_host_id: null as string | null, gsc_site_url: null, ga4_property_id: null };
 const meWith = (site: Partial<typeof siteBase> = {}): Me => ({
@@ -399,6 +402,18 @@ describe("счетчик и сайт ведет «Настройка сайта�
     await show(me, "/connect?step=site&guided=1", empty, { getSiteSetup: vi.fn().mockResolvedValue(setup("site_closed")), getProbe: vi.fn().mockResolvedValue(probe) });
     expect(await screen.findByText(/Сайт не открылся для проверки\. Что сделать, написано в «Подключениях»/)).toBeTruthy();
     expect(document.body.textContent).not.toMatch(/Нет доступа к данным|Выберите счетчик на шаге|его нужно создать/);
+  });
+
+  it("Вебмастер пропущен, а сайт туда добавили мы: итог мастера и шаг «Сайт» его не просят, как и «Подключения»", async () => {
+    const me = { ...linked, site: { ...linked.site!, webmaster_host_id: "https:ventprom.example:443", webmaster_rights: "needs_confirm" as const, metrika_counter_id: "11" } };
+    setSkipped(me.client.id, "webmaster", true);
+    await withSetup("/connect?step=done&guided=1", "install_code", empty, me);
+    expect(await screen.findByText(/Вебмастер: пропущен, можно подключить позже/)).toBeTruthy();
+    const probe = { url: siteBase.url, status: "ok", reason: null, engine: "tilda", counters: { status: "not_in_html", ids: [] }, ga4: { status: "not_in_html", ids: [] } } as unknown as SiteProbe;
+    const leads = setupLeads(me, { status: "ready", data: setup("install_code") as unknown as SiteSetup });
+    expect(accessSteps(probe, me, new Set(["webmaster"]), leads).join(" ")).not.toMatch(/Вебмастер/);
+    expect(accessSteps(probe, me, new Set(), leads).join(" ")).toMatch(/код/i);
+    setSkipped(me.client.id, "webmaster", false);
   });
 
   it("сайт в Вебмастере добавлен и не подтвержден: одна плашка настройки вместо «нет доступа к данным»", async () => {

@@ -19,6 +19,7 @@ export function stepTitle({ group, mine, code, step }: Extract<NextStep, { statu
   return code === "ok" && step.action ? "Срочных дел нет" : "Сейчас от вас ничего не нужно";
 }
 
+const LATE_MS = 8000;
 const NOTHING: readonly (string | null)[] = [];
 
 /** Сколько раз известная часть сменилась. Первый ответ карточки (null: еще грузится) сменой не считается: сводка и так только что прочитана. */
@@ -51,8 +52,11 @@ export function useNextStep(me: Me, parts: readonly (string | null)[] = NOTHING)
     const set = (row: SiteSummary | null) => {
       if (mine === last.current) setGot((old) => (row === null && old?.id === id ? old : { id, row }));
     };
-    new Promise<SiteSummary | null>((resolve) => resolve(api.siteSummary(id))).then((row) => set(row?.id === id ? row : null), () => set(null));
+    // Ответ завис: экран показывает прежний порядок и раскрытую строку, а не ждет без конца; поздний ответ его еще сменит
+    const late = setTimeout(() => set(null), LATE_MS);
+    new Promise<SiteSummary | null>((resolve) => resolve(api.siteSummary(id))).then((row) => set(row?.id === id ? row : null), () => set(null)).finally(() => clearTimeout(late));
     return () => {
+      clearTimeout(late);
       last.current++;
     };
   }, [api, id, on, seen]);

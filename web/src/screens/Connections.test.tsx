@@ -641,6 +641,29 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(primaries()).toEqual(["Проверить"]);
     });
 
+    it.each([["ask_access", true], ["ask_access_again", true], ["wait_access", false], ["site_setup", false]] as const)("подзаголовок просит отправить ссылку, только пока ее не отправили (%s)", async (code, asks) => {
+      await show({ ...mine, connections: [] }, "/connect", { ...days, siteSummary: vi.fn(async () => row(code, code === "wait_access" ? "wait" : "act", code === "wait_access" ? "waiting" : null)) });
+      await waitFor(() => expect(order().length).toBeGreaterThan(1));
+      await waitFor(() => expect(document.querySelector(".cx-wrap, main, body")?.textContent?.includes("Отправьте клиенту одну ссылку. Когда он")).toBe(asks));
+    });
+
+    it("сводка не прочиталась: подзаголовок по-прежнему просит отправить ссылку", async () => {
+      await show({ ...mine, connections: [] }, "/connect", { ...days, siteSummary: vi.fn().mockRejectedValue(new Error("нет связи")) });
+      expect(await screen.findByText(/Отправьте клиенту одну ссылку\. Когда он/)).toBeTruthy();
+    });
+
+    it("сводка зависла: через восемь секунд экран работает без нее", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+      try {
+        await show({ ...mine, connections: [] }, "/connect", { ...days, siteSummary: vi.fn(() => new Promise(() => {})) });
+        expect(screen.queryByText(/Отправьте клиенту одну ссылку\. Когда он/)).toBeNull();
+        await act(async () => { await vi.advanceTimersByTimeAsync(8000); });
+        expect(screen.getByText(/Отправьте клиенту одну ссылку\. Когда он/)).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("клиент подтвердил доступ, пока экран открыт: карточка настройки не первая, синяя кнопка одна, у плашки сверху", async () => {
       await show({ ...mine, connections: [] }, "/connect", { ...days, siteSummary: vi.fn(async () => row("site_setup", "act", "check_account")), getSiteSetup: vi.fn(async () => setupView), sitePluginUrl: () => "#" });
       await screen.findByRole("button", { name: "Это аккаунт клиента" });

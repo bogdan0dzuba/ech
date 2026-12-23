@@ -62,7 +62,7 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   // Набор по умолчанию весь из Яндекса. Чисел в нем нет, а у Google есть: показываем Google (Issue #1206, замечание 37).
   // Прежний ответ на время нового запроса действует, иначе набор мелькнет при смене периода.
   const dataOf = (s: (typeof states)[SiteSource]) => ((s.status === "ready" || s.status === "loading") && s.data ? s.data : null);
-  const yandexSilent = [goals, search].every((s) => { const d = dataOf(s); return d !== null && !d.current; });
+  const yandexSilent = [goals, search].every((s) => { const d = dataOf(s); return d !== null && !d.current && !d.days?.some((x) => x.state === "ok"); });
   const gsc = dataOf(gs);
   const instead = !own.length && yandexSilent && gsc?.current ? GOOGLE_TILES.filter((id) => gsc.current?.values[id.split(":")[1]] != null) : [];
   const shown = own.length ? own : instead.length ? instead : defaults;
@@ -164,7 +164,12 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
         // шаг настройки уже стоит в каждой плитке источника: под плитками его не повторяем
         if (lead && models.some((m) => m.def.source === source && !m.model?.chartable)) return null;
         const note = lead ? sentence(lead.note) : periodNotes(state.data).blocked;
-        return note ? <p key={source} className="small muted" data-note={source}>{state.data.title}: {note}{lead && <> <Link to={lead.to}>{lead.label}</Link></>}</p> : null;
+        // у плиток Яндекса ссылка была своя, вместо них ее дает строка
+        const link = lead ? { to: lead.to, label: lead.label } : instead.length && periodReason(state.data).link ? { to: periodReason(state.data).link!, label: "Подключения" } : null;
+        const twin = instead.length && !lead && (source === "goals" || source === "search") ? dataOf(source === "goals" ? search : goals) : null;
+        const same = note !== null && twin !== null && !leadOf(twin) && periodNotes(twin).blocked === note; // одна причина на весь Яндекс: одна строка
+        if (same && source === "search") return null;
+        return note ? <p key={source} className="small muted" data-note={source}>{same ? "Яндекс" : state.data.title}: {note}{link && <> <Link to={link.to}>{link.label}</Link></>}</p> : null;
       })}
       <div className="v10-chart-layout">
       <section className="sec v10-chart" aria-label="График" data-testid="v10-chart">

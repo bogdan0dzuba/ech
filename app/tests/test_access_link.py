@@ -960,7 +960,9 @@ def test_refused_webmaster_does_not_send_the_client_to_sign_in_blindly(web, staf
     scopes = connections.get(db, client).scopes
     change(db, update(Connection).values(scopes="login:info metrika:read webmaster:hostinfo"))
     assert seen(phone, token)["yandex_extend"] is True  # права на Вебмастер нет: новый вход поможет
-    change(db, update(Connection).values(scopes=scopes))
+    change(db, update(Connection).values(scopes=scopes, write_consent_at=None))
+    assert seen(phone, token)["yandex_extend"] is True  # согласия на запись не было: вход его даст
+    change(db, update(Connection).values(write_consent_at=now()))
     token = issue(web, staff)
     fresh = seen(phone, token)
     assert fresh["yandex_extend"] is True and fresh["yandex"]["ask"] is True

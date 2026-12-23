@@ -4307,3 +4307,25 @@ def test_refused_counter_and_refused_access_are_told_apart(db, world, whole):
     go(db, cid, world)
     assert yandex_status(db, cid)[0] == ("needs_action" if whole else "active")
     assert ("counter_no_access" in codes(db, cid)) is not whole
+
+
+def test_refused_creation_asks_to_sign_in_and_stops_the_pass(db, world, write_on):
+    """Токен отвергнут на записи: подключение ждет входа, дальше этот проход к Яндексу и на сайт не ходит."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.create_mode, world.plugin = "no:token_rejected", dict(EMPTY)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert yandex_status(db, cid) == ("needs_action", "api_rejected")
+    assert ops(db, cid, "counter_create")[0].error == "token_rejected"
+    assert codes(db, cid) == ["reconnect_yandex"] and world.added == world.plugin_writes == 0
+
+
+def test_lost_access_stops_the_installation(db, world):
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin = dict(EMPTY)
+    rejecting(world, "webmaster_hosts")
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert codes(db, cid) == ["reconnect_yandex"] and world.plugin_writes == 0

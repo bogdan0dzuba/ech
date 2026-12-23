@@ -2,6 +2,7 @@ import { useNavigate } from "react-router-dom";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { Insights, MetricDaySource, MetricPeriod, MetricPeriods } from "../../api/types";
+import { useSiteOff } from "../../auth/session";
 import { deltaView } from "../../change";
 import { periodReason, rangeText } from "../../home";
 import { KpiRow, KpiTile } from "../../ui/KpiTile";
@@ -98,11 +99,12 @@ const notable = (c: Insights["changes"][number]) => c.trend === "up" || c.trend 
  * вас» уходят в общий блок «Нужно от вас» вверху Главной.
  */
 function Changes({ q }: { q: Block<Insights> & { retry: () => void } }) {
+  const off = useSiteOff();
   if (q.status === "off" || q.status === "error") return null; // блок выводов дополняет плитки: без него экран полон
   const body = q.status === "ready" ? q.data : q.status === "loading" ? q.data : undefined;
   if (!body) return null;
   const lines = body.changes.filter(notable).slice(0, 2);
-  const checks = body.actions.filter((a) => a.kind === "check").slice(0, 1);
+  const checks = off ? [] : body.actions.filter((a) => a.kind === "check").slice(0, 1);
   const calm = lines.length === 0 && body.changes.length > 0;
   if (!lines.length && !checks.length && !calm) return null;
   return (

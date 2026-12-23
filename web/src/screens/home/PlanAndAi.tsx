@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
+import { useSiteOff } from "../../auth/session";
 import { aiSummary, planSummary } from "../../home";
 import { Hint } from "../../ui/Hint";
 import { fmtDate, plural } from "../../ui/kit";
@@ -10,6 +11,7 @@ export function PlanBlock({ owner }: { owner: boolean }) {
   const api = useApi();
   const q = useBlock(() => api.getStrategy(), [api]);
   const s = q.status === "ready" ? planSummary(q.data) : null;
+  const off = useSiteOff();
   return (
     <section className="sec stack" aria-labelledby="plan-h" data-block="plan">
       <div className="panel-title" style={{ marginBottom: 0 }}>
@@ -20,12 +22,14 @@ export function PlanBlock({ owner }: { owner: boolean }) {
       ) : !s ? (
         <BlockLoading rows={1} label="Загружаем план" />
       ) : s.kind === "none" ? (
-        <p className="small muted">План еще не собран.{s.reason ? ` ${s.reason.charAt(0).toUpperCase() + s.reason.slice(1)}${/[.!?]$/.test(s.reason) ? "" : "."}` : ""}</p>
+        <p className="small muted">План еще не собран.{s.reason && !off ? ` ${s.reason.charAt(0).toUpperCase() + s.reason.slice(1)}${/[.!?]$/.test(s.reason) ? "" : "."}` : ""}</p>
       ) : (
         <p className="small" data-plan={s.approved ? "approved" : "waiting"}>
           {s.topics > 0 ? `В плане ${plural(s.topics, "тема", "темы", "тем")}. ` : "В плане пока нет тем. "}
           {s.approved
             ? `План согласован ${fmtDate(s.approvedAt)}.`
+            : off
+              ? "План не согласован."
             : s.stale
               ? s.auto
                 ? "После сборки изменились данные: план нужно собрать заново."
@@ -51,6 +55,7 @@ export function PlanBlock({ owner }: { owner: boolean }) {
 /** Мини-блок «Нейросети». Маршрут замеров закрыт в режиме поддержки (сервер отвечает 403): там не запрашиваем. */
 export function AiBlock({ support }: { support: boolean }) {
   const api = useApi();
+  const off = useSiteOff();
   const q = useBlock(() => api.getAiResults(), [api], !support);
   const s = q.status === "ready" ? aiSummary(q.data) : null;
   return (
@@ -83,11 +88,11 @@ export function AiBlock({ support }: { support: boolean }) {
         </p>
       ) : s.kind === "no_conclusion" ? (
         <p className="small muted" data-ai="no_conclusion">
-          Замер {fmtDate(s.date)} без вывода: полных ответов слишком мало. Результаты появятся после следующего замера.
+          Замер {fmtDate(s.date)} без вывода: полных ответов слишком мало.{off ? "" : " Результаты появятся после следующего замера."}
         </p>
       ) : (
         <p className="small muted" data-ai="none">
-          Готовим: замеры нейросетей пока не запущены, результаты появятся после первого замера. От вас ничего не нужно.
+          {off ? "Замеров пока нет." : "Готовим: замеры нейросетей пока не запущены, результаты появятся после первого замера. От вас ничего не нужно."}
         </p>
       )}
     </section>

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import type { ArticleSummary, MetricPeriod } from "../api/types";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
-import { useMe } from "../auth/session";
+import { useMe, useSiteOff } from "../auth/session";
 import { briefFilled } from "../brief-fields";
 import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
@@ -234,7 +234,9 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const sum = connectionsSummary(me, views);
   const mode = launchMode(steps, pending);
   const progress = launchProgress(steps);
-  const head = headline(steps, articles, pending);
+  // Сайт отключен: работа стоит, просить нечего. О паузе и «Включить сайт» говорит плашка на всех экранах (№1206, замечание 41)
+  const off = useSiteOff();
+  const head = off ? "" : headline(steps, articles, pending);
   const host = decodeHost(siteHost(me.site?.url) ?? "") || null;
   const support = Boolean(me.support);
   // Google в числах Главной: экран Google есть и Search Console предлагается или уже выдана (иначе тупик «подключите» без кнопки).
@@ -377,7 +379,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     </>
   ) : null;
 
-  const v10 = Boolean(me.site && !me.client.site_off);
+  const v10 = Boolean(me.site) && !off;
   const month = res?.planned.month;
   const freshNow = (
     <Section title="Сейчас на сайте" aside={<Link className="small" to="/analytics">Числа для анализа в «Аналитике»</Link>}>
@@ -398,7 +400,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
       </header> : <PageHead
         title={`Здравствуйте, ${me.user.display_name.split(" ")[0]}`}
         sub={
-          mode === "line" && host ? (
+          (off || mode === "line") && host ? (
             <>
               <span>Сайт {host}.</span> <span>{head}</span>
             </>
@@ -417,7 +419,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             <div><Link className="btn primary" to="/connect?step=site&guided=1">Подключить сайт</Link></div>
           </section>
         )}
-        {((need && need !== "loading") || extra.length > 0) && (
+        {!off && ((need && need !== "loading") || extra.length > 0) && (
           <section className="sec stack hm-need" aria-labelledby="need-h" data-need={need && need !== "loading" ? need.kind : extra[0].key}>
             <div className="panel-title">
               <h2 id="need-h">Нужно от вас</h2>
@@ -506,7 +508,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
         {!me.site && launchCard}
         {me.site ? (
           <>
-            {!(v10 && noNumbers) && freshNow}
+            {!off && !(v10 && noNumbers) && freshNow}
             {v10 && (metricRange.choice === "7" || metricRange.choice === "custom") && <p className="small muted" data-testid="home-summary-period">Сводка работ ниже за отдельный период: {PERIOD_LABEL[period]}.</p>}
             <Section
               title="Работа и результаты"
@@ -528,7 +530,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             {res && (
               <div className="hm-pair">
                 <Done data={res} />
-                <Next data={res} needCount={needCount} needFailed={needFailed} calm={calmText(next)} />
+                <Next data={res} needCount={off ? null : needCount} needFailed={needFailed && !off} calm={calmText(next)} />
               </div>
             )}
             {res && (
@@ -538,8 +540,8 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
               </div>
             )}
             {/* ход анализа сайта и бизнеса (решение 958): идет без подключения блога */}
-            <AnalysisSteps />
-            {launchCard}
+            {!off && <AnalysisSteps />}
+            {!off && launchCard}
           </>
         ) : (
           <Section title="Работа и результаты">
@@ -565,7 +567,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           <PlanBlock owner={isOwner(me)} />
           {!v10 && <AiBlock support={support} />}
         </div>
-        {mode !== "card" && (
+        {!off && mode !== "card" && (
           // Обязательные шаги пройдены (или ответы еще идут): вместо большой карточки одна строка внизу; шаги по желанию ее не держат.
           <div className="stack home-conn-wrap">
             {mode === "line" && me.site && <ReadinessRows steps={steps} pending={pending} />}

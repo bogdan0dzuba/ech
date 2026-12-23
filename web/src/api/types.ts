@@ -197,6 +197,8 @@ export interface Project {
   team_shared?: boolean;
   /** Сайт ведет другой администратор: его имя. Только у team_viewer. */
   lead?: string;
+  /** Свой проект без адреса, у которого есть или был тариф. */
+  has_package?: boolean;
   site_url: string | null;
   current: boolean;
 }

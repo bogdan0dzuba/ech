@@ -167,7 +167,7 @@ export function nextFact(planned: HomeResults["planned"] | null, today: string, 
 }
 
 /** «Результат»: визиты из поиска через статьи за выбранный период; нет числа: причина в блоке результатов ниже. */
-export function resultFact(res: HomeResults | undefined, periodLabel: string): PackageFact {
+export function resultFact(res: HomeResults | undefined, periodLabel: string, siteOff = false): PackageFact {
   const label = "Результат статей";
   const m = res?.results.articles.metrika;
   const visits = m && m.status === "ok" ? m.values.visits : null;
@@ -175,5 +175,5 @@ export function resultFact(res: HomeResults | undefined, periodLabel: string): P
     const w = plural(visits, "визит", "визита", "визитов").replace(/^\d+/, "").trim();
     return { id: "result", label, value: `${visits.toLocaleString("ru-RU")} ${w} из поиска`, note: `Через статьи Echo AI, период: ${periodLabel.toLowerCase()}. Остальные числа ниже.` };
   }
-  return { id: "result", label, value: "Чисел пока нет", muted: true, note: "Причина, почему их нет, написана в блоке «Работа и результаты» ниже." };
+  return { id: "result", label, value: "Чисел пока нет", muted: true, note: siteOff ? "Сбор чисел на паузе." : "Причина, почему их нет, написана в блоке «Работа и результаты» ниже." };
 }

@@ -75,9 +75,12 @@ describe("Мои сайты", () => {
 
   it("сотруднику виден проект без адреса, если в нем есть тариф или он общий", async () => {
     const api = fixture(10, "admin");
-    api.listProjects.mockResolvedValue({ projects: [{ ...own, name: "С тарифом", site_url: null, promotion: "enabled" }, { ...own, id: "p6", name: "Общий", site_url: null, promotion: "setup", team_shared: true }], current: own.id, limit: 10 });
+    api.listProjects.mockResolvedValue({ projects: [{ ...own, name: "С тарифом", site_url: null, promotion: "enabled" }, { ...own, id: "p7", name: "Без строгого режима", site_url: null, promotion: undefined, has_package: true }, { ...own, id: "p8", name: "Бесплатный тариф", site_url: null, promotion: "setup", has_package: true }, { ...own, id: "p9", name: "Лишний", site_url: null, promotion: undefined }, { ...own, id: "p6", name: "Общий", site_url: null, promotion: "setup", team_shared: true }], current: own.id, limit: 10 });
     mount(api);
     expect(await screen.findByText("С тарифом")).toBeTruthy();
+    expect(screen.getByText("Без строгого режима")).toBeTruthy();
+    expect(screen.getByText("Бесплатный тариф")).toBeTruthy();
+    expect(screen.queryByText("Лишний")).toBeNull();
     expect(screen.getByText("Общий")).toBeTruthy();
   });
 

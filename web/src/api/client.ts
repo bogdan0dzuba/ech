@@ -372,6 +372,7 @@ export function normalizeProject(raw: unknown): Project | null {
     ...(r.role === "team_viewer" && str(r.lead) ? { lead: str(r.lead) } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
+    ...(r.role === "owner" && r.has_package === true ? { has_package: true } : {}),
     ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
       (r.role === "owner" && typeof r.promotion === "string" &&
         ["enabled", "finishing", "completed", "scheduled", "setup", "awaiting_payment", "paused"].includes(r.promotion))

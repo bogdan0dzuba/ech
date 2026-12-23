@@ -1,14 +1,16 @@
 import { Link } from "react-router-dom";
 import type { HomeResults } from "../../api/types";
-import { useTeam } from "../../auth/session";
+import { useSiteOff, useTeam } from "../../auth/session";
 import { compareSplit, resultTiles, workTiles, type SummaryTile } from "../../home";
 import { Hint, Section } from "../../ui/Hint";
 import { KpiRow } from "../../ui/KpiTile";
 import { BlockError } from "./block";
 import type { Block } from "./block";
 
-/** Плитка сводки: число или причина словами («нет данных» не ноль), методика в подсказке «?». */
+/** Плитка сводки: число или причина словами («нет данных» не ноль), методика в подсказке «?». Сайт отключен: сбор стоит, причина с просьбой или сроком не нужна. */
 export function SumTile({ t, busy }: { t: SummaryTile; busy?: boolean }) {
+  const off = useSiteOff();
+  const why = off ? undefined : t.why;
   return (
     <div className="kpi" data-tile={t.id} aria-busy={busy || undefined}>
       <span className="kpi-label">
@@ -22,11 +24,11 @@ export function SumTile({ t, busy }: { t: SummaryTile; busy?: boolean }) {
         </span>
       ) : (
         <span className="hm-why" data-reason="1">
-          {t.why?.text ?? "Нет данных"}
-          {t.why?.link ? (
+          {why?.text ?? "Нет данных"}
+          {why?.link ? (
             <>
               {" "}
-              <Link to={t.why.link}>{t.why.linkText ?? "Открыть"}</Link>
+              <Link to={why.link}>{why.linkText ?? "Открыть"}</Link>
             </>
           ) : null}
         </span>

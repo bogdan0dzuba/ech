@@ -381,10 +381,11 @@ export function queueText(q: HomeResults["planned"]["queue"][number]): string {
 }
 
 /** Строка о месяце пакета: сколько статей осталось по плану (не обещание: выход зависит и от согласования) или что план выполнен. */
-export function monthText(m: HomeResults["planned"]["month"]): string | null {
+export function monthText(m: HomeResults["planned"]["month"], off = false): string | null {
   if (!m || m.due === null || m.published === null) return null;
   const left = m.remaining ?? Math.max(0, m.due - m.published);
   if (left === 0) return `План месяца выполнен: вышло ${n0(m.published)} из ${n0(m.due)} статей.`;
+  if (off) return `Вышло по плану месяца: ${n0(m.published)} из ${n0(m.due)}.`; // сайт отключен: срок не обещаем
   return `По плану до ${ddmm(m.to)} осталось ${n0(left)} ${plural(left, "статья", "статьи", "статей")}: вышло ${n0(m.published)} из ${n0(m.due)}.`;
 }
 

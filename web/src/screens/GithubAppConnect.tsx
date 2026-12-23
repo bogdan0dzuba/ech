@@ -128,7 +128,7 @@ export function RepoChooser({ onChosen, onChanged, onClose }: { onChosen: (data:
               Показаны не все репозитории: сначала похожие на адрес сайта. Если нужного нет, оставьте приложению на GitHub («Configure», «Only select repositories») только репозиторий сайта и нажмите «Приложение уже установлено».
             </p>
           )}
-          {notes.hidden && (
+          {notes.hidden && !notes.more && (
             <p className="small" data-hidden style={{ margin: 0 }}>
               Показаны не все: репозитории аккаунта, где лежит программа Echo AI, подключить нельзя. Если сайта в списке нет, ничего не выбирайте: перенесите репозиторий сайта в другой аккаунт или организацию на GitHub.
             </p>

@@ -51,19 +51,20 @@ export function PackageNow({ results, resultsFailed, resultsLoading, waiting, ed
   if (v) {
     facts.push(planFact(v));
     const d = doneFact(v);
-    if (d) facts.push(d);
-    const n = nowFact(v);
+    // сайт отключен: сейчас ничего не делаем и начало работы не обещаем
+    if (d) facts.push(siteOff && !d.progress ? { ...d, note: undefined } : d);
+    const n = siteOff ? null : nowFact(v);
     if (n) facts.push(n);
   }
   // пока ответы идут, строки без данных не мигают «нет данных»
-  if (q.status !== "loading" && waiting !== "loading" && !resultsLoading) facts.push(approveFact(waiting, edits, canDecide));
+  if (q.status !== "loading" && waiting !== "loading" && !resultsLoading) facts.push(approveFact(waiting, edits, canDecide && !siteOff));
   // остановка выпуска из данных Главной, а не из `reasons` пакета: их сервер заполняет только при отставании от графика
   const stop = stopReason({ siteOff, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: connection === "loading" ? undefined : connection ?? undefined, reasons: v?.reasons });
   const unknown: string[] = [];
   if (pub.status === "error" || pub.status === "off") unknown.push("пауза выпуска");
   if (connection === null) unknown.push("подключение публикации");
   if (q.status !== "loading" && pub.status !== "loading" && connection !== "loading" && (results || resultsFailed)) facts.push(nextFact(planned, results?.today ?? "", stop, unknown));
-  if (results || resultsFailed) facts.push(resultFact(results, periodLabel));
+  if (results || resultsFailed) facts.push(resultFact(results, periodLabel, siteOff));
   return (
     <Section title="Ваш пакет и ход работы" className="hm-pack-sec">
       {q.status === "error" && <BlockError onRetry={q.retry} what="не удалось загрузить пакет" />}

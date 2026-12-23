@@ -140,6 +140,25 @@ def test_demand_from_webmaster_queries(db, monkeypatch):
     assert one(db, c.id)["demand"]["state"] == "partial" and one(db, c.id)["demand"]["reason"] == "wm_empty"
 
 
+@pytest.mark.parametrize("states, want", [
+    ({"metrika": "no_visits", "webmaster": "problem"}, ("partial", "sources_partial")),  # замечание 40
+    ({"metrika": "error", "webmaster": "off"}, ("partial", "sources_partial")),  # сбой у нас: подключать нечего
+    ({"metrika": "todo", "webmaster": "error"}, ("partial", "sources_partial")),
+    ({"metrika": "todo", "webmaster": "unproven"}, ("action", "sources_none")),  # права ничем не подтверждены
+    ({"metrika": "no_visits", "webmaster": "waiting"}, ("queued", "sources_waiting")),
+    ({"metrika": "todo", "webmaster": "problem"}, ("action", "sources_none")),
+    ({"metrika": "reauth", "webmaster": "reauth"}, ("action", "sources_none")),
+    ({"metrika": "off", "webmaster": "off"}, ("action", "sources_none")),
+])
+def test_connected_source_without_numbers_is_not_asked_to_connect(states, want):
+    src = {k: {"state": "off"} for k in ("metrika", "webmaster", "gsc", "ga4")}
+    for k, v in states.items():
+        src[k] = {"state": "error", "unproven": True} if v == "unproven" else {"state": v}
+    got = ca._sources_stage(object(), src)
+    assert (got["state"], got["reason"]) == want
+    assert got["detail"] == {k: v["state"] for k, v in src.items()}
+
+
 def test_company_follows_brief(db):
     c = new_client(db)
     db.add(Brief(client_id=c.id, data={"company": "Котлы и отопление"}))

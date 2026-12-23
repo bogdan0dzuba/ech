@@ -181,6 +181,9 @@ def _sources_stage(site: Site | None, src: dict) -> dict:
         return _s("partial", "sources_partial", **detail)
     if any(v == "waiting" for v in states.values()):
         return _s("queued", "sources_waiting", **detail)
+    # Подключен, но чисел нет: Метрика не насчитала визитов или сбой у нас. Подключать нечего (#1206, замечание 40)
+    if any(v["state"] in client_stage.CONNECTED and not v.get("unproven") for v in src.values()):
+        return _s("partial", "sources_partial", **detail)
     return _s("action", "sources_none", **detail)
 
 

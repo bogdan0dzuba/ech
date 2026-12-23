@@ -2,12 +2,23 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { stageLink, stageText, STAGE_TITLE, STATE_LABEL, STATE_TONE } from "../analysis";
 import { useApi } from "../api/context";
-import type { AnalysisState } from "../api/types";
-import { Badge } from "../ui/kit";
+import type { AnalysisStage, AnalysisState } from "../api/types";
+import { Badge, sentence } from "../ui/kit";
 import { withContact } from "../ui/contact";
+import { useSetupWhy } from "./setupWhy";
 
 const POLL_MS = 15000;
 const MAX_POLLS = 40; // 10 минут: дальше состояние обновится при следующем открытии
+
+const SOURCES = ["sources_none", "sources_partial", "sources_waiting"];
+
+/** Какого источника Яндекса ждет этап: пока его ведет «Настройка сайта», строка говорит ее шаг, а не «подключите» (Issue #1206, замечание 40). */
+function stopOf(s: AnalysisStage): { key: string; reason: string } | null {
+  if (s.reason === "wm_not_connected") return { key: "search", reason: "host_not_selected" };
+  if (!SOURCES.includes(s.reason ?? "")) return null;
+  // Счетчик не выбран: говорим о нем. Его выбирает человек: действуют прежние слова, шаг Вебмастера их не заслоняет
+  return s.detail.metrika === "todo" ? { key: "goals", reason: "counter_not_selected" } : { key: "search", reason: "host_not_selected" };
+}
 
 type Load = { status: "loading" } | { status: "error" } | { status: "ready"; data: AnalysisState };
 
@@ -42,6 +53,8 @@ export default function AnalysisSteps() {
     return () => clearTimeout(t);
   }, [view, moving, load]);
 
+  const setupWhy = useSetupWhy((data?.stages ?? []).flatMap((s) => stopOf(s) ?? []));
+
   // Пока ответа нет или этапов нет, блок не занимает место на Главной (там свои «Загружаем…» и «Нет данных»).
   if (view.status === "loading" || (data && data.stages.length === 0)) return null;
 
@@ -61,11 +74,14 @@ export default function AnalysisSteps() {
       {data && data.stages.length > 0 && (
         <ul className="stack" style={{ listStyle: "none", padding: 0, margin: 0 }}>
           {data.stages.map((s) => {
-            const link = stageLink(s);
+            const stop = stopOf(s);
+            const why = stop && setupWhy(stop);
+            const link = why ?? stageLink(s);
+            const state = why?.self && s.state === "action" ? "waiting" : s.state;
             return (
-              <li key={s.key} className="row-between" data-stage={s.key} data-state={s.state}>
+              <li key={s.key} className="row-between" data-stage={s.key} data-state={state}>
                 <p className="small">
-                  <Badge tone={STATE_TONE[s.state]}>{STATE_LABEL[s.state]}</Badge> <strong>{STAGE_TITLE[s.key]}.</strong> {withContact(stageText(s))}
+                  <Badge tone={STATE_TONE[state]}>{STATE_LABEL[state]}</Badge> <strong>{STAGE_TITLE[s.key]}.</strong> {withContact(why ? sentence(why.note) : stageText(s))}
                 </p>
                 {link && (
                   <Link className="btn sm" to={link.to}>

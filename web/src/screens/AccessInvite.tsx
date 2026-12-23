@@ -556,7 +556,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, team, engine, y
         {showQr && <InviteQr url={url} />}
         {showMessage && !typing && <textarea readOnly rows={9} aria-label="Сообщение клиенту" value={message} onFocus={(event) => event.currentTarget.select()} />}
       </>}
-      {looking && <p className="small muted" role="status">Проверяем сайт, до полуминуты: на чем он сделан и есть ли на нем свой блог.{url ? " Затем сообщение клиенту будет готово." : ""}</p>}
+      {looking && <p className="small muted" role="status">Проверяем сайт, обычно до полуминуты: на чем он сделан и есть ли на нем свой блог.{url ? " Затем сообщение клиенту будет готово." : ""}</p>}
       {!confirm && data.active && offer && <div className="stack" data-blog-add>
         <p className="small">Статьям пока негде выходить. Заведите блог <strong>{offer.name}</strong>: записи домена клиент увидит по этой же ссылке. Сайт на Тильде не изменится.</p>
         <div className="row"><button type="button" className="btn" disabled={busy} onClick={() => void addBlog(offer.host)}>Завести блог</button></div>

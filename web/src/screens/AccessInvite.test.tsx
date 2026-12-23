@@ -95,7 +95,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     try {
       mocks.api.getSiteSetup.mockResolvedValue(setupOf("other"));
       draw();
-      await screen.findByText(/^Проверяем сайт, до полуминуты/);
+      await screen.findByText(/^Проверяем сайт, обычно до полуминуты/);
       expect(guideLink()).toBeUndefined(); // пока не знаем, чужую инструкцию не предлагаем
       await waitFor(() => expect(screen.getByRole("button", { name: "Запросить доступы" })).toHaveProperty("disabled", false));
       fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));

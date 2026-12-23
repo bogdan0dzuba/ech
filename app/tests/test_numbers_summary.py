@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine, func, select, text, update
+from sqlalchemy import create_engine, event, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from echo_api import brief, connections, crypto, numbers_summary
@@ -685,3 +685,38 @@ def test_google_data_line_counts_page_watch_and_site_add_leftovers(db):
     assert rows() == "5"
     connections.revoke(db, client.id, provider=connections.GOOGLE)
     assert rows() == "0"
+
+
+def test_google_data_line_reads_every_table_that_disconnect_erases(db):
+    """Новая таблица в erase_google_data без счетчика здесь дала бы ложный ноль: перечни сверяются по самим запросам."""
+    client = new_client(db)
+    add_site(db, client)
+    seen = []
+
+    def spy(conn, cursor, statement, *rest):
+        seen.append(statement)
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", spy)
+    try:
+        connections.erase_google_data(db, client.id)
+        erased = {t for q in seen for t in re.findall(r"^(?:DELETE FROM|UPDATE) (\w+)", q)}
+        seen.clear()
+        numbers_summary._google_data(db, client.id, None)
+        counted = {t for q in seen for t in re.findall(r"FROM (\w+)", q)}
+    finally:
+        event.remove(engine, "before_cursor_execute", spy)
+    # site: выбранный сайт и ресурс видны в selected; версии стратегии erase_google меняет, только если числа есть
+    assert {"article_result", "weekly_signal", "page_trial"} <= erased
+    assert counted == (erased - {"site"}) | {"strategy", "site_baseline_item"}
+
+
+def test_google_data_line_hides_counts_while_connection_needs_action(db):
+    client = full_lida(db)
+    conn = db.scalar(select(Connection).where(Connection.client_id == client.id, Connection.provider == "google"))
+    conn.status, conn.reason = "needs_action", "refresh_rejected"
+    conn.created_at = datetime(2026, 12, 1, tzinfo=UTC)
+    conn.attempt_at = datetime(2026, 12, 20, 9, 30, tzinfo=UTC)
+    db.commit()
+    assert lines_of(summary(db), "google data:") == [
+        "  google data: via=cabinet since=2026-12-20T09:30Z strategies=- rows=- baseline=0"]

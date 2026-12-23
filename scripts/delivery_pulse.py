@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Пульс доставки: запускает доставки, которым пора, не дожидаясь расписания GitHub (docs/decisions/__PR__.md).
+"""Пульс доставки: запускает доставки, которым пора, не дожидаясь расписания GitHub (docs/decisions/1455.md).
 
 Вызывает .github/workflows/delivery-pulse.yml. Состояния своего нет: решение принимается по последнему запуску каждой
 доставки на main. Запуск всегда без входов: reimport, purge и force_reconcile остаются только ручными.
-Нужны gh, GH_TOKEN с actions: write и GITHUB_REPOSITORY. Код 1: хотя бы одну доставку не удалось проверить или запустить.
+Нужны gh, GH_TOKEN с actions: write и GITHUB_REPOSITORY. Код 1: доставку не удалось проверить или запустить либо
+после прошлого пульса закончилась сбоем одна из доставок (ее запускал бот, и письма GitHub о сбое никому не приходят).
 """
 from __future__ import annotations
 
@@ -23,6 +24,9 @@ INTERVALS = {
 # доставка: работа, после завершения которой ждать интервал не нужно (публикатор сливает статьи внутри «Запуска API»)
 CAUSES = {"site-blog-sync.yml": "launch-api.yml"}
 AFTER_FAILURE = 60  # прошлый запуск красный: повтор не чаще раза в час
+PULSE = "delivery-pulse.yml"
+QUIET = ("success", "cancelled", "skipped", "neutral")  # остальные исходы красные
+ERRORS = (RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError)
 STUCK = 60          # незаконченный запуск старше этого доставку не держит
 
 
@@ -45,7 +49,7 @@ def due(now: datetime, last: dict | None, interval: int, cause: dict | None = No
         return True, "после прошлого запуска закончился «Запуск API»"
     if not done:
         return (True, f"прошлый запуск не закончен {minutes} мин") if age >= timedelta(minutes=STUCK) else (False, "идет")
-    if last["conclusion"] not in ("success", "cancelled"):
+    if last["conclusion"] not in QUIET:
         interval = max(interval, AFTER_FAILURE)
     return age >= timedelta(minutes=interval), f"прошлый запуск {minutes} мин назад ({last['conclusion']}), интервал {interval}"
 
@@ -57,25 +61,55 @@ def gh(*args: str) -> str:
     return done.stdout
 
 
-def last_run(base: str, workflow: str, query: str = "") -> dict | None:
-    runs = json.loads(gh(f"{base}/{workflow}/runs?branch=main&per_page=1{query}"))["workflow_runs"]
-    return runs[0] if runs else None
+def runs(base: str, workflow: str, query: str) -> list[dict]:
+    return json.loads(gh(f"{base}/{workflow}/runs?branch=main&{query}"))["workflow_runs"]
+
+
+def last_cause(base: str, workflow: str) -> dict | None:
+    """Последний законченный запуск работы-причины. Вытесненный из очереди (cancelled) ничего не делал."""
+    done = [r for r in runs(base, workflow, "status=completed&per_page=10") if r["conclusion"] != "cancelled"]
+    return max(done, key=lambda r: when(r["updated_at"]), default=None)
+
+
+def window(base: str, now: datetime) -> tuple[datetime | None, datetime]:
+    """От создания прошлого отработавшего пульса до создания этого: каждый красный запуск попадает ровно в одно окно."""
+    pulses = runs(base, PULSE, "per_page=50")
+    me = next((when(r["created_at"]) for r in pulses if str(r["id"]) == os.environ.get("GITHUB_RUN_ID")), now)
+    before = [when(r["created_at"]) for r in pulses if r["conclusion"] in ("success", "failure") and when(r["created_at"]) < me]
+    return max(before, default=None), me
+
+
+def fresh_red(recent: list[dict], since: datetime | None, until: datetime) -> list[dict]:
+    """Красные запуски доставки, законченные в этом окне."""
+    return [r for r in recent if r["status"] == "completed" and r["conclusion"] not in QUIET
+            and since is not None and since < when(r["updated_at"]) <= until]
 
 
 def main() -> int:
     base = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/workflows"
+    now = datetime.now(timezone.utc)
     failed = 0
+    try:
+        since, until = window(base, now)
+    except ERRORS as e:
+        failed, since, until = 1, None, now
+        print(f"::error::{PULSE}: {type(e).__name__}: {e}")
     for workflow, interval in INTERVALS.items():
         try:
-            if json.loads(gh(f"{base}/{workflow}"))["state"] != "active":
+            recent = runs(base, workflow, "per_page=20")
+            # доставку запустил бот, письма о ее сбое никто не получит: о нем сообщает красный пульс, один раз на запуск
+            for red in fresh_red(recent, since, until):
+                failed = 1
+                print(f"::error::{workflow}: доставка закончилась сбоем ({red['conclusion']}), смотреть {red['html_url']}")
+            cause = last_cause(base, CAUSES[workflow]) if workflow in CAUSES else None
+            go, why = due(datetime.now(timezone.utc), recent[0] if recent else None, interval, cause)
+            if go and json.loads(gh(f"{base}/{workflow}"))["state"] != "active":
                 print(f"{workflow}: выключен в GitHub, не запускаю")
                 continue
-            cause = last_run(base, CAUSES[workflow], "&status=completed") if workflow in CAUSES else None
-            go, why = due(datetime.now(timezone.utc), last_run(base, workflow), interval, cause)
             if go:
                 gh("-X", "POST", f"{base}/{workflow}/dispatches", "-f", "ref=main")
             print(f"{workflow}: {'запущен' if go else 'рано'}, {why}")
-        except (RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError) as e:
+        except ERRORS as e:
             failed = 1
             print(f"::error::{workflow}: {type(e).__name__}: {e}")
     return failed

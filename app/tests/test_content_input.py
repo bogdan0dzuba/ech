@@ -25,7 +25,7 @@ from echo_api import brief as brief_mod
 from echo_api import content_input as ci
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
-from echo_api.models import Brief, BriefExport, Client, DeletionRequest, PlatformAuditLog, SitePlan, Strategy
+from echo_api.models import Brief, BriefExport, Client, DeletionRequest, PageWatch, PlatformAuditLog, SitePlan, Strategy
 
 H = {"Origin": ORIGIN}
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -274,6 +274,20 @@ def test_only_changed_pages_are_given(full, db):
     out = item_of(run(db, manifest_of(first)))
     assert sorted(out["files"]) == ["site-pages.tsv"] and "https://shop.ru/new" in out["files"]["site-pages.tsv"]
     assert journal(db) == 1
+
+
+def test_index_hold_marks_pages_and_goes_away(full, db):
+    """Новые статьи стоят по доле страниц в индексе: очередь узнает об этом из первой строки списка страниц."""
+    first = item_of(run(db))
+    db.add(PageWatch(client_id=full[1], auto_state="held"))
+    db.commit()
+    held = item_of(run(db, manifest_of(first)))["files"]
+    assert sorted(held) == ["site-pages.tsv"]
+    assert held["site-pages.tsv"] == gen.HOLD_MARK + "\n" + first["files"]["site-pages.tsv"]
+    db.get(PageWatch, full[1]).auto_state = None
+    db.commit()
+    after = {**first, "files": {**first["files"], **held}}
+    assert item_of(run(db, manifest_of(after)))["files"] == {"site-pages.tsv": first["files"]["site-pages.tsv"]}
 
 
 def test_new_approved_brief_gives_new_brief_and_second_journal_row(full, db):

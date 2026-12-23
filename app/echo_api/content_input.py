@@ -6,7 +6,8 @@
 `content/<slug>/`:
   brief-public.md  облачный бриф последней одобренной владельцем версии, побайтно (текст как у выгрузки из админки);
                    запись в журнал выгрузки брифа (получатель ech-content, решение 87) сервер делает ДО выдачи файла
-  site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input)
+  site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input); первой строкой
+                   HOLD_MARK, пока новые статьи стоят по доле страниц в индексе (page_watch_gate): новое не пишется
   queries-yandex.tsv  запросы Яндекс Вебмастера, только у двух наших сайтов (queries_export, #679)
   plan.tsv         темы согласованного плана (generation_input.prepare), с отметкой `# plan_sha=<хеш плана>`
 
@@ -45,12 +46,12 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug, queries_export, strategy_next
+from echo_api import access, client_slug, page_watch_gate, queries_export, strategy_next
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
-from echo_api.models import Client
+from echo_api.models import Client, now
 
 log = logging.getLogger("echo_api.content_input")
 
@@ -224,7 +225,7 @@ def build(db: Session, manifest: dict) -> dict:
         have = manifest.get(client.slug, {})
         full_sha = view["brief"]["full_sha"]
         files: dict = {}
-        pages_text = gen.site_pages_tsv(pages)
+        pages_text = gen.site_pages_tsv(pages, page_watch_gate.blocked(db, client.id, now()))
         plan, seen = _plan_file(db, client, full_sha, have.get("plan.tsv"), counts,
                                 have.get("brief-public.md") != full_sha)
         if _size(pages_text) > MAX_FILE_BYTES or (plan is not None and _size(plan) > MAX_FILE_BYTES):

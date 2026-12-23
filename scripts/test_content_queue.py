@@ -318,6 +318,18 @@ class Queue(Base):
         i = self.one(self.run_queue())
         self.assertEqual((i["action"], i["plan_topics"], i["pending"], i["marked"]), ("articles", 2, 2, True))
 
+    def test_index_hold_stops_new_work_but_not_started_one(self):
+        self.topics("kuhni", self.client())
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        pages = self.repo / "content/kuhni/site-pages.tsv"
+        pages.write_text(cq.HOLD_MARK + "\n" + pages.read_text(encoding="utf-8"), encoding="utf-8")
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"], i["pending"]), (None, "index_hold", 2))
+        self.branch("gen/kuhni/2026-12-18-1")
+        self.assertEqual(self.one(self.run_queue(["gen/kuhni/2026-12-18-1"]))["action"], "review")
+
     def test_written_topic_is_not_pending(self):
         self.client()
         self.plan("kuhni", [ROW, ROW2])
@@ -887,6 +899,10 @@ class Contract(unittest.TestCase):
     def test_mark_prefix_matches_server(self):
         src = (APP / "echo_api" / "content_input.py").read_text(encoding="utf-8")
         self.assertIn(f'MARK_PREFIX = "{cq.MARK_PREFIX}"', src)
+
+    def test_hold_mark_is_same_as_server(self):
+        src = (Path(cq.__file__).resolve().parents[1] / "app/echo_api/generation_input.py").read_text(encoding="utf-8")
+        self.assertIn(f'HOLD_MARK = "{cq.HOLD_MARK}"', src)
 
 
 if __name__ == "__main__":

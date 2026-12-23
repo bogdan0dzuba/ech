@@ -64,6 +64,16 @@ describe("Страницы в поиске", () => {
     await waitFor(() => expect(screen.queryByText(/статьи стоят и тогда, когда доля неизвестна/)).toBeNull());
   });
 
+  it("запрет поставила сама проверка: сказано почему, владелец снимает, снятый назван снятым", async () => {
+    const w = demoPageWatch(true, on);
+    const released = demoPageWatch(true, { ...on, hold_new: false });
+    const api = show({ ...w, gate: { ...w.gate, auto: "held" } }, "owner", { savePageWatch: vi.fn(async () => ({ ...released, gate: { ...released.gate, auto: "released" } })) });
+    expect(await screen.findByText(/Echo AI остановил выпуск сам/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Снять запрет новых статей" }));
+    await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: false }));
+    expect(await screen.findByText(/запрет сняли вручную/)).toBeTruthy();
+  });
+
   it("Google ответил не обо всех адресах: проход не выглядит успешным", async () => {
     const w = demoPageWatch(true, on);
     show({ ...w, run: { ...w.run, status: "partial", error: "unanswered" } });

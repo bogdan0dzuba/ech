@@ -35,7 +35,7 @@ export function demoPageWatch(google: boolean, st: DemoPageWatch | undefined): P
     run: { at: enabled ? `${day(0)}T03:00:00Z` : null, status: enabled ? "ok" : null, error: null },
     total: enabled ? 120 : null, checked: enabled ? 120 : null, indexed: enabled ? 54 : null, yandex_in_search: enabled ? 71 : null,
     buckets: enabled ? { indexed: 54, not_crawled: 41, crawled_not_indexed: 19, redirect: 6 } : {},
-    gate: { hold_new: hold, min_share: 60, blocked: hold, reason: enabled ? "low" : "no_data" },
+    gate: { hold_new: hold, auto: null, min_share: 60, blocked: hold, reason: enabled ? "low" : "no_data" },
     numbers: enabled ? { from: day(30), to: day(3) } : null,
     visits: { search: 96, previous: 118, from: day(28), to: day(1) },
     groups: KINDS.map((kind) => {

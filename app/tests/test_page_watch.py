@@ -527,7 +527,8 @@ def test_cabinet_shows_queue_and_keeps_visits_before_decision(cid, web, db):
     body = web.get("/api/site/page-watch").json()
     assert groups(body) == {"fix": [], "title": ["/ctr/"], "merge": ["/twin/"], "rework": [], "links": []}
     assert body["visits"]["search"] == 11 and body["visits"]["previous"] == 16
-    assert body["gate"] == {"hold_new": True, "min_share": 60, "blocked": True, "reason": "no_data", "at": None}
+    assert body["gate"] == {"hold_new": True, "auto": None, "min_share": 60, "blocked": True, "reason": "no_data",
+                            "at": None}
     r = web.post("/api/site/page-watch/tasks", headers=H, json={"url": SITE + "/twin/", "kind": "merge",
                                                                 "status": "in_work"})
     assert r.status_code == 200 and groups(r.json())["merge"] == []
@@ -1270,3 +1271,79 @@ def test_held_pr_is_our_queue_in_card_and_package(db):
     assert (pipe["awaiting_site_merge"], pipe["queued"]) == (0, 1)
     state = articles_routes._site_state(p, None)
     assert (state["kind"], state["held"], state["merged"]) == ("awaiting", True, False)
+
+
+def stuck(n):
+    """Карта, где Google взял только главную, а n страниц не читал."""
+    items = paths(n + 1)
+    return Api({p: UNKNOWN for p in items[1:]}), site_of(*items)
+
+
+def enable(web, db, cid, hold_new=False):
+    db.execute(update(PageWatch).where(PageWatch.client_id == cid).values(hold_new=False))  # cid уже с запретом
+    db.commit()
+    return save(web, hold_new)
+
+
+def save(web, hold_new):
+    r = web.put("/api/site/page-watch/settings", headers=H, json={"enabled": True, "hold_new": hold_new})
+    assert r.status_code == 200
+    return r.json()["gate"]
+
+
+def test_stuck_site_is_held_and_released_without_owner(cid, ggw, web, db):  # noqa: F811
+    assert enable(web, db, cid)["auto"] is None
+    api, site = stuck(gate.AUTO_MIN_STUCK - 1)
+    go(cid, ggw, api, site)
+    assert row(db, cid).gate_reason == "low" and not gate.blocked(db, cid, now())  # страниц мало: это не затор
+    go(cid, ggw, *stuck(gate.AUTO_MIN_STUCK))
+    r = row(db, cid)
+    assert (r.auto_state, r.hold_new, r.released_at) == ("held", False, None) and gate.blocked(db, cid, now())
+    assert db.scalar(select(Client.id).where(gate.blocking(Client.id, now()))) == cid
+    view = web.get("/api/site/page-watch").json()["gate"]
+    assert (view["hold_new"], view["auto"], view["blocked"]) == (True, "held", True)
+    actions = db.scalars(select(AuditLog.action).where(AuditLog.client_id == cid)).all()
+    assert actions.count("page_watch.auto_hold") == 1
+    db.execute(update(PageWatchPage).values(inspected_at=now() - timedelta(days=1)))
+    db.commit()
+    go(cid, ggw, Api(), stuck(gate.AUTO_MIN_STUCK)[1])
+    r = row(db, cid)
+    assert (r.gate_state, r.auto_state) == ("open", None) and r.released_at and not gate.blocked(db, cid, now())
+
+
+def test_unknown_share_does_not_hold_by_itself(cid, ggw, web, db):  # noqa: F811
+    enable(web, db, cid)
+    api, site = stuck(gate.AUTO_MIN_STUCK + 100)
+    go(cid, ggw, api, site)
+    db.execute(update(PageWatchPage).values(bucket=None, inspected_at=None))
+    db.execute(update(PageWatch).values(auto_state=None))
+    db.commit()
+    pw._evaluate(db, row(db, cid), now())
+    db.commit()
+    assert (row(db, cid).gate_reason, row(db, cid).auto_state) == ("unchecked", None)
+
+
+@pytest.mark.parametrize("own", [False, True])
+def test_owner_release_is_not_overruled(cid, ggw, web, db, own):  # noqa: F811
+    """Владелец возобновил выпуск: следующий проход его не останавливает, чей бы запрет он ни снял."""
+    enable(web, db, cid, own)
+    api, site = stuck(gate.AUTO_MIN_STUCK)
+    go(cid, ggw, api, site)
+    assert row(db, cid).auto_state == (None if own else "held") and gate.blocked(db, cid, now())
+    view = save(web, False)
+    assert (view["hold_new"], view["auto"], view["blocked"]) == (False, "released", False) and row(db, cid).released_at
+    go(cid, ggw, api, site)
+    assert not gate.blocked(db, cid, now())
+
+
+def test_auto_hold_survives_switch_off_and_goes_with_the_site(cid, ggw, web, db):  # noqa: F811
+    enable(web, db, cid)
+    go(cid, ggw, *stuck(gate.AUTO_MIN_STUCK))
+    web.put("/api/site/page-watch/settings", headers=H, json={"enabled": False, "hold_new": True})
+    r = row(db, cid)
+    assert (r.enabled, r.hold_new, r.auto_state) == (False, False, "held") and gate.blocked(db, cid, now())
+    conns.revoke(db, cid, provider=conns.GOOGLE)
+    assert gate.blocked(db, cid, now())
+    gate.forget(db, cid, auto_state=None)  # адрес сайта сменили (api_routes)
+    db.commit()
+    assert not gate.blocked(db, cid, now())

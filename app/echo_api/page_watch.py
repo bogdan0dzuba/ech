@@ -62,7 +62,7 @@ from echo_api.models import (
     WmSnapshot,
     now,
 )
-from echo_api.page_watch_gate import forget, holds
+from echo_api.page_watch_gate import decide_auto, forget, holds
 from echo_api.webmaster import origin_of
 from echo_api.webmaster_collect import url_key
 from echo_api.yandex_api import host_of
@@ -382,6 +382,8 @@ def _evaluate(db: Session, row: PageWatch, at: datetime) -> None:
     if state == "open" and holds(row, at):  # запрет держал выпуск до этого итога: сроки ждавших PR идут отсюда
         row.released_at = at
     row.gate_state, row.gate_reason, row.gate_at = state, reason, at
+    if decide_auto(row):
+        _journal(db, row.client_id, None, "system", "page_watch.auto_hold", {"min_share": need})
     if not fresh:  # Google ничего не ответил: дня в истории нет, а не «0 в индексе»
         return
     seen = [p for p in pages if p.yandex_in_search is not None and p.yandex_at >= at - FRESH]
@@ -690,7 +692,8 @@ def view(db: Session, client_id) -> dict:
         # ни один адрес не проверен: доля неизвестна, а не ноль
         "total": row.total, "checked": row.checked, "indexed": row.indexed if row.checked else None,
         "yandex_in_search": last.yandex_in_search if last else None, "buckets": last.buckets if last else {},
-        "gate": {"hold_new": row.hold_new, "min_share": row.min_share, "blocked": holds(row, now()),
+        "gate": {"hold_new": row.hold_new or row.auto_state == "held", "auto": row.auto_state,
+                 "min_share": row.min_share, "blocked": holds(row, now()),
                  "reason": row.gate_reason if row.gate_state else "no_data", "at": _iso(row.gate_at)},
         "numbers": {"from": _iso(row.numbers_from), "to": _iso(row.numbers_to)},
         "visits": {"search": visits["search"], "previous": visits["previous"], "from": _iso(visits["from"]),
@@ -718,13 +721,17 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
         if why is not None:
             db.rollback()
             raise WatchError(why, 409)
+    auto = row.auto_state == "held"
     if holds(row, now()) and not hold_new:
         row.released_at = now()
+        row.auto_state = "released"  # решение человека: сами не остановим, пока доля не дойдет до порога
         db.flush()
     if row.enabled and not enabled:
         forget(db, client_id)
         db.refresh(row)
-    row.enabled, row.hold_new, row.updated_by, row.updated_at = enabled, hold_new, user_id, now()
+    # запрет проверки кабинет показывает как включенный (hold_new в ответе) и возвращает его с другими настройками:
+    # запретом владельца он от этого не становится
+    row.enabled, row.hold_new, row.updated_by, row.updated_at = enabled, hold_new and not auto, user_id, now()
     _journal(db, client_id, user_id, "client", "page_watch.settings", {"enabled": enabled, "hold_new": hold_new})
     db.commit()
 

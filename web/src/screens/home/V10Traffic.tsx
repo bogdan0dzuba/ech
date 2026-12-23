@@ -1,7 +1,8 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
 import type { AnalyticsPeriod, DateRange } from "../../api/types";
-import { fmtDate } from "../../ui/kit";
+import { fmtDate, sentence } from "../../ui/kit";
+import { useStopWhy } from "../setupWhy";
 import { fmtValue, periodRange, trafficBlocked } from "../analyticsModel";
 import { BlockLoading, useBlock } from "./block";
 
@@ -11,6 +12,7 @@ export function V10Traffic({ period, range, support }: { period: AnalyticsPeriod
   const q = useBlock(() => range ? api.getTrafficSources(28, { range }) : api.getTrafficSources(period === "90" ? 90 : 28),
     [api, period, rangeKey], !support && period !== "start" && (period !== "custom" || Boolean(range)));
   const t = q.status === "ready" ? q.data : null;
+  const lead = useStopWhy("goals", t && trafficBlocked(t) ? t.reason : null);
   const search = ["search_yandex", "search_google", "search_other"].map((k) => t?.rows.find((r) => r.key === k)?.visits ?? null);
   const searchTotal = search.every((v) => v !== null) ? search.reduce<number>((n, v) => n + (v ?? 0), 0) : null;
   const order = ["direct", "links", "ads", "ai", "other"];
@@ -24,7 +26,7 @@ export function V10Traffic({ period, range, support }: { period: AnalyticsPeriod
         period === "start" ? <p className="small muted">Для источников выберите 28 или 90 дней.</p> :
         q.status === "loading" ? <BlockLoading rows={4} label="Загружаем источники визитов" /> :
         q.status === "error" ? <p className="small muted">Источники не загрузились. <button className="btn sm" type="button" onClick={q.retry}>Повторить</button></p> :
-        t && trafficBlocked(t) ? <p className="small muted">{trafficBlocked(t)}</p> :
+        t && trafficBlocked(t) ? <p className="small muted">{lead ? sentence(lead.note) : trafficBlocked(t)}</p> :
         t && <>
           <p className="small muted">Яндекс Метрика, без роботов{t.period ? ` · ${periodRange(t.period, fmtDate)}` : ""}</p>
           <ul className="v10-traffic-list">

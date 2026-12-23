@@ -629,3 +629,29 @@ describe("Главная: периоды показателей", () => {
     expect(r.to).toBe(weekEnd());
   });
 });
+
+describe("«Обзор» с Google, пока счетчик заводит настройка (№1206)", () => {
+  const me = { ...withGoogle, connections: [{ provider: "yandex", status: "connected", scopes: ["metrika:read", "metrika:write", "webmaster:verify"], delegated: true, updated_at: null }, withGoogle.connections[1]], site: { ...site, metrika_counter_id: null, webmaster_host_id: null } } as unknown as Me;
+  const setup = (needs: string[]) => ({
+    site: site.url, host: "ventprom.example", status: "active", busy: false, held: false, yandex: true, channel: null, consent: { at: null, version: "1", actions: ["counter_create", "webmaster_add"], source: "owner" }, offer: { version: "1", actions: [] },
+    steps: { counter: false, webmaster: false, code: false, data: false }, needs: needs.map((code) => ({ code, reason: null, counters: [], url: null, connected: false, link: true })), values: {}, checked_at: null, next_at: null, deadline_at: null, journal: [],
+  });
+  const getMetricPeriods = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? closed(s, p, "action_required", "counter_not_selected") : s === "search" ? closed(s, p, "action_required", "host_not_selected") : ok(s, p, { clicks: 5, impressions: 50, position: 4, ctr: 10 })));
+  const getTrafficSources = vi.fn().mockResolvedValue({ status: "action_required", reason: "counter_not_selected", rows: [], ai: [], notes: [], total: null, period: null });
+  const numbers = () => screen.getByTestId("v10-metrics").textContent ?? "";
+
+  it("плитки, пояснения и источники визитов называют шаг настройки, выбирать не просят", async () => {
+    await show(me, { getMetricPeriods, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(setup(["check_account"])) });
+    await waitFor(() => expect(tile("site_visits")?.textContent).toContain("Счетчик найдем или создадим сами"));
+    expect(tile("site_visits")?.querySelector("a")?.getAttribute("href")).toBe("/connect#site-setup");
+    expect(tile("site_ya_clicks")?.textContent).toContain("Сайт добавим в Вебмастер сами");
+    await waitFor(() => expect(numbers()).not.toMatch(/ыберите его/));
+    expect(document.querySelector(".v10-traffic")?.textContent).toContain("Счетчик найдем или создадим сами");
+  });
+
+  it("настройки нет: слова прежние", async () => {
+    await show(me, { getMetricPeriods, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(null) });
+    await waitFor(() => expect(numbers()).toMatch(/Не выбран счетчик Метрики\. Выберите его/));
+    expect(numbers()).not.toContain("создадим сами");
+  });
+});

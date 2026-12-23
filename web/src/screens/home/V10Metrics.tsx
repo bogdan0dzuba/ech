@@ -7,7 +7,8 @@ import { DayChart } from "../../ui/DayChart";
 import { KpiRow, KpiTile } from "../../ui/KpiTile";
 import { neverCollected, NUMBERS_WAIT, periodReason, yandexState, type NumbersWait } from "../../home";
 import { SumTile } from "./Summary";
-import { fmtDate } from "../../ui/kit";
+import { fmtDate, sentence } from "../../ui/kit";
+import { useSetupWhy } from "../setupWhy";
 import { periodNotes, periodRange } from "../analyticsModel";
 import { chartMarkers, seriesOf, siteTile, siteTileDefs, type GoogleShown, type SiteSource } from "../analytics/overviewModel";
 import { V10Traffic } from "./V10Traffic";
@@ -84,6 +85,11 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
   const first: FirstAnswer = answers.some((d) => d.reason === "first_collect") ? "first_collect"
     : answers.some((d) => d.source.startsWith("google_") && d.reason === "not_collected_yet") ? "google" : null;
   const pending = used.some((s) => s.status === "loading");
+  // Счетчик и сайт в Вебмастере может заводить настройка: тогда называем ее шаг, а не просим выбрать (Issue #1206).
+  // Вместо пустых плиток стоит одна строка: ее слова дает «Обзор», ход настройки здесь не нужен.
+  const stopOf = (d: { source: string; reason: string | null }) => ({ key: d.source, reason: d.reason });
+  const setupWhy = useSetupWhy(blank ? [] : answers.filter((d) => !d.current).map(stopOf), true);
+  const leadOf = (d: (typeof answers)[number]) => (d.current ? null : setupWhy(stopOf(d)));
   useEffect(() => {
     if (!loading && !pending) onEmpty(empty, blank, first);
   }, [onEmpty, loading, pending, empty, blank, first]);
@@ -125,6 +131,8 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
           const missingLead = def.id === "goals:leads" && data?.status === "ok" && data.current && data.current.values.leads == null;
           if (tile && data && !model?.chartable && (data.status !== "ok" || !data.current || missingLead)) {
             const reason = missingLead ? { text: "Нет данных: цели-заявки не отмечены или изменились", link: "/settings#lead-goals" } : periodReason(data);
+            const lead = missingLead ? null : leadOf(data);
+            if (lead) return <SumTile key={def.id} t={{ id: tile, label: def.label, value: null, foot: def.origin, why: { text: lead.note, link: lead.to, linkText: lead.label } }} />;
             return <SumTile key={def.id} t={{ id: tile, label: def.label, value: null, foot: def.origin, why: { text: reason.text, link: reason.link ?? undefined, linkText: missingLead ? "Цели" : "Подключения" } }} />;
           }
           return <KpiTile key={def.id} label={def.label} value={model?.value ?? "нет данных"}
@@ -140,7 +148,8 @@ export function V10Metrics({ period, range, google, support, onDates, onEmpty, w
         const state = states[source];
         if (state.status === "error") return <BlockError key={source} onRetry={state.retry} what="не удалось загрузить показатели" />;
         if (state.status !== "ready") return null;
-        const note = periodNotes(state.data).blocked;
+        const lead = leadOf(state.data);
+        const note = lead ? sentence(lead.note) : periodNotes(state.data).blocked;
         return note ? <p key={source} className="small muted">{state.data.title}: {note}</p> : null;
       })}
       <div className="v10-chart-layout">

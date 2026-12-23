@@ -165,8 +165,8 @@ export function piiFindings(text: string): string[] {
   const found: string[] = [];
   if (/[\w.+-]+@[\w-]+\.[\w.-]+/.test(text)) found.push("похоже на адрес почты");
   const digits = text.replace(/[\s()\-.]/g, "");
-  if (/(?:\+7|8)\d{10}(?!\d)/.test(digits) || /(?<![\d])\d{11}(?!\d)/.test(digits)) found.push("похоже на номер телефона");
-  if (/(?<![\d])(?:\d{10}|\d{12})(?![\d])/.test(text.replace(/[\s-]/g, "")) && /ИНН/i.test(text)) found.push("похоже на ИНН");
-  if (/(?<![А-Яа-яЁё])[А-ЯЁ][а-яё]{2,}[ \t]+[А-ЯЁ][а-яё]*(?:ович|евич|ьич|овна|евна|ична)(?![а-яё])/.test(text)) found.push("похоже на имя и отчество");
+  if (/(?:\+7|8)\d{10}(?!\d)/.test(digits) || /(?:^|\D)\d{11}(?!\d)/.test(digits)) found.push("похоже на номер телефона");
+  if (/(?:^|\D)(?:\d{10}|\d{12})(?!\d)/.test(text.replace(/[\s-]/g, "")) && /ИНН/i.test(text)) found.push("похоже на ИНН");
+  if (/(?:^|[^А-Яа-яЁё])[А-ЯЁ][а-яё]{2,}[ \t]+[А-ЯЁ][а-яё]*(?:ович|евич|ьич|овна|евна|ична)(?![а-яё])/.test(text)) found.push("похоже на имя и отчество");
   return found;
 }

@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import service_hold
+from echo_api import service_hold, shown_version
 from echo_api import vk_access as vk
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
@@ -89,7 +89,9 @@ def check(cur: Current = Depends(owner), db: Session = Depends(get_db), checker:
 
 
 @router.delete("")
-def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    if not vk.revoke(db, cur.client.id, cur.user.id):
+def disconnect(cur: Current = Depends(owner), db: Session = Depends(get_db),
+               expected: shown_version.Expected = None):
+    """expected: версия подключения с экрана; оно уже другое: 409 connection_changed."""
+    if not vk.revoke(db, cur.client.id, cur.user.id, expected=expected):
         return _error("not_connected", 409)
     return _reply({"disconnected": True})

@@ -488,6 +488,19 @@ describe("Google: клиент API", () => {
     await expect(api.startGoogleConnect()).rejects.toMatchObject({ code: "not_configured", status: 503 });
   });
 
+  it("отключение передает показанную версию подключения, без нее адрес прежний", async () => {
+    const f = vi.fn().mockImplementation(async () => json({}));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const v = "2026-12-23T07:00:00.123456+00:00";
+    const calls = [[api.revokeYandex, "connections/yandex"], [api.revokeGoogle, "connections/google"], [api.disconnectTelegram, "connections/telegram"], [api.disconnectVk, "connections/vk"], [api.disconnectWordPress, "connections/wordpress"], [api.disconnectRepoAccess, "repo-access"]] as const;
+    for (const [call, path] of calls) {
+      await call(v);
+      await call(null);
+      const urls = f.mock.calls.splice(0).map(([url]) => url as string);
+      expect(urls).toEqual([`https://api.test/api/${path}?expected=2026-12-23T07%3A00%3A00.123456%2B00%3A00`, `https://api.test/api/${path}`]);
+    }
+  });
+
   it("PUT /api/site/google шлет только переданные поля, null снимает выбор", async () => {
     const f = vi.fn().mockResolvedValue(json({ url: "https://a.ru", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null, gsc_site_url: null, ga4_property_id: "1" }));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
@@ -967,5 +980,17 @@ describe("клиент ответа и режим поддержки (A10-01, A1
     expect(headers).toEqual(["p2", "p1"]);
     expect(activeProject()).toBe("p1");
     setActiveProject(null);
+  });
+});
+
+describe("блог на поддомене: выключение называет показанный блог", () => {
+  it("версия и подтверждение уходят в адресе запроса; без версии (прежний сервер) только подтверждение", async () => {
+    const f = vi.fn().mockImplementation(async () => json({ configured: true, state: "ready", version: "v1", ownership: { verified: true } }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const seen = await api.getBlog();
+    await api.disableBlog(seen);
+    await api.disableBlog({ ...seen, version: null });
+    expect(f.mock.calls.slice(1).map((c) => (c as [string, RequestInit])[0])).toEqual(["https://api.test/api/blog?version=v1&verified=true", "https://api.test/api/blog?verified=true"]);
+    expect((f.mock.calls[1] as [string, RequestInit])[1].method).toBe("DELETE");
   });
 });

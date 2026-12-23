@@ -32,9 +32,11 @@ import {
   REMOTE_OK,
   safeSampleUrl,
 } from "../repoAccess";
+import { isConnectionChanged } from "../expectedSite";
 import { isOwner, isTeam } from "../roles";
 import { repoAiTask } from "../setupTasks";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
+import { useAsked } from "../ui/useAsked";
 import { CopyForAi } from "./CopyForAi";
 import { GithubAppConnect, RepoChooser } from "./GithubAppConnect";
 import { PageEditAsk } from "./PageEditConsent";
@@ -75,7 +77,6 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
   const [outdated, setOutdated] = useState(false);
   const [reconsent, setReconsent] = useState(false);
   const [amOpen, setAmOpen] = useState(false);
@@ -129,6 +130,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   }, [fetchState]);
 
   const data = load.status === "ready" ? load.data : null;
+  const [confirm, setConfirm] = useAsked(data?.version);
 
   async function detect(auto = false) {
     const mine = link.current.no;
@@ -324,7 +326,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     setBusy(true);
     setError(null);
     try {
-      const r = await api.disconnectRepoAccess();
+      const r = await api.disconnectRepoAccess(data?.version);
       if (!alive.current) return;
       if (r.method === "app" || (r.method === undefined && app)) {
         // Приложение у нас ничего не отзывает: стерта только привязка, убрать приложение или репозиторий можно на GitHub
@@ -336,7 +338,12 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       setFormOpen(false);
       fetchState();
     } catch (err) {
-      if (alive.current) setError(repoErrorText(err));
+      if (!alive.current) return;
+      setError(repoErrorText(err));
+      if (isConnectionChanged(err)) {
+        setConfirm(false);
+        fetchState();
+      }
     } finally {
       if (alive.current) setBusy(false);
     }

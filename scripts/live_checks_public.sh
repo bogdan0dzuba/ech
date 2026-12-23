@@ -24,6 +24,9 @@ if printf '%s' "$h" | grep -Eq '"status" *: *"ok"' && [[ -n "$ver" && "$ver" == 
   row "0.1 /health и версия релиза" "прошло" "status ok, версия API совпадает с сайтом: ${ver:0:7}"
 else va=${ver:0:7}; vs=${site_ver:0:7}; row "0.1 /health и версия релиза" "не прошло" "api=${va:-нет} сайт=${vs:-нет}"; fi
 
+# API не отвечает: дальше каждый запрос ждал бы до предела (Caddy держит его 30 секунд), и задание обрывалось бы без итога
+if [[ -z "$h" ]]; then row "остальные проверки" "нет данных" "API не ответил, проверки пропущены"; exit 1; fi
+
 # 1.1 без сессии данные не отдаются (кабинет и админка): только 401/403 и пустые тела
 for path in /api/me /api/articles /api/brief /api/admin/clients /api/admin/admins /api/admin/audit /api/admin/finance /api/admin/finance/clients /api/admin/finance/reconciliation /api/publishing /api/access-link; do
   c=$(code "$API$path"); b=$(body "$API$path" | head -c 300)

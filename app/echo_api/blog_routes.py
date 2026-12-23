@@ -6,7 +6,7 @@
 import threading
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StrictInt, StrictStr
 from sqlalchemy.exc import IntegrityError
@@ -28,10 +28,11 @@ class BlogBody(BaseModel):
     metrika_id: StrictInt | StrictStr | None = None
     indexable: StrictBool = True
     place: Literal["subdomain"] | None = None  # кнопка «Подключить блог»: она же ответ «на поддомене» (№1206)
+    version: StrictStr | None = Field(default=None, max_length=32)  # GET version: что показывал экран (решение 1429)
 
 
 def _fail(e: blog_mod.BlogError):
-    status = 409 if e.code in ("host_taken", "no_site") else 422
+    status = 409 if e.code in ("host_taken", "no_site", "blog_changed") else 422
     raise HTTPException(status, e.code) from None
 
 
@@ -61,7 +62,7 @@ def put_blog(body: BlogBody, cur: Current = Depends(owner), db: Session = Depend
     _refuse_on_path(site)
     try:
         blog = blog_mod.save(db, cur.client, site, cur.user.id, host=body.host, description=body.description,
-                             metrika_id=body.metrika_id, indexable=body.indexable)
+                             metrika_id=body.metrika_id, indexable=body.indexable, expected=body.version)
         db.commit()
     except blog_mod.BlogError as e:
         db.rollback()
@@ -73,10 +74,16 @@ def put_blog(body: BlogBody, cur: Current = Depends(owner), db: Session = Depend
 
 
 @router.delete("")
-def delete_blog(cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Выключить блог: подтверждение снимается, имя освобождается, выгрузка скажет «снять» (docs/CLIENT-BLOG.md)."""
-    blog = blog_mod.disable(db, cur.client, cur.user.id)
-    db.commit()
+def delete_blog(version: str | None = Query(default=None, max_length=32), verified: bool | None = None,
+                cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Выключить блог: подтверждение снимается, имя освобождается, выгрузка скажет «снять» (docs/CLIENT-BLOG.md).
+    version, verified: о каком блоге спросили человека; действует уже другой: 409 blog_changed, ничего не снято."""
+    try:
+        blog = blog_mod.disable(db, cur.client, cur.user.id, expected=version, verified=verified)
+        db.commit()
+    except blog_mod.BlogError as e:
+        db.rollback()
+        _fail(e)
     return blog_mod.view(blog, _site(db, cur.client.id))
 
 
@@ -94,11 +101,12 @@ def check_blog(
     if not _slots.acquire(blocking=False):
         return JSONResponse({"error": "busy"}, status_code=503, headers={"Retry-After": "10"})
     try:
-        if not blog_mod.allow_check(db, blog):
+        started = blog_mod.allow_check(db, blog)
+        if started is None:
             return JSONResponse({"error": "rate_limited"}, status_code=429,
                                 headers={"Retry-After": str(blog_mod.CHECK_INTERVAL)})
         try:
-            blog_mod.run_check(db, blog, resolver, cur.user.id)
+            blog_mod.run_check(db, blog, resolver, cur.user.id, started)
             db.commit()
         except blog_mod.BlogError as e:
             db.rollback()

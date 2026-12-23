@@ -5,13 +5,22 @@ import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-rou
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { setActiveProject } from "../api/project";
+import { ApiRequestError } from "../api/types";
 import type { Api, Connection, DiscoverResponse, GoogleDiscoverResponse, Me, Project, Site } from "../api/types";
 import { SessionProvider, useMe, useSession } from "../auth/session";
 import { clearDiscoverCache } from "../discoverCache";
 import { GA4_SCOPE, GSC_SCOPE } from "../google";
+import { CONNECTION_CHANGED } from "../expectedSite";
+import { VK_CONSENT_VERSION } from "../vkChannel";
 import { TELEGRAM_CHANGED, TELEGRAM_CONSENT_VERSION } from "../tgChannel";
 import { AUTO_CHECK_MS } from "./BlogCard";
 import Connect from "./Connect";
+import { Connections } from "./Connections";
+import { GoogleCard, GoogleStep } from "./GoogleAccess";
+import { RepoAccess } from "./RepoAccess";
+import Settings from "./Settings";
+import { VkAccess } from "./VkAccess";
+import { WordPressAccess } from "./WordPressAccess";
 import Layout from "./Layout";
 import { MySites } from "./MySites";
 import { ProjectSwitcher } from "./ProjectSwitcher";
@@ -281,6 +290,18 @@ describe("код Telegram и запоздалое чтение (п. 14)", () => 
   const connected = { ...empty, status: "active", channel: "kuhni", channel_title: "Кухни" };
   const changed = () => act(async () => void window.dispatchEvent(new Event(TELEGRAM_CHANGED)));
   const start = () => userEvent.click(screen.getByRole("button", { name: /Подключить/ }));
+
+  it("адрес сайта сменили: переключатель анонсов перечитан", async () => {
+    const site = { url: "https://old.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null } as Me["site"];
+    const on = { ...connected, autopost: true, site: "https://old.example" };
+    const getTelegramAccess = vi.fn().mockResolvedValueOnce(on).mockResolvedValue({ ...on, autopost: false, site: "https://new.example" });
+    await show(<TelegramAccess />, { ...base, site }, "/connect", { getTelegramAccess });
+    await screen.findByRole("checkbox", { name: /old\.example/ });
+    await update({ ...base, site: { ...site!, url: "https://new.example" } });
+    const box = await screen.findByRole<HTMLInputElement>("checkbox", { name: /new\.example/ });
+    expect(box.checked).toBe(false);
+  });
+
   const issueTelegramCode = vi.fn(async () => ({ ...waiting, code: "kanal-1" }));
 
   it("чтение, начатое до выдачи кода, его не убирает", async () => {
@@ -510,5 +531,127 @@ describe("повторная отправка отчета (п. 22)", () => {
     expect(screen.getByText("В очереди").parentElement!.textContent).toContain("Кухни");
     expect(screen.getAllByRole("button", { name: "Отправить в Telegram" })).toHaveLength(1);
     expect(sendSiteReport).toHaveBeenCalledTimes(1);
+  });
+});
+
+const CHANGED = new ApiRequestError("connection_changed", 409);
+
+describe("вопрос «Отключить?» после замены подключения (раунд 14, п. 4)", () => {
+  const google = (version: string): Connection => ({ provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: "2026-12-16T07:00:00Z", version });
+  const ya = (version: string): Connection => ({ ...yandex, version });
+  const tg = (version: string) => ({ version, status: "active", reason: null, bot: "echo_ai_bot", add_url: null, channel: "kuhni", channel_title: `Канал ${version}`, checked_at: null, pending: null, autopost: true, consent_version: TELEGRAM_CONSENT_VERSION, problem: null });
+  const vk = (version: string) => ({ version, status: "active", reason: null, group: `Группа ${version}`, group_url: null, checked_at: null, autopost: true, available: true, consent_version: VK_CONSENT_VERSION, problem: null });
+  const wp = (version: string) => ({ version, status: "connected", site_url: "https://ventprom.example", username: `user-${version}`, can_reconcile: false, app_password_confirmed: true, reason: null, checked_at: null, updated_at: null });
+  const repo = (version: string) => ({ version, status: "active", reason: null, repo: `acme/${version}`, token_mask: "…abcd", expires_at: null, checked_at: null, format: null, format_source: null, proposal: null, consent_version: "v", consent_current: true, auto_merge: false, auto_merge_outdated: false, auto_merge_version: "", method: "token", app_available: false, app_consent_version: "", app_page: null });
+
+  it.each([
+    ["Яндекс", <Settings />, "revokeYandex", ya, "Отозвать доступ", "Да, отозвать"],
+    ["Google", <GoogleCard />, "revokeGoogle", google, "Отключить Google", /^Да, /],
+  ] as const)("%s: подключение заменили, пока вопрос открыт: вопрос закрыт и сам не возвращается", async (_, ui, method, conn, ask, yes) => {
+    const revoke = vi.fn().mockRejectedValue(CHANGED);
+    const at = (v: string): Me => ({ ...base, google_available: true, connections: [conn(v)] });
+    // остальным карточкам «Настроек» ответ здесь не нужен
+    const idle = Object.fromEntries(["authMethods", "loginMethods", "listProjects", "listSessions", "sitesOverview", "getPackage", "getPackageHistory", "getPublishing", "getDeletionRequest", "listLeadGoals"].map((k) => [k, () => new Promise(() => undefined)]));
+    await show(ui, at("A"), "/settings#connections", { ...idle, [method]: revoke });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole("button", { name: ask }));
+    expect(screen.getByRole("button", { name: yes })).toBeTruthy();
+    await update(at("B"));
+    expect(screen.queryByRole("button", { name: yes })).toBeNull();
+    await update(at("A"));
+    expect(screen.queryByRole("button", { name: yes })).toBeNull();
+    // экран не успел узнать о замене: сервер отказал, вопрос закрыт, профиль перечитан
+    server = at("C");
+    await u.click(screen.getByRole("button", { name: ask }));
+    await u.click(screen.getByRole("button", { name: yes }));
+    expect(revoke).toHaveBeenCalledExactlyOnceWith("A");
+    expect(await screen.findByText(CONNECTION_CHANGED)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: yes })).toBeNull();
+    revoke.mockResolvedValue({ google_revoked: true });
+    await u.click(screen.getByRole("button", { name: ask }));
+    await u.click(screen.getByRole("button", { name: yes }));
+    expect(revoke).toHaveBeenLastCalledWith("C");
+  });
+
+  it.each([
+    ["Telegram", <TelegramAccess />, "getTelegramAccess", "disconnectTelegram", tg, /Канал B/],
+    ["ВКонтакте", <VkAccess />, "getVkAccess", "disconnectVk", vk, /Группа B/],
+    ["WordPress", <WordPressAccess />, "getWordPressAccess", "disconnectWordPress", wp, /user-B/],
+    ["GitHub", <RepoAccess />, "getRepoAccess", "disconnectRepoAccess", repo, /acme\/B/],
+  ] as const)("%s: сервер не отключил новое подключение, экран его показывает, вопрос закрыт", async (_, ui, read, method, state, now) => {
+    const get = vi.fn().mockResolvedValue(state("A"));
+    const drop = vi.fn().mockRejectedValue(CHANGED);
+    setActiveProject("c");
+    await show(ui, base, "/connect", { [read]: get, [method]: drop, getPageEdit: () => new Promise(() => undefined) });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole("button", { name: /^Отключить/ }));
+    get.mockResolvedValue(state("B"));
+    await u.click(screen.getByRole("button", { name: /^Да, отключить/ }));
+    expect(drop).toHaveBeenCalledExactlyOnceWith("A");
+    expect((await screen.findAllByText(now)).length).toBeGreaterThan(0);
+    expect(screen.getByText(CONNECTION_CHANGED)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Да, отключить/ })).toBeNull();
+  });
+});
+
+describe("подключение уже отключено, а окно об этом не знает (раунд 14, п. 4)", () => {
+  it("ВКонтакте, который клиенту больше не предлагают: причина видна, карточка не пропала", async () => {
+    const vk = { version: "A", status: "active", reason: null, group: "Кухни", group_url: null, checked_at: null, autopost: true, available: false, consent_version: VK_CONSENT_VERSION, problem: null };
+    const get = vi.fn().mockResolvedValue(vk);
+    setActiveProject("c");
+    await show(<VkAccess />, base, "/connect", { getVkAccess: get, disconnectVk: vi.fn().mockRejectedValue(new ApiRequestError("not_connected", 409)) });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole("button", { name: "Отключить" }));
+    get.mockResolvedValue({ ...vk, version: undefined, status: "none", group: null });
+    await u.click(screen.getByRole("button", { name: "Да, отключить" }));
+    expect(await screen.findByText("Сообщество не подключено.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Да, отключить" })).toBeNull();
+  });
+});
+
+describe("«Отключить» Метрики после смены адреса сайта (раунд 14, п. 11)", () => {
+  it("номер счетчика тот же, адрес другой: вопрос закрыт", async () => {
+    const at = (url: string): Me => ({ ...base, site: { ...site, url, metrika_counter_id: 11 } as unknown as Site });
+    const api = await show(<Connections />, at("https://ventprom.example"));
+    const u = userEvent.setup();
+    const row = document.querySelector<HTMLElement>('[data-service="metrika"]')!;
+    await u.click(row.querySelector<HTMLElement>('[data-act="more"]')!);
+    await u.click(within(row).getByRole("menuitem", { name: /Отключить/ }));
+    expect(within(row).getByRole("button", { name: "Да, отключить" })).toBeTruthy();
+    await update(at("https://www.ventprom.example"));
+    expect(screen.queryByRole("button", { name: "Да, отключить" })).toBeNull();
+    expect(api.saveSite).not.toHaveBeenCalled();
+  });
+});
+
+describe("«Снять выбор» Google в старом окне (раунд 14, п. 10)", () => {
+  it.each([
+    [0, "gsc_site_url", "https://ventprom.example/", "sc-domain:ventprom.example"],
+    [1, "ga4_property_id", "111", "222"],
+  ] as const)("блок %i, %s: передан показанный выбор, при отказе профиль перечитан", async (at, field, old, now) => {
+    const me = (value: string): Me => ({ ...base, google_available: true, connections: [{ provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: "2026-12-16T07:00:00Z" }], site: { ...site, gsc_site_url: "https://ventprom.example/", ga4_property_id: "111", [field]: value } });
+    const save = vi.fn().mockRejectedValue(new ApiRequestError("site_changed", 409));
+    const empty = { status: "none", items: [] };
+    const discover = { state: { status: "ready", data: { search_console: empty, analytics: empty } }, retry: vi.fn(), picks: { gsc: undefined, ga4: undefined }, pick: vi.fn() };
+    await show(<GoogleStep onNext={vi.fn()} onBack={vi.fn()} discover={discover as never} />, me(old), "/connect", { saveGoogleSite: save });
+    server = me(now);
+    const u = userEvent.setup();
+    await u.click(screen.getAllByRole("button", { name: "Снять выбор" })[at]);
+    expect(save).toHaveBeenCalledExactlyOnceWith({ [field]: null, expected: { url: site.url, [field]: old } });
+    expect(await screen.findByText(/Данные сайта изменились/)).toBeTruthy();
+    // следующее нажатие относится уже к новому выбору
+    await waitFor(() => expect((session.state as { me: Me }).me.site?.[field]).toBe(now));
+    await u.click(screen.getAllByRole("button", { name: "Снять выбор" })[at]);
+    expect(save).toHaveBeenLastCalledWith({ [field]: null, expected: { url: site.url, [field]: now } });
+  });
+
+  it("«Дальше» передает то, что показывал экран, только по меняемому сервису", async () => {
+    const me: Me = { ...base, google_available: true, connections: [{ provider: "google", status: "connected", scopes: [GSC_SCOPE, GA4_SCOPE], updated_at: "2026-12-16T07:00:00Z" }] };
+    const save = vi.fn().mockResolvedValue(site);
+    const item = { site_url: "sc-domain:ventprom.example", permission: "siteOwner", verified: true, fits: true };
+    const discover = { state: { status: "ready", data: { search_console: { status: "ok", items: [item] }, analytics: { status: "none", items: [] } } }, retry: vi.fn(), picks: { gsc: item.site_url, ga4: undefined }, pick: vi.fn() };
+    await show(<GoogleStep onNext={vi.fn()} onBack={vi.fn()} discover={discover as never} />, me, "/connect", { saveGoogleSite: save });
+    await userEvent.setup().click(screen.getByRole("button", { name: /Сохранить|Дальше|Все верно/ }));
+    expect(save).toHaveBeenCalledExactlyOnceWith({ gsc_site_url: item.site_url, expected: { url: site.url, gsc_site_url: null } });
   });
 });

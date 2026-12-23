@@ -17,9 +17,9 @@ const me: Me = {
 const CODE = "kanal-AbCdEfGhIjKlMnOpQrStUv";
 const empty: Access = {
   status: "none", reason: null, bot: "echo_ai_bot", add_url: "https://t.me/echo_ai_bot?startchannel&admin=post_messages",
-  channel: null, channel_title: null, checked_at: null, pending: null, autopost: false, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
+  channel: null, channel_title: null, checked_at: null, pending: null, autopost: false, autopost_version: null, site: null, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
 };
-const connected: Access = { ...empty, status: "active", channel: "example", channel_title: "Кухни", autopost: true };
+const connected: Access = { ...empty, status: "active", channel: "example", channel_title: "Кухни", autopost: true, autopost_version: "v1", site: "https://www.kuhni.example" };
 const waiting: Access = { ...empty, pending: { state: "waiting", expires_at: "2030-01-01T00:00:00Z" } };
 const found: Access = { ...empty, pending: { state: "found", expires_at: "2030-01-01T00:00:00Z", found_at: "2026-12-21T10:00:00+00:00", channel: "example", channel_title: "Кухни", site: "https://new.example/" } };
 
@@ -209,16 +209,31 @@ describe("Telegram-канал", () => {
   });
 
   it("автоматические анонсы выключаются и включаются одним нажатием", async () => {
-    const setTelegramAutopost = vi.fn().mockImplementation(async (autopost: boolean) => ({ ...connected, autopost }));
+    const setTelegramAutopost = vi.fn().mockImplementation(async (autopost: boolean) => ({ ...connected, autopost, autopost_version: "v2" }));
     await show(me, { ...get(connected), setTelegramAutopost });
-    const box = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Публиковать анонсы новых статей автоматически" });
+    const box = () => screen.getByRole<HTMLInputElement>("checkbox", { name: "Публиковать анонсы новых статей сайта www.kuhni.example автоматически" });
     expect(box().checked).toBe(true);
     await userEvent.click(box());
     expect(await screen.findByText(/Анонсы выключены/)).toBeTruthy();
     expect(box().checked).toBe(false);
     await userEvent.click(box());
     expect(await screen.findByText(/Анонсы включены/)).toBeTruthy();
-    expect(setTelegramAutopost.mock.calls).toEqual([[false], [true]]);
+    expect(setTelegramAutopost.mock.calls).toEqual([[false, "v1"], [true, "v2"]]); // серверу возвращается то, что было на экране
+  });
+
+  it("сайт или канал сменили в другом окне: анонсы не включены, на экране нынешние данные", async () => {
+    const off = { ...connected, autopost: false };
+    const now = { ...off, channel: "drugoi", channel_title: "Другой", site: "https://novyi.example", autopost_version: "v9" };
+    const setTelegramAutopost = vi.fn().mockRejectedValueOnce(new ApiRequestError("autopost_changed", 409)).mockResolvedValue({ ...now, autopost: true });
+    await show(me, { getTelegramAccess: vi.fn().mockResolvedValueOnce(off).mockResolvedValue(now), setTelegramAutopost });
+    await userEvent.click(screen.getByRole("checkbox"));
+    expect(await screen.findByText(/изменились\. Проверьте и нажмите еще раз/)).toBeTruthy();
+    const box = screen.getByRole<HTMLInputElement>("checkbox", { name: /сайта novyi\.example/ });
+    expect(box.checked).toBe(false);
+    expect(screen.getByText("Другой (@drugoi)")).toBeTruthy();
+    await userEvent.click(box);
+    expect(await screen.findByText(/Анонсы включены/)).toBeTruthy();
+    expect(setTelegramAutopost).toHaveBeenLastCalledWith(true, "v9");
   });
 
   it("сбой переключателя: состояние прежнее, причина словами", async () => {

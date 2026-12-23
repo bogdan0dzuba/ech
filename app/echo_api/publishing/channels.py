@@ -19,6 +19,8 @@ import sys
 from dataclasses import replace
 from urllib.parse import urlsplit
 
+from echo_api.models import now
+
 from . import marker, media
 from .base import (
     AMBIGUOUS,
@@ -287,8 +289,9 @@ class TelegramChannel:
 
     def __init__(self, api, chat_id: str, secret: bytes, on_access_problem=None):
         """api: telegram_publisher.TelegramApi (общий бот); chat_id: числовой -100... из подключения клиента
-        (tg_channel). on_access_problem(причина): Telegram отказал по доступу (токен отозван, бот исключен или лишен
-        права): публикатор отметит подключение needs_action, и до починки клиентом строки канала ждут."""
+        (tg_channel). on_access_problem(причина, когда начата отправка): Telegram отказал по доступу. Бот исключен или
+        лишен права: публикатор отметит подключение needs_action, и до починки клиентом строки канала ждут.
+        Отозван токен общего бота (token_invalid): клиент ни при чем, строка возвращается в очередь."""
         from echo_api import telegram_publisher as tp
 
         if not isinstance(secret, bytes):
@@ -341,6 +344,7 @@ class TelegramChannel:
             raise Rejected("telegram: в тексте нет ровно одной ссылки статьи с токеном")
         # обложка статьи (контракт картинок, Issue #806, раздел 6): sendPhoto с текстом варианта подписью
         cover = self._cover(item)
+        sent_at = now()
         try:
             if cover is not None:
                 reply = self._api.send_photo(self._chat, cover.data, cover.name, cover.mime, plain, entities)
@@ -359,12 +363,14 @@ class TelegramChannel:
         if reply.kind == tp.RETRY:  # 429 или соединение не установлено: пост точно не принят
             raise NotSent(reason, retry_after=reply.retry_after)
         if reply.kind == tp.REJECTED:
-            self._report_problem(reply)
+            self._report_problem(reply, sent_at)
+            if reply.code == 401:  # отказ всему боту: поста точно нет, и к этой статье он не относится
+                raise NotSentFree(reason)
             raise Rejected(reason)
         raise Unknown(reason)
 
-    def _report_problem(self, reply) -> None:
-        """Отказ по доступу, а не по тексту: подключение клиента переводится в needs_action (повторно не стучимся)."""
+    def _report_problem(self, reply, sent_at) -> None:
+        """Отказ по доступу, а не по тексту: повторно в этом запуске не стучимся, причину разбирает LiveSource."""
         description = (reply.description or "").lower()
         if reply.code == 401:
             problem = "token_invalid"
@@ -379,7 +385,7 @@ class TelegramChannel:
         if self._on_problem is None:
             return
         try:
-            self._on_problem(problem)
+            self._on_problem(problem, sent_at)
         except Exception:  # noqa: BLE001 - отметка доступа не должна подменять исход публикации
             pass
 

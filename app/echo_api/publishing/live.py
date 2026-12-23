@@ -28,6 +28,8 @@
 разные. Канал `tg` (Telegram) идет отдельной веткой: общий бот Echo AI в канале клиента (`tg_channel`, Issue #109).
 Нет подключения или Telegram не принял токен бота (`getMe`, один раз на запуск): `None`, строки ждут.
 
+Публикатор сверяет выбор еще раз перед захватом и отправкой (`still_current`, решение 1429): способ сменился, строка ждет.
+
 Правила:
 - Ошибки ключа (`CryptoError`, `KeyUnavailable`) не превращаются в «нет доступа»: публикатор записывает сбой клиента в журнал
   службы (`client_error:<тип>`), строки не трогаются, остальные клиенты идут дальше.
@@ -46,7 +48,7 @@ from echo_api.telegram_publisher import OK as TELEGRAM_OK
 from echo_api.telegram_publisher import TelegramApi, TelegramConfig, TelegramError
 
 from . import live_page
-from .channels import TelegramChannel, WordPressChannel
+from .channels import TelegramChannel, WordPressChannel, wordpress_target
 from .github_repo import GitHubClient, RepoChannel
 from .vk_channel import VkChannel
 from .wordpress import WordPressAdapter
@@ -111,7 +113,7 @@ class LiveSource:
         self._gh_transport = github_transport
         self._tg_transport = telegram_transport
         self._vk_transport = vk_transport
-        self._tg_bot_ok = None  # отвечает ли общий бот: проверяется один раз на запуск
+        self._tg_bot_ok: bool | None = None  # отвечает ли общий бот: проверяется один раз на запуск
         self._live_check = live_check or (lambda url: live_page.check(url))
         self._tilda_factory_fn = tilda_factory
         self._tilda_notify = tilda_notify
@@ -145,6 +147,12 @@ class LiveSource:
         if blog is not None and place_conflict(_place(db, client_id), "blog"):
             return None  # клиент ставит статьи в раздел сайта сам, а блог не выключен: дубль на двух адресах не делаем
         return blog
+
+    def still_current(self, db, client_id, channel, adapter) -> bool:
+        """Тот ли это способ, который `get` выбрал бы сейчас: адаптер открывают в начале прохода, а клиент мог за это
+        время выключить блог, сменить имя, площадку или ответ «где выходят статьи» (решение 1429). Без сети и ключей.
+        Анонсы (`tg`, `vk`) сверяет `crosspost.allows`."""
+        return channel != CHANNEL_SITE or adapter.target() == current_target(db, client_id)
 
     def _tilda_factory_get(self):
         """Фабрика каналов Тильды один раз на запуск: None, если учетка на сервере не настроена."""
@@ -186,9 +194,12 @@ class LiveSource:
         bind = db.get_bind()
         chat_id = loaded.chat_id
 
-        def on_access_problem(reason: str) -> None:
+        def on_access_problem(reason: str, sent_at) -> None:
+            if reason == "token_invalid":  # общий бот: в этом запуске не берем строки и остальных клиентов
+                self._tg_bot_ok = False
+                return
             with Session(bind=bind) as own:  # отдельная сессия: транзакция публикатора не фиксируется отметкой доступа
-                tg_channel.mark_problem(own, client_id, chat_id, reason)
+                tg_channel.mark_problem(own, client_id, chat_id, reason, sent_at)
 
         try:
             api = TelegramApi(TelegramConfig(loaded.token), self._tg_transport)
@@ -325,3 +336,23 @@ def site_target(db, client_id) -> dict:
         if place == "path":
             return {"ready": False, "kind": "blog", "reason": "manual_section"}
     return {"ready": False, "kind": kind, "reason": "no_access"}
+
+
+def current_target(db, client_id) -> str | None:
+    """Назначение строк (`adapter.target()`) у способа, который `LiveSource.get` выбрал бы сейчас, или None: публиковать
+    некуда. Без сети и ключей."""
+    chosen = site_target(db, client_id)
+    if chosen["kind"] == "tilda":  # server_pending только для кабинета: учетку Тильды публикатор видит сам
+        site = client_rows.one(db, Site, client_id)
+        if site is None or tilda_blocker(site, repo_access.state(db, client_id)) is not None:
+            return None
+        return "tilda:%s" % site.tilda_project_id
+    if not chosen["ready"]:
+        return None
+    if chosen["kind"] == "wordpress":
+        row = wp_credentials.get(db, client_id)
+        return wordpress_target(row.site_url) if row is not None and row.site_url else None
+    if chosen["kind"] == "repo":
+        return repo_access.target(db, client_id)
+    blog = blog_channel_for(db, client_id)
+    return blog.target() if blog is not None else None

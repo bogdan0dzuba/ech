@@ -1,3 +1,4 @@
+import { CONNECTION_CHANGED } from "./expectedSite";
 // Версия текста согласия из сборки. При изменении текста менять вместе с сервером (tg_channel.CONSENT_VERSION).
 export const TELEGRAM_CONSENT_VERSION = "2026-12-21.1";
 /** Событие окна: клиент продвинулся в подключении канала по ссылке, карточке канала перечитать состояние. */
@@ -20,7 +21,9 @@ const REASONS: Record<string, string> = {
   rate_limited: "Слишком часто. Повторите через 10 секунд.",
   consent_required: "Нужно согласие на публикации.",
   consent_outdated: "Кабинет обновился. Перезагрузите страницу.",
+  autopost_changed: "Сайт, канал или настройка анонсов изменились. Проверьте и нажмите еще раз.",
   reconnect_needed: "Подключите канал заново.",
+  connection_changed: CONNECTION_CHANGED,
   not_connected: "Канал не подключен.",
   service_hold: "Проект остановлен, подключить канал нельзя.",
   owner_only: "Каналом управляет владелец проекта.",

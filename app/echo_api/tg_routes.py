@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy.orm import Session
 
-from echo_api import service_hold
+from echo_api import service_hold, shown_version
 from echo_api import tg_channel as tg
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
@@ -78,15 +78,17 @@ def confirm_channel(body: ConfirmBody, cur: Current = Depends(owner), db: Sessio
 class AutopostBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: StrictBool
+    expected: StrictStr | None = Field(default=None, max_length=64)  # autopost_version, которую показывал экран
 
 
 @router.put("/autopost")
 def set_autopost(body: AutopostBody, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Автоматические анонсы новых статей в подключенном канале. Выключить можно и под остановкой."""
+    """Автоматические анонсы новых статей в подключенном канале. Выключить можно и под остановкой.
+    Канал, сайт или разрешение уже не те, что на экране: 409 autopost_changed, ничего не записано."""
     if body.enabled and (held := _held(db, cur.client.id)) is not None:
         return held
     try:
-        row = tg.set_autopost(db, cur.client.id, cur.user.id, body.enabled)
+        row = tg.set_autopost(db, cur.client.id, cur.user.id, body.enabled, body.expected)
     except tg.ConnectError as e:
         return _error(e.code, e.status)
     return _reply(tg.view(db, row))
@@ -109,8 +111,10 @@ def check_channel(cur: Current = Depends(owner), db: Session = Depends(get_db),
 
 
 @router.delete("")
-def delete_channel(cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    """Отключить: стереть канал у нас. Бота из канала убирает клиент."""
-    if not tg.revoke(db, cur.client.id, cur.user.id):
+def delete_channel(cur: Current = Depends(owner), db: Session = Depends(get_db),
+                   expected: shown_version.Expected = None):
+    """Отключить: стереть канал у нас. Бота из канала убирает клиент. expected: версия подключения с экрана, оно уже
+    другое: 409 connection_changed."""
+    if not tg.revoke(db, cur.client.id, cur.user.id, expected=expected):
         return _error("not_connected", 409)
     return _reply({"disconnected": True})

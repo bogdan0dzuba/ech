@@ -29,6 +29,8 @@ export interface Connection {
   checked_at?: string | null;
   /** Доступ дал клиент по ссылке (docs/CABINET.md, «Запросить доступы»): заново его дает он же, а не сотрудник своим аккаунтом. */
   delegated?: boolean;
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. Нет: старый сервер или не подключено. */
+  version?: string | null;
 }
 
 export type ConnectionReason = "scopes_missing" | "refresh_rejected" | "no_refresh_token" | "api_rejected";
@@ -372,6 +374,8 @@ export interface GoogleSiteInput {
   ga4_property_id?: string | null;
   /** Остался для совместимости: с решения владельца 19.12.2026 сервер сохраняет ресурс GA4 без отдельного согласия и поле не проверяет. */
   ga4_consent?: boolean;
+  /** Что показывал экран: изменили в другом окне, сервер ответит 409 site_changed и ничего не запишет. */
+  expected?: { url?: string | null; gsc_site_url?: string | null; ga4_property_id?: string | null };
 }
 /** DELETE /api/connections/google. google_revoked false: Google не подтвердил отзыв (проверьте доступы в аккаунте Google). */
 export interface GoogleRevokeResult {
@@ -1459,6 +1463,8 @@ export interface BlogRecord {
 export interface BlogView {
   configured: boolean;
   state: BlogState;
+  /** Версия настроек, которые показывает ответ: ее же передают запись и выключение (409 blog_changed, если уже другая). */
+  version: string | null;
   site_url: string | null;
   suggested_host: string | null;
   enabled: boolean;
@@ -1475,6 +1481,8 @@ export interface BlogView {
   issues: string[];
 }
 export interface BlogInput {
+  /** BlogView.version с экрана. Нет: сервер не сверяет. */
+  version?: string;
   /** Кнопка «Подключить блог»: ответ «на поддомене» сохраняется вместе с блогом. */
   place?: "subdomain";
   host: string;
@@ -3562,6 +3570,8 @@ export type TelegramPending =
 
 /** Telegram-канал клиента, куда публикует общий бот Echo AI (GET /api/connections/telegram). */
 export interface TelegramAccess {
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. Нет: старый сервер или не подключено. */
+  version?: string | null;
   status: "none" | "active" | "needs_action";
   reason: string | null;
   /** Имя бота Echo AI без @. null: бот не настроен, подключить канал нельзя. */
@@ -3574,6 +3584,10 @@ export interface TelegramAccess {
   pending: TelegramPending | null;
   /** Анонсы новых статей уходят в канал сами. Выключено, пока сервер прямо не сказал «включено». */
   autopost: boolean;
+  /** Что показывает переключатель анонсов (канал, сайт, разрешение): возвращаем серверу вместе с решением. */
+  autopost_version: string | null;
+  /** О статьях какого сайта анонсы: по данным сервера, окно могло устареть. */
+  site: string | null;
   consent_version: string;
   problem: string | null;
 }
@@ -3585,6 +3599,8 @@ export interface TelegramConfirm {
 
 /** Сообщество ВКонтакте клиента (GET /api/connections/vk). Ключ сообщества обратно не возвращается никогда. */
 export interface VkAccess {
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. Нет: старый сервер или не подключено. */
+  version?: string | null;
   status: "none" | "active" | "needs_action";
   reason: string | null;
   group: string | null;
@@ -3605,6 +3621,8 @@ export interface VkConnect {
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. Нет: старый сервер или не подключено. */
+  version?: string | null;
   status: WordPressStatus;
   /** https://хост[/путь], куда уходит пароль. */
   site_url: string | null;
@@ -3659,6 +3677,8 @@ export interface RepoFormatProposal {
   stale: boolean;
 }
 export interface RepoAccess {
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. Нет: старый сервер или не подключено. */
+  version?: string | null;
   status: RepoAccessStatus;
   reason: string | null;
   repo: string | null;
@@ -3986,7 +4006,7 @@ export interface Api {
   /** Подтвердить предложение высокой уверенности по его хэшу (POST /api/repo-access/format/confirm), владелец. */
   confirmRepoFormat(hash: string): Promise<RepoAccess>;
   /** DELETE /api/repo-access (только владелец): стереть токен у нас и отозвать его в GitHub. remote_revoked: GitHub принял отзыв. */
-  disconnectRepoAccess(): Promise<{ remote_revoked: boolean; method?: RepoMethod; app_page?: string | null }>;
+  disconnectRepoAccess(expected?: string | null): Promise<{ remote_revoked: boolean; method?: RepoMethod; app_page?: string | null }>;
   /** POST /api/repo-access/github-app/start (только владелец): адрес GitHub. install: установка приложения; authorize: приложение уже установлено. */
   startGithubApp(mode: "install" | "authorize", consentVersion: string): Promise<{ url: string }>;
   /** GET /api/repo-access/github-app/choices: репозитории на выбор (список живет 10 минут, потом 404 no_choice). */
@@ -4029,14 +4049,15 @@ export interface Api {
   /** POST /api/connections/telegram/confirm (только владелец): подключить именно тот канал, который видел владелец. */
   confirmTelegram(input: TelegramConfirm): Promise<TelegramAccess>;
   checkTelegramAccess(): Promise<TelegramAccess>;
-  setTelegramAutopost(enabled: boolean): Promise<TelegramAccess>;
-  disconnectTelegram(): Promise<{ disconnected: boolean }>;
+  /** expected: autopost_version с экрана; канал, сайт или разрешение уже другие: 409 autopost_changed. */
+  setTelegramAutopost(enabled: boolean, expected: string | null): Promise<TelegramAccess>;
+  disconnectTelegram(expected?: string | null): Promise<{ disconnected: boolean }>;
   getVkAccess(): Promise<VkAccess>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
   checkVkAccess(): Promise<VkAccess>;
   setVkAutopost(enabled: boolean): Promise<VkAccess>;
-  disconnectVk(): Promise<{ disconnected: boolean }>;
+  disconnectVk(expected?: string | null): Promise<{ disconnected: boolean }>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */
@@ -4049,7 +4070,7 @@ export interface Api {
   /** POST /api/connections/wordpress/check (только владелец): повторная проверка доступа. */
   checkWordPressAccess(): Promise<WordPressAccess>;
   /** DELETE /api/connections/wordpress (только владелец). remote_revoked: пароль удален и на сайте. */
-  disconnectWordPress(): Promise<{ remote_revoked: boolean }>;
+  disconnectWordPress(expected?: string | null): Promise<{ remote_revoked: boolean }>;
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;
   /** GET /auth/methods. Ошибка сети: только Яндекс (форма почты не показывается). */
@@ -4172,7 +4193,7 @@ export interface Api {
   /** PUT /api/site/google (только владелец): выбрать или снять сайт Search Console и ресурс GA4. */
   saveGoogleSite(input: GoogleSiteInput): Promise<Site>;
   /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google. */
-  revokeGoogle(): Promise<GoogleRevokeResult>;
+  revokeGoogle(expected?: string | null): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
   /** PUT /api/site/blog-place (только владелец): где выходят статьи. url обязателен у path. 422 bad_blog_url, blog_url_other_site, blog_url_needed; 409 no_site. */
   saveBlogPlace(place: BlogPlace | null, url?: string | null): Promise<Site>;
@@ -4315,7 +4336,8 @@ export interface Api {
   approveStrategy(version: number, planSha: string): Promise<StrategyState>;
   /** PUT /api/strategy/approval-mode (только владелец): планы месяца согласует система (true) или владелец кнопкой (false). */
   setStrategyApprovalMode(auto: boolean): Promise<StrategyState>;
-  revokeYandex(): Promise<void>;
+  /** expected: версия подключения с экрана. Оно уже другое: 409 connection_changed, ничего не отключено (так у всех отключений). */
+  revokeYandex(expected?: string | null): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;
   /** GET /api/brief/public: облачный бриф клиента (что читает ИИ-автор), хеш и находки автопроверки ПДн. */
@@ -4408,8 +4430,8 @@ export interface Api {
   saveBlog(input: BlogInput): Promise<BlogView>;
   /** POST /api/blog/check (владелец): прочитать DNS и подтвердить владение доменом (не чаще раза в 10 секунд). */
   checkBlog(): Promise<BlogView>;
-  /** DELETE /api/blog (владелец): выключить блог и освободить имя. */
-  disableBlog(): Promise<BlogView>;
+  /** DELETE /api/blog (владелец): выключить блог и освободить имя. seen: блог, о котором спросили человека; действует уже другой: 409 blog_changed. */
+  disableBlog(seen: BlogView): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */

@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import crypto, site_setup
+from echo_api import crypto, shown_version, site_setup
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
@@ -80,10 +80,11 @@ def check_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
 
 @router.delete("")
 def delete_access(cur: Current = Depends(owner), db: Session = Depends(get_db),
-                  checker: wpc.Checker = Depends(wpc.get_checker)):
+                  checker: wpc.Checker = Depends(wpc.get_checker), expected: shown_version.Expected = None):
     """Отключить: стереть пароль у нас (всегда), затем попытаться удалить пароль приложения на сайте.
-    Отзыв на сайте не ограничивается частотой проверок: отключение не должно ждать."""
-    erased = wpc.revoke(db, cur.client.id, cur.user.id)
+    Отзыв на сайте не ограничивается частотой проверок: отключение не должно ждать.
+    expected: версия доступа с экрана, он уже другой: 409 connection_changed, на сайт не ходим."""
+    erased = wpc.revoke(db, cur.client.id, cur.user.id, expected=expected)
     if erased is None:
         return _error("not_connected", 409)
     creds, uuid = erased

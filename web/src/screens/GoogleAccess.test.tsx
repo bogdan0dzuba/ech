@@ -307,7 +307,7 @@ describe("шаг мастера «Google»", () => {
       expect(none().checked).toBe(false);
       expect(screen.queryByRole("button", { name: "Все верно" })).toBeNull();
       await userEvent.click(screen.getByRole("button", { name: "Сохранить только Search Console" }));
-      expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" });
+      expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: "sc-domain:ventprom.example" });
     });
 
     it("выбран ресурс или «Не выбирать»: напоминание уходит", async () => {
@@ -568,7 +568,7 @@ describe("шаг мастера «Google»", () => {
     expect(row.textContent).toContain("№424242");
     expect(screen.queryByText(/Автоматически подобрать ресурс/)).toBeNull();
     await userEvent.click(within(row).getByRole("button", { name: "Снять выбор" }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ ga4_property_id: null }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), ga4_property_id: null }));
   });
 
   it("сохраненный непроверенный ресурс остается выбранным и выбираемым, без «не удалось проверить» и «другого аккаунта» (приемка PR 732, О3)", async () => {
@@ -770,7 +770,7 @@ describe("шаг мастера «Google»", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Заменить на него" }));
     expect(api.saveGoogleSite).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: "sc-domain:ventprom.example" }));
   });
 
   it("ранее выбранный неподходящий и подходящих нет: подсказка добавить нужный ресурс, замены нет", async () => {
@@ -796,7 +796,7 @@ describe("шаг мастера «Google»", () => {
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
     // оба подходящих выбраны заранее (решение владельца 19.12): одно действие «Все верно»; флаг ga4_consent для совместимости
     await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "111", ga4_consent: true }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: "sc-domain:ventprom.example", ga4_property_id: "111", ga4_consent: true }));
     await waitFor(() => expect(next).toHaveBeenCalled());
   });
 
@@ -808,7 +808,7 @@ describe("шаг мастера «Google»", () => {
     await userEvent.click(screen.getByRole("radio", { name: /ВентПром, сайт/ }));
     await userEvent.click(ga.getByRole("radio", { name: "Не выбирать" }));
     await userEvent.click(screen.getByRole("button", { name: /Сохранить и дальше|Все верно/ }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: "sc-domain:ventprom.example" }));
   });
 
   it("снять выбор: сохраненный неподходящий сайт снимается явной кнопкой и уходит null", async () => {
@@ -816,7 +816,7 @@ describe("шаг мастера «Google»", () => {
     const api = await show(step(), me);
     await screen.findByText(/не относится к вашему сайту/);
     await userEvent.click(screen.getByRole("button", { name: "Снять выбор" }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: null }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: null }));
   });
 
   it("снять выбор: сохраненный подходящий сайт заменяется на «Не выбирать» и уходит null", async () => {
@@ -827,7 +827,7 @@ describe("шаг мастера «Google»", () => {
     const sc = within(screen.getByRole("group", { name: "Сайт в Search Console" }));
     await userEvent.click(sc.getByRole("radio", { name: "Не выбирать" }));
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: null }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: null }));
   });
 
   it("сохранен только Search Console: GA4 заново не предлагается выбранным (снятое не возвращается)", async () => {
@@ -858,7 +858,7 @@ describe("шаг мастера «Google»", () => {
     expect(screen.getByText("№999")).toBeTruthy();
     await userEvent.click(screen.getByRole("radio", { name: /^ventprom\.example/ }));
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: "sc-domain:ventprom.example" }));
   });
 
   it("not_offered для GA4: нейтральный текст вместо ошибки, без «Повторить поиск», без призыва переподключиться; Search Console сохраняется", async () => {
@@ -876,7 +876,7 @@ describe("шаг мастера «Google»", () => {
     expect(screen.queryByRole("button", { name: "Повторить поиск" })).toBeNull();
     expect(screen.queryByRole("button", { name: /Подключить Google заново/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "sc-domain:ventprom.example" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: "sc-domain:ventprom.example" }));
     expect(next).toHaveBeenCalledWith(true);
   });
 
@@ -886,7 +886,7 @@ describe("шаг мастера «Google»", () => {
     await screen.findByText(/Пока подключаем только Search Console/);
     expect(screen.getByText("№999")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Снять выбор" }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ ga4_property_id: null }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), ga4_property_id: null }));
   });
 
   it("not_offered для Search Console: текст про сервис, который есть (GA4)", async () => {
@@ -1131,7 +1131,7 @@ describe("шаг Google: часть сайта и код GA4 на сайте (Is
     await waitFor(() => expect(api.discoverGoogle).toHaveBeenCalledTimes(2));
     await userEvent.click(radio(/archive/)); // осознанно раздел выбрать можно
     await userEvent.click(screen.getByRole("button", { name: "Сохранить и дальше" }));
-    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ gsc_site_url: "https://ventprom.example/archive/" }));
+    await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: "https://ventprom.example/archive/" }));
   });
 
   it("часть ресурсов не прочитана: не утверждаем, что нужного в списке нет", async () => {

@@ -210,7 +210,7 @@ def raise_alert(attempt_id=None, *, now: datetime) -> dict:
 
 
 @dataclass(frozen=True)
-class Claimed:
+class Claimed:  # prev_*: значения строки до захвата, их возвращает отмена захвата (_way_changed)
     publication_id: uuid.UUID
     client_id: uuid.UUID
     attempt_id: uuid.UUID
@@ -226,6 +226,11 @@ class Claimed:
     prev_reconcile_after: datetime | None = None
     reconcile_errors: int = 0
     service_authorized: bool = False
+    prev_target: str | None = None
+
+
+class _WayChanged(Exception):
+    """Клиент сменил способ публикации, пока статья была в работе: записывать итог нельзя (решение 1429)."""
 
 
 @dataclass
@@ -1145,7 +1150,13 @@ class Publisher:
                 site_cap = min(site_cap, 1)
             # мало страниц в индексе Google (решение 1344)
             index_hold = bool(rows) and page_watch_gate.blocked(db, client_id, now)
+            # адаптер открыт в начале прохода: клиент мог с тех пор выключить блог или выбрать другое место (решение 1429)
+            moved = any(pub.channel == "site" for pub, _, _ in rows) and not self._current(
+                db, client_id, "site", adapters["site"])
             for pub, art, var in rows:
+                if pub.channel == "site" and moved:
+                    report.add("way_changed")
+                    continue
                 if pub.channel == "site" and index_hold:
                     report.add("index_share_hold")
                     continue
@@ -1223,6 +1234,7 @@ class Publisher:
                     continue
                 attempt_id = uuid.uuid4()
                 prev = (pub.attempt_started_at, pub.attempt_sha256, pub.reconcile_after)
+                prev_target = pub.target
                 done = db.execute(
                     update(Publication).where(Publication.id == pub.id, Publication.status == "pending")
                     .values(status="publishing", attempt_id=attempt_id, attempt_started_at=now, heartbeat_at=now,
@@ -1235,8 +1247,22 @@ class Publisher:
                 report.add("claimed")
                 return Claimed(pub.id, client_id, attempt_id, now, pub.attempts, pub.page_checks, pub.channel, item,
                                sha, pub.reconcile_first, prev[0], prev[1], prev[2], pub.reconcile_errors,
-                               pub.channel == "site" and service_publication.service_approved(db, art))
+                               pub.channel == "site" and service_publication.service_approved(db, art),
+                               prev_target)
             return None
+
+    def _current(self, db, client_id, channel: str, adapter) -> bool:
+        """Способ публикации не изменился с открытия адаптера (`LiveSource.still_current`)."""
+        check = getattr(self._source, "still_current", None)
+        return check is None or check(db, client_id, channel, adapter)
+
+    def _way_changed(self, c: Claimed, report: RunReport) -> str:
+        """Захват отменен до отправки: строка в очереди, как до него, и достанется действующему способу. Назначение тоже
+        прежнее: иначе новый способ увидел бы чужое и остановил статью (target_changed). Срок сверки (reconcile_after)
+        прежний: сайт еще может дописывать прошлый пост, ранняя сверка его не найдет и статья выйдет дважды."""
+        return self._outcome(c, "pending", report, last_reason="way_changed", attempt_id=None, target=c.prev_target,
+                             reconcile_first=c.reconcile_first, reconcile_after=c.prev_reconcile_after,
+                             attempt_started_at=c.prev_attempt_started_at, attempt_sha256=c.prev_attempt_sha256)
 
     @staticmethod
     def _open_prs(db: Session, client_id, channel: str) -> int:
@@ -1409,6 +1435,10 @@ class Publisher:
 
     def _publish_claimed(self, c: Claimed, adapter, report: RunReport) -> str:
         if c.reconcile_first and adapter.auto_reconcile:
+            with self._sessions() as db:  # сверка идет на площадку и меняет строку: прежний способ для нее уже не годится
+                current = self._current(db, c.client_id, c.channel, adapter)
+            if not current:
+                return self._way_changed(c, report)
             stop = self._reconcile_before_retry(c, adapter, report)
             if stop is not None:
                 return stop
@@ -1428,6 +1458,7 @@ class Publisher:
                 return "pending"
         # Повторно после сверки прошлой попытки и проверки страницы, прямо перед отправкой.
         with self._sessions() as db:
+            current = self._current(db, c.client_id, c.channel, adapter)
             allowed = work_access.allows(db, c.client_id, "publish")
             if c.channel == "site":
                 pub = db.get(Publication, c.publication_id)
@@ -1445,6 +1476,8 @@ class Publisher:
                                and service_publication.authorized(db, art, self._clock()))
             else:
                 allowed = allowed and self._channel_allowed(db, c, adapter)
+        if not current:
+            return self._way_changed(c, report)
         if not allowed:
             return self._outcome(c, "pending", report, last_reason="work_unavailable", attempt_id=None,
                                  not_before=self._clock() + timedelta(minutes=5))
@@ -1480,9 +1513,19 @@ class Publisher:
                                  last_reason="tilda_page_wait", reconcile_first=False, maybe_posted=True,
                                  reconcile_after=self._clock())
         if _awaiting(post) and getattr(adapter, "confirms_by_page", False):  # блог (Issue #620): в выгрузке, страницы нет
-            return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
-                                 last_reason="blog_export", reconcile_first=False, maybe_posted=True,
-                                 reconcile_after=self._clock() + LIVE_FAST)
+            def still_there(db) -> None:
+                # отправка в блог и есть эта запись: выключение блога ждет ее или уже видно ей
+                db.execute(select(ClientBlog.id).where(ClientBlog.client_id == c.client_id).with_for_update(read=True))
+                if not self._current(db, c.client_id, c.channel, adapter):
+                    raise _WayChanged
+
+            try:
+                return self._outcome(c, "awaiting", report, before=still_there,
+                                     external_id=str(post.external_id)[:255], url=post.url[:1000],
+                                     last_reason="blog_export", reconcile_first=False, maybe_posted=True,
+                                     reconcile_after=self._clock() + LIVE_FAST)
+            except _WayChanged:
+                return self._way_changed(c, report)
         if _awaiting(post):  # PR открыт: страницы еще нет, «вышло» ставит только проверка ожидающих (решение 131)
             return self._outcome(c, "awaiting", report, external_id=str(post.external_id)[:255], url=post.url[:1000],
                                  repo_blob_sha=post.revision or None, last_reason="awaiting_merge",
@@ -1529,9 +1572,12 @@ class Publisher:
                         reason=values.get("last_reason", ""))
         return status
 
-    def _finish(self, c: Claimed, *, status: str, where_status, **values) -> bool:
+    def _finish(self, c: Claimed, *, status: str, where_status, before=None, **values) -> bool:
+        """before(db): последняя проверка в той же транзакции; ее исключение отменяет запись."""
         now = self._clock()
         with self._sessions() as db, db.begin():
+            if before is not None:
+                before(db)
             return db.execute(
                 update(Publication).where(Publication.id == c.publication_id, Publication.attempt_id == c.attempt_id,
                                           Publication.status.in_(where_status))

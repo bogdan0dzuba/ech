@@ -507,6 +507,11 @@ class Pass:
         value = ok.get(block)
         return value if isinstance(value, dict) else {}
 
+    def _page_read(self) -> bool:
+        """Главная прочитана целиком и без менеджера тегов: какие счетчики на ней работают, видно."""
+        page = self._found("counters")
+        return page.get("status") in ("found", "not_in_html") and not page.get("unsure")
+
     def find_counter(self) -> None:
         with self.factory() as db:
             self.counter = db.scalar(select(Site.metrika_counter_id).where(Site.id == self.site_id))
@@ -549,13 +554,14 @@ class Pass:
             # счетчик другого адреса: что код работает, разбор страницы только предполагает, доказывают визиты отсюда
             if not resource_match.counter_fits(one, self.url) and (doubt := self._not_ours(one["id"])):
                 return self.need("choose_counter", reason=doubt, counters=_choices([one]))
-            # главная не открылась: на ней может работать другой счетчик из этого же аккаунта, и тогда решает человек
-            if len(items) > 1 and not _by_link(self.conn) and self._found("counters").get("status") in (None, "no_data"):
+            # главную не прочитали целиком: на ней может работать другой счетчик этого же аккаунта, тогда решает человек
+            if not self._page_read() and str(one["id"]) not in running and not _by_link(self.conn) and len(
+                    self._free(items)) > 1:
                 if self.view is None:
                     self.soon = True
                     return None
                 if self._not_ours(one["id"]):
-                    return self.need("choose_counter", reason="site_closed", counters=_choices([one]))
+                    return self.need("choose_counter", reason="page_unread", counters=_choices([one]))
             return self.attach(one["id"])
         if free:
             return self.need("choose_counter", counters=_choices(free))
@@ -603,8 +609,7 @@ class Pass:
                     after=SiteSetupOp.after.op("||")(cast({"appeared": sorted(worked)}, JSONB))))
                 db.commit()
         appeared = worked | ids - seen
-        page = self._found("counters")  # не прочитали главную целиком: другого работающего номера могли не увидеть
-        read = page.get("status") in ("found", "not_in_html") and not page.get("unsure")
+        read = self._page_read()  # иначе другого работающего номера могли не увидеть
         young = now() - op.created_at < RECONCILE_AFTER
         if len(own) == 1 and not full and read and appeared <= {str(own[0]["id"])}:
             # до создания подходящих не было (иначе бы не создавали), а теперь он один

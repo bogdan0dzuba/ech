@@ -540,11 +540,11 @@ describe("Настройка сайта: что нужно от человека
     expect(screen.getByRole("radio")).toBeTruthy();
   });
 
-  it("сайт не открылся, а счетчиков в аккаунте несколько: человек подтверждает, «посещений нет» не говорим", async () => {
-    show(active({ needs: [need("choose_counter", { reason: "site_closed", counters: [{ id: "555001", name: "", site: "client.example" }] })] }));
+  it("главная не прочитана, а счетчиков в аккаунте несколько: человек подтверждает, «посещений нет» не говорим", async () => {
+    show(active({ needs: [need("choose_counter", { reason: "page_unread", counters: [{ id: "555001", name: "", site: "client.example" }] })] }));
     expect(await screen.findByText("Проверьте, тот ли это счетчик")).toBeTruthy();
     expect(screen.getByRole("radio")).toBeTruthy();
-    expect(document.body.textContent).toContain("нам не открылась");
+    expect(document.body.textContent).toContain("целиком не удалось");
     expect(document.body.textContent).not.toMatch(/посещений .*не видно|Уберите/);
   });
 

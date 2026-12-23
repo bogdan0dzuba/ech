@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/connections/vk")
 
 def _error(code: str, status: int = 422) -> JSONResponse:
     return reply({"error": code}, status,
-                  {"Retry-After": str(vk.CHECK_INTERVAL)} if code in ("rate_limited", "busy") else None)
+                 {"Retry-After": str(vk.CHECK_INTERVAL)} if code in ("rate_limited", "busy") else None)
 
 
 def _held(db: Session, client_id) -> JSONResponse | None:

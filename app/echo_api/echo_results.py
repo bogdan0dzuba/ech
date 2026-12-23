@@ -29,7 +29,6 @@ from sqlalchemy.orm import Session
 
 from echo_api import article_contribution, article_results, client_progress, metric_days
 from echo_api import connections as conns
-from echo_api import google_oauth as go
 from echo_api import service_package as sp
 from echo_api.models import (
     Article,
@@ -46,7 +45,7 @@ from echo_api.models import (
 )
 from echo_api.publishing import service_publication
 from echo_api.publishing.base import waits_page
-from echo_api.site_health import MSK
+from echo_api.site_health import MSK, gsc_closed
 
 PERIODS = ("28", "90", "start")
 DONE_LIMIT = 8  # строк «Выполненные работы»
@@ -138,18 +137,6 @@ def _yandex_gate(site: Site | None, conn) -> str | None:
     return None
 
 
-def _google_gate(site: Site | None, conn) -> str | None:
-    if conn is None or conn.status == "revoked":
-        return "not_connected"
-    if conn.status != "active":
-        return "action_required"
-    if go.GSC_SCOPE not in go.granted_set(conn.scopes):
-        return "no_permission"
-    if site is None or not site.gsc_site_url:
-        return "no_site"
-    return None
-
-
 def _in_search(db: Session, client_id, site: Site | None, pages: list, hide_google: bool) -> dict:
     """Статьи на сайте в поиске сейчас. Яндекс: последнее состояние страницы по Вебмастеру (in_search из checked).
     Google: статья показывалась в поиске за первые 7 или 28 дней после выхода (shown из checked: отрезки, по которым
@@ -173,7 +160,7 @@ def _in_search(db: Session, client_id, site: Site | None, pages: list, hide_goog
         else:
             yandex["reason"] = "not_checked_yet"
     gcon = conns.get(db, client_id, provider=conns.GOOGLE)
-    greason = _google_gate(site, gcon)
+    greason = gsc_closed(site, gcon)
     google = {"status": "no_data", "reason": greason, "shown": None, "checked": None, "total": total,
               "source": article_results.ORIGIN[article_results.SOURCE_GOOGLE]}
     if total == 0:

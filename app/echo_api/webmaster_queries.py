@@ -43,24 +43,10 @@ def enabled() -> bool:
     return os.getenv("ECHO_WM_QUERIES", "1").strip().lower() not in ("0", "off")
 
 
-class QueryError(Exception):
-    pass
-
-
 # Сверх pii.kinds (приемка PR 699, С2): запросы поиска строчные, а правила ФИО в pii.py ищут заглавные буквы; номер
 # карты и ник в соцсети pii.kinds не ищет.
 CARD_RE = re.compile(r"(?<!\d)\d(?:[ \-]?\d){12,18}(?!\d)")
 HANDLE_RE = re.compile(r"(?<![\w@])@[A-Za-z0-9_.]{3,}")
-
-
-def _luhn(digits: str) -> bool:
-    total = 0
-    for i, ch in enumerate(reversed(digits)):
-        d = int(ch)
-        if i % 2:
-            d = d * 2 - 9 if d > 4 else d * 2
-        total += d
-    return total % 10 == 0
 
 
 def looks_personal(text: str) -> bool:
@@ -69,7 +55,7 @@ def looks_personal(text: str) -> bool:
     Луна); ник «@имя». Первая ступень, а не гарантия (pii.py)."""
     if pii.kinds(text) or pii.kinds(text.title(), names=False) or HANDLE_RE.search(text):
         return True
-    return any(_luhn(re.sub(r"\D", "", m.group(0))) for m in CARD_RE.finditer(text))
+    return any(pii.luhn(re.sub(r"\D", "", m.group(0))) for m in CARD_RE.finditer(text))
 
 
 def _encodable(text: str) -> bool:

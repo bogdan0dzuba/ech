@@ -32,10 +32,6 @@ class VariantError(ValueError):
     """Вариант нельзя собрать (нет метки, адрес статьи не на домене клиента): failed без вызова площадки."""
 
 
-def generate_secret() -> str:
-    return base64.urlsafe_b64encode(os.urandom(MIN_SECRET)).decode().rstrip("=")
-
-
 def marker_secret_from_env(env=None) -> bytes:
     raw = (os.environ if env is None else env).get("ECHO_MARKER_SECRET", "").strip()
     try:

@@ -466,7 +466,6 @@ class ClientBlog(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
-
 REPO_REASONS = ("token_invalid", "repo_not_found", "archived", "contents_unreadable", "pulls_unreadable",
                 "forbidden", "network", "unexpected", "format", "client", "site_changed", "repo_moved",
                 # доступ через GitHub App (этап 5, github_app.PERMANENT): установку удалили, репозиторий убрали,
@@ -856,12 +855,6 @@ class SiteIndexPage(Base):
     links: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     links_lost: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
     fetched_at: Mapped[datetime] = _ts(default=now)
-
-
-RUN_TRIGGERS = ("site_saved", "start", "refresh")
-RUN_STATUSES = ("queued", "running", "done", "partial", "unavailable", "skipped", "failed")
-CHANGE_ACTIONS = ("add", "replace", "remove")
-CHANGE_STATUSES = ("pending", "accepted", "rejected", "superseded")
 
 
 class CompanyProfileRun(Base):

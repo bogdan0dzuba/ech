@@ -336,7 +336,7 @@ def view(db: Session, client_id, first: date, last: date, hide_google: bool = Fa
     if hide_google:
         google = dict(ac.hidden_google(), days_missing=None)
     else:
-        g_reason = ac._google_gate(site, conns.get(db, client_id, provider=conns.GOOGLE))
+        g_reason = sh.gsc_closed(site, conns.get(db, client_id, provider=conns.GOOGLE))
         if g_reason is None and (now().date() - start).days + 1 > ac.GSC_MAX_DAYS:
             g_reason = "start_before_history"
         google = _block("google_search", site.gsc_site_url if site else None, g_reason, pages, start, last,

@@ -32,7 +32,6 @@ PENDING_TTL = timedelta(minutes=15)  # сколько живет показан�
 MAX_FAILS = 5
 LOCK_STEPS = (timedelta(minutes=15), timedelta(hours=1), timedelta(hours=4))  # 5, 10, 15 ошибок подряд
 HARD_LIMIT = MAX_FAILS * (len(LOCK_STEPS) + 1)  # 20 ошибок подряд: ввод закрыт до сброса (меньше 100 по NIST)
-LOCK_FOR = LOCK_STEPS[0]
 
 log = logging.getLogger("echo_api.mfa")
 

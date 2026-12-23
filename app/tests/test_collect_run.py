@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import text
 
 import echo_api
 from echo_api import article_results, crypto
@@ -74,6 +75,15 @@ def test_run_lock_lets_one_run_and_is_released_after_failure(db):
         raise RuntimeError
     with run_lock(factory, 1352) as again:
         assert again is True
+
+
+def test_run_lock_does_not_hold_a_transaction(db):
+    """Проход идет долго: соединение замка не должно висеть в открытой транзакции."""
+    with run_lock(session_factory(), 1352):
+        state = db.scalar(text("SELECT a.state FROM pg_locks l JOIN pg_stat_activity a USING (pid) "
+                               "WHERE l.locktype = 'advisory' AND l.objid = 1352 "
+                               "AND a.datname = current_database()"))
+    assert state == "idle"
 
 
 def test_article_results_run_is_skipped_while_another_goes(db, monkeypatch):
@@ -157,3 +167,10 @@ def test_collectors_do_not_copy_the_loop():
     found = {p.name for p in Path(echo_api.__file__).parent.rglob("*.py") if copy.search(p.read_text(encoding="utf-8"))}
     assert found == {"collect_run.py", "metrika_collect.py", "token_health.py", "webmaster_collect.py"}, \
         "новый сборщик берет each_client, список только убывает"
+
+
+@pytest.mark.parametrize("module", ["article_contribution", "article_reading", "fresh_numbers", "metric_days"])
+def test_collectors_reading_yandex_forget_client_tokens(module):
+    """Без последнего аргумента токены клиента остались бы в памяти до конца прохода."""
+    code = (Path(echo_api.__file__).parent / f"{module}.py").read_text(encoding="utf-8")
+    assert re.search(r"each_client\(ids, [^\n]+\n[^\n]+, yandex\)\n", code)

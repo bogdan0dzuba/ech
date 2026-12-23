@@ -403,7 +403,7 @@ def collect_one(factory, client_id, gateway, api, fetch=None, today: date | None
     with factory() as db:
         site = db.scalar(select(Site).where(Site.client_id == client_id))
         conn = conns.get(db, client_id, provider=conns.GOOGLE)
-        ready = google_ready(site, conn) is None
+        ready = sh.gsc_closed(site, conn) is None
         db.expunge_all()
         db.rollback()
     if not ready:
@@ -587,19 +587,6 @@ def classify(pages: list[dict]) -> list[dict]:
 
 # ---------- кабинет ----------
 
-def google_ready(site: Site | None, conn: Connection | None) -> str | None:
-    """Почему проверять нельзя (код) или None."""
-    if conn is None or conn.status == "revoked":
-        return "not_connected"
-    if conn.status != "active":
-        return "action_required"
-    if go.GSC_SCOPE not in go.granted_set(conn.scopes):
-        return "no_permission"
-    if site is None or not site.gsc_site_url:
-        return "no_site"
-    return None
-
-
 def _visits(db: Session, client_id, site: Site | None) -> dict:
     """Визиты из поиска по Метрике за 28 дней (снимок site_pages): по страницам, итог, прежний период."""
     empty = {"pages": {}, "missing": None, "prev_pages": {}, "prev_missing": None, "from": None, "to": None,
@@ -698,7 +685,7 @@ def view(db: Session, client_id) -> dict:
                                                  PageWatchDay.day >= now().date() - timedelta(days=HISTORY_DAYS))
                       .order_by(PageWatchDay.day)).all()
     return {
-        "enabled": row.enabled, "not_ready": google_ready(site, conns.get(db, client_id, provider=conns.GOOGLE)),
+        "enabled": row.enabled, "not_ready": sh.gsc_closed(site, conns.get(db, client_id, provider=conns.GOOGLE)),
         "run": {"at": _iso(row.run_at), "status": row.run_status, "error": row.run_error},
         # ни один адрес не проверен: доля неизвестна, а не ноль
         "total": row.total, "checked": row.checked, "indexed": row.indexed if row.checked else None,
@@ -727,7 +714,7 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
     db.execute(insert(PageWatch).values(client_id=client_id, updated_at=now()).on_conflict_do_nothing())
     row = db.get(PageWatch, client_id, populate_existing=True, with_for_update=True)
     if enabled and not row.enabled:
-        why = google_ready(site, conns.get(db, client_id, provider=conns.GOOGLE))
+        why = sh.gsc_closed(site, conns.get(db, client_id, provider=conns.GOOGLE))
         if why is not None:
             db.rollback()
             raise WatchError(why, 409)

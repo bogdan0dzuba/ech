@@ -66,7 +66,6 @@ ELIGIBLE_LIMIT = 200
 # пункты плана оптимизации, которые закрывает правка заголовка или краткого описания записи
 EDIT_ITEMS = frozenset(("title_missing", "title_length", "title_duplicate", "description_missing", "description_length"))
 BASIS_RE = re.compile(r"^[a-z][a-z0-9_]{0,38}$")
-OPEN_STATES = ("proposed",)
 ACTIVE_STATES = ("applying", "rolling_back")
 _BAD_CHARS = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _POST_ID_RE = r"^[0-9]{1,12}$"

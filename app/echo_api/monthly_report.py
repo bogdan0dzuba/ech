@@ -114,7 +114,7 @@ def _lagging(db: Session, client_id, month: date, today: date) -> dict:
     for key, subject in (sources | expired).items():
         # глубина та же, что у сборщика: перечитать ли пустой день января, решают и дни вокруг месяца
         until = today - timedelta(days=md.DAY_SOURCES[key])
-        have = md._day_rows(db, client_id, key, subject, until - timedelta(days=md.DEPTH_DAYS - 1), until)
+        have = md.day_rows(db, client_id, key, subject, until - timedelta(days=md.DEPTH_DAYS - 1), until)
         tail, gaps = md.reread_days(have, until)
         rows = {d: r for d, r in have.items() if month <= d <= end}
         if key == RARE:  # тихие последние дни здесь норма; последнего дня ждем, чтобы не обогнать идущий сбор

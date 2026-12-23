@@ -362,7 +362,7 @@ def _source_numbers(ctx: Ctx, key: str) -> dict:
         return base | {"status": closed["status"], "reason": closed.get("reason"), "week": None, "previous": None,
                        "changes": None}
     subject = sh.norm_subject(sh.subject_of(key, ctx.site))
-    rows = md._day_rows(ctx.db, ctx.client_id, key, subject, ctx.prev_start, ctx.end)
+    rows = md.day_rows(ctx.db, ctx.client_id, key, subject, ctx.prev_start, ctx.end)
     cur = md.aggregate(key, rows, ctx.week, ctx.end, ctx.site)
     prev = md.aggregate(key, rows, ctx.prev_start, ctx.prev_end, ctx.site)
     # заявки у клиента без выбранных целей не измерены никогда: это не неполная неделя, а «цели не выбраны»
@@ -414,7 +414,7 @@ def part_header(ctx: Ctx, google: bool) -> dict:
                 SiteMetricHistory.client_id == ctx.client_id, SiteMetricHistory.source == key,
                 SiteMetricHistory.subject == subject, SiteMetricHistory.grain == md.GRAIN,
                 SiteMetricHistory.day <= ctx.end))
-            agg = md.aggregate(key, md._day_rows(ctx.db, ctx.client_id, key, subject, ctx.week, ctx.end), ctx.week,
+            agg = md.aggregate(key, md.day_rows(ctx.db, ctx.client_id, key, subject, ctx.week, ctx.end), ctx.week,
                                ctx.end, ctx.site)
             entry |= {"last_day": _iso(last), "days_missing": agg["days_missing"], "days_empty": agg["days_empty"]}
         sources.append(entry)

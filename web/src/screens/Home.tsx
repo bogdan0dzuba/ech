@@ -8,7 +8,7 @@ import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYand
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
 import { setupLeads, setupMatters } from "../setupLead";
 import { useNextStep } from "./nextStep";
-import { type ArticlesLoad, headline, needFromNext, needFromYou, publishNotes, PUBLISHING_SETUP_NOTE, STEP_LINKS } from "../overview";
+import { type ArticlesLoad, headline, calmText, needFromNext, needFromYou, publishNotes, PUBLISHING_SETUP_NOTE, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText, githubConnectErrorText } from "../errors";
 import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
@@ -292,7 +292,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   // Остановка выпуска и ожидание на нашей стороне не прячутся в раскрытии.
   const pub = useBlock(() => api.getPublishing(), [api], Boolean(me.site) && !support);
   const stop = stopReason({ siteOff: false, paused: pub.status === "ready" ? pub.data.paused : undefined, connection: pc.status === "ready" ? { state: pc.data.state, publisher: pc.data.publisher } : undefined, reasons: undefined });
-  const stopNote = stop && ["publishing_paused", "publishing_paused_client", "publisher_hold", "publisher_off"].includes(stop) && !(need !== "loading" && need?.code === "paused") ? nextFact(null, "", stop).note : null;
+  const stopNote = stop && ["publishing_paused", "publishing_paused_client", "publisher_hold", "publisher_off"].includes(stop) ? nextFact(null, "", stop).note : null;
   const notes = pending || articles.status === "loading" ? [] : publishNotes(steps, articles);
   const needResolved = need !== "loading" && results.status !== "loading" && insights.status !== "loading" && !(canDecide && me.site && strategy.status === "loading");
   // выводы или сводка не ответили: нужно ли что-то от клиента, неизвестно (нет данных), «ничего не нужно» не пишем
@@ -418,11 +418,13 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
                   </div>
                   {need.note && <div className="small muted">{withContact(need.note)}</div>}
                 </div>
-                <div className="row" style={{ flexShrink: 0 }}>
-                  <Link className="btn" to={need.link}>
-                    {need.linkText}
-                  </Link>
-                </div>
+                {need.link && (
+                  <div className="row" style={{ flexShrink: 0 }}>
+                    <Link className="btn" to={need.link}>
+                      {need.linkText}
+                    </Link>
+                  </div>
+                )}
               </div>
             )}
             {extra.map((x) => (
@@ -508,7 +510,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             {res && (
               <div className="hm-pair">
                 <Done data={res} />
-                <Next data={res} needCount={needCount} needFailed={needFailed} />
+                <Next data={res} needCount={needCount} needFailed={needFailed} calm={calmText(next)} />
               </div>
             )}
             {res && (

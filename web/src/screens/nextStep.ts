@@ -11,8 +11,8 @@ export type NextStep = { status: "off" } | { status: "loading" } | { status: "re
 
 export const isStaff = (me: Me): boolean => me.platform_role !== "client" && !me.support;
 
-/** Ссылку создали, но клиент по ней не заходил: передать ее дело сотрудника, дальше ждем клиента. */
-const isMine = ({ group, next }: SiteSummary): boolean => group === "act" || (next.code === "wait_access" && (next.reason ?? "pending") === "pending");
+/** Ссылку создали, но клиент по ней не заходил, или вход не закончен вовремя: передать ее или попросить снова дело сотрудника. Дальше ждем клиента. */
+const isMine = ({ group, next }: SiteSummary): boolean => group === "act" || (next.code === "wait_access" && ["pending", "expired"].includes(next.reason ?? "pending"));
 
 const NOTHING: readonly (string | null)[] = [];
 

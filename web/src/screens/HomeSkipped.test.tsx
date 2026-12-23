@@ -91,6 +91,19 @@ describe("обзор и пропущенные подключения (Issue #43
       expect(screen.queryByText("Адрес сайта не указан")).toBeNull();
     });
 
+    it.each([["no_access", "act", null, /Работы стоят: у проекта нет допуска/], ["publish_problem", "act", null, /Публикация статьи не прошла/], ["wait_access", "wait", "expired", /попросите войти еще раз/]])("%s: помеха названа и без кнопки, «продолжает работу сам» не пишем", async (code, group, reason, said) => {
+      await show(staffOf(me.site), { siteSummary: summary(code, group, reason) });
+      await waitFor(() => expect(document.querySelector('[data-need="next"]')?.textContent).toMatch(said));
+      expect(document.querySelectorAll('[data-need="next"] a')).toHaveLength(code === "wait_access" ? 1 : 0);
+      expect(document.body.textContent).not.toContain("продолжает работу сам");
+    });
+
+    it.each([["wait_access", "wait", "waiting", "Клиент начал вход в Яндекс, ждем доступ."], ["suspended", "stopped", null, "Работы приостановлены."]])("%s: дело не за сотрудником, «Дальше» говорит, чего ждем", async (code, group, reason, said) => {
+      await show(staffOf(me.site), { siteSummary: summary(code, group, reason) });
+      expect((await screen.findByTestId("home-calm")).textContent).toContain(`От вас сейчас ничего не нужно. ${said}`);
+      expect(document.querySelector('[data-need="next"]')).toBeNull();
+    });
+
     it("готовая статья, которая не выйдет, видна отдельной строкой; о площадке говорит сам шаг: второй раз не пишем", async () => {
       const article = { id: "a", slug: "a", title: "А", status: "approved", publish_at: null, updated_at: "2026-12-16T00:00:00Z", publish_target: { ready: false, kind: "blog", reason: "no_access" } };
       const listArticles = vi.fn().mockResolvedValue([article]);

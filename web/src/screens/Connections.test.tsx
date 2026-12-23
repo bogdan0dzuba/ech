@@ -623,6 +623,12 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(primaries()).toEqual([]);
     });
 
+    it("работы остановлены: так и пишем, а не «ничего не нужно»", async () => {
+      await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("suspended", "stopped")) });
+      await waitFor(() => expect(order()[0]).toBe("Работы остановлены"));
+      expect(primaries()).toEqual([]);
+    });
+
     it("шаг не про настройку: кнопка запуска настройки не спорит с ним", async () => {
       await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("fill_company")), getSiteSetup: vi.fn(async () => ({ ...setupView, status: "off", consent: null, needs: [], can: true })), sitePluginUrl: () => "#" });
       await screen.findByRole("button", { name: /настроить сайт|Настроить/i });

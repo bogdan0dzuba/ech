@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import type { ArticleSummary, PublishTarget } from "./api/types";
-import { type ArticlesLoad, blockedArticles, headline, needFromNext, needFromYou } from "./overview";
+import { type ArticlesLoad, blockedArticles, calmText, headline, needFromNext, needFromYou } from "./overview";
 import type { SetupStep } from "./setup";
 
 // Issue #568: «Обзор» не говорит «все в порядке», когда утвержденная статья никуда не выйдет, и просит одно главное действие.
@@ -17,10 +17,12 @@ describe("шаг «Моих сайтов» на «Обзоре» (№1206, за�
   const next = (action: { to: string; label: string } | null, mine = true) => ({ status: "ready", code: "fill_company", group: mine ? "act" : "wait", mine, step: { text: "Не заполнены сведения о компании", action } }) as Parameters<typeof needFromNext>[0];
   it("дело с кнопкой, «ничего не нужно», загрузка и нет ответа различаются", () => {
     expect(needFromNext(next({ to: "/brief", label: "Заполнить" }))).toMatchObject({ kind: "next", code: "fill_company", title: "Не заполнены сведения о компании", link: "/brief", linkText: "Заполнить" });
-    expect(needFromNext(next(null))).toBeNull();
+    expect(needFromNext(next(null))).toMatchObject({ title: "Не заполнены сведения о компании", link: "" }); // помеха без кнопки все равно помеха
     expect(needFromNext(next({ to: "/articles", label: "Открыть статьи" }, false))).toBeNull(); // дело не за сотрудником
     expect(needFromNext({ status: "loading" })).toBe("loading");
     expect(needFromNext({ status: "off" })).toBeUndefined();
+    expect(calmText(next(null, false))).toBe("Не заполнены сведения о компании.");
+    expect([calmText(next(null)), calmText({ status: "off" })]).toEqual([null, null]);
   });
 });
 

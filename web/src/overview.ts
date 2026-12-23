@@ -48,6 +48,7 @@ export interface Need {
   kind: "blocked" | "step" | "review" | "next";
   title: string;
   note: string;
+  /** Пусто: помеху называем, а кнопки у этого сотрудника нет (решают в другом разделе). */
   link: string;
   linkText: string;
   /** Код шага сервера у kind «next». */
@@ -62,13 +63,18 @@ export interface Need {
 
 /**
  * То же дело, что в строке «Моих сайтов» и вверху «Подключений» (Issue #1206, замечание 16): сотруднику шаг выбирает сервер.
- * undefined: сервер не ответил или экран открыл клиент, действует порядок needFromYou. null: сейчас ничего не нужно.
+ * undefined: сервер не ответил или экран открыл клиент, действует порядок needFromYou. null: дело не за сотрудником, чего ждем, скажет calmText.
  */
 export function needFromNext(next: NextStep): Need | null | "loading" | undefined {
   if (next.status === "off") return undefined;
   if (next.status === "loading") return "loading";
   const { action, text } = next.step;
-  return action && next.mine ? { kind: "next", code: next.code, title: text, note: "", link: action.to, linkText: action.label } : null;
+  return next.mine ? { kind: "next", code: next.code, title: text, note: "", link: action?.to ?? "", linkText: action?.label ?? "" } : null;
+}
+
+/** Что происходит, пока от сотрудника ничего не нужно: те же слова, что в «Моих сайтах». null: сервер шаг не назвал. */
+export function calmText(next: NextStep): string | null {
+  return next.status === "ready" && !next.mine ? `${next.step.text}.` : null;
 }
 
 /** Почему статьи не выходят, коротко: подробно и с кнопкой на странице статьи. */

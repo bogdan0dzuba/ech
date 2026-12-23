@@ -8,18 +8,21 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 from helpers import ORIGIN, sign_in
 from sqlalchemy import event, select, text
 from sqlalchemy.engine import Engine
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 from test_client_payments import payment
 from test_domain_move import BODY, OLD, path
 from test_strategy_api import admin_import, client_of, setup_site, sign_boss, t, topics_body
 from test_team_project import enroll
 
-from echo_api import mfa, projects
+from echo_api import mfa, projects, site_setup
+from echo_api.database import session_factory
 from echo_api.models import AppUser, AuditLog, Client, Site
 
 H = {"Origin": ORIGIN}
@@ -99,18 +102,29 @@ def test_staff_button_and_saving_the_site(web, db, monkeypatch, button):
     assert (pressed.status_code, saved.status_code) == (200, 200), (pressed.text, saved.text)
 
 
-def test_rejecting_a_topic_and_saving_the_site(web, db, gw, monkeypatch):
-    """Вставка отклонения сама проверяет сайт раньше клиента, а сохранение сайта идет от клиента к сайту."""
+@pytest.mark.parametrize("act", ["reject", "swap", "build", "import"])
+def test_strategy_and_saving_the_site(web, db, gw, monkeypatch, act):
+    """Вставка набора, версии и отклонения сама проверяет сайт раньше клиента, а сохранение идет от клиента к сайту."""
     boss = sign_boss(gw, monkeypatch)
     sign_in(web)
     cid = setup_site(web, db)
-    assert admin_import(boss, cid, topics_body(db, cid, t("шкаф купе на заказ"))).status_code == 201
+    topics = topics_body(db, cid, t("шкаф купе на заказ"), t("кухонный уголок"))
+    assert admin_import(boss, cid, topics).status_code == 201
+    r = boss.put("/api/admin/clients/%s/strategy-month" % cid, json={"month_articles": 1, "reason": "проба"}, headers=H)
+    assert r.status_code == 200, r.text
     built = web.post("/api/strategy", headers=H)
     assert built.status_code == 201, built.text
-    key = built.json()["strategy"]["result"]["topics"][0]["key"]
-    saved, rejected = meet(db, lambda: web.put("/api/site", json=PUT_SITE, headers=H), r"FROM site .*FOR UPDATE$",
-                           lambda: web.post("/api/strategy/topics/reject", json={"key": key}, headers=H))
-    assert (saved.status_code, rejected.status_code) == (200, 200), (saved.text, rejected.text)
+    result = built.json()["strategy"]["result"]
+    key = result["month_plan"]["topics"][0]
+    spare = next(c["key"] for c in result["topics"] if c["key"] != key)
+    press = {
+        "reject": lambda: web.post("/api/strategy/topics/reject", json={"key": key}, headers=H),
+        "swap": lambda: web.post("/api/strategy/topics/swap", json={"key": key, "with_key": spare}, headers=H),
+        "build": lambda: web.post("/api/strategy", headers=H),
+        "import": lambda: admin_import(boss, cid, topics),
+    }[act]
+    saved, pressed = meet(db, lambda: web.put("/api/site", json=PUT_SITE, headers=H), r"FROM site .*FOR UPDATE$", press)
+    assert saved.status_code == 200 and pressed.status_code in (200, 201), (saved.text, pressed.text)
 
 
 def saves(web, db, gw, monkeypatch, act):
@@ -151,3 +165,26 @@ def test_journal_of_any_action_does_not_wait_for_the_person(web, db, gw, monkeyp
         other.commit()
         r = job.result(timeout=20)
     assert r.status_code in (200, 201), r.text
+
+
+def test_setup_and_the_form_write_counters_of_one_person_in_turn(web, db, monkeypatch):
+    """Настройка сайта записала счетчик, но еще не закончила: форма другого проекта ждет и увидит, что он занят."""
+    cid, _ = staff_site(web, db, monkeypatch)
+    user = db.scalar(select(AppUser.id).where(AppUser.yandex_login == "ivan"))
+    db.rollback()
+
+    def lock_site(s):
+        return s.scalar(select(Site).where(Site.client_id == cid).with_for_update())
+
+    run = SimpleNamespace(factory=session_factory(), client_id=cid, user_id=user, lock_site=lock_site,
+                          deps=SimpleNamespace(collect=lambda *a: None))
+    with ThreadPoolExecutor(1) as pool, paused_at(r"^UPDATE site SET") as (reached, go):
+        job = pool.submit(site_setup.Pass.attach, run, 345)
+        assert reached.wait(15)
+        with Session(bind=db.get_bind()) as form:  # так человека берет put_site
+            form.execute(text("SET LOCAL lock_timeout = '300ms'"))
+            with pytest.raises(OperationalError, match="lock timeout"):
+                form.execute(select(AppUser.id).where(AppUser.id == user).with_for_update(key_share=True))
+        go.set()
+        job.result(timeout=20)
+    assert run.counter == 345

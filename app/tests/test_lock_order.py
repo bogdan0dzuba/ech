@@ -89,7 +89,7 @@ def test_query_of_the_test_itself_is_not_the_server():
     code = "def call(f):\n    return f()\n"
     server, fake = {}, {}
     exec(compile(code, "/x/echo_api/a.py", "exec"), server)
-    exec(compile(code, "/x/tests/test_a.py", "exec"), fake)
+    exec(compile(code, lo.TESTS + "test_a.py", "exec"), fake)
     probe = lo.LockOrder.place  # два кадра сверху: сама place и ее вызывающий
     assert server["call"](lambda: probe()) == "a.py call"
     assert server["call"](lambda: fake["call"](lambda: probe())) is None

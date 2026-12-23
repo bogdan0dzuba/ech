@@ -797,6 +797,8 @@ class Pass:
     def attach(self, counter: int) -> None:
         """Записать счетчик в сайт проекта, только если его там все еще нет и сайт тот же."""
         with self.factory() as db:
+            if self.user_id is not None:  # как в put_site: счетчики двух проектов человека пишем по очереди
+                db.execute(select(AppUser.id).where(AppUser.id == self.user_id).with_for_update(key_share=True))
             _lock_people(db, self.client_id, self.user_id)
             site = self.lock_site(db)
             if site.metrika_counter_id is None:

@@ -8,8 +8,8 @@
 Это подсказка, а не доказательство: строки у транзакций могут быть разные (ложная тревога), вложенный SELECT, CTE,
 внешние ключи при DELETE, pg_try_advisory и усиление блокировки одной и той же строки не разбираются (пропуск). Пары,
 которые уже были на main, лежат в lock_order_known.txt: они НЕ разобраны и не означают «безопасно», новый путь по такой
-паре подсказка не покажет. Разобрал встречу, и она безопасна: добавь строку «первая вторая место», где место
-это файл и функция, которые берут первую. Замолчит только это место, остальные пути по паре видны.
+паре подсказка не покажет. Разобрал встречу, она безопасна или риск принят: добавь строку «первая вторая место», где
+место это файл и функция, которые берут первую. Замолчит только это место, остальные пути по паре видны.
 """
 import json
 import os
@@ -23,6 +23,7 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
 KNOWN = Path(__file__).with_name("lock_order_known.txt")
+TESTS = str(KNOWN.parent) + os.sep
 KEY_SHARE, SHARE, NO_KEY_UPDATE, UPDATE = range(4)
 MODES = {"KEY SHARE": KEY_SHARE, "SHARE": SHARE, "NO KEY UPDATE": NO_KEY_UPDATE, "UPDATE": UPDATE}
 # какие режимы строки мешают друг другу: документация PostgreSQL, 13.3.2
@@ -136,7 +137,7 @@ class LockOrder:
     def place():
         frame = sys._getframe(2)
         while frame:
-            if "/tests/" in frame.f_code.co_filename:
+            if frame.f_code.co_filename.startswith(TESTS):
                 return None  # запрос самого теста из подмены, которую вызвал сервер
             if "/echo_api/" in frame.f_code.co_filename:
                 return "%s %s" % (frame.f_code.co_filename.split("/echo_api/")[1], frame.f_code.co_name)

@@ -3,7 +3,8 @@
 
   python3 scripts/doc_lines.py                      переложить документы из DOCS (или названные файлы) на месте
   python3 scripts/doc_lines.py --check              код 1, если документ не разложен; ничего не пишет
-  python3 scripts/doc_lines.py --merge origin/main  влить main в ветку, где эти документы еще по-старому
+  git show origin/main:scripts/doc_lines.py | python3 - --merge origin/main
+                                                    влить main в ветку, где документы еще по-старому (из корня)
 
 Слова не меняются. Длинная строка абзаца или пункта списка делится по концу фразы: для Markdown это тот же абзац.
 Таблица, где есть длинная строка, становится списком: первая ячейка жирным (если она короткая), остальные под ней.
@@ -18,12 +19,14 @@ import tempfile
 from itertools import zip_longest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+_FILE = Path(globals().get("__file__", "")).resolve()
+ROOT = _FILE.parents[1] if _FILE.is_file() else Path.cwd()  # запуск из git show идет без файла
 DOCS = ("docs/CABINET.md", "docs/ADMIN.md", "docs/CONTENT-REPO.md")
 LONG = 200  # строка абзаца длиннее делится на фразы
 LONG_ROW = 400  # таблица со строкой длиннее становится списком
 
-_FENCE = re.compile(r"^\s*(```|~~~)")
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+_OTHER_TABLE = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?\s*$")  # без черты в начале или с отступом
 _RULE = re.compile(r"^\|(\s*:?-+:?\s*\|)+\s*$")
 _CODE = re.compile(r"(`+)(?!`).*?(?<!`)\1(?!`)")
 _MARKER = re.compile(r"^(\s*)((?:[-*+]|\d+[.)])\s+)?")
@@ -53,6 +56,8 @@ def split_line(line: str) -> list[str]:
     if len(line) <= LONG or line.lstrip().startswith("#"):
         return [line]
     m = _MARKER.match(line)
+    if not m.group(2) and len(m.group(1)) >= 4:  # может быть блоком кода
+        return [line]
     head, *rest = phrases(line[m.end():])
     return [m.group(0) + head, *(" " * len(m.group(0)) + p for p in rest)]
 
@@ -61,6 +66,8 @@ def cells(row: str) -> list[str]:
     """Ячейки строки таблицы. Черта `\\|` или внутри `кода` ячейку не делит."""
     row = row.strip()
     code = [m.span() for m in _CODE.finditer(row)]
+    if not re.search(r"(?<!\\)\|$", row):
+        row += "|"  # закрывающая черта необязательна
     cuts = [m.start() for m in re.finditer(r"(?<!\\)\|", row) if not any(a < m.start() < b for a, b in code)]
     return [row[a + 1:b].strip().replace("\\|", "|") for a, b in zip(cuts, cuts[1:], strict=False)]
 
@@ -80,12 +87,16 @@ def table_to_list(rows: list[str]) -> list[str]:
 
 
 def layout(text: str) -> str:
-    lines, out, i, fence = text.split("\n"), [], 0, False
+    lines, out, i, fence = text.split("\n"), [], 0, ""
     while i < len(lines):
         line = lines[i]
-        if _FENCE.match(line):
-            fence = not fence
-        elif not fence and line.startswith("|") and i + 1 < len(lines) and _RULE.match(lines[i + 1]):
+        mark = _FENCE.match(line)
+        if fence:
+            if mark and mark.group(1).startswith(fence) and not mark.group(2).strip():
+                fence = ""
+        elif mark:
+            fence = mark.group(1)
+        elif line.startswith("|") and i + 1 < len(lines) and _RULE.match(lines[i + 1]):
             end = i
             while end < len(lines) and lines[end].startswith("|"):
                 end += 1
@@ -97,7 +108,12 @@ def layout(text: str) -> str:
             out += rows
             i = end
             continue
-        elif not fence and not line.startswith("|"):
+        elif i + 1 < len(lines) and "|" in line and _OTHER_TABLE.match(lines[i + 1]):
+            while i < len(lines) and lines[i].strip():
+                out.append(lines[i])
+                i += 1
+            continue
+        elif not line.startswith("|"):
             out += split_line(line)
             i += 1
             continue
@@ -119,6 +135,35 @@ def _git(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=ROOT, check=check, capture_output=True, text=True)
 
 
+def _laid(sha: str, name: str) -> str | None:
+    """Документ коммита после раскладки; None, если его там нет."""
+    if not _git("ls-tree", sha, "--", name).stdout:
+        return None
+    return layout(_git("show", f"{sha}:{name}").stdout)
+
+
+def _join(name: str, versions: list[str]) -> tuple[str, bool]:
+    """Трехстороннее слияние: наше, база, main. Второе значение: остался конфликт."""
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = [Path(tmp) / label for label in ("наше", "база", "main")]
+        for path, text in zip(paths, versions, strict=True):
+            path.write_text(text, encoding="utf-8")
+        done = _git("merge-file", "-p", *map(str, paths), check=False)
+    if not 0 <= done.returncode <= 127:
+        raise SystemExit(f"{name}: git merge-file не сработал: {done.stderr.strip()}")
+    return done.stdout, done.returncode > 0
+
+
+def _mark_conflict(name: str, versions: list[str]) -> None:
+    """Записать в индекс три версии, как при обычном конфликте: пока он не разрешен, git не даст сделать коммит."""
+    rows = [f"0 {'0' * 40}\t{name}"]
+    for stage, text in zip((2, 1, 3), versions, strict=True):
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=ROOT, check=True, capture_output=True,
+                              text=True, input=text).stdout.strip()
+        rows.append(f"100644 {blob} {stage}\t{name}")
+    subprocess.run(["git", "update-index", "--index-info"], cwd=ROOT, check=True, text=True, input="\n".join(rows) + "\n")
+
+
 def merge(ref: str) -> int:
     """Слить ref, а документы свести от разложенных копий базы, своей и чужой: раскладка не дает ложных конфликтов."""
     if _git("status", "--porcelain", "--untracked-files=no").stdout.strip():
@@ -126,29 +171,28 @@ def merge(ref: str) -> int:
     ours, theirs = _git("rev-parse", "HEAD").stdout.strip(), _git("rev-parse", ref).stdout.strip()
     base = _git("merge-base", ours, theirs).stdout.strip()
     if base == theirs:
-        print("main уже влит")
+        print(f"{ref} уже влит")
         return 0
+    joined = {}  # до начала слияния: сбой здесь ничего не оставляет в рабочем каталоге
+    for name in DOCS:
+        versions = [_laid(sha, name) for sha in (ours, base, theirs)]
+        if None not in versions:  # удаленный или новый документ сводит сам git
+            joined[name] = (versions, *_join(name, versions))
     started = _git("merge", "--no-ff", "--no-commit", theirs, check=False)
     if _git("rev-parse", "-q", "--verify", "MERGE_HEAD", check=False).returncode:
         raise SystemExit("git не начал слияние: " + (started.stderr or started.stdout).strip())
-    for name in DOCS:
-        with tempfile.TemporaryDirectory() as tmp:
-            paths = []
-            for label, sha in (("наше", ours), ("база", base), ("main", theirs)):
-                paths.append(Path(tmp) / label)
-                paths[-1].write_text(layout(_git("show", f"{sha}:{name}").stdout), encoding="utf-8")
-            done = _git("merge-file", "-p", *map(str, paths), check=False)
-        if done.returncode < 0 or done.returncode > 127:
-            raise SystemExit(f"{name}: git merge-file не сработал: {done.stderr.strip()}")
-        (ROOT / name).write_text(done.stdout, encoding="utf-8")
-        if done.returncode == 0:
-            _git("add", name)
+    for name, (versions, text, conflict) in joined.items():
+        (ROOT / name).write_text(text, encoding="utf-8")
+        if conflict:
+            _mark_conflict(name, versions)
+        else:
+            _git("add", "--", name)
     left = _git("diff", "--name-only", "--diff-filter=U").stdout.split()
     if left:
-        print("Разреши конфликты и сделай git commit:\n  " + "\n  ".join(left))
+        print("Разреши конфликты, затем git add и git commit:\n  " + "\n  ".join(left))
         return 1
     _git("commit", "--no-edit")
-    print("main влит, конфликтов нет")
+    print(f"{ref} влит, конфликтов нет")
     return 0
 
 

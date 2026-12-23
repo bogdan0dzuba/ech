@@ -95,7 +95,7 @@ def main(argv=None):
         api("PATCH", f"pulls/{number}", title=o.title.replace(MARK, str(number)), body=body.replace(MARK, str(number)))
     changed = changed_files()
     filled = fill_number(number, changed)
-    lined = [d for d in doc_lines.DOCS if d in changed and doc_lines.lay_file(ROOT / d)]
+    lined = [d for d in doc_lines.DOCS if d in changed and (ROOT / d).is_file() and doc_lines.lay_file(ROOT / d)]
     # с базой сверяется и номер решения: «Проверка документов» в CI слияние не держит
     if subprocess.run(["node", "scripts/check-docs.mjs"], cwd=ROOT,
                       env=dict(os.environ, ECHO_PR_NUMBER=str(number), ECHO_DOCS_BASE="origin/main")).returncode:

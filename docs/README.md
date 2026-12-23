@@ -11,7 +11,7 @@
 
 ## Как писать CABINET.md, ADMIN.md и CONTENT-REPO.md
 Одна фраза на строку, маршрут это пункт списка, а не строка таблицы: соседние правки не сталкиваются, поиск возвращает фразу. Раскладывает `python3 scripts/doc_lines.py`, `scripts/open_pr.py` делает это сам.
-Ветка, где эти документы еще в прежнем виде: `python3 scripts/doc_lines.py --merge origin/main` вместо `git merge origin/main`. Список документов в `DOCS` скрипта, замер в [плане упрощения](research/code-simplification-2026-12.md), раздел 10.
+Ветка, где эти документы еще в прежнем виде: `git fetch origin main && git show origin/main:scripts/doc_lines.py | python3 - --merge origin/main` из корня вместо `git merge origin/main`. Список документов в `DOCS` скрипта, замер в [плане упрощения](research/code-simplification-2026-12.md), раздел 10.
 
 ## Карта по темам
 | Тема | Документ | Тип |

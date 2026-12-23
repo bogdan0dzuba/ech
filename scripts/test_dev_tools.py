@@ -348,7 +348,7 @@ class OpenPrTests(unittest.TestCase):
     def test_edited_documents_are_laid_out(self):
         commit = ("git", "commit")
         with mock.patch.object(open_pr.doc_lines, "lay_file", return_value=True) as lay:
-            calls = self.open([doc_lines.DOCS[0], "docs/x.md"])
+            calls = self.open([doc_lines.DOCS[0], "site/x"])
         self.assertEqual([c.args[0] for c in lay.call_args_list], [open_pr.ROOT / doc_lines.DOCS[0]])
         self.assertLess(calls.index(("node", "scripts/check-docs.mjs")), calls.index(commit))
         with mock.patch.object(open_pr.doc_lines, "lay_file", return_value=False):
@@ -555,16 +555,28 @@ class DocLinesTests(unittest.TestCase):
         self.assertEqual(out[-10:], ["  `x|y` и `p|q`", "  PR: 5", "- **POST /b**", "  Что: коротко", "- **c**", "  Что: d", "  PR: 6",
                                     "  лишнее", "", "После"])
 
+    def test_other_markup_stays(self):
+        long = self.long("Первое.")
+        for text in ("~~~\n```\n" + long + "\n~~~", "````\n```\n" + long + "\n````", "```\n```py\n" + long + "\n```",
+                     "a | b\n---|---\n" + long + " | 2", "  | a | b |\n  |---|---|\n  | " + long + " | 2 |", "    " + long):
+            self.assertEqual(doc_lines.layout(text), text)
+        self.assertIn("\nПервое.\n", doc_lines.layout("```\nx\n```\n" + long))  # после блока снова делим
+
+    def test_row_without_closing_bar_keeps_last_cell(self):
+        out = doc_lines.layout("| a | b |\n|---|---|\n| к | " + self.long("Верно.") + self.TAIL * 2 + "хвост\n| к2 | конец")
+        self.assertIn("хвост", out)
+        self.assertTrue(out.endswith("- **к2**\n  конец"))
+
     def test_repeat_changes_nothing_and_docs_are_laid(self):
         for name in doc_lines.DOCS:
             text = (doc_lines.ROOT / name).read_text(encoding="utf-8")
             once = doc_lines.layout(text)
             self.assertEqual(doc_lines.layout(once), once, name)
 
-    def merge(self, ours, theirs):
+    def merge(self, ours, theirs, base=None):
         """Ветка от прежней раскладки правит документ, main его тем временем переложил и тоже поправил."""
         doc = doc_lines.DOCS[0]
-        base = self.long("Первое.") + "\n\nВторой абзац.\n"
+        base = base or self.long("Первое.") + "\n\nВторой абзац.\n"
         with tempfile.TemporaryDirectory() as tmp:
             root = make_repo(tmp, {name: base for name in doc_lines.DOCS})
 
@@ -575,7 +587,11 @@ class DocLinesTests(unittest.TestCase):
             git("config", "user.name", "t")
             git("config", "user.email", "t@example.com")
             git("branch", "work")
-            (root / doc).write_text(doc_lines.layout(theirs(base)), encoding="utf-8")
+            new = theirs(base)
+            if new is None:
+                (root / doc).unlink()
+            else:
+                (root / doc).write_text(new, encoding="utf-8")
             git("commit", "-qam", "main")
             git("checkout", "-q", "work")
             (root / doc).write_text(ours(base), encoding="utf-8")
@@ -584,22 +600,43 @@ class DocLinesTests(unittest.TestCase):
             git("commit", "-qm", "work")
             with mock.patch.object(doc_lines, "ROOT", root), contextlib.redirect_stdout(io.StringIO()):
                 code = doc_lines.merge("main")
-            return code, (root / doc).read_text(encoding="utf-8"), git("status", "--porcelain"), git("rev-list", "--parents", "-1", "HEAD")
+            return code, (root / doc).exists() and (root / doc).read_text(encoding="utf-8"), git("status", "--porcelain"), git("rev-list", "--parents", "-1", "HEAD")
 
     def test_merge_keeps_both_edits(self):
         code, text, status, parents = self.merge(lambda t: t.replace("Первое.", "Первое наше."),
-                                                 lambda t: t.replace("Второй", "Второй их"))
+                                                 lambda t: doc_lines.layout(t.replace("Второй", "Второй их")))
         self.assertEqual((code, status, len(parents.split())), (0, "", 3))
         self.assertTrue(text.startswith("Первое наше.\nВторое"))
         self.assertIn("Второй их абзац.", text)
         self.assertNotIn("<<<<", text)
 
     def test_merge_leaves_real_conflict_to_author(self):
-        code, text, status, _ = self.merge(lambda t: t.replace("Первое.", "Первое наше."), lambda t: t.replace("Первое.", "Первое их."))
+        code, text, status, _ = self.merge(lambda t: t.replace("Первое.", "Первое наше."), lambda t: doc_lines.layout(t.replace("Первое.", "Первое их.")))
         self.assertEqual(code, 1)
         self.assertIn("Первое наше.", text)
         self.assertIn("Первое их.", text)
         self.assertIn("UU " + doc_lines.DOCS[0], status)
+
+    def test_conflict_only_after_layout_is_not_committed(self):
+        """git свел бы версии сам, а разложенные спорят: ветка удлинила строку, и таблица стала списком."""
+        rows = ["| a%d | b |" % i for i in range(9)]
+        base = "| Что | Как |\n|---|---|\n" + "\n".join(rows) + "\n"
+        code, text, status, parents = self.merge(lambda t: t.replace("| a0 | b |", "| a0 | " + self.TAIL * 5 + "|"),
+                                                 lambda t: t.replace("| a8 | b |", "| a8 | их |"), base)
+        self.assertEqual((code, len(parents.split())), (1, 2))
+        self.assertIn("UU " + doc_lines.DOCS[0], status)
+        self.assertIn("<<<<", text)
+
+    def test_document_deleted_in_main(self):
+        code, text, _, parents = self.merge(lambda t: t, lambda t: None)
+        self.assertEqual((code, text, len(parents.split())), (0, False, 3))
+
+    def test_runs_from_git_show_in_branch_without_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {name: self.long("Первое.") for name in doc_lines.DOCS})
+            done = subprocess.run([sys.executable, "-", "--merge", "main"], cwd=root, capture_output=True, text=True,
+                                  input=Path(doc_lines.__file__).read_text(encoding="utf-8"))
+            self.assertEqual((done.returncode, done.stdout), (0, "main уже влит\n"), done.stderr)
 
 
 if __name__ == "__main__":

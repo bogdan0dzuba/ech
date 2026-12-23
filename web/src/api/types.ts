@@ -4264,7 +4264,7 @@ export interface Api {
   findPageLinks(url: string, source: string | null): Promise<PageLinkOptions>;
   /** POST /api/site/page-edit/links/proposals: предпросмотр ссылки со страницы source на url. */
   proposePageLink(input: { url: string; source: string; file_sha: string; mode: "wrap" | "line"; at: number; text: string }): Promise<PageEditState>;
-  /** POST /api/site/page-edit/links/auto: сервер сам выбирает страницу и место и готовит предпросмотр. 409 no_sources, link_exists. */
+  /** POST /api/site/page-edit/links/auto: сервер сам выбирает страницу и место и готовит предпросмотр. 409 no_sources, sources_not_in_repo, link_exists. */
   autoPageLink(url: string): Promise<PageEditState>;
   /** POST /api/site/page-edit/links/approve: одно согласие на все показанные ссылки или ни на одну. */
   approvePageLinks(items: { id: string; preview_sha: string }[]): Promise<PageEditState>;

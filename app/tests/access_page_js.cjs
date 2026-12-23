@@ -106,6 +106,34 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const warned = setup('#secret', {replies: [status]});
   await settle();
   assert.match(warned.text(1), /не прошло его проверку.*Дополнительные настройки.*Подключить Google/);
+  // Google: «Мы только читаем» и «сами добавим сайт» не показываем вместе; право писать просим только с этими словами
+  assert.match(warned.text(1), /Мы только читаем/);
+  await warned.press(1, 'Подключить Google');
+  assert.deepEqual(warned.calls[1], ['/access-link/start', {token:'secret', provider:'google', create:false, counter:false}]);
+  const adds = setup('#secret', {replies: [{...status, google_add:true}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});
+  await settle();
+  assert.doesNotMatch(adds.text(1), /только читаем/);
+  assert.match(adds.text(1), /сами добавим его и подтвердим.*оставьте все отметки/);
+  await adds.press(1, 'Подключить Google');
+  assert.deepEqual(adds.calls.at(-1), ['/access-link/start', {token:'secret', provider:'google', create:true, counter:false, add:true}]);
+  const reads = setup('#secret', {replies: [{...status, google_add:true}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});
+  await settle();
+  await reads.press(1, 'Только чтение, ничего не добавлять');
+  assert.deepEqual(reads.calls.at(-1), ['/access-link/start', {token:'secret', provider:'google', create:false, counter:false}]);
+  // код Google вставляет человек: своя карточка или один кусок вместе с кодом Яндекса
+  const added = {...status, google_add:true, yandex:step('connected'), google:step('connected')};
+  const mark = '<meta name="google-site-verification" content="abc" />';
+  const pasted = setup('#secret', {replies: [{...added, site:{wordpress:null, dns:null, code:null,
+    google:{status:'ready', text:mark, steps:['Откройте настройки сайта']}}}]});
+  await settle();
+  assert.match(pasted.text(2), /Подтверждение сайта в Google.*невидимую строку/);
+  assert.equal(pasted.elements.done.hidden, false);
+  await pasted.press(2, 'Скопировать задание с кодом');
+  assert.ok(pasted.copied[0].includes(mark) && pasted.copied[0].includes('1. Откройте настройки сайта'));
+  const joint = setup('#secret', {replies: [{...added, site:{wordpress:null, dns:null, google:null,
+    code:{status:'ready', text:mark + '\nYA', steps:['Шаг'], counter:false, google:true}}}]});
+  await settle();
+  assert.match(joint.text(2), /Подтверждение сайта в Яндексе и Google.*две невидимые строки/);
   // возврат из Яндекса: ссылка берется из памяти вкладки, Google можно пропустить, затем «Готово»
   const half = {...status, yandex:step('connected')};
   const returned = setup('', {storage: {echo_access_token:'secret'}, replies: [half, {...half, google:step('skipped')}]});
@@ -602,6 +630,14 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(nogoogle.text(1), /Создавать ничего не нужно/);
   assert.equal(nogoogle.elements.done.hidden, false);
   assert.ok(nogoogle.card(1).children.some(c => c.tag === 'button' && c.textContent === 'Войти в другой аккаунт'));
+  // то же, когда мы добавляем сайт сами: подойдет и прежний аккаунт
+  const addable = setup('#secret', {replies: [{...both, google_add:true, google:step('missing')}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});
+  await settle();
+  assert.doesNotMatch(addable.text(1), /Создавать ничего не нужно/);
+  assert.match(addable.text(1), /Если нет, войдите в этот же/);
+  assert.deepEqual(buttons(addable.card(1)), ['Подключить Google', 'Только чтение, ничего не добавлять']);
+  await addable.press(1, 'Подключить Google');
+  assert.equal(addable.calls.at(-1)[1].add, true);
   // от клиента ждут разрешения добавить недостающее: просьба на виду, «Готово» после ответа, отказ оставляет доступ
   const asks = setup('#secret', {replies: [{...both, yandex:{...step('connected'), ask:true}, yandex_extend:true}, {...both, yandex_extend:true}]});
   await settle();

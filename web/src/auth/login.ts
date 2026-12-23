@@ -24,8 +24,8 @@ export async function beginLink(api: Api): Promise<void> {
  * Подключение Search Console и GA4 (сервер просит оба права на чтение при любом ga4, решение владельца 19.12.2026): сервер отдает адрес
  * согласия Google, возврат на кабинет с ?connected=google или ?connect_error=...&provider=google. Это доступ к данным, не вход.
  */
-export async function beginGoogleConnect(api: Api, back?: string | null, ga4 = false): Promise<void> {
-  const url = await api.startGoogleConnect(ga4 ? { ga4: true } : undefined);
+export async function beginGoogleConnect(api: Api, back?: string | null, ga4 = false, add = false): Promise<void> {
+  const url = await api.startGoogleConnect(ga4 || add ? { ...(ga4 ? { ga4 } : {}), ...(add ? { add } : {}) } : undefined);
   rememberReturn("google", back);
   window.location.assign(url);
 }

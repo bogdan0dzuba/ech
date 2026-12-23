@@ -80,6 +80,7 @@ import {
   type SiteEditProposal,
   type SiteEditState,
   type SiteEditStatus,
+  type GoogleSiteAdd,
   type SiteSetup,
   type SiteSetupChannel,
   type SiteSetupOp,
@@ -482,6 +483,7 @@ export function normalizeMe(raw: unknown): Me {
     site: (r.site ?? null) as Me["site"],
     // Только явное true: нет поля или иное значение = кнопку Google не показываем.
     google_available: r.google_available === true,
+    google_site_add: r.google_site_add === true,
     // Нет поля или не список: оставляем undefined, экран считает «предлагаются оба» (старый сервер). Незнакомые названия отбрасываем.
     google_offered: Array.isArray(r.google_offered) ? r.google_offered.filter((x: unknown): x is GoogleService => x === "gsc" || x === "ga4") : undefined,
     // Нет объекта: undefined (это «нет данных», а не «ничего не выдано»). Поле есть: только явное true считаем правом.
@@ -2858,6 +2860,23 @@ const SETUP_OP_STATUSES: SiteSetupOp["status"][] = ["sent", "unknown", "done", "
 /** Ссылка из журнала и из шага «примите запрос»: только страница запроса на GitHub, иначе ссылки нет. */
 const pullLink = (v: unknown): string | null => (typeof v === "string" && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d{1,10}$/.test(v) ? v : null);
 
+/** Ход добавления сайта в Google (Issue #357). Незнакомое состояние читается как «не идет», метатег берем только в ожидаемом виде. */
+export function normalizeGoogleSiteAdd(raw: unknown): GoogleSiteAdd {
+  const r = asObj(raw);
+  return {
+    status: SETUP_STATUSES.includes(r.status as SiteSetupStatus) ? (r.status as SiteSetupStatus) : "off",
+    need: strOrNull(r.need),
+    busy: r.busy === true,
+    can_start: r.can_start === true,
+    tag: typeof r.tag === "string" && /^<meta name="google-site-verification" content="[\w=-]{16,100}" \/>$/.test(r.tag) ? r.tag : null,
+    site: strOrNull(r.site),
+    channel: SETUP_CHANNELS.includes(r.channel as SiteSetupChannel) ? (r.channel as SiteSetupChannel) : "other",
+    by_link: r.by_link === true,
+    version: str(r.version),
+    checked_at: strOrNull(r.checked_at),
+  };
+}
+
 /** Ответ «Настройки сайта» (Issue #1207). Незнакомое состояние записи читается как «исход неизвестен», кнопки без явного true выключены. */
 export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
   const r = asObj(raw);
@@ -3977,8 +3996,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return r.url;
     },
     discover: () => must<DiscoverResponse>("POST", "/api/connections/yandex/discover"),
-    startGoogleConnect: async (opts?: { ga4?: boolean }) => {
-      const r = await must<{ url?: unknown }>("POST", "/api/connections/google/start", opts?.ga4 ? { ga4: true } : undefined);
+    startGoogleConnect: async (opts?: { ga4?: boolean; add?: boolean }) => {
+      const body = { ...(opts?.ga4 ? { ga4: true } : {}), ...(opts?.add ? { add: true } : {}) };
+      const r = await must<{ url?: unknown }>("POST", "/api/connections/google/start", Object.keys(body).length ? body : undefined);
       if (typeof r.url !== "string" || !isGoogleUrl(r.url)) throw new ApiRequestError("bad_login_url", 502);
       return r.url;
     },
@@ -4097,6 +4117,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       normalizeStrategy(await must<unknown>("POST", "/api/strategy/approve", { version, plan_sha: planSha })),
     setStrategyApprovalMode: async (auto: boolean) => normalizeStrategy(await must<unknown>("PUT", "/api/strategy/approval-mode", { auto })),
     sitePluginUrl: () => `${origin}/api/public/echo-ai-connect.zip`,
+    getGoogleSiteAdd: async () => normalizeGoogleSiteAdd(await must<unknown>("GET", "/api/site/google/add")),
+    checkGoogleSiteAdd: async () => normalizeGoogleSiteAdd(await must<unknown>("POST", "/api/site/google/add")),
+    confirmGoogleAccount: async (version: string) => normalizeGoogleSiteAdd(await must<unknown>("POST", "/api/site/google/add/account", { version })),
     getSiteSetup: async () => normalizeSiteSetup(await must<unknown>("GET", "/api/site/setup")),
     startSiteSetup: async (version: string, actions: string[]) =>
       normalizeSiteSetup(await must<unknown>("POST", "/api/site/setup", { version, actions })),

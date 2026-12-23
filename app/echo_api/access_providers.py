@@ -47,8 +47,9 @@ class Found:
     site_known: bool = True  # False: сайт сейчас проверяется, какой на нем код GA4, пока неизвестно (`look_at_site`)
 
 
-def start(provider, state, counter=False):
-    """Адрес согласия с одноразовым state, созданным и сохраненным маршрутом. counter: просим и право на счетчик."""
+def start(provider, state, counter=False, add=False):
+    """Адрес согласия с одноразовым state, созданным и сохраненным маршрутом. counter: просим и право на счетчик.
+    add: просим Google и права добавить сайт в Search Console."""
     if provider == "yandex":
         params = {"client_id": y._env("YANDEX_CLIENT_ID"), "redirect_uri": y.REDIRECT_URI,
                   "scope": " ".join(y.SCOPES), "force_confirm": "yes"}
@@ -59,6 +60,8 @@ def start(provider, state, counter=False):
         scopes = g.requested_scopes()
         if not g.configured() or not scopes:
             raise y.OAuthError("Google не настроен")
+        if add and g.add_enabled():
+            scopes = g.with_add(scopes)
         params = {"client_id": y._env("GOOGLE_CLIENT_ID"), "redirect_uri": g.REDIRECT_URI, "scope": " ".join(scopes),
                   "access_type": "offline", "prompt": "consent", "include_granted_scopes": "false"}
         endpoint = g.AUTHORIZE_URL
@@ -219,6 +222,8 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
             and hmac.compare_digest(existing.provider_uid.encode(), found.uid.encode()))
     alive = existing is not None and existing.status == "active"
     empty, proven = not any(values.values()), _proven(db, found, site, values)
+    asked = provider == "google" and create_allowed  # Google показывает права отдельными отметками: одну могли снять
+    create_allowed = create_allowed and (not asked or g.can_add(found.tokens.scope))
     if alive and provider == "google" and google_gap(existing):
         _tops_up(existing, found, site, proven)
     elif alive and not same and (provider == "google" or existing.provider_uid):
@@ -228,10 +233,15 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
             raise AccessError(gap)
         if provider == "google" and g.GSC_SCOPE in set(g.requested_scopes() or ()) - g.granted_set(found.tokens.scope):
             raise AccessError("scopes")  # Search Console не показали: что сайта там нет, сказать нельзя
+        if asked and not create_allowed:
+            raise AccessError("scopes")  # добавить сайт разрешили на нашей странице, а в Google отметку сняли
         if not create_allowed:
             return "missing", None
     if not proven and (empty or not same):
-        lost = existing is not None and existing.status == "needs_action" and not same
+        # Google, который дали по ссылке ради добавления сайта: терять нечего (ничего не выбрано), а аккаунт сотрудник
+        # подтвердит заново, прежнее подтверждение к новому доступу не переходит (google_site)
+        again = asked and create_allowed and existing is not None and existing.delegated_domain == host_of(site.url)
+        lost = existing is not None and existing.status == "needs_action" and not same and not again
         if lost or any(getattr(site, name) is not None for name in values):
             if gap := next(filter(None, gaps.values()), None):
                 raise AccessError(gap)  # доказательство могло остаться в непрочитанном списке

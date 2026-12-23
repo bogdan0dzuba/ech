@@ -225,7 +225,7 @@ def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, 
     token = issue(web, staff)
     assert phone.get("/access-link").status_code == 200
     assert seen(phone, token) == {"domain": HOST, "name": HOST, "held": False,
-                                  "google_available": True, "counter_offered": False,
+                                  "google_available": True, "counter_offered": False, "google_add": False,
                                   "yandex": {"status": "pending", "reason": None}, "yandex_extend": False,
                                   "google": {"status": "pending", "reason": None},
                                   "telegram": {"status": "off"},  # общий бот в этом тесте не настроен

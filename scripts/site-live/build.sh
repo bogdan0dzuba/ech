@@ -56,6 +56,8 @@ attempt() {  # attempt КАТАЛОГ_ДЕРЕВА ПЕРЕЧЕНЬ КОММИТ
   # 3. сборка
   (cd "$site" && BLOG_DIR="$tree/blog" PAGES_DIR="$pages" SITE_OUT="$out/site" node build.mjs) || { err "сборка сайта не прошла"; return 1; }
   test -s "$out/site/index.html" && test -s "$out/site/404.html" || { err "в сборке нет index.html или 404.html"; return 1; }
+  # без данных content/echo-ai/updates build.mjs молча собирает сайт без справочника: 23.12 /obnovleniya/ отдавал 404
+  test -s "$out/site/obnovleniya/index.html" || { err "в сборке нет страниц /obnovleniya/: нет данных content/echo-ai/updates"; return 1; }
   rm -f "$out/site/version.txt"   # /version.txt отдает только релиз
   [[ -z "$(find "$out/site" -type l -print -quit)" ]] || { err "в сборке есть симлинки"; return 1; }
   cp "$out/blog.list" "$out/site/blog.list" \

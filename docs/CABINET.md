@@ -704,6 +704,8 @@ GA4 дополнительный: доступ к нему просится вм
   Все три таблицы удаляются вместе с клиентом или сайтом (CASCADE).
 - **site_setup, site_setup_op (Issue #1207, решение 1247, миграция 0105)**
   Настройка сайта под ключ: согласие и ход (одна строка на сайт) и журнал внешних записей с прежними значениями; docs/SITE-SETUP.md
+- **google_site (Issue #357, миграция 0119)**
+  Добавление сайта клиента в Search Console: ход, адрес и код подтверждения, одна строка на сайт; docs/SITE-SETUP.md, раздел 10
 - **site_metric (Issue #114, миграции 0022, 0026, 0042, 0044 и 0053)**
   client_id NOT NULL, source (indexing, search, diagnostics, goals, speed, google_search, google_genai, google_traffic;
   ключ вместе с client_id;
@@ -1636,6 +1638,7 @@ GA4: текущий день;
 - **POST /api/connections/google/start**
   Что делает: подключить Search Console и GA4 вошедшему клиенту (Issue #332): `{"url"}` согласия Google с правами только на чтение (`webmasters.readonly`, `analytics.readonly`, без openid и почты: это доступ к данным, не вход);
   запрашиваются все права из настройки сервера `ECHO_GOOGLE_SCOPES` (по умолчанию оба) при любом теле (решение 1044, заменяет согласие решения 802);
+  с `{"add": true}` и `ECHO_GOOGLE_SITE_ADD=on` еще и права добавить сайт (docs/oauth-google.md);
   возврат на `/?connected=google` или `/?connect_error=denied|session_expired|superseded|scopes_missing|storage|oauth_failed&provider=google`;
   503 `not_configured` без ключей приложения Google на сервере или при недопустимом значении `ECHO_GOOGLE_SCOPES` (тогда `/api/me` дает `google_available: false`);
   503 `oauth_failed` (ссылку согласия собрать не удалось);
@@ -1644,7 +1647,7 @@ GA4: текущий день;
 - **GET /auth/google/callback**
   Что делает: возврат от Google (не вызывается кабинетом): проверяет state (подпись, срок 10 минут, привязка к сессии, одноразовый nonce из cookie), обменивает код на токены, сохраняет подключение;
   всегда ответ 302 на `ECHO_APP_ORIGIN/?connected=google` или `/?connect_error=...&provider=google` (коды те же, что у `/start`);
-  `scopes_missing`: клиент не дал ни одного права на данные (у клиента с рабочим подключением Google оно остается), `storage`: нет ключа шифрования токенов, `oauth_failed`: неверный state или ответ, а также участник без роли владельца
+  `scopes_missing`: клиент не дал ни одного права на данные (у клиента с рабочим подключением Google оно остается), `gsc_unticked`: при включенном добавлении сайта снята отметка Search Console, прежнее подключение остается (решение 1472), `storage`: нет ключа шифрования токенов, `oauth_failed`: неверный state или ответ, а также участник без роли владельца
   PR: 332
 - **POST /api/connections/google/discover**
   Что делает: сайты Search Console и ресурсы GA4 на доступе клиента: `{search_console, analytics}`, у каждого `status` ok, none, error, not_granted (сервис предлагали, клиент не дал это право) или not_offered (сервер этот сервис сейчас не предлагает по `ECHO_GOOGLE_SCOPES`, переподключаться незачем);
@@ -1932,7 +1935,9 @@ GA4: текущий день;
   Что делает: правка заголовка, описания и внутренних ссылок вышедших страниц (решения 1367 и 1373, docs/PAGE-EDIT.md).
   GET читают участники проекта и поддержка, сайт и GitHub не вызываются.
   Остальное только владелец;
-  сотрудник делает то же через админку (строка ниже). permission: `enabled`, `version` (409 `consent_outdated`). read: `url`, ответ `url`, `file_sha`, `title`, `page_title`, `description`, `description_editable`. proposals: `url`, `title` и `description` (null: не менять), `file_sha`. links (ничего не пишет): `url` страницы, на которую ставим ссылку, `source` (null: сервер подберет), ответ `url`, `title`, `sources[]` (`url`, `title`, `file_sha`, `places[]`: `mode` wrap или line, `at`, `text`, `before`, `after`). links/proposals: `url`, `source`, `file_sha`, `mode`, `at`, `text` выбранного места. links/auto: `url`, место выбирает сервер (409 `no_sources`, `link_exists`). links/approve: `items[]` (`id`, `preview_sha`), от 1 до 20 ссылок, одно согласие на все или ни на одну (422 `bad_list`), дальше `status` `queued` до своей очереди (решение 1398). approve: `preview_sha`.
+  сотрудник делает то же через админку (строка ниже). permission: `enabled`, `version` (409 `consent_outdated`). read: `url`, ответ `url`, `file_sha`, `title`, `page_title`, `description`, `description_editable`. proposals: `url`, `title` и `description` (null: не менять), `file_sha`. links (ничего не пишет): `url` страницы, на которую ставим ссылку, `source` (null: сервер подберет), ответ `url`, `title`, `sources[]` (`url`, `title`, `file_sha`, `places[]`: `mode` wrap или line, `at`, `text`, `before`, `after`). links/proposals: `url`, `source`, `file_sha`, `mode`, `at`, `text` выбранного места. links/auto: `url`, место выбирает сервер (409 `no_sources`;
+  `sources_not_in_repo`: у прочитанных подходящих страниц нет файлов в основной ветке;
+  `link_exists`). links/approve: `items[]` (`id`, `preview_sha`), от 1 до 20 ссылок, одно согласие на все или ни на одну (422 `bad_list`), дальше `status` `queued` до своей очереди (решение 1398). approve: `preview_sha`.
   Все, кроме read и links, отвечают одним видом: `available`, `reason`, `enabled`, `staff` (действует нынешний текст: согласует и сотрудник, решение 1404), `renew` (включали с прежним текстом разрешения), `version`, `url_pattern`, `limits`, `edits[]`.
   Отказы `{"error": код}`: 404 `not_found`;
   409 `permission_off`, `no_access`, `needs_action`, `no_format`, `stale`, `already_open`, `preview_changed`, `expired`, `title_not_used`, `already_linked`, `trial_control`, `bad_place`, `text_not_used`, `source_closed`, `source_not_read`, `target_closed` и другие причины;
@@ -2057,6 +2062,10 @@ GA4: текущий день;
   Смена сайта через `PUT /api/site` (другой хост или не WordPress) выключает разрешение и отклоняет открытые предложения (`site_changed`).
   POST reject: из `proposed`.
   Ошибки в виде `{"error": код}`.
+- **GET, POST /api/site/google/add, POST /api/site/google/add/account**
+  Что делает: карточка «Сайт в Google» (Issue #357, при `ECHO_GOOGLE_SITE_ADD=on`, поле `google_site_add` в `/api/me`): ход, «Проверить сейчас», подтверждение аккаунта.
+  Читают все участники, поддержка без кода, запускает владелец;
+  docs/SITE-SETUP.md, раздел 10
 - **GET, POST, DELETE /api/site/setup, POST /api/site/setup/check, POST /api/site/setup/ops/{id}/undo, GET /api/public/echo-ai-connect.zip**
   Что делает: карточка «Настройка сайта» в «Подключениях» (Issue #1207, решение 1247): счетчик, Вебмастер, код на сайт, наблюдение, журнал и отмена.
   GET читают все участники и режим «поддержка» (без кода подтверждения сайта), остальное только владелец клиента;
@@ -2447,7 +2456,7 @@ GA4: текущий день;
   Что делает: отзыв у нас (токены стираются), версия уже другая: 409 `connection_changed`; отзыв у Яндекса клиент делает в настройках Яндекс ID, инструкция на экране
   PR: 2
 - **GET, PUT, DELETE /api/repo-access, POST /api/repo-access/check**
-  Что делает: доступ к репозиторию сайта (канал «репозиторий сайта», решение 131 и 736, docs/SITE-REPO.md, раздел 9а): GET (любой участник, режим «поддержка») статус `{status: none|no_format|active|needs_action, reason, repo, token_mask, expires_at, checked_at, format, consent_version, consent_current, auto_merge, auto_merge_outdated, auto_merge_version, format_source, proposal}` без токена (`format_source` и `proposal`: решение 1018) (`consent_current` false: доступ сохранен с прежним текстом согласия);
+  Что делает: доступ к репозиторию сайта (канал «репозиторий сайта», решение 131 и 736, docs/SITE-REPO.md, раздел 9а): GET (любой участник, режим «поддержка») статус `{status: none|no_format|active|needs_action, reason, repo, token_mask, expires_at, checked_at, format, consent_version, consent_current, auto_merge, auto_merge_outdated, auto_merge_version, format_source, proposal}` без токена (`format_source` и `proposal`: решение 1018) (`consent_current` false: доступ сохранен с текстом согласия, который больше не действует);
   PUT `{repo, token, consent: true, consent_version}` (только владелец, 403 в режиме «поддержка»): проверка чтением, токен шифруется, согласие обязательно;
   версию текста кабинет берет из своей сборки (рядом с текстом), а не из ответа GET, устаревшая версия 409 `consent_outdated` (страница со старым текстом показывает «Обновить страницу»);
   при полной остановке обслуживания (заявка на удаление, закрытый клиент) 409 `service_hold`;
@@ -2455,7 +2464,7 @@ GA4: текущий день;
   пока шла проверка, адрес сайта сменили: 409 `site_changed`, доступ заменили, отключили или меняли адрес: 409 `superseded`, ничего не сохранено (решение 1432);
   POST `/check` (только владелец) перечитывает репозиторий: постоянные причины переводят в `needs_action`, временный сбой GitHub отдается полем `problem`, статус не меняется, итог проверки, начатой позже, более ранняя не затирает (решение 1432);
   DELETE (только владелец) стирает токен у нас и просит GitHub отозвать его (`{remote_revoked}`), 409 `not_connected`, `connection_changed` (версия, раздел «Версия подключения»);
-  DELETE и подключение другого репозитория стирают и согласие на автослияние.
+  PUT при новом подключении включает автослияние (согласие входит в `CONSENT_VERSION`, решение 1478), выключенное у подключенного доступа остается выключенным; DELETE стирает и согласие на автослияние.
   Предел частоты 10 секунд на клиента (`rate_limited`, `Retry-After`), не больше 4 одновременных проверок (`busy`), `Cache-Control: no-store`
   PR: #589, решение 736
 - **POST /api/repo-access/format/detect, POST /api/repo-access/format/confirm `{proposal}`**

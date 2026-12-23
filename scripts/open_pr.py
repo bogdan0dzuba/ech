@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 import doc_lines
-from dev_check import ROOT, changed_files, git
+from dev_check import ROOT, changed_files, git, manual_migrations
 
 REPO = "repos/bogdan0dzuba/ech"
 MARK = "__PR__"
@@ -113,6 +113,8 @@ def main(argv=None):
         api("POST", f"pulls/{number}/ccr/ready_for_review")
     if any(p.startswith("app/migrations/") for p in changed):
         print("Есть миграция: автослияние включает координатор")
+        for why in manual_migrations(changed):
+            print(f"Автовыкат ее не пропустит, напиши это координатору вместе с SHA: {why}")
     else:
         api("PUT", f"pulls/{number}/ccr/auto_merge", merge_method="squash")
         print("Автослияние включено")

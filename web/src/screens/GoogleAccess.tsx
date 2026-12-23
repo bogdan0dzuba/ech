@@ -10,13 +10,14 @@ import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import { expectedGoogle, isConnectionChanged, isSiteChanged } from "../expectedSite";
 import type { GoogleOffers } from "../google";
-import { GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
+import { asksAdd, GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
 import { resourceKind, splitResources, LIST_CUT_AT, savedOutsideCutList, TRYABLE_NOTE, TRYABLE_TITLE, tryableNote, type ResourceFlags } from "../resources";
 import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./ResourceParts";
 import { GoogleSetup, googleNeeds } from "./GoogleSetup";
+import { GoogleSiteCard } from "./GoogleSiteCard";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
 import { useAsked } from "../ui/useAsked";
@@ -42,7 +43,16 @@ function GooglePolicyLink() {
   );
 }
 
-function GoogleUnverifiedNote() {
+/** Стоит у каждой кнопки подключения. unverified: при правах только на чтение Google показывает экран о проверке. */
+export function GoogleConnectNote({ unverified = true }: { unverified?: boolean }) {
+  if (asksAdd(useMe()))
+    return (
+      <div className="stack small" data-google-add-note>
+        <p style={{ margin: 0 }}>{GOOGLE_ADD_NOTE}</p>
+        <p className="muted" style={{ margin: 0 }}>{GOOGLE_UNVERIFIED_ADD_NOTE}</p>
+      </div>
+    );
+  if (!unverified) return null;
   return (
     <p className="small muted" data-google-unverified>
       {GOOGLE_UNVERIFIED_NOTE}
@@ -51,8 +61,9 @@ function GoogleUnverifiedNote() {
 }
 
 /** Кнопка «Подключить Google»: уводит на согласие Google. Показывать только при `Me.google_available` или когда подключение уже есть. */
-function useGoogleConnect(back?: string | null) {
+export function useGoogleConnect(back?: string | null) {
   const api = useApi();
+  const add = asksAdd(useMe()); // слова об этом стоят у каждой кнопки (GoogleConnectNote)
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Назад из Google браузер может вернуть страницу из кэша: кнопка не должна остаться заблокированной.
@@ -66,7 +77,7 @@ function useGoogleConnect(back?: string | null) {
     setBusy(true);
     setError(null);
     try {
-      await beginGoogleConnect(api, back, ga4);
+      await beginGoogleConnect(api, back, ga4, add);
     } catch (e) {
       setError(googleErrorText(e));
       setBusy(false);
@@ -146,7 +157,7 @@ export function GoogleCard() {
         <h2 id="g-h">Google: Search Console и GA4</h2>
         <Badge tone={st.tone}>{st.label}</Badge>
       </div>
-      <p className="small muted">По желанию. Доступ только на чтение, это не вход в кабинет.</p>
+      <p className="small muted">{asksAdd(me) ? "По желанию. Это доступ к данным, а не вход в кабинет." : "По желанию. Доступ только на чтение, это не вход в кабинет."}</p>
       <GoogleMore />
       <GooglePolicyLink />
       {active && (
@@ -199,7 +210,7 @@ export function GoogleCard() {
       )}
       {/* Ресурс GA4 уже выбран: сервер сам попросит и GA4 (google_routes, решение 802), значит, Google может показать экран о проверке.
           При action_required то же пояснение уже стоит в плашке над экраном (Layout, ReconnectBanner): второй раз не повторяем. */}
-      {owner && !confirm && me.google_available && g?.status !== "connected" && g?.status !== "action_required" && me.site?.ga4_property_id && <GoogleUnverifiedNote />}
+      {owner && !confirm && me.google_available && g?.status !== "connected" && g?.status !== "action_required" && <GoogleConnectNote unverified={Boolean(me.site?.ga4_property_id)} />}
       {confirm && (
         <Banner kind="warn">
           <b>Отключить Google?</b> {g?.delegated ? GOOGLE_DISCONNECT_ERASES_LINK : GOOGLE_DISCONNECT_ERASES}
@@ -609,6 +620,7 @@ export function GoogleStep({
   const setGaPick = (v: string | null | undefined) => discover.pick({ ga4: v });
   const [busy, setBusy] = useState(false);
   const [clearing, setClearing] = useState<"gsc" | "ga4" | null>(null);
+  const [shown, setShown] = useState<boolean | null>(null); // карточка «Сайт в Google» на экране; null: еще не ответила
   const [error, setError] = useState<string | null>(null);
 
   const savedGsc = me.site?.gsc_site_url ?? null;
@@ -631,6 +643,8 @@ export function GoogleStep({
   // Подходящего нет ни в Search Console, ни в GA4: возможно, вошли не в тот аккаунт Google (Issue #578). Сбой и «не выдано» сюда не относятся.
   const gscNoFit = data?.search_console.status === "none" || (data?.search_console.status === "ok" && gscSplit.pickable.length === 0 && gscSplit.stale.length === 0);
   const gaNoFit = data?.analytics.status === "none" || (data?.analytics.status === "ok" && gaSplit.pickable.length === 0 && gaSplit.stale.length === 0 && gaSplit.tryable.length === 0 && !savedOutsideCutList(gaItems, savedGa, (x) => x.property_id));
+  const gscPartOnly = gscSplit.pickable.length > 0 && gscWhole.length === 0;
+  const adding = me.google_site_add === true && (gscNoFit || gscPartOnly) && shown !== false;
   // GA4 не открыт: «не тот аккаунт» решаем по одному Search Console.
   const googleNoFit = me.google_available === true && me.membership_role === "owner" && gscNoFit && (!ga4Open || gaNoFit);
   const gaUnchecked = data !== null && googleNeeds(data, { gsc: savedGsc, ga4: savedGa }).ga4 === "unchecked";
@@ -647,7 +661,6 @@ export function GoogleStep({
   // Подходит несколько ресурсов, а выбора нет ни сейчас, ни раньше: молча остаться без него нельзя, говорим об этом до сохранения.
   const gscOpen = gscPick === undefined && savedGsc === null && data?.search_console.status === "ok" && gscValue === null && gscWhole.length > 1;
   const gaOpen = gaPick === undefined && savedGa === null && data?.analytics.status === "ok" && gaValue === null && gaMatch.length > 1;
-  const gscPartOnly = gscSplit.pickable.length > 0 && gscWhole.length === 0;
   const gaOtherCode = gaValue === null && gaMatch.length === 0 && gaSplit.pickable.length > 0 && gaItems.every((x) => x.on_site === false); // непрочитанный ресурс может быть нужным
   const gscAuto = gscPick === undefined && gscValue !== null && gscValue !== savedGsc && data?.search_console.status === "ok";
   const confirmAll = changed && !gaOpen && gscPick === undefined && gaPick === undefined && gscAuto;
@@ -708,7 +721,7 @@ export function GoogleStep({
         </h2>
         <Badge plain>По желанию</Badge>
       </div>
-      <p className="muted">Доступ только на чтение, это не вход в кабинет.</p>
+      <p className="muted">{asksAdd(me) ? "Это доступ к данным, а не вход в кабинет." : "Доступ только на чтение, это не вход в кабинет."}</p>
       <p className="small" data-gsc-what>
         <b>Search Console</b> показывает, как сайт виден в поиске Google, как Яндекс Вебмастер. Для продвижения в Google нужен он. GA4 ниже, в блоке «Дополнительно»: по желанию.
       </p>
@@ -721,6 +734,7 @@ export function GoogleStep({
       <GooglePolicyLink />
 
       {g?.status === "action_required" && <Banner kind="warn">{byLink ? accessLostText("Google", owner, !owner || me.google_available !== false) : googleReasonText(g.reason, reach, canConnect || me.membership_role !== "owner")}</Banner>}
+      {needConnect && canConnect && <GoogleConnectNote unverified={askGa4} />}
       {needConnect && canConnect && (
         <div className="row">
           <button className="btn primary" disabled={connect.busy} onClick={() => void connect.start(true)}>
@@ -728,7 +742,6 @@ export function GoogleStep({
           </button>
         </div>
       )}
-      {needConnect && canConnect && askGa4 && <GoogleUnverifiedNote />}
       {byLink && owner && (
         <div className="row">
           <Link className="btn primary" to={ACCESS_INVITE_PATH}>
@@ -750,18 +763,19 @@ export function GoogleStep({
               </button>
             </div>
           )}
-          {(state.code === "reconnect_needed" || state.code === "not_connected") && canConnect && askGa4 && <GoogleUnverifiedNote />}
+          {(state.code === "reconnect_needed" || state.code === "not_connected") && canConnect && <GoogleConnectNote unverified={askGa4} />}
         </>
       )}
       {connected && data && (
         <>
           {state.status === "ready" && state.staleNote && <Banner kind="info">{state.staleNote}</Banner>}
+          {me.google_site_add && (gscNoFit || gscPartOnly) && <GoogleSiteCard inside onShown={setShown} onDone={retry} />}
           <PickBlock<GscSite>
             result={data.search_console}
             legend="Сайт в Search Console"
             name="Сайт в Search Console"
             none={<>В Search Console на этом аккаунте Google сайтов нет.</>}
-            noFit={<>Подходящего сайта нет: добавьте его по шагам ниже или подключите позже.</>}
+            noFit={adding ? <>Этого сайта в списке нет: добавляем его сами, ход показан выше.</> : <>Подходящего сайта нет: добавьте его по шагам ниже или подключите позже.</>}
             notGranted={<>Доступ к Search Console вы не выдали. {googleAddAdvice(g, offers)}</>}
             notOffered={<>{googleNotOfferedText("gsc")}</>}
             items={gscItems}
@@ -779,7 +793,7 @@ export function GoogleStep({
             clearing={clearing === "gsc"}
             undecided={gscOpen}
           />
-          {gscPartOnly && (
+          {gscPartOnly && !adding && (
             <Banner kind="warn">
               В этом аккаунте Google открыт только раздел сайта: числа будут по нему, а не по всему сайту. Попросите владельца открыть этому же аккаунту доступ ко всему сайту в Search Console, затем нажмите «Проверить снова». Раздел выбирайте, только если нужен именно он.{" "}
               <button type="button" className="btn sm" onClick={retry}>
@@ -788,8 +802,9 @@ export function GoogleStep({
             </Banner>
           )}
           {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start(true)} />}
-          {googleNoFit && askGa4 && <GoogleUnverifiedNote />}
-          {me.site?.url && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} ga4={ga4Open} />}
+          {googleNoFit && <GoogleConnectNote unverified={askGa4} />}
+          {/* Сайт добавляем сами: шаги «сделайте в Google» рядом спорили бы с этим */}
+          {me.site?.url && !adding && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} ga4={ga4Open} />}
           {(data.search_console.status === "error" || (ga4Open && data.analytics.status === "error")) && (
             <div className="row">
               <button className="btn" onClick={retry}>
@@ -833,7 +848,7 @@ export function GoogleStep({
                 </button>
               </div>
             )}
-            {!ga4Loses && canConnect && me.membership_role === "owner" && <GoogleUnverifiedNote />}
+            {!ga4Loses && canConnect && me.membership_role === "owner" && <GoogleConnectNote />}
           </div>
         )}
         {ga4Open && reach.ga4 && needConnect && canConnect && <p className="small">При подключении Google выше мы попросим и доступ к GA4.</p>}

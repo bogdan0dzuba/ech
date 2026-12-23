@@ -24,6 +24,16 @@ export function announcementBadge(a: Announcement, articleOut: boolean): { tone?
   }
 }
 
+const LINK_MARK = "{{article_url}}";
+/** Текст как в канале: без звездочек, список в Telegram точками. Адреса до выхода нет, поэтому ссылка показана словами. */
+function postText({ body, channel }: { body: string; channel: string }) {
+  const plain = body.replaceAll("**", "");
+  const text = channel === "tg" ? plain.replace(/^- (?=\S)/gm, "• ") : plain;
+  const hidden = /\[([^[\]\n]+)\]\(\{\{article_url\}\}\)/.exec(text);
+  if (!hidden) return text.replaceAll(LINK_MARK, "[ссылка на статью]");
+  return <>{text.slice(0, hidden.index)}<u>{hidden[1]}</u>{text.slice(hidden.index + hidden[0].length)}</>;
+}
+
 /** Анонсы статьи: посмотреть текст и, пока он не ушел, снять. Согласовывать их не нужно (решение 1272). */
 export function Announcements({ article, onDone, onStale }: { article: ArticleDetail; onDone: (a: ArticleDetail) => void; onStale: () => void }) {
   const items = article.announcements ?? [];
@@ -73,7 +83,7 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
     <details className="help-q" data-announcement={a.channel} onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary style={{ flexWrap: "wrap", gap: 8, padding: "8px 0" }}>{head}<span className="small muted" style={{ marginLeft: "auto" }}>{open ? "Свернуть" : "Посмотреть"}</span></summary>
       <div className="stack">
-        <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{a.body.replaceAll("**", "").replaceAll("{{article_url}}", "[ссылка на статью]")}</p>
+        <p style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{postText({ body: a.body, channel: a.channel })}</p>
         {a.waits_channel && <p>Канал не принимает посты. <Link to={a.channel === "vk" ? "/connect#vk" : "/connect#telegram"}>Проверить подключение</Link></p>}
         {a.url && <p><a href={a.url} target="_blank" rel="noopener noreferrer">Открыть пост</a></p>}
         {error && <Banner kind="crit">{error}</Banner>}

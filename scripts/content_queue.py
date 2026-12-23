@@ -28,7 +28,7 @@ REJECT_DAYS дней уже не удался, важнее статей не с
 
 Коды без работы (`reason`): `no_input` (нет брифа или site-pages.tsv, бриф пуст или не UTF-8), `in_progress` (ветка автора без
 PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос входа человеком), `stuck` (PR без итога старше STUCK_H или
-попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS: нужен человек, клиент пропускается), `plan_stale` (бриф
+попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS, у набора тем только по нынешнему брифу: нужен человек, клиент пропускается), `plan_stale` (бриф
 менялся позже плана и текст его другой), `plan_error` (план или его история не читается: нужен человек),
 `no_services` (запуск установил, что в этом брифе нет ни одной услуги или товара: ветка
 `rejected/topics/<slug>/<время>-no_services-<имя>`; клиент ждет, пока текст брифа не сменится, ветка-отметка хранится
@@ -253,9 +253,9 @@ def same_brief(repo: Path, slug: str, sha: str) -> bool:
 
 
 def is_empty_claim(repo: Path, sha: str) -> bool:
-    """В ветке нет своих изменений, только пустой захват: текстов клиента вне main она не несет."""
+    """Ни один коммит ветки не менял файлов (и откаченная правка в счет): текстов клиента вне main она не несет."""
     base = (_git(repo, "merge-base", "HEAD", sha) or "").strip()
-    return bool(base) and _git(repo, "diff", "--name-only", base, sha) == ""
+    return bool(base) and _git(repo, "log", "-m", "--format=", "--name-only", f"{base}..{sha}") == ""
 
 
 def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
@@ -274,10 +274,12 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
         if name.startswith("rejected/"):
             at = stamp_time(m.group(3)) or ts
             rec["last"] = max(rec["last"], at)
-            mark = kind == "topics" and m.group(4).startswith(NO_SERVICES) and same_brief(repo, slug, sha)
+            current = kind != "topics" or same_brief(repo, slug, sha)  # наборы по прежнему брифу попытками не считаются
+            mark = kind == "topics" and current and m.group(4).startswith(NO_SERVICES)
             rec["no_services"] |= mark
             if now - at <= REJECT_DAYS * 86400:
-                rec["rejected"][kind] = rec["rejected"].get(kind, 0) + 1
+                if current:
+                    rec["rejected"][kind] = rec["rejected"].get(kind, 0) + 1
             elif not (mark and is_empty_claim(repo, sha)):
                 expired.append(name)
             continue

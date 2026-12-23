@@ -582,6 +582,28 @@ class Queue(Base):
         self.work_branch(old, {"content/kuhni/topics/2026-12-18.json": "{}"})
         self.assertEqual(self.run_queue()["expired"], [old])
 
+    def test_no_services_branch_with_reverted_files_expires(self):
+        self.client()
+        self.commit()
+        old = f"rejected/topics/kuhni/{self.stamp(8 * 24)}-no_services-2026-12-18"
+        self.work_branch(old, {"content/kuhni/topics/2026-12-18.json": "{}"})
+        self.git("update-ref", "refs/tmp/with-file", f"refs/remotes/origin/{old}")
+        sha = subprocess.run(["git", "-C", str(self.repo), "commit-tree", "HEAD^{tree}", "-p", "refs/tmp/with-file",
+                              "-m", "откат"], check=True, env=GIT_ENV, capture_output=True, text=True).stdout.strip()
+        self.git("update-ref", f"refs/remotes/origin/{old}", sha)
+        self.assertEqual(self.run_queue()["expired"], [old])
+
+    def test_topic_rejections_of_old_brief_do_not_count(self):
+        self.client()
+        self.commit()
+        self.no_services()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/topics/kuhni/{self.stamp(n + 2)}-2026-12-18")
+        self.client(brief=BRIEF + "\nУслуга: замер.\n")
+        self.commit()
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["reason"], i["rejected"]), ("topics", None, {}))
+
     def test_no_services_of_removed_client_expires(self):
         self.client()
         self.client("shkafy")

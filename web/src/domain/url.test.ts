@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { checkSiteUrl, webmasterHostName } from './url';
 
 describe('checkSiteUrl', () => {
-  it.each(['company.ru', 'https://company.ru/', 'http://www.company.ru/uslugi', 'сайт.рф', 'xn--80aswg.xn--p1ai', 'Shop.Example.com.'])('accepts %s', (v) => {
+  it.each(['company.ru', 'https://company.ru/', 'http://www.company.ru/uslugi', 'сайт.рф', 'xn--80aswg.xn--p1ai', 'Shop.Example.com.', 'my-site.ru', 'мой-сайт.рф'])('accepts %s', (v) => {
     expect(checkSiteUrl(v).ok).toBe(true);
   });
   it('normalizes', () => {

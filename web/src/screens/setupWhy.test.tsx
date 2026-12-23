@@ -203,6 +203,44 @@ describe("«Аналитика»: блоки, которые ждут настр
     await waitFor(() => expect(line("goals")?.textContent).toContain("Счетчик найдем или создадим сами"));
     expect(line("search")?.textContent).toContain("Сайт добавим в Вебмастер сами");
     expect(line("goals")?.querySelector("a")?.getAttribute("href")).toBe("/connect#site-setup");
+    expect(line("goals")?.textContent).toMatch(/\. Что сделать$/); // точка в конце причины и подпись ссылки шага
     expect(document.querySelector('[data-role="fresh-now"]')?.textContent).not.toMatch(/выберите/i);
+  });
+
+  describe("«Сейчас на сайте»: счетчик есть, свежих визитов нет (замечание 36)", () => {
+    const now = (reason: string, source = "goals", status = "no_data") => ({ getFreshNumbers: vi.fn().mockResolvedValue({ today: "2026-12-18", generated_at: "2026-12-18T10:00:00Z", refreshing: false, sources: [
+      { source, title: "", origin: source, status, reason, metrics: [], today: null, yesterday: null, week: null, days: [], fetched_at: null, last_error: null, latest_settled_day: null, settled_through: null }] }) });
+    const line = () => document.querySelector("[data-fresh-source]");
+
+    it.each(["fresh_not_loaded", "fresh_no_visits"])("%s: кода на сайте нет, ждем код, а не обновление страницы", async (reason) => {
+      show("analytics", meOf(chosen, "connected"), setupOf(), [], "/analytics", now(reason));
+      await waitFor(() => expect(line()?.textContent).toContain(CODE));
+      expect(line()?.textContent).not.toMatch(/обновите страницу|Проверьте счетчик/);
+      expect(line()?.querySelector("a")?.getAttribute("href")).toBe("/connect#site-setup");
+    });
+
+    it("код на сайте или настройки нет: слова источника прежние, ссылки нет", async () => {
+      for (const setup of [setupOf({ steps: { counter: true, webmaster: false, code: true, data: false } } as Partial<SiteSetup>), null]) {
+        show("analytics", meOf(chosen, "connected"), setup, [], "/analytics", now("fresh_not_loaded"));
+        await waitFor(() => expect(line()?.textContent).toContain("обновите страницу через несколько минут"));
+        expect(line()?.querySelector("a")).toBeNull();
+        cleanup();
+      }
+    });
+
+    it("сбой, загрузка и Google без строк о коде не говорят", async () => {
+      for (const [reason, source, status, text] of [["rate_limited", "goals", "error", "попросил подождать"], ["fresh_loading", "goals", "pending", "Загружаем свежие числа"], ["fresh_no_rows", "google_search", "no_data", "данных не прислал"]]) {
+        show("analytics", meOf(chosen, "connected"), setupOf(), [], "/analytics", now(reason, source, status));
+        await waitFor(() => expect(line()?.textContent).toContain(text));
+        expect(line()?.textContent).not.toContain(CODE);
+        cleanup();
+      }
+    });
+
+    it.each([["fresh_not_loaded", chosen], ["counter_not_selected", {}]])("%s, ход настройки еще читается: ведем в «Подключения»", async (reason, site) => {
+      show("analytics", meOf(site, "connected"), new Promise<SiteSetup | null>(() => {}), [], "/analytics", now(reason));
+      await waitFor(() => expect(line()?.textContent).toContain("Проверяем ход настройки сайта."));
+      expect(line()?.querySelector("a")?.getAttribute("href")).toBe("/connect");
+    });
   });
 });

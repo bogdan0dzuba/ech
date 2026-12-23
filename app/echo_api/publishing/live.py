@@ -111,7 +111,7 @@ class LiveSource:
         self._gh_transport = github_transport
         self._tg_transport = telegram_transport
         self._vk_transport = vk_transport
-        self._tg_bot_ok = None  # отвечает ли общий бот: проверяется один раз на запуск
+        self._tg_bot_ok: bool | None = None  # отвечает ли общий бот: проверяется один раз на запуск
         self._live_check = live_check or (lambda url: live_page.check(url))
         self._tilda_factory_fn = tilda_factory
         self._tilda_notify = tilda_notify
@@ -186,9 +186,12 @@ class LiveSource:
         bind = db.get_bind()
         chat_id = loaded.chat_id
 
-        def on_access_problem(reason: str) -> None:
+        def on_access_problem(reason: str, sent_at) -> None:
+            if reason == "token_invalid":  # общий бот: в этом запуске не берем строки и остальных клиентов
+                self._tg_bot_ok = False
+                return
             with Session(bind=bind) as own:  # отдельная сессия: транзакция публикатора не фиксируется отметкой доступа
-                tg_channel.mark_problem(own, client_id, chat_id, reason)
+                tg_channel.mark_problem(own, client_id, chat_id, reason, sent_at)
 
         try:
             api = TelegramApi(TelegramConfig(loaded.token), self._tg_transport)

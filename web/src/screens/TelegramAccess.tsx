@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
 import { activeProject } from "../api/project";
-import type { TelegramAccess as Access } from "../api/types";
+import { ApiRequestError, type TelegramAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
 import { TELEGRAM_CHANGED, TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION, telegramError, telegramReason } from "../tgChannel";
@@ -15,6 +15,9 @@ export const POLL_MS = 4000;
 
 const channelName = (c: { channel: string | null; channel_title: string | null }) =>
   c.channel_title ? `${c.channel_title}${c.channel ? ` (@${c.channel})` : ""}` : c.channel ? `@${c.channel}` : "без названия";
+
+/** Адрес как есть, вместе с www: разрешение на анонсы привязано к точному адресу. */
+const siteHost = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 
 /** Telegram-канал клиента: общий бот Echo AI и код в канале. Ключ проекта у родителя сбрасывает код и поздние ответы. */
 export function TelegramAccess() {
@@ -83,6 +86,15 @@ export function TelegramAccess() {
     return () => window.removeEventListener(TELEGRAM_CHANGED, reread);
   }, [read]);
 
+  // сменили адрес сайта: анонсы нового выключены, прежний переключатель о другом сайте
+  const siteUrl = me.site?.url;
+  const readFor = useRef(siteUrl);
+  useEffect(() => {
+    if (readFor.current === siteUrl) return;
+    readFor.current = siteUrl;
+    void read().catch(() => undefined);
+  }, [read, siteUrl]);
+
   const waiting = owner && !hidden && data?.pending?.state === "waiting";
   useEffect(() => {
     if (!waiting) return;
@@ -147,7 +159,14 @@ export function TelegramAccess() {
   });
 
   const autopost = (enabled: boolean) => act(async () => {
-    const r = await api.setTelegramAutopost(enabled);
+    let r: Access;
+    try {
+      r = await api.setTelegramAutopost(enabled, data?.autopost_version ?? null);
+    } catch (e) {
+      // решение относилось к прежнему сайту или каналу: сначала показываем нынешние
+      if (e instanceof ApiRequestError && e.code === "autopost_changed") await read().catch(() => undefined);
+      throw e;
+    }
     if (!alive.current) return;
     show(r);
     setNotice(r.autopost ? "Анонсы включены: придут для статей, которые выйдут с этого момента." : "Анонсы выключены. Вышедшие посты остаются в канале.");
@@ -188,7 +207,7 @@ export function TelegramAccess() {
         {live && !pending && (owner
           ? <label className="check-row tg-auto">
             <input type="checkbox" checked={data.autopost} disabled={busy} onChange={(e) => void autopost(e.target.checked)} />
-            <span>Публиковать анонсы новых статей автоматически</span>
+            <span>Публиковать анонсы новых статей {data.site && <>сайта <b>{siteHost(data.site)}</b> </>}автоматически</span>
           </label>
           : <p className="small muted">{data.autopost ? "Анонсы новых статей публикуются автоматически." : "Автоматические анонсы выключены."}</p>)}
         {data.status === "none" && !pending && <p className="small muted">

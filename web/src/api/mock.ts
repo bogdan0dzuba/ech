@@ -1492,7 +1492,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const TELEGRAM_BOT = "echo_ai_demo_bot";
   const telegramEmpty = (): import("./types").TelegramAccess => ({
     status: "none", reason: null, bot: TELEGRAM_BOT, add_url: `https://t.me/${TELEGRAM_BOT}?startchannel&admin=post_messages`,
-    channel: null, channel_title: null, checked_at: null, pending: null, autopost: false, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
+    channel: null, channel_title: null, checked_at: null, pending: null, autopost: false, autopost_version: null, site: null, consent_version: TELEGRAM_CONSENT_VERSION, problem: null,
   });
   let demoAutoAccept = false;
   const vkStates = new Map<string, import("./types").VkAccess>();
@@ -3527,6 +3527,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (found?.state !== "found" || found.found_at !== input.found_at) throw new ApiRequestError("code_expired", 409);
       const result: import("./types").TelegramAccess = {
         ...telegramEmpty(), status: "active", channel: found.channel, channel_title: found.channel_title, checked_at: new Date().toISOString(), autopost: true,
+        autopost_version: "demo", site: state.site?.url ?? null,
       };
       telegramStates.set(telegramKey(), result);
       return { ...result };

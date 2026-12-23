@@ -27,7 +27,7 @@ from datetime import date, datetime, timedelta
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from echo_api import article_contribution, article_results, metric_days
+from echo_api import article_contribution, article_results, client_progress, metric_days
 from echo_api import connections as conns
 from echo_api import google_oauth as go
 from echo_api import service_package as sp
@@ -35,6 +35,7 @@ from echo_api.models import (
     Article,
     ArticleResult,
     ArticleSearchDay,
+    Client,
     Publication,
     Site,
     SiteEdit,
@@ -326,14 +327,19 @@ def _planned(db: Session, client_id, today: date) -> dict:
                          "remaining": None if m["due"] is None or m["published"] is None
                          else max(0, m["due"] - m["published"])}
     rows = db.execute(
-        select(Article.title, Article.publish_after, Publication.status, Publication.target)
+        select(Article.title, Article.publish_after, Publication)
         .join(Publication, Publication.article_id == Article.id)
         .where(Article.client_id == client_id, Publication.client_id == client_id, Publication.channel == "site",
                Article.status == "approved", Article.withdrawn_at.is_(None), Publication.status.in_(OPEN_PUB))
         .order_by(Article.publish_after.asc().nulls_last(), Article.approved_at.asc(), Article.title)
     ).all()
-    queue = [{"title": t, "state": _queue_state(st, target),
-              "after": _day(after).isoformat() if after is not None else None} for t, after, st, target in rows]
+    t0 = now()
+    held = [client_progress.held_by_numbers(pub, after, t0) for _, after, pub in rows]
+    client = db.get(Client, client_id) if any(held) else None
+    waits = client is not None and client_progress.numbers_wait(db, client, t0)
+    queue = [{"title": t, "state": _queue_state(pub.status, pub.target),
+              "after": _day(after).isoformat() if after is not None else None, "waits_numbers": waits and h}
+             for (t, after, pub), h in zip(rows, held, strict=True)]
     revising = db.scalar(select(func.count()).select_from(Article).where(
         Article.client_id == client_id, Article.status == "revision_requested", Article.withdrawn_at.is_(None)))
     edits = db.scalar(select(func.count()).select_from(SiteEdit).where(

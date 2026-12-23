@@ -697,6 +697,8 @@ export interface ArticleSummary {
   site_state?: ArticleSiteState | null;
   /** Статья на рассмотрении выйдет без решения клиента: включено автоматическое принятие. Нет поля: решение нужно. */
   auto_accept?: boolean;
+  /** Дата наступила, но перед первой статьей ждем числа сайта для исходного среза (решение 1313). Нет поля: не ждем. */
+  waits_numbers?: boolean;
 }
 /** enabled: статьи выходят без решения клиента. turned_off: режим выключен явно, сам он не включится. can_enable: включить может владелец проекта. */
 export interface AutoAccept {
@@ -2519,7 +2521,7 @@ export interface HomeResults {
   planned: {
     month: { from: string; to: string; due: number | null; published: number | null; remaining: number | null } | null;
     package: boolean;
-    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null }[];
+    queue: { title: string; state: "scheduled" | "awaiting_merge" | "in_progress"; after: string | null; waits_numbers?: boolean }[];
     queue_total: number;
     revising: number;
     edits_waiting: number;

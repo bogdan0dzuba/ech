@@ -3,6 +3,7 @@
 from datetime import UTC, timedelta
 
 import pytest
+from helpers import seal_baseline
 from sqlalchemy import delete, select, text
 from test_publisher import (
     T0,
@@ -19,8 +20,8 @@ from test_publisher import (
 )
 from test_service_publication import activate
 
-from echo_api import client_progress, service_activation
-from echo_api.models import Article, Client, PageWatch, Publication, ServicePackage
+from echo_api import articles_routes, client_progress, echo_results, service_activation
+from echo_api.models import Article, Client, ClientBlog, PageWatch, Publication, ServicePackage
 from echo_api.publishing import content
 
 
@@ -182,3 +183,36 @@ def test_card_names_why_taken_article_is_stuck(db, monkeypatch):
     assert code() == "manual_pending"
     monkeypatch.setattr(client_progress.site_baseline, "publish_gate", lambda *_: "baseline_missing")
     assert code() == "baseline_missing"
+
+
+def test_client_sees_numbers_wait_only_when_it_is_the_reason(db):
+    """Кабинет и админка называют одну причину: статья стоит из-за чисел сайта (решение 1313), а не «в ближайшее
+    время». Пауза, остановка и площадка важнее, статья с датой впереди не «ждет чисел»."""
+    cid = make_client(db, baseline=False)
+    aid = imp(db, cid).article_id
+    approve(db, cid, aid)
+    blog = ClientBlog(client_id=cid, host="blog.kuhni.ru", verify_token="a" * 32, enabled=True, verified_at=T0)
+    db.add(blog)
+    db.commit()
+    client, art = db.get(Client, cid), db.get(Article, aid)
+
+    def waits():
+        db.flush()
+        return (client_progress.held_by_numbers(pub(db, aid), art.publish_after, T0)
+                and client_progress.numbers_wait(db, client, T0))
+
+    assert waits()
+    assert echo_results._planned(db, cid, T0.date())["queue"][0]["waits_numbers"] is True
+    assert articles_routes._wait_numbers_ids(db, client, [(art, pub(db, aid))], set()) == {aid}
+    client.publishing_paused_at = T0
+    assert not waits()
+    client.publishing_paused_at = None
+    art.publish_after = T0 + timedelta(days=3)
+    assert not waits()
+    art.publish_after = None
+    blog.enabled = False
+    assert not waits()
+    blog.enabled = True
+    seal_baseline(db, cid)
+    assert not waits()
+    assert echo_results._planned(db, cid, T0.date())["queue"][0]["waits_numbers"] is False

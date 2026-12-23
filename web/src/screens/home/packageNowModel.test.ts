@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { normalizeHomeResults } from "../../api/client";
+import { queueText } from "../../home";
+import { emptyHomeResults } from "../homeStubs";
 import type { HomeResults, PackageView } from "../../api/types";
 import { approveFact, doneFact, nextFact, nowFact, planFact, resultFact, stopReason } from "./packageNowModel";
 
@@ -85,6 +88,21 @@ describe("Главная: пакет и ход работы", () => {
     expect(nextFact(planned({ queue: [q("Без даты", null, "in_progress")], queue_total: 1 }), "2026-12-18", null).value).toBe("Дата пока не назначена");
     expect(nextFact(planned(), "2026-12-18", null).value).toBe("Пока не запланирована");
     expect(nextFact(null, "", null).value).toBe("Нет данных");
+  });
+
+  it("следующая публикация: первая статья ждет чисел сайта, остановка важнее", () => {
+    const p = planned({ queue: [{ title: "Первая", state: "scheduled", after: "2026-12-18", waits_numbers: true }], queue_total: 1 });
+    const f = nextFact(p, "2026-12-18", null);
+    expect(f.value).toBe("Ждем числа сайта");
+    expect(f.note).toContain("Первая. Перед первой статьей");
+    expect(nextFact(p, "2026-12-18", "site_off").value).toBe("Сейчас не выходит");
+  });
+
+  it("ожидание чисел доходит из ответа сервера, а не теряется в клиенте API", () => {
+    const queue = [{ title: "Первая", state: "scheduled", after: "2026-12-18", waits_numbers: true }, { title: "Вторая", state: "scheduled", after: "2026-12-30", waits_numbers: false }];
+    const p = normalizeHomeResults({ ...emptyHomeResults("28"), planned: { queue, queue_total: 2 } }, "28").planned;
+    expect(nextFact(p, "2026-12-18", null).value).toBe("Ждем числа сайта");
+    expect(p.queue.map(queueText)).toEqual(["ждем числа сайта", "выйдет 30.12"]);
   });
 
   it("следующая публикация: непроверенная пауза или подключение называются, а не молчат", () => {

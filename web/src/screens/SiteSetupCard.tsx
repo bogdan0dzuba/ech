@@ -6,7 +6,7 @@ import { beginConnect } from "../auth/login";
 import { useMe, useSession, useTeam } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
 import { errorText } from "../errors";
-import { expectedSite, isSiteChanged } from "../expectedSite";
+import { expectedButHost, isSiteChanged } from "../expectedSite";
 import { isOwner } from "../roles";
 import { badge, blogLag, codeSteps, common, consentStale, developerTask, INSTALL_REPO, missingConsent, needText, connectionMark, onSetupChanged, opView, pluginSteps, pluginValues, setupChanged, setupErrorText, snippet, startActions, STEPS, WORDS } from "../siteSetup";
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
@@ -208,7 +208,7 @@ export function SiteSetupCard() {
     void act(async () => {
       const s = me.site!;
       // выбранный сайт Вебмастера не передаем: сервер его сохранит
-      await api.saveSite({ url: s.url, engine: s.engine, metrika_counter_id: id, expected: expectedSite(s) });
+      await api.saveSite({ url: s.url, engine: s.engine, metrika_counter_id: id, expected: expectedButHost(s) });
       if (alive.current) setWritten({ place, id });
       toast("Счетчик выбран");
       sync(); // остальные карточки отправляют номер из /api/me: старый стер бы новый

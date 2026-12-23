@@ -190,7 +190,7 @@ export function TelegramAccess() {
 
         {pending?.state === "found" && <div className="stack" role="status">
           <p className="tg-now">Нашли канал <b>{channelName(pending)}</b>. Это ваш?</p>
-          {me.site && <p className="small">Анонсы будут о статьях сайта <b>{hostOf(me.site.url)}</b>.</p>}
+          {pending.site && <p className="small">Анонсы будут о статьях сайта <b>{hostOf(pending.site)}</b>.</p>}
           <p className="small muted">{TELEGRAM_CONSENT_TEXT}</p>
           {outdated && <Banner kind="warn">{telegramReason("consent_outdated")}</Banner>}
           {/* не синяя: на «Подключениях» единственная синяя кнопка у текущего шага (решение 101) */}

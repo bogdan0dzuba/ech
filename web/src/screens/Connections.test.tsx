@@ -49,7 +49,7 @@ async function show(initial: Me, path = "/connect", over: Record<string, unknown
     getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getAccessLink: vi.fn(async () => ({ active: false, domain: current.site ? new URL(current.site.url).hostname : "", yandex: "missing", google: "missing", expires_at: null })),
     saveSite: vi.fn(async (input: SiteInput) => {
-      current = { ...current, site: { url: input.url, engine: input.engine, metrika_counter_id: input.metrika_counter_id, webmaster_host_id: input.webmaster_host_id ?? null } };
+      current = { ...current, site: { url: input.url, engine: input.engine, metrika_counter_id: input.metrika_counter_id, webmaster_host_id: (input.webmaster_host_id === undefined ? current.site?.webmaster_host_id : input.webmaster_host_id) ?? null } };
       return current.site!;
     }),
     probeSite: vi.fn().mockRejectedValue(new Error("нет пробы")),
@@ -268,7 +268,7 @@ describe("экран «Подключения»", () => {
     expect(api.saveSite).not.toHaveBeenCalled();
     expect(within(card("metrika")).getByText(/Доступ к Яндексу остается/)).toBeTruthy();
     await userEvent.click(within(card("metrika")).getByRole("button", { name: "Да, отключить" }));
-    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: "h", expected: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111", webmaster_host_id: "h" } }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, expected: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111" } }));
     await waitFor(() => expect(within(card("metrika")).getByText("В процессе")).toBeTruthy());
     expect(within(card("webmaster")).getByText("Подключено")).toBeTruthy();
   });
@@ -291,7 +291,7 @@ describe("экран «Подключения»", () => {
     const before = api.me.mock.calls.length;
     await menuPick("metrika", "Отключить");
     await userEvent.click(within(card("metrika")).getByRole("button", { name: "Да, отключить" }));
-    expect(await screen.findByText(/изменились в другом окне/)).toBeTruthy();
+    expect(await screen.findByText(/изменились: в другом окне/)).toBeTruthy();
     await waitFor(() => expect(api.me.mock.calls.length).toBeGreaterThan(before));
   });
 

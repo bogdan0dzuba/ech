@@ -46,7 +46,7 @@ export function QuickSite({ onSaved, autoFocus = false, hint = true }: { onSaved
       onSaved?.();
     } catch (err) {
       setError(errorText(err));
-      if (isSiteChanged(err)) void refreshQuiet();
+      if (isSiteChanged(err)) void refreshQuiet().catch(() => undefined);
     } finally {
       setBusy(false);
     }

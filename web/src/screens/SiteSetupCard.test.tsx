@@ -227,7 +227,7 @@ describe("Настройка сайта: что нужно от человека
     expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "counter_new"]);
   });
 
-  it("выбор счетчика сохраняется в сайт, остальные поля сайта прежние", async () => {
+  it("выбор счетчика сохраняется в сайт; Вебмастер, который настройка записывает сама, не трогаем и не сверяем", async () => {
     const saveSite = vi.fn().mockResolvedValue({});
     const counters = [{ id: "111111", name: "Магазин", site: "shop.example" }, { id: "222222", name: "", site: "" }];
     const { me: read } = show(active({ needs: [need("choose_counter", { counters })] }), { saveSite });
@@ -235,7 +235,7 @@ describe("Настройка сайта: что нужно от человека
     expect(go.disabled).toBe(true);
     await userEvent.click(screen.getByRole("radio", { name: /222222/ }));
     await userEvent.click(go);
-    expect(saveSite).toHaveBeenCalledWith({ url: "https://shop.example", engine: "tilda", metrika_counter_id: "222222", expected: { url: "https://shop.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: "h1" } });
+    expect(saveSite).toHaveBeenCalledWith({ url: "https://shop.example", engine: "tilda", metrika_counter_id: "222222", expected: { url: "https://shop.example", engine: "tilda", metrika_counter_id: null } });
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2)); // соседние карточки узнают новый номер
   });
 
@@ -621,7 +621,7 @@ describe("Настройка сайта: что нужно от человека
     const { me: who } = show(pair222(), { saveSite });
     await userEvent.click(await screen.findByRole("radio", { name: /222/ }));
     await userEvent.click(screen.getByRole("button", { name: "Использовать этот счетчик" }));
-    expect((await screen.findByRole("alert")).textContent).toContain("изменились в другом окне");
+    expect((await screen.findByRole("alert")).textContent).toContain("изменились: в другом окне");
     await waitFor(() => expect(who).toHaveBeenCalledTimes(2));
   });
 

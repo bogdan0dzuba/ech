@@ -8,7 +8,8 @@ import { siteOverviewPath, useMe, useSession } from "../auth/session";
 import { checkSiteUrl } from "../domain/url";
 import { beginConnect } from "../auth/login";
 import { connectErrorText, errorText, githubConnectErrorText, sourceErrorText } from "../errors";
-import { expectedSite, isSiteChanged } from "../expectedSite";
+import { useSaved } from "../ui/useSaved";
+import { expectedButHost, expectedSite, isSiteChanged } from "../expectedSite";
 import { type CheckOutcome, WebmasterVerify } from "./WebmasterVerify";
 import { engineFromProbe, hostOf, metrikaGuide, metrikaVerdict, type MetrikaVerdict, probeIsFor, webmasterGuide, webmasterVerdict, type WebmasterVerdict } from "../wizard";
 import { isOwner } from "../roles";
@@ -396,20 +397,13 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   }, [refuted, refreshQuiet]);
   const googleDiscover = useGoogleDiscover(Boolean(me.site) && showGoogle && step === "google" && google(me)?.status === "connected", me.site ? hostOf(me.site.url) : null);
 
-  const [url, setUrl] = useState(me.site?.url ?? "");
-  // Адрес сменили в другом окне: нетронутое поле показывает новый, иначе «Дальше» вернула бы прежний.
-  const siteUrl = me.site?.url ?? "";
-  const seenUrl = useRef(siteUrl);
-  useEffect(() => {
-    const before = seenUrl.current;
-    seenUrl.current = siteUrl;
-    if (before !== siteUrl) setUrl((typed) => (typed === before ? siteUrl : typed));
-  }, [siteUrl]);
+  // Сохраненное сменили в другом окне: нетронутое поле показывает новое, иначе «Дальше» или «Сохранить» вернули бы прежнее.
+  const [url, setUrl] = useSaved(me.site?.url ?? "");
   // «не знаю» у сохраненного сайта клиент мог и не выбирать (так заводит сайт «Новый проект»): заранее его не отмечаем
   const [engine, setEngine] = useState<Engine | null>(me.site?.engine && me.site.engine !== "unknown" ? me.site.engine : null);
   const [urlError, setUrlError] = useState<string | null>(null);
-  const [counter, setCounter] = useState<string | null>(me.site?.metrika_counter_id ?? null);
-  const [host, setHost] = useState<string | null>(me.site?.webmaster_host_id ?? null);
+  const [counter, setCounter] = useSaved<string | null>(me.site?.metrika_counter_id ?? null);
+  const [host, setHost] = useSaved<string | null>(me.site?.webmaster_host_id ?? null);
   // Итог последнего «Проверить права»: остается на экране, даже когда блок проверки пропал (Issue #454).
   const [rightsCheck, setRightsCheck] = useState<CheckOutcome | null>(null);
   // Что сервер знает о подтверждении сайта (из блока проверки): «подтвержден, но не читается» говорим только про подтвержденный.
@@ -468,8 +462,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
         url: next.url ?? me.site?.url ?? "",
         engine: next.engine ?? me.site?.engine ?? "unknown",
         metrika_counter_id: next.counter !== undefined ? next.counter : (me.site?.metrika_counter_id ?? null),
-        webmaster_host_id: next.host !== undefined ? next.host : (me.site?.webmaster_host_id ?? null),
-        expected: expectedSite(me.site),
+        ...(next.host !== undefined ? { webmaster_host_id: next.host, expected: expectedSite(me.site) } : { expected: expectedButHost(me.site) }),
       });
       // Адрес сменили: выбор прежнего сайта не держим и в памяти экрана, иначе следующий шаг отправит его снова.
       if (next.counter === null) setCounter(null);
@@ -480,7 +473,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
       advance(to);
     } catch (e) {
       setSaveError(errorText(e));
-      if (isSiteChanged(e)) void refreshQuiet();
+      if (isSiteChanged(e)) void refreshQuiet().catch(() => undefined);
     } finally {
       setBusy(false);
     }

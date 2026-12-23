@@ -1968,6 +1968,7 @@ GA4: текущий день;
   PR: Issue #1359
 - **GET /api/admin/clients/{id}/page-merge; POST .../proposals, /approve, /reject, /rollback, /resume, /check**
   Объединение страниц клиента сотрудником: раздел `clients`, пока действует разрешение нынешнего владельца (409 `staff_not_allowed`).
+  Снять строку (`/reject`) и проверить (`/check`) можно и без разрешения: нового на сайт это не добавляет.
   Включить разрешение отсюда нельзя.
   Тела, ответы и отказы как у `/api/site/page-merge`.
 - **GET /api/site/pages?period=28|90|start**

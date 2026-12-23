@@ -42,6 +42,7 @@ class FakeGitHub:
         # автослияние (Issue #755): mergeable в ответе PR (None: GitHub еще считает), способы слияния репозитория,
         # код отказа PUT .../merge (405 правила ветки, 403 нет права), принятые слияния (номер, способ, тело)
         self.mergeable = True
+        self.merged_at = "2026-12-10T12:00:00Z"  # время слияния, если merge его не назвал
         self.mergeable_state = "clean"  # clean, blocked, behind, unstable, dirty, unknown, None
         self.protected = False  # защита ветки по умолчанию (GET branches/<ветка>)
         self.rules = []  # правила наборов для ветки по умолчанию (GET rules/branches/<ветка>)
@@ -92,7 +93,7 @@ class FakeGitHub:
         """Владелец поправил файл в PR своим коммитом (без метки)."""
         self._commit(self.prs[number]["head"], path, data, "правка владельца сайта")
 
-    def merge(self, number, at="2026-12-10T12:00:00Z"):
+    def merge(self, number, at=None):
         pr = self.prs[number]
         br = self.branches[pr["head"]]
         main = self.branches[self.default]
@@ -105,7 +106,7 @@ class FakeGitHub:
                 self.history.setdefault(path, []).insert(0, c)
             self.commit_pulls.setdefault(c["sha"], []).append(number)
         main["head"] = self._sha()
-        pr["state"], pr["merged_at"] = "closed", at
+        pr["state"], pr["merged_at"] = "closed", at or self.merged_at
 
     def close(self, number):
         self.prs[number]["state"] = "closed"

@@ -684,6 +684,24 @@ def test_batches_and_the_daily_limit(db):
     assert len(rules_of(e).splitlines()) == 46
 
 
+def test_request_that_waited_for_a_day_still_counts(db):
+    """Сборка сутки не давала слить: слитое сегодня входит в сегодняшний предел, когда бы часть ни собрали."""
+    e, slugs = many(db, 70)
+    e.approve(slugs[0])
+    e.sweep()
+    e.gh.mergeable_state = "blocked"
+    e.approve(*slugs[1:])
+    e.db.execute(update(PageMergeBatch).values(created_at=now() - timedelta(hours=25),
+                                               merged_at=now() - timedelta(hours=25)).where(
+        PageMergeBatch.merged_at.is_not(None)))
+    e.db.execute(update(PageMergeBatch).values(created_at=now() - timedelta(hours=25)))
+    e.db.commit()
+    e.gh.mergeable_state, e.gh.merged_at = "clean", now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    before = set(e.main())
+    e.sweep(8)
+    assert len(before - set(e.main())) == pm.MAX_PER_DAY
+
+
 def test_first_page_of_every_kind_goes_alone(st):
     st.propose(("a", "silnaya"), ("b", "silnaya"), ("c", None))
     st.deps.files()
@@ -1236,4 +1254,4 @@ def test_consent_text_is_pinned():
     block = src.split("// page-merge-text:begin\n")[1].split("// page-merge-text:end")[0]
     assert pm.PERMISSION_VERSION in src
     assert (pm.PERMISSION_VERSION, hashlib.sha256(block.encode()).hexdigest()) == (
-        "2026-12-23.1", "c80b6a01e5e865312b2e85beaa4e653117cb0daaf44cd69def1659317afca4ca")
+        "2026-12-23.2", "e6fdf26df7af4ba2657c10b2811718dd6fd9c2287288bd38ee0e3fa0cbb5afcd")

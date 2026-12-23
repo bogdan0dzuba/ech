@@ -61,13 +61,13 @@ from echo_api.publishing.repo_format import RepoFormat
 log = logging.getLogger("echo_api.page_merge")
 
 # версия текста разрешения (блок page-merge-text в web/src/pageMerge.ts): меняется вместе с текстом
-PERMISSION_VERSION = "2026-12-23.1"
+PERMISSION_VERSION = "2026-12-23.2"
 PROPOSAL_TTL = timedelta(hours=72)
 MAX_ROWS = 10  # страниц в одном запросе предложений: каждая это чтение файла и двух живых страниц
 ROWS_TIME = 45.0  # секунд на запрос: непрочитанное кабинет присылает снова (code busy)
 MAX_OPEN = 300  # страниц, ждущих согласия, и страниц в одном согласии
 BATCH = 20  # страниц в одном PR
-MAX_PER_DAY = 40  # страниц, ушедших в PR за 24 часа
+MAX_PER_DAY = 40  # страниц за 24 часа, считает _used_today
 QUEUE_MAX = timedelta(days=14)  # столько действует согласие, пока страница ждет очереди
 MAX_TRIES = 5  # сколько раз страница возвращается в очередь из-за чужих изменений репозитория
 STRICT_TRIES = 3  # первые проходы проверки: не вышла одна страница, остальные не дергаем (сборка еще идет)
@@ -742,9 +742,7 @@ def _pick(db: Session, client_id, site_id) -> tuple[list[PageMergeItem], str]:
         return back, "rollback"
     if _blocker(db, site_id) is not None or not enabled(db, site_id):
         return [], ""
-    left = MAX_PER_DAY - (db.scalar(select(func.count()).select_from(PageMergeItem).join(
-        PageMergeBatch, PageMergeBatch.id == PageMergeItem.batch_id).where(
-        PageMergeItem.site_id == site_id, PageMergeBatch.created_at > func.now() - text("interval '24 hours'"))) or 0)
+    left = MAX_PER_DAY - _used_today(db, site_id)
     trial, waiting = _Trial(db, client_id), []
     for item in db.scalars(mine.where(PageMergeItem.status == "queued")
                            .order_by(PageMergeItem.approved_at, PageMergeItem.created_at, PageMergeItem.id)):
@@ -760,6 +758,15 @@ def _pick(db: Session, client_id, site_id) -> tuple[list[PageMergeItem], str]:
     if not _kinds(waiting[0]) <= proven:
         return waiting[:1], "merge"  # первая страница такого вида: на ней проверяется сам способ
     return [i for i in waiting if _kinds(i) <= proven][:min(BATCH, left)], "merge"
+
+
+def _used_today(db: Session, site_id) -> int:
+    """Страниц в частях, начатых или слитых за сутки: запрос мог ждать слияния дольше суток. Открытой части здесь нет:
+    пока она есть, новую не собираем."""
+    day = func.now() - text("interval '24 hours'")
+    return db.scalar(select(func.count()).select_from(PageMergeItem).join(
+        PageMergeBatch, PageMergeBatch.id == PageMergeItem.batch_id).where(
+        PageMergeItem.site_id == site_id, or_(PageMergeBatch.created_at > day, PageMergeBatch.merged_at > day))) or 0
 
 
 def _proven(db: Session, site_id, repo: str) -> set[str]:

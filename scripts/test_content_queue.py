@@ -105,7 +105,7 @@ class Base(unittest.TestCase):
 class Queue(Base):
     def test_empty_repo(self):
         self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": [],
-                                            "needs_specialist": [], "plan_error": [], "tips": {}})
+                                            "needs_specialist": [], "plan_error": [], "no_services": [], "tips": {}})
 
     def test_no_input_until_both_files(self):
         self.client(pages=False)
@@ -531,6 +531,77 @@ class Queue(Base):
         for n in range(cq.MAX_REJECTS):
             self.branch(f"rejected/topics/kuhni/old-{n}", age_h=cq.REJECT_DAYS * 24 + 1)
         self.assertEqual(self.one(self.run_queue())["action"], "topics")
+
+    def no_services(self, slug="kuhni", age_h=1.0):
+        name = f"rejected/topics/{slug}/{self.stamp(age_h)}-no_services-2026-12-18"
+        self.branch(name, age_h=age_h)
+        return name
+
+    def test_failed_topic_set_does_not_overtake_articles(self):
+        self.client("a-empty")
+        self.client("b-articles")
+        self.plan("b-articles", [ROW])
+        self.commit()
+        self.assertEqual(self.run_queue()["next"]["slug"], "a-empty")
+        self.branch(f"rejected/topics/a-empty/{self.stamp(1)}-2026-12-18")
+        self.assertEqual(self.run_queue()["next"]["slug"], "b-articles")
+        # общий круг: у клиента со статьями работа была позже, очередь доходит и до повтора
+        self.branch(f"rejected/gen/b-articles/{self.stamp(0.5)}-2026-12-18-1")
+        self.assertEqual((self.run_queue()["next"]["slug"], self.run_queue()["next"]["action"]), ("a-empty", "topics"))
+
+    def test_rejected_articles_do_not_lower_topic_set(self):
+        self.client("a-topics")
+        self.client("b-articles")
+        self.plan("b-articles", [ROW])
+        self.commit()
+        self.branch(f"rejected/gen/a-topics/{self.stamp(1)}-2026-12-18-1")
+        self.assertEqual(self.run_queue()["next"]["slug"], "a-topics")
+
+    def test_no_services_holds_topics_until_brief_changes(self):
+        self.client()
+        self.commit()
+        mark = self.no_services(age_h=1)
+        res = self.run_queue()
+        self.assertEqual((res["next"], self.one(res)["reason"], res["no_services"]), (None, "no_services", ["kuhni"]))
+        self.assertIn("no_services: kuhni", cq.text(res))
+        self.git("update-ref", "-d", f"refs/remotes/origin/{mark}")
+        old = self.no_services(age_h=60 * 24)  # срок rejected/ вышел, отметка держится
+        res = self.run_queue()
+        self.assertEqual((res["next"], res["expired"], res["no_services"]), (None, [], ["kuhni"]))
+        self.client(brief=BRIEF + "\nУслуга: замер.\n")
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual((res["next"]["action"], res["expired"], res["no_services"]), ("topics", [old], []))
+        self.assertIn(old, res["tips"])
+
+    def test_no_services_branch_with_files_expires(self):
+        # тексты клиента вне main дольше срока не хранятся, даже под именем отметки
+        self.client()
+        self.commit()
+        old = f"rejected/topics/kuhni/{self.stamp(8 * 24)}-no_services-2026-12-18"
+        self.work_branch(old, {"content/kuhni/topics/2026-12-18.json": "{}"})
+        self.assertEqual(self.run_queue()["expired"], [old])
+
+    def test_no_services_of_removed_client_expires(self):
+        self.client()
+        self.client("shkafy")
+        self.commit()
+        old = self.no_services(age_h=8 * 24)
+        self.git("rm", "-rq", "content/kuhni")
+        self.commit()
+        res = self.run_queue()
+        self.assertEqual((res["expired"], res["no_services"]), ([old], []))
+
+    def test_no_services_keeps_existing_plan_and_other_kinds(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.client("shkafy")
+        self.commit()
+        self.no_services()
+        self.branch(f"rejected/gen/shkafy/{self.stamp(1)}-no_services-1")  # отметка только у вида topics
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], self.one(res, "shkafy")["action"]), ("articles", "topics"))
+        self.assertEqual(res["no_services"], ["kuhni"])
 
     def test_article_rejections_limit(self):
         self.client()

@@ -23,15 +23,18 @@
 (PR набора тем ждет сверки и слияния), `topics` (вход есть, набора по sha256 текущего брифа нет, либо план написан, а
 сервер не соберет следующий из старого набора: `need_next_set`), `articles`
 (согласованный план не старше брифа, есть темы без статьи). Внутри одного вида первым идет клиент, у которого дольше
-всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных.
+всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных. Набор тем, который за последние
+REJECT_DAYS дней уже не удался, важнее статей не считается: повтор ждет в общем круге со статьями.
 
 Коды без работы (`reason`): `no_input` (нет брифа или site-pages.tsv, бриф пуст или не UTF-8), `in_progress` (ветка автора без
 PR, моложе ABANDON_H), `plan_pr_open` (открыт перенос входа человеком), `stuck` (PR без итога старше STUCK_H или
 попыток вида за REJECT_DAYS дней не меньше MAX_REJECTS: нужен человек, клиент пропускается), `plan_stale` (бриф
 менялся позже плана и текст его другой), `plan_error` (план или его история не читается: нужен человек),
-`delete_failed` (ветку не удалось удалить, `--skip`: клиент ждет, остальные работают), `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
-брифе), `plan_done` (все статьи уже есть, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist` и `plan_error` названы отдельными
-списками; два последних считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
+`no_services` (запуск установил, что в этом брифе нет ни одной услуги или товара: ветка
+`rejected/topics/<slug>/<время>-no_services-<имя>`; клиент ждет, пока текст брифа не сменится, ветка-отметка хранится
+столько же), `delete_failed` (ветку не удалось удалить, `--skip`: клиент ждет, остальные работают), `waiting_plan` (набор есть, план по нему не согласован), `needs_specialist` (для оставшихся тем нужна роль специалиста в
+брифе), `plan_done` (все статьи уже есть, следующий план соберет сервер). Клиенты с `stuck`, `needs_specialist`, `plan_error` и `no_services`
+названы отдельными списками; три последних считаются и при открытой ветке клиента. `tips`: SHA вершин веток, которые велено снять.
 
 Вывод только служебный: slug, действие, ветка, счетчики, коды. Текста брифа, тем и статей нет: вывод можно
 показывать в Issue и чате (имя папки клиента это slug). Сеть, база и модели не вызываются. Зависимость:
@@ -59,11 +62,19 @@ NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}"  # как scripts/check_gen_branch.BRA
 WORK_RE = re.compile(rf"^(gen|topics|plan)/({SLUG})/({NAME})$")
 STAMP = r"\d{8}T\d{6}Z"  # время отказа в имени: отказы одной ветки в один день не совпадают по имени
 REJECTED_RE = re.compile(rf"^rejected/(gen|topics)/({SLUG})/(?:({STAMP})-)?({NAME})$")
+NO_SERVICES = "no_services-"  # начало имени отклоненной ветки topics: по этому брифу набор тем невозможен
 ABANDON_H = 6  # ветка автора без PR дольше: автор прервался, захват снимается (3 статьи на Opus укладываются)
 STUCK_H = 24  # PR без итога дольше: проверка не удается, нужен человек
 REJECT_DAYS, MAX_REJECTS = 7, 3  # столько отклоненных попыток вида за неделю: клиент ждет человека
 NEXT_SET_DAYS = 28  # новый набор по тому же брифу не чаще: сервер успевает собрать план из предыдущего
 ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "topics": 3, "articles": 4}
+
+
+def rank(item: dict) -> int:
+    """Место действия в очереди. Повтор неудавшегося набора тем статьи других клиентов не обгоняет."""
+    if item["action"] == "topics" and item.get("rejected", {}).get("topics"):
+        return ORDER["articles"]
+    return ORDER[item["action"]]
 
 
 def _git(repo: Path, *args) -> str | None:
@@ -234,9 +245,23 @@ def plan_state(repo: Path, cdir: Path) -> dict:
             "needs_specialist": waiting, "marked": marked}
 
 
+def same_brief(repo: Path, slug: str, sha: str) -> bool:
+    """Бриф клиента в main побайтно тот же, что на вершине ветки. Не прочитан: считается другим."""
+    path = f"content/{slug}/brief-public.md"
+    now, then = _git(repo, "rev-parse", f"HEAD:{path}"), _git(repo, "rev-parse", f"{sha}:{path}")
+    return bool(now) and now == then
+
+
+def is_empty_claim(repo: Path, sha: str) -> bool:
+    """В ветке нет своих изменений, только пустой захват: текстов клиента вне main она не несет."""
+    base = (_git(repo, "merge-base", "HEAD", sha) or "").strip()
+    return bool(base) and _git(repo, "diff", "--name-only", base, sha) == ""
+
+
 def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
     """По slug: активные ветки работы по виду, число недавних отклонений по виду, время последней активности.
-    Второе значение: ветки rejected/ старше REJECT_DAYS (срок хранения вышел, запуск их удаляет)."""
+    Второе значение: ветки rejected/ старше REJECT_DAYS (срок хранения вышел, запуск их удаляет). Отметка no_services
+    без своих файлов хранится, пока бриф тот же: без нее очередь снова дала бы заведомо невыполнимое задание."""
     by: dict = {}
     expired = []
     moved = {(m.group(1), m.group(2), sha) for name, _ts, sha in heads if (m := REJECTED_RE.match(name))}
@@ -245,13 +270,15 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
         if not m:
             continue
         kind, slug = m.group(1), m.group(2)
-        rec = by.setdefault(slug, {"work": {}, "rejected": {}, "last": 0})
+        rec = by.setdefault(slug, {"work": {}, "rejected": {}, "last": 0, "no_services": False})
         if name.startswith("rejected/"):
             at = stamp_time(m.group(3)) or ts
             rec["last"] = max(rec["last"], at)
+            mark = kind == "topics" and m.group(4).startswith(NO_SERVICES) and same_brief(repo, slug, sha)
+            rec["no_services"] |= mark
             if now - at <= REJECT_DAYS * 86400:
                 rec["rejected"][kind] = rec["rejected"].get(kind, 0) + 1
-            else:
+            elif not (mark and is_empty_claim(repo, sha)):
                 expired.append(name)
             continue
         rec["last"] = max(rec["last"], ts)
@@ -370,6 +397,8 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
     if next_set or not has_topics:
         if work.get("plan"):
             item["reason"] = "plan_pr_open"  # перенос входа человеком (2б): ждать его слияния, PR не трогать
+        elif info.get("no_services"):
+            item["reason"] = "no_services"
         elif rejected.get("topics", 0) >= MAX_REJECTS:
             item["reason"] = "stuck"
         else:
@@ -382,7 +411,8 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
 def build(repo: Path, prs: list, now: int | None = None, skip: tuple = ()) -> dict:
     content = repo / "content"
     if content.is_symlink() or not content.is_dir():
-        return {"clients": [], "next": None, "needs_specialist": [], "plan_error": [], "stuck": [], "expired": [], "tips": {}}
+        return {"clients": [], "next": None, "needs_specialist": [], "plan_error": [], "no_services": [],
+                "stuck": [], "expired": [], "tips": {}}
     now = int(time.time()) if now is None else now
     heads = branches(repo)
     idx, expired = index_branches(repo, heads, set(prs), now)
@@ -396,11 +426,12 @@ def build(repo: Path, prs: list, now: int | None = None, skip: tuple = ()) -> di
             item.update(human_marks(repo, cdir))
         items.append(item)
         last[cdir.name] = max(info.get("last", 0), last_commit_time(repo, f"content/{cdir.name}") or 0)
-    work = sorted((i for i in items if i["action"]), key=lambda i: (ORDER[i["action"]], last[i["slug"]], i["slug"]))
+    work = sorted((i for i in items if i["action"]), key=lambda i: (rank(i), last[i["slug"]], i["slug"]))
     drop = {*expired, *(w["branch"] for w in work if w["action"] == "cleanup")}
     return {"clients": items, "next": work[0] if work else None,
             "needs_specialist": [i["slug"] for i in items if i.get("needs_specialist")],
             "plan_error": [i["slug"] for i in items if i.get("plan") == "error"],
+            "no_services": [i["slug"] for i in items if idx.get(i["slug"], {}).get("no_services")],
             "stuck": [i["slug"] for i in items if i["reason"] == "stuck"], "expired": expired,
             "tips": {name: sha for name, _ts, sha in heads if name in drop}}
 
@@ -415,7 +446,7 @@ def text(res: dict) -> str:
     nxt = res["next"]
     lines.append("next: " + (f"{nxt['action']} {nxt['slug']}" + (f" {nxt['branch']}" if nxt["branch"] else "")
                              + (f" {nxt['code']}" if nxt.get("code") else "") if nxt else "-"))
-    for key in ("stuck", "needs_specialist", "plan_error", "expired"):
+    for key in ("stuck", "needs_specialist", "plan_error", "no_services", "expired"):
         if res.get(key):
             lines.append(f"{key}: " + " ".join(res[key]))
     lines += [f"tip: {name} {sha}" for name, sha in res.get("tips", {}).items()]

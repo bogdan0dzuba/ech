@@ -196,7 +196,7 @@ def check_state(state_key, state, cookie_nonce, session_id, store, now=None):
 def started_at(state):
     """Когда человек начал подключение. Только после check_state: подпись здесь не проверяется."""
     data = json.loads(_unb64(state.split('.', 1)[0]))
-    # state, выданный до решения __PR__, хранит только срок с точностью до секунды
+    # state, выданный до решения 1428, хранит только срок с точностью до секунды
     return datetime.fromtimestamp(data['t'] if 't' in data else data['e'] - STATE_TTL, UTC)
 
 

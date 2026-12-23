@@ -348,7 +348,7 @@ class Connection(Base):
     created_at: Mapped[datetime] = _ts(default=now)
     updated_at: Mapped[datetime] = _ts(default=now)
     revoked_at: Mapped[datetime | None] = _ts(nullable=True)
-    # когда начата попытка, давшая этот доступ, или когда его отключили (решение __PR__): более ранняя попытка его уже
+    # когда начата попытка, давшая этот доступ, или когда его отключили (решение 1428): более ранняя попытка его уже
     # не меняет. Он же версия подключения для кабинета (shown_version). NULL: подключено до 0117
     attempt_at: Mapped[datetime | None] = _ts(nullable=True)
     last_discover_at: Mapped[datetime | None] = _ts(nullable=True)  # ограничение частоты поиска счетчиков

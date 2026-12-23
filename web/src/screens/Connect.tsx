@@ -19,7 +19,7 @@ import { Connections, useLoadable } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
 import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, webmasterRights, yandex } from "../setup";
-import { type SetupLead, setupLeads, setupMatters } from "../setupLead";
+import { LEAD_LOADING, type SetupLead, setupLeads, setupMatters } from "../setupLead";
 import { SITE_SETUP_PATH } from "../siteSetup";
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
@@ -367,6 +367,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
     if (!setSkipped(me.client.id, id, true)) toast("Браузер не дал запомнить пометку: после закрытия страницы она пропадет");
     advance(next, "Пропущено. Вернуться можно на экране «Подключения»");
   };
+  // Шаг, пропущенный раньше, человек открыл снова и отдал настройке: пометку снимаем, иначе «Подключения» пишут «пропущено».
+  const unskip = (id: ServiceId) => {
+    if (skipped.has(id)) setSkipped(me.client.id, id, false);
+  };
   const leave = () => nav("/connect");
   // Итог мастера называет способ публикации; ответ сервера нужен только на последнем шаге.
   const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
@@ -585,7 +589,10 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const metrikaNoFit = yaOk && (metrikaRes?.status === "none" || (metrikaRes?.status === "ok" && counterSplit !== null && counterSplit.pickable.length === 0 && counterSplit.stale.length === 0));
   const webmasterNoFit = yaOk && (webmasterRes?.status === "none" || (webmasterRes?.status === "ok" && hostSplit !== null && hostSplit.pickable.length === 0 && hostSplit.stale.length === 0 && wv.kind !== "unverified"));
   // Выбирать нечего, а счетчик или сайт ведет настройка: вместо «как создать» ее шаг. Нашлось подходящее: выбор остается.
-  const counterLead = metrikaNoFit && leads.metrika !== "loading" ? leads.metrika : null;
+  // На сайте чужой счетчик или, возможно, стоит невидимый нам: новый без отдельного согласия не создаем, поэтому не обещаем, а говорим только, что нужно.
+  const foreign = mv.kind === "foreign" || (mv.kind === "no_data" && Boolean(mv.installed || mv.maybe));
+  const mk = leads.metrika !== "loading" ? leads.metrika : null;
+  const counterLead = metrikaNoFit && mk && !(foreign && mk.self) ? (foreign ? { ...mk, note: mk.ask } : mk) : null;
   const wmLead = leads.webmaster !== "loading" ? leads.webmaster : null;
   const hostLead = webmasterNoFit ? wmLead : null;
   const verifyShown = showVerify && !(hostLead && savedHost === null && !hostLead.manual);
@@ -714,7 +721,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               <>
                 {disc.staleNote && <Banner kind="info">{disc.staleNote}</Banner>}
                 {counterLead && <LeadBanner lead={counterLead} />}
-                {!(counterLead && mv.kind === "not_found") && <MetrikaVerdictBanner verdict={mv} probe={siteProbe} site={siteHost} />}
+                {!(counterLead && mv.kind === "not_found") && <MetrikaVerdictBanner verdict={mv} probe={siteProbe} site={siteHost} listed={!counterLead} />}
                 {mv.kind !== "match" && (
                   <div className="row">
                     <button className="btn sm" type="button" disabled={busy || probeBusy} onClick={() => void recheckMetrika(me.site!.url)}>
@@ -801,7 +808,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
               {counterLead ? (
-                <LeadButtons lead={counterLead} onNext={guided ? () => go("webmaster") : undefined} />
+                <LeadButtons lead={counterLead} onTake={() => unskip("metrika")} onNext={guided ? () => go("webmaster") : undefined} />
               ) : (
                 <>
                   <button className="btn primary" disabled={busy || !counterValue || counterStale || counterUnsure} onClick={() => void save({ counter: counterValue }, "webmaster")}>
@@ -922,7 +929,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             {saveError && <Banner kind="crit">{saveError}</Banner>}
             <div className="row">
               {hostLead ? (
-                <LeadButtons lead={hostLead} onNext={guided ? () => go(afterWebmaster) : undefined} />
+                <LeadButtons lead={hostLead} onTake={() => unskip("webmaster")} onNext={guided ? () => go(afterWebmaster) : undefined} />
               ) : (
                 <>
                   <button className={rightsProblem ? "btn" : "btn primary"} disabled={busy || !hostValue || hostStale || hostUnsure} onClick={() => void save({ host: hostValue }, afterWebmaster)}>
@@ -1013,13 +1020,16 @@ function LeadBanner({ lead }: { lead: SetupLead }) {
     </Banner>
   );
 }
-const leadLine = (l: SetupLead | "loading" | null) => (l && l !== "loading" ? `${l.note.charAt(0).toLowerCase()}${l.note.slice(1)}` : null);
+const leadLine = (l: SetupLead | "loading" | null) => {
+  const note = l === "loading" ? LEAD_LOADING : l?.note;
+  return note ? `${note.charAt(0).toLowerCase()}${note.slice(1)}` : null;
+};
 /** Пропускать нечего: счетчик или сайт найдет настройка, поэтому «Дальше» не ставит пометку «пропущено». */
-function LeadButtons({ lead, onNext }: { lead: SetupLead; onNext?: () => void }) {
+function LeadButtons({ lead, onTake, onNext }: { lead: SetupLead; onTake: () => void; onNext?: () => void }) {
   return (
     <>
-      {!(lead.self && onNext) && <Link className="btn primary" to={lead.to}>{lead.label}</Link>}
-      {onNext && <button className={`btn ${lead.self ? "primary" : "ghost"}`} onClick={onNext}>Дальше</button>}
+      {!(lead.self && onNext) && <Link className="btn primary" to={lead.to} onClick={onTake}>{lead.label}</Link>}
+      {onNext && <button className={`btn ${lead.self ? "primary" : "ghost"}`} onClick={() => (onTake(), onNext())}>Дальше</button>}
     </>
   );
 }
@@ -1027,7 +1037,7 @@ function LeadButtons({ lead, onNext }: { lead: SetupLead; onNext?: () => void })
 const ago = (p: SiteProbe | null) => (p?.checked_at ? ` Проверено ${fmtDate(p.checked_at)}.` : "");
 
 /** Результат пробы сайта рядом со списком счетчиков аккаунта: четыре случая из Issue #110, нет данных не равно «нет счетчика». */
-function MetrikaVerdictBanner({ verdict, probe, site }: { verdict: MetrikaVerdict; probe: SiteProbe | null; site: string }) {
+function MetrikaVerdictBanner({ verdict, probe, site, listed }: { verdict: MetrikaVerdict; probe: SiteProbe | null; site: string; listed: boolean }) {
   const guide = metrikaGuide(verdict);
   const link = (text: string) => guide && <Link className="btn sm" to={guideUrl(guide.id, { counter: guide.counter, site })}>{text}</Link>;
   switch (verdict.kind) {
@@ -1049,7 +1059,7 @@ function MetrikaVerdictBanner({ verdict, probe, site }: { verdict: MetrikaVerdic
     case "found_unchecked":
       return (
         <Banner kind="info">
-          На вашем сайте стоит счетчик № <b>{verdict.counterId}</b>. Есть ли он на подключенном Яндексе, проверить не удалось: нет данных. Ниже счетчики, подходящие к адресу вашего сайта; можно повторить поиск.{ago(probe)}
+          На вашем сайте стоит счетчик № <b>{verdict.counterId}</b>. Есть ли он на подключенном Яндексе, проверить не удалось: нет данных. {listed && "Ниже счетчики, подходящие к адресу вашего сайта; можно повторить поиск."}{ago(probe)}
         </Banner>
       );
     case "not_found":
@@ -1065,9 +1075,9 @@ function MetrikaVerdictBanner({ verdict, probe, site }: { verdict: MetrikaVerdic
     default:
       // Сайт прочитан, но счетчика в коде не видно: это не «сайт проверить не удалось» (Issue #578).
       return probe && probe.status !== "ok" ? (
-        <Banner kind="info">Сайт проверить не удалось. {probe.reason ? `${sentence(probe.reason)} ` : ""}Ниже счетчики, подходящие к адресу сайта.</Banner>
+        <Banner kind="info">Сайт проверить не удалось. {probe.reason ? `${sentence(probe.reason)} ` : ""}{listed && "Ниже счетчики, подходящие к адресу сайта."}</Banner>
       ) : (
-        <Banner kind="info">{sentence(verdict.reason)} Ниже счетчики, подходящие к адресу сайта.</Banner>
+        <Banner kind="info">{sentence(verdict.reason)}{listed && " Ниже счетчики, подходящие к адресу сайта."}</Banner>
       );
   }
 }

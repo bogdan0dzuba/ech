@@ -341,6 +341,27 @@ describe("счетчик и сайт ведет «Настройка сайта�
     expect(await screen.findByRole("link", { name: "как создать и поставить счетчик самому" })).toBeTruthy();
   });
 
+  it("сайт не читается: «Ниже счетчики» без списка ниже не пишем; снова открытый пропущенный шаг больше не пропущен", async () => {
+    window.localStorage.setItem("echo.connections.skipped.v1:c", '["metrika"]');
+    await withSetup("/connect?step=metrika&guided=1", "site_closed");
+    await screen.findByRole("link", { name: "Что сделать" });
+    expect(document.body.textContent).not.toContain("Ниже счетчики");
+    await userEvent.click(screen.getByRole("button", { name: "Дальше" }));
+    expect(window.localStorage.getItem("echo.connections.skipped.v1:c")).toBe("[]");
+  });
+
+  it.each([
+    [{ status: "found", ids: ["99900001"] }, /Нашли на вашем сайте счетчик/],
+    [{ status: "not_determined", ids: [], unsure: "number" }, /Второй счетчик не ставьте/],
+  ])("на сайте чужой счетчик или непонятный код %#: создать новый не обещаем, шаг настройки называем", async (counters, said) => {
+    const probe = { url: siteBase.url, status: "ok", reason: null, checked_at: null, engine: "tilda", counters };
+    await show(linked, "/connect?step=metrika", empty, { getSiteSetup: vi.fn().mockResolvedValue(setup("check_account")), getProbe: vi.fn().mockResolvedValue(probe) });
+    expect(await screen.findByText(said)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Что сделать" })).toBeTruthy();
+    expect(document.body.textContent).toContain("Подтвердите, что доступ дал клиент");
+    expect(document.body.textContent).not.toContain("создадим сами");
+  });
+
   it("подходящий счетчик в аккаунте есть: выбор остается; ответа настройки нет: прежняя инструкция", async () => {
     await withSetup("/connect?step=metrika", "check_account", metrika([counter()]));
     expect(await screen.findByRole("button", { name: "Все верно" })).toBeTruthy();

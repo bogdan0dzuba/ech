@@ -8,6 +8,8 @@ import { webmasterRights, yandex } from "./setup";
 
 export interface SetupLead {
   note: string;
+  /** То, что нужно от человека, без обещания сделать остальное самим. */
+  ask: string;
   to: string;
   label: string;
   /** От человека сейчас ничего не нужно. */
@@ -31,8 +33,8 @@ const byHand = (n: SiteSetupNeed): boolean =>
   n.code === "choose_counter" || n.code === "counter_in_other_project" || n.code === "add_webmaster" || (n.code === "create_counter" && (n.reason === "list_full" || (n.reason === "manual" && !n.link)));
 
 const join = (...parts: string[]) => parts.filter(Boolean).join(". ");
-const act = (note: string, manual = false): SetupLead => ({ note, to: SITE_SETUP_PATH, label: "Что сделать", self: false, manual });
-const wait = (note: string): SetupLead => ({ note, to: SITE_SETUP_PATH, label: "Посмотреть", self: true, manual: false });
+const act = (ask: string, manual = false, ours = ""): SetupLead => ({ note: join(ours, ask), ask, to: SITE_SETUP_PATH, label: "Что сделать", self: false, manual });
+const wait = (note: string): SetupLead => ({ note, ask: note, to: SITE_SETUP_PATH, label: "Посмотреть", self: true, manual: false });
 
 /** Может ли ответ настройки изменить строки Метрики и Вебмастера: иначе его не запрашиваем и не ждем. */
 export function setupMatters(me: Me): boolean {
@@ -63,7 +65,7 @@ export function metrikaLead(me: Me, s: SiteSetup | null): SetupLead | null {
   if (!need) return wait(ours);
   if (need.code === "counter_unknown") return wait("Проверяем, создался ли счетчик");
   if (byHand(need)) return null;
-  return act(join(THEN_US.includes(need.code) ? ours : "", setupLine(need.code)), need.code === "site_closed");
+  return act(setupLine(need.code), need.code === "site_closed", THEN_US.includes(need.code) ? ours : "");
 }
 
 /** Сайт в Вебмастере не выбран или не подтвержден. Подтвержденные раньше и потерянные права настройка не проверяет. */
@@ -78,7 +80,7 @@ export function webmasterLead(me: Me, s: SiteSetup | null): SetupLead | null {
   if (!need) return wait(ours);
   if (byHand(need)) return null;
   if (CODE.includes(need.code)) return act(join(ours, added ? "Ждем код на сайте" : ""), true);
-  return act(join(added || THEN_US.includes(need.code) ? ours : "", setupLine(need.code)), need.code === "site_closed");
+  return act(setupLine(need.code), need.code === "site_closed", added || THEN_US.includes(need.code) ? ours : "");
 }
 
 export interface SetupLeads {

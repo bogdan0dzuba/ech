@@ -530,7 +530,7 @@ class Pass:
             own = [c for c in fits if host_of(c["site"]) == self.host]
             shared, fits, asleep = bool(fits) and not own, own, []
         if op is not None and op.status in OPEN:
-            if not self._settle_create(op, fits, full):
+            if not self._settle_create(op, fits, running, full):
                 return
             op = self.last_op("counter_create")  # исход записан: найденный счетчик берем уже в этом проходе
         if self.counter is not None:
@@ -579,16 +579,20 @@ class Pass:
             others = resource_match.other_projects(db, user, self.client_id)
             return [c for c in fits if resource_match.counter_holder(db, others, c) is None]
 
-    def _settle_create(self, op: SiteSetupOp, fits: list, full: bool) -> bool:
+    def _settle_create(self, op: SiteSetupOp, fits: list, running: frozenset, full: bool) -> bool:
         """Создание с неизвестным исходом решает только список счетчиков. True: операция закрыта. Мы создаем счетчик с
-        адресом этого сайта: подошедший лишь по номеру в коде страницы создан не нами."""
+        адресом этого сайта: подошедший лишь по номеру в коде страницы создан не нами. Занятый другим проектом тоже."""
         if op.before.get("account") != _account_mark(self.conn):
             self.finish_op(op.id, "failed", error="account_changed")
             return True
-        own = [c for c in fits if resource_match.counter_fits(c, self.url)]
-        if own:  # до создания подходящих не было (иначе бы не создавали)
+        own = self._free([c for c in fits if resource_match.counter_fits(c, self.url)])
+        appeared = running - frozenset(op.before.get("seen") or ())  # этих номеров на сайте до создания не было
+        if len(own) == 1 and not full and appeared <= {str(own[0]["id"])}:
+            # до создания подходящих не было (иначе бы не создавали), а теперь он один
             self.finish_op(op.id, "done", resource=str(own[0]["id"]))
             return True
+        if own:
+            return self._settle_unsure(op, own, self._free(fits), running)
         if full:
             self.need("counter_unknown")
             return False
@@ -596,6 +600,21 @@ class Pass:
             self.soon = True
             return False
         self.finish_op(op.id, "failed", error="not_created")
+        return True
+
+    def _settle_unsure(self, op: SiteSetupOp, own: list, free: list, running: frozenset) -> bool:
+        """Какой из счетчиков создали мы, по списку не видно, или на сайте тем временем заработал другой. Берем свой,
+        который уже работает на сайте, иначе выбирает человек. До выбора операция остается с неизвестным исходом:
+        второй счетчик не создаем."""
+        in_code = [c for c in own if str(c["id"]) in running]
+        if self.counter is None and len(in_code) == 1:
+            self.attach(in_code[0]["id"])
+        if self.counter is None:
+            if now() - op.created_at < RECONCILE_AFTER:  # список Яндекса мог еще не показать наш
+                self.soon = True
+            self.need("choose_counter", reason="created_unknown", counters=_choices(free))
+            return False
+        self.finish_op(op.id, "failed", error="not_identified")
         return True
 
     def create_counter(self, ids: frozenset, shared: bool = False) -> None:
@@ -635,7 +654,8 @@ class Pass:
         if started >= CREATE_PER_DAY:
             return self.ask_access("counter_failed")
         self.guard("counter_create")
-        op_id = self.open_op("counter_create", {"account": _account_mark(self.conn)}, {"site": self.host})
+        op_id = self.open_op("counter_create", {"account": _account_mark(self.conn), "seen": sorted(ids)},
+                             {"site": self.host})
         if op_id is None:
             return None
         try:

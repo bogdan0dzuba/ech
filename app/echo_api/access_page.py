@@ -198,7 +198,7 @@ a { color: #2358b8 }
  });
  const tgAsk = () => tgRun(async () => {
    const {code, ...tg} = await request('telegram/code', {token});
-   tgSetSkip(false); tgCode = code; tgUntil = tg.expires_at; show({...last, telegram: tg});
+   tgSetSkip(false); tgBot = false; tgCode = code; tgUntil = tg.expires_at; show({...last, telegram: tg});
  });
  const botTrouble = ['bot_not_admin', 'bot_removed', 'no_post_right', 'channel_not_found'];
  let tgBot = false; // последнее подтверждение не прошло из-за прав бота
@@ -769,10 +769,12 @@ a { color: #2358b8 }
      'Готово. Страницу можно закрыть, дальше все сделаем мы.';
    // без Яндекса ни счетчика, ни сайта в Вебмастере не будет: «все сделаем мы» неправда
    const noYandex = data.yandex.status === 'skipped';
-   if (noYandex) by('done').textContent = (connected ? 'Остальное получено. ' : '') + 'Без Яндекса мы не сможем ' +
+   const calm = !(data.site && (data.site.stopped || data.site.review)) && !checking && !stuck;
+   if (noYandex) by('done').textContent = (!connected ? '' : calm ? 'Остальное получено. ' :
+     by('done').textContent + ' ') + 'Без Яндекса мы не сможем ' +
      'поставить счетчик посещений и добавить сайт в Вебмастер. Аккаунта нет? Он бесплатный: нажмите «Подключить» ' +
      'в карточке Яндекса и на странице входа создайте его. Можно и позже, по этой же ссылке. Не получается: ' +
-     'напишите тому, кто прислал ссылку. ' + rest;
+     'напишите тому, кто прислал ссылку. ' + (calm || !connected ? rest : '');
    by('done').hidden = open > 0 || off || !(connected || noYandex); // отключенный сервис это не «готово»
    by('content').hidden = false; notice(codeNote ? texts.code_expired : '');
  }

@@ -72,6 +72,10 @@ def test_staff_project_does_client_steps_itself(web, db, gw, monkeypatch):
     assert (after["company"]["who"], after["publish_channel"]["who"]) == ("team", "team")
     assert "за клиента" in after["company"]["text"] and "Клиент" not in after["publish_channel"]["text"]
     assert after["yandex"]["who"] == before["yandex"]["who"] == "client"  # доступ по ссылке дает клиент
+    # способ выбран, ждем доступ или запись домена: это по-прежнему за клиентом
+    for reason in ("dns_pending", "no_access"):
+        got = steps(client_progress.build(db, client, publish={"state": "action_required", "reason": reason}))
+        assert got["publish_channel"]["who"] == "client", reason
     # второй владелец клиент: шаги снова его
     other = AppUser(yandex_uid="77", yandex_login="klient", platform_role="client", display_name="Клиент")
     db.add(other)

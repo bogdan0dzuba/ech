@@ -21,7 +21,8 @@ function probeOnce(api: Api, url: string): Promise<SiteProbe> {
  */
 export async function firstProbe(api: Api, url: string, looking: (on: boolean) => void): Promise<boolean> {
   const last = await Promise.resolve().then(() => api.getProbe()).catch(() => undefined);
-  if (last === undefined || (last && probeIsFor(last, url))) return false;
+  if (last === undefined) return false;
+  if (last && probeIsFor(last, url) && (last.status === "ok" || !last.checked_at || Date.now() - Date.parse(last.checked_at) < RETRY_MS)) return false; // неудачную повторяем не сразу
   looking(true);
   try {
     await probeOnce(api, url);

@@ -65,6 +65,10 @@ class Issue(Seen):
     blog: str | None = Field(default=None, max_length=300)
 
 
+class Blog(Target):
+    blog: str = Field(min_length=1, max_length=300)
+
+
 class Secret(BaseModel):
     model_config = ConfigDict(extra="forbid")
     token: str = Field(min_length=32, max_length=80)
@@ -198,6 +202,20 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
     if started:
         site_setup.submit(cur.client.id, runner, deps)
     return {**_status(db, cur, domain), "url": get_settings().api_origin + "/access-link#" + token}
+
+
+@router.post("/api/access-link/blog")
+def add_blog(body: Blog, cur: Current = Depends(_project), db=Depends(get_db)):
+    """Завести предложенный блог, когда ссылка уже выдана: клиент увидит запись домена по ней же."""
+    domain = _target(db, cur, body.domain)
+    if service_hold.is_held(db, cur.client.id):
+        raise HTTPException(409, "service_hold")
+    _lock_actor(db, cur)
+    if not access_site.begin_blog(db, cur.client, cur.user.id, body.blog):
+        db.rollback()
+        raise HTTPException(409, "blog_offer_changed")
+    db.commit()
+    return _status(db, cur, domain)
 
 
 @router.post("/api/access-link/revoke")

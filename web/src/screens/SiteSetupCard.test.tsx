@@ -332,6 +332,10 @@ describe("Настройка сайта: что нужно от человека
     expect((await screen.findByRole("link", { name: "Заполнить" })).getAttribute("href")).toBe("/brief");
     expect(screen.getByText("Не заполнены сведения о компании")).toBeTruthy();
     cleanup();
+    // блог заведен, ждем запись домена: «некуда публиковать» было бы неправдой
+    show(active(closed), { sitesOverview: vi.fn().mockResolvedValue([row("publish_action_required")]), getPublishConnection: vi.fn().mockResolvedValue({ fix: "dns_pending" }) }, staff);
+    expect(await screen.findByText(/Добавить запись домена для блога/)).toBeTruthy();
+    cleanup();
     show(active(closed), { sitesOverview: vi.fn().mockResolvedValue([row("ok", "run")]) }, staff);
     await screen.findByText(/Все готово/);
     await waitFor(() => expect(document.querySelector("[data-next-step]")).toBeNull());

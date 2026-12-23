@@ -354,7 +354,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, yandexNow, show
     setError(null);
     setNotice(null);
     try {
-      await api.saveBlog({ host, description: "", metrika_id: null, indexable: true, place: "subdomain" });
+      await api.addAccessBlog(domain, host);
       if (validScope()) setNotice("Блог заведен. Клиент увидит записи домена по той же ссылке: попросите его открыть ее еще раз.");
       void refreshQuiet().then((done) => { if (!done) stale.current = true; });
     } catch (e) {

@@ -124,7 +124,8 @@ def on_platform(host: str) -> bool:
 
 # Страница в соцсети или мессенджере: сайта, который можно подключить, за таким адресом нет
 _SOCIAL = frozenset((
-    "instagram.com vk.com vk.ru vkvideo.ru t.me telegram.me ok.ru facebook.com fb.com youtube.com youtu.be tiktok.com "
+    "instagram.com vk.com vk.ru vk.me vk.link vkontakte.ru vkvideo.ru "
+    "t.me telegram.me telegram.org ok.ru facebook.com fb.com youtube.com youtu.be tiktok.com "
     "dzen.ru rutube.ru threads.net threads.com x.com twitter.com pinterest.com linkedin.com wa.me whatsapp.com "
     "max.ru").split())
 

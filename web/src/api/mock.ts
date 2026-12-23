@@ -2825,6 +2825,10 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (setup && setupDemo.status === "off") setupDemo = { ...setupDemo, status: "active", actions: setup.actions, checks: 0 };
       return { ...result, url: `https://api.echo-ai.tech/access-link#demo-${encodeURIComponent(state.currentProject ?? "c1")}` };
     },
+    async addAccessBlog() {
+      need();
+      throw new ApiRequestError("blog_offer_changed", 409); // в демо блог не предлагаем
+    },
     async revokeAccessLink(domain) {
       need();
       accessLinks.delete(state.currentProject ?? "c1");

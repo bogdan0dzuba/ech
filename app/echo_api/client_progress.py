@@ -509,8 +509,8 @@ STAFF_DOES = {
     ("company", "none"): "Анкета о компании пустая: заполните ее за клиента на экране «О компании».",
     ("company", "incomplete"): "В анкете о компании не заполнены обязательные поля: дополните ее за клиента.",
     ("company", "not_approved"): "Облачный бриф не подтвержден: проверьте его в «О компании» или в карточке клиента.",
-    ("publish_channel", "publish_action_required"): "Не выбрано, как статьи будут выходить на сайт: "
-                                                   "«Подключения», «Подключение блога».",
+    ("publish_channel", "publish_action_required.place_unknown"): "Не выбрано, как статьи будут выходить на "
+                                                                 "сайт: «Подключения», «Подключение блога».",
 }
 
 
@@ -564,7 +564,7 @@ def build(db: Session, client: Client, info: dict | None = None, publish: dict |
     ]
     if _staff_runs(db, cid):
         for s in steps:
-            text = STAFF_DOES.get((s["key"], s["code"].split(".")[0]))
+            text = STAFF_DOES.get((s["key"], s["code"]))
             if s["who"] == "client" and text:
                 s.update(who="team", text=text)
     _states(steps)

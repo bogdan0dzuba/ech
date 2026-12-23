@@ -3996,6 +3996,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getAccessLink: () => must<AccessLink>("GET", "/api/access-link"),
     issueAccessLink: (domain, link, forget, setup, blog) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}), ...(blog ? { blog } : {}) }),
+    addAccessBlog: (domain, blog) => must<AccessLink>("POST", "/api/access-link/blog", { domain, blog }),
     revokeAccessLink: (domain, link) => must<AccessLink>("POST", "/api/access-link/revoke", { domain, ...(link === undefined ? {} : { link }) }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),

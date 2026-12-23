@@ -865,6 +865,28 @@ def test_staff_sees_a_broken_record_as_fix(web, tilda, phone, db, dns, problem):
     assert status(web, tilda)["blog"]["status"] == "pending"
 
 
+def test_blog_is_added_to_the_issued_link(web, tilda, phone, db, dns):  # noqa: F811
+    """№1206: сайт осмотрели, когда ссылка уже у клиента: блог добавляется к ней, новая ссылка не нужна."""
+    url = ask(web, tilda)["url"]
+
+    def add(host=BLOG, **headers):
+        return web.post("/api/access-link/blog", headers=headers or tilda, json={"domain": WP_HOST, "blog": host})
+
+    refused = add("news." + WP_HOST)
+    assert (refused.status_code, refused.json()) == (409, {"error": "blog_offer_changed"})
+    change(db, text("UPDATE site SET blog_place = 'path', blog_url = 'https://x.ru/blog/'"))
+    assert add().status_code == 409  # пока карточка была открыта, ответили «в разделе сайта»: ответ не меняем
+    assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) == "path"
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+    change(db, text("UPDATE site SET blog_place = NULL, blog_url = NULL"))
+    got = add()
+    assert got.status_code == 200 and got.json()["blog"]["status"] == "pending" and got.json()["active"] is True
+    assert seen(phone, urlsplit(url).fragment)["site"]["dns"]["status"] == "pending"
+    token = db.scalar(text("SELECT verify_token FROM client_blog"))
+    assert add().status_code == 409  # второе нажатие заведенный блог не трогает
+    assert db.scalar(text("SELECT verify_token FROM client_blog")) == token
+
+
 def test_link_without_consent_starts_no_blog(web, tilda, db):  # noqa: F811
     assert ask(web, tilda)["blog"]["status"] == "offer"
     assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0

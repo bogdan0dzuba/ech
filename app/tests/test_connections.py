@@ -259,6 +259,8 @@ def test_site_with_social_words_in_the_name_is_a_site(web, db, gw):
 
 @pytest.mark.parametrize("status, needs, state, by_setup", [
     ("active", ["install_code"], "NONE", True), ("active", ["webmaster_other_code"], "NONE", False),
+    ("active", ["add_webmaster", "install_code"], "NONE", False),
+    ("active", ["webmaster_limit", "install_code"], "NONE", False),
     ("done", ["install_code"], "NONE", False), ("active", ["install_code"], "VERIFIED", False)])
 def test_webmaster_rights_wait_for_the_running_setup(web, db, gw, status, needs, state, by_setup):
     """#1206: код на сайт уже просит карточка настройки, вторую просьбу подтвердить права не пишем."""
@@ -267,11 +269,15 @@ def test_webmaster_rights_wait_for_the_running_setup(web, db, gw, status, needs,
     cid = db.scalar(select(Site.client_id))
     db.execute(update(Site).values(webmaster_host_id="https:example.ru:443", wm_state=state))
     db.add(SiteSetup(site_id=db.scalar(select(Site.id)), client_id=cid, host="example.ru", status=status,
-                     consent_at=now(), consent_version="1", consent_source="owner", consent_actions=[],
+                     consent_at=now(), consent_version="1", consent_source="owner",
+                     consent_actions=["webmaster_add"],
                      needs=[{"code": c} for c in needs]))
     db.commit()
     assert web.get("/api/me").json()["site"]["webmaster_by_setup"] is by_setup
-    db.execute(update(SiteSetup).values(host="other.ru"))
+    db.execute(update(SiteSetup).values(consent_actions=[]))  # добавлять и подтверждать не разрешали
+    db.commit()
+    assert web.get("/api/me").json()["site"]["webmaster_by_setup"] is False
+    db.execute(update(SiteSetup).values(host="other.ru", consent_actions=["webmaster_add"]))
     db.commit()
     assert web.get("/api/me").json()["site"]["webmaster_by_setup"] is False
 

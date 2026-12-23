@@ -2130,15 +2130,18 @@ def _needs_now(db: Session, client_id, setup: SiteSetup, conn, lag: str | None) 
     return [{**n, **mark} if n["code"] == "connect_yandex" else n for n in needs]
 
 
-CODE_NEEDS = ("install_code", "install_plugin", "allow_plugin", "approve_repo_pr")
+CODE_NEEDS = frozenset(("install_code", "install_plugin", "allow_plugin", "approve_repo_pr"))
+WM_STUCK = frozenset(("connect_yandex", "add_webmaster", "grant_webmaster", "webmaster_limit", "webmaster_other_code"))
 
 
 def confirms_webmaster(db: Session, site: Site) -> bool:
     """Права на сайт в Вебмастере подтвердит идущая настройка, когда на сайте появится код: о нем просит ее карточка.
-    Подтвержденные раньше права настройка заново не проверяет."""
+    Подтвержденные раньше права настройка заново не проверяет. Вебмастеру мешает другое: сами не подтвердим."""
     setup = setup_of(db, site.client_id)
+    codes = {n["code"] for n in setup.needs} if setup is not None else set()
     return (setup is not None and setup.status == "active" and setup.host == host_of(site.url)
-            and site.wm_state != "VERIFIED" and any(n["code"] in CODE_NEEDS for n in setup.needs))
+            and site.wm_state != "VERIFIED" and "webmaster_add" in (setup.consent_actions or ())
+            and bool(codes & CODE_NEEDS) and not codes & WM_STUCK)
 
 
 def view(db: Session, client_id) -> dict:

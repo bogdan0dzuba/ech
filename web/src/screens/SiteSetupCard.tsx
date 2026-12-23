@@ -383,21 +383,28 @@ function NextStep() {
   const me = useMe();
   const staff = useTeam() && !me.support;
   const [site, setSite] = useState<SiteSummary | null>(null);
+  const [dns, setDns] = useState(false); // блог заведен, ждем запись домена: «некуда публиковать» неправда
   const id = me.client.id;
   useEffect(() => {
     if (!staff) return;
     let live = true;
-    Promise.resolve().then(() => api.sitesOverview()).then((rows) => live && setSite(rows.find((r) => r.id === id) ?? null), () => undefined);
+    Promise.resolve().then(() => api.sitesOverview()).then(async (rows) => {
+      const row = rows.find((r) => r.id === id) ?? null;
+      const waits = row?.next.code === "publish_action_required" && (await api.getPublishConnection()).fix === "dns_pending";
+      if (!live) return;
+      setDns(waits);
+      setSite(row);
+    }).catch(() => undefined);
     return () => {
       live = false;
     };
   }, [api, id, staff]);
   const project = me.projects?.find((p) => p.id === id);
   if (!staff || !project || site?.id !== id || site.group !== "act") return null;
-  const step = siteStep(site, project, me);
+  const step = dns ? { text: "Добавить запись домена для блога: ее видит и клиент по своей ссылке", action: { label: "Показать запись", to: "/connect?step=access" } } : siteStep(site, project, me);
   return (
     <div className="stack ss-need" data-next-step={site.next.code}>
-      <p>Чтобы статьи начали выходить, нужен следующий шаг: <b>{step.text}</b>.</p>
+      <p>Следующий шаг: <b>{step.text}</b>.</p>
       {step.action && <div className="row"><Link className="btn primary" to={step.action.to}>{step.action.label}</Link></div>}
     </div>
   );

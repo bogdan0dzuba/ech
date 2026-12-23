@@ -2951,7 +2951,7 @@ WordPress потерял доступ (это узнает и сама наст�
   `yandex` и `google` `{status, reason}`, статусы как у сотрудника и `off`, `tried`: почему не удалась последняя попытка изменить работающий доступ;
   `yandex.ask` и `yandex_extend`: клиента просят или он может разрешить добавить недостающее;
   `google` при неполных правах еще `gap` и `gap_skipped`, и `site`: `review` (ждем сотрудника), `checking` (смотрим сайт), `stopped` (настройка за 30 дней не закончилась, продолжает сотрудник), `wordpress` `{status: pending, connected, install_plugin, allow_plugin, plugin_blocked, plugin_other_values, code_not_visible, reconnect_wordpress; again: доступ был и пропал; tag: счетчик работает, нет только кода подтверждения Яндекса; upload_url, settings_url}`, `code` `{status: preparing, ready, check, wait, staff, done; text, steps, counter, replace; у check еще check: off или unseen и counter_id; у staff еще tag, как у wordpress}`, `dns` `{status, host, name, records}`, каждого может не быть;
-  `github` `{status, reason, main, ready, app_page}` или null, статусы как у сотрудника, `ready`: вид статей уже подтвержден)
+  `github` `{status, reason, main, ready, merge, app, app_page}` или null, статусы как у сотрудника, `ready`: вид статей уже подтвержден, `merge`: статьи выходят сами, иначе запросы принимает человек, `app`: доступ через приложение, а не ключом)
   для страницы клиента, только с Origin самого API;
   410 `invalid_link` (отозвана, истекла или домен сменился), у skip и start 409 `step_done` (шаг уже завершен) и `disconnected` (сервис отключили после выпуска ссылки), у start еще 409 `service_hold`, 503 `not_configured`
 - **POST /access-link/site/wordpress (тело `{token, path?}`, `path`: папка WordPress, например `/blog`; негодная 422 `bad_path`)**

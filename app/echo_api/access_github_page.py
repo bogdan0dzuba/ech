@@ -16,6 +16,8 @@ SCRIPT = r"""
    denied: 'Вы не подтвердили доступ на GitHub. Если это случайность, повторите. ' + ghAgain,
    state_invalid: 'Время вышло или страница открыта в другом браузере. На вход есть 10 минут. ' + ghAgain,
    oauth_failed: 'GitHub не подтвердил вход. ' + ghAgain,
+   installed: 'Приложение установлено, осталось подтвердить вход. Поставьте отметку и нажмите «Приложение уже ' +
+     'установлено».',
    requested: 'Заявка отправлена владельцу организации на GitHub. Когда он одобрит ее, откройте эту ссылку еще раз.',
    updated: 'Настройки на GitHub сохранены. Чтобы закончить, нажмите «Приложение уже установлено».',
    choose: 'GitHub показал несколько репозиториев. Выберите ниже тот, из которого собирается сайт.',
@@ -171,9 +173,16 @@ SCRIPT = r"""
    if (status !== 'choosing') { ghList = null; ghPicked = ''; }
    if (status === 'connected') {
      add(card, 'p', labels.connected, 'status');
-     add(card, 'p', github.ready ? 'Новые статьи будут выходить на сайте сами.'
+     add(card, 'p', github.ready && github.merge ? 'Новые статьи будут выходить на сайте сами.'
+       : github.ready ? 'Новые статьи будут приходить запросами на GitHub. На сайте статья появится, когда запрос ' +
+         'примет тот, кто ведет репозиторий.'
        : 'Осталось проверить, как статьи встанут на ваш сайт. Это сделает тот, кто прислал ссылку, или команда ' +
          'Echo AI. До этого в репозиторий ничего не добавляем.');
+     if (!github.app) {
+       add(card, 'p', 'Доступ дали ключом, а не через приложение. Отозвать его можно в любой момент: удалите ключ в ' +
+         'настройках GitHub или напишите тому, кто прислал ссылку.', 'muted');
+       return {...done, connected: 1};
+     }
      add(card, 'p', 'Отозвать доступ можно в любой момент: на GitHub откройте приложение Echo AI, «Configure».',
        'muted');
      ghApp(card, github, 'Открыть приложение на GitHub');
@@ -209,7 +218,8 @@ SCRIPT = r"""
      const place = asks ? fold(card, 'Да, сайт лежит на GitHub') : card;
      add(place, 'p', 'Подключает тот, кто ведет сайт и входит в GitHub. Если это не вы, перешлите ему эту ссылку ' +
        'кнопкой внизу. Входить в Echo AI не нужно.');
-     const ready = ['no_repo', 'app_repo_removed', 'app_suspended', 'not_this_site', 'pulls_unreadable', 'forbidden'];
+     const ready = ['no_repo', 'app_repo_removed', 'app_suspended', 'not_this_site', 'pulls_unreadable', 'forbidden',
+       'installed'];
      ghForm(place, ready.includes(reason) ? [ghReady, ghInstall] : [ghInstall, ghReady]);
    }
    if (status !== 'skipped') ghSkip(card);

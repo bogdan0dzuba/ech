@@ -3,7 +3,8 @@
 Правила решения 76 перенесены без ослаблений:
 - принимается только fine-grained token GitHub (`github_pat_...`) и репозиторий `owner/name` (или ссылка на github.com);
 - сохраняется только доступ, проверка которого чтением прошла (репозиторий виден и не архивный, каталог статей и PR
-  читаются), иначе в базе ничего не меняется; сохраняет только владелец клиента с согласием;
+  читаются), иначе в базе ничего не меняется; сохраняет только владелец клиента с согласием (или сам клиент по ссылке
+  владельца, `access_github`, docs/GITHUB-APP.md, раздел 3а);
 - токен шифруется TOKEN_ENC_KEY (crypto.py), в AAD клиент, провайдер и репозиторий: шифртекст не читается
   в чужой строке,
   подмена репозитория в базе не отправит токен в другой репозиторий; перешифровка `rewrap_all`, проверка копии
@@ -439,6 +440,11 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
     row.revoked_at = None
     attempts.saved(row, attempt)
+    try:
+        db.flush()
+    except IntegrityError:  # другой клиент подключил тот же репозиторий в ту же секунду (uq_repo_access_repository)
+        db.rollback()
+        raise ConnectError("repo_taken", 409) from None
     actor = user_id if link_valid is None else None  # по ссылке разрешает клиент: автором в журнале сотрудника не пишем
     _audit(db, client_id, actor, "repo.connect", method=METHOD_APP, replaced=replaced, same_repo=same_repo,
            installation_id=cand.installation_id, repository_id=cand.repository_id, account=cand.account,
@@ -447,13 +453,9 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
         _audit(db, client_id, actor, "repo.auto_merge", enabled=True, version=row.auto_merge_version,
                by="connect" if link_valid is None else "link")
     _nudge_setup(db, client_id)
-    try:
-        if not same_repo:
-            _page_edits_lost(db, client_id, user_id, "repo_changed")
-        db.commit()
-    except IntegrityError:  # другой клиент подключил тот же репозиторий в ту же секунду (uq_repo_access_repository)
-        db.rollback()
-        raise ConnectError("repo_taken", 409) from None
+    if not same_repo:
+        _page_edits_lost(db, client_id, user_id, "repo_changed")
+    db.commit()
     if previous is not None and previous != cand.installation_id:
         checker.app.forget(int(previous))
     return row

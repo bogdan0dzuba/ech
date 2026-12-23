@@ -36,15 +36,23 @@ _KINDS = (
     ("sitemap", re.compile(r"^sitemap(?:[-_](?:index|0|1))?\.xml$")),
     ("page", re.compile(r"^index\.html$|^layout\.(?:jsx|tsx)$|^base(?:layout|head)?\.astro$", re.I)),
 )
-# ключ настройки, где сборщик хранит адрес сайта, и адрес рядом с ним; путь после хоста значит другое (адрес API)
-_SETTING = re.compile(
-    r"""(?<![\w.-])["']?(?:site|url|base_?url|site_?url|site_?address|metadataBase)["']?\s*[:=]"""
-    r"""[^"'`\n,;]{0,60}["'`]?(https?://[^\s"'`<>)/,;]+)/?(?=["'`\s,;)#]|$)""", re.I)
-_CANONICAL = re.compile(
-    r"""<link\b[^>]*\brel=["']?canonical["']?[^>]*>|<meta\b[^>]*\bproperty=["']?og:url["']?[^>]*>""", re.I)
-_ADDRESS = re.compile(r"""https?://[^\s"'`<>)]+""", re.I)
-_ROBOTS = re.compile(r"^\s*(?:sitemap\s*:\s*(https?://\S+)|host\s*:\s*(\S+))", re.I | re.M)
-_LOC = re.compile(r"<loc>\s*(https?://[^\s<]+)", re.I)
+MAX_READ = 65_536  # знаков файла: адрес сайта стоит в начале
+# Файлы пишет чужой человек, а разбор держит весь процесс: в выражениях ниже нет повторов без предела, которые могут
+# захватить одно и то же место дважды (тест test_hostile_files_are_read_fast).
+_VALUE = r"""[^"'`\n,;]{0,60}["'`]?(https?://[^\s"'`<>)/,;]{1,253})/?(?=["'`\s,;)#]|$)"""
+# ключ настройки, где сборщик хранит адрес сайта, и адрес рядом с ним; путь после хоста значит другое (адрес API).
+# `url` слабее: так называют и чужие ссылки, поэтому он считается, только если более точного ключа в файле нет
+_SITE_KEY = re.compile(
+    r"""(?<![\w.?&-])["']?(?:site|base_?url|site_?url|site_?address|metadataBase)["']?\s{0,20}[:=]""" + _VALUE, re.I)
+_URL_KEY = re.compile(r"""(?<![\w.?&-])["']?url["']?\s{0,20}[:=]""" + _VALUE, re.I)
+_BASE_KEY = re.compile(r"""(?<![\w.?&-])metadataBase\s{0,20}[:=]""" + _VALUE)
+_TAG = re.compile(r"<(?:link|meta)\b[^<>]{0,1000}>", re.I)
+_CANONICAL = re.compile(r"""\brel=["']?canonical\b|\bproperty=["']?og:url\b""", re.I)
+_ADDRESS = re.compile(r"""https?://[^\s"'`<>)]{1,500}""", re.I)
+_ROBOTS = re.compile(
+    r"^[ \t]{0,20}(?:sitemap[ \t]{0,20}:[ \t]{0,20}(https?://\S{1,500})|host[ \t]{0,20}:[ \t]{0,20}(\S{1,300}))",
+    re.I | re.M)
+_LOC = re.compile(r"<loc>\s{0,100}(https?://[^\s<]{1,500})", re.I)
 
 
 def _host(value) -> str | None:
@@ -66,16 +74,24 @@ def _declared(kind: str, text: str) -> Sequence[str | None]:
     if kind in ("contract", "package"):
         try:
             data = json.loads(text)
-        except ValueError:
+        except (ValueError, RecursionError):  # второе: вложенность в сотню тысяч скобок
             return []
         return [data.get("url" if kind == "contract" else "homepage")] if isinstance(data, dict) else []
     if kind == "robots":
         return [a or b for a, b in _ROBOTS.findall(text)]
     if kind == "sitemap":
-        return _LOC.findall(text)[:1]
-    if kind == "page":
-        return [m for tag in _CANONICAL.findall(text) for m in _ADDRESS.findall(tag)] + _SETTING.findall(text)
-    return _SETTING.findall(text)
+        first = _LOC.search(text)
+        return [first[1]] if first else []
+    if kind == "page":  # на странице `url:` и `site:` бывают у чужих работ и ссылок «поделиться»
+        return [m for tag in _TAG.findall(text) if _CANONICAL.search(tag) for m in _ADDRESS.findall(tag)] \
+            + _BASE_KEY.findall(text)
+    return _SITE_KEY.findall(text) or _URL_KEY.findall(text)
+
+
+def _named(kind: str, text: str) -> str | None:
+    """Хост, который файл называет адресом сайта. Назвал несколько разных (портфолио, список клиентов): не ответ."""
+    hosts = {_host(value) for value in _declared(kind, text[:MAX_READ])} - {None}
+    return hosts.pop() if len(hosts) == 1 else None
 
 
 def _files(paths: list[str]) -> list[tuple[str, str]]:
@@ -107,5 +123,4 @@ def names_site(client: GitHubClient, site_host: str) -> bool:
     items = tree.data.get("tree") if tree.status == 200 and isinstance(tree.data, dict) else None
     paths = [i["path"] for i in (items or [])[:MAX_TREE] if isinstance(i, dict) and i.get("type") == "blob"
              and isinstance(i.get("path"), str)]
-    return any(_host(value) == wanted for kind, path in _files(paths)
-               for value in _declared(kind, _text(client, path, branch) or ""))
+    return any(_named(kind, _text(client, path, branch) or "") == wanted for kind, path in _files(paths))

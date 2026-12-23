@@ -1017,7 +1017,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await alive.restore(); await settle();
   assert.equal(alive.text(0), 'Яндекс | Подключено');
   { // шаг GitHub: сайт из репозитория, вход в Echo AI не нужен
-  const hub = (state, more = {}) => ({...ready, github:{status:state, reason:null, main:true, ready:false,
+  const hub = (state, more = {}) => ({...ready, github:{status:state, reason:null, main:true, ready:false, merge:true, app:true,
     app_page:'https://github.com/apps/echo-ai-clients', ...more}});
   const words = node => [node.textContent, ...node.children.flatMap(words)].filter(Boolean).join(' | ');
   const every = node => [node, ...node.children.flatMap(every)];
@@ -1085,9 +1085,13 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   const works = setup('#secret', {replies: [hub('connected', {ready:true})]});
   await settle();
   assert.match(words(last(works)), /статьи будут выходить на сайте сами/);
+  const byHand = setup('#secret', {replies: [hub('connected', {ready:true, merge:false, app:false})]});
+  await settle();
+  assert.match(words(last(byHand)), /приходить запросами на GitHub.*Доступ дали ключом/);
+  assert.doesNotMatch(words(last(byHand)), /сами\.|Configure/);
   // отказ, «назад», закрытая вкладка, нет репозитория, чужой репозиторий: понятно и можно повторить
   for (const [state, reason, said] of [['failed', 'denied', /не подтвердили доступ/], ['waiting', null, /вернулись назад, нажмите кнопку еще раз/],
-    ['waiting', 'expired', /не закончили.*ссылка действует/], ['failed', 'no_repo', /не нашлось репозитория/],
+    ['waiting', 'expired', /не закончили.*ссылка действует/], ['failed', 'no_repo', /не нашлось репозитория/], ['failed', 'installed', /осталось подтвердить вход/],
     ['failed', 'not_this_site', /не указан адрес сайта.*Website/], ['failed', 'repo_taken', /уже подключен к другому сайту/],
     ['lost', 'app_removed', /перестал работать.*удалено из GitHub/], ['failed', 'novyj_kod', /не подключился/]]) {
     const item = setup('#secret', {replies: [hub(state, {reason})]});

@@ -157,13 +157,13 @@ def _steps(db, invite_id):
 
 
 def _repo(row):
-    """Последняя попытка шага GitHub (`access_github`): {status, reason} или None. Вход или выбор репозитория, не
+    """Последняя попытка шага GitHub (`access_github`): {status, reason, at} или None. Вход или выбор репозитория, не
     законченный за отведенное время, это waiting с причиной expired, как у Яндекса и Google."""
     if row.repo_status is None:
         return None
     if row.repo_status in ("waiting", "choosing") and row.repo_at + timedelta(seconds=STATE_TTL) <= _now():
-        return {"status": "waiting", "reason": "expired"}
-    return {"status": row.repo_status, "reason": row.repo_reason}
+        return {"status": "waiting", "reason": "expired", "at": row.repo_at}
+    return {"status": row.repo_status, "reason": row.repo_reason, "at": row.repo_at}
 
 
 def note_repo(db, invite_id, status, reason=None, *, attempt=None, start=False):

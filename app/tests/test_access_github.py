@@ -5,6 +5,7 @@
 import hashlib
 import json
 import re
+import time
 from datetime import timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -113,6 +114,7 @@ def several(fake, *names):  # noqa: F811
 def test_client_connects_without_sign_in(web, owner, phone, fake, study, db):  # noqa: F811
     token = issue(web, owner, SITE)
     assert step(phone, token) == {"status": "pending", "reason": None, "main": True, "ready": False,
+                                  "merge": False, "app": True,
                                   "app_page": "https://github.com/apps/echo-ai-clients"}
     assert status(web, owner)["github"]["status"] == "pending"
     state = go(phone, token)
@@ -479,7 +481,10 @@ def test_without_state_nothing_is_connected(web, owner, phone, fake, db):  # noq
     state = go(phone, token)
     assert back(phone, None, setup_action="update", code=None) == "updated"
     assert step(phone, token)["status"] == "waiting"
-    assert back(phone, None) == "oauth_failed" and fake.token_requests == []
+    assert back(phone, None) == "installed" and fake.token_requests == []
+    assert step(phone, token)["reason"] == "installed"  # поставили, осталось подтвердить вход
+    assert back(phone, None, setup_action="install", code=None) == "installed"
+    assert back(phone, None, code=None) == "oauth_failed"
     assert back(phone, state) == "ok"
 
 
@@ -553,6 +558,53 @@ def test_lost_access_returns_and_merge_choice_stays(web, owner, phone, fake, db)
     assert repo_access.auto_merge_on(row(db, owner)) is False  # выключенное слияние новой ссылкой не включается
 
 
+def test_lost_access_is_not_hidden_by_an_old_mark(web, owner, phone, fake, db):  # noqa: F811
+    """Клиент пропустил, репозиторий подключили в кабинете, доступ пропал: это «пропал», а не «пропустил»."""
+    token = issue(web, owner, SITE)
+    phone.post("/access-link/github/skip", headers=H, json={"token": token})
+    change(db, update(RepoAccess).where(RepoAccess.client_id == cid(owner)).values(
+        status="needs_action", reason="app_removed", method="app", installation_id=77, repository_id=78,
+        repo="acme-web/mine", consented_at=now()))
+    if row(db, owner) is None:
+        db.add(RepoAccess(client_id=cid(owner), status="needs_action", reason="app_removed", method="app",
+                          installation_id=77, repository_id=78, repo="acme-web/mine", consented_at=now()))
+        db.commit()
+    assert step(phone, token)["status"] == status(web, owner)["github"]["status"] == "lost"
+    phone.post("/access-link/github/skip", headers=H, json={"token": token})  # пропустил уже после пропажи
+    assert step(phone, token)["status"] == "skipped"
+    go(phone, token)  # начал, не закончил, ссылка кончилась: доступ по-прежнему пропал
+    invites.revoke(db, cid(owner))
+    db.commit()
+    assert status(web, owner)["github"] == {**status(web, owner)["github"], "status": "lost", "reason": "app_removed"}
+
+
+def test_page_says_who_publishes(web, owner, phone, fake, db):  # noqa: F811
+    token = issue(web, owner, SITE)
+    assert back(phone, go(phone, token)) == "ok"
+    assert (step(phone, token)["merge"], step(phone, token)["app"]) == (True, True)
+    repo_access.set_auto_merge(db, cid(owner), None, False)
+    assert step(phone, token)["merge"] is False
+
+
+def test_two_clients_take_one_repository_at_once(web, owner, phone, fake, db, monkeypatch):  # noqa: F811
+    """Другой клиент подключил тот же репозиторий между нашей проверкой и записью: понятный отказ, а не сбой."""
+    other = cid(create(web, "other-acme.example"))
+    token = issue(web, owner, SITE)
+    saved = repo_access.attempts.saved
+
+    def late(row_, attempt):
+        with repo_suggest.session_factory()() as second:
+            second.add(RepoAccess(client_id=other, status="active", method="app", installation_id=INSTALL,
+                                  repository_id=REPO_ID, repo=REPO, consented_at=now()))
+            second.commit()
+        saved(row_, attempt)
+
+    state = go(phone, token)
+    monkeypatch.setattr(repo_access.attempts, "saved", late)
+    assert back(phone, state) == "repo_taken" and row(db, owner).status == "revoked"
+    assert step(phone, token)["reason"] == "repo_taken"
+
+
 def test_disconnected_in_the_cabinet_stays_off(web, owner, phone, fake, db):  # noqa: F811
     token = issue(web, owner, SITE)
     assert back(phone, go(phone, token)) == "ok"
@@ -612,11 +664,46 @@ def test_cabinet_flow_is_untouched(web, owner, phone, fake, db):  # noqa: F811
     ("index.html", '<link rel="canonical" href="https://acme.example/">', True),
     ("index.html", '<meta property="og:url" content="https://acme.example/">', True),
     ("index.html", '<a href="https://acme.example/">наш клиент</a>', False),
-    ("README.md", "https://acme.example", False)])
+    ("README.md", "https://acme.example", False),
+    # портфолио разработчика, список клиентов, ссылка «поделиться»: это не адрес сайта
+    ("index.html", '<link rel="canonical" href="https://studio.example/"><script>w={url:"https://acme.example"}',
+     False),
+    ("index.html", '<script>const works = [{url: "https://acme.example"}]</script>', False),
+    ("index.html", '<link rel="canonical" href="https://studio.example/">\n<meta property="og:url" '
+                   'content="https://acme.example/">', False),
+    ("astro.config.mjs", "site: 'https://studio.example', clients: [{url: 'https://acme.example'}]", False),
+    ("astro.config.mjs", "clients: [{site: 'https://acme.example'}], site: 'https://studio.example'", False),
+    ("astro.config.mjs", "share: 'https://t.example/?url=https://acme.example'", False),
+    ("astro.config.mjs", "site: 'https://acme.example', clients: [{url: 'https://other.example'}]", True),
+    ("docusaurus.config.js", "url: 'https://acme.example',", True),
+    ("package.json", "[" * 100_000, False), ("package.json", '{"homepage": 5}', False)])
 def test_repository_names_the_site(fake, path, data, want):  # noqa: F811
     files(fake, {path: data.encode()})
     client = GitHubClient("github_pat_" + "A" * 60, REPO, transport=fake.gh.transport())
     assert repo_link.names_site(client, SITE) is want
+
+
+@pytest.mark.parametrize("path,data", [
+    ("robots.txt", "\n" * 250_000), ("robots.txt", " " * 250_000), ("robots.txt", "sitemap " * 30_000),
+    ("index.html", "<link rel=canonical " * 12_000), ("index.html", "<link rel=canonical" + " rel=canonical" * 17_000),
+    ("index.html", "<meta " + "x" * 250_000), ("astro.config.mjs", "site" * 60_000),
+    ("astro.config.mjs", "url: " * 50_000), ("astro.config.mjs", "site" + " " * 250_000),
+    ("astro.config.mjs", "url:https://" * 20_000),
+    ("astro.config.mjs", "url:" + "https://a" * 27_000), ("sitemap.xml", "<loc>" * 50_000),
+    ("index.html", "<meta " * 40_000),
+    ("sitemap.xml", "<loc>" + " " * 250_000), ("CNAME", "\n" * 250_000)])
+def test_hostile_files_are_read_fast(path, data):
+    """Файл пишет чужой человек, а разбор держит весь процесс: время не растет быстрее длины."""
+    kind = repo_link._files([path])[0][0]  # noqa: SLF001
+    began = time.process_time()
+    repo_link._named(kind, data)  # noqa: SLF001
+    assert time.process_time() - began < 0.5
+
+
+def test_two_addresses_in_one_file_are_no_answer():
+    text = "User-agent: *\nSitemap: https://acme.example/a.xml\nSitemap: https://studio.example/b.xml\n"
+    assert repo_link._named("robots", text) is None  # noqa: SLF001
+    assert repo_link._named("robots", text.replace("studio", "www.acme")) == SITE  # noqa: SLF001
 
 
 def test_repository_page_and_cyrillic_domain(fake):  # noqa: F811

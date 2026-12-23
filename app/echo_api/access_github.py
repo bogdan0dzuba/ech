@@ -133,9 +133,12 @@ def _now_at(row, link: dict) -> tuple[str, str | None]:
     if (row is not None and row.status == "revoked" and row.revoked_at is not None and link["created_at"] is not None
             and row.revoked_at > link["created_at"]):
         return "off", None  # отключили в кабинете уже после выпуска ссылки: сама ссылка доступ не возвращает
-    if link["repo"] is not None:
-        return link["repo"]["status"], link["repo"]["reason"]
-    if row is not None and row.status == "needs_action":
+    lost = row is not None and row.status == "needs_action"
+    mark = link["repo"]
+    # отметка старше подключения, которое потом пропало, о нем не знает: клиент пропустил, подключили в кабинете
+    if mark is not None and not (lost and row.consented_at is not None and mark["at"] <= row.consented_at):
+        return mark["status"], mark["reason"]
+    if lost:
         return "lost", row.reason
     return "pending", None
 
@@ -145,10 +148,13 @@ def page_state(db: Session, client_id, link: dict) -> dict | None:
     offer = _offer(db, client_id)
     if offer is None or service_hold.is_held(db, client_id):
         return None
-    status, reason = _now_at(ra.get(db, client_id), link)
-    # ready: статьи уже есть куда класть; иначе вид статей на сайте еще подтверждает сотрудник или команда
+    row = ra.get(db, client_id)
+    status, reason = _now_at(row, link)
+    # merge: статьи выходят сами, иначе запросы принимает человек; app: доступ через приложение, а не
+    # ключом; ready: статьи уже есть куда класть, иначе вид статей на сайте еще подтверждает сотрудник или команда
     return {"status": status, "reason": reason, "main": offer == "main", "app_page": app_gh.page_url(),
-            "ready": status == "connected" and ra.state(db, client_id) == "active"}
+            "ready": status == "connected" and ra.state(db, client_id) == "active",
+            "merge": status == "connected" and ra.auto_merge_on(row), "app": row is None or row.method == ra.METHOD_APP}
 
 
 def staff_state(db: Session, client_id, link: dict | None) -> dict:
@@ -161,7 +167,8 @@ def staff_state(db: Session, client_id, link: dict | None) -> dict:
     row = ra.get(db, client_id)
     status, reason = _now_at(row, link or {"created_at": None, "repo": None})
     if (link is None or not link["active"]) and status in ("pending", "waiting", "choosing"):
-        status, reason = "missing", None  # ссылки нет, клиента никто не ждет
+        # ссылки нет, клиента никто не ждет; пропавший доступ при этом остается пропавшим
+        status, reason = ("lost", row.reason) if row is not None and row.status == "needs_action" else ("missing", None)
     out = {"status": status, "reason": reason, "main": offer == "main", "repo": None, "next": None}
     if status == "connected" and row is not None:
         out["repo"] = row.repo
@@ -245,7 +252,7 @@ def skip(body: Secret, db: Session = Depends(get_db)):
         return refusal
     invites.note_repo(db, link["id"], "skipped")
     db.commit()
-    return {"github": page_state(db, link["client_id"], {**link, "repo": {"status": "skipped", "reason": None}})}
+    return {"github": page_state(db, link["client_id"], invites.lookup_id(db, link["id"]) or link)}
 
 
 def _choice(request: Request, link: dict) -> flow.Choice | None:
@@ -393,7 +400,9 @@ def _finish(request: Request, db: Session, gateway: app_gh.Gateway, checker: ra.
     if version != ra.LINK_CONSENT_VERSION:
         return ended("failed", "consent_outdated")
     if query.get("error") or not query.get("code") or not returned:
-        return ended("failed", "oauth_failed")
+        # установили, а подтверждения входа с нашим state нет: второй раз ставить не нужно, только подтвердить
+        done = not query.get("error") and (query.get("code") or query.get("setup_action") == "install")
+        return ended("failed", "installed" if done else "oauth_failed")
     if service_hold.is_held(db, link["client_id"]):
         return "service_hold", extra
     if _refuse(db, link) is not None:

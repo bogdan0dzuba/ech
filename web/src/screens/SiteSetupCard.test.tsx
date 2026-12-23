@@ -511,6 +511,20 @@ describe("Настройка сайта: что нужно от человека
     expect(screen.getByRole("radio")).toBeTruthy();
   });
 
+  it("код счетчика другого адреса, визитов отсюда нет: выбирает человек", async () => {
+    show(active({ needs: [need("choose_counter", { reason: "other_address", counters: [{ id: "555002", name: "", site: "other.example" }] })] }));
+    expect(await screen.findByText("Проверьте, ваш ли это счетчик")).toBeTruthy();
+    expect(screen.getByRole("radio")).toBeTruthy();
+    expect(document.body.textContent).toContain("посещений с вашего сайта в нем пока не видно");
+  });
+
+  it("Метрика не ответила про счетчик другого адреса: «посещений нет» не говорим и убрать код не советуем", async () => {
+    show(active({ needs: [need("choose_counter", { reason: "metrika_silent", counters: [{ id: "555002", name: "", site: "other.example" }] })] }));
+    expect(await screen.findByText("Проверьте, ваш ли это счетчик")).toBeTruthy();
+    expect(document.body.textContent).toContain("Метрика сейчас не ответила");
+    expect(document.body.textContent).not.toMatch(/не видно|уберите/);
+  });
+
   it("единственный счетчик из обрезанного списка: человек подтверждает его", async () => {
     show(active({ needs: [need("choose_counter", { reason: "list_full", counters: [{ id: "555001", name: "", site: "client.example" }] })] }));
     expect(await screen.findByText("Проверьте, тот ли это счетчик")).toBeTruthy();

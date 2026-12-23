@@ -39,6 +39,20 @@ const WORDPRESS: Record<NonNullable<AccessLink["wordpress"]>, string> = {
   lost: "сайт перестал принимать доступ, отправьте новую ссылку",
 };
 
+const BLOG: Record<NonNullable<AccessLink["blog"]>["status"], string> = {
+  offer: "",
+  pending: "ждем, когда клиент добавит запись домена. Она на странице по ссылке",
+  fix: "домен подтвержден, но блог не откроется, пока клиент не исправит запись домена",
+  wait: "запись домена проверяем сами",
+  done: "домен подключен, статьи будут выходить там",
+};
+
+function blogText(status: NonNullable<AccessLink["blog"]>["status"], active: boolean): string {
+  const text = BLOG[status] ?? "нет данных";
+  if (status !== "fix") return text;
+  return `${text}. ${active ? "Что исправить, написано на странице по ссылке" : "Создайте новую ссылку: на ее странице написано, что исправить"}`;
+}
+
 function wordpressText(data: AccessLink): string {
   // ссылка действует: новая оборвала бы остальные незаконченные шаги
   if (data.wordpress === "lost" && data.active) return "сайт перестал принимать доступ. Попросите клиента открыть ту же ссылку и нажать «Подключить сайт повторно»";
@@ -203,6 +217,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   const [error, setError] = useState<string | null>(null);
   const [setup, setSetup] = useState<SiteSetup | null | "loading" | "failed">("loading");
   const [notice, setNotice] = useState<string | null>(null);
+  const [noBlog, setNoBlog] = useState(false); // сотрудник снял отметку: блог вместе со ссылкой не заводим
   const alive = useRef(false);
   const sequence = useRef(0);
   const working = useRef(false);
@@ -313,6 +328,12 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     ? <p className="small muted">Не удалось узнать, запущена ли настройка сайта. Ссылку можно выдать, а настройку запустите на этой же странице, в карточке «Настройка сайта».</p>
     : <>{plan?.blog_counter && <p className="small">{blogLag(plan)}</p>}<Consent title={plan?.yandex ? "Этой же кнопкой вы разрешаете нам:" : "Этой же кнопкой вы разрешаете нам, как только появится доступ к Яндексу:"} list={actions} /></>;
 
+  const offer = data?.blog?.status === "offer" ? data.blog : null;
+  const blogConsent = offer && <label className="small" data-blog-offer>
+    <input type="checkbox" checked={!noBlog} disabled={busy} onChange={(event) => setNoBlog(!event.target.checked)} />{" "}
+    Завести блог <strong>{offer.name}</strong>: статьи будут выходить там сами. По этой же ссылке клиент увидит, что добавить в настройки домена. Сайт на Тильде не изменится.
+  </label>;
+
   async function issue(forget = false) {
     if (!validScope() || working.current) return;
     working.current = true;
@@ -321,8 +342,10 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     setError(null);
     setNotice(null);
     let failed = false;
+    const blog = offer && !noBlog ? offer.host : undefined;
+    const withBlog: [string?] = blog ? [blog] : [];
     try {
-      const result = await api.issueAccessLink(domain, data?.id, forget, plan ? { version: plan.offer.version, actions: actions.map((a) => a.code) } : undefined);
+      const result = await api.issueAccessLink(domain, data?.id, forget, plan ? { version: plan.offer.version, actions: actions.map((a) => a.code) } : undefined, ...withBlog);
       if (!validScope()) return;
       const address = safeInviteUrl(result.url);
       if (result.domain.toLowerCase() !== domain || !result.active || !address) throw new Error("invalid");
@@ -335,7 +358,9 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
       setShowMessage(false);
       if (plan) setSetup(null); // настройка запущена, второй раз согласие не нужно
       setupChanged("invite");
-      setNotice("Ссылка готова. Скопируйте ее сейчас: после закрытия страницы понадобится новая.");
+      const made = !blog || result.blog?.host === blog && result.blog.status !== "offer";
+      setNotice(`Ссылка готова. Скопируйте ее сейчас: после закрытия страницы понадобится новая.${made ? "" : " Блог завести не вышло: откройте шаг «Блог» в «Подключениях»."}`);
+      if (blog) void refreshQuiet().then((done) => { if (!done) stale.current = true; }); // ответ «где выходят статьи» в me
     } catch (e) {
       if (e instanceof ApiRequestError && e.code === "consent_outdated") {
         const fresh = await api.getSiteSetup().catch(() => "failed" as const); // список действий изменился: показываем новый
@@ -414,6 +439,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     said(data.yandex) && !data.reasons?.yandex ? null : `Яндекс: ${stateText(data, "yandex")}`,
     noGoogle(data) || said(data.google) && !data.reasons?.google ? null : `Google: ${stateText(data, "google")}`,
     !data.wordpress || said(data.wordpress) ? null : `Сайт на WordPress: ${wordpressText(data)}`,
+    !data.blog || data.blog.status === "offer" || !data.active && data.blog.status === "pending" ? null : `Блог ${data.blog.name}: ${blogText(data.blog.status, data.active)}`,
     !data.telegram || said(data.telegram) ? null
       : `Telegram-канал: ${TELEGRAM[data.telegram] ?? "нет данных"}${data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}`,
   ].filter((row): row is string => row !== null) : [];
@@ -459,7 +485,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
         {showQr && <InviteQr url={url} />}
         {showMessage && <textarea readOnly rows={5} aria-label="Сообщение клиенту" value={invitationMessage(sender, domain, url)} onFocus={(event) => event.currentTarget.select()} />}
       </>}
-      {!confirm && !data.active && consent}
+      {!confirm && !data.active && <>{consent}{blogConsent}</>}
       {!confirm && <div className="row">
         {data.active
           ? <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("reissue")}>Создать новую ссылку</button>
@@ -469,7 +495,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
       </div>}
       {confirm && <div className="stack" role="group" aria-label="Подтверждение">
         <p>{CONFIRM[confirm]}</p>
-        {confirm !== "revoke" && consent}
+        {confirm !== "revoke" && <>{consent}{blogConsent}</>}
         <div className="row">
           <button type="button" className="btn primary" disabled={busy || (confirm !== "revoke" && setup === "loading")} onClick={() => void (confirm === "revoke" ? revoke() : issue(confirm === "forget"))}>{confirm === "revoke" ? "Да, отозвать" : "Да, создать"}</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>Отмена</button>

@@ -222,7 +222,8 @@ export interface SiteSummary {
 }
 /** GET /api/projects/{id}/connections: что именно подключено. name null: не подключено или имени нет. */
 export interface SiteConnection {
-  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk";
+  /** notify: чаты уведомлений, приходит только владельцу. */
+  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk" | "notify";
   state: SiteServiceState;
   name: string | null;
   kind: string | null;
@@ -230,9 +231,13 @@ export interface SiteConnection {
   /** data: дата сбора чисел, access: дата проверки доступа. */
   checked: "data" | "access" | null;
   /** no_visits: счетчик отвечает, но посещений нет; stale: числа давно не обновлялись. Только у источников Яндекса. */
-  note: "no_visits" | "stale" | null;
-  /** Не подключено, но и не обязательно: второй источник Google уже работает. */
+  note: "no_visits" | "stale" | "silent" | null;
+  /** Не подключено, но и не обязательно: второй источник Google уже работает, чаты уведомлений по желанию. */
   optional: boolean;
+  /** Публичный адрес, где читают статьи или анонсы. */
+  url: string | null;
+  /** Разрешены ли анонсы в канале; null: строка не про канал. */
+  autopost: boolean | null;
 }
 export interface SiteReportChat {
   id: string;
@@ -1546,7 +1551,7 @@ export interface AdminClient {
   source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
   publish: string | null;
-  /** «Готов к работе» (поручение владельца 18.12, п. 4): аналитика подключена и публикация работает; производная отметка, этап не держит (решение 926). */
+  /** «Подключения готовы» (поручение владельца 18.12, п. 4): аналитика подключена, канал подключен или статьи ставит клиент; выход статей не подтверждает, этап не держит (решение 926). */
   ready: boolean;
   /** Нужно внимание (решение 946): Метрика или Вебмастер требуют действия (повторное разрешение, действие клиента, неразовая техническая ошибка) или публикация сломана; GSC и GA4 флаг не ставят. */
   problem: boolean;
@@ -1618,7 +1623,7 @@ export interface AdminClientCard {
   owner: (AdminClientOwner & { yandex_login: string | null; disabled: boolean; last_login_at: string | null; last_activity_at: string | null }) | null;
   plan: { title: string; articles_per_month: number; term_months: number; started_on: string } | null;
   stage: ClientStage;
-  /** «Готов к работе»: аналитика подключена и публикация работает (решение 926). */
+  /** «Подключения готовы»: аналитика подключена, канал подключен или статьи ставит клиент (решение 926). */
   ready: boolean;
   sources: AdminClientSource[];
   publish: { state: string | null; kind: string | null; reason: string | null; fix: string | null; handoff: string | null; blog_place: string | null } | null;
@@ -1914,6 +1919,8 @@ export interface MailNotify {
   available: boolean;
   address: string | null;
   on: boolean;
+  /** Приходит ли письмо и о готовом отчете (выключатель на сервере). */
+  reports?: boolean;
 }
 
 export interface AdminAttention {
@@ -3949,6 +3956,9 @@ export interface AccessLink {
   telegram_channel?: string | null;
   /** Сайт на WordPress, доступ к нему дает плагин по той же ссылке. null: сайт на другом движке, строки нет. */
   wordpress?: "pending" | "connected" | "missing" | "lost" | null;
+  /** Блог на поддомене. offer: кнопка заведет его вместе со ссылкой; дальше состояние записи домена: pending (ждем клиента),
+   *  fix (домен подтвержден, но запись пропала или с ошибкой, исправляет клиент), wait (запись есть, проверяем или доделываем мы), done. null: предлагать и ждать нечего. */
+  blog?: { status: "offer" | "pending" | "fix" | "wait" | "done"; host: string; name: string } | null;
   /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
   reasons: Record<"yandex" | "google", AccessLinkReason | null>;
   /** Каких прав не хватает работающему доступу Google; пусто или нет поля: выданы все. */
@@ -3973,8 +3983,9 @@ export interface Api {
   getAccessLink(): Promise<AccessLink>;
   /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера.
    * link: действующая ссылка с экрана, null: ее не было. Действует уже другая: 409 `link_changed`.
-   * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента. */
-  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }): Promise<AccessLink>;
+   * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента.
+   * blog: имя блога, показанное у кнопки (`AccessLink.blog`, offer): завести его вместе со ссылкой. */
+  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }, blog?: string): Promise<AccessLink>;
   revokeAccessLink(domain: string, link: string | null | undefined): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;

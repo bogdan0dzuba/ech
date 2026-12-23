@@ -70,13 +70,20 @@ PLUGIN_TROUBLE = ("plugin_blocked", "plugin_other_values", "code_not_visible", "
 # причины, при которых мы еще смотрим сайт; вторые, только пока на сайте нет счетчика: они держат лишь Вебмастер или
 # чтение главной, а не счетчик
 CHECKING = ("counter_unknown",)
-CHECKING_CODE = ("add_webmaster", "site_closed", "grant_webmaster", "webmaster_limit")
+CHECKING_CODE = ("add_webmaster", "site_closed", "grant_webmaster", "webmaster_limit", "webmaster_other_code")
 # счетчика на сайте нет, а следующий шаг за сотрудником: какой счетчик брать, наш запрос или доступ в репозитории.
-# Разрешения Яндекса на счетчик (`COUNTER_GRANTS`) добавляет `page_state`, если карточка Яндекса их у клиента не просит
+# Разрешения Яндекса добавляет `_staff`, если карточка Яндекса их у клиента не просит
 STAFF_CODE = ("choose_counter", "create_counter", "counter_failed", "counter_maybe", "counter_shared",
               "foreign_counter", "counter_in_other_project", "counter_no_access", "approve_repo_pr", "reconnect_repo")
 COUNTER_GRANTS = ("write_consent", "grant_counter_write")  # счетчик не выбран: без них его не создать
 GRANTS = (*COUNTER_GRANTS, "grant_webmaster")  # разрешения, которых ждет настройка сайта
+# счетчик работает, а сайт в Вебмастере сам не подтвердится: разбирает сотрудник
+STAFF_TAG = ("webmaster_limit", "webmaster_other_code", "grant_webmaster", "write_consent")
+# почему шаг за сотрудником, словами страницы (`staffCode` в access_page): причина настройки -> вид
+WHY = {"choose_counter": "choose", "counter_no_access": "no_access", **dict.fromkeys(COUNTER_GRANTS, "grant"),
+       **dict.fromkeys(("foreign_counter", "counter_maybe", "counter_shared", "counter_in_other_project"), "taken")}
+WHY_TAG = {"webmaster_limit": "limit", "webmaster_other_code": "other_code", "grant_webmaster": "grant",
+           "write_consent": "grant"}
 
 
 class Secret(BaseModel):
@@ -106,6 +113,16 @@ def yandex_asks(db: Session, link: dict) -> bool:
     return link["steps"]["yandex"]["status"] in ("pending", "waiting") and extendable(db, link["client_id"])
 
 
+def login_helps(db: Session, client_id) -> bool:
+    """Поможет ли клиенту войти в Яндекс еще раз. Нет: он уже все разрешил, а Вебмастер отказал, и причину сначала
+    смотрит сотрудник. Нужен новый вход: он выпустит новую ссылку, она попросит об этом прямо."""
+    conn, setup = connections.get(db, client_id), site_setup.setup_of(db, client_id)
+    refused = setup is not None and setup.status == "active" and any(
+        n["code"] == "grant_webmaster" for n in setup.needs)
+    return not (refused and conn is not None and conn.write_consent_at is not None
+                and "webmaster:verify" in conn.scopes.split())
+
+
 def page_state(db: Session, client_id, link: dict | None = None) -> dict | None:
     """Для страницы клиента: {wordpress, code, dns}, каждого может не быть (None). review: сотрудник еще не подтвердил,
     что доступ дал клиент. checking: настройка идет, что понадобится от человека, пока неизвестно. Оба значат «страница
@@ -115,12 +132,10 @@ def page_state(db: Session, client_id, link: dict | None = None) -> dict | None:
         return None
     data["needs"] = [n for n in data["needs"] if n["code"] not in site_setup.STAFF_NEEDS]
     looking = CHECKING_CODE
-    staff = STAFF_CODE
     if data["steps"]["counter"]:
         looking = (*looking, "write_consent")  # счетчик выбран: согласие нужно только Вебмастеру
-    elif link is None or not yandex_asks(db, link):
-        staff = STAFF_CODE + COUNTER_GRANTS  # карточка Яндекса не просит: подключали в кабинете или клиент отказался
-    out: dict = {"wordpress": _wordpress(db, client_id, data), "code": _code(data, staff),
+    asks = link is not None and yandex_asks(db, link)
+    out: dict = {"wordpress": _wordpress(db, client_id, data), "code": _code(data, asks),
                  "dns": _dns(db, client_id, data)}
     running = data["status"] == "active" and data["yandex"]
     out["review"] = running and any(n["code"] == "check_account" for n in data["needs"])
@@ -159,14 +174,31 @@ def _install(row, site_url: str) -> str:
 STAFF_REASONS = ("metrika_silent", "other_site", "site_unknown")
 
 
-def _code(data, staff=STAFF_CODE) -> dict | None:
+def _staff(data, asks: bool) -> dict | None:
+    """Шаг за сотрудником: {status, why, tag} или None. why: вид причины (`WHY`), его нет, если слов о ней у страницы
+    нет. tag: счетчик работает, не хватает только подтверждения в Яндексе. asks: разрешения просит карточка Яндекса."""
+    done = data["steps"]
+    if done["code"] and done["webmaster"]:
+        return None
+    if done["code"]:
+        codes, grants, kinds = STAFF_CODE + STAFF_TAG[:2], STAFF_TAG[2:], WHY_TAG
+    else:  # счетчик выбран: согласия ждет только Вебмастер
+        codes, grants, kinds = STAFF_CODE, () if done["counter"] else COUNTER_GRANTS, WHY
+    need = next((n for n in data["needs"] if n["code"] in codes or n["code"] in grants and not asks), None)
+    if need is None:
+        return None
+    why = None if need.get("empty_tag") else kinds.get(need["code"])  # пустой тег это не чужой код
+    return {"status": "staff", **({"why": why} if why else {}), **({"tag": True} if done["code"] else {})}
+
+
+def _code(data, asks: bool = False) -> dict | None:
     """Код для вставки. Только то, чего ждет настройка сайта: второй счетчик рядом с работающим не предлагаем, а
     работающий счетчик без кода подтверждения Вебмастера это еще не «готово»."""
     steps = CODE_STEPS.get(data["channel"])
     if data["status"] == "off":
         return None
     if steps is None:
-        return _code_by_us(data, staff)
+        return _code_by_us(data, asks)
     if data["status"] == "active" and data["yandex"]:
         code_needs = [n for n in data["needs"] if n["code"] == "install_code"]
         asked = [n.get("reason") for n in code_needs]
@@ -192,32 +224,31 @@ def _code(data, staff=STAFF_CODE) -> dict | None:
             return {**extra, "status": "check"}
         if wait:
             return {"status": "wait"}
-        if not done["code"] and any(n["code"] in staff for n in data["needs"]):
-            return {"status": "staff"}
+        if staff := _staff(data, asks):
+            return staff
         if not data["needs"] and not done["code"]:
             return {"status": "preparing"}
     return {"status": "done"} if data["steps"]["code"] else None
 
 
-def _code_by_us(data, staff) -> dict | None:
+def _code_by_us(data, asks: bool) -> dict | None:
     """WordPress и репозиторий: код ставим мы, вставлять его клиенту не даем. Показываем только то, из-за чего не
     поставили: вставка на сайте уже есть или может быть (check), проверяем сами (wait), разбирает сотрудник (staff)."""
     if data["status"] != "active" or not data["yandex"]:
         return None
     reasons = [n.get("reason") for n in data["needs"] if n["code"] == "install_code"]
-    waits = any(n["code"] in staff for n in data["needs"])
+    waits = _staff(data, asks)
     if data["steps"]["code"]:  # счетчик работает: не хватать может только кода подтверждения Яндекса
         reasons = [] if data["steps"]["webmaster"] else [r for r in reasons if r not in (
             *site_setup.COUNTER_REASONS, "metrika_silent")]
-        waits = waits and not data["steps"]["webmaster"]
-        return {"status": "staff", "tag": True} if reasons or waits else None
+        return waits or ({"status": "staff", "tag": True} if reasons else None)
     if any(r in STAFF_REASONS for r in reasons):
         return {"status": "wait"}
     if any(r in site_setup.COUNTER_REASONS for r in reasons):
         return {"status": "check", "check": "off" if "inactive" in reasons else "unseen",
                 "counter_id": data["values"]["counter_id"]}
     hidden = data["channel"] == "repo" and any(n["code"] == "code_not_visible" for n in data["needs"])
-    return {"status": "staff"} if reasons or hidden or waits else None
+    return waits or ({"status": "staff"} if reasons or hidden else None)
 
 
 # что мешает адресу подтвержденного блога и что с этим сделать. Кодов нет здесь: запись клиента верна, чинить нам

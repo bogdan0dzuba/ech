@@ -257,7 +257,8 @@ def _view(db, token):
     held = service_hold.is_held(db, data["client_id"])  # доступ не сохранится (`_save`): страница ничего не просит
     steps = {p: _step(db, data, p) for p in data["steps"]}
     return {"domain": data["domain"], "name": invites.readable(data["domain"]), "held": held, **steps,
-            "yandex_extend": access_site.extendable(db, data["client_id"]),
+            "yandex_extend": access_site.extendable(db, data["client_id"]) and (
+                "ask" in steps["yandex"] or access_site.login_helps(db, data["client_id"])),
             "google_available": google_oauth.configured(),
             "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"], data)}

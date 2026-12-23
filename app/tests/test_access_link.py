@@ -947,10 +947,39 @@ def test_extension_is_offered_only_when_something_is_missing(web, staff, phone, 
     assert seen(phone, token)["yandex_extend"] is False
 
 
+def test_refused_webmaster_does_not_send_the_client_to_sign_in_blindly(web, staff, phone, ya, db):
+    """Раунд 14, п. 20: клиент все разрешил, а Вебмастер отказал. Вход прячем; новая ссылка просит его прямо."""
+    token = issue(web, staff)
+    assert give(phone, token, create=True) == OK
+    client = cid(staff)
+    user = db.scalar(select(Membership.user_id).where(Membership.client_id == client))
+    site_setup.start(db, client, user_id=user, actions=["webmaster_add"], version=site_setup.CONSENT_VERSION)
+    change(db, update(SiteSetup).values(needs=[{"code": "grant_webmaster"}], code_seen_at=now()))
+    got = seen(phone, token)
+    assert got["yandex_extend"] is False and got["site"]["code"] == {"status": "staff", "tag": True, "why": "grant"}
+    scopes = connections.get(db, client).scopes
+    change(db, update(Connection).values(scopes="login:info metrika:read webmaster:hostinfo"))
+    assert seen(phone, token)["yandex_extend"] is True  # права на Вебмастер нет: новый вход поможет
+    change(db, update(Connection).values(scopes=scopes))
+    fresh = seen(phone, issue(web, staff))
+    assert fresh["yandex_extend"] is True and fresh["yandex"]["ask"] is True
+
+
+def test_rejected_yandex_token_gives_the_client_the_button_back(web, staff, phone, ya, db):
+    """Раунд 14, п. 19: Яндекс отверг токен, и та же ссылка дает войти снова, а после входа предупреждения нет."""
+    token = issue(web, staff)
+    assert give(phone, token) == OK
+    conn = connections.get(db, cid(staff))
+    assert connections.mark_needs_action(db, conn, used=conn.access_token_enc)
+    got = seen(phone, token)
+    assert got["yandex"]["status"] == "lost" and got["yandex_extend"] is False
+    assert give(phone, token) == OK
+
+
 @pytest.mark.parametrize("need", ["write_consent", "grant_counter_write"])
 def test_page_is_ready_only_after_the_yandex_permission_is_settled(web, staff, phone, ya, db, monkeypatch, need):
     """Карточка Яндекса просит разрешение: о счетчике молчим. Клиент отказался или Яндекс подключали в кабинете:
-    просьбы нет, и вместо «Готово» дальше сотрудник (решение __PR__)."""
+    просьбы нет, и вместо «Готово» дальше сотрудник (решение 1424)."""
     assert give(phone, issue(web, staff)) == OK
     real = site_setup.view
     steps = {"counter": False, "webmaster": True, "code": False, "data": False}
@@ -961,12 +990,12 @@ def test_page_is_ready_only_after_the_yandex_permission_is_settled(web, staff, p
     assert got["yandex"].get("ask") is True and got["site"] is None
     assert phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "yandex"}).status_code == 200
     got = seen(phone, token)
-    assert "ask" not in got["yandex"] and got["site"]["code"] == {"status": "staff"}
+    assert "ask" not in got["yandex"] and got["site"]["code"] == {"status": "staff", "why": "grant"}
     token = issue(web, staff)
     assert seen(phone, token)["site"] is None
     change(db, update(Connection).values(delegated_domain=None))  # подключил сотрудник в кабинете
     got = seen(phone, token)
-    assert "ask" not in got["yandex"] and got["site"]["code"] == {"status": "staff"}
+    assert "ask" not in got["yandex"] and got["site"]["code"] == {"status": "staff", "why": "grant"}
 
 
 @pytest.mark.parametrize("provider", invites.PROVIDERS)

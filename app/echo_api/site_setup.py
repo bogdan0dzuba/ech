@@ -37,7 +37,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import cast, func, or_, select, text, update
@@ -126,6 +126,10 @@ class Refused(Exception):
 
 class Stopped(Exception):
     """Дальше писать нельзя: согласие отозвано, сайт сменился, клиент остановлен или аренду взял другой проход."""
+
+
+class AccessLost(Exception):
+    """Яндекс отверг токен: причина уже записана, дальше этот проход к Яндексу не ходит."""
 
 
 class Deps:
@@ -434,9 +438,12 @@ class Pass:
         self.probe()
         if not self.account_known():
             return
-        self.find_counter()
-        self.webmaster()
-        self.data()
+        try:
+            self.find_counter()
+            self.webmaster()
+            self.data()
+        except AccessLost:
+            return
         self.install()
         self.needs.sort(key=lambda n: n["code"] == BLOG_LAG)  # сначала сайт, потом блог
 
@@ -464,6 +471,49 @@ class Pass:
             db.refresh(conn)
             db.expunge(conn)
             return True
+
+    def read(self, call, *args):
+        """Чтение из Яндекса. Токен отвергнут: одно обновление и повтор, только потом «нужно действие» (решение 45)."""
+        try:
+            return call(self.token, *args)
+        except ApiError as e:
+            if e.code != "token_rejected":
+                raise
+        with self.factory() as db:
+            conn = connections.get(db, self.client_id)
+            if conn is None or not self.same_account(db):
+                raise Stopped()
+            try:
+                token, enc = connections.refresh(db, conn, self.deps.yandex()[0],
+                                                 lambda c: c.access_token_enc == self.token_enc)
+            except connections.TemporaryError:
+                raise ApiError("unavailable") from None  # токен отвергнут, но обновить его пока нечем: ждем
+            except crypto.KeyUnavailable:
+                raise
+            except (y.OAuthError, crypto.CryptoError):
+                self.lost()
+            db.refresh(conn)
+            if not self.same_account(db):
+                raise Stopped()
+            db.expunge(conn)
+        self.conn, self.token, self.token_enc = conn, token, enc
+        try:
+            return call(self.token, *args)
+        except ApiError as e:
+            if e.code != "token_rejected":
+                raise
+        self.lost()
+
+    def lost(self) -> NoReturn:
+        """Яндекс токен не принимает: подключение ждет нового входа, и страница клиента по ссылке сразу дает кнопку."""
+        with self.factory() as db:
+            conn = connections.get(db, self.client_id)
+            if conn is None or conn.status == "revoked":
+                raise Stopped()
+            if conn.status == "active" and not connections.mark_needs_action(db, conn, used=self.token_enc):
+                raise Stopped()  # доступ тем временем дали заново: его проверит следующий проход
+        self.ask_access("reconnect_yandex")
+        raise AccessLost()
 
     def probe(self) -> None:
         """Главная страница сайта: свежая проба (общие пределы site_check) или недавний готовый результат."""
@@ -518,15 +568,16 @@ class Pass:
         op = self.last_op("counter_create")
         if self.counter is not None and (op is None or op.status not in OPEN):
             return
-        try:
-            items = self.api.metrika_counters(self.token)
-        except ApiError as e:
-            if e.code == "token_rejected":
-                self.ask_access("reconnect_yandex")
-            return
-        full = len(items) >= MAX_ITEMS  # список обрезан: «нет в списке» не значит «нет»
         ids = frozenset(self._found("counters").get("ids") or ())
         running = ids - frozenset(self._found("counters").get("inactive") or ())
+        worked: frozenset = frozenset()
+        if op is not None and op.status in OPEN:  # до списка: он может не прочитаться, а страница уйти в кеш
+            worked = self._remember(op, running)
+        try:
+            items = self.read(self.api.metrika_counters)
+        except ApiError:
+            return
+        full = len(items) >= MAX_ITEMS  # список обрезан: «нет в списке» не значит «нет»
         fits = [c for c in items if resource_match.counter_fits(c, self.url, running)]
         # номер только в выключенной вставке, а счетчик заведен для другого адреса: сами не берем, спрашиваем человека
         asleep = [c for c in items if c not in fits and str(c["id"]) in ids]
@@ -535,7 +586,8 @@ class Pass:
             own = [c for c in fits if host_of(c["site"]) == self.host]
             shared, fits, asleep = bool(fits) and not own, own, []
         if op is not None and op.status in OPEN:
-            if not self._settle_create(op, fits, ids, running, full):
+            unlisted = worked - {str(c["id"]) for c in items}
+            if not self._settle_create(op, fits, ids, running, unlisted, full):
                 return
             op = self.last_op("counter_create")  # исход записан: найденный счетчик берем уже в этом проходе
         if self.counter is not None:
@@ -592,23 +644,31 @@ class Pass:
             others = resource_match.other_projects(db, user, self.client_id)
             return [c for c in fits if resource_match.counter_holder(db, others, c) is None]
 
-    def _settle_create(self, op: SiteSetupOp, fits: list, ids: frozenset, running: frozenset, full: bool) -> bool:
+    def _remember(self, op: SiteSetupOp, running: frozenset) -> frozenset:
+        """Номера, которые заработали на главной после начала создания, вместе с замеченными раньше: страница без них
+        могла прийти из кеша."""
+        noted = frozenset(op.after.get("appeared") or ())
+        worked = noted | running - frozenset(op.before.get("seen") or ())
+        if worked != noted:
+            after = {"appeared": sorted(worked)}
+            with self.factory() as db:
+                db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op.id, SiteSetupOp.status.in_(OPEN)).values(
+                    after=SiteSetupOp.after.op("||")(cast(after, JSONB))))
+                db.commit()
+            op.after = {**op.after, **after}
+        return worked
+
+    def _settle_create(self, op: SiteSetupOp, fits: list, ids: frozenset, running: frozenset,
+                       unlisted: frozenset, full: bool) -> bool:
         """Создание с неизвестным исходом решает только список счетчиков. True: операция закрыта. Мы создаем счетчик с
-        адресом этого сайта: подошедший лишь по номеру в коде страницы создан не нами. Занятый другим проектом тоже."""
+        адресом этого сайта: подошедший лишь по номеру в коде страницы создан не нами. Занятый другим проектом тоже.
+        unlisted: новые номера, которые работали на главной, а в списке их нет."""
         if op.before.get("account") != _account_mark(self.conn):
             self.finish_op(op.id, "failed", error="account_changed")
             return True
         own = self._free([c for c in fits if resource_match.counter_fits(c, self.url)])
-        # новые номера: до создания их на сайте не было, спящие тоже. Работавший помним: страница без него могла
-        # прийти из кеша
-        seen, noted = frozenset(op.before.get("seen") or ()), frozenset(op.after.get("appeared") or ())
-        worked = noted | running - seen
-        if worked != noted:
-            with self.factory() as db:
-                db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op.id, SiteSetupOp.status.in_(OPEN)).values(
-                    after=SiteSetupOp.after.op("||")(cast({"appeared": sorted(worked)}, JSONB))))
-                db.commit()
-        appeared = worked | ids - seen
+        # новые номера: до создания их на сайте не было, спящие тоже. Работавшие уже в журнале (`_remember`)
+        appeared = frozenset(op.after.get("appeared") or ()) | ids - frozenset(op.before.get("seen") or ())
         read = self._page_read()  # иначе другого работающего номера могли не увидеть
         young = now() - op.created_at < RECONCILE_AFTER
         if len(own) == 1 and not full and read and appeared <= {str(own[0]["id"])}:
@@ -622,6 +682,12 @@ class Pass:
             return False
         if young:
             self.soon = True
+            return False
+        decided = self.counter is not None or "counter_new" in self.actions and self.consent_at > op.created_at
+        if unlisted and not decided:
+            # на сайте работал номер, которого в списке нет, и он мог быть нашим: другой счетчик сами не берем, пока
+            # список его не покажет или человек не решит
+            self.ask_access("foreign_counter", ids=sorted(unlisted))
             return False
         self.finish_op(op.id, "failed", error="not_created")
         return True
@@ -688,9 +754,10 @@ class Pass:
         except ApiError as e:
             if e.code in ("forbidden", "rejected", "rate_limited", "bad_url", "token_rejected"):  # точно не создан
                 self.finish_op(op_id, "failed", error=e.code)
+                if e.code == "token_rejected":
+                    self.lost()
                 if e.code != "rate_limited":
-                    self.ask_access({"forbidden": "grant_counter_write", "token_rejected": "reconnect_yandex"}.get(
-                        e.code, "counter_failed"))
+                    self.ask_access("grant_counter_write" if e.code == "forbidden" else "counter_failed")
             else:
                 self.finish_op(op_id, "unknown", error=e.code)
                 self.soon = True
@@ -737,7 +804,7 @@ class Pass:
             host_id = host_id or self._webmaster_host()
             if host_id is None:
                 return
-            result = self.api.webmaster_verification(self.token, host_id)
+            result = self.read(self.api.webmaster_verification, host_id)
             if (result["state"] not in ("VERIFIED", "IN_PROGRESS") and result["uin"]
                     and self._found("verification").get("yandex") is True and "webmaster_add" in self.actions
                     and self.may_write()):
@@ -769,7 +836,7 @@ class Pass:
 
     def _webmaster_error(self, e: ApiError) -> None:
         if e.code == "token_rejected":
-            self.ask_access("reconnect_yandex")
+            self.lost()
         elif e.code == "forbidden":
             self.ask_access("grant_webmaster")
         elif e.code == "hosts_limit":
@@ -778,7 +845,7 @@ class Pass:
 
     def _webmaster_host(self) -> str | None:
         """Сайт в Вебмастере аккаунта: подтвержденный, с тем же адресом, любой с этим именем; нет: добавить."""
-        fits = [h for h in self.api.webmaster_hosts(self.token) if resource_match.webmaster_fits(h, self.url)]
+        fits = [h for h in self.read(self.api.webmaster_hosts) if resource_match.webmaster_fits(h, self.url)]
         op = self.last_op("webmaster_add")
         if fits:
             best = min(fits, key=lambda h: (not h["verified"], wm.origin_of(h["host_id"]) != self.url.rstrip("/")))
@@ -819,6 +886,16 @@ class Pass:
                                           today - timedelta(days=DATA_DAYS - 1), today)
             self.data_known, visits = True, got["values"][0] or 0
         except ApiError as e:
+            if e.code == "token_rejected":  # отвергнут весь доступ или закрыт один счетчик: различает список
+                before = self.token
+                try:
+                    self.read(self.api.metrika_counters)
+                except ApiError:
+                    self.soon = True
+                    return
+                if self.token != before:  # доступ обновили: счетчик проверит следующий проход
+                    self.soon = True
+                    return
             if e.code in ("token_rejected", "not_found"):  # счетчик выбран, но доступа к нему уже нет
                 self.no_access = True
                 self.need("counter_no_access")

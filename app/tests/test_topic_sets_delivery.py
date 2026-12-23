@@ -96,6 +96,76 @@ def test_same_set_is_not_loaded_twice_and_manual_set_is_not_overwritten(db, tmp_
     assert svc.topic_set_of(db, cid, svc.site_of(db, cid)).source == "manual"
 
 
+def demand(count, day="2026-12-16"):
+    return {"count": count, "phrase": "выбрать кухню", "month": day[:7], "region": "Россия", "checked_at": day,
+            "source": "wordstat",
+            "snapshot": "content/kuhni/wordstat/%s.tsv@sha256:%s" % (day, "b" * 64)}
+
+
+def test_delivered_demand_reaches_the_card_but_pasted_model_demand_does_not(db, tmp_path):
+    cid = make(db)
+    body = body_of(db, cid, topic("как выбрать кухню", demand=demand(900)))
+    with pytest.raises(svc.StrategyError) as e:
+        svc.import_topic_set(db, cid, None, body)
+    assert e.value.code == "demand_from_model"
+    db.rollback()
+    put(tmp_path, "kuhni", "2026-12-17.json", body)
+    assert run(tmp_path)[0].status == "topics_loaded"
+    svc.build(db, cid, None)
+    db.commit()
+    [card] = svc.latest(db, cid, svc.site_of(db, cid)).result["topics"]
+    assert card["demand"]["count"] == 900
+    assert card["reasons"][0] == (
+        "спрос 900 в месяц по запросу «выбрать кухню» (Яндекс Вордстат, 2026-12, Россия, снято 2026-12-16)"
+    )
+
+
+def test_current_set_gets_demand_once(db, tmp_path):
+    cid = make(db)
+    names = ("как выбрать кухню", "цена кухни под ключ")
+
+    def deliver(*counts):
+        put(tmp_path, "kuhni", "2026-12-17.json", body_of(db, cid, *(
+            topic(q, demand=demand(c)) if c is not None else topic(q) for q, c in zip(names, counts))))
+        return run(tmp_path)[0].status
+
+    assert deliver(None, None) == "topics_loaded"
+    assert deliver(900, None) == "topics_loaded"  # те же темы, появились числа
+    # новый снимок, больше чисел и доставка без чисел (откат, клиент убран из списка) план не дергают
+    assert [deliver(901, None), deliver(900, 5), deliver(None, None)] == ["topics_unchanged"] * 3
+    assert len(sets(db, cid)) == 2
+    now = svc.topic_set_of(db, cid, svc.site_of(db, cid))
+    assert now.topics[0]["demand"]["count"] == 900
+    # хеш без чисел: прежний код после отката узнает набор и не вернет его поверх ручного
+    from echo_api import strategy as st
+    assert now.sha256 == st.sha(st.validate_topic_set(body_of(db, cid, *map(topic, names))))
+
+
+def test_demand_does_not_bring_back_a_replaced_or_outdated_set(db, tmp_path):
+    cid = make(db)
+    old = body_of(db, cid)
+    put(tmp_path, "kuhni", "2026-12-17.json", old)
+    assert run(tmp_path)[0].status == "topics_loaded"
+    measured = {**old, "topics": [{**old["topics"][0], "demand": demand(900)}]}
+    svc.import_topic_set(db, cid, None, body_of(db, cid, topic("совсем другая тема про шкафы"), source="manual"))
+    db.commit()
+    put(tmp_path, "kuhni", "2026-12-17.json", measured)
+    assert run(tmp_path)[0].status == "topics_unchanged"
+    assert svc.topic_set_of(db, cid, svc.site_of(db, cid)).source == "manual"
+
+
+def test_demand_for_a_set_of_the_previous_brief_is_not_a_refusal(db, tmp_path):
+    cid = make(db)
+    old = body_of(db, cid)
+    put(tmp_path, "kuhni", "2026-12-17.json", old)
+    assert run(tmp_path)[0].status == "topics_loaded"
+    db.get(Brief, cid).data = {"services": "Шкафы на заказ", "goal": "заявки", "regions": "Москва"}
+    db.commit()
+    put(tmp_path, "kuhni", "2026-12-17.json", {**old, "topics": [{**old["topics"][0], "demand": demand(900)}]})
+    assert run(tmp_path)[0].status == "topics_unchanged"
+    assert len(sets(db, cid)) == 1
+
+
 def test_only_latest_file_by_date_is_taken(db, tmp_path):
     cid = make(db)
     put(tmp_path, "kuhni", "2026-12-10.json", body_of(db, cid, topic("старая тема про диваны")))
@@ -137,13 +207,13 @@ def test_same_checks_as_manual_upload(db, tmp_path, over, code):
     assert sets(db, cid) == []
 
 
-def test_demand_from_model_is_refused_as_by_hand(db, tmp_path):
+def test_delivered_demand_is_still_checked(db, tmp_path):
+    """Само число от модели до сервера не доходит: его стирает упаковка (scripts/test_content_ext_pack.py)."""
     cid = make(db)
-    demand = {"count": 100, "month": "2026-11", "region": "Москва", "checked_at": "2026-12-09", "source": "wordstat",
-              "snapshot": "clients/kuhni/wordstat/2026-12-09.json@sha256:" + "b" * 64}
-    put(tmp_path, "kuhni", "2026-12-17.json", body_of(db, cid, topic("как выбрать кухню", demand=demand)))
+    bad = {**demand(100), "snapshot": "без хеша"}
+    put(tmp_path, "kuhni", "2026-12-17.json", body_of(db, cid, topic("как выбрать кухню", demand=bad)))
     [r] = run(tmp_path)
-    assert r.status == "topics_refused" and r.reason == "demand_from_model:0:demand"
+    assert r.status == "topics_refused" and r.reason == "bad_demand:0:demand.snapshot"
 
 
 def test_pii_in_query_or_asset_is_refused(db, tmp_path):

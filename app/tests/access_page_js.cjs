@@ -592,6 +592,14 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(nogoogle.text(1), /Создавать ничего не нужно/);
   assert.equal(nogoogle.elements.done.hidden, false);
   assert.ok(nogoogle.card(1).children.some(c => c.tag === 'button' && c.textContent === 'Войти в другой аккаунт'));
+  // то же, когда мы добавляем сайт сами: подойдет и прежний аккаунт
+  const addable = setup('#secret', {replies: [{...both, google_add:true, google:step('missing')}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});
+  await settle();
+  assert.doesNotMatch(addable.text(1), /Создавать ничего не нужно/);
+  assert.match(addable.text(1), /Если нет, войдите в этот же/);
+  assert.deepEqual(buttons(addable.card(1)), ['Подключить Google']);
+  await addable.press(1, 'Подключить Google');
+  assert.equal(addable.calls.at(-1)[1].add, true);
   // от клиента ждут разрешения добавить недостающее: просьба на виду, «Готово» после ответа, отказ оставляет доступ
   const asks = setup('#secret', {replies: [{...both, yandex:{...step('connected'), ask:true}, yandex_extend:true}, {...both, yandex_extend:true}]});
   await settle();

@@ -131,7 +131,7 @@ describe("карточка «Сайт в Google»", () => {
   });
 
   it("у каждой причины сервера есть слова, незнакомая читается как «работаем сами»", () => {
-    for (const need of ["check_account", "grant", "reconnect", "app", "refused", "too_many", "waiting", "install_code", "install_plugin", "allow_plugin", "plugin_other_value", "plugin_blocked", "reconnect_wordpress"])
+    for (const need of ["check_account", "grant", "reconnect", "app", "refused", "too_many", "waiting", "restart", "code_not_visible", "install_code", "install_plugin", "allow_plugin", "plugin_other_value", "plugin_blocked", "reconnect_wordpress"])
       expect(addText(add({ need })).title).not.toBe(addText(add()).title);
     expect(addText(add({ need: "novaya" }))).toEqual(addText(add()));
     expect(addTask(add({ tag: TAG }))).toContain(TAG);

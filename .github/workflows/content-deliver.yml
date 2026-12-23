@@ -11,7 +11,7 @@ name: Доставка статей из закрытого репозитори
 # нарушениями не доставляется (запуск красный, на сервере остается прежний каталог), в журнал идут только счетчики.
 on:
   schedule:
-    - cron: '23 * * * *'   # раз в час: публикация идет по дате статьи (article.publish_after), задержка до часа допустима
+    - cron: '23 * * * *'   # запасное, обычно будит delivery-pulse.yml: публикация идет по дате статьи (article.publish_after), задержка до часа допустима
   workflow_dispatch:
     inputs:
       reimport:
@@ -36,7 +36,7 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     environment: production
-    timeout-minutes: 20
+    timeout-minutes: 60   # обычно минуты; первая доставка на пустой сервер везет весь снимок (до 2 ГБ, Issue 893)
     env:
       CONTENT_REPO: bogdan0dzuba/ech-content
       SSH_OPTS: -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=20 -o ServerAliveInterval=15
@@ -187,8 +187,23 @@ jobs:
           ct=$(git -C "$RUNNER_TEMP/ext" log -1 --format=%ct HEAD)
           [[ "$ct" =~ ^[1-9][0-9]{8,10}$ ]] || { echo "::error::время коммита не определено"; exit 1; }
           echo "ct=$ct" >> "$GITHUB_OUTPUT"
+          # Число спроса в темы ставит упаковка (#769, W2). Релиз без этого правила отверг бы весь набор (demand_from_model),
+          # поэтому сначала спрашиваем код текущего релиза: до выката и после отката наборы идут без чисел.
+          demand=()
+          if ssh $SSH_OPTS echo "grep -q 'measured: bool = False' /opt/echo/current/api/echo_api/strategy.py" 2>/dev/null; then demand=(--demand); fi
+          # Что уже лежит на сервере (Issue 893): едут только новые и измененные файлы, остальное сервер берет из прошлого каталога.
+          # Список (в нем имена клиентов) остается в файле раннера. Не получили целиком: едет весь снимок, доставка не встает.
+          have="$RUNNER_TEMP/have.txt"; base=none
+          # reimport собирает каталог вершины заново целиком: прошлый каталог это она сама, брать файлы из нее нельзя
+          if [ "$REIMPORT" = true ]; then : > "$have"
+          elif ssh $SSH_OPTS echo "bash -s -- have" < scripts/content-repo/ext-remote.sh > "$have" 2>/dev/null; then
+            if [[ "$(head -n 1 "$have")" =~ ^base\ ([0-9a-f]{40})$ ]]; then base=${BASH_REMATCH[1]}; else : > "$have"; fi
+          else
+            echo "::notice::список файлов на сервере не получен: загружается весь снимок"; : > "$have"
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
           # stderr упаковки в журнал не идет (трассировка Python содержала бы путь с именем клиента)
-          out=$(python3 -I scripts/content_ext_pack.py "$RUNNER_TEMP/ext" "$RUNNER_TEMP/content-ext.tgz" "$ct" 2>/dev/null) \
+          out=$(python3 -I scripts/content_ext_pack.py "$RUNNER_TEMP/ext" "$RUNNER_TEMP/content-ext.tgz" "$ct" "$have" "${demand[@]}" 2>/dev/null) \
             || { echo "::error::упаковка статей не прошла (предел файлов или размера, либо ошибка чтения); подробности не печатаются: журнал публичный"; exit 1; }
           echo "$out"
           if [[ "$out" == "файлов: 0, "* ]]; then
@@ -198,24 +213,34 @@ jobs:
           else
             echo "files=1" >> "$GITHUB_OUTPUT"
           fi
-          rm -rf "$RUNNER_TEMP/ext"
+          bytes=$(printf '%s\n' "$out" | sed -n 's/^в архиве файлов: [0-9]*, байт: \([0-9]*\); уже на сервере: [0-9]*$/\1/p')
+          [[ "$bytes" =~ ^[0-9]+$ ]] || { echo "::error::размер архива не определен"; exit 1; }
+          echo "bytes=$bytes" >> "$GITHUB_OUTPUT"
+          rm -rf "$RUNNER_TEMP/ext" "$have"
       - name: Загрузить на сервер (новый каталог, готовый каталог не меняется)
         id: upload
         if: ${{ steps.pack.outcome == 'success' }}
         env:
           TIP: ${{ steps.tip.outputs.sha }}
+          BASE: ${{ steps.pack.outputs.base }}
+          BYTES: ${{ steps.pack.outputs.bytes }}
         run: |
           set -o pipefail
           d=/opt/echo/content-ext/$TIP
-          if ssh $SSH_OPTS echo "test -d $d"; then
+          if [ "$REIMPORT" != true ] && ssh $SSH_OPTS echo "test -d $d"; then
             echo "каталог коммита $TIP уже на сервере, загрузка пропущена"
           else
             full=$(sha256sum "$RUNNER_TEMP/content-ext.tgz" | cut -d' ' -f1)
             up=$d.up-${full:0:12}
+            # брошенные загрузки убираются здесь же, до проверки: последний шаг при отказе не идет; места должно хватить и на архив, и на распаковку: полный диск остановил бы базу
+            ssh $SSH_OPTS echo "bash -s -- space $BYTES ${up##*/}" < scripts/content-repo/ext-remote.sh || { echo "::error::загрузка не начата: нет места на диске сервера (строка выше) или связи с ним"; exit 1; }
             UPLOAD_SSH="ssh $SSH_OPTS echo" ops/upload-chunks.sh "$RUNNER_TEMP/content-ext.tgz" "$up"
-            # Распаковка от echo-deploy; ошибки tar (в них имена файлов) в журнал не идут. Проверку состава делает echo-ctl в снимке root.
-            # Права: группа каталога (идентификатор копирования, setgid у /opt/echo/content-ext) читает, прочие локальные пользователи нет.
-            ssh $SSH_OPTS echo "set -e; umask 027; rm -rf $d.tmp; mkdir $d.tmp; [ \"\$(cat $up/p.[0-9][0-9][0-9][0-9] | sha256sum | cut -d' ' -f1)\" = $full ]; cat $up/p.[0-9][0-9][0-9][0-9] | tar -xzf - -C $d.tmp 2>/dev/null || { echo 'распаковка не удалась'; exit 1; }; test -d $d.tmp/content; chmod -R u+rwX,g+rX,g-w,o-rwx $d.tmp; mv -T $d.tmp $d; rm -rf -- $up" < /dev/null
+            # reimport пакует заново: каталог, собранный до выката или отката сервера, мог быть с числами спроса или без них.
+            # Прежний каталог убирается только после загрузки нового архива
+            if [ "$REIMPORT" = true ]; then ssh $SSH_OPTS echo "rm -rf -- $d 2>/dev/null" || { echo "::error::старый каталог коммита не удален"; exit 1; }; fi
+            # Сборка от echo-deploy: новое из архива, остальное из прошлого каталога, сверка хэшей всего каталога, права, перенос.
+            # Проверку состава делает echo-ctl в снимке root.
+            ssh $SSH_OPTS echo "bash -s -- build $TIP $BASE $full" < scripts/content-repo/ext-remote.sh
           fi
       - name: Импорт (только если коммит все еще вершина main ech-content)
         id: import

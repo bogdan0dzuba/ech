@@ -734,7 +734,8 @@ a { color: #2358b8 }
          add(card, 'p', 'Google может предупредить, что приложение не прошло его проверку: мы ее еще не прошли. ' +
            'Чтобы продолжить, нажмите «Дополнительные настройки» и ссылку перехода к Echo AI. ' +
            'Сомневаетесь: пропустите шаг.', 'muted');
-         add(card, 'button', other && !addSite ? 'Войти в другой аккаунт' : 'Подключить ' + service.name, other ? 'secondary' : '')
+         add(card, 'button', other && !addSite ? 'Войти в другой аккаунт' : 'Подключить ' + service.name,
+           other ? 'secondary' : '')
            .onclick = () => connect(id, addSite);
        }
        if (!['skipped', 'lost'].includes(status) && !other) {

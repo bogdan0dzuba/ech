@@ -114,6 +114,18 @@ describe("Стратегия продвижения", () => {
     expect(screen.queryByTestId("site-actions")).toBeNull();
   });
 
+  it("спрос показан числом и запросом, чей он", async () => {
+    const s = state();
+    const topic = s.strategy!.result.topics.find((t) => t.key === "калькулятор котл")!;
+    topic.demand = { count: 880, month: "2026-11", region: "Челябинск", checked_at: "2026-12-09", source: "wordstat", phrase: "калькулятор котла" };
+    show({ getStrategy: vi.fn().mockResolvedValue(s) });
+    await screen.findByRole("table", { name: "План месяца" });
+    const row = document.querySelector('table[aria-label^="Кластер"] [data-topic="калькулятор котл"]') as HTMLElement;
+    expect(row.textContent).toContain("880");
+    expect(row.textContent).toContain("по запросу «калькулятор котла»");
+    expect(within(row).queryByText("нет данных")).toBeNull();
+  });
+
   it("команда видит «Что сделать на сайте до статей»", async () => {
     show({}, "owner", "admin");
     await screen.findByRole("table", { name: "План месяца" });

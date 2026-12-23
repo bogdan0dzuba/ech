@@ -252,6 +252,82 @@ class Wildcard(unittest.TestCase):
                 b.validate("echo-ai.tech", ["*.b"], IP, {"echo-ai.tech"}, "apply")
 
 
+class Cname(unittest.TestCase):
+    """Одна запись CNAME блога в тестовой зоне (Issue #497)."""
+    Z, F, T = "chuikoff-partners.ru", "blog.chuikoff-partners.ru", "abc123.b.echo-ai.tech"
+
+    def go(self, action="apply", subs=None, auth=(), default=None, zone=None, names="blog", target=None, keep=None):
+        subs, log = dict(subs or {}), []
+
+        def call(method, data=None):
+            log.append((method, data))
+            if method == "domain/getList":
+                return [{"id": 1, "fqdn": "echo-ai.tech"}, {"id": 7, "fqdn": self.Z}]
+            if method == "domain/getSubdomainList":
+                return [{"fqdn": k} for k in subs]
+            if method == "dns/getData":
+                if data["fqdn"] not in subs:
+                    raise b.DnsError("нет такого", "METHOD_FAILED")
+                return {"records": {t: [{"cname" if t == "CNAME" else "value": v} for v in vs]
+                                    for t, vs in subs[data["fqdn"]].items()}}
+            if method == "domain/addSubdomainVirtual":
+                self.assertEqual(data, {"subdomain": "blog", "domain_id": 7})
+                subs[self.F] = default or {"A": ["10.0.0.1"], "MX": ["mx1.beget.com"], "TXT": ["v=spf1 redirect=beget.com"]}
+                return True
+            if method == "dns/changeRecords":
+                if not keep:
+                    subs[data["fqdn"]] = {"CNAME": [r["value"] + "." for r in data["records"]["CNAME"]]}
+                return True
+            raise AssertionError(method)
+
+        with mock.patch.object(b, "call", call), mock.patch.object(b, "auth_answers", lambda fqdn: list(auth)):
+            rc = b.main(["--action", action, "--names", names, "--zone", zone or self.Z, "--cname", target or self.T])
+        return rc, [(m, d) for m, d in log if m in ("dns/changeRecords", "domain/addSubdomainVirtual")]
+
+    def test_create_sends_one_cname(self):
+        rc, changes = self.go()
+        self.assertEqual(rc, 0)
+        self.assertEqual(changes[1:], [("dns/changeRecords", {"fqdn": self.F, "records": {"CNAME": [{"priority": 10, "value": self.T}]}})])
+
+    def test_plan_and_ready_record_change_nothing(self):
+        self.assertEqual(self.go("plan"), (0, []))
+        self.assertEqual(self.go(subs={self.F: {"CNAME": [self.T + "."]}}), (0, []))
+
+    def test_any_other_record_stops(self):
+        for recs in ({"A": ["1.2.3.4"]}, {"CNAME": ["other.example"]}, {"MX": ["mx1.beget.com"]}, {},
+                     {"CNAME": [self.T], "A": ["1.2.3.4"]}, {"CNAME": [self.T], "TXT": ["x"]}, {"CNAME": [self.T, "other.example"]}):
+            self.assertEqual(self.go(subs={self.F: recs}), (1, []), recs)
+        self.assertEqual(self.go(auth=["1.2.3.4"]), (1, []))  # имя живет в DNS вне списка поддоменов
+
+    def test_stop_after_the_node_is_created_repeats_as_conflict(self):
+        node = {"A": ["10.0.0.1"], "MX": ["mx1.beget.com"], "TXT": ["v=spf1 redirect=beget.com"]}
+        self.assertEqual(self.go(subs={self.F: node}), (1, []))
+
+    def test_zone_absent_in_the_account(self):
+        with mock.patch.object(b, "call", lambda m, d=None: [{"id": 1, "fqdn": "echo-ai.tech"}] if m == "domain/getList" else self.fail(m)):
+            self.assertEqual(b.main(["--action", "apply", "--names", "blog", "--zone", self.Z, "--cname", self.T]), 1)
+
+    def test_unexpected_default_or_unconfirmed_write_is_error(self):
+        rc, changes = self.go(default={"A": ["10.0.0.1"], "TXT": ["google-site-verification=x"]})
+        self.assertEqual((rc, [m for m, _ in changes]), (1, ["domain/addSubdomainVirtual"]))
+        self.assertEqual(self.go(keep=True)[0], 1)
+
+    def test_only_narrow_form(self):
+        for bad in ({"zone": "echo-ai.tech"}, {"zone": "lida-ai.ru"}, {"names": "*.b"}, {"names": "blog,www"}, {"names": "www"}, {"names": "mail"}, {"names": "a.b"},
+                    {"names": "@"}, {"target": "evil.example"}, {"target": "x.y.b.echo-ai.tech"}, {"target": "*.b.echo-ai.tech"},
+                    {"target": self.T + "\n"}):
+            self.assertEqual(self.go(**bad), (1, []), bad)
+
+    def test_a_records_in_the_test_zone_are_refused(self):
+        with mock.patch.object(b, "call", side_effect=AssertionError):
+            self.assertEqual(b.main(["--action", "apply", "--names", "blog", "--zone", self.Z]), 1)
+
+    def test_check(self):
+        for answers, rc in (([self.T], 0), ([], 1), (None, 1), (["other.example"], 1)):
+            with mock.patch.object(b.shutil, "which", return_value="/dig"), mock.patch.object(b, "dig_cname", return_value=answers):
+                self.assertEqual(self.go("check")[0], rc, answers)
+
+
 class Outside(unittest.TestCase):
     """Имена, которые есть в DNS, но не в getSubdomainList (app и api, добавлены владельцем вручную)."""
 

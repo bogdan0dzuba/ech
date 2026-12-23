@@ -61,6 +61,8 @@ class Issue(Seen):
     setup: Setup | None = None
     # прежний доступ к Яндексу потерян насовсем: снять выбранные счетчик и сайт Вебмастера (`access_providers.forget`)
     forget: StrictBool = False
+    # блог, имя которого показали у кнопки (`access_site.blog_offer`): запись домена клиент увидит по этой же ссылке
+    blog: str | None = Field(default=None, max_length=300)
 
 
 class Secret(BaseModel):
@@ -190,6 +192,8 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
             raise HTTPException(409, "still_connected")
         invites.restart(db, ident)  # это отключение сделано ради новой ссылки, она действует после него
     started = body.setup is not None and _begin_setup(db, cur, body.setup)
+    if body.blog:  # не вышло: ссылка все равно нужна, а карточка покажет, что блога нет
+        access_site.begin_blog(db, cur.client, cur.user.id, body.blog)
     db.add(AuditLog(client_id=cur.client.id, actor_user_id=cur.user.id, actor_role="client",
                     action="access.issue", object_id=str(ident), detail={"forget": body.forget}))
     db.commit()

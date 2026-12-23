@@ -3203,6 +3203,8 @@ export interface StrategyDemand {
   region: string | null;
   checked_at: string;
   source: string;
+  /** чей это спрос: запрос людей из снимка; у ручного набора его может не быть */
+  phrase?: string | null;
 }
 export interface StrategyTopic {
   key: string;
@@ -3873,6 +3875,8 @@ export interface SiteSetupNeed {
   connected: boolean;
   /** Доступ к Яндексу дал клиент по ссылке: шаг за ним, а не за сотрудником. */
   link: boolean;
+  /** Логин Яндекса, которым дали доступ по ссылке: сотрудник узнает по нему клиента. */
+  account?: string;
   /** Строки Вебмастера на главной точно нет (страница прочитана вся). */
   tag?: boolean;
   /** На главной есть строка yandex-verification без кода: ее заменить, а не ставить вторую. */

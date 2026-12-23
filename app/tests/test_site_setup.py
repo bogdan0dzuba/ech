@@ -52,6 +52,11 @@ WRITE = "login:info metrika:read metrika:write webmaster:hostinfo webmaster:veri
 READ = "login:info metrika:read webmaster:hostinfo webmaster:verify"
 
 
+class Gateway(FakeGateway):
+    def user_info(self, access_token):
+        return self.info
+
+
 class SiteWorld:
     """Сайт клиента: что видно на главной, что в плагине, что хранит Яндекс. Все внешние вызовы проходят здесь."""
 
@@ -205,7 +210,7 @@ class SiteWorld:
         return session_factory()
 
     def yandex(self):
-        return FakeGateway(), self
+        return Gateway(), self
 
     def wordpress(self, creds):
         return WordPressAdapter(creds, marker_secret=b"s" * 32, transport=httpx.MockTransport(self.wp),
@@ -845,7 +850,7 @@ def test_link_account_without_the_site_waits_for_a_person(db, world, write_on, b
     world.metrika_counters = world.webmaster_hosts = lambda token: pytest.fail("чужой аккаунт не читаем")
     go(db, cid, world, 2)
     site = ss.site_of(db, cid)
-    assert codes(db, cid) == ["check_account"] and ops(db, cid) == []
+    assert ss.setup_of(db, cid).needs == [{"code": "check_account", "account": "ivan"}] and ops(db, cid) == []
     assert (site.metrika_counter_id, site.webmaster_host_id, world.added) == (None, None, 0)
     offer = [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
     assert "account_checked" in offer
@@ -1063,6 +1068,65 @@ def test_only_a_counter_from_the_page_proves_the_account(db, world, by_link, on_
     assert ("write_consent" in codes(db, cid)) is not asked
 
 
+@pytest.mark.parametrize("site, asked", [("client.example", False), ("other.example", True)])
+def test_two_counters_on_the_page_prove_the_account(db, world, by_link, site, asked):
+    """На сайте работают два счетчика этого аккаунта: чей он, уже видно, остается выбрать главный."""
+    cid, uid = by_link()
+    world.counters = [{"id": n, "name": "x", "site": site, "mirrors": []} for n in (555001, 555002)]
+    world.html_ids = ["555001", "555002"]
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ("check_account" in codes(db, cid)) is asked
+    assert ("choose_counter" in codes(db, cid)) is not asked and world.added == (0 if asked else 1)
+
+
+@pytest.mark.parametrize("end", ["expired", "held", "revoked"])
+def test_login_is_kept_only_while_the_question_is_open(db, world, by_link, monkeypatch, end):
+    cid, uid = by_link()
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "check_account", "account": "ivan"}]
+    if end == "revoked":
+        connections.revoke(db, cid)
+    else:
+        if end == "held":
+            monkeypatch.setattr(ss.service_hold, "is_held", lambda *a: True)
+        else:
+            db.execute(update(SiteSetup).values(deadline_at=func.now() - timedelta(seconds=1)))
+            db.commit()
+        go(db, cid, world)
+    db.expire_all()
+    assert ss.setup_of(db, cid).needs == [{"code": "check_account"}]
+
+
+def test_silent_metrika_is_retried_before_asking(db, world, by_link, monkeypatch):
+    """Списка счетчиков нет: «прав не видно» сказать нельзя. Но долгий сбой не должен оставить без вопроса."""
+    def silent(token):
+        raise ApiError("unavailable")
+
+    cid, uid = by_link()
+    world.html_ids = ["555001", "555002"]
+    world.metrika_counters = silent
+    begin(db, cid, uid)
+    go(db, cid, world)
+    row = ss.setup_of(db, cid)
+    assert row.needs == [] and (row.next_at - row.checked_at).total_seconds() == ss.SOON
+    for _ in range(ss.SOON_CHECKS):
+        go(db, cid, world)
+    assert codes(db, cid) == ["check_account"] and world.added == 0
+
+
+def test_unknown_login_still_asks(db, world, by_link, monkeypatch):
+    def broken(self, token):
+        raise y.OAuthError("нет связи")
+
+    monkeypatch.setattr(Gateway, "user_info", broken)
+    cid, uid = by_link()
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "check_account"}]
+
+
 def test_unread_site_is_not_a_reason_to_ask(db, world, by_link, monkeypatch):
     cid, uid = by_link()
     begin(db, cid, uid)
@@ -1224,7 +1288,7 @@ def test_plugin_allowed_during_a_pass_is_not_lost(db, world):
     world.plugin = dict(EMPTY)
     wp_access(db, cid, uid, world)
     db.commit()
-    world.on_probe = lambda: aside(lambda s: ss.allow_plugin(s, cid, uid))
+    world.on_probe = lambda: aside(lambda s: (ss.allow_plugin(s, cid, uid), s.commit()))
     ss.run(cid, world)
     world.on_probe = None
     db.expire_all()

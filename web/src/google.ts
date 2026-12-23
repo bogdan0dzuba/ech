@@ -119,6 +119,11 @@ export function googleReconnectLoses(c: Connection | undefined, offers: GoogleOf
   return lost;
 }
 
+/** Ресурс GA4 работает, а новое согласие его не попросит: говорим об этом у каждой кнопки подключения (решение 1531). */
+export const losesGa4 = (me: Me): boolean =>
+  Boolean(me.site?.ga4_property_id) && googleActive(google(me)) && googleReconnectLoses(google(me), googleOffers(me)).includes("ga4");
+export const GA4_LOST_NOTE = "Google Analytics (GA4) мы больше не подключаем: после нового подключения его числа перестанут обновляться.";
+
 /**
  * Как добавить сервис, на который право не выдано (он предлагается сейчас). Без потерь: «подключите заново и отметьте право».
  * Если повторное подключение отнимет выданное, так не советуем, а говорим честно (Issue #561).

@@ -264,11 +264,11 @@ test('Вебвизор: ключ отчета аудита не попадает
   assert.match(k, /сообщения и контакты через сайт не принимаются/);
   assert.match(k, /журналы сервера и Яндекс Метрика, описано в <a href="\/politika-konfidencialnosti\/">/);
   const priv = read(out, 'politika-konfidencialnosti/index.html');
-  assert.match(priv, /Редакция от 23\.12\.2026/);
+  assert.match(priv, /Редакция от 24\.12\.2026/);
   assert.match(priv, /Яндекс Метрика<\/b> \(с Вебвизором\)/);
   assert.match(priv, /Данные получает Яндекс/);
   assert.match(priv, /кроме данных Яндекс Метрики: их хранит Яндекс/);
-  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-23</);
+  assert.match(read(out, 'sitemap.xml'), /politika-konfidencialnosti\/<\/loc><lastmod>2026-12-24</);
   // счетчик отключен: ни политика, ни контакты о Метрике не говорят
   const offDir = build({ METRIKA_ID: 'off' }).out;
   assert.ok(!/Метрик/.test(read(offDir, 'politika-konfidencialnosti/index.html').match(/<main id="main">.*<\/main>/s)[0]));

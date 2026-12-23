@@ -10,7 +10,7 @@ import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
 import { expectedGoogle, isConnectionChanged, isSiteChanged } from "../expectedSite";
 import type { GoogleOffers } from "../google";
-import { asksAdd, mayAdd, GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, googleTitle, gscLabel, showsGa4, warnsUnverified } from "../google";
+import { asksAdd, losesGa4, mayAdd, GA4_ABOUT, GA4_LOST_NOTE, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, googleTitle, gscLabel, showsGa4, warnsUnverified } from "../google";
 import { isOwner } from "../roles";
 import { hostOf } from "../wizard";
 import { clearDiscoverCache, getDiscover, isGoogleDiscover, putDiscover, withSelectedGoogle } from "../discoverCache";
@@ -48,6 +48,13 @@ function GooglePolicyLink() {
 export function GoogleConnectNote({ unverified = true }: { unverified?: boolean }) {
   const me = useMe();
   const warns = warnsUnverified(me);
+  if (losesGa4(me)) // GA4 не предлагается, значит, и предупреждения о проверке нет
+    return (
+      <div className="stack small" data-google-ga4-lost>
+        {asksAdd(me) && <p style={{ margin: 0 }}>{GOOGLE_ADD_NOTE}</p>}
+        <p style={{ margin: 0 }}>{GA4_LOST_NOTE}</p>
+      </div>
+    );
   if (asksAdd(me))
     return (
       <div className="stack small" data-google-add-note>
@@ -641,6 +648,8 @@ export function GoogleStep({
   const gscValue = gscPick !== undefined ? gscPick : initialPick(gscWhole, savedGsc, (x) => x.site_url, () => true, () => fresh);
   // GA4 (решение владельца 19.12): доступ просится при подключении, подходящий уже установленный ресурс выбирается заранее, как Search Console.
   const gaValue = gaPick !== undefined ? gaPick : initialPick(gaMatch, savedGa, (x) => x.property_id, () => true, () => fresh);
+  const offers = googleOffers(me);
+  const reach = googleAvailable(me);
   const ga4Open = true;
 
   // Подходящего нет ни в Search Console, ни в GA4: возможно, вошли не в тот аккаунт Google (Issue #578). Сбой и «не выдано» сюда не относятся.
@@ -648,8 +657,8 @@ export function GoogleStep({
   const gaNoFit = data?.analytics.status === "none" || (data?.analytics.status === "ok" && gaSplit.pickable.length === 0 && gaSplit.stale.length === 0 && gaSplit.tryable.length === 0 && !savedOutsideCutList(gaItems, savedGa, (x) => x.property_id));
   const gscPartOnly = gscSplit.pickable.length > 0 && gscWhole.length === 0;
   const adding = me.google_site_add === true && (gscNoFit || gscPartOnly) && shown !== false;
-  // GA4 не открыт: «не тот аккаунт» решаем по одному Search Console.
-  const googleNoFit = me.google_available === true && me.membership_role === "owner" && gscNoFit && (!ga4Open || gaNoFit);
+  // GA4 не открыт или сервер его не предлагает (решение 1531): «не тот аккаунт» решаем по одному Search Console.
+  const googleNoFit = me.google_available === true && me.membership_role === "owner" && gscNoFit && (!ga4Open || !reach.ga4 || gaNoFit);
   const gaUnchecked = data !== null && googleNeeds(data, { gsc: savedGsc, ga4: savedGa }).ga4 === "unchecked";
 
   // Только то, что изменилось и что мы сами видели в списке: сервис без ответа или без права выбор не трогает.
@@ -700,8 +709,6 @@ export function GoogleStep({
     }
   }
 
-  const offers = googleOffers(me);
-  const reach = googleAvailable(me);
   // Сервер не предлагает GA4, права на него нет и ресурс не выбран: о GA4 не говорим вовсе.
   const ga4Shown = showsGa4(me);
   const grants = googleGrants(g);
@@ -806,7 +813,7 @@ export function GoogleStep({
               </button>
             </Banner>
           )}
-          {googleNoFit && <OtherAccount service="google" busy={connect.busy} onSwitch={() => void connect.start(true)} />}
+          {googleNoFit && <OtherAccount service="google" ga4={ga4Shown} busy={connect.busy} onSwitch={() => void connect.start(true)} />}
           {googleNoFit && <GoogleConnectNote unverified={askGa4} />}
           {/* Сайт добавляем сами: шаги «сделайте в Google» рядом спорили бы с этим */}
           {me.site?.url && !adding && <GoogleSetup data={data} siteUrl={me.site.url} saved={{ gsc: savedGsc, ga4: savedGa }} checkAccount={googleNoFit} onCheck={retry} ga4={ga4Open} />}

@@ -11,7 +11,7 @@ import { errorText, googleErrorText } from "../errors";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { readableSite } from "../domain";
 import { reconnectNotice } from "../setup";
-import { asksAdd, mayAdd, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice, warnsUnverified } from "../google";
+import { asksAdd, GA4_LOST_NOTE, losesGa4, mayAdd, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice, warnsUnverified } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
@@ -198,7 +198,7 @@ export function ReconnectBanner() {
   if (!notice && !googleNotice) return null;
   // Плашка видна на всех экранах: с «Подключений» и шага мастера возвращаем туда же, с остальных на Главную (Issue #695).
   // Сервер просит все предложенные права на чтение, Search Console и GA4 (решение владельца 19.12.2026); выданное раньше право на GA4
-  // при настройке `gsc` повторное согласие не отнимает (решение 103, п. 2).
+  // при настройке `gsc` повторное согласие отнимает: предупреждаем под кнопкой (losesGa4, решение 1531).
   const here = () => window.location.pathname + window.location.search;
   const start = () => beginConnect(api, here()).catch((e) => toast(errorText(e)));
   const startGoogle = () => beginGoogleConnect(api, here(), false, asksAdd(me)).catch((e) => toast(googleErrorText(e)));
@@ -230,6 +230,7 @@ export function ReconnectBanner() {
               {GOOGLE_ADD_NOTE}{warnsUnverified(me) && ` ${GOOGLE_UNVERIFIED_ADD_NOTE}`}
             </p>
           )}
+          {googleNotice.canReconnect && losesGa4(me) && <p className="small" data-google-ga4-lost>{GA4_LOST_NOTE}</p>}
           {googleNotice.canReconnect && !asksAdd(me) && me.site?.ga4_property_id && warnsUnverified(me) && (
             <p className="small" data-google-unverified>
               {mayAdd(me) ? GOOGLE_UNVERIFIED_ADD_NOTE : GOOGLE_UNVERIFIED_NOTE}

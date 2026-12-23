@@ -125,7 +125,7 @@ export function privacyPage() {
 <article class="wrap prose">
 <nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Главная</a> / Политика конфиденциальности</nav>
 <h1>Политика конфиденциальности</h1>
-<p class="muted small">Редакция от 23.12.2026.</p>
+<p class="muted small">Редакция от 24.12.2026.</p>
 <h2>Кто обрабатывает данные</h2>
 <p>Данные посетителей сайта echo-ai.tech и клиентов сервиса Echo AI обрабатывает ${operator}. Почта для обращений: ${mail}.</p>
 <h2>Какие данные и зачем</h2>
@@ -147,7 +147,7 @@ ${googlePolicy(email)}
 </article>`;
   return {
     path: '/politika-konfidencialnosti/',
-    lastmod: '2026-12-23',
+    lastmod: '2026-12-24',
     title: 'Политика конфиденциальности сайта echo-ai.tech | Echo AI',
     description: 'Какие данные обрабатывает Echo AI: журналы сервера, Яндекс Метрика, письма, данные клиентов и Google. Где они хранятся и как их удалить.',
     body,

@@ -174,6 +174,7 @@ describe("плашка «нужно действие» для Google отдел�
       await show({ ...both({}, {}), site, google_offered: ["gsc"], ...over });
       expect(screen.getByRole("button", { name: "Подключить Google заново" })).toBeTruthy();
       expect(document.body.textContent).not.toContain("не прошло проверку");
+      expect(document.body.textContent).toContain("его числа перестанут обновляться"); // новое согласие отнимет GA4
     }
   });
 

@@ -886,6 +886,22 @@ describe("шаг мастера «Google»", () => {
     expect(next).toHaveBeenCalledWith(true);
   });
 
+  it("сервер просит только Search Console, сайтов на аккаунте нет: «другой аккаунт Google» предлагаем, GA4 не называем (решение 1531)", async () => {
+    await show(step(), withConn({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc"] }), { discoverGoogle: vi.fn().mockResolvedValue(discover({ search_console: { status: "none", items: [] }, analytics: { status: "not_offered", items: [] } })) });
+    await screen.findByRole("button", { name: "Подключить другой аккаунт Google" });
+    expect(screen.queryByText(/GA4/)).toBeNull();
+  });
+
+  it("GA4 выдан раньше, сервер его больше не просит: у кнопки сказано, что новое подключение его отнимет (решение 1531)", async () => {
+    const lost = (over: Partial<Me>) => withConn({ status: "action_required", reason: "refresh_rejected", scopes: [GSC_SCOPE, GA4_SCOPE] }, { site: { ...site, ga4_property_id: "111" }, ...over });
+    await show(step(), lost({ google_offered: ["gsc"] }));
+    expect(screen.getByRole("button", { name: "Подключить Google заново" })).toBeTruthy();
+    expect(screen.getByText(/его числа перестанут обновляться/)).toBeTruthy();
+    cleanup();
+    await show(step(), lost({ google_offered: ["gsc", "ga4"] }));
+    expect(screen.queryByText(/его числа перестанут обновляться/)).toBeNull();
+  });
+
   it("not_offered для GA4 при сохраненном ранее ресурсе: выбор виден и его можно снять явно", async () => {
     const me = withConn({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc"], site: { ...site, ga4_property_id: "999" } });
     const api = await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "not_offered", items: [] } })) });

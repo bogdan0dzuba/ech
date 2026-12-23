@@ -7,18 +7,21 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import event, select, text, update
 from test_access_link import H, browser, change, cid, create, issue, phone, seen, staff, status  # noqa: F401
 from test_blog import dns  # noqa: F401
-from test_site_setup import UIN, begin, codes, go, with_counter, world  # noqa: F401
+from test_site_setup import EMPTY, UIN, begin, codes, go, repo_row, with_counter, world, wp_access  # noqa: F401
 from test_wp_authorize import wp  # noqa: F401
 from test_wp_credentials import PASSWORD, PLAIN, UUID, row, unlimit
 
 from echo_api import access_site, blog_sweep, service_hold, site_setup
 from echo_api import wp_authorize as wa
+from echo_api import wp_credentials as wpc
+from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AuditLog, Client, Membership, Site, SiteSetup
+from echo_api.models import AuditLog, Client, ClientBlog, Membership, Site, SiteProbe, SiteSetup
 
 WP_HOST = "client.example"
 PAGE = "https://client.example/wp-admin/options-general.php"
@@ -85,7 +88,8 @@ def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue)
     setup_state(db, owner, needs=[])
     token = issue(web, owner, WP_HOST)
     assert seen(phone, token)["site"]["wordpress"] == {
-        "status": "pending", "again": False, "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload",
+        "status": "pending", "again": False, "tag": False,
+        "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload",
         "settings_url": "https://client.example/wp-admin/options-general.php?page=echo-ai-connect"}
     assert status(web, owner)["wordpress"] == "pending"
     assert allow(phone, state_of(press(phone, token))) == "ok"
@@ -97,6 +101,52 @@ def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue)
     assert phone.get("/api/me").status_code == 401  # вход человеку не выдан
     journal = json.dumps([[a.action, a.object_id, a.detail] for a in db.scalars(select(AuditLog))], default=str)
     assert PLAIN not in journal and PASSWORD not in journal and token not in journal and '"by_link": true' in journal
+
+
+def test_allow_button_lets_the_plugin_take_the_counter(web, owner, phone, wp, db, queue):  # noqa: F811
+    """Сотрудник нажал «Запросить доступы» раньше, чем узнали движок: действия «передать плагину» в его согласии нет.
+    Его дает человек на своем сайте, второй раз сотрудника не спрашиваем. Без согласия сотрудника ничего не меняем."""
+    before = ["counter_create", "webmaster_add"]
+    actions = lambda: db.scalar(select(SiteSetup.consent_actions)  # noqa: E731
+                                .execution_options(populate_existing=True))
+    for active, source, host, want in ((True, "owner", WP_HOST, [*before, "install_wordpress"]),
+                                       (True, "link", WP_HOST, before), (True, "owner", "drugoi.example", before),
+                                       (False, "owner", WP_HOST, before)):
+        setup_state(db, owner, needs=[], consent_actions=before, consent_source=source, host=host,
+                    status="active" if active else "off")
+        site_setup.allow_plugin(db, cid(owner), None)
+        db.commit()
+        assert actions() == want, (active, source, host)
+    setup_state(db, owner, needs=[{"code": "install_plugin", "connected": False}], consent_actions=before,
+                consent_source="owner", host=WP_HOST, status="active")
+    asked = lambda: site_setup.view(db, cid(owner))["needs"][0].get("link")  # noqa: E731
+    assert asked() is None  # ссылки нет: плагин ставит сотрудник
+    token = issue(web, owner, WP_HOST)
+    assert asked() is True
+    assert allow(phone, state_of(press(phone, token)), rejected="true") != "ok" and actions() == before
+    unlimit(db)
+    assert allow(phone, state_of(press(phone, token))) == "ok" and actions() == [*before, "install_wordpress"]
+    journal = [a for a in db.scalars(select(AuditLog)) if a.action == "site_setup.allow_plugin"]
+    assert len(journal) == 2 and journal[-1].detail["by_link"] is True
+    assert journal[-1].actor_user_id == row(db).created_by is not None
+    assert db.scalar(select(SiteSetup.needs)) == []  # прежняя просьба не висит до следующего прохода
+
+
+def test_access_and_the_plugin_action_are_saved_together(web, owner, phone, wp, db, monkeypatch):  # noqa: F811
+    """Сбой посередине не оставляет доступ без действия: повторное «Разрешить» ответило бы already_connected."""
+    before = ["counter_create", "webmaster_add"]
+    setup_state(db, owner, needs=[], consent_actions=before, consent_source="owner", host=WP_HOST, status="active")
+    token = issue(web, owner, WP_HOST)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("обрыв")
+
+    monkeypatch.setattr(site_setup, "nudge", broken)  # последнее, что делает сохранение перед commit
+    assert allow(phone, state_of(press(phone, token))) != "ok"
+    db.rollback()
+    saved = row(db)
+    assert saved is None or saved.status != "active"
+    assert db.scalar(select(SiteSetup.consent_actions)) == before
 
 
 def test_without_the_plugin_or_for_another_engine(web, owner, phone, wp, db):  # noqa: F811
@@ -370,9 +420,27 @@ def test_page_waits_while_the_setup_finds_out_itself(web, owner, phone, db, monk
     token = issue(web, owner, WP_HOST)
     real = site_setup.view
     monkeypatch.setattr(site_setup, "view", lambda *a, **kw: {**real(*a, **kw), "yandex": True})
-    for needs, want in (([], True), ([{"code": "counter_unknown"}], True), ([{"code": "write_consent"}], False)):
+    for needs, want in (([], True), ([{"code": "counter_unknown"}], True), ([{"code": "write_consent"}], False),
+                        ([{"code": "add_webmaster"}], True), ([{"code": "site_closed"}], True)):
         setup_state(db, owner, needs=needs)
         assert seen(phone, token)["site"]["checking"] is want
+    steps = {"code": True, "webmaster": False, "counter": True, "data": True}
+    monkeypatch.setattr(site_setup, "view", lambda *a, **kw: {**real(*a, **kw), "yandex": True, "steps": steps})
+    for needs, want in (([], True), ([{"code": "add_webmaster"}], False)):  # счетчик работает: клиенту ждать нечего
+        setup_state(db, owner, needs=needs)
+        assert seen(phone, token)["site"]["checking"] is want
+
+
+@pytest.mark.parametrize("need", site_setup.STAFF_NEEDS)
+def test_what_the_staff_sorts_out_is_not_shown_to_the_client(db, world, monkeypatch, need):  # noqa: F811
+    """Раунд 9: из-за работы сотрудника страница клиента не теряет «готовим код» и «настройка идет»."""
+    client, user = with_counter(db, world, engine="tilda")
+    begin(db, client, user)
+    real, channel = site_setup.view, "tilda"
+    monkeypatch.setattr(site_setup, "view", lambda *a: {**real(*a), "needs": [{"code": need}], "channel": channel})
+    assert access_site.page_state(db, client)["code"] == {"status": "preparing"}
+    channel = "wordpress"
+    assert access_site.page_state(db, client)["checking"] is True
 
 
 def test_plugin_step_is_shown_when_access_is_given(web, owner, phone, wp, db, queue):  # noqa: F811
@@ -393,6 +461,216 @@ def test_plugin_step_is_shown_when_access_is_given(web, owner, phone, wp, db, qu
     assert status(web, owner)["wordpress"] == "connected"  # у сотрудника шаг плагина назван в карточке настройки
 
 
+@pytest.mark.parametrize("need", access_site.PLUGIN_TROUBLE)
+def test_plugin_that_did_not_take_the_counter_is_not_ready(web, owner, phone, wp, db, queue, need):  # noqa: F811
+    """Раунд 13, п. 8: доступ есть, а счетчика на сайте нет. «Подключено» это только про статьи."""
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    setup_state(db, owner, needs=[{"code": need}])
+    assert seen(phone, token)["site"]["wordpress"]["status"] == need
+    queue.jobs.clear()
+    site_setup._queued.clear()
+    phone.post("/access-link/site/check", headers=H, json={"token": token})
+    assert len(queue.jobs) == (need == "code_not_visible")  # очистить кэш может клиент, остальное сотрудник
+
+
+@pytest.mark.parametrize("channel", ["wordpress", "repo"])
+def test_sleeping_counter_is_shown_where_we_install_the_code(db, world, monkeypatch, channel):  # noqa: F811
+    """Раунд 13, п. 7: вставка не работает или стоит в тег-менеджере. Кода не даем, но и «готово» не пишем."""
+    client, user = with_counter(db, world)
+    if channel == "repo":
+        world.engine = "static"
+        change(db, update(Site).where(Site.client_id == client).values(engine="static"))
+        repo_row(db, client, user)
+    else:
+        world.plugin = dict(EMPTY)
+        wp_access(db, client, user, world)
+    world.tag_manager = True
+    begin(db, client, user)
+    go(db, client, world, 3)
+    assert codes(db, client) == ["install_code"]
+    code = lambda: access_site.page_state(db, client)["code"]  # noqa: E731
+    assert code() == {"status": "check", "check": "unseen", "counter_id": "555001"}
+    world.visits = {555001: 4}
+    go(db, client, world)
+    # данные идут, счетчик искать нечего; без плагина метатег Вебмастера ставит сотрудник: называем только его
+    want = {"status": "staff", "tag": True} if channel == "repo" else None
+    assert (access_site.page_state(db, client) or {}).get("code") == want
+    real = site_setup.view
+    tag = {"status": "staff", "tag": True}
+    for need, verified, want in ((("install_code", "in_template"), False, tag),
+                                 (("install_code", "inactive"), False, None),
+                                 (("install_code", "in_template"), True, None), (("approve_repo_pr", None), False, tag),
+                                 (("approve_repo_pr", None), True, None)):
+        steps = {"code": True, "webmaster": verified, "counter": True, "data": True}
+        need = {"code": need[0], "reason": need[1]}
+        monkeypatch.setattr(site_setup, "view", lambda *a, need=need, steps=steps: {
+            **real(*a), "status": "active", "needs": [need], "steps": steps})
+        assert (access_site.page_state(db, client) or {}).get("code") == want
+    steps = {"code": False, "webmaster": True, "counter": True, "data": False}
+    for needs, want in ((("install_code", "inactive"), "check"), (("install_code", "metrika_silent"), "wait"),
+                        (("install_code", "pr_closed"), "staff"), (("install_code", None), "staff"),
+                        (("code_not_visible", None), "staff" if channel == "repo" else None),
+                        (("choose_counter", None), "staff"), (("approve_repo_pr", None), "staff"),
+                        (("reconnect_repo", None), "staff"), (("add_webmaster", None), None)):
+        need = {"code": needs[0], **({"reason": needs[1]} if needs[1] else {})}
+        monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {**real(*a), "status": "active", "needs": [need],
+                                                                       "steps": steps})
+        assert ((access_site.page_state(db, client) or {}).get("code") or {}).get("status") == want, needs
+        if needs[1] == "inactive":
+            assert code()["check"] == "off"
+
+
+def test_working_counter_is_not_blamed_for_the_missing_tag(db, world):  # noqa: F811
+    """Счетчик работает, плагин не дает поставить только код подтверждения Яндекса: так и говорим."""
+    client, user = with_counter(db, world)
+    wp_access(db, client, user, world)
+    world.html_ids, world.wp = ["555001"], lambda request: httpx.Response(500)
+    begin(db, client, user)
+    card = lambda: access_site.page_state(db, client)["wordpress"]  # noqa: E731
+    go(db, client, world, 5)
+    assert codes(db, client) == ["plugin_blocked"]
+    assert (card()["status"], card()["tag"]) == ("plugin_blocked", True)
+    assert access_site.page_state(db, client)["code"] is None
+    world.html_ids = []
+    go(db, client, world, 5)
+    assert (card()["status"], card()["tag"]) == ("plugin_blocked", False)
+
+
+def test_recheck_that_finds_the_access_alive_continues_the_setup(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    setup_state(db, owner, needs=[{"code": "reconnect_wordpress"}])
+    read = row(db)  # «Проверить» прочла доступ, пока он еще работал
+    with session_factory()() as other:  # а настройка тем временем его сняла
+        assert wpc.mark_lost(other, cid(owner), read.app_password_enc, "credentials")
+    change(db, text("UPDATE site_setup SET next_at = now() + interval '1 day'"))
+    attempt = wpc.begin_attempt(db, cid(owner))  # номер взят после отказа, сама строка прочитана раньше
+    found = wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, attempt)
+    assert found.status == "active"
+    assert db.scalar(text("SELECT next_at <= now() FROM site_setup"))
+    assert seen(phone, token)["site"]["wordpress"]["status"] == "reconnect_wordpress"  # до прохода это не «Подключено»
+
+
+@pytest.mark.parametrize("act", [
+    lambda db, read: wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None, 9),
+    lambda db, read: wpc.mark_lost(db, read.client_id, read.app_password_enc, "credentials"),
+    lambda db, read: wpc.revoke(db, read.client_id, None)])
+def test_client_is_locked_before_the_access(web, owner, phone, wp, db, act):  # noqa: F811
+    """Порядок как в PUT /api/site: иначе «Проверить» или «Отключить» и сохранение сайта блокируют друг друга."""
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    read, seen_sql = row(db), []
+    log = lambda conn, cur, sql, *a: seen_sql.append(sql)  # noqa: E731
+    event.listen(db.get_bind(), "before_cursor_execute", log)
+    try:
+        assert act(db, read)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", log)
+    locks = [q for q in seen_sql if " FOR " in q or q.startswith("UPDATE")]
+    assert "FROM client" in locks[0] and "FOR KEY SHARE" in locks[0]
+    assert "wp_credential" in locks[1]
+
+
+@pytest.mark.parametrize("engine", ["tilda", "wordpress"])
+def test_counter_that_waits_for_the_staff_is_not_ready(db, world, monkeypatch, engine):  # noqa: F811
+    """Счетчика на сайте нет, решает сотрудник: «Готово» рано. Разрешения Яндекса тоже за ним, если карточка Яндекса
+    их у клиента не просит (решение 1424)."""
+    client, user = with_counter(db, world, engine=engine)
+    begin(db, client, user)
+    real, steps = site_setup.view, {"code": False, "webmaster": True, "counter": False, "data": False}
+    waits = {"choose_counter": "choose", "create_counter": None, "counter_failed": None, "counter_maybe": "taken",
+             "counter_shared": "taken", "foreign_counter": "taken", "counter_in_other_project": "taken",
+             "counter_no_access": "no_access", "write_consent": "grant", "grant_counter_write": "grant"}
+    for need, why in waits.items():
+        want = {"status": "staff", **({"why": why} if why else {})}
+        monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {
+            **real(*a), "status": "active", "needs": [{"code": need}], "steps": steps})
+        assert (access_site.page_state(db, client) or {}).get("code") == want, need
+
+
+@pytest.mark.parametrize("trouble", ["install_plugin", "allow_plugin", "code_not_visible"])
+@pytest.mark.parametrize("need", ["write_consent", "grant_webmaster", "webmaster_limit"])
+def test_webmaster_trouble_does_not_take_the_plugin_step_from_the_client(db, world, monkeypatch, trouble, need):  # noqa: F811
+    """Счетчик выбран и ждет плагина или кэша, а разрешения нет только на Вебмастер: про счетчик не говорим, что
+    дальше все сделает сотрудник."""
+    client, user = with_counter(db, world)
+    wp_access(db, client, user, world)
+    begin(db, client, user)
+    real, steps = site_setup.view, {"code": False, "webmaster": False, "counter": True, "data": False}
+    monkeypatch.setattr(site_setup, "view", lambda *a: {
+        **real(*a), "status": "active", "needs": [{"code": need}, {"code": trouble}], "steps": steps})
+    state = access_site.page_state(db, client)
+    assert (state["wordpress"]["status"], state["code"], state["checking"]) == (trouble, None, False)
+
+
+@pytest.mark.parametrize("channel", ["tilda", "bitrix", "other", "static"])
+def test_site_we_still_look_at_is_not_ready_where_a_person_puts_the_code(db, world, monkeypatch, channel):  # noqa: F811
+    """Причина разберется сама или сайт не открылся: код еще может понадобиться, «Готово» рано (решение 1424)."""
+    client, user = with_counter(db, world, engine="tilda")
+    begin(db, client, user)
+    real = site_setup.view
+    for needs, code, want in ((["site_closed"], False, True), (["counter_unknown"], False, True),
+                              (["add_webmaster", "site_closed"], False, True), ([], False, False),
+                              (["site_closed", "choose_counter"], False, False), (["add_webmaster"], True, False),
+                              (["counter_unknown"], True, False), ([], True, False),
+                              (["write_consent", "site_closed"], False, True), (["grant_webmaster"], False, True),
+                              (["webmaster_limit", "site_closed"], False, True), (["grant_webmaster"], True, False)):
+        steps = {"code": code, "webmaster": False, "counter": True, "data": code}
+        monkeypatch.setattr(site_setup, "view", lambda *a, needs=needs, steps=steps: {
+            **real(*a), "status": "active", "needs": [{"code": n} for n in needs], "steps": steps, "channel": channel})
+        assert access_site.page_state(db, client)["checking"] is want, needs
+
+
+@pytest.mark.parametrize("engine", ["tilda", "wordpress", "repo"])
+def test_unconfirmed_site_with_a_working_counter_is_not_ready(db, world, monkeypatch, engine):  # noqa: F811
+    """Раунд 14, п. 20-22: счетчик работает, а Вебмастер сам не подтвердится. Говорим почему и кто разберется."""
+    client, user = with_counter(db, world, engine="tilda")
+    begin(db, client, user)
+    real, steps = site_setup.view, {"code": True, "webmaster": False, "counter": True, "data": True}
+    cases = [({"code": "webmaster_limit"}, "limit"), ({"code": "grant_webmaster"}, "grant"),
+             ({"code": "write_consent"}, "grant"), ({"code": "webmaster_other_code"}, "other_code"),
+             ({"code": "webmaster_other_code", "empty_tag": True}, None)]
+    for need, why in cases:
+        monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {
+            **real(*a), "status": "active", "needs": [need], "steps": steps, "channel": engine,
+            "values": {"counter_id": "555001", "counter_code": "<script>", "verification_tag": "<meta>"}})
+        state = access_site.page_state(db, client)
+        if engine == "tilda" and need["code"] == "webmaster_other_code":
+            assert state["code"]["status"] == "ready"  # код меняет тот, кто ведет сайт
+            continue
+        assert state["code"] == {"status": "staff", "tag": True, **({"why": why} if why else {})}
+        assert state["checking"] is False
+    monkeypatch.setattr(site_setup, "view", lambda *a: {
+        **real(*a), "status": "active", "needs": [{"code": "counter_no_access"}],
+        "steps": {**steps, "webmaster": True, "data": False}, "channel": engine})
+    assert access_site.page_state(db, client)["code"] == {"status": "staff", "why": "no_access"}
+    monkeypatch.setattr(site_setup, "view", lambda *a: {
+        **real(*a), "status": "active", "needs": [{"code": "webmaster_limit"}], "steps": {**steps, "webmaster": True},
+        "channel": engine})
+    assert (access_site.page_state(db, client) or {}).get("code") in (None, {"status": "done"})
+
+
+def test_link_restores_the_access_the_site_refused(web, owner, phone, wp, db):  # noqa: F811
+    """Раунд 13, п. 4: настройка узнала, что пароль не принимают, и действующая ссылка предлагает вернуть доступ."""
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    used = row(db).app_password_enc
+    assert press(phone, token).status_code == 409
+    assert wpc.mark_lost(db, cid(owner), b"other", "credentials") is False  # доступ тем временем заменили
+    assert seen(phone, token)["site"]["wordpress"]["status"] == "connected"
+    assert wpc.mark_lost(db, cid(owner), used, "credentials") is True
+    assert wpc.mark_lost(db, cid(owner), used, "credentials") is False  # второй раз в журнал не пишем
+    assert status(web, owner)["wordpress"] == "lost"
+    shown = seen(phone, token)["site"]["wordpress"]
+    assert (shown["status"], shown["again"]) == ("pending", True)
+    unlimit(db)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    assert row(db).status == "active"
+    with pytest.raises(ValueError):
+        wpc.mark_lost(db, cid(owner), used, "network")
+
+
 def test_wordpress_in_a_folder_is_offered_at_its_address(web, owner, phone, wp, db):  # noqa: F811
     """Доступ к WordPress в подкаталоге потерян: по ссылке клиента ведем туда же, а не в корень сайта."""
     token = issue(web, owner, WP_HOST)
@@ -408,6 +686,38 @@ def test_wordpress_in_a_folder_is_offered_at_its_address(web, owner, phone, wp, 
     assert url.startswith("https://client.example/shop/wp-admin/")
     change(db, text("UPDATE wp_credential SET site_url = 'https://other.example/shop'"))  # адрес сайта сменили
     assert seen(phone, token)["site"]["wordpress"]["upload_url"].startswith("https://client.example/wp-admin/")
+
+
+@pytest.mark.parametrize("path, code", [("/shop", None), ("shop", "bad_path"), ("//evil.example", "bad_path"),
+                                        ("/../x", "bad_path"), ("other.ru/shop", "bad_path"),
+                                        ("/@evil.example", "bad_path")])
+def test_first_access_to_wordpress_in_a_folder(web, owner, phone, wp, db, path, code):  # noqa: F811
+    """Прежнего доступа нет: папку называет человек, хост остается наш."""
+    token = issue(web, owner, WP_HOST)
+    wp.base, wp.endpoint = "/shop", "https://client.example/shop/wp-admin/authorize-application.php"
+    resp = phone.post("/access-link/site/wordpress", headers=H, json={"token": token, "path": path})
+    if code:
+        assert (resp.status_code, resp.json()) == (422, {"error": code})
+        return
+    assert resp.json()["url"].startswith("https://client.example/shop/wp-admin/options-general.php?")
+    state = parse_qs(urlsplit(resp.json()["url"]).query)["echo_state"][0]
+    assert allow(phone, state, site_url="https://client.example") == "host_mismatch"  # ответила другая установка
+    unlimit(db)
+    resp = phone.post("/access-link/site/wordpress", headers=H, json={"token": token, "path": path})
+    state = parse_qs(urlsplit(resp.json()["url"]).query)["echo_state"][0]
+    assert allow(phone, state, site_url="https://client.example/shop") == "ok"
+    assert row(db).site_url == "https://client.example/shop"
+    assert seen(phone, token)["site"]["wordpress"]["settings_url"].startswith("https://client.example/shop/wp-admin/")
+
+
+def test_wordpress_moved_from_a_folder_to_the_root(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    change(db, text("UPDATE wp_credential SET status = 'needs_action', site_url = 'https://client.example/shop'"))
+    token = issue(web, owner, WP_HOST)
+    unlimit(db)
+    resp = phone.post("/access-link/site/wordpress", headers=H, json={"token": token, "path": "/"})
+    assert allow(phone, state_of(resp)) == "ok" and row(db).site_url == "https://client.example"
 
 
 def test_blog_record_is_shown_and_checked(web, owner, phone, db, dns):  # noqa: F811
@@ -450,7 +760,8 @@ def test_added_record_is_checked_again_without_the_page(web, owner, phone, db, d
 
 @pytest.mark.parametrize("method, problem, kinds", [
     ("txt", "a_missing", ["A"]), ("txt", "a_wrong", ["A"]), ("cname", "a_missing", ["CNAME"]),
-    ("cname", "cname_present", ["CNAME"]), ("txt", "aaaa_present", []), ("txt", "caa_blocks", [])])
+    ("cname", "cname_present", ["CNAME"]), ("txt", "aaaa_present", []), ("txt", "caa_blocks", []),
+    ("txt", "caa_critical", [])])
 def test_confirmed_domain_without_a_working_record_is_not_connected(web, owner, phone, db, dns, method, problem, kinds):  # noqa: F811
     """Раунд 7 #1206, п. 7: владение подтверждено записью TXT, а адрес не ведет к нам."""
     engine(db, owner, "tilda")
@@ -494,3 +805,129 @@ def test_code_steps_are_the_words_of_the_cabinet():
     shown = {name or "other": tuple(re.findall(r'"((?:[^"\\]|\\.)*)"', items)) for name, _, items in cases}
     for channel, steps in access_site.CODE_STEPS.items():
         assert shown[channel] == steps, channel
+
+
+# ---------- блог вместе со ссылкой: Тильда на своем домене (Issue #807) ----------
+
+
+NO_BLOG = {"status": "none", "url": None, "via": None}
+
+
+def probe(db, headers, host=WP_HOST, blog=NO_BLOG, **over):
+    result = {"status": "ok", "url": f"https://{host}/", "engine": "tilda", "blog": blog, **over}
+    change(db, text("DELETE FROM site_probe"))
+    db.add(SiteProbe(client_id=cid(headers), host=host, result=result))
+    db.commit()
+
+
+@pytest.fixture
+def tilda(web, staff, db):  # noqa: F811
+    headers = create(web, WP_HOST)
+    engine(db, headers, "tilda")
+    probe(db, headers)
+    return headers
+
+
+def ask(web, headers, blog=None, host=WP_HOST):
+    resp = web.post("/api/access-link", headers=headers, json={"domain": host, **({"blog": blog} if blog else {})})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+BLOG = "blog." + WP_HOST
+
+
+def test_blog_for_tilda_starts_with_the_link(web, tilda, phone, db, dns):  # noqa: F811
+    assert status(web, tilda)["blog"] == {"status": "offer", "host": BLOG, "name": BLOG}
+    got = ask(web, tilda, BLOG)
+    assert got["blog"] == {"status": "pending", "host": BLOG, "name": BLOG}
+    site = db.scalar(select(Site).where(Site.client_id == cid(tilda)))
+    assert (site.blog_place, site.blog_url) == ("subdomain", None)
+    assert web.get("/api/blog", headers=tilda).json()["state"] == "unverified"
+    record = seen(phone, urlsplit(got["url"]).fragment)["site"]["dns"]
+    assert (record["status"], record["host"]) == ("pending", BLOG) and record["records"]
+    token = db.scalar(text("SELECT verify_token FROM client_blog"))
+    assert ask(web, tilda, BLOG)["blog"]["status"] == "pending"  # новая ссылка записи клиента не меняет
+    assert db.scalar(text("SELECT verify_token FROM client_blog")) == token
+    change(db, text("UPDATE client_blog SET verified_at = now(), dns_status = 'ok', dns_problems = '[]'"))
+    assert status(web, tilda)["blog"]["status"] == "done"
+
+
+@pytest.mark.parametrize("problem", sorted(access_site.DNS_FIX))
+def test_staff_sees_a_broken_record_as_fix(web, tilda, phone, db, dns, problem):  # noqa: F811
+    url = ask(web, tilda, BLOG)["url"]
+    change(db, text("UPDATE client_blog SET verified_at = now(), dns_status = 'problem', "
+                    "dns_problems = to_jsonb(ARRAY[:p])").bindparams(p=problem))
+    assert status(web, tilda)["blog"] == {"status": "fix", "host": BLOG, "name": BLOG}
+    assert seen(phone, urlsplit(url).fragment)["site"]["dns"]["fix"] == [access_site.DNS_FIX[problem]]
+    # не подтвержден: записи еще ждем, прошлые замечания не важны
+    change(db, text("UPDATE client_blog SET verified_at = NULL"))
+    assert status(web, tilda)["blog"]["status"] == "pending"
+
+
+def test_link_without_consent_starts_no_blog(web, tilda, db):  # noqa: F811
+    assert ask(web, tilda)["blog"]["status"] == "offer"
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+    # имя не то, что предлагали: ссылка выпущена, блога нет
+    got = ask(web, tilda, "blog.other.example")
+    assert got["active"] is True and got["blog"]["status"] == "offer"
+    assert db.scalar(text("SELECT count(*) FROM client_blog")) == 0
+    assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) is None
+
+
+def test_name_confirmed_by_another_project_does_not_break_the_link(web, tilda, db):  # noqa: F811
+    other = create(web, "other.example")
+    db.add(ClientBlog(client_id=cid(other), host=BLOG, verify_token="t" * 32, enabled=True,
+                      verified_at=datetime.now(timezone.utc)))
+    db.commit()
+    got = ask(web, tilda, BLOG)
+    assert got["active"] is True and got["blog"]["status"] == "offer"
+    assert db.scalar(select(Site.blog_place).where(Site.client_id == cid(tilda))) is None
+
+
+@pytest.mark.parametrize("case", [
+    "wordpress", "bitrix", "place", "disabled", "found", "busy_name", "unchecked", "failed", "no_probe", "other_site",
+    "server", "repo"])
+def test_blog_is_not_offered(web, tilda, db, monkeypatch, case):  # noqa: F811
+    client = cid(tilda)
+    if case in ("wordpress", "bitrix"):
+        engine(db, tilda, case)
+    elif case == "place":
+        change(db, update(Site).where(Site.client_id == client).values(blog_place="none"))
+    elif case == "disabled":  # блог заводили и выключили: сами снова не заводим
+        assert ask(web, tilda, BLOG)["blog"]["status"] == "pending"
+        assert web.delete("/api/blog", headers=tilda).status_code == 200
+        change(db, update(Site).where(Site.client_id == client).values(blog_place=None))
+    elif case == "found":
+        probe(db, tilda, blog={"status": "found", "url": f"https://{WP_HOST}/blog", "via": "link"})
+    elif case == "busy_name":
+        probe(db, tilda, blog={"status": "subdomain_found", "url": f"https://{BLOG}/", "via": "subdomain"})
+    elif case == "unchecked":
+        probe(db, tilda, blog={"status": "no_data", "url": None, "via": None})
+    elif case == "failed":
+        probe(db, tilda, status="error")
+    elif case == "no_probe":
+        change(db, text("DELETE FROM site_probe"))
+    elif case == "other_site":
+        probe(db, tilda, host="old.example")
+    elif case == "server":
+        monkeypatch.setenv("ECHO_TILDA_SERVER", "on")
+    elif case == "repo":
+        monkeypatch.setattr(access_site.repo_access, "state", lambda *a: "active")
+    assert status(web, tilda)["blog"] is None
+    assert ask(web, tilda, BLOG)["blog"] is None
+
+
+def test_blog_is_not_offered_on_a_platform_address(web, staff, db):  # noqa: F811
+    headers = create(web, "client.tilda.ws")
+    engine(db, headers, "tilda")
+    probe(db, headers, host="client.tilda.ws")
+    assert status(web, headers)["blog"] is None
+    assert ask(web, headers, "blog.client.tilda.ws", "client.tilda.ws")["blog"] is None
+
+
+def test_engine_from_the_probe_is_enough(web, tilda, db):  # noqa: F811
+    engine(db, tilda, "unknown")
+    assert status(web, tilda)["blog"]["status"] == "offer"
+    probe(db, tilda, engine="other")
+    assert status(web, tilda)["blog"] is None

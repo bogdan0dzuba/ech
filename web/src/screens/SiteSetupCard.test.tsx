@@ -35,6 +35,7 @@ const setup = (over: Partial<SiteSetup> = {}): SiteSetup => ({
 });
 const consent = { at: "2026-12-21T10:00:00Z", version: "v1", actions: ["counter_create", "webmaster_add"], source: "owner" };
 const active = (over: Partial<SiteSetup> = {}) => setup({ status: "active", consent, ...over });
+const pair222 = () => active({ needs: [need("choose_counter", { counters: [{ id: "111", name: "", site: "" }, { id: "222", name: "", site: "" }] })] });
 const need = (code: string, over: Record<string, unknown> = {}) => ({ code, reason: null, counters: [], url: null, connected: false, link: false, ...over });
 const values = { counter_id: "98765432", counter_code: "<script>счетчик 98765432</script>", verification_code: "abc", verification_tag: '<meta name="yandex-verification" content="abc" />' };
 const op = { id: "o1", action: "install_wordpress", status: "done" as const, error: null, resource: null, url: null, undo_pull: null, at: "2026-12-21T10:00:00Z", undone_at: null, can_undo: true };
@@ -226,7 +227,7 @@ describe("Настройка сайта: что нужно от человека
     expect(startSiteSetup).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "counter_new"]);
   });
 
-  it("выбор счетчика сохраняется в сайт, остальные поля сайта прежние", async () => {
+  it("выбор счетчика сохраняется в сайт; Вебмастер, который настройка записывает сама, не трогаем и не сверяем", async () => {
     const saveSite = vi.fn().mockResolvedValue({});
     const counters = [{ id: "111111", name: "Магазин", site: "shop.example" }, { id: "222222", name: "", site: "" }];
     const { me: read } = show(active({ needs: [need("choose_counter", { counters })] }), { saveSite });
@@ -234,7 +235,7 @@ describe("Настройка сайта: что нужно от человека
     expect(go.disabled).toBe(true);
     await userEvent.click(screen.getByRole("radio", { name: /222222/ }));
     await userEvent.click(go);
-    expect(saveSite).toHaveBeenCalledWith({ url: "https://shop.example", engine: "tilda", metrika_counter_id: "222222", webmaster_host_id: "h1" });
+    expect(saveSite).toHaveBeenCalledWith({ url: "https://shop.example", engine: "tilda", metrika_counter_id: "222222", expected: { url: "https://shop.example", engine: "tilda", metrika_counter_id: null } });
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2)); // соседние карточки узнают новый номер
   });
 
@@ -343,6 +344,68 @@ describe("Настройка сайта: что нужно от человека
     expect(await screen.findByText(": без доступа к Яндексу мы их не получаем")).toBeTruthy();
   });
 
+  const BLOG = { code: "install_blog", text: "Поставить счетчик на ваш блог.", separate: false };
+  const lagging = { values, blog_counter: "555001", offer: { version: "v1", actions: [...ACTIONS, BLOG] } };
+
+  it.each(["active", "done"] as const)("в блоге прежний номер (%s): оба номера, одна кнопка, «Готово» нет", async (status) => {
+    const start = vi.fn().mockResolvedValue(active());
+    show(active({ ...lagging, status, needs: [need("blog_old_counter")] }), { startSiteSetup: start });
+    expect(await screen.findByText(/прежний счетчик № 555001, а для сайта выбран № 98765432/)).toBeTruthy();
+    expect(screen.queryByText("Готово")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Разрешить" })).toBeNull(); // то же действие списком не повторяем
+    expect(primary()).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Разрешить замену" }));
+    expect(start).toHaveBeenCalledWith("v1", ["counter_create", "webmaster_add", "install_blog"]);
+  });
+
+  it("текст согласия сменился: замену номера в блоге разрешают вместе со всем списком", async () => {
+    show(active({ ...lagging, consent: { ...consent, version: "v0" }, needs: [need("blog_old_counter")] }));
+    expect(await screen.findByRole("button", { name: "Разрешить" })).toBeTruthy();
+    expect(screen.getByText("Поставить счетчик на ваш блог.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Разрешить замену" })).toBeNull();
+  });
+
+  it.each(["off", "expired"] as const)("настройка стоит (%s): расхождение с блогом видно до запуска", async (status) => {
+    show(setup({ ...lagging, status, consent: status === "off" ? null : consent }));
+    expect(await screen.findByText(/В блоге стоит прежний счетчик № 555001/)).toBeTruthy();
+  });
+
+  it("Яндекс еще не подключен: прежний номер в блоге назван раньше согласия на замену", async () => {
+    show(setup({ ...lagging, status: "off", consent: null, yandex: false }));
+    expect(await screen.findByText(/В блоге стоит прежний счетчик № 555001/)).toBeTruthy();
+  });
+
+  it("доступа к репозиторию нет, нужный запрос человек закрыл сам: об этом можно сказать", async () => {
+    const check = vi.fn().mockResolvedValue(active());
+    show(active({ needs: [need("reconnect_repo", { url: "https://github.com/owner/site/pull/7", number: 7 })] }), { checkSiteSetup: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Запрос закрыт" }));
+    expect(check).toHaveBeenCalledWith(7);
+  });
+
+  it("человек закрыл запрос сам: его слово уходит на сервер с номером", async () => {
+    const check = vi.fn().mockResolvedValue(active());
+    const url = "https://github.com/owner/site/pull/7";
+    show(active({ needs: [need("close_repo_pr", { url, number: 7, lost: true })] }), { checkSiteSetup: check });
+    expect((await screen.findByRole("link", { name: "Открыть запрос" })).getAttribute("href")).toBe(url);
+    expect(primary()).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Запрос закрыт" }));
+    expect(check).toHaveBeenCalledWith(7);
+  });
+
+  it("обычная проверка ничего о запросе не говорит", async () => {
+    const check = vi.fn().mockResolvedValue(active());
+    show(active(), { checkSiteSetup: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить сейчас" }));
+    expect(check).toHaveBeenCalledWith(undefined);
+  });
+
+  it("код чужого счетчика работает: ставить его не просим и код не даем", async () => {
+    const other = active({ needs: [need("counter_other_address")], values, steps: { counter: true, webmaster: true, code: true, data: false } });
+    show(other);
+    expect(await screen.findByText(/ставить его еще раз не нужно/)).toBeTruthy();
+    expect(snippet(other)).toBeNull();
+  });
+
   it("вставка есть, но не выполняется: просим проверить, а не вставлять второй код", async () => {
     show(active({ needs: [need("install_code", { reason: "inactive" })], values }));
     expect(await screen.findByText("Проверьте, включается ли счетчик")).toBeTruthy();
@@ -449,6 +512,42 @@ describe("Настройка сайта: что нужно от человека
     expect(screen.getByRole("radio")).toBeTruthy();
   });
 
+  it("код счетчика другого адреса, визитов отсюда нет: выбирает человек", async () => {
+    show(active({ needs: [need("choose_counter", { reason: "other_address", counters: [{ id: "555002", name: "", site: "other.example" }] })] }));
+    expect(await screen.findByText("Проверьте, ваш ли это счетчик")).toBeTruthy();
+    expect(screen.getByRole("radio")).toBeTruthy();
+    expect(document.body.textContent).toContain("посещений с вашего сайта в нем пока не видно");
+  });
+
+  it("Метрика не ответила про счетчик другого адреса: «посещений нет» не говорим и убрать код не советуем", async () => {
+    show(active({ needs: [need("choose_counter", { reason: "metrika_silent", counters: [{ id: "555002", name: "", site: "other.example" }] })] }));
+    expect(await screen.findByText("Проверьте, ваш ли это счетчик")).toBeTruthy();
+    expect(document.body.textContent).toContain("Метрика сейчас не ответила");
+    expect(document.body.textContent).not.toMatch(/не видно|уберите/);
+  });
+
+  it("ответ о создании потерян, подходящих счетчиков несколько: выбирает человек", async () => {
+    const counters = [{ id: "70001", name: "", site: "client.example" }, { id: "555002", name: "", site: "client.example" }];
+    show(active({ needs: [need("choose_counter", { reason: "created_unknown", counters })] }));
+    expect(await screen.findByText("Выберите счетчик")).toBeTruthy();
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    expect(document.body.textContent).toContain("ответ Яндекса не дошел");
+  });
+
+  it("единственный счетчик из обрезанного списка: человек подтверждает его", async () => {
+    show(active({ needs: [need("choose_counter", { reason: "list_full", counters: [{ id: "555001", name: "", site: "client.example" }] })] }));
+    expect(await screen.findByText("Проверьте, тот ли это счетчик")).toBeTruthy();
+    expect(screen.getByRole("radio")).toBeTruthy();
+  });
+
+  it("главная не прочитана, а счетчиков в аккаунте несколько: человек подтверждает, «посещений нет» не говорим", async () => {
+    show(active({ needs: [need("choose_counter", { reason: "page_unread", counters: [{ id: "555001", name: "", site: "client.example" }] })] }));
+    expect(await screen.findByText("Проверьте, тот ли это счетчик")).toBeTruthy();
+    expect(screen.getByRole("radio")).toBeTruthy();
+    expect(document.body.textContent).toContain("целиком не удалось");
+    expect(document.body.textContent).not.toMatch(/посещений .*не видно|Уберите/);
+  });
+
   it("настройка закончилась, пока кнопка была на экране: «Готово» без «не запущена»", async () => {
     const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockResolvedValue(active(closed));
     show(null, { getSiteSetup, checkSiteSetup: vi.fn().mockRejectedValue(new ApiRequestError("not_active", 409)) });
@@ -479,6 +578,72 @@ describe("Настройка сайта: что нужно от человека
     await act(async () => late(active()));
     expect(screen.getByText("Готово")).toBeTruthy();
     expect(screen.queryByText("Идет настройка")).toBeNull();
+  });
+
+  it.each([
+    ["старое «готово» не прячет выбор", active(closed), pair222()],
+    ["старая настройка не отменяет «Готово»", pair222(), active(closed)],
+  ])("два чтения, раннее ответило позже: %s", async (_name, old, fresh) => {
+    let late: (s: SiteSetup) => void = () => {};
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockImplementationOnce(() => new Promise<SiteSetup>((r) => (late = r))).mockResolvedValue(fresh);
+    show(null, { getSiteSetup });
+    await screen.findByText(/Сейчас от вас ничего не нужно/);
+    act(() => setupChanged("invite"));
+    act(() => setupChanged("invite"));
+    const seen = () => (fresh.status === "done" ? screen.queryByText("Готово") : screen.queryByRole("radio", { name: /222/ }));
+    await waitFor(() => expect(seen()).toBeTruthy());
+    await act(async () => late(old));
+    expect(seen()).toBeTruthy();
+  });
+
+  it("сайт сменили в том же проекте: карточка и поздний ответ прежнего сайта не показываются", async () => {
+    let late: (s: SiteSetup) => void = () => {};
+    let mine: (s: SiteSetup) => void = () => {};
+    const who = vi.fn().mockResolvedValueOnce(me()).mockResolvedValue({ ...me(), site: { ...me().site!, url: "https://other.example" } });
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active()).mockImplementationOnce(() => new Promise<SiteSetup>((r) => (late = r))).mockImplementationOnce(() => new Promise<SiteSetup>((r) => (mine = r)));
+    show(null, { getSiteSetup, me: who });
+    await screen.findByText(/Сейчас от вас ничего не нужно/);
+    act(() => setupChanged("invite"));
+    await act(async () => void (await reload()));
+    await waitFor(() => expect(getSiteSetup).toHaveBeenCalledTimes(3));
+    await act(async () => late(active(closed)));
+    expect(screen.queryByText("Готово")).toBeNull();
+    await act(async () => mine(pair222()));
+    expect(screen.getByRole("radio", { name: /222/ })).toBeTruthy();
+  });
+
+  it("обновление не прошло: прежние сведения остаются с пометкой, повтор ее снимает", async () => {
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(active(closed)).mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue(active(closed));
+    show(null, { getSiteSetup });
+    await screen.findByText("Готово");
+    expect(screen.queryByText(/могли устареть/)).toBeNull();
+    act(() => setupChanged("invite"));
+    expect(await screen.findByText(/могли устареть/)).toBeTruthy();
+    expect(screen.getByText("Готово")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Повторить" }));
+    await waitFor(() => expect(screen.queryByText(/могли устареть/)).toBeNull());
+  });
+
+  it("сайт изменили в другом окне: счетчик не записан, сказано почему, данные перечитаны", async () => {
+    const saveSite = vi.fn().mockRejectedValue(new ApiRequestError("site_changed", 409));
+    const { me: who } = show(pair222(), { saveSite });
+    await userEvent.click(await screen.findByRole("radio", { name: /222/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Использовать этот счетчик" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("изменились: в другом окне");
+    await waitFor(() => expect(who).toHaveBeenCalledTimes(2));
+  });
+
+  it.each(["версия", "текст"])("отдельное согласие на запрос в репозиторий снимается, когда сменилось предложение: %s", async (what) => {
+    const offer = (version: string, text: string) => setup({ channel: "repo", offer: { version, actions: [...ACTIONS, { code: "install_repo", text, separate: true }] } });
+    const getSiteSetup = vi.fn().mockResolvedValueOnce(offer("v1", "Прислать запрос.")).mockResolvedValue(offer(what === "версия" ? "v2" : "v1", "Прислать запрос и принять его."));
+    const startSiteSetup = vi.fn().mockResolvedValue(active());
+    show(null, { getSiteSetup, startSiteSetup });
+    await userEvent.click(await screen.findByRole("checkbox"));
+    act(() => setupChanged("invite"));
+    await screen.findByText("Прислать запрос и принять его.");
+    expect((screen.getByRole("checkbox") as HTMLInputElement).checked).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Настроить сайт" }));
+    expect(startSiteSetup.mock.calls[0][1]).not.toContain("install_repo");
   });
 
   it("просьба обновиться во время нажатия не теряется", async () => {
@@ -604,15 +769,29 @@ describe("Настройка сайта: журнал и отмена", () => {
 });
 
 describe("Настройка сайта: тексты и ответ сервера", () => {
-  const CODES = ["close_repo_pr", "check_account", "connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "counter_shared", "site_closed", "write_consent", "grant_counter_write", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible"];
+  const CODES = ["close_repo_pr", "check_account", "connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "counter_shared", "site_closed", "write_consent", "grant_counter_write", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible", "blog_old_counter", "counter_other_address"];
 
   it("у каждой причины сервера свой текст, служебных кодов на экране нет", () => {
     const unknown = needText(need("незнакомый"), active()).title;
     for (const code of CODES) {
-      const t = needText(need(code), active());
+      const t = needText(need(code), active({ values, blog_counter: "555001" }));
       expect(t.title, code).not.toBe(unknown);
       expect(`${t.title} ${t.text}`, code).not.toMatch(/_|undefined|null/);
     }
+  });
+
+  it("доступа к репозиторию нет, а запрос открыт: ссылка видна в любом случае, совет зависит от запроса", () => {
+    const url = "https://github.com/owner/site/pull/7";
+    const read = (n: Record<string, unknown>) => needText(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, needs: [{ url, number: 7, ...n }] })!.needs[0], active());
+    const good = read({ code: "reconnect_repo" });
+    const old = read({ code: "reconnect_repo", outdated: true });
+    expect([good.link?.href, old.link?.href]).toEqual([url, url]);
+    expect(good.text).toMatch(/можно принять его/);
+    expect(old.text).toMatch(/не принимайте его/);
+    expect([good.closed, old.closed]).toEqual([7, 7]);
+    expect(needText(need("reconnect_repo"), active())).toMatchObject({ link: undefined, closed: undefined });
+    expect(read({ code: "close_repo_pr", lost: true })).toMatchObject({ act: { kind: "closed", number: 7 }, link: { href: url } });
+    expect(read({ code: "close_repo_pr" }).act).toEqual({ kind: "href", label: "Открыть запрос", href: url });
   });
 
   it("запрос в репозиторий: карточка называет только то, что в нем есть", () => {
@@ -635,9 +814,28 @@ describe("Настройка сайта: тексты и ответ сервер
       expect(needText(need(code, { link: true }), active()).text, code).toMatch(/клиент/);
       expect(needText(need(code), active()).text, code).not.toMatch(/клиент/);
     }
+    // номер на сайте мог быть нашим: прежнего подрядчика не поминаем, новый счетчик не торопим
+    const ours = needText(need("foreign_counter", { reason: "created_unknown" }), active());
+    expect(ours.text).toMatch(/может быть нашим.*только если это точно чужой/);
+    expect(ours.text).not.toMatch(/подрядчик/);
+    expect(ours.act?.kind).toBe("start");
     // согласия сотрудника на счетчик еще нет: разрешает он сам, клиента не беспокоим
     expect(needText(need("create_counter", { reason: "consent" }), active())).toMatchObject({ title: "Разрешите создать счетчик", act: null });
     expect(normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, journal: [], needs: [{ code: "x", link: true }, { code: "y", link: "да" }] })!.needs.map((n) => n.link)).toEqual([true, false]);
+  });
+
+  it("чей аккаунт: логин виден сразу, без него просим спросить клиента", () => {
+    const [known] = normalizeSiteSetup({ site: "https://a.example", offer: {}, values: {}, steps: {}, journal: [], needs: [{ code: "check_account", account: "ivan.petrov" }] })!.needs;
+    expect(needText(known, active()).text).toContain("«ivan.petrov»");
+    const blind = needText(need("check_account"), active()).text;
+    expect(blind).toContain("Спросите клиента");
+    expect(blind).not.toContain("undefined");
+  });
+
+  it("плагин может поставить клиент: говорим, только пока действует ссылка", () => {
+    expect(needText(need("install_plugin", { link: true }), active()).text).toContain("на странице по вашей ссылке");
+    expect(needText(need("install_plugin"), active()).text).not.toContain("ссылке");
+    expect(needText(need("install_plugin", { link: true, connected: true }), active()).text).not.toContain("ссылке");
   });
 
   it("«это аккаунт клиента» уходит только по своей кнопке, прежнее подтверждение само не повторяется", async () => {

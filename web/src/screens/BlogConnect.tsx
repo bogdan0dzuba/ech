@@ -3,12 +3,13 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { Engine, PublishConnection, PublishHandoff, SiteProbe } from "../api/types";
 import { useMe, useSession } from "../auth/session";
-import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, checkNote, connectContext, effectiveEngine, engineSource, leadText, primaryAction, statusView, type Tone } from "../blogConnect";
+import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, blogBlocked, checkNote, connectContext, effectiveEngine, engineSource, leadText, primaryAction, statusView, type Tone } from "../blogConnect";
 import { placeHint } from "../blogPlace";
-import { agentConnectPrompt, developerSpec, handoffLink, selfSteps } from "../connectPrompts";
+import { agentConnectPrompt, developerSpec, HANDOFF_NO_LINK, handoffLink, selfSteps } from "../connectPrompts";
 import { githubChoosePending } from "../connectReturn";
 import { loadProbe } from "../loadProbe";
 import { errorText } from "../errors";
+import { expectedButHost } from "../expectedSite";
 import { platformOf } from "../found";
 import { ENGINE_LABEL } from "../guides";
 import { isOwner } from "../roles";
@@ -80,7 +81,7 @@ async function copy(text: string, ok: string): Promise<boolean> {
 export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onStatus?: (status: BlogStatus | null) => void }) {
   const api = useApi();
   const me = useMe();
-  const { refresh } = useSession();
+  const { refresh, refreshQuiet } = useSession();
   const [params] = useSearchParams();
   const owner = isOwner(me);
   const site = me.site;
@@ -90,18 +91,28 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   siteNow.current = site;
   const siteUrl = site?.url;
   const canProbe = owner && !me.support;
-  const [pc, setPc] = useState<PublishConnection | null>(null);
+  // Статус помним вместе с тем, к чему он относится: адрес, движок или место статей сменились, и прежнее «Подключено» не
+  // показываем, даже если новый запрос не удался (№1206). Открытая панель при этом остается.
+  const scope = JSON.stringify([site?.url, site?.engine, site?.blog_place, site?.blog_url]);
+  const scopeNow = useRef(scope);
+  scopeNow.current = scope;
+  const [got, setGot] = useState<{ of: string; pc: PublishConnection } | null>(null);
+  const pc = got?.of === scope ? got.pc : null;
+  /** Ответ на вопрос о прежнем состоянии сайта более новый не заменяет. */
+  const setPc = (r: PublishConnection) => scopeNow.current === scope && setGot({ of: scope, pc: r });
   const [loadError, setLoadError] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [copied, setCopied] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [cardKey, setCardKey] = useState(0);
 
   const load = useCallback(() => {
     let alive = true;
+    const of = scopeNow.current;
     api.getPublishConnection().then(
-      (r) => alive && (setPc(r), setLoadError(null)),
+      (r) => alive && scopeNow.current === of && (setGot({ of, pc: r }), setLoadError(null)),
       (e) => alive && setLoadError(errorText(e)),
     );
     return () => {
@@ -120,7 +131,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   // статус перечитываем при каждой смене данных сайта (сохранили ответ, доступ, движок)
   useEffect(load, [load, me.site]);
 
-  const tildaReady = pc?.tilda_ready === true;
+  const tildaReady = got?.pc.tilda_ready === true; // готовность нашей публикации в Тильду от места статей не зависит
   const method = bestMethod(site ?? null, probe, tildaReady);
   // возврат с GitHub или WordPress: блок способа сразу открыт, иначе выбор репозитория или итог спрятаны
   useEffect(() => {
@@ -136,9 +147,13 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 
   const addr = blogAddress(site, probe);
   const ctx = connectContext(site, probe, window.location.origin, tildaReady);
+  const devLink = handoffLink(window.location.origin, ctx, "dev");
   const engine = effectiveEngine(site, probe);
   const view = shown;
-  const connected = pc?.state === "connected" || pc?.state === "team_pending";
+  // домен подтвержден, а блог не откроется: подключать заново нечего, помеху и запись домена показывает карточка блога
+  const blocked = blogBlocked(pc);
+  const connected = pc?.state === "connected" || pc?.state === "team_pending" || blocked;
+  const cardInPanel = panel === "auto" && method === "subdomain";
   const platform = platformOf(site.url);
   const primary = primaryAction(method, engine, platform);
   // своего домена нет, а в Тильду публиковать нечем: помощнику передавать тоже нечего
@@ -153,6 +168,8 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       await fn();
     } catch (e) {
       setError(errorText(e));
+      // часть могла сохраниться до сбоя: по прежним данным повтор получил бы отказ «данные изменились»
+      void refreshQuiet().catch(() => undefined);
     } finally {
       setBusy(null);
     }
@@ -168,7 +185,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       const hint = placeHint(probe, cur.url);
       let changed = false;
       if (method === "github_app" && engine === "static" && cur.engine !== "static") {
-        await api.saveSite({ url: cur.url, engine: "static", metrika_counter_id: cur.metrika_counter_id, webmaster_host_id: cur.webmaster_host_id });
+        await api.saveSite({ url: cur.url, engine: "static", metrika_counter_id: cur.metrika_counter_id, expected: expectedButHost(cur) });
         changed = true;
       }
       if ((method === "github_app" || method === "wordpress" || method === "tilda") && !cur.blog_place && hint?.place === "path" && hint.url) {
@@ -191,7 +208,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
     run("engine", async () => {
       const cur = me.site!;
       if (cur.engine !== e) {
-        await api.saveSite({ url: cur.url, engine: e, metrika_counter_id: cur.metrika_counter_id, webmaster_host_id: cur.webmaster_host_id });
+        await api.saveSite({ url: cur.url, engine: e, metrika_counter_id: cur.metrika_counter_id, expected: expectedButHost(cur) });
         await refresh();
       }
       setPanel(null);
@@ -228,6 +245,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       const r = await api.checkPublishConnection();
       setPc(r);
       setNote(checkNote(r));
+      setCardKey((n) => n + 1); // карточка блога читает помеху сама: после проверки прежний ответ устарел
     });
 
   return (
@@ -280,7 +298,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           </button>
         </div>
       )}
-      {panel === "auto" && <AutoPanel method={method} />}
+      {panel === "auto" && <AutoPanel method={method} onChange={load} />}
       {panel === "agent" && (
         <div className="ai-task" data-handoff-panel="agent">
           <b>{copied ? "Задание скопировано" : "Скопируйте задание вручную"}</b>
@@ -295,13 +313,15 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       {panel === "developer" && (
         <div className="ai-task" data-handoff-panel="developer">
           <b>{copied ? "Инструкция скопирована" : "Скопируйте инструкцию вручную"}</b>
-          <span className="small muted">Отправьте ее разработчику текстом или ссылкой. Паролей в ней нет. Когда он закончит, нажмите кнопку подключения, которую он назовет.</span>
+          <span className="small muted">{devLink ? "Отправьте ее разработчику текстом или ссылкой." : HANDOFF_NO_LINK} Паролей в ней нет. Когда он закончит, нажмите кнопку подключения, которую он назовет.</span>
           {!copied && <SentButton busy={busy !== null} onClick={() => run("developer", async () => { await handoff("developer"); setCopied(true); })} />}
-          <div className="row">
-            <button type="button" className="btn sm" onClick={() => void copy(handoffLink(window.location.origin, ctx, "dev"), "Ссылка скопирована: отправьте ее разработчику")}>
-              Скопировать ссылку
-            </button>
-          </div>
+          {devLink && (
+            <div className="row">
+              <button type="button" className="btn sm" onClick={() => void copy(devLink, "Ссылка скопирована: отправьте ее разработчику")}>
+                Скопировать ссылку
+              </button>
+            </div>
+          )}
           <details open={!copied}>
             <summary className="small">Показать инструкцию</summary>
             <pre className="ai-task-text mono small">{developerSpec(ctx)}</pre>
@@ -320,6 +340,8 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       {!owner && <p className="small muted" style={{ margin: 0 }}>Подключает блог владелец кабинета.</p>}
       {note && <p className="small" role="status" style={{ margin: 0 }}>{note}</p>}
       {error && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(error)}</p>}
+
+      {blocked && !cardInPanel && <BlogCard key={cardKey} onChange={load} />}
 
       <details data-blog-more>
         <summary className="small">Другие способы и настройки</summary>
@@ -343,12 +365,12 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
               </ol>
             </div>
           )}
-          <BlogPlaceQuestion connected={pc?.state === "connected" && pc.kind === "blog"} />
+          <BlogPlaceQuestion connected={pc?.kind === "blog" && (pc.state === "connected" || blocked)} />
           {(panel !== "auto" || method !== "github_app") && <RepoAccess hideWhenNone={method !== "github_app"} />}
           {(panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess />}
-          {site.blog_place === "path" && <BlogCard onlyIfEnabled />}
+          {site.blog_place === "path" && <BlogCard onlyIfEnabled onChange={load} />}
           {/* на адресе платформы карточка нужна, только чтобы выключить начатый раньше блог */}
-          {(panel !== "auto" || method !== "subdomain") && (!platform || (pc?.kind === "blog" && pc.checkable)) && (site.blog_place === "subdomain" || site.blog_place === "none") && <BlogCard />}
+          {!blocked && !cardInPanel && (!platform || (pc?.kind === "blog" && pc.checkable)) && (site.blog_place === "subdomain" || site.blog_place === "none") && <BlogCard onChange={load} />}
           {pc && !autoAvailable(pc) && (
             <div className="stack" style={{ gap: 4 }} data-manual-publishing>
               <b className="small">Ручная публикация</b>
@@ -364,10 +386,10 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 }
 
 /** Блок главного действия: только выбранный способ. */
-function AutoPanel({ method }: { method: ReturnType<typeof bestMethod> }) {
+function AutoPanel({ method, onChange }: { method: ReturnType<typeof bestMethod>; onChange: () => void }) {
   if (method === "github_app") return <RepoAccess />;
   if (method === "wordpress") return <WordPressAccess />;
-  if (method === "subdomain") return <BlogCard />;
+  if (method === "subdomain") return <BlogCard onChange={onChange} />;
   if (method === "tilda") return <TildaPanel />;
   return null;
 }
@@ -414,10 +436,10 @@ export function BlogStatusLine() {
     <div className="row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 8 }} data-blog-status-line={pc.state}>
       <span className="small">
         <Badge tone={BADGE[view.tone]}>{view.title}</Badge>{" "}
-        {pc.state === "connected" ? "Подключение работает, но статьи сами пока не выходят." : "Пока блог не подключен, статьи на сайте сами не выйдут."}
+        {pc.fix === "blog_dns" ? "Домен подтвержден, но блог пока не откроется." : pc.state === "connected" ? "Подключение работает, но статьи сами пока не выходят." : "Пока блог не подключен, статьи на сайте сами не выйдут."}
       </span>
       <Link className="btn sm" to="/connect?step=access">
-        {pc.state === "connected" ? "Подробнее" : "Подключить блог"}
+        {pc.fix === "blog_dns" ? "Что исправить" : pc.state === "connected" ? "Подробнее" : "Подключить блог"}
       </Link>
     </div>
   );

@@ -1,6 +1,7 @@
 """Что именно подключено на сайте, для строки «Мои сайты» (Issue #1316): счетчик, сайт Вебмастера, канал, сообщество и
-последний отчет в Telegram. Только чтение и только названия: ни ключей, ни чисел. Свежесть данных Google не отдаем
-(решение 110), дата у Google это проверка доступа (`client_stage`)."""
+последний отчет в Telegram. Только чтение, названия и открытые адреса того, куда выходят статьи и анонсы: ни ключей, ни
+чисел. Свежесть данных Google не отдаем (решение 110), дата у Google это проверка доступа (`client_stage`)."""
+import re
 from datetime import date
 from urllib.parse import urlsplit
 
@@ -8,10 +9,11 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.orm import Session
 
-from echo_api import client_stage, publish_connection
+from echo_api import client_stage, publish_connection, service_hold
 from echo_api import webmaster as wm
-from echo_api.models import NotifyChat, NotifyReportMessage, Site, TgChannel, VkChannelAccess
+from echo_api.models import ClientBlog, NotifyChat, NotifyReportMessage, Site, TgChannel, VkChannelAccess
 from echo_api.notify import report as notify_report
+from echo_api.publishing import crosspost
 
 STATE = {"off": "off", "todo": "act", "reauth": "act", "problem": "act", "waiting": "wait", "error": "wait"}
 PUBLISH = {"connected": "on", "manual": "on", "action_required": "off", "developer_pending": "wait",
@@ -39,10 +41,47 @@ def google(sources: dict) -> dict:
     return states
 
 
-def view(db: Session, client_id) -> list[dict]:
-    """[{key, state, name, kind, checked_at, checked, note, optional}] в порядке показа, состояния как в сводке
-    `sites_overview`. name None: имени нет или не подключено. note: no_visits или stale, только у Яндекса (свежесть
-    чисел Google не отдаем). optional: не подключено, но второй источник Google уже есть."""
+def _telegram_url(username: str | None) -> str | None:
+    """Адрес есть только у канала с публичным именем: ссылка t.me/c/... открывается лишь у подписчиков."""
+    return "https://t.me/" + username if username and re.fullmatch(r"[A-Za-z0-9_]{4,32}", username) else None
+
+
+def _site_url(db: Session, site: Site, kind: str | None) -> str | None:
+    """Где на сайте читают статьи: раздел, подтвержденный поддомен блога или сам сайт, куда статьи кладет Echo AI."""
+    if site.blog_url:
+        return site.blog_url
+    if kind == "blog":
+        host = db.scalar(select(ClientBlog.host).where(ClientBlog.client_id == site.client_id,
+                                                       ClientBlog.verified_at.is_not(None)))
+        return "https://%s/" % host if host else None
+    return site.url if kind in ("wordpress", "repo") else None
+
+
+def _notify(db: Session, client_id) -> tuple[str, str | None, str | None]:
+    """Чаты уведомлений этого сайта: (состояние, названия, пометка). Работает чат, в который отправка пишет: та же
+    проверка, что в `notify/sender.py`. silent: чаты есть, но ни в один сообщения не уходят (пауза, /stop, нет согласия,
+    не выбрано, что присылать, полная остановка клиента)."""
+    chats = db.scalars(select(NotifyChat).where(NotifyChat.client_id == client_id, NotifyChat.status != "unlinked")
+                       .order_by(NotifyChat.linked_at, NotifyChat.id)).all()
+    if not chats:
+        return "off", None, None
+    names = lambda rows: ", ".join(dict.fromkeys(  # noqa: E731
+        "личный чат" if c.chat_type == "private" else c.title or "группа" for c in rows))
+    if any(c.status == "blocked" for c in chats):
+        return "act", names(chats), None
+    live = [c for c in chats if c.status == "active" and c.paused_at is None and c.consent_at is not None and c.kinds]
+    if not live or service_hold.is_held(db, client_id, service_hold.FULL):
+        return "act", names(chats), "silent"
+    return "on", names(live), None  # молчащий чат среди работающих не называем
+
+
+def view(db: Session, client_id, owner: bool = False) -> list[dict]:
+    """[{key, state, name, kind, url, autopost, checked_at, checked, note, optional}] в порядке показа, состояния как в
+    сводке `sites_overview`. name None: имени нет или не подключено. note: no_visits или stale только у Яндекса
+    (свежесть чисел Google не отдаем), silent у чатов: сообщения не уходят. optional: можно не подключать (второй
+    источник Google уже есть, чаты уведомлений). url: публичный адрес, где читают статьи или анонсы; у сайта только при
+    готовом подключении: сломанный поддомен и блог прежнего сайта не показываем. autopost: разрешены ли анонсы в канале.
+    Строка notify только владельцу, как чаты в `site_report.view`."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     sources = client_stage.source_states(db, [client_id])[client_id]
     names = {} if site is None else {
@@ -51,11 +90,12 @@ def view(db: Session, client_id) -> list[dict]:
         "gsc": _gsc(site.gsc_site_url), "ga4": site.ga4_property_id}
     pair, out = google(sources), []
 
-    def add(key, state, name=None, kind=None, at=None, checked=None, note=None, optional=False):
+    def add(key, state, name=None, kind=None, at=None, checked=None, note=None, optional=False, url=None,
+            autopost=None):
         off = state == "off"
         out.append({"key": key, "state": state, "name": None if off else name or None, "kind": None if off else kind,
                     "checked_at": None if off else at, "checked": checked if at and not off else None, "note": note,
-                    "optional": optional})
+                    "optional": optional, "url": None if off else url, "autopost": None if off else autopost})
 
     for key in ("metrika", "webmaster"):
         s = sources[key]
@@ -70,13 +110,21 @@ def view(db: Session, client_id) -> list[dict]:
         # тот же расчет, что в сводке: сбой чтения это «нет данных», а не ошибка всего списка
         state = PUBLISH.get(publish_connection.states(db, [client_id])[client_id], "unknown")
         kind = None if state in ("off", "unknown") else publish_connection.status(db, client_id)
-        add("site", state, kind=kind and ("manual" if kind["state"] == "manual" else kind["kind"]))
+        add("site", state, kind=kind and ("manual" if kind["state"] == "manual" else kind["kind"]),
+            url=_site_url(db, site, kind["kind"] if kind else None) if state == "on" else None)
     tg = db.scalar(select(TgChannel).where(TgChannel.client_id == client_id))
     vk = db.scalar(select(VkChannelAccess).where(VkChannelAccess.client_id == client_id))
-    for key, row, name in (("telegram", tg, tg and (tg.chat_title or tg.chat_username and "@" + tg.chat_username)),
-                           ("vk", vk, vk and (vk.group_name or vk.screen_name))):
+    for key, channel, row, name, url in (
+            ("telegram", "tg", tg, tg and (tg.chat_title or tg.chat_username and "@" + tg.chat_username),
+             tg and _telegram_url(tg.chat_username)),
+            ("vk", "vk", vk, vk and (vk.group_name or vk.screen_name),
+             vk and vk.group_id and "https://vk.com/club%d" % vk.group_id)):
         at = row.checked_at.isoformat() if row is not None and row.checked_at else None
-        add(key, CHANNEL.get(row.status, "off") if row is not None else "off", name, at=at, checked="access")
+        add(key, CHANNEL.get(row.status, "off") if row is not None else "off", name, at=at, checked="access",
+            url=url or None, autopost=crosspost.enabled(db, client_id, channel) if row is not None else None)
+    if owner:
+        state, name, note = _notify(db, client_id)
+        add("notify", state, name, note=note, optional=state == "off")
     return out
 
 

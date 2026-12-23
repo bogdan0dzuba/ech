@@ -2,7 +2,8 @@
 
 1. `POST /api/repo-access/github-app/start` (владелец клиента, согласие с текстом приложения): адрес установки
    приложения (`mode=install`) или подтверждения уже установленного (`mode=authorize`), state подписан, привязан к
-   сессии, проекту и версии текста согласия, nonce в HttpOnly cookie на путь /auth/github (как у Яндекса и Google).
+   сессии, проекту, версии текста согласия, номеру попытки и сайту (Issue #1206),
+   nonce в HttpOnly cookie на путь /auth/github (как у Яндекса и Google).
 2. `GET /auth/github/callback`: state проверяется; код меняется на ключ пользователя; установка и репозиторий берутся
    только из того, что этот человек видит и куда может писать (`github_app.Gateway.candidates`), номер установки
    из адреса лишь сужает выбор; ключ пользователя сразу отзывается. Один репозиторий: доступ проверяется ключом
@@ -15,6 +16,7 @@
 import hmac
 import json
 import time
+from typing import NamedTuple
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Depends, Request
@@ -23,10 +25,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from echo_api import attempts, service_hold
 from echo_api import auth_service as svc
 from echo_api import github_app as app_gh
 from echo_api import repo_access as ra
-from echo_api import service_hold
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, owner
 from echo_api.auth_routes import SESSION_COOKIE, _peek_ref, put_cookie
@@ -58,8 +60,8 @@ def _error(code: str, status: int = 422) -> JSONResponse:
     return _reply({"error": code}, status)
 
 
-def client_ref(client_id, consent_version: str) -> str:
-    return "%s%s|%s" % (REF_PREFIX, client_id, consent_version)
+def client_ref(client_id, consent_version: str, attempt: int, host: str) -> str:
+    return "%s%s|%s|%d|%s" % (REF_PREFIX, client_id, consent_version, attempt, host)
 
 
 def _blocked(db: Session, client_id) -> tuple[str, int] | None:
@@ -94,11 +96,13 @@ def start(body: StartBody, cur: Current = Depends(owner), db: Session = Depends(
     if body.consent_version != ra.APP_CONSENT_VERSION:
         return _error("consent_outdated", 409)
     blocked = _blocked(db, cur.client.id)
+    host = ra.site_host(db, cur.client.id)
     db.rollback()
     if blocked is not None:
         return _error(*blocked)
+    attempt = ra.begin_attempt(db, cur.client.id)
     try:
-        state, nonce = y.make_state(y.state_key(), client_ref(cur.client.id, body.consent_version),
+        state, nonce = y.make_state(y.state_key(), client_ref(cur.client.id, body.consent_version, attempt, host),
                                     str(cur.session.id), svc.NoNonceStore())
         if body.mode == "install":
             url = app_gh.install_url(state)
@@ -122,12 +126,16 @@ def _back(settings: Settings, error: str | None = None, choose: bool = False) ->
     return response
 
 
-def _peek_client(state: str):
+def _peek(state: str) -> tuple[str, str, int, str] | None:
+    """(проект, версия согласия, номер попытки, хост сайта) до проверки подписи: ее делает check_state."""
     ref = _peek_ref(state)
     if ref is None or not ref.startswith(REF_PREFIX):
         return None
     parts = ref[len(REF_PREFIX):].split("|")
-    return parts[0] if len(parts) == 2 else None
+    if len(parts) != 4:
+        return None
+    attempt = attempts.number(parts[2])
+    return None if attempt is None else (parts[0], parts[1], attempt, parts[3])
 
 
 def _hint(raw) -> int | None:
@@ -155,27 +163,28 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
     if found is None:
         return _back(settings, "session_expired")
     user, sess, _ = found
-    wanted = _peek_client(query.get("state", ""))
-    membership = None if wanted is None else svc.client_for_user(db, user, wanted)
-    if membership is None or membership[1] != "owner":
+    wanted = _peek(query.get("state", ""))
+    membership = None if wanted is None else svc.client_for_user(db, user, wanted[0])
+    if wanted is None or membership is None or membership[1] != "owner":
         return _back(settings, "oauth_failed")
     client = membership[0]
     try:
         ref = y.check_state(y.state_key(), query.get("state", ""), nonce, str(sess.id), svc.DbNonceStore(db))
     except y.OAuthError:
         return _back(settings, "oauth_failed")
-    if ref != client_ref(client.id, ra.APP_CONSENT_VERSION):
+    _, _, attempt, site_host = wanted
+    if ref != client_ref(client.id, ra.APP_CONSENT_VERSION, attempt, site_host):
         # подпись верна, но кабинет открыт с прежним текстом согласия или state чужого проекта
-        return _back(settings, "consent_outdated" if _peek_client(query.get("state", "")) == str(client.id)
-                     else "oauth_failed")
+        return _back(settings, "consent_outdated" if wanted[0] == str(client.id) else "oauth_failed")
     if query.get("error") or not query.get("code"):
         return _back(settings, "oauth_failed")
     blocked = _blocked(db, client.id)
-    site = ra.site_of(db, client.id)
-    site_host = ra._host(site.url) if site is not None else ""  # noqa: SLF001
+    late = ra.outdated(db, client.id, attempt, site_host)  # пока человек был на GitHub
     db.rollback()
     if blocked is not None:
         return _back(settings, blocked[0])
+    if late is not None:
+        return _back(settings, late)
     try:
         user_token = gateway.exchange_code(query["code"])
     except app_gh.AppError as e:
@@ -198,50 +207,52 @@ def _finish(request, query, nonce, db, settings, gateway, checker) -> Response:
     if len(found_repos) == 1 and not whole:
         try:
             ra.connect_app(db, checker, client.id, user.id, found_repos[0],
-                           consent_version=ra.APP_CONSENT_VERSION)
+                           consent_version=ra.APP_CONSENT_VERSION, attempt=attempt, host=site_host)
         except ra.ConnectError as e:
             return _back(settings, e.code)
         return _back(settings)
     response = _back(settings, choose=True)
-    put_cookie(response, CHOICE_COOKIE, _fit_choice(client.id, str(sess.id), found_repos, whole), settings,
-               CHOICE_PATH, CHOICE_TTL)
+    put_cookie(response, CHOICE_COOKIE, _fit_choice(client.id, str(sess.id), found_repos, whole, attempt,
+                                                    site_host), settings, CHOICE_PATH, CHOICE_TTL)
     return response
 
 
-def _fit_choice(client_id, session_id: str, items: list[app_gh.Candidate], whole: bool = False) -> str:
+def _fit_choice(client_id, session_id: str, items: list[app_gh.Candidate], whole: bool = False,
+                attempt: int = 0, host: str = "") -> str:
     """Подпись выбора не длиннее CHOICE_MAX (браузер не примет cookie больше ~4 КБ): лишние варианты с конца
     отбрасываются, похожие на адрес сайта стоят первыми (candidates). Отметка «список неполный» в самой подписи."""
     total = len(items)
     items = items[:app_gh.MAX_CANDIDATES]
     while True:
-        raw = _sign_choice(client_id, session_id, items, more=len(items) < total, whole=whole)
+        raw = _sign_choice(client_id, session_id, items, more=len(items) < total, whole=whole, attempt=attempt,
+                           host=host)
         if len(raw) <= CHOICE_MAX or len(items) <= 1:
             return raw
         items = items[:-1]
 
 
 def _sign_choice(client_id, session_id: str, items: list[app_gh.Candidate], now: float | None = None,
-                 more: bool = False, whole: bool = False) -> str:
+                 more: bool = False, whole: bool = False, attempt: int = 0, host: str = "") -> str:
     """whole: среди найденных до фильтра охраны и обрезки была установка «All repositories»."""
     key = y.state_key()
     body = y._b64(json.dumps({  # noqa: SLF001 - общая подпись state
         "c": str(client_id), "s": y._session_hash(key, session_id),  # noqa: SLF001
         "e": int(now if now is not None else time.time()) + CHOICE_TTL, "v": ra.APP_CONSENT_VERSION,
-        "m": 1 if more else 0, "w": 1 if whole or any(c.whole_account for c in items) else 0,
+        "n": attempt, "h": host, "m": 1 if more else 0, "w": 1 if whole or any(c.whole_account for c in items) else 0,
         "o": [[c.installation_id, c.repository_id, c.repo, c.account] for c in items]}, separators=(",", ":")).encode())
     return body + "." + y._sign(key, body)  # noqa: SLF001
 
 
-def _read_choice(raw: str | None, client_id, session_id: str,
-                 now: float | None = None) -> list[app_gh.Candidate] | None:
+class Choice(NamedTuple):
+    items: list[app_gh.Candidate]
+    more: bool  # список неполный
+    whole: bool  # есть установка на все репозитории аккаунта
+    attempt: int  # номер попытки и сайт из начала подключения
+    host: str
+
+
+def _read_choice(raw: str | None, client_id, session_id: str, now: float | None = None) -> Choice | None:
     """Список из cookie, если подпись, проект, сессия, срок и версия текста согласия сходятся. Иначе None."""
-    got = _read_choice_full(raw, client_id, session_id, now)
-    return None if got is None else got[0]
-
-
-def _read_choice_full(raw: str | None, client_id, session_id: str,
-                      now: float | None = None) -> tuple[list[app_gh.Candidate], bool, bool] | None:
-    """(варианты, список неполный, есть установка на все репозитории аккаунта) или None."""
     if not raw or len(raw) > CHOICE_MAX:
         return None
     try:
@@ -260,20 +271,19 @@ def _read_choice_full(raw: str | None, client_id, session_id: str,
         for iid, rid, repo, account in data.get("o", []):
             if isinstance(iid, int) and isinstance(rid, int) and isinstance(repo, str) and isinstance(account, str):
                 items.append(app_gh.Candidate(iid, rid, repo, account))
-        return items, data.get("m") == 1, data.get("w") == 1
+        return Choice(items, data.get("m") == 1, data.get("w") == 1, int(data["n"]), str(data["h"]))
     except (ValueError, TypeError, KeyError, AttributeError, y.OAuthError):
         return None
 
 
 @router.get("/api/repo-access/github-app/choices")
 def choices(request: Request, cur: Current = Depends(owner)):
-    got = _read_choice_full(request.cookies.get(CHOICE_COOKIE), cur.client.id, str(cur.session.id))
-    if not got or not got[0]:
+    got = _read_choice(request.cookies.get(CHOICE_COOKIE), cur.client.id, str(cur.session.id))
+    if got is None or not got.items:
         return _error("no_choice", 404)
-    items, more, whole = got
     # more: показаны не все (сначала похожие на адрес сайта); whole_account: приложению отдан весь аккаунт, кабинет
     # советует на GitHub выбрать «Only select repositories» и один репозиторий сайта
-    return _reply({"items": [c.to_json() for c in items], "more": more, "whole_account": whole})
+    return _reply({"items": [c.to_json() for c in got.items], "more": got.more, "whole_account": got.whole})
 
 
 class ChooseBody(BaseModel):
@@ -286,10 +296,10 @@ class ChooseBody(BaseModel):
 def choose(body: ChooseBody, request: Request, cur: Current = Depends(owner), db: Session = Depends(get_db),
            checker: ra.Checker = Depends(ra.get_checker)):
     """Подключить репозиторий из списка, который GitHub показал этому человеку при возврате (подпись в cookie)."""
-    items = _read_choice(request.cookies.get(CHOICE_COOKIE), cur.client.id, str(cur.session.id))
-    if not items:
+    got = _read_choice(request.cookies.get(CHOICE_COOKIE), cur.client.id, str(cur.session.id))
+    if got is None or not got.items:
         return _error("no_choice", 404)
-    picked = next((c for c in items if c.installation_id == body.installation_id
+    picked = next((c for c in got.items if c.installation_id == body.installation_id
                    and c.repository_id == body.repository_id), None)
     if picked is None:
         return _error("no_choice", 404)
@@ -297,9 +307,14 @@ def choose(body: ChooseBody, request: Request, cur: Current = Depends(owner), db
     db.rollback()
     if blocked is not None:
         return _error(*blocked)
+    late = ra.outdated(db, cur.client.id, got.attempt, got.host)
+    # свой номер: два выбора из одного списка в двух окнах тоже не затирают друг друга
+    attempt = 0 if late else ra.begin_attempt(db, cur.client.id, after=got.attempt)
+    if not attempt:
+        return _error(late or "superseded", 409)
     try:
         ra.connect_app(db, checker, cur.client.id, cur.user.id, picked,
-                       consent_version=ra.APP_CONSENT_VERSION)
+                       consent_version=ra.APP_CONSENT_VERSION, attempt=attempt, host=got.host)
     except ra.ConnectError as e:
         return _error(e.code, e.status)
     response = _reply(ra.view(ra.get(db, cur.client.id), ra.state(db, cur.client.id),

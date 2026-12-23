@@ -3,6 +3,8 @@
 Настоящий PostgreSQL, настоящая сессия клиента, поддельные GitHub, DNS и WordPress. Главное правило: сохраненный адрес
 блога подключением не считается, connected только у рабочего канала (publishing.live.site_target).
 """
+import json
+
 import httpx
 import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
@@ -12,11 +14,13 @@ from sqlalchemy import select, text
 
 from echo_api import blog as b
 from echo_api import blog_dns as d
-from echo_api import repo_access, service_hold
+from echo_api import client_progress, repo_access, service_hold
+from echo_api import publish_connection as pc
 from echo_api import wp_credentials as wpc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import AppUser, AuditLog, Client, Membership, Site, now
+from echo_api.publishing.live import site_target
 
 H = {"Origin": ORIGIN}
 URL = "/api/publish-connection"
@@ -182,6 +186,48 @@ def test_connected_blog(web, db, dns):
     enable_blog(web, db, dns)
     j = state(web)
     assert (j["state"], j["kind"], j["fix"]) == ("connected", "blog", None)
+
+
+@pytest.mark.parametrize("problems, want", [
+    (["caa_critical"], ("error", "blog_dns", None)),
+    (["aaaa_present", "target_caa_blocks"], ("error", "blog_dns", None)),  # есть что исправить клиенту
+    ([], ("error", "blog_dns", None)),
+    (["target_caa_blocks"], ("team_pending", None, "blog_address")),
+    (["cname_target_missing", "cname_target_wrong"], ("team_pending", None, "blog_address")),
+])
+def test_blog_that_cannot_open_is_not_connected(web, db, dns, problems, want):
+    """Раунд 9 (#1206): владение подтверждено, а адрес не откроется. Успеха нет ни в статусе, ни в списках; публикатор
+    при этом выбирает блог, как раньше (решение 1411)."""
+    site(web)
+    enable_blog(web, db, dns)
+    cid = db.scalar(select(Site.client_id))
+    db.execute(text("UPDATE client_blog SET dns_status='problem', dns_problems=CAST(:p AS jsonb)"),
+               {"p": json.dumps(problems)})
+    db.commit()
+    j = state(web)
+    assert (j["state"], j["fix"], j["reason"]) == want and j["kind"] == "blog" and j["checkable"]
+    assert pc.states(db, [cid]) == {cid: want[0]}
+    step = client_progress._publish_channel(True, j)
+    assert not step["done"] and "не откроется" in step["text"]
+    assert step["who"] == ("client" if want[0] == "error" else "team")
+    assert site_target(db, cid)["ready"]
+    for fine in ("'ok'", "NULL"):  # помехи нет или резолверы не ответили
+        db.execute(text("UPDATE client_blog SET dns_status=%s, dns_problems='[]'" % fine))
+        db.commit()
+        assert pair(web) == ("connected", None)
+
+
+def test_check_says_blog_cannot_open(web, db, dns, monkeypatch):
+    """«Проверить подключение» с записью CAA, которая не даст сертификат: доступ не «работает»."""
+    site(web)
+    enable_blog(web, db, dns)
+    real = dns.lookup
+    caa = {"fake": d.Answer(0, (d.Record("CAA", (128, "newtag", "x"), BLOG_HOST),))}
+    monkeypatch.setattr(dns, "lookup", lambda name, rtype: caa if rtype == "CAA" else real(name, rtype))
+    db.execute(text("UPDATE client_blog SET dns_checked_at = NULL"))
+    db.commit()
+    j = web.post(URL + "/check", headers=H).json()
+    assert (j["state"], j["fix"], j["check"]["ran"], j["check"]["error"]) == ("error", "blog_dns", True, None)
 
 
 def test_connected_wordpress_and_errors(web, db):

@@ -11,6 +11,10 @@
 - manual: статьи клиент ставит в раздел сайта сам (ручная публикация);
 - error: доступ перестал работать или спорит с ответом клиента; `fix` называет способ исправления.
 
+Блог на поддомене, у которого владение подтверждено, а последняя проверка нашла помеху адресу (`dns_status` problem),
+тоже не connected: посетитель его не откроет (решение 1411). Помеха у клиента: error с fix `blog_dns`; только на нашей
+стороне: team_pending с причиной `blog_address`. Публикатор при этом работает как раньше, меняется только ответ людям.
+
 Служебное: action_required с fix `no_site`, когда у клиента нет сайта.
 
 Что мешает статьям выходить самим даже при connected (поручение владельца 18.12, пункт 8): `publisher` (on, off: таймер
@@ -33,7 +37,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import blog as blog_mod
-from echo_api import client_rows, repo_access, service_hold, wp_credentials
+from echo_api import blog_dns, client_rows, repo_access, service_hold, wp_credentials
 from echo_api.config import get_settings
 from echo_api.models import AuditLog, ClientBlog, PublisherGuard, RepoAccess, Site, WpCredential, now
 from echo_api.publishing.live import site_target
@@ -80,6 +84,16 @@ def _dns_pending(db: Session, client_id, kind: str) -> bool:
         return False
     blog = blog_mod.get(db, client_id)
     return blog is not None and blog.enabled and blog.verified_at is None
+
+
+def _blog_problem(db: Session, client_id, kind: str) -> str | None:
+    """Мешает ли что-то открыть подтвержденный блог по последней проверке: client, исправляет клиент; team, только мы;
+    None, помехи нет или нет данных."""
+    blog = blog_mod.get(db, client_id) if kind == "blog" else None
+    if blog is None or blog.dns_status != "problem":
+        return None
+    found = set(blog.dns_problems or ())
+    return "team" if found and found <= blog_dns.TEAM_PROBLEMS else "client"
 
 
 def publisher_state(db: Session) -> str:
@@ -150,7 +164,13 @@ def status(db: Session, client_id, publisher: str | None = None) -> dict:
     kind, reason = target["kind"], target["reason"]
     fix = None
     if target["ready"]:
-        state = "connected"
+        blocked = _blog_problem(db, client_id, kind)
+        if blocked == "client":
+            state, fix = "error", "blog_dns"
+        elif blocked == "team":
+            state, reason = "team_pending", "blog_address"
+        else:
+            state = "connected"
     elif reason in ("format_pending", "server_pending"):
         state = "team_pending"
     elif reason == "needs_attention":
@@ -180,7 +200,9 @@ def set_handoff(db: Session, client_id, user_id, mode: str | None) -> dict:
     if service_hold.is_held(db, client_id, service_hold.FULL):
         db.rollback()
         raise PublishConnectionError("service_hold", 409)
-    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update())
+    repo_access.hold_place(db, client_id, user_id)
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update()
+                     .execution_options(populate_existing=True))
     if site is None:
         db.rollback()
         raise PublishConnectionError("no_site", 409)
@@ -220,10 +242,11 @@ def check_blog(db, client_id, user_id, resolver, blog, site) -> dict:
     if not blog_routes._slots.acquire(blocking=False):
         return result("busy")
     try:
-        if not blog_mod.allow_check(db, blog):
+        started = blog_mod.allow_check(db, blog)
+        if started is None:
             return result("rate_limited")
         try:
-            blog_mod.run_check(db, blog, resolver, user_id)
+            blog_mod.run_check(db, blog, resolver, user_id, started)
             db.commit()
         except blog_mod.BlogError as e:
             db.rollback()

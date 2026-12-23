@@ -361,6 +361,7 @@ export function normalizeProject(raw: unknown): Project | null {
     slug: str(r.slug),
     role: r.role === "team_viewer" ? "team_viewer" : r.role === "owner" ? "owner" : "member",
     ...(r.team_shared === true ? { team_shared: true } : {}),
+    ...(r.role === "team_viewer" && str(r.lead) ? { lead: str(r.lead) } : {}),
     site_url: strOrNull(r.site_url),
     current: r.current === true,
     ...((r.role === "member" && r.current === true && r.promotion === "paused") ||
@@ -412,7 +413,7 @@ export function normalizeSites(raw: unknown): SiteSummary[] {
   });
 }
 
-const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk"];
+const CONNECTION_KEYS: SiteConnection["key"][] = ["metrika", "webmaster", "gsc", "ga4", "site", "telegram", "vk", "notify"];
 
 export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
   const rows = asObj(raw).items;
@@ -422,7 +423,8 @@ export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
     return key ? [{
       key, state: SERVICE_STATES.find((s) => s === r.state) ?? "unknown", name: strOrNull(r.name), kind: strOrNull(r.kind),
       checked_at: strOrNull(r.checked_at), checked: r.checked === "data" || r.checked === "access" ? r.checked : null,
-      note: r.note === "no_visits" || r.note === "stale" ? r.note : null, optional: r.optional === true,
+      note: r.note === "no_visits" || r.note === "stale" || r.note === "silent" ? r.note : null, optional: r.optional === true,
+      url: httpUrl(r.url), autopost: typeof r.autopost === "boolean" ? r.autopost : null,
     }] : [];
   });
 }
@@ -893,6 +895,7 @@ export function normalizeBlog(raw: unknown): BlogView {
   return {
     configured: r.configured === true,
     state: (BLOG_STATES as readonly unknown[]).includes(r.state) ? (r.state as BlogState) : "not_configured",
+    version: strOrNull(r.version),
     site_url: strOrNull(r.site_url),
     suggested_host: strOrNull(r.suggested_host),
     enabled: r.enabled === true,
@@ -1526,8 +1529,13 @@ function telegramPending(raw: unknown): TelegramPending | null {
   if (typeof r.expires_at !== "string") return null;
   if (r.state === "waiting") return { state: "waiting", expires_at: r.expires_at };
   if (r.state !== "found" || typeof r.found_at !== "string") return null;
-  return { state: "found", expires_at: r.expires_at, found_at: r.found_at, channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title) };
+  return { state: "found", expires_at: r.expires_at, found_at: r.found_at, channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title), site: strOrNull(r.site) };
 }
+
+/** Версия подключения (types.ts, Connection.version). Старый сервер ее не присылает: поля нет. */
+const versionOf = (r: Record<string, unknown>): { version?: string } => (typeof r.version === "string" ? { version: r.version } : {});
+/** Отключить то подключение, которое показано. Версия неизвестна (старый сервер): без сверки. */
+const ifShown = (path: string, expected?: string | null): string => (expected ? `${path}?expected=${encodeURIComponent(expected)}` : path);
 
 /** Сообщество ВКонтакте: только известные поля, адрес сообщества уходит в href. */
 export function normalizeVk(raw: unknown): VkAccess {
@@ -1536,7 +1544,7 @@ export function normalizeVk(raw: unknown): VkAccess {
     throw new ApiRequestError("unexpected", 502);
   }
   return {
-    status: r.status, reason: strOrNull(r.reason), group: strOrNull(r.group),
+    ...versionOf(r), status: r.status, reason: strOrNull(r.reason), group: strOrNull(r.group),
     group_url: typeof r.group_url === "string" && r.group_url.startsWith("https://vk.com/") ? r.group_url : null,
     checked_at: strOrNull(r.checked_at), autopost: r.autopost === true, available: r.available === true,
     consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
@@ -1551,11 +1559,12 @@ export function normalizeTelegram(raw: unknown): TelegramAccess {
     throw new ApiRequestError("unexpected", 502);
   }
   return {
-    status: r.status, reason: strOrNull(r.reason), bot: strOrNull(r.bot),
+    ...versionOf(r), status: r.status, reason: strOrNull(r.reason), bot: strOrNull(r.bot),
     // адрес уходит в href: только Telegram, что бы ни прислал сервер
     add_url: typeof r.add_url === "string" && r.add_url.startsWith("https://t.me/") ? r.add_url : null,
     channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title), checked_at: strOrNull(r.checked_at),
     pending: telegramPending(r.pending), autopost: r.autopost === true,
+    autopost_version: strOrNull(r.autopost_version), site: strOrNull(r.site),
     consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
     problem: strOrNull(r.problem),
   };
@@ -1566,6 +1575,7 @@ export function normalizeWordPress(raw: unknown): WordPressAccess {
   const r = asObj(raw);
   const status = (WP_STATUSES as readonly unknown[]).includes(r.status) ? (r.status as WordPressAccess["status"]) : "not_connected";
   return {
+    ...versionOf(r),
     status,
     site_url: strOrNull(r.site_url),
     username: strOrNull(r.username),
@@ -1587,6 +1597,7 @@ export function normalizeRepoAccess(raw: unknown): RepoAccess {
   return {
     status,
     reason: strOrNull(r.reason),
+    ...versionOf(r),
     repo: status === "none" ? null : strOrNull(r.repo),
     token_mask: status === "none" ? null : strOrNull(r.token_mask),
     expires_at: strOrNull(r.expires_at),
@@ -1833,7 +1844,7 @@ function normalizeQueueItem(raw: unknown): AdminQueueItem | null {
 
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
-  return { available: r.available === true, address: str(r.address) || null, on: r.on === true };
+  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true };
 }
 
 export function normalizeAdminAttention(raw: unknown): AdminAttention {
@@ -2874,10 +2885,14 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       url: pullLink(n.url),
       connected: n.connected === true,
       link: n.link === true,
+      ...(typeof n.account === "string" && n.account ? { account: n.account } : {}),
       ...(n.tag === true ? { tag: true } : {}),
       ...(n.empty_tag === true ? { empty_tag: true } : {}),
       ...(Array.isArray(n.adds) ? { adds: strings(n.adds).filter((a) => a === "counter" || a === "tag") } : {}),
       ...(typeof n.drops === "string" && /^\d+$/.test(n.drops) ? { drops: n.drops } : {}),
+      ...(typeof n.number === "number" ? { number: n.number } : {}),
+      ...(n.lost === true ? { lost: true } : {}),
+      ...(n.outdated === true ? { outdated: true } : {}),
     })),
     values: {
       counter_id: strOrNull(values.counter_id),
@@ -2885,6 +2900,7 @@ export function normalizeSiteSetup(raw: unknown): SiteSetup | null {
       verification_code: strOrNull(values.verification_code),
       verification_tag: strOrNull(values.verification_tag),
     },
+    ...(typeof r.blog_counter === "string" && /^\d+$/.test(r.blog_counter) ? { blog_counter: r.blog_counter } : {}),
     checked_at: strOrNull(r.checked_at),
     next_at: strOrNull(r.next_at),
     deadline_at: strOrNull(r.deadline_at),
@@ -2992,7 +3008,7 @@ export function normalizeStrategy(raw: unknown): StrategyState {
       intent_text: str(o.intent_text),
       asset: strOrNull(o.asset),
       reason_external: strOrNull(o.reason_external),
-      demand: d ? { count: count(d.count), month: str(d.month), region: strOrNull(d.region), checked_at: str(d.checked_at), source: str(d.source) } : null,
+      demand: d ? { count: count(d.count), month: str(d.month), region: strOrNull(d.region), checked_at: str(d.checked_at), source: str(d.source), phrase: strOrNull(d.phrase) } : null,
       nearest: n ? { url: strOrNull(n.url), slug: strOrNull(n.slug), title: strOrNull(n.title), kind: str(n.kind), noindex: n.noindex === true } : null,
       decision: STRATEGY_DECISIONS.includes(o.decision as StrategyDecision) ? (o.decision as StrategyDecision) : "check",
       decision_reason: str(o.decision_reason),
@@ -3967,9 +3983,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     discoverGoogle: async () => normalizeGoogleDiscover(await must<unknown>("POST", "/api/connections/google/discover")),
     saveGoogleSite: (input: GoogleSiteInput) => must<Site>("PUT", "/api/site/google", input),
-    revokeGoogle: async () => {
+    revokeGoogle: async (expected) => {
       // Нет явного true = Google отзыв не подтвердил: клиенту советуем проверить доступы, а не говорим «отозвано».
-      const r = asObj(await must<unknown>("DELETE", "/api/connections/google"));
+      const r = asObj(await must<unknown>("DELETE", ifShown("/api/connections/google", expected)));
       return { google_revoked: r.google_revoked === true };
     },
     saveSite: (input: SiteInput) => must<Site>("PUT", "/api/site", input),
@@ -3978,7 +3994,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     chooseLeadGoals: (counterId: string, ids: string[]) => must<Site>("PUT", "/api/site/lead-goals", { counter_id: counterId, goal_ids: ids }),
     probeSite: (url: string) => must<SiteProbe>("POST", "/api/site/probe", { url }),
     getAccessLink: () => must<AccessLink>("GET", "/api/access-link"),
-    issueAccessLink: (domain, link, forget, setup) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}) }),
+    issueAccessLink: (domain, link, forget, setup, blog) => must<AccessLink>("POST", "/api/access-link", { domain, ...(link === undefined ? {} : { link }), ...(forget ? { forget } : {}), ...(setup ? { setup } : {}), ...(blog ? { blog } : {}) }),
     revokeAccessLink: (domain, link) => must<AccessLink>("POST", "/api/access-link/revoke", { domain, ...(link === undefined ? {} : { link }) }),
     getProbe: () => call<SiteProbe>("GET", "/api/site/probe"),
     getSiteHealth: async () => normalizeSiteHealth(await must<unknown>("GET", "/api/site/health")),
@@ -4082,7 +4098,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getSiteSetup: async () => normalizeSiteSetup(await must<unknown>("GET", "/api/site/setup")),
     startSiteSetup: async (version: string, actions: string[]) =>
       normalizeSiteSetup(await must<unknown>("POST", "/api/site/setup", { version, actions })),
-    checkSiteSetup: async () => normalizeSiteSetup(await must<unknown>("POST", "/api/site/setup/check")),
+    checkSiteSetup: async (closed?: number) => normalizeSiteSetup(await must<unknown>("POST", "/api/site/setup/check", closed === undefined ? undefined : { closed })),
     stopSiteSetup: async () => normalizeSiteSetup(await must<unknown>("DELETE", "/api/site/setup")),
     undoSiteSetup: async (id: string) => normalizeSiteSetup(await must<unknown>("POST", `/api/site/setup/ops/${encodeURIComponent(id)}/undo`)),
     getSiteEdit: async () => normalizeSiteEdit(await must<unknown>("GET", "/api/site/edit")),
@@ -4107,8 +4123,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     detectRepoFormat: async () => normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/format/detect")),
     confirmRepoFormat: async (hash: string) => normalizeRepoAccess(await must<unknown>("POST", "/api/repo-access/format/confirm", { proposal: hash })),
-    disconnectRepoAccess: async () => {
-      const r = asObj(await must<unknown>("DELETE", "/api/repo-access"));
+    disconnectRepoAccess: async (expected) => {
+      const r = asObj(await must<unknown>("DELETE", ifShown("/api/repo-access", expected)));
       return { remote_revoked: r.remote_revoked === true, ...(r.method === "app" || r.method === "token" ? { method: r.method } : {}), ...("app_page" in r ? { app_page: normalizeAppPage(r.app_page) } : {}) };
     },
     startGithubApp: async (mode: "install" | "authorize", consentVersion: string) => {
@@ -4132,16 +4148,17 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     confirmTelegram: async (input: TelegramConfirm) => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/confirm", input)),
     checkTelegramAccess: async () => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/check")),
-    setTelegramAutopost: async (enabled: boolean) => normalizeTelegram(await must<unknown>("PUT", "/api/connections/telegram/autopost", { enabled })),
-    disconnectTelegram: async () => {
-      const r = asObj(await must<unknown>("DELETE", "/api/connections/telegram"));
+    setTelegramAutopost: async (enabled: boolean, expected: string | null) =>
+      normalizeTelegram(await must<unknown>("PUT", "/api/connections/telegram/autopost", expected === null ? { enabled } : { enabled, expected })),
+    disconnectTelegram: async (expected) => {
+      const r = asObj(await must<unknown>("DELETE", ifShown("/api/connections/telegram", expected)));
       return { disconnected: r.disconnected === true };
     },
     getVkAccess: async () => normalizeVk(await must<unknown>("GET", "/api/connections/vk")),
     connectVk: async (input: VkConnect) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk", input)),
     checkVkAccess: async () => normalizeVk(await must<unknown>("POST", "/api/connections/vk/check")),
     setVkAutopost: async (enabled: boolean) => normalizeVk(await must<unknown>("PUT", "/api/connections/vk/autopost", { enabled })),
-    disconnectVk: async () => ({ disconnected: asObj(await must<unknown>("DELETE", "/api/connections/vk")).disconnected === true }),
+    disconnectVk: async (expected) => ({ disconnected: asObj(await must<unknown>("DELETE", ifShown("/api/connections/vk", expected))).disconnected === true }),
     getWordPressAccess: async () => normalizeWordPress(await must<unknown>("GET", "/api/connections/wordpress")),
     saveWordPressAccess: async (input: WordPressInput) =>
       normalizeWordPress(await must<unknown>("PUT", "/api/connections/wordpress", { username: input.username, app_password: input.app_password, path: input.path ?? "" })),
@@ -4152,12 +4169,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       return { authorize_url: r.authorize_url };
     },
     checkWordPressAccess: async () => normalizeWordPress(await must<unknown>("POST", "/api/connections/wordpress/check")),
-    disconnectWordPress: async () => {
-      const r = asObj(await must<unknown>("DELETE", "/api/connections/wordpress"));
+    disconnectWordPress: async (expected) => {
+      const r = asObj(await must<unknown>("DELETE", ifShown("/api/connections/wordpress", expected)));
       return { remote_revoked: r.remote_revoked === true };
     },
-    revokeYandex: async () => {
-      await call("DELETE", "/api/connections/yandex");
+    revokeYandex: async (expected) => {
+      await call("DELETE", ifShown("/api/connections/yandex", expected));
     },
     getBrief: () => must<Brief>("GET", "/api/brief"),
     saveBrief: (patch: BriefData) => must<Brief>("PUT", "/api/brief", { data: patch }),
@@ -4233,7 +4250,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBlog: async () => normalizeBlog(await must<unknown>("GET", "/api/blog")),
     saveBlog: async (input: BlogInput) => normalizeBlog(await must<unknown>("PUT", "/api/blog", input)),
     checkBlog: async () => normalizeBlog(await must<unknown>("POST", "/api/blog/check")),
-    disableBlog: async () => normalizeBlog(await must<unknown>("DELETE", "/api/blog")),
+    disableBlog: async (seen) => {
+      const q = new URLSearchParams({ ...(seen.version ? { version: seen.version } : {}), verified: String(seen.ownership.verified) });
+      return normalizeBlog(await must<unknown>("DELETE", `/api/blog?${q}`));
+    },
     listAudit: async (q: AuditQuery = {}) => {
       const p = new URLSearchParams();
       if (q.before) p.set("before", q.before);

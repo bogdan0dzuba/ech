@@ -2,6 +2,7 @@
 
 Яндекс, WordPress и сайт поддельные (test_site_setup.SiteWorld), настоящих запросов нет."""
 import io
+import uuid
 import zipfile
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
@@ -99,6 +100,16 @@ def test_start_check_stop_and_undo_through_the_cabinet(web, db, world):
     assert sorted(actions) == ["site_setup.counter", "site_setup.start", "site_setup.stop"]
 
 
+def test_word_about_a_closed_request_reaches_the_check(web, db, world, monkeypatch):
+    enter(web, db)
+    web.post("/api/site/setup", json=START, headers=H)
+    told = []
+    monkeypatch.setattr(ss, "check_now", lambda db, cid, closed=None: bool(told.append(closed)))
+    for body, code in (({"closed": 7}, 200), (None, 200), ({"closed": 0}, 422), ({"closed": 7, "url": "x"}, 422)):
+        assert web.post("/api/site/setup/check", json=body, headers=H).status_code == code
+    assert told == [7, None]
+
+
 def test_check_after_the_setup_is_finished_is_not_a_refusal(web, db, world):
     """Обход закончил настройку, пока кнопка была на экране: отвечаем «готово», а не «не запущена»."""
     enter(web, db)
@@ -152,6 +163,13 @@ def test_support_mode_reads_but_cannot_act(web, db, gw, world, monkeypatch):
     sign_in(admin, "code-9")
     assert admin.post("/api/support/start", json={"client_id": cid, "reason": "Проверка"}, headers=H).status_code == 200
     assert petr.get("/api/site/setup").json()["values"]["verification_code"]
+    kept = ss.setup_of(db, uuid.UUID(cid)).needs
+    db.execute(update(SiteSetup).values(needs=[{"code": "check_account", "account": "petr"}]))
+    db.commit()
+    assert petr.get("/api/site/setup").json()["needs"][0]["account"] == "petr"
+    assert admin.get("/api/site/setup").json()["needs"] == [{"code": "check_account"}]
+    db.execute(update(SiteSetup).values(needs=kept))
+    db.commit()
     v = admin.get("/api/site/setup").json()
     assert v["values"]["verification_code"] is None and v["values"]["verification_tag"] is None
     assert v["status"] == "active" and "google" not in str(v).lower().replace("google_verification", "")

@@ -650,6 +650,93 @@ def test_disconnect_erases_and_revokes_at_google_only_google(genv, web, db, gw, 
     assert web.delete("/api/connections/google", headers=H).json() == {"google_revoked": False}
 
 
+# старое окно и поздний возврат из Google (Issue #1206, раунд 14)
+
+def _version(web):
+    return {c["provider"]: c for c in web.get("/api/me").json()["connections"]}["google"]["version"]
+
+
+def test_disconnect_of_replaced_google_neither_erases_nor_revokes(genv, web, db, gw, ggw):
+    sign_in(web)
+    connect(web)
+    shown = _version(web)
+    connect(web, "b")
+    r = web.delete("/api/connections/google", params={"expected": shown}, headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "connection_changed"}
+    assert ggw.revoked == [] and gconn(db).status == "active" and gconn(db).refresh_token_enc is not None
+    r = web.delete("/api/connections/google", params={"expected": _version(web)}, headers=H)
+    assert r.json() == {"google_revoked": True} and ggw.revoked == [G_REFRESH]
+    # повтор после обрыва связи: уже отключено, экран советует проверить доступы в аккаунте Google
+    r = web.delete("/api/connections/google", params={"expected": shown}, headers=H)
+    assert r.json() == {"google_revoked": False} and ggw.revoked == [G_REFRESH]
+
+
+def test_late_google_return_does_not_restore_access(genv, web, db, gw, ggw):
+    sign_in(web)
+    connect(web)
+    late = start(web)
+    web.delete("/api/connections/google", headers=H)
+    ggw.revoked.clear()
+    r = web.get("/auth/google/callback", params={"code": "c", "state": state_of(late)})
+    assert query_of(r)["connect_error"] == ["superseded"]
+    c = gconn(db)
+    assert c.status == "revoked" and c.access_token_enc is None and c.refresh_token_enc is None
+    assert ggw.revoked == []  # отзыв погасил бы все разрешения этого аккаунта, в том числе других проектов
+    connect(web)
+    assert gconn(db).status == "active"
+
+
+@pytest.mark.parametrize("field, old, new", [
+    ("gsc_site_url", "https://example.ru/", "sc-domain:example.ru"),
+    ("ga4_property_id", "111", "333"),
+])
+def test_old_clear_does_not_remove_new_google_choice(genv, web, db, gw, ggw, gapi, field, old, new):
+    sign_in(web)
+    put_site(web)
+    connect(web)
+    db.execute(update(Site).values({field: new}))
+    db.commit()
+    url = web.get("/api/me").json()["site"]["url"]
+
+    def clear(**expected):
+        return web.put("/api/site/google", json={field: None, "expected": expected}, headers=H)
+
+    def saved():
+        db.expire_all()
+        return db.scalar(select(getattr(Site, field)))
+
+    for stale in ({"url": url, field: old}, {"url": "https://www.example.ru", field: new}, {field: None}):
+        r = clear(**stale)
+        assert r.status_code == 409 and r.json() == {"error": "site_changed"}, stale
+        assert saved() == new
+    gapi.tokens.clear()
+    r = web.put("/api/site/google", json={"ga4_property_id": "111", "expected": {field: old + "0"}}, headers=H)
+    assert r.json() == {"error": "site_changed"} and gapi.tokens == []  # Google о ресурсе не спрашиваем
+    assert clear(url=url, **{field: new}).status_code == 200 and saved() is None
+
+
+def test_google_choice_changed_while_the_list_was_read_is_kept(genv, web, db, gw, ggw, gapi):
+    """Первая сверка прошла, но пока Google отвечал, в другом окне выбрали иное: вторая сверка под блокировкой."""
+    sign_in(web)
+    put_site(web)
+    connect(web)
+    read = gapi.ga4_properties
+
+    def changed_meanwhile(token):
+        with session_factory()() as second:
+            second.execute(update(Site).values(ga4_property_id="333"))
+            second.commit()
+        return read(token)
+
+    gapi.ga4_properties = changed_meanwhile
+    r = web.put("/api/site/google", json={"ga4_property_id": "111", "ga4_consent": True,
+                                          "expected": {"ga4_property_id": None}}, headers=H)
+    assert r.status_code == 409 and r.json() == {"error": "site_changed"}
+    db.expire_all()
+    assert db.scalar(select(Site.ga4_property_id)) == "333"
+
+
+
 def test_disconnect_without_key_keeps_tokens(genv, web, db, gw, ggw, monkeypatch):
     sign_in(web)
     connect(web)
@@ -669,17 +756,87 @@ def test_discover_after_refresh_uses_new_scopes(genv, web, db, gw, ggw, gapi):
 
 
 def test_streams_budget_leaves_rest_unread(monkeypatch):
-    clock = iter([0.0, 0.0, 100.0, 100.0, 100.0])
-    monkeypatch.setattr(ga.time, "monotonic", lambda: next(clock))
+    spent = []  # каждое чтение потоков занимает 100 секунд
+    monkeypatch.setattr(ga.time, "monotonic", lambda: 100.0 * len(spent))
 
     def request(method, url, headers, body=None):
         if url.startswith(ga.GA_ACCOUNTS):
             return {"accountSummaries": [{"propertySummaries": [
                 {"property": "properties/1"}, {"property": "properties/2"}, {"property": "properties/3"}]}]}
+        spent.append(url)
         return {"dataStreams": []}
 
     props = GoogleApi(request=request).ga4_properties("T")
-    assert [p["streams"] for p in props] == [[], None, None]
+    assert [p["streams"] for p in props] == [[], None, None] and len(spent) == 1
+
+
+def paged(streams, accounts):
+    """Настоящий GoogleApi: списки потоков и ресурсов разложены по страницам."""
+    asked = []
+
+    def request(method, url, headers, body=None):
+        asked.append(url)
+        kind, pages = ("accountSummaries", accounts) if url.startswith(ga.GA_ACCOUNTS) else ("dataStreams", streams)
+        n = int(parse_qs(urlparse(url).query).get("pageToken", ["0"])[0])
+        return {kind: pages[n], **({"nextPageToken": str(n + 1)} if n + 1 < len(pages) else {})}
+
+    return GoogleApi(request=request), asked
+
+
+def web_stream(uri):
+    return {"type": "WEB_DATA_STREAM", "webStreamData": {"measurementId": "G-ABC1234", "defaultUri": uri}}
+
+
+def summary(pid):
+    return [{"displayName": "A", "propertySummaries": [{"property": "properties/%s" % pid, "displayName": "P"}]}]
+
+
+def test_streams_on_the_next_page_belong_to_the_property_too():
+    from echo_api.access_providers import exclusive_ga4
+    api, asked = paged([[web_stream("https://example.ru")], [web_stream("https://other.ru")]], [summary(111)])
+    prop = api.ga4_property("T", "111")
+    assert [s["uri"] for s in prop["streams"]] == ["https://example.ru", "https://other.ru"]
+    assert exclusive_ga4(prop, "example.ru") is False and len(asked) == 2
+
+
+def test_property_on_the_fourth_page_can_be_chosen(genv, web, db, gw, ggw, gapi):
+    sign_in(web)
+    put_site(web)
+    connect(web)
+    db.execute(update(Site).values(ga4_property_id=None))
+    db.commit()
+    api, asked = paged([[web_stream("https://example.ru")]], [summary(n) for n in (1, 2, 3, 4)])
+    app.dependency_overrides[get_google_api] = lambda: api
+    assert web.put("/api/site/google", headers={"Origin": ORIGIN}, json={"ga4_property_id": "4"}).status_code == 200
+    assert all("pageSize=200" in u for u in asked if u.startswith(ga.GA_ACCOUNTS))
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_list_that_does_not_end_is_a_failure(monkeypatch, slow):
+    """Не дочитали: не «ресурса нет» и не «все потоки одного сайта»."""
+    endless = [[web_stream("https://example.ru")]] * (3 if slow else ga.MAX_PAGES + 1)
+    api, asked = paged(endless, [summary(111)] * len(endless))
+    if slow:
+        monkeypatch.setattr(ga, "STREAMS_BUDGET", -1)
+    for read in (lambda: api.ga4_property("T", "111"), lambda: api.ga4_properties("T")):
+        asked.clear()
+        with pytest.raises(ApiError) as e:
+            read()
+        assert e.value.code == "unavailable" and len(asked) == (1 if slow else ga.MAX_PAGES)
+    api, _ = paged(endless, [summary(111)])
+    assert slow or api.ga4_properties("T")[0]["streams"] is None
+
+
+def test_rejected_addresses_do_not_hide_that_the_list_is_cut():
+    sites = [{"siteUrl": "bad:%d" % n} for n in range(3)] + [{"siteUrl": "https://s%d.ru/" % n} for n in range(120)]
+    assert len(GoogleApi(request=lambda *a: {"siteEntry": sites}).gsc_sites("T")) == ga.MAX_ITEMS
+
+
+def test_long_list_is_cut_without_reading_the_rest():
+    many = [{"propertySummaries": [{"property": "properties/%d" % n} for n in range(1, ga.MAX_ITEMS + 5)]}]
+    api, asked = paged([[]], [many] * 3)
+    assert len(api.ga4_properties("T")) == ga.MAX_ITEMS
+    assert len([u for u in asked if u.startswith(ga.GA_ACCOUNTS)]) == 1
 
 
 def test_yandex_disconnect_keeps_google(genv, web, db, gw, ggw):

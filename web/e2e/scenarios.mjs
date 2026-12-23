@@ -148,6 +148,66 @@ export const scenarios = {
       await page.unroute(file);
     }
   },
+  async bootStale({ page, check }) {
+    // Страница получена до смены версии, ее кода на сервере уже нет: открывается свежая сама, без нажатий и без цикла
+    const url = `${process.env.BASE ?? "http://127.0.0.1:5174"}/handoff#v=1`;
+    const gone = "/assets/index-OLDBUILD.js";
+    const fresh = await (await page.request.get(url)).text();
+    let stale = fresh.replace(/src="\/(assets\/index-[^"]+|src\/main\.tsx[^"]*)"/, `src="${gone}"`)
+      .replace(/<script type="module"(?: src="\/@vite\/client")?>[^<]*<\/script>/g, ""); // служебный код Vite: из подмененной страницы его сокет закрыт браузером
+    check(stale.includes(gone), "в странице подменен адрес кода");
+    let docs = 0;
+    let old = 1; // сколько раз подряд сервер отдает прежнюю страницу
+    await page.route(`**${gone}`, (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "import '/assets/index-OLDCHUNK.js'" }));
+    await page.route("**/assets/index-OLDCHUNK.js", (route) => route.abort("connectionfailed"));
+    await page.route("**/handoff", (route) => (docs++ < old ? route.fulfill({ contentType: "text/html", body: stale }) : route.continue()));
+    await page.goto(url, { waitUntil: "commit" });
+    check(await visible(page.getByRole("heading").first()), "свежая страница открылась сама");
+    // открытый кабинет сбой скрипта не перезагружает: ни чужого (расширение браузера), ни своего
+    await page.route("https://ext.example/**", (route) => route.abort("connectionfailed"));
+    for (const src of ["https://ext.example/assets/content.js", "/assets/index-OLDCHUNK.js"]) {
+      await page.evaluate((u) => new Promise((done) => document.head.append(Object.assign(document.createElement("script"), { src: u, onerror: done }))), src);
+    }
+    await page.waitForTimeout(300);
+    check(docs === 2, `страница запрошена ровно дважды (${docs})`);
+    check(page.url() === url, `часть адреса после # на месте (${page.url()})`);
+    // свежая страница ссылается на тот же недоступный файл: перезагрузка не поможет, остается надпись
+    const forget = () => page.evaluate(() => sessionStorage.clear()); // отметка «уже перезагружали» от прошлого случая
+    await forget();
+    docs = 0;
+    old = Infinity;
+    await page.route("**/index.html", (route) => route.fulfill({ contentType: "text/html", body: stale }));
+    await page.goto("about:blank");
+    const asked = page.waitForResponse("**/index.html");
+    await page.goto(url, { waitUntil: "commit" });
+    await (await asked).finished();
+    await page.waitForTimeout(500);
+    check(docs === 1, `без новой версии перезагрузки нет (${docs})`);
+    check(await visible(page.getByText("Загружаем кабинет…")), "надпись загрузки на месте");
+    // и до открытия кабинета чужой скрипт не в счет: сервер о свежей странице не спрашиваем
+    let asks = 0;
+    page.on("request", (r) => (asks += r.url().endsWith("/index.html") ? 1 : 0));
+    await page.evaluate(() => new Promise((done) => document.head.append(Object.assign(document.createElement("script"), { src: "https://ext.example/assets/content.js", onerror: done }))));
+    await page.waitForTimeout(300);
+    check(asks === 0 && docs === 1, `чужой скрипт перезагрузки не вызывает (${asks}, ${docs})`);
+    // сервер знает о свежей, а браузер из своего кэша снова получает прежнюю: перезагрузка одна
+    await forget();
+    docs = 0;
+    await page.unroute("**/index.html");
+    await page.goto("about:blank");
+    await page.goto(url, { waitUntil: "commit" });
+    await page.waitForTimeout(1500);
+    check(docs === 2, `прежняя страница из кэша: одна перезагрузка (${docs})`);
+    // то же, когда пропали и код, и стили: не больше одной на каждый файл
+    await forget();
+    docs = 0;
+    await page.route("**/assets/style-OLDBUILD.css", (route) => route.abort("connectionfailed"));
+    stale = stale.replace("</body>", '<link rel="stylesheet" href="/assets/style-OLDBUILD.css"></body>');
+    await page.goto("about:blank");
+    await page.goto(url, { waitUntil: "commit" });
+    await page.waitForTimeout(1500);
+    check(docs === 2 || docs === 3, `пропали код и стили: цикла нет (${docs})`);
+  },
   async loginEmail({ page, check, go, noOverflow, noYo, shot }) {
     // Вход по почте: код в демо 123456; Яндекс не привязан, привязка в настройках
     await go("/?mock=fresh&mock_login=0");
@@ -642,7 +702,7 @@ export const scenarios = {
     await noOverflow("запись не найдена");
     await shot("blog-dns-missing");
     await page.getByRole("button", { name: "Проверить запись" }).click();
-    await page.getByText(/Блог подключен: https:\/\/blog\.nocounter\.example\//).waitFor();
+    await page.getByText(/Домен подтвержден\. .*https:\/\/blog\.nocounter\.example\//).waitFor();
     check(!(await rec.isVisible()), "после подтверждения записи свернуты");
     check(await page.locator(".badge", { hasText: "Домен подтвержден" }).isVisible(), "домен подтвержден");
     check((await page.locator("[data-ai-task]").count()) === 0, "после подтверждения задание для ИИ не показывается");
@@ -675,7 +735,7 @@ export const scenarios = {
     await page.getByText(/Определили по коду сайта/).waitFor();
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
-    check(await page.getByText(/но на вашем Яндекс-аккаунте его нет/).isVisible(), "статус: найден, но не на аккаунте");
+    check(await page.getByText(/но на подключенном Яндексе его нет/).isVisible(), "статус: найден, но не на аккаунте");
     check(await page.getByText("77777777").first().isVisible(), "номер найденного счетчика показан");
     check(await page.getByRole("button", { name: "Дальше" }).isDisabled(), "чужой счетчик не выбирается за клиента");
     await noOverflow("чужой счетчик");
@@ -745,7 +805,7 @@ export const scenarios = {
     await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
     await page.reload();
     await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
-    check(await page.getByText(/но на вашем Яндекс-аккаунте его нет/).isVisible(), "после перезагрузки результат проверки на месте");
+    check(await page.getByText(/но на подключенном Яндексе его нет/).isVisible(), "после перезагрузки результат проверки на месте");
   },
 
   async connectHub({ page, check, go, noOverflow, noYo, shot, start }) {
@@ -955,7 +1015,7 @@ export const scenarios = {
     await shot("telegram-found");
     await card.getByRole("button", { name: "Да, разрешить и подключить" }).click();
     await card.getByText("Канал подключен, анонсы новых статей включены.").waitFor();
-    const auto = card.getByRole("checkbox", { name: "Публиковать анонсы новых статей автоматически" });
+    const auto = card.getByRole("checkbox", { name: /^Публиковать анонсы новых статей .*автоматически$/ });
     check(await auto.isChecked(), "подтверждение канала включает анонсы");
     await noYo("подключенный Telegram-канал");
     await noOverflow("подключенный Telegram-канал");

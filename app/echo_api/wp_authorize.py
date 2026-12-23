@@ -18,6 +18,8 @@
 """
 from urllib.parse import urlencode, urlsplit
 
+from echo_api import attempts
+
 APP_NAME = "Echo AI"
 # постоянный идентификатор приложения: WordPress только группирует по нему пароли приложения в профиле; каждый вход
 # через «Разрешить» создает новый пароль, поэтому прежний пароль после замены отзывает wp_credentials.connect
@@ -32,31 +34,36 @@ AUTHORIZE_FILE = "/wp-admin/authorize-application.php"
 PLUGIN_FILE = "/wp-admin/options-general.php"  # страница настроек плагина Echo AI Connect (решение 1325)
 
 
-def ref(client_id, wp_url: str) -> str:
-    """client_ref в state: клиент и адрес WordPress (https://хост[/подкаталог]) без запроса и якоря."""
-    return "%s%s|%s" % (REF_PREFIX, client_id, wp_url)
+def ref(client_id, wp_url: str, attempt: int) -> str:
+    """client_ref в state: клиент, номер попытки (`attempts`) и адрес WordPress (https://хост[/подкаталог]) без запроса
+    и якоря."""
+    return "%s%s|%d|%s" % (REF_PREFIX, client_id, attempt, wp_url)
 
 
-def parse_ref(value) -> tuple[str, str] | None:
-    """(id клиента, адрес WordPress) из ref до проверки подписи: только чтобы выбрать клиента.
+def _parse(value, prefix: str) -> tuple[str, str, int] | None:
+    if not isinstance(value, str) or not value.startswith(prefix):
+        return None
+    parts = value[len(prefix):].split("|", 2)
+    if len(parts) != 3 or not all(parts):
+        return None
+    attempt = attempts.number(parts[1])
+    return None if attempt is None else (parts[0], parts[2], attempt)
+
+
+def parse_ref(value) -> tuple[str, str, int] | None:
+    """(id клиента, адрес WordPress, номер попытки) из ref до проверки подписи: только чтобы выбрать клиента.
     Проверку делает check_state."""
-    if not isinstance(value, str) or not value.startswith(REF_PREFIX):
-        return None
-    client_id, sep, url = value[len(REF_PREFIX):].partition("|")
-    return (client_id, url) if sep and client_id and url else None
+    return _parse(value, REF_PREFIX)
 
 
-def link_ref(invite_id, wp_url: str) -> str:
+def link_ref(invite_id, wp_url: str, attempt: int) -> str:
     """client_ref в state подключения по ссылке клиента (`access_site`): приглашение вместо клиента и сессии."""
-    return "%s%s|%s" % (LINK_PREFIX, invite_id, wp_url)
+    return "%s%s|%d|%s" % (LINK_PREFIX, invite_id, attempt, wp_url)
 
 
-def parse_link_ref(value) -> tuple[str, str] | None:
-    """(id приглашения, адрес WordPress) до проверки подписи, как `parse_ref`."""
-    if not isinstance(value, str) or not value.startswith(LINK_PREFIX):
-        return None
-    invite_id, sep, url = value[len(LINK_PREFIX):].partition("|")
-    return (invite_id, url) if sep and invite_id and url else None
+def parse_link_ref(value) -> tuple[str, str, int] | None:
+    """(id приглашения, адрес WordPress, номер попытки) до проверки подписи, как `parse_ref`."""
+    return _parse(value, LINK_PREFIX)
 
 
 def _host(parts) -> str:

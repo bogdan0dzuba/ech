@@ -240,6 +240,20 @@ describe("шаг «Доступ» у сайта не на WordPress: состо�
     expect(step(tilda, blog("unverified")).state).toBe("todo");
     expect(step(tilda, blog("blocked")).state).toBe("attention");
   });
+  it("домен подтвержден, а адрес не откроется: нужно действие, а помеха у нас: настраиваем мы (раунд 9 №1206)", () => {
+    const bad = (status: "ok" | "problem" | null, problems: string[] = []) => ({ status: "ready" as const, data: { state: "ready", host: "blog.a.ru", dns: { status, problems, checked_at: null } } as unknown as import("./api/types").BlogView });
+    const alone = (b: ReturnType<typeof bad>) => computeSteps(tilda, { briefFilled: true, blog: b }).find((s) => s.id === "access")!;
+    const said = (over: object) => ({ status: "ready", data: { state: "connected", kind: "blog", reason: null, fix: null, handoff: null, handoff_at: null, blog_place: "subdomain", blog_url: null, publisher: "on", ...over } }) as PublishConnectionLoad;
+    const full = (over: object) => applyPublishConnection(computeSteps(tilda, { briefFilled: true, blog: { status: "loading" } }), said(over)).find((s) => s.id === "access")!;
+    const client = { state: "attention", note: expect.stringContaining("что мешает, видно в карточке блога") };
+    const team = { state: "done", waitingUs: true, note: expect.stringContaining("с нашей стороны") };
+    expect(alone(bad("problem", ["caa_critical"]))).toMatchObject(client);
+    expect(alone(bad("problem", ["caa_critical", "target_caa_blocks"]))).toMatchObject(client);
+    expect(alone(bad("problem", ["target_caa_blocks"]))).toMatchObject(team);
+    expect(full({ state: "error", fix: "blog_dns" })).toMatchObject(client);
+    expect(full({ state: "team_pending", reason: "blog_address" })).toMatchObject(team);
+    for (const fine of ["ok", null] as const) expect(alone(bad(fine))).toMatchObject({ state: "done", note: expect.stringContaining("домен подтвержден") });
+  });
   it("не подключен или выключен: осталось; пропущенное помечено пропущенным", () => {
     expect(step(tilda, blog("not_configured")).state).toBe("todo");
     expect(step(tilda, blog("disabled")).state).toBe("todo");

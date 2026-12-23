@@ -4,9 +4,11 @@ import { useApi } from "../api/context";
 import { ApiRequestError, type WordPressAccess as Access } from "../api/types";
 import { useMe } from "../auth/session";
 import { wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
+import { isConnectionChanged } from "../expectedSite";
 import { isOwner } from "../roles";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { wordpressAiTask } from "../setupTasks";
+import { useAsked } from "../ui/useAsked";
 import { CopyForAi } from "./CopyForAi";
 import { StepHead } from "./SetupSteps";
 
@@ -29,6 +31,10 @@ function startErrorText(err: unknown): string {
   if (ADDRESS.has(code)) return `${text} Проверьте адрес сайта на шаге «Сайт» или подключите доступ вручную.`;
   return text;
 }
+
+/** Пока шел запрос, подключение изменили в другом окне: показать то, что действует на самом деле (Issue #1206). */
+const CHANGED = new Set(["superseded", "site_changed", "not_connected", "owner_only"]);
+const isChanged = (err: unknown) => err instanceof ApiRequestError && CHANGED.has(err.code);
 
 /** Подкаталог установки из адреса сохраненного доступа (https://хост/blog даст /blog), чтобы заменить доступ на том же адресе. */
 function pathOf(siteUrl: string | null): string {
@@ -60,7 +66,6 @@ export function WordPressAccess() {
   const [formOpen, setFormOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const [returned, setReturned] = useState<{ ok: boolean; text: string } | null>(null);
   const [params, setParams] = useSearchParams();
@@ -72,12 +77,20 @@ export function WordPressAccess() {
     };
   }, []);
 
+  // Номер показанного состояния: чтение, начатое до сохранения или нового чтения, его не затирает
+  const shown = useRef(0);
+  const put = useCallback((next: Load) => {
+    shown.current += 1;
+    setLoad(next);
+  }, []);
   const fetchState = useCallback(() => {
+    const mine = ++shown.current;
+    const actual = () => alive.current && mine === shown.current;
     api.getWordPressAccess().then(
-      (data) => alive.current && setLoad({ status: "ready", data }),
-      (e) => alive.current && setLoad({ status: "failed", message: wordpressErrorText(e) }),
+      (data) => actual() && put({ status: "ready", data }),
+      (e) => actual() && put({ status: "failed", message: wordpressErrorText(e) }),
     );
-  }, [api]);
+  }, [api, put]);
   useEffect(() => {
     fetchState();
   }, [fetchState]);
@@ -119,12 +132,14 @@ export function WordPressAccess() {
     try {
       const data = await api.saveWordPressAccess(input);
       if (!alive.current) return;
-      setLoad({ status: "ready", data });
+      put({ status: "ready", data });
       setFormOpen(false);
       setUsername("");
       setPath("");
     } catch (err) {
-      if (alive.current) setError(wordpressErrorText(err));
+      if (!alive.current) return;
+      setError(wordpressErrorText(err));
+      if (isChanged(err)) fetchState();
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -136,9 +151,11 @@ export function WordPressAccess() {
     setNote(null);
     try {
       const data = await api.checkWordPressAccess();
-      if (alive.current) setLoad({ status: "ready", data });
+      if (alive.current) put({ status: "ready", data });
     } catch (err) {
-      if (alive.current) setError(wordpressErrorText(err));
+      if (!alive.current) return;
+      setError(wordpressErrorText(err));
+      if (isChanged(err)) fetchState();
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -148,20 +165,26 @@ export function WordPressAccess() {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.disconnectWordPress();
+      const r = await api.disconnectWordPress(data?.version);
       if (!alive.current) return;
       setNote(r.remote_revoked ? REMOTE_OK : REMOTE_MANUAL);
       setConfirm(false);
       setFormOpen(false);
       fetchState();
     } catch (err) {
-      if (alive.current) setError(wordpressErrorText(err));
+      if (!alive.current) return;
+      setError(wordpressErrorText(err));
+      if (isConnectionChanged(err)) {
+        setConfirm(false);
+        fetchState();
+      }
     } finally {
       if (alive.current) setBusy(false);
     }
   }
 
   const data = load.status === "ready" ? load.data : null;
+  const [confirm, setConfirm] = useAsked(data?.version);
   const live = data?.status === "connected" || data?.status === "action_required";
   const showForm = owner && data !== null && formOpen;
 

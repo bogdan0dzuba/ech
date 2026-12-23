@@ -22,14 +22,15 @@ import secrets
 import threading
 import unicodedata
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api.models import AuditLog, NotifyChat, TgChannel, now
+from echo_api import shown_version
+from echo_api.models import AppUser, AuditLog, Client, NotifyChat, Site, TgChannel, now
 from echo_api.notify import bot as platform_bot
 from echo_api.publishing import crosspost
 from echo_api.publishing.content import lock_clients
@@ -204,6 +205,16 @@ def _still_owner(db: Session, client_id, user_id, link_valid=None) -> None:
         raise ConnectError("invalid_link", 410)
 
 
+def _lock_parents(db: Session, client_ids, user_id=None) -> None:
+    """Строки, на которые сошлется журнал: человек, затем клиенты. Вызывать до блокировки строк tg_channel. Смена адреса
+    сайта (put_site) держит их и ждет строку канала (drop_code): в другом порядке мы ждали бы друг друга (#1433).
+    Блокировка та же, что берет внешний ключ, поэтому чужие записи о клиенте ее не ждут."""
+    if user_id is not None:
+        db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(read=True, key_share=True))
+    db.execute(select(Client.id).where(Client.id.in_(client_ids)).order_by(Client.id)
+               .with_for_update(read=True, key_share=True))
+
+
 def _keep_active(db: Session, row: TgChannel, link_valid) -> None:
     """По ссылке работающий канал не меняют: он мог ожить, пока отвечал Telegram. row под блокировкой."""
     if link_valid is not None and row.status == "active":
@@ -212,8 +223,8 @@ def _keep_active(db: Session, row: TgChannel, link_valid) -> None:
 
 
 def drop_code(db: Session, client_id) -> None:
-    """Проект передали: выданный код и найденный, но не подтвержденный канал гаснут, подключенный остается. Фиксирует
-    вызывающий."""
+    """Проект передали или сменили адрес сайта: выданный код и найденный, но не подтвержденный канал гаснут,
+    подключенный остается. Фиксирует вызывающий."""
     db.execute(update(TgChannel).where(TgChannel.client_id == client_id, TgChannel.code_expires_at.is_not(None))
                .values(**_NO_CODE))
 
@@ -253,6 +264,7 @@ def redeem(db: Session, code: str, tg_chat_id: int, title, username) -> bool:
     chat_id = str(tg_chat_id)
     if not _NUMERIC.fullmatch(chat_id):
         return False
+    _lock_parents(db, select(TgChannel.client_id).where(TgChannel.code_sha256 == _hash(code)))
     moment = now()
     client_id = db.scalar(update(TgChannel)
                           .where(TgChannel.code_sha256 == _hash(code), TgChannel.code_expires_at > moment)
@@ -289,16 +301,21 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
     bot_name, token = bot.model.lstrip("@"), platform_bot.open_token(bot)
     if not allow_call(db, client_id):
         raise ConnectError("rate_limited", 429)
+    asked_at = now()
     try:
         report = checker.check(token, chat_id)
     except Busy:
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise _refusal(report.problem)
+    # канал может перейти от прежнего держателя (_release_stale): его замок и строка нужны тоже
+    holders = db.scalars(select(TgChannel.client_id).where(TgChannel.chat_id == chat_id)).all()
+    crosspost.lock_change(db, [client_id, *holders], user_id)
     _still_owner(db, client_id, user_id, link_valid)
     by_link = link_valid is not None
     if by_link:
         user_id = None  # разрешение дал клиент по ссылке, а не сотрудник, который ее выпустил
+    _lock_parents(db, holders)
     # свою строку и строку, которая держит этот канал, берем одним запросом в порядке id: два клиента, которые меняются
     # каналами одновременно, иначе ждали бы друг друга (взаимная блокировка)
     db.execute(select(TgChannel.id).where((TgChannel.client_id == client_id) | (TgChannel.chat_id == chat_id))
@@ -311,15 +328,19 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
         raise ConnectError("channel_taken", 409)
     row = get(db, client_id, lock=True)
     _keep_active(db, row, link_valid)
-    if _found(row, found_at) != chat_id:  # пока шла проверка, выдали новый код или подтвердили в другой вкладке
+    if row is None or _found(row, found_at) != chat_id:  # тем временем новый код или другая вкладка
         db.rollback()
         raise ConnectError("code_expired", 409)
+    if row.chat_id == chat_id and row.status == "needs_action" and row.reason and row.updated_at >= asked_at:
+        db.rollback()  # пока Telegram отвечал, пришла весть о потере доступа: найденный канал ждет, подтвердят снова
+        raise ConnectError(row.reason)
     replaced, same_channel = row.status != "revoked", row.chat_id == chat_id
     row.bot_username, row.chat_id = bot_name, chat_id
     row.chat_username, row.chat_title = report.chat_username, report.chat_title
     row.status, row.reason = "active", None
     row.created_by = user_id
-    row.created_at = row.updated_at = row.checked_at = now()
+    row.created_at = row.updated_at = now()
+    row.checked_at = asked_at
     row.revoked_at = None
     for name, value in {**_NO_CODE, **_NO_TOKEN}.items():
         setattr(row, name, value)
@@ -373,45 +394,65 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> tuple[TgChanne
         raise ConnectError("not_connected", 409)
     if row.status == "needs_action" and row.reason not in RESTORABLE:
         raise ConnectError("reconnect_needed", 409)
-    used, connected_at = row.chat_id, row.created_at
+    row_id, used, connected_at, seen = row.id, row.chat_id, row.created_at, row.updated_at
     token = _platform_token(db)
     if token is None:
         raise ConnectError("bot_unavailable", 409)
     if not allow_call(db, client_id):
         raise ConnectError("rate_limited", 429)
-    try:
-        report = checker.check(token, used)
-    except Busy:
-        raise ConnectError("busy", 503) from None
-    if report.problem == "token_invalid":
-        raise _refusal(report.problem)
-    values = {"checked_at": now()}
-    transient = None
-    if report.problem is None:
-        values.update(status="active", reason=None, chat_username=report.chat_username, chat_title=report.chat_title,
-                      updated_at=now())
-    elif report.problem in PERMANENT:
-        values.update(status="needs_action", reason=report.problem, updated_at=now())
-    else:
-        transient = report.problem
-    # пока шла проверка, канал могли переподключить, отключить или webhook узнал, что бота убрали: их итог сильнее
-    db.execute(update(TgChannel).where(TgChannel.id == row.id, TgChannel.chat_id == used,
-                                       TgChannel.created_at == connected_at,
-                                       (TgChannel.status == "active") | TgChannel.reason.in_(RESTORABLE))
-               .values(**values))
+    for _ in range(2):
+        asked_at = now()
+        try:
+            report = checker.check(token, used)
+        except Busy:
+            raise ConnectError("busy", 503) from None
+        if report.problem == "token_invalid":
+            raise _refusal(report.problem)
+        if report.problem is not None and report.problem not in PERMANENT:
+            break  # временный сбой: о правах ничего не узнали, дата последней проверки прежняя
+        values = {"checked_at": asked_at, "updated_at": now(), "status": "needs_action", "reason": report.problem}
+        if report.problem is None:
+            values.update(status="active", chat_username=report.chat_username, chat_title=report.chat_title)
+        _lock_parents(db, [client_id], user_id)
+        # пока шла проверка, канал могли переподключить, отключить или webhook узнал, что бота убрали: их итог сильнее
+        if db.scalar(update(TgChannel).where(TgChannel.id == row_id, TgChannel.chat_id == used,
+                                             TgChannel.created_at == connected_at, TgChannel.updated_at == seen)
+                     .values(**values).returning(TgChannel.id)) is not None:
+            break
+        db.rollback()
+        fresh = get(db, client_id)
+        if fresh is None:  # клиента удалили, пока шла проверка
+            raise ConnectError("not_connected", 409)
+        row = fresh
+        # пришла весть о праве публиковать или другая проверка успела раньше: чей ответ новее, неизвестно, спрашиваем
+        # Telegram еще раз. Подключение уже другое или снять его причину проверка не может: наш ответ не о нем
+        if row.created_at != connected_at or not (row.status == "active" or row.reason in RESTORABLE):
+            break
+        seen = row.updated_at
+        db.rollback()
     _audit(db, client_id, user_id, "tg.check", problem=report.problem)
     db.commit()
     db.refresh(row)
-    return row, transient
+    return row, report.problem if report.problem not in PERMANENT else None
 
 
-def mark_problem(db: Session, client_id, chat_id: str, reason: str) -> bool:
+def _proved_at(reason: str):
+    """С какого момента известно обратное причине отказа. Право публиковать подтверждает любая удачная проверка. Бота
+    убирали: подтверждает только новый код, проверка его возвращения в канал не доказывает (RESTORABLE); отсчет от
+    ответа Telegram при подключении, а не от записи строки. LEAST пустое значение пропускает."""
+    return (func.coalesce(TgChannel.checked_at, TgChannel.created_at) if reason in RESTORABLE
+            else func.least(TgChannel.created_at, TgChannel.checked_at))
+
+
+def mark_problem(db: Session, client_id, chat_id: str, reason: str, sent_at: datetime) -> bool:
     """Публикатор получил отказ Telegram (бот исключен или лишен права): needs_action, если в строке тот же канал.
+    sent_at: когда начата отправка. Канал с тех пор подключили заново или право проверили: отказ уже не о нем.
     Строки публикаций при этом не трогаются: публикатор ждет, пока клиент не починит доступ."""
     if reason not in PERMANENT:
         return False
+    _lock_parents(db, [client_id])
     done = db.execute(update(TgChannel).where(TgChannel.client_id == client_id, TgChannel.status == "active",
-                                              TgChannel.chat_id == chat_id)
+                                              TgChannel.chat_id == chat_id, _proved_at(reason) <= sent_at)
                       .values(status="needs_action", reason=reason, updated_at=now())).rowcount
     if done:
         _audit(db, client_id, None, "tg.needs_action", role="system", reason=reason)
@@ -420,26 +461,29 @@ def mark_problem(db: Session, client_id, chat_id: str, reason: str) -> bool:
 
 
 def on_bot_member(db: Session, tg_chat_id: int, member: dict, since: datetime) -> None:
-    """Webhook: у бота изменились права в канале. Запоздавшее событие не гасит подключение, сделанное позже него.
-    «Бота убрали» записывается и поверх «нет права публиковать»: после него нужен новый код. Фиксирует вызывающий."""
+    """Webhook: у бота изменились права в канале. Запоздавшее событие не гасит подключение, сделанное позже него, а
+    «нет права публиковать» и право, которое позже него подтвердила проверка (`_proved_at`).
+    Обе причины записываются и поверх «нет права публиковать»: после «бота убрали» нужен новый код, а повторное «нет
+    права» двигает updated_at, и проверка, которая сейчас идет, спросит еще раз. Фиксирует вызывающий."""
     problem = _member_problem(member)
     if problem is None:
         return  # право вернули: подключение оживит проверка из кабинета
     reason = "no_post_right" if problem == "no_post_right" else "bot_removed"
-    stands = TgChannel.status == "active"
-    if reason == "bot_removed":
-        stands = stands | (TgChannel.reason.in_(RESTORABLE))
+    _lock_parents(db, select(TgChannel.client_id).where(TgChannel.chat_id == str(tg_chat_id)))
+    stands = (TgChannel.status == "active") | TgChannel.reason.in_(RESTORABLE)
     client_id = db.scalar(update(TgChannel).where(TgChannel.chat_id == str(tg_chat_id), stands,
-                                                  TgChannel.created_at < since + timedelta(seconds=1))
+                                                  _proved_at(reason) < since + timedelta(seconds=1))
                           .values(status="needs_action", reason=reason, updated_at=now())
                           .returning(TgChannel.client_id))
     if client_id is not None:
         _audit(db, client_id, None, "tg.needs_action", role="system", reason=reason)
 
 
-def bot_changed(db: Session) -> int:
+def bot_changed(db: Session, user_id=None) -> int:
     """Бота платформы заменили другим или удалили: каналы ждут, пока клиенты не добавят нового. Коды, выданные для
-    прежнего бота, гаснут. Возвращает число каналов. Фиксирует вызывающий."""
+    прежнего бота, гаснут. user_id: кто меняет бота, вызывающий еще сошлется на него. Возвращает число каналов.
+    Фиксирует вызывающий."""
+    _lock_parents(db, select(TgChannel.client_id), user_id)
     db.execute(update(TgChannel).where(TgChannel.code_expires_at.is_not(None)).values(**_NO_CODE))
     clients = db.scalars(update(TgChannel).where(TgChannel.status != "revoked")
                          .values(status="needs_action", reason="bot_changed", updated_at=now())
@@ -449,9 +493,13 @@ def bot_changed(db: Session) -> int:
     return len(clients)
 
 
-def revoke(db: Session, client_id, user_id, reason: str = "client") -> bool:
-    """Стереть подключение у нас. True, если оно было. Бот остается в канале, пока его не уберет клиент."""
+def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None) -> bool:
+    """Стереть подключение у нас. True, если оно было. Бот остается в канале, пока его не уберет клиент.
+    expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
+    crosspost.lock_change(db, [client_id], user_id)
+    _lock_parents(db, [client_id])
     row = get(db, client_id, lock=True)
+    shown_version.check(db, row, expected)
     had = row is not None and row.status != "revoked"
     if row is not None:
         values = dict(_NO_CODE)
@@ -464,13 +512,30 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> bool:
     return had
 
 
-def set_autopost(db: Session, client_id, user_id, on: bool) -> TgChannel:
-    """Переключатель «Публиковать автоматически». Включить можно только у подключенного канала."""
+def autopost_version(db: Session, row: TgChannel) -> str:
+    """Что показывает переключатель анонсов: подключение канала, адрес сайта и само разрешение, одной строкой."""
+    allowed = crosspost.get(db, row.client_id, "tg")
+    shown = (_iso(row.created_at), _site_url(db, row.client_id), _iso(allowed.updated_at) if allowed else None)
+    return hashlib.sha256(repr(shown).encode("utf-8")).hexdigest()[:32]
+
+
+def set_autopost(db: Session, client_id, user_id, on: bool, expected: str | None = None) -> TgChannel:
+    """Переключатель «Публиковать автоматически». Включить можно только у подключенного канала.
+    expected: autopost_version с экрана. Канал, сайт или разрешение с тех пор другие: ничего не меняем. Без нее
+    (вкладка прежней сборки) можно только выключить."""
+    crosspost.lock_change(db, [client_id], user_id)
     _still_owner(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
         raise ConnectError("not_connected", 409)
+    # адрес сайта до конца транзакции не сменится: put_site ждет строку клиента, которую держит _still_owner
+    if expected is not None and expected != autopost_version(db, row):
+        db.rollback()
+        raise ConnectError("autopost_changed", 409)
+    if on and expected is None:
+        db.rollback()
+        raise ConnectError("consent_outdated", 409)
     if on:
         crosspost.grant(db, client_id, "tg", row.chat_id, user_id=user_id, now=now())
     else:
@@ -525,16 +590,23 @@ def load(db: Session, client_id) -> Loaded | None:
 
 
 def _iso(value):
-    return value.isoformat() if value is not None else None
+    """Всегда UTC: из базы время приходит в поясе ее сеанса, а строка идет и в сверку (found_at, autopost_version)."""
+    return value.astimezone(UTC).isoformat() if value is not None else None
 
 
-def _pending(row: TgChannel | None) -> dict | None:
+def _site_url(db: Session, client_id) -> str | None:
+    return db.scalar(select(Site.url).where(Site.client_id == client_id))
+
+
+def _pending(db: Session, row: TgChannel | None) -> dict | None:
     if row is None or row.code_expires_at is None or row.code_expires_at <= now():
         return None
     if row.found_chat_id is None:
         return {"state": "waiting", "expires_at": _iso(row.code_expires_at)}
     return {"state": "found", "expires_at": _iso(row.code_expires_at), "found_at": _iso(row.found_at),
-            "channel": row.found_username, "channel_title": row.found_title}
+            "channel": row.found_username, "channel_title": row.found_title,
+            # о каком сайте анонсы: смена адреса гасит найденный канал (drop_code), поэтому подтвердят именно его
+            "site": _site_url(db, row.client_id)}
 
 
 def view(db: Session, row: TgChannel | None) -> dict:
@@ -544,8 +616,10 @@ def view(db: Session, row: TgChannel | None) -> dict:
     out = {"status": "none", "reason": row.reason if row is not None else None, "bot": bot,
            # ссылка открывает в Telegram выбор канала и сразу просит только право публиковать сообщения
            "add_url": "https://t.me/%s?startchannel&admin=post_messages" % bot if bot else None,
-           "pending": _pending(row), "consent_version": CONSENT_VERSION}
+           "pending": _pending(db, row), "consent_version": CONSENT_VERSION}
     if row is not None and row.status != "revoked":
-        out.update(status=row.status, channel=row.chat_username, channel_title=row.chat_title,
-                   checked_at=_iso(row.checked_at), autopost=crosspost.enabled(db, row.client_id, "tg"))
+        out.update(status=row.status, version=shown_version.of(row), channel=row.chat_username,
+                   channel_title=row.chat_title, checked_at=_iso(row.checked_at),
+                   autopost=crosspost.enabled(db, row.client_id, "tg"),
+                   autopost_version=autopost_version(db, row), site=_site_url(db, row.client_id))
     return out

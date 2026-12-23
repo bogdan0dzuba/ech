@@ -224,7 +224,8 @@ def failed(reason):
 def test_one_link_connects_both_services_without_sign_in(web, staff, phone, ya, goo, db):
     token = issue(web, staff)
     assert phone.get("/access-link").status_code == 200
-    assert seen(phone, token) == {"domain": HOST, "name": HOST, "google_available": True, "counter_offered": False,
+    assert seen(phone, token) == {"domain": HOST, "name": HOST, "held": False,
+                                  "google_available": True, "counter_offered": False,
                                   "yandex": {"status": "pending", "reason": None}, "yandex_extend": False,
                                   "google": {"status": "pending", "reason": None},
                                   "telegram": {"status": "off"},  # общий бот в этом тесте не настроен
@@ -464,6 +465,26 @@ def test_no_link_while_the_service_is_stopped(web, staff, monkeypatch):
     monkeypatch.setattr(service_hold, "is_held", lambda *a: True)
     resp = web.post("/api/access-link", headers=staff, json={"domain": HOST})
     assert resp.status_code == 409 and resp.json() == {"error": "service_hold"}
+
+
+@pytest.mark.parametrize("how", ["suspended", "closed", "site_off"])
+@pytest.mark.parametrize("provider", ["yandex", "google"])
+def test_stopped_project_does_not_send_the_client_to_a_service(web, staff, phone, ya, goo, db, how, provider):
+    """Раунд 13, п. 9: доступ не сохранился бы. Страница узнает об остановке до ухода; сняли ее, и ссылка работает."""
+    token = issue(web, staff)
+    values = {"site_off_at": now()} if how == "site_off" else {"status": how}
+    assert seen(phone, token)["held"] is False
+    change(db, update(Client).where(Client.id == cid(staff)).values(**values))
+    shown = seen(phone, token)
+    assert shown["held"] is True and shown["site"] is None
+    resp = press(phone, token, provider=provider)
+    assert (resp.status_code, resp.json()) == (409, {"error": "service_hold"})
+    resp = press(phone, token, "skip", provider)  # раунд 14, п. 16: и пропуск из старой вкладки не записан
+    assert (resp.status_code, resp.json()) == (409, {"error": "service_hold"})
+    assert seen(phone, token)[provider]["status"] == "pending"  # вход не начат
+    change(db, update(Client).where(Client.id == cid(staff)).values(status="active", site_off_at=None))
+    give(phone, token, provider)
+    assert seen(phone, token)[provider]["status"] == "connected"
 
 
 # ---- что берем из аккаунта ------------------------------------------------------------------------------------------
@@ -928,6 +949,68 @@ def test_extension_is_offered_only_when_something_is_missing(web, staff, phone, 
     assert seen(phone, token)["yandex_extend"] is False
 
 
+def test_refused_webmaster_does_not_send_the_client_to_sign_in_blindly(web, staff, phone, ya, db):
+    """Раунд 14, п. 20: клиент все разрешил, а Вебмастер отказал. Вход прячем; новая ссылка просит его прямо."""
+    token = issue(web, staff)
+    assert give(phone, token, create=True) == OK
+    client = cid(staff)
+    user = db.scalar(select(Membership.user_id).where(Membership.client_id == client))
+    site_setup.start(db, client, user_id=user, actions=["webmaster_add"], version=site_setup.CONSENT_VERSION)
+    change(db, update(SiteSetup).values(needs=[{"code": "grant_webmaster"}], code_seen_at=now()))
+    got = seen(phone, token)
+    assert got["yandex_extend"] is False and got["site"]["code"] == {"status": "staff", "tag": True, "why": "grant"}
+    for extra in ("grant_counter_write", "write_consent"):  # счетчик клиент не разрешил: вход его даст
+        change(db, update(SiteSetup).values(needs=[{"code": extra}, {"code": "grant_webmaster"}]))
+        assert seen(phone, token)["yandex_extend"] is True, extra
+    change(db, update(SiteSetup).values(needs=[{"code": "grant_webmaster"}]))
+    scopes = connections.get(db, client).scopes
+    change(db, update(Connection).values(scopes="login:info metrika:read webmaster:hostinfo"))
+    assert seen(phone, token)["yandex_extend"] is True  # права на Вебмастер нет: новый вход поможет
+    change(db, update(Connection).values(scopes=scopes, write_consent_at=None))
+    assert seen(phone, token)["yandex_extend"] is True  # согласия на запись не было: вход его даст
+    change(db, update(Connection).values(write_consent_at=now()))
+    token = issue(web, staff)
+    fresh = seen(phone, token)
+    assert fresh["yandex_extend"] is True and fresh["yandex"]["ask"] is True
+    state = begin(phone, token, create=True)["state"][0]
+    back(phone, state, error="access_denied")  # отменил случайно: просим повторить, значит кнопка на месте
+    got = seen(phone, token)
+    assert got["yandex"]["tried"] == "denied" and got["yandex_extend"] is True
+
+
+def test_rejected_yandex_token_gives_the_client_the_button_back(web, staff, phone, ya, db):
+    """Раунд 14, п. 19: Яндекс отверг токен, и та же ссылка дает войти снова, а после входа предупреждения нет."""
+    token = issue(web, staff)
+    assert give(phone, token) == OK
+    conn = connections.get(db, cid(staff))
+    assert connections.mark_needs_action(db, conn, used=conn.access_token_enc)
+    got = seen(phone, token)
+    assert got["yandex"]["status"] == "lost" and got["yandex_extend"] is False
+    assert give(phone, token) == OK
+
+
+@pytest.mark.parametrize("need", ["write_consent", "grant_counter_write"])
+def test_page_is_ready_only_after_the_yandex_permission_is_settled(web, staff, phone, ya, db, monkeypatch, need):
+    """Карточка Яндекса просит разрешение: о счетчике молчим. Клиент отказался или Яндекс подключали в кабинете:
+    просьбы нет, и вместо «Готово» дальше сотрудник (решение 1424)."""
+    assert give(phone, issue(web, staff)) == OK
+    real = site_setup.view
+    steps = {"counter": False, "webmaster": True, "code": False, "data": False}
+    monkeypatch.setattr(site_setup, "view", lambda *a: {**real(*a), "status": "active", "steps": steps, "yandex": True,
+                                                        "channel": "tilda", "needs": [{"code": need}]})
+    token = issue(web, staff)  # новая ссылка просит недостающее
+    got = seen(phone, token)
+    assert got["yandex"].get("ask") is True and got["site"] is None
+    assert phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "yandex"}).status_code == 200
+    got = seen(phone, token)
+    assert "ask" not in got["yandex"] and got["site"]["code"] == {"status": "staff", "why": "grant"}
+    token = issue(web, staff)
+    assert seen(phone, token)["site"] is None
+    change(db, update(Connection).values(delegated_domain=None))  # подключил сотрудник в кабинете
+    got = seen(phone, token)
+    assert "ask" not in got["yandex"] and got["site"]["code"] == {"status": "staff", "why": "grant"}
+
+
 @pytest.mark.parametrize("provider", invites.PROVIDERS)
 def test_step_finished_in_another_browser_is_not_a_dead_link(web, staff, phone, ya, goo, provider):
     token = issue(web, staff)
@@ -1012,6 +1095,20 @@ def test_late_failure_does_not_cancel_a_started_login(web, staff, phone, ya, db,
     back(phone, first)
     back(second, states[0])
     assert seen(phone, token)["yandex"] == OK
+
+
+def test_project_stopped_during_the_skip_keeps_the_step(web, staff, phone, ya, db, monkeypatch):
+    """Остановка пришла, когда запрос уже шел: она видна под блокировкой клиента, шаг прежний."""
+    token, real = issue(web, staff), invites.skip
+
+    def raced(*args, **kw):
+        change(db, update(Client).where(Client.id == cid(staff)).values(status="suspended"))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(invites, "skip", raced)
+    resp = press(phone, token, "skip")
+    assert (resp.status_code, resp.json()) == (409, {"error": "service_hold"})
+    assert seen(phone, token)["yandex"]["status"] == "pending"
 
 
 @pytest.mark.parametrize("path", ["start", "skip"])
@@ -1490,6 +1587,24 @@ def test_silent_site_does_not_erase_what_was_found(web, staff, phone, goo, db):
     assert site(db, staff).ga4_property_id is None
 
 
+def test_failure_seen_by_another_project_does_not_erase_our_codes(web, staff, phone, goo, db):
+    goo.sites, goo.props = [], [stream("222", LIVE)]
+    looked(db, staff, checked_at="2026-01-01T00:00:00Z", ga4={"status": "found", "ids": [LIVE]})
+    other = create(web, "shop.example.net")
+    change(db, SiteProbe.__table__.insert().values(
+        client_id=cid(other), host=HOST, running=False, probed_at=now(), result_at=now(),
+        result={"status": "no_data", "url": "https://example.org", "checked_at": stamp()}))
+    assert give(phone, issue(web, staff), "google") == OK
+    assert db.scalar(select(SiteProbe.result).where(SiteProbe.client_id == cid(staff)))["ga4"]["ids"] == [LIVE]
+
+
+def test_codes_of_the_previous_address_are_not_kept(web, staff, phone, goo, db):
+    goo.props = [stream("111", OLD)]
+    looked(db, staff, url="https://old.example", ga4={"status": "found", "ids": [OLD]})
+    assert give(phone, issue(web, staff), "google") == OK
+    assert db.scalar(select(SiteProbe.result).where(SiteProbe.client_id == cid(staff)))["url"] == "https://example.org"
+
+
 @pytest.mark.parametrize("ga4, props", [("111", True), (None, False)])
 def test_site_is_not_checked_when_there_is_no_ga4_to_choose(web, staff, phone, goo, db, ga4, props):
     goo.props, look = [stream("111", OLD)] if props else [], Prober([LIVE])
@@ -1632,6 +1747,32 @@ def test_only_unread_ga4_is_a_failure(web, staff, phone, goo, db, count, reason)
     goo.props = [{"property_id": str(i), "streams": None} for i in range(1, count + 1)]
     assert give(phone, issue(web, staff), "google") == failed(reason)
     assert conn(db, staff, "google") is None
+
+
+@pytest.mark.parametrize("count, code", [(1, "unavailable"), (21, "too_many")])
+def test_unread_ga4_is_not_shown_as_no_resources(web, staff, phone, goo, db, count, code):
+    goo.props = [{"property_id": str(i), "streams": None} for i in range(1, count + 1)]
+    assert give(phone, issue(web, staff), "google") == OK
+    got = web.post("/api/connections/google/discover", headers=staff).json()["analytics"]
+    assert got == {"status": "error", "error": code, "items": []}
+
+
+@pytest.mark.parametrize("count, status", [(99, "none"), (100, "error")])
+def test_cut_lists_are_not_shown_as_no_resources(web, staff, phone, ya, goo, db, count, status):
+    assert give(phone, issue(web, staff)) == OK and give(phone, issue(web, staff), "google") == OK
+    goo.sites = [{"site_url": "https://s%d.ru/" % n, "verified": True} for n in range(count)]
+    ya.counters = [{"id": i, "name": "", "site": "other.org"} for i in range(100, 100 + count)]
+    google = web.post("/api/connections/google/discover", headers=staff).json()["search_console"]
+    yandex = web.post("/api/connections/yandex/discover", headers=staff).json()["metrika"]
+    for got in (google, yandex):
+        assert (got["status"], got["items"]) == (status, [])
+        assert got.get("error") == ("too_many" if count == 100 else None)
+
+
+def test_only_counter_of_a_cut_list_is_not_chosen(web, staff, phone, ya, db):
+    ya.counters = [ya.counters[0]] + [{"id": i, "name": "", "site": "other.org"} for i in range(100, 199)]
+    assert give(phone, issue(web, staff)) == OK
+    assert site(db, staff).metrika_counter_id is None
 
 
 @pytest.mark.parametrize("create", [False, True])

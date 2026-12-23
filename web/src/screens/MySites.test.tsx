@@ -1,6 +1,6 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, useLocation } from "react-router-dom";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { activeProject, setActiveProject } from "../api/project";
@@ -40,6 +40,13 @@ function mount(api: Partial<Api>, path = "/settings") {
   render(<ApiProvider api={api as Api}><SessionProvider><MemoryRouter initialEntries={[path]}><CurrentPath /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
 }
 
+const summaryOf = (p: Project): SiteSummary => ({
+  id: p.id, group: "run", next: { code: "ok" }, services: { site: "on", yandex: "on", google: "off", telegram: "off", vk: "off" },
+  package: null, visits: null, report: null,
+} as unknown as SiteSummary);
+const p2sum = summaryOf(shared);
+const p3sum = summaryOf(next);
+
 function fixture(limit = 10, role: Me["platform_role"] = "client") {
   let current = own;
   let projects = [own, shared];
@@ -55,6 +62,27 @@ function fixture(limit = 10, role: Me["platform_role"] = "client") {
 beforeEach(() => setActiveProject(null));
 
 describe("Мои сайты", () => {
+  it("пока сайт создается, человек открыл другой экран: поздний ответ его не уводит (№1206)", async () => {
+    let open!: () => void;
+    const slow = new Promise<void>((r) => (open = r));
+    const api = fixture();
+    const create = api.createProject.getMockImplementation()!;
+    api.createProject.mockImplementation(async () => { await slow; return create(); });
+    function Away() {
+      const go = useNavigate();
+      return <button onClick={() => go("/help")}>уйти</button>;
+    }
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter initialEntries={["/sites"]}><CurrentPath /><Away /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "Добавить сайт" }));
+    await userEvent.type(screen.getByLabelText("Адрес сайта"), "new.ru");
+    await userEvent.click(screen.getByRole("button", { name: "Создать сайт" }));
+    await userEvent.click(screen.getByRole("button", { name: "уйти" }));
+    open();
+    await waitFor(() => expect(activeProject()).toBe("p3"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId("path").textContent).toBe("/help");
+  });
+
   describe.each([
     ["client", "/", "/"], ["admin", "/overview", "/connect#access-invite"], ["super_admin", "/overview", "/connect#access-invite"],
   ] as const)("переход из настроек для %s", (role, path, created) => {
@@ -88,6 +116,36 @@ describe("Мои сайты", () => {
     expect(await screen.findByText("Обзор p3")).toBeTruthy();
     expect(api.selectProject).not.toHaveBeenCalled();
     expect(activeProject()).toBe("p1");
+  });
+
+  it("сайт другого администратора: видно состояние и кто ведет, управлять нельзя", async () => {
+    const api = fixture(10, "admin");
+    const led: Project = { ...next, role: "team_viewer", lead: "Анна" };
+    api.listProjects.mockResolvedValue({ projects: [own, led], current: own.id, limit: 10 });
+    api.sitesOverview.mockResolvedValue([{ ...p3sum, group: "act", next: { code: "ask_access", who: "me", reason: null, count: null, date: null }, services: { ...p3sum.services, yandex: "act" } }]);
+    mount(api, "/sites");
+    expect(await screen.findByRole("heading", { name: "Ведут другие администраторы" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: /Общи/ })).toBeNull();
+    const card = screen.getByRole("article", { name: "Сайт new.ru" });
+    expect(await within(card).findByText("Нет доступа к Яндексу")).toBeTruthy();
+    expect(within(card).getByText("Ведет Анна")).toBeTruthy();
+    expect(within(card).getAllByRole("button").map((b) => b.textContent)).toEqual(["new.ru", "Открыть обзор"]);
+    expect(screen.queryByRole("radio", { name: /Нужно действие/ }) ?? screen.queryByRole("button", { name: /Нужно действие/ })).toBeNull(); // чужое дело не в счет
+    await userEvent.click(within(card).getByRole("button", { name: "Открыть обзор" }));
+    expect(await screen.findByText("Обзор p3")).toBeTruthy();
+    expect(api.selectProject).not.toHaveBeenCalled();
+    expect(activeProject()).toBe("p1");
+  });
+
+  it("внутренний сайт компании не попадает в «Нужно действие» у того, кто его не ведет", async () => {
+    const api = fixture(10, "admin");
+    const inner: Project = { ...next, role: "team_viewer", team_shared: true };
+    api.listProjects.mockResolvedValue({ projects: [inner, own], current: own.id, limit: 10 });
+    api.sitesOverview.mockResolvedValue([{ ...p3sum, group: "act", next: { code: "ask_access", who: "me", reason: null, count: null, date: null }, services: { ...p3sum.services, yandex: "act" } }]);
+    mount(api, "/sites");
+    const card = await screen.findByRole("article", { name: "Сайт new.ru" });
+    expect(await within(card).findByText("Нет доступа к Яндексу")).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: /Нужно действие/ }) ?? screen.queryByRole("button", { name: /Нужно действие/ })).toBeNull();
   });
 
   it("для первого адреса из списка открывает подключение без создания еще одного проекта", async () => {
@@ -232,10 +290,10 @@ describe("Мои сайты", () => {
     api.listProjects.mockResolvedValueOnce({ projects: [own, { ...shared, role: "owner" }], current: own.id, limit: 10 });
     const base = site("p2", "run", "ok");
     api.sitesOverview.mockResolvedValueOnce([{ ...base, services: { ...base.services, google: "act" } }]);
-    const link = (key: SiteConnection["key"], state: SiteConnection["state"], more: Partial<SiteConnection> = {}): SiteConnection => ({ key, state, name: null, kind: null, checked_at: null, checked: null, note: null, optional: false, ...more });
+    const link = (key: SiteConnection["key"], state: SiteConnection["state"], more: Partial<SiteConnection> = {}): SiteConnection => ({ key, state, name: null, kind: null, checked_at: null, checked: null, note: null, optional: false, url: null, autopost: null, ...more });
     const siteConnections = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue([
       link("metrika", "on", { name: "10000001", checked: "data", checked_at: "2026-12-21T09:00:00Z" }),
-      link("webmaster", "on", { name: "xn--80atjc.xn--p1ai", note: "stale", checked: "data", checked_at: "2026-12-01T09:00:00Z" }), link("gsc", "on", { name: "shared.ru" }), link("ga4", "off", { optional: true }), link("site", "on", { kind: "wordpress" }), link("telegram", "off"), link("vk", "off"),
+      link("webmaster", "on", { name: "xn--80atjc.xn--p1ai", note: "stale", checked: "data", checked_at: "2026-12-01T09:00:00Z" }), link("gsc", "on", { name: "shared.ru" }), link("ga4", "off", { optional: true }), link("site", "on", { kind: "wordpress", url: "https://shared.ru/blog/" }), link("telegram", "off"), link("vk", "off"), link("notify", "off", { optional: true }),
     ]);
     mount({ ...api, siteConnections } as typeof api, "/sites");
     const card = await screen.findByRole("article", { name: "Сайт shared.ru" });
@@ -249,8 +307,9 @@ describe("Мои сайты", () => {
     expect(within(list).getAllByRole("listitem").map((x) => x.textContent)).toEqual([
       "✓Яндекс Метрикасчетчик 10000001данные получены 21.12.2026Открыть", "✓Яндекс Вебмастерокна.рфданные не обновлялись с 01.12.2026Открыть",
       "✓Google Search Consoleshared.ruработаетОткрыть", "+Google Analytics 4не подключено, необязательноПодключить",
-      "✓Публикация статейWordPressработаетОткрыть", "+Telegram-каналне подключеноПодключить", "+Сообщество ВКонтактене подключеноПодключить",
+      "✓Публикация статейshared.ru/blog, WordPressподключеноОткрыть", "+Telegram-каналне подключеноПодключить", "+Сообщество ВКонтактене подключеноПодключить", "+Уведомления в Telegramне подключено, необязательноПодключить",
     ]);
+    expect(within(list).getByRole("link", { name: "Публикация статей: shared.ru/blog, в новой вкладке" }).getAttribute("href")).toBe("https://shared.ru/blog/");
     expect(siteConnections).toHaveBeenLastCalledWith("p2");
     expect(activeProject()).not.toBe("p2");
     await userEvent.click(within(list).getByRole("button", { name: "Подключить: Telegram-канал" }));
@@ -381,5 +440,86 @@ describe("Мои сайты", () => {
     expect(api.listProjects).not.toHaveBeenCalled();
     expect(api.sitesOverview).not.toHaveBeenCalled();
   });
-});
 
+  /** Ответ на PUT /api/projects/current держим, пока тест не отпустит: сервер применяет выбор в порядке отпускания. */
+  function slowSelect() {
+    const api = fixture();
+    const apply = api.selectProject.getMockImplementation()!;
+    const held: (() => Promise<void>)[] = [];
+    api.listProjects.mockResolvedValue({ projects: [own, shared, next], current: "p1", limit: 10 });
+    let server = "p1";
+    api.me.mockImplementation(async (id?: string) => meOf([own, shared, next].find((p) => p.id === (id ?? server))!));
+    api.selectProject.mockImplementation((id: string) => new Promise((done) => {
+      held.push(async () => { server = id; done(await apply("p1")); });
+    }));
+    return { api, held, server: () => server };
+  }
+  const openSite = async (name: string) =>
+    userEvent.click(within(await screen.findByRole("article", { name: `Сайт ${name}` })).getByRole("button", { name: "Открыть обзор" }));
+
+  it("два выбора подряд, первый ответ пришел последним: остается второй, и на сервере тоже (№1206)", async () => {
+    const { api, held, server } = slowSelect();
+    function Pick() {
+      const { switchProject } = useSession();
+      return <><button onClick={() => void switchProject("p3")}>третий</button><button onClick={() => void switchProject("p2")}>второй</button></>;
+    }
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Pick /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+    await screen.findByRole("button", { name: "Добавить сайт" });
+    await userEvent.click(screen.getByRole("button", { name: "третий" }));
+    await userEvent.click(screen.getByRole("button", { name: "второй" }));
+    await held[1]();
+    await waitFor(() => expect(activeProject()).toBe("p2"));
+    await held[0]();
+    // запоздавший первый выбор перебит повтором последнего
+    await waitFor(() => expect(held).toHaveLength(3));
+    await held[2]();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(activeProject()).toBe("p2");
+    expect(server()).toBe("p2");
+    expect(api.selectProject.mock.calls.map((c) => c[0])).toEqual(["p3", "p2", "p2"]);
+  });
+
+  it("последний выбор не удался: и экран, и сервер остаются на показанном сайте (№1206)", async () => {
+    const { api, held, server } = slowSelect();
+    const hold = api.selectProject.getMockImplementation()!;
+    api.selectProject.mockImplementation((id: string) => (id === "p2" ? Promise.reject(new Error("нет связи")) : hold(id)));
+    let failed = false;
+    function Pick() {
+      const { switchProject } = useSession();
+      return <><button onClick={() => void switchProject("p3")}>третий</button><button onClick={() => void switchProject("p2").catch(() => { failed = true; })}>второй</button></>;
+    }
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Pick /><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+    await screen.findByRole("button", { name: "Добавить сайт" });
+    await userEvent.click(screen.getByRole("button", { name: "третий" }));
+    await userEvent.click(screen.getByRole("button", { name: "второй" }));
+    await waitFor(() => expect(held).toHaveLength(2));
+    await held[1](); // возврат к показанному
+    await held[0](); // запоздавший первый выбор
+    await waitFor(() => expect(held).toHaveLength(3));
+    await held[2]();
+    await waitFor(() => expect(failed).toBe(true));
+    expect(activeProject()).toBe("p1");
+    expect(server()).toBe("p1");
+  });
+
+  it.each(["Отчет new.ru", "Подключения new.ru"])("пока переключаемся, раскрыли «%s»: переход отменен (№1206)", async (name) => {
+    const { api, held, server } = slowSelect();
+    api.sitesOverview.mockResolvedValue([p2sum, p3sum]);
+    Object.assign(api, { siteReport: vi.fn(() => new Promise(() => {})), siteConnections: vi.fn(() => new Promise(() => {})) });
+    mount(api, "/sites");
+    await openSite("shared.ru");
+    const card = await screen.findByRole("article", { name: "Сайт new.ru" });
+    const button = within(card).getByRole("button", { name: new RegExp(`^${name}`) });
+    await userEvent.click(button);
+    await held[0]();
+    // первый дошел до сервера последним перед отменой: кабинет повторяет отмену
+    await waitFor(() => expect(held).toHaveLength(3));
+    await held[1]();
+    await held[2]();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByTestId("path").textContent).toBe("/sites");
+    expect(activeProject()).toBe("p1");
+    expect(server()).toBe("p1");
+    expect(button.getAttribute("aria-expanded")).toBe("true");
+  });
+});

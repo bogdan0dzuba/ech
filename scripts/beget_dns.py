@@ -11,6 +11,8 @@
   и проверочное имя `<метка>.<метка>` (только check, только чтение), и обе формы лишь под родителями из
   WILDCARD_PARENTS (по умолчанию только `b`);
   Beget changeRecords заменяет набор записей, поэтому при любых других записях у поддомена скрипт останавливается;
+- одна запись CNAME `blog.<зона>` на `<токен>.b.echo-ai.tech` (`--cname`, живое испытание блога клиента, Issue #497)
+  и только в зонах из CNAME_ZONES; записи A и прочие имена этих зон скрипт не меняет, занятое имя не трогает;
 - при конфликте (другой A, CNAME и т.п.) останавливается, ничего не меняя;
 - plan и check ничего не меняют.
 """
@@ -36,8 +38,12 @@ LABEL_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?")  # только ful
 ZONE_RE = re.compile(r"^[a-z0-9]([a-z0-9.-]*[a-z0-9])?\.[a-z]{2,}$")
 AUTH_NS = ["ns1.beget.com", "ns2.beget.com"]
 PUBLIC_NS = ["1.1.1.1", "8.8.8.8"]
+ZONE_NS = {*AUTH_NS, "ns1.beget.pro", "ns2.beget.pro"}  # как beget в echo_api.domain_info.NS_TABLE
 # родители, под которыми допустимы `*.<родитель>` и (только check) `<проба>.<родитель>`; b.echo-ai.tech: цель CNAME блога клиента
 WILDCARD_PARENTS = {p.strip() for p in os.environ.get("ALLOWED_WILDCARD_PARENTS", "b").split(",") if p.strip()}
+# чужие для echo-ai.tech зоны нашего аккаунта Beget, где можно поставить только CNAME блога (тестовый домен владельца)
+CNAME_ZONES = {z.strip() for z in os.environ.get("CNAME_ZONES", "chuikoff-partners.ru").split(",") if z.strip()}
+CNAME_TARGET_RE = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.b\.echo-ai\.tech")
 BEGET_HOSTS = (".beget.com", ".beget.ru")
 
 
@@ -167,6 +173,17 @@ def validate(zone, names, ip, allowed, action="plan"):
     return [f"{n}.{zone}" for n in names]
 
 
+def validate_cname(zone, names, target):
+    """Режим CNAME: только имя blog в тестовой зоне, цель только `<токен>.b.echo-ai.tech`."""
+    if not ZONE_RE.fullmatch(zone) or zone not in CNAME_ZONES:
+        raise DnsError(f"Зона {zone!r} не входит в зоны для CNAME: {', '.join(sorted(CNAME_ZONES))}")
+    if names != ["blog"]:
+        raise DnsError("В режиме CNAME разрешено только имя blog; корень и прочие имена зоны менять нельзя")
+    if not CNAME_TARGET_RE.fullmatch(target):
+        raise DnsError("Цель CNAME должна иметь вид <токен>.b.echo-ai.tech")
+    return f"{names[0]}.{zone}"
+
+
 def _value(item):
     for key in ("value", "txtdata", "exchange", "cname", "address", "nsdname", "data"):
         if isinstance(item, dict) and item.get(key):
@@ -212,7 +229,7 @@ def get_state(fqdn):
         return st
     auth = auth_answers(fqdn)
     if auth:
-        return {"A": auth, "other": [], "outside": True}
+        return {"A": auth, "other": [], "values": {}, "outside": True}
     return None
 
 
@@ -377,6 +394,112 @@ def apply_one(zone, name, ip, p):
                            "; запустите check с проверочным именем")
         raise DnsError(f"{fqdn}: после изменения запись не совпала с ожидаемой")
 
+
+def cname_matches(st, target):
+    """У имени ровно одна запись, и это нужный CNAME (Beget может вернуть цель с точкой в конце)."""
+    return (st is not None and not st["A"] and st["other"] == ["CNAME"]
+            and [v.rstrip(".").lower() for v in st["values"]["CNAME"]] == [target])
+
+
+def plan_cname(fqdn, target):
+    """create: имени нет нигде; ok: нужная запись уже стоит; иначе conflict, такое имя скрипт не меняет."""
+    st = get_state(fqdn)
+    action = "create" if st is None else "ok" if cname_matches(st, target) else "conflict"
+    return {"fqdn": fqdn, "action": action, "state": st}
+
+
+def apply_cname(zone, name, target, p):
+    fqdn = p["fqdn"]
+    if p["action"] == "ok":
+        return
+    if p["action"] == "conflict":
+        raise DnsError(f"Конфликт: {describe(p)}. Ничего не изменено, нужно решение человека")
+    create_subdomain(zone, name)
+    print(f"{fqdn}: узел создан; если запуск остановится дальше, владелец удаляет поддомен в панели Beget, затем повтор")
+    st = get_state(fqdn) or {"A": [], "other": []}
+    if parent_conflict(st):  # на новом узле допустимы только записи, которые Beget кладет сам: их и заменяем
+        raise DnsError(f"{fqdn}: после создания найдены записи {describe_state(st)} ({describe_values(st)}), остановка")
+    call("dns/changeRecords", {"fqdn": fqdn, "records": {"CNAME": [{"priority": 10, "value": target}]}})
+    st = get_state(fqdn)
+    if not cname_matches(st, target):
+        raise DnsError(f"{fqdn}: после изменения запись не совпала с ожидаемой: "
+                       + ("нет записей" if st is None else f"{describe_state(st)} ({describe_values(st)})"))
+
+
+def dig_cname(server, fqdn, rtype="CNAME"):
+    """Цели CNAME (или имена NS) имени; [] записи нет; None нет ответа."""
+    try:
+        r = subprocess.run(["dig", "+short", "+time=5", "+tries=1", f"@{server}", fqdn, rtype],
+                           capture_output=True, text=True, timeout=20)
+    except Exception:  # noqa: BLE001 - таймаут, нет процесса
+        return None
+    if r.returncode != 0:
+        return None
+    return sorted(x.strip().rstrip(".").lower() for x in r.stdout.splitlines() if x.strip() and not x.startswith(";"))
+
+
+def zone_ns(server, zone):
+    return dig_cname(server, zone, "NS")
+
+
+def require_beget_ns(zone):
+    """Домен может быть в аккаунте Beget, но управляться другой службой: тогда запись в Beget никто не увидит."""
+    if not shutil.which("dig"):
+        raise DnsError("На раннере нет dig: не проверить, кто управляет доменом")
+    for server in PUBLIC_NS:
+        ns = zone_ns(server, zone)
+        if not ns:
+            raise DnsError(f"{zone}: {server} не назвал серверы имен домена, повторите позже. Ничего не изменено")
+        if not set(ns) <= ZONE_NS:
+            raise DnsError(f"{zone}: доменом управляет не Beget (серверы имен: {', '.join(ns)}), запись в Beget не "
+                           "подействует. Ничего не изменено")
+
+
+def show_zone(zone):
+    """План: кто управляет доменом и что на нем живет сейчас (публичный DNS, значения нужны для отката смены серверов
+    имен). TXT только числом: там бывают коды подтверждения. Флаги Beget: может ли аккаунт сам менять эти серверы."""
+    server = PUBLIC_NS[0]
+    for rtype, fqdn in (("NS", zone), ("MX", zone), ("A", zone), ("A", f"www.{zone}"), ("TXT", zone)):
+        got = dig_cname(server, fqdn, rtype)
+        shown = "нет ответа" if got is None else len(got) if rtype == "TXT" else ", ".join(got) or "нет записей"
+        print(f"  сейчас в интернете {fqdn} {rtype}: {shown}")
+    data = call("dns/getData", {"fqdn": zone}) or {}
+    print("  Beget: " + ", ".join(f"{k}={data.get(k)}" for k in ("is_under_control", "is_beget_dns", "set_type")))
+
+
+def check_cname(fqdn, target, wait):
+    if not shutil.which("dig"):
+        raise DnsError("На раннере нет dig: проверка невозможна (это не ошибка DNS)")
+    deadline = time.time() + wait
+    while True:
+        res = {s: dig_cname(s, fqdn) for s in AUTH_NS + PUBLIC_NS}
+        bad = [s for s, v in res.items() if v != [target]]
+        if not bad or time.time() >= deadline:
+            break
+        time.sleep(20)
+    for s, v in res.items():
+        print(f"  dig @{s} {fqdn} CNAME: {v if v is not None else 'нет ответа'}")
+    print(f"НЕ ПРОШЛО: {fqdn} не совпал на {', '.join(bad)}" if bad else f"ПРОШЛО: {fqdn} -> {target} на всех резолверах")
+    return not bad
+
+
+def main_cname(a, names):
+    fqdn = validate_cname(a.zone, names, a.cname)
+    if a.action == "check":
+        return 0 if check_cname(fqdn, a.cname, a.wait) else 1
+    if not any(d.get("fqdn") == a.zone for d in call("domain/getList") or []):
+        raise DnsError(f"Зона {a.zone} не найдена в аккаунте Beget")
+    if a.action == "plan":
+        show_zone(a.zone)
+    require_beget_ns(a.zone)
+    p = plan_cname(fqdn, a.cname)
+    print(describe(p) + (f" ({describe_values(p['state'])})" if p["state"] and p["state"]["other"] else ""))
+    if a.action == "apply":
+        apply_cname(a.zone, names[0], a.cname, p)
+        print(f"{fqdn}: готово")
+    return 0
+
+
 def dig(server, fqdn):
     try:
         out = subprocess.run(["dig", "+short", "+time=5", "+tries=1", f"@{server}", fqdn, "A"],
@@ -415,10 +538,13 @@ def main(argv=None):
     ap.add_argument("--ip", default="159.194.252.11")
     ap.add_argument("--zone", default="echo-ai.tech")
     ap.add_argument("--wait", type=int, default=0, help="сколько секунд ждать публичные резолверы (check)")
+    ap.add_argument("--cname", default="", help="цель CNAME <токен>.b.echo-ai.tech: вместо A ставится эта запись, только в CNAME_ZONES")
     a = ap.parse_args(argv)
     allowed = {z.strip() for z in os.environ.get("ALLOWED_ZONES", "echo-ai.tech").split(",") if z.strip()}
     try:
         names = list(dict.fromkeys(n.strip().lower() for n in a.names.split(",") if n.strip()))
+        if a.cname:
+            return main_cname(a, names)
         fqdns = validate(a.zone, names, a.ip, allowed, a.action)
         if a.action == "check":
             return 0 if check_dns(fqdns, a.ip, a.wait) else 1

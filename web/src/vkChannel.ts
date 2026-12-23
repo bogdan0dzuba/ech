@@ -1,3 +1,4 @@
+import { CONNECTION_CHANGED } from "./expectedSite";
 import type { Me, VkAccess } from "./api/types";
 
 // Версия текста согласия из сборки. При изменении текста менять вместе с сервером (vk_access.CONSENT_VERSION).
@@ -18,6 +19,7 @@ const REASONS: Record<string, string> = {
   rate_limited: "Слишком часто. Повторите через 10 секунд.",
   consent_required: "Нужно согласие на публикации.",
   consent_outdated: "Кабинет обновился. Перезагрузите страницу.",
+  connection_changed: CONNECTION_CHANGED,
   not_connected: "Сообщество не подключено.",
   service_hold: "Проект остановлен, подключить сообщество нельзя.",
   owner_only: "Сообществом управляет владелец проекта.",

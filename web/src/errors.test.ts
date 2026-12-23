@@ -19,6 +19,7 @@ describe("тексты ошибок", () => {
   it("сбой одного источника: код превращается в текст", () => {
     expect(sourceErrorText("token_rejected")).toContain("заново");
     expect(sourceErrorText("unavailable")).toContain("не ответил");
+    expect(sourceErrorText("too_many")).toContain("не все");
     expect(sourceErrorText("zzz")).toContain("zzz");
   });
   it("возврат с подключения: известные и неизвестные коды", () => {

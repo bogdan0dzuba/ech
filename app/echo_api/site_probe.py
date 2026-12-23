@@ -737,6 +737,7 @@ _SPACES = re.compile(r'\s*')
 # атрибуты с текстом для человека и адресами ссылок: их пишут и посетители, о коде сайта они не говорят
 _PRELOAD = re.compile(r'(?<!\S)(?:modulepreload|preload|prefetch)(?!\S)', re.I)
 _TEXT_ATTRS = frozenset(('href', 'title', 'alt', 'placeholder', 'content', 'value', 'cite', 'action', 'label'))
+_NAMING_ATTRS = _TEXT_ATTRS | {'id', 'class', 'name', 'for', 'style', 'type', 'rel', 'src'}  # функций не зовут
 _MAX_ATTR_NAME = 32
 MAX_NESTED = 100  # глубже вложенные svg не считаем: их число задает чужая страница
 
@@ -808,91 +809,307 @@ def _runs(attrs):
     return 'nomodule' not in attrs and (not kind or kind.strip(' \t\r\n\f') in _JS_TYPES)
 
 
-# Комментарии JavaScript. Строки, шаблоны и регулярные выражения названы первыми, чтобы «//» внутри них комментарием не
-# считалось. Незакрытое тянется до конца строки или текста, поэтому возвратов нет и время растет вместе с размером.
-_JS_TOKEN = re.compile(
-    r'"(?:[^"\\\n\r]|\\.)*+"?'
-    r"|'(?:[^'\\\n\r]|\\.)*+'?"
-    r'|`(?:[^`\\]|\\.)*+`?'
-    r'|(?:[=(,:;!&|?{\[+]|\breturn)\s{0,100}/(?![/*])(?:[^/\\\n\r\[]|\\.|\[(?:[^\]\\\n\r]|\\.){0,100}+\]){1,500}+/'
-    r'|(?P<note>//[^\n\r\u2028\u2029]*+|<!--[^\n\r\u2028\u2029]*+|/\*(?:[^*]|\*(?!/))*+(?:\*/)?)', re.S)
+# Комментарии JavaScript. «//» внутри строки, шаблонной строки и регулярного выражения комментарием не считается.
+# Незакрытое тянется до конца строки или текста, поэтому возвратов нет и время растет вместе с размером.
+_JS_MARK = re.compile(r'["\'`/(){}]|<!--')
+_JS_STRING = {'"': re.compile(r'"(?:[^"\\\n\r]|\\.)*+"?', re.S), "'": re.compile(r"'(?:[^'\\\n\r]|\\.)*+'?", re.S)}
+_JS_NOTE = re.compile(r'(?://|<!--)[^\n\r\u2028\u2029]*+|/\*(?:[^*]|\*(?!/))*+(?:\*/)?', re.S)
+_JS_REGEX = re.compile(r'/(?![/*])(?:[^/\\\n\r\[]|\\.|\[(?:[^\]\\\n\r]|\\.){0,100}+\]){1,500}+/')
+_JS_TEMPLATE = re.compile(r'(?:[^`\\$]|\\.|\$(?!\{))*+', re.S)  # часть шаблонной строки до «`» или «${»
+# после этого «/» начинает регулярное выражение, а не деление
+_JS_VALUE_NEXT = re.compile(r'(?:\A|[=(,:;!&|?{\[+\-*%~^<]|=>|(?<![\w$.])(?:return|typeof|case|in|of|do|else|void|delete))\Z')
+_JS_HEAD = re.compile(r'(?<![\w$.])(?:if|while|for|with)\Z')  # скобка после этих слов это условие, а не значение
 
 
 def _split_js(body):
-    """(код, который выполняется, остальное: комментарии и строки с кодом внутри). Вызов внутри строки это данные."""
-    notes = []
+    """(код, который выполняется, остальное: комментарии и строки с кодом внутри). Вызов внутри строки это данные, а
+    выражение внутри ${} выполняется: шаблонная строка выходит сложением частей, `a${b}c` как `a`+(b)+`c`."""
+    out, notes = [], []
+    opened = []  # открытые скобки: '(' условие ли это, '{' номер части шаблонной строки или None
+    before, at = '', 0  # before: конец уже прочитанного кода без пробелов и комментариев
 
-    def cut(match):
-        text = match.group()
-        if match.lastgroup == 'note':
+    def literal(parts):
+        text = '${}'.join(out[i][1:-1] for i in parts)
+        if '(' in text and 'init' in text:
             notes.append(text)
-            return ' '
-        if text[0] in '"\'`' and '(' in text and 'init' in text:
+            for i in parts:
+                out[i] = '""'
+
+    def template(start, parts):
+        """Прочитать часть шаблонной строки с позиции start: до ее конца или до «${»."""
+        end = _JS_TEMPLATE.match(body, start).end()
+        parts.append(len(out))
+        out.append('`' + body[start:end] + '`')
+        if body.startswith('${', end):
+            out.append('+(')
+            opened.append(parts)
+            return end + 2, '('
+        literal(parts)
+        return end + 1, '`'
+
+    while True:
+        found = _JS_MARK.search(body, at)
+        stop = found.start() if found else len(body)
+        plain = body[at:stop]
+        out.append(plain)
+        plain = plain.rstrip()
+        if plain:
+            before = plain[-12:]
+        if found is None:
+            break
+        mark, at = found.group(), found.end()
+        if mark in _JS_STRING:
+            text = _JS_STRING[mark].match(body, stop).group()
+            at, before = stop + len(text), '"'
+            if '(' in text and 'init' in text:
+                notes.append(text)
+                text = '""'
+            out.append(text)
+        elif mark == '`':
+            at, before = template(at, [])
+        elif mark == '<!--' or body.startswith(('//', '/*'), stop):
+            text = _JS_NOTE.match(body, stop).group()
+            at = stop + len(text)
             notes.append(text)
-            return '""'
-        return text
-    return _JS_TOKEN.sub(cut, body), notes
+            out.append(' ')
+        elif mark == '/':
+            value = _JS_VALUE_NEXT.search(before) and not before.endswith(('++', '--'))
+            regex = _JS_REGEX.match(body, stop) if value else None
+            before = '/'
+            if regex:  # кавычки и скобки внутри него ничего не открывают
+                notes.append(regex.group())
+                at, mark, before = regex.end(), '/./', '"'
+            out.append(mark)
+        elif mark == '}' and opened and isinstance(opened[-1], list):
+            out.append(')+')
+            at, before = template(at, opened.pop())
+        else:
+            out.append(mark)
+            if mark in '({':
+                opened.append(mark == '(' and bool(_JS_HEAD.search(before)))
+                before = mark
+            else:
+                head = opened.pop() if opened and not isinstance(opened[-1], list) else False
+                before = ';' if mark == ')' and head else mark  # после if (…) начинается новое выражение
+    for parts in opened:
+        if isinstance(parts, list):  # шаблонная строка не закрыта
+            literal(parts)
+    return ''.join(out), notes
 
 
-# Функция с именем: объявление или присваивание. Свойство объекта (window.onload = function) сюда не входит: его вызывает
-# браузер. Строки названы первыми, чтобы скобки внутри них не считались.
+# Функция, которую вызывают по имени: объявление, присваивание, метод объекта или класса. Тело стрелочной функции бывает
+# и без скобок. Обработчики (window.onload = function) не спят: их вызывает браузер. Имя в кавычках (ключ объекта) и остальные строки названы раньше скобок, чтобы скобки внутри них не считались.
+_JS_ARGS = r'\([^(){}]{0,300}\)'
+_JS_FN = (r'(?:async\s{0,20})?(?:function\s{0,20}\*?\s{0,20}(?:[\w$]{1,60}\s{0,20})?' + _JS_ARGS + r'\s{0,20}\{'
+          r'|(?:' + _JS_ARGS + r'|[\w$]{1,60})\s{0,20}=>\s*+\{?+)')
+_JS_CLASS = r'(?:\s{1,20}extends\s[^{};]{1,100})?\s{0,20}\{'
 _JS_BLOCK = re.compile(
-    r'"(?:[^"\\\n\r]|\\.)*+"?|\'(?:[^\'\\\n\r]|\\.)*+\'?|`(?:[^`\\]|\\.)*+`?'
-    r'|\bfunction\s{1,20}([\w$]{1,60})\s{0,20}\([^(){}]{0,300}\)\s{0,20}\{'
-    r'|(?<![.\w$])([\w$]{1,60})\s{0,20}=\s{0,20}(?:async\s{1,20})?(?:function\s{0,20}\([^(){}]{0,300}\)'
-    r'|(?:\([^(){}]{0,300}\)|[\w$]{1,60})\s{0,20}=>)\s{0,20}\{'
-    r'|[{}]', re.S)
+    r'\bfunction(?:\s{1,20}|\s{0,20}\*\s{0,20})(?P<function>[\w$]{1,60})\s{0,20}' + _JS_ARGS + r'\s{0,20}\{'
+    r'|(?<![.\w$])class\s{1,20}(?!extends\b)(?P<class>[\w$]{1,60})' + _JS_CLASS +
+    r'|(?<![.\w$])(?:(?:window|self|globalThis)\.)?(?P<assigned>[\w$]{1,60})\s{0,20}=\s{0,20}(?:' + _JS_FN +
+    r'|(?P<kind>class(?:\s{1,20}(?!extends\b)[\w$]{1,60})?' + _JS_CLASS + r'|\{))'
+    r'|(?<![.\w$])(?P<owner>[\w$]{1,60})(?:\.prototype)?\.(?P<added>[\w$]{1,60})\s{0,20}=\s{0,20}' + _JS_FN +
+    r'|(?<![.\w$"\'])(?P<quote>["\']?)(?P<key>[\w$]{1,60})(?P=quote)\s{0,20}'
+    r'(?:' + _JS_ARGS + r'\s{0,20}\{|:\s{0,20}(?:' + _JS_FN + r'|(?P<nested>\{)))'
+    r'|(?<![.\w$])(?P<field>[\w$]{1,60})\s{0,20}=(?![=>])'
+    r'|"(?:[^"\\\n\r]|\\.)*+"?|\'(?:[^\'\\\n\r]|\\.)*+\'?|`(?:[^`\\]|\\.)*+`?'
+    r'|[{}()\[\];,\n]', re.S)
 _JS_NAME = re.compile(r'[A-Za-z_$][\w$]*')
+_JS_EXPORT = re.compile(r'(?<![\w$.])export\Z')
 _JS_WORD_BEFORE = re.compile(r'(?<![\w$.])(?:var|let|const)\Z')
 
 
-def _declares(code, start):
+def _declares(code, start, listed):
     """Начинается ли здесь инструкция. Функция с именем внутри вызова или выражения (addEventListener("load", function f(){}),
-    export default function f(){}) кому-то передана, поэтому спящей не считается."""
+    export default function f(){}) кому-то передана, поэтому спящей не считается. listed: присваивание вне скобок, запятая
+    перед ним это перечисление (var z=1,consent=function(){}), а не параметр вызова. Обычный export никому функцию не
+    передает: встроенный модуль другие не импортируют."""
     before = code[max(0, start - 200):start]
     head = before.rstrip()
     if head.endswith('async') and not head[:-5].endswith(('.', '$', '_')):
         before = head[:-5]
         head = before.rstrip()
+    if _JS_EXPORT.search(head):
+        before = head[:-6]
+        head = before.rstrip()
     if not head:
         return start <= 200
-    return head[-1] in ';{})' or bool(_JS_WORD_BEFORE.search(head)) or (
+    return head[-1] in ';{})' or listed and head[-1] == ',' or bool(_JS_WORD_BEFORE.search(head)) or (
         '\n' in before[len(head):] and head[-1] not in '(,=:?!&|+-*/%~^<>[.')
 
 
-def _split_idle(active, latent):
-    """(active без функций, которые никто не вызывает, эти функции). Имя встречается на странице один раз, при
-    объявлении: вызвать функцию может только внешний файл, а этого не видно (вставка ждет согласия посетителя)."""
-    if 'init' not in active and 'Metrika' not in active:
-        return active, ''
-    seen = collections.Counter(_JS_NAME.findall(active))
-    asleep = set(_JS_NAME.findall(latent))
-    stack, keep, idle, at, depth = [], [], [], 0, 0  # depth: открытые спящие функции
+# Где имя упомянуто как вызов или передача, а не как текст, ключ объекта или метод другого объекта.
+_JS_QUOTED = re.compile(r'(\[\s{0,20})?("(?:[^"\\\n\r]|\\.)*+"?|\'(?:[^\'\\\n\r]|\\.)*+\'?|`(?:[^`\\]|\\.)*+`?)', re.S)
+_JS_KEY = re.compile(r'(?<=[{,])(\s{0,200}+)(?:(?:async|get|set)\s{1,20})?\*?\s{0,20}[\w$]{1,60}\s{0,20}(?=:|\([^(){}]{0,300}\)\s{0,20}\{)')
+_JS_USE = re.compile(r'(new\s{1,20})?(?<![\w$])([A-Za-z_$][\w$]*+)(\s{0,20}\??\.\s{0,20}#?)?')
+_JS_LITERAL = re.compile(r'(?<![.\w$])([\w$]{1,60})\s{0,20}=\s{0,20}\{')
+_JS_STATEMENT = re.compile(r'(?:\A|[;{}\n])[ \t]{0,40}+([A-Za-z_$][\w$]*+)\s{0,20}\([^(){}]{0,300}\)[ \t]{0,40}+(?=[;}\n]|\Z)')  # track();
+_JS_STATIC = re.compile(r'(?<![\w$.])static\s+\Z')
+_JS_ROUNDS = 3  # функция, которую зовет только спящая функция, тоже спит: столько раз повторяем разбор
+_JS_SPACE = re.compile(r'\s*+')
+_JS_MORE = re.compile(r'(?!\+\+|--)(?:[.(\[`+\-*/,?:&|=<>%^)\]};]|!=|(?:in|instanceof)\b)')  # следующая строка продолжает выражение
+_JS_ENDED = re.compile(r'(?:[^(,=:?!&|+\-*/%~^<>\[.{]|\+\+|--|/\./)\Z')  # здесь перенос строки может закончить выражение
+_JS_IMPLICIT = frozenset(('handleEvent', 'then', 'toString', 'valueOf', 'toJSON'))  # зовут без имени
+
+
+class _Uses:
+    """Упоминания имен в коде страницы. Строка упоминанием не считается, кроме window["later"] и строки с кодом
+    (setTimeout("later()")); ключ объекта тоже ({later:true}, {later(){}})."""
+
+    def __init__(self, code, called):
+        text = _JS_QUOTED.sub(lambda m: m.group() if m.group(1) or '(' in m.group(2) else '""', code)
+        text = self.text = _JS_KEY.sub(r'\1', text)
+        self.called = called  # имена из атрибутов разметки: onload="start()"
+        self.loose, self.made, self.bare = collections.Counter(), collections.Counter(), collections.Counter()
+        self.members = collections.defaultdict(collections.Counter)  # {имя: {перед точкой: сколько раз}}
+        self.statements = collections.Counter(_JS_STATEMENT.findall(text))
+        before, stop = None, -1
+        for use in _JS_USE.finditer(text):
+            new, name, dot = use.groups()
+            start = use.start(2)
+            if start == stop:
+                self.members[name][before] += 1
+            elif start and text[start - 1] in '."\'`':
+                self.members[name][None] += 1
+            else:
+                self.bare[name] += 1
+            if not dot:
+                (self.made if new else self.loose)[name] += 1
+            before, stop = name, use.end() if dot else -1
+        self.literals = {name for name in _JS_LITERAL.findall(text) if self.private(name)}
+        # {имя: сколько раз оно стоит не у объекта страницы}; считаем один раз, иначе разбор многих объектов квадратичный
+        self.foreign = {name: sum(count for before, count in members.items() if before not in self.literals)
+                        for name, members in self.members.items()}
+
+    def private(self, name, extends=False, declared=1):
+        """Кроме объявления, имя стоит только перед точкой или после new (new наследника зовет методы родителя)."""
+        return self.loose[name] <= declared and name not in self.called and not (extends and self.bare[name] > 1)
+
+    def silent(self, name, declared, owner=None):
+        """Имя больше нигде не вызвано и не передано. declared: сколько упоминаний дает само объявление. owner: чей это
+        метод; одноименный метод другого объекта страницы к нему не относится."""
+        others = self.foreign.get(name, 0)
+        if owner in self.literals and name in self.members:
+            others += self.members[name][owner]
+        return others + (0 if owner else self.bare[name]) <= declared and name not in self.called
+
+    def constructed(self, name):
+        return bool(self.made[name] or self.made['this'])
+
+    def only_iterators(self, name):
+        """Генератор вызван, а перебор его не начат: `track();` само тело не выполняет."""
+        return (self.statements[name] + 1 == self.bare[name] and name not in self.members
+                and name not in self.called)
+
+
+def _split_idle(active, called):
+    """(active без функций, которые никто не вызывает, эти функции). Имя нигде больше не вызвано и не передано: включить
+    функцию может только внешний файл, а этого не видно (вставка ждет согласия посетителя). Метод спит так же, но только
+    у объекта или класса с именем, который никому не передан: переданный (new Vue(options)) вызывает методы сам."""
+    idle = []
+    for _ in range(_JS_ROUNDS):
+        if 'init' not in active and 'Metrika' not in active:
+            break
+        active, found = _split_once(active, _Uses(active, frozenset(_JS_NAME.findall(called))))
+        if not found:
+            break
+        idle.append(found)
+    return active, '\n'.join(idle)
+
+
+def _split_once(active, uses):
+    private = uses.private
+    owners = set()  # объекты, классы и функции этой страницы, которые никому не переданы
+    stack, keep, idle, at, depth = [], [], [], 0, 0  # stack: (начало, объявление ли, box, имя); depth: открытые спящие
+    inner = [0]  # сколько круглых и квадратных скобок открыто внутри каждого блока
+    short = None  # начало спящей стрелочной функции без скобок и глубина блока, где она стоит
+    blank = 0  # конец прочитанного пробела: переносы строк до него уже проверены, иначе разбор квадратичный
+
+    def cut(begin, end):
+        nonlocal at, depth
+        depth -= 1
+        keep.append(active[at:begin])
+        idle.append(active[begin:end])
+        at = end
+
+    def line_ends(start):
+        """Заканчивает ли перенос строки выражение (точки с запятой нет)."""
+        nonlocal blank
+        if start < blank:
+            return False
+        blank = _JS_SPACE.match(active, start).end()
+        head = active[max(0, start - 100):start].rstrip()
+        return (not head or bool(_JS_ENDED.search(head))) and not _JS_MORE.match(active, blank)
+
     for match in _JS_BLOCK.finditer(active):
         piece = match.group()
+        if short and len(stack) == short[1] and not inner[-1] and (
+                piece in ('}', ')', ']', ';', ',') or piece == '\n' and line_ends(match.start())):
+            cut(short[0], match.start())
+            short = None
         if piece == '}':
-            begin = stack.pop() if stack else None
+            begin, stated, _box, _name = stack.pop() if stack else (None, False, None, None)
+            if len(inner) > 1:
+                inner.pop()
             if begin is not None:
-                depth -= 1
                 rest = active[match.end():match.end() + 20].lstrip()
-                if not rest.startswith(('(', ')(')):  # объявлена и тут же вызвана
-                    keep.append(active[at:begin])
-                    idle.append(active[begin:match.end()])
-                    at = match.end()
-        elif piece.endswith('{') and piece[0] not in '"\'`':
-            name = match.group(1) or match.group(2)
-            waits = (name is not None and seen[name] == 1 and not name.startswith('on')
-                     and name not in asleep and not depth and _declares(active, match.start()))
-            depth += waits
-            stack.append(match.start() if waits else None)
+                if stated or not rest.startswith(('(', ')(')):  # присвоена и тут же вызвана; объявление так не вызвать
+                    cut(begin, match.end())
+                else:
+                    depth -= 1
+        elif piece in ('(', '['):
+            inner[-1] += 1
+        elif piece in (')', ']'):
+            inner[-1] -= inner[-1] > 0
+        elif piece not in (';', ',', '\n') and (piece == '{' or match.lastgroup):
+            start, group = match.start(), match.groupdict()
+            box, owner = (stack[-1][2:] if stack and not inner[-1] else (None, None))
+            stated = bool(group['function'] or group['key'] and ':' not in piece)
+            name, waits, opens = group['function'] or group['assigned'] or group['key'], False, None
+            member = bool(box) and bool(group['key'] or box == 'class' and group['assigned'])
+            if group['class'] or group['kind'] or group['nested']:
+                name = group['class'] or name
+                extends = 'extends' in piece
+                shape = 'object' if group['nested'] or group['kind'] == '{' else 'class'
+                if member and not extends and private(name, declared=0 if group['nested'] else 1):  # run(app.part)
+                    opens = (shape, name)
+                elif not group['key'] and private(name, extends) and _declares(active, start, not inner[-1]):
+                    owners.add(name)
+                    opens = (shape, name)
+            elif group['field']:  # значение поля экземпляра без new не вычисляется
+                waits = (box == 'class' and not uses.constructed(owner)
+                         and not _JS_STATIC.search(active[max(0, start - 40):start]))
+            elif group['added']:
+                waits = (group['owner'] in owners and uses.silent(group['added'], 1, group['owner'])
+                         and _declares(active, start, False))
+            elif member:
+                waits = (not uses.constructed(owner) if name == 'constructor'
+                         else name not in _JS_IMPLICIT and uses.silent(name, 0, owner))
+            elif name and not group['key']:
+                stated_here = _declares(active, start, group['function'] is None and not inner[-1])
+                iterator = '*' in piece.partition('(')[0]
+                waits = stated_here and not name.startswith('on') and (
+                    uses.silent(name, 1) or iterator and uses.only_iterators(name))
+                if group['function'] and private(name) and stated_here:
+                    owners.add(name)
+            waits = bool(waits) and not depth
+            if piece.endswith('{'):
+                depth += waits
+                stack.append((start if waits else None, stated) + (opens or (None, None)))
+                inner.append(0)
+            elif waits and not inner[-1]:
+                depth += 1
+                short = (start, len(stack))
+    if short:
+        cut(short[0], len(active))
     return ''.join(keep) + active[at:], '\n'.join(idle)
 
 
-def read_code(text):
+def read_code(text, called=None):
     """(работающий код страницы, спящий код). Работает то, что браузер выполнит или загрузит при открытии: тело script,
     адрес script и картинки. Спит то, что он сам не запустит, но может включить другой код или посетитель: script с чужим
     типом, <template>, <noscript>, обработчики и data-атрибуты, комментарии JavaScript. Видимый текст, комментарии HTML и
-    ссылки не входят никуда. Один проход: время растет вместе с размером страницы."""
+    ссылки не входят никуда. called: сюда складываем атрибуты, которые могут вызвать функцию страницы. Один проход: время растет вместе с размером страницы."""
     active, latent = [], []
     at = 0
     nested = []  # открытые <svg>, <math> и элементы внутри них, где снова начинается HTML
@@ -934,6 +1151,8 @@ def read_code(text):
         latent.extend(value for key, value in attrs.items()
                       if value and key not in _TEXT_ATTRS and not key.startswith('aria-')
                       and not (key == 'src' and tag in ('script', 'img')))
+        if called is not None:
+            called.extend(value for key, value in attrs.items() if value and key not in _NAMING_ATTRS)
         if tag == 'link' and _PRELOAD.search(attrs.get('rel', '')):  # файл браузер загружает, а кто его включит, не видно
             latent.append(attrs.get('href', ''))
         if tag == 'img' and attrs.get('src'):
@@ -979,7 +1198,7 @@ def read_code(text):
                     latent.append(body)
             elif tag in _RAW_KEPT:
                 latent.append(html.unescape(body))
-    return '\n'.join(active), '\n'.join(latent)
+    return ';\n'.join(active), '\n'.join(latent)  # script кончился: следующий его выражение не продолжает
 
 
 _JS_SLASH = re.compile(r'\\+([nrt]?)')
@@ -1045,8 +1264,9 @@ def find_counters(text, truncated=False):
     inactive те из них, что встретились только в спящем коде: номер обнаружен, установка не подтверждена. unsure: на сайте
     может стоять еще один счетчик, которого не видно, и второй код сами не ставим: number (Метрика включается, номер не
     прочитан), manager (тег-менеджер), truncated (страница прочитана не вся)."""
-    active, latent = read_code(text)
-    active, idle = _split_idle(active, latent)
+    called: list[str] = []
+    active, latent = read_code(text, called)
+    active, idle = _split_idle(active, '\n'.join(called))
     every = _unquoted('\n'.join((latent, idle, active)))
     ids, running, notes = [], set(), []
     unread = False

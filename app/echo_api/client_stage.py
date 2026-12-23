@@ -45,7 +45,8 @@ STATES = ("ok", "stale", "waiting", "no_visits", "todo", "reauth", "problem", "e
 REQUIRED = ("metrika", "webmaster")  # GSC и GA4 необязательны (решение 802): их сбой не делает клиента проблемным
 # Состояния, в которых источник подключен и выбран: для этапа это «подключено», даже если чисел нет. Техническая
 # ошибка сбора (error) тоже: счетчик выбран и доступ есть, разбираемся мы; ночной сбой Яндекса не снимает «аналитика
-# подключена» и «Готов к работе» (приемка PR 946, «сломай» С4)
+# подключена» и «Готов к работе» (приемка PR 946, «сломай» С4). Кроме ошибки с отметкой `unproven`: проверка прав
+# Вебмастера не дала понятного ответа, а права на этот сайт еще ничем не подтверждены (Issue #965)
 CONNECTED = ("ok", "stale", "waiting", "no_visits", "error")
 ATTENTION = ("reauth", "problem", "error")  # нужно действие: клиента (reauth, problem) или наше (error)
 
@@ -148,10 +149,13 @@ def _webmaster(site: Site | None, conn, rows: dict) -> dict:
         return _s("problem", "verification_failed" if state == "failed" else "verification_needed", at, "access")
     if state == "checking":
         return _s("waiting", "verification_running", at, "access")
-    if state != "verified":
-        return _s("error", "yandex_error", at, "access")  # Яндекс не сказал о правах ничего понятного: техника
-    # права подтверждены, но последний сбор мог не получить доступ к сайту (Issue #454): как у кабинета клиента
     subject = sh.norm_subject(site.webmaster_host_id)
+    if state != "verified":
+        out = _s("error", "yandex_error", at, "access")  # Яндекс не сказал о правах ничего понятного: техника
+        # числа этого сайта уже собирались: права были, повторная проверка их не снимает. Чисел нет: не подтверждены
+        out["unproven"] = not any(r is not None and r.data and r.subject == subject for r in map(rows.get, _WM_ROWS))
+        return out
+    # права подтверждены, но последний сбор мог не получить доступ к сайту (Issue #454): как у кабинета клиента
     checked = sh._aware(site.wm_checked_at) if site.wm_checked_at else None  # noqa: SLF001 - то же правило, что у клиента
     # «Яндекс не ответил» у подтвержденного сайта это сбой чтения чисел, а не права: только forbidden и not_found
     for code, reason in (("forbidden", "verification_needed"), ("not_found", "host_not_found")):
@@ -236,7 +240,7 @@ def source_states(db: Session, client_ids) -> dict[uuid.UUID, dict]:
 
 def _analytics_done(states: dict) -> bool:
     """Счетчик и сайт Вебмастера выбраны, права не опровергнуты: подключено и выбрано, даже если чисел еще нет."""
-    return all(states[k]["state"] in CONNECTED for k in REQUIRED)
+    return all(states[k]["state"] in CONNECTED and not states[k].get("unproven") for k in REQUIRED)
 
 
 def stage_of(has_site: bool, has_connection: bool, states: dict) -> str:
@@ -298,6 +302,7 @@ def is_ready(stage: str, publish: str | None, site_off: bool = False) -> bool:
 # пустого аккаунта это «подтвердите, что доступ дал клиент», а не поиск счетчика (Issue #1206). Код `site_setup`,
 # причина в `reason`; `urgent`: без этого шага аналитики не будет. `setup_running`: человек не нужен.
 _SETUP_SELF = ("counter_unknown",)  # настройка разберется сама
+_SETUP_LATER = ("blog_old_counter",)  # о блоге говорим, когда на самом сайте визиты есть
 _SETUP_PAST = ("connect_yandex",)  # доступ виден по подключению: отметка прошлого прохода устарела
 _SETUP_CLIENT = ("write_consent", "install_code", "webmaster_other_code", "install_plugin", "allow_plugin",
                  "reconnect_wordpress", "approve_repo_pr")  # делает клиент или тот, кто ведет его сайт
@@ -319,7 +324,7 @@ def _setup_step(setup: dict | None, sources: dict) -> dict | None:
         return {"code": "site_setup", "who": "team", "reason": "expired", "urgent": True} if waits else None
     needs = [n for n in setup["needs"] if n["code"] not in _SETUP_PAST]
     for need in needs:
-        if need["code"] in _SETUP_SELF:
+        if need["code"] in _SETUP_SELF or need["code"] in _SETUP_LATER and sources["metrika"]["state"] == "no_visits":
             continue
         if need["code"] == "reconnect_yandex":  # токен отвергнут, а подключение еще числится рабочим
             return {"code": "reconnect_metrika", "who": "client", "reason": None}

@@ -5,6 +5,7 @@ import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
 import type { Me, Project } from "../api/types";
 import { readableSite } from "../domain";
+import { useTrackMoves, watchMoves } from "./lastMove";
 import { sectionFor } from "./siteNext";
 import { SEARCH_FROM, siteMatches } from "./siteSearch";
 
@@ -35,6 +36,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   const { switchProject } = useSession();
   const navigate = useNavigate();
   const location = useLocation();
+  useTrackMoves();
   const selected = viewedSite(me, location.pathname, location.search);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -112,15 +114,25 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
     // Остаемся в том же разделе: «Подключения» одного сайта открывают «Подключения» другого.
     const to = sectionFor(location.pathname, siteOverviewPath(me));
     if (p.id === me.client.id) {
+      // выбор показанного сайта отменяет еще идущее переключение на другой
+      void switchProject(p.id).catch((e) => toast(projectErrorText(e)));
       close(false);
       navigate(to);
       onNavigate?.();
       return;
     }
     setBusy(true);
+    const movedTo = watchMoves();
     try {
-      await switchProject(p.id);
+      const latest = await switchProject(p.id);
       close(false);
+      if (!latest) return;
+      const moved = movedTo();
+      if (moved) {
+        // Пока сайт переключался, человек сам открыл другой экран (например, «Все мои сайты»): остаемся там (№1206)
+        if (moved.to !== moved.path) navigate(moved.to, { replace: true });
+        return;
+      }
       navigate(to);
       onNavigate?.();
     } catch (e) {
@@ -160,7 +172,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
             // имя проекта только там, где без него два пункта не различить или сайта нет
             const extra = [
               !site ? "сайт не указан" : projects.filter((x) => domain(x) === site).length > 1 ? p.name : "",
-              p.team_shared || p.role === "team_viewer" ? "общий сайт команды" : p.role === "member" ? "вы участник" : "",
+              p.lead ? `ведет ${p.lead}` : p.team_shared || p.role === "team_viewer" ? "общий сайт команды" : p.role === "member" ? "вы участник" : "",
             ].filter(Boolean).join(" · ");
             return (
             <button key={p.id} type="button" role="menuitemradio" aria-checked={p.id === selected.id} className="it proj-item" disabled={busy} onClick={() => void choose(p)}>

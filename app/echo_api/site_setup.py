@@ -37,7 +37,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import cast, func, or_, select, text, update
@@ -69,7 +69,7 @@ from echo_api.yandex_api import MAX_ITEMS, UIN_RE, ApiError, clean_text, host_of
 
 log = logging.getLogger("echo_api.site_setup")
 
-CONSENT_VERSION = "2026-12-22.1"  # меняется вместе с любым текстом CONSENT: прежнее согласие новых действий не дает
+CONSENT_VERSION = "2026-12-23.1"  # меняется вместе с любым текстом CONSENT: прежнее согласие новых действий не дает
 CONSENT = {
     "counter_create": ("Создать счетчик Метрики в подключенном аккаунте Яндекса, если подходящего нет. "
                        "Вебвизор будет выключен."),
@@ -80,7 +80,7 @@ CONSENT = {
                      "счетчика и код подтверждения. "
                      "На сайт он попадет, только когда вы его примете."),
     "counter_new": "Создать новый счетчик, хотя на сайте может стоять другой, к которому у вас нет доступа.",
-    "account_checked": "Я спросил клиента: ссылку открыл он сам, это его аккаунт Яндекса.",
+    "account_checked": "Доступ дал клиент: я узнал его логин Яндекса или спросил у него самого.",
 }
 ACCOUNT_CHECKED = "account_checked"
 # в общее согласие не входят, человек отмечает их отдельно
@@ -102,6 +102,9 @@ RENEWED = "access_renewed"  # в after операции: после нее до�
 REFUSALS = 2  # отказов записи в плагин за сутки: дальше просим человека, а не повторяем
 # причины install_code, которые говорят о самом счетчике: его работающего кода на сайте сейчас не видно
 COUNTER_REASONS = ("other_site", "site_unknown", "inactive", "unread", "truncated", "not_determined", "hidden")
+BLOG_LAG = "blog_old_counter"  # в блоге номер, который поставили мы, а у сайта уже другой счетчик
+OTHER_ADDRESS = "counter_other_address"  # код счетчика на сайте работает, а в Метрике он заведен для другого адреса
+STAFF_NEEDS = (BLOG_LAG, OTHER_ADDRESS, "close_repo_pr")  # разбирает сотрудник: клиент на своей странице их не видит
 PLUGIN_STOPS = ("install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values")  # плагин значения не принял
 DOMAINS_MAX = 1000  # адресов в отчете общего счетчика; больше бывает только от подделанных визитов
 HIDDEN_AFTER = 3  # проходов подряд код поставлен, а на главной его нет: просим проверить кэш
@@ -123,6 +126,10 @@ class Refused(Exception):
 
 class Stopped(Exception):
     """Дальше писать нельзя: согласие отозвано, сайт сменился, клиент остановлен или аренду взял другой проход."""
+
+
+class AccessLost(Exception):
+    """Яндекс отверг токен: причина уже записана, дальше этот проход к Яндексу не ходит."""
 
 
 class Deps:
@@ -273,6 +280,30 @@ def _last_op(db: Session, site_id, host: str, action: str) -> SiteSetupOp | None
                      .order_by(SiteSetupOp.created_at.desc()).limit(1).execution_options(populate_existing=True))
 
 
+def _put_by_us(db: Session, site_id, host: str, number: int) -> bool:
+    """Номер в блоге поставили мы: последняя выполненная запись этого сайта и адреса именно с ним."""
+    last = db.scalar(select(SiteSetupOp.after).where(
+        SiteSetupOp.site_id == site_id, SiteSetupOp.host == host, SiteSetupOp.action == "install_blog",
+        SiteSetupOp.status == "done").order_by(SiteSetupOp.created_at.desc()).limit(1))
+    return last is not None and last.get("metrika_id") == str(number)
+
+
+def _open_blog(db: Session, client_id):
+    """Включенный блог с подтвержденным доменом или None."""
+    row = blog.get(db, client_id)
+    return row if row is not None and row.enabled and row.verified_at is not None else None
+
+
+def _blog_lag(db: Session, client_id, site: Site) -> str | None:
+    """Прежний номер, который мы поставили в блог, а у сайта уже выбран другой счетчик. None: расхождения нет или номер
+    вписал человек. Чужой ли сам счетчик сайта, здесь не видно: это знает проход."""
+    row = _open_blog(db, client_id)
+    if (row is None or row.metrika_id is None or site.metrika_counter_id in (None, row.metrika_id)
+            or not _put_by_us(db, site.id, host_of(site.url), row.metrika_id)):
+        return None
+    return str(row.metrika_id)
+
+
 # ---------- проход ----------
 
 class Pass:
@@ -288,7 +319,8 @@ class Pass:
         self.progress = self.soon = False
         self.unsettled = False  # судьбу нашего запроса на изменение узнать не вышло: «готово» не пишем
         self.view = None  # свежая проба главной или None (нет данных)
-        self.token = self.token_enc = self.conn = None  # token_enc: шифртекст этого же токена
+        self.token = self.conn = None
+        self.token_enc: Any = None  # шифртекст этого же токена
         self.api: Any = None  # клиент Яндекса (в тестах поддельный)
         self.counter: int | None = site.metrika_counter_id
         self.uin = self.wm_state = None
@@ -405,12 +437,16 @@ class Pass:
         if not self.connect():
             return
         self.probe()
-        if not self.account_known():
+        try:
+            if not self.account_known():
+                return
+            self.find_counter()
+            self.webmaster()
+            self.data()
+        except AccessLost:
             return
-        self.find_counter()
-        self.webmaster()
-        self.data()
         self.install()
+        self.needs.sort(key=lambda n: n["code"] == BLOG_LAG)  # сначала сайт, потом блог
 
     def connect(self) -> bool:
         gateway, self.api = self.deps.yandex()
@@ -436,6 +472,50 @@ class Pass:
             db.refresh(conn)
             db.expunge(conn)
             return True
+
+    def read(self, call, *args):
+        """Чтение из Яндекса. Токен отвергнут: одно обновление и повтор, только потом «нужно действие» (решение 45)."""
+        try:
+            return call(self.token, *args)
+        except ApiError as e:
+            if e.code != "token_rejected":
+                raise
+        with self.factory() as db:
+            conn = connections.get(db, self.client_id)
+            if conn is None or not self.same_account(db):
+                raise Stopped()
+            try:
+                token, enc = connections.refresh(db, conn, self.deps.yandex()[0],
+                                                 lambda c: c.access_token_enc == self.token_enc)
+            except connections.TemporaryError:
+                raise ApiError("unavailable") from None  # токен отвергнут, но обновить его пока нечем: ждем
+            except crypto.KeyUnavailable:
+                raise
+            except (y.OAuthError, crypto.CryptoError):
+                db.rollback()  # строку подключения могли оставить заблокированной
+                self.lost()
+            db.refresh(conn)
+            if not self.same_account(db):
+                raise Stopped()
+            db.expunge(conn)
+        self.conn, self.token, self.token_enc = conn, token, enc
+        try:
+            return call(self.token, *args)
+        except ApiError as e:
+            if e.code != "token_rejected":
+                raise
+        self.lost()
+
+    def lost(self) -> NoReturn:
+        """Яндекс токен не принимает: подключение ждет нового входа, и страница клиента по ссылке сразу дает кнопку."""
+        with self.factory() as db:
+            conn = connections.get(db, self.client_id)
+            if conn is None or conn.status == "revoked":
+                raise Stopped()
+            if conn.status == "active" and not connections.mark_needs_action(db, conn, used=self.token_enc):
+                raise Stopped()  # доступ тем временем дали заново: его проверит следующий проход
+        self.ask_access("reconnect_yandex")
+        raise AccessLost()
 
     def probe(self) -> None:
         """Главная страница сайта: свежая проба (общие пределы site_check) или недавний готовый результат."""
@@ -464,20 +544,50 @@ class Pass:
             site_check.release()
 
     def account_known(self) -> bool:
-        """Нет: списки аккаунта не читаем, ничего не выбираем и не добавляем, пока сотрудник не ответит, чей он."""
+        """Нет: ничего не выбираем и не добавляем, пока сотрудник не ответит, чей он. Список счетчиков читаем, только
+        если на сайте работают счетчики, а не выбран ни один (их два, и который главный, решает человек): номер из
+        списка, который стоит на сайте, доказывает связь."""
         with self.factory() as db:
             if not _unproven(db, self.conn, site_of(db, self.client_id), db.get(SiteSetup, self.site_id)):
                 return True
         if self.view is None:
             self.soon = True  # сайт еще не прочитан: счетчик в его коде может доказать связь без вопроса
+        elif (listed := self._listed_on_site()) is not False:
+            self.soon = self.soon or listed is None
+            return bool(listed)
         else:
-            self.need("check_account")
+            login = self._login()
+            self.need("check_account", **({"account": login} if login else {}))
         return False
+
+    def _listed_on_site(self) -> bool | None:
+        """None: Метрика не ответила. Сначала повторяем сами, потом все же спрашиваем."""
+        block = self._found("counters")
+        running = frozenset(block.get("ids") or ()) - frozenset(block.get("inactive") or ())
+        if self.counter is not None or not running:
+            return False
+        try:
+            items = self.read(self.api.metrika_counters)
+        except ApiError:
+            return None if self.checks < SOON_CHECKS else False
+        return any(str(c["id"]) in running and host_of(c["site"]) == self.host for c in items)
+
+    def _login(self) -> str | None:
+        """Логин аккаунта для вопроса сотруднику. Хранится в причинах, пока вопрос открыт. Не узнали: None."""
+        try:
+            return clean_text(self.deps.yandex()[0].user_info(self.token).login, 128) or None
+        except y.OAuthError:
+            return None
 
     def _found(self, block: str) -> dict:
         ok = self.view if isinstance(self.view, dict) and self.view.get("status") == "ok" else {}
         value = ok.get(block)
         return value if isinstance(value, dict) else {}
+
+    def _page_read(self) -> bool:
+        """Главная прочитана целиком и без менеджера тегов: какие счетчики на ней работают, видно."""
+        page = self._found("counters")
+        return page.get("status") in ("found", "not_in_html") and not page.get("unsure")
 
     def find_counter(self) -> None:
         with self.factory() as db:
@@ -485,15 +595,16 @@ class Pass:
         op = self.last_op("counter_create")
         if self.counter is not None and (op is None or op.status not in OPEN):
             return
-        try:
-            items = self.api.metrika_counters(self.token)
-        except ApiError as e:
-            if e.code == "token_rejected":
-                self.ask_access("reconnect_yandex")
-            return
-        full = len(items) >= MAX_ITEMS  # список обрезан: «нет в списке» не значит «нет»
         ids = frozenset(self._found("counters").get("ids") or ())
         running = ids - frozenset(self._found("counters").get("inactive") or ())
+        worked: frozenset = frozenset()
+        if op is not None and op.status in OPEN:  # до списка: он может не прочитаться, а страница уйти в кеш
+            worked = self._remember(op, running)
+        try:
+            items = self.read(self.api.metrika_counters)
+        except ApiError:
+            return
+        full = len(items) >= MAX_ITEMS  # список обрезан: «нет в списке» не значит «нет»
         fits = [c for c in items if resource_match.counter_fits(c, self.url, running)]
         # номер только в выключенной вставке, а счетчик заведен для другого адреса: сами не берем, спрашиваем человека
         asleep = [c for c in items if c not in fits and str(c["id"]) in ids]
@@ -501,8 +612,11 @@ class Pass:
         if _by_link(self.conn):  # доступ дан к одному домену: счетчики других сайтов клиента не берем и не показываем
             own = [c for c in fits if host_of(c["site"]) == self.host]
             shared, fits, asleep = bool(fits) and not own, own, []
-        if op is not None and op.status in OPEN and not self._settle_create(op, fits, full):
-            return
+        if op is not None and op.status in OPEN:
+            unlisted = worked - {str(c["id"]) for c in items}
+            if not self._settle_create(op, fits, ids, running, unlisted, full):
+                return
+            op = self.last_op("counter_create")  # исход записан: найденный счетчик берем уже в этом проходе
         if self.counter is not None:
             return
         made = self._created(op)
@@ -513,7 +627,20 @@ class Pass:
         if len(free) > 1 and in_code and not resource_match.counter_fits(in_code[0], self.url):
             in_code = []  # на сайте работает счетчик другого адреса, а в аккаунте есть и свой: решает человек
         one = free[0] if len(free) == 1 else in_code[0] if len(in_code) == 1 else None
+        if one is not None and full and str(one["id"]) not in running:  # второй подходящий мог остаться за пределом
+            return self.need("choose_counter", reason="list_full", counters=_choices([one]))
         if one is not None:
+            # счетчик другого адреса: что код работает, разбор страницы только предполагает, доказывают визиты отсюда
+            if not resource_match.counter_fits(one, self.url) and (doubt := self._not_ours(one["id"])):
+                return self.need("choose_counter", reason=doubt, counters=_choices([one]))
+            # главную не прочитали целиком: на ней может работать другой счетчик этого же аккаунта, тогда решает человек
+            if not self._page_read() and str(one["id"]) not in running and not _by_link(self.conn) and len(
+                    self._free(items)) > 1:
+                if self.view is None:
+                    self.soon = True
+                    return None
+                if self._not_ours(one["id"]):
+                    return self.need("choose_counter", reason="page_unread", counters=_choices([one]))
             return self.attach(one["id"])
         if free:
             return self.need("choose_counter", counters=_choices(free))
@@ -544,21 +671,69 @@ class Pass:
             others = resource_match.other_projects(db, user, self.client_id)
             return [c for c in fits if resource_match.counter_holder(db, others, c) is None]
 
-    def _settle_create(self, op: SiteSetupOp, fits: list, full: bool) -> bool:
-        """Создание с неизвестным исходом решает только список счетчиков. True: операция закрыта."""
+    def _remember(self, op: SiteSetupOp, running: frozenset) -> frozenset:
+        """Номера, которые заработали на главной после начала создания, вместе с замеченными раньше: страница без них
+        могла прийти из кеша."""
+        noted = frozenset(op.after.get("appeared") or ())
+        worked = noted | running - frozenset(op.before.get("seen") or ())
+        if worked != noted:
+            after = {"appeared": sorted(worked)}
+            with self.factory() as db:
+                db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op.id, SiteSetupOp.status.in_(OPEN)).values(
+                    after=SiteSetupOp.after.op("||")(cast(after, JSONB))))
+                db.commit()
+            op.after = {**op.after, **after}
+        return worked
+
+    def _settle_create(self, op: SiteSetupOp, fits: list, ids: frozenset, running: frozenset,
+                       unlisted: frozenset, full: bool) -> bool:
+        """Создание с неизвестным исходом решает только список счетчиков. True: операция закрыта. Мы создаем счетчик с
+        адресом этого сайта: подошедший лишь по номеру в коде страницы создан не нами. Занятый другим проектом тоже.
+        unlisted: новые номера, которые работали на главной, а в списке их нет."""
         if op.before.get("account") != _account_mark(self.conn):
             self.finish_op(op.id, "failed", error="account_changed")
             return True
-        if fits:  # до создания подходящих не было (иначе бы не создавали)
-            self.finish_op(op.id, "done", resource=str(fits[0]["id"]))
+        own = self._free([c for c in fits if resource_match.counter_fits(c, self.url)])
+        # новые номера: до создания их на сайте не было, спящие тоже. Работавшие уже в журнале (`_remember`)
+        appeared = frozenset(op.after.get("appeared") or ()) | ids - frozenset(op.before.get("seen") or ())
+        read = self._page_read()  # иначе другого работающего номера могли не увидеть
+        young = now() - op.created_at < RECONCILE_AFTER
+        if len(own) == 1 and not full and read and appeared <= {str(own[0]["id"])}:
+            # до создания подходящих не было (иначе бы не создавали), а теперь он один
+            self.finish_op(op.id, "done", resource=str(own[0]["id"]))
             return True
+        if own:
+            return self._settle_unsure(op, own, self._free(fits), running, ask=read or not young)
         if full:
             self.need("counter_unknown")
             return False
-        if now() - op.created_at < RECONCILE_AFTER:
+        if young:
             self.soon = True
             return False
+        asked = "counter_new" in self.actions and self.consent_at is not None and self.consent_at > op.created_at
+        decided = self.counter is not None or asked
+        if unlisted and not decided:
+            # на сайте работал номер, которого в списке нет, и он мог быть нашим: другой счетчик сами не берем, пока
+            # список его не покажет или человек не решит
+            self.ask_access("foreign_counter", reason="created_unknown", ids=sorted(unlisted))
+            return False
         self.finish_op(op.id, "failed", error="not_created")
+        return True
+
+    def _settle_unsure(self, op: SiteSetupOp, own: list, free: list, running: frozenset, ask: bool) -> bool:
+        """Какой из счетчиков создали мы, по списку не видно, или на сайте тем временем заработал другой. Берем свой,
+        который уже работает на сайте, иначе выбирает человек. До выбора операция остается с неизвестным исходом:
+        второй счетчик не создаем. ask: пора спрашивать, а не ждать, пока прочитается главная."""
+        in_code = [c for c in own if str(c["id"]) in running]
+        if self.counter is None and len(in_code) == 1:
+            self.attach(in_code[0]["id"])
+        if self.counter is None:
+            if now() - op.created_at < RECONCILE_AFTER:  # список Яндекса мог еще не показать наш
+                self.soon = True
+            if ask:
+                self.need("choose_counter", reason="created_unknown", counters=_choices(free))
+            return False
+        self.finish_op(op.id, "failed", error="not_identified")
         return True
 
     def create_counter(self, ids: frozenset, shared: bool = False) -> None:
@@ -598,7 +773,8 @@ class Pass:
         if started >= CREATE_PER_DAY:
             return self.ask_access("counter_failed")
         self.guard("counter_create")
-        op_id = self.open_op("counter_create", {"account": _account_mark(self.conn)}, {"site": self.host})
+        op_id = self.open_op("counter_create", {"account": _account_mark(self.conn), "seen": sorted(ids)},
+                             {"site": self.host})
         if op_id is None:
             return None
         try:
@@ -606,9 +782,10 @@ class Pass:
         except ApiError as e:
             if e.code in ("forbidden", "rejected", "rate_limited", "bad_url", "token_rejected"):  # точно не создан
                 self.finish_op(op_id, "failed", error=e.code)
+                if e.code == "token_rejected":
+                    self.lost()
                 if e.code != "rate_limited":
-                    self.ask_access({"forbidden": "grant_counter_write", "token_rejected": "reconnect_yandex"}.get(
-                        e.code, "counter_failed"))
+                    self.ask_access("grant_counter_write" if e.code == "forbidden" else "counter_failed")
             else:
                 self.finish_op(op_id, "unknown", error=e.code)
                 self.soon = True
@@ -655,7 +832,7 @@ class Pass:
             host_id = host_id or self._webmaster_host()
             if host_id is None:
                 return
-            result = self.api.webmaster_verification(self.token, host_id)
+            result = self.read(self.api.webmaster_verification, host_id)
             if (result["state"] not in ("VERIFIED", "IN_PROGRESS") and result["uin"]
                     and self._found("verification").get("yandex") is True and "webmaster_add" in self.actions
                     and self.may_write()):
@@ -687,7 +864,7 @@ class Pass:
 
     def _webmaster_error(self, e: ApiError) -> None:
         if e.code == "token_rejected":
-            self.ask_access("reconnect_yandex")
+            self.lost()
         elif e.code == "forbidden":
             self.ask_access("grant_webmaster")
         elif e.code == "hosts_limit":
@@ -696,7 +873,7 @@ class Pass:
 
     def _webmaster_host(self) -> str | None:
         """Сайт в Вебмастере аккаунта: подтвержденный, с тем же адресом, любой с этим именем; нет: добавить."""
-        fits = [h for h in self.api.webmaster_hosts(self.token) if resource_match.webmaster_fits(h, self.url)]
+        fits = [h for h in self.read(self.api.webmaster_hosts) if resource_match.webmaster_fits(h, self.url)]
         op = self.last_op("webmaster_add")
         if fits:
             best = min(fits, key=lambda h: (not h["verified"], wm.origin_of(h["host_id"]) != self.url.rstrip("/")))
@@ -737,6 +914,16 @@ class Pass:
                                           today - timedelta(days=DATA_DAYS - 1), today)
             self.data_known, visits = True, got["values"][0] or 0
         except ApiError as e:
+            if e.code == "token_rejected":  # отвергнут весь доступ или закрыт один счетчик: различает список
+                before = self.token
+                try:
+                    self.read(self.api.metrika_counters)
+                except ApiError:
+                    self.soon = True
+                    return
+                if self.token != before:  # доступ обновили: счетчик проверит следующий проход
+                    self.soon = True
+                    return
             if e.code in ("token_rejected", "not_found"):  # счетчик выбран, но доступа к нему уже нет
                 self.no_access = True
                 self.need("counter_no_access")
@@ -756,6 +943,10 @@ class Pass:
                      or address == "new" and self._created_by_us())
         if not self.ours:
             self.stranger = "other_site" if address == "foreign" else "site_unknown"
+            # ставить код не просим, он работает: сотрудник поправит адрес в Метрике или счетчик. Визиты не прочитали:
+            # «посещений отсюда нет» не говорим
+            if self.code_seen and self.data_known:
+                self.need(OTHER_ADDRESS)
 
     def _address(self) -> str:
         """Что счетчик считает по настройкам Метрики. own: только этот сайт; shared: и его, и другие адреса; foreign:
@@ -770,9 +961,18 @@ class Pass:
             return "new"
         return "foreign" if found and hosts else "unknown"
 
-    def _visits_here(self, today) -> bool:
-        """Есть ли среди визитов счетчика те, что начались на этом сайте."""
-        got = self.api.metrika_table(self.token, self.counter, ["ym:s:startURLDomain"], ["ym:s:visits"],
+    def _not_ours(self, counter: int) -> str | None:
+        """Почему счетчик другого адреса нельзя взять самим; None: визиты этого сайта в нем есть. Метрика не ответила:
+        «посещений нет» не говорим."""
+        try:
+            return None if self._visits_here(now().astimezone(MSK).date(), counter) else "other_address"
+        except ApiError:
+            self.soon = True
+            return "metrika_silent"
+
+    def _visits_here(self, today, counter: int | None = None) -> bool:
+        """Есть ли среди визитов счетчика (по умолчанию выбранного) те, что начались на этом сайте."""
+        got = self.api.metrika_table(self.token, counter or self.counter, ["ym:s:startURLDomain"], ["ym:s:visits"],
                                      today - timedelta(days=DATA_DAYS - 1), today, limit=DOMAINS_MAX, sort="visits")
         if any(host_of(r["dims"][0]["name"] or r["dims"][0]["id"]) == self.host and (r["values"][0] or 0) > 0
                for r in got["rows"]):
@@ -809,11 +1009,12 @@ class Pass:
         with self.factory() as db:
             rows = db.scalars(select(SiteSetupOp).where(
                 SiteSetupOp.site_id == self.site_id, SiteSetupOp.host == self.host,
-                SiteSetupOp.action == "install_repo",
-                or_(SiteSetupOp.status.not_in(("failed", "rolled_back")),
-                    SiteSetupOp.updated_at > func.now() - _seconds(timedelta(days=DATA_DAYS))))).all()
+                SiteSetupOp.action == "install_repo")).all()
+            old = now() - timedelta(days=DATA_DAYS)  # закрытый (и со слов человека) запрос визитов больше не дает
             return any(site_template.has_value(op.after["code"], "metrika_id", str(self.counter))
-                       and not (on_page and op.after.get("merged")) for op in rows)
+                       and not (on_page and op.after.get("merged"))
+                       and not (op.updated_at <= old and (op.status in ("failed", "rolled_back")
+                                                          or op.after.get("closed_by_person"))) for op in rows)
 
     # --- код на сайте ---
 
@@ -859,19 +1060,23 @@ class Pass:
             return
         with self.factory() as db:
             channel = channel_of(db, self.client_id, site_of(db, self.client_id), self.view)
+        # репозиторий отключили в кабинете, а наш запрос в нем открыт: просим вернуть доступ, а не ставить второй код
+        cut_off = channel in ("static", "other") and _unsettled_pull(pr) is not None
         if channel == "wordpress" and "install_wordpress" in self.actions and (missing or open_wp):
             self.install_wordpress(missing)
             if any(n["code"] in PLUGIN_STOPS for n in self.needs):
                 self._ask_tag(missing)
-        elif channel == "repo" and "install_repo" in self.actions and (missing or open_repo):
+        elif (channel == "repo" or cut_off) and "install_repo" in self.actions and (missing or open_repo):
             self.install_repo(missing)
             open_repo = False
+        elif missing and channel == "wordpress" and (step := self._wordpress_step()) is not None:
+            self.need(step, **({"connected": False} if step == "install_plugin" else {}))
         elif missing:
             self.need("install_code")
             self._ask_tag(missing)
-        # код теперь ставится другим путем (сайт перенесли на Тильду или WordPress): прежний запрос в репозиторий
-        # никто не ждет, а его позднее принятие дало бы второй счетчик
-        if open_repo and channel != "repo":
+        # код теперь ставится другим путем (сайт перенесли на Тильду или WordPress либо настройку запустили снова без
+        # запроса в репозиторий): прежний запрос никто не ждет, а его позднее принятие дало бы второй счетчик
+        if open_repo:
             self.install_repo({}, leave=True)
             self.needs.sort(key=lambda n: n["code"] != "close_repo_pr")  # сначала закрыть запрос, потом ставить код
 
@@ -880,8 +1085,9 @@ class Pass:
         return op is not None and op.status == "done" and op.resource == str(self.counter)
 
     def install_blog(self) -> None:
-        """Блог на нашем поддомене: номер счетчика в настройках блога, на страницы попадает с доставкой."""
-        if self.counter is None or not self.ours or "install_blog" not in self.actions:
+        """Блог на нашем поддомене: номер счетчика в настройках блога, на страницы попадает с доставкой. Без согласия
+        только говорим, что в блоге остался прежний наш номер: пустой блог карточка предлагает сама (`_offer`)."""
+        if self.counter is None or not self.ours:
             return
         broken = self.last_op("install_blog")
         if broken is not None and broken.status in OPEN:  # проход оборвался на записи: что вышло, видно по самому блогу
@@ -890,17 +1096,17 @@ class Pass:
                 done = row is not None and str(row.metrika_id) == broken.after.get("metrika_id")
             self.finish_op(broken.id, "done" if done else "failed", error=None if done else "not_applied")
         with self.factory() as db:
-            row = blog.get(db, self.client_id)
-            if row is None or not row.enabled or row.verified_at is None or row.metrika_id == self.counter:
+            row = _open_blog(db, self.client_id)
+            if row is None or row.metrika_id == self.counter:
                 return
             old = row.metrika_id
             # другой номер меняем, только если поставили его сами: номер, который вписал человек, остается
-            ours = db.scalar(select(SiteSetupOp).where(
-                SiteSetupOp.site_id == self.site_id, SiteSetupOp.host == self.host,
-                SiteSetupOp.action == "install_blog", SiteSetupOp.status == "done")
-                .order_by(SiteSetupOp.created_at.desc()).limit(1))
-            if old is not None and (ours is None or ours.after.get("metrika_id") != str(old)):
+            if old is not None and not _put_by_us(db, self.site_id, self.host, old):
                 return
+        if "install_blog" not in self.actions:
+            if old is not None:
+                self.need(BLOG_LAG)
+            return
         self.guard("install_blog")
         op_id = self.open_op("install_blog", {"metrika_id": str(old or "")}, {"metrika_id": str(self.counter)})
         if op_id is None:
@@ -914,8 +1120,21 @@ class Pass:
         if missing and self.checks >= HIDDEN_AFTER:
             self.need("code_not_visible")
 
+    def _wordpress_step(self) -> str | None:
+        """Доступа к WordPress нет: чего ждем от клиента до согласия передать номера плагину. Вставлять код руками рано.
+        Начатое и отключенное подключение это строка revoked, а не доступ. None: доступ есть."""
+        with self.factory() as db:
+            row = wp_credentials.get(db, self.client_id)
+        if row is None or row.status == "revoked":
+            return "install_plugin"
+        return "reconnect_wordpress" if row.status == "needs_action" else None
+
     def install_wordpress(self, missing: dict) -> None:
         with self.factory() as db:
+            row = wp_credentials.get(db, self.client_id)
+            if row is not None and row.status == "needs_action":  # доступ был и пропал: возвращает его клиент
+                return self.need("reconnect_wordpress")
+            used = row.app_password_enc if row is not None else None
             try:
                 loaded = wp_credentials.load(db, self.client_id)
             except crypto.KeyUnavailable:
@@ -932,8 +1151,9 @@ class Pass:
             try:
                 state = adapter.connect_state()
             except EditError as e:
-                code = {"not_found": "install_plugin", "forbidden": "allow_plugin",
-                        "auth": "reconnect_wordpress"}.get(e.code)
+                if e.code == "auth" and used is not None and self._wordpress_lost(adapter, used):
+                    return self.need("reconnect_wordpress")
+                code = {"not_found": "install_plugin", "forbidden": "allow_plugin"}.get(e.code)
                 if code == "install_plugin":
                     self.need(code, connected=True)
                 elif code:
@@ -972,6 +1192,16 @@ class Pass:
                 return None
             return self.finish_op(op_id, "done")
 
+    def _wordpress_lost(self, adapter, used: bytes) -> bool:
+        """Плагин ответил 401. Доступ потерян, только если сам WordPress тоже не узнал пароль: тогда это видят кабинет,
+        публикатор и ссылка клиента. Сбой сети, 401 не от WordPress (хостинг закрыл сайт своим паролем), защита одного
+        адреса или доступ, который тем временем вернули: False."""
+        report = adapter.check_access()
+        if report.problem not in wp_credentials.LOST or not report.code:
+            return False
+        with self.factory() as db:
+            return wp_credentials.mark_lost(db, self.client_id, used, report.problem)
+
     def _settle_plugin(self, op: SiteSetupOp, have: dict) -> None:
         """Запись с неизвестным исходом решает чтение. Повтор безопасен: плагин сам сверяет прежние значения."""
         if _has(have, op.after, op):
@@ -993,11 +1223,13 @@ class Pass:
             repo, name = _open_repo(self.factory, self.deps, self.client_id)
         except site_template.TemplateError as e:
             self.unsettled = e.code in ("unavailable", "rate_limited")  # судьбу запроса узнаем в следующий проход
-            return self.need("reconnect_repo") if e.code == "no_access" and missing else None
+            return self._lost_repo(missing, leave) if e.code == "no_access" else None
         try:
             self._install_repo(repo, name, missing, leave)
         except site_template.TemplateError as e:
             op = self.last_op("install_repo")
+            if e.code == "token_invalid" or e.code == "forbidden" and op is not None and not _readable(repo, op):
+                return self._lost_repo(missing, leave)  # в кабинете доступ числится рабочим, а GitHub его уже не принял
             self.unsettled = op is not None and op.status in OPEN and e.code in ("unavailable", "rate_limited")
             if not missing and op is not None and op.status == "done" and op.resource:
                 # ставить нечего, а закрыть ненужный запрос не вышло: «готово» с ним не пишем, просим человека
@@ -1008,6 +1240,21 @@ class Pass:
                     self._ask_tag(missing)
         finally:
             repo.close()
+        return None
+
+    def _lost_repo(self, missing: dict, leave: bool) -> None:
+        """Доступа к репозиторию нет: что стало с нашим запросом, не видно, поэтому даем человеку ссылку на него. Лишний
+        просим закрыть и ждем его слова (check_now, closed): иначе позднее принятие дало бы второй счетчик."""
+        op = self.last_op("install_repo")
+        pull, needless = {}, False
+        number = _unsettled_pull(op)
+        if op is not None and number is not None:
+            pull = {"number": number, "url": _pull_url(op.after["repo"], number)}
+            needless = leave or self._outdated(op, missing)
+        if missing:  # с доступом ненужный запрос закроем сами
+            self.need("reconnect_repo", **pull, **({"outdated": True} if needless else {}))
+        elif needless:
+            self.need("close_repo_pr", **pull, lost=True)
 
     def _install_repo(self, repo, name: str, missing: dict, leave: bool = False) -> None:
         op, old = self.last_op("install_repo"), ""
@@ -1025,6 +1272,11 @@ class Pass:
         if op is not None and op.status == "done":
             pull = repo.pull(op.id.hex)
             state = "closed" if pull is None else pull.state
+            if state == "open" and op.after.get("closed_by_person"):  # запрос открыт: прежнее слово больше не действует
+                after = {k: v for k, v in op.after.items() if k != "closed_by_person"}
+                with self.factory() as db:
+                    _finish_op(db, op.id, ("done",), "done", error=op.error, after=after)
+                op = self.last_op_by_id(op.id)
             needless = state == "open" and (leave or self._outdated(op, missing))
             if (state == "closed" and op.error == "outdated") or needless:
                 op, state = self._withdraw(repo, op, pull if state == "open" else None, leave)
@@ -1151,7 +1403,8 @@ class Pass:
             # чтение до первого изменения row: вторая запись той же строки в транзакции заново проверяет внешний ключ и
             # ждет строку сайта, а put_site и ссылка держат ее и ждут нас (приемка 1322)
             counter = db.scalar(select(Site.metrika_counter_id).where(Site.id == self.site_id))
-            same = row.consent_at == self.consent_at and counter == self.counter and self.same_account(db)
+            same = (row.consent_at == self.consent_at and frozenset(row.consent_actions) == self.actions
+                    and counter == self.counter and self.same_account(db))
             row.lease_token = row.lease_until = None
             if row.status == "active" and row.host == self.host:
                 row.checked_at = row.updated_at = moment
@@ -1225,6 +1478,24 @@ def _change(before: dict):
 def _has(have: dict, want: dict, op: SiteSetupOp) -> bool:
     """Стоят ли в плагине значения want. Смотрим только те, что меняла операция: остальные мог вписать человек."""
     return all(have[k] == want[k] for k in want if op.before[k] != op.after[k])
+
+
+def _unsettled_pull(op: SiteSetupOp | None) -> int | None:
+    """Номер отправленного запроса, о судьбе которого мы не знаем ни от GitHub, ни со слов человека."""
+    if op is None or op.status != "done" or not op.resource:
+        return None
+    if op.after.get("merged") or op.after.get("closed_by_person"):
+        return None
+    return int(op.resource)
+
+
+def _readable(repo, op: SiteSetupOp) -> bool:
+    """Отказали в одной записи или во всем: в первом случае судьбу запроса мы увидим сами."""
+    try:
+        repo.pull(op.id.hex)
+    except site_template.TemplateError as e:
+        return e.code not in ("token_invalid", "forbidden")
+    return True
 
 
 def _pull_url(repo: str, number: int) -> str:
@@ -1312,6 +1583,12 @@ def run(client_id, deps=None) -> str:
             getattr(current.api, "forget_tokens", lambda: None)()
 
 
+def forget_login(setup: SiteSetup | None) -> None:
+    """Логин аккаунта (`Pass._login`) нужен, только пока вопрос открыт и настройка идет. Без commit."""
+    if setup is not None:
+        setup.needs = [{k: v for k, v in n.items() if k != "account"} for n in setup.needs or ()]
+
+
 def _begin(client_id, deps) -> Pass | None:
     with deps.factory()() as db:
         site, setup = site_of(db, client_id), setup_of(db, client_id)
@@ -1323,10 +1600,12 @@ def _begin(client_id, deps) -> Pass | None:
             return None
         if service_hold.is_held(db, client_id):
             setup.next_at = now() + HELD_DELAY
+            forget_login(setup)
             db.commit()
             return None
         if setup.deadline_at is not None and setup.deadline_at <= now():
             setup.status, setup.next_at = "expired", None
+            forget_login(setup)
             db.commit()
             return None
         lease = _take_lease(db, site.id)
@@ -1420,6 +1699,27 @@ def start(db: Session, client_id, *, user_id, actions, version: str, source: str
     return setup
 
 
+def allow_plugin(db: Session, client_id, user_id) -> None:
+    """Человек нажал «Разрешить» в админке своего WordPress по ссылке клиента: там названы ровно эти три поля, и писать
+    в них плагин дает только выбранному пользователю. Добавляем действие к идущей настройке, которую запустил
+    сотрудник (в минуту запуска движок сайта еще не известен, и в список оно не попадает). Согласия сотрудника нет:
+    не добавляем, настройку не запускаем. Остальной список, срок и отметка аккаунта прежние. Без commit: одна
+    транзакция с сохранением доступа (`wp_credentials.save`)."""
+    _lock_people(db, client_id, user_id)
+    site = db.scalar(select(Site).where(Site.client_id == client_id).with_for_update())
+    setup = setup_of(db, client_id, lock=True)
+    if (site is None or setup is None or setup.status != "active" or setup.consent_source != "owner"
+            or setup.host != host_of(site.url) or "install_wordpress" in setup.consent_actions):
+        return
+    setup.consent_actions = [a for a in CONSENT if a in setup.consent_actions or a == "install_wordpress"]
+    # причины прошлого прохода сложились без этого действия; идущий проход увидит новый срок и повторится сразу
+    setup.needs, setup.checks, setup.next_at = [], 0, now()
+    setup.updated_at = now()
+    db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.allow_plugin",
+                    detail={"actions": setup.consent_actions, "consent_version": setup.consent_version,
+                            "by_link": True}))
+
+
 def _switch_off(setup: SiteSetup) -> None:
     """Настройка остановлена, согласие снято. Журнал остается: по нему работает отмена."""
     setup.status, setup.next_at, setup.deadline_at = "off", None, None
@@ -1443,9 +1743,11 @@ def stop(db: Session, client_id, *, user_id) -> None:
     db.commit()
 
 
-def check_now(db: Session, client_id) -> bool:
+def check_now(db: Session, client_id, closed: int | None = None) -> bool:
     """«Проверить сейчас»: проход вне очереди, не чаще CHECK_INTERVAL. False: настройка уже закончена (обход успел, пока
-    кнопка была на экране), проверять нечего, и это не отказ."""
+    кнопка была на экране), проверять нечего, и это не отказ.
+    closed: человек закрыл наш запрос с этим номером, доступа к репозиторию у нас нет, и сами мы этого не увидим. Верим
+    его слову и больше не просим; вернется доступ, судьбу запроса все равно прочитаем (_install_repo)."""
     setup = setup_of(db, client_id, lock=True)
     if setup is not None and setup.status == "done":
         db.rollback()
@@ -1454,11 +1756,25 @@ def check_now(db: Session, client_id) -> bool:
         db.rollback()
         raise Refused("not_active")
     moment = now()
-    if setup.checked_at is not None and moment - setup.checked_at < timedelta(seconds=CHECK_INTERVAL):
+    told = closed is not None and _closed_by_person(db, setup, closed)
+    if not told and setup.checked_at is not None and moment - setup.checked_at < timedelta(seconds=CHECK_INTERVAL):
         db.rollback()
         raise Refused("rate_limited", 429, CHECK_INTERVAL)
     setup.checks, setup.next_at = 0, moment
     db.commit()
+    return True
+
+
+def _closed_by_person(db: Session, setup: SiteSetup, number: int) -> bool:
+    """Отметить последний запрос в репозиторий закрытым со слов человека. False: отмечать нечего (другой номер, уже
+    отмечен или принят). Без commit."""
+    op = _last_op(db, setup.site_id, setup.host, "install_repo")
+    if op is None or op.resource != str(number):
+        return False
+    db.refresh(op, with_for_update=True)
+    if op.status != "done" or op.after.get("merged") or op.after.get("closed_by_person"):
+        return False
+    op.after, op.updated_at = {**op.after, "closed_by_person": True}, now()
     return True
 
 
@@ -1549,6 +1865,8 @@ def undo(db: Session, client_id, op_id, *, user_id, runner=None, deps=None) -> N
     if lease is None:
         raise Refused("busy", 409, 30)
     _lock_people(db, client_id, user_id)
+    # сначала настройка, потом журнал: так же берет их «Запрос закрыт»
+    setup = db.get(SiteSetup, op.site_id, populate_existing=True, with_for_update=True)
     taken = db.execute(update(SiteSetupOp).where(SiteSetupOp.id == op.id, SiteSetupOp.status == op.status,
                                                  SiteSetupOp.updated_at == op.updated_at).values(
         status="rolling_back", error=None, undone_by=user_id, updated_at=func.now())).rowcount
@@ -1556,7 +1874,7 @@ def undo(db: Session, client_id, op_id, *, user_id, runner=None, deps=None) -> N
         db.rollback()
         _drop_lease(db, op.site_id, lease)
         raise Refused("wrong_state")
-    _switch_off(db.get(SiteSetup, op.site_id, populate_existing=True))
+    _switch_off(setup)
     db.add(AuditLog(client_id=client_id, actor_user_id=user_id, actor_role="client", action="site_setup.undo",
                     object_id=str(op.id), detail={"action": op.action}))
     db.commit()
@@ -1747,8 +2065,10 @@ def _offer(db: Session, client_id, site: Site, channel: str, conn, setup: SiteSe
         out.append("counter_create")
     if not (site.wm_state == "VERIFIED" and wm.host_matches(site)):
         out.append("webmaster_add")
-    row = blog.get(db, client_id)
-    if row is not None and row.enabled and row.verified_at is not None and row.metrika_id is None:
+    row = _open_blog(db, client_id)
+    # прежний наш номер предлагаем заменить; счетчик сайта заведен для другого адреса: сначала разбираются с ним
+    if row is not None and (row.metrika_id is None or row.metrika_id != site.metrika_counter_id
+                            and not _foreign(setup) and _put_by_us(db, site.id, host_of(site.url), row.metrika_id)):
         out.append("install_blog")
     if channel == "wordpress":
         out.append("install_wordpress")
@@ -1759,6 +2079,13 @@ def _offer(db: Session, client_id, site: Site, channel: str, conn, setup: SiteSe
     if _unproven(db, conn, site, setup):
         out.append(ACCOUNT_CHECKED)
     return out
+
+
+def _foreign(setup: SiteSetup | None) -> bool:
+    """Последний проход не признал выбранный счетчик счетчиком этого сайта: никуда его не ставим и не предлагаем."""
+    return setup is not None and any(
+        n["code"] in (OTHER_ADDRESS, "counter_no_access")
+        or n["code"] == "install_code" and n.get("reason") in ("other_site", "site_unknown") for n in setup.needs)
 
 
 def _op_view(db: Session, op: SiteSetupOp, host: str) -> dict:
@@ -1772,20 +2099,26 @@ def _op_view(db: Session, op: SiteSetupOp, host: str) -> dict:
             "can_undo": _undo_problem(db, op, host) is None}
 
 
-def _needs_now(db: Session, client_id, setup: SiteSetup, conn) -> list[dict]:
+def _needs_now(db: Session, client_id, setup: SiteSetup, conn, lag: str | None) -> list[dict]:
     """Причины для карточки. Доступ к Яндексу отозван или перестал работать: это единственная причина, и для законченной
     настройки тоже (обход ее не берет), прежние причины относились к прежнему доступу. У законченной настройки других
-    причин нет. Идущая: причины последнего прохода. Яндекс уже подключен: подключать не просим, даже если проход еще не
-    прошел заново. Клиент еще может подтвердить его по действующей ссылке: ждем клиента, сотрудника подключать не
-    просим. После «Пропустить», отключения и отказа `missing` нужен сотрудник."""
+    причин нет, кроме прежнего счетчика в блоге (lag): тогда это не «Готово». Идущая: причины последнего прохода.
+    Яндекс уже подключен: подключать не просим, даже если проход еще не прошел заново. Клиент еще может подтвердить
+    его по действующей ссылке: ждем клиента, сотрудника подключать не просим. После «Пропустить», отключения и отказа
+    `missing` нужен сотрудник."""
     connected = conn is not None and conn.status == "active"
-    needs = setup.needs
+    needs = [n for n in setup.needs if n["code"] != BLOG_LAG or lag]  # номер в блоге с тех пор могли сменить
     if conn is not None and conn.status not in ("active", "revoked"):
         return [{"code": "reconnect_yandex", **({"link": True} if _by_link(conn) else {})}]
     if not connected and (conn is not None or setup.status == "done"):
         needs = [{"code": "connect_yandex"}]
     elif setup.status == "done":
-        return []
+        return [{"code": BLOG_LAG}] if lag else []
+    plugin = [n for n in needs if n["code"] == "install_plugin" and not n.get("connected")]
+    if plugin:  # плагин может поставить сам клиент: на странице действующей ссылки этот шаг есть
+        link = access_invites.statuses(db, client_id)
+        if link is not None and link["active"]:
+            needs = [{**n, "link": True} if n in plugin else n for n in needs]
     if not any(n["code"] == "connect_yandex" for n in needs):
         return needs
     if connected:
@@ -1812,7 +2145,9 @@ def view(db: Session, client_id) -> dict:
                      .order_by(SiteSetupOp.created_at.desc()).limit(JOURNAL_LIMIT)).all()
     conn = connections.get(db, client_id)
     connected = conn is not None and conn.status == "active"
-    needs = _needs_now(db, client_id, setup, conn) if setup is not None and setup.status in ("active", "done") else []
+    lag = _blog_lag(db, client_id, site)
+    going = setup if setup is not None and setup.status in ("active", "done") else None
+    needs = _needs_now(db, client_id, going, conn, lag) if going is not None else []
     # просим проверить или поставить счетчик: прежняя отметка о коде уже ничего не доказывает
     was_seen = setup is not None and setup.code_seen_at is not None
     doubt = (*COUNTER_REASONS, "metrika_silent") if was_seen else COUNTER_REASONS
@@ -1843,6 +2178,7 @@ def view(db: Session, client_id) -> dict:
         },
         "needs": needs,
         "values": values_of(site),
+        "blog_counter": lag,  # в блоге прежний номер, поставленный нами
         "checked_at": _iso(setup.checked_at) if setup is not None else None,
         "next_at": _iso(setup.next_at) if setup is not None else None,
         "deadline_at": _iso(setup.deadline_at) if setup is not None else None,

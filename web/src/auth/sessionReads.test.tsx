@@ -92,7 +92,7 @@ describe("переключение сайта и другие чтения /api/
     });
     show({ me: read });
     await waitFor(() => expect(at()).toBe("A"));
-    let sw: Promise<void> = Promise.resolve();
+    let sw: Promise<unknown> = Promise.resolve();
     act(() => void (sw = session.switchProject("B")));
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
     act(() => emitProjectChanged());
@@ -115,7 +115,7 @@ describe("переключение сайта и другие чтения /api/
       },
     });
     await waitFor(() => expect(at()).toBe("A"));
-    let sw: Promise<void> = Promise.resolve();
+    let sw: Promise<unknown> = Promise.resolve();
     act(() => void (sw = session.switchProject("B")));
     await act(async () => session[how]());
     await act(async () => {

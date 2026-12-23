@@ -29,6 +29,8 @@ export interface Connection {
   checked_at?: string | null;
   /** Доступ дал клиент по ссылке (docs/CABINET.md, «Запросить доступы»): заново его дает он же, а не сотрудник своим аккаунтом. */
   delegated?: boolean;
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. Нет: старый сервер или не подключено. */
+  version?: string | null;
 }
 
 export type ConnectionReason = "scopes_missing" | "refresh_rejected" | "no_refresh_token" | "api_rejected";
@@ -189,6 +191,8 @@ export interface Project {
   slug: string;
   role: MembershipRole | "team_viewer";
   team_shared?: boolean;
+  /** Сайт ведет другой администратор: его имя. Только у team_viewer. */
+  lead?: string;
   site_url: string | null;
   current: boolean;
 }
@@ -218,7 +222,8 @@ export interface SiteSummary {
 }
 /** GET /api/projects/{id}/connections: что именно подключено. name null: не подключено или имени нет. */
 export interface SiteConnection {
-  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk";
+  /** notify: чаты уведомлений, приходит только владельцу. */
+  key: "metrika" | "webmaster" | "gsc" | "ga4" | "site" | "telegram" | "vk" | "notify";
   state: SiteServiceState;
   name: string | null;
   kind: string | null;
@@ -226,9 +231,13 @@ export interface SiteConnection {
   /** data: дата сбора чисел, access: дата проверки доступа. */
   checked: "data" | "access" | null;
   /** no_visits: счетчик отвечает, но посещений нет; stale: числа давно не обновлялись. Только у источников Яндекса. */
-  note: "no_visits" | "stale" | null;
-  /** Не подключено, но и не обязательно: второй источник Google уже работает. */
+  note: "no_visits" | "stale" | "silent" | null;
+  /** Не подключено, но и не обязательно: второй источник Google уже работает, чаты уведомлений по желанию. */
   optional: boolean;
+  /** Публичный адрес, где читают статьи или анонсы. */
+  url: string | null;
+  /** Разрешены ли анонсы в канале; null: строка не про канал. */
+  autopost: boolean | null;
 }
 export interface SiteReportChat {
   id: string;
@@ -372,6 +381,8 @@ export interface GoogleSiteInput {
   ga4_property_id?: string | null;
   /** Остался для совместимости: с решения владельца 19.12.2026 сервер сохраняет ресурс GA4 без отдельного согласия и поле не проверяет. */
   ga4_consent?: boolean;
+  /** Что показывал экран: изменили в другом окне, сервер ответит 409 site_changed и ничего не запишет. */
+  expected?: { url?: string | null; gsc_site_url?: string | null; ga4_property_id?: string | null };
 }
 /** DELETE /api/connections/google. google_revoked false: Google не подтвердил отзыв (проверьте доступы в аккаунте Google). */
 export interface GoogleRevokeResult {
@@ -382,7 +393,17 @@ export interface SiteInput {
   url: string;
   engine: Engine;
   metrika_counter_id: string | null;
-  webmaster_host_id: string | null;
+  /** Не передано: сохраненный выбор остается. */
+  webmaster_host_id?: string | null;
+  /** Что показывал экран. Сайт с тех пор изменили (другое окно, наша настройка): 409 site_changed, ничего не записано. */
+  expected?: SiteExpected;
+}
+export interface SiteExpected {
+  url: string | null;
+  engine: Engine | null;
+  metrika_counter_id: string | null;
+  /** Не передано: не сверяется. */
+  webmaster_host_id?: string | null;
 }
 
 /** Движок по пробе сайта. unknown: признаков нет или они спорят. null: проверить не удалось (нет данных). */
@@ -1440,7 +1461,7 @@ export interface WebmasterStatus {
 /** Блог на поддомене клиента (GET|PUT|DELETE /api/blog, POST /api/blog/check; docs/CLIENT-BLOG.md). dns.status null: проверок не было или DNS не ответил, нет данных. */
 export type BlogState = "not_configured" | "disabled" | "unverified" | "blocked" | "ready";
 /** cname_target_missing, cname_target_wrong и target_caa_blocks: неполадка нашей стороны (решение 129), клиенту ничего менять не нужно. */
-export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks" | "cname_target_missing" | "cname_target_wrong" | "target_caa_blocks";
+export type BlogDnsProblem = "a_missing" | "a_wrong" | "aaaa_present" | "cname_present" | "caa_blocks" | "caa_critical" | "cname_target_missing" | "cname_target_wrong" | "target_caa_blocks";
 export interface BlogRecord {
   type: string;
   name: string;
@@ -1449,6 +1470,8 @@ export interface BlogRecord {
 export interface BlogView {
   configured: boolean;
   state: BlogState;
+  /** Версия настроек, которые показывает ответ: ее же передают запись и выключение (409 blog_changed, если уже другая). */
+  version: string | null;
   site_url: string | null;
   suggested_host: string | null;
   enabled: boolean;
@@ -1465,6 +1488,8 @@ export interface BlogView {
   issues: string[];
 }
 export interface BlogInput {
+  /** BlogView.version с экрана. Нет: сервер не сверяет. */
+  version?: string;
   /** Кнопка «Подключить блог»: ответ «на поддомене» сохраняется вместе с блогом. */
   place?: "subdomain";
   host: string;
@@ -1526,7 +1551,7 @@ export interface AdminClient {
   source_details: Record<ClientSourceKey, ClientSourceDetail>;
   /** Публикация статей, отдельно от этапа (решение 926): connected и manual это «работает»; null: у клиента нет сайта или проверка не прочиталась. */
   publish: string | null;
-  /** «Готов к работе» (поручение владельца 18.12, п. 4): аналитика подключена и публикация работает; производная отметка, этап не держит (решение 926). */
+  /** «Подключения готовы» (поручение владельца 18.12, п. 4): аналитика подключена, канал подключен или статьи ставит клиент; выход статей не подтверждает, этап не держит (решение 926). */
   ready: boolean;
   /** Нужно внимание (решение 946): Метрика или Вебмастер требуют действия (повторное разрешение, действие клиента, неразовая техническая ошибка) или публикация сломана; GSC и GA4 флаг не ставят. */
   problem: boolean;
@@ -1598,7 +1623,7 @@ export interface AdminClientCard {
   owner: (AdminClientOwner & { yandex_login: string | null; disabled: boolean; last_login_at: string | null; last_activity_at: string | null }) | null;
   plan: { title: string; articles_per_month: number; term_months: number; started_on: string } | null;
   stage: ClientStage;
-  /** «Готов к работе»: аналитика подключена и публикация работает (решение 926). */
+  /** «Подключения готовы»: аналитика подключена, канал подключен или статьи ставит клиент (решение 926). */
   ready: boolean;
   sources: AdminClientSource[];
   publish: { state: string | null; kind: string | null; reason: string | null; fix: string | null; handoff: string | null; blog_place: string | null } | null;
@@ -1894,6 +1919,8 @@ export interface MailNotify {
   available: boolean;
   address: string | null;
   on: boolean;
+  /** Приходит ли письмо и о готовом отчете (выключатель на сервере). */
+  reports?: boolean;
 }
 
 export interface AdminAttention {
@@ -3176,6 +3203,8 @@ export interface StrategyDemand {
   region: string | null;
   checked_at: string;
   source: string;
+  /** чей это спрос: запрос людей из снимка; у ручного набора его может не быть */
+  phrase?: string | null;
 }
 export interface StrategyTopic {
   key: string;
@@ -3548,10 +3577,12 @@ export interface SiteEditProposal {
 /** Подключение канала в работе: код выдан и ждет поста в канале или канал найден и ждет подтверждения владельца. */
 export type TelegramPending =
   | { state: "waiting"; expires_at: string }
-  | { state: "found"; expires_at: string; found_at: string; channel: string | null; channel_title: string | null };
+  | { state: "found"; expires_at: string; found_at: string; channel: string | null; channel_title: string | null; /** Для какого сайта разрешают анонсы: по данным сервера, окно могло устареть. */ site: string | null };
 
 /** Telegram-канал клиента, куда публикует общий бот Echo AI (GET /api/connections/telegram). */
 export interface TelegramAccess {
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. Нет: старый сервер или не подключено. */
+  version?: string | null;
   status: "none" | "active" | "needs_action";
   reason: string | null;
   /** Имя бота Echo AI без @. null: бот не настроен, подключить канал нельзя. */
@@ -3564,6 +3595,10 @@ export interface TelegramAccess {
   pending: TelegramPending | null;
   /** Анонсы новых статей уходят в канал сами. Выключено, пока сервер прямо не сказал «включено». */
   autopost: boolean;
+  /** Что показывает переключатель анонсов (канал, сайт, разрешение): возвращаем серверу вместе с решением. */
+  autopost_version: string | null;
+  /** О статьях какого сайта анонсы: по данным сервера, окно могло устареть. */
+  site: string | null;
   consent_version: string;
   problem: string | null;
 }
@@ -3575,6 +3610,8 @@ export interface TelegramConfirm {
 
 /** Сообщество ВКонтакте клиента (GET /api/connections/vk). Ключ сообщества обратно не возвращается никогда. */
 export interface VkAccess {
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. Нет: старый сервер или не подключено. */
+  version?: string | null;
   status: "none" | "active" | "needs_action";
   reason: string | null;
   group: string | null;
@@ -3595,6 +3632,8 @@ export interface VkConnect {
 /** Доступ к сайту на WordPress (GET /api/connections/wordpress). Пароль приложения обратно не возвращается никогда. */
 export type WordPressStatus = "not_connected" | "connected" | "action_required" | "revoked";
 export interface WordPressAccess {
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. Нет: старый сервер или не подключено. */
+  version?: string | null;
   status: WordPressStatus;
   /** https://хост[/путь], куда уходит пароль. */
   site_url: string | null;
@@ -3649,6 +3688,8 @@ export interface RepoFormatProposal {
   stale: boolean;
 }
 export interface RepoAccess {
+  /** Версия подключения: вернуть при отключении, чтобы старое окно не отключило новое. Нет: старый сервер или не подключено. */
+  version?: string | null;
   status: RepoAccessStatus;
   reason: string | null;
   repo: string | null;
@@ -3714,7 +3755,7 @@ export interface PublishConnection {
   state: PublishConnectionState;
   kind: "wordpress" | "repo" | "tilda" | "blog" | null;
   reason: string | null;
-  /** Код того, что исправить (no_site, place_unknown, no_access, dns_pending, place_conflict, причины доступа и др.). */
+  /** Код того, что исправить (no_site, place_unknown, no_access, dns_pending, blog_dns, place_conflict, причины доступа и др.). */
   fix: string | null;
   handoff: PublishHandoff | null;
   handoff_at: string | null;
@@ -3834,6 +3875,8 @@ export interface SiteSetupNeed {
   connected: boolean;
   /** Доступ к Яндексу дал клиент по ссылке: шаг за ним, а не за сотрудником. */
   link: boolean;
+  /** Логин Яндекса, которым дали доступ по ссылке: сотрудник узнает по нему клиента. */
+  account?: string;
   /** Строки Вебмастера на главной точно нет (страница прочитана вся). */
   tag?: boolean;
   /** На главной есть строка yandex-verification без кода: ее заменить, а не ставить вторую. */
@@ -3842,6 +3885,12 @@ export interface SiteSetupNeed {
   adds?: string[];
   /** Номер прежнего счетчика, который этот запрос убирает. */
   drops?: string;
+  /** Номер нашего запроса в репозиторий. */
+  number?: number;
+  /** Доступа к репозиторию нет: закрыт ли запрос, мы не видим, верим слову человека. */
+  lost?: boolean;
+  /** Наш прежний запрос уже не нужен: принимать его нельзя. */
+  outdated?: boolean;
 }
 export interface SiteSetupAction {
   code: string;
@@ -3885,6 +3934,8 @@ export interface SiteSetup {
   steps: Record<SiteSetupStep, boolean>;
   needs: SiteSetupNeed[];
   values: SiteSetupValues;
+  /** В блоге стоит прежний счетчик, который поставили мы, а у сайта выбран уже другой. */
+  blog_counter?: string;
   checked_at: string | null;
   next_at: string | null;
   deadline_at: string | null;
@@ -3909,6 +3960,9 @@ export interface AccessLink {
   telegram_channel?: string | null;
   /** Сайт на WordPress, доступ к нему дает плагин по той же ссылке. null: сайт на другом движке, строки нет. */
   wordpress?: "pending" | "connected" | "missing" | "lost" | null;
+  /** Блог на поддомене. offer: кнопка заведет его вместе со ссылкой; дальше состояние записи домена: pending (ждем клиента),
+   *  fix (домен подтвержден, но запись пропала или с ошибкой, исправляет клиент), wait (запись есть, проверяем или доделываем мы), done. null: предлагать и ждать нечего. */
+  blog?: { status: "offer" | "pending" | "fix" | "wait" | "done"; host: string; name: string } | null;
   /** Почему шаг не удался или на что посмотреть; null = причины нет или она неизвестна. */
   reasons: Record<"yandex" | "google", AccessLinkReason | null>;
   /** Каких прав не хватает работающему доступу Google; пусто или нет поля: выданы все. */
@@ -3933,8 +3987,9 @@ export interface Api {
   getAccessLink(): Promise<AccessLink>;
   /** forget: прежний доступ к Яндексу потерян насовсем, снять выбранные счетчик и сайт Вебмастера.
    * link: действующая ссылка с экрана, null: ее не было. Действует уже другая: 409 `link_changed`.
-   * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента. */
-  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }): Promise<AccessLink>;
+   * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента.
+   * blog: имя блога, показанное у кнопки (`AccessLink.blog`, offer): завести его вместе со ссылкой. */
+  issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }, blog?: string): Promise<AccessLink>;
   revokeAccessLink(domain: string, link: string | null | undefined): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;
@@ -3968,7 +4023,7 @@ export interface Api {
   /** Подтвердить предложение высокой уверенности по его хэшу (POST /api/repo-access/format/confirm), владелец. */
   confirmRepoFormat(hash: string): Promise<RepoAccess>;
   /** DELETE /api/repo-access (только владелец): стереть токен у нас и отозвать его в GitHub. remote_revoked: GitHub принял отзыв. */
-  disconnectRepoAccess(): Promise<{ remote_revoked: boolean; method?: RepoMethod; app_page?: string | null }>;
+  disconnectRepoAccess(expected?: string | null): Promise<{ remote_revoked: boolean; method?: RepoMethod; app_page?: string | null }>;
   /** POST /api/repo-access/github-app/start (только владелец): адрес GitHub. install: установка приложения; authorize: приложение уже установлено. */
   startGithubApp(mode: "install" | "authorize", consentVersion: string): Promise<{ url: string }>;
   /** GET /api/repo-access/github-app/choices: репозитории на выбор (список живет 10 минут, потом 404 no_choice). */
@@ -3985,8 +4040,8 @@ export interface Api {
   getSiteSetup(): Promise<SiteSetup | null>;
   /** POST /api/site/setup (только владелец): согласие на показанные действия и запуск. */
   startSiteSetup(version: string, actions: string[]): Promise<SiteSetup | null>;
-  /** POST /api/site/setup/check (только владелец): проверить сейчас. */
-  checkSiteSetup(): Promise<SiteSetup | null>;
+  /** POST /api/site/setup/check (только владелец): проверить сейчас. closed: номер нашего запроса, который человек закрыл сам. */
+  checkSiteSetup(closed?: number): Promise<SiteSetup | null>;
   /** DELETE /api/site/setup (только владелец): остановить и отозвать согласие; сделанное остается. */
   stopSiteSetup(): Promise<SiteSetup | null>;
   /** POST /api/site/setup/ops/{id}/undo (только владелец): убрать наш код с сайта. */
@@ -4011,14 +4066,15 @@ export interface Api {
   /** POST /api/connections/telegram/confirm (только владелец): подключить именно тот канал, который видел владелец. */
   confirmTelegram(input: TelegramConfirm): Promise<TelegramAccess>;
   checkTelegramAccess(): Promise<TelegramAccess>;
-  setTelegramAutopost(enabled: boolean): Promise<TelegramAccess>;
-  disconnectTelegram(): Promise<{ disconnected: boolean }>;
+  /** expected: autopost_version с экрана; канал, сайт или разрешение уже другие: 409 autopost_changed. */
+  setTelegramAutopost(enabled: boolean, expected: string | null): Promise<TelegramAccess>;
+  disconnectTelegram(expected?: string | null): Promise<{ disconnected: boolean }>;
   getVkAccess(): Promise<VkAccess>;
   /** PUT /api/connections/vk (только владелец): сервер проверяет ключ сообщества и включает анонсы. */
   connectVk(input: VkConnect): Promise<VkAccess>;
   checkVkAccess(): Promise<VkAccess>;
   setVkAutopost(enabled: boolean): Promise<VkAccess>;
-  disconnectVk(): Promise<{ disconnected: boolean }>;
+  disconnectVk(expected?: string | null): Promise<{ disconnected: boolean }>;
   /** GET /api/connections/wordpress: статус доступа к WordPress (читают все участники клиента). */
   getWordPressAccess(): Promise<WordPressAccess>;
   /** PUT /api/connections/wordpress (только владелец): проверить права и сохранить пароль приложения в зашифрованном виде. */
@@ -4031,7 +4087,7 @@ export interface Api {
   /** POST /api/connections/wordpress/check (только владелец): повторная проверка доступа. */
   checkWordPressAccess(): Promise<WordPressAccess>;
   /** DELETE /api/connections/wordpress (только владелец). remote_revoked: пароль удален и на сайте. */
-  disconnectWordPress(): Promise<{ remote_revoked: boolean }>;
+  disconnectWordPress(expected?: string | null): Promise<{ remote_revoked: boolean }>;
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */
   startLogin(): Promise<string>;
   /** GET /auth/methods. Ошибка сети: только Яндекс (форма почты не показывается). */
@@ -4154,7 +4210,7 @@ export interface Api {
   /** PUT /api/site/google (только владелец): выбрать или снять сайт Search Console и ресурс GA4. */
   saveGoogleSite(input: GoogleSiteInput): Promise<Site>;
   /** DELETE /api/connections/google (только владелец): стереть токены у нас и отозвать доступ у Google. */
-  revokeGoogle(): Promise<GoogleRevokeResult>;
+  revokeGoogle(expected?: string | null): Promise<GoogleRevokeResult>;
   saveSite(input: SiteInput): Promise<Site>;
   /** PUT /api/site/blog-place (только владелец): где выходят статьи. url обязателен у path. 422 bad_blog_url, blog_url_other_site, blog_url_needed; 409 no_site. */
   saveBlogPlace(place: BlogPlace | null, url?: string | null): Promise<Site>;
@@ -4297,7 +4353,8 @@ export interface Api {
   approveStrategy(version: number, planSha: string): Promise<StrategyState>;
   /** PUT /api/strategy/approval-mode (только владелец): планы месяца согласует система (true) или владелец кнопкой (false). */
   setStrategyApprovalMode(auto: boolean): Promise<StrategyState>;
-  revokeYandex(): Promise<void>;
+  /** expected: версия подключения с экрана. Оно уже другое: 409 connection_changed, ничего не отключено (так у всех отключений). */
+  revokeYandex(expected?: string | null): Promise<void>;
   getBrief(): Promise<Brief>;
   saveBrief(patch: BriefData): Promise<Brief>;
   /** GET /api/brief/public: облачный бриф клиента (что читает ИИ-автор), хеш и находки автопроверки ПДн. */
@@ -4390,8 +4447,8 @@ export interface Api {
   saveBlog(input: BlogInput): Promise<BlogView>;
   /** POST /api/blog/check (владелец): прочитать DNS и подтвердить владение доменом (не чаще раза в 10 секунд). */
   checkBlog(): Promise<BlogView>;
-  /** DELETE /api/blog (владелец): выключить блог и освободить имя. */
-  disableBlog(): Promise<BlogView>;
+  /** DELETE /api/blog (владелец): выключить блог и освободить имя. seen: блог, о котором спросили человека; действует уже другой: 409 blog_changed. */
+  disableBlog(seen: BlogView): Promise<BlogView>;
   /** GET /api/admin/audit (admin с открытым разделом «Журнал действий», super_admin). */
   listAudit(q?: AuditQuery): Promise<AuditPage>;
   /** GET /api/admin/audit-leads (раздел «Заявки аудита»): список с замаскированными контактами и счетчиками. */

@@ -33,7 +33,8 @@ interface Ctx {
   /** Сменить аккаунт без повторного входа (docs/ACCOUNT-SWITCH.md): кабинет загружается заново под другим человеком. */
   switchAccount: (key: string) => Promise<void>;
   /** Выбрать проект (решение 107): сервер запоминает выбор для браузера, вкладка шлет его заголовком; экраны перечитываются. */
-  switchProject: (id: string) => Promise<void>;
+  /** false: пока шло переключение, человек выбрал другое; показывать и открывать нужно не это. */
+  switchProject: (id: string) => Promise<boolean>;
   /** Создать проект и сразу выбрать его. Ошибки сервера (project_limit, project_exists, bad_name, bad_url) пробрасываются. */
   addProject: (input: ProjectInput) => Promise<Project>;
   /** Переименовать проект (только владелец проекта). */
@@ -116,7 +117,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   // Несколько экранов могут одновременно получить ответ «не тот проект»: /api/me перечитывается один раз. Сигнал,
-  // пришедший во время чтения, дает еще одно: чтение могло уйти до начала поддержки или получить отказ (проект пропал).
+  // пришедший во время чтения (и во время повтора, №1206), дает еще одно: чтение могло уйти до начала поддержки или получить отказ (проект пропал).
   const quiet = useRef<{ at: number; again: boolean; run: Promise<boolean> } | null>(null);
   const refreshQuiet = useCallback(() => {
     const at = epoch.current;
@@ -134,13 +135,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       return true;
     };
     quiet.current = mine;
-    mine.run = read()
-      .catch(() => false)
-      .then((done) => (mine.again && epoch.current === at ? read() : done))
-      .catch(() => false) // экран остается прежним
-      .finally(() => {
-        if (quiet.current === mine) quiet.current = null;
-      });
+    const readAll = async () => {
+      let done: boolean;
+      do {
+        mine.again = false;
+        done = await read().catch(() => false); // сбой: экран остается прежним
+      } while (mine.again && epoch.current === at);
+      // В том же шаге, что и последняя проверка: сигнал после нее начнет новое чтение, а не потеряется
+      if (quiet.current === mine) quiet.current = null;
+      return done;
+    };
+    mine.run = readAll();
     return mine.run;
   }, [api]);
 
@@ -181,16 +186,58 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   // Сначала данные нового проекта, потом одним шагом смена проекта вкладки и экранов (A10-07, Issue #623): до ответа
   // /api/me экран прежнего проекта пишет в прежний проект, а не в новый.
+  // Последний выбор сайта и сколько выборов еще идет. Ответы приходят в любом порядке, а действует выбранное последним
+  // и на экране, и на сервере (Issue #1206).
+  const pick = useRef({ n: 0, id: "", pending: 0 });
+  const shownProject = useRef<string | undefined>(undefined);
+  shownProject.current = state.status === "ready" ? state.me.client.id : undefined;
   const switchProject = useCallback(
     async (id: string) => {
-      await api.selectProject(id);
-      await load(id);
+      // уже показан и менять его никто не собирается
+      if (id === shownProject.current && !pick.current.pending) return true;
+      // идущее чтение прежнего выбора кабинет уже не меняет
+      if (pick.current.pending) forgetReads();
+      const mine = ++pick.current.n;
+      pick.current.id = id;
+      pick.current.pending += 1;
+      let sent = mine;
+      // наш запрос мог прийти на сервер позже более нового: повторяем за ним последний выбор
+      const catchUp = async () => {
+        while (sent !== pick.current.n) {
+          sent = pick.current.n;
+          await api.selectProject(pick.current.id).catch(() => {});
+        }
+      };
+      try {
+        try {
+          await api.selectProject(id);
+        } catch (e) {
+          if (mine === pick.current.n) {
+            // выбор не удался: действует показанный сайт, и сервер возвращаем к нему (прежний ответ мог его сменить)
+            const stay = shownProject.current;
+            if (stay) {
+              pick.current.id = stay;
+              await api.selectProject(stay).catch(() => {});
+              await catchUp();
+            }
+            throw e;
+          }
+        }
+        if (mine === pick.current.n) await load(id);
+        await catchUp();
+        return mine === pick.current.n;
+      } finally {
+        pick.current.pending -= 1;
+      }
     },
     [api, load],
   );
   const addProject = useCallback(
     async (input: ProjectInput) => {
       const project = await api.createProject(input);
+      // новый сайт это тоже выбор: начатое до него переключение его не перебивает
+      pick.current.n += 1;
+      pick.current.id = project.id;
       await load(project.id);
       return project;
     },

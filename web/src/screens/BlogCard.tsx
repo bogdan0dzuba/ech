@@ -9,7 +9,7 @@ import { platformOf, providerAccess, type ProviderAccess } from "../found";
 import { probeIsFor } from "../wizard";
 import { ProviderGuide } from "./ProviderGuide";
 import { PROVIDERS } from "../providers";
-import { blogAiTask, guideRecords, parseHostInput, ROW_PROBLEMS, rowHint, rowState, zoneFor } from "../dnsGuide";
+import { blogAiTask, blogBlockedByDns, guideRecords, parseHostInput, ROW_PROBLEMS, rowHint, rowState, zoneFor } from "../dnsGuide";
 import { domainOf } from "../guides-template";
 import { ApiRequestError } from "../api/types";
 import { CopyForAi } from "./CopyForAi";
@@ -31,6 +31,7 @@ const PROBLEM: Record<string, string> = {
   cname_target_wrong: "Ваша запись добавлена верно, но наше имя пока указывает на другой адрес. Ничего менять не нужно: напишите нам, мы исправим.",
   target_caa_blocks: "С нашей стороны пока не готов выпуск защищенного соединения. Ничего менять не нужно: напишите нам, мы исправим.",
   caa_blocks: "Ваш домен не разрешает выпуск защищенного соединения для блога. Разрешите это там, где управляется домен, или напишите нам (для специалиста: записи CAA должны разрешать letsencrypt.org).",
+  caa_critical: "В настройках домена есть запись, из-за которой блогу не выдадут защищенное соединение. Удалите ее там, где управляется домен, или напишите нам (для специалиста: запись CAA с незнакомым тегом и флагом 128 удалить либо поставить ей флаг 0).",
 };
 
 /** Ошибки сохранения, которые относятся к адресу блога: показываются у поля. */
@@ -67,7 +68,8 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
   const proxyMaybe = access.kind !== "provider" || cloudflare;
   const states = rows.map((r) => rowState(view, r.key));
   const found = states.filter((s) => s === "found").length;
-  const ready = view.state === "ready";
+  const broken = blogBlockedByDns(view);
+  const ready = view.state === "ready" && !broken;
   const checked = Boolean(view.dns.checked_at);
   const other = view.dns.problems.filter((p) => !ROW_PROBLEMS.has(p));
   const trouble = checked && !ready && (states.some((s) => s !== "found") || other.length > 0);
@@ -110,7 +112,7 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
       </li>
       <li className="step">
         <StepHead n={3}>Проверьте</StepHead>
-        {!ready && owner && (
+        {!ready && !broken && owner && (
           <p className="small muted" style={{ margin: 0 }}>
             Мы проверяем и сами двое суток после выдачи записей, потом нажмите «Проверить запись».
           </p>
@@ -144,7 +146,7 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
     return (
       <div className="stack">
         <Banner kind="info">
-          Блог подключен: https://{view.host}/. Статьи выкладываем мы. Добавьте на основной сайт ссылку «Блог».
+          Домен подтвержден. Статьи выкладываем мы, блог по адресу https://{view.host}/ открывается с выхода первой статьи. Ссылку «Блог» на основной сайт добавляйте, когда эта страница открывается.
         </Banner>
         <details className="small">
           <summary>Записи домена</summary>
@@ -155,14 +157,27 @@ function DnsSteps({ view, access, owner, busy, onCheck }: { view: BlogView; acce
 
   return (
     <div className="stack">
+      {broken && (
+        <Banner kind="warn">
+          Домен подтвержден, но блог пока не откроется. {broken === "team" ? "Адрес не готов с нашей стороны: записи домена менять не нужно." : "Что мешает и что с этим делать, видно ниже."}
+        </Banner>
+      )}
       <p className="small" style={{ margin: 0 }}>
-        Блог будет на адресе <b>{view.host}</b>. Чтобы адрес заработал, добавьте {n === 1 ? "одну запись" : plural(n, "запись", "записи", "записей")} у компании, где настроен ваш домен.
+        Блог будет на адресе <b>{view.host}</b>.{broken !== "team" && <> Чтобы адрес заработал, добавьте {n === 1 ? "одну запись" : plural(n, "запись", "записи", "записей")} у компании, где настроен ваш домен.</>}
       </p>
-      <CopyForAi text={aiText} />
+      {broken !== "team" && <CopyForAi text={aiText} />}
       {steps}
     </div>
   );
 }
+
+/** Поля настроек по ответу сервера (у неподключенного блога: предложенное имя). */
+const fieldsOf = (v: BlogView | null) => ({
+  host: v?.host ?? v?.suggested_host ?? "",
+  description: v?.description ?? "",
+  counter: v?.metrika_id ?? "",
+  indexable: v?.indexable ?? true,
+});
 
 export const AUTO_CHECK_MS = 15_000;
 const AUTO_CHECKS = 20;
@@ -179,8 +194,9 @@ const CHECK_LIMIT_MS = 11_000; // предел сервера: проверка 
  * свернутый пункт «Дополнительно» без статуса и записей домена, с кнопкой выключения (решение 804). Блог работает или
  * подтвержден с ошибками (ready, blocked): полная карточка с предупреждением и открытыми настройками; работающий блог
  * публикатор ждет (place_conflict), а не ставит статью на два адреса.
+ * onChange: карточка сохранила или проверила блог, статус подключения над ней надо перечитать.
  */
-export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } = {}) {
+export function BlogCard({ onlyIfEnabled = false, onChange }: { onlyIfEnabled?: boolean; onChange?: () => void } = {}) {
   const api = useApi();
   const me = useMe();
   const { refreshQuiet } = useSession();
@@ -202,14 +218,52 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
   const [settingsOpen, setSettingsOpen] = useState(onlyIfEnabled);
   const hostRef = useRef<HTMLInputElement>(null);
 
+  // Блог изменился, пока здесь правили поля или отвечали на вопрос. refused: сервер поэтому не выполнил нажатую кнопку.
+  const [changedNote, setChangedNote] = useState<"refused" | "seen" | null>(null);
+  // Последний показанный ответ и поля формы: поздний ответ сравнивает с ними, а не со значениями на момент запроса.
+  const shown = useRef<BlogView | null>(null);
+  const form = useRef({ host, description, counter, indexable, confirmOff });
+  form.current = { host, description, counter, indexable, confirmOff };
+
+  const changed = useRef(onChange);
+  changed.current = onChange;
+
+  /** Свой итог (загрузка, сохранение, выключение): форма целиком по ответу. */
   const fill = (v: BlogView) => {
+    shown.current = v;
     setView(v);
-    if (v.configured) {
-      setHost(v.host ?? "");
-      setDescription(v.description);
-      setCounter(v.metrika_id ?? "");
-      setIndexable(v.indexable);
-    } else if (!host) setHost(v.suggested_host ?? "");
+    const f = fieldsOf(v);
+    setHost(f.host);
+    setDescription(f.description);
+    setCounter(f.counter);
+    setIndexable(f.indexable);
+    setConfirmOff(false);
+    setChangedNote(null);
+  };
+
+  /**
+   * Чужое изменение (проверка домена, перечитывание после отказа): нетронутые поля показывают новые значения, введенное
+   * человеком остается, вопрос «Выключить?» о прежнем блоге закрывается. refused: сервер отказал в нажатой кнопке.
+   * Экран вокруг перечитываем, только если вводить не начали: он может показать другую карточку, и ввод бы пропал.
+   */
+  const accept = (v: BlogView, refused = false) => {
+    const was = fieldsOf(shown.current);
+    const old = shown.current;
+    const now = fieldsOf(v);
+    const f = form.current;
+    shown.current = v;
+    setView(v);
+    if (f.host === was.host) setHost(now.host);
+    if (f.description === was.description) setDescription(now.description);
+    if (f.counter === was.counter) setCounter(now.counter);
+    if (f.indexable === was.indexable) setIndexable(now.indexable);
+    const settings = old !== null && old.version !== v.version;
+    const other = settings || old?.ownership.verified !== v.ownership.verified;
+    const edited = f.host !== was.host || f.description !== was.description || f.counter !== was.counter || f.indexable !== was.indexable;
+    if (other) setConfirmOff(false);
+    if (!edited && (refused || v.state !== "unverified" || other)) changed.current?.();
+    if (refused) setChangedNote("refused");
+    else if ((settings && edited) || (other && f.confirmOff)) setChangedNote("seen");
   };
 
   useEffect(() => {
@@ -257,7 +311,10 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
       api
         .checkBlog()
         .then(
-          (v) => alive && setView(v),
+          (v) => {
+            if (!alive) return;
+            accept(v);
+          },
           () => undefined,
         )
         .finally(() => {
@@ -287,12 +344,24 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
   async function run(name: string, call: () => Promise<BlogView>, done?: string) {
     setBusy(name);
     setError(null);
+    setChangedNote(null);
     try {
-      fill(await call());
-      setConfirmOff(false);
+      const v = await call();
+      if (name === "check") accept(v);
+      else {
+        fill(v);
+        onChange?.();
+      }
       if (done) toast(done);
     } catch (e) {
-      if (name === "save" && e instanceof ApiRequestError && HOST_ERRORS.has(e.code)) {
+      if (e instanceof ApiRequestError && e.code === "blog_changed") {
+        setConfirmOff(false);
+        try {
+          accept(await api.getBlog(), true);
+        } catch {
+          setError(blogErrorText(e)); // перечитать не вышло: просим обновить страницу
+        }
+      } else if (name === "save" && e instanceof ApiRequestError && HOST_ERRORS.has(e.code)) {
         setHostError(blogErrorText(e));
         focusHost();
       } else setError(blogErrorText(e));
@@ -329,7 +398,7 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
     const place = me.site?.blog_place ?? null;
     const answer = !onlyIfEnabled && (place === null || place === "path"); // нажатие «Подключить блог» и есть ответ «на поддомене»
     return run("save", async () => {
-      const saved = await api.saveBlog({ host: clean, description, metrika_id: counter.trim() || null, indexable, ...(answer ? { place: "subdomain" as const } : {}) });
+      const saved = await api.saveBlog({ host: clean, description, metrika_id: counter.trim() || null, indexable, ...(view?.version ? { version: view.version } : {}), ...(answer ? { place: "subdomain" as const } : {}) });
       if (answer) void refreshQuiet();
       return saved;
     }, "Настройки блога сохранены");
@@ -383,7 +452,17 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
     </div>
   );
 
-  if (onlyIfEnabled && !(view?.configured && view.enabled)) return null;
+  // Введенное, для которого на экране сейчас нет поля (блог выключили в другом окне), показываем текстом: не пропадет.
+  const lost = changedNote && view && !active && description !== view.description ? description : null;
+  const changedBanner = changedNote && view && (
+    <Banner kind="warn">
+      Пока экран был открыт, блог изменился: его настроили в другом окне или подтвердился домен. {changedNote === "refused" && "Поэтому ваше действие не выполнено. "}
+      {active ? <>Сейчас блог на адресе <b>{view.host}</b>. Проверьте настройки и повторите, если это еще нужно.</> : "Сейчас блог выключен."}
+      {lost && <> Ваше описание не сохранено: «{lost}».</>}
+    </Banner>
+  );
+
+  if (onlyIfEnabled && !active) return changedBanner ? <section className="card stack">{changedBanner}</section> : null;
 
   // Остаток прежнего блога на поддомене, не подтвержденный: клиент ответил «в разделе сайта», блог статьям не мешает (публикатор
   // не ждет: спорит только работающий блог, state ready). Это не шаг и не ожидание: без статуса, без записей домена и без
@@ -394,6 +473,7 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
         <summary>Дополнительно: блог на поддомене {view.host}</summary>
         <div className="stack" style={{ marginTop: 12 }}>
           {error && <Banner kind="crit">{error}</Banner>}
+          {changedBanner}
           <p className="small muted" style={{ margin: 0 }}>
             Блог на поддомене начат, но не подключен и для статей не нужен: вы ответили, что они выходят в разделе сайта. Записи домена добавлять не надо. Если блог на поддомене не нужен, выключите его.
           </p>
@@ -408,7 +488,7 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
             <div className="stack">
               <p className="small muted">Заявка на блог снимется, имя освободится. Основной сайт и статьи в разделе сайта не затрагиваются.</p>
               <div className="row">
-                <button className="btn danger sm" disabled={busy !== null} onClick={() => void run("off", () => api.disableBlog(), "Блог выключен")}>
+                <button className="btn danger sm" disabled={busy !== null} onClick={() => void run("off", () => api.disableBlog(view), "Блог выключен")}>
                   {busy === "off" ? "Выключаем…" : "Да, выключить"}
                 </button>
                 <button className="btn sm" onClick={() => setConfirmOff(false)}>
@@ -440,6 +520,7 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
         </Banner>
       )}
       {error && <Banner kind="crit">{error}</Banner>}
+      {changedBanner}
       {!view && !error && <p className="small muted">Загружаем…</p>}
       {view && (
         <>
@@ -512,7 +593,7 @@ export function BlogCard({ onlyIfEnabled = false }: { onlyIfEnabled?: boolean } 
                   <div className="stack">
                     <p className="small muted">Блог перестанет выкладываться, подтверждение домена снимется, имя освободится, страницы мы снимем с адреса при ближайшей выгрузке. Основной сайт и статьи на нем не затрагиваются.</p>
                     <div className="row">
-                      <button className="btn danger sm" disabled={busy !== null} onClick={() => void run("off", () => api.disableBlog(), "Блог выключен")}>
+                      <button className="btn danger sm" disabled={busy !== null} onClick={() => void run("off", () => api.disableBlog(view), "Блог выключен")}>
                         {busy === "off" ? "Выключаем…" : "Да, выключить"}
                       </button>
                       <button className="btn sm" onClick={() => setConfirmOff(false)}>

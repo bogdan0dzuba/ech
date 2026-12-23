@@ -190,7 +190,7 @@ def test_health_and_non_http_are_never_counted():
     layer, app_, _ = make(limits=(1, 1, 1))
     assert [fire(layer, scope(path="/health"))[0] for _ in range(50)] == [200] * 50
     assert fire(layer, scope())[0] == 200 and fire(layer, scope())[0] == 429
-    assert fire(layer, scope(path="/health"))[0] == 200  # проверка здоровья Caddy и выката живет при исчерпанном лимите
+    assert fire(layer, scope(path="/health"))[0] == 200  # проверка здоровья после выката живет при исчерпанном лимите
     seen = []
 
     async def inner(sc, receive, send):

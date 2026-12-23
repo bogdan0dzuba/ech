@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -39,6 +40,7 @@ from echo_api import telegram_publisher as tp
 from echo_api import tg_channel
 from echo_api.main import app
 from echo_api.models import (
+    AppUser,
     AuditLog,
     ChannelAutopost,
     Client,
@@ -49,7 +51,8 @@ from echo_api.models import (
     now,
 )
 from echo_api.notify import bot as bot_mod
-from echo_api.publishing.base import NotSent, Outgoing, Published, Rejected, Unknown
+from echo_api.publishing import content, crosspost
+from echo_api.publishing.base import NotSent, NotSentFree, Outgoing, Published, Rejected, Unknown
 from echo_api.publishing.channels import TelegramChannel
 from echo_api.publishing.live import LiveSource
 
@@ -197,7 +200,8 @@ def owner_of(db, client_id):
 
 def past(db, minutes=10):
     """Подключение сделано раньше: событие Telegram «сейчас» новее него."""
-    db.execute(text("UPDATE tg_channel SET created_at = created_at - interval '%d minutes'" % minutes))
+    db.execute(text("UPDATE tg_channel SET created_at = created_at - interval '%d minutes', "
+                    "checked_at = checked_at - interval '%d minutes'" % (minutes, minutes)))
     db.commit()
 
 
@@ -388,6 +392,30 @@ def test_new_code_cancels_previous_code_and_found_channel(web, db, bot):
     assert confirm(web, found_at).json() == {"error": "code_expired"}
 
 
+@pytest.mark.parametrize("new", ["other.example", "www.example.org"])
+@pytest.mark.parametrize("found", [True, False])
+def test_code_taken_for_the_previous_site_does_not_allow_posts_about_the_new_one(web, db, bot, new, found):
+    """Раунд 13: старое окно подтверждало канал, а анонсы включались для другого сайта."""
+    sign_in(web)
+    assert web.put("/api/site", headers=H, json={"url": "example.org"}).status_code == 200
+    code = take_code(web)
+    if found:
+        post_code(web, code)
+    found_at = (pending(web) or {}).get("found_at")
+    assert web.put("/api/site", headers=H, json={"url": "example.org", "engine": "tilda"}).status_code == 200
+    assert pending(web)["state"] == ("found" if found else "waiting")  # адрес прежний: код действует
+    assert web.put("/api/site", headers=H, json={"url": new}).status_code == 200
+    if not found:
+        post_code(web, code)
+    assert pending(web) is None
+    assert confirm(web, found_at).json() == {"error": "code_expired"} and bot.calls == []
+    unlimit(db)
+    post_code(web, take_code(web))
+    assert pending(web)["site"] == f"https://{new}"  # новый сайт называет сервер, не окно
+    unlimit(db)
+    assert confirm(web).json()["autopost"] is True  # для нового сайта согласие дают заново
+
+
 def test_codes_are_not_issued_more_often_than_interval(web, db, bot):
     sign_in(web)
     take_code(web)
@@ -534,6 +562,21 @@ def test_disconnect_erases_everything_and_is_idempotent(web, db, bot):
     assert connect(web).status_code == 200
 
 
+def test_disconnect_of_replaced_channel_is_refused(web, db, bot):
+    """Вопрос «Отключить?» открыт до замены канала (Issue #1206, раунд 14)."""
+    sign_in(web)
+    shown = connect(web).json()["version"]
+    unlimit(db)
+    assert connect(web).json()["version"] != shown
+    r = web.delete(URL, params={"expected": shown}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "connection_changed"})
+    assert row(db).status == "active" and row(db).chat_id == str(CHAT)
+    fresh = web.get(URL).json()["version"]
+    assert web.delete(URL, params={"expected": fresh}, headers=H).json() == {"disconnected": True}
+    assert web.delete(URL, params={"expected": fresh}, headers=H).json() == {"error": "not_connected"}  # повтор
+
+
+
 # ---- один канал у одного клиента -------------------------------------------------------------------------------------
 
 def test_channel_cannot_be_taken_from_working_connection(web, db, bot, gw):
@@ -622,7 +665,7 @@ def test_clients_swapping_channels_do_not_deadlock(web, db, bot, gw):
     post_code(web, take_code(rival), CHAT)
     db.execute(text("UPDATE tg_channel SET status = 'needs_action', reason = 'bot_removed'"))
     db.commit()
-    jobs = [(r.client_id, r.found_at.isoformat()) for r in db.scalars(select(TgChannel)).all()]
+    jobs = [(r.client_id, tg_channel._iso(r.found_at)) for r in db.scalars(select(TgChannel)).all()]
     db.rollback()
     bind, start = db.get_bind(), threading.Barrier(2)
 
@@ -709,6 +752,298 @@ def test_member_event_of_the_same_second_counts(web, db, bot):
     tg_channel.on_bot_member(db, CHAT, {"status": "left"}, at - timedelta(milliseconds=900))
     db.commit()
     assert row(db).reason == "bot_removed"
+
+
+def test_late_loss_of_right_does_not_override_newer_check(web, db, bot):
+    """Раунд 14, п. 24: право сняли и вернули, проверка прошла, и только потом дошло событие о снятии."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    assert web.post(URL + "/check", headers=H).json()["status"] == "active"
+    deliver(web, make=rights, can_post=False, date=tg_now() - 5)
+    assert row(db).status == "active" and tg_channel.load(db, row(db).client_id) is not None
+    deliver(web, make=rights, can_post=False, date=tg_now() + 1)  # свежая потеря права учитывается
+    assert row(db).reason == "no_post_right"
+
+
+@pytest.mark.parametrize("member,reason", [({"status": "left"}, "bot_removed"),
+                                           ({"status": "administrator", "can_post_messages": False}, "no_post_right")])
+def test_loss_during_repeated_confirm_is_not_overwritten(web, db, bot, member, reason):
+    """Тот же канал подключают заново, а весть о потере доступа пришла, пока Telegram отвечал: «подключен» не пишем."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    post_code(web, take_code(web))
+    seen, bind, cid = pending(web)["found_at"], db.get_bind(), row(db).client_id
+
+    class Late(tg_channel.Checker):
+        def check(self, token, chat_id):
+            with Session(bind=bind) as other:
+                tg_channel.on_bot_member(other, CHAT, member, now())
+                other.commit()
+            return super().check(token, chat_id)
+
+    user = owner_of(db, cid)
+    db.rollback()
+    with pytest.raises(tg_channel.ConnectError) as e:
+        tg_channel.confirm(db, Late(transport=bot.transport), cid, user, seen, consent=True, consent_version=VERSION)
+    assert e.value.code == reason and row(db).status == "needs_action"
+    unlimit(db)
+    assert confirm(web, seen).json()["status"] == "active"  # тупика нет: тот же найденный канал подтверждают снова
+
+
+@pytest.mark.parametrize("lost,reason", [
+    ({"make": member_update, "status": "left", "chat_type": "channel"}, "bot_removed"),
+    ({"make": rights, "can_post": False}, "no_post_right"),
+])
+def test_loss_while_connection_was_being_saved_counts(web, db, bot, lost, reason):
+    """Telegram ответил, запись подключения ждала блокировку, а право за это время сняли."""
+    sign_in(web)
+    connect(web)
+    db.execute(text("UPDATE tg_channel SET created_at = created_at + interval '30 seconds'"))
+    db.commit()
+    if reason == "bot_removed":
+        lost = {**lost, "chat_id": CHAT}
+    deliver(web, **lost)
+    assert row(db).reason == reason
+
+
+def test_failed_check_does_not_vouch_for_the_right(web, db, bot):
+    """Telegram не ответил: о правах ничего не узнали, событие до этой проверки действует."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    checked = row(db).checked_at
+    bot.network_down = True
+    assert web.post(URL + "/check", headers=H).json()["problem"] == "network"
+    assert row(db).checked_at == checked
+    deliver(web, make=rights, can_post=False, date=tg_now() - 5)
+    assert row(db).reason == "no_post_right"
+
+
+def test_late_removal_needs_new_code_even_after_check(web, db, bot):
+    """Бота убирали после подключения: его возвращение кнопкой «Проверить» не доказывает, чей теперь канал."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    web.post(URL + "/check", headers=H)
+    deliver(web, make=member_update, chat_id=CHAT, status="left", chat_type="channel", date=tg_now() - 5)
+    assert row(db).reason == "bot_removed"
+
+
+@pytest.mark.parametrize("still_lost", [True, False])
+def test_event_during_check_makes_it_ask_again(web, db, bot, still_lost):
+    """Весть о праве пришла, пока шла проверка: новее ее ответ или старее, решает второй вопрос Telegram."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    cid, bind, asked = row(db).client_id, db.get_bind(), []
+    lost = {"status": "administrator", "can_post_messages": False}
+
+    class Late(tg_channel.Checker):
+        def check(self, token, chat_id):
+            asked.append(1)
+            if len(asked) == 1:
+                with Session(bind=bind) as other:
+                    tg_channel.on_bot_member(other, CHAT, lost, now())
+                    other.commit()
+                return tg_channel.Report(None, chat_id=chat_id, chat_title="Кухни")
+            return tg_channel.Report("no_post_right" if still_lost else None, chat_id=chat_id, chat_title="Кухни")
+
+    tg_channel.recheck(db, Late(), cid, None)
+    assert len(asked) == 2 and row(db).status == ("needs_action" if still_lost else "active")
+
+
+class Around(tg_channel.Checker):
+    """Настоящая проверка поддельного Telegram; before и after выполняются в других сеансах вокруг первого ответа."""
+
+    def __init__(self, db, bot, before=None, after=None):
+        super().__init__(transport=bot.transport)
+        self.bind, self.before, self.after, self.asked = db.get_bind(), before, after, 0
+
+    def _run(self, step):
+        if step is not None and self.asked == 1:
+            with Session(bind=self.bind) as other:
+                step(other)
+                other.commit()
+
+    def check(self, token, chat_id):
+        self.asked += 1
+        self._run(self.before)
+        report = super().check(token, chat_id)
+        self._run(self.after)
+        return report
+
+
+LOST = {"status": "administrator", "can_post_messages": False}
+
+
+def test_overlapping_check_does_not_drop_newer_refusal(web, db, bot):
+    """Приемка 1431, Ж1: А видела «право есть» и записала первой, пока Б уже держала ответ «права нет»."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    cid = row(db).client_id
+    db.rollback()
+
+    def other_check_said_ok(other):
+        other.execute(text("UPDATE tg_channel SET checked_at = now(), updated_at = now()"))
+
+    bot.member = LOST
+    checker = Around(db, bot, after=other_check_said_ok)
+    stored, problem = tg_channel.recheck(db, checker, cid, None)
+    assert (stored.status, stored.reason, problem) == ("needs_action", "no_post_right", None)
+    assert checker.asked == 2 and tg_channel.load(db, cid) is None
+
+
+def test_second_loss_of_right_during_check_is_not_missed(web, db, bot):
+    """Приемка 1431, Ж2: право вернули, «Проверить» получила «есть», и до записи его сняли снова."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    deliver(web, make=rights, can_post=False)
+    assert row(db).reason == "no_post_right"
+    unlimit(db)
+    cid = row(db).client_id
+    db.rollback()
+
+    def lost_again(other):
+        bot.member = LOST
+        tg_channel.on_bot_member(other, CHAT, LOST, now())
+
+    checker = Around(db, bot, after=lost_again)
+    tg_channel.recheck(db, checker, cid, None)
+    assert checker.asked == 2 and row(db).reason == "no_post_right"
+
+
+def test_second_loss_of_right_during_confirm_is_not_missed(web, db, bot):
+    """То же при повторном подтверждении канала, который уже ждал права."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    deliver(web, make=rights, can_post=False)
+    unlimit(db)
+    post_code(web, take_code(web))
+    seen, cid = pending(web)["found_at"], row(db).client_id
+    user = owner_of(db, cid)
+    db.rollback()
+    checker = Around(db, bot, after=lambda other: tg_channel.on_bot_member(other, CHAT, LOST, now()))
+    with pytest.raises(tg_channel.ConnectError) as e:
+        tg_channel.confirm(db, checker, cid, user, seen, consent=True, consent_version=VERSION)
+    assert e.value.code == "no_post_right" and row(db).status == "needs_action"
+
+
+@pytest.mark.parametrize("reason", ["bot_removed", "bot_changed", "bot_not_admin", "channel_not_found", "not_channel"])
+def test_repeated_loss_does_not_weaken_stronger_reason(web, db, bot, reason):
+    """Приемка 1435, З1: «нет права» поверх этих причин вернуло бы канал кнопкой «Проверить» без нового кода."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    db.execute(text("UPDATE tg_channel SET status = 'needs_action', reason = :r"), {"r": reason})
+    db.commit()
+    before = row(db).updated_at
+    deliver(web, make=rights, can_post=False)
+    assert row(db).reason == reason and row(db).updated_at == before
+
+
+def test_row_deleted_during_second_question(web, db, bot):
+    """Приемка 1435, З2: строку удалили, пока Telegram отвечал второй раз: понятный отказ, а не ошибка 500."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    cid, bind, asked = row(db).client_id, db.get_bind(), []
+    db.rollback()
+
+    class Changing(tg_channel.Checker):
+        def check(self, token, chat_id):
+            asked.append(1)
+            with Session(bind=bind) as other:
+                other.execute(text("UPDATE tg_channel SET updated_at = clock_timestamp()" if len(asked) == 1
+                                   else "DELETE FROM tg_channel"))
+                other.commit()
+            return tg_channel.Report("no_post_right", chat_id=chat_id)
+
+    with pytest.raises(tg_channel.ConnectError) as e:
+        tg_channel.recheck(db, Changing(), cid, None)
+    assert e.value.code == "not_connected" and len(asked) == 2
+
+
+@pytest.mark.parametrize("changes", [1, 9])
+def test_second_question_is_the_last_and_sets_the_check_time(web, db, bot, changes):
+    """Приемка 1435, З4: вопросов не больше двух, а время проверки это время того вопроса, чей ответ записан."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    cid, bind, asked = row(db).client_id, db.get_bind(), []
+    before = row(db).checked_at
+    db.rollback()
+
+    class Changing(tg_channel.Checker):
+        def check(self, token, chat_id):
+            asked.append(now())
+            if len(asked) <= changes:
+                with Session(bind=bind) as other:
+                    other.execute(text("UPDATE tg_channel SET updated_at = clock_timestamp()"))
+                    other.commit()
+            return tg_channel.Report(None, chat_id=chat_id, chat_title="Кухни")
+
+    tg_channel.recheck(db, Changing(), cid, None)
+    assert len(asked) == 2
+    checked = row(db).checked_at
+    assert checked == before if changes > 1 else asked[0] < checked <= asked[1]
+
+
+def test_removed_channel_stays_disconnected_after_repeated_loss(web, db, bot):
+    """Весть о праве действует только на живое подключение: отключенную строку она не оживляет."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    web.delete(URL, headers=H)
+    tg_channel.on_bot_member(db, CHAT, LOST, now())
+    db.commit()
+    assert row(db).status == "revoked"
+
+
+@pytest.mark.parametrize("way", ["check", "confirm"])
+def test_checked_at_is_when_the_question_was_asked(web, db, bot, way):
+    """Право сняли, пока Telegram отвечал: ответ мог быть собран раньше, поэтому отсчет от вопроса, а не от записи."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    unlimit(db)
+    if way == "confirm":
+        post_code(web, take_code(web))
+        seen = pending(web)["found_at"]
+    cid, asked = row(db).client_id, []
+    user = owner_of(db, cid)
+    db.rollback()
+    checker = Around(db, bot, before=lambda other: asked.append(now()))
+    if way == "check":
+        tg_channel.recheck(db, checker, cid, user)
+    else:
+        tg_channel.confirm(db, checker, cid, user, seen, consent=True, consent_version=VERSION)
+    stored = row(db)
+    assert stored.status == "active" and stored.checked_at <= asked[0]
+
+
+def test_row_deleted_during_confirm_is_a_plain_refusal(web, db, bot):
+    sign_in(web)
+    post_code(web, take_code(web))
+    seen, cid = pending(web)["found_at"], row(db).client_id
+    user = owner_of(db, cid)
+    db.rollback()
+    checker = Around(db, bot, after=lambda other: other.execute(text("DELETE FROM tg_channel")))
+    with pytest.raises(tg_channel.ConnectError) as e:
+        tg_channel.confirm(db, checker, cid, user, seen, consent=True, consent_version=VERSION)
+    assert e.value.code == "code_expired" and row(db) is None
 
 
 def test_bot_change_overrides_lost_right(web, db, bot):
@@ -814,17 +1149,18 @@ def test_check_result_does_not_touch_new_connection(web, db, bot):
     sign_in(web)
     connect(web)
     unlimit(db)
-    cid, bind = row(db).client_id, db.get_bind()
+    cid, bind, asked = row(db).client_id, db.get_bind(), []
 
     class Late(tg_channel.Checker):
         def check(self, token, chat_id):
+            asked.append(1)
             with Session(bind=bind) as other:
                 other.execute(text("UPDATE tg_channel SET created_at = now() + interval '1 second'"))
                 other.commit()
             return tg_channel.Report("bot_not_admin", chat_id=chat_id)
 
     tg_channel.recheck(db, Late(), cid, None)
-    assert row(db).status == "active"
+    assert row(db).status == "active" and len(asked) == 1  # о новом подключении эта проверка не спрашивает
 
 
 def test_check_is_rate_limited(web, db, bot):
@@ -878,7 +1214,7 @@ def test_switch_turns_announcements_off_and_on(web, db, bot):
     r = web.put(URL + "/autopost", json={"enabled": False}, headers=H)
     assert r.status_code == 200 and r.json()["autopost"] is False and r.json()["status"] == "active"
     assert web.get(URL).json()["autopost"] is False
-    r = web.put(URL + "/autopost", json={"enabled": True}, headers=H)
+    r = switch(web, True)
     assert r.json()["autopost"] is True and autopost(db).since > since  # старые статьи после паузы не пойдут
     assert web.put(URL + "/autopost", json={"enabled": True}, headers={}).status_code == 403
     assert web.put(URL + "/autopost", json={"enabled": "yes"}, headers=H).status_code == 422
@@ -892,6 +1228,74 @@ def test_switch_turns_announcements_off_and_on(web, db, bot):
     with pytest.raises(tg_channel.ConnectError) as e:
         tg_channel.set_autopost(db, cid, user, False)
     assert e.value.code == "owner_only" and autopost(db).enabled is True
+
+
+def switch(c, enabled, seen=None):
+    """Нажатие на переключатель: вместе с решением уходит то, что показывал экран."""
+    seen = seen or c.get(URL).json()
+    return c.put(URL + "/autopost", json={"enabled": enabled, "expected": seen["autopost_version"]}, headers=H)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("change", ["www", "domain", "channel", "same_channel", "permission"])
+def test_old_switch_does_not_decide_for_another_site_or_channel(web, db, bot, change, enabled):
+    """Раунд 14, п. 33: в другом окне сменили сайт, канал или само разрешение, старый экран ничего не меняет."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    if enabled:
+        switch(web, False)
+    seen = web.get(URL).json()
+    assert seen["site"] == "https://kuhni.ru" and seen["autopost"] is not enabled
+    if change in ("www", "domain"):
+        url = "https://www.kuhni.ru" if change == "www" else "https://novyi.ru"
+        assert web.put("/api/site", json={"url": url}, headers=H).status_code == 200
+    elif change == "permission":
+        switch(web, not seen["autopost"])
+    else:
+        unlimit(db)
+        assert connect(web, chat_id=CHAT if change == "same_channel" else CHAT - 1).status_code == 200
+        if enabled:
+            switch(web, False)
+    before = autopost(db)
+    before = (before.enabled, before.target, before.site_url, before.since, before.updated_at)
+    db.rollback()
+    r = switch(web, enabled, seen)
+    assert (r.status_code, r.json()) == (409, {"error": "autopost_changed"})
+    after = autopost(db)
+    assert (after.enabled, after.target, after.site_url, after.since, after.updated_at) == before
+    db.rollback()
+    assert switch(web, enabled).json()["autopost"] is enabled  # по нынешним данным решение действует
+
+
+def test_tab_of_previous_build_can_only_turn_off(web, db, bot):
+    sign_in(web)
+    connect(web)
+    assert web.put(URL + "/autopost", json={"enabled": False}, headers=H).json()["autopost"] is False
+    r = web.put(URL + "/autopost", json={"enabled": True}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "consent_outdated"}) and autopost(db).enabled is False
+
+
+def test_switch_survives_checks_of_the_channel(web, db, bot):
+    """Проверка канала разрешения не меняет: открытый экран остается годным."""
+    sign_in(web)
+    seen = connect(web).json()
+    unlimit(db)
+    web.post(URL + "/check", headers=H)
+    assert switch(web, False, seen).json()["autopost"] is False
+
+
+def test_switch_version_does_not_depend_on_database_time_zone(web, db, bot):
+    """Приемка 1431, Ж3: сразу после подключения время из памяти в UTC, потом из базы в поясе ее сеанса."""
+    sign_in(web)
+    seen = connect(web).json()["autopost_version"]
+    db.rollback()
+    db.execute(text("SET LOCAL TIME ZONE 'Europe/Moscow'"))
+    db.expire_all()
+    stored = db.scalar(select(TgChannel))
+    assert stored.created_at.utcoffset() == timedelta(hours=3)
+    assert tg_channel.autopost_version(db, stored) == seen
+    db.rollback()
 
 
 def test_on_hold_switch_only_turns_off(web, db, bot):
@@ -1067,7 +1471,7 @@ def test_multipart_carries_unicode_and_binary_exactly():
 
 
 @pytest.mark.parametrize("status,payload,exc,problem", [
-    (401, {"ok": False, "error_code": 401, "description": "Unauthorized"}, Rejected, "token_invalid"),
+    (401, {"ok": False, "error_code": 401, "description": "Unauthorized"}, NotSentFree, "token_invalid"),
     (403, {"ok": False, "error_code": 403, "description": "Forbidden: bot was kicked from the channel chat"}, Rejected,
      "bot_removed"),
     (400, {"ok": False, "error_code": 400, "description": "Bad Request: chat not found"}, Rejected,
@@ -1083,7 +1487,7 @@ def test_access_refusals_are_reported_others_are_not(bot, status, payload, exc, 
     seen = []
     bot.send_reply = (status, payload)
     with pytest.raises(exc):
-        channel(bot, on_access_problem=seen.append).publish(item())
+        channel(bot, on_access_problem=lambda reason, sent_at: seen.append(reason)).publish(item())
     assert seen == ([problem] if problem else [])
 
 
@@ -1100,6 +1504,61 @@ def test_access_problem_marks_needs_action_through_live_source(web, db, bot):
     assert row(db).status == "needs_action" and row(db).reason == "bot_removed"
     assert src.get(db, cid, "tg") is None
     assert db.scalar(select(AuditLog).where(AuditLog.action == "tg.needs_action")) is not None
+
+
+REFUSED = {
+    "bot_removed": (403, {"ok": False, "error_code": 403, "description": "Forbidden: bot was kicked"}),
+    "no_post_right": (400, {"ok": False, "error_code": 400, "description": "Bad Request: not enough rights"}),
+}
+
+
+@pytest.mark.parametrize("meanwhile,reason,want", [
+    ("reconnect", "bot_removed", "active"),
+    ("reconnect", "no_post_right", "active"),
+    ("check", "no_post_right", "active"),
+    ("check", "bot_removed", "needs_action"),  # бота убирали: проверка этого не снимает, нужен новый код
+    ("nothing", "bot_removed", "needs_action"),
+    ("nothing", "no_post_right", "needs_action"),
+])
+def test_late_refusal_belongs_to_the_connection_it_was_sent_with(web, db, bot, meanwhile, reason, want):
+    """Раунд 14, п. 31: пока шла отправка, канал подключили заново или право вернули и проверили."""
+    sign_in(web)
+    cid = db.scalar(select(Client.id))
+    connect(web)
+    past(db)
+    unlimit(db)
+
+    def slow(path, body, content_type=None):
+        if path.endswith("/sendMessage"):
+            if meanwhile == "reconnect":
+                assert connect(web).json()["status"] == "active"
+            elif meanwhile == "check":
+                assert web.post(URL + "/check", headers=H).json()["status"] == "active"
+            bot.send_reply = REFUSED[reason]
+        return bot.transport(path, body)
+
+    ch = LiveSource(SECRET, telegram_transport=slow).get(db, cid, "tg")
+    db.rollback()
+    with pytest.raises(Rejected):  # сама отправка все равно неудачная
+        ch.publish(item())
+    stored = row(db)
+    assert stored.status == want and stored.reason == (None if want == "active" else reason)
+
+
+def test_refused_shared_bot_stops_the_run_for_every_client(web, db, bot, gw):
+    """Раунд 14, п. 25: токен отозвали между getMe и отправкой. Каналы исправны, остальных клиентов не пробуем."""
+    sign_in(web)
+    connect(web)
+    cid = db.scalar(select(TgChannel.client_id))
+    src = LiveSource(SECRET, telegram_transport=bot.transport)
+    ch = src.get(db, cid, "tg")
+    bot.token_ok = False
+    with pytest.raises(NotSentFree):
+        ch.publish(item())
+    assert ch.ready() == "tg_access" and src.get(db, cid, "tg") is None
+    assert row(db).status == "active"
+    bot.token_ok = True
+    assert LiveSource(SECRET, telegram_transport=bot.transport).get(db, cid, "tg") is not None  # следующий запуск
 
 
 def test_after_access_refusal_adapter_takes_no_more_rows_in_this_run(bot):
@@ -1123,12 +1582,292 @@ def test_mark_problem_only_for_the_same_channel_and_client_reason(web, db, bot):
     sign_in(web)
     connect(web)
     cid = row(db).client_id
-    assert tg_channel.mark_problem(db, cid, "-100777777777", "bot_removed") is False
-    assert tg_channel.mark_problem(db, cid, row(db).chat_id, "network") is False  # не постоянная причина
-    assert tg_channel.mark_problem(db, cid, row(db).chat_id, "token_invalid") is False  # бот общий, клиент ни при чем
+    assert tg_channel.mark_problem(db, cid, "-100777777777", "bot_removed", now()) is False
+    assert tg_channel.mark_problem(db, cid, row(db).chat_id, "network", now()) is False  # не постоянная причина
+    assert tg_channel.mark_problem(db, cid, row(db).chat_id, "token_invalid", now()) is False  # бот общий
     assert row(db).status == "active"
-    assert tg_channel.mark_problem(db, cid, row(db).chat_id, "bot_removed") is True
+    assert tg_channel.mark_problem(db, cid, row(db).chat_id, "bot_removed", now()) is True
     assert row(db).status == "needs_action"
+
+
+def test_refusal_at_the_very_moment_of_the_check_counts(web, db, bot):
+    """Отправка начата в тот же миг, что и проверка: порядок неизвестен, верим отказу."""
+    sign_in(web)
+    connect(web)
+    stored = row(db)
+    cid, chat, at = stored.client_id, stored.chat_id, stored.checked_at
+    db.rollback()
+    assert tg_channel.mark_problem(db, cid, chat, "no_post_right", at - timedelta(microseconds=1)) is False
+    assert tg_channel.mark_problem(db, cid, chat, "no_post_right", at) is True
+
+
+# ---- порядок блокировок (#1433) --------------------------------------------------------------------------------------
+
+def blocked(bind):
+    """Ждет ли кто-нибудь блокировку в этой базе."""
+    with Session(bind=bind) as s:
+        return s.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                             "AND wait_event_type = 'Lock'")) > 0
+
+
+def meet(monkeypatch, bind, module, name, first, second):
+    """first доходит до module.name, тут стартует second(сеанс) и доходит до ожидания (или до конца). Итоги обоих."""
+    real, jobs = getattr(module, name), []
+
+    def run():
+        with Session(bind=bind) as s:
+            return second(s)
+
+    with ThreadPoolExecutor(1) as pool:
+        def slow(*a, **kw):
+            result = real(*a, **kw) if name == "lock_client" else None
+            if not jobs:
+                jobs.append(pool.submit(run))
+                until = time.monotonic() + 10
+                while not blocked(bind) and not jobs[0].done():
+                    assert time.monotonic() < until
+                    time.sleep(0.02)
+            return result if name == "lock_client" else real(*a, **kw)
+
+        monkeypatch.setattr(module, name, slow)
+        mine = first()
+        assert jobs, "работы не встретились"
+        return mine, jobs[0].result(timeout=20)
+
+
+def confirming(bot, cid, user, seen):
+    def run(s):
+        try:
+            return tg_channel.confirm(s, tg_channel.Checker(transport=bot.transport), cid, user, seen, consent=True,
+                                      consent_version=VERSION).status
+        except tg_channel.ConnectError as e:
+            return e.code
+    return run
+
+
+def pressing(web, what):
+    if what == "disconnect":
+        return lambda: web.delete(URL, headers=H).status_code
+    return lambda: web.put(URL + "/autopost", json={"enabled": False}, headers=H).status_code
+
+
+@pytest.mark.parametrize("what", ["disconnect", "autopost_off"])
+def test_holder_presses_a_button_while_channel_is_taken_over(web, db, bot, gw, monkeypatch, what):
+    """Приемка 1437, Б1: канал забирает другой клиент, а прежний держатель отключает его или выключает анонсы."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    holder = row(db).client_id
+    db.execute(text("UPDATE tg_channel SET status = 'needs_action', reason = 'bot_removed'"))
+    db.commit()
+    unlimit(db)
+    rival = web_user(gw, "4004", "kirill")
+    post_code(web, take_code(rival))
+    seen = pending(rival)["found_at"]
+    cid = db.scalar(select(TgChannel.client_id).where(TgChannel.client_id != holder))
+    job = confirming(bot, cid, owner_of(db, cid), seen)
+    db.rollback()
+    assert meet(monkeypatch, db.get_bind(), crosspost, "revoke", pressing(web, what), job) == (200, "active")
+
+
+@pytest.mark.parametrize("what,confirmed", [("disconnect", "code_expired"), ("autopost_off", "active")])
+def test_button_in_another_tab_while_channel_is_confirmed(web, db, bot, monkeypatch, what, confirmed):
+    """Б1, один проект: подтверждение уже получило ответ Telegram, а в другой вкладке канал отключают."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    past(db)
+    unlimit(db)
+    post_code(web, take_code(web))
+    unlimit(db)
+    seen, cid = pending(web)["found_at"], row(db).client_id
+    user, bind, real = owner_of(db, cid), db.get_bind(), crosspost.revoke
+    db.rollback()
+    reached, answered = threading.Event(), threading.Event()
+
+    def slow(*a, **kw):  # кнопка уже держит строку канала
+        reached.set()
+        assert answered.wait(10)
+        until = time.monotonic() + 10
+        while not blocked(bind):
+            assert time.monotonic() < until
+            time.sleep(0.02)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(crosspost, "revoke", slow)
+    with ThreadPoolExecutor(1) as pool, Session(bind=bind) as s:
+        jobs = []
+
+        class Answering(tg_channel.Checker):
+            def check(self, token, chat_id):
+                jobs.append(pool.submit(pressing(web, what)))
+                assert reached.wait(10)
+                answered.set()
+                return super().check(token, chat_id)
+
+        try:
+            mine = tg_channel.confirm(s, Answering(transport=bot.transport), cid, user, seen, consent=True,
+                                      consent_version=VERSION).status
+        except tg_channel.ConnectError as e:
+            mine = e.code
+        assert (jobs[0].result(timeout=20), mine) == (200, confirmed)
+
+
+@pytest.mark.parametrize("what", ["disconnect", "autopost_off"])
+def test_article_consent_and_own_channel_button_do_not_deadlock(web, db, bot, monkeypatch, what):
+    """#1438: согласование статей берет замок клиента, потом его строку; кнопки канала теперь так же."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    cid = row(db).client_id
+    user = owner_of(db, cid)
+    db.rollback()
+
+    def job(s):
+        if what == "disconnect":
+            return tg_channel.revoke(s, cid, user)
+        return tg_channel.set_autopost(s, cid, user, False).status
+
+    mine, his = meet(monkeypatch, db.get_bind(), content, "lock_client", lambda: web.put(
+        "/api/articles/auto-accept", json={"enabled": False}, headers=H).status_code, job)
+    assert mine < 500 and his == (True if what == "disconnect" else "active")
+
+
+def while_site_moves(web, db, monkeypatch, job):
+    """Настоящий PUT /api/site держит человека, клиента и сайт; job(сеанс) в это время доходит до ожидания, и только
+    потом смена адреса берет строку канала. Возвращает (ответ смены адреса, итог job)."""
+    bind, drop = db.get_bind(), tg_channel.drop_code
+    db.rollback()
+
+    def run():
+        with Session(bind=bind) as s:
+            result = job(s)
+            s.commit()
+            return result
+
+    with ThreadPoolExecutor(1) as pool:
+        started = []
+
+        def slow_drop(session, client_id):
+            started.append(pool.submit(run))
+            until = time.monotonic() + 10
+            while not blocked(bind):
+                assert time.monotonic() < until and not started[0].done(), "работа не встретилась со сменой адреса"
+                time.sleep(0.02)
+            drop(session, client_id)
+
+        monkeypatch.setattr(tg_channel, "drop_code", slow_drop)
+        moved = web.put("/api/site", json={"url": "https://novyi.ru"}, headers=H)
+        return moved, started[0].result(timeout=15)
+
+
+@pytest.mark.parametrize("path", ["recheck", "refusal", "member", "bot_changed", "disconnect", "code"])
+def test_site_change_and_channel_change_do_not_deadlock(web, db, bot, monkeypatch, path):
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    past(db)
+    unlimit(db)
+    code = take_code(web)
+    cid = row(db).client_id
+    user = owner_of(db, cid)
+    if path == "bot_changed":  # бота меняет тот же человек, что и адрес: журнал платформы сошлется на него
+        db.execute(text("UPDATE platform_secret SET model = '@prezhnii_bot'"))
+        db.commit()
+    jobs = {
+        "recheck": lambda s: tg_channel.recheck(s, tg_channel.Checker(transport=bot.transport), cid, user)[0].status,
+        "refusal": lambda s: tg_channel.mark_problem(s, cid, str(CHAT), "no_post_right", now()),
+        "member": lambda s: tg_channel.on_bot_member(s, CHAT, LOST, now()),
+        "bot_changed": lambda s: bot_mod.set_token(s, s.get(AppUser, user), TOKEN, ORIGIN, FakeTelegram().transport)[
+            "status"],
+        "disconnect": lambda s: tg_channel.revoke(s, cid, user),
+        "code": lambda s: tg_channel.redeem(s, code, CHAT, "Кухни", None),
+    }
+    moved, result = while_site_moves(web, db, monkeypatch, jobs[path])
+    assert moved.status_code == 200, moved.text
+    assert result == {"recheck": "active", "refusal": True, "member": None, "bot_changed": "ok", "disconnect": True,
+                      "code": False}[path]  # код сменой адреса погашен
+    stored = row(db)
+    want = {"refusal": "no_post_right", "member": "no_post_right", "bot_changed": "bot_changed", "disconnect": "client"}
+    assert stored.reason == want.get(path) and stored.code_expires_at is None
+
+
+@pytest.mark.parametrize("path", ["recheck", "disconnect", "bot_changed"])
+def test_person_is_locked_before_the_client(web, db, bot, path):
+    """Смена адреса взяла строку человека и еще не дошла до клиента: журнал сошлется и на человека тоже."""
+    sign_in(web)
+    connect(web)
+    unlimit(db)
+    cid, bind = row(db).client_id, db.get_bind()
+    user = owner_of(db, cid)
+    db.execute(text("UPDATE platform_secret SET model = '@prezhnii_bot'"))
+    db.commit()
+
+    def run():
+        with Session(bind=bind) as s:
+            if path == "bot_changed":
+                bot_mod.set_token(s, s.get(AppUser, user), TOKEN, ORIGIN, FakeTelegram().transport)
+            elif path == "recheck":
+                tg_channel.recheck(s, tg_channel.Checker(transport=bot.transport), cid, user)
+            else:
+                tg_channel.revoke(s, cid, user)
+
+    with ThreadPoolExecutor(1) as pool, Session(bind=bind) as site:
+        site.execute(text("SELECT id FROM app_user WHERE id = :u FOR UPDATE"), {"u": user})
+        job, until = pool.submit(run), time.monotonic() + 10
+        while not blocked(bind):
+            assert time.monotonic() < until and not job.done()
+            time.sleep(0.02)
+        site.execute(text("SELECT id FROM client WHERE id = :c FOR UPDATE"), {"c": cid})
+        site.commit()
+        job.result(timeout=15)
+
+
+def test_taking_over_a_channel_waits_for_the_article_consent_of_its_holder(web, db, bot, gw, monkeypatch):
+    """Прежний держатель в этот миг меняет согласование статей: замок клиента и его строка берутся в одном порядке."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    holder = row(db).client_id
+    db.execute(text("UPDATE tg_channel SET status = 'needs_action', reason = 'bot_removed'"))
+    db.commit()
+    unlimit(db)
+    rival = web_user(gw, "4004", "kirill")
+    post_code(web, take_code(rival))
+    seen = pending(rival)["found_at"]
+    cid = db.scalar(select(TgChannel.client_id).where(TgChannel.client_id != holder))
+    job = confirming(bot, cid, owner_of(db, cid), seen)
+    db.rollback()
+    mine, his = meet(monkeypatch, db.get_bind(), content, "lock_client", lambda: web.put(
+        "/api/articles/auto-accept", json={"enabled": False}, headers=H).status_code, job)
+    assert mine < 500 and his == "active"
+
+
+def test_taking_over_a_channel_does_not_deadlock_with_site_change_of_its_holder(web, db, bot, gw, monkeypatch):
+    """Канал забирает тот, чей код в нем опубликован, а прежний держатель в этот миг меняет адрес сайта."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    holder = row(db).client_id
+    db.execute(text("UPDATE tg_channel SET status = 'needs_action', reason = 'bot_removed'"))
+    db.commit()
+    unlimit(db)
+    take_code(web)
+    rival = web_user(gw, "4004", "kirill")
+    post_code(web, take_code(rival))
+    seen = pending(rival)["found_at"]
+    cid = db.scalar(select(TgChannel.client_id).where(TgChannel.client_id != holder))
+    user = owner_of(db, cid)
+
+    def take(s):
+        return tg_channel.confirm(s, tg_channel.Checker(transport=bot.transport), cid, user, seen, consent=True,
+                                  consent_version=VERSION).status
+
+    moved, result = while_site_moves(web, db, monkeypatch, take)
+    assert moved.status_code == 200, moved.text
+    assert result == "active"
+    db.expire_all()
+    assert db.scalar(select(TgChannel.reason).where(TgChannel.client_id == holder)) == "channel_released"
 
 
 # ---- удаление данных -------------------------------------------------------------------------------------------------

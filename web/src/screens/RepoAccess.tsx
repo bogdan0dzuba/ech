@@ -32,13 +32,22 @@ import {
   REMOTE_OK,
   safeSampleUrl,
 } from "../repoAccess";
+import { isConnectionChanged } from "../expectedSite";
 import { isOwner, isTeam } from "../roles";
 import { repoAiTask } from "../setupTasks";
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
+import { useAsked } from "../ui/useAsked";
 import { CopyForAi } from "./CopyForAi";
 import { GithubAppConnect, RepoChooser } from "./GithubAppConnect";
 import { PageEditAsk } from "./PageEditConsent";
 import { StepHead } from "./SetupSteps";
+
+/** Пока шел запрос, подключение изменили в другом окне: показать то, что действует на самом деле (Issue #1206). */
+const CHANGED = new Set(["superseded", "site_changed", "repo_changed", "no_access", "not_connected", "format_confirmed", "owner_only"]);
+const isChanged = (err: unknown) => err instanceof ApiRequestError && CHANGED.has(err.code);
+
+/** Какое подключение показано: другой ключ значит, что начатое для прежнего к нему не относится. */
+const linkOf = (d: Access) => (d.status === "none" ? "" : [d.method, d.repo?.toLowerCase(), d.token_mask].join(" "));
 
 type Load = { status: "loading" } | { status: "failed"; message: string } | { status: "ready"; data: Access };
 
@@ -68,7 +77,6 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
   const [outdated, setOutdated] = useState(false);
   const [reconsent, setReconsent] = useState(false);
   const [amOpen, setAmOpen] = useState(false);
@@ -92,19 +100,56 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     };
   }, []);
 
+  // Подключение, которое сейчас на экране. link.no меняется вместе с ним (сохранили, отключили, перечитали другое): ответ об
+  // изучении или подтверждении формата, начатом раньше, к новому не относится. read: номер последнего чтения или записи.
+  const link = useRef({ no: 0, key: "" });
+  const read = useRef(0);
+  const reading = useRef(0); // номер чтения, которое еще идет
+  const [linkNo, setLinkNo] = useState(0); // то же число для эффекта автоизучения
+  const replaced = useCallback((key: string, study = true) => {
+    link.current = { no: link.current.no + 1, key };
+    setLinkNo(link.current.no);
+    autoDetect.current = !study;
+    setDetecting(false);
+    setConfirmingFormat(false);
+  }, []);
+  const show = useCallback((data: Access, fresh = false) => {
+    read.current += 1;
+    if (fresh || linkOf(data) !== link.current.key) replaced(linkOf(data));
+    setLoad({ status: "ready", data });
+  }, [replaced]);
   const fetchState = useCallback(() => {
+    const mine = ++read.current;
+    reading.current = mine;
+    const actual = () => alive.current && mine === read.current;
     api.getRepoAccess().then(
-      (data) => alive.current && setLoad({ status: "ready", data }),
-      (e) => alive.current && setLoad({ status: "failed", message: repoErrorText(e) }),
+      (data) => actual() && show(data),
+      (e) => {
+        if (!actual()) return;
+        reading.current = 0;
+        setLoad({ status: "failed", message: repoErrorText(e) });
+      },
     );
-  }, [api]);
+  }, [api, show]);
+  // Ответ на действие, которое подключения не меняет: проверка, изучение, формат, согласие. Пока его ждали, начали
+  // перечитывать доступ (его могли отключить): ответ мог задержаться в сети и быть старше, поэтому чтение им не отменяем,
+  // а начинаем заново. true: перечитываем
+  const showAnswer = useCallback((data: Access) => {
+    const again = reading.current === read.current;
+    if (again) fetchState();
+    else show(data);
+    return again;
+  }, [fetchState, show]);
   useEffect(() => {
     fetchState();
   }, [fetchState]);
 
   const data = load.status === "ready" ? load.data : null;
+  const [confirm, setConfirm] = useAsked(data?.version);
 
   async function detect(auto = false) {
+    const mine = link.current.no;
+    const actual = () => alive.current && mine === link.current.no;
     setDetecting(true);
     setError(null);
     if (!auto) {
@@ -120,18 +165,22 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
         if (!(err instanceof ApiRequestError) || err.code !== "rate_limited") throw err;
         // не чаще раза в 10 секунд: ждем и повторяем один раз
         await new Promise((r) => setTimeout(r, (err.data.retry_after ?? 10) * 1000));
-        if (!alive.current) return;
+        if (!actual()) return;
         saved = await api.detectRepoFormat();
       }
-      if (alive.current) setLoad({ status: "ready", data: saved });
+      if (actual()) showAnswer(saved);
     } catch (err) {
-      if (alive.current) setError(repoErrorText(err));
+      if (!actual()) return;
+      setError(repoErrorText(err));
+      if (isChanged(err)) fetchState();
     } finally {
-      if (alive.current) setDetecting(false);
+      if (actual()) setDetecting(false);
     }
   }
 
   async function confirmFormat(hash: string) {
+    const mine = link.current.no;
+    const actual = () => alive.current && mine === link.current.no;
     setConfirmingFormat(true);
     setError(null);
     setNote(null);
@@ -139,13 +188,13 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     setProblem(null);
     try {
       const saved = await api.confirmRepoFormat(hash);
-      if (alive.current) setLoad({ status: "ready", data: saved });
+      if (actual()) showAnswer(saved);
     } catch (err) {
-      if (!alive.current) return;
+      if (!actual()) return;
       setError(repoErrorText(err));
-      if (err instanceof ApiRequestError && (err.code === "proposal_changed" || err.code === "format_confirmed" || err.code === "no_proposal")) fetchState();
+      if (isChanged(err) || (err instanceof ApiRequestError && (err.code === "proposal_changed" || err.code === "no_proposal"))) fetchState();
     } finally {
-      if (alive.current) setConfirmingFormat(false);
+      if (actual()) setConfirmingFormat(false);
     }
   }
 
@@ -156,7 +205,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     void detect(true);
     // detect читает только api и alive
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [needDetect]);
+  }, [needDetect, linkNo]);
 
   const has = data !== null && data.status !== "none";
   // Страница открыта со старым текстом согласия (сервер ждет другую версию): сохранять с ним нельзя, нужна свежая страница
@@ -182,8 +231,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     try {
       const saved = await api.saveRepoAccess(input);
       if (!alive.current) return;
-      autoDetect.current = false;
-      setLoad({ status: "ready", data: saved });
+      show(saved, true);
       setFormOpen(false);
       setRepo("");
       setConsent(false);
@@ -194,6 +242,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
         setConsent(false); // согласие относилось к старому тексту: повторять с этой страницы нельзя, только обновить ее
         setOutdated(true);
       }
+      if (isChanged(err)) fetchState();
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -223,8 +272,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
   function chosen(saved: Access) {
     clearGithubChoose();
     setChoosing(false);
-    autoDetect.current = false;
-    setLoad({ status: "ready", data: saved });
+    show(saved, true);
     setFormOpen(false);
     setNote("Репозиторий подключен через приложение GitHub.");
     setNoteLink(null);
@@ -241,19 +289,24 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     setNote(null);
     setNoteLink(null);
     setProblem(null);
+    const before = link.current.no;
     try {
       const r = await api.checkRepoAccess();
       if (!alive.current) return;
       const { problem: p, ...rest } = r;
-      setLoad({ status: "ready", data: rest });
+      if (showAnswer(rest)) return; // доступ перечитывается: говорить об итоге прежней проверки рано
       if (p) setProblem(repoReasonText(p));
       else if (rest.status === "needs_action" && rest.reason === "forbidden") setNote(isApp(rest) ? "Проверили: репозиторий читается, но запись не подтверждена. Откройте страницу приложения на GitHub («Configure») и примите его права." : "Проверили: репозиторий читается, но запись не подтверждена. Сохраните токен с правом записи.");
-      else setNote("Проверили: доступ читается.");
+      // отказ или отключение видны ниже своим текстом: «читается» рядом с ними было бы неправдой
+      else if (rest.status === "active" || rest.status === "no_format") setNote("Проверили: доступ читается.");
       // решение 895 (4): формата нет, значит «Проверить доступ» заново изучает репозиторий (кнопка «Изучить репозиторий
       // заново» делает то же без проверки); сервер пускает одно обращение в 10 секунд, detect подождет и повторит
-      if (owner && !p && rest.status === "no_format") void detect(true);
+      // другой репозиторий изучит эффект ниже: второй запрос получил бы отказ по частоте
+      if (owner && !p && rest.status === "no_format" && before === link.current.no) void detect(true);
     } catch (err) {
-      if (alive.current) setError(repoErrorText(err));
+      if (!alive.current) return;
+      setError(repoErrorText(err));
+      if (isChanged(err)) fetchState();
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -269,7 +322,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     try {
       const saved = await run();
       if (!alive.current) return;
-      setLoad({ status: "ready", data: saved });
+      showAnswer(saved);
       setReconsent(false);
       setAmConsent(false);
       setAmOpen(false);
@@ -278,6 +331,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
       if (!alive.current) return;
       setError(repoErrorText(err));
       if (err instanceof ApiRequestError && err.code === "consent_outdated") setOutdated(true);
+      if (isChanged(err)) fetchState();
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -287,18 +341,24 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
     setBusy(true);
     setError(null);
     try {
-      const r = await api.disconnectRepoAccess();
+      const r = await api.disconnectRepoAccess(data?.version);
       if (!alive.current) return;
       if (r.method === "app" || (r.method === undefined && app)) {
         // Приложение у нас ничего не отзывает: стерта только привязка, убрать приложение или репозиторий можно на GitHub
         setNote(APP_REMOTE_NOTE);
         setNoteLink(r.app_page ?? data?.app_page ?? null);
       } else setNote(r.remote_revoked ? REMOTE_OK : REMOTE_MANUAL);
+      replaced("", false); // на экране еще прежний репозиторий: до перечитывания его не изучаем
       setConfirm(false);
       setFormOpen(false);
       fetchState();
     } catch (err) {
-      if (alive.current) setError(repoErrorText(err));
+      if (!alive.current) return;
+      setError(repoErrorText(err));
+      if (isConnectionChanged(err)) {
+        setConfirm(false);
+        fetchState();
+      }
     } finally {
       if (alive.current) setBusy(false);
     }
@@ -539,7 +599,7 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
             </Banner>
           )}
 
-          {owner && data !== null && choosing && <RepoChooser onChosen={chosen} onClose={closeChooser} />}
+          {owner && data !== null && choosing && <RepoChooser onChosen={chosen} onChanged={fetchState} onClose={closeChooser} />}
 
           {formShown && appOn && (
             <div className="stack">

@@ -258,7 +258,7 @@ def test_google_api_requests_are_read_only_and_whitelisted():
         if isinstance(func, ast.Attribute) and func.attr == "request":
             assert isinstance(node.args[0], ast.Constant), "метод HTTP должен быть литералом"
             method, url = node.args[0].value, node.args[1]
-        elif isinstance(func, ast.Attribute) and func.attr == "_get":
+        elif isinstance(func, ast.Attribute) and func.attr in ("_get", "_pages"):
             method, url = "GET", node.args[0]
         else:
             continue
@@ -267,7 +267,7 @@ def test_google_api_requests_are_read_only_and_whitelisted():
         assert isinstance(url, ast.Name) or isinstance(url, ast.Attribute), ast.dump(url)
         name = url.id if isinstance(url, ast.Name) else url.attr
         if (method, name) == ("GET", "url"):
-            continue  # сам _get передает url параметром; его вызовы проверяются отдельно по аргументу
+            continue  # сами _get и _pages передают url параметром; их вызовы проверяются отдельно по аргументу
         seen.add((method, local.get(name, name)))
     assert seen and seen <= ALLOWED_REQUESTS, seen - ALLOWED_REQUESTS
 

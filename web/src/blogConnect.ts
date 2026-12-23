@@ -129,6 +129,8 @@ export function fixText(pc: PublishConnection): string {
       return "Нажмите кнопку подключения ниже или передайте задачу помощнику.";
     case "dns_pending":
       return "Добавьте запись домена из блока подключения блога и нажмите «Проверить подключение». Запись обновляется до нескольких часов.";
+    case "blog_dns":
+      return "Домен подтвержден, но блог пока не откроется: мешает запись домена. Какая и что с ней сделать, написано ниже.";
     case "place_conflict":
       return "Подключенный способ не совпадает с ответом, где выходят статьи. Поменяйте ответ или отключите лишний способ в разделе «Другие способы и настройки».";
     case "engine_unknown":
@@ -162,6 +164,9 @@ export function autoLimits(pc: PublishConnection): string[] {
   else if (pc.publisher === "off") out.push("Автоматическая публикация на нашей стороне сейчас не запущена. От вас ничего не нужно: включим, и статьи пойдут сами.");
   return out;
 }
+
+/** Владение доменом подтверждено, а адрес блога не откроется (решение 1411): помеха видна сразу, подключать заново нечего. */
+export const blogBlocked = (pc: PublishConnection | null): boolean => pc?.fix === "blog_dns" || pc?.reason === "blog_address";
 
 /** Статьи выходят сами: канал рабочий и ничто из autoLimits не мешает. */
 export const autoAvailable = (pc: PublishConnection): boolean => pc.state === "connected" && autoLimits(pc).length === 0;
@@ -213,6 +218,8 @@ export function statusView(pc: PublishConnection, now: number = Date.now(), engi
       return { tone: "ok", title: "Подключено", text: limits.join(" ") };
     }
     case "team_pending":
+      if (pc.reason === "blog_address")
+        return { tone: "info", title: "Настраиваем мы", text: "Домен подтвержден, но блог пока не откроется: адрес не готов с нашей стороны. Записи домена менять не нужно." };
       return {
         tone: "info",
         title: "Доступ предоставлен",
@@ -227,7 +234,7 @@ export function statusView(pc: PublishConnection, now: number = Date.now(), engi
     case "manual":
       return { tone: "warn", title: "Автопубликация не подключена", text: manualReason(engine, pc.tilda_ready === true, platform) };
     case "error":
-      return { tone: "crit", title: "Ошибка подключения", text: fixText(pc) };
+      return { tone: "crit", title: pc.fix === "blog_dns" ? "Блог не откроется" : "Ошибка подключения", text: fixText(pc) };
     default:
       // «нажмите кнопку подключения» говорит ведущая фраза под адресом: второй раз не повторяем
       return { tone: "warn", title: "Требуется ваше действие", text: pc.fix === "place_unknown" || pc.fix === "no_access" || (platform && pc.fix === "dns_pending") ? "" : fixText(pc) };
@@ -250,6 +257,7 @@ export function checkNote(r: PublishConnectionCheck): string | null {
   if (c.error) return r.kind === "repo" ? repoReasonText(c.error) : r.kind === "wordpress" ? wordpressReasonText(c.error) : "Проверка не выполнилась, статус по последним данным.";
   // кнопку без сохраненного доступа не показываем (checkable), поэтому «проверять нечего» не говорим (пункт 5)
   if (!c.ran) return null;
+  if (blogBlocked(r)) return "Проверили только что: помеха осталась, подробности ниже.";
   return r.state === "connected" ? "Проверили только что: доступ работает." : null;
 }
 

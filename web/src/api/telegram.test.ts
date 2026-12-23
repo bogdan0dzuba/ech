@@ -16,7 +16,7 @@ describe("API Telegram", () => {
       expect((await api.issueTelegramCode()).code).toBe("kanal-x");
       await api.confirmTelegram(input);
       await api.checkTelegramAccess();
-      await api.setTelegramAutopost(false);
+      await api.setTelegramAutopost(false, null);
       await api.disconnectTelegram();
       const base = "https://api.test/api/connections/telegram";
       expect(fetch.mock.calls.map(([url, init]) => `${init.method} ${url}`)).toEqual([
@@ -40,6 +40,14 @@ describe("API Telegram", () => {
   it("анонсы считаются включенными только по явному true", () => {
     expect(normalizeTelegram({ ...view, autopost: true }).autopost).toBe(true);
     for (const autopost of [undefined, null, "true", 1]) expect(normalizeTelegram({ ...view, autopost }).autopost).toBe(false);
+  });
+
+  it("решение об анонсах уходит вместе с тем, что показывал экран", async () => {
+    const shown = { ...view, status: "active", autopost_version: "v1", site: "https://kuhni.example" };
+    expect(normalizeTelegram(shown)).toMatchObject({ autopost_version: "v1", site: "https://kuhni.example" });
+    const fetch = vi.fn().mockImplementation(async () => json(shown));
+    await createHttpApi("https://api.test", fetch as unknown as typeof globalThis.fetch).setTelegramAutopost(true, "v1");
+    expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({ enabled: true, expected: "v1" });
   });
 
   it("без кода в ответе ошибка, а не пустой код на экране", async () => {

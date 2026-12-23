@@ -8,11 +8,11 @@ import { MemoryRouter } from "react-router-dom";
 import { AUTO_CHECK_MS, BlogCard } from "./BlogCard";
 
 const none: BlogView = {
-  configured: false, state: "not_configured", site_url: "https://a.ru", suggested_host: "blog.a.ru", enabled: false, host: null, description: "", metrika_id: null, indexable: true,
+  configured: false, state: "not_configured", version: "none", site_url: "https://a.ru", suggested_host: "blog.a.ru", enabled: false, host: null, description: "", metrika_id: null, indexable: true,
   records: null, primary_records: "a_txt", ownership: { verified: false, verified_at: null, method: null }, dns: { status: null, problems: [], checked_at: null }, issues: [],
 };
 const saved: BlogView = {
-  ...none, configured: true, state: "unverified", enabled: true, host: "blog.a.ru", description: "О нас",
+  ...none, version: "v1", configured: true, state: "unverified", enabled: true, host: "blog.a.ru", description: "О нас",
   records: { a: { type: "A", name: "blog.a.ru", value: "159.194.252.11" }, txt: { type: "TXT", name: "_echo-blog.blog.a.ru", value: "echo-blog-verify=" + "0".repeat(32) } },
 };
 const me = (role: "owner" | "member"): Me => ({
@@ -37,18 +37,18 @@ function plainText() {
   return [card.textContent ?? "", ...hints].join("\n").replace(/«DNS[^»]*»/g, "").replace(/\(для специалиста:[^)]*\)/g, "");
 }
 
-function Ready() {
+function Ready(props: Parameters<typeof BlogCard>[0]) {
   const { state } = useSession();
-  return state.status === "ready" ? <BlogCard /> : null;
+  return state.status === "ready" ? <BlogCard {...props} /> : null;
 }
 
-async function open(api: Partial<Api>, role: "owner" | "member" = "owner") {
+async function open(api: Partial<Api>, role: "owner" | "member" = "owner", props: Parameters<typeof BlogCard>[0] = {}) {
   const full = { me: vi.fn().mockResolvedValue(me(role)), ...api };
   render(
     <ApiProvider api={full as unknown as Api}>
       <SessionProvider>
         <MemoryRouter>
-          <Ready />
+          <Ready {...props} />
         </MemoryRouter>
       </SessionProvider>
     </ApiProvider>,
@@ -67,7 +67,7 @@ describe("Блог на поддомене", () => {
     expect(await screen.findByText("159.194.252.11")).toBeTruthy();
     expect(screen.getByText("_echo-blog.blog.a.ru")).toBeTruthy();
     expect(screen.getByText("Ждет подтверждения домена")).toBeTruthy();
-    expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true, place: "subdomain" });
+    expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true, version: "none", place: "subdomain" });
     expect(screen.getByText("Еще не проверяли")).toBeTruthy();
   });
 
@@ -99,8 +99,21 @@ describe("Блог на поддомене", () => {
     fireEvent.click(screen.getByText("Проверить запись"));
     expect(await screen.findByText(/Проверку уже запускали/)).toBeTruthy();
     fireEvent.click(screen.getByText("Проверить запись"));
-    expect(await screen.findByText("Домен подтвержден")).toBeTruthy();
-    expect(screen.getByText(/выкладываем мы/)).toBeTruthy();
+    // владение подтверждено, а адрес не откроется: не «Блог подключен», помеха видна без раскрытия
+    expect(await screen.findByText(/^Домен подтвержден, но блог пока не откроется/)).toBeTruthy();
+    expect(screen.queryByText(/выкладываем мы/)).toBeNull();
+    expect(screen.getByText(/не разрешает выпуск защищенного соединения/).closest("details")).toBeNull();
+  });
+
+  it("запись CAA, из-за которой сертификат не выдадут: объяснение и повторная проверка (раунд 9 №1206)", async () => {
+    const own = { verified: true, verified_at: "2026-12-14T10:00:00+00:00", method: "txt" as const };
+    const bad: BlogView = { ...saved, state: "ready", ownership: own, dns: { status: "problem", problems: ["caa_critical"], checked_at: "2026-12-14T10:00:00+00:00" } };
+    await open({ getBlog: vi.fn().mockResolvedValue(bad), checkBlog: vi.fn().mockResolvedValue({ ...bad, dns: { ...bad.dns, status: "ok", problems: [] } }) });
+    expect(await screen.findByText(/запись CAA с незнакомым тегом/)).toBeTruthy();
+    expect(screen.queryByText(/^Домен подтвержден\. Статьи/)).toBeNull();
+    expect(screen.queryByText(/проверяем и сами/)).toBeNull();
+    fireEvent.click(screen.getByText("Проверить запись"));
+    expect(await screen.findByText(/^Домен подтвержден\. Статьи/)).toBeTruthy();
   });
 
   it("основной текст без технических слов: DNS, CAA, резолвер только в блоке «Подробнее для специалиста»", async () => {
@@ -128,7 +141,7 @@ describe("Блог на поддомене", () => {
     expect(input.value).toBe("blog.a.ru");
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Подключить блог" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true, place: "subdomain" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true, version: "none", place: "subdomain" }));
   });
 
   it("верное имя в виде адреса сохраняется очищенным", async () => {
@@ -139,7 +152,7 @@ describe("Блог на поддомене", () => {
     fireEvent.change(input, { target: { value: " https://www.blog.a.ru/ " } });
     expect(screen.queryByRole("alert")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Подключить блог" }));
-    await waitFor(() => expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true, place: "subdomain" }));
+    await waitFor(() => expect(save).toHaveBeenCalledWith({ host: "blog.a.ru", description: "", metrika_id: null, indexable: true, version: "none", place: "subdomain" }));
   });
 
   it("адрес самого сайта: подсказка отдельного имени", async () => {
@@ -172,6 +185,7 @@ describe("Блог на поддомене", () => {
     fireEvent.click(screen.getByText("Да, выключить"));
     expect(await screen.findByText("Выключен")).toBeTruthy();
     expect(off).toHaveBeenCalledOnce();
+    expect(off).toHaveBeenCalledWith(saved);
   });
 
   it("участник не владелец: настройки только читает", async () => {
@@ -366,9 +380,9 @@ describe("меньше текста (замечание владельца 16.12
     expect(screen.getByText(/Блог будет на адресе/).textContent).toContain("blog.a.ru");
   });
 
-  it("домен подтвержден: одна строка «Блог подключен», записи свернуты", async () => {
+  it("домен подтвержден: одна строка «Домен подтвержден», записи свернуты", async () => {
     await open({ getBlog: vi.fn().mockResolvedValue({ ...saved, state: "ready", ownership: { verified: true, verified_at: "2026-12-16T10:00:00Z", method: "txt" }, dns: { status: "ok", problems: [], checked_at: "2026-12-16T10:00:00Z" } }) });
-    expect(await screen.findByText(/Блог подключен: https:\/\/blog\.a\.ru\//)).toBeTruthy();
+    expect(await screen.findByText(/Домен подтвержден\. .*https:\/\/blog\.a\.ru\//)).toBeTruthy();
     expect(screen.getByText("Записи домена").closest("details")!.open).toBe(false);
     expect(document.querySelector("[data-ai-task]")).toBeNull();
   });
@@ -441,4 +455,111 @@ describe("Проверка записи без кнопки (Issue #499)", () =>
       for (let i = 0; i < 25; i++) await tick();
       expect(check).toHaveBeenCalledTimes(20);
     }));
+});
+
+describe("Блог изменился, пока экран был открыт (решение 1429)", () => {
+  const news: BlogView = { ...saved, version: "v2", state: "ready", host: "news.a.ru", description: "Новости", ownership: { verified: true, verified_at: "2026-12-23T10:00:00+00:00", method: "txt" } };
+  const off: BlogView = { ...saved, version: "v3", state: "disabled", enabled: false };
+  const refuse = () => vi.fn().mockRejectedValue(new ApiRequestError("blog_changed", 409));
+  const text = (re: RegExp) => screen.findByText((_, e) => e?.className?.includes("banner") === true && re.test(e.textContent ?? ""));
+  const field = (label: RegExp | string) => screen.getByLabelText(label) as HTMLInputElement;
+
+  it("«Да, выключить» о прежнем имени: вопрос закрыт, видно новое имя", async () => {
+    await open({ getBlog: vi.fn().mockResolvedValueOnce(saved).mockResolvedValue(news), disableBlog: refuse() });
+    fireEvent.click(await screen.findByText("Выключить блог"));
+    fireEvent.click(screen.getByText("Да, выключить"));
+    expect(await text(/ваше действие не выполнено.*news\.a\.ru/)).toBeTruthy();
+    expect(screen.queryByText("Да, выключить")).toBeNull();
+    expect(field("Адрес блога").value).toBe("news.a.ru");
+  });
+
+  it("описание из старой формы: введенное остается, адрес новый, повтор идет с новой версией", async () => {
+    const save = refuse().mockRejectedValueOnce(new ApiRequestError("blog_changed", 409)).mockResolvedValue({ ...news, description: "Мое" });
+    await open({ getBlog: vi.fn().mockResolvedValueOnce(saved).mockResolvedValue(news), saveBlog: save });
+    fireEvent.click(await screen.findByText("Настройки блога"));
+    fireEvent.change(field(/Описание блога/), { target: { value: "Мое" } });
+    fireEvent.click(screen.getByText("Сохранить"));
+    expect(await text(/ваше действие не выполнено/)).toBeTruthy();
+    expect(save.mock.calls[0][0]).toMatchObject({ host: "blog.a.ru", version: "v1" });
+    expect(field(/Описание блога/).value).toBe("Мое");
+    fireEvent.click(screen.getByText("Сохранить"));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(save.mock.calls[1][0]).toMatchObject({ host: "news.a.ru", description: "Мое", version: "v2" });
+    await waitFor(() => expect(screen.queryByText(/не выполнено/)).toBeNull());
+  });
+
+  it("блог выключили в другом окне: введенное описание видно текстом", async () => {
+    await open({ getBlog: vi.fn().mockResolvedValueOnce(saved).mockResolvedValue(off), saveBlog: refuse() });
+    fireEvent.click(await screen.findByText("Настройки блога"));
+    fireEvent.change(field(/Описание блога/), { target: { value: "Мое" } });
+    fireEvent.click(screen.getByText("Сохранить"));
+    expect(await text(/Сейчас блог выключен\..*«Мое»/)).toBeTruthy();
+  });
+
+  it("экран вокруг перечитывается после отказа, только пока нет несохраненного ввода", async () => {
+    const onChange = vi.fn();
+    await open({ getBlog: vi.fn().mockResolvedValueOnce(saved).mockResolvedValue(news), saveBlog: refuse() }, "owner", { onChange });
+    fireEvent.click(await screen.findByText("Настройки блога"));
+    fireEvent.change(field(/Описание блога/), { target: { value: "Мое" } });
+    fireEvent.click(screen.getByText("Сохранить"));
+    expect(await text(/ваше действие не выполнено/)).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
+    cleanup();
+    await open({ getBlog: vi.fn().mockResolvedValueOnce(saved).mockResolvedValue(news), disableBlog: refuse() }, "owner", { onChange });
+    fireEvent.click(await screen.findByText("Выключить блог"));
+    fireEvent.click(screen.getByText("Да, выключить"));
+    expect(await text(/ваше действие не выполнено/)).toBeTruthy();
+    expect(onChange).toHaveBeenCalledOnce();
+  });
+
+  it("при ответе «в разделе сайта» выключенный в другом окне блог оставляет сообщение, а не пустое место", async () => {
+    const ready: BlogView = { ...news, version: "v1" };
+    await open({ getBlog: vi.fn().mockResolvedValueOnce(ready).mockResolvedValue(off), saveBlog: refuse() }, "owner", { onlyIfEnabled: true });
+    fireEvent.change(await screen.findByLabelText(/Описание блога/), { target: { value: "Мое" } });
+    fireEvent.click(screen.getByText("Сохранить"));
+    expect(await text(/Сейчас блог выключен\..*«Мое»/)).toBeTruthy();
+    expect(screen.queryByText("Подключить блог")).toBeNull();
+  });
+
+  it("перечитать не вышло: просим обновить страницу, вопрос закрыт", async () => {
+    await open({ getBlog: vi.fn().mockResolvedValueOnce(saved).mockRejectedValue(new ApiRequestError("network", 0)), disableBlog: refuse() });
+    fireEvent.click(await screen.findByText("Выключить блог"));
+    fireEvent.click(screen.getByText("Да, выключить"));
+    expect(await screen.findByText(/Обновите страницу и повторите/)).toBeTruthy();
+    expect(screen.queryByText("Да, выключить")).toBeNull();
+  });
+
+  it("автопроверка принесла другой блог: форма и вопрос не остаются от прежнего", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const tried: BlogView = { ...saved, dns: { status: "problem", problems: ["a_missing"], checked_at: "2026-12-22T10:00:00+00:00" } };
+      const save = vi.fn().mockResolvedValue(news);
+      await open({ getBlog: vi.fn().mockResolvedValue(tried), checkBlog: vi.fn().mockResolvedValue(news), saveBlog: save });
+      fireEvent.click(await screen.findByText("Настройки блога"));
+      fireEvent.change(field(/счетчика/), { target: { value: "12345" } });
+      fireEvent.click(screen.getByText("Выключить блог"));
+      await act(() => vi.advanceTimersByTimeAsync(AUTO_CHECK_MS));
+      expect(await text(/блог изменился/)).toBeTruthy();
+      expect(screen.queryByText(/не выполнено/)).toBeNull();
+      expect(screen.queryByText("Да, выключить")).toBeNull();
+      fireEvent.click(screen.getByText("Сохранить"));
+      await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ host: "news.a.ru", description: "Новости", metrika_id: "12345", version: "v2" })));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("домен подтвердился сам, пока висит вопрос «Выключить?»: вопрос закрывается, настройки прежние", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const tried: BlogView = { ...saved, dns: { status: "problem", problems: ["a_missing"], checked_at: "2026-12-22T10:00:00+00:00" } };
+      await open({ getBlog: vi.fn().mockResolvedValue(tried), checkBlog: vi.fn().mockResolvedValue({ ...news, version: "v1", host: "blog.a.ru" }) });
+      fireEvent.click(await screen.findByText("Выключить блог"));
+      await act(() => vi.advanceTimersByTimeAsync(AUTO_CHECK_MS));
+      expect(await text(/подтвердился домен/)).toBeTruthy();
+      expect(screen.queryByText("Да, выключить")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

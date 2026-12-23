@@ -155,6 +155,7 @@ def broken(monkeypatch):
 
     before = list(main.app.router.routes)
     main.app.add_api_route("/zz-boom/{item}", boom, methods=["GET"])
+    main.app.add_api_route("/public/zz-boom/{item}", boom, methods=["GET"])
     yield TestClient(main.app, raise_server_exceptions=False), sent
     main.app.router.routes[:] = before
 
@@ -168,6 +169,22 @@ def test_unhandled_error_answers_500_and_alerts_without_details(broken):
     assert "token-abc123" not in sent[0] and "секретный" not in sent[0] and "secret=1" not in sent[0]
     client.get("/zz-boom/2")
     assert len(sent) == 1 and main._errors.total == 2
+
+
+@pytest.mark.parametrize(
+    "path,site,credentials", [("/zz-boom/1", "cabinet", "true"), ("/public/zz-boom/1", "landing", None)])
+def test_unhandled_error_keeps_cors_headers(broken, path, site, credentials):
+    """Без заголовков CORS браузер скрывает ответ 500, и человек видит «Нет связи с сервером» (Issue #1385)."""
+    client, _sent = broken
+    own = {"cabinet": main._CABINET_ORIGIN, "landing": main._PUBLIC_ORIGINS[0]}
+    reply = client.get(path, headers={"Origin": own[site]})
+    assert (reply.status_code, reply.json()) == (500, {"error": "internal_error"})
+    assert reply.headers["access-control-allow-origin"] == own[site]
+    assert reply.headers.get("access-control-allow-credentials") == credentials
+    # чужому адресу и адресу соседнего пути ответ остается закрытым
+    other = own["landing" if site == "cabinet" else "cabinet"]
+    for origin in {"https://evil.example", other} - {own[site]}:
+        assert "access-control-allow-origin" not in client.get(path, headers={"Origin": origin}).headers
 
 
 def test_error_meter_repeats_after_window_with_count(monkeypatch):

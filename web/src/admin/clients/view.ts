@@ -11,8 +11,8 @@ export const STAGE: Record<ClientStage, { label: string; hint: string }> = {
   connecting: { label: "Подключает аналитику", hint: "Подключение начато, счетчик или сайт в Вебмастере не выбраны" },
   analytics_connected: { label: "Аналитика подключена", hint: "Метрика и Вебмастер выбраны: клиент готов к сбору чисел; публикация статей готовится отдельно" },
 };
-/** «Готов к работе» (поручение владельца 18.12, п. 4): не этап, а итог двух готовностей, сервер дает поле ready. */
-export const READY_LABEL = "Готов к работе";
+/** Готовность подключений: аналитика и подключенный либо ручной канал, сервер дает поле ready. */
+export const READY_LABEL = "Подключения готовы";
 /** Этап это готовность аналитики (решение 926): публикация статей своей строкой и своим следующим действием. */
 export const STAGES: ClientStage[] = ["registered", "site_added", "connecting", "analytics_connected"];
 
@@ -113,8 +113,8 @@ export function loginText(methods: ClientLoginMethod[] | undefined): string {
 }
 
 export const PUBLISH: Record<string, { label: string; tone?: Tone }> = {
-  connected: { label: "Автоматически", tone: "ok" },
-  manual: { label: "Клиент ставит сам", tone: "ok" },
+  connected: { label: "Канал подключен", tone: "ok" },
+  manual: { label: "Публикует клиент", tone: "ok" },
   team_pending: { label: "Настраиваем мы", tone: "warn" },
   developer_pending: { label: "Ждем помощника клиента", tone: "warn" },
   action_required: { label: "Не подключена", tone: "warn" },
@@ -180,6 +180,8 @@ const PUBLISH_FIX: Record<string, string> = {
   engine_changed: "Движок сайта сменился",
   place_conflict: "Доступ спорит с ответом клиента",
   dns_pending: "Не добавлена запись в DNS",
+  blog_dns: "Домен блога подтвержден, но запись домена не дает ему открыться",
+  blog_address: "Домен блога подтвержден, а его адрес не готов с нашей стороны (наша запись или разрешение на сертификат)",
   repo_needs_action: "Доступ к репозиторию сайта перестал работать",
   wp_needs_attention: "Доступ к WordPress перестал работать",
 };
@@ -227,10 +229,11 @@ export function nextActionText(action: AdminClientCard["next_action"]): NextText
     case "publish_developer_pending":
       return { title: "Публикацию подключает помощник клиента", hint: "Клиент передал задачу ИИ-агенту или разработчику. Если долго тихо, напишите клиенту." };
     case "publish_team_pending":
-      return { title: "Публикацию настраиваем мы", hint: "Доступ клиент дал, остальное за Echo AI: формат статьи или подключение на сервере." };
+      return { title: "Публикацию настраиваем мы", hint: reason === "blog_address" && why ? why + "." : "Доступ клиент дал, остальное за Echo AI: формат статьи или подключение на сервере." };
     case "publish_unknown":
       return { title: "Состояние публикации не прочиталось", hint: "Нет данных. Откройте карточку позже или проверьте подключение блога у клиента." };
     case "publish_error":
+      if (reason === "blog_dns") return { title: "Блог клиента пока не откроется", hint: why + ". Что исправить, написано на экране «Подключение блога»." };
       return { title: "Доступ к сайту для публикации перестал работать", hint: why ?? "Клиенту нужно обновить доступ в «Подключениях»." };
     case "wait_first_data":
       return { title: "Ждем первые данные", hint: "Сбор идет раз в сутки. Если данных нет больше суток, откройте источник ниже и посмотрите причину." };

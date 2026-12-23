@@ -441,6 +441,11 @@ def _sources(metrika="todo", webmaster="todo", reason=None, **rest):
     (["choose_counter"], {"metrika": "ok", "webmaster": "ok"}, None),
     (["install_code"], {"metrika": "no_visits", "webmaster": "ok"},
      {"code": "site_setup", "who": "client", "reason": "install_code", "urgent": False, "by_link": False}),
+    # на сайте визитов нет: это важнее прежнего счетчика в блоге
+    (["blog_old_counter"], {"metrika": "no_visits", "webmaster": "ok"},
+     {"code": "check_counter", "who": "client", "reason": None}),
+    (["blog_old_counter"], {"metrika": "ok", "webmaster": "ok"},
+     {"code": "site_setup", "who": "team", "reason": "blog_old_counter", "urgent": False, "by_link": False}),
     (["install_plugin"], {"metrika": "ok", "webmaster": "problem", "reason": "verification_needed"},
      {"code": "site_setup", "who": "client", "reason": "install_plugin", "urgent": True, "by_link": False}),
     (["install_code"], {"metrika": "reauth"}, {"code": "reconnect_metrika", "who": "client", "reason": None}),
@@ -496,3 +501,34 @@ def test_stage_carries_only_the_running_setup_of_this_address(db):
     site.url = "https://moved.example.test"
     db.commit()
     assert setup() is None  # настраивали прежний адрес
+
+
+def test_first_rights_check_error_is_not_connected(db):
+    """Issue #965: первая проверка прав вернула непонятное (INTERNAL_ERROR), прав еще не было: не «аналитика
+    подключена» и не «Готов к работе», хотя это техническая ошибка и разбираемся мы."""
+    cid = make(db, yandex="active", engine="other", blog_place="path", blog_url="https://x.example.test/blog/",
+               **{**CHOSEN, "wm_state": "INTERNAL_ERROR"})
+    rec(db, cid, "goals", {"visits": 5})
+    info = cs.stages(db, [cid], publish_connection.states)[cid]
+    wm_source = info["sources"]["webmaster"]
+    assert (wm_source["state"], wm_source["reason"], wm_source["checked"]) == ("error", "yandex_error", "access")
+    assert info["stage"] == "connecting" and info["ready"] is False
+    assert cs.next_action(info["stage"], info["sources"])["code"] == "tech_error_webmaster"
+
+
+def test_night_errors_keep_connected_analytics(db):
+    """Issue #965: уже подключенное не снимается ни ночным сбоем сбора, ни непонятным ответом повторной проверки прав,
+    пока есть числа этого сайта. Числа прежнего сайта прав на новый не доказывают."""
+    cid = make(db, yandex="active", **CHOSEN)
+    rec(db, cid, "goals", {"visits": 5})
+    rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})
+    sh.record_error(db, cid, "search", sh.norm_subject(CHOSEN["webmaster_host_id"]), "yandex_unavailable")
+    assert cs.stages(db, [cid])[cid]["stage"] == "analytics_connected"
+    db.execute(update(Site).where(Site.client_id == cid).values(wm_state="INTERNAL_ERROR"))
+    db.commit()
+    info = cs.stages(db, [cid])[cid]
+    assert info["sources"]["webmaster"]["reason"] == "yandex_error" and info["stage"] == "analytics_connected"
+    db.execute(update(Site).where(Site.client_id == cid).values(webmaster_host_id="https:new.example.test:443",
+                                                                 url="https://new.example.test"))
+    db.commit()
+    assert cs.stages(db, [cid])[cid]["stage"] == "connecting"

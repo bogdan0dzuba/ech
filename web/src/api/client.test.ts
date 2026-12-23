@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeWordPress } from "./client";
+import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
 import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
 import { PROJECT_HEADER, activeProject, setActiveProject, setTabView } from "./project";
@@ -8,6 +8,12 @@ import { ApiRequestError } from "./types";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 describe("боевой клиент API", () => {
+  it("подключения сайта: ссылка только http(s), старый сервер без новых полей не ломает список", () => {
+    const row = { key: "telegram", state: "on", name: "Новости", kind: null, checked_at: null, checked: null, note: null, optional: false };
+    const got = normalizeSiteConnections({ items: [{ ...row, url: "https://t.me/news", autopost: false }, { ...row, url: "javascript:alert(1)", autopost: "да" }, row] });
+    expect(got.map((c) => [c.url, c.autopost])).toEqual([["https://t.me/news", false], [null, null], [null, null]]);
+  });
+
   it("дополнительное право Вебмастера запрашиваем только по отдельной кнопке", async () => {
     const f = vi.fn().mockImplementation(async () => json({ url: "https://oauth.yandex.ru/authorize?x=1" }));
     const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
@@ -81,6 +87,13 @@ describe("боевой клиент API", () => {
       code: "invalid_url",
       status: 422,
     });
+  });
+
+  it("ответ 500 показывается своим текстом, а не «Нет связи» (Issue #1385)", async () => {
+    const api = createHttpApi("https://api.test", vi.fn(async () => json({ error: "internal_error" }, 500)));
+    const e = await api.me(undefined, true).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: "internal_error", status: 500 });
+    expect(errorText(e)).toBe("Сервер не смог выполнить запрос. Повторите чуть позже.");
   });
 
   it("сбой сети дает код network", async () => {
@@ -486,6 +499,19 @@ describe("Google: клиент API", () => {
     expect((f.mock.calls[0] as [string, RequestInit])[0]).toBe("https://api.test/api/connections/google/start");
     await expect(api.startGoogleConnect()).rejects.toMatchObject({ code: "bad_login_url" });
     await expect(api.startGoogleConnect()).rejects.toMatchObject({ code: "not_configured", status: 503 });
+  });
+
+  it("отключение передает показанную версию подключения, без нее адрес прежний", async () => {
+    const f = vi.fn().mockImplementation(async () => json({}));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const v = "2026-12-23T07:00:00.123456+00:00";
+    const calls = [[api.revokeYandex, "connections/yandex"], [api.revokeGoogle, "connections/google"], [api.disconnectTelegram, "connections/telegram"], [api.disconnectVk, "connections/vk"], [api.disconnectWordPress, "connections/wordpress"], [api.disconnectRepoAccess, "repo-access"]] as const;
+    for (const [call, path] of calls) {
+      await call(v);
+      await call(null);
+      const urls = f.mock.calls.splice(0).map(([url]) => url as string);
+      expect(urls).toEqual([`https://api.test/api/${path}?expected=2026-12-23T07%3A00%3A00.123456%2B00%3A00`, `https://api.test/api/${path}`]);
+    }
   });
 
   it("PUT /api/site/google шлет только переданные поля, null снимает выбор", async () => {
@@ -967,5 +993,17 @@ describe("клиент ответа и режим поддержки (A10-01, A1
     expect(headers).toEqual(["p2", "p1"]);
     expect(activeProject()).toBe("p1");
     setActiveProject(null);
+  });
+});
+
+describe("блог на поддомене: выключение называет показанный блог", () => {
+  it("версия и подтверждение уходят в адресе запроса; без версии (прежний сервер) только подтверждение", async () => {
+    const f = vi.fn().mockImplementation(async () => json({ configured: true, state: "ready", version: "v1", ownership: { verified: true } }));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const seen = await api.getBlog();
+    await api.disableBlog(seen);
+    await api.disableBlog({ ...seen, version: null });
+    expect(f.mock.calls.slice(1).map((c) => (c as [string, RequestInit])[0])).toEqual(["https://api.test/api/blog?version=v1&verified=true", "https://api.test/api/blog?verified=true"]);
+    expect((f.mock.calls[1] as [string, RequestInit])[1].method).toBe("DELETE");
   });
 });

@@ -154,7 +154,7 @@ def _data(stage: str, sources: dict, setup: dict | None = None) -> dict:
 def _publish_channel(has_site: bool, publish: dict | None) -> dict:
     nxt = stage_mod.next_publish(has_site, publish)
     if nxt["code"] == "none":
-        return _step("publish_channel", True, "ok", text="Статьи выходят сами или клиент ставит их сам.")
+        return _step("publish_channel", True, "ok", text="Канал публикации подключен или статьи ставит клиент.")
     text = {
         "publish_unknown": "Состояние публикации не прочиталось: нет данных.",
         "publish_action_required": "Клиент не выбрал, как статьи будут выходить на сайт («Подключение блога»).",
@@ -162,6 +162,10 @@ def _publish_channel(has_site: bool, publish: dict | None) -> dict:
         "publish_team_pending": "Доступ клиент дал, подключение публикации за командой Echo AI.",
         "publish_error": "Доступ к сайту для публикации перестал работать: клиенту нужно обновить доступ.",
     }.get(nxt["code"], "Публикация статей не подключена.")
+    text = {
+        "blog_dns": "Домен блога подтвержден, но блог пока не откроется: клиенту нужно исправить запись домена.",
+        "blog_address": "Домен блога подтвержден, но блог пока не откроется: адрес не готов с нашей стороны.",
+    }.get(nxt.get("reason") or "", text)
     code = nxt["code"] + ("." + nxt["reason"] if nxt.get("reason") else "")
     return _step("publish_channel", False, code, nxt["who"], text)
 

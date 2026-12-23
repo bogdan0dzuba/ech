@@ -8,6 +8,7 @@ import { beginGoogleConnect } from "../auth/login";
 import { useMe, useSession } from "../auth/session";
 import { LEGAL } from "../config";
 import { googleErrorText } from "../errors";
+import { expectedGoogle, isConnectionChanged, isSiteChanged } from "../expectedSite";
 import type { GoogleOffers } from "../google";
 import { GA4_ABOUT, GA4_ONLY_EXISTING, GA4_WHY_NOT_ALL, GOOGLE_DISCONNECT_ERASES, GOOGLE_DISCONNECT_ERASES_LINK, GOOGLE_REVOKE_LINK, GOOGLE_UNVERIFIED_NOTE, GOOGLE_NOW, GOOGLE_PERMISSIONS_URL, GOOGLE_REVOKE_OK, GOOGLE_REVOKE_UNCONFIRMED, google, googleActive, googleAddAdvice, googleAvailable, googleGrants, googleNotOfferedText, googleOffers, googlePartialText, googleReasonText, googleReconnectLoses, googleSourceErrorText, gscLabel } from "../google";
 import { isOwner } from "../roles";
@@ -18,6 +19,7 @@ import { OtherAccount, OthersToggle, ResourceNote, StaleChoice } from "./Resourc
 import { GoogleSetup, googleNeeds } from "./GoogleSetup";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, toast } from "../ui/kit";
 import { CONNECTION_STATUS } from "../ui/status";
+import { useAsked } from "../ui/useAsked";
 
 /** Подробности о данных Google для тех, кто хочет знать больше: под раскрытием, чтобы шаг читался одной строкой. */
 function GoogleMore() {
@@ -92,17 +94,17 @@ function GrantList({ conn, offers }: { conn: ReturnType<typeof google>; offers: 
 export function GoogleCard() {
   const api = useApi();
   const me = useMe();
-  const { refresh } = useSession();
+  const { refresh, refreshQuiet } = useSession();
   const g = google(me);
   const owner = isOwner(me);
   const connect = useGoogleConnect();
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useAsked(g?.version);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
 
   const active = googleActive(g);
-  if (!me.google_available && !active && !unconfirmed) return null;
+  if (!me.google_available && !active && !unconfirmed && !error) return null;
   const st = CONNECTION_STATUS[g?.status ?? "not_connected"];
   const offers = googleOffers(me);
   // Что доступно клиенту: предлагаемое плюс уже выданное (решение 103, п. 2). «Пока не подключаем» только для не предлагаемого и не выданного.
@@ -114,13 +116,17 @@ export function GoogleCard() {
     setBusy(true);
     setError(null);
     try {
-      const r = await api.revokeGoogle();
+      const r = await api.revokeGoogle(g?.version);
       // Токены уже стерты: итог показываем сразу, даже если перечитать состояние не получится.
       setConfirm(false);
       setUnconfirmed(r.google_revoked ? null : g?.delegated ? GOOGLE_REVOKE_LINK : GOOGLE_REVOKE_UNCONFIRMED);
       if (r.google_revoked) toast(GOOGLE_REVOKE_OK);
     } catch (e) {
       setError(googleErrorText(e));
+      if (isConnectionChanged(e)) {
+        setConfirm(false);
+        void refreshQuiet().catch(() => undefined);
+      }
       setBusy(false);
       return;
     }
@@ -247,7 +253,7 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
   siteRef.current = me.site;
   const [state, setState] = useState<DiscoverState>({ status: "idle" });
   const started = useRef(false);
-  const keyRef = useRef(siteKey);
+  const keyRef = useRef(cacheKey);
   const seq = useRef(0);
   // Есть ли на экране список: тогда 429 оставляет его с подсказкой, и повторять самим незачем.
   const shown = useRef(false);
@@ -289,21 +295,23 @@ export function useGoogleDiscover(enabled: boolean, siteKey: string | null = nul
       },
     );
   }, [api]);
-  // Адрес сайта сменился (например, на шаге «Сайт»): список, отметки «Совпадает» и предвыбор прежнего домена не показываем, ищем заново.
+  // Сменился сайт, доступ Google или его права (№1206): список, отметки «Совпадает», предвыбор и поздний ответ прежнего
+  // доступа не показываем, ищем заново.
   useEffect(() => {
-    if (keyRef.current !== siteKey) {
-      keyRef.current = siteKey;
+    if (keyRef.current !== cacheKey) {
+      keyRef.current = cacheKey;
       started.current = false;
       seq.current++;
+      if (timer.current) clearTimeout(timer.current);
       setState({ status: "idle" });
     }
-  }, [siteKey]);
+  }, [cacheKey]);
   useEffect(() => {
     if (enabled && !started.current) {
       started.current = true;
       run(false);
     }
-  }, [enabled, siteKey, run]);
+  }, [enabled, cacheKey, run]);
   const retry = useCallback(() => run(true), [run]);
   // Выбор живет здесь, а не в шаге: «Назад» и «Дальше» его не теряют. Он относится к этому клиенту, доступу и сайту.
   const [chosen, setChosen] = useState<{ key: string; picks: GooglePicks }>({ key: cacheKey, picks: {} });
@@ -591,7 +599,7 @@ export function GoogleStep({
 }) {
   const api = useApi();
   const me = useMe();
-  const { refresh } = useSession();
+  const { refresh, refreshQuiet } = useSession();
   const g = google(me);
   const connected = g?.status === "connected";
   const connect = useGoogleConnect(back);
@@ -649,25 +657,28 @@ export function GoogleStep({
     setError(null);
     try {
       if (changed) {
-        await api.saveGoogleSite(body);
+        await api.saveGoogleSite({ ...body, expected: expectedGoogle(me.site, Object.keys(body)) });
         await refresh();
       }
       onNext(changed);
     } catch (e) {
       setError(googleErrorText(e));
+      if (isSiteChanged(e)) void refreshQuiet().catch(() => undefined);
     } finally {
       setBusy(false);
     }
   }
 
   async function clearSaved(which: "gsc" | "ga4") {
+    const field = which === "gsc" ? "gsc_site_url" : "ga4_property_id";
     setClearing(which);
     setError(null);
     try {
-      await api.saveGoogleSite(which === "gsc" ? { gsc_site_url: null } : { ga4_property_id: null });
+      await api.saveGoogleSite({ [field]: null, expected: expectedGoogle(me.site, [field]) });
       await refresh();
     } catch (e) {
       setError(googleErrorText(e));
+      if (isSiteChanged(e)) void refreshQuiet().catch(() => undefined);
     } finally {
       setClearing(null);
     }

@@ -76,8 +76,8 @@ def _member(db: Session, acc: Account, project_id: UUID) -> tuple:
 @router.get("/{project_id}/connections")
 def get_site_connections(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
     """Что именно подключено на сайте из списка (Issue #1316): названия и состояния, без ключей и чисел."""
-    client, _role = _member(db, acc, project_id)
-    return JSONResponse({"items": site_connections.view(db, client.id)}, headers=NO_STORE)
+    client, role = _member(db, acc, project_id)
+    return JSONResponse({"items": site_connections.view(db, client.id, role == "owner")}, headers=NO_STORE)
 
 
 @router.get("/{project_id}/weekly-report")
@@ -207,8 +207,8 @@ def set_team_project(body: TeamProjectBody, admin: Admin = Depends(require_super
 
 @router.get("/team/{project_id}")
 def get_team_project(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
-    shared = team_project.shared(db, acc.user)
-    if shared is None or shared[0].id != project_id:
+    shared = team_project.visible(db, acc.user, project_id)
+    if shared is None:
         raise HTTPException(404, "project_not_found")
     return JSONResponse(team_project.overview(db, *shared), headers=NO_STORE)
 
@@ -216,8 +216,8 @@ def get_team_project(project_id: UUID, acc: Account = Depends(account), db: Sess
 @router.get("/team/{project_id}/articles/{article_id}")
 def get_team_article(project_id: UUID, article_id: UUID, acc: Account = Depends(account),
                      db: Session = Depends(get_db)):
-    shared = team_project.shared(db, acc.user)
-    if shared is None or shared[0].id != project_id:
+    shared = team_project.visible(db, acc.user, project_id)
+    if shared is None:
         raise HTTPException(404, "project_not_found")
     article = team_project.article_detail(db, project_id, article_id)
     if article is None:

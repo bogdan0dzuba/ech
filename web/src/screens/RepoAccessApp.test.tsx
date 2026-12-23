@@ -304,4 +304,17 @@ describe("выбор репозитория после возврата с GitHu
     expect(await within(chooser).findByText(/GitHub не показывает приложению такой репозиторий/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Подключить выбранный" })).toBeTruthy();
   });
+
+  it.each(["superseded", "site_changed"])("выбор опоздал (%s): список закрыт, состояние перечитано", async (code) => {
+    markGithubChoose();
+    const getRepoAccess = vi.fn().mockResolvedValue({ ...appRow, repo: "acme/new" });
+    await show({ getRepoAccess, getGithubAppChoices: vi.fn().mockResolvedValue({ items, more: false, wholeAccount: false }), chooseGithubAppRepo: vi.fn().mockRejectedValue(new ApiRequestError(code, 409)) });
+    await userEvent.click(await screen.findByRole("radio", { name: /acme\/site/ }));
+    const before = getRepoAccess.mock.calls.length;
+    await userEvent.click(screen.getByRole("button", { name: "Подключить выбранный" }));
+    const chooser = document.querySelector("[data-repo-chooser]") as HTMLElement;
+    expect(await within(chooser).findByText(code === "superseded" ? /Это подключение не сохранено/ : /Адрес сайта в кабинете изменился/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Подключить выбранный" })).toBeNull();
+    await waitFor(() => expect(getRepoAccess.mock.calls.length).toBe(before + 1));
+  });
 });

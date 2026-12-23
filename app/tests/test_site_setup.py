@@ -9,12 +9,13 @@ import threading
 import time
 import uuid
 from datetime import timedelta
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
 from helpers import FakeGateway
-from sqlalchemy import func, select, text, update
+from sqlalchemy import event, func, select, text, update
 from test_publisher import make_client
 
 from echo_api import access_site, connections, repo_access, site_check, site_probe
@@ -25,6 +26,7 @@ from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.models import (
     AppUser,
+    AuditLog,
     Client,
     ClientBlog,
     Connection,
@@ -35,6 +37,7 @@ from echo_api.models import (
     SiteProbe,
     SiteSetup,
     SiteSetupOp,
+    WpCredential,
     now,
 )
 from echo_api.publishing import site_template
@@ -47,6 +50,11 @@ WP_USER, WP_PASS = "echo-ai", "abcdEFGH1234ijklMNOP5678"
 ALL = ["counter_create", "webmaster_add", "install_blog", "install_wordpress"]
 WRITE = "login:info metrika:read metrika:write webmaster:hostinfo webmaster:verify"
 READ = "login:info metrika:read webmaster:hostinfo webmaster:verify"
+
+
+class Gateway(FakeGateway):
+    def user_info(self, access_token):
+        return self.info
 
 
 class SiteWorld:
@@ -108,6 +116,7 @@ class SiteWorld:
         return {k: found[k] for k in ("id", "name", "site")}
 
     def metrika_table(self, token, counter, dimensions, metrics, date_from, date_to, limit, sort):
+        assert counter in self.visits
         assert (dimensions, metrics, sort) == (["ym:s:startURLDomain"], ["ym:s:visits"], "visits")
         if self.table_error:
             raise ApiError(self.table_error)
@@ -201,7 +210,7 @@ class SiteWorld:
         return session_factory()
 
     def yandex(self):
-        return FakeGateway(), self
+        return Gateway(), self
 
     def wordpress(self, creds):
         return WordPressAdapter(creds, marker_secret=b"s" * 32, transport=httpx.MockTransport(self.wp),
@@ -421,6 +430,203 @@ def test_lost_reply_is_reconciled_by_reading(db, world, write_on):
     op = ops(db, cid, "counter_create")
     assert (len(op), op[0].status, op[0].resource, world.created) == (1, "done", "70001", 1)
     assert ss.site_of(db, cid).metrika_counter_id == 70001
+
+
+@pytest.mark.parametrize("domains, chosen", [({"other.example": 120}, None), ({"HOST": 3}, 555002)])
+def test_unknown_creation_is_not_settled_by_running_foreign_code(db, world, write_on, domains, chosen):
+    """Приемка 1415: создание не удалось, а на сайте заработал код счетчика другого адреса. Созданным его не считаем:
+    после ожидания он проходит ту же проверку визитов."""
+    cid, uid = make(db, world, engine="tilda")
+    world.engine, world.create_mode = "tilda", "no:unavailable"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    world.counters, world.visits = [dict(THEIRS)], {555002: 123}
+    world.domains = {world.host if d == "HOST" else d: n for d, n in domains.items()}
+    real_scan(world, ['<script>ym(555002,"init",{})</script>'])
+    go(db, cid, world, 2)
+    assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"]
+    assert ss.site_of(db, cid).metrika_counter_id is None
+    db.execute(update(SiteSetupOp).values(created_at=func.now() - timedelta(minutes=16)))
+    db.commit()
+    go(db, cid, world, 2)
+    assert [(o.status, o.resource) for o in ops(db, cid, "counter_create")] == [("failed", None)]
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == chosen and world.created == 0
+    assert [n["reason"] for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"] == (
+        [] if chosen else ["other_address"])
+
+
+@pytest.mark.parametrize("mode", ["yes:unavailable", "no:unavailable"])
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("live", [70001, 555002, None])
+def test_lost_reply_and_two_counters_of_the_same_address(db, world, write_on, mode, first, live):
+    """Раунд 12: порядок в списке Метрики не доказывает, какой счетчик создали мы. Работающий на сайте берем, поверх
+    него второй не ставим; без кода на сайте выбирает человек, создание не повторяем."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.create_mode, world.plugin = mode, dict(EMPTY)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    other = {"id": 555002, "name": "Другой", "site": world.host, "mirrors": []}
+    ours = {"id": 70001, "name": world.host, "site": world.host, "mirrors": []}
+    world.counters = [other, ours] if first else [ours, other]
+    if live:
+        real_scan(world, ['<script>ym(%d,"init",{})</script>' % live])
+    created = world.created
+    go(db, cid, world, 2)
+    db.expire_all()
+    [op] = ops(db, cid, "counter_create")
+    asked = [n for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"]
+    assert ss.site_of(db, cid).metrika_counter_id == live and world.created == created
+    assert world.plugin["metrika_id"] == ""  # код уже на сайте или счетчик не выбран: плагину номер не передаем
+    if live:
+        assert (op.status, op.error, op.resource, asked) == ("failed", "not_identified", None, [])
+        return
+    assert op.status == "unknown" and [n["reason"] for n in asked] == ["created_unknown"]
+    assert {c["id"] for c in asked[0]["counters"]} == {"70001", "555002"}
+    db.execute(update(SiteSetupOp).values(created_at=func.now() - timedelta(minutes=16)))
+    db.commit()
+    go(db, cid, world)
+    assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"] and world.created == created
+    db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=555002))  # человек выбрал
+    db.commit()
+    go(db, cid, world)
+    assert [(o.status, o.error) for o in ops(db, cid, "counter_create")] == [("failed", "not_identified")]
+    assert world.plugin["metrika_id"] == "555002" and world.created == created
+
+
+def test_lost_reply_and_a_running_number_not_in_the_list_yet(db, world, write_on):
+    """На сайте уже работает номер, которого в списке еще нет: единственный в списке созданным не считаем."""
+    cid, uid = make(db, world, engine="tilda")
+    world.engine, world.create_mode = "tilda", "no:unavailable"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    other = {"id": 555002, "name": "Другой", "site": world.host, "mirrors": []}
+    world.counters = [other]
+    real_scan(world, ['<script>ym(70001,"init",{})</script>'])
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None
+    assert [n["reason"] for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"] == ["created_unknown"]
+    world.counters = [other, {"id": 70001, "name": "", "site": world.host, "mirrors": []}]
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001
+
+
+@pytest.mark.parametrize("engine", ["wordpress", "tilda"])
+@pytest.mark.parametrize("minutes", [0, 16])
+def test_number_seen_once_is_remembered_when_the_page_loses_it(db, world, write_on, engine, minutes):
+    """Раунд 13: 70001 работал на главной, а в списке был только 555002. Один проход страница пришла без кода (кеш), и
+    создание приписывалось 555002: на сайте оказывались оба."""
+    cid, uid = make(db, world, engine=engine)
+    if engine == "wordpress":
+        wp_access(db, cid, uid, world)
+        world.plugin = dict(EMPTY)
+    world.engine, world.create_mode = engine, "no:unavailable"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    other = {"id": 555002, "name": "Другой", "site": world.host, "mirrors": []}
+    world.counters = [other]
+    live = ['<script>ym(70001,"init",{})</script>']
+    real_scan(world, live)
+    go(db, cid, world)
+    live[0] = "<p>кода нет</p>"
+    db.execute(update(SiteSetupOp).values(created_at=SiteSetupOp.created_at - timedelta(minutes=minutes)))
+    db.commit()
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None and (world.plugin or EMPTY)["metrika_id"] == ""
+    assert [(o.status, o.after["appeared"]) for o in ops(db, cid, "counter_create")] == [("unknown", ["70001"])]
+    live[0] = '<script>ym(70001,"init",{})</script>'
+    world.counters = [other, {"id": 70001, "name": "", "site": world.host, "mirrors": []}]
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001 and (world.plugin or EMPTY)["metrika_id"] == ""
+
+
+@pytest.mark.parametrize("case", ["old_code", "held", "full", "both_live"])
+def test_lost_reply_when_one_candidate_is_enough_and_when_not(db, world, write_on, case):
+    """Чужой код, стоявший до создания, и счетчик другого проекта не мешают узнать свой; обрезанный список и два
+    работающих номера нашего адреса оставляют выбор человеку."""
+    cid, uid = make(db, world, engine="tilda")
+    world.engine, world.create_mode = "tilda", "yes:unavailable"
+    if case == "old_code":
+        real_scan(world, [OTHER])
+    begin(db, cid, uid, [*ALL, "counter_new"])
+    go(db, cid, world)
+    other = {"id": 555002, "name": "Другой", "site": world.host, "mirrors": []}
+    if case == "held":
+        twin = make_client(db, "twin", world.url, baseline=False)
+        db.add(Membership(user_id=uid, client_id=twin, role="owner"))
+        db.execute(update(Site).where(Site.client_id == twin).values(metrika_counter_id=555002))
+        db.commit()
+        world.counters.insert(0, other)
+    elif case == "full":
+        world.counters += [{"id": 1000 + i, "name": "", "site": "a%d.example" % i, "mirrors": []} for i in range(99)]
+    elif case == "both_live":
+        world.counters.insert(0, other)
+        real_scan(world, ['<script>ym(70001,"init",{});ym(555002,"init",{})</script>'])
+    go(db, cid, world)
+    db.expire_all()
+    [op] = ops(db, cid, "counter_create")
+    sure = case in ("old_code", "held")
+    assert (op.status, op.resource) == (("done", "70001") if sure else ("unknown", None)) and world.created == 1
+    assert ss.site_of(db, cid).metrika_counter_id == (70001 if sure else None)
+
+
+@pytest.mark.parametrize("doubt", ["closed", "manager", "own_and_manager", "variable", "asleep"])
+def test_lost_reply_and_a_page_that_hides_the_running_counter(db, world, write_on, doubt):
+    """Приемка 1416: главная не прочитана или показывает не все, а на ней уже работает 555002. Созданный без ответа
+    70001 сами не выбираем и плагину не передаем: сначала ждем чтения, потом спрашиваем человека."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.create_mode, world.plugin = "yes:unavailable", dict(EMPTY)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    if doubt == "closed":
+        world.probe_status = "no_data"
+    else:
+        manager = '<script src="https://www.googletagmanager.com/gtm.js?id=GTM-A"></script>'
+        real_scan(world, [{
+            "manager": manager,
+            "own_and_manager": manager + '<script>const later=()=>ym(70001,"init",{});</script>',
+            "variable": '<script src="https://mc.yandex.ru/metrika/tag.js"></script><script>ym(id,"init",{})</script>',
+            "asleep": '<script>const later=()=>ym(555002,"init",{});</script>'}[doubt]])
+
+    def asked():
+        db.expire_all()
+        assert ss.site_of(db, cid).metrika_counter_id is None and world.plugin["metrika_id"] == ""
+        assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"] and world.created == 1
+        return [n["reason"] for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"]
+
+    go(db, cid, world)
+    assert asked() == (["created_unknown"] if doubt == "asleep" else [])
+    db.execute(update(SiteSetupOp).values(created_at=func.now() - timedelta(minutes=16)))
+    db.commit()
+    go(db, cid, world)
+    assert asked() == ["created_unknown"]
+    real_scan(world, ["<p>кода нет</p>"])  # главная прочиталась, другого номера нет: свой узнаем сами
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001
+
+
+def test_lost_reply_and_a_running_foreign_counter_leave_the_choice_to_a_person(db, world, write_on):
+    """Созданный без ответа счетчик в списке есть, но на сайте заработал чужой: второй поверх не ставим."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.create_mode, world.plugin = "yes:unavailable", dict(EMPTY)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    world.counters.insert(0, dict(THEIRS))
+    real_scan(world, ['<script>ym(555002,"init",{})</script>'])
+    go(db, cid, world)
+    db.expire_all()
+    [asked] = [n for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"]
+    assert asked["reason"] == "created_unknown" and {c["id"] for c in asked["counters"]} == {"70001", "555002"}
+    assert ops(db, cid, "counter_create")[0].status == "unknown" and world.plugin["metrika_id"] == ""
+    assert ss.site_of(db, cid).metrika_counter_id is None and world.created == 1
 
 
 def test_unknown_creation_is_not_repeated_until_person_asks(db, world, write_on):
@@ -644,7 +850,7 @@ def test_link_account_without_the_site_waits_for_a_person(db, world, write_on, b
     world.metrika_counters = world.webmaster_hosts = lambda token: pytest.fail("чужой аккаунт не читаем")
     go(db, cid, world, 2)
     site = ss.site_of(db, cid)
-    assert codes(db, cid) == ["check_account"] and ops(db, cid) == []
+    assert ss.setup_of(db, cid).needs == [{"code": "check_account", "account": "ivan"}] and ops(db, cid) == []
     assert (site.metrika_counter_id, site.webmaster_host_id, world.added) == (None, None, 0)
     offer = [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
     assert "account_checked" in offer
@@ -862,6 +1068,65 @@ def test_only_a_counter_from_the_page_proves_the_account(db, world, by_link, on_
     assert ("write_consent" in codes(db, cid)) is not asked
 
 
+@pytest.mark.parametrize("site, asked", [("client.example", False), ("other.example", True)])
+def test_two_counters_on_the_page_prove_the_account(db, world, by_link, site, asked):
+    """На сайте работают два счетчика этого аккаунта: чей он, уже видно, остается выбрать главный."""
+    cid, uid = by_link()
+    world.counters = [{"id": n, "name": "x", "site": site, "mirrors": []} for n in (555001, 555002)]
+    world.html_ids = ["555001", "555002"]
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ("check_account" in codes(db, cid)) is asked
+    assert ("choose_counter" in codes(db, cid)) is not asked and world.added == (0 if asked else 1)
+
+
+@pytest.mark.parametrize("end", ["expired", "held", "revoked"])
+def test_login_is_kept_only_while_the_question_is_open(db, world, by_link, monkeypatch, end):
+    cid, uid = by_link()
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "check_account", "account": "ivan"}]
+    if end == "revoked":
+        connections.revoke(db, cid)
+    else:
+        if end == "held":
+            monkeypatch.setattr(ss.service_hold, "is_held", lambda *a: True)
+        else:
+            db.execute(update(SiteSetup).values(deadline_at=func.now() - timedelta(seconds=1)))
+            db.commit()
+        go(db, cid, world)
+    db.expire_all()
+    assert ss.setup_of(db, cid).needs == [{"code": "check_account"}]
+
+
+def test_silent_metrika_is_retried_before_asking(db, world, by_link, monkeypatch):
+    """Списка счетчиков нет: «прав не видно» сказать нельзя. Но долгий сбой не должен оставить без вопроса."""
+    def silent(token):
+        raise ApiError("unavailable")
+
+    cid, uid = by_link()
+    world.html_ids = ["555001", "555002"]
+    world.metrika_counters = silent
+    begin(db, cid, uid)
+    go(db, cid, world)
+    row = ss.setup_of(db, cid)
+    assert row.needs == [] and (row.next_at - row.checked_at).total_seconds() == ss.SOON
+    for _ in range(ss.SOON_CHECKS):
+        go(db, cid, world)
+    assert codes(db, cid) == ["check_account"] and world.added == 0
+
+
+def test_unknown_login_still_asks(db, world, by_link, monkeypatch):
+    def broken(self, token):
+        raise y.OAuthError("нет связи")
+
+    monkeypatch.setattr(Gateway, "user_info", broken)
+    cid, uid = by_link()
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "check_account"}]
+
+
 def test_unread_site_is_not_a_reason_to_ask(db, world, by_link, monkeypatch):
     cid, uid = by_link()
     begin(db, cid, uid)
@@ -990,6 +1255,48 @@ def test_other_code_on_the_page_is_reported(db, world):
     begin(db, cid, uid)
     go(db, cid, world)
     assert "webmaster_other_code" in codes(db, cid) and ss.site_of(db, cid).wm_state == "VERIFICATION_FAILED"
+
+
+def test_plugin_is_asked_even_before_its_own_consent(db, world):
+    """Движок узнали после согласия: клиент ставит плагин по ссылке, вставлять код руками не просим. Доступ есть, а
+    согласия передавать номера нет: прежняя просьба, номера плагину не пишем."""
+    cid, uid = make(db, world)
+    begin(db, cid, uid, ["counter_create", "webmaster_add"])
+    go(db, cid, world)
+    need = [n for n in ss.setup_of(db, cid).needs if n["code"] in ("install_plugin", "install_code")]
+    assert need == [{"code": "install_plugin", "connected": False}]
+    wpc.allow_call(db, cid)  # «Подключить сайт» до установки плагина: остается пустая строка, это не доступ
+    db.commit()
+    again(db, cid)
+    go(db, cid, world)
+    assert "install_plugin" in codes(db, cid)
+    world.plugin = dict(EMPTY)
+    wp_access(db, cid, uid, world)
+    for status, code in (("needs_action", "reconnect_wordpress"), ("active", "install_code")):
+        db.execute(update(WpCredential).where(WpCredential.client_id == cid).values(status=status, reason=None))
+        db.commit()
+        again(db, cid)
+        go(db, cid, world)
+        assert code in codes(db, cid) and world.plugin_writes == 0, (status, codes(db, cid))
+    assert "install_plugin" not in codes(db, cid)
+
+
+def test_plugin_allowed_during_a_pass_is_not_lost(db, world):
+    """Клиент нажал «Разрешить», пока шел проход: его причины без нового действия не записываем, повторяем сразу."""
+    cid, uid = make(db, world)
+    begin(db, cid, uid, ["counter_create", "webmaster_add"])
+    world.plugin = dict(EMPTY)
+    wp_access(db, cid, uid, world)
+    db.commit()
+    world.on_probe = lambda: aside(lambda s: (ss.allow_plugin(s, cid, uid), s.commit()))
+    ss.run(cid, world)
+    world.on_probe = None
+    db.expire_all()
+    setup = ss.setup_of(db, cid)
+    assert setup.needs == [] and setup.next_at <= now() and world.plugin_writes == 0
+    again(db, cid)
+    go(db, cid, world)
+    assert world.plugin_writes == 1 and "install_code" not in codes(db, cid)
 
 
 def test_rights_are_confirmed_only_with_consent(db, world):
@@ -1162,8 +1469,13 @@ THEIRS = {"id": 555002, "name": "Чужой", "site": "other.example", "mirrors"
     ("", [OURS, THEIRS], 555001, None),
     (OFF_OTHER, [THEIRS], None, "choose_counter"),
     ('<script>ym(555002,"init",{})</script>', [OURS, THEIRS], None, "choose_counter"),
-    ('<script>ym(555002,"init",{})</script>', [THEIRS], 555002, None),
+    ('<script>ym(555002,"init",{})</script>', [THEIRS], None, "choose_counter"),  # раунд 11: визитов отсюда нет
     ('<script type="text/plain">ym(555001,"init",{})</script>', [OURS], 555001, None),
+    # раунд 10: функцию и метод никто не вызывает
+    ("<script>const later=()=>ym(555002,'init',{});</script>", [THEIRS], None, "choose_counter"),
+    ("<script>const app={later(){ym(555002,'init',{})}};</script>", [THEIRS], None, "choose_counter"),
+    ("<script>class App{later(){ym(555002,'init',{})}}</script>", [THEIRS], None, "choose_counter"),
+    ("<script>const later=()=>ym(555002,'init',{});later()</script>", [THEIRS], None, "choose_counter"),
 ])
 def test_switched_off_code_does_not_bind_a_counter_of_another_domain(db, world, page, counters, chosen, need):
     cid, uid = make(db, world, engine="tilda")
@@ -1178,6 +1490,41 @@ def test_switched_off_code_does_not_bind_a_counter_of_another_domain(db, world, 
         assert need in codes(db, cid)
     if chosen != 555002:
         assert ss.view(db, cid)["steps"]["data"] is False
+
+
+@pytest.mark.parametrize("domains, error, chosen", [
+    ({"HOST": 3, "other.example": 120}, None, 555002), ({"other.example": 123}, None, None), ({}, None, None),
+    ({"HOST": 3}, "unavailable", None),
+])
+def test_running_code_of_another_domain_needs_visits_from_here(db, world, domains, error, chosen):
+    """Раунд 11: что код работает, разбор страницы только предполагает. Номер чужого адреса берем сами, когда Метрика
+    видела визиты с этого сайта; иначе выбирает человек, второй счетчик не создаем."""
+    cid, uid = make(db, world, engine="tilda")
+    world.engine, world.counters = "tilda", [dict(THEIRS)]
+    world.visits, world.table_error = {555002: 123}, error
+    world.domains = {world.host if d == "HOST" else d: n for d, n in domains.items()}
+    real_scan(world, ['<script>ym(555002,"init",{})</script>'])
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert db.scalar(select(Site.metrika_counter_id).where(Site.client_id == cid)) == chosen and world.created == 0
+    assert [n["reason"] for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"] == (
+        [] if chosen else ["metrika_silent" if error else "other_address"])
+    if not chosen:  # человек ответил или визиты пошли: выбор идет дальше сам
+        world.table_error, world.domains = None, {"www." + world.host: 1}
+        go(db, cid, world)
+        db.expire_all()
+        assert db.scalar(select(Site.metrika_counter_id).where(Site.client_id == cid)) == 555002
+
+
+def test_function_nobody_calls_leaves_the_task_to_check_the_code(db, world):
+    """Раунд 10: номер своего адреса выбран, но код в функции без вызова. Просим проверить его, а не ставим второй."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.visits = "tilda", {}
+    real_scan(world, ["<script>const later=()=>ym(555001,'init',{});</script>"])
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["code"] is False and reasons(db, cid) == ["inactive"]
 
 
 def test_visits_of_another_domain_do_not_prove_anything(db, world):
@@ -1216,6 +1563,7 @@ def test_counter_of_another_domain_goes_nowhere(db, world, visits):
     go(db, cid, world, 2)
     assert db.scalar(select(ClientBlog.metrika_id)) is None and world.plugin["metrika_id"] == ""
     assert reasons(db, cid) == ["other_site"] and ss.view(db, cid)["steps"]["code"] is False
+    assert "counter_other_address" not in codes(db, cid)  # кода на сайте нет: говорим об этом одной причиной
     world.counters[0]["mirrors"], world.totals_error = [world.host], None
     go(db, cid, world)
     assert db.scalar(select(ClientBlog.metrika_id)) == 555001 and world.plugin["metrika_id"] == "555001"
@@ -1699,6 +2047,159 @@ def test_blog_counter_written_back_by_a_person_after_undo_stays(db, world):
     begin(db, cid, uid)
     go(db, cid, world)
     assert in_blog(db) == 555001
+
+
+def offered(db, cid):
+    return [a["code"] for a in ss.view(db, cid)["offer"]["actions"]]
+
+
+def restarted(db, world, number=None):
+    """Раунд 9: счетчик сменили, пока настройка стояла, и запустили ее ровно с тем, что было в списке."""
+    cid, uid = blog_with(db, world, number)
+    ss.stop(db, cid, user_id=uid)
+    choose(db, cid, world, 555002)
+    return cid, uid
+
+
+def test_blog_replacement_is_offered_after_a_restart(db, world):
+    cid, uid = restarted(db, world)
+    view = ss.view(db, cid)
+    assert (view["status"], view["blog_counter"]) == ("off", "555001")  # расхождение видно и до запуска
+    assert "install_blog" in offered(db, cid)
+    begin(db, cid, uid, offered(db, cid))
+    go(db, cid, world, 2)
+    assert in_blog(db) == 555002 and ss.view(db, cid)["blog_counter"] is None
+    assert "blog_old_counter" not in codes(db, cid) and "install_blog" not in offered(db, cid)
+
+
+def test_blog_replacement_waits_for_the_consent(db, world):
+    """Настройку запустили старым списком или согласием клиента по ссылке: говорим о расхождении и не пишем «Готово»."""
+    cid, uid = restarted(db, world)
+    begin(db, cid, uid, ["webmaster_add"])
+    world.html_ids, world.html_meta, world.visits = ["555002"], True, {555002: 5}
+    go(db, cid, world, 3)
+    view = ss.view(db, cid)
+    assert in_blog(db) == 555001 and len(ops(db, cid, "install_blog")) == 1
+    assert (view["status"], view["needs"], view["blog_counter"]) == ("active", [{"code": "blog_old_counter"}], "555001")
+    assert view["steps"]["code"] and view["steps"]["data"]
+    begin(db, cid, uid, ["webmaster_add", "install_blog"])
+    go(db, cid, world)
+    assert in_blog(db) == 555002 and ss.view(db, cid)["status"] == "done"
+
+
+def test_empty_blog_without_the_consent_does_not_hold_the_setup(db, world):
+    """Номера в блоге нет: карточка предлагает поставить его, но расхождения нет и настройка заканчивается."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    db.add(ClientBlog(client_id=cid, host="blog.client.example", verify_token="t" * 32, verified_at=now()))
+    db.commit()
+    world.html_ids, world.html_meta, world.visits = ["555001"], True, {555001: 5}
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world, 2)
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done" and "install_blog" in offered(db, cid)
+
+
+def test_blog_difference_is_said_after_what_the_site_needs(db, world):
+    cid, uid = restarted(db, world)
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world)
+    assert codes(db, cid) == ["install_code", "blog_old_counter"]
+
+
+def test_finished_setup_with_an_old_number_in_the_blog_is_not_ready(db, world):
+    """Так закончились настройки до раунда 9: проход их больше не берет, расхождение видно по базе."""
+    cid, uid = restarted(db, world)
+    begin(db, cid, uid, ["webmaster_add"])
+    db.execute(update(ss.SiteSetup).values(status="done", next_at=None))
+    db.commit()
+    view = ss.view(db, cid)
+    assert view["needs"] == [{"code": "blog_old_counter"}] and "install_blog" in offered(db, cid)
+    db.execute(update(ClientBlog).values(metrika_id=555002))
+    db.commit()
+    assert ss.view(db, cid)["needs"] == [] and ss.view(db, cid)["blog_counter"] is None
+
+
+@pytest.mark.parametrize("number", [777, 555001])
+def test_number_of_a_person_is_neither_offered_nor_reported(db, world, number):
+    """Номер вписал человек, в том числе тот, что раньше был счетчиком сайта: журнала о нем нет."""
+    cid, uid = restarted(db, world, number)
+    assert ops(db, cid, "install_blog") == []
+    assert "install_blog" not in offered(db, cid) and ss.view(db, cid)["blog_counter"] is None
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world, 2)
+    assert in_blog(db) == number and "blog_old_counter" not in codes(db, cid)
+
+
+def test_blog_number_changed_by_a_person_is_no_longer_reported(db, world):
+    cid, uid = restarted(db, world)
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world)
+    db.execute(update(ClientBlog).values(metrika_id=777))
+    db.commit()
+    assert "blog_old_counter" in codes(db, cid)  # записал прошлый проход
+    assert all(n["code"] != "blog_old_counter" for n in ss.view(db, cid)["needs"])
+
+
+@pytest.mark.parametrize("closed", ["enabled", "verified_at"])
+def test_closed_blog_is_not_reported(db, world, closed):
+    cid, uid = restarted(db, world)
+    db.execute(update(ClientBlog).values({closed: False if closed == "enabled" else None}))
+    db.commit()
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world)
+    assert "install_blog" not in offered(db, cid) and ss.view(db, cid)["blog_counter"] is None
+    assert "blog_old_counter" not in codes(db, cid)
+
+
+def test_blog_replacement_is_not_offered_for_a_foreign_counter(db, world):
+    cid, uid = restarted(db, world)
+    for c in world.counters:
+        c["site"] = "other.example"
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world)
+    assert reasons(db, cid) == ["other_site"] and "blog_old_counter" not in codes(db, cid)
+    assert "install_blog" not in offered(db, cid)
+
+
+def test_blog_write_broken_before_the_stop_is_settled_without_the_consent(db, world):
+    cid, uid = blog_with(db, world)
+    db.execute(update(SiteSetupOp).where(SiteSetupOp.action == "install_blog").values(status="sent"))
+    db.commit()
+    ss.stop(db, cid, user_id=uid)
+    choose(db, cid, world, 555002)
+    begin(db, cid, uid, ["webmaster_add"])
+    go(db, cid, world)
+    assert [o.status for o in ops(db, cid, "install_blog")] == ["done"] and "blog_old_counter" in codes(db, cid)
+
+
+def test_working_code_of_a_foreign_counter_is_explained_to_the_staff(db, world):
+    """Раунд 8, остаток: код работает, адрес в Метрике чужой. Код не просим, шаг не снимаем, клиент этого не видит."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.engine, world.html_meta, world.html_ids = "tilda", True, ["555001"]
+    world.counters[0].update(site="other.example", mirrors=[])
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    assert codes(db, cid) == ["counter_other_address"]
+    assert ss.view(db, cid)["steps"]["code"] is True and ss.view(db, cid)["status"] == "active"
+    state = access_site.page_state(db, cid)
+    assert state["code"] == {"status": "done"} and not state["checking"]
+    world.visits, world.domains = {555001: 3}, {world.host: 3}
+    go(db, cid, world)
+    assert codes(db, cid) == [] and ss.view(db, cid)["steps"]["data"] is True
+
+
+def test_silent_metrika_is_not_told_as_no_visits(db, world, monkeypatch):
+    """Визиты прочитать не удалось: «посещений отсюда пока не видно» было бы выдумкой."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.html_meta, world.html_ids = True, ["555001"]
+    world.counters[0].update(site="other.example", mirrors=[])
+
+    def silent(*a):
+        raise ApiError("unavailable")
+
+    monkeypatch.setattr(world, "metrika_totals", silent)
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "active"
 
 
 def test_empty_verification_tag_is_replaced_not_doubled(db, world):
@@ -2263,6 +2764,61 @@ def test_plugin_refusing_writes_asks_a_person(db, world):
     assert world.plugin["metrika_id"] == "555001" and codes(db, cid) == []
 
 
+def refusing(world, me, plugin=401):
+    """Плагин не узнает пароль; что при этом отвечает сам WordPress, задает me."""
+    asked = []
+
+    def answer(request):
+        asked.append(request.url.path.rsplit("/", 1)[-1])
+        if asked[-1] == "me":
+            if me is None:
+                raise httpx.ConnectTimeout("сеть")
+            return me
+        return httpx.Response(plugin, json={"code": "incorrect_password"})
+
+    world.wp = answer
+    return asked
+
+
+@pytest.mark.parametrize("code, reason", [
+    ("incorrect_password", "credentials"), ("rest_not_logged_in", "not_logged_in")])
+def test_refused_wordpress_password_is_a_lost_access(db, world, code, reason):
+    """Раунд 13, п. 4: отказ подтвердил сам WordPress. Это видят кабинет, публикатор и ссылка, а не только настройка."""
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    asked = refusing(world, httpx.Response(401, json={"code": code}))
+    begin(db, cid, uid)
+    go(db, cid, world)
+    row = wpc.get(db, cid)
+    assert (row.status, row.reason) == ("needs_action", reason) and codes(db, cid) == ["reconnect_wordpress"]
+    assert wpc.load(db, cid) is None
+    seen = len(asked)
+    go(db, cid, world, 2)  # дальше пароль, который не приняли, не шлем и плагин ставить не просим
+    assert len(asked) == seen and codes(db, cid) == ["reconnect_wordpress"]
+    assert db.scalar(select(func.count()).select_from(AuditLog).where(AuditLog.action == "wordpress.lost")) == 1
+    del world.wp
+    world.plugin = dict(EMPTY)
+    wp_access(db, cid, uid, world)
+    go(db, cid, world)
+    assert world.plugin["metrika_id"] == "555001" and codes(db, cid) == []
+
+
+@pytest.mark.parametrize("me", [
+    None, httpx.Response(503), httpx.Response(200, json={"capabilities": {"publish_posts": True}}),
+    httpx.Response(401, html="<h1>401</h1>"), httpx.Response(401)])
+def test_unconfirmed_refusal_keeps_the_access(db, world, me):
+    """Сеть, сбой сайта, пароль хостинга на весь сайт или защита адреса плагина: доступ работает, повторы
+    разбирает человек."""
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    refusing(world, me)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert wpc.get(db, cid).status == "active" and codes(db, cid) == []
+    go(db, cid, world, ss.HIDDEN_AFTER + 1)
+    assert wpc.get(db, cid).status == "active" and codes(db, cid) == ["plugin_blocked"]
+
+
 def test_plugin_refusals_are_forgotten_in_a_day(db, world):
     cid, uid = with_counter(db, world)
     wp_access(db, cid, uid, world)
@@ -2718,6 +3274,7 @@ def test_needless_request_we_cannot_close_is_left_to_a_person(db, world, code):
     go(db, cid, world)
     need = ss.setup_of(db, cid).needs
     assert [n["code"] for n in need] == ["close_repo_pr"] and need[0]["url"].endswith("/pull/1")
+    assert "lost" not in need[0]  # читать GitHub дает: закрытие увидим сами, слова человека не ждем
     assert ss.view(db, cid)["status"] == "active"
     world.github.close(1)  # закрыл человек
     go(db, cid, world)
@@ -2815,20 +3372,218 @@ def test_accepted_request_is_not_asked_about_again(db, world):
     assert ss.view(db, cid)["steps"]["code"] is True
 
 
-def test_lost_repository_access_does_not_ask_when_nothing_is_needed(db, world, monkeypatch):
+def lose_repo(monkeypatch):
+    def lost(*a):
+        raise site_template.TemplateError("no_access")
+
+    monkeypatch.setattr(ss, "_open_repo", lost)
+
+
+PULL = "https://github.com/%s/pull/1"
+
+
+def test_open_request_is_shown_when_the_access_is_lost(db, world, monkeypatch):
+    """Остаток 1403: запрос отправлен, доступ отозван. Нужный запрос можно принять, ненужный просим не принимать."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    pull = {"number": 1, "url": PULL % world.github.repo}
+    lose_repo(monkeypatch)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "reconnect_repo", **pull}]
+    choose(db, cid, world)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "reconnect_repo", **pull, "outdated": True}]
+
+
+@pytest.mark.parametrize("only_tag", [True, False])
+def test_open_request_is_shown_when_another_way_is_taken(db, world, monkeypatch, only_tag):
+    cid, uid = repo_site(db, world)
+    world.html_ids = ["555001"] if only_tag else []
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    db.execute(update(Site).where(Site.client_id == cid).values(engine="tilda"))
+    db.commit()
+    lose_repo(monkeypatch)
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr", "install_code"]
+    assert access_site.page_state(db, cid)["code"]["status"] == "ready"
+
+
+@pytest.mark.parametrize("state", ["merged", "none"])
+def test_nothing_is_shown_without_an_open_request(db, world, monkeypatch, state):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    if state == "merged":
+        go(db, cid, world)
+        world.github.merge(1)
+        go(db, cid, world)
+        choose(db, cid, world)
+    lose_repo(monkeypatch)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "reconnect_repo"}]
+
+
+def test_lost_repository_access_asks_to_close_the_needless_request(db, world, monkeypatch):
+    """Код встал сам, доступ пропал, запрос открыт: просим закрыть и верим слову человека, иначе «Готово» не будет."""
     cid, uid = repo_site(db, world)
     begin(db, cid, uid, [*ALL, "install_repo"])
     go(db, cid, world)
     world.html_ids = ["555001"]
     world.hosts["https:client.example:443"] = "VERIFIED"
 
-    def lost(*a):
-        raise site_template.TemplateError("no_access")
-
-    monkeypatch.setattr(ss, "_open_repo", lost)
+    real = ss._open_repo
+    lose_repo(monkeypatch)
     world.visits[555001] = 5
     go(db, cid, world)
-    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"  # доступа не будет: ждать нечего
+    assert ss.setup_of(db, cid).needs == [
+        {"code": "close_repo_pr", "number": 1, "url": PULL % world.github.repo, "lost": True}]
+    assert ss.view(db, cid)["status"] == "active"
+    with pytest.raises(ss.Refused):  # чужой номер ничего не отмечает и частоту проверок не обходит
+        ss.check_now(db, cid, closed=2)
+    assert ss.check_now(db, cid, closed=1) is True  # проверяли только что, но слово человека принимаем сразу
+    with pytest.raises(ss.Refused):  # второй раз отмечать нечего
+        ss.check_now(db, cid, closed=1)
+    go(db, cid, world)
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"
+    monkeypatch.setattr(ss, "_open_repo", real)  # доступ вернули, а запрос на самом деле открыт: закроем сами
+    ss.nudge(db, cid, account_changed=True)
+    db.commit()
+    go(db, cid, world)
+    assert world.github.prs[1]["state"] == "closed" and ss.view(db, cid)["status"] == "done"
+
+
+@pytest.mark.parametrize("code", [401, 403, 404])
+@pytest.mark.parametrize("needless", [True, False])
+def test_access_refused_by_github_itself_is_a_lost_access(db, world, code, needless):
+    """В кабинете доступ рабочий, а GitHub его уже не принимает: то же, что отозванный доступ, а не «поставьте сами»."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    pull = {"number": 1, "url": PULL % world.github.repo}
+    if needless:
+        world.html_ids, world.visits[555001] = ["555001"], 5
+        world.hosts["https:client.example:443"] = "VERIFIED"
+    world.github.fail = [("GET", "", code), ("PATCH", "", code)]
+    go(db, cid, world, 2)
+    want = {"code": "close_repo_pr", **pull, "lost": True} if needless else {"code": "reconnect_repo", **pull}
+    assert ss.setup_of(db, cid).needs == [want]
+    ss.check_now(db, cid, closed=1)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == ([] if needless else [{"code": "reconnect_repo"}])
+    assert ss.view(db, cid)["status"] == ("done" if needless else "active")
+
+
+@pytest.mark.parametrize("how", ["revoked", "broken"])
+def test_disconnected_repository_with_an_open_request_asks_for_the_access(db, world, how):
+    """Доступ отключили в кабинете, код еще нужен: годный запрос не называем ненужным и второй код не выдаем. Человек
+    закрыл запрос: дальше ставит код сам."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    if how == "revoked":
+        repo_access.revoke(db, cid, uid)
+    else:
+        assert repo_access.mark_problem(db, cid, world.github.repo, "token_invalid")
+    db.commit()
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "reconnect_repo", "number": 1, "url": PULL % world.github.repo}]
+    ss.check_now(db, cid, closed=1)
+    go(db, cid, world)
+    assert codes(db, cid) == ["install_code"]
+
+
+def test_word_about_the_closed_request_ends_when_it_is_seen_open(db, world, monkeypatch):
+    """Доступ вернулся, запрос на деле открыт: доступ снова пропал, и о ненужном запросе просим опять."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    assert ss.check_now(db, cid, closed=1) is True
+    assert ops(db, cid, "install_repo")[0].after["closed_by_person"] is True
+    go(db, cid, world)
+    op = ops(db, cid, "install_repo")[0]
+    assert "closed_by_person" not in op.after and (op.status, op.resource) == ("done", "1")
+    world.html_ids = ["555001"]
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    lose_repo(monkeypatch)
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr"]
+
+
+@pytest.mark.parametrize("days, data", [(1, False), (8, True)])
+def test_visits_count_when_a_person_closed_the_request_long_ago(db, world, monkeypatch, days, data):
+    """Счетчик стоит в тег-менеджере, доступ к репозиторию снят, запрос закрыт со слов человека: предпросмотра нет."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    lose_repo(monkeypatch)
+    db.execute(update(SiteSetupOp).values(updated_at=func.now() - timedelta(days=20)))
+    db.commit()
+    assert ss.check_now(db, cid, closed=1) is True
+    assert ops(db, cid, "install_repo")[0].updated_at > now() - timedelta(days=1)  # срок идет от слова человека
+    db.execute(update(SiteSetupOp).values(updated_at=func.now() - timedelta(days=days)))
+    db.commit()
+    world.tag_manager, world.visits[555001] = True, 4
+    go(db, cid, world)
+    assert ss.view(db, cid)["steps"]["data"] is data
+
+
+@pytest.mark.parametrize("sent", [True, False])
+def test_restart_without_the_repository_consent_closes_the_open_request(db, world, sent):
+    """Настройку остановили и запустили снова без запроса в репозиторий: прежний закрываем, а не забываем."""
+    cid, uid = repo_site(db, world)
+    world.github.fail_after = [] if sent else [("POST", r"/pulls$", 502)]
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.fail_after = []
+    ss.stop(db, cid, user_id=uid)
+    begin(db, cid, uid)
+    world.github.fail = [("PATCH", r"/pulls/1$", 403)]  # закрыть не дали: называем запрос раньше кода
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr", "install_code"]
+    world.html_ids, world.html_meta, world.visits[555001] = ["555001"], True, 5
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    go(db, cid, world)
+    assert codes(db, cid) == ["close_repo_pr"] and ss.view(db, cid)["status"] == "active"
+    world.github.fail = []
+    go(db, cid, world)
+    assert world.github.prs[1]["state"] == "closed" and len(world.github.prs) == 1
+    assert codes(db, cid) == [] and ss.view(db, cid)["status"] == "done"
+
+
+def test_undo_and_the_word_about_the_request_lock_in_one_order(db, world):
+    """Отмена берет настройку раньше журнала, как и «Запрос закрыт»: иначе взаимная блокировка."""
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    seen: list[str] = []
+    runner = SimpleNamespace(submit=lambda job: None)
+
+    def note(conn, cursor, statement, *rest):
+        if "FOR UPDATE" in statement and "FROM site_setup " in statement.replace("\n", " "):
+            seen.append("setup")
+        if statement.startswith("UPDATE site_setup_op"):
+            seen.append("op")
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", note)
+    try:
+        ss.undo(db, cid, ops(db, cid, "install_repo")[0].id, user_id=uid, runner=runner, deps=world)
+    finally:
+        event.remove(engine, "before_cursor_execute", note)
+    assert seen[:2] == ["setup", "op"]
+
+
+def test_accepted_request_is_not_marked_as_closed(db, world):
+    cid, uid = repo_site(db, world)
+    begin(db, cid, uid, [*ALL, "install_repo"])
+    go(db, cid, world)
+    world.github.merge(1)
+    go(db, cid, world)
+    db.execute(update(ss.SiteSetup).values(checked_at=None))
+    db.commit()
+    assert ss.check_now(db, cid, closed=1) is True  # обычная проверка
+    assert "closed_by_person" not in ops(db, cid, "install_repo")[0].after
 
 
 def test_request_accepted_while_we_close_it_is_replaced(db, world):
@@ -3253,6 +4008,15 @@ def test_code_of_another_counter_in_the_file_does_not_stop_ours(db, world):
     ({"layout.html": PAGE.decode().replace("<title>", "<title>{{ title }} "), "about.html": PAGE.decode()}, 1),
     ({"index.html": PAGE.decode().replace("<body>", "<body>{{ content }}")}, 1),
     ({"_layouts/default.html": PAGE.decode().replace("<body>", "<body>{{ content }}"), "promo.html": PAGE.decode()}, 1),
+    *(({"src/pages/index." + kind: PAGE.decode(), "src/pages/%s.%s" % (name, kind): PAGE.decode()}, prs)
+      for kind, name, prs in (("astro", "about", 0), ("ejs", "blog/post", 0), ("astro", "404", 1), ("ejs", "_head", 1),
+                              ("ejs", "partials/top", 1), ("ejs", "emails/welcome", 1))),
+    ({"src/pages/index.astro": PAGE.decode(), "src/pages/about.astro": "<Layout><p>x</p></Layout>",
+      **{"src/components/c%d.astro" % i: PAGE.decode() for i in range(20)}}, 1),
+    ({"src/layouts/Layout.astro": PAGE.decode(), "src/pages/index.astro": "<Layout/>",
+      "src/pages/promo.astro": PAGE.decode()}, 1),
+    ({"index.ejs": PAGE.decode(), "public/promo.html": PAGE.decode()}, 1),
+    ({"index.ejs": PAGE.decode(), **{"p%d.ejs" % i: "<p>x</p>" for i in range(16)}}, 0),
 ])
 def test_separate_pages_are_not_a_template(db, world, files, prs):
     """Несколько готовых страниц со своим head: счетчик на одной из них это не установка на сайт."""
@@ -3351,3 +4115,325 @@ def test_blog_does_not_get_a_counter_without_access(db, world):
     begin(db, cid, uid)
     go(db, cid, world)
     assert db.scalar(select(ClientBlog.metrika_id)) is None and ops(db, cid, "install_blog") == []
+
+
+@pytest.mark.parametrize("ids, chosen", [([], None), (["555001"], 555001)])
+def test_only_counter_of_a_cut_list_is_asked(db, world, write_on, ids, chosen):
+    """Второй подходящий мог остаться за пределом списка: сами берем, только если счетчик работает на сайте."""
+    cid, uid = make(db, world)
+    world.counters = [{"id": 555001, "name": "", "site": "client.example", "mirrors": []}] + [
+        {"id": i, "name": "", "site": "other.org", "mirrors": []} for i in range(100, 199)]
+    if ids:
+        whole = world.probe
+        code = '<script>ym(555001,"init",{})</script>'
+        world.probe = lambda url: {**whole(url), "metrika": site_probe.find_counters(code)}
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == chosen
+    asked = [n["reason"] for n in ss.setup_of(db, cid).needs if n["code"] == "choose_counter"]
+    assert asked == ([] if chosen else ["list_full"])
+
+
+# ---------- раунд 13: единственный свой счетчик, когда главную не прочитали целиком (решение 1421) ----------
+
+def unread(world, how):
+    """Главная закрыта, на ней менеджер тегов, прочитана не вся или номер в коде не прочитан."""
+    real = SiteWorld.probe
+    if how == "closed":
+        world.probe_status = "unavailable"
+    elif how == "manager":
+        world.tag_manager = True
+    else:
+        world.probe = lambda url: real(world, url) | {"metrika": {"status": "not_determined", "ids": [], "unsure": how}}
+
+
+def readable(world, running):
+    world.probe_status, world.tag_manager, world.html_ids = "ok", False, running
+    world.__dict__.pop("probe", None)
+
+
+def unread_site(db, world, counters, how="closed"):
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin = dict(EMPTY)
+    world.counters = [dict(c) for c in counters]
+    unread(world, how)
+    begin(db, cid, uid)
+    return cid, uid
+
+
+def choice(db, cid):
+    return [(n.get("reason"), {c["id"] for c in n["counters"]}) for n in ss.view(db, cid)["needs"]
+            if n["code"] == "choose_counter"]
+
+
+@pytest.mark.parametrize("how", ["closed", "manager", "truncated", "number"])
+@pytest.mark.parametrize("running, chosen, asked", [
+    (["555002"], None, [(None, {"555001", "555002"})]),  # работает другой счетчик аккаунта: решает человек
+    ([], 555001, []),
+])
+def test_unread_page_leaves_the_only_own_counter_until_it_is_read(db, world, how, running, chosen, asked):
+    cid, _ = unread_site(db, world, [OURS, THEIRS], how)
+    world.visits[555001] = 0
+    go(db, cid, world)
+    assert choice(db, cid) == [("page_unread", {"555001"})]
+    assert ss.site_of(db, cid).metrika_counter_id is None and world.plugin["metrika_id"] == ""
+    readable(world, running)
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == chosen and choice(db, cid) == asked
+    assert world.plugin["metrika_id"] == (str(chosen) if chosen else "")
+
+
+@pytest.mark.parametrize("domains, silent, chosen", [
+    ({"client.example": 3}, None, 555001),  # визиты с этого сайта: счетчик верный, хотя страница закрыта
+    ({"other.example": 3}, None, None), ({"client.example": 3}, "unavailable", None),
+])
+def test_unread_page_visits_prove_the_only_own_counter(db, world, domains, silent, chosen):
+    cid, _ = unread_site(db, world, [OURS, THEIRS])
+    world.visits[555001], world.domains, world.table_error = 3, domains, silent
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == chosen
+    assert bool(choice(db, cid)) is (chosen is None)
+
+
+@pytest.mark.parametrize("case", ["alone", "busy", "on_page"])
+def test_unread_page_does_not_ask_when_reading_it_would_change_nothing(db, world, case):
+    """Других счетчиков нет, другой уже ведет соседний проект владельца или наш виден в прочитанной части."""
+    cid, uid = unread_site(db, world, [OURS] if case == "alone" else [OURS, THEIRS],
+                           "truncated" if case == "on_page" else "closed")
+    world.visits[555001] = 0
+    if case == "busy":
+        other = make_client(db, "sosed", "https://other.example", baseline=False)
+        db.add(Membership(user_id=uid, client_id=other, role="owner"))
+        db.execute(update(Site).where(Site.client_id == other).values(metrika_counter_id=555002))
+        db.commit()
+    if case == "on_page":
+        real = SiteWorld.probe
+        world.probe = lambda url: real(world, url) | {
+            "metrika": {"status": "found", "ids": ["555001"], "unsure": "truncated"}}
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == 555001 and choice(db, cid) == []
+
+
+def test_unread_page_by_client_link_does_not_ask(db, world, by_link):
+    """Доступ по ссылке дан к одному домену: чужие счетчики не берем и на открытой странице."""
+    cid, uid = by_link()
+    client_allows(db, cid, uid, WRITE)
+    world.counters, world.probe_status = [dict(OURS), dict(THEIRS)], "unavailable"
+    world.visits[555001] = 0
+    begin(db, cid, uid, CHECKED)
+    go(db, cid, world)
+    assert ss.site_of(db, cid).metrika_counter_id == 555001 and choice(db, cid) == []
+
+
+def test_page_not_probed_yet_waits_without_a_question(db, world, monkeypatch):
+    """Свежей пробы нет и прежнего результата тоже: не выбираем и не спрашиваем, проверяем скоро."""
+    cid, _ = unread_site(db, world, [OURS, THEIRS])
+    world.visits[555001] = 0
+    monkeypatch.setattr(ss.site_check, "claim", lambda *a: ss.site_check.Claim("limited"))
+    go(db, cid, world)
+    setup = ss.setup_of(db, cid)
+    assert ss.site_of(db, cid).metrika_counter_id is None and choice(db, cid) == []
+    assert setup.next_at - now() < timedelta(seconds=ss.SOON + 5)
+
+
+# ---------- раунд 14: журнал создания и отвергнутый токен (решение 1424) ----------
+
+def lost_creation(db, world, engine):
+    """Создание 70001 ушло, ответа нет, а в списке Яндекса пока пусто."""
+    cid, uid = make(db, world, engine=engine)
+    if engine == "wordpress":
+        wp_access(db, cid, uid, world)
+        world.plugin = dict(EMPTY)
+    world.engine, world.create_mode = engine, "no:unavailable"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    return cid, uid
+
+
+def older(db, minutes=20):
+    db.execute(update(SiteSetupOp).values(created_at=func.now() - timedelta(minutes=minutes)))
+    db.commit()
+
+
+LATE = {"id": 70001, "name": "", "site": "client.example", "mirrors": []}
+SECOND = {"id": 555002, "name": "Другой", "site": "client.example", "mirrors": []}
+RUNS = '<script>ym(70001,"init",{})</script>'
+
+
+@pytest.mark.parametrize("engine", ["wordpress", "tilda"])
+def test_running_number_is_remembered_when_the_list_fails(db, world, write_on, engine, monkeypatch):
+    """П. 1: номер уже работает на главной, а список Метрики в этот проход не прочитался."""
+    cid, _ = lost_creation(db, world, engine)
+    page, real = [RUNS], world.metrika_counters
+    real_scan(world, page)
+
+    def down(token):
+        raise ApiError("unavailable")
+
+    world.metrika_counters = down
+    go(db, cid, world)
+    assert ops(db, cid, "counter_create")[0].after["appeared"] == ["70001"]
+    world.metrika_counters, world.counters, page[0] = real, [dict(SECOND)], "<p>кода нет</p>"
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None and (world.plugin or EMPTY)["metrika_id"] == ""
+    assert choice(db, cid) == [("created_unknown", {"555002"})]
+    world.counters, page[0] = [dict(SECOND), dict(LATE)], RUNS
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001 and (world.plugin or EMPTY)["metrika_id"] == ""
+
+
+@pytest.mark.parametrize("engine", ["wordpress", "tilda"])
+def test_waiting_time_does_not_forget_the_running_number(db, world, write_on, engine):
+    """П. 2: четверть часа прошла, а работавшего на сайте номера в списке нет. Другой счетчик сами не берем."""
+    cid, _ = lost_creation(db, world, engine)
+    page = [RUNS]
+    real_scan(world, page)
+    go(db, cid, world)
+    older(db)
+    go(db, cid, world)
+    assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"]
+    assert [(n["reason"], n["ids"]) for n in ss.setup_of(db, cid).needs if n["code"] == "foreign_counter"] == [
+        ("created_unknown", ["70001"])]
+    world.counters, page[0] = [dict(SECOND)], "<p>кода нет</p>"
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id is None and (world.plugin or EMPTY)["metrika_id"] == ""
+    assert choice(db, cid) == [("created_unknown", {"555002"})]
+    world.counters, page[0] = [dict(SECOND), dict(LATE)], RUNS
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001 and (world.plugin or EMPTY)["metrika_id"] == ""
+
+
+@pytest.mark.parametrize("how", ["new", "chosen"])
+def test_person_settles_the_running_number(db, world, write_on, how):
+    """Человек решил сам: нажал «Создать новый счетчик» или выбрал номер. Сверка закрыта и больше не держит."""
+    cid, uid = lost_creation(db, world, "tilda")
+    real_scan(world, [RUNS])
+    go(db, cid, world)
+    older(db)
+    begin(db, cid, uid)  # обычное нажатие без «Создать новый» сверку не снимает
+    go(db, cid, world)
+    assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"] and world.created == 0
+    world.create_mode = None
+    if how == "new":
+        begin(db, cid, uid, [*ALL, "counter_new"])
+    else:
+        db.execute(update(Site).where(Site.client_id == cid).values(metrika_counter_id=555002))
+        db.commit()
+    go(db, cid, world)
+    assert ("failed", "not_created") in [(o.status, o.error) for o in ops(db, cid, "counter_create")]
+    assert world.created == int(how == "new")
+
+
+def rejecting(world, name, good=()):
+    """Яндекс отвергает все токены, кроме good. Возвращает список принятых попыток."""
+    real, tried = getattr(world, name), []
+
+    def call(token, *args):
+        tried.append(token)
+        if token not in good:
+            raise ApiError("token_rejected")
+        return real(token, *args)
+
+    setattr(world, name, call)
+    return tried
+
+
+def yandex_status(db, cid):
+    db.expire_all()
+    conn = connections.get(db, cid)
+    return conn.status, conn.reason
+
+
+@pytest.mark.parametrize("name", ["metrika_counters", "webmaster_hosts", "webmaster_verification"])
+@pytest.mark.parametrize("alive", [True, False])
+def test_rejected_token_is_renewed_once_then_asks_to_sign_in(db, world, write_on, name, alive):
+    """П. 19: отказ токену это не вечное «Подключено»: обновили и повторили, не помогло: нужен новый вход."""
+    cid, uid = make(db, world, engine="tilda")
+    world.engine = "tilda"
+    if name == "webmaster_verification":
+        world.hosts["https:client.example:443"] = "NONE"
+    tried = rejecting(world, name, ["NEW-ACCESS-TOKEN"] if alive else [])
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert tried[:2] == ["tok-kuhni", "NEW-ACCESS-TOKEN"]
+    if alive:
+        assert yandex_status(db, cid)[0] == "active" and "reconnect_yandex" not in codes(db, cid)
+        return
+    assert yandex_status(db, cid) == ("needs_action", "api_rejected") and len(tried) == 2
+    assert [n["code"] for n in ss.view(db, cid)["needs"]] == ["reconnect_yandex"]
+    go(db, cid, world)
+    assert len(tried) == 2  # мертвым токеном больше не ходим
+
+
+def test_token_that_cannot_be_renewed_now_is_not_called_dead(db, world, write_on, monkeypatch):
+    cid, uid = make(db, world, engine="tilda")
+    rejecting(world, "metrika_counters")
+
+    def down(self, refresh_token):
+        raise y.OAuthError("сеть")
+
+    monkeypatch.setattr(FakeGateway, "refresh", down)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert yandex_status(db, cid)[0] == "active" and "reconnect_yandex" not in codes(db, cid)
+
+
+def test_access_given_during_the_refusal_stays_alive(db, world, write_on):
+    """Пока Яндекс отвергал прежний токен, клиент вошел заново: новый доступ мертвым не считаем."""
+    cid, uid = make(db, world, engine="tilda")
+    real = world.metrika_create_counter
+
+    def create(token, url, name):
+        if token == "t2":
+            return real(token, url, name)
+        with session_factory()() as other:
+            connections.save_tokens(other, cid, uid, "ya-kuhni", y.Tokens("t2", "r2", 9999999999, WRITE))
+        raise ApiError("token_rejected")
+
+    world.metrika_create_counter = create
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert yandex_status(db, cid)[0] == "active"
+    go(db, cid, world)
+    assert world.created == 1
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_refused_counter_and_refused_access_are_told_apart(db, world, whole):
+    """Отчет закрыт: список тоже закрыт, значит отвергнут весь доступ, иначе только этот счетчик."""
+    cid, uid = with_counter(db, world, engine="tilda")
+    world.hosts["https:client.example:443"] = "VERIFIED"
+    world.engine, world.totals_error = "tilda", "token_rejected"
+    if whole:
+        rejecting(world, "metrika_counters")
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert yandex_status(db, cid)[0] == ("needs_action" if whole else "active")
+    assert ("counter_no_access" in codes(db, cid)) is not whole
+
+
+def test_refused_creation_asks_to_sign_in_and_stops_the_pass(db, world, write_on):
+    """Токен отвергнут на записи: подключение ждет входа, дальше этот проход к Яндексу и на сайт не ходит."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.create_mode, world.plugin = "no:token_rejected", dict(EMPTY)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert yandex_status(db, cid) == ("needs_action", "api_rejected")
+    assert ops(db, cid, "counter_create")[0].error == "token_rejected"
+    assert codes(db, cid) == ["reconnect_yandex"] and world.added == world.plugin_writes == 0
+
+
+def test_lost_access_stops_the_installation(db, world):
+    cid, uid = with_counter(db, world)
+    wp_access(db, cid, uid, world)
+    world.plugin = dict(EMPTY)
+    rejecting(world, "webmaster_hosts")
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert codes(db, cid) == ["reconnect_yandex"] and world.plugin_writes == 0

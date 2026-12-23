@@ -1,5 +1,6 @@
 import type { Connection, Me } from "./api/types";
 import { accessLostText } from "./accessLink";
+import { CONNECT_SUPERSEDED } from "./expectedSite";
 
 /** Права на чтение, которые запрашивает сервер (app/echo_api/google_oauth.py). В Connection.scopes приходят полными адресами. */
 export const GSC_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly";
@@ -190,6 +191,7 @@ const CONNECT_ERRORS: Record<string, string> = {
   denied: "Вы не дали доступ в Google. Это необязательно: работа идет и без него.",
   scopes_missing: "Google не выдал ни одного права на чтение: нужен хотя бы Search Console или GA4. Подключите еще раз и отметьте нужные права.",
   session_expired: "Время подключения вышло. Начните еще раз.",
+  superseded: CONNECT_SUPERSEDED,
   storage: "Хранилище доступов временно недоступно. Подключение не изменилось: повторите позже.",
   oauth_failed: "Подключение к Google не удалось. Повторите позже.",
 };
@@ -214,6 +216,8 @@ export function googleSourceErrorText(code: string): string {
       return "Google не разрешил читать этот сервис с текущим доступом.";
     case "rate_limited":
       return "Google просит подождать: слишком много запросов. Повторите через несколько минут.";
+    case "too_many":
+      return "На этом аккаунте Google много ресурсов, проверить удалось не все, а среди проверенных подходящего нет. Попросите владельца открыть доступ аккаунту, где ресурсов меньше.";
     case "unavailable":
       return "Google не ответил. Повторите поиск через минуту.";
     default:

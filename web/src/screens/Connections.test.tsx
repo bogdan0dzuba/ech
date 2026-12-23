@@ -26,8 +26,10 @@ function Where() {
   const loc = useLocation();
   return <span data-testid="where">{loc.pathname + loc.search}</span>;
 }
+let reload: () => Promise<unknown>;
 function Ready() {
-  const { state } = useSession();
+  const { state, refreshQuiet } = useSession();
+  reload = refreshQuiet;
   if (state.status !== "ready") return null;
   return (
     <>
@@ -47,7 +49,7 @@ async function show(initial: Me, path = "/connect", over: Record<string, unknown
     getTelegramAccess: vi.fn().mockResolvedValue({ status: "none", reason: null, bot: "echo_ai_bot", add_url: null, channel: null, channel_title: null, checked_at: null, pending: null, consent_version: "", problem: null }),
     getAccessLink: vi.fn(async () => ({ active: false, domain: current.site ? new URL(current.site.url).hostname : "", yandex: "missing", google: "missing", expires_at: null })),
     saveSite: vi.fn(async (input: SiteInput) => {
-      current = { ...current, site: { url: input.url, engine: input.engine, metrika_counter_id: input.metrika_counter_id, webmaster_host_id: input.webmaster_host_id } };
+      current = { ...current, site: { url: input.url, engine: input.engine, metrika_counter_id: input.metrika_counter_id, webmaster_host_id: (input.webmaster_host_id === undefined ? current.site?.webmaster_host_id : input.webmaster_host_id) ?? null } };
       return current.site!;
     }),
     probeSite: vi.fn().mockRejectedValue(new Error("нет пробы")),
@@ -118,7 +120,7 @@ describe("экран «Подключения»", () => {
     }
         await userEvent.type(within(card("site")).getByLabelText("Адрес сайта"), "ventprom.example");
     await userEvent.click(within(card("site")).getByRole("button", { name: "Сохранить сайт" }));
-    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "unknown", metrika_counter_id: null, webmaster_host_id: null }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "unknown", metrika_counter_id: null, webmaster_host_id: null, expected: { url: null, engine: null, metrika_counter_id: null, webmaster_host_id: null } }));
     await waitFor(() => expect(within(card("site")).getByText("Адрес указан")).toBeTruthy());
     expect(screen.queryAllByLabelText("Адрес сайта")).toHaveLength(0);
     // после сохранения фокус на заголовке строки сайта, а не на body
@@ -233,7 +235,7 @@ describe("экран «Подключения»", () => {
     expect(screen.queryByRole("list", { name: "Шаги подключения" })).toBeNull(); // вне помощника полосы шагов нет
     await waitFor(() => expect((screen.getByRole("radio", { name: /ventprom\.example/ }) as HTMLInputElement).checked).toBe(true));
     await userEvent.click(screen.getByRole("button", { name: "Все верно" }));
-    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: "https:ventprom.example:443" }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: "https:ventprom.example:443", expected: expect.objectContaining({ webmaster_host_id: null }) }));
     await screen.findByRole("heading", { name: "Подключения", level: 1 });
     await waitFor(() => expect(where()).toBe("/connect")); // заголовок рисуется раньше смены адреса
     expect(within(card("webmaster")).getByText("Подключено")).toBeTruthy();
@@ -266,9 +268,31 @@ describe("экран «Подключения»", () => {
     expect(api.saveSite).not.toHaveBeenCalled();
     expect(within(card("metrika")).getByText(/Доступ к Яндексу остается/)).toBeTruthy();
     await userEvent.click(within(card("metrika")).getByRole("button", { name: "Да, отключить" }));
-    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: "h" }));
+    await waitFor(() => expect(api.saveSite).toHaveBeenCalledWith({ url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, expected: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: "111" } }));
     await waitFor(() => expect(within(card("metrika")).getByText("В процессе")).toBeTruthy());
     expect(within(card("webmaster")).getByText("Подключено")).toBeTruthy();
+  });
+
+  it.each([["metrika", { metrika_counter_id: "222" }], ["webmaster", { webmaster_host_id: "h2" }]])("отключение %s: номер сменили в другом окне, вопрос о прежнем закрывается", async (id, next) => {
+    const picked = { url: "https://ventprom.example", engine: "wordpress" as const, metrika_counter_id: "111", webmaster_host_id: "h" };
+    const who = vi.fn().mockResolvedValueOnce({ ...baseMe, site: picked }).mockResolvedValue({ ...baseMe, site: { ...picked, ...next } });
+    const api = await show(baseMe, "/connect", { me: who });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    await menuPick(id, "Отключить");
+    expect(within(card(id)).getByRole("button", { name: "Да, отключить" })).toBeTruthy();
+    await act(async () => void (await reload()));
+    expect(within(card(id)).queryByRole("button", { name: "Да, отключить" })).toBeNull();
+    expect(api.saveSite).not.toHaveBeenCalled();
+  });
+
+  it("отключение опоздало: сервер ответил, что сайт изменили, экран перечитан и ничего не отключено", async () => {
+    const api = await show({ ...baseMe, site: { ...site, metrika_counter_id: "111" } }, "/connect", { saveSite: vi.fn().mockRejectedValue(new ApiRequestError("site_changed", 409)) });
+    await screen.findByRole("heading", { name: "Подключения", level: 1 });
+    const before = api.me.mock.calls.length;
+    await menuPick("metrika", "Отключить");
+    await userEvent.click(within(card("metrika")).getByRole("button", { name: "Да, отключить" }));
+    expect(await screen.findByText(/изменились: в другом окне/)).toBeTruthy();
+    await waitFor(() => expect(api.me.mock.calls.length).toBeGreaterThan(before));
   });
 
   it("Яндекс не подключен: на экране кнопка подключения, у карточек пояснение, вход по почте получает подсказку", async () => {

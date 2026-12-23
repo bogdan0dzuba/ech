@@ -465,9 +465,96 @@ class CommentedCodeTests(ProbeCase):
                      '$(function boot(){ %s })', '(function boot(){ %s }).call(this)', 'export default function boot(){ %s }',
                      'window.a=b=function(){ %s };a()', 'on("x",\n  function boot(){ %s })'):
             self.check('<script>%s</script>' % code % call, ['12345678'])
-        for code in ('a = 1\nfunction later(){ %s }', 'function other(){} function later(){ %s }', 'a();async function later(){ %s }', 'let later = x => { %s }'):
+        for code in ('a = 1\nfunction later(){ %s }', 'function other(){} function later(){ %s }', 'a();async function later(){ %s }', 'let later = x => { %s }',
+                     'const go=async()=>{%s}', 'var a=1,go=async()=>{%s}', 'export const go=async()=>{%s}'):
             self.check('<script>%s</script>' % code % call, ['12345678'], ['12345678'])
         self.check('<body onload="start()"><script>function start(){ %s }</script>' % call, ['12345678'])
+
+    def test_marks_inside_regular_expressions_and_nested_templates(self):
+        """Приемка 1395, п. 5: «//» внутри выражения после условия и во вложенной шаблонной строке не комментарий."""
+        call = 'ym(12345678,"init",{})'
+        for code in (r'if(a)/\/\//.test(b);%s', r'while ((a)) /[/*]/.test(b);%s', r'x=>/["\']\/\//.test(x);%s', r'return/`/;%s',
+                     'var s=`a${b?`//${c}`:""}`;%s', 'var s=`${`x${{a:1}.a}//`}`;%s', 'var s=`${"`"}//`;%s', '`${run(()=>{%s})}`',
+                     'var s=`\\${a}//`;%s', '$`//`;%s'):
+            self.check('<script>%s</script>' % code.replace('%s', call), ['12345678'])
+        for code in ('w=(a)/2;// %s', 'w=a.if(b)/2// %s', 'a++/b// %s /', 'w=`${a}`/2;// %s', '`${a/* %s */}`', 'x[1]/2 // %s /',
+                     '`<script>%s</`+`script>${a}`', '`${a}%s`', '`%s', '`%s${a',
+                     r'var f=()=>{r=/["{]/;%s}', r'r=/%s/'):
+            self.check('<script>%s</script>' % code.replace('%s', call), ['12345678'], ['12345678'])
+
+    def test_exported_and_listed_functions_nobody_calls(self):
+        """Приемка 1395: встроенный модуль никто не импортирует, а запятая в перечислении это не параметр вызова."""
+        call = 'ym(12345678,"init",{})'
+        for code in ('export function consent(){%s}', 'export async function consent(){%s}', 'let a;export function consent(){%s}',
+                     'var z=1,consent=function(){%s};', 'let z=[1,2],\n  consent=(a)=>{%s};', 'run(function(){var z=f(1),consent=function(){%s}});',
+                     'function consent(){%s}\n(function(){})()'):
+            self.check('<script type="module">%s</script>' % code.replace('%s', call), ['12345678'], ['12345678'])
+        for code in ('export default function(){%s}', 'export function go(){%s} go()', 'run(1,cb=function(){%s})', 'run([1,cb=function(){%s}])',
+                     'var z=1,cb=function(){%s};cb()', 'var z=1,cb=function(){%s}()', 'my.export=function(){%s}',
+                     'run(function(){},cb=function(){%s})', 'run(function(){return 1,function cb(){%s}})'):
+            self.check('<script type="module">%s</script>' % code.replace('%s', call), ['12345678'])
+
+    def test_short_functions_and_methods_nobody_calls(self):
+        """Issue #1206, раунд 10: тело без скобок и метод, которые никто не вызывает, это не установленный счетчик."""
+        call = 'ym(12345678,"init",{})'
+        for code in ('const later=()=>%s;', 'let later=async x=>%s', 'const later=()=>%s\nrun()', 'const later=()=>\n  %s\n',
+                     'var a=1,later=(x)=>x&&%s,b=run(2)', '(function(){const later=()=>%s})()', 'const later=()=>()=>%s;run()',
+                     'const later=function boot(){%s}', 'function* later(){%s}', 'function init(){%s}', 'const init=()=>%s',
+                     'window.later=()=>%s', 'window.later=function(){%s}', 'self.app={later(){%s}}',
+                     'const app={later(){%s}}', 'const app={a:1,async later(){%s},b(){}};app.b()', 'const app={later:function(){%s}}',
+                     'const app={later:()=>%s,a:1};run(app.a)', 'const app={"later":()=>{%s}}', 'const app={get later(){return %s}}',
+                     'const app={part:{later(){%s}}}', 'const app={init(){%s}}', 'const app={};app.later=function(){%s}',
+                     'const app={};app.later=()=>%s;app.b=1', 'class App{later(){%s}}', 'class App{static later(){%s}}',
+                     'class App{b(){} later(){%s}};new App().b()', 'class App{#later(){%s}}', 'class App{later=()=>%s}',
+                     'class App{constructor(){%s}}', 'const App=class{later(){%s}}', 'class App extends Base{later(){%s}}',
+                     'const later=()=>run\n  .a(%s)', 'const later=()=>({a:1,b:%s})', 'const later=()=>run()+\n%s', 'const later=()=>run()\n\n  !=%s',
+                     'const app={part:{later(){%s},a(){}}};app.part.a()',
+                     # раунд 11: имя в строке, ключ и одноименный метод другого объекта не вызов
+                     "const later=()=>%s;console.log('later')", 'const later=()=>%s;const cfg={later:true}',
+                     'const app={init(){%s}};const box={init(){}};box.init()', 'function init(){} init();const app={init(){%s}}',
+                     'function later(){%s} const box={async later(){}};box.later()', '// later()\nfunction later(){%s}',
+                     'function a(){later()} function later(){%s}', 'class App{tracking=%s}', 'class App{static B=class{tracking=%s}};new App', 'class App{a=1;tracking=%s\nb(){}}',
+                     'function* track(){%s};track()', 'function* track(){%s}\ntrack()\n',
+                     'function App(){} App.prototype.later=function(){%s};new App()'):
+            with self.subTest(code):
+                self.check('<script>%s</script>' % code.replace('%s', call), ['12345678'], ['12345678'])
+
+    def test_short_functions_and_methods_somebody_calls(self):
+        call = 'ym(12345678,"init",{})'
+        for code in ('const later=()=>%s;later()', 'const later=()=>run();%s', 'const later=()=>run()\n%s', 'const later=()=>run(),b=%s',
+                     'const later=()=>%s;addEventListener("load",later)', 'addEventListener("load",()=>%s)', 'run(later=()=>%s)',
+                     'window.later=()=>%s;later()', 'window.onload=()=>%s', 'window.app={later(){%s}};run(app)', 'onload=()=>%s', 'const init=()=>%s;init()', 'const app={a:%s}', 'const app={a:{b:%s}}',
+                     'const app={later(){%s}};app.later()', 'const app={later(){%s}};run(app)', 'const app={later:()=>%s};app["later"]()',
+                     'const app={later(){%s}};for(const k in app)app[k]()', 'new Vue({mounted(){%s}})', 'run({later:()=>%s})',
+                     'const app={later:function(){%s}()}', 'const app={};app.later=()=>%s;app.later()', 'const s=run();s.later=()=>%s',
+                     'const app={};run(app);app.later=()=>%s', 'class App{later(){%s}};new App().later()', 'class App{constructor(){%s}};new App',
+                     'class App{static{%s}}', 'class App{static a=%s}', 'class App{handleEvent(){%s}};addEventListener("load",new App)',
+                     'class App extends HTMLElement{connectedCallback(){%s}};customElements.define("x-app",App)',
+                     'class App extends Base{later(){%s}};new App', 'export default {mounted(){%s}}', 'switch(a){case b:{%s}}', 'if(a){%s}',
+                     'class App{static B=class extends Base{later(){%s}}};new App.B()', 'class App{a=run(1,\n  cb=()=>{%s})};new App',
+                     'for(;cb=()=>run(),a;)%s', 'const app={a:function(){%s}(),b:1}',
+                     'const later=()=>%s;setTimeout("later()")', 'const later=()=>%s;window["later"]()', 'const later=()=>%s;run({later})',
+                     'const later=()=>%s;run({cb:later})', 'const later=()=>%s;run(...later)',
+                     'const app={init(){%s}};const box={init(){}};app.init()',
+                     'function a(){later()} function later(){%s} a()', 'class App{tracking=%s} new App', 'class App{static tracking=%s}',
+                     'class App{static make(){return new this} tracking=%s} App.make()', 'class App{#a(){%s} b(){this.#a()}} new App().b()',
+                     'function* track(){%s};track().next()', 'function* track(){%s};[...track()]', 'function* track(){%s};for(a of track());',
+                     'function* track(){%s};const a=track();a.next()',
+                     'var app={init(){%s}}.init()', 'window.app={init:function(){%s}}["init"]()', 'var app={later(){%s}}?.later()',
+                     'class App{static later(){%s} static{this.later()}}', 'class App{static later(){%s} static a=this.later()}',
+                     'class App{constructor(){%s} static a=new this}', 'const app={a:{later(){%s}}};run(app.a)',
+                     'const inc=()=>i++\n%s', 'const dec=()=>i--\n%s', 'const re=()=>/x/\n%s', 'const f=()=>run()\n++i+%s'):
+            with self.subTest(code):
+                self.check('<script>%s</script>' % code.replace('%s', call), ['12345678'])
+        for first in ('const later=()=>0', 'const later=()=>run()'):  # раунд 11: следующий script выражение не продолжает
+            for code in ('(function(){%s})()', '[1].forEach(()=>%s)', '+function(){%s}()'):
+                self.check('<script>%s</script><script>%s</script>' % (first, code.replace('%s', call)), ['12345678'])
+        self.check('<script>function later(){%s}</script><script>later()</script>' % call, ['12345678'])
+        self.check('<body onload="later()" id="x"><script>function later(){%s}</script>' % call, ['12345678'])
+        self.check('<div id="later" class="later"><script>function later(){%s}</script>' % call, ['12345678'], ['12345678'])
+        self.check('<script>const later=()=>run()%s\n%s</script>' % (' ' * 200, call), ['12345678'])
+        for code in ('const app={later(){%s}}', 'const app={};app.later=()=>%s'):
+            self.check('<a onclick="run(this,\'later\')">x</a><script>%s</script>' % code.replace('%s', call), ['12345678'])
 
     def test_counter_started_by_another_file(self):
         """Приемка 1395: счетчик включает внешний файл, на странице только его следы."""
@@ -515,7 +602,9 @@ class CommentedCodeTests(ProbeCase):
     def test_hostile_page_is_read_quickly(self):
         size = 300_000
         for piece in ('\\', '/*', '(/[', 'ym(', 'ym(a,"init")', 'Ya.Metrika({id:a})', '"\\', '`', 'init function a(', 'init a=(', 'init a=a=>{', 'init {',
-                      'init function a(){}', 'ym.call(', '1234567,'):
+                      'init function a(){}', 'ym.call(', '1234567,', '`${', '=/[', 'if(a)/', '((', '))', 'init{', 'init z=1,f=a=>{},',
+                      'init export function a(){}', 'init a=()=>', 'init a=()=>b\n', 'init a={', 'init a={b(){},', 'init class a{b(){}',
+                      'init a:{', 'init a.b=()=>', 'init,a={b:()=>c,', 'init function*a(){}', 'init a();', 'init{a:', 'init class a{b=', 'init["a"', 'init function a(){b()}', 'async ', 'new ', 'a.', '*', 'init class a extends '):
             started = time.monotonic()
             sp.find_counters('<script>' + piece * (size // len(piece)) + '</script>')
             self.assertLess(time.monotonic() - started, 5, piece)
@@ -523,6 +612,20 @@ class CommentedCodeTests(ProbeCase):
             started = time.monotonic()
             sp.find_counters(piece * (size // len(piece)))
             self.assertLess(time.monotonic() - started, 5, piece)
+
+    def test_blank_lines_inside_a_short_function_are_read_quickly(self):
+        """Приемка 1414: перед продолжением на следующей строке каждый перенос проходил весь пробел заново."""
+        for blank in ('\n', '\n ', ' \n', '//\n'):
+            began = time.process_time()
+            self.check('<script>ym(12345678,"init",{});a=()=>b%s.c</script>' % (blank * (900_000 // len(blank))), ['12345678'])
+            self.assertLess(time.process_time() - began, 5, repr(blank))
+
+    def test_many_objects_with_the_same_method_are_read_quickly(self):
+        """Приемка 1415: у каждого объекта заново складывали всех владельцев метода с этим именем."""
+        body = ''.join('var o%d={m(){}};o%d.m();' % (i, i) for i in range(20_000))
+        began = time.process_time()
+        self.check('<script>%svar z={m(){ym(12345678,"init",{})}}</script>' % body, ['12345678'], ['12345678'])
+        self.assertLess(time.process_time() - began, 5)
 
     def test_long_type_is_read_quickly(self):
         page = '<script type="%s">ym(12345678,"init",{})</script>' % ('a' * 500_000)

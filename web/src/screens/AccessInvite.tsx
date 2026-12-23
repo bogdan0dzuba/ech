@@ -10,7 +10,7 @@ import { isOwner } from "../roles";
 import { decodeHost } from "../domain";
 import { qrMatrix, qrPath } from "../qr/matrix";
 import type { SiteSetup } from "../api/types";
-import { common, connectionMark, onSetupChanged, setupChanged } from "../siteSetup";
+import { blogLag, common, connectionMark, onSetupChanged, setupChanged } from "../siteSetup";
 import { Consent } from "./SiteSetupCard";
 import { TELEGRAM_CHANGED } from "../tgChannel";
 
@@ -38,6 +38,20 @@ const WORDPRESS: Record<NonNullable<AccessLink["wordpress"]>, string> = {
   missing: "доступа нет",
   lost: "сайт перестал принимать доступ, отправьте новую ссылку",
 };
+
+const BLOG: Record<NonNullable<AccessLink["blog"]>["status"], string> = {
+  offer: "",
+  pending: "ждем, когда клиент добавит запись домена. Она на странице по ссылке",
+  fix: "домен подтвержден, но блог не откроется, пока клиент не исправит запись домена",
+  wait: "запись домена проверяем сами",
+  done: "домен подключен, статьи будут выходить там",
+};
+
+function blogText(status: NonNullable<AccessLink["blog"]>["status"], active: boolean): string {
+  const text = BLOG[status] ?? "нет данных";
+  if (status !== "fix") return text;
+  return `${text}. ${active ? "Что исправить, написано на странице по ссылке" : "Создайте новую ссылку: на ее странице написано, что исправить"}`;
+}
 
 function wordpressText(data: AccessLink): string {
   // ссылка действует: новая оборвала бы остальные незаконченные шаги
@@ -173,6 +187,11 @@ function InviteQr({ url }: { url: string }) {
   </svg>;
 }
 
+// Буфер обмена один на все сайты: копия, начатая раньше, может записаться после более новой и заменить ее (№1206)
+let copiesStarted = 0;
+let lastCopied = { n: 0, text: "" };
+const COPY_OVERWRITTEN = "echo-copy-overwritten";
+
 /** onlyActive: клиенту карточка нужна, пока ссылка действует; показанная раз остается, чтобы итог отзыва было видно. */
 export default function AccessInvite({ onlyActive = false }: { onlyActive?: boolean }) {
   const me = useMe();
@@ -198,6 +217,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   const [error, setError] = useState<string | null>(null);
   const [setup, setSetup] = useState<SiteSetup | null | "loading" | "failed">("loading");
   const [notice, setNotice] = useState<string | null>(null);
+  const [noBlog, setNoBlog] = useState(false); // сотрудник снял отметку: блог вместе со ссылкой не заводим
   const alive = useRef(false);
   const sequence = useRef(0);
   const working = useRef(false);
@@ -207,6 +227,8 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   const reread = useRef<() => Promise<void>>(async () => undefined);
   const shownNow = useRef(shown);
   shownNow.current = shown;
+  const urlNow = useRef(url);
+  urlNow.current = url;
   const telegram = useRef<AccessLink["telegram"]>(undefined);
   const card = useRef<HTMLElement>(null);
   const seen = useRef(false);
@@ -279,6 +301,12 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, project, domain]);
 
+  useEffect(() => {
+    const overwritten = () => setNotice("В буфере обмена могла остаться прежняя копия, в том числе ссылка другого сайта. Скопируйте ссылку этого сайта еще раз.");
+    window.addEventListener(COPY_OVERWRITTEN, overwritten);
+    return () => window.removeEventListener(COPY_OVERWRITTEN, overwritten);
+  }, []);
+
   // Настройка еще не запущена: согласие на нее дает эта же кнопка, список действий показан рядом. Не загрузилось:
   // выдаем только ссылку и говорим об этом.
   useEffect(() => {
@@ -298,7 +326,13 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   const actions = plan ? common(plan) : [];
   const consent = setup === "failed"
     ? <p className="small muted">Не удалось узнать, запущена ли настройка сайта. Ссылку можно выдать, а настройку запустите на этой же странице, в карточке «Настройка сайта».</p>
-    : <Consent title={plan?.yandex ? "Этой же кнопкой вы разрешаете нам:" : "Этой же кнопкой вы разрешаете нам, как только появится доступ к Яндексу:"} list={actions} />;
+    : <>{plan?.blog_counter && <p className="small">{blogLag(plan)}</p>}<Consent title={plan?.yandex ? "Этой же кнопкой вы разрешаете нам:" : "Этой же кнопкой вы разрешаете нам, как только появится доступ к Яндексу:"} list={actions} /></>;
+
+  const offer = data?.blog?.status === "offer" ? data.blog : null;
+  const blogConsent = offer && <label className="small" data-blog-offer>
+    <input type="checkbox" checked={!noBlog} disabled={busy} onChange={(event) => setNoBlog(!event.target.checked)} />{" "}
+    Завести блог <strong>{offer.name}</strong>: статьи будут выходить там сами. По этой же ссылке клиент увидит, что добавить в настройки домена. Сайт на Тильде не изменится.
+  </label>;
 
   async function issue(forget = false) {
     if (!validScope() || working.current) return;
@@ -308,8 +342,10 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     setError(null);
     setNotice(null);
     let failed = false;
+    const blog = offer && !noBlog ? offer.host : undefined;
+    const withBlog: [string?] = blog ? [blog] : [];
     try {
-      const result = await api.issueAccessLink(domain, data?.id, forget, plan ? { version: plan.offer.version, actions: actions.map((a) => a.code) } : undefined);
+      const result = await api.issueAccessLink(domain, data?.id, forget, plan ? { version: plan.offer.version, actions: actions.map((a) => a.code) } : undefined, ...withBlog);
       if (!validScope()) return;
       const address = safeInviteUrl(result.url);
       if (result.domain.toLowerCase() !== domain || !result.active || !address) throw new Error("invalid");
@@ -322,7 +358,9 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
       setShowMessage(false);
       if (plan) setSetup(null); // настройка запущена, второй раз согласие не нужно
       setupChanged("invite");
-      setNotice("Ссылка готова. Скопируйте ее сейчас: после закрытия страницы понадобится новая.");
+      const made = !blog || result.blog?.host === blog && result.blog.status !== "offer";
+      setNotice(`Ссылка готова. Скопируйте ее сейчас: после закрытия страницы понадобится новая.${made ? "" : " Блог завести не вышло: откройте шаг «Блог» в «Подключениях»."}`);
+      if (blog) void refreshQuiet().then((done) => { if (!done) stale.current = true; }); // ответ «где выходят статьи» в me
     } catch (e) {
       if (e instanceof ApiRequestError && e.code === "consent_outdated") {
         const fresh = await api.getSiteSetup().catch(() => "failed" as const); // список действий изменился: показываем новый
@@ -371,11 +409,24 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   }
 
   async function copy(text: string) {
+    const from = link.current;
+    // пока браузер копировал, ссылку могли сменить или отозвать: в буфере прежняя, отправлять ее клиенту нельзя
+    const same = () => from !== null && link.current !== null && sameLink(from, link.current);
+    const n = ++copiesStarted;
     try {
       await navigator.clipboard.writeText(text);
-      if (validScope()) setNotice("Скопировано.");
+      if (n < lastCopied.n && text !== lastCopied.text) {
+        // карточка могла смениться: говорим той, что сейчас на экране
+        window.dispatchEvent(new Event(COPY_OVERWRITTEN));
+        return;
+      }
+      lastCopied = { n, text };
+      if (validScope()) setNotice(same() ? "Скопировано." : `Скопирована прежняя ссылка, она уже не действует. Не отправляйте ее клиенту. ${
+        !link.current?.active ? "Запросите доступы новой ссылкой."
+          : urlNow.current ? "Скопируйте новую в этой карточке."
+            : "Действует новая ссылка, ее адрес в том окне, где ее создали. Нет его, создайте еще одну: эта перестанет действовать."}`);
     } catch {
-      if (validScope()) {
+      if (validScope() && same()) {
         setShowMessage(true);
         setNotice("Копирование недоступно. Выделите текст и скопируйте вручную.");
       }
@@ -388,6 +439,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     said(data.yandex) && !data.reasons?.yandex ? null : `Яндекс: ${stateText(data, "yandex")}`,
     noGoogle(data) || said(data.google) && !data.reasons?.google ? null : `Google: ${stateText(data, "google")}`,
     !data.wordpress || said(data.wordpress) ? null : `Сайт на WordPress: ${wordpressText(data)}`,
+    !data.blog || data.blog.status === "offer" || !data.active && data.blog.status === "pending" ? null : `Блог ${data.blog.name}: ${blogText(data.blog.status, data.active)}`,
     !data.telegram || said(data.telegram) ? null
       : `Telegram-канал: ${TELEGRAM[data.telegram] ?? "нет данных"}${data.telegram_channel ? `, «${data.telegram_channel}». Проверьте, что это канал клиента` : ""}`,
   ].filter((row): row is string => row !== null) : [];
@@ -433,7 +485,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
         {showQr && <InviteQr url={url} />}
         {showMessage && <textarea readOnly rows={5} aria-label="Сообщение клиенту" value={invitationMessage(sender, domain, url)} onFocus={(event) => event.currentTarget.select()} />}
       </>}
-      {!confirm && !data.active && consent}
+      {!confirm && !data.active && <>{consent}{blogConsent}</>}
       {!confirm && <div className="row">
         {data.active
           ? <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("reissue")}>Создать новую ссылку</button>
@@ -443,7 +495,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
       </div>}
       {confirm && <div className="stack" role="group" aria-label="Подтверждение">
         <p>{CONFIRM[confirm]}</p>
-        {confirm !== "revoke" && consent}
+        {confirm !== "revoke" && <>{consent}{blogConsent}</>}
         <div className="row">
           <button type="button" className="btn primary" disabled={busy || (confirm !== "revoke" && setup === "loading")} onClick={() => void (confirm === "revoke" ? revoke() : issue(confirm === "forget"))}>{confirm === "revoke" ? "Да, отозвать" : "Да, создать"}</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(null)}>Отмена</button>

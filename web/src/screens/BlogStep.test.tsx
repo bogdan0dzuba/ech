@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
+import { ApiRequestError } from "../api/types";
 import type { Api, BlogPlace, Engine, Me, PublishConnection, SiteProbe } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import { BlogConnect } from "./BlogConnect";
@@ -130,6 +131,19 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(screen.getByText("Требуется ваше действие")).toBeTruthy();
   });
 
+  it("движок сохранился, раздел нет: данные перечитаны, повтор не спорит с самим собой", async () => {
+    const before = meWith("unknown", null);
+    const meFn = vi.fn().mockResolvedValue(before);
+    const saveSite = vi.fn().mockImplementation(async () => void meFn.mockResolvedValue(meWith("static", null)));
+    const saveBlogPlace = vi.fn().mockRejectedValue(new ApiRequestError("unavailable", 503));
+    await show(before, "/connect?step=access", { me: meFn, saveSite, saveBlogPlace, getProbe: vi.fn().mockResolvedValue(astroProbe) });
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить через GitHub" }));
+    await waitFor(() => expect(meFn).toHaveBeenCalledTimes(2));
+    await userEvent.click(await screen.findByRole("button", { name: "Подключить через GitHub" }));
+    await waitFor(() => expect(saveBlogPlace).toHaveBeenCalledTimes(2));
+    expect(saveSite).toHaveBeenCalledTimes(1);
+  });
+
   it("«Подключить через GitHub» у сайта как у Лиды сам сохраняет движок и раздел, затем открывает установку приложения", async () => {
     const api = await show(meWith("unknown", null), "/connect?step=access", { getProbe: vi.fn().mockResolvedValue(astroProbe) });
     await userEvent.click(await screen.findByRole("button", { name: "Подключить через GitHub" }));
@@ -178,6 +192,17 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(screen.getByText(/Вы передали задачу разработчику/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Скопировать ссылку" }));
     expect(String(write.mock.calls[1][0])).toContain("/handoff#");
+  });
+
+  it("«Инструкция для разработчика»: ссылку, которую страница задания не откроет, не предлагаем", async () => {
+    const write = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
+    const blog = "https://ventprom.example/index.php?route=blog";
+    await show(meWith("unknown", "path", blog), "/connect?step=access", { getProbe: vi.fn().mockResolvedValue(astroProbe) });
+    await userEvent.click(await screen.findByRole("button", { name: "Инструкция для разработчика" }));
+    expect(await screen.findByText(/Ссылкой эту инструкцию не отправить/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Скопировать ссылку" })).toBeNull();
+    expect(String(write.mock.calls[0][0])).toContain(blog);
   });
 
   it("«Подключить позже» в помощнике отмечает отложенное и ведет на следующий шаг", async () => {
@@ -384,6 +409,63 @@ describe("шаг «Блог»: экран «Подключение блога»"
     await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access", { getPublishConnection: vi.fn().mockResolvedValue(pc(over as Partial<PublishConnection>)) });
     expect(await screen.findByText(title)).toBeTruthy();
     expect(screen.getByText(text)).toBeTruthy();
+  });
+
+  // раунд 9 №1206: владение подтверждено, а адрес не откроется
+  const readyBlog = (problems: string[]) =>
+    blogView({
+      configured: true, enabled: true, state: "ready", host: "blog.ventprom.example",
+      records: { a: { type: "A", name: "blog.ventprom.example", value: "1.2.3.4" }, txt: { type: "TXT", name: "_echo.blog.ventprom.example", value: "t" }, cname: { type: "CNAME", name: "blog.ventprom.example", value: "x.b.echo-ai.tech" } },
+      ownership: { verified: true, verified_at: "2026-12-16T10:00:00Z", method: "cname" },
+      dns: { status: problems.length ? "problem" : "ok", checked_at: "2026-12-16T10:00:00Z", problems },
+    });
+  const on = { state: "connected", reason: null, fix: null, checkable: true, publisher: "on" } as const;
+  const success = /Автопубликация доступна|будут выходить на сайте сами|доступ работает|Подключено|Блог подключен/;
+
+  it("запись домена не дает блогу открыться: помеха видна без раскрытия, слов об успехе нет ни сразу, ни после проверки", async () => {
+    const bad = pc({ ...on, state: "error", fix: "blog_dns" });
+    const api = await show(meWith("tilda"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(bad),
+      checkPublishConnection: vi.fn().mockResolvedValue({ ...bad, check: { ran: true, kind: "blog", error: null, problem: null } }),
+      getBlog: vi.fn().mockResolvedValue(readyBlog(["caa_critical"])),
+    });
+    await waitFor(() => expect(visibleText()).toMatch(/блогу не выдадут защищенное соединение/));
+    expect(visibleText()).toContain("Блог не откроется");
+    expect(screen.getAllByRole("heading", { name: "Блог на вашем поддомене" })).toHaveLength(1);
+    // домен уже подтвержден: подключать заново не предлагаем
+    expect(document.querySelector("[data-auto]")).toBeNull();
+    expect(document.body.textContent).not.toMatch(success);
+    vi.mocked(api.getBlog).mockResolvedValue(readyBlog(["aaaa_present"]));
+    await userEvent.click(screen.getByRole("button", { name: "Проверить подключение" }));
+    expect(await screen.findByText(/помеха осталась/)).toBeTruthy();
+    // карточка перечитана: прежней помехи уже нет
+    await waitFor(() => expect(visibleText()).not.toMatch(/блогу не выдадут защищенное соединение/));
+    expect(document.body.textContent).not.toMatch(success);
+  });
+
+  it("помеха на нашей стороне: «Настраиваем мы», действий от клиента не требуем", async () => {
+    await show(meWith("tilda"), "/connect?step=access", {
+      getPublishConnection: vi.fn().mockResolvedValue(pc({ ...on, state: "team_pending", reason: "blog_address" })),
+      getBlog: vi.fn().mockResolvedValue(readyBlog(["target_caa_blocks"])),
+    });
+    expect(await screen.findByText("Настраиваем мы")).toBeTruthy();
+    await waitFor(() => expect(visibleText()).toMatch(/не готов выпуск защищенного соединения/));
+    expect(visibleText()).not.toMatch(/добавьте одну запись|Требуется ваше действие/);
+    expect(document.body.textContent).not.toMatch(success);
+  });
+
+  it("«Проверить запись» в карточке нашла помеху: статус над ней перечитан, «Автопубликация доступна» не остается", async () => {
+    const getPublishConnection = vi.fn().mockResolvedValue(pc(on));
+    await show(meWith("tilda"), "/connect?step=access", {
+      getPublishConnection,
+      getBlog: vi.fn().mockResolvedValue(readyBlog([])),
+      checkBlog: vi.fn().mockResolvedValue(readyBlog(["caa_critical"])),
+    });
+    expect(await screen.findByText("Автопубликация доступна")).toBeTruthy();
+    getPublishConnection.mockResolvedValue(pc({ ...on, state: "error", fix: "blog_dns" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить запись", hidden: true }));
+    expect(await screen.findByText("Блог не откроется")).toBeTruthy();
+    expect(screen.queryByText("Автопубликация доступна")).toBeNull();
   });
 
   it("WordPress: «Разрешить доступ на сайте» открывает разрешение доступа WordPress", async () => {

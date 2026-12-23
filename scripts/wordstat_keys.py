@@ -258,8 +258,18 @@ def deliver(repo: Path, data, today: dt.date) -> dict:
 
 @functools.lru_cache(maxsize=None)
 def _stems(text: str) -> frozenset:
-    import check_articles as ca  # нужен snowballstemmer: в работе Actions его нет, там эти действия не вызываются
-    return ca.query_stemset(text, {"query": {}})
+    import check_articles as ca  # нужен snowballstemmer: в работе wordstat-keys.yml его нет, там эти действия не вызываются
+    # люди пишут «контент план» и «контент-план»: это одни слова; «санкт-петербург» остается городом
+    return ca.query_stemset(re.sub(r"(?<!санкт)-", " ", text.lower()), {"query": {}})
+
+
+@functools.lru_cache(maxsize=None)
+def _words(text: str) -> tuple:
+    """Все слова запроса без окончаний, порядка и дефисов. Предлоги, город и «цена» остаются: с ними это другой запрос и
+    другое число. Коммерческие слова отмечены: «купить» и «купе» режутся до одной основы."""
+    import check_articles as ca
+    tokens = re.findall(r"[a-zа-я0-9+#]+", ca.norm_text(text))
+    return tuple(sorted((stem, word in ca.COMMERCIAL_WORDS) for word, stem in zip(tokens, ca.word_stems(tokens))))
 
 
 def related(query: str, rows: list, limit: int = KEYS_PER_TOPIC, segment: str = "") -> list[tuple[str, int]]:
@@ -303,13 +313,39 @@ def asked(query: str, rows: list) -> int | None:
     return max((count for kind, phrase, count in rows if kind != "similar" and stems and _stems(phrase) == stems), default=None)
 
 
-def client_rows(cdir: Path) -> tuple[dict, list]:
-    """Последний снимок клиента, в котором есть запросы. Нет такого: пустой список."""
+def last_snapshot(cdir: Path) -> tuple[Path | None, dict, list]:
+    """Последний снимок клиента, в котором есть запросы: файл, шапка, строки. Нет такого: пусто."""
     for path in reversed(snapshots(cdir)):
         head, rows = read_snapshot(path)
         if rows:
-            return head, rows
-    return {}, []
+            return path, head, rows
+    return None, {}, []
+
+
+def client_rows(cdir: Path) -> tuple[dict, list]:
+    return last_snapshot(cdir)[1:]
+
+
+def demands(cdir: Path, queries: list[str]) -> list[dict | None]:
+    """Спрос по каждой теме для карточки (docs/STRATEGY.md, раздел 4). Число берется у запроса, в котором все слова те же, а
+    различаются окончания, порядок и дефис. Тема вида «запрос людей: уточнение» получает число запроса до двоеточия, если в
+    нем не меньше двух слов. Чей это запрос, видно в поле phrase. Просто близкий запрос числа не дает: тогда None."""
+    path, head, rows = last_snapshot(cdir)
+    if path is None:
+        return [None] * len(queries)
+    best: dict = {}
+    for kind, phrase, count in rows:
+        if kind != "similar" and (words := _words(phrase)) and (words not in best or count > best[words][1]):
+            best[words] = (phrase, count)
+    checked = head.get("checked_at", "")
+    base = {"month": checked[:7], "region": head.get("region"), "checked_at": checked, "source": "wordstat",
+            "snapshot": f"content/{cdir.name}/wordstat/{path.name}@sha256:{hashlib.sha256(path.read_bytes()).hexdigest()}"}
+    out = []
+    for query in queries:
+        lead = _words(query.partition(":")[0])
+        hit = best.get(_words(query)) or (best.get(lead) if len(lead) > 1 else None)
+        out.append({"count": hit[1], "phrase": hit[0], **base} if hit else None)
+    return out
 
 
 def topic_keys(cdir: Path, queries: list[tuple[str, str]]) -> list[list[str]]:

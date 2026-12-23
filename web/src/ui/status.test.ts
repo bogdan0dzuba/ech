@@ -25,7 +25,7 @@ describe("articleDateCaption (A-UI-01)", () => {
     expect(articleDateCaption("rejected", D, fmt)).toBeNull();
   });
   it("ждем числа сайта: вместо прошедшей даты срок ожидания, нет площадки важнее", () => {
-    expect(articleDateCaption("scheduled", D, fmt, null, true)).toBe("Выйдет, когда соберем числа сайта, обычно не дольше суток");
+    expect(articleDateCaption("scheduled", D, fmt, null, true)).toBe("Выйдет, когда соберем числа сайта");
     expect(articleDateCaption("scheduled", D, fmt, { ready: false, kind: "blog", reason: "no_access" }, true)).toBe("Не выйдет, пока нет доступа к сайту");
   });
   it("без даты подписи нет", () => {

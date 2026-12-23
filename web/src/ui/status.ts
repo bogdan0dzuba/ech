@@ -89,8 +89,8 @@ export function publishBlockText(target: PublishTarget, siteUrl?: string | null)
 }
 
 /** Перед первой статьей система ждет числа сайта для исходного среза, до 26 часов (решение 1313). Срок не обещаем точно. */
-export const NUMBERS_WAIT_SHORT = "ждем числа сайта, обычно не дольше суток";
-export const NUMBERS_WAIT_NOTE = "Перед первой статьей собираем числа сайта, чтобы потом сравнить «до и после». Обычно это не дольше суток, дальше статья выйдет сама. От вас ничего не нужно.";
+export const NUMBERS_WAIT_SHORT = "ждем числа сайта";
+export const NUMBERS_WAIT_NOTE = "Перед первой статьей собираем числа сайта, чтобы потом сравнить «до и после». Обычно это не дольше суток, потом статьи пойдут по очереди. Сейчас от вас ничего не нужно.";
 
 /** Куда вести кнопку под плашкой: при неопределенном движке на шаг «Сайт», иначе на шаг «Доступ». */
 export const publishBlockLink = (target: PublishTarget): string => (target.reason === "engine_unknown" || target.reason === "engine_changed" ? "/connect?step=site" : "/connect?step=access");
@@ -104,7 +104,7 @@ export function articleDateCaption(status: ArticleStatus, publishAt: string | nu
   if (serverPending(status, target)) return "Выйдет после того, как команда Echo AI настроит подключение к блогу на Тильде";
   if (formatPending(status, target)) return "Выйдет после того, как команда Echo AI настроит формат статьи";
   if (publishBlocked(status, target)) return "Не выйдет, пока нет доступа к сайту";
-  if (waitsNumbers) return "Выйдет, когда соберем числа сайта, обычно не дольше суток";
+  if (waitsNumbers) return "Выйдет, когда соберем числа сайта";
   if (!publishAt || status === "rejected") return null;
   if (status === "published") return `Опубликована: ${fmt(publishAt)}`;
   if (status === "approved" || status === "scheduled") return `Выйдет: ${fmt(publishAt)}`;

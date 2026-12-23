@@ -14,8 +14,9 @@ from echo_api import service_package as sp
 from echo_api.admin_routes import Admin, fresh_until, require_admin
 from echo_api.database import get_db
 from echo_api.models import Client, ServicePlan, Site, now
-from echo_api.package_routes import _DATE, _client_id, _locked
+from echo_api.package_routes import _DATE, _locked
 from echo_api.publishing import content, service_publication
+from echo_api.route_tools import NO_STORE, client_id_or_none
 
 
 def require_packages(admin: Admin = Depends(require_admin), db: Session = Depends(get_db)) -> Admin:
@@ -35,13 +36,12 @@ def require_packages_fresh(admin: Admin = Depends(require_packages)) -> Admin:
 
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(require_packages)])
-HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 def _lock(db, raw):
     """Блокировка публикатора раньше строки клиента, как у решения по статье: переключение и первое автоматическое
     принятие не создадут строку режима одновременно."""
-    cid = _client_id(db, raw)
+    cid = client_id_or_none(db, raw)
     if cid is not None:
         content.lock_client(db, cid)
     return _locked(db, raw)
@@ -76,10 +76,10 @@ def _view(db, cid):
 
 @router.get("/clients/{client_id}/service-activation")
 def get_activation(client_id: str, db: Session = Depends(get_db)):
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
         raise HTTPException(404, "not_found")
-    return JSONResponse(_view(db, cid), headers=HEADERS)
+    return JSONResponse(_view(db, cid), headers=NO_STORE)
 
 
 @router.put("/clients/{client_id}/service-activation")
@@ -104,7 +104,7 @@ def put_activation(client_id: str, body: ActivationBody, admin: Admin = Depends(
     if not body.enabled:
         service_publication.return_unsent(db, client.id, now())
     db.commit()
-    return JSONResponse(_view(db, client.id), headers=HEADERS)
+    return JSONResponse(_view(db, client.id), headers=NO_STORE)
 
 
 class AutoPublishBody(BaseModel):
@@ -138,10 +138,10 @@ def _package_view(db, cid):
 
 @router.get("/clients/{client_id}/service-package")
 def get_package(client_id: str, db: Session = Depends(get_db)):
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
         raise HTTPException(404, "not_found")
-    return JSONResponse(_package_view(db, cid), headers=HEADERS)
+    return JSONResponse(_package_view(db, cid), headers=NO_STORE)
 
 
 @router.put("/clients/{client_id}/service-package")
@@ -185,4 +185,4 @@ def assign_package(client_id: str, body: PackageBody, admin: Admin = Depends(req
     except HTTPException:
         db.rollback()
         raise
-    return JSONResponse(_package_view(db, client.id), headers=HEADERS)
+    return JSONResponse(_package_view(db, client.id), headers=NO_STORE)

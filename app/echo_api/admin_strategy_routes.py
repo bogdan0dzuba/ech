@@ -15,15 +15,13 @@ import hashlib
 import json
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, StrictInt, StrictStr
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import access, strategy_steps
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
-from echo_api import site_baseline as sb
 from echo_api import strategy as st
 from echo_api import strategy_service as svc
 from echo_api import topics_input as tin
@@ -31,10 +29,10 @@ from echo_api import webmaster_queries as wq
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section, require_super_fresh
 from echo_api.database import get_db
 from echo_api.models import Client
+from echo_api.route_tools import NO_STORE, client_id_or_none, reply
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 class ReviewIn(BaseModel):
@@ -61,18 +59,6 @@ class MonthIn(BaseModel):
     reason: StrictStr | None = None
 
 
-def _reply(body, status: int = 200) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
-
-
-def _client_id(db: Session, raw: str):
-    try:
-        cid = sb.parse_id(raw)
-    except sb.BaselineError:
-        return None
-    return cid if db.scalar(select(Client.id).where(Client.id == cid)) is not None else None
-
-
 def _view(db: Session, cid) -> dict:
     return strategy_steps.screen(db, cid)  # тот же расчет берет «Ход работы» карточки клиента (client_progress)
 
@@ -84,22 +70,22 @@ def _key_ref(key: str) -> str:
 
 @router.get("/{client_id}/strategy-topics")
 def topics_get(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
-    return _reply(_view(db, cid))
+        return reply({"error": "not_found"}, 404)
+    return reply(_view(db, cid))
 
 
 @router.get("/{client_id}/webmaster-queries")
 def webmaster_queries_get(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     """Популярные запросы Яндекс Вебмастера клиента (Issue #679) на экране «Набор тем»: только просмотр сотрудником.
     Выгрузки файлом нет: вывод запросов наружу (ech-content, тред на подписке) ждет решения владельца и юриста."""
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
+        return reply({"error": "not_found"}, 404)
     body = wq.view(db, cid)
     body["candidates"] = wq.candidates(db, cid, svc.known_topic_keys(db, cid))  # кандидаты тем (#679, решение 980)
-    return _reply(body)
+    return reply(body)
 
 
 @router.post("/{client_id}/strategy-topics")
@@ -107,38 +93,38 @@ async def topics_import(client_id: str, request: Request, admin: Admin = Depends
                         db: Session = Depends(get_db)):
     raw = await request.body()
     if len(raw) > st.MAX_BYTES * 2:
-        return _reply({"error": "too_large"}, 413)
+        return reply({"error": "too_large"}, 413)
     try:
         body = json.loads(raw)
     except (ValueError, RecursionError):  # глубокая вложенность [[[...]]]: 422, а не 500 (приемка PR 465, З2)
-        return _reply({"error": "bad_body"}, 422)
-    cid = _client_id(db, client_id)
+        return reply({"error": "bad_body"}, 422)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
+        return reply({"error": "not_found"}, 404)
     try:
         ts = svc.import_topic_set(db, cid, admin.user, body)
         access.audit(db, admin.user, "strategy.topics_import", object_id=cid, topics=len(ts.topics), sha256=ts.sha256)
         db.commit()
     except svc.StrategyError as exc:
         db.rollback()
-        return _reply({"error": exc.code, **{k: v for k, v in exc.extra.items() if v is not None}}, exc.status)
-    return _reply(_view(db, cid), 201)
+        return reply({"error": exc.code, **{k: v for k, v in exc.extra.items() if v is not None}}, exc.status)
+    return reply(_view(db, cid), 201)
 
 
 @router.put("/{client_id}/strategy-month")
 def month_set(client_id: str, body: MonthIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     if "month_articles" not in body.model_fields_set:  # снятие только явным null, пустое тело не снимает
-        return _reply({"error": "bad_body"}, 422)
+        return reply({"error": "bad_body"}, 422)
     if body.month_articles is not None:
         # исключение сильнее тарифа, а тариф назначает раздел «finance»: так же и исключение
         # (приемка PR 827); снятие исключения (возврат к тарифу) остается за «clients»
         if admin.user.platform_role != "super_admin" and "finance" not in access.sections_of(db, admin.user):
-            return _reply({"error": "section_closed"}, 403)
+            return reply({"error": "section_closed"}, 403)
         if fresh_until(admin.session) is None:
-            return _reply({"error": "reauth_required"}, 403)
-    cid = _client_id(db, client_id)
+            return reply({"error": "reauth_required"}, 403)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
+        return reply({"error": "not_found"}, 404)
     try:
         svc.set_month(db, cid, body.month_articles, body.reason, admin.user)
         # причина в журнал платформы не пишется (свободный текст): она лежит у клиента и стирается с ним
@@ -147,17 +133,17 @@ def month_set(client_id: str, body: MonthIn, admin: Admin = Depends(require_clie
         db.commit()
     except svc.StrategyError as exc:
         db.rollback()
-        return _reply({"error": exc.code}, exc.status)
-    return _reply(_view(db, cid))
+        return reply({"error": exc.code}, exc.status)
+    return reply(_view(db, cid))
 
 
 @router.post("/{client_id}/strategy-reviews")
 def review_set(client_id: str, body: ReviewIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     """Решение человека по теме последней версии стратегии (docs/STRATEGY.md, раздел 6в): «new» вместо «нужна проверка»
     или «refuse» с причиной. Действует со следующей сборки стратегии (текущая версия помечается устаревшей)."""
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
+        return reply({"error": "not_found"}, 404)
     try:
         svc.review(db, cid, admin.user, body.key, body.decision, body.reason)
         access.audit(db, admin.user, "strategy.topic_review", object_id=cid, decision=body.decision,
@@ -165,40 +151,40 @@ def review_set(client_id: str, body: ReviewIn, admin: Admin = Depends(require_cl
         db.commit()
     except svc.StrategyError as exc:
         db.rollback()
-        return _reply({"error": exc.code}, exc.status)
-    return _reply(_view(db, cid))
+        return reply({"error": exc.code}, exc.status)
+    return reply(_view(db, cid))
 
 
 @router.post("/{client_id}/strategy-reviews/remove")
 def review_remove(client_id: str, body: KeyIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
+        return reply({"error": "not_found"}, 404)
     try:
         svc.unreview(db, cid, body.key)
         access.audit(db, admin.user, "strategy.topic_unreview", object_id=cid, key=_key_ref(body.key))
         db.commit()
     except svc.StrategyError as exc:
         db.rollback()
-        return _reply({"error": exc.code}, exc.status)
-    return _reply(_view(db, cid))
+        return reply({"error": exc.code}, exc.status)
+    return reply(_view(db, cid))
 
 
 @router.put("/{client_id}/strategy-ymyl")
 def ymyl_set(client_id: str, body: YmylIn, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     """Задать или снять явную категорию темы. Без нее применяется «нет» (решение 1226).
     В журнал попадают категория и хеш ключа темы."""
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
+        return reply({"error": "not_found"}, 404)
     try:
         svc.set_ymyl(db, cid, admin.user, body.key, body.ymyl)
         access.audit(db, admin.user, "strategy.topic_ymyl", object_id=cid, ymyl=body.ymyl, key=_key_ref(body.key))
         db.commit()
     except svc.StrategyError as exc:
         db.rollback()
-        return _reply({"error": exc.code}, exc.status)
-    return _reply(_view(db, cid))
+        return reply({"error": exc.code}, exc.status)
+    return reply(_view(db, cid))
 
 
 class GenerationIn(BaseModel):
@@ -212,10 +198,10 @@ class GenerationIn(BaseModel):
 def generation_preview(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     """Что войдет в выгрузку для генерации (Issue #514): темы согласованного плана с slug, пропущенные с причиной,
     состояние облачного брифа. Только чтение: журнал выгрузки не пишется."""
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
-    return _reply(gen.preview(db, db.get(Client, cid)))
+        return reply({"error": "not_found"}, 404)
+    return reply(gen.preview(db, db.get(Client, cid)))
 
 
 @router.post("/{client_id}/generation-input")
@@ -224,9 +210,9 @@ def generation_export(client_id: str, body: GenerationIn, admin: Admin = Depends
     """Архив `content/<slug>/` для закрытого репозитория содержимого: plan.tsv, site-pages.tsv, brief-public.md.
     Только владелец (super_admin): в архиве облачный бриф, он уходит за пределы России (решение 87), и
     выгрузка пишется в тот же журнал, что `brief-public/export`. Отказ: {"error": код, "message": причина по-русски}."""
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
+        return reply({"error": "not_found"}, 404)
     client = db.get(Client, cid)
     try:
         data, summary = gen.export(db, client, admin.user, body.ymyl, body.plan_sha)
@@ -237,7 +223,7 @@ def generation_export(client_id: str, body: GenerationIn, admin: Admin = Depends
         db.commit()
     except gen.GenerationError as exc:
         db.rollback()
-        return _reply({"error": exc.code, "message": exc.message,
+        return reply({"error": exc.code, "message": exc.message,
                        **{k: v for k, v in exc.extra.items() if v is not None}}, exc.status)
     return Response(data, media_type="application/zip", headers={
         **NO_STORE, "Content-Disposition": 'attachment; filename="content-%s.zip"' % client.slug})
@@ -252,10 +238,10 @@ class TopicsInputIn(BaseModel):
 def topics_input_preview(client_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     """Что войдет во вход треда набора тем (Issue #516): состояние облачного брифа, число своих страниц, причина отказа.
     Только чтение, журнал не пишется."""
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
-    return _reply(tin.preview(db, db.get(Client, cid)))
+        return reply({"error": "not_found"}, 404)
+    return reply(tin.preview(db, db.get(Client, cid)))
 
 
 @router.post("/{client_id}/topics-input")
@@ -264,9 +250,9 @@ def topics_input_export(client_id: str, body: TopicsInputIn, admin: Admin = Depe
     """Архив `content/<slug>/` для треда набора тем: brief-public.md и site-pages.tsv. Только владелец
     (super_admin), как `brief-public/export` и `generation-input`: облачный бриф уходит за пределы России (решение 87),
     выгрузка пишется в журнал копий брифа. Отказ: {"error": код, "message": причина по-русски}."""
-    cid = _client_id(db, client_id)
+    cid = client_id_or_none(db, client_id)
     if cid is None:
-        return _reply({"error": "not_found"}, 404)
+        return reply({"error": "not_found"}, 404)
     client = db.get(Client, cid)
     try:
         data, summary = tin.export(db, client, admin.user, body.brief_sha)
@@ -276,7 +262,7 @@ def topics_input_export(client_id: str, body: TopicsInputIn, admin: Admin = Depe
         db.commit()
     except tin.TopicsInputError as exc:
         db.rollback()
-        return _reply({"error": exc.code, "message": exc.message,
+        return reply({"error": exc.code, "message": exc.message,
                        **{k: v for k, v in exc.extra.items() if v is not None}}, exc.status)
     return Response(data, media_type="application/zip", headers={
         **NO_STORE, "Content-Disposition": 'attachment; filename="topics-input-%s.zip"' % client.slug})

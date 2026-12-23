@@ -18,10 +18,10 @@ from echo_api import site_baseline as sb
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.models import Client
+from echo_api.route_tools import reply
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 class ControlIn(BaseModel):
@@ -51,10 +51,6 @@ class ItemIn(BaseModel):
 class CaptureIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     target_version: StrictStr | None = None
-
-
-def reply(body, status: int = 200) -> JSONResponse:
-    return JSONResponse(body, status_code=status, headers=NO_STORE)
 
 
 def fail(exc: sb.BaselineError) -> JSONResponse:

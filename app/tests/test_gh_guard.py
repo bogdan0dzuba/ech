@@ -120,7 +120,13 @@ def test_whole_account_on_guarded_goes_through_choice_with_advice(web, db, fake,
     assert app_row(db) is None or app_row(db).status == "revoked"
     got = web.get(URL + "/github-app/choices").json()
     assert [i["repository_id"] for i in got["items"]] == [7001] and got["whole_account"] is True
-    # выбранная установка без «All repositories»: как раньше, один разрешенный подключается сразу
+    # выбранные репозитории, один из них под охраной: человек мог хотеть как раз его, оставшийся сами не подключаем
     fake.whole.clear()
+    assert back(callback(web, start(web))) == {"connected": "github", "choose": "1"}
+    got = web.get(URL + "/github-app/choices").json()
+    assert [i["repository_id"] for i in got["items"]] == [7001]
+    assert got["hidden"] is True and got["whole_account"] is False
+    # выбран только разрешенный: как раньше, подключается сразу
+    fake.installs[INSTALL]["repos"].pop()
     assert back(callback(web, start(web)))["connected"] == "github"
     assert app_row(db).status == "active"

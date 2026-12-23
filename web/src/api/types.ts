@@ -3818,6 +3818,8 @@ export interface GithubAppChoices {
   items: GithubAppChoice[];
   more: boolean;
   wholeAccount: boolean;
+  /** Охрана убрала из списка репозитории аккаунта, где лежит программа Echo AI. */
+  hidden: boolean;
 }
 export interface RepoAccessInput {
   repo: string;

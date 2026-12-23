@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -268,6 +268,16 @@ describe("выбор репозитория после возврата с GitHu
     await screen.findByRole("radio", { name: /acme\/site/ });
     expect(document.querySelector("[data-whole-account]")?.textContent).toMatch(/All repositories.*Only select repositories/);
     expect(document.querySelector("[data-more]")?.textContent).toMatch(/Показаны не все/);
+  });
+
+  it("охрана убрала репозитории аккаунта Echo AI: сказано, что показаны не все; иначе строки нет", async () => {
+    for (const hidden of [true, false]) {
+      markGithubChoose();
+      await show({ getGithubAppChoices: vi.fn().mockResolvedValue({ items, more: false, wholeAccount: false, hidden }) });
+      await screen.findByRole("radio", { name: /acme\/site/ });
+      expect(/подключить нельзя.*ничего не выбирайте/.test(document.querySelector("[data-hidden]")?.textContent ?? "")).toBe(hidden);
+      cleanup();
+    }
   });
 
   it("полный список без доступа ко всему аккаунту: подсказок нет", async () => {

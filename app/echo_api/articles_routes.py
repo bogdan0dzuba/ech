@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
-from echo_api import page_watch_gate, repo_access, service_activation, service_package, work_access
+from echo_api import client_progress, page_watch_gate, repo_access, service_activation, service_package, work_access
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
@@ -271,7 +271,7 @@ def _site_state(site: Publication | None, repo: str | None) -> dict | None:
 
 
 def _summary(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
-             automatic: bool = False) -> dict:
+             automatic: bool = False, waits_numbers: bool = False) -> dict:
     published = site is not None and site.status == "published" and site.published_at is not None
     when = site.published_at if published else art.publish_after
     status = _status(art, site)
@@ -289,6 +289,8 @@ def _summary(art: Article, site: Publication | None, target: dict | None = None,
         "site_state": _site_state(site, repo),
         # выйдет без решения клиента (решение 1277): режим включен, а по версии еще не было решений и правок
         "auto_accept": automatic,
+        # дата наступила, но перед первой статьей ждем числа сайта для исходного среза (решение 1313)
+        "waits_numbers": waits_numbers,
     }
 
 
@@ -304,11 +306,12 @@ def _media_blocks(art: Article, cover: ArticleMedia | None) -> tuple[list[dict],
 
 
 def _detail(art: Article, site: Publication | None, target: dict | None = None, repo: str | None = None,
-            cover: ArticleMedia | None = None, automatic: bool = False, topic: str | None = None) -> dict:
+            cover: ArticleMedia | None = None, automatic: bool = False, topic: str | None = None,
+            waits_numbers: bool = False) -> dict:
     status = _status(art, site)
     blocks, cover_json = _media_blocks(art, cover)
     return {
-        **_summary(art, site, target, repo, automatic),
+        **_summary(art, site, target, repo, automatic, waits_numbers),
         "meta_description": art.meta_description,  # пусто = нет данных (фронтенд показывает «нет данных»)
         "blocks": blocks,
         "cover": cover_json,
@@ -338,10 +341,20 @@ def _repo_name(db: Session, client_id) -> str | None:
     return row.repo if row is not None and row.status != "revoked" else None
 
 
+def _wait_numbers_ids(db: Session, client: Client, rows, auto: set) -> set:
+    """Статьи из `rows` (статья, строка сайта), которые держит только ожидание чисел перед первой публикацией."""
+    t = now()
+    held = {a.id for a, p in rows if a.withdrawn_at is None and (a.status == "approved" or a.id in auto)
+            and client_progress.held_by_numbers(p, a.publish_after, t)}
+    return held if held and client_progress.numbers_wait(db, client, t) else set()
+
+
 def _card(db: Session, cur: Current, art: Article) -> dict:
     cid = cur.client.id
-    return {**_detail(art, _site_pub(db, art.id), site_target(db, cid), _repo_name(db, cid), _cover(db, art),
-                      _automatic(db, art), service_publication.topic(db, art)),
+    site, automatic = _site_pub(db, art.id), _automatic(db, art)
+    waits = bool(_wait_numbers_ids(db, cur.client, [(art, site)], {art.id} if automatic else set()))
+    return {**_detail(art, site, site_target(db, cid), _repo_name(db, cid), _cover(db, art),
+                      automatic, service_publication.topic(db, art), waits),
             "announcements": crosspost.for_article(db, art, now())}
 
 
@@ -366,7 +379,8 @@ def list_articles(cur: Current = Depends(current), db: Session = Depends(get_db)
             if any(a.status == "in_review" for a, _ in rows) else set())
     # один раз на клиента, и только если есть статья, которой предстоит выйти
     target = site_target(db, cur.client.id) if auto or any(a.status == "approved" for a, _ in rows) else None
-    return [_summary(a, p, target, repo, a.id in auto) for a, p in rows]
+    waits = _wait_numbers_ids(db, cur.client, rows, auto)
+    return [_summary(a, p, target, repo, a.id in auto, a.id in waits) for a, p in rows]
 
 
 def _auto_accept(db: Session, client_id) -> dict:

@@ -2240,7 +2240,7 @@ export function normalizeHomeResults(raw: unknown, period: MetricPeriod): HomeRe
       month,
       package: pl.package === true,
       queue: (Array.isArray(pl.queue) ? pl.queue : []).filter(isRec).flatMap((q) =>
-        typeof q.title === "string" ? [{ title: q.title, state: QUEUE_STATES.find((s) => s === q.state) ?? "in_progress", after: strOrNull(q.after) }] : []),
+        typeof q.title === "string" ? [{ title: q.title, state: QUEUE_STATES.find((s) => s === q.state) ?? "in_progress", after: strOrNull(q.after), ...(q.waits_numbers === true ? { waits_numbers: true } : {}) }] : []),
       queue_total: nonNeg(pl.queue_total) ?? 0,
       revising: nonNeg(pl.revising) ?? 0,
       edits_waiting: nonNeg(pl.edits_waiting) ?? 0,

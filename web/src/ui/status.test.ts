@@ -24,6 +24,10 @@ describe("articleDateCaption (A-UI-01)", () => {
   it("отклоненная статья не показывает дату выхода", () => {
     expect(articleDateCaption("rejected", D, fmt)).toBeNull();
   });
+  it("ждем числа сайта: вместо прошедшей даты срок ожидания, нет площадки важнее", () => {
+    expect(articleDateCaption("scheduled", D, fmt, null, true)).toBe("Выйдет, когда соберем числа сайта");
+    expect(articleDateCaption("scheduled", D, fmt, { ready: false, kind: "blog", reason: "no_access" }, true)).toBe("Не выйдет, пока нет доступа к сайту");
+  });
   it("без даты подписи нет", () => {
     expect(articleDateCaption("scheduled", null, fmt)).toBeNull();
   });

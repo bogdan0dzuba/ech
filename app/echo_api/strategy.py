@@ -430,11 +430,11 @@ def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None)
     for p in listed:
         if not isinstance(p, dict) or not isinstance(p.get("url"), str):
             continue
-        k = _address(p["url"])
-        if k in seen:
+        address = _address(p["url"])
+        if address in seen:
             continue
-        seen.add(k)
-        ours_here = ours.get(k)
+        seen.add(address)
+        ours_here = ours.get(address)
         for text in (p.get("title"), p.get("h1")):
             stems = stemset(text)
             if stems:

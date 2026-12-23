@@ -1145,6 +1145,9 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   assert.equal(refusedHub.elements.notice.textContent, ''); // причина уже в карточке
   assert.match(words(last(refusedHub)), /не подтвердили доступ/);
+  const askedHub = backHub('requested', hub('requested'));
+  await settle();
+  assert.equal(askedHub.elements.notice.textContent, ''); // карточка «Ждем владельца» говорит то же
   const heldHub = backHub('denied', {...hub('failed', {reason:'denied'}), held:true});
   await settle();
   assert.match(heldHub.elements.notice.textContent, /не подтвердили доступ/); // карточек на паузе нет

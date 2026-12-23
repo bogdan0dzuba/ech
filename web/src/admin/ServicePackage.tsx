@@ -109,8 +109,9 @@ export default function ServicePackagePanel({ clientId, name, onClose }: { clien
   const priceText = price ?? (plan?.price_minor ? String(plan.price_minor / 100) : "");
   const monthsText = months ?? String(plan?.term_months ?? 1);
   const pkg = v.package;
-  // сколько перенесет замена: те же правила, что у service_package.assign (точное число после замены стоит в «Перенесено при назначении»)
-  const rest = pkg ? v.totals?.remaining ?? pkg.opening_balance + pkg.term_months * pkg.articles_per_month : 0;
+  // сколько перенесет замена: те же правила, что у service_package.assign. Вышедшее с даты начала нового тарифа считает уже он
+  const owed = pkg ? pkg.opening_balance + pkg.term_months * pkg.articles_per_month : 0;
+  const rest = Math.max(0, owed - (v.totals?.published_days ?? []).filter((d) => d < start.trim()).length);
   const gift = pkg !== null && (pkg.kind === "trial" || pkg.kind === "free") && k === "paid";
   const carried = !pkg ? 0 : pkg.awaits_first_article ? pkg.opening_balance : gift ? Math.min(rest, pkg.opening_balance) : rest;
   const left = daysLeft(pkg?.ends_on ?? v.ends_on);

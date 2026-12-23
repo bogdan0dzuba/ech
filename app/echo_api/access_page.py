@@ -960,7 +960,9 @@ GITHUBSCRIPT // состояние без действия человека: о�
    if (hub && hub !== 'ok') {
      // карточка уже говорит то же самое: показываем ее, а не сообщение поверх ее заголовка
      const git = last.github || {};
-     if (last.held !== true && (git.reason === hub || (hub === 'choose' && git.status === 'choosing'))) {
+     const said = git.reason === hub || (hub === 'requested' && git.status === hub) ||
+       (hub === 'choose' && git.status === 'choosing');
+     if (last.held !== true && said) {
        if (ghCard && ghCard.scrollIntoView) ghCard.scrollIntoView({block: 'center'});
      } else notice(ghText(hub));
    }

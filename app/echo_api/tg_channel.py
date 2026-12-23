@@ -308,11 +308,15 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise _refusal(report.problem)
+    # канал может перейти от прежнего держателя (_release_stale). Порядок общий: человек, замки клиентов, их строки
+    db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(key_share=True))
+    holders = db.scalars(select(TgChannel.client_id).where(TgChannel.chat_id == chat_id)).all()
+    lock_clients(db, [client_id, *holders])
     _still_owner(db, client_id, user_id, link_valid)
     by_link = link_valid is not None
     if by_link:
         user_id = None  # разрешение дал клиент по ссылке, а не сотрудник, который ее выпустил
-    _lock_parents(db, select(TgChannel.client_id).where(TgChannel.chat_id == chat_id))  # ее может стереть release
+    _lock_parents(db, holders)
     # свою строку и строку, которая держит этот канал, берем одним запросом в порядке id: два клиента, которые меняются
     # каналами одновременно, иначе ждали бы друг друга (взаимная блокировка)
     db.execute(select(TgChannel.id).where((TgChannel.client_id == client_id) | (TgChannel.chat_id == chat_id))
@@ -476,10 +480,11 @@ def on_bot_member(db: Session, tg_chat_id: int, member: dict, since: datetime) -
         _audit(db, client_id, None, "tg.needs_action", role="system", reason=reason)
 
 
-def bot_changed(db: Session) -> int:
+def bot_changed(db: Session, user_id=None) -> int:
     """Бота платформы заменили другим или удалили: каналы ждут, пока клиенты не добавят нового. Коды, выданные для
-    прежнего бота, гаснут. Возвращает число каналов. Фиксирует вызывающий."""
-    _lock_parents(db, select(TgChannel.client_id))
+    прежнего бота, гаснут. user_id: кто меняет бота, вызывающий еще сошлется на него. Возвращает число каналов.
+    Фиксирует вызывающий."""
+    _lock_parents(db, select(TgChannel.client_id), user_id)
     db.execute(update(TgChannel).where(TgChannel.code_expires_at.is_not(None)).values(**_NO_CODE))
     clients = db.scalars(update(TgChannel).where(TgChannel.status != "revoked")
                          .values(status="needs_action", reason="bot_changed", updated_at=now())

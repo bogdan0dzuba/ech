@@ -6,13 +6,17 @@
 """
 import json
 import subprocess
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from helpers import ORIGIN, sign_in, stable_text
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session
+from test_tg_channel import blocked
 
 from echo_api import client_delete as cd
 from echo_api import client_slug, crypto, service_hold
@@ -347,9 +351,9 @@ def test_act_is_only_ciphertext_and_has_no_personal_values(db, world):
                                                       "support.view", "deletion.executed"]
     assert act["revoke"]["yandex"] == "erased_client_must_revoke" and act["revoke"]["telegram"]["left"] == 1
     assert "АКТ" in plain and str(world["req"]) in plain
-    for text in (json.dumps(act, ensure_ascii=False), plain):
+    for shown in (json.dumps(act, ensure_ascii=False), plain):
         for secret in ("ivan", "Иван", "maria", "example.com", "petrov", "old-slug", "причина", "заметкаадмина"):
-            assert secret not in text, secret
+            assert secret not in shown, secret
 
 
 def test_apply_twice_is_refused(db, world):
@@ -652,3 +656,27 @@ def test_downgrade_refuses_after_partial_revoke(db, world):
     finally:
         mig.op = old
         db.rollback()
+
+
+def test_apply_locks_people_before_the_client(db, world):
+    """#1433: кабинет берет человека, потом клиента. Удаление в обратном порядке ждало бы его, а он удаление."""
+    cd.revoke(db, world["ref"], gw=gw(), at=AT - timedelta(minutes=6))
+    cd.dry_run(db, world["ref"], at=AT - timedelta(minutes=5))
+    bind = db.get_bind()
+    db.rollback()
+
+    def run():
+        with Session(bind=bind) as s:
+            cd.apply(s, world["ref"], backup_at=AT - timedelta(minutes=10), at=AT)
+
+    with ThreadPoolExecutor(1) as pool, Session(bind=bind) as cabinet:
+        cabinet.execute(text("SELECT id FROM app_user WHERE id = :u FOR NO KEY UPDATE"), {"u": world["owner"]})
+        job, until = pool.submit(run), time.monotonic() + 10
+        while not blocked(bind):
+            assert time.monotonic() < until and not job.done()
+            time.sleep(0.02)
+        cabinet.execute(text("SELECT id FROM client WHERE id = :c FOR NO KEY UPDATE"), {"c": world["a"]})
+        cabinet.commit()
+        job.result(timeout=30)
+    db.expire_all()
+    assert db.get(Client, world["a"]).status == "deleted"

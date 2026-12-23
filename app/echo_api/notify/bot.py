@@ -116,11 +116,11 @@ def _tell_team(db: Session, row: PlatformSecret, transport, text: str) -> None:
         pass
 
 
-def _channels_wait(db: Session) -> None:
+def _channels_wait(db: Session, actor) -> None:
     """Другого бота (или никакого) в каналах клиентов нет: публикация туда ждет, пока клиенты не добавят нового."""
     from echo_api import tg_channel
 
-    tg_channel.bot_changed(db)
+    tg_channel.bot_changed(db, actor.id)
 
 
 def view(row: Optional[PlatformSecret], webhook: Optional[dict] = None) -> dict:
@@ -156,7 +156,7 @@ def set_token(db: Session, actor, raw_token, origin: str, transport=None) -> dic
     if row.model and row.model != "@" + username:  # другой бот: личный чат или группа с прежним ботом ему не подходит
         _tell_team(db, row, transport, team.BOT_CHANGED_TEXT)  # прежним токеном, пока он не заменен
         team.unlink(db, actor)
-        _channels_wait(db)
+        _channels_wait(db, actor)
     row.model = "@" + username
     row.updated_by, row.updated_at = actor.id, now()
     row.status, row.check_error, row.checked_at = "unchecked", None, None
@@ -201,7 +201,7 @@ def remove(db: Session, actor, transport=None) -> bool:
     _audit(db, actor, "notify_bot.remove", row.id, bot=row.model, webhook_deleted=deleted)
     alert_channel.forget_after_commit(db)
     team.unlink(db, actor)  # без бота оповещения команды не уходят: привязка не нужна
-    _channels_wait(db)
+    _channels_wait(db, actor)
     db.delete(row)
     db.commit()
     return True

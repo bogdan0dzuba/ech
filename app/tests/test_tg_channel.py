@@ -40,6 +40,7 @@ from echo_api import telegram_publisher as tp
 from echo_api import tg_channel
 from echo_api.main import app
 from echo_api.models import (
+    AppUser,
     AuditLog,
     ChannelAutopost,
     Client,
@@ -50,6 +51,7 @@ from echo_api.models import (
     now,
 )
 from echo_api.notify import bot as bot_mod
+from echo_api.publishing import content
 from echo_api.publishing.base import NotSent, NotSentFree, Outgoing, Published, Rejected, Unknown
 from echo_api.publishing.channels import TelegramChannel
 from echo_api.publishing.live import LiveSource
@@ -1646,24 +1648,28 @@ def test_site_change_and_channel_change_do_not_deadlock(web, db, bot, monkeypatc
     code = take_code(web)
     cid = row(db).client_id
     user = owner_of(db, cid)
+    if path == "bot_changed":  # бота меняет тот же человек, что и адрес: журнал платформы сошлется на него
+        db.execute(text("UPDATE platform_secret SET model = '@prezhnii_bot'"))
+        db.commit()
     jobs = {
         "recheck": lambda s: tg_channel.recheck(s, tg_channel.Checker(transport=bot.transport), cid, user)[0].status,
         "refusal": lambda s: tg_channel.mark_problem(s, cid, str(CHAT), "no_post_right", now()),
         "member": lambda s: tg_channel.on_bot_member(s, CHAT, LOST, now()),
-        "bot_changed": lambda s: tg_channel.bot_changed(s),
+        "bot_changed": lambda s: bot_mod.set_token(s, s.get(AppUser, user), TOKEN, ORIGIN, FakeTelegram().transport)[
+            "status"],
         "disconnect": lambda s: tg_channel.revoke(s, cid, user),
         "code": lambda s: tg_channel.redeem(s, code, CHAT, "Кухни", None),
     }
     moved, result = while_site_moves(web, db, monkeypatch, jobs[path])
     assert moved.status_code == 200, moved.text
-    assert result == {"recheck": "active", "refusal": True, "member": None, "bot_changed": 1, "disconnect": True,
+    assert result == {"recheck": "active", "refusal": True, "member": None, "bot_changed": "ok", "disconnect": True,
                       "code": False}[path]  # код сменой адреса погашен
     stored = row(db)
     want = {"refusal": "no_post_right", "member": "no_post_right", "bot_changed": "bot_changed", "disconnect": "client"}
     assert stored.reason == want.get(path) and stored.code_expires_at is None
 
 
-@pytest.mark.parametrize("path", ["recheck", "disconnect"])
+@pytest.mark.parametrize("path", ["recheck", "disconnect", "bot_changed"])
 def test_person_is_locked_before_the_client(web, db, bot, path):
     """Смена адреса взяла строку человека и еще не дошла до клиента: журнал сошлется и на человека тоже."""
     sign_in(web)
@@ -1671,11 +1677,14 @@ def test_person_is_locked_before_the_client(web, db, bot, path):
     unlimit(db)
     cid, bind = row(db).client_id, db.get_bind()
     user = owner_of(db, cid)
-    db.rollback()
+    db.execute(text("UPDATE platform_secret SET model = '@prezhnii_bot'"))
+    db.commit()
 
     def run():
         with Session(bind=bind) as s:
-            if path == "recheck":
+            if path == "bot_changed":
+                bot_mod.set_token(s, s.get(AppUser, user), TOKEN, ORIGIN, FakeTelegram().transport)
+            elif path == "recheck":
                 tg_channel.recheck(s, tg_channel.Checker(transport=bot.transport), cid, user)
             else:
                 tg_channel.revoke(s, cid, user)
@@ -1689,6 +1698,42 @@ def test_person_is_locked_before_the_client(web, db, bot, path):
         site.execute(text("SELECT id FROM client WHERE id = :c FOR UPDATE"), {"c": cid})
         site.commit()
         job.result(timeout=15)
+
+
+def test_taking_over_a_channel_waits_for_the_article_consent_of_its_holder(web, db, bot, gw, monkeypatch):
+    """Прежний держатель в этот миг меняет согласование статей: замок клиента и его строка берутся в одном порядке."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    holder = row(db).client_id
+    db.execute(text("UPDATE tg_channel SET status = 'needs_action', reason = 'bot_removed'"))
+    db.commit()
+    unlimit(db)
+    rival = web_user(gw, "4004", "kirill")
+    post_code(web, take_code(rival))
+    seen = pending(rival)["found_at"]
+    cid = db.scalar(select(TgChannel.client_id).where(TgChannel.client_id != holder))
+    user, bind, lock, jobs = owner_of(db, cid), db.get_bind(), content.lock_client, []
+    db.rollback()
+
+    def take():
+        with Session(bind=bind) as s:
+            return tg_channel.confirm(s, tg_channel.Checker(transport=bot.transport), cid, user, seen, consent=True,
+                                      consent_version=VERSION).status
+
+    with ThreadPoolExecutor(1) as pool:
+        def slow(session, client_id):
+            lock(session, client_id)
+            if client_id == holder and not jobs:
+                jobs.append(pool.submit(take))
+                until = time.monotonic() + 10
+                while not blocked(bind):
+                    assert time.monotonic() < until and not jobs[0].done()
+                    time.sleep(0.02)
+
+        monkeypatch.setattr(content, "lock_client", slow)
+        answer = web.put("/api/articles/auto-accept", json={"enabled": False}, headers=H)
+        assert answer.status_code < 500 and jobs[0].result(timeout=15) == "active"
 
 
 def test_taking_over_a_channel_does_not_deadlock_with_site_change_of_its_holder(web, db, bot, gw, monkeypatch):

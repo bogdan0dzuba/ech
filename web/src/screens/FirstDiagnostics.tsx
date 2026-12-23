@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { Me, SitePlanState } from "../api/types";
+import { retryText } from "../analysis";
 import { isOwner, isTeam } from "../roles";
 import { Badge } from "../ui/kit";
 
@@ -86,6 +87,7 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
   }, [view, data, owner, failed, api]);
 
   const team = isTeam(me);
+  const again = retryText(data?.retry_at);
   const v: DiagView | null = data ? diagView(data, owner, tries.current, failed) : null;
   return (
     <section className="sec stack" aria-labelledby="diag-h" data-testid="first-diagnostics">
@@ -148,7 +150,7 @@ export default function FirstDiagnostics({ me }: { me: Me }) {
       )}
       {v?.kind === "no_data" && (
         <div className="row-between">
-          <p className="small muted">Нет данных: {midSentence(v.reason)}. Это не значит, что с сайтом все в порядке или все плохо.</p>
+          <p className="small muted">Нет данных: {midSentence(v.reason)}. Это не значит, что с сайтом все в порядке или все плохо.{again ? ` ${again}` : ""}</p>
           <Link className="btn sm" to="/plan">
             {owner ? "Повторить в плане" : "Открыть план"}
           </Link>

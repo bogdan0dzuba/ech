@@ -661,3 +661,158 @@ def test_unpaid_site_not_run_manually_automatically_or_after_logout(web, db, gw,
     tasks.pop()()
     assert tools.probe_calls == []
     assert db.scalar(select(SitePlan.client_id)) is None
+
+
+# ---- повтор проверки, закончившейся «нет данных» (решение __PR__) ---------------------------------------------------
+
+
+CLOSED = {"status": "unavailable", "reason_code": "timeout", "reason": "Сайт не ответил вовремя"}
+
+
+def fail_first(web, db, monkeypatch, url="shop.ru"):
+    """Сайт сохранен, первая проверка его не открыла."""
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    t = FakeTools(result=CLOSED)
+    app.dependency_overrides[svc.get_tools] = lambda: t
+    app.dependency_overrides[svc.get_runner] = lambda: svc.InlineRunner()
+    sign_in(web)
+    save_site(web, url=url)
+    assert len(t.probe_calls) == 1
+    return client_id(db), t
+
+
+def age(db, minutes):
+    db.execute(text("UPDATE site_plan SET started_at = now() - make_interval(mins => :m),"
+                    " finished_at = now() - make_interval(mins => :m)"), {"m": minutes})
+    db.commit()
+
+
+def sweep(t, runner=None):
+    return svc.sweep_once(tools=t, runner=runner or svc.InlineRunner(), factory=session_factory())["run"]
+
+
+def result_of(db, cid):
+    db.expire_all()
+    return db.scalar(select(SitePlan.result).where(SitePlan.client_id == cid))
+
+
+def test_failed_first_check_is_repeated_with_growing_pauses_then_stops(web, db, gw, monkeypatch):
+    assert list(svc.RETRY_HOURS) == sorted(svc.RETRY_HOURS) and svc.RETRY_HOURS[0] * 3600 > svc.STALE_SECONDS
+    cid, t = fail_first(web, db, monkeypatch)
+    for n, hours in enumerate(svc.RETRY_HOURS):
+        age(db, hours * 60 - 2)
+        assert svc.waiting_ids(db) == [] and sweep(t) == 0, n  # рано
+        view = web.get("/api/site/plan").json()
+        assert timedelta(0) < datetime.fromisoformat(view["retry_at"]) - datetime.now(UTC) < timedelta(minutes=3)
+        assert view["waiting"] is False and "retries" not in view["plan"]
+        assert one(db, cid)["site"]["detail"]["retry_at"]
+        age(db, hours * 60 + 2)
+        assert svc.waiting_ids(db) == [cid] and sweep(t) == 1, n
+        assert result_of(db, cid)["retries"] == n + 1 and len(t.probe_calls) == n + 2
+    age(db, 60 * 24 * 30)
+    assert svc.waiting_ids(db) == [] and sweep(t) == 0  # попытки кончились, остается кнопка
+    assert web.get("/api/site/plan").json()["retry_at"] is None
+    site = one(db, cid)["site"]
+    assert (site["state"], site["reason"], site["detail"]) == ("failed", "plan_failed", {"text": CLOSED["reason"]})
+    t.result = FakeTools().result
+    assert web.post("/api/site/plan", headers=H).status_code == 202
+    assert result_of(db, cid)["status"] == "ok" and one(db, cid)["site"]["state"] == "done"
+
+
+def test_success_and_new_address_start_the_count_again(web, db, gw, monkeypatch):
+    cid, t = fail_first(web, db, monkeypatch)
+    age(db, 61)
+    assert sweep(t) == 1 and result_of(db, cid)["retries"] == 1
+    save_site(web, url="other.ru")  # рано по интервалу клиента: проверку нового адреса поставит досылка
+    age(db, 20)
+    assert svc.waiting_ids(db) == [cid] and sweep(t) == 1
+    assert t.probe_calls[-1] == "https://other.ru" and "retries" not in result_of(db, cid)
+    age(db, 61)
+    t.result = FakeTools().result
+    assert sweep(t) == 1
+    r = result_of(db, cid)
+    assert r["status"] == "ok" and "retries" not in r and one(db, cid)["site"]["state"] == "done"
+    age(db, 60 * 48)
+    assert svc.waiting_ids(db) == [] and web.get("/api/site/plan").json()["retry_at"] is None
+
+
+def test_retry_that_kills_the_service_spends_attempts_too(web, db, gw, monkeypatch):
+    cid, t = fail_first(web, db, monkeypatch)
+    for n, hours in enumerate(svc.RETRY_HOURS):
+        age(db, hours * 60 + 2)
+        assert sweep(t, Hold()) == 1, n  # взят и не закончился
+        assert result_of(db, cid)["retries"] == n + 1
+        view = web.get("/api/site/plan").json()
+        assert view["running"] is True and view["retry_at"] is None
+    age(db, 60 * 24 * 30)
+    assert svc.waiting_ids(db) == []
+    assert len(t.probe_calls) == 1
+
+
+def test_retry_respects_hold_switches_and_lets_new_clients_first(web, db, gw, monkeypatch):
+    cid, _ = fail_first(web, db, monkeypatch)
+    age(db, 60 * 24 * 9)
+    fresh = new_client(db, name="Новый")
+    add_site(db, fresh)
+    orphan = new_client(db, name="Оборванный")
+    o = add_site(db, orphan, url="https://orphan.ru")
+    db.add(SitePlan(client_id=orphan.id, host="orphan.ru", site_url=o.url, running=True,
+                    started_at=datetime.now(UTC) - timedelta(hours=1)))
+    moved = new_client(db, name="Сменил адрес")
+    add_site(db, moved, url="https://moved.ru")
+    db.add(SitePlan(client_id=moved.id, host="old.ru", site_url="https://old.ru", running=False,
+                    result=svc.site_plan.failed("https://old.ru", "сайт не ответил"),
+                    started_at=datetime.now(UTC) - timedelta(hours=2)))
+    db.commit()
+    assert svc.waiting_ids(db) == [fresh.id, moved.id, orphan.id, cid]  # лежащий сайт последним, хотя ждет дольше всех
+    monkeypatch.setenv("ECHO_SITE_PLAN_SWEEP", "off")  # досылка выключена: повтора не обещаем
+    assert web.get("/api/site/plan").json()["retry_at"] is None and "retry_at" not in one(db, cid)["site"]["detail"]
+    monkeypatch.delenv("ECHO_SITE_PLAN_SWEEP")
+    assert web.get("/api/site/plan").json()["retry_at"]
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")
+    assert web.get("/api/site/plan").json()["retry_at"] is None
+    assert "retry_at" not in one(db, cid, auto_on=False)["site"]["detail"]
+    db.execute(text("UPDATE client SET site_off_at = now() WHERE id = :c"), {"c": cid})
+    db.commit()
+    assert cid not in svc.waiting_ids(db) and "retry_at" not in one(db, cid)["site"]["detail"]
+
+
+def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
+    from echo_api import client_progress
+    cid, t = fail_first(web, db, monkeypatch)
+
+    def step():
+        db.expire_all()
+        return next(s for s in client_progress.build(db, db.get(Client, cid))["steps"] if s["key"] == "site_study")
+    s = step()
+    assert (s["who"], s["code"]) == ("team", "plan_failed")
+    assert "сайт не ответил вовремя. Сервер повторит проверку сам, ближайшая попытка" in s["text"] and "МСК" in s["text"]
+    assert "shop.ru" not in s["text"]  # текст уходит в Telegram команды
+    age(db, 70)
+    assert "в ближайшие минуты" in step()["text"]
+    db.execute(text("UPDATE site_plan SET result = result || jsonb_build_object('retries', :n)"), {"n": len(svc.RETRY_HOURS)})
+    db.commit()
+    assert "больше не повторит" in step()["text"] and "запустите проверку заново" in step()["text"]
+    db.execute(text("UPDATE site_plan SET result = result - 'retries'"))
+    db.commit()
+    with monkeypatch.context() as m:  # без оплаты сервер на сайт не ходит: повтора не обещаем
+        m.setattr(client_progress.strategy_steps.work_access, "enforcing", lambda: True)
+        m.setattr(client_progress.strategy_steps.work_access, "allows", lambda *a, **k: False)
+        s = client_progress.strategy_steps._site_failed(db, cid)
+        assert "больше не повторит" in s["text"]
+        assert "retry_at" not in one(db, cid)["site"]["detail"]
+        assert web.get("/api/site/plan").json()["retry_at"] is None
+    assert "в ближайшие минуты" in step()["text"] and one(db, cid)["site"]["detail"]["retry_at"]
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "off")
+    assert "больше не повторит" in step()["text"]
+    db.execute(text("UPDATE site_plan SET running = true, result = result || '{\"interrupted\": 2}'"))
+    db.commit()
+    assert (step()["who"], step()["code"]) == ("team", "plan_interrupted")
+    monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
+    assert web.get("/api/site/plan").json()["retry_at"] is None  # у обрывов свой предел
+    db.execute(text("UPDATE site_plan SET running = false, result = (result - 'interrupted') || '{\"status\": \"ok\"}'"))
+    db.commit()
+    assert (step()["who"], step()["code"]) == ("system", "no_pages")  # проверка прошла, список дочитывается
+    db.execute(text("UPDATE site_plan SET result = result || '{\"status\": \"no_data\"}', site_url = 'https://old.ru'"))
+    db.commit()
+    assert (step()["who"], step()["code"]) == ("system", "no_pages")  # итог прежнего адреса причиной не служит

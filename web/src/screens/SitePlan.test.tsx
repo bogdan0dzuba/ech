@@ -123,10 +123,10 @@ describe("План оптимизации", () => {
   });
 
   it("сайт недоступен: баннер «данных нет», таблицы нет", async () => {
-    const bad = state({ plan: plan({ status: "no_data", reason: "Сайт закрыт проверкой от ботов", items: [], totals: { items: 0, high: 0, medium: 0, low: 0, checks: 0, ok: 0, no_data: 0 } }) });
+    const bad = state({ retry_at: "2020-01-01T00:00:00Z", plan: plan({ status: "no_data", reason: "Сайт закрыт проверкой от ботов", items: [], totals: { items: 0, high: 0, medium: 0, low: 0, checks: 0, ok: 0, no_data: 0 } }) });
     show({ getSitePlan: vi.fn().mockResolvedValue(bad) });
     expect(await screen.findByText(/Сайт проверить не удалось\. Сайт закрыт проверкой от ботов/)).toBeTruthy();
-    expect(screen.getByText(/Данных нет/)).toBeTruthy();
+    expect(screen.getByText(/Данных нет: это не оценка сайта\. Повторим проверку сами в ближайшие минуты\./)).toBeTruthy();
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText("Замечаний не найдено.")).toBeNull();
   });
@@ -236,7 +236,7 @@ describe("normalizeSitePlan", () => {
   });
 
   it("нет плана: plan null, остальное по умолчанию", () => {
-    expect(normalizeSitePlan({ site: null, plan: null })).toEqual({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false });
+    expect(normalizeSitePlan({ site: null, plan: null })).toEqual({ site: null, running: false, started_at: null, finished_at: null, plan: null, outdated: false, retry_after: 0, waiting: false, retry_at: null });
     expect(() => normalizeSitePlan("строка")).toThrow();
   });
 });

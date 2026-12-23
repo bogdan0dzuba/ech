@@ -5,6 +5,7 @@ import type { PlanCoverage, PlanItem, SitePlanState } from "../api/types";
 import { useSessionOptional } from "../auth/session";
 import { errorText } from "../errors";
 import { isOwner } from "../roles";
+import { retryText } from "../analysis";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, sentence } from "../ui/kit";
 import { planErrorText, PRIORITY, ROLE, stopText, whereText } from "./sitePlanModel";
 
@@ -69,6 +70,7 @@ function Plan({ state }: { state: SitePlanState }) {
   const plan = state.plan;
   if (!plan) return null;
   const t = plan.totals;
+  const again = retryText(state.retry_at);
   return (
     <div className="stack-lg">
       {state.outdated && (
@@ -78,7 +80,7 @@ function Plan({ state }: { state: SitePlanState }) {
       )}
       {plan.status === "no_data" ? (
         <Banner kind="warn">
-          Сайт проверить не удалось. {plan.reason ? `${sentence(plan.reason)} ` : ""}Данных нет: это не оценка сайта.
+          Сайт проверить не удалось. {plan.reason ? `${sentence(plan.reason)} ` : ""}Данных нет: это не оценка сайта.{again ? ` ${again}` : ""}
         </Banner>
       ) : (
         <>

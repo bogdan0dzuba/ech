@@ -91,11 +91,11 @@ def attach(plan, previous):
     return plan
 
 
-INTERNAL = ("baseline", "links")
+INTERNAL = ("baseline", "links", "retries")
 
 
 def public(plan):
-    """План для ответа клиенту: без внутреннего среза (он нужен следующему прогону) и без блока входящих ссылок (его читает
+    """План для ответа клиенту: без внутреннего среза и счета повторов (они нужны следующему прогону) и без блока входящих ссылок (его читает
     админка, Issue #971)."""
     if isinstance(plan, dict) and any(k in plan for k in INTERNAL):
         plan = {k: v for k, v in plan.items() if k not in INTERNAL}

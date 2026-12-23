@@ -1186,7 +1186,7 @@ export const scenarios = {
     await page.getByRole("heading", { name: "Финансы", level: 1 }).waitFor();
     await page.getByText("Расчетный счет (демо)").first().waitFor();
     const tabs = page.getByRole("navigation", { name: "Финансы" });
-    check((await tabs.getByRole("link").count()) === 12, "полный доступ открывает двенадцать вкладок финансов");
+    check((await tabs.getByRole("link").count()) === 13, "полный доступ открывает тринадцать вкладок финансов");
     check(await tabs.getByRole("link", { name: "Тарифы" }).isVisible(), "вкладка «Тарифы» есть");
     for (const name of ["Организации", "Прибыльность", "Первые оплаты"]) {
       check(await tabs.getByRole("link", { name, exact: true }).isVisible(), "доступна вкладка " + name);
@@ -1198,6 +1198,10 @@ export const scenarios = {
     await page.getByText(/сайтов без подтвержденной организации — 1/).waitFor();
     await noOverflow("сайты без подтвержденной организации");
     await shot("1047-organizations");
+    await tabs.getByRole("link", { name: "Бизнес", exact: true }).click();
+    await page.locator(".business-kpis").getByRole("link", { name: /Выручка в месяц/ }).waitFor();
+    check(new URL(page.url()).pathname === "/admin/finance/business", "вкладка «Бизнес» открывает сводку");
+    await noOverflow("сводка бизнеса");
     await tabs.getByRole("link", { name: "Прибыльность" }).click();
     await page.getByRole("heading", { name: /Прямые затраты за месяц — нет данных/ }).waitFor();
     await page.getByRole("button", { name: "По организациям" }).click();

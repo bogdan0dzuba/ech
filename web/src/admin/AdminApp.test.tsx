@@ -22,9 +22,9 @@ function Where() {
   return <span data-testid="where">{pathname + hash}</span>;
 }
 
-async function open(path: string, role: Me["platform_role"], sections: string[]) {
+async function open(path: string, role: Me["platform_role"], sections: string[], more: Partial<Me> = {}) {
   const api = {
-    me: vi.fn().mockResolvedValue(me(role, sections)),
+    me: vi.fn().mockResolvedValue({ ...me(role, sections), ...more }),
     listAuditLeads: vi.fn().mockResolvedValue({ counts: { new: 2, in_work: 3, done: 1 } }),
     listAttention: vi.fn().mockResolvedValue({ publications: [], articles: [], files: [], limit: 200 }),
     listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: [] }),
@@ -137,6 +137,12 @@ describe("закрытые разделы админки", () => {
       await waitFor(() => expect(where()).toBe(home));
       cleanup();
     }
+  });
+
+  it("прежний «Обзор бизнеса» у того, кто ведет несколько сайтов без раздела «Клиенты», ведет на «Мои сайты», как вход", async () => {
+    const mine = ["a", "b"].map((id) => ({ id, name: id, site_url: null, role: "owner" })) as Me["projects"];
+    await open("/admin/overview", "admin", ["finance"], { projects: mine });
+    await waitFor(() => expect(where()).toBe("/sites"));
   });
 
   it("прежний адрес «Ждет решения» ведет на «Клиенты», без раздела закрыт", async () => {

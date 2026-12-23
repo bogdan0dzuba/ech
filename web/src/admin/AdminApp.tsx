@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Navigate, NavLink, Outlet, Route, Routes } from "react-router-dom";
-import { adminStartPath, useMe } from "../auth/session";
+import { adminStartPath, staffStartPath, useMe } from "../auth/session";
 import { hasSection } from "../roles";
 import { ADMIN_NAV } from "../screens/Layout";
 import { InTabs, PageHead } from "../ui/kit";
@@ -124,7 +124,7 @@ function AdminIndex() {
 
 /** Прежний «Обзор бизнеса»: клиенты и решения на экране «Клиенты», выручка и заявки во вкладке «Финансы» (Issue #1206). */
 function OldOverview() {
-  return <Navigate to={adminStartPath(useMe()) ?? "/admin"} replace />;
+  return <Navigate to={staffStartPath(useMe()) ?? "/admin"} replace />;
 }
 
 export default function AdminApp() {

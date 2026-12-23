@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine, select, text, update
+from sqlalchemy import create_engine, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 
 from echo_api import brief, connections, crypto, numbers_summary
@@ -13,7 +13,25 @@ from echo_api import google_oauth as go
 from echo_api import site_baseline as sb
 from echo_api import site_health as sh
 from echo_api import yandex_oauth as y
-from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteMetric, WmSync, now
+from echo_api.models import (
+    AppUser,
+    Client,
+    Connection,
+    GoogleSite,
+    Membership,
+    PageTrial,
+    PageWatch,
+    PageWatchDay,
+    PageWatchPage,
+    Site,
+    SiteBaseline,
+    SiteBaselineItem,
+    SiteMetric,
+    SiteMetricHistory,
+    Strategy,
+    WmSync,
+    now,
+)
 
 # значения, которых в выводе быть не должно: метрики, адреса, имена, идентификаторы, коды подтверждения, токены
 NAME = "Секретное Имя Клиента"
@@ -581,3 +599,89 @@ def test_baseline_line_shows_state_only(db, monkeypatch):
     monkeypatch.setattr(numbers_summary.sb, "list_states", lambda *a: 1 / 0)
     out = summary(db)
     assert "baseline: state=failed" in out and "metrika/goals:" in out
+
+
+def _strategy(db, client, version, *sources):
+    site = db.scalar(select(Site).where(Site.client_id == client.id))
+    db.add(Strategy(client_id=client.id, site_id=site.id, site_url=site.url, version=version, veto_sha="v", inputs=[],
+                    result={"state": [{"key": key, "items": items} for key, items in sources]}, plan_sha="p"))
+    db.commit()
+
+
+def test_google_data_line_counts_leftovers_only_without_live_connection(db):
+    """Строка google data (Issue #1508): остатки данных Google считаются у проекта без действующего подключения;
+    пустые строки источников и данные Яндекса не в счет, чужой проект не в счет."""
+    number = [{"key": "clicks", "value": CLICKS}]
+    first, second = new_client(db, created=now() - timedelta(days=2)), new_client(db)
+    for client in (first, second):
+        add_site(db, client)
+    conn = google_conn(db, first)
+    _strategy(db, first, 1, ("gsc", number), ("search", number))
+    _strategy(db, first, 2, ("ga4", number))
+    _strategy(db, first, 3, ("gsc", []), ("ga4", []), ("search", number))
+    record(db, first, "google_search", {"impressions": 500, "clicks": 5, "avg_position": 9.0})
+    record(db, first, "search", {"impressions": 99, "clicks": 9, "avg_position": 11.5})
+    live, empty = lines_of(summary(db), "google data:")
+    assert re.fullmatch(r"  google data: via=cabinet since=20\S+Z strategies=- rows=- baseline=0", live), live
+    assert empty == "  google data: via=none since=- strategies=0 rows=0 baseline=0"
+    conn.delegated_domain = "lida-ai.ru"
+    db.commit()
+    assert "via=link since=20" in lines_of(summary(db), "google data:")[0]
+    conn.status = "revoked"
+    db.commit()
+    kept = db.scalar(select(func.count()).select_from(SiteMetricHistory).where(
+        SiteMetricHistory.client_id == first.id, SiteMetricHistory.source == "google_search"))
+    out = summary(db)
+    assert lines_of(out, "google data:") == [
+        "  google data: via=none since=- strategies=2 rows=%d baseline=0" % (1 + kept), empty]
+    assert str(CLICKS) not in out
+    connections.revoke(db, first.id, provider=connections.GOOGLE)
+    assert lines_of(summary(db), "google data:") == [empty, empty]  # «Отключить Google» стирает все посчитанное
+
+
+def test_google_data_line_counts_old_baseline_rows_even_when_connected(db):
+    client = full_lida(db)
+    base = SiteBaseline(client_id=client.id, site_url="https://old.example")
+    db.add(base)
+    db.flush()
+    for origin in ("google_search_console", "google_ga4", "yandex_webmaster"):
+        db.add(SiteBaselineItem(baseline_id=base.id, client_id=client.id, source="search", origin=origin,
+                                status="unavailable", reason="no_access", subject="x", method="manual",
+                                captured_at=now()))
+    db.commit()
+    assert lines_of(summary(db), "google data:")[0].endswith("strategies=- rows=- baseline=2")
+
+
+def test_google_data_line_failure_does_not_hide_the_client(db, monkeypatch):
+    full_lida(db)
+    monkeypatch.setattr(numbers_summary, "BASELINE_GOOGLE", 1)
+    out = summary(db)
+    assert "google data: failed (" in out and "metrika/goals:" in out
+
+
+def test_google_data_line_counts_page_watch_and_site_add_leftovers(db):
+    """Остаток только в проверке страниц и добавлении сайта: тоже данные Google, erase_google_data их стирает."""
+    client = new_client(db)
+    site = add_site(db, client)
+    db.add(PageWatch(client_id=client.id, hold_new=True))  # один запрет без итогов: не данные Google
+    db.commit()
+
+    def rows():
+        return lines_of(summary(db), "google data:")[0].split("rows=")[1].split()[0]
+
+    assert rows() == "0"
+    leftovers = (
+        PageWatchPage(client_id=client.id, url="https://lida-ai.ru/a", impressions=77, clicks=7),
+        PageWatchDay(client_id=client.id, day=now().date(), total=1, checked=1, indexed=1, buckets={}),
+        PageTrial(client_id=client.id, kind="links", status="running", pages=[], apply_until=now()),
+        GoogleSite(site_id=site.id, client_id=client.id, host="lida-ai.ru", conn_version="v", next_at=now(),
+                   deadline_at=now()))
+    for number, row in enumerate(leftovers, 1):
+        db.add(row)
+        db.commit()
+        assert rows() == str(number), type(row).__name__
+    db.get(PageWatch, client.id).indexed = 1
+    db.commit()
+    assert rows() == "5"
+    connections.revoke(db, client.id, provider=connections.GOOGLE)
+    assert rows() == "0"

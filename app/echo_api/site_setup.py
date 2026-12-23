@@ -552,14 +552,16 @@ class Pass:
                 return True
         if self.view is None:
             self.soon = True  # сайт еще не прочитан: счетчик в его коде может доказать связь без вопроса
-        elif self._listed_on_site():
-            return True
+        elif (listed := self._listed_on_site()) is not False:
+            self.soon = self.soon or listed is None
+            return bool(listed)
         else:
             login = self._login()
             self.need("check_account", **({"account": login} if login else {}))
         return False
 
-    def _listed_on_site(self) -> bool:
+    def _listed_on_site(self) -> bool | None:
+        """None: Метрика не ответила. Сначала повторяем сами, потом все же спрашиваем."""
         block = self._found("counters")
         running = frozenset(block.get("ids") or ()) - frozenset(block.get("inactive") or ())
         if self.counter is not None or not running:
@@ -567,7 +569,7 @@ class Pass:
         try:
             items = self.read(self.api.metrika_counters)
         except ApiError:
-            return False
+            return None if self.checks < SOON_CHECKS else False
         return any(str(c["id"]) in running and host_of(c["site"]) == self.host for c in items)
 
     def _login(self) -> str | None:
@@ -1581,6 +1583,12 @@ def run(client_id, deps=None) -> str:
             getattr(current.api, "forget_tokens", lambda: None)()
 
 
+def forget_login(setup: SiteSetup | None) -> None:
+    """Логин аккаунта (`Pass._login`) нужен, только пока вопрос открыт и настройка идет. Без commit."""
+    if setup is not None:
+        setup.needs = [{k: v for k, v in n.items() if k != "account"} for n in setup.needs or ()]
+
+
 def _begin(client_id, deps) -> Pass | None:
     with deps.factory()() as db:
         site, setup = site_of(db, client_id), setup_of(db, client_id)
@@ -1592,10 +1600,12 @@ def _begin(client_id, deps) -> Pass | None:
             return None
         if service_hold.is_held(db, client_id):
             setup.next_at = now() + HELD_DELAY
+            forget_login(setup)
             db.commit()
             return None
         if setup.deadline_at is not None and setup.deadline_at <= now():
             setup.status, setup.next_at = "expired", None
+            forget_login(setup)
             db.commit()
             return None
         lease = _take_lease(db, site.id)

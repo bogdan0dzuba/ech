@@ -1080,6 +1080,42 @@ def test_two_counters_on_the_page_prove_the_account(db, world, by_link, site, as
     assert ("choose_counter" in codes(db, cid)) is not asked and world.added == (0 if asked else 1)
 
 
+@pytest.mark.parametrize("end", ["expired", "held", "revoked"])
+def test_login_is_kept_only_while_the_question_is_open(db, world, by_link, monkeypatch, end):
+    cid, uid = by_link()
+    begin(db, cid, uid)
+    go(db, cid, world)
+    assert ss.setup_of(db, cid).needs == [{"code": "check_account", "account": "ivan"}]
+    if end == "revoked":
+        connections.revoke(db, cid)
+    else:
+        if end == "held":
+            monkeypatch.setattr(ss.service_hold, "is_held", lambda *a: True)
+        else:
+            db.execute(update(SiteSetup).values(deadline_at=func.now() - timedelta(seconds=1)))
+            db.commit()
+        go(db, cid, world)
+    db.expire_all()
+    assert ss.setup_of(db, cid).needs == [{"code": "check_account"}]
+
+
+def test_silent_metrika_is_retried_before_asking(db, world, by_link, monkeypatch):
+    """Списка счетчиков нет: «прав не видно» сказать нельзя. Но долгий сбой не должен оставить без вопроса."""
+    def silent(token):
+        raise ApiError("unavailable")
+
+    cid, uid = by_link()
+    world.html_ids = ["555001", "555002"]
+    world.metrika_counters = silent
+    begin(db, cid, uid)
+    go(db, cid, world)
+    row = ss.setup_of(db, cid)
+    assert row.needs == [] and (row.next_at - row.checked_at).total_seconds() == ss.SOON
+    for _ in range(ss.SOON_CHECKS):
+        go(db, cid, world)
+    assert codes(db, cid) == ["check_account"] and world.added == 0
+
+
 def test_unknown_login_still_asks(db, world, by_link, monkeypatch):
     def broken(self, token):
         raise y.OAuthError("нет связи")

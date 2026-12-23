@@ -377,6 +377,11 @@ def test_page_waits_while_the_setup_finds_out_itself(web, owner, phone, db, monk
                         ([{"code": "add_webmaster"}], True), ([{"code": "site_closed"}], True)):
         setup_state(db, owner, needs=needs)
         assert seen(phone, token)["site"]["checking"] is want
+    steps = {"code": True, "webmaster": False, "counter": True, "data": True}
+    monkeypatch.setattr(site_setup, "view", lambda *a, **kw: {**real(*a, **kw), "yandex": True, "steps": steps})
+    for needs, want in (([], True), ([{"code": "add_webmaster"}], False)):  # счетчик работает: клиенту ждать нечего
+        setup_state(db, owner, needs=needs)
+        assert seen(phone, token)["site"]["checking"] is want
 
 
 @pytest.mark.parametrize("need", site_setup.STAFF_NEEDS)
@@ -445,8 +450,9 @@ def test_sleeping_counter_is_shown_where_we_install_the_code(db, world, monkeypa
     want = {"status": "staff", "tag": True} if channel == "repo" else None
     assert (access_site.page_state(db, client) or {}).get("code") == want
     real = site_setup.view
-    steps = {"code": True, "webmaster": False, "counter": True, "data": True}
-    for reason, want in (("in_template", {"status": "staff", "tag": True}), ("inactive", None)):
+    for reason, verified, want in (("in_template", False, {"status": "staff", "tag": True}), ("inactive", False, None),
+                                   ("in_template", True, None)):
+        steps = {"code": True, "webmaster": verified, "counter": True, "data": True}
         need = {"code": "install_code", "reason": reason}
         monkeypatch.setattr(site_setup, "view", lambda *a, need=need, steps=steps: {
             **real(*a), "status": "active", "needs": [need], "steps": steps})

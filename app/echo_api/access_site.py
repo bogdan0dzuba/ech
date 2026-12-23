@@ -111,7 +111,8 @@ def _wordpress(db, client_id, data) -> dict | None:
         status = next((n["code"] for n in data["needs"] if n["code"] in PLUGIN_NEEDS + PLUGIN_TROUBLE), status)
     again = row is not None and row.status == "needs_action"  # доступ был: плагин, скорее всего, на месте
     # tag: счетчик на сайте работает, плагину осталось поставить только код подтверждения Яндекса
-    return {"status": status, "again": again, "tag": status in PLUGIN_TROUBLE and data["steps"]["code"], "upload_url": base + "/wp-admin/plugin-install.php?tab=upload",
+    return {"status": status, "again": again, "tag": status in PLUGIN_TROUBLE and data["steps"]["code"],
+            "upload_url": base + "/wp-admin/plugin-install.php?tab=upload",
             "settings_url": base + wa.PLUGIN_FILE + "?page=echo-ai-connect"}
 
 

@@ -576,7 +576,7 @@ class ClientRun:
             try:
                 got_rows = self.api.webmaster_popular_queries(self.token(), self.host_id, begin, end)
                 if not got_rows["rows"]:
-                    # 18.12.2026 за 28 дней пришел пустой список у всех сайтов, хотя показы у сайта есть. Справочник
+                    # 18.12.2026 за 28 дней ни у одного сайта не осталось запросов, хотя показы у сайта есть. Справочник
                     # описывает этот список за последнюю неделю, поэтому второй вопрос без дат.
                     self.counts["queries_retry_no_shows" if got_rows["listed"] else "queries_retry_no_rows"] += 1
                     self.budget.check()

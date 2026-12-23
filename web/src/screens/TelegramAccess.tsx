@@ -38,7 +38,7 @@ export function TelegramAccess() {
     order.current.shown = ++order.current.next;
     setData(r);
   }, []);
-  /** Состояние с сервера; null: на экране уже более новое. */
+  /** Прочитать состояние и показать его; null: на экране уже более новое. */
   const read = useCallback(async (): Promise<Access | null> => {
     const o = order.current;
     for (;;) {
@@ -47,6 +47,7 @@ export function TelegramAccess() {
       const r = await api.getTelegramAccess();
       if (mine > o.shown) {
         o.shown = mine;
+        if (alive.current) setData(r);
         return r;
       }
       // начато во время действия: могло увидеть и состояние новее его итога, поэтому читаем еще раз
@@ -58,8 +59,7 @@ export function TelegramAccess() {
     setLoading(true);
     setError(null);
     try {
-      const r = await read();
-      if (alive.current && r) setData(r);
+      await read();
     } catch (e) {
       if (alive.current) { setData(null); setError(telegramError(e)); }
     } finally {
@@ -75,7 +75,7 @@ export function TelegramAccess() {
 
   useEffect(() => {
     // без индикатора загрузки: экран открыт, сбой не показываем
-    const reread = () => void read().then((r) => { if (alive.current && r) setData(r); }).catch(() => undefined);
+    const reread = () => void read().catch(() => undefined);
     window.addEventListener(TELEGRAM_CHANGED, reread);
     return () => window.removeEventListener(TELEGRAM_CHANGED, reread);
   }, [read]);
@@ -93,7 +93,6 @@ export function TelegramAccess() {
         if (stop) return;
         if (r && r.pending?.state !== "waiting") {
           setCode(null);
-          setData(r);
           // ожидания больше нет: код догорел или канал подключили в другой вкладке, тогда состояние уже другое
           if (!r.pending && r.status === before?.status && r.checked_at === before.checked_at) setError(telegramReason("code_expired"));
           return;

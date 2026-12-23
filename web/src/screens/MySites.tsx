@@ -156,10 +156,12 @@ function SitesForAccount() {
     setError(null);
     setDuplicate(null);
     try {
+      const movedTo = watchMoves();
       // Имя проекта это домен: переименовать можно в «Настройках».
       await addProject({ name: decodeHost(siteHost(address)!).slice(0, 200), site_url: address.trim() });
       setAdding(false);
       setAddress("");
+      if (movedTo()) return; // человек уже открыл другой экран сам (№1206)
       // Сотрудник сразу просит доступы у клиента, хозяин сайта начинает с обзора.
       navigate(me.platform_role === "client" ? siteOverviewPath(me) : ACCESS_INVITE_PATH);
     } catch (e) {

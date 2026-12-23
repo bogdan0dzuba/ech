@@ -163,6 +163,40 @@ describe("мастер: выбор пересматривается после �
     expect(button("Сохранить").disabled).toBe(true);
   });
 
+  it("выбор пропал, а сохраненный счетчик на месте: отмечен он, и кнопка не заперта", async () => {
+    const discover = vi.fn().mockResolvedValueOnce(found(["111", "112"])).mockResolvedValue(found(["111", "113"]));
+    await show(<Connect />, { ...base, site: { ...site, metrika_counter_id: "111" } }, "/connect?step=metrika", { discover, ...noProbe });
+    await userEvent.click(screen.getByRole("radio", { name: /112/ }));
+    await userEvent.click(button("Проверить еще раз"));
+    await screen.findByRole("radio", { name: /113/ });
+    expect((screen.getByRole("radio", { name: /111/ }) as HTMLInputElement).checked).toBe(true);
+    expect(button("Сохранить").disabled).toBe(false);
+  });
+
+  it.each([
+    ["metrika", "Проверить еще раз", { metrika_counter_id: "111" }, /112/],
+    ["webmaster", null, { webmaster_host_id: "ventprom.example" }, /www\.ventprom/],
+  ])("шаг %s: выбор не подтвержден (поиск идет, не удался или сервис не ответил), сохраненное вместо него не уходит", async (step, again, saved, name) => {
+    const slow = gate<DiscoverResponse>();
+    const all = found(["111", "112"]);
+    const error = { status: "error", error: "unavailable", items: [] };
+    const discover = vi.fn().mockResolvedValueOnce(all).mockImplementationOnce(() => slow.wait).mockRejectedValue(new Error("нет сети"));
+    const mine = (over = {}) => ({ ...base, site: { ...site, ...saved }, ...over });
+    await show(<Connect />, mine(), `/connect?step=${step}`, { discover, ...noProbe });
+    await userEvent.click(screen.getByRole("radio", { name }));
+    expect(button("Сохранить").disabled).toBe(false);
+    const access = (updated_at: string) => update(mine({ connections: [{ ...yandex, updated_at }] }));
+    if (again) await userEvent.click(button(again));
+    else await access("2026-12-16T08:00:00Z");
+    await waitFor(() => expect(discover).toHaveBeenCalledTimes(2));
+    expect(button("Сохранить").disabled).toBe(true);
+    await act(async () => slow.open({ metrika: error, webmaster: error } as unknown as DiscoverResponse));
+    expect(button("Сохранить").disabled).toBe(true);
+    await access("2026-12-16T09:00:00Z");
+    await screen.findByText(/Не удалось найти/);
+    expect(button("Сохранить").disabled).toBe(true);
+  });
+
   it("сайт Вебмастера больше не подтвержден: «Дальше» его не отправляет", async () => {
     const discover = vi.fn().mockResolvedValueOnce(found(["111", "112"])).mockResolvedValue(found(["111", "112"], [host("ventprom.example", false), host("www.ventprom.example", false)]));
     const api = await show(<Connect />, base, "/connect?step=webmaster&guided=1", { discover, ...noProbe });
@@ -266,6 +300,20 @@ describe("код Telegram и запоздалое чтение (п. 14)", () => 
     await changed();
     await screen.findByText(/Кухни/);
     await act(async () => late.open(empty));
+    expect(screen.getByText(/Кухни/)).toBeTruthy();
+  });
+
+  it("«Отмена» во время опроса: найденный опросом канал показан, а не отброшен", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const [early, poll] = [gate<unknown>(), gate<unknown>()];
+    const getTelegramAccess = vi.fn().mockResolvedValueOnce(waiting).mockImplementationOnce(() => early.wait).mockImplementationOnce(() => poll.wait);
+    await show(<TelegramAccess />, base, "/connect", { getTelegramAccess });
+    await changed();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(POLL_MS + 100)));
+    expect(getTelegramAccess).toHaveBeenCalledTimes(3);
+    await act(async () => screen.getByRole("button", { name: "Отмена" }).click());
+    await act(async () => poll.open(connected));
+    await act(async () => early.open(waiting));
     expect(screen.getByText(/Кухни/)).toBeTruthy();
   });
 

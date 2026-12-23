@@ -675,7 +675,7 @@ export const scenarios = {
     await page.getByText(/Определили по коду сайта/).waitFor();
     await page.getByRole("button", { name: "Дальше" }).click();
     await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
-    check(await page.getByText(/но на вашем Яндекс-аккаунте его нет/).isVisible(), "статус: найден, но не на аккаунте");
+    check(await page.getByText(/но на подключенном Яндексе его нет/).isVisible(), "статус: найден, но не на аккаунте");
     check(await page.getByText("77777777").first().isVisible(), "номер найденного счетчика показан");
     check(await page.getByRole("button", { name: "Дальше" }).isDisabled(), "чужой счетчик не выбирается за клиента");
     await noOverflow("чужой счетчик");
@@ -745,7 +745,7 @@ export const scenarios = {
     await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
     await page.reload();
     await page.getByText(/Нашли на вашем сайте счетчик/).waitFor();
-    check(await page.getByText(/но на вашем Яндекс-аккаунте его нет/).isVisible(), "после перезагрузки результат проверки на месте");
+    check(await page.getByText(/но на подключенном Яндексе его нет/).isVisible(), "после перезагрузки результат проверки на месте");
   },
 
   async connectHub({ page, check, go, noOverflow, noYo, shot, start }) {

@@ -248,11 +248,31 @@ def test_missing_section_is_refused_before_the_post():
     assert posted(fake) == [] and fake.posts == []
 
 
-@pytest.mark.parametrize("fail, error", [("connect", NotSent), (500, NotSent), (429, NotSent), (403, Rejected)])
+@pytest.mark.parametrize("fail, error", [("connect", NotSent), (500, NotSent), (429, NotSent), (403, Rejected),
+                                         ("html", NotSent)])
 def test_unchecked_section_never_creates_a_post(fail, error):
     fake = FakeWordPress()
     fake.sections, fake.fail_get = dict(TRENDUM), fail
-    with pytest.raises(error, match="раздел|429|не установлено"):
+    with pytest.raises(error, match="раздел|429|не установлено|площадка отказала"):
+        make(fake).publish(article(7))
+    assert posted(fake) == []
+
+
+def test_redirect_on_the_section_check_names_the_reason():
+    """Причина та же, что у записи: сотруднику нужен точный адрес сайта, а не код ответа."""
+    fake = FakeWordPress()
+    fake.sections, fake.fail_get = dict(TRENDUM), 301
+    with pytest.raises(Rejected, match="укажите точный адрес сайта"):
+        make(fake).publish(article(7))
+    assert posted(fake) == []
+
+
+@pytest.mark.parametrize("body", [[], {}, {"id": "7"}, {"id": True}])
+def test_section_answer_without_an_id_is_not_a_success(body):
+    fake = FakeWordPress()
+    fake._sections = lambda path, q: httpx.Response(200, json=body)
+    fake.sections = dict(TRENDUM)
+    with pytest.raises(NotSent, match="не разобран"):
         make(fake).publish(article(7))
     assert posted(fake) == []
 

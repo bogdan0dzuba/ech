@@ -38,13 +38,14 @@ export function WordPressSection() {
   const listed = section.id === null || list.some((s) => s.id === section.id);
   const gone = !listed && sections != null && list.length < WP_SECTIONS_MAX;
   const missed = section.source === "auto" && section.id === null;
+  const unread = missed && !sections;
   const name = section.id === null ? DEFAULT : (section.name ?? "без названия");
 
-  async function save() {
+  async function save(id: number | null) {
     setBusy(true);
     setError(null);
     try {
-      const next = await api.setWordPressSection(value === "" ? null : Number(value), data?.version);
+      const next = await api.setWordPressSection(id, data?.version);
       if (!alive.current) return;
       setData(next);
       setDraft(null);
@@ -60,7 +61,8 @@ export function WordPressSection() {
   return (
     <div className="stack" data-wp-section>
       {gone && <Banner kind="warn">Раздела «{name}» на сайте больше нет, статьи в него не выйдут. Выберите другой.</Banner>}
-      {missed && <Banner kind="warn">Мы не нашли на сайте раздел статей. {sections ? "Выберите его" : "Нажмите «Проверить подключение» и выберите его"}, иначе статьи выйдут в рубрику по умолчанию.</Banner>}
+      {missed && !unread && <Banner kind="warn">Мы не нашли на сайте раздел статей. Выберите его, иначе статьи выйдут в рубрику по умолчанию.</Banner>}
+      {unread && <Banner kind="warn">Не удалось прочитать разделы сайта: возможно, их закрыл плагин защиты. Статьи выйдут в рубрику по умолчанию.</Banner>}
       <div className="field">
         <label htmlFor="wp-section">Раздел для статей</label>
         <select id="wp-section" className="input" value={value} disabled={busy || !sections} onChange={(e) => setDraft(e.target.value)}>
@@ -71,14 +73,19 @@ export function WordPressSection() {
         <p className="hint">
           {sections
             ? `${section.source === "auto" && section.id !== null && !gone ? "Раздел нашли сами, его можно сменить. " : ""}В скобках число записей. Уже вышедшие статьи не переносим.`
-            : "Чтобы увидеть разделы сайта, нажмите «Проверить подключение»."}
+            : `Чтобы увидеть разделы сайта, нажмите «Проверить подключение». Если список ${unread ? "снова " : ""}не появится, его закрывает плагин защиты сайта.`}
         </p>
       </div>
       {error && <p className="error-text" role="alert" style={{ margin: 0 }}>{error}</p>}
       {value !== chosen && (
         <div className="row">
-          <button type="button" className="btn primary" disabled={busy} onClick={() => void save()}>{busy ? "Сохраняем…" : "Сохранить раздел"}</button>
+          <button type="button" className="btn primary" disabled={busy} onClick={() => void save(value === "" ? null : Number(value))}>{busy ? "Сохраняем…" : "Сохранить раздел"}</button>
           <button type="button" className="btn ghost" disabled={busy} onClick={() => { setDraft(null); setError(null); }}>Отмена</button>
+        </div>
+      )}
+      {missed && value === chosen && (
+        <div className="row">
+          <button type="button" className="btn ghost" disabled={busy} onClick={() => void save(null)}>{busy ? "Сохраняем…" : "Оставить рубрику по умолчанию"}</button>
         </div>
       )}
     </div>

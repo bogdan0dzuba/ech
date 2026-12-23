@@ -134,9 +134,11 @@ describe("состояния сервисов на экране «Подключ
     expect(by(m, none, { wordpress: { status: "loading" } }).access.state).toBe("loading");
     expect(by(m, none, { wordpress: { status: "failed" } }).access.state).toBe("no_data");
     expect(by(m, none, { wordpress: wp("connected") }).access.state).toBe("connected");
-    const chosen = (source: "auto" | "manual", id: number | null) =>
-      by(m, none, { wordpress: { status: "ready" as const, data: { status: "connected", section: { source, id, name: null } } as WordPressAccess } }).access;
+    const chosen = (source: "auto" | "manual" | null, id: number | null, sections: WordPressAccess["sections"] = []) =>
+      by(m, none, { wordpress: { status: "ready" as const, data: { status: "connected", section: { source, id, name: null }, sections } as unknown as WordPressAccess } }).access;
     expect(chosen("auto", null)).toMatchObject({ state: "connected", note: expect.stringContaining("Раздел для статей не нашли") });
+    expect(chosen("auto", null, null).note).toContain("Разделы сайта прочитать не удалось");
+    expect(chosen(null, null, null).note).toBe("Пароль приложения WordPress сохранен");
     expect(chosen("auto", 7).note).not.toContain("не нашли");
     expect(chosen("manual", null).note).not.toContain("не нашли");
     expect(by(m, none, { wordpress: wp("action_required") }).access.state).toBe("action_required");

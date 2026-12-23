@@ -73,11 +73,32 @@ describe("раздел для статей", () => {
     expect((await select()).value).toBe("");
   });
 
+  it("раздел не нашли: можно оставить рубрику по умолчанию, и просьба уходит", async () => {
+    const lost: Access = { ...found, section: { source: "auto", id: null, name: null } };
+    const save = vi.fn().mockResolvedValue({ ...lost, section: { source: "manual", id: null, name: null } });
+    await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue(lost), setWordPressSection: save });
+    await userEvent.selectOptions(await select(), "5");
+    expect(screen.queryByRole("button", { name: "Оставить рубрику по умолчанию" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Отмена" }));
+    await userEvent.click(screen.getByRole("button", { name: "Оставить рубрику по умолчанию" }));
+    await waitFor(() => expect(screen.queryByText(/не нашли на сайте раздел/)).toBeNull());
+    expect(save).toHaveBeenCalledExactlyOnceWith(null, "v1");
+    expect(screen.queryByRole("button", { name: "Оставить рубрику по умолчанию" })).toBeNull();
+  });
+
+  it("разделы прочитать не удалось: говорим об этом, а не «не нашли»", async () => {
+    await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue({ ...found, section: { source: "auto", id: null, name: null }, sections: null }) });
+    await screen.findByText(/Не удалось прочитать разделы сайта: возможно, их закрыл плагин защиты/);
+    expect(screen.queryByText(/не нашли на сайте/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Оставить рубрику по умолчанию" })).toBeTruthy();
+  });
+
   it("списка еще нет: ведем к «Проверить подключение», без тревоги у прежних подключений", async () => {
     await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue({ ...found, section: { source: null, id: null, name: null }, sections: null }) });
     expect((await select()).disabled).toBe(true);
     expect(screen.getByText(/Чтобы увидеть разделы сайта, нажмите «Проверить подключение»/)).toBeTruthy();
-    expect(screen.queryByText(/не нашли на сайте/)).toBeNull();
+    expect(screen.queryByText(/не нашли на сайте|Не удалось прочитать/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Оставить рубрику по умолчанию" })).toBeNull();
   });
 
   it("раздел удалили на сайте: предупреждаем и показываем прежнее название", async () => {

@@ -458,13 +458,18 @@ class WordPressAdapter:
     def _require_section(self, section_id):
         """Раздел на сайте еще есть. Несуществующий WordPress молча пропускает, и запись выходит без раздела (стенд,
         6.4.3), поэтому проверяем до загрузки картинок и создания записи. id в ответе не сверяем: на многоязычном сайте
-        плагин языков может ответить переводом раздела."""
+        плагин языков может ответить переводом раздела. Отказ (3xx, 4xx) значит то же, что при создании записи."""
         status, headers, raw = self._media_call("GET", "/categories/%d" % section_id, self._clock() + SECTION_DEADLINE,
                                                 what="раздел", params={"_fields": "id"})
         if status == 200:
-            return
+            found = _safe_json(raw)
+            if isinstance(found, dict) and type(found.get("id")) is int:
+                return
+            raise NotSent("раздел: ответ площадки не разобран, записи еще нет")
         if status == 404 and _code(raw) == "rest_term_invalid":
             raise Rejected("раздела для статей на сайте больше нет: выберите другой на экране «Подключение блога» и повторите")
+        if 300 <= status < 500 and status not in (408, 425, 429):
+            _post_result(status, headers, raw)
         _media_status_error(status, headers, raw, "раздел")
 
     def sections(self, deadline=None):

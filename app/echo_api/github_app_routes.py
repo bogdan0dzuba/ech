@@ -331,6 +331,6 @@ def choose(body: ChooseBody, request: Request, cur: Current = Depends(owner), db
     except ra.ConnectError as e:
         return _error(e.code, e.status)
     response = reply(ra.view(ra.get(db, cur.client.id), ra.state(db, cur.client.id),
-                              ra.consent_version(db, cur.client.id)))
+                             ra.consent_version(db, cur.client.id)))
     response.delete_cookie(CHOICE_COOKIE, path=CHOICE_PATH)
     return response

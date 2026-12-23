@@ -42,4 +42,4 @@ def post_check(cur: Current = Depends(owner), db: Session = Depends(get_db),
                resolver=Depends(blog_mod.get_resolver)):
     """Проверить сохраненное подключение живьем и отдать статус; отдельная неудача проверки идет в check.error (200)."""
     return reply(pc.check(db, cur.client.id, cur.user.id, repo_checker=repo_checker, wp_checker=wp_checker,
-                           blog_resolver=resolver))
+                          blog_resolver=resolver))

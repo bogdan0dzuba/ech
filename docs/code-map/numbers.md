@@ -6,7 +6,7 @@
 Документы: `CABINET.md` `ANALYTICS-FILTERS.md` `HOME-RESULTS.md` `WHAT-CHANGED.md`
 Тесты: `test_metrika_*` `test_metric_*` `test_webmaster_collect` `test_webmaster_queries` `test_webmaster_sitemap_api` `test_google_metrics` `test_pagespeed_collect` `test_first_collect` `test_fresh_numbers` `test_yandex_numbers_daily` `test_collect_budget` `test_collect_run` `test_numbers_summary` `test_analytics_scope` `test_lead_*` `test_traffic_sources` `test_insights` `test_site_health` `test_gsc_closed` `test_site_pages` `test_site_baseline` `test_auto_baseline` `test_wm_*`
 
-Входы: суточные сборщики запускает `token_health` (область «Подключения», таймер `echo-token-health`), цикл по клиентам, замок запуска и ключ доступа общие (`collect_run.py`), `/api/site/*`. Блок результатов Главной `/api/home/results` в области «Отчеты».
+Входы: суточные сборщики запускает `token_health` (область «Подключения», таймер `echo-token-health`), цикл по клиентам, замок запуска и ключ доступа общие (`collect_run.py`; у Метрики, Вебмастера и PageSpeed цикл свой), `/api/site/*`. Блок результатов Главной `/api/home/results` в области «Отчеты».
 
 Не ломать:
 - Нет данных не равно нулю: пропуск и сбой сборщика не пишут ноль.

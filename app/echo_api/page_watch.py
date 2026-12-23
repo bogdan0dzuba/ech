@@ -717,6 +717,7 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
     site = db.scalar(select(Site).where(Site.client_id == client_id))
     db.execute(insert(PageWatch).values(client_id=client_id, updated_at=now()).on_conflict_do_nothing())
     row = db.get(PageWatch, client_id, populate_existing=True, with_for_update=True)
+    assert row is not None  # создана строкой выше
     if enabled and not row.enabled:
         why = sh.gsc_closed(site, conns.get(db, client_id, provider=conns.GOOGLE))
         if why is not None:

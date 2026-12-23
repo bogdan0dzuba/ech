@@ -987,7 +987,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
             <ul className="stack small" style={{ margin: 0, paddingLeft: 18 }}>
               <li>Сайт: {me.site ? me.site.url : "нет данных"}</li>
               <li>Метрика: {metrikaLine(me) ?? (skipped.has("metrika") ? "пропущена, можно подключить позже" : leadLine(leads.metrika) ?? "не подключена")}</li>
-              <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {me.site?.webmaster_host_id ? leadLine(leads.webmaster) ?? webmasterLine(me) : skipped.has("webmaster") ? "пропущен, можно подключить позже" : leadLine(leads.webmaster) ?? "не подключен"}</li>
+              <li style={{ overflowWrap: "anywhere" }}>Вебмастер: {me.site?.webmaster_host_id && !(skipped.has("webmaster") && leads.webmaster) ? leadLine(leads.webmaster) ?? webmasterLine(me) : skipped.has("webmaster") ? "пропущен, можно подключить позже" : leadLine(leads.webmaster) ?? "не подключен"}</li>
               {showGoogle && <GoogleLines me={me} />}
               <li>{publishing}</li>
             </ul>

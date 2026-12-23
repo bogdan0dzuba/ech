@@ -135,7 +135,7 @@ export default function Attention() {
     setError(null);
   };
 
-  if (q.status === "error") return <Banner kind="crit">«Ждет решения» не загрузилось: {attentionErrorText(q.error)} <button className="btn sm" onClick={q.retry}>Повторить</button></Banner>;
+  if (q.status === "error") return <Banner kind="crit">«Ждет решения» не загрузилось: {attentionErrorText(q.error)} <button className="btn sm" onClick={() => { fold.ask(); q.retry(); }}>Повторить</button></Banner>;
   // пока список перечитывается после решения, прежний остается на экране: раздел не сворачивается под рукой
   const data = q.status === "ready" ? q.data : last;
   if (!data) return null;
@@ -143,7 +143,8 @@ export default function Attention() {
   const count = publications.length + articles.length + files.length + exhausted.length + queue.length;
   // сервер прислал строки, которых эта версия кабинета не понимает: молчать нельзя, это не «решений нет»
   const partial = data.counts_incomplete && <Banner kind="warn">«Ждет решения» прочитано не полностью: могут быть строки, которых здесь не видно. <button className="btn sm" disabled={q.status !== "ready"} onClick={() => q.status === "ready" && q.retry()}>Повторить</button></Banner>;
-  if (count === 0) return partial || null;
+  // по ссылке из оповещения пришли, а решать уже нечего: говорим об этом, а не молчим
+  if (count === 0) return partial || (fold.asked ? <p className="card" id="decisions" role="status">В «Ждет решения» сейчас пусто.</p> : null);
   // список сервера обрезан пределом: точного числа нет
   const cut = [publications, articles, files, exhausted].some((rows) => rows.length >= data.limit);
   // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта

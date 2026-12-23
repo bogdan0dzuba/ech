@@ -31,7 +31,7 @@ const SORTS: { id: string; label: string; sort: NonNullable<AdminClientsQuery["s
  * Список клиентов (раздел «Клиенты», админка): основное сразу, подробности в карточке. Поиск, фильтры и сортировка
  * на сервере по всем клиентам, они хранятся в адресе страницы (ссылкой можно поделиться, «Назад» возвращает поиск).
  */
-export default function ClientsList() {
+export default function ClientsList({ onLoaded }: { onLoaded?: (data: AdminClientList) => void } = {}) {
   const api = useApi();
   const session = useSessionOptional();
   const me = session && session.state.status === "ready" ? session.state.me : null;
@@ -72,8 +72,10 @@ export default function ClientsList() {
   const q = useAsync(() => api.listClients(query), [api, urlQ, stage, problem, noEmail, dup, sortId, page]);
   const [last, setLast] = useState<AdminClientList | null>(null);
   useEffect(() => {
-    if (q.status === "ready") setLast(q.data);
-  }, [q]);
+    if (q.status !== "ready") return;
+    setLast(q.data);
+    onLoaded?.(q.data);
+  }, [q, onLoaded]);
   const filtered = urlQ !== "" || stage !== null || problem || noEmail || dup;
   const reset = () => {
     setTyped("");

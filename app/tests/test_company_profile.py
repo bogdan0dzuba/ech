@@ -350,7 +350,8 @@ def test_unavailable_site_and_script_site(web, gw, db, tools, monkeypatch):
     tools.result = {**tools.result, "status": "no_data"}
     save_site(web)
     state = get(web)
-    assert state["analysis"]["status"] == "unavailable" and "Сайт не открылся" in state["analysis"]["reason_text"]
+    assert state["analysis"]["status"] == "unavailable"
+    assert state["analysis"]["reason_text"] == "Не смогли прочитать страницы сайта"
     assert all(f["empty_text"] == "Не нашли на сайте" for f in state["fields"])
 
 
@@ -809,3 +810,11 @@ def test_owner_approval_supplies_topics_without_admin_and_rejects_changed_versio
     assert owner.put("/api/brief", json={"data": {"goal": "Новые заказы"}}, headers=H).status_code == 200
     assert not owner.get("/api/brief/public").json()["approved"]
     assert not delivery() and count(db, BriefExport) == 1
+
+
+def test_site_not_opened_reason_does_not_repeat_the_screen_words():
+    """Экран сам ставит вокруг причины «Сайт не открылся: ...» и «Ответьте на вопросы» (web/src/companyForm.ts)."""
+    from echo_api import company_profile_service as service
+
+    text = service.REASON_TEXT["probe_failed"]
+    assert "не открылся" not in text and "Ответьте" not in text

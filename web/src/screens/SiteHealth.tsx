@@ -1,17 +1,20 @@
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import type { HealthSource } from "../api/types";
-import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import { Badge, ErrorState, fmtDate, LoadingBlock, PageHead, sentence, useAsync } from "../ui/kit";
 import { errorText } from "../errors";
 import { useMe } from "../auth/session";
 import { NUMBERS_WAIT, numbersWait, yandexState } from "../home";
 import { useLoadable } from "./Connections";
 import { HEALTH_STATUS, isGoogleSource, itemValue, needsConnectLink, periodText, reasonText, setupReason, setupText, waitsFirst } from "./siteHealthModel";
+import type { SetupLead } from "../setupLead";
 import { withContact } from "../ui/contact";
+import { useSetupWhy } from "./setupWhy";
 
-export function SourceCard({ s }: { s: HealthSource }) {
+/** lead: что сейчас делает «Настройка сайта» с этим источником; вместо просьбы сделать это руками. */
+export function SourceCard({ s, lead = null }: { s: HealthSource; lead?: Pick<SetupLead, "note" | "to" | "label"> | null }) {
   const st = HEALTH_STATUS[s.status];
-  const why = reasonText(s);
+  const why = lead ? sentence(lead.note) : reasonText(s);
   const period = periodText(s.period);
   const h = `health-${s.key}`;
   return (
@@ -38,8 +41,8 @@ export function SourceCard({ s }: { s: HealthSource }) {
       )}
       {needsConnectLink(s) && (
         <div>
-          <Link className="btn sm" to="/connect">
-            Открыть «Подключения»
+          <Link className="btn sm" to={lead?.to ?? "/connect"}>
+            {lead?.label ?? "Открыть «Подключения»"}
           </Link>
         </div>
       )}
@@ -83,6 +86,7 @@ export default function SiteHealth() {
   const api = useApi();
   const res = useAsync(() => api.getSiteHealth(), [api]);
   const all = res.status === "ready" ? res.data.sources : [];
+  const setupWhy = useSetupWhy(all);
   // Два и больше источника без данных только из-за неподключенного: одна карточка. Один такой остается своим блоком.
   // Нет сайта или Яндекса: карточка наверху. Не подключен только Google: своя карточка в разделе «Google».
   const waiting = all.filter((s) => setupReason(s) && !googleOptional(s));
@@ -114,7 +118,7 @@ export default function SiteHealth() {
             {shown
               .filter((s) => !isGoogleSource(s.key))
               .map((s) => (
-                <SourceCard key={s.key} s={s} />
+                <SourceCard key={s.key} s={s} lead={setupWhy(s)} />
               ))}
           </div>
           {(google.length > 0 || googleGrouped) && (

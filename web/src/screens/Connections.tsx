@@ -193,6 +193,8 @@ export function Connections() {
   const [accessFirst] = useState(() => staff && isOwner(me) && Boolean(me.site) && ya?.status !== "connected");
   // Дело делают в карточке этого экрана (ссылка клиенту, «Настройка сайта»): она и стоит первой. Место выбираем один раз по той же причине.
   const doneIn = next.status !== "ready" ? null : LINK_STEPS.includes(next.code) ? "access" : next.code === "site_setup" ? "setup" : null;
+  // Ссылка уже отправлена или доступ уже дан: просьба отправить ее неверна, чего ждем, говорит карточка (замечание 29)
+  const askLink = accessFirst && (next.status === "off" || (next.status === "ready" && ["ask_access", "ask_access_again"].includes(next.code)));
   const [lead, setLead] = useState<"access" | "setup" | "none" | null>(accessFirst ? "access" : null);
   useEffect(() => {
     if (next.status === "ready") setLead((x) => x ?? doneIn ?? "none");
@@ -332,7 +334,7 @@ export function Connections() {
 
   return (
     <>
-      <PageHead title="Подключения" sub={staff && accessFirst ? "Отправьте клиенту одну ссылку. Когда он подтвердит доступ, ниже появятся данные его сайта. Пароли не нужны." : staff ? undefined : "Основные пароли мы не просим. Данные аналитики только читаем: создать счетчик или подтвердить сайт можем лишь после вашего разрешения."} />
+      <PageHead title="Подключения" sub={staff && askLink ? "Отправьте клиенту одну ссылку. Когда он подтвердит доступ, ниже появятся данные его сайта. Пароли не нужны." : staff ? undefined : "Основные пароли мы не просим. Данные аналитики только читаем: создать счетчик или подтвердить сайт можем лишь после вашего разрешения."} />
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="cx-wrap">{order}</div>
     </>

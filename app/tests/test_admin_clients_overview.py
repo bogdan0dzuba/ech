@@ -2,6 +2,7 @@
 карточка клиента. Числа Google админу не отдаются (решение 110), нет почты это null."""
 import re
 import uuid
+from datetime import timedelta
 
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in, stable_text
@@ -80,6 +81,35 @@ def test_search_does_not_reveal_member_emails_and_rejects_control_chars(web, db,
     assert names(b.get("/api/admin/clients", params={"q": "hidden.member"})) == []  # почта участника не находится
     assert b.get("/api/admin/clients", params={"q": "a\x00b"}).status_code == 422
     assert b.get("/api/admin/clients", params={"q": "a\nb"}).status_code == 422
+
+
+def test_new_counts_only_those_who_came_themselves(web, db, gw, monkeypatch):
+    """Заголовок свернутого списка (Issue #1206, замечание 31): новые за 7 дней, без проектов сотрудников, внутренних и
+    закрытых; поиск и фильтры число не меняют."""
+    b = boss(web, monkeypatch)
+
+    def new(**params):
+        return b.get("/api/admin/clients", params=params).json()["new"]
+
+    assert new() == 0  # пустой проект самого сотрудника не новый клиент
+    make(db, "Пришел сам")
+    make(db, "Пришел без сайта", site=False)
+    assert new() == 2
+    staff = make(db, "Завел сотрудник")
+    uid = db.scalar(select(Membership.user_id).where(Membership.client_id == staff))
+    db.execute(update(AppUser).where(AppUser.id == uid).values(platform_role="admin"))
+    # клиент остался владельцем рядом с сотрудником, чей аккаунт старше: его проект по-прежнему новый
+    both = make(db, "Помогает сотрудник")
+    db.execute(update(AppUser).where(AppUser.id == uid).values(created_at=now() - timedelta(days=90)))
+    db.add(Membership(client_id=both, user_id=uid, role="owner"))
+    for name, values in (("Давний", {"created_at": now() - timedelta(days=7, minutes=1)}), ("Свой", {"internal": True}),
+                         ("Закрыт", {"status": "closed"}), ("Удален", {"status": "deleted"})):
+        db.execute(update(Client).where(Client.id == make(db, name)).values(**values))
+    almost = {"created_at": now() - timedelta(days=6, hours=23)}
+    for name, values in (("Почти неделя", almost), ("Пробный", {"status": "trial"})):
+        db.execute(update(Client).where(Client.id == make(db, name)).values(**values))
+    db.commit()
+    assert new() == new(q="нет такого") == new(stage="registered") == 5
 
 
 def test_filters_counts_and_pages(web, db, gw, monkeypatch):

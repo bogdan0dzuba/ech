@@ -15,6 +15,8 @@ import { Pages } from "./analytics/Pages";
 import { TrafficWindow, VisitComparison } from "./analytics/VisitComparison";
 import { ENGINE_ROW, SCOPE_LABEL, type GoogleShown, type Scope } from "./analytics/overviewModel";
 import { MonthlyReportList } from "./MonthlyReport";
+import { NUMBERS_WAIT } from "../home";
+import { useSetupPending, useSetupWhy } from "./setupWhy";
 import { SourceCard } from "./SiteHealth";
 import { needsConnectLink } from "./siteHealthModel";
 import {
@@ -127,12 +129,13 @@ function Indexing() {
   const src = health.status === "ready" ? health.data.sources.find((s) => s.key === "indexing") : undefined;
   const lines = hist.status === "ready" ? indexingLines(hist.data) : [];
   const shown = lines.some(hasNumbers);
+  const setupWhy = useSetupWhy(src ? [src] : []);
   const notes = indexingNotes(src, lines, fmtDate);
   return (
     <div className="stack-lg">
       {health.status === "loading" && <LoadingBlock rows={4} label="Загружаем индексацию" />}
       {health.status === "error" && <ErrorState title="Не удалось загрузить индексацию" hint={errorText(health.error)} onRetry={health.retry} />}
-      {health.status === "ready" && (src ? <SourceCard s={src} /> : <EmptyState title="Нет данных об индексации">Источник индексации пока не передал данных.</EmptyState>)}
+      {health.status === "ready" && (src ? <SourceCard s={src} lead={setupWhy(src)} /> : <EmptyState title="Нет данных об индексации">Источник индексации пока не передал данных.</EmptyState>)}
       {health.status === "ready" && notes.card && <p className="small" data-role="indexing-note">{notes.card}</p>}
       <section className="card stack" aria-label="График индексации">
         <h2 className="an-h">Сколько страниц и статей в поиске</h2>
@@ -189,7 +192,12 @@ export default function Analytics() {
   const scopeOptions: SegOption<Scope>[] = (["site", "echo", "rest"] as Scope[]).map((id) => ({
     id, label: SCOPE_LABEL[id], short: id === "site" ? "Весь сайт" : id === "echo" ? "Echo AI" : "Остальные", unsupported: id !== "site" && support ? "В режиме поддержки разделение по материалам не показывается." : undefined,
   }));
-  const filters = tab === "overview" || tab === "sources" || tab === "pages";
+  const numbers = tab === "overview" || tab === "sources" || tab === "pages";
+  // Счетчик еще заводит настройка: одна строка вместо просьб выбрать его в каждом блоке, как на «Обзоре» (Issue #1206)
+  // Страницы и статьи не прячем: их список, итоги и правки от счетчика не зависят
+  const waiting = useSetupPending();
+  const pending = tab === "overview" || tab === "sources" ? waiting : null;
+  const filters = numbers && pending === null;
   // сервер Google не предлагает (и это не режим поддержки): переключателя систем нет, только Яндекс
   const googleOffered = support || !me || googleVisible(me);
   return (
@@ -211,11 +219,13 @@ export default function Analytics() {
         )}
         {filters && shownPeriod === "custom" && range && <p className="small muted" data-role="range-shown">Период: {periodLabel("custom", range)}. Сравнение с предыдущими датами той же длины.</p>}
         <div id="an-panel" role="tabpanel" aria-labelledby={`an-tab-${tab}`} className="stack-lg">
-          {tab === "overview" && <Overview period={shownPeriod} range={range} system={system} scope={support ? "site" : scope} google={shown} support={support} openTab={go} />}
+          {pending === "loading" && <LoadingBlock rows={4} label="Загружаем аналитику" />}
+          {pending !== null && pending !== "loading" && <p className="muted" role="status">{NUMBERS_WAIT.setup} {!support && <Link to={pending.to}>{pending.label}</Link>}</p>}
+          {filters && tab === "overview" && <Overview period={shownPeriod} range={range} system={system} scope={support ? "site" : scope} google={shown} support={support} openTab={go} />}
           {/* режим поддержки: /api/published/results вне ALLOWED_GET (app/echo_api/support.py), сервер ответил бы 403; не
               запрашиваем и говорим прямо. /api/site/traffic-sources с PR 748 поддержке открыт, вкладку откроет Issue 761 */}
-          {tab === "sources" && (support ? <SupportClosed /> : <Sources period={shownPeriod} range={range} system={system} />)}
-          {tab === "pages" && <Pages period={shownPeriod === "custom" ? lastFixed : shownPeriod} custom={shownPeriod === "custom"} week={selection.choice === "7"} support={support} />}
+          {filters && tab === "sources" && (support ? <SupportClosed /> : <Sources period={shownPeriod} range={range} system={system} />)}
+          {filters && tab === "pages" && <Pages period={shownPeriod === "custom" ? lastFixed : shownPeriod} custom={shownPeriod === "custom"} week={selection.choice === "7"} support={support} />}
           {tab === "indexing" && <Indexing />}
           {tab === "months" && <MonthlyReportList />}
         </div>

@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
 import { normalizeAdminClients, normalizeClientCard } from "../api/client";
@@ -842,12 +842,17 @@ describe("Клиенты: один экран вместо четырех (Issue
   const project = (id: string) => ({ id, name: id, slug: id, role: "owner", site_url: `https://${id}.example`, current: id === "a" });
   const services = { yandex: "off", google: "off", site: "off", telegram: "off", vk: "off" };
   const row = (id: string, group: string) => ({ id, group, next: { code: "ok" }, services, package: null, visits: null, report: null });
-  const open = (path: string) => render(
+  const Back = () => {
+    const go = useNavigate();
+    return <button onClick={() => go(-1)}>История назад</button>;
+  };
+  const open = (path: string, over: Record<string, unknown> = {}) => render(
     <ApiProvider api={{ ...noDeletions, me: vi.fn().mockResolvedValue(me), listClients: vi.fn().mockResolvedValue(list([item("1")])),
       listProjects: vi.fn().mockResolvedValue({ limit: 10, projects: ["a", "b", "c"].map(project) }),
-      sitesOverview: vi.fn().mockResolvedValue([row("a", "run"), row("b", "wait"), row("c", "act")]) } as unknown as Api}>
+      sitesOverview: vi.fn().mockResolvedValue([row("a", "run"), row("b", "wait"), row("c", "act")]), ...over } as unknown as Api}>
       <SessionProvider>
-        <MemoryRouter initialEntries={[path]}>
+        <MemoryRouter initialEntries={["/", path]}>
+          <Back />
           <Routes><Route path="/admin/clients/*" element={<Clients />} /></Routes>
         </MemoryRouter>
       </SessionProvider>
@@ -859,6 +864,27 @@ describe("Клиенты: один экран вместо четырех (Issue
     open("/admin/clients");
     await waitFor(() => expect(screen.getAllByRole("article").map((el) => el.getAttribute("aria-label"))).toEqual(["Сайт c.example", "Сайт b.example", "Сайт a.example"]));
     expect(all().open).toBe(false);
+  });
+
+  it("в заголовке свернутого списка число клиентов и новые за неделю; без новых метки нет", async () => {
+    const { unmount } = open("/admin/clients", { listClients: vi.fn().mockResolvedValue(normalizeAdminClients({ ...list([item("1")]), total: 12, new: 1 })) });
+    await waitFor(() => expect(all().querySelector("summary")?.textContent).toBe("Все клиенты Echo AI12Новых за неделю: 1"));
+    expect(all().open).toBe(false);
+    unmount();
+    open("/admin/clients", { listClients: vi.fn().mockResolvedValue(normalizeAdminClients({ ...list([item("1")]), total: 12, new: 0 })) });
+    await waitFor(() => expect(all().querySelector("summary")?.textContent).toBe("Все клиенты Echo AI12"));
+  });
+
+  it("«Назад» из карточки возвращает список всех клиентов открытым", async () => {
+    open("/admin/clients", { getClientOverview: vi.fn().mockResolvedValue(card(item("1"))) });
+    await screen.findByRole("link", { name: "Клиент 1" });
+    all().open = true;
+    fireEvent(all(), new Event("toggle"));
+    fireEvent.click(screen.getByRole("link", { name: "Клиент 1" }));
+    await screen.findByRole("link", { name: "← Все клиенты" });
+    fireEvent.click(screen.getByRole("button", { name: "История назад" }));
+    await screen.findByRole("heading", { name: "Все клиенты Echo AI" });
+    expect(all().open).toBe(true);
   });
 
   it.each(["?q=вент", "?problem=1", "#all-clients"])("адрес %s открывает список всех клиентов сразу", async (tail) => {

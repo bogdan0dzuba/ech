@@ -8,7 +8,7 @@
 """
 import uuid
 from collections.abc import Set
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
@@ -156,6 +156,21 @@ def empty_staff_ids(db: Session) -> set[uuid.UUID]:
             Client.contact_name.is_(None), Client.contact_email.is_(None), Client.contact_phone.is_(None),
             Client.id.not_in(select(ServicePackage.client_id)))).all()
     return {cid for cid, owner in owners(db, ids).items() if owner["is_staff"] and owner["members"] == 1}
+
+
+NEW_DAYS = 7
+
+
+def new_clients(db: Session) -> int:
+    """Сколько проектов клиентов создано за последние NEW_DAYS дней: среди владельцев есть не сотрудник, проект не
+    внутренний и не закрыт. Правило то же, что у `client_progress._staff_runs`: клиент со вторым владельцем-сотрудником
+    остается клиентом. Число стоит в заголовке свернутого списка (Issue #1206, замечание 31), от поиска не зависит."""
+    return db.scalar(
+        select(func.count(Client.id.distinct())).join(Membership, Membership.client_id == Client.id)
+        .join(AppUser, AppUser.id == Membership.user_id)
+        .where(Client.created_at >= datetime.now(UTC) - timedelta(days=NEW_DAYS), Client.internal.is_(False),
+               or_(Client.status.is_(None), Client.status.not_in(("closed", "deleted"))),
+               Membership.role == "owner", AppUser.platform_role == "client")) or 0
 
 
 def _matching(db: Session, q: str) -> list[tuple]:

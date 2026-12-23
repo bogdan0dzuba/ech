@@ -530,6 +530,7 @@ describe("Главная: график показателей", () => {
   it("настройка остановилась по сроку без счетчика; данные уже шли; прежние числа есть", async () => {
     await show(base, { getMetricPeriods: never("not_collected_yet"), getSiteSetup: vi.fn().mockResolvedValue(setup(false, "expired")) });
     expect((await screen.findByTestId("v10-wait")).textContent).toBe("Числа появятся после установки счетчика.");
+    expect(screen.queryByText("Сейчас на сайте")).toBeTruthy(); // код могли поставить без настройки: свежие визиты не прячем
     const flowing = setup(false);
     expect(numbersWait(base, { ...flowing, steps: { ...flowing.steps, data: true } } as never)).toBe("collect");
     cleanup();

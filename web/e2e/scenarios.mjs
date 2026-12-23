@@ -837,7 +837,8 @@ export const scenarios = {
     await page.getByRole("button", { name: "Все верно" }).click();
     await page.getByRole("heading", { name: "Подключения", level: 1 }).waitFor();
     await page.locator('[data-service="webmaster"][data-state="connected"]').waitFor(); // на телефоне текст «Подключено» скрыт, состояние в data-state
-    check(await card("metrika").getByText("В процессе", { exact: true }).isVisible(), "Метрика ждет, Вебмастер подключен раньше нее");
+    await card("metrika").getByText("В процессе", { exact: true }).waitFor();
+    check(true, "Метрика ждет, Вебмастер подключен раньше нее");
     await shot("21-hub-webmaster-first");
     // 3. пропуск Метрики: не ошибка, переживает перезагрузку
     await card("metrika").getByRole("button", { name: "Еще: Яндекс Метрика" }).click();

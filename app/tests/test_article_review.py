@@ -517,10 +517,13 @@ def test_feedback_raises_and_lowers_groups(db, full):  # noqa: F811
 def test_group_is_raised_by_visits_per_article_not_by_their_number(db, full):  # noqa: F811
     """У «Много» 12 визитов на четыре статьи, у «Мало» 11 на одну: поднимается только вторая."""
     fp = pick_goals(db, full)
-    topic_set(db, full, *[topic("mnogo %s" % x, cluster="Много") for x in "abcd"], topic("malo a", cluster="Мало"))
+    topic_set(db, full, *[topic("mnogo %s" % x, cluster="Много") for x in "abcd"],
+              *[topic("malo %s" % x, cluster="Мало") for x in "abcde"])
     long_ago = END - 40 * DAY
     many = [published(db, full, "mnogo-%s" % x, long_ago) for x in "abcd"]
     few = published(db, full, "malo-a", long_ago)
+    for x in "bcde":  # на этом адресе счетчик никого не видел: среднее «Мало» эти статьи не занижают
+        published(db, full, "malo-%s" % x, long_ago, url="https://old.example.ru/malo-%s/" % x)
     put_days(db, full, "metrika", FIRST90, END - DAY, (10, 1), {}, leads_set=fp)
     put_days(db, full, "metrika", END, END, (100, 9), {**dict.fromkeys(many, (3, 1)), few: (11, 0)}, leads_set=fp)
     got = rv.topic_feedback(db, full, TODAY)["clusters"]
@@ -529,13 +532,26 @@ def test_group_is_raised_by_visits_per_article_not_by_their_number(db, full):  #
     db.execute(ArticleDayPage.__table__.update().values(leads=0))
     db.commit()
     got = rv.topic_feedback(db, full, TODAY)["clusters"]
-    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Мало"): "visits"}
+    assert {k: v["verdict"] for k, v in got.items()} == {
+        st.topic_key("Мало"): "visits", st.topic_key("Много"): "below"}
+    assert got[st.topic_key("Много")]["points"] == 0
     # одна заявка на четыре статьи против трех на одну: меньше среднего, за заявки поднята только «Мало»
     db.execute(ArticleDayPage.__table__.update().where(ArticleDayPage.publication_id == many[0]).values(leads=1))
     db.execute(ArticleDayPage.__table__.update().where(ArticleDayPage.publication_id == few).values(leads=3))
     db.commit()
     got = rv.topic_feedback(db, full, TODAY)["clusters"]
-    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Мало"): "leads"}
+    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Мало"): "leads", st.topic_key("Много"): "below"}
+
+
+def test_group_below_average_is_not_raised_by_former_pages():
+    one = topic("замена насоса", cluster="Насосы")
+    key = st.topic_key("Насосы")
+    fb = {"status": "ok", "clusters": {key: {"verdict": "below", "points": 0.0, "reason": "меньше среднего"}}}
+    pages = {"status": "ok", "clusters": {key: {"verdict": "leads", "points": 1.0, "reason": "прежние страницы"}}}
+    got, plain = build_strategy(one, feedback=fb, page_feedback=pages), build_strategy(one)
+    assert card(got, one["query"])["priority"] == card(plain, one["query"])["priority"]
+    assert "прежние страницы" not in card(got, one["query"])["reasons"]
+    assert got["article_feedback"]["groups"] == {"leads": 0, "visits": 0, "silent": 0}
 
 
 def test_silent_group_needs_enough_old_articles_and_a_visible_site(db, full):  # noqa: F811

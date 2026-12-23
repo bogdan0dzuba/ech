@@ -684,14 +684,15 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
 
 
 def _written(topics: list, articles: list) -> dict:
-    """{группа: сколько ее тем уже стали статьями}: статья узнается по slug, как в _decide."""
+    """{ключ группы: сколько ее тем уже стали статьями}: статья узнается по slug, как в _decide."""
     from echo_api.generation_input import translit
 
     slugs = {a.get("slug") for a in articles if a.get("slug")}
     out: dict[str, int] = {}
     for t in topics:
         if translit(t["query"]) in slugs:
-            out[t["cluster"]] = out.get(t["cluster"], 0) + 1
+            key = topic_key(t["cluster"])
+            out[key] = out.get(key, 0) + 1
     return out
 
 
@@ -706,8 +707,9 @@ def _take_turns(cards: list, written: dict) -> list:
     new = [c for c in cards if c["decision"] == "new"]
     while new:
         same = [c for c in new if rank(c) == rank(new[0])]
-        chosen = min(same, key=lambda c: count.get(c["cluster"], 0))
-        count[chosen["cluster"]] = count.get(chosen["cluster"], 0) + 1
+        chosen = min(same, key=lambda c: count.get(topic_key(c["cluster"]), 0))
+        key = topic_key(chosen["cluster"])
+        count[key] = count.get(key, 0) + 1
         new = [c for c in new if c is not chosen]
         out.append(chosen)
     return out + [c for c in cards if c["decision"] != "new"]

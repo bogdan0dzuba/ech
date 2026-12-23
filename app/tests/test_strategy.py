@@ -254,6 +254,9 @@ def test_equal_topics_take_turns_between_clusters():
     assert queries(*boilers, *pumps, month=4) == ["бойлер гудит", "насос греется", "бойлер капает", "насос шумит"]
     written = [{"title": "бойлер гудит", "slug": translit("бойлер гудит")}]
     assert queries(*boilers, *pumps, month=2, articles=written) == ["насос греется", "бойлер капает"]
+    # «Бойлер» и «бойлеры» это одна группа, как в выводах по статьям
+    named = [{**t, "cluster": name} for t, name in zip(boilers, ("Бойлеры", "бойлеры", "Бойлер"), strict=True)]
+    assert queries(*named, *pumps, month=2) == ["бойлер гудит", "насос греется"]
     # спрос сильнее очереди групп: темы одной группы с большим спросом остаются первыми
     popular = [topic("бойлер %s" % x, cluster="Бойлеры", demand=demand(900)) for x in ("гудит", "капает")]
     assert queries(*popular, *pumps, month=2) == ["бойлер гудит", "бойлер капает"]

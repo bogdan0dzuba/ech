@@ -821,7 +821,8 @@ def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
     db.execute(text("UPDATE site_plan SET result = result || jsonb_build_object('retries', :n)"),
                {"n": len(svc.RETRY_HOURS)})
     db.commit()
-    assert "больше не повторит" in step()["text"] and "запустите проверку заново" in step()["text"]
+    assert "больше не повторит" in step()["text"]
+    assert "владелец проекта может запустить проверку заново" in step()["text"]
     db.execute(text("UPDATE site_plan SET result = result - 'retries'"))
     db.commit()
     with monkeypatch.context() as m:  # без оплаты сервер на сайт не ходит: повтора не обещаем

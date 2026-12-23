@@ -4469,7 +4469,7 @@ export interface Api {
   setClientInternal(clientId: string, internal: boolean): Promise<PackageView>;
   /** GET /api/strategy: последняя версия стратегии, версии, набор тем, отклоненные темы. Только чтение. */
   getStrategy(): Promise<StrategyState>;
-  /** POST /api/site/plan/auto (только владелец): поставить первую диагностику сохраненного адреса, если ее еще не было. Лимиты те же, что у кнопки; retry_after > 0 значит «рано». */
+  /** POST /api/site/plan/auto (только владелец): поставить диагностику сохраненного адреса, если ее еще не было или пришло время повтора неудачной. Лимиты те же, что у кнопки; retry_after > 0 значит «рано». */
   autoSitePlan(): Promise<SitePlanState>;
   /** POST /api/strategy (только владелец): собрать новую версию. 409 no_site, 429 rate_limited. */
   buildStrategy(): Promise<StrategyState>;

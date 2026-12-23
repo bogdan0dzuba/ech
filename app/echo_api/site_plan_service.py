@@ -167,7 +167,7 @@ def claim(db: Session, client_id, host: str, url: str) -> Claim:
             log.warning("первая диагностика прерывалась %d раз подряд, автоповтор после следующего обрыва остановлен", tries)
     elif own is not None and own.site_url != url and interrupted(own.result) > 0:
         values["result"] = null()  # метка обрывов прежнего адреса новому не переходит; SQL NULL, а не JSON null
-    elif own is not None and own.site_url == url and failed_result(own_result(own.result, url)):
+    elif own is not None and own.site_url == url and own.result and failed_result(own_result(own.result, url)):
         # повтор после «нет данных» считаем при взятии, а не по итогу: обход, роняющий службу, тоже тратит попытку
         values["result"] = {**own.result, "retries": retries(own.result) + 1}
     slot = db.scalar(
@@ -529,7 +529,7 @@ def waiting_ids(db: Session, limit: int = SWEEP_BATCH) -> list:
 
 
 def sweep_once(tools=None, runner=None, factory=None, limit: int = SWEEP_BATCH) -> dict:
-    """Один проход досылки (решение 958): ставит первую диагностику клиентам, у которых автозапуск при сохранении сайта
+    """Один проход досылки (решение 958): повторяет неудачную проверку (решение 1518) и ставит первую клиентам, у которых автозапуск при сохранении сайта
     не прошел (процесс был занят, сбой, служба перезапускалась), чтобы анализ начинался без возврата клиента в кабинет.
     Те же лимиты, что у кнопки и автозапуска: PLAN_INTERVAL, замок домена, потолок процесса. Процесс занят: проход
     кончается, остальные ждут следующего; больше SWEEP_RUNS запусков за проход не ставится. Возвращает счетчики исходов (в журнал без адресов и имен)."""

@@ -84,7 +84,9 @@ def _site_failed(db: Session, cid) -> dict | None:
     закрытого набора site_probe и audit_crawl, адреса сайта в них нет: текст уходит и в Telegram команды."""
     site = svc.site_of(db, cid)
     row = db.get(SitePlan, cid)
-    result = plan_svc.own_result(row.result, site.url) if row is not None and row.site_url == site.url else None
+    if site is None or row is None or row.site_url != site.url:
+        return None
+    result = plan_svc.own_result(row.result, site.url) or {}
     stopped = plan_svc.interrupted(result) >= plan_svc.INTERRUPT_RETRIES and not plan_svc.in_progress(row)
     if not stopped and not plan_svc.failed_result(result):
         return None
@@ -95,8 +97,8 @@ def _site_failed(db: Session, cid) -> dict | None:
     then = ("Сервер повторит проверку сам, %s." % (
         "ближайшая попытка " + again.astimezone(MSK).strftime("%d.%m в %H:%M МСК") if again > datetime.now(UTC)
         else "в ближайшие минуты") if again else "Сам сервер ее больше не повторит.")
-    return _step("site", False, "admin", "Проверить сайт не удалось: %s. %s Проверьте, что сайт открывается, и запустите "
-                 "проверку заново в «Плане оптимизации»." % (why[:1].lower() + why[1:] if why[1:2].islower() else why, then),
+    return _step("site", False, "admin", "Проверить сайт не удалось: %s. %s Проверьте, что сайт открывается: тогда "
+                 "владелец проекта может запустить проверку заново в «Плане оптимизации»." % (why[:1].lower() + why[1:] if why[1:2].islower() else why, then),
                  code="plan_failed")
 
 

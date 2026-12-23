@@ -123,6 +123,11 @@ describe("карточка Google в настройках", () => {
     expect(screen.getByRole("button", { name: /Подключить Google/ })).toBeTruthy();
     expect(screen.getByText(/не прошло проверку Google/)).toBeTruthy();
     cleanup();
+    // сервер GA4 не просит: экрана о проверке не будет, хотя ресурс выбран раньше (выбор Кати 24.12.2026)
+    await show(<GoogleCard />, withConn({ status: "revoked" }, { google_offered: ["gsc"], google_site_add: true, site: { ...site, ga4_property_id: "111" } }));
+    expect(screen.getByText(/сами добавим его и подтвердим/)).toBeTruthy();
+    expect(screen.queryByText(/не прошло проверку Google/)).toBeNull();
+    cleanup();
     // action_required: пояснение уже в плашке «Подключить Google заново» над экраном (ReconnectBanner.test.tsx), в карточке не повторяем
     await show(<GoogleCard />, withConn({ status: "action_required", reason: "refresh_rejected" }, { site: { ...site, ga4_property_id: "111" } }));
     expect(screen.getByRole("button", { name: "Подключить Google заново" })).toBeTruthy();
@@ -207,22 +212,23 @@ describe("карточка Google в настройках", () => {
 describe("карточка Google: сервер предлагает только Search Console (ECHO_GOOGLE_SCOPES=gsc)", () => {
   const gscOnly = (c: Partial<Connection> = {}, over: Partial<Me> = {}) => withConn({ scopes: [GSC_SCOPE], ...c }, { google_offered: ["gsc"], ...over });
 
-  it("выдан Search Console: GA4 «пока не подключаем», без «не выдан», без совета подключить заново и «оба права»", async () => {
+  it("выдан Search Console: о GA4 ни слова, без «не выдан», без совета подключить заново и «оба права»", async () => {
     await show(<GoogleCard />, gscOnly());
     expect(screen.getByText("Search Console: доступ выдан")).toBeTruthy();
-    expect(screen.getByText("GA4: пока не подключаем")).toBeTruthy();
-    expect(screen.getByText(/Пока подключаем только Search Console, GA4 появится позже/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Google: Search Console" })).toBeTruthy();
+    expect(document.body.textContent).not.toContain("GA4: ");
+    expect(screen.queryByText(/GA4 сейчас не подключаем/)).toBeNull();
     expect(screen.queryByText(/доступ не выдан/)).toBeNull();
     expect(screen.queryByText(/оба права/)).toBeNull();
     expect(screen.queryByText(/Выдан доступ только/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Подключить Google/ })).toBeNull();
   });
 
-  it("не предлагается GA4, но выдан раньше: «доступ выдан», без «пока не подключаем» и «GA4 появится позже»", async () => {
+  it("не предлагается GA4, но выдан раньше: «доступ выдан», без «сейчас не подключаем»", async () => {
     await show(<GoogleCard />, withConn({ scopes: [GSC_SCOPE, GA4_SCOPE] }, { google_offered: ["gsc"] }));
     expect(screen.getByText("Search Console: доступ выдан")).toBeTruthy();
     expect(screen.getByText("GA4: доступ выдан")).toBeTruthy();
-    expect(screen.queryByText(/Пока подключаем только/)).toBeNull();
+    expect(screen.queryByText(/GA4 сейчас не подключаем/)).toBeNull();
     expect(screen.queryByText(/пока не подключаем/)).toBeNull();
   });
 
@@ -230,7 +236,7 @@ describe("карточка Google: сервер предлагает тольк�
     await show(<GoogleCard />, withConn({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc", "ga4"] }));
     expect(screen.getByText("GA4: не подключен (только если счетчик уже стоит на сайте)")).toBeTruthy();
     expect(screen.queryByText(/отметьте оба права/)).toBeNull();
-    expect(screen.queryByText(/Пока подключаем только/)).toBeNull();
+    expect(screen.queryByText(/GA4 сейчас не подключаем/)).toBeNull();
   });
 
   it("нужно действие при одном сервисе: причина без «Search Console и GA4» и без «оба права»", async () => {
@@ -861,13 +867,13 @@ describe("шаг мастера «Google»", () => {
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), gsc_site_url: "sc-domain:ventprom.example" }));
   });
 
-  it("not_offered для GA4: нейтральный текст вместо ошибки, без «Повторить поиск», без призыва переподключиться; Search Console сохраняется", async () => {
+  it("not_offered для GA4: блока GA4 нет, ошибки тоже, без «Повторить поиск», без призыва переподключиться; Search Console сохраняется", async () => {
     const me = withConn({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc"] });
     const api = await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "not_offered", items: [] } })) });
     await screen.findByRole("radio", { name: /^ventprom\.example/ });
-    // сервер GA4 не предлагает: согласие спрашивать не о чем, сразу нейтральный текст
+    // сервер GA4 не предлагает, права и выбора нет: не говорим о нем вовсе (выбор Кати 24.12.2026)
     expect(screen.queryByRole("checkbox")).toBeNull();
-    expect(screen.getByText(/Пока подключаем только Search Console, GA4 появится позже/)).toBeTruthy();
+    expect(screen.queryByText(/GA4/)).toBeNull();
     expect(screen.queryByText(/bad_response/)).toBeNull();
     expect(screen.queryByText(/Не удалось получить данные/)).toBeNull();
     expect(screen.queryByText(/Доступ к GA4 вы не выдали/)).toBeNull();
@@ -883,7 +889,7 @@ describe("шаг мастера «Google»", () => {
   it("not_offered для GA4 при сохраненном ранее ресурсе: выбор виден и его можно снять явно", async () => {
     const me = withConn({ scopes: [GSC_SCOPE] }, { google_offered: ["gsc"], site: { ...site, ga4_property_id: "999" } });
     const api = await show(step(), me, { discoverGoogle: vi.fn().mockResolvedValue(discover({ analytics: { status: "not_offered", items: [] } })) });
-    await screen.findByText(/Пока подключаем только Search Console/);
+    await screen.findByText(/GA4 сейчас не подключаем/);
     expect(screen.getByText("№999")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Снять выбор" }));
     await waitFor(() => expect(api.saveGoogleSite).toHaveBeenCalledWith({ expected: expect.anything(), ga4_property_id: null }));

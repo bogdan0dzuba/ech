@@ -11,7 +11,7 @@ import { errorText, googleErrorText } from "../errors";
 import { ACCESS_INVITE_PATH } from "../accessLink";
 import { readableSite } from "../domain";
 import { reconnectNotice } from "../setup";
-import { asksAdd, mayAdd, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
+import { asksAdd, mayAdd, GOOGLE_ADD_NOTE, GOOGLE_UNVERIFIED_ADD_NOTE, GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice, warnsUnverified } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
@@ -227,10 +227,10 @@ export function ReconnectBanner() {
           {/* GA4 выбран: сервер попросит и GA4, а на нем Google может показать экран о непроверенном приложении (Issue #557) */}
           {googleNotice.canReconnect && asksAdd(me) && (
             <p className="small" data-google-add-note>
-              {GOOGLE_ADD_NOTE} {GOOGLE_UNVERIFIED_ADD_NOTE}
+              {GOOGLE_ADD_NOTE}{warnsUnverified(me) && ` ${GOOGLE_UNVERIFIED_ADD_NOTE}`}
             </p>
           )}
-          {googleNotice.canReconnect && !asksAdd(me) && me.site?.ga4_property_id && (
+          {googleNotice.canReconnect && !asksAdd(me) && me.site?.ga4_property_id && warnsUnverified(me) && (
             <p className="small" data-google-unverified>
               {mayAdd(me) ? GOOGLE_UNVERIFIED_ADD_NOTE : GOOGLE_UNVERIFIED_NOTE}
             </p>

@@ -103,9 +103,17 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(rights(plain), /внешние ссылки.*Не хотите давать это право, нажмите вторую/);
   assert.match(plain.text(0), /еще не верифицирован.*Подключить и добавить недостающее/);
   // предупреждение Google о непроверенном приложении: до кнопки, а не после нее
-  const warned = setup('#secret', {replies: [status]});
+  const warned = setup('#secret', {replies: [{...status, google_ga4:true}, {url:'https://accounts.google.com/o/oauth2/v2/auth'}]});
   await settle();
+  assert.match(warned.text(1), /Analytics считает посещения/);
   assert.match(warned.text(1), /не прошло его проверку.*Дополнительные настройки.*Подключить Google/);
+  // Google Analytics не просим (ECHO_GOOGLE_SCOPES=gsc): ни предупреждения, ни слова о нем, и при добавлении сайта тоже
+  for (const google_add of [false, true]) {
+    const quiet = setup('#secret', {replies: [{...status, google_ga4:false, google_add}]});
+    await settle();
+    assert.match(quiet.text(1), /Search Console показывает.*Подключить Google/);
+    assert.doesNotMatch(quiet.text(1), /Analytics|не прошло его проверку|Дополнительные настройки/);
+  }
   // Google: «Мы только читаем» и «сами добавим сайт» не показываем вместе; право писать просим только с этими словами
   assert.match(warned.text(1), /Мы только читаем.*увидит сотрудник Echo AI.*вы соглашаетесь/);
   await warned.press(1, 'Подключить Google');

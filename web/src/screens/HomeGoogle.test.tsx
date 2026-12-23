@@ -114,7 +114,7 @@ describe("обзор: возврат из Google и шаги запуска", ()
   it("сервер предлагает только Search Console, ресурс GA4 выбран раньше: шаг GA4 «Пока недоступно», в «осталось по желанию» не входит", async () => {
     await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google({ scopes: [GSC_SCOPE] })], site: { ...site, ga4_property_id: "5" } });
     expect(screen.getByText("Пока недоступно")).toBeTruthy();
-    expect(screen.getByText(/Пока подключаем только Search Console, GA4 появится позже/)).toBeTruthy();
+    expect(screen.getByText(/GA4 сейчас не подключаем/)).toBeTruthy();
     expect(screen.queryByText(/отметьте оба права/)).toBeNull();
     // у недоступного шага нет кнопки «Открыть»: шаг Google для GA4 ничего не предложит
     expect(screen.getByText("Google Analytics 4 (GA4)").closest("li")!.querySelector("a")).toBeNull();
@@ -123,7 +123,7 @@ describe("обзор: возврат из Google и шаги запуска", ()
   it("сервер предлагает только Search Console, GA4 выдан раньше, ресурс не выбран: шага GA4 нет, «пока подключаем только» не пишем", async () => {
     await show({ ...base, google_available: true, google_offered: ["gsc"], connections: [google()] });
     expect(screen.queryByText("Пока недоступно")).toBeNull();
-    expect(screen.queryByText(/Пока подключаем только/)).toBeNull();
+    expect(screen.queryByText(/GA4 сейчас не подключаем/)).toBeNull();
     expect(screen.getAllByText("Выберите в мастере подключения").length).toBe(1);
     expect(screen.queryByText("Google Analytics 4 (GA4)")).toBeNull();
   });

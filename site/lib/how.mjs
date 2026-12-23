@@ -20,7 +20,6 @@ export const HOW_STAGES = [
 <li><i class="hw-opt"></i><span>Яндекс Вебмастер</span></li>
 <li><i class="hw-opt"></i><span>Google Search Console</span></li>
 <li><i class="hw-opt"></i><span>Яндекс Метрика</span></li>
-<li><i class="hw-opt"></i><span>Google Analytics 4</span></li>
 <li><i class="hw-wait"></i><span>Площадка публикации</span></li>
 </ul>
 <p class="hw-ui-f hw-legend"><span><i class="hw-opt hw-opt-s"></i>по желанию, можно позже</span><span><i class="hw-auto hw-opt-s"></i>без подключения</span><span><i class="hw-wait hw-opt-s"></i>выбираем вместе</span></p>`,

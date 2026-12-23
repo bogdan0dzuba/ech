@@ -307,7 +307,7 @@ test('главная: блок «Как это работает» без обе�
   assert.match(sec, /данные условные/);
   assert.match(sec, /Сроки ориентировочные/);
   // Первый этап: Яндекс и Google на равных, аналитика не обязательна для старта, пометок «скоро» нет
-  for (const x of ['Яндекс Вебмастер', 'Google Search Console', 'Яндекс Метрика', 'Google Analytics 4', 'Google PageSpeed', 'Площадка публикации']) assert.ok(sec.includes(x), x);
+  for (const x of ['Яндекс Вебмастер', 'Google Search Console', 'Яндекс Метрика', 'Google PageSpeed', 'Площадка публикации']) assert.ok(sec.includes(x), x);
   assert.ok(!/(^|[^а-я])скоро([^а-я]|$)|в разработке/i.test(sec));
   assert.match(sec, /можно позже/);
   assert.ok(!sec.includes('class="soon"'));
@@ -323,8 +323,10 @@ test('главная: блок «Как это работает» без обе�
 test('Google: главная описывает подключение и согласие на добавление сайта, кабинет без «в разработке» (#483)', () => {
   const home = read(out, 'index.html');
   const sec = home.slice(home.indexOf('id="google"'), home.indexOf('id="dlya-kogo"'));
-  for (const x of ['Search Console', 'Google Analytics 4', 'числа только читаем', 'только если об этом сказано у кнопки', 'webmasters.readonly', 'analytics.readonly', 'siteverification.verify_only', 'Отключить Google', 'Limited Use', '/politika-konfidencialnosti/', 'myaccount.google.com/permissions']) assert.ok(sec.includes(x), x);
+  for (const x of ['Search Console', 'числа только читаем', 'только если об этом сказано у кнопки', 'webmasters.readonly', 'siteverification.verify_only', 'Отключить Google', 'Limited Use', '/politika-konfidencialnosti/', 'myaccount.google.com/permissions']) assert.ok(sec.includes(x), x);
   const cab = read(out, 'kabinet/index.html');
+  // Google Analytics новым клиентам не подключаем (выбор Кати 24.12.2026): страницы его не обещают
+  assert.ok(!/Google Analytics|GA4|analytics\.readonly/.test(home + cab));
   assert.ok(!/в разработке|скоро/i.test(cab));
   assert.match(cab, /href="https:\/\/app\.echo-ai\.tech"/);
   assert.ok(!/личный кабинет в разработке/.test(read(out, 'llms.txt')));
@@ -344,6 +346,8 @@ test('Политика: раздел о данных Google на двух язы
   // языки не расходятся по составу
   const shape = (x) => ['<h3>', '<li>', '<p>'].map((t) => x.split(t).length);
   assert.deepEqual(shape(ru).slice(0, 2), shape(en).slice(0, 2));
+  assert.match(ru, /С 24\.12\.2026 при подключении это право не просим/);
+  assert.match(en, /Since 24 December 2026 we do not request this scope/);
   assert.match(ru, /видит сотрудник Echo AI, который его ведет/);
   assert.match(en, /Echo AI employee who manages your website sees/);
   assert.ok(!/\[|черновик|в разработке|юрист|undefined/i.test(p));

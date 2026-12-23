@@ -69,10 +69,18 @@ export function googleAvailable(me: Pick<Me, "google_offered" | "connections">):
   return { gsc: offers.gsc || grants.gsc === true, ga4: offers.ga4 || grants.ga4 === true };
 }
 
+/** Название подключения на экране: GA4 называем, только если его предлагают, он выдан или выбран. */
+export function googleTitle(me: Pick<Me, "google_offered" | "connections" | "site">): string {
+  return showsGa4(me) ? "Google: Search Console и GA4" : "Google: Search Console";
+}
+export function showsGa4(me: Pick<Me, "google_offered" | "connections" | "site">): boolean {
+  return googleAvailable(me).ga4 || Boolean(me.site?.ga4_property_id);
+}
+
 /** Сервис, который сервер сейчас не предлагает: не ошибка и не «нет данных», переподключаться ради него незачем. */
 export function googleNotOfferedText(service: "gsc" | "ga4"): string {
   return service === "ga4"
-    ? "Пока подключаем только Search Console, GA4 появится позже."
+    ? "GA4 сейчас не подключаем: для продвижения достаточно Search Console, Яндекс Вебмастера и Метрики."
     : "Пока подключаем только GA4, Search Console появится позже.";
 }
 
@@ -242,13 +250,14 @@ export function googleSourceErrorText(code: string): string {
 }
 
 /** Что подключение Google делает сегодня: честно, без обещаний про отчеты. */
-export const GOOGLE_NOW = "Первые числа Search Console собираются сразу после выбора сайта, дальше раз в сутки, и выводятся в «Обзоре» и в «Аналитике» после подключения Google и выбора сайта. Числа GA4 появятся там же, если вы его подключили. Позиции и трафик мы не обещаем: показываем то, что отдает Google, а где данных нет, так и пишем.";
+export const GOOGLE_NOW = "Первые числа Search Console собираются сразу после выбора сайта, дальше раз в сутки, и выводятся в «Обзоре» и в «Аналитике» после подключения Google и выбора сайта. Позиции и трафик мы не обещаем: показываем то, что отдает Google, а где данных нет, так и пишем.";
 
 /** Экран Google «приложение не проверено» (Issue #557): Google показывает его при чувствительном праве GA4
  * (`analytics.readonly`), пока приложение не прошло проверку прав (решение 108, Issue #359). Право Search Console
  * (`webmasters.readonly`) не чувствительное: если сервер предлагает только Search Console, экрана нет и пояснения тоже.
- * Показывается у каждой кнопки, которая просит GA4, и в плашке «Подключить Google заново» при выбранном GA4.
+ * Показывается у каждой кнопки подключения, пока сервер предлагает GA4 (warnsUnverified): без него запроса GA4 нет.
  * Названия ссылок Google на этом экране не сверены живьем: называем только «Дополнительные настройки» и переход к Echo AI. */
+export const warnsUnverified = (me: Pick<Me, "google_offered">): boolean => googleOffers(me).ga4;
 export const GOOGLE_UNVERIFIED_ADD_NOTE =
   "Google может показать экран о том, что приложение не прошло проверку Google: наше приложение ее еще не прошло. Чтобы продолжить, нажмите на этом экране «Дополнительные настройки» и ссылку перехода к Echo AI. Отключить доступ можно в любой момент.";
 export const GOOGLE_UNVERIFIED_NOTE =

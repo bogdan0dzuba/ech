@@ -1,5 +1,7 @@
 # Проверка приложения Google: материалы для подачи (Issue #359)
 
+Состояние с 24.12.2026 (решение __PR__): заявка не подается. GA4 у новых клиентов не просим (`ECHO_GOOGLE_SCOPES=gsc`), остальные права не чувствительные, экрана «не проверено» нет. Материалы ниже нужны, только если GA4 решат вернуть.
+
 Обновлено: 15.12.2026, Claude; 17.12.2026 путь согласия на GA4 по решению 802; 19.12.2026 согласие убрано решением 1044. Issue #359 (Refs), основание: #337, #332, #354; решения 100 и 103 (docs/DECISIONS.md), решение 56 (личные действия владельца). Код: `app/echo_api/google_oauth.py`, `google_routes.py`, `google_api.py`. Подключение целиком: docs/oauth-google.md.
 
 Решение владельца 15.12.2026: приложение сразу в In production с двумя правами (`https://www.googleapis.com/auth/webmasters.readonly`, `https://www.googleapis.com/auth/analytics.readonly`), параллельно подаем на проверку. Проект Google Cloud `echo-ai-517121`, домен echo-ai.tech подтвержден владельцем в Search Console, адрес возврата `https://api.echo-ai.tech/auth/google/callback`, кабинет `https://app.echo-ai.tech`. Это решение владельца выбирает набор «оба права»: порядок «быстрого запуска» только с Search Console (docs/oauth-google.md, раздел «Набор прав») к нему не применяется, пока владелец не решит иначе.

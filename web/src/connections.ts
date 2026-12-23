@@ -377,7 +377,7 @@ function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: L
   if (wp.status === "failed") return { state: "no_data", note: "Состояние доступа получить не удалось" };
   switch (wp.data.status) {
     case "connected":
-      return { state: "connected", note: "Пароль приложения WordPress сохранен" };
+      return { state: "connected", note: wp.data.section?.source === "auto" && wp.data.section.id === null ? "Пароль приложения WordPress сохранен. Раздел для статей не нашли: выберите его" : "Пароль приложения WordPress сохранен" };
     case "action_required":
       return { state: "action_required", note: "Доступ к WordPress перестал работать: проверьте или выдайте заново" };
     default:

@@ -234,6 +234,11 @@ const publishingView = (): PublishingState => ({
 });
 const WP_EMPTY: WordPressAccess = { status: "not_connected", site_url: null, username: null, can_reconcile: false, app_password_confirmed: false, reason: null, checked_at: null, updated_at: null };
 /** Демо-доступ к WordPress: в памяти, пароль нигде не хранится. */
+/** Демо: раздел «Статьи» нашли сами. */
+const WP_SECTIONS: Pick<WordPressAccess, "section" | "sections"> = {
+  section: { source: "auto", id: 7, name: "Статьи" },
+  sections: [{ id: 7, name: "Статьи", count: 43 }, { id: 9, name: "Новости", count: 12 }, { id: 1, name: "Без рубрики", count: 0 }],
+};
 let wpAccess: WordPressAccess = WP_EMPTY;
 const REPO_VERSION = CONSENT_VERSION;
 /** Как на сервере: новое подключение включает автослияние, выключенное у подключенного остается выключенным. */
@@ -3655,6 +3660,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         reason: null,
         checked_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
+        ...WP_SECTIONS,
       };
       return wpAccess;
     },
@@ -3674,6 +3680,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         reason: null,
         checked_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
+        ...WP_SECTIONS,
       };
       return { authorize_url: `${location.origin}/connect?step=access&wordpress=ok` };
     },
@@ -3683,6 +3690,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (wpAccess.status !== "connected" && wpAccess.status !== "action_required") throw new ApiRequestError("not_connected", 409);
       await delay(250);
       wpAccess = { ...wpAccess, checked_at: new Date().toISOString() };
+      return wpAccess;
+    },
+    async setWordPressSection(sectionId: number | null) {
+      need();
+      if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
+      if (wpAccess.status !== "connected" && wpAccess.status !== "action_required") throw new ApiRequestError("not_connected", 409);
+      await delay(150);
+      const found = (wpAccess.sections ?? []).find((s) => s.id === sectionId);
+      if (sectionId !== null && !found) throw new ApiRequestError("section_unknown", 422);
+      wpAccess = { ...wpAccess, section: { source: "manual", id: sectionId, name: found?.name ?? null } };
       return wpAccess;
     },
     async disconnectWordPress() {

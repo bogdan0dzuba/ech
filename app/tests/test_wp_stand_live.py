@@ -228,6 +228,51 @@ def test_publisher_does_not_touch_foreign_post_with_same_slug(db, pw, admin):
     assert after["modified_gmt"] == foreign["modified_gmt"]
 
 
+# ---------- раздел для статей ----------
+
+def run_one(db, cid, slug):
+    aid = new_article(db, cid, slug=slug)
+    run_publisher()
+    return pub(db, aid)
+
+
+@pytest.fixture
+def stati(admin):
+    """Раздел «Статьи» на стенде, убирается после теста."""
+    r = admin.c.post("/categories", json={"name": "Статьи & обзоры", "slug": "stati"})
+    assert r.status_code == 201, r.text
+    yield r.json()["id"]
+    admin.c.delete("/categories/%d" % r.json()["id"], params={"force": "true"})
+
+
+def test_article_goes_to_the_section_found_on_connect(db, pw, admin, stati):
+    """Раздел статей нашли сами при подключении: запись в нем и видна в списке раздела; без выбора все как раньше."""
+    cid = new_client(db, pw)
+    row = wpc.get(db, cid)
+    assert (row.section_source, row.section_id, row.section_name) == ("auto", stati, "Статьи & обзоры")
+    slug = "stand-section-" + uuid.uuid4().hex[:8]
+    assert run_one(db, cid, slug).status == "published"
+    assert admin.posts(slug)[0]["categories"] == [stati]
+    page = httpx.get(STAND + "/category/stati/", verify=_ctx(), timeout=30)
+    marker = admin.posts(slug)[0]["content"]["raw"].split("-->")[0]
+    assert page.status_code == 200 and marker in page.text  # метка есть только у этой записи
+
+    wpc.set_section(db, cid, None, None)  # сотрудник выбрал рубрику по умолчанию
+    slug = "stand-default-" + uuid.uuid4().hex[:8]
+    assert run_one(db, cid, slug).status == "published"
+    assert admin.posts(slug)[0]["categories"] == [1]
+
+
+def test_deleted_section_stops_the_article_before_the_post(db, pw, admin, stati):
+    cid = new_client(db, pw)
+    assert admin.c.delete("/categories/%d" % stati, params={"force": "true"}).status_code == 200
+    slug = "stand-gone-" + uuid.uuid4().hex[:8]
+    row = run_one(db, cid, slug)
+    assert row.status == "failed" and "раздела для статей на сайте больше нет" in row.last_reason
+    assert admin.posts(slug) == []
+
+
+
 # ---------- безопасная правка ----------
 
 def test_safe_edit_title_then_excerpt_then_rollback(db, pw, admin):

@@ -891,7 +891,9 @@ GA4 дополнительный: доступ к нему просится вм
   Issue #377
 - **wp_credential (решение 76, миграция 0025)**
   id, client_id NOT NULL (уникален), site_url (https://хост[/подкаталог]), username, app_password_enc (AES-256-GCM, AAD клиент + `wordpress` + адрес + логин), app_password_uuid, can_reconcile, status (active, needs_action, revoked), reason, checked_at, last_check_at (раз в 10 секунд), attempt_seq, changed_seq, checked_seq (номера попыток, решение 1432, миграция 0118: последняя выданная, последнее сохранение или отключение, последний итог проверки), revoked_at;
-  у revoked пароль, логин и адрес пустые (ограничение в базе)
+  у revoked пароль, логин и адрес пустые (ограничение в базе);
+  раздел для статей (решение __PR__, миграция 0120): section_id, section_name, section_source (`auto` искали сами, `manual` выбрал человек, NULL не выбирали: рубрика по умолчанию), sections (JSON `[{id, name, count}]`, до 300 разделов с последней проверки);
+  отключение и смена сайта их стирают
 - **repo_access (решение 131, миграция 0048; решение 819, миграция 0076; решение 895, миграция 0089: причины `repo_protected`, `repo_not_allowed`)**
   id, client_id NOT NULL (уникален), provider (`github`), method (`token` ключ клиента или `app` установка приложения Echo AI: тогда installation_id и repository_id, токена нет), repo (`owner/name`), base_branch, token_enc (fine-grained token, AES-256-GCM, AAD с репозиторием), token_last4, token_expires_at, format (JSONB, формат статьи Astro или `custom`), attempt_seq, changed_seq, checked_seq (номера попыток, как у wp_credential, решение 1432, миграция 0118), format_confirmed_at (подтвердил админ или владелец клиента), format_source (миграция 0099: `contract`, `detect` подтвердил владелец предложение этого источника, `admin` сохранил админ), format_proposal и format_proposed_at (последнее предложение сервера, решение 895 (4)), status (`active`, `needs_action`, `revoked`), reason, consented_at, created_by, checked_at, last_check_at, revoked_at.
   Смена хоста сайта стирает доступ и формат;
@@ -2521,8 +2523,15 @@ GA4: текущий день;
   PUT `{username, app_password, path}` проверяет на сайте и сохраняет (только владелец;
   422 код проблемы, 409 no_site, site_changed или superseded (пока шла проверка, доступ заменили, отключили или меняли адрес сайта, решение 1432), 429 rate_limited, 503 busy);
   check повторная проверка, более поздний итог более ранняя не затирает;
-  DELETE стирает у нас и отзывает на сайте, `{remote_revoked}`, версия уже другая: 409 `connection_changed`
+  DELETE стирает у нас и отзывает на сайте, `{remote_revoked}`, версия уже другая: 409 `connection_changed`.
+  Статус отдает еще `section` `{source, id, name}` и `sections` (решение __PR__)
   PR: 76
+- **PUT /api/connections/wordpress/section, тело `{"section_id"}` (число или null)**
+  Что делает: раздел сайта для следующих статей (решение __PR__), null это рубрика по умолчанию.
+  Только владелец, на сайт не ходит: раздел берется из списка последней проверки, список обновляет `/check`.
+  `?expected=` версия доступа с экрана.
+  Ошибки: 409 `not_connected`, `connection_changed`, 422 `section_unknown`
+  PR: __PR__
 - **POST /api/connections/wordpress/authorize, тело `{"path"}` (необязательно); GET /api/connections/wordpress/callback**
   Что делает: подключение WordPress кнопкой «Разрешить» (Issue #129, решение 125): POST (только владелец, 403 в режиме «поддержка», предел частоты как у проверки) ищет на сайте клиента страницу `authorize-application.php` и отвечает `{authorize_url}` или 422 `no_authorize` (механизма нет или он выключен: остается ручной ввод), 422 с кодом проблемы поиска (`url`, `resolve`, `network`, `tls`, `redirect`), 409 `no_site`, 429, 503 `busy`, `not_configured`;
   ставит cookie nonce `echo_wp_nonce`.

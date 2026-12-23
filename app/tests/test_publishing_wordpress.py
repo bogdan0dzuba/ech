@@ -51,6 +51,7 @@ class FakeWordPress:
         self.expect_auth = ("echo-ai", PASSWORD)
         self.post_body = None         # заменить тело ответа POST
         self.strip_auth = False       # хостинг срезает заголовок Authorization
+        self.sections = None          # {id: (название, slug, число записей, родитель)}; None: рубрик в REST API нет
 
     def add(self, slug, content="x", status="publish"):
         post = {"id": len(self.posts) + 10, "slug": slug, "status": status, "content": {"raw": content},
@@ -86,7 +87,18 @@ class FakeWordPress:
             return httpx.Response(200, json={"id": 2, "capabilities": self.caps})
         if path.endswith("/posts"):
             return self._list(q)
+        if "/categories" in path and self.sections is not None:
+            return self._sections(path, q)
         return httpx.Response(404, json={"code": "rest_no_route"})
+
+    def _sections(self, path, q):
+        rows = [{"id": i, "name": n, "slug": s, "count": c, "parent": p} for i, (n, s, c, p) in self.sections.items()]
+        if not path.endswith("/categories"):
+            found = [r for r in rows if r["id"] == int(path.rsplit("/", 1)[1])]
+            return httpx.Response(200, json=found[0]) if found else httpx.Response(404, json={"code": "rest_term_invalid"})
+        rows.sort(key=lambda r: -r["count"])
+        first = (int(q["page"]) - 1) * int(q["per_page"])
+        return httpx.Response(200, json=rows[first:first + int(q["per_page"])])
 
     def _post(self, request):
         data = json.loads(request.content)

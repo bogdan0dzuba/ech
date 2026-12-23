@@ -18,6 +18,7 @@ import { BlogCard } from "./BlogCard";
 import { BlogPlaceQuestion } from "./BlogPlace";
 import { RepoAccess } from "./RepoAccess";
 import { WordPressAccess } from "./WordPressAccess";
+import { WordPressSection } from "./WordPressSection";
 import { withContact } from "../ui/contact";
 
 type Panel = "auto" | "agent" | "developer" | null;
@@ -240,6 +241,11 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       else toast("Хорошо, подключить можно в любой момент здесь же");
     });
 
+  const wordpressChanged = () => {
+    void load();
+    setCardKey((n) => n + 1); // раздел для статей читает список разделов заново
+  };
+
   const check = () =>
     run("check", async () => {
       const r = await api.checkPublishConnection();
@@ -298,7 +304,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           </button>
         </div>
       )}
-      {panel === "auto" && <AutoPanel method={method} onChange={load} />}
+      {panel === "auto" && <AutoPanel method={method} onChange={load} onWordPress={wordpressChanged} />}
       {panel === "agent" && (
         <div className="ai-task" data-handoff-panel="agent">
           <b>{copied ? "Задание скопировано" : "Скопируйте задание вручную"}</b>
@@ -341,6 +347,8 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       {note && <p className="small" role="status" style={{ margin: 0 }}>{note}</p>}
       {error && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(error)}</p>}
 
+      {pc?.kind === "wordpress" && pc.checkable && <WordPressSection key={`section-${cardKey}`} />}
+
       {blocked && !cardInPanel && <BlogCard key={cardKey} onChange={load} />}
 
       <details data-blog-more>
@@ -367,7 +375,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
           )}
           <BlogPlaceQuestion connected={pc?.kind === "blog" && (pc.state === "connected" || blocked)} />
           {(panel !== "auto" || method !== "github_app") && <RepoAccess hideWhenNone={method !== "github_app"} />}
-          {(panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess />}
+          {(panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess onChange={wordpressChanged} />}
           {site.blog_place === "path" && <BlogCard onlyIfEnabled onChange={load} />}
           {/* на адресе платформы карточка нужна, только чтобы выключить начатый раньше блог */}
           {!blocked && !cardInPanel && (!platform || (pc?.kind === "blog" && pc.checkable)) && (site.blog_place === "subdomain" || site.blog_place === "none") && <BlogCard onChange={load} />}
@@ -386,9 +394,9 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 }
 
 /** Блок главного действия: только выбранный способ. */
-function AutoPanel({ method, onChange }: { method: ReturnType<typeof bestMethod>; onChange: () => void }) {
+function AutoPanel({ method, onChange, onWordPress }: { method: ReturnType<typeof bestMethod>; onChange: () => void; onWordPress: () => void }) {
   if (method === "github_app") return <RepoAccess />;
-  if (method === "wordpress") return <WordPressAccess />;
+  if (method === "wordpress") return <WordPressAccess onChange={onWordPress} />;
   if (method === "subdomain") return <BlogCard onChange={onChange} />;
   if (method === "tilda") return <TildaPanel />;
   return null;

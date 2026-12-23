@@ -3648,6 +3648,23 @@ export interface WordPressAccess {
   reason: string | null;
   checked_at: string | null;
   updated_at: string | null;
+  /** Раздел сайта для статей. Нет: старый сервер. */
+  section?: WordPressSectionChoice | null;
+  /** Разделы сайта на последней проверке, самые наполненные первыми, не больше WP_SECTIONS_MAX. null: еще не читали. */
+  sections?: WordPressSection[] | null;
+}
+export const WP_SECTIONS_MAX = 300;
+export interface WordPressSection {
+  id: number;
+  /** С родителями: «Блог / Ремонт». */
+  name: string;
+  count: number;
+}
+export interface WordPressSectionChoice {
+  /** auto: искали сами (id null: не нашли); manual: выбрал человек (id null: рубрика по умолчанию); null: не выбирали. */
+  source: "auto" | "manual" | null;
+  id: number | null;
+  name: string | null;
 }
 export interface WordPressInput {
   username: string;
@@ -4106,6 +4123,8 @@ export interface Api {
   authorizeWordPress(input?: { path?: string }): Promise<{ authorize_url: string }>;
   /** POST /api/connections/wordpress/check (только владелец): повторная проверка доступа. */
   checkWordPressAccess(): Promise<WordPressAccess>;
+  /** PUT /api/connections/wordpress/section (только владелец): раздел для следующих статей, null: рубрика по умолчанию. */
+  setWordPressSection(sectionId: number | null, expected?: string | null): Promise<WordPressAccess>;
   /** DELETE /api/connections/wordpress (только владелец). remote_revoked: пароль удален и на сайте. */
   disconnectWordPress(expected?: string | null): Promise<{ remote_revoked: boolean }>;
   /** POST /auth/yandex/start с согласием: возвращает адрес Яндекса, на который кабинет переводит браузер. */

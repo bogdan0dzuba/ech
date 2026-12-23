@@ -60,11 +60,13 @@ class WordPressChannel:
     channel = "site"
     supports_media = True  # картинки статьи: загрузка в медиатеку, обложка (решение 812, docs/ARTICLE-MEDIA.md)
 
-    def __init__(self, adapter, site_url: str, *, auto_reconcile: bool = True):
+    def __init__(self, adapter, site_url: str, *, auto_reconcile: bool = True, section_id: int | None = None):
         """adapter: WordPressAdapter(creds, marker_secret=<ECHO_MARKER_SECRET>).
         auto_reconcile=False у пароля с правами «Автор» (нет edit_others_posts): адаптер сверку отклонит, поэтому спорный
-        unknown решает человек (LiveSource берет флаг из сохраненного доступа клиента, решение 76)."""
+        unknown решает человек (LiveSource берет флаг из сохраненного доступа клиента, решение 76).
+        section_id: раздел сайта для статей, None: рубрика по умолчанию."""
         self._adapter = adapter
+        self._section_id = section_id
         # хост и подкаталог установки: две установки WordPress на одном хосте (/blog и /news) разные площадки, иначе после
         # переподключения доступа сверка пошла бы в другую установку и дала дубль (приемка PR 312, С1)
         self._target = wordpress_target(site_url)  # путь с регистром: Apache и nginx различают
@@ -79,7 +81,8 @@ class WordPressChannel:
 
     def publish(self, item: Outgoing) -> Published:
         return self._adapter.publish(ArticlePayload(key=item.key, slug=item.slug, title=item.title, html=item.body,
-                                                    images=item.images, markdown=item.markdown))
+                                                    images=item.images, markdown=item.markdown,
+                                                    section_id=self._section_id))
 
     def reconcile(self, item: Outgoing, *, attempt_started_at, now) -> Reconciled:
         return self._adapter.reconcile(item.key, item.slug, attempt_started_at=attempt_started_at, now=now)

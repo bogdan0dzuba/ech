@@ -176,7 +176,7 @@ def test_unhandled_error_answers_500_and_alerts_without_details(broken):
 def test_unhandled_error_keeps_cors_headers(broken, path, site, credentials):
     """Без заголовков CORS браузер скрывает ответ 500, и человек видит «Нет связи с сервером» (Issue #1385)."""
     client, _sent = broken
-    own = {"cabinet": main._CORS["cabinet_origin"], "landing": main._CORS["public_origins"][0]}
+    own = {"cabinet": main._CABINET_ORIGIN, "landing": main._PUBLIC_ORIGINS[0]}
     reply = client.get(path, headers={"Origin": own[site]})
     assert (reply.status_code, reply.json()) == (500, {"error": "internal_error"})
     assert reply.headers["access-control-allow-origin"] == own[site]

@@ -94,7 +94,8 @@ async def storage_unavailable(request: Request, exc: KeyUnavailable):
 
 _errors = api_errors.ErrorMeter()
 # одни и те же правила CORS у слоя SplitCORS и у ответа 500
-_CORS = {"cabinet_origin": get_settings().app_origin, "public_origins": list(get_settings().audit_origins)}
+_CABINET_ORIGIN = get_settings().app_origin
+_PUBLIC_ORIGINS = list(get_settings().audit_origins)
 
 
 @app.exception_handler(ClientDisconnect)
@@ -111,7 +112,8 @@ async def unhandled(request: Request, exc: Exception):
     _errors.note(request.method, route, type(exc).__name__)
     # Этот ответ шлет внешний слой Starlette, снаружи SplitCORS: без своей обертки он уйдет без заголовков CORS, браузер
     # скроет его, и кабинет скажет «Нет связи с сервером» (Issue #1385).
-    return SplitCORS(JSONResponse({"error": "internal_error"}, status_code=500), **_CORS)
+    answer = JSONResponse({"error": "internal_error"}, status_code=500)
+    return SplitCORS(answer, cabinet_origin=_CABINET_ORIGIN, public_origins=_PUBLIC_ORIGINS)
 
 
 @app.exception_handler(RequestValidationError)
@@ -146,7 +148,7 @@ app.add_middleware(BodyLimit)
 # (429 с заголовками).
 app.add_middleware(RateLimit)
 # CORS добавляется последним, поэтому стоит снаружи и отвечает на предзапросы до проверки Origin.
-app.add_middleware(SplitCORS, **_CORS)
+app.add_middleware(SplitCORS, cabinet_origin=_CABINET_ORIGIN, public_origins=_PUBLIC_ORIGINS)
 # все маршруты пакета: новый модуль с router подключается сам (routers.py)
 for router in routers():
     app.include_router(router)

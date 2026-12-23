@@ -42,7 +42,7 @@ export function FreshNow({ system = "all", google = { gsc: true, ga4: true } }: 
     }, POLL_MS);
     return () => clearTimeout(t);
   }, [refreshing, state.data]);
-  const setupWhy = useSetupWhy((state.data?.sources ?? []).map(stopOf));
+  const setupWhy = useSetupWhy((state.data?.sources ?? []).map(stopOf), true);
   if (!state.data && state.error) {
     return <ErrorState title="Не удалось загрузить свежие числа" hint={errorText(state.error)} onRetry={() => setN((x) => x + 1)} />;
   }
@@ -71,7 +71,7 @@ export function FreshNow({ system = "all", google = { gsc: true, ga4: true } }: 
 
 const stopOf = (s: FreshSource) => ({ key: s.source, reason: s.reason });
 
-/** lead: счетчик или сайт в Вебмастере еще заводит «Настройка сайта», ее шаг вместо просьбы выбрать. */
+/** lead: числа ждут «Настройку сайта» (счетчик, сайт в Вебмастере или код на сайте): ее шаг вместо причины источника. */
 function FreshSourceBlock({ s, today, lead }: { s: FreshSource; today: string; lead: SetupWhy | null }) {
   const all = (FRESH_ROWS[s.source] ?? []).filter((r) => s.metrics.some((m) => m.key === r.key));
   // роботов не было: «все» и «без роботов» совпали, вторая одинаковая строка ничего не добавляет
@@ -117,7 +117,7 @@ function FreshSourceBlock({ s, today, lead }: { s: FreshSource; today: string; l
       {why && (
         <p className="small" data-role="fresh-reason">
           {why}
-          {freshNeedsConnect(s) && (
+          {(lead || freshNeedsConnect(s)) && (
             <>
               {" "}
               <Link to={lead?.to ?? "/connect"}>{lead?.label ?? "Открыть «Подключения»"}</Link>

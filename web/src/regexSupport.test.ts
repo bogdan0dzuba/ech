@@ -10,4 +10,10 @@ describe("регулярные выражения и старый Safari", () =>
     expect(Object.keys(sources).length).toBeGreaterThan(100);
     expect(Object.entries(sources).filter(([, text]) => LOOKBEHIND.test(text)).map(([name]) => name)).toEqual([]);
   });
+
+  it("в публичной демонстрации просмотра назад нет", async () => {
+    const [demo] = Object.values(import.meta.glob<string>("../../site/static/demo/index.html", { query: "?raw", import: "default", eager: true }));
+    expect(demo).toContain("Демо кабинета Echo AI");
+    expect(LOOKBEHIND.test(demo)).toBe(false);
+  });
 });

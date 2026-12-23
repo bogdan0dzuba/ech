@@ -54,6 +54,7 @@ describe("автономная выгрузка", () => {
     expect(doc.sections.map((s) => s.title)).toEqual(["Домен проекта", "Каналы публикации", ...titles]);
     expect(renderBriefDocument(doc)).toContain("https://example.org/docs?id=12");
     expect(hasPrivateText("Инновации и инновационные решения")).toBe(false);
+    expect(hasPrivateText("В команде финн и швед")).toBe(false);
     expect(hasPrivateText("ИНН: 1234567890")).toBe(true);
     expect(briefDocument({ ...brief, text: text.replace("example.ru", "user@example.ru") })).toBeNull();
     expect(briefDocument({ ...brief, text: text.replace("site, tg", "site, unknown") })).toBeNull();

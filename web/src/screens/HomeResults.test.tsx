@@ -649,6 +649,14 @@ describe("«Обзор» с Google, пока счетчик заводит на�
     expect(document.querySelector(".v10-traffic")?.textContent).toContain("Счетчик найдем или создадим сами");
   });
 
+  it("счетчик есть, кода на сайте нет: плитка ждет код и ведет на шаг настройки", async () => {
+    const counted = { ...me, site: { ...me.site, metrika_counter_id: "11" } } as unknown as Me;
+    const waiting = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? closed(s, p, "no_data", "not_collected_yet") : ok(s, p, { clicks: 5, impressions: 50, position: 4, ctr: 10 })));
+    await show(counted, { getMetricPeriods: waiting, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(setup([])) });
+    await waitFor(() => expect(tile("site_visits")?.textContent).toContain("Числа появятся после установки счетчика"));
+    expect(tile("site_visits")?.querySelector("a")?.textContent).toBe("Что сделать");
+  });
+
   it("настройки нет: слова прежние", async () => {
     await show(me, { getMetricPeriods, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(null) });
     await waitFor(() => expect(numbers()).toMatch(/Не выбран счетчик Метрики\. Выберите его/));

@@ -91,6 +91,12 @@ describe("Обзор: первый экран без раскрытия", () => 
     expect(siteLine()?.textContent?.match(/запустите/gi)).toHaveLength(1);
   });
 
+  it.each(["Сайт не ответил!", "Сайт не ответил?"])("причина «%s» режется по своему знаку, совет после нее не повторяем", async (first) => {
+    await show({ getSitePlan: vi.fn().mockResolvedValue({ ...failed, plan: { ...failed.plan, reason: `${first} Запустите заново` } }) });
+    await waitFor(() => expect(siteLine()?.textContent).toContain("Причина: сайт не ответил"));
+    expect(siteLine()?.textContent).not.toMatch(/запустите заново/i);
+  });
+
   it("состояние проверки сайта не прочиталось: «ничего не нужно» не пишем", async () => {
     await show({ getSitePlan: vi.fn().mockRejectedValue(new Error("500")) });
     expect(await screen.findByTestId("home-need-unknown")).toBeTruthy();

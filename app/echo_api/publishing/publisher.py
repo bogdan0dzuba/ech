@@ -1258,9 +1258,10 @@ class Publisher:
 
     def _way_changed(self, c: Claimed, report: RunReport) -> str:
         """Захват отменен до отправки: строка в очереди, как до него, и достанется действующему способу. Назначение тоже
-        прежнее: иначе новый способ увидел бы чужое и остановил статью (target_changed)."""
+        прежнее: иначе новый способ увидел бы чужое и остановил статью (target_changed). Срок сверки (reconcile_after)
+        прежний: сайт еще может дописывать прошлый пост, ранняя сверка его не найдет и статья выйдет дважды."""
         return self._outcome(c, "pending", report, last_reason="way_changed", attempt_id=None, target=c.prev_target,
-                             reconcile_first=c.reconcile_first,
+                             reconcile_first=c.reconcile_first, reconcile_after=c.prev_reconcile_after,
                              attempt_started_at=c.prev_attempt_started_at, attempt_sha256=c.prev_attempt_sha256)
 
     @staticmethod

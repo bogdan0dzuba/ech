@@ -1003,6 +1003,7 @@ def test_way_changed_before_reconcile_keeps_the_reconcile_mark(db):
     row = pub(db, aid)
     row.reconcile_first, row.maybe_posted, row.target = True, True, blog_target(HOST)
     row.attempt_started_at, row.attempt_sha256 = started, "c" * 64
+    row.reconcile_after = after = now() + timedelta(minutes=9)
     db.commit()
     p = publisher(live(), FakeClock(now()))
     real = p.publish_claimed
@@ -1011,4 +1012,54 @@ def test_way_changed_before_reconcile_keeps_the_reconcile_mark(db):
     db.expire_all()
     row = pub(db, aid)
     assert (row.status, row.last_reason, row.reconcile_first, row.maybe_posted) == ("pending", "way_changed", True, True)
+    assert row.reconcile_after == after
     assert (row.target, row.attempt_started_at, row.attempt_sha256) == (blog_target(HOST), started, "c" * 64)
+
+
+def test_way_changed_does_not_shorten_the_wait_before_reconcile(db):
+    """Сайт дописывает пост после обрыва: отключение и новое подключение посреди ожидания не дают второй копии статьи."""
+    url = "https://client.example"
+    cid = blog_client(db, site=url, host="blog.client.example", engine="wordpress", verified=False)
+    connect(db, cid, site_url=url)
+    aid, user = new_article(db, cid), make_user(db)
+    clock, plat = FakeClock(now()), Platform(script=["late"])
+
+    class Slow(FakeChannel):
+        def publish(self, item):
+            if not plat.calls:
+                clock.advance(minutes=8)  # обрыв замечен через 8 минут: сверка не раньше чем через 18 от начала
+            return super().publish(item)
+
+    class Switching(LiveSource):
+        def get(self, db, client_id, channel):
+            real = super().get(db, client_id, channel)
+            return Slow(plat, target=real.target()) if real is not None else None
+
+    p = publisher(Switching(SECRET), clock)
+    p.run_once()
+    db.expire_all()
+    assert pub(db, aid).status == "unknown"
+    assert c.resolve_unknown(db, cid, pub(db, aid).id, "not_published", user_id=user, role="client", now=clock(),
+                             confirmed=True)
+    db.commit()
+    real = p.publish_claimed
+
+    def cut(*a):
+        with Session(bind=db.get_bind()) as other:
+            wpc.revoke(other, cid, None)
+            other.commit()
+        return real(*a)
+
+    p.publish_claimed = cut
+    p.run_once()
+    db.expire_all()
+    assert (pub(db, aid).status, pub(db, aid).last_reason) == ("pending", "way_changed")
+    p.publish_claimed = real
+    connect(db, cid, site_url=url)
+    clock.advance(minutes=4)  # 12 минут от начала: сверять рано, поста еще нет
+    p.run_once()
+    plat.flush_late()
+    clock.advance(minutes=8)
+    p.run_once()
+    db.expire_all()
+    assert (plat.count(), pub(db, aid).status) == (1, "published")

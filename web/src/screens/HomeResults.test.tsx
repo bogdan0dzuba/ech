@@ -703,6 +703,40 @@ describe("«Обзор» с Google, пока счетчик заводит на�
       } finally { window.localStorage.removeItem(key); }
     });
 
+    it("Яндекс не подключен: одна строка со ссылкой на «Подключения»", async () => {
+      const off = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" || s === "search" ? closed(s, p, "not_connected", "yandex_not_connected") : getMetricPeriods(s, p)));
+      await show({ ...me, connections: [me.connections[1]] } as unknown as Me, over(off));
+      await waitFor(() => expect(labels()).toContain("Показы в Google"));
+      const notes = document.querySelectorAll("[data-note]");
+      expect(notes).toHaveLength(1);
+      expect(notes[0].textContent).toMatch(/^Яндекс: /);
+      expect(notes[0].querySelector("a")?.getAttribute("href")).toBe("/connect");
+    });
+
+    it("дни у Яндекса есть, а итога еще нет: график остается его", async () => {
+      const early = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? { ...closed(s, p, "no_data", "too_early"), days: [{ day: "2026-12-10", state: "ok" as const, values: { visits_no_robots: 3 } }] } : getMetricPeriods(s, p)));
+      await show({ ...me, site: { ...me.site, metrika_counter_id: "11" } } as unknown as Me, over(early));
+      await waitFor(() => expect(screen.getByTestId("v10-chart").textContent).toContain("Визиты людей по дням"));
+      expect(labels()).not.toContain("Показы в Google");
+    });
+
+    it("смена периода: пока ждем ответ, набор Google не мелькает набором Яндекса", async () => {
+      let hang = false;
+      const slow = vi.fn((s: MetricDaySource, p: MetricPeriod) => (hang ? new Promise<MetricPeriods>(() => {}) : getMetricPeriods(s, p)));
+      await show(me, over(slow as typeof getMetricPeriods));
+      await waitFor(() => expect(labels()).toEqual(["Показы в Google", "Переходы из Google"]));
+      hang = true;
+      fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
+      await waitFor(() => expect(slow.mock.calls.some(([, p]) => p === "90")).toBe(true));
+      expect(labels()).toEqual(["Показы в Google", "Переходы из Google"]);
+    });
+
+    it("у Google есть только показы: пустой плитки переходов нет", async () => {
+      const half = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "google_search" ? ok(s, p, { clicks: null, impressions: 50 }) : getMetricPeriods(s, p)));
+      await show(me, over(half));
+      await waitFor(() => expect(labels()).toEqual(["Показы в Google"]));
+    });
+
     it("визитов за период нет: «Сейчас на сайте» по-прежнему стоит над раскрытием", async () => {
       const quiet = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? closed(s, p, "no_data", "metrika_no_visits") : getMetricPeriods(s, p)));
       await show({ ...me, site: { ...me.site, metrika_counter_id: "11" } } as unknown as Me, over(quiet));

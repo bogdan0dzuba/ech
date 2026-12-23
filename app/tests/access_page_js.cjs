@@ -814,6 +814,30 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     assert.match(page.elements.done.textContent, /^Доступ получен, но сайт в Яндексе пока не подтвержден\./);
     assert.doesNotMatch(page.text(2) + page.elements.done.textContent, /[Сс]четчик[^.]*не (работает|поставлен)/);
   }
+  // раунд 14: выбор, права и отсутствие кода называем разными словами
+  for (const [extra, words, end] of [
+    [{why:'choose'}, /нашелся, осталось выбрать.*ничего не нужно/, /еще не выбран/],
+    [{why:'taken'}, /уже есть, но сразу взять его нельзя/, /еще не выбран/],
+    [{why:'no_access'}, /нет доступа к счетчику/, /доступа к счетчику пока нет/],
+    [{why:'grant'}, /не создан: не хватает разрешения/, /пока не создан/],
+    [{tag:true, why:'limit'}, /Счетчик работает.*предел числа сайтов\. Сами ничего не удаляйте/, /не подтвержден/],
+    [{tag:true, why:'other_code'}, /Счетчик работает.*другой код подтверждения\. Не меняйте/, /не подтвержден/],
+    [{tag:true, why:'grant'}, /Счетчик работает.*Входить в Яндекс заново сейчас не нужно/, /не подтвержден/]]) {
+    const page = setup('#secret', {replies: [code('staff', extra)]});
+    await settle();
+    const text = last(page).children[1].textContent, done = page.elements.done.textContent;
+    assert.match(text, words);
+    assert.match(text, /займется тот, кто прислал ссылку/);
+    assert.doesNotMatch(text + done, /не поставлен|не видно на сайте|не работает|Готово/);
+    assert.match(done, end);
+  }
+  // вход помог бы и предложен в карточке Яндекса: не говорим, что он не нужен
+  for (const tag of [true, false]) {
+    const useful = setup('#secret', {replies: [{...code('staff', {tag, why:'grant'}), yandex_extend:true}]});
+    await settle();
+    assert.match(last(useful).children[1].textContent, /Дать его можно выше, в карточке Яндекса/);
+    assert.doesNotMatch(last(useful).children[1].textContent, /заново/);
+  }
   const verify = setup('#secret', {replies: [plugin('reconnect_wordpress')]});
   await settle();
   assert.match(verify.text(2), /Доступ проверяем/);

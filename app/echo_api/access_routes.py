@@ -174,7 +174,7 @@ def issue(body: Issue, cur: Current = Depends(_project), db=Depends(get_db),
     _lock_actor(db, cur)
     try:
         ident, token = invites.issue(db, cur.client.id, domain, cur.user.id,
-                                     ask=("yandex",) if _extendable(db, cur.client.id) else (),
+                                     ask=("yandex",) if access_site.extendable(db, cur.client.id) else (),
                                      seen=body.seen())
     except invites.Changed:
         raise HTTPException(409, "link_changed") from None
@@ -230,8 +230,8 @@ def _step(db, data, provider):
         if gap := _gap(db, data["client_id"]) if provider == "google" else []:
             return {"status": "connected", "reason": step["reason"], "gap": gap,
                     "gap_skipped": step["status"] == "skipped"}
-        more = provider == "yandex" and _extendable(db, data["client_id"])
-        ask = more and step["status"] in ("pending", "waiting")
+        more = provider == "yandex" and access_site.extendable(db, data["client_id"])
+        ask = provider == "yandex" and access_site.yandex_asks(db, data)
         # «попробуйте еще раз» говорим, только когда на странице есть кнопка; о чужом аккаунте всегда
         failed = step["reason"] not in (None, "unproven")
         tried = step["reason"] if failed and (more or step["reason"] == "other_account") else None
@@ -243,22 +243,6 @@ def _step(db, data, provider):
     if step["status"] == "connected":
         return {"status": "lost", "reason": None}
     return step
-
-
-_GRANTS = {"write_consent", "grant_counter_write", "grant_webmaster"}  # разрешения, которых ждет настройка сайта
-
-
-def _extendable(db, client_id):
-    """Доступ к Яндексу дан по ссылке и работает, а разрешения клиента не хватает: его ждет настройка сайта либо сайт
-    не подтвержден в Вебмастере, а добавлять его клиент не разрешал (кнопки кабинета ответят write_consent_required)."""
-    conn, site = connections.get(db, client_id), _site(db, client_id)
-    if conn is None or conn.status != "active" or not conn.delegated_domain or site is None:
-        return False
-    setup = site_setup.view(db, client_id)
-    if setup["status"] == "active" and any(n["code"] in _GRANTS for n in setup["needs"]):
-        return True
-    return conn.write_consent_at is None and (site.webmaster_host_id is None
-                                              or site.wm_state in ("NONE", "VERIFICATION_FAILED"))
 
 
 def _opened(db, token):
@@ -273,10 +257,12 @@ def _view(db, token):
     held = service_hold.is_held(db, data["client_id"])  # доступ не сохранится (`_save`): страница ничего не просит
     steps = {p: _step(db, data, p) for p in data["steps"]}
     return {"domain": data["domain"], "name": invites.readable(data["domain"]), "held": held, **steps,
-            "yandex_extend": _extendable(db, data["client_id"]),
+            "yandex_extend": access_site.extendable(db, data["client_id"]) and (
+                "ask" in steps["yandex"] or "tried" in steps["yandex"]
+                or access_site.login_helps(db, data["client_id"])),
             "google_available": google_oauth.configured(),
             "counter_offered": y.write_enabled(), "telegram": access_telegram.page_state(db, data["client_id"]),
-            "site": access_site.page_state(db, data["client_id"])}
+            "site": access_site.page_state(db, data["client_id"], data)}
 
 
 @router.post("/access-link/status")
@@ -328,7 +314,8 @@ def start(body: Start, db=Depends(get_db)):
     if service_hold.is_held(db, data["client_id"]):
         raise HTTPException(409, "service_hold")
     step = _step(db, data, body.provider)
-    if not (step.get("gap") or create and step["status"] == "connected" and _extendable(db, data["client_id"])):
+    more = create and step["status"] == "connected" and access_site.extendable(db, data["client_id"])
+    if not (step.get("gap") or more):
         _refuse_done(step)
     state = invites.begin(db, body.token, body.provider, browser, create, counter,
                           again=step["status"] in ("connected", "lost"), live=bool(step.get("gap")))

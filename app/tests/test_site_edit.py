@@ -7,18 +7,21 @@ import base64
 import json
 import re
 import threading
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
-from test_publisher import SECRET, make_client, new_article, pub
+from sqlalchemy.orm import Session
+from test_publisher import SECRET, make_client, make_user, new_article, pub
 from test_publishing_wordpress import FakeWordPress, mark, resolve_public
 
 from echo_api import site_edit as se
 from echo_api import wp_credentials as wpc
-from echo_api.models import Client, Publication, Site, SiteEdit, SiteEditEvent, SiteEditSetting, now
+from echo_api.models import AppUser, Client, Publication, Site, SiteEdit, SiteEditEvent, SiteEditSetting, now
 from echo_api.publishing.channels import WordPressChannel, wordpress_target
 from echo_api.publishing.wordpress import EditError, WordPressAdapter, WordPressCredentials
 
@@ -1319,3 +1322,106 @@ def test_reads_without_a_proposal_count_toward_the_hourly_limit(db, fake, monkey
     assert db.scalar(select(func.count()).select_from(SiteEdit)) == 0
     view = se.view(db, cid, site_of(db, cid))
     assert all(ev["action"] != "proposal_read" for ev in view["journal"])
+
+
+# ---------- сохранение сайта в ту же секунду (put_site: человек, клиент, сайт, затем замок правок) ----------
+
+def waits(bind, job):
+    """Дождаться, пока действие встанет на блокировке (или закончится, если ждать ему нечего)."""
+    until = time.monotonic() + 10
+    while not job.done():
+        with Session(bind=bind) as s:
+            if s.scalar(text("SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                             "AND wait_event_type = 'Lock'")):
+                return
+        assert time.monotonic() < until
+        time.sleep(0.02)
+
+
+@pytest.mark.parametrize("held", ["person", "client"])
+@pytest.mark.parametrize("act", ["on", "off", "propose", "reject", "approve", "rollback", "check", "view", "write", "read"])
+def test_saving_the_site_does_not_deadlock(db, fake, act, held):
+    cid, pid, p, edit = ready(db, fake, title="Кухни")
+    user = make_user(db)
+    if act == "on":
+        se.set_permission(db, client_id=cid, site=site_of(db, cid), user_id=user, on=False)
+    if act in ("rollback", "check"):
+        fake.fail_one_after = 500 if act == "check" else None
+        approve(db, fake, cid, edit)
+        fake.fail_one_after = None
+    if act == "write":
+        approve(db, fake, cid, edit, runner=Hold())
+        se._job_slots.acquire()
+    if act == "propose":  # устаревшее предложение и оборванная запись: перед чтением сайта их закрывает уборка
+        db.add(SiteEdit(client_id=cid, site_id=edit.site_id, publication_id=pid, post_id=edit.post_id, post_url=edit.post_url,
+                        field="excerpt", before_value="", after_value="Коротко", before_modified=edit.before_modified,
+                        before_sha="0" * 64, status="applying", expires_at=now()))
+        db.commit()
+        db.execute(text("UPDATE site_edit SET expires_at = now() - interval '1 day', updated_at = now() - interval '1 day'"))
+        db.commit()
+    bind, eid, sha = db.get_bind(), edit.id, edit.before_sha
+    db.rollback()
+    kw = dict(client_id=cid, user_id=user)
+    work = dict(edit_id=eid, editor=editor_for(fake), runner=Hold(), **kw)
+    jobs = {
+        "on": lambda s, site: se.set_permission(s, site=site, on=True, **kw),
+        "off": lambda s, site: se.set_permission(s, site=site, on=False, **kw),
+        "propose": lambda s, site: se.propose(s, site=site, publication_id=pid, field="excerpt", value="Размеры и цены",
+                                              basis="manual", editor=editor_for(fake), **kw),
+        "reject": lambda s, site: se.reject(s, site=site, edit_id=eid, **kw),
+        "approve": lambda s, site: se.approve(s, site=site, sha=sha, **work),
+        "rollback": lambda s, site: se.start_rollback(s, site=site, **work),
+        "check": lambda s, site: se.start_check(s, site=site, **work),
+        "view": lambda s, site: se.view(s, cid, site),
+        "write": lambda s, site: se.run_apply(eid, editor_for(fake)),
+        "read": lambda s, site: se._note_read(s, cid, site.id),
+    }
+
+    def run():
+        with Session(bind=bind) as s:
+            try:
+                jobs[act](s, site_of(s, cid))
+            except se.Refused:
+                pass  # сайт сменился, отказ законный; 500 дает только взаимная блокировка
+
+    with ThreadPoolExecutor(1) as pool, Session(bind=bind) as save:
+        save.execute(select(AppUser.id).where(AppUser.id == user).with_for_update())
+        if held == "client":
+            save.execute(select(Client.id).where(Client.id == cid).with_for_update())
+        job = pool.submit(run)
+        waits(bind, job)
+        save.execute(select(Client.id).where(Client.id == cid).with_for_update())
+        site = save.scalar(select(Site).where(Site.client_id == cid).with_for_update())
+        se.on_site_changed(save, cid, site, "https://drugoi.example", "wordpress", user)
+        site.url = "https://drugoi.example"
+        save.commit()
+        job.result(timeout=15)
+    if act == "write":  # поток сбой не бросает, а записывает
+        db.expire_all()
+        want = {"person": ("verified", None), "client": ("failed", "permission_off")}[held]  # человека поток не ждет
+        assert (db.get(SiteEdit, eid).status, db.get(SiteEdit, eid).error) == want
+
+
+@pytest.mark.parametrize("meanwhile, code", [
+    ("UPDATE site SET url = 'https://drugoi.example'", "site_changed"),
+    ("UPDATE site SET engine = 'tilda'", "not_wordpress"),
+    ("UPDATE wp_credential SET status = 'needs_action'", "no_access"),
+])
+def test_permission_is_not_given_to_what_changed_meanwhile(db, fake, meanwhile, code):
+    """Пока включение ждало сохранения сайта, сайт или доступ стали другими: согласие было не на это."""
+    cid, pid, p = setup_client(db, fake)
+    bind = db.get_bind()
+
+    def run():
+        with Session(bind=bind) as s:
+            return refused(se.set_permission, s, client_id=cid, site=site_of(s, cid), user_id=None, on=True)
+
+    with ThreadPoolExecutor(1) as pool, Session(bind=bind) as save:
+        save.execute(select(Client.id).where(Client.id == cid).with_for_update())
+        job = pool.submit(run)
+        waits(bind, job)
+        save.execute(text(meanwhile))
+        save.commit()
+        assert job.result(timeout=15) == code
+    db.rollback()
+    assert not se.enabled(db, site_of(db, cid).id)

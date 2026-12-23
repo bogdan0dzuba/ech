@@ -40,7 +40,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import crypto, service_hold, work_access, wp_credentials
 from echo_api.database import session_factory
-from echo_api.models import Article, Publication, Site, SiteEdit, SiteEditEvent, SiteEditSetting, now
+from echo_api.models import AppUser, Article, Client, Publication, Site, SiteEdit, SiteEditEvent, SiteEditSetting, now
 from echo_api.publishing.base import fit_target
 from echo_api.publishing.channels import wordpress_target
 from echo_api.publishing.wordpress import EDIT_FIELDS, EditError, PostState, WordPressAdapter
@@ -209,11 +209,24 @@ def _snapshot(st: PostState) -> dict:
 # ---------- журнал, блокировки, служебное ----------
 
 def _event(db: Session, client_id, site_id, edit_id, action: str, outcome: str, *, user_id=None, **detail) -> None:
+    _rows(db, client_id, site_id, user_id)
     db.add(SiteEditEvent(client_id=client_id, site_id=site_id, edit_id=edit_id, actor_role="client" if user_id else "system",
                          actor_user_id=user_id, action=action, outcome=outcome, detail=detail))
 
 
-def _lock(db: Session, site_id) -> None:
+def _rows(db: Session, client_id, site_id, user_id=None) -> None:
+    """Строки, на которые ссылается журнал: человек, клиент, сайт. Вставка сама взяла бы их, но в порядке внешних ключей
+    (сайт раньше клиента, человек последним), навстречу сохранению сайта (put_site), и одно из двух действий получало бы
+    500. key_share: такие же вставки друг друга не ждут."""
+    if user_id is not None:
+        db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(read=True, key_share=True))
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
+    db.execute(select(Site.id).where(Site.id == site_id).with_for_update(read=True, key_share=True))
+
+
+def _lock(db: Session, client_id, site_id, user_id=None) -> None:
+    """Действия с правками одного сайта идут по одному. Строки берутся раньше замка, как в put_site."""
+    _rows(db, client_id, site_id, user_id)
     db.execute(select(func.pg_advisory_xact_lock(LOCK_KEY, func.hashtext(str(site_id)))))
 
 
@@ -265,10 +278,18 @@ def _require_wordpress(site: Site | None) -> Site:
 def set_permission(db: Session, *, client_id, site: Site | None, user_id, on: bool) -> None:
     """Включить или выключить функцию. Включить можно только для сайта на WordPress с действующим доступом.
     Выключение снимает открытые предложения: согласие на них клиент давать больше не может."""
-    _require_wordpress(site)
+    site = _require_wordpress(site)
+    asked = site.url
     if on and _access_row(db, client_id, site) is None:
         raise Refused("no_access")
-    _lock(db, site.id)
+    _lock(db, client_id, site.id, user_id)
+    if on:  # пока ждали, сохранили другой сайт или отключили доступ: согласие давали не на это
+        db.expire_all()
+        site = _require_wordpress(site_of(db, client_id))
+        if not wp_credentials.same_site(asked, site.url):
+            raise Refused("site_changed")
+        if _access_row(db, client_id, site) is None:
+            raise Refused("no_access")
     setting = db.get(SiteEditSetting, site.id)
     if setting is None:
         setting = SiteEditSetting(site_id=site.id, client_id=client_id, enabled=False)
@@ -296,7 +317,7 @@ def on_site_changed(db: Session, client_id, site: Site, new_url: str, new_engine
     if site is None or site.id is None or (wp_credentials.same_site(site.url, new_url)
                                           and not (site.engine == "wordpress" and new_engine != "wordpress")):
         return False
-    _lock(db, site.id)
+    _lock(db, client_id, site.id, user_id)
     setting = db.get(SiteEditSetting, site.id)
     was_on = bool(setting is not None and setting.enabled)
     if setting is not None and setting.enabled:
@@ -370,6 +391,7 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     if not enabled(db, site.id):
         raise Refused("permission_off")
     pub = _eligible_pub(db, client_id, site, publication_id)
+    _lock(db, client_id, site.id)
     _sweep(db, site.id)
     db.commit()
     _proposal_limits(db, site.id, _inflight.get(site.id, 0))
@@ -395,7 +417,7 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
     before = st.title if field == "title" else st.excerpt
     if _same(before, new):
         raise Refused("no_change")
-    _lock(db, site.id)
+    _lock(db, client_id, site.id, user_id)
     if not enabled(db, site.id):  # выключили, пока читали сайт
         db.rollback()
         raise Refused("permission_off")
@@ -422,6 +444,7 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
 def _note_read(db: Session, client_id, site_id) -> int:
     """Отметка о чтении сайта запросом предложения (в журнал выдачи не попадает): по ним считается часовой предел."""
     db.rollback()  # чтение могло оборваться посреди транзакции
+    _rows(db, client_id, site_id)
     ev = SiteEditEvent(client_id=client_id, site_id=site_id, edit_id=None, actor_role="system", action="proposal_read",
                        outcome="sent", detail={})
     db.add(ev)
@@ -469,7 +492,7 @@ def _own_edit(db: Session, client_id, site: Site | None, edit_id, lock: bool = F
 
 
 def reject(db: Session, *, client_id, site: Site | None, user_id, edit_id) -> SiteEdit:
-    _lock(db, _require_wordpress(site).id)
+    _lock(db, client_id, _require_wordpress(site).id, user_id)
     edit = _own_edit(db, client_id, site, edit_id, lock=True)
     if edit.status != "proposed":
         raise Refused("not_proposed")
@@ -504,7 +527,7 @@ def approve(db: Session, *, client_id, site: Site | None, user_id, edit_id, sha,
 
 def _claim_apply(db: Session, client_id, site: Site, user_id, edit_id, sha) -> SiteEdit:
     _require_paid_edit(db, client_id)
-    _lock(db, site.id)
+    _lock(db, client_id, site.id, user_id)
     _sweep(db, site.id)
     edit = _own_edit(db, client_id, site, edit_id, lock=True)
     if edit.status == "expired":
@@ -699,7 +722,7 @@ def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str) -> 
         raise Refused("busy", 503, retry_after=30)
     try:
         _require_serving(db, client_id)
-        _lock(db, site.id)
+        _lock(db, client_id, site.id, user_id)
         _sweep(db, site.id)
         edit = _own_edit(db, client_id, site, edit_id, lock=True)
         want = "verified" if kind == "rollback" else "unknown"
@@ -882,7 +905,7 @@ def view(db: Session, client_id, site: Site | None) -> dict:
     out["available"] = _access_row(db, client_id, site) is not None
     if not out["available"]:
         out["reason"] = "no_access"
-    _lock(db, site.id)
+    _lock(db, client_id, site.id)
     _sweep(db, site.id)
     db.commit()
     out["enabled"] = enabled(db, site.id)

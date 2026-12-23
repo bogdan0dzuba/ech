@@ -273,7 +273,7 @@ describe("шаги и задание для ИИ (Issue #670)", () => {
     expect(screen.getByText(/Администратора и «Редактора» кабинет не примет/)).toBeTruthy();
     await fill("abcd efgh ijkl mnop qrst uvwx");
     expect(screen.getByText(/Пароль приложения создавайте сами, не через ИИ или помощника/)).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Скопировать для ИИ" }));
+    await userEvent.click(screen.getByRole("button", { name: "Скопировать задание" }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const task = writeText.mock.calls[0][0] as string;
     expect(task).toContain("https://a.ru/wp-json/");

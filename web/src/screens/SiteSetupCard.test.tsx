@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -223,7 +223,7 @@ describe("Настройка сайта: что нужно от человека
     const box = (await screen.findByText("Поставьте счетчик на сайт")).closest("[data-need]") as HTMLElement;
     expect(within(box).getByText("Опубликуйте все страницы: без этого код на сайте не появится.")).toBeTruthy();
     expect(box.textContent).toContain(values.counter_code);
-    expect(within(box).getByRole("button", { name: "Скопировать для ИИ" })).toBeTruthy();
+    expect(within(box).getByRole("button", { name: "Скопировать задание" })).toBeTruthy();
     expect(primary()).toHaveLength(1);
   });
 
@@ -330,27 +330,10 @@ describe("Настройка сайта: что нужно от человека
 
   const closed = { status: "done" as const, steps: { counter: true, webmaster: true, code: true, data: true } };
 
-  it("после «Все готово» сотруднику назван следующий шаг, клиенту нет (№1206)", async () => {
-    const row = (code: string, group = "act") => ({ id: "c", group, next: { code, who: "me", reason: null, count: null, date: null }, package: null, visits: null, services: {}, report: null, articles: { published: 0, in_review: 0 } });
-    const projects = [{ id: "c", name: "Магазин", role: "owner", site_url: "https://shop.example" }];
-    const staff = { ...me(), platform_role: "admin", projects } as unknown as Me;
-    const sitesOverview = vi.fn().mockResolvedValue([row("fill_company")]);
-    show(active(closed), { sitesOverview }, staff);
-    expect((await screen.findByRole("link", { name: "Заполнить" })).getAttribute("href")).toBe("/brief");
-    expect(screen.getByText("Не заполнены сведения о компании")).toBeTruthy();
-    cleanup();
-    // блог заведен, ждем запись домена: «некуда публиковать» было бы неправдой
-    show(active(closed), { sitesOverview: vi.fn().mockResolvedValue([row("publish_action_required")]), getPublishConnection: vi.fn().mockResolvedValue({ fix: "dns_pending" }) }, staff);
-    expect(await screen.findByText(/Добавить запись домена для блога/)).toBeTruthy();
-    cleanup();
-    show(active(closed), { sitesOverview: vi.fn().mockResolvedValue([row("ok", "run")]) }, staff);
-    await screen.findByText(/Все готово/);
-    await waitFor(() => expect(document.querySelector("[data-next-step]")).toBeNull());
-    cleanup();
-    sitesOverview.mockClear();
-    show(active(closed), { sitesOverview }, { ...staff, platform_role: "client" } as Me);
-    await screen.findByText(/Все готово/);
-    expect(sitesOverview).not.toHaveBeenCalled();
+  it("пояснение стоит только у текущего шага: у сделанных и следующих его нет (№1206)", async () => {
+    show(active({ steps: { counter: true, webmaster: false, code: false, data: false } }));
+    const steps = within(await screen.findByRole("list", { name: "Ход настройки" })).getAllByRole("listitem").map((x) => x.textContent!.includes(":"));
+    expect(steps).toEqual([false, true, false, false]);
   });
 
   it("клиент пропустил Яндекс: сотруднику названы оба пути (№1206)", async () => {
@@ -806,7 +789,7 @@ describe("Настройка сайта: журнал и отмена", () => {
 });
 
 describe("Настройка сайта: тексты и ответ сервера", () => {
-  const CODES = ["close_repo_pr", "check_account", "connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "counter_shared", "site_closed", "write_consent", "grant_counter_write", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible", "blog_old_counter", "counter_other_address"];
+  const CODES = ["close_repo_pr", "check_account", "connect_yandex", "reconnect_yandex", "choose_counter", "counter_in_other_project", "create_counter", "foreign_counter", "counter_maybe", "counter_shared", "site_closed", "site_no_https", "write_consent", "grant_counter_write", "counter_failed", "counter_unknown", "counter_no_access", "grant_webmaster", "webmaster_limit", "webmaster_other_code", "add_webmaster", "install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "approve_repo_pr", "code_not_visible", "blog_old_counter", "counter_other_address"];
 
   it("у каждой причины сервера свой текст, служебных кодов на экране нет", () => {
     const unknown = needText(need("незнакомый"), active()).title;

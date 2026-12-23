@@ -94,7 +94,7 @@ describe("шаги Google «как в панели»", () => {
     expect(rec.textContent).toContain("TXT");
     expect(rec.textContent).toContain(TOKEN);
     expect(rec.textContent).toContain("@");
-    fireEvent.click(screen.getByRole("button", { name: "Скопировать для ИИ" }));
+    fireEvent.click(screen.getByRole("button", { name: "Скопировать задание" }));
     await vi.waitFor(() => expect(writeText).toHaveBeenCalled());
     const task = writeText.mock.calls[0][0] as string;
     expect(task).toContain(`- Значение: ${TOKEN}`);

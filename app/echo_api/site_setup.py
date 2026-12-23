@@ -340,6 +340,10 @@ class Pass:
         if all(n["code"] != code for n in self.needs):
             self.needs.append({"code": code, **detail})
 
+    def unread(self) -> None:
+        """Главная не прочитана. Нет https при живом http: причина другая, и чинят ее на хостинге."""
+        self.need("site_no_https" if self.view and self.view.get("no_https") else "site_closed")
+
     def guard(self, action: str | None = None) -> None:
         """Прямо перед внешней записью: аренда наша, согласие на это действие действует, сайт тот же, клиент не
         остановлен. Аренда продлевается. Иначе Stopped, ничего не пишем."""
@@ -756,7 +760,7 @@ class Pass:
             if status == "not_determined":
                 return self.ask_access("counter_maybe")
             if status != "not_in_html":
-                return self.need("site_closed")
+                return self.unread()
         if not y.write_enabled():
             return self.ask_access("create_counter", reason="manual")
         if "counter_create" not in self.actions:
@@ -1037,7 +1041,7 @@ class Pass:
         found = self._found("counters").get("status")
         if self.view is None or found in (None, "no_data"):  # что стоит на сайте, неизвестно: вслепую не ставим
             if self.view is not None:
-                self.need("site_closed")
+                self.unread()
             self.unsettled = open_repo
             return
         blind = False

@@ -15,3 +15,12 @@
 /* Соцсети рядом: пока канал не подключен, в карточке только название, строка и кнопка */
 .cx-social { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 16px; align-items: stretch; }
 .cx-social > .card { min-width: 0; align-content: start; }
+
+/* Одно дело на сейчас над списком (сотрудник) */
+.cx-now { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }
+.cx-now h2, .cx-now-text { margin: 0; }
+.cx-now-text { font-size: 18px; font-weight: 600; overflow-wrap: anywhere; }
+/* Карточка канала внутри строки списка: своя рамка и второй заголовок здесь лишние */
+.cx-row[hidden], .cx-channel[hidden] { display: none; }
+.cx-channel > .tg-card { padding: 0; border: 0; box-shadow: none; background: none; }
+.cx-channel > .tg-card > .panel-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

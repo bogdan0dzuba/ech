@@ -4232,6 +4232,8 @@ export interface Api {
   listProjects(): Promise<ProjectList>;
   /** Сводка по сайтам, где человек состоит. Общего сайта команды без членства в ней нет. */
   sitesOverview(): Promise<SiteSummary[]>;
+  /** GET /api/projects/{id}/overview: та же строка одного своего сайта. null: ответ не разобран. */
+  siteSummary(id: string): Promise<SiteSummary | null>;
   /** Подключения любого своего сайта с названиями, вкладка на него не переключается. */
   siteConnections(id: string): Promise<SiteConnection[]>;
   /** Недельный отчет любого своего сайта, вкладка на него не переключается. */

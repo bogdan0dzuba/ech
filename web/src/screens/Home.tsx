@@ -7,7 +7,8 @@ import { briefFilled } from "../brief-fields";
 import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
 import { setupLeads, setupMatters } from "../setupLead";
-import { type ArticlesLoad, headline, needFromYou, publishNotes, PUBLISHING_SETUP_NOTE, STEP_LINKS } from "../overview";
+import { useNextStep } from "./nextStep";
+import { type ArticlesLoad, headline, calmText, needFromNext, needFromYou, publishNotes, PUBLISHING_SETUP_NOTE, STEP_LINKS } from "../overview";
 import { useLoadable } from "./Connections";
 import { connectErrorText, githubConnectErrorText } from "../errors";
 import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
@@ -190,6 +191,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const setupOn = setupMatters(me);
   const setupRaw = useLoadable(() => api.getSiteSetup(), setupOn);
   const setup = setupOn ? setupRaw : undefined;
+  const next = useNextStep(me);
   const views = serviceViews(me, skipped, {
     wordpress: me.site && kind === "wordpress" ? wordpress : undefined,
     repo: me.site && kind === "repo" ? repo : undefined,
@@ -221,9 +223,11 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   const pending = briefLoading || setup?.status === "loading" || (Boolean(me.site) && ((kind === "wordpress" ? wordpress : kind === "repo" ? repo : blogRaw).status === "loading" || pc.status === "loading"));
   const canDecide = isOwner(me) && !me.support;
   const firstSite = !me.site && canDecide;
-  const suggested = needFromYou(steps, articles, pending, canDecide, me.site?.url);
+  // Сотруднику дело называет сервер, то же, что в «Моих сайтах» и в «Подключениях»; клиенту и при сбое решает экран.
+  const fromNext = needFromNext(next);
+  const suggested = fromNext === undefined ? needFromYou(steps, articles, pending, canDecide, me.site?.url) : fromNext;
   // Адрес уже запрашиваем отдельной кнопкой в начале обзора.
-  const need = firstSite && suggested && suggested !== "loading" && suggested.stepId === "site" ? null : suggested;
+  const need = firstSite && suggested && suggested !== "loading" && (suggested.stepId === "site" || suggested.code === "add_site") ? null : suggested;
   const sum = connectionsSummary(me, views);
   const mode = launchMode(steps, pending);
   const progress = launchProgress(steps);
@@ -267,16 +271,20 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
     const n = res.planned.edits_waiting;
     extra.push({ key: "edits", title: `Правки статей ждут вашего согласия: ${n}`, note: "Посмотрите, что изменится на сайте, и согласуйте или отклоните.", link: "/edit", linkText: "Открыть правки" });
   }
+  // Сервер сначала просит доступы: готовая статья, которая из-за площадки не выйдет, остается отдельной строкой.
+  const stuck = need !== "loading" && fromNext !== undefined && !["publish_action_required", "publish_error"].includes(need?.code ?? "") ? needFromYou([], articles, false, canDecide, me.site?.url) : null;
+  if (stuck && stuck !== "loading" && stuck.kind === "blocked") extra.push({ key: "blocked", title: stuck.title, note: stuck.note, link: stuck.link, linkText: stuck.linkText });
   // Статьи на согласовании не прячутся в раскрытии: если первым действием стоит другое, они идут отдельной строкой.
   const inReview = articles.status === "ready" ? articles.data.filter(needsDecision).length : 0;
-  if (canDecide && inReview > 0 && need !== "loading" && need?.kind !== "review") {
+  if (canDecide && inReview > 0 && need !== "loading" && need?.kind !== "review" && need?.code !== "review_articles") {
     extra.push({ key: "review", title: `Статьи ждут вашего решения: ${inReview}`, note: "Прочитайте и утвердите или отправьте на правки.", link: "/articles", linkText: "Открыть статьи" });
   }
   // План тем без согласования не дает писать статьи: когда согласует клиент (не система, решение 1267), это его действие и оно не прячется в раскрытии.
   const strategy = useBlock(() => api.getStrategy(), [api], Boolean(me.site) && canDecide);
+  const planSaid = need !== "loading" && need?.code === "approve_plan";
   const plan = strategy.status === "ready" ? planSummary(strategy.data) : null;
   const unapproved = strategy.status === "ready" && strategy.data.auto_approve !== true && strategy.data.strategy && !strategy.data.strategy.approved;
-  if (unapproved) {
+  if (unapproved && !planSaid) {
     // устаревший план согласовать нельзя, даже если тем на месяц в нем нет: сначала владелец собирает его заново
     if (strategy.data.stale.length > 0) extra.push({ key: "plan", title: "План тем нужно собрать заново", note: "После сборки изменились данные. Соберите план заново: пока он не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Открыть план" });
     else if (plan?.kind === "ok" && plan.topics > 0) extra.push({ key: "plan", title: "План тем ждет вашего согласования", note: "Пока план не согласован, статьи по нему не пишутся.", link: "/strategy", linkText: "Согласовать план" });
@@ -408,13 +416,15 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
                       </>
                     )}
                   </div>
-                  <div className="small muted">{withContact(need.note)}</div>
+                  {need.note && <div className="small muted">{withContact(need.note)}</div>}
                 </div>
-                <div className="row" style={{ flexShrink: 0 }}>
-                  <Link className="btn" to={need.link}>
-                    {need.linkText}
-                  </Link>
-                </div>
+                {need.link && (
+                  <div className="row" style={{ flexShrink: 0 }}>
+                    <Link className="btn" to={need.link}>
+                      {need.linkText}
+                    </Link>
+                  </div>
+                )}
               </div>
             )}
             {extra.map((x) => (
@@ -500,7 +510,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
             {res && (
               <div className="hm-pair">
                 <Done data={res} />
-                <Next data={res} needCount={needCount} needFailed={needFailed} />
+                <Next data={res} needCount={needCount} needFailed={needFailed} calm={calmText(next)} />
               </div>
             )}
             {res && (

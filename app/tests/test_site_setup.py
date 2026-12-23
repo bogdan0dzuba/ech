@@ -168,7 +168,7 @@ class SiteWorld:
         if self.on_probe:
             self.on_probe()
         if self.probe_status != "ok":
-            return {"status": self.probe_status, "reason": "не открылся"}
+            return {"status": "unavailable", "reason": "не открылся", "reason_code": self.probe_status}
         ids = self.on_page()
         status = "found" if ids else "not_determined" if self.tag_manager else "not_found_in_html"
         return {"status": "ok", "checked_at": now().isoformat(), "engine": {"value": self.engine},
@@ -368,6 +368,7 @@ def test_several_counters_person_chooses_unless_one_is_on_the_site(db, world, wr
     (lambda w: w.html_ids.append("999888"), "foreign_counter"),
     (lambda w: setattr(w, "tag_manager", True), "counter_maybe"),
     (lambda w: setattr(w, "probe_status", "unavailable"), "site_closed"),
+    (lambda w: setattr(w, "probe_status", "no_https"), "site_no_https"),
     (lambda w: w.counters.extend({"id": 1000 + i, "name": "", "site": "a%d.example" % i, "mirrors": []}
                                  for i in range(100)), "create_counter"),
 ])

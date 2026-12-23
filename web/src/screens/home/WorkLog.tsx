@@ -49,9 +49,10 @@ export function Done({ data }: { data: HomeResults }) {
 
 /**
  * «Дальше»: сколько статей выпустим в месяце, очередь утвержденных статей, доработка. Последняя строка: нужно ли что-то
- * от клиента; если нет, прямо пишем, что Echo AI продолжает работу сам.
+ * от клиента; если нет, прямо пишем, что Echo AI продолжает работу сам. calm: сотруднику вместо этого говорим, чего ждем
+ * (слова «Моих сайтов»): сайт может ждать клиента или быть остановлен.
  */
-export function Next({ data, needCount, needFailed = false }: { data: HomeResults; needCount: number | null; needFailed?: boolean }) {
+export function Next({ data, needCount, needFailed = false, calm = null }: { data: HomeResults; needCount: number | null; needFailed?: boolean; calm?: string | null }) {
   const p = data.planned;
   const month = monthText(p.month);
   return (
@@ -71,7 +72,7 @@ export function Next({ data, needCount, needFailed = false }: { data: HomeResult
       </ul>
       {needCount === 0 && (
         <p className="hm-calm" data-testid="home-calm">
-          От вас сейчас ничего не нужно: Echo AI продолжает работу сам.
+          {calm ?? "От вас сейчас ничего не нужно: Echo AI продолжает работу сам."}
         </p>
       )}
       {needFailed && (

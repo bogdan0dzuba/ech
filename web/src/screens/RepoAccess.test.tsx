@@ -67,7 +67,7 @@ describe("доступ к репозиторию сайта", () => {
     expect(save.disabled).toBe(false);
   });
 
-  it("«Скопировать для ИИ» не содержит токена, даже если он уже введен", async () => {
+  it("«Скопировать задание» не содержит токена, даже если он уже введен", async () => {
     await show(owner);
     await fill();
     const text = document.querySelector("[data-ai-task] pre")?.textContent ?? "";

@@ -9,6 +9,7 @@ import { TELEGRAM_CHANGED, TELEGRAM_CONSENT_TEXT, TELEGRAM_CONSENT_VERSION, tele
 import { Badge, Banner, fmtDate, LoadingBlock } from "../ui/kit";
 import { CopyButton } from "./ProviderGuide";
 import { useAsked } from "../ui/useAsked";
+import { type ChannelState, useChannelState } from "./channelState";
 import { useHashAnchor } from "../ui/useHashAnchor";
 import { hostOf } from "../wizard";
 
@@ -22,7 +23,7 @@ const channelName = (c: { channel: string | null; channel_title: string | null }
 const siteHost = (url: string) => url.replace(/^https?:\/\//, "").replace(/\/$/, "");
 
 /** Telegram-канал клиента: общий бот Echo AI и код в канале. Ключ проекта у родителя сбрасывает код и поздние ответы. */
-export function TelegramAccess() {
+export function TelegramAccess({ onState }: { onState?: (s: ChannelState) => void } = {}) {
   const api = useApi();
   const me = useMe();
   const owner = isOwner(me) && !me.support;
@@ -190,6 +191,7 @@ export function TelegramAccess() {
     if (alive.current) setNotice("Канал отключен. Уберите бота из администраторов канала.");
   });
 
+  useChannelState(onState, data?.status ?? null, loading, false, data && data.status !== "none" ? channelName(data) : null);
   const live = data?.status === "active" || data?.status === "needs_action";
   const pending = owner && !hidden ? data?.pending ?? null : null;
   // право вернули: хватит проверки; бота убирали: канал подключают заново (сервер вернет reconnect_needed)

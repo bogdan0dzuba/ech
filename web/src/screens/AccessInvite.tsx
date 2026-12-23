@@ -196,17 +196,17 @@ let copiesStarted = 0;
 let lastCopied = { n: 0, text: "" };
 const COPY_OVERWRITTEN = "echo-copy-overwritten";
 
-/** onlyActive: клиенту карточка нужна, пока ссылка действует; показанная раз остается, чтобы итог отзыва было видно. */
-export default function AccessInvite({ onlyActive = false }: { onlyActive?: boolean }) {
+/** main: это главное дело экрана, кнопка выдачи синяя. onlyActive: клиенту карточка нужна, пока ссылка действует; показанная раз остается, чтобы итог отзыва было видно. */
+export default function AccessInvite({ onlyActive = false, main = false }: { onlyActive?: boolean; main?: boolean }) {
   const me = useMe();
   const domain = siteDomain(me.site?.url);
   if (!isOwner(me) || me.support || !domain) return null;
-  return <InviteCard key={`${me.client.id}|${domain}`} onlyActive={onlyActive} project={me.client.id} domain={domain} site={me.site!.url} engine={me.site!.engine} sender={senderLine(me)} team={hasSection(me, "clients")} yandexNow={connectionMark(me)}
+  return <InviteCard key={`${me.client.id}|${domain}`} onlyActive={onlyActive} main={main} project={me.client.id} domain={domain} site={me.site!.url} engine={me.site!.engine} sender={senderLine(me)} team={hasSection(me, "clients")} yandexNow={connectionMark(me)}
     shown={["yandex", "google"].map((p) => me.connections?.some((c) => c.provider === p && c.status === "connected") === true).join("|")} />;
 }
 
 /** shown: что /api/me говорит о Яндексе и Google (подключены ли). */
-function InviteCard({ onlyActive, project, domain, site, sender, team, engine, yandexNow, shown }: { onlyActive: boolean; project: string; domain: string; site: string; engine: Engine; sender: string; team: boolean; yandexNow: string; shown: string }) {
+function InviteCard({ onlyActive, main, project, domain, site, sender, team, engine, yandexNow, shown }: { onlyActive: boolean; main: boolean; project: string; domain: string; site: string; engine: Engine; sender: string; team: boolean; yandexNow: string; shown: string }) {
   const api = useApi();
   const { refreshQuiet } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
@@ -481,7 +481,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, team, engine, y
     } catch {
       if (validScope() && same()) {
         if (!guide) setShowMessage(true);
-        setNotice("Копирование недоступно. Выделите текст и скопируйте вручную.");
+        setNotice(guide ? `Копирование недоступно. Скопируйте адрес вручную: ${text}` : "Копирование недоступно. Выделите текст и скопируйте вручную.");
       }
     }
   }
@@ -520,15 +520,15 @@ function InviteCard({ onlyActive, project, domain, site, sender, team, engine, y
   }
   return <section ref={card} id="access-invite" tabIndex={-1} className="card stack" aria-labelledby="access-invite-title">
     <h2 id="access-invite-title">Запросить доступы у клиента</h2>
-    <p>Сайт: <strong>{decodeHost(domain)}</strong>. Отправьте клиенту одну ссылку: он подключит {asks.length > 1 ? `${asks.slice(0, -1).join(", ")} и ` : ""}{asks[asks.length - 1]}. Регистрация и пароли не нужны.</p>
+    <p>Сайт: <strong>{decodeHost(domain)}</strong>.{!data?.active && <> Отправьте клиенту одну ссылку: он подключит {asks.length > 1 ? `${asks.slice(0, -1).join(", ")} и ` : ""}{asks[asks.length - 1]}. Регистрация и пароли не нужны.</>}</p>
     {error && <p role="alert">{error}</p>}
     {readError && <p role="alert">{readError}</p>}
     {notice && <p role="status">{notice}</p>}
     {!data && !readError && <p role="status">Проверяем…</p>}
     {data && <>
-      {!typing && <div className="stack small" data-connect-guide>
-        <p>{siteKindText(channel, engine) ?? <>Не знаем, на чем сделан сайт, инструкция общая. Знаете: <Link to="/connect?step=site">укажите</Link></>}. Инструкция клиенту с картинками, в сообщение она уже входит: <a href={guide} target="_blank" rel="noopener noreferrer">{guide}</a></p>
-        <div className="row"><button type="button" className="btn sm" onClick={() => void copy(guide, true)}>Скопировать инструкцию</button></div>
+      {!typing && <div className="row small" data-connect-guide>
+        <span>{siteKindText(channel, engine) ?? <>Не знаем, на чем сделан сайт, инструкция общая. Знаете: <Link to="/connect?step=site">укажите</Link></>}. <a href={guide} target="_blank" rel="noopener noreferrer">Инструкция клиенту</a> уже в сообщении.</span>
+        <button type="button" className="btn sm" onClick={() => void copy(guide, true)}>Скопировать инструкцию</button>
       </div>}
       {rows.length > 0 && <ul>{rows.map((row) => <li key={row}>{row}</li>)}</ul>}
       {endedText(data) && !(notice && data.ended === "revoked") && <p>{endedText(data)}</p>}
@@ -565,7 +565,7 @@ function InviteCard({ onlyActive, project, domain, site, sender, team, engine, y
       {!confirm && <div className="row">
         {data.active
           ? <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("reissue")}>Создать новую ссылку</button>
-          : <button type="button" className="btn" disabled={busy || setup === "loading"} onClick={() => void issue()}>{busy ? "Создаем…" : "Запросить доступы"}</button>}
+          : <button type="button" className={main ? "btn primary" : "btn"} disabled={busy || setup === "loading"} onClick={() => void issue()}>{busy ? "Создаем…" : "Запросить доступы"}</button>}
         {data.active && data.reasons?.yandex === "saved" && <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("forget")}>Прежнего аккаунта больше нет</button>}
         {data.active && <button type="button" className="btn" disabled={busy} onClick={() => setConfirm("revoke")}>Отозвать ссылку</button>}
       </div>}

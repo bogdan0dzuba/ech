@@ -21,6 +21,10 @@ import { BriefPartIfMoved } from "./BriefPart";
 import { GoogleSiteCard } from "./GoogleSiteCard";
 import { SiteSetupCard } from "./SiteSetupCard";
 import { setupMatters } from "../setupLead";
+import { onSetupChanged } from "../siteSetup";
+import type { ChannelState } from "./channelState";
+import { isStaff, useNextStep } from "./nextStep";
+import { NowStep } from "./NowStep";
 import { TelegramAccess } from "./TelegramAccess";
 import { VkAccess } from "./VkAccess";
 import "./connections-screen.css";
@@ -173,9 +177,26 @@ export function Connections() {
   });
 
   const ya = yandex(me);
-  const staff = me.platform_role !== "client" && !me.support;
+  const staff = isStaff(me);
+  const [tg, setTg] = useState<ChannelState>(CHANNEL_LOADING);
+  const [vk, setVk] = useState<ChannelState>(CHANNEL_LOADING);
+  // Ссылку создали или отозвали, настройку запустили: дело на сейчас могло смениться.
+  const [asks, setAsks] = useState(0);
+  useEffect(() => {
+    const again = () => setAsks((n) => n + 1);
+    const off = [onSetupChanged("invite", again), onSetupChanged("setup", again)];
+    return () => off.forEach((f) => f());
+  }, []);
+  const next = useNextStep(me, [String(asks), tg.status === "loading" ? null : tg.status, vk.status === "loading" ? null : vk.status, setup.status !== "ready" ? null
+    : JSON.stringify(setup.data && [setup.data.status, setup.data.held, setup.data.needs.map((n) => [n.code, n.reason])])]);
   // Порядок выбираем один раз при открытии: клиент подтвердит доступ, и карточка со ссылкой не уедет из-под рук.
   const [accessFirst] = useState(() => staff && isOwner(me) && Boolean(me.site) && ya?.status !== "connected");
+  // Дело делают в карточке этого экрана (ссылка клиенту, «Настройка сайта»): она и стоит первой. Место выбираем один раз по той же причине.
+  const doneIn = next.status !== "ready" ? null : LINK_STEPS.includes(next.code) ? "access" : next.code === "site_setup" ? "setup" : null;
+  const [lead, setLead] = useState<"access" | "setup" | "none" | null>(accessFirst ? "access" : null);
+  useEffect(() => {
+    if (next.status === "ready") setLead((x) => x ?? doneIn ?? "none");
+  }, [next.status, doneIn]);
   const yaStatus = CONNECTION_STATUS[ya?.status ?? "not_connected"];
   // После согласия Яндекса возвращаемся сюда же, а не на «Обзор» (Issue #695).
   const yaConnect = () => void beginConnect(api, CONNECTIONS_PATH).catch((e) => setError(errorText(e)));
@@ -190,7 +211,7 @@ export function Connections() {
   let cur = rows.findIndex(isBad);
   if (cur < 0) cur = rows.findIndex((r) => r.state !== "connected" && r.state !== "configured" && r.state !== "skipped" && r.state !== "no_data" && r.state !== "loading" && !r.v?.lead?.self);
   // Главная кнопка «Подключить Яндекс» подключила бы сотруднику его собственный аккаунт: сначала ссылка клиенту, строка остается со ссылкой.
-  if (accessFirst && rows[cur]?.id === "yandex") cur = -1;
+  if ((accessFirst && rows[cur]?.id === "yandex") || next.status !== "off") cur = -1; // дело на сейчас сотруднику говорит верх экрана, вторая синяя кнопка не нужна
   // Сводка из той же функции, что у «Обзора» (Issue #568): одни числа на обоих экранах.
   const title = connectionsSummary(me, views).title;
 
@@ -227,26 +248,32 @@ export function Connections() {
   // Ссылку клиенту отправляет сотрудник. Владелец-клиент видит карточку, когда она ему нужна: ссылка еще действует (решает сама карточка),
   // доступ по ней уже выдан или он пришел за ней сам (плашка, «Отправить ссылку владельцу»).
   const invited = Boolean(ya?.delegated || google(me)?.delegated) || hash === "#access-invite";
-  const access = <AccessInvite key="access" onlyActive={!isTeam(me) && !invited} />;
+  const access = <AccessInvite key="access" onlyActive={!isTeam(me) && !invited} main={next.status === "ready" && next.mine && doneIn === "access" && lead === "access"} />;
   const days = isTeam(me) && me.site && <ConnectionDays key="days" folded={staff} />;
+  // ключ: при смене проекта код и найденный канал сбрасываются
+  const telegramKey = `${me.client.id}:${me.membership_role}:${Boolean(me.support)}`;
+  const vkKey = `vk:${telegramKey}`;
   const channels = [
-    // ключ: при смене проекта код и найденный канал сбрасываются
-    <div key="social" className="cx-social">
-      <TelegramAccess key={`${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
-      <VkAccess key={`vk:${me.client.id}:${me.membership_role}:${Boolean(me.support)}`} />
-    </div>,
+    !staff && (
+      <div key="social" className="cx-social">
+        <TelegramAccess key={telegramKey} />
+        <VkAccess key={vkKey} />
+      </div>
+    ),
     // каналы публикации рядом с подключением блога при включенном «О компании» (решение 935, раздел 6.5)
     <BriefPartIfMoved key="channels" section="channels" />,
   ];
   const list = (
     <section key="list" className="card stack" aria-labelledby="c-summary">
       <div className="cx-sum">
-        <h2 id="c-summary">{title}</h2>
-        <div className="progress" aria-hidden="true">
-          {rows.map((r, i) => (
-            <span key={r.id} className={r.state === "connected" || r.state === "configured" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
-          ))}
-        </div>
+        <h2 id="c-summary">{staff ? "Что подключено" : title}</h2>
+        {!staff && (
+          <div className="progress" aria-hidden="true">
+            {rows.map((r, i) => (
+              <span key={r.id} className={r.state === "connected" || r.state === "configured" ? "ok" : r.state === "error" ? "crit" : isBad(r) ? "warn" : i === cur ? "on" : ""} />
+            ))}
+          </div>
+        )}
       </div>
       <ol className="list cx-list">
         {rows.map((r, i) => (
@@ -277,6 +304,16 @@ export function Connections() {
             onDisconnect={() => r.v && void disconnect(r.v.id as "metrika" | "webmaster")}
           />
         ))}
+        {staff && (
+          <>
+            <ChannelRow id="telegram" title="Telegram-канал" state={tg}>
+              <TelegramAccess key={telegramKey} onState={setTg} />
+            </ChannelRow>
+            <ChannelRow id="vk" title="Сообщество ВКонтакте" state={vk}>
+              <VkAccess key={vkKey} onState={setVk} />
+            </ChannelRow>
+          </>
+        )}
       </ol>
     </section>
   );
@@ -285,10 +322,13 @@ export function Connections() {
       Яндекс или Google на аккаунте другого человека? <Link to={ACCESS_INVITE_PATH}>Отправить ссылку владельцу</Link>
     </p>
   );
-  const setupCards = [<SiteSetupCard key="setup" onState={setSetup} />, <GoogleSiteCard key="google-site" />];
-  // Сотрудник начинает со ссылки клиенту, а «Данные по дням» ему нужны редко: строкой внизу (Issue #1316).
+  // Синяя кнопка одна: в карточке настройки, только когда дело в ней и она стоит первой. Иначе главная кнопка у плашки или у ссылки клиенту.
+  const setupCards = [<SiteSetupCard key="setup" onState={setSetup} quiet={next.status === "ready" && !(doneIn === "setup" && lead === "setup")} />, <GoogleSiteCard key="google-site" quiet={next.status === "ready"} />];
+  const now = next.status === "ready" && (doneIn === null || doneIn !== lead || (doneIn === "setup" && setup.status === "failed")) && <NowStep key="now" next={next} />;
+  // Сотруднику сверху одно дело, ниже один список площадок, ниже ссылка клиенту (№1206, замечание 24). «Данные по дням» нужны редко: строкой внизу (Issue #1316).
   const order = !staff ? [list, other, setupCards, access, days, ...channels]
-    : accessFirst ? [access, list, setupCards, ...channels, days] : [list, setupCards, access, ...channels, days];
+    : lead === "access" ? [now, access, list, setupCards, ...channels, days]
+    : lead === "setup" ? [now, setupCards, list, access, ...channels, days] : [now, list, setupCards, access, ...channels, days];
 
   return (
     <>
@@ -296,6 +336,46 @@ export function Connections() {
       {error && <Banner kind="crit">{error}</Banner>}
       <div className="cx-wrap">{order}</div>
     </>
+  );
+}
+
+const CHANNEL_LOADING: ChannelState = { status: "loading", hidden: false, name: null };
+/** Дело делают в карточке «Запросить доступы у клиента» (коды sites_overview.py). */
+const LINK_STEPS = ["ask_access", "ask_access_again", "wait_access"];
+const CHANNEL_BADGE: Record<ChannelState["status"], { label: string; tone?: Tone; state: ConnState }> = {
+  loading: { label: "Загружаем", state: "loading" },
+  failed: { label: "Нет данных", state: "no_data" },
+  none: { label: "Не подключено", state: "not_connected" },
+  active: { label: "Подключено", tone: "ok", state: "connected" },
+  needs_action: { label: "Нужно действие", tone: "warn", state: "action_required" },
+};
+
+/** Канал для анонсов строкой того же списка: карточка раскрывается здесь же и по ссылке `/connect#telegram`. Свернутая остается на странице и знает состояние. */
+function ChannelRow({ id, title, state, children }: { id: "telegram" | "vk"; title: string; state: ChannelState; children: React.ReactNode }) {
+  const { hash, key } = useLocation();
+  const [open, setOpen] = useState(hash === `#${id}`);
+  useEffect(() => {
+    if (hash === `#${id}`) setOpen(true);
+  }, [hash, key, id]);
+  const badge = CHANNEL_BADGE[state.status];
+  const warn = state.status === "needs_action";
+  return (
+    <li className={`cx-row${open ? " is-open" : ""}`} data-service={id} data-state={badge.state} hidden={state.hidden}>
+      <span className={`cx-ico${state.status === "active" ? " ok" : warn ? " warn" : ""}`} aria-hidden="true">
+        {state.status === "active" ? CHECK : warn ? BANG : null}
+      </span>
+      <h3 className="cx-name">{title}</h3>
+      <p className="cx-note">{state.name ?? "Анонсы статей, по желанию"}</p>
+      <span className={`badge ${badge.tone ?? ""} st-${badge.state}`}>{badge.label}</span>
+      <span className="cx-act">
+        <button className="cx-link" aria-expanded={open} aria-controls={`b-${id}`} aria-label={`${title}: ${open ? "свернуть" : "открыть"}`} onClick={() => setOpen((x) => !x)}>
+          {open ? "Свернуть" : state.status === "none" ? "Подключить" : "Открыть"}
+        </button>
+      </span>
+      <div className="cx-body cx-channel" id={`b-${id}`} hidden={!open}>
+        {children}
+      </div>
+    </li>
   );
 }
 

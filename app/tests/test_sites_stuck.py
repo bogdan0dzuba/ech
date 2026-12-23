@@ -12,7 +12,7 @@ from echo_api.models import AppUser, Brief, Client, Membership
 
 @pytest.fixture(autouse=True)
 def rest_is_ready(monkeypatch):
-    monkeypatch.setattr(so.pc, "states", lambda _db, ids: dict.fromkeys(ids, "connected"))
+    monkeypatch.setattr(so.pc, "states", lambda _db, ids, *_: dict.fromkeys(ids, "connected"))
     monkeypatch.setattr(so.stage_mod, "next_action", lambda *_: NONE)
     monkeypatch.setattr(so.client_overview, "plans", lambda _db, ids: dict.fromkeys(ids, LONG))
     monkeypatch.setattr(so, "_brief", lambda *_: None)

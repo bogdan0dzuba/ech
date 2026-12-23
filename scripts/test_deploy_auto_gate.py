@@ -1048,7 +1048,7 @@ class WorkflowTests(unittest.TestCase):
         for i, s in enumerate(bb["steps"]):
             self.assertTrue(s.get("continue-on-error"), s.get("name"))
             self.assertTrue(i == 0 or ".outcome == 'success'" in s["if"], s.get("name"))
-        # выкат о блоге не знает: ни ожидания, ни отката из-за него; откат и следующий выкат в очереди блог не ждут
+        # выкат о блоге не знает: ни ожидания, ни отката из-за него; ручные откат и выкат в очереди блог не ждут
         d = self.jobs["deploy"]
         self.assertEqual(d["needs"], ["verify", "build"])
         self.assertNotIn("site-live", yaml.safe_dump(d, allow_unicode=True))
@@ -1060,7 +1060,6 @@ class WorkflowTests(unittest.TestCase):
                                    "&& needs.deploy.result == 'success' && needs.deploy.outputs.switched == 'true' }}")
         self.assertEqual(bd["env"]["SHA"], "${{ needs.verify.outputs.sha }}")
         self.assertEqual(bd["steps"][0]["with"]["ref"], "${{ github.sha }}")
-        self.assertNotIn("blog", self.jobs["live-checks"]["needs"])
         ids = [s.get("id") or s.get("name") for s in bd["steps"]]
         deliver = "Блог echo-ai.tech: выкладка сборки под новый код"
         follow = "Блог echo-ai.tech: страницы по текущему релизу (site-live-follow)"
@@ -1089,6 +1088,38 @@ class WorkflowTests(unittest.TestCase):
         self.assertLess(sum(s["timeout-minutes"] for s in bd["steps"]), bd["timeout-minutes"])
         # follow сам не падает: любой код дает предупреждение
         self.assertNotIn("exit 1", st[follow]["run"])
+
+    def blog_step(self, name, files, **env):
+        """Выполнить шаг blog-deliver с подменой команд: (код, вывод, вызовы ssh)."""
+        run = next(s["run"] for s in self.jobs["blog-deliver"]["steps"] if name in s.get("name", ""))
+        with tempfile.TemporaryDirectory() as d:
+            for path, text in files.items():
+                p = Path(d, path)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text("#!/bin/bash\n" + text)
+                p.chmod(0o755)
+            r = subprocess.run(["bash", "-e", "-c", run], cwd=d, capture_output=True, text=True, timeout=30, env={
+                "PATH": f"{d}/bin:{os.environ['PATH']}", "RUNNER_TEMP": d, "SSH_OPTS": "", "RETRY_S": "0", **env})
+            log = Path(d, "calls")
+            return r.returncode, r.stdout, log.read_text().splitlines() if log.exists() else []
+
+    def test_blog_deliver_exit_codes(self):
+        for code, want in ((0, 0), (3, 0), (1, 1), (5, 5)):
+            got = self.blog_step("выкладка сборки", {"scripts/site-live/deliver.sh": f"exit {code}\n"})
+            self.assertEqual(got[0], want, code)
+
+    def test_blog_follow_only_for_our_release(self):
+        ssh = ('echo "$*" >> calls\ncase "$*" in *status*)\n'
+               '  [ "$(grep -c status calls)" -gt "$MISS" ] || exit 255\n  echo "current=$CUR";; esac\n')
+
+        def follow(cur, miss):
+            code, out, calls = self.blog_step("site-live-follow", {"bin/ssh": ssh}, SHA="a1", CUR=cur, MISS=str(miss))
+            self.assertEqual(code, 0)
+            return sum("site-live-follow" in c for c in calls), "::warning::" in out
+        self.assertEqual(follow("a1", 0), (1, False))
+        self.assertEqual(follow("a1", 2), (1, False))  # разовый обрыв связи страниц не лишает
+        self.assertEqual(follow("a1", 3), (0, True))
+        self.assertEqual(follow("b2", 0), (0, True))
 
     def test_deploy_explicit_status_condition(self):
         """Приемка «сломай» PR 1001, С1: без функции статуса неявный success() смотрит всю цепочку needs, и сбой
@@ -1213,8 +1244,10 @@ class WorkflowTests(unittest.TestCase):
 
     def test_live_checks_only_after_switch(self):
         lc = self.jobs["live-checks"]
-        self.assertEqual(lc["needs"], "deploy")
-        self.assertEqual(lc["if"].replace(" ", ""), "${{needs.deploy.outputs.switched=='true'}}")
+        # страницы echo-ai.tech меняет blog-deliver: проверки до него смотрели бы прежние (приемка «сломай» PR 1451)
+        self.assertEqual(lc["needs"], ["deploy", "blog-deliver"])
+        self.assertEqual(lc["if"], "${{ !cancelled() && needs.deploy.result == 'success' "
+                                   "&& needs.deploy.outputs.switched == 'true' }}")
         self.assertEqual(lc["uses"], "./.github/workflows/live-checks.yml")
         self.assertNotIn("secrets", lc)
 

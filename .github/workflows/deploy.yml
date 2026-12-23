@@ -612,7 +612,7 @@ jobs:
           echo "### $SHA не выкатывался (причина в повторной проверке выше). На сервере $PREV." >> "$GITHUB_STEP_SUMMARY"
 
   # Решение 895, часть 5б: страницы echo-ai.tech под новый код, после успешного выката. Отдельное задание вне очереди
-  # deploy-production: ожидание и сбой блога не держат откат, живые проверки и следующий выкат и не запускают откат. До него
+  # deploy-production: ожидание и сбой блога не держат ручные откат и выкат и не запускают откат (автовыкат ждет весь запуск). До него
   # посетители видят прежние страницы. Сначала выкладка сборки «новый код + проверенный блог» (сервер заново сверяет код
   # релиза и решение по файлам, сравнение с заменой); затем site-live-follow: если выложить не вышло, страницы «новый код +
   # выложенный перечень», а без такой сборки сайт релиза без статей до ближайшей синхронизации site-blog-sync.yml.
@@ -669,7 +669,12 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         run: |
-          cur=$(ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/deploy-switch status' | sed -n 's/^current=//p') || cur=''
+          cur=''
+          for i in 1 2 3; do
+            cur=$(ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/deploy-switch status' | sed -n 's/^current=//p') || cur=''
+            [ -z "$cur" ] || break
+            [ "$i" = 3 ] || sleep "${RETRY_S:-5}"
+          done
           [ "$cur" = "$SHA" ] || { echo "::warning::блог echo-ai.tech: на сервере не $SHA или нет ответа, страницы не меняем"; exit 0; }
           rc=0
           out=$(ssh $SSH_OPTS echo 'sudo -n /opt/echo/bin/echo-ctl site-live-follow' 2>&1) || rc=$?
@@ -750,6 +755,7 @@ jobs:
   # server-verify.yml (окружение production) остается ручным до этапа 3 решения 143.
   live-checks:
     name: Живые проверки после выката
-    needs: deploy
-    if: ${{ needs.deploy.outputs.switched == 'true' }}
+    # после блога: проверяются и страницы echo-ai.tech, до blog-deliver там прежний код. Сбой блога проверок не отменяет
+    needs: [deploy, blog-deliver]
+    if: ${{ !cancelled() && needs.deploy.result == 'success' && needs.deploy.outputs.switched == 'true' }}
     uses: ./.github/workflows/live-checks.yml

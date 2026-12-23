@@ -89,8 +89,8 @@ EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
 # ECHO_TILDA_SERVER (вместе с учеткой, Issue 280) и ECHO_SUPERADMIN_YANDEX_LOGIN.
 # Флаг, включение которого относится к пяти случаям обращения к владельцу (решение 98: расходы, юридическое,
 # необратимое), входит в перечень только с выключающим значением (off или 0) и не снимается. ECHO_INDEXNOW,
-# ECHO_ADMIN_INVITE_MAIL и ECHO_METRIKA_WRITE ставятся во включающее значение только после слова владельца (решения 52,
-# 128, 1247): координатор ставит со ссылкой на это слово в Issue.
+# ECHO_ADMIN_INVITE_MAIL, ECHO_METRIKA_WRITE и ECHO_GOOGLE_SITE_ADD ставятся во включающее значение только после слова
+# владельца (решения 52, 128, 1247 и docs/oauth-google.md, раздел «Добавление сайта за клиента»): координатор ставит со ссылкой на это слово в Issue.
 # BEGIN PUBLIC_SWITCHES
 PUBLIC_SWITCHES='ECHO_ADMIN_INVITE_MAIL on|off
 ECHO_AI_PROBE_MODE off
@@ -100,6 +100,7 @@ ECHO_EMAIL_LOGIN on|off
 ECHO_FIRST_COLLECT on|off
 ECHO_FRESH_NUMBERS on|off
 ECHO_GOOGLE_SCOPES gsc|gsc,ga4
+ECHO_GOOGLE_SITE_ADD on|off
 ECHO_INDEXNOW 1|0
 ECHO_MAX_OWNED [1-9][0-9]?[0-9]?[0-9]?[0-9]?
 ECHO_METRIKA_WRITE on|off

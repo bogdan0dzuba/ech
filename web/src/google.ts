@@ -6,6 +6,13 @@ import { CONNECT_SUPERSEDED } from "./expectedSite";
 export const GSC_SCOPE = "https://www.googleapis.com/auth/webmasters.readonly";
 export const GA4_SCOPE = "https://www.googleapis.com/auth/analytics.readonly";
 
+/** Право добавить сайт в Search Console; чтение в него входит. Просим его только у кнопки с GOOGLE_ADD_NOTE. */
+export const GSC_WRITE_SCOPE = "https://www.googleapis.com/auth/webmasters";
+
+/** Стоит у каждой кнопки подключения, пока сервер сам добавляет сайт (`Me.google_site_add`): это и есть согласие. */
+export const GOOGLE_ADD_NOTE =
+  "Если этого сайта в вашем Search Console нет, мы сами добавим его и подтвердим, что он ваш: на WordPress поставим код подтверждения через плагин, на другом сайте дадим готовый код. Другие сайты и настройки не меняем. На странице Google оставьте все отметки.";
+
 export const GOOGLE_PERMISSIONS_URL = "https://myaccount.google.com/permissions";
 
 export function google(me: Me): Connection | undefined {
@@ -182,6 +189,7 @@ export function googleReturnNotice(me: Me): { ok: boolean; text: string } {
   // Ресурс GA4 выбрать не зовем: счетчик GA4 есть не у всех сайтов, подходящий ресурс шаг Google выбирает сам.
   // Исключение: сервер предлагает только GA4, Search Console нет.
   const left = [offers.gsc && !me.site?.gsc_site_url ? "сайт Search Console" : null, !offers.gsc && offers.ga4 && !me.site?.ga4_property_id ? "ресурс GA4" : null].filter((x): x is string => x !== null);
+  if (me.google_site_add && g.scopes.includes(GSC_WRITE_SCOPE) && offers.gsc && me.site && !me.site.gsc_site_url) return { ok: true, text: "Google подключен. Если этого сайта в вашем Search Console нет, мы его добавим: ход и что нужно от вас видно в карточке «Сайт в Google»." };
   if (left.length === 0) return { ok: true, text: me.site?.gsc_site_url || me.site?.ga4_property_id ? `Google подключен. Выбрано: ${[me.site.gsc_site_url && `Search Console ${gscLabel(me.site.gsc_site_url).title}`, me.site.ga4_property_id && `GA4 №${me.site.ga4_property_id}`].filter(Boolean).join(", ")}. Изменить выбор можно на шаге Google.` : "Google подключен." };
   return { ok: true, text: `Google подключен. Теперь выберите ${left.join(" и ")} в мастере подключения.` };
 }
@@ -233,6 +241,8 @@ export const GOOGLE_NOW = "Первые числа Search Console собираю
  * (`webmasters.readonly`) не чувствительное: если сервер предлагает только Search Console, экрана нет и пояснения тоже.
  * Показывается у каждой кнопки, которая просит GA4, и в плашке «Подключить Google заново» при выбранном GA4.
  * Названия ссылок Google на этом экране не сверены живьем: называем только «Дополнительные настройки» и переход к Echo AI. */
+export const GOOGLE_UNVERIFIED_ADD_NOTE =
+  "Google может показать экран о том, что приложение не прошло проверку Google: наше приложение ее еще не прошло. Чтобы продолжить, нажмите на этом экране «Дополнительные настройки» и ссылку перехода к Echo AI. Отключить доступ можно в любой момент.";
 export const GOOGLE_UNVERIFIED_NOTE =
   "С доступом к GA4 Google может показать экран о том, что приложение не прошло проверку Google: наше приложение ее еще не прошло. Чтобы продолжить, нажмите на этом экране «Дополнительные настройки» и ссылку перехода к Echo AI. Доступ только на чтение, отключить его можно в любой момент.";
 

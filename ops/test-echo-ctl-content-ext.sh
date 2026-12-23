@@ -16,6 +16,8 @@ log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG" >&2 || true; 
 die() { log "ОШИБКА: $*"; exit 1; }
 STATE=$T/state
 ROOT=$T/opt; VENVS=$T/venvs; EXT=$ROOT/content-ext; EXT_OWNER=nobody
+eval "$(grep -oE '^EXT_DISK_RESERVE=[0-9]+' "$here/echo-ctl")"
+FREE=100000000000; df() { printf 'Avail\n%s\n' "$FREE"; }   # место на диске подменено: проверяется решение, а не машина
 CONTENT_ID=$(sed -n 's/^CONTENT_ID=\([0-9]*\).*/\1/p' "$here/echo-ctl")
 PUBLIC_CLIENTS=$(sed -n 's/^PUBLIC_CLIENTS="\([a-z0-9 -]*\)".*/\1/p' "$here/echo-ctl")
 eval "$(grep -E '^(CT|EXT)_MAX_ENTRIES=[0-9]+ (CT|EXT)_MAX_BYTES=[0-9]+$' "$here/echo-ctl")"
@@ -25,7 +27,7 @@ eval "$(grep -E '^(CT|EXT)_MAX_ENTRIES=[0-9]+ (CT|EXT)_MAX_BYTES=[0-9]+$' "$here
 SUBUID_FILE=$T/no-subuid; SUBGID_FILE=$T/no-subgid; NSSWITCH_FILE=$T/no-nsswitch
 for fn in check_sha release_api lock_id check_content_tree id_taken subid_taken subid_files_only content_resolves content_id as_content \
           live_content_procs kill_content_procs snapshot_content content_clients_check ext_marker_file ext_marker ext_marker_write \
-          db_ext_marker content_ext_prepare stale_work_clean content_import_ext; do
+          db_ext_marker content_ext_prepare stale_work_clean ext_space_check content_import_ext; do
   def=$(sed -n "/^$fn() {/,/^}/p" "$here/echo-ctl")
   [[ -n $def ]] || def=$(grep -E "^$fn\(\) \{.*\}$" "$here/echo-ctl" || true)
   [[ -n $def ]] || fail "в echo-ctl нет функции $fn"
@@ -255,20 +257,49 @@ run "$C" "$now"; [[ $rc == 0 ]] || fail "после восстановления
 # диспетчер: число аргументов
 grep -A2 '^  content-import-ext)' "$here/echo-ctl" | grep -q '\[\[ \$# -eq 3 \]\]' || fail "content-import-ext не проверяет число аргументов"
 grep -A2 '^  content-ext-prepare)' "$here/echo-ctl" | grep -q '\[\[ \$# -eq 1 \]\]' || fail "content-ext-prepare не проверяет число аргументов"
-# распаковка тем же порядком, что в workflow (umask 027, tar -xzf от echo-deploy, затем chmod -R, mv -T): все файлы получают группу
-# каталога, соседям не видны, импорт проходит
-mkdir -p "$T/src/content/kuhni/2026-12/channels"; printf 'x\n' > "$T/src/content/kuhni/2026-12/01-kak-vybrat.md"
-printf 'x\n' > "$T/src/content/kuhni/2026-12/channels/01-kak-vybrat.tg.md"
-tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$T/src.tgz" -C "$T/src" content; chmod 644 "$T/src.tgz"
-rm -rf "${EXT:?}/$B"
-runuser -u nobody -- /bin/bash -c 'set -e; umask 027; d=$1; mkdir "$d.tmp"; tar -xzf "$2" -C "$d.tmp" 2>/dev/null; test -d "$d.tmp/content"
-  chmod -R u+rwX,g+rX,g-w,o-rwx "$d.tmp"; mv -T "$d.tmp" "$d"' _ "$EXT/$B" "$T/src.tgz"
-[[ -z "$(find "$EXT/$B" ! -gid "$CONTENT_ID" -print -quit)" ]] || fail "после распаковки tar не все файлы в группе каталога: $(find "$EXT/$B" ! -gid "$CONTENT_ID" | head -3)"
-! runuser -u daemon -- cat "$EXT/$B/content/kuhni/2026-12/01-kak-vybrat.md" >/dev/null 2>&1 || fail "посторонний читает распакованную статью"
-run "$B" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "распакованный как в workflow каталог не импортирован"; }
-grep -q 'channels/01-kak-vybrat.tg.md' "$T/py-calls" || fail "вариант из распакованного архива не попал в снимок"
-grep -q 'chmod -R u+rwX,g+rX,g-w,o-rwx \$d.tmp' "$here/../.github/workflows/content-deliver.yml" || fail "workflow распаковывает не так, как проверено здесь"
-grep -q 'set -e; umask 027;' "$here/../.github/workflows/content-deliver.yml" || fail "workflow распаковывает без umask 027"
+# сборка каталога настоящими скриптами доставки (упаковка и ext-remote.sh от echo-deploy): файлы получают группу каталога, соседям не видны
+pack=$here/../scripts/content_ext_pack.py; remote=$here/../scripts/content-repo/ext-remote.sh
+rmt() { runuser -u nobody -- env EXT_ROOT="$EXT" bash -s -- "$@" < "$remote"; }
+deliver() {  # deliver SHA: упаковка $T/src относительно лежащего на сервере, куски, сборка; итог упаковки в $T/packed
+  local full up base
+  rmt have > "$T/have" || fail "список файлов сервера не получен"
+  base=$(sed -n '1s/^base //p' "$T/have")
+  python3 -I "$pack" "$T/src" "$T/src.tgz" 1765700000 "$T/have" > "$T/packed" || fail "упаковка: $(cat "$T/packed")"
+  full=$(sha256sum < "$T/src.tgz" | cut -d' ' -f1); up=$EXT/$1.up-${full:0:12}
+  runuser -u nobody -- mkdir "$up"; runuser -u nobody -- /bin/bash -c 'cat > "$1/p.0000"' _ "$up" < "$T/src.tgz"
+  rmt build "$1" "${base:-none}" "$full" || fail "сборка каталога $1"
+}
+art() { mkdir -p "$T/src/content/$1/2026-12"; printf 'x\n' > "$T/src/content/$1/2026-12/$2.md"; }
+art kuhni 01-kak-vybrat; mkdir "$T/src/content/kuhni/2026-12/channels"; printf 'x\n' > "$T/src/content/kuhni/2026-12/channels/01-kak-vybrat.tg.md"
+rm -rf "${EXT:?}/"*; deliver "$B"
+[[ -z "$(find "$EXT/$B" ! -gid "$CONTENT_ID" -print -quit)" ]] || fail "после сборки не все файлы в группе каталога: $(find "$EXT/$B" ! -gid "$CONTENT_ID" | head -3)"
+! runuser -u daemon -- cat "$EXT/$B/content/kuhni/2026-12/01-kak-vybrat.md" >/dev/null 2>&1 || fail "посторонний читает собранную статью"
+[[ -z "$(find "$EXT/$B" -mindepth 1 -maxdepth 1 ! -name content)" ]] || fail "в каталоге коммита остались списки доставки"
+run "$B" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "собранный каталог не импортирован"; }
+grep -q 'channels/01-kak-vybrat.tg.md' "$T/py-calls" || fail "вариант из собранного каталога не попал в снимок"
+# Issue 893: объем сверх прежнего предела 250 МБ доставляется, следующая доставка везет только новое, прошлый каталог потом можно удалить
+for i in {1..27}; do
+  art okna "$i-foto"; mkdir "$T/src/content/okna/2026-12/$i-foto.media"
+  for j in {0..9}; do head -c 1048576 /dev/zero > "$T/src/content/okna/2026-12/$i-foto.media/p$j.png"; done
+done
+deliver "$A"; (( $(find "$EXT/$A" -type f -printf '%s\n' | awk '{ s += $1 } END { print s }') > 262144000 )) || fail "проверочный объем не больше 250 МБ"
+run "$A" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "объем сверх 250 МБ не импортирован"; }
+[[ "$(tr ' ' '\n' < "$T/py-calls" | grep -c '\.png$')" == 270 ]] || fail "в снимок попали не все картинки"
+art kuhni 02-novaya; deliver "$C"
+grep -qx 'в архиве файлов: 1, байт: 2; уже на сервере: 299' "$T/packed" || fail "вторая доставка везет не только новое: $(cat "$T/packed")"
+rm -rf "${EXT:?}/$A" "${EXT:?}/$B"
+run "$C" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "каталог, собранный из прошлого, не импортирован"; }
+[[ "$(tr ' ' '\n' < "$T/py-calls" | grep -c '\.png$')" == 270 ]] || fail "картинки прошлой доставки потеряны"
+noleak "доставка сверх 250 МБ"
+# места нет под две копии снимка и запас: отказ до снимка, в канале только числа; ровно хватает: идет
+size=$(find "$EXT/$C" -type f -printf '%s\n' | awk '{ s += $1 } END { printf "%.0f", s }')
+FREE=$((2 * size + EXT_DISK_RESERVE - 1)); run "$C" "$now"
+[[ $rc != 0 && ! -s $T/py-calls ]] || fail "импорт начат без места на диске"
+grep -q 'мало места на диске' "$T/err" || fail "нет причины отказа по месту"; noleak "нет места"
+FREE=$((FREE + 1)); run "$C" "$now"; [[ $rc == 0 ]] || fail "импорт отвергнут, когда места ровно хватает"
+FREE=мусор; run "$C" "$now"; [[ $rc != 0 && ! -s $T/py-calls ]] || fail "неизвестное место на диске принято"
+FREE=100000000000; rm -rf "$T/src"
+echo "OK: доставка сверх 250 МБ"
 # соседи по серверу (любой локальный пользователь, кроме echo-deploy и идентификатора копирования) статьи не читают даже по известному SHA
 mkext "$A"
 ! runuser -u daemon -- cat "$EXT/$A/content/kuhni/2026-12/01-kak-vybrat.md" >/dev/null 2>&1 || fail "посторонний пользователь читает статью по SHA"
@@ -283,7 +314,7 @@ run "$A" "$now"; [[ $rc != 0 && ! -s $T/py-calls ]] || fail "нечитаемы�
 EXTRA=5100 mkext "$C"
 run "$C" "$now"; [[ $rc == 0 ]] || { tail -3 "$LOG" >&2; fail "5100 файлов ech-content отвергнуты"; }
 ( set -e; check_content_tree "$EXT/$C/content" ) >/dev/null 2>&1 && fail "пределы релиза приняли 5100 файлов"
-[[ "$(sed -n 's/^EXT_MAX_ENTRIES=\([0-9]*\) EXT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "50000 262144000" ]] || fail "пределы ech-content в echo-ctl"
+[[ "$(sed -n 's/^EXT_MAX_ENTRIES=\([0-9]*\) EXT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "50000 2147483648" ]] || fail "пределы ech-content в echo-ctl"
 [[ "$(sed -n 's/^CT_MAX_ENTRIES=\([0-9]*\) CT_MAX_BYTES=\([0-9]*\)$/\1 \2/p' "$here/echo-ctl")" == "5000 52428800" ]] || fail "пределы релиза в echo-ctl изменились"
 # снимок прерванного запуска (SIGKILL, перезагрузка) в /var/tmp убирается следующим импортом; чужие каталоги не трогаются
 mkdir -m 0700 /var/tmp/echo-content.STALEtest; : > /var/tmp/echo-content.STALEtest/x.md

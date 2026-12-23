@@ -10,10 +10,10 @@ from fastapi.responses import JSONResponse
 
 from echo_api import article_opportunities as ao
 from echo_api.admin_routes import require_admin, require_section
+from echo_api.route_tools import NO_STORE
 
 router = APIRouter(prefix="/api/admin/article-opportunities", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-NO_STORE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 
 
 @router.get("/examples", dependencies=[Depends(require_clients)])

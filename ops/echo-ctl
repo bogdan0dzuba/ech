@@ -76,7 +76,8 @@ PUBLIC_CLIENTS="echo-ai"
 CT_MAX_ENTRIES=5000 CT_MAX_BYTES=52428800
 CT_TOPICS=0   # наборы тем только в снимке ech-content (content_import_ext); значение из окружения вызова не берется
 CT_MEDIA=0    # картинки статей (<основа>.media) только в снимке ech-content (content_import_ext), как CT_TOPICS
-EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=262144000
+EXT_MAX_ENTRIES=50000 EXT_MAX_BYTES=2147483648
+EXT_DISK_RESERVE=2147483648   # импорт ech-content не начинается, если после двух копий снимка останется меньше 2 ГБ (база на том же диске, Issue 893)
 
 # Выключатели и несекретные настройки службы, которые ставит и снимает `set-public`/`unset-public` (Issue 636, A11-05):
 # имя и допустимые значения (расширенное регулярное выражение на всю строку, без повторов {n}: mawk на раннере их во
@@ -377,7 +378,7 @@ check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES 
   [[ $n -le $max_n ]] || die "content: больше $max_n файлов и каталогов"
   [[ -z "$(find "$d" -type f -size +1024k -print -quit)" ]] || die "content: файл больше 1 МБ"
   [[ -z "$(find "$d" -type f -links +1 -print -quit)" ]] || die "content: жесткая ссылка"
-  size=$(find "$d" -type f -printf '%s\n' | awk '{ s += $1 } END { printf "%d", s }')   # сумма размеров файлов (du -sb у coreutils и uutils считает каталоги по-разному)
+  size=$(find "$d" -type f -printf '%s\n' | awk '{ s += $1 } END { printf "%.0f", s }')   # сумма размеров файлов (du -sb у coreutils и uutils считает каталоги по-разному); %.0f: %d у части версий awk обрезает сумму на 2^31-1
   [[ "$size" =~ ^[0-9]+$ && $size -le $max_b ]] || die "content: больше $max_b байт"
 }
 id_taken() {  # id_taken ЧИСЛО: есть ли учетная запись или группа с таким uid/gid ИЛИ с таким ИМЕНЕМ (setpriv ищет имя раньше номера)
@@ -524,6 +525,13 @@ stale_work_clean() {  # снимки /var/tmp/echo-content.* прошлых за
   find /var/tmp -mindepth 1 -maxdepth 1 -type d -user 0 -name 'echo-content.*' -exec rm -rf -- {} + 2>/dev/null \
     || log "ПРЕДУПРЕЖДЕНИЕ: старые снимки /var/tmp/echo-content.* убрать не удалось"
 }
+ext_space_check() {  # ext_space_check DIR: место под две копии снимка (hold/d и hold/r в snapshot_content) и запас; только числа, без имен
+  local size free
+  size=$(find "$1" -type f -printf '%s\n' 2>>"$LOG" | awk '{ s += $1 } END { printf "%.0f", s }') || die "размер каталога коммита не определен"
+  free=$(df --output=avail -B1 /var/tmp | tail -n 1 | tr -d ' ') || die "свободное место не определено"
+  [[ "$size" =~ ^[0-9]{1,15}$ && "$free" =~ ^[0-9]{1,18}$ ]] || die "размер каталога коммита или свободное место не определены"
+  (( free >= 2 * size + EXT_DISK_RESERVE )) || die "мало места на диске для снимка: свободно $free, нужно $((2 * size + EXT_DISK_RESERVE)) байт"
+}
 content_import_ext() {  # content_import_ext SHA CT
   local sha=$1 ct=$2 m last cur api vid heads src rc missing summary
   check_sha "$sha"
@@ -543,6 +551,7 @@ content_import_ext() {  # content_import_ext SHA CT
   heads=$(run_py_as_echo "$vid" "$api" -m alembic current 2>/dev/null || true)   # в переменную: grep -q под pipefail дал бы ложный отказ по SIGPIPE
   [[ "$heads" == *'(head)'* ]] || die "миграции не на head: сначала migrate $cur"
   stale_work_clean   # под общей блокировкой echo-ctl другого импорта сейчас нет: любой echo-content.* остался от прерванного запуска
+  ext_space_check "$src"
   work=$(mktemp -d /var/tmp/echo-content.XXXXXX) || die "не удалось создать рабочий каталог"
   trap 'rm -rf -- "$work"' EXIT
   # Каталог снимка виден в /var/tmp (1777): проходит только группа (на время снимка идентификатор копирования, его основная группа;

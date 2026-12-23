@@ -662,7 +662,7 @@ def test_delivery_archive_carries_media_and_importer_reads_them_identically(tmp_
     files, _ = pack.select(src)
     assert sorted(f.rsplit("/", 1)[1] for f in files if ".media/" in f) == ["hero.png", "schema.webp"]
     archive = tmp_path / "a.tgz"
-    archive.write_bytes(pack.build(src, files, 1765700000))
+    pack.build(src, files, 1765700000, archive, {})
     dest = tmp_path / "server"
     dest.mkdir()
     with tarfile.open(archive) as t:

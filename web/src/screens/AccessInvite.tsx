@@ -11,6 +11,7 @@ import { decodeHost } from "../domain";
 import { qrMatrix, qrPath } from "../qr/matrix";
 import type { SiteSetup } from "../api/types";
 import { blogLag, common, connectionMark, onSetupChanged, setupChanged } from "../siteSetup";
+import { firstProbe } from "../loadProbe";
 import { Consent } from "./SiteSetupCard";
 import { TELEGRAM_CHANGED } from "../tgChannel";
 
@@ -197,12 +198,12 @@ export default function AccessInvite({ onlyActive = false }: { onlyActive?: bool
   const me = useMe();
   const domain = siteDomain(me.site?.url);
   if (!isOwner(me) || me.support || !domain) return null;
-  return <InviteCard key={`${me.client.id}|${domain}`} onlyActive={onlyActive} project={me.client.id} domain={domain} sender={senderLine(me)} yandexNow={connectionMark(me)}
+  return <InviteCard key={`${me.client.id}|${domain}`} onlyActive={onlyActive} project={me.client.id} domain={domain} site={me.site!.url} sender={senderLine(me)} yandexNow={connectionMark(me)}
     shown={["yandex", "google"].map((p) => me.connections?.some((c) => c.provider === p && c.status === "connected") === true).join("|")} />;
 }
 
 /** shown: что /api/me говорит о Яндексе и Google (подключены ли). */
-function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: { onlyActive: boolean; project: string; domain: string; sender: string; yandexNow: string; shown: string }) {
+function InviteCard({ onlyActive, project, domain, site, sender, yandexNow, shown }: { onlyActive: boolean; project: string; domain: string; site: string; sender: string; yandexNow: string; shown: string }) {
   const api = useApi();
   const { refreshQuiet } = useSession();
   const [data, setData] = useState<AccessLink | null>(null);
@@ -217,6 +218,7 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
   const [error, setError] = useState<string | null>(null);
   const [setup, setSetup] = useState<SiteSetup | null | "loading" | "failed">("loading");
   const [notice, setNotice] = useState<string | null>(null);
+  const [looking, setLooking] = useState(false); // смотрим сайт первый раз: от ответа зависит, предложим ли блог
   const [noBlog, setNoBlog] = useState(false); // сотрудник снял отметку: блог вместе со ссылкой не заводим
   const alive = useRef(false);
   const sequence = useRef(0);
@@ -307,6 +309,15 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     return () => window.removeEventListener(COPY_OVERWRITTEN, overwritten);
   }, []);
 
+  useEffect(() => {
+    if (onlyActive) return;
+    let live = true;
+    void firstProbe(api, site, (on) => live && setLooking(on)).then((fresh) => { if (fresh && live) void reread.current(); });
+    return () => {
+      live = false;
+    };
+  }, [api, project, site, onlyActive]);
+
   // Настройка еще не запущена: согласие на нее дает эта же кнопка, список действий показан рядом. Не загрузилось:
   // выдаем только ссылку и говорим об этом.
   useEffect(() => {
@@ -333,6 +344,27 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
     <input type="checkbox" checked={!noBlog} disabled={busy} onChange={(event) => setNoBlog(!event.target.checked)} />{" "}
     Завести блог <strong>{offer.name}</strong>: статьи будут выходить там сами. По этой же ссылке клиент увидит, что добавить в настройки домена. Сайт на Тильде не изменится.
   </label>;
+
+  // Ссылка уже у клиента, а сайт осмотрели позже: блог добавляем к ней же, новая не нужна
+  async function addBlog(host: string) {
+    if (!validScope() || working.current) return;
+    working.current = true;
+    ++sequence.current;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await api.addAccessBlog(domain, host);
+      if (validScope()) setNotice("Блог заведен. Клиент увидит записи домена по той же ссылке: попросите его открыть ее еще раз.");
+      void refreshQuiet().then((done) => { if (!done) stale.current = true; });
+    } catch (e) {
+      if (validScope()) setError(errorText(e));
+    } finally {
+      working.current = false;
+      if (validScope()) setBusy(false);
+    }
+    void reread.current();
+  }
 
   async function issue(forget = false) {
     if (!validScope() || working.current) return;
@@ -485,6 +517,11 @@ function InviteCard({ onlyActive, project, domain, sender, yandexNow, shown }: {
         {showQr && <InviteQr url={url} />}
         {showMessage && <textarea readOnly rows={5} aria-label="Сообщение клиенту" value={invitationMessage(sender, domain, url)} onFocus={(event) => event.currentTarget.select()} />}
       </>}
+      {looking && <p className="small muted" role="status">Проверяем сайт, до полуминуты. Если на нем нет своего блога, предложим его завести.</p>}
+      {!confirm && data.active && offer && <div className="stack" data-blog-add>
+        <p className="small">Статьям пока негде выходить. Заведите блог <strong>{offer.name}</strong>: записи домена клиент увидит по этой же ссылке. Сайт на Тильде не изменится.</p>
+        <div className="row"><button type="button" className="btn" disabled={busy} onClick={() => void addBlog(offer.host)}>Завести блог</button></div>
+      </div>}
       {!confirm && !data.active && <>{consent}{blogConsent}</>}
       {!confirm && <div className="row">
         {data.active

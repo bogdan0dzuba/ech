@@ -83,6 +83,18 @@ describe("способ и адрес блога", () => {
     expect(hasAutoConnect(m)).toBe(false);
   });
 
+  it("Битрикс и самописный без раздела статей: первым блог на поддомене, помощнику способ не навязан (№1206)", () => {
+    for (const engine of ["bitrix", "other"] as const) {
+      const s = site({ engine });
+      expect(bestMethod(s, null)).toBe("subdomain");
+      expect(primaryAction("subdomain", engine)).toBe("auto");
+      expect(connectContext(s, null, "https://app.echo-ai.tech").method).toBeNull();
+      expect(bestMethod({ ...s, url: "https://client.github.io" }, null)).toBeNull(); // своего домена нет
+      expect(bestMethod(s, probe({ engine: "unknown", generator: undefined, blog: { status: "found", url: "https://lida.example/blog/", via: "link" } }))).toBe("section");
+    }
+    expect(bestMethod(site({ engine: "unknown" }), null)).toBeNull(); // сначала спросим движок
+  });
+
   it("сохраненный ответ важнее найденного пробой адреса", () => {
     expect(blogAddress(site({ blog_place: "path", blog_url: "https://lida.example/news/" }), probe())).toEqual({ url: "https://lida.example/news/", found: false });
     expect(blogAddress(site({ blog_place: "subdomain" }), probe())).toBeNull();

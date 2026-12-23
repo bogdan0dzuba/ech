@@ -2135,9 +2135,26 @@ def _needs_now(db: Session, client_id, setup: SiteSetup, conn, lag: str | None) 
     if connected:
         return [n for n in needs if n["code"] != "connect_yandex"]
     link = access_invites.statuses(db, client_id)
-    waits = link is not None and link["active"] and (
-        link["steps"]["yandex"]["status"] in ("pending", "waiting", "failed"))
-    return [{**n, "link": True} if waits and n["code"] == "connect_yandex" else n for n in needs]
+    status = link["steps"]["yandex"]["status"] if link is not None and link["active"] else None
+    mark = ({"link": True} if status in ("pending", "waiting", "failed")
+            else {"skipped": True} if status == "skipped" else {})  # отложил клиент: сотруднику нужны варианты
+    return [{**n, **mark} if n["code"] == "connect_yandex" else n for n in needs]
+
+
+CODE_NEEDS = frozenset(("install_code", "install_plugin", "allow_plugin", "approve_repo_pr"))
+WM_STUCK = frozenset(("connect_yandex", "add_webmaster", "grant_webmaster", "webmaster_limit", "webmaster_other_code"))
+
+
+def confirms_webmaster(db: Session, site: Site) -> bool:
+    """Права на сайт в Вебмастере подтвердит идущая настройка, когда на сайте появится код: о нем просит ее карточка.
+    Подтвержденные раньше права настройка заново не проверяет. Вебмастеру мешает другое или
+    клиент дал доступ только на чтение: сами не подтвердим."""
+    setup, conn = setup_of(db, site.client_id), connections.get(db, site.client_id)
+    codes = {n["code"] for n in setup.needs} if setup is not None else set()
+    return (setup is not None and setup.status == "active" and setup.host == host_of(site.url)
+            and site.wm_state != "VERIFIED" and "webmaster_add" in (setup.consent_actions or ())
+            and bool(codes & CODE_NEEDS) and not codes & WM_STUCK
+            and conn is not None and conn.status == "active" and _may_write_account(conn, setup))
 
 
 def view(db: Session, client_id) -> dict:

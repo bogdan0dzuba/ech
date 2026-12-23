@@ -23,6 +23,7 @@ h1 { font-size: 26px; line-height: 1.2; margin: 12px 0 }
 h2 { font-size: 20px; margin: 0 }
 p { margin: 8px 0 16px }
 .brand { font-weight: 700; color: #3159a5 }
+#notice { position: sticky; top: 8px; z-index: 1; box-shadow: 0 4px 16px rgba(20, 40, 80, .18) }
 .card { background: white; border: 1px solid #dce2ea; border-radius: 16px; padding: 20px; margin: 16px 0;
   overflow-wrap: anywhere }
 button {
@@ -207,10 +208,23 @@ a { color: #2358b8 }
  });
  const tgAsk = () => tgRun(async () => {
    const {code, ...tg} = await request('telegram/code', {token});
-   tgSetSkip(false); tgCode = code; tgUntil = tg.expires_at; show({...last, telegram: tg});
+   tgSetSkip(false); tgBot = false; tgCode = code; tgUntil = tg.expires_at; show({...last, telegram: tg});
  });
- const tgAccept = found_at => tgRun(async () => show({...last, telegram: await request('telegram/confirm',
-   {token, found_at, consent:true, consent_version:'TGVERSION'})}));
+ const botTrouble = ['bot_not_admin', 'bot_removed', 'no_post_right', 'channel_not_found'];
+ let tgBot = false; // последнее подтверждение не прошло из-за прав бота
+ const tgAccept = found_at => tgRun(async () => {
+   try {
+     const telegram = await request('telegram/confirm', {token, found_at, consent:true, consent_version:'TGVERSION'});
+     tgBot = false; show({...last, telegram});
+   } catch (error) {
+     if (botTrouble.includes(error.message)) { tgBot = true; show(last); }
+     throw error;
+   }
+ });
+ const botLink = (parent, tg) => {
+   const link = add(parent, 'a', 'Добавить в Telegram', 'button');
+   link.href = tg.add_url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+ };
  const tgPoll = () => {
    clearTimeout(tgTimer);
    if (tgStatus !== 'waiting') return;
@@ -242,6 +256,7 @@ a { color: #2358b8 }
        ? ' Подключить его можно и сейчас. Без вашего разрешения анонсов не будет.' : ''), 'status');
      add(card, 'p', 'TGCONSENT', 'muted');
      add(card, 'button', 'Да, разрешить и подключить').onclick = () => tgAccept(tg.found_at);
+     if (tgBot) botLink(card, tg); // боту не хватает прав: исправить можно, не ища ссылку
      add(card, 'button', 'Нет, другой канал', 'secondary').onclick = tgAsk;
      if (tgSkipped) return {open:false, connected:false}; // найденный канал еще не согласие: пропуск остается в силе
      tgSkipButton(card);
@@ -251,8 +266,7 @@ a { color: #2358b8 }
      const steps = add(card, 'ol', '');
      const first = add(steps, 'li',
        'Добавьте бота @' + tg.bot + ' в администраторы канала с правом «Публикация сообщений».');
-     const link = add(first, 'a', 'Добавить в Telegram', 'button');
-     link.href = tg.add_url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+     botLink(first, tg);
      const second = add(steps, 'li', 'Опубликуйте в канале код отдельным сообщением:');
      if (tgCode) {
        add(second, 'code', tgCode);
@@ -371,10 +385,13 @@ a { color: #2358b8 }
   return s.dns && s.dns.status === 'wait' ? 'Адрес пока не открылся. Страницу можно закрыть: мы проверим сами.' : '';
  };
  const siteCheck = () => run(async () => {
+   const dns = site => site && site.dns && site.dns.status, before = dns(last.site);
    const result = await siteAsk('site/check');
    if (!result) return;
    show({...last, site:result.site});
-   notice(siteNote = result.soon ? 'Мы только что проверяли. Нажмите еще раз через полминуты.' : siteWait());
+   const found = dns(result.site) === 'done' && before !== 'done'; // запись на месте: «только что проверяли» не о ней
+   notice(siteNote = found ? ('Адрес для статей подключен. ' + siteWait()).trim() : result.soon
+     ? 'Мы только что проверяли. Нажмите еще раз через полминуты.' : siteWait());
  });
  const noPlugin = 'Плагина на сайте нет';
  // WordPress стоит в папке сайта (/blog): снаружи это не видно, папку называет человек. Помним, что он ввел, пока
@@ -431,6 +448,18 @@ a { color: #2358b8 }
  // специалисту оба написания: в панели домена и в коде сайта бывает любое
  const bothNames = (name, host) => name && name !== host ? name + ' (' + host + ')' : host;
  const siteName = () => bothNames(last.name, last.domain);
+ // задания для того, кто ведет сайт; нужны и код, и запись домена: человек пересылает одно, а не два
+ const codeTask = code => 'Поставить код на сайт ' + siteName() + '.\\n\\n' +
+   code.text + '\\n\\n' + code.steps.map((text, i) => (i + 1) + '. ' + text).join('\\n') +
+   (code.replace ? '\\n\\n' + (code.empty ? 'Пустую строку' : 'Прежний код') + ' yandex-verification заменить.' : '') +
+   '\\n\\nДругие счетчики и настройки сайта не менять.';
+ const dnsTask = dns => {
+   const fix = (dns.fix || []).join(' ');
+   return (fix ? 'Исправить адрес ' + bothNames(dns.name, dns.host) + '. ' + fix + ' Другие записи домена не менять.'
+     : 'Добавить ' + (dns.records.length > 1 ? 'записи' : 'запись') + ' домена для ' + bothNames(dns.name, dns.host) +
+     ', другие записи не менять.') + '\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short +
+     ' (полное ' + r.name + ')\\nЗначение: ' + r.value).join('\\n\\n');
+ };
  const checkText = code => (code.check === 'off'
    ? 'На сайте есть код счетчика № ' + code.counter_id + ', но сам он не включается: так бывает, когда счетчик ждет ' +
      'согласия посетителя или отключен. Проверьте, что он включается.'
@@ -452,6 +481,7 @@ a { color: #2358b8 }
    let checking = Boolean(site.checking); // сайт еще смотрим: нужен ли код, пока неизвестно
    const later = []; // работа того, кто ведет сайт: доступов от человека она не требует
    const {wordpress: wp, code, dns, google} = site;
+   const whole = Boolean(code && code.status === 'ready' && dns && dns.status === 'pending' && dns.records.length);
    by('wpoff').hidden = !wp;
    if (wp) {
      const item = card('Сайт на WordPress');
@@ -533,11 +563,10 @@ a { color: #2358b8 }
          add(item, 'p', 'Смотрим, стоит ли он уже. Если нет, код появится здесь через минуту или две.');
        else {
          add(item, 'p', techWork);
-         copyButton(item, 'Скопировать задание с кодом', 'Поставить код на сайт ' + siteName() + '.\\n\\n' +
-           code.text + '\\n\\n' + code.steps.map((text, i) => (i + 1) + '. ' + text).join('\\n') +
-           (code.replace ? '\\n\\n' + (code.empty ? 'Пустую строку' : 'Прежний код') +
-             ' yandex-verification заменить.' : '') +
-           '\\n\\nДругие счетчики и настройки сайта не менять.');
+         if (whole) copyButton(item, 'Скопировать все задание: код и ' +
+           (dns.records.length > 1 ? 'записи' : 'запись') + ' домена',
+           'Два дела для сайта.\\n\\nПервое. ' + codeTask(code) + '\\n\\nВторое. ' + dnsTask(dns));
+         else copyButton(item, 'Скопировать задание с кодом', codeTask(code));
          const own = fold(item, 'Поставить код самому');
          if (code.replace) add(own, 'p', code.empty ? 'На сайте есть пустая строка yandex-verification. Замените ее.' :
            'На сайте стоит прежний код (yandex-verification). Замените его.');
@@ -586,11 +615,9 @@ a { color: #2358b8 }
            : 'нужна новая запись. Сайт и почту она не меняет.'));
        add(item, 'p', techWork);
        const task = many ? 'Скопировать задание с записями' : 'Скопировать задание с записью';
-       copyButton(item, task, (fix ? 'Исправить адрес ' +
-         bothNames(dns.name, dns.host) + '. ' + fix + ' Другие записи домена не менять.'
-         : 'Добавить ' + (many ? 'записи' : 'запись') + ' домена для ' + bothNames(dns.name, dns.host) +
-         ', другие записи не менять.') + '\\n\\n' + dns.records.map(r => 'Тип: ' + r.type + '\\nИмя: ' + r.short +
-         ' (полное ' + r.name + ')\\nЗначение: ' + r.value).join('\\n\\n'));
+       if (whole) add(item, 'p', (many ? 'Эти записи уже есть' : 'Эта запись уже есть') + ' в общем задании выше. ' +
+         'Копируйте отдельно, только если доменом занимается другой человек.');
+       copyButton(item, task, dnsTask(dns));
        const own = fold(item, fix ? 'Исправить самому' : 'Добавить ' + (many ? 'записи' : 'запись') + ' самому');
        dns.records.forEach(record => {
          const list = add(own, 'ol', '');
@@ -776,7 +803,15 @@ a { color: #2358b8 }
      'ничего не нужно. ' + rest + 'Страницу можно закрыть.' : data.site && data.site.dns &&
      data.site.dns.status === 'wait' ? 'Доступ получен, проверяем адрес для статей. Страницу можно закрыть.' :
      'Готово. Страницу можно закрыть, дальше все сделаем мы.';
-   by('done').hidden = open > 0 || off || !connected; // отключенный сервис это не «готово»
+   // без Яндекса ни счетчика, ни сайта в Вебмастере не будет: «все сделаем мы» неправда
+   const noYandex = data.yandex.status === 'skipped';
+   const calm = !(data.site && (data.site.stopped || data.site.review)) && !checking && !stuck;
+   if (noYandex) by('done').textContent = (!connected ? '' : calm ? 'То, что вы подключили, получено. ' :
+     by('done').textContent + ' ') + 'Без Яндекса мы не сможем ' +
+     'поставить счетчик посещений и добавить сайт в Вебмастер. Аккаунта нет? Он бесплатный: нажмите кнопку ' +
+     'подключения в карточке Яндекса и на странице входа создайте его. Можно и позже, по этой же ссылке. ' +
+     'Не получается: напишите тому, кто прислал ссылку. ' + (calm || !connected ? rest : '');
+   by('done').hidden = open > 0 || off || !(connected || noYandex); // отключенный сервис это не «готово»
    by('content').hidden = false; notice(codeNote ? texts.code_expired : '');
  }
  const texts = {

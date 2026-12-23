@@ -16,6 +16,25 @@ function probeOnce(api: Api, url: string): Promise<SiteProbe> {
 }
 
 /**
+ * Сайт только что добавили в «Моих сайтах», и его еще никто не смотрел: без пробы сервер не знает, предлагать ли блог
+ * (решение 1446). Смотрим один раз. true: появилась новая проба, показанное пора перечитать.
+ */
+export async function firstProbe(api: Api, url: string, looking: (on: boolean) => void): Promise<boolean> {
+  const last = await Promise.resolve().then(() => api.getProbe()).catch(() => undefined);
+  if (last === undefined) return false;
+  if (last && probeIsFor(last, url) && (last.status === "ok" || !last.checked_at || Date.now() - Date.parse(last.checked_at) < RETRY_MS)) return false; // неудачную повторяем не сразу
+  looking(true);
+  try {
+    await probeOnce(api, url);
+    return true;
+  } catch {
+    return false; // частота или сбой: ссылку можно выдать и так
+  } finally {
+    looking(false);
+  }
+}
+
+/**
  * Проба сайта для экрана блога, где нужен движок. На шаге «Сайт» своя кнопка: фоновая проба заняла бы ее предел частоты. Сайт, заведенный в «Моих сайтах», еще не смотрели, и кабинет спрашивал движок
  * у человека (отчет о проверке TERO, Issue #1206). Движка нет ни у сайта, ни в последней пробе: смотрим сайт сами. Движок,
  * выбранный человеком, пробу не запускает. show получает последнюю пробу сразу, а новую, когда она готова.

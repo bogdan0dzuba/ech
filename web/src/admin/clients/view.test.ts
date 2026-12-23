@@ -26,6 +26,8 @@ describe("следующий шаг: настройка сайта", () => {
   it("называет причину настройки, а не общий код", () => {
     expect(nextActionText({ code: "site_setup", who: "team", reason: "check_account" }).title).toBe("Подтвердите, что доступ дал клиент");
     expect(nextActionText({ code: "site_setup", who: "client", reason: null }).title).toBe("Настройка сайта ждет вас");
+    expect(nextActionText({ code: "publish_action_required", who: "team", reason: "place_unknown" }).hint).toMatch(/^Выберите за клиента/);
+    expect(nextActionText({ code: "publish_action_required", who: "client", reason: "place_unknown" }).hint).toMatch(/^Клиент не ответил/);
     expect(nextActionText({ code: "setup_running", who: "team" }).title).toBe("Настройка сайта идет");
   });
 });

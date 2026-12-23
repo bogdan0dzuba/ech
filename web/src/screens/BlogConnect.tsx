@@ -9,10 +9,10 @@ import { agentConnectPrompt, developerSpec, HANDOFF_NO_LINK, handoffLink, selfSt
 import { githubChoosePending } from "../connectReturn";
 import { loadProbe } from "../loadProbe";
 import { errorText } from "../errors";
-import { expectedButHost } from "../expectedSite";
+import { expectedEngine } from "../expectedSite";
 import { platformOf } from "../found";
 import { ENGINE_LABEL } from "../guides";
-import { isOwner } from "../roles";
+import { hasSection, isOwner } from "../roles";
 import { Badge, toast, type Tone as BadgeTone } from "../ui/kit";
 import { BlogCard } from "./BlogCard";
 import { BlogPlaceQuestion } from "./BlogPlace";
@@ -153,6 +153,8 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   // домен подтвержден, а блог не откроется: подключать заново нечего, помеху и запись домена показывает карточка блога
   const blocked = blogBlocked(pc);
   const connected = pc?.state === "connected" || pc?.state === "team_pending" || blocked;
+  // формат подтверждает сотрудник с разделом «Клиенты», а не безымянные «мы»
+  const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && !me.support && hasSection(me, "clients");
   const cardInPanel = panel === "auto" && method === "subdomain";
   const platform = platformOf(site.url);
   const primary = primaryAction(method, engine, platform);
@@ -185,7 +187,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       const hint = placeHint(probe, cur.url);
       let changed = false;
       if (method === "github_app" && engine === "static" && cur.engine !== "static") {
-        await api.saveSite({ url: cur.url, engine: "static", metrika_counter_id: cur.metrika_counter_id, expected: expectedButHost(cur) });
+        await api.saveSite({ url: cur.url, engine: "static", expected: expectedEngine(cur) });
         changed = true;
       }
       if ((method === "github_app" || method === "wordpress" || method === "tilda") && !cur.blog_place && hint?.place === "path" && hint.url) {
@@ -208,7 +210,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
     run("engine", async () => {
       const cur = me.site!;
       if (cur.engine !== e) {
-        await api.saveSite({ url: cur.url, engine: e, metrika_counter_id: cur.metrika_counter_id, expected: expectedButHost(cur) });
+        await api.saveSite({ url: cur.url, engine: e, expected: expectedEngine(cur) });
         await refresh();
       }
       setPanel(null);
@@ -264,7 +266,11 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
         </p>
       )}
       {loadError && <p className="error-text" role="alert" style={{ margin: 0 }}>{withContact(loadError)}</p>}
-      {view && view.text && <p style={{ margin: 0 }} data-status-text>{withContact(view.text)}</p>}
+      {confirmsFormat ? (
+        <p style={{ margin: 0 }} data-status-text>
+          Доступ к репозиторию есть. Статьи пойдут, когда вы подтвердите их формат: <Link to={`/admin/clients/${encodeURIComponent(me.client.id)}`}>карточка клиента</Link>, «Действия», «Формат статьи».
+        </p>
+      ) : view && view.text && <p style={{ margin: 0 }} data-status-text>{withContact(view.text)}</p>}
       {!connected && pc && pc.state !== "developer_pending" && (pc.state !== "manual" || primary === "later") && <p className="muted" style={{ margin: 0 }}>{leadText(method, Boolean(addr?.found), engine, platform)}</p>}
 
       {owner && !connected && panel === "auto" && (

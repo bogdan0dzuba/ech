@@ -620,6 +620,13 @@ class CommentedCodeTests(ProbeCase):
             self.check('<script>ym(12345678,"init",{});a=()=>b%s.c</script>' % (blank * (900_000 // len(blank))), ['12345678'])
             self.assertLess(time.process_time() - began, 5, repr(blank))
 
+    def test_many_objects_with_the_same_method_are_read_quickly(self):
+        """Приемка 1415: у каждого объекта заново складывали всех владельцев метода с этим именем."""
+        body = ''.join('var o%d={m(){}};o%d.m();' % (i, i) for i in range(20_000))
+        began = time.process_time()
+        self.check('<script>%svar z={m(){ym(12345678,"init",{})}}</script>' % body, ['12345678'], ['12345678'])
+        self.assertLess(time.process_time() - began, 5)
+
     def test_long_type_is_read_quickly(self):
         page = '<script type="%s">ym(12345678,"init",{})</script>' % ('a' * 500_000)
         started = time.monotonic()

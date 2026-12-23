@@ -977,6 +977,9 @@ class _Uses:
                 (self.made if new else self.loose)[name] += 1
             before, stop = name, use.end() if dot else -1
         self.literals = {name for name in _JS_LITERAL.findall(text) if self.private(name)}
+        # {имя: сколько раз оно стоит не у объекта страницы}; считаем один раз, иначе разбор многих объектов квадратичный
+        self.foreign = {name: sum(count for before, count in members.items() if before not in self.literals)
+                        for name, members in self.members.items()}
 
     def private(self, name, extends=False, declared=1):
         """Кроме объявления, имя стоит только перед точкой или после new (new наследника зовет методы родителя)."""
@@ -985,8 +988,9 @@ class _Uses:
     def silent(self, name, declared, owner=None):
         """Имя больше нигде не вызвано и не передано. declared: сколько упоминаний дает само объявление. owner: чей это
         метод; одноименный метод другого объекта страницы к нему не относится."""
-        members = self.members.get(name, {})
-        others = sum(count for before, count in members.items() if before == owner or before not in self.literals)
+        others = self.foreign.get(name, 0)
+        if owner in self.literals and name in self.members:
+            others += self.members[name][owner]
         return others + (0 if owner else self.bare[name]) <= declared and name not in self.called
 
     def constructed(self, name):

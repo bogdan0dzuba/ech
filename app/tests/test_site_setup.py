@@ -425,6 +425,43 @@ def test_lost_reply_is_reconciled_by_reading(db, world, write_on):
     assert ss.site_of(db, cid).metrika_counter_id == 70001
 
 
+@pytest.mark.parametrize("domains, chosen", [({"other.example": 120}, None), ({"HOST": 3}, 555002)])
+def test_unknown_creation_is_not_settled_by_running_foreign_code(db, world, write_on, domains, chosen):
+    """Приемка 1415: создание не удалось, а на сайте заработал код счетчика другого адреса. Созданным его не считаем:
+    после ожидания он проходит ту же проверку визитов."""
+    cid, uid = make(db, world, engine="tilda")
+    world.engine, world.create_mode = "tilda", "no:unavailable"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    world.counters, world.visits = [dict(THEIRS)], {555002: 123}
+    world.domains = {world.host if d == "HOST" else d: n for d, n in domains.items()}
+    real_scan(world, ['<script>ym(555002,"init",{})</script>'])
+    go(db, cid, world, 2)
+    assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"]
+    assert ss.site_of(db, cid).metrika_counter_id is None
+    db.execute(update(SiteSetupOp).values(created_at=func.now() - timedelta(minutes=16)))
+    db.commit()
+    go(db, cid, world, 2)
+    assert [(o.status, o.resource) for o in ops(db, cid, "counter_create")] == [("failed", None)]
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == chosen and world.created == 0
+    assert [n["reason"] for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"] == (
+        [] if chosen else ["other_address"])
+
+
+def test_lost_reply_finds_our_counter_next_to_a_foreign_one(db, world, write_on):
+    cid, uid = make(db, world, engine="tilda")
+    world.engine, world.create_mode = "tilda", "yes:unavailable"
+    begin(db, cid, uid)
+    go(db, cid, world)
+    world.counters.insert(0, dict(THEIRS))
+    real_scan(world, ['<script>ym(555002,"init",{})</script>'])
+    go(db, cid, world)
+    db.expire_all()
+    assert [(o.status, o.resource) for o in ops(db, cid, "counter_create")] == [("done", "70001")]
+    assert ss.site_of(db, cid).metrika_counter_id == 70001 and world.created == 1
+
+
 def test_unknown_creation_is_not_repeated_until_person_asks(db, world, write_on):
     cid, uid = make(db, world)
     world.create_mode = "no:unavailable"

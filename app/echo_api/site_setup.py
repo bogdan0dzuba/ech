@@ -529,8 +529,10 @@ class Pass:
         if _by_link(self.conn):  # доступ дан к одному домену: счетчики других сайтов клиента не берем и не показываем
             own = [c for c in fits if host_of(c["site"]) == self.host]
             shared, fits, asleep = bool(fits) and not own, own, []
-        if op is not None and op.status in OPEN and not self._settle_create(op, fits, full):
-            return
+        if op is not None and op.status in OPEN:
+            if not self._settle_create(op, fits, full):
+                return
+            op = self.last_op("counter_create")  # исход записан: найденный счетчик берем уже в этом проходе
         if self.counter is not None:
             return
         made = self._created(op)
@@ -578,12 +580,14 @@ class Pass:
             return [c for c in fits if resource_match.counter_holder(db, others, c) is None]
 
     def _settle_create(self, op: SiteSetupOp, fits: list, full: bool) -> bool:
-        """Создание с неизвестным исходом решает только список счетчиков. True: операция закрыта."""
+        """Создание с неизвестным исходом решает только список счетчиков. True: операция закрыта. Мы создаем счетчик с
+        адресом этого сайта: подошедший лишь по номеру в коде страницы создан не нами."""
         if op.before.get("account") != _account_mark(self.conn):
             self.finish_op(op.id, "failed", error="account_changed")
             return True
-        if fits:  # до создания подходящих не было (иначе бы не создавали)
-            self.finish_op(op.id, "done", resource=str(fits[0]["id"]))
+        own = [c for c in fits if resource_match.counter_fits(c, self.url)]
+        if own:  # до создания подходящих не было (иначе бы не создавали)
+            self.finish_op(op.id, "done", resource=str(own[0]["id"]))
             return True
         if full:
             self.need("counter_unknown")

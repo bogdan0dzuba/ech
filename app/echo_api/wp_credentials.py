@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api import client_rows, crypto
+from echo_api import client_rows, crypto, shown_version
 from echo_api.models import AuditLog, Client, Site, WpCredential, now
 from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 
@@ -475,11 +475,13 @@ def recheck(db: Session, checker: Checker, client_id, user_id) -> WpCredential:
     return record_check(db, row, used, result, user_id)
 
 
-def revoke(db: Session, client_id, user_id, reason: str = "client"):
+def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None):
     """Стереть доступ у нас. Возвращает (доступ до стирания, uuid) для отзыва на сайте или None, если стирать нечего.
-    Один условный UPDATE ... RETURNING по строке в базе, не по объекту в памяти."""
+    Один условный UPDATE ... RETURNING по строке в базе, не по объекту в памяти.
+    expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
     _lock_client(db, client_id)
     row = get(db, client_id, lock=True)
+    shown_version.check(db, row, expected)
     if row is None or row.status == "revoked":
         db.rollback()
         return None
@@ -538,6 +540,7 @@ def view(row: WpCredential | None) -> dict:
                 "app_password_confirmed": False, "reason": None, "checked_at": None, "updated_at": None}
     return {
         "status": STATUS_VIEW[row.status],
+        "version": shown_version.of(row),
         "site_url": row.site_url,
         "username": row.username,
         "can_reconcile": bool(row.can_reconcile) and row.status != "revoked",

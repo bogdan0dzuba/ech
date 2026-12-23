@@ -559,6 +559,21 @@ def test_disconnect_erases_everything_and_is_idempotent(web, db, bot):
     assert connect(web).status_code == 200
 
 
+def test_disconnect_of_replaced_channel_is_refused(web, db, bot):
+    """Вопрос «Отключить?» открыт до замены канала (Issue #1206, раунд 14)."""
+    sign_in(web)
+    shown = connect(web).json()["version"]
+    unlimit(db)
+    assert connect(web).json()["version"] != shown
+    r = web.delete(URL, params={"expected": shown}, headers=H)
+    assert (r.status_code, r.json()) == (409, {"error": "connection_changed"})
+    assert row(db).status == "active" and row(db).chat_id == str(CHAT)
+    fresh = web.get(URL).json()["version"]
+    assert web.delete(URL, params={"expected": fresh}, headers=H).json() == {"disconnected": True}
+    assert web.delete(URL, params={"expected": fresh}, headers=H).json() == {"error": "not_connected"}  # повтор
+
+
+
 # ---- один канал у одного клиента -------------------------------------------------------------------------------------
 
 def test_channel_cannot_be_taken_from_working_connection(web, db, bot, gw):

@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, TOKEN, count, sign_in, state_of
+from helpers import ORIGIN, TOKEN, begin, count, sign_in, state_of
 from sqlalchemy import func, select, text, update
 
 from echo_api import connections as conn_svc
@@ -361,6 +361,124 @@ def test_reconnect_after_revoke_restores_active(web, db, gw, api):
     c = db.scalar(select(Connection))
     db.refresh(c)
     assert c.status == "active" and c.revoked_at is None and count(db, Connection) == 1
+
+
+# ---- старое окно и поздний возврат из Яндекса (Issue #1206, раунд 14) ----------------------------------
+
+def version_of(web, provider="yandex"):
+    return {c["provider"]: c for c in web.get("/api/me").json()["connections"]}[provider]["version"]
+
+
+def drop(web, provider="yandex", **params):
+    return web.delete(f"/api/connections/{provider}", params=params, headers=H)
+
+
+def back(web, url, code="c", provider="yandex"):
+    """Человек вернулся из сервиса. Ответ: параметры адреса, на который его вернул кабинет."""
+    r = web.get(f"/auth/{provider}/callback", params={"code": code, "state": state_of(url)})
+    return parse_qs(urlparse(r.headers["location"]).query)
+
+
+def test_disconnect_of_replaced_connection_is_refused(web, db, gw, api):
+    sign_in(web)
+    shown = version_of(web)
+    assert shown and shown == version_of(web)
+    gw.info = y.YandexUser("9009", "other", "Другой")
+    assert back(web, connect_start(web)) == {"connected": ["1"]}
+    r = drop(web, expected=shown)  # вопрос «Отключить?» открыт до замены
+    assert r.status_code == 409 and r.json() == {"error": "connection_changed"}
+    db.expire_all()
+    c = db.scalar(select(Connection))
+    assert (c.status, c.provider_uid) == ("active", "9009") and c.access_token_enc is not None
+    fresh = version_of(web)
+    assert fresh != shown and drop(web, expected=fresh).status_code == 204
+    assert version_of(web) is None
+    assert drop(web, expected=fresh).status_code == 204  # повтор после обрыва связи: уже отключено
+
+
+def test_same_account_reconnected_is_another_version(web, db, gw, api):
+    sign_in(web)
+    shown = version_of(web)
+    back(web, connect_start(web))
+    assert version_of(web) != shown and drop(web, expected=shown).status_code == 409
+
+
+def test_token_refresh_and_old_rows_keep_the_version(web, db, gw, api):
+    sign_in(web)
+    shown = version_of(web)
+    db.execute(update(Connection).values(expires_at=now()))
+    db.commit()
+    assert web.post("/api/connections/yandex/discover", headers=H).status_code == 200 and gw.refreshed == 1
+    assert version_of(web) == shown
+    db.execute(update(Connection).values(attempt_at=None))  # подключено до миграции 0117
+    db.commit()
+    shown = version_of(web)
+    assert shown and drop(web, expected=shown).status_code == 204
+
+
+def test_late_return_does_not_restore_disconnected_access(web, db, gw, api):
+    sign_in(web)
+    late = connect_start(web)
+    assert drop(web).status_code == 204
+    assert back(web, late) == {"connect_error": ["superseded"]}
+    db.expire_all()
+    c = db.scalar(select(Connection))
+    assert c.status == "revoked" and c.access_token_enc is None and c.refresh_token_enc is None
+    assert back(web, connect_start(web)) == {"connected": ["1"]}  # начатая после отключения действует
+
+
+def test_later_attempt_wins_whatever_the_order_of_returns(web, db, gw, api):
+    """Две попытки в двух браузерах одного человека: в одном браузере прежнюю отсекает nonce."""
+    sign_in(web)
+    phone = TestClient(app, follow_redirects=False)
+    sign_in(phone)
+    early, late = connect_start(phone), connect_start(web)
+    gw.info = y.YandexUser("9009", "late", "Б")
+    assert back(web, late) == {"connected": ["1"]}
+    gw.info = y.YandexUser("8008", "early", "А")
+    assert back(phone, early) == {"connect_error": ["superseded"]}
+    db.expire_all()
+    assert db.scalar(select(Connection.provider_uid)) == "9009"
+
+
+def test_login_started_earlier_does_not_beat_later_connect(web, db, gw, api):
+    """Вход «лечит» мертвое подключение временем своего начала: начатое позже подключение действует."""
+    sign_in(web)
+    db.execute(update(Connection).values(status="needs_action"))
+    db.commit()
+    phone = TestClient(app, follow_redirects=False)
+    login = begin(phone)
+    later = connect_start(web)
+    phone.get("/auth/yandex/callback", params={"code": "c", "state": state_of(login)})
+    assert db.scalar(select(Connection.status)) == "active"
+    gw.info = y.YandexUser("9009", "late", "Б")
+    assert back(web, later) == {"connected": ["1"]}
+    db.execute(update(Connection).values(status="needs_action", provider_uid="1001"))
+    db.commit()
+    gw.info = y.YandexUser("1001", "ivan", "Иван")
+    login = begin(phone)
+    db.execute(update(Connection).values(attempt_at=now()))
+    db.commit()
+    r = phone.get("/auth/yandex/callback", params={"code": "c", "state": state_of(login)})
+    assert "connect_error" not in r.headers["location"]  # вход удался, подключение новее не тронуто
+    assert db.scalar(select(Connection.status)) == "needs_action"
+
+
+def test_disconnect_before_attempt_time_was_stored_still_counts(web, db, gw, api):
+    """Отключено до миграции 0117: время отключения берется из revoked_at."""
+    sign_in(web)
+    late = connect_start(web)
+    drop(web)
+    db.execute(update(Connection).values(attempt_at=None))
+    db.commit()
+    assert back(web, late) == {"connect_error": ["superseded"]}
+
+
+def test_state_issued_before_the_release_has_start_time():
+    fresh, _ = y.make_state(b"k" * 32, "c", "s", y.MemoryNonceStore(), now=1000.75)
+    assert y.started_at(fresh).timestamp() == 1000.75
+    body = base64.urlsafe_b64encode(b'{"n":"n","c":"c","s":"s","e":%d}' % (1000 + y.STATE_TTL)).rstrip(b"=").decode()
+    assert y.started_at(body + ".x").timestamp() == 1000
 
 
 # ---- вход не перезаписывает подключение --------------------------------------------------------------

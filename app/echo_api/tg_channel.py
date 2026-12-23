@@ -29,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
+from echo_api import shown_version
 from echo_api.models import AuditLog, NotifyChat, Site, TgChannel, now
 from echo_api.notify import bot as platform_bot
 from echo_api.publishing import crosspost
@@ -472,9 +473,11 @@ def bot_changed(db: Session) -> int:
     return len(clients)
 
 
-def revoke(db: Session, client_id, user_id, reason: str = "client") -> bool:
-    """Стереть подключение у нас. True, если оно было. Бот остается в канале, пока его не уберет клиент."""
+def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None) -> bool:
+    """Стереть подключение у нас. True, если оно было. Бот остается в канале, пока его не уберет клиент.
+    expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
     row = get(db, client_id, lock=True)
+    shown_version.check(db, row, expected)
     had = row is not None and row.status != "revoked"
     if row is not None:
         values = dict(_NO_CODE)
@@ -591,7 +594,8 @@ def view(db: Session, row: TgChannel | None) -> dict:
            "add_url": "https://t.me/%s?startchannel&admin=post_messages" % bot if bot else None,
            "pending": _pending(db, row), "consent_version": CONSENT_VERSION}
     if row is not None and row.status != "revoked":
-        out.update(status=row.status, channel=row.chat_username, channel_title=row.chat_title,
-                   checked_at=_iso(row.checked_at), autopost=crosspost.enabled(db, row.client_id, "tg"),
+        out.update(status=row.status, version=shown_version.of(row), channel=row.chat_username,
+                   channel_title=row.chat_title, checked_at=_iso(row.checked_at),
+                   autopost=crosspost.enabled(db, row.client_id, "tg"),
                    autopost_version=autopost_version(db, row), site=_site_url(db, row.client_id))
     return out

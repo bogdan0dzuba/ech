@@ -191,6 +191,8 @@ export interface Project {
   slug: string;
   role: MembershipRole | "team_viewer";
   team_shared?: boolean;
+  /** Сайт ведет другой администратор: его имя. Только у team_viewer. */
+  lead?: string;
   site_url: string | null;
   current: boolean;
 }

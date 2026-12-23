@@ -15,6 +15,7 @@ from test_wp_authorize import UUID, begin, grant, result_of, wp  # noqa: F401
 from test_wp_credentials import PASSWORD, H, owner_with_site, site  # noqa: F401
 from test_wp_credentials import connect as wp_connect
 
+from echo_api import github_app as app_gh
 from echo_api import repo_access
 from echo_api import wp_credentials as wpc
 from echo_api.models import AuditLog, RepoAccess, WpCredential
@@ -210,15 +211,17 @@ def test_refusal_seen_by_the_server_wins_over_the_check_started_before(svc):
     assert svc.put("b").status_code == 200  # а новое подключение отказ прежнего не держит
 
 
-def test_result_of_the_check_does_not_touch_the_same_repository_connected_again(web, db, fake):  # noqa: F811
-    """Приложение GitHub: отключили и подключили тот же репозиторий, пока шла проверка прежнего подключения."""
+@pytest.mark.parametrize("off", [True, False])
+def test_result_of_the_check_does_not_touch_the_same_repository_connected_again(web, db, fake, off):  # noqa: F811
+    """Приложение GitHub: тот же репозиторий подключили заново (после отключения или поверх), пока шла проверка
+    прежнего подключения."""
     owner_with_site(web)
     assert back(callback(web, app_start(web))) == {"connected": "github"}
     db.execute(text("UPDATE repo_access SET last_check_at = NULL"))
     db.commit()
 
     def again():
-        assert web.delete(GH, headers=H).status_code == 200
+        assert not off or web.delete(GH, headers=H).status_code == 200
         assert back(callback(web, app_start(web))) == {"connected": "github"}
     ok = repo_access.gh.AccessReport(None, base_branch="main")
     hook = During(again, repo_access.gh.AccessReport("repo_not_found"), ok)
@@ -264,7 +267,33 @@ def test_github_app_return_after_the_access_changed(web, db, fake, what):  # noq
     if what == "replaced":
         r = web.put(GH, json=repo_body(repo=REPO, token=TOKEN), headers=H)
         assert r.status_code in (200, 422), r.text
+    asked = len(fake.token_requests)
     assert back(callback(web, url)) == {"connect_error": "superseded", "provider": "github"}
+    assert len(fake.token_requests) == asked  # код GitHub не меняем, если ответ уже не нужен
+
+
+def test_github_app_change_while_the_code_is_exchanged(web, db, fake, monkeypatch):  # noqa: F811
+    """Отключили после первой сверки, пока GitHub отдавал список репозиториев."""
+    owner_with_site(web)
+    assert back(callback(web, app_start(web))) == {"connected": "github"}
+    url, candidates = app_start(web), app_gh.Gateway.candidates
+
+    def slow(gateway, *args):
+        assert web.delete(GH, headers=H).status_code == 200
+        return candidates(gateway, *args)
+    monkeypatch.setattr(app_gh.Gateway, "candidates", slow)
+    assert back(callback(web, url))["connect_error"] == "superseded" and connected(web, db) is None
+
+
+def test_choice_continues_only_an_attempt_that_is_still_valid(web, db, fake):  # noqa: F811
+    """Отключили между сверкой и выдачей номера выбору: номера нет."""
+    owner_with_site(web)
+    assert back(callback(web, app_start(web))) == {"connected": "github"}
+    client_id = db.scalar(select(RepoAccess.client_id))
+    old = repo_access.begin_attempt(db, client_id)
+    assert repo_access.begin_attempt(db, client_id, after=old) > old
+    assert web.delete(GH, headers=H).status_code == 200
+    assert repo_access.begin_attempt(db, client_id, after=old) == 0
 
 
 def test_github_app_change_while_github_answers(web, db, fake, monkeypatch):  # noqa: F811

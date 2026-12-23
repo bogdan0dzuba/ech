@@ -402,6 +402,9 @@ def credentials(row: WpCredential) -> WordPressCredentials:
 def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResult, user_id) -> WpCredential:
     """Итог повторной проверки. Условный UPDATE: только если в строке все тот же пароль (used), иначе клиент
     успел заменить или отключить доступ, и итог проверки старого пароля к новой строке не относится."""
+    # порядок блокировок как в PUT /api/site и `mark_lost`: клиент, потом доступ
+    db.execute(select(Client.id).where(Client.id == row.client_id).with_for_update(read=True, key_share=True))
+    db.refresh(row, with_for_update=True)  # пока шла проверка, настройка могла снять доступ (`mark_lost`)
     values = {"checked_at": now(), "updated_at": now()}
     if result.problem is None:
         values.update(status="active", reason=None, can_reconcile=result.can_reconcile)

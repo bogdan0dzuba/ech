@@ -2697,9 +2697,11 @@ def test_refused_wordpress_password_is_a_lost_access(db, world, code, reason):
 
 
 @pytest.mark.parametrize("me", [
-    None, httpx.Response(503), httpx.Response(200, json={"capabilities": {"publish_posts": True}})])
+    None, httpx.Response(503), httpx.Response(200, json={"capabilities": {"publish_posts": True}}),
+    httpx.Response(401, html="<h1>401</h1>"), httpx.Response(401)])
 def test_unconfirmed_refusal_keeps_the_access(db, world, me):
-    """Сеть, сбой сайта или защита адреса плагина: доступ работает, повторяется раз за разом: разбирает человек."""
+    """Сеть, сбой сайта, пароль хостинга на весь сайт или защита адреса плагина: доступ работает, повторы
+    разбирает человек."""
     cid, uid = with_counter(db, world)
     wp_access(db, cid, uid, world)
     refusing(world, me)

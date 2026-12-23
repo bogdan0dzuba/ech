@@ -41,8 +41,8 @@ def test_every_reason_has_words():
 def test_every_github_code_has_words():
     """Коды возврата с GitHub и причины отказа: у каждого свои слова, а не общее «не подключился»."""
     text = script()
-    codes = {*repo_access.PERMANENT, "denied", "state_invalid", "oauth_failed", "requested", "updated", "choose", "no_repo",
-             "not_this_site", "repo_taken", "no_choice", "superseded", "site_changed", "already_connected",
+    codes = {*repo_access.PERMANENT, "denied", "state_invalid", "oauth_failed", "requested", "updated", "choose",
+             "no_repo", "not_this_site", "repo_taken", "no_choice", "superseded", "site_changed", "already_connected",
              "disconnected", "not_offered", "consent_outdated", "consent_required", "network", "busy", "service_hold",
              "invalid_link", "failed"}
     for code in codes:

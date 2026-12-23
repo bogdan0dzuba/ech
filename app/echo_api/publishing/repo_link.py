@@ -12,6 +12,7 @@ robots.txt и канонический адрес главной. Имя хос�
 """
 import json
 import re
+from collections.abc import Sequence
 from urllib.parse import quote, urlsplit
 
 from echo_api.domain_names import ascii_domain
@@ -58,7 +59,7 @@ def _host(value) -> str | None:
         return None
 
 
-def _declared(kind: str, text: str) -> list[str | None]:
+def _declared(kind: str, text: str) -> Sequence[str | None]:
     """Адреса, которые файл этого вида называет адресом сайта."""
     if kind == "cname":
         return [line.strip() for line in text.splitlines() if line.strip()][:1]

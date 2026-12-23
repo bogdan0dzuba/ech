@@ -336,17 +336,20 @@ def owns(request: Request) -> bool:
 def callback(request: Request, db: Session, settings: Settings, gateway: app_gh.Gateway, checker: ra.Checker,
              detector: repo_suggest.Detector) -> RedirectResponse:
     """Возврат на страницу клиента: /access-link?github=<код>. Сеанс кабинета этого браузера не читается."""
-    result, extra = "failed", {}
+    result = "failed"
+    extra: dict = {}
     try:
         result, extra = _finish(request, db, gateway, checker)
     except Exception as e:  # noqa: BLE001 - в сообщении может быть код или адрес, в журнал только вид сбоя
         db.rollback()
         log.error("GitHub по ссылке: сбой %s", type(e).__name__)
-    study = extra.get("study")
+    # изучаем репозиторий уже после ответа клиенту
+    client_id, user_id = extra.get("study") or (None, None)
+    study = BackgroundTask(repo_suggest.study, client_id, user_id, detector) if client_id else None
     response = RedirectResponse(
         "/access-link?github=" + result, status_code=303,
         headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"},
-        background=BackgroundTask(repo_suggest.study, *study, detector) if study else None)
+        background=study)
     if extra.get("used"):
         response.delete_cookie(COOKIE, path=flow.OAUTH_PATH)
     if extra.get("choice"):

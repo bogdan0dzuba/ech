@@ -9,7 +9,6 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
 
-from echo_api import access_invites as invites
 from echo_api import (
     access_github,
     access_page,
@@ -25,6 +24,7 @@ from echo_api import (
     site_check,
     site_setup,
 )
+from echo_api import access_invites as invites
 from echo_api import yandex_oauth as y
 from echo_api.api_routes import Current, _site, owner
 from echo_api.config import get_settings

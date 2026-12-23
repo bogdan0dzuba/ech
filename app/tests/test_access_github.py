@@ -189,8 +189,8 @@ def test_unknown_engine_is_learned(web, owner, phone, fake, db):  # noqa: F811
 
 def probe(db, headers, state, found=None):
     change(db, text("DELETE FROM site_probe WHERE client_id = :c").bindparams(c=cid(headers)))
-    db.add(SiteProbe(client_id=cid(headers), host=SITE, result={"status": state, "engine": found, "url": "https://" + SITE,
-                                                     "checked_at": now().isoformat()}))
+    db.add(SiteProbe(client_id=cid(headers), host=SITE, result={
+        "status": state, "engine": found, "url": "https://" + SITE, "checked_at": now().isoformat()}))
     db.commit()
 
 

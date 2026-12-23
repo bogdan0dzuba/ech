@@ -346,7 +346,7 @@ def current_target(db, client_id) -> str | None:
         return None
     if chosen["kind"] == "wordpress":
         row = wp_credentials.get(db, client_id)
-        return wordpress_target(row.site_url) if row is not None else None
+        return wordpress_target(row.site_url) if row is not None and row.site_url else None
     if chosen["kind"] == "repo":
         return repo_access.target(db, client_id)
     blog = blog_channel_for(db, client_id)

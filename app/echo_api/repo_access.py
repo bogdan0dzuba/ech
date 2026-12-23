@@ -689,7 +689,7 @@ def state(db: Session, client_id) -> str:
 def target(db: Session, client_id) -> str | None:
     """Назначение строк публикации действующего доступа (`repo_target`), без ключей; None: публиковать некуда."""
     row, site = get(db, client_id), site_of(db, client_id)
-    if row is None or site is None or state(db, client_id) != "active":
+    if row is None or not row.repo or site is None or state(db, client_id) != "active":
         return None
     return gh.repo_target(row.repo, RepoFormat.parse(row.format, site.url).dir)
 

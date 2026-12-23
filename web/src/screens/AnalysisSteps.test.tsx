@@ -158,6 +158,14 @@ describe("этапы во время «Настройки сайта» (№1206,
     expect([row("sources")?.getAttribute("data-state"), href("sources")]).toEqual(["action", "/connect"]);
   });
 
+  it("подключены оба, чисел не хватает: пока настройка подтверждает Вебмастер, говорим ее шаг, иначе свои слова", async () => {
+    show(meOf(waitsCode), Promise.resolve(setupOf(["install_code"])), [sources("sources_no_numbers", "ok", "partial")]);
+    await waitFor(() => expect(row("sources")?.textContent).toContain("Ждем код на сайте."));
+    cleanup();
+    show(meOf(waitsCode), Promise.resolve(null), [sources("sources_no_numbers", "ok", "partial")]);
+    await waitFor(() => expect(row("sources")?.textContent).toContain(REASON_TEXT.sources_no_numbers));
+  });
+
   it("доступ к Метрике потерян: шаг Вебмастера его не заслоняет, действие остается", async () => {
     for (const lost of ["problem", "reauth"]) {
       show(meOf(waitsCode), Promise.resolve(setupOf(["counter_no_access"])), [demand, sources("sources_none", lost)]);

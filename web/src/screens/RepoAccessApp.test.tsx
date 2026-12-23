@@ -271,11 +271,13 @@ describe("выбор репозитория после возврата с GitHu
   });
 
   it("охрана убрала репозитории аккаунта Echo AI: сказано, что показаны не все; иначе строки нет", async () => {
-    for (const hidden of [true, false]) {
+    // список обрезан: нужный мог не поместиться, остается один совет
+    for (const [hidden, more, want] of [[true, false, true], [false, false, false], [true, true, false]]) {
       markGithubChoose();
-      await show({ getGithubAppChoices: vi.fn().mockResolvedValue({ items, more: false, wholeAccount: false, hidden }) });
+      await show({ getGithubAppChoices: vi.fn().mockResolvedValue({ items, more, wholeAccount: false, hidden }) });
       await screen.findByRole("radio", { name: /acme\/site/ });
-      expect(/подключить нельзя.*ничего не выбирайте/.test(document.querySelector("[data-hidden]")?.textContent ?? "")).toBe(hidden);
+      expect(/подключить нельзя.*ничего не выбирайте/.test(document.querySelector("[data-hidden]")?.textContent ?? "")).toBe(want);
+      expect(Boolean(document.querySelector("[data-more]"))).toBe(more);
       cleanup();
     }
   });

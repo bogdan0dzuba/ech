@@ -1,4 +1,6 @@
 """Репозитории продукта Echo AI не привязываются и в них не пишется (решение 895, (1); SITE-REPO-ISOLATION, 3)."""
+import json
+
 import httpx
 import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
@@ -10,6 +12,7 @@ from test_site_repo_adapter import channel, item
 
 from echo_api import gh_guard, repo_access
 from echo_api import github_app as app_gh
+from echo_api import github_app_routes as flow
 from echo_api.main import app
 from echo_api.publishing.github_repo import AccessProblem, GitHubClient, check_access
 
@@ -119,7 +122,8 @@ def test_whole_account_on_guarded_goes_through_choice_with_advice(web, db, fake,
     assert back(callback(web, start(web))) == {"connected": "github", "choose": "1"}
     assert app_row(db) is None or app_row(db).status == "revoked"
     got = web.get(URL + "/github-app/choices").json()
-    assert [i["repository_id"] for i in got["items"]] == [7001] and got["whole_account"] is True
+    assert [i["repository_id"] for i in got["items"]] == [7001]
+    assert got["hidden"] is got["whole_account"] is True
     # выбранные репозитории, один из них под охраной: человек мог хотеть как раз его, оставшийся сами не подключаем
     fake.whole.clear()
     assert back(callback(web, start(web))) == {"connected": "github", "choose": "1"}
@@ -130,3 +134,15 @@ def test_whole_account_on_guarded_goes_through_choice_with_advice(web, db, fake,
     fake.installs[INSTALL]["repos"].pop()
     assert back(callback(web, start(web)))["connected"] == "github"
     assert app_row(db).status == "active"
+
+
+def test_choice_without_hidden_mark_is_still_read(fake, monkeypatch):  # noqa: F811
+    """Список, начатый до появления отметки «охрана что-то убрала», читается, отметки нет; обрезка отметку не теряет."""
+    items = [app_gh.Candidate(1, n + 1, "acme-web/" + "r" * 60 + str(n), "acme-web") for n in range(40)]
+    cid, sid = "c1", "s1"
+    cut = flow._read_choice(flow._fit_choice(cid, sid, items, hidden=True), cid, sid)
+    assert cut.more and cut.hidden and 0 < len(cut.items) < 40
+    dumps = json.dumps
+    monkeypatch.setattr(flow.json, "dumps", lambda data, **kw: dumps({k: v for k, v in data.items() if k != "g"}, **kw))
+    old = flow._read_choice(flow._sign_choice(cid, sid, items[:2], hidden=True), cid, sid)
+    assert len(old.items) == 2 and old.hidden is False

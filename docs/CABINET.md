@@ -2050,7 +2050,7 @@ GA4: текущий день;
   Что делает: этапы анализа бизнеса и сайта (решение 958, `app/echo_api/client_analysis.py`): `stages[]` по порядку `site, company, pages, tech, demand, sources, competitors, directions`, у каждого `state` (done, partial, running, queued, waiting, action, failed, off), `reason` (код, у done null), `at`, `detail` (счетчики);
   `candidates[]`: сайты из ответов нейросетей по вопросам клиента за 90 дней (только адреса, кандидаты, не проверенные конкуренты).
   Только чтение, любой участник клиента и режим поддержки.
-  Блок «Что Echo AI уже изучил» в «Обзоре» (при сохраненном сайте).
+  Блок «Что Echo AI уже изучил» в «Обзоре» (при сохраненном сайте; у отключенного его нет, как и «Нужно от вас» и «Запуска»: просить нечего, говорит плашка «Сайт отключен»).
   Пока счетчик и сайт в Вебмастере ведет «Настройка сайта», «Поисковый спрос» и «Данные Яндекса и Google» говорят ее шаг со ссылкой на нее (`useSetupWhy`);
   пометка «Нужно ваше действие» остается, только когда шаг за человеком.
   Источник без чисел (`no_visits`, `error` при подтвержденном доступе) считается подключенным: `sources_partial`, а не `sources_none`;
@@ -2550,7 +2550,7 @@ GA4: текущий день;
   Что делает: подключение репозитория через приложение Echo AI (решение 819, docs/GITHUB-APP.md): `start` (только владелец) `{consent: true, consent_version, mode: install|authorize}` отдает `{url}` установки приложения или подтверждения на GitHub с подписанным `state`;
   503 `not_configured` (нет ключа приложения на сервере), 422 `consent_required`, 409 `consent_outdated`, `service_hold`, `place_blog`, 422 `no_site`.
   Возврат `/auth/github/callback` проверяет `state` и установку ключом пользователя (`GET /user/installations`), ключ пользователя сразу отзывается;
-  один репозиторий = подключено (`?connected=github`), несколько = выбор (`&choose=1`, список в подписанной cookie на 10 минут, похожие на адрес сайта первыми: `choices` отдает `{items, more, whole_account}`, затем `choose {installation_id, repository_id}`;
+  один репозиторий = подключено (`?connected=github`), несколько = выбор (`&choose=1`, список в подписанной cookie на 10 минут, похожие на адрес сайта первыми: `choices` отдает `{items, more, whole_account, hidden}`; `hidden`: охрана убрала репозитории аккаунта Echo AI, тогда выбор и при одном оставшемся, затем `choose {installation_id, repository_id}`;
   репозиторий другого клиента Echo AI 409 `repo_taken`, список относится к прежнему подключению или адресу сайта 409 `superseded`, `site_changed`);
   ошибки `?connect_error=<код>&provider=github` (`install_requested`, `install_updated`, `denied`, `no_repo`, `repo_taken`, `session_expired`, `oauth_failed`, `consent_outdated`, `network`, `site_changed`, `superseded` (решение 1432), коды отказа сохранения доступа и `service_hold`, `no_site`, `place_blog`).
   GET `/api/repo-access` дополнен полями `method` (`token`, `app` или null), `app_available`, `app_consent_version`, `app_page`;
@@ -3019,7 +3019,7 @@ WordPress потерял доступ (это узнает и сама наст�
   410 `invalid_link`, 409 `service_hold`, `not_offered` (шаг сайту не нужен), `already_connected`, `disconnected`, `consent_outdated`, 422 `consent_required`, `mode`, 503 `network`.
   Возврат приходит на обычный `/auth/github/callback`, `state` начинается с `ghlink` и привязан к приглашению и браузеру
 - **POST /access-link/github/choices (тело `{token}`), /github/choose (`{token, installation_id, repository_id}`), /github/skip (`{token}`)**
-  список репозиториев `{items, more, whole_account}` из подписанной cookie на 10 минут, выбор одного из них и пропуск шага;
+  список репозиториев `{items, more, whole_account, hidden}` из подписанной cookie на 10 минут, выбор одного из них и пропуск шага;
   у двух последних ответ `{github}` как в status;
   404 `no_choice` (список устарел или открыт в другом браузере), 409 `superseded`, `site_changed`, остальные коды как у `/api/repo-access/github-app/choose` и еще 422 `not_this_site`
 - **POST /access-link/telegram/code (тело `{token}`), /telegram/confirm (`{token, found_at, consent, consent_version}`)**

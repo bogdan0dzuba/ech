@@ -314,6 +314,13 @@ describe("Главная: что сделал Echo AI и результат ст
     expect(screen.queryByRole("heading", { name: "Нужно от вас" })).toBeNull();
   });
 
+  it("сайт отключен: «Echo AI продолжает работу сам» не пишем (№1206, замечание 41)", async () => {
+    await show({ ...base, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } } as Me, { getHomeResults: vi.fn().mockResolvedValue(res28()) });
+    await waitFor(() => expect(screen.getByTestId("home-next")).toBeTruthy());
+    await new Promise((r) => setTimeout(r, 30));
+    expect(screen.queryByTestId("home-calm")).toBeNull();
+  });
+
   it("выводы не загрузились: не пишем «ничего не нужно», а говорим «нет данных» (приемка С4)", async () => {
     await show(base, { getHomeResults: vi.fn().mockResolvedValue(res28()), getInsights: vi.fn().mockRejectedValue(new Error("boom")) });
     expect(await screen.findByTestId("home-need-unknown")).toBeTruthy();

@@ -158,8 +158,8 @@ SCRIPT = r"""
      dot.onchange = () => { ghPicked = id; };
      add(label, 'span', one.repo);
    }
-   if (ghList.hidden) add(card, 'p', 'Показаны не все: репозитории аккаунта, где лежит программа Echo AI, подключить ' +
-     'нельзя. Если сайта в списке нет, ничего не выбирайте. ' + ghWrite);
+   if (ghList.hidden && !ghList.more) add(card, 'p', 'Показаны не все: репозитории аккаунта, где лежит программа ' +
+     'Echo AI, подключить нельзя. Если сайта в списке нет, ничего не выбирайте. ' + ghWrite);
    add(card, 'button', 'Подключить выбранный').onclick = ghChoose;
    if (ghList.whole_account) {
      add(card, 'p', 'Вы открыли приложению все репозитории аккаунта, а нужен только репозиторий сайта. Лишние можно ' +

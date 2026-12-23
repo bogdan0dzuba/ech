@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -164,6 +164,24 @@ describe("Главная: ваш пакет и ход работы", () => {
     await show({}, { ...base, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
     await waitFor(() => expect(fact("next")).toBeTruthy());
     expect(fact("next")!.textContent).toContain("Сайт отключен владельцем проекта");
+  });
+
+  it("сайт отключен: просить нечего, ни «Нужно от вас», ни запуска, ни хода анализа (№1206, замечание 41)", async () => {
+    const getAnalysis = vi.fn().mockResolvedValue({ stages: [{ key: "company", state: "action", reason: "brief_empty", at: null, detail: {} }], candidates: [] });
+    const over = { getAnalysis, getPublishConnection: vi.fn().mockResolvedValue(pcStub("action_required", "wordpress", { fix: "no_access" })) };
+    const bare = { ...base, connections: [], site: { ...base.site!, metrika_counter_id: null } } as Me;
+    await show(over, bare);
+    await waitFor(() => expect(document.querySelector(".hm-need")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("analysis-steps")).toBeTruthy());
+    await waitFor(() => expect(document.querySelector("[data-launch='card']")).toBeTruthy());
+    cleanup();
+    getAnalysis.mockClear();
+    await show(over, { ...bare, client: { ...base.client, site_off: { at: "2026-12-17T10:00:00Z" } } });
+    await waitFor(() => expect(screen.getByTestId("home-next")).toBeTruthy());
+    expect(document.querySelector(".hm-need, [data-launch='card'], [data-testid='analysis-steps'], [data-testid='home-calm'], [data-testid='home-need-unknown']")).toBeNull();
+    expect(getAnalysis).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toMatch(/Подключите|шагов до запуска|Аналитика не подключена|статей осталось|Аналитика: нужно/);
+    expect(document.body.textContent).toContain("Сайт ");
   });
 
   it("пауза не прочиталась: дата с оговоркой, что пауза не проверена", async () => {

@@ -18,6 +18,8 @@
 """
 from urllib.parse import urlencode, urlsplit
 
+from echo_api import attempts
+
 APP_NAME = "Echo AI"
 # постоянный идентификатор приложения: WordPress только группирует по нему пароли приложения в профиле; каждый вход
 # через «Разрешить» создает новый пароль, поэтому прежний пароль после замены отзывает wp_credentials.connect
@@ -42,9 +44,10 @@ def _parse(value, prefix: str) -> tuple[str, str, int] | None:
     if not isinstance(value, str) or not value.startswith(prefix):
         return None
     parts = value[len(prefix):].split("|", 2)
-    if len(parts) != 3 or not all(parts) or not (parts[1].isascii() and parts[1].isdigit()):
+    if len(parts) != 3 or not all(parts):
         return None
-    return parts[0], parts[2], int(parts[1])
+    attempt = attempts.number(parts[1])
+    return None if attempt is None else (parts[0], parts[2], attempt)
 
 
 def parse_ref(value) -> tuple[str, str, int] | None:

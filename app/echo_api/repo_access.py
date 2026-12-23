@@ -449,6 +449,7 @@ def recheck(db: Session, checker: Checker, client_id, user_id,
     same = (RepoAccess.token_enc == used) if method == METHOD_TOKEN else \
         ((RepoAccess.method == METHOD_APP) & (RepoAccess.installation_id == installation)
          & (func.lower(RepoAccess.repo) == (repo or "").lower()))
+    hold_place(db, client_id, user_id)  # журнал ниже ссылается на человека и клиента
     done = db.execute(update(RepoAccess).where(RepoAccess.id == row.id, RepoAccess.status != "revoked", same,
                                                RepoAccess.checked_seq <= attempt).values(**values)).rowcount == 1
     _audit(db, client_id, user_id, "repo.check", role=role, problem=report.problem, **({} if done else {"stale": True}))
@@ -462,6 +463,7 @@ def set_format(db: Session, client_id, raw, admin_user_id, expected_repo: str | 
     expected_repo: репозиторий, по которому админ составил формат (предложение, этап 4а); клиент мог сменить его
     между предложением и подтверждением: тогда 409 repo_changed, формат чужого репозитория не сохраняется."""
     site = site_of(db, client_id)
+    hold_place(db, client_id, admin_user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
@@ -514,6 +516,7 @@ def proposal_hash(proposal: dict | None) -> str | None:
 def store_proposal(db: Session, client_id, user_id, body: dict, role: str) -> RepoAccess | None:
     """Сохранить предложение, если доступ тот же (репозиторий не сменили, пока читали). Подтвержденный формат не
     трогается. None: доступа нет или репозиторий другой (предложение отброшено)."""
+    hold_place(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked" or (row.repo or "").lower() != (body.get("repo") or "").lower():
         db.rollback()
@@ -536,6 +539,7 @@ def confirm_proposal(db: Session, client_id, user_id, seen: str) -> RepoAccess:
     как у изучения репозитория), no_proposal 409, proposal_changed 409 (отпечаток не тот, что
     видел клиент, или предложение устарело), team_review 409 (предложение проверяет команда). FormatError: формат не
     проходит разбор с нынешним адресом сайта."""
+    hold_place(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
@@ -593,7 +597,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client") -> str | Non
 def _revoke(db: Session, client_id, user_id, reason: str,
             expected: str | None = None) -> tuple[bool, str | None, str | None]:
     """(был ли доступ, токен, способ). «Был ли» решается под блокировкой строки: два отключения подряд дают одно."""
-    _hold_site(db, client_id)
+    hold_place(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)
     if row is None or row.status == "revoked":
@@ -646,8 +650,9 @@ def _hold_site(db: Session, client_id) -> None:
 
 
 def hold_place(db: Session, client_id, user_id) -> None:
-    """Перед записью ответа «где выходят статьи» и блога: человек, клиент, сайт, как у put_site. Иначе журнал ждал бы
-    человека и клиента, уже держа строку сайта, навстречу сохранению сайта (взаимная блокировка, ответ 500, #1206)."""
+    """Перед записью ответа «где выходят статьи», блога и доступа к репозиторию: человек, клиент, сайт, как у put_site.
+    Иначе журнал ждал бы человека и клиента, уже держа строку сайта или доступа, навстречу сохранению сайта (взаимная
+    блокировка, ответ 500, #1206)."""
     db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(read=True, key_share=True))
     _hold_site(db, client_id)
 
@@ -741,6 +746,7 @@ def load(db: Session, client_id) -> Loaded | None:
 def reconfirm_consent(db: Session, client_id, user_id, version: str) -> RepoAccess:
     """Клиент подтверждает новый текст согласия для уже сохраненного доступа, без нового ключа (приемка PR 779, Н3).
     ConnectError: not_connected 409, consent_outdated 409 (кабинет открыт со старым текстом)."""
+    hold_place(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()
@@ -770,6 +776,7 @@ def set_auto_merge(db: Session, client_id, user_id, enabled: bool, version: str 
     """Включить (с версией текста согласия из кабинета) или выключить автослияние PR статей (Issue #755).
     ConnectError: not_connected 409 (доступа нет), consent_outdated 409 (кабинет открыт со старым текстом).
     Выключение действует сразу: публикатор читает флаг перед каждым слиянием."""
+    hold_place(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":
         db.rollback()

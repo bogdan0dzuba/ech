@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import attempts, client_rows, crypto, shown_version
 from echo_api import auth_service as svc
-from echo_api.models import AuditLog, Client, Site, WpCredential, now
+from echo_api.models import AppUser, AuditLog, Client, Site, WpCredential, now
 from echo_api.publishing.wordpress import WordPressAdapter, WordPressCredentials
 
 PROVIDER = "wordpress"
@@ -417,9 +417,11 @@ def credentials(row: WpCredential) -> WordPressCredentials:
     return WordPressCredentials(row.site_url, row.username, _decrypt(row))
 
 
-def _lock_client(db: Session, client_id) -> None:
-    """Перед блокировкой доступа: порядок как в PUT /api/site, клиент и только потом доступ. Иначе запись в журнал
-    (внешний ключ на клиента) берет их наоборот, и две операции блокируют друг друга."""
+def _lock_client(db: Session, client_id, user_id=None) -> None:
+    """Перед блокировкой доступа: порядок как в PUT /api/site, человек, клиент и только потом доступ. Иначе запись в
+    журнал (внешние ключи на человека и клиента) берет их наоборот, и две операции блокируют друг друга."""
+    if user_id is not None:
+        db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(read=True, key_share=True))
     db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
 
 
@@ -428,7 +430,7 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
     """Итог повторной проверки. Условный UPDATE: только если в строке все тот же пароль (used), иначе клиент
     успел заменить или отключить доступ, и итог проверки старого пароля к новой строке не относится. Итог проверки,
     начатой позже (attempt), тоже не затирается: в ответе остается то, что записано."""
-    _lock_client(db, row.client_id)
+    _lock_client(db, row.client_id, user_id)
     db.refresh(row, with_for_update=True)  # пока шла проверка, настройка могла снять доступ (`mark_lost`)
     values: dict[str, Any] = {"checked_at": now(), "updated_at": now()}
     if result.problem is None:
@@ -503,7 +505,7 @@ def revoke(db: Session, client_id, user_id, reason: str = "client", expected: st
     """Стереть доступ у нас. Возвращает (доступ до стирания, uuid) для отзыва на сайте или None, если стирать нечего.
     Один условный UPDATE ... RETURNING по строке в базе, не по объекту в памяти.
     expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
-    _lock_client(db, client_id)
+    _lock_client(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)
     if row is None or row.status == "revoked":

@@ -5,6 +5,7 @@ import { projectErrorText } from "../errors";
 import { toast } from "../ui/kit";
 import type { Me, Project } from "../api/types";
 import { readableSite } from "../domain";
+import { useTrackMoves, watchMoves } from "./lastMove";
 import { sectionFor } from "./siteNext";
 import { SEARCH_FROM, siteMatches } from "./siteSearch";
 
@@ -35,6 +36,7 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
   const { switchProject } = useSession();
   const navigate = useNavigate();
   const location = useLocation();
+  useTrackMoves();
   const selected = viewedSite(me, location.pathname, location.search);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -118,9 +120,16 @@ export function ProjectSwitcher({ onNavigate }: { onNavigate?: () => void }) {
       return;
     }
     setBusy(true);
+    const movedTo = watchMoves();
     try {
       await switchProject(p.id);
       close(false);
+      const moved = movedTo();
+      if (moved) {
+        // Пока сайт переключался, человек сам открыл другой экран (например, «Все мои сайты»): остаемся там (№1206)
+        if (moved.to !== moved.path) navigate(moved.to, { replace: true });
+        return;
+      }
       navigate(to);
       onNavigate?.();
     } catch (e) {

@@ -21,7 +21,7 @@ const empty: Access = {
 };
 const connected: Access = { ...empty, status: "active", channel: "example", channel_title: "Кухни", autopost: true };
 const waiting: Access = { ...empty, pending: { state: "waiting", expires_at: "2030-01-01T00:00:00Z" } };
-const found: Access = { ...empty, pending: { state: "found", expires_at: "2030-01-01T00:00:00Z", found_at: "2026-12-21T10:00:00+00:00", channel: "example", channel_title: "Кухни" } };
+const found: Access = { ...empty, pending: { state: "found", expires_at: "2030-01-01T00:00:00Z", found_at: "2026-12-21T10:00:00+00:00", channel: "example", channel_title: "Кухни", site: "https://new.example/" } };
 
 function Ready({ project }: { project: string }) {
   return useSession().state.status === "ready" ? <TelegramAccess key={project} /> : null;
@@ -44,6 +44,13 @@ afterEach(() => {
 });
 
 describe("Telegram-канал", () => {
+  it("согласие называет сайт из ответа сервера: окно могло помнить прежний", async () => {
+    const site = { url: "https://old.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null } as Me["site"];
+    await show({ ...me, site }, get(found));
+    expect((await screen.findByText(/Анонсы будут о статьях сайта/)).textContent).toContain("new.example");
+    expect(document.body.textContent).not.toContain("old.example");
+  });
+
   it("ссылка из «Настроек»: карточка остается в виду, пока страница дорастает, и не мешает листать самому", async () => {
     let grow = () => {};
     const disconnect = vi.fn();

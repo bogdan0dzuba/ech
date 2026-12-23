@@ -2718,7 +2718,8 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay();
       if (!/^https?:\/\/[^\s/]+\.[^\s/]+/.test(input.url)) throw new ApiRequestError("invalid_url", 422);
       const { expected, ...next } = input;
-      if (expected && JSON.stringify(expected) !== JSON.stringify(expectedSite(state.site))) throw new ApiRequestError("site_changed", 409);
+      const now = expectedSite(state.site);
+      if (expected && Object.entries(expected).some(([k, v]) => now[k as keyof typeof now] !== v)) throw new ApiRequestError("site_changed", 409);
       // Как на сервере: выбор Google сохраняется, пока домен тот же, и снимается при смене домена.
       const sameHost = state.site ? googleHost(state.site.url) === googleHost(input.url) : false;
       // Как на сервере (Issue #603): выбор целей-заявок относится к счетчику; другой или снятый счетчик его сбрасывает.
@@ -3504,7 +3505,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const now = telegramStates.get(key) ?? telegramEmpty();
       if (now.pending?.state === "waiting") {
         // в демо пост с кодом «появляется» в канале к следующему опросу
-        telegramStates.set(key, { ...now, pending: { state: "found", expires_at: now.pending.expires_at, found_at: new Date().toISOString(), channel: "ventprom", channel_title: "ВентПром: вентиляция" } });
+        telegramStates.set(key, { ...now, pending: { state: "found", expires_at: now.pending.expires_at, found_at: new Date().toISOString(), channel: "ventprom", channel_title: "ВентПром: вентиляция", site: state.site?.url ?? null } });
       }
       return { ...now };
     },

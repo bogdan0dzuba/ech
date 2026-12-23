@@ -29,7 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from echo_api import auth_service as svc
-from echo_api.models import AuditLog, NotifyChat, TgChannel, now
+from echo_api.models import AuditLog, NotifyChat, Site, TgChannel, now
 from echo_api.notify import bot as platform_bot
 from echo_api.publishing import crosspost
 from echo_api.publishing.content import lock_clients
@@ -212,8 +212,8 @@ def _keep_active(db: Session, row: TgChannel, link_valid) -> None:
 
 
 def drop_code(db: Session, client_id) -> None:
-    """Проект передали: выданный код и найденный, но не подтвержденный канал гаснут, подключенный остается. Фиксирует
-    вызывающий."""
+    """Проект передали или сменили адрес сайта: выданный код и найденный, но не подтвержденный канал гаснут,
+    подключенный остается. Фиксирует вызывающий."""
     db.execute(update(TgChannel).where(TgChannel.client_id == client_id, TgChannel.code_expires_at.is_not(None))
                .values(**_NO_CODE))
 
@@ -528,13 +528,15 @@ def _iso(value):
     return value.isoformat() if value is not None else None
 
 
-def _pending(row: TgChannel | None) -> dict | None:
+def _pending(db: Session, row: TgChannel | None) -> dict | None:
     if row is None or row.code_expires_at is None or row.code_expires_at <= now():
         return None
     if row.found_chat_id is None:
         return {"state": "waiting", "expires_at": _iso(row.code_expires_at)}
     return {"state": "found", "expires_at": _iso(row.code_expires_at), "found_at": _iso(row.found_at),
-            "channel": row.found_username, "channel_title": row.found_title}
+            "channel": row.found_username, "channel_title": row.found_title,
+            # о каком сайте анонсы: смена адреса гасит найденный канал (drop_code), поэтому подтвердят именно его
+            "site": db.scalar(select(Site.url).where(Site.client_id == row.client_id))}
 
 
 def view(db: Session, row: TgChannel | None) -> dict:
@@ -544,7 +546,7 @@ def view(db: Session, row: TgChannel | None) -> dict:
     out = {"status": "none", "reason": row.reason if row is not None else None, "bot": bot,
            # ссылка открывает в Telegram выбор канала и сразу просит только право публиковать сообщения
            "add_url": "https://t.me/%s?startchannel&admin=post_messages" % bot if bot else None,
-           "pending": _pending(row), "consent_version": CONSENT_VERSION}
+           "pending": _pending(db, row), "consent_version": CONSENT_VERSION}
     if row is not None and row.status != "revoked":
         out.update(status=row.status, channel=row.chat_username, channel_title=row.chat_title,
                    checked_at=_iso(row.checked_at), autopost=crosspost.enabled(db, row.client_id, "tg"))

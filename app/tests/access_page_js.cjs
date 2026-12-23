@@ -373,6 +373,16 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await button(last(dns), 'Скопировать задание с записью').onclick();
   assert.match(dns.copied[1], /blog\.example\.org[^]*Тип: CNAME\nИмя: blog \(полное blog\.example\.org\)\nЗначение: x\.b\.echo-ai\.tech$/);
   assert.equal(await dns.tick(), true);  // запись увидели без кнопки: открытая страница обновится сама
+  // раунд 13, пункт 23: две записи называем двумя
+  const two = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:{status:'pending', host:'blog.example.org', checked:false,
+    records:[{type:'A', name:'blog.example.org', short:'blog', value:'192.0.2.1'},
+      {type:'TXT', name:'_echo-blog.blog.example.org', short:'_echo-blog.blog', value:'echo=1'}]}}}]});
+  await settle();
+  assert.match(two.elements.done.textContent, /добавить записи домена/);
+  assert.match(last(two).children.map(n => n.textContent).join(' '), /нужны новые записи/);
+  await button(last(two), 'Скопировать задание с записями').onclick();
+  assert.match(two.copied[0], /^Добавить записи домена[^]*Тип: A[^]*Тип: TXT/);
+  assert.ok(button(last(two), 'Записи добавлены, проверить'));
   // ---- раунд 6 (№1206) ----
   const buttons = item => { const all = n => [n, ...n.children.flatMap(all)]; return all(item).filter(n => n.tag === 'button').map(n => n.textContent); };
   // доступ пропал: не «Готово», вернуть можно той же ссылкой, пропускать нечего

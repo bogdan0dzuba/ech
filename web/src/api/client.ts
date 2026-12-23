@@ -1526,7 +1526,7 @@ function telegramPending(raw: unknown): TelegramPending | null {
   if (typeof r.expires_at !== "string") return null;
   if (r.state === "waiting") return { state: "waiting", expires_at: r.expires_at };
   if (r.state !== "found" || typeof r.found_at !== "string") return null;
-  return { state: "found", expires_at: r.expires_at, found_at: r.found_at, channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title) };
+  return { state: "found", expires_at: r.expires_at, found_at: r.found_at, channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title), site: strOrNull(r.site) };
 }
 
 /** Сообщество ВКонтакте: только известные поля, адрес сообщества уходит в href. */

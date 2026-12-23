@@ -406,7 +406,10 @@ def test_code_taken_for_the_previous_site_does_not_allow_posts_about_the_new_one
     assert pending(web) is None
     assert confirm(web, found_at).json() == {"error": "code_expired"} and bot.calls == []
     unlimit(db)
-    assert connect(web).json()["autopost"] is True  # для нового сайта согласие дают заново
+    post_code(web, take_code(web))
+    assert pending(web)["site"] == f"https://{new}"  # новый сайт называет сервер, не окно
+    unlimit(db)
+    assert confirm(web).json()["autopost"] is True  # для нового сайта согласие дают заново
 
 
 def test_codes_are_not_issued_more_often_than_interval(web, db, bot):

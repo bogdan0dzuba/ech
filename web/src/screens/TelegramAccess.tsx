@@ -33,18 +33,42 @@ export function TelegramAccess() {
   const root = useRef<HTMLElement>(null);
   useHashAnchor("#telegram", root, !loading);
 
+  // Порядок ответов (№1206): чтение, начатое до действия или до более нового чтения, их итог не заменяет.
+  const order = useRef({ next: 0, shown: 0, acting: false });
+  const show = useCallback((r: Access) => {
+    order.current.shown = ++order.current.next;
+    setData(r);
+  }, []);
+  /** Прочитать состояние и показать его; null: на экране уже более новое. */
+  const read = useCallback(async (): Promise<Access | null> => {
+    const o = order.current;
+    for (;;) {
+      const mine = ++o.next;
+      const during = o.acting;
+      const r = await api.getTelegramAccess();
+      if (mine > o.shown) {
+        o.shown = mine;
+        if (alive.current) setData(r);
+        return r;
+      }
+      // начато во время действия: могло увидеть и состояние новее его итога, поэтому читаем еще раз
+      if (!during || !alive.current) return null;
+    }
+  }, [api]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
+    const before = order.current.shown;
     try {
-      const r = await api.getTelegramAccess();
-      if (alive.current) setData(r);
+      await read();
     } catch (e) {
-      if (alive.current) { setData(null); setError(telegramError(e)); }
+      // другое чтение уже показало состояние новее: сбой этого его не стирает
+      if (alive.current && order.current.shown === before) { setData(null); setError(telegramError(e)); }
     } finally {
       if (alive.current) setLoading(false);
     }
-  }, [api]);
+  }, [read]);
 
   useEffect(() => {
     alive.current = true;
@@ -54,10 +78,10 @@ export function TelegramAccess() {
 
   useEffect(() => {
     // без индикатора загрузки: экран открыт, сбой не показываем
-    const reread = () => void api.getTelegramAccess().then((r) => { if (alive.current) setData(r); }).catch(() => undefined);
+    const reread = () => void read().catch(() => undefined);
     window.addEventListener(TELEGRAM_CHANGED, reread);
     return () => window.removeEventListener(TELEGRAM_CHANGED, reread);
-  }, [api]);
+  }, [read]);
 
   const waiting = owner && !hidden && data?.pending?.state === "waiting";
   useEffect(() => {
@@ -68,11 +92,10 @@ export function TelegramAccess() {
     const tick = async () => {
       if (!document.hidden) {
         // сбой опроса не показываем: следующая попытка через несколько секунд
-        const r = await api.getTelegramAccess().catch(() => null);
+        const r = await read().catch(() => null);
         if (stop) return;
         if (r && r.pending?.state !== "waiting") {
           setCode(null);
-          setData(r);
           // ожидания больше нет: код догорел или канал подключили в другой вкладке, тогда состояние уже другое
           if (!r.pending && r.status === before?.status && r.checked_at === before.checked_at) setError(telegramReason("code_expired"));
           return;
@@ -82,7 +105,7 @@ export function TelegramAccess() {
     };
     timer = window.setTimeout(() => void tick(), POLL_MS);
     return () => { stop = true; window.clearTimeout(timer); };
-  }, [api, waiting]);
+  }, [read, waiting]);
 
   /** Одно изменение за раз и только в том проекте, который открыт. */
   async function act(run: () => Promise<void>) {
@@ -92,6 +115,7 @@ export function TelegramAccess() {
       return;
     }
     setBusy(true);
+    order.current.acting = true;
     setError(null);
     setNotice(null);
     try {
@@ -99,24 +123,25 @@ export function TelegramAccess() {
     } catch (e) {
       if (alive.current) setError(telegramError(e));
     } finally {
+      order.current.acting = false;
       if (alive.current) setBusy(false);
     }
   }
 
   const start = () => act(async () => {
     const { code: fresh, ...r } = await api.issueTelegramCode();
-    if (alive.current) { setData(r); setCode(fresh); setHidden(false); setConfirm(false); }
+    if (alive.current) { show(r); setCode(fresh); setHidden(false); setConfirm(false); }
   });
 
   const accept = (found_at: string) => act(async () => {
     const r = await api.confirmTelegram({ found_at, consent: true, consent_version: TELEGRAM_CONSENT_VERSION });
-    if (alive.current) { setData(r); setNotice("Канал подключен, анонсы новых статей включены. Пост с кодом можно удалить."); }
+    if (alive.current) { show(r); setNotice("Канал подключен, анонсы новых статей включены. Пост с кодом можно удалить."); }
   });
 
   const check = () => act(async () => {
     const r = await api.checkTelegramAccess();
     if (!alive.current) return;
-    setData(r);
+    show(r);
     if (r.problem) setError(telegramReason(r.problem) ?? telegramError(null));
     else if (r.status === "active") setNotice("Все в порядке.");
   });
@@ -124,7 +149,7 @@ export function TelegramAccess() {
   const autopost = (enabled: boolean) => act(async () => {
     const r = await api.setTelegramAutopost(enabled);
     if (!alive.current) return;
-    setData(r);
+    show(r);
     setNotice(r.autopost ? "Анонсы включены: придут для статей, которые выйдут с этого момента." : "Анонсы выключены. Вышедшие посты остаются в канале.");
   });
 
@@ -190,7 +215,7 @@ export function TelegramAccess() {
 
         {pending?.state === "found" && <div className="stack" role="status">
           <p className="tg-now">Нашли канал <b>{channelName(pending)}</b>. Это ваш?</p>
-          {me.site && <p className="small">Анонсы будут о статьях сайта <b>{hostOf(me.site.url)}</b>.</p>}
+          {pending.site && <p className="small">Анонсы будут о статьях сайта <b>{hostOf(pending.site)}</b>.</p>}
           <p className="small muted">{TELEGRAM_CONSENT_TEXT}</p>
           {outdated && <Banner kind="warn">{telegramReason("consent_outdated")}</Banner>}
           {/* не синяя: на «Подключениях» единственная синяя кнопка у текущего шага (решение 101) */}

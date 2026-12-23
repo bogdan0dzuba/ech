@@ -463,7 +463,7 @@ class SiteExpected(BaseModel):
     webmaster_host_id: str | None = Field(default=None, max_length=300)
 
     def outdated(self, site: Site | None) -> bool:
-        """Сайт с тех пор изменили в другом окне: действие относилось к прежним данным."""
+        """Сайт с тех пор изменили (другое окно, наша настройка): действие относилось к прежним данным."""
         for name in self.model_fields_set:
             value = getattr(site, name, None)
             if (None if value is None else str(value)) != getattr(self, name):
@@ -513,7 +513,7 @@ def put_site(
     повторная правка сайта (Вебмастер, движок) не ломается и прежний выбор молча не снимается.
     Новый адрес сам ставит первую диагностику (Issue #439, site_plan_service.after_save), тот же адрес повторно нет.
     Новый или другой счетчик Метрики или сайт Вебмастера сам ставит первый сбор их чисел (first_collect).
-    expected: что показывал экран; в другом окне сайт с тех пор изменили: 409 site_changed, ничего не записано."""
+    expected: что показывал экран; сайт с тех пор изменили: 409 site_changed, ничего не записано."""
     if body.engine not in ("wordpress", "tilda", "bitrix", "other", "unknown", "static"):
         raise HTTPException(422, "bad_engine")
     try:
@@ -588,7 +588,7 @@ def put_site(
     site_setup.on_site_changed(db, cur.client.id, url)
     site_setup.nudge(db, cur.client.id, counter_changed=site.metrika_counter_id != counter)
     if site.url != url:
-        # начатое подключение канала показывало прежний сайт: согласие на анонсы нового дают заново (решение __PR__)
+        # начатое подключение канала показывало прежний сайт: согласие на анонсы нового дают заново (решение 1418)
         tg_channel.drop_code(db, cur.client.id)
         service_activation.on_site_changed(db, cur.client.id, cur.user.id, "admin" if cur.support else "client")
         # выбор Google относился к прежнему сайту: сайт Search Console другого домена не подходит, ресурс GA4 тоже

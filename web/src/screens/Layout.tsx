@@ -15,6 +15,7 @@ import { GOOGLE_UNVERIFIED_NOTE, googleReconnectNotice } from "../google";
 import { helpUrl } from "../help";
 import { AuditPendingClaim } from "./Audit";
 import { AccountSwitchItems } from "./AccountSwitcher";
+import { useTrackMoves } from "./lastMove";
 import { ProjectSwitcher, viewedSite } from "./ProjectSwitcher";
 import { currentPromotion } from "./home/PromotionHome";
 import { SiteOffBanner } from "./SiteOff";
@@ -367,6 +368,7 @@ export default function Layout() {
   const me = useMe();
   const { logout } = useSession();
   const loc = useLocation();
+  useTrackMoves();
   // Сайт сменили посреди сохранения (Issue #1269): плашка остается, пока человек ее не закроет
   const [unsaved, setUnsaved] = useState<string | null>(null);
   useEffect(() => onLeftUnsaved(setUnsaved), []);

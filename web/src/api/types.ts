@@ -384,14 +384,15 @@ export interface SiteInput {
   metrika_counter_id: string | null;
   /** Не передано: сохраненный выбор остается. */
   webmaster_host_id?: string | null;
-  /** Что показывал экран. В другом окне сайт с тех пор изменили: 409 site_changed, ничего не записано. */
+  /** Что показывал экран. Сайт с тех пор изменили (другое окно, наша настройка): 409 site_changed, ничего не записано. */
   expected?: SiteExpected;
 }
 export interface SiteExpected {
   url: string | null;
   engine: Engine | null;
   metrika_counter_id: string | null;
-  webmaster_host_id: string | null;
+  /** Не передано: не сверяется. */
+  webmaster_host_id?: string | null;
 }
 
 /** Движок по пробе сайта. unknown: признаков нет или они спорят. null: проверить не удалось (нет данных). */
@@ -3557,7 +3558,7 @@ export interface SiteEditProposal {
 /** Подключение канала в работе: код выдан и ждет поста в канале или канал найден и ждет подтверждения владельца. */
 export type TelegramPending =
   | { state: "waiting"; expires_at: string }
-  | { state: "found"; expires_at: string; found_at: string; channel: string | null; channel_title: string | null };
+  | { state: "found"; expires_at: string; found_at: string; channel: string | null; channel_title: string | null; /** Для какого сайта разрешают анонсы: по данным сервера, окно могло устареть. */ site: string | null };
 
 /** Telegram-канал клиента, куда публикует общий бот Echo AI (GET /api/connections/telegram). */
 export interface TelegramAccess {

@@ -23,6 +23,7 @@ h1 { font-size: 26px; line-height: 1.2; margin: 12px 0 }
 h2 { font-size: 20px; margin: 0 }
 p { margin: 8px 0 16px }
 .brand { font-weight: 700; color: #3159a5 }
+#notice { position: sticky; top: 8px; z-index: 1; box-shadow: 0 4px 16px rgba(20, 40, 80, .18) }
 .card { background: white; border: 1px solid #dce2ea; border-radius: 16px; padding: 20px; margin: 16px 0;
   overflow-wrap: anywhere }
 button {
@@ -199,8 +200,21 @@ a { color: #2358b8 }
    const {code, ...tg} = await request('telegram/code', {token});
    tgSetSkip(false); tgCode = code; tgUntil = tg.expires_at; show({...last, telegram: tg});
  });
- const tgAccept = found_at => tgRun(async () => show({...last, telegram: await request('telegram/confirm',
-   {token, found_at, consent:true, consent_version:'TGVERSION'})}));
+ const botTrouble = ['bot_not_admin', 'bot_removed', 'no_post_right', 'channel_not_found'];
+ let tgBot = false; // последнее подтверждение не прошло из-за прав бота
+ const tgAccept = found_at => tgRun(async () => {
+   try {
+     const telegram = await request('telegram/confirm', {token, found_at, consent:true, consent_version:'TGVERSION'});
+     tgBot = false; show({...last, telegram});
+   } catch (error) {
+     if (botTrouble.includes(error.message)) { tgBot = true; show(last); }
+     throw error;
+   }
+ });
+ const botLink = (parent, tg) => {
+   const link = add(parent, 'a', 'Добавить в Telegram', 'button');
+   link.href = tg.add_url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+ };
  const tgPoll = () => {
    clearTimeout(tgTimer);
    if (tgStatus !== 'waiting') return;
@@ -232,6 +246,7 @@ a { color: #2358b8 }
        ? ' Подключить его можно и сейчас. Без вашего разрешения анонсов не будет.' : ''), 'status');
      add(card, 'p', 'TGCONSENT', 'muted');
      add(card, 'button', 'Да, разрешить и подключить').onclick = () => tgAccept(tg.found_at);
+     if (tgBot) botLink(card, tg); // боту не хватает прав: исправить можно, не ища ссылку
      add(card, 'button', 'Нет, другой канал', 'secondary').onclick = tgAsk;
      if (tgSkipped) return {open:false, connected:false}; // найденный канал еще не согласие: пропуск остается в силе
      tgSkipButton(card);
@@ -241,8 +256,7 @@ a { color: #2358b8 }
      const steps = add(card, 'ol', '');
      const first = add(steps, 'li',
        'Добавьте бота @' + tg.bot + ' в администраторы канала с правом «Публикация сообщений».');
-     const link = add(first, 'a', 'Добавить в Telegram', 'button');
-     link.href = tg.add_url; link.target = '_blank'; link.rel = 'noopener noreferrer';
+     botLink(first, tg);
      const second = add(steps, 'li', 'Опубликуйте в канале код отдельным сообщением:');
      if (tgCode) {
        add(second, 'code', tgCode);
@@ -361,10 +375,13 @@ a { color: #2358b8 }
   return s.dns && s.dns.status === 'wait' ? 'Адрес пока не открылся. Страницу можно закрыть: мы проверим сами.' : '';
  };
  const siteCheck = () => run(async () => {
+   const dns = site => site && site.dns && site.dns.status, before = dns(last.site);
    const result = await siteAsk('site/check');
    if (!result) return;
    show({...last, site:result.site});
-   notice(siteNote = result.soon ? 'Мы только что проверяли. Нажмите еще раз через полминуты.' : siteWait());
+   const found = dns(result.site) === 'done' && before !== 'done'; // запись на месте: «только что проверяли» не о ней
+   notice(siteNote = found ? ('Адрес для статей подключен. ' + siteWait()).trim() : result.soon
+     ? 'Мы только что проверяли. Нажмите еще раз через полминуты.' : siteWait());
  });
  const noPlugin = 'Плагина на сайте нет';
  // WordPress стоит в папке сайта (/blog): снаружи это не видно, папку называет человек. Помним, что он ввел, пока
@@ -750,7 +767,13 @@ a { color: #2358b8 }
      'ничего не нужно. ' + rest + 'Страницу можно закрыть.' : data.site && data.site.dns &&
      data.site.dns.status === 'wait' ? 'Доступ получен, проверяем адрес для статей. Страницу можно закрыть.' :
      'Готово. Страницу можно закрыть, дальше все сделаем мы.';
-   by('done').hidden = open > 0 || off || !connected; // отключенный сервис это не «готово»
+   // без Яндекса ни счетчика, ни сайта в Вебмастере не будет: «все сделаем мы» неправда
+   const noYandex = data.yandex.status === 'skipped';
+   if (noYandex) by('done').textContent = (connected ? 'Остальное получено. ' : '') + 'Без Яндекса мы не сможем ' +
+     'поставить счетчик посещений и добавить сайт в Вебмастер. Аккаунта нет? Он бесплатный: нажмите «Подключить» ' +
+     'в карточке Яндекса и на странице входа создайте его. Можно и позже, по этой же ссылке. Не получается: ' +
+     'напишите тому, кто прислал ссылку. ' + rest;
+   by('done').hidden = open > 0 || off || !(connected || noYandex); // отключенный сервис это не «готово»
    by('content').hidden = false; notice(codeNote ? texts.code_expired : '');
  }
  const texts = {

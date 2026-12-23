@@ -13,7 +13,7 @@ from echo_api import crypto
 from echo_api import yandex_oauth as y
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import AppUser, Client, Connection, Membership, Site, UserSession, now
+from echo_api.models import AppUser, Client, Connection, Membership, Site, SiteSetup, UserSession, now
 from echo_api.yandex_api import ApiError, YandexApi, get_api, host_of
 
 H = {"Origin": ORIGIN}
@@ -219,6 +219,61 @@ def test_discover_writes_down_lost_webmaster_rights(web, db, gw, api, state):
     """#1206: шаг мастера видел «не подтвержден», а полоса и «Подключения» писали «Готово»."""
     chosen_host(web, db, api, state, verified=False)
     assert after_discover(web, db) == ("NONE", "needs_confirm")
+
+
+def test_engine_choice_keeps_the_counter_written_meanwhile(web, db, gw):
+    """#1206: настройка записала счетчик, пока человек выбирал движок: выбор сохраняется, счетчик не теряется."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://example.ru", "engine": "unknown"}, headers=H)
+    db.execute(update(Site).values(metrika_counter_id=555))
+    db.commit()
+
+    def put(**extra):
+        r = web.put("/api/site", json={"url": "https://example.ru", "engine": "other",
+                                       "expected": {"url": "https://example.ru", "engine": "unknown"}, **extra},
+                    headers=H)
+        db.expire_all()
+        return r.status_code, *db.execute(select(Site.engine, Site.metrika_counter_id)).one()
+
+    assert put() == (200, "other", 555)
+    assert put() == (409, "other", 555)  # движок с тех пор сменили: сверка на месте
+    db.execute(update(Site).values(engine="unknown"))
+    db.commit()
+    assert put(metrika_counter_id=None) == (200, "other", None)  # отключают счетчик явно
+
+
+@pytest.mark.parametrize("raw", ["https://instagram.com/stroyka", "vk.com/stroyka", "https://m.vk.com", "t.me/stroyka"])
+def test_social_page_is_not_a_site(web, db, gw, raw):
+    sign_in(web)
+    r = web.put("/api/site", json={"url": raw, "engine": "other"}, headers=H)
+    assert r.status_code == 422 and r.json() == {"error": "social_url"}
+    r = web.post("/api/projects", json={"name": "Строители", "site_url": raw}, headers=H)
+    assert r.status_code == 422 and r.json() == {"error": "social_url"}
+
+
+def test_site_with_social_words_in_the_name_is_a_site(web, db, gw):
+    sign_in(web)
+    for raw in ("https://my-vk.com", "https://nott.me", "https://stroy-instagram.ru"):
+        assert web.put("/api/site", json={"url": raw, "engine": "other"}, headers=H).status_code == 200
+
+
+@pytest.mark.parametrize("status, needs, state, by_setup", [
+    ("active", ["install_code"], "NONE", True), ("active", ["webmaster_other_code"], "NONE", False),
+    ("done", ["install_code"], "NONE", False), ("active", ["install_code"], "VERIFIED", False)])
+def test_webmaster_rights_wait_for_the_running_setup(web, db, gw, status, needs, state, by_setup):
+    """#1206: код на сайт уже просит карточка настройки, вторую просьбу подтвердить права не пишем."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://example.ru", "engine": "tilda"}, headers=H)
+    cid = db.scalar(select(Site.client_id))
+    db.execute(update(Site).values(webmaster_host_id="https:example.ru:443", wm_state=state))
+    db.add(SiteSetup(site_id=db.scalar(select(Site.id)), client_id=cid, host="example.ru", status=status,
+                     consent_at=now(), consent_version="1", consent_source="owner", consent_actions=[],
+                     needs=[{"code": c} for c in needs]))
+    db.commit()
+    assert web.get("/api/me").json()["site"]["webmaster_by_setup"] is by_setup
+    db.execute(update(SiteSetup).values(host="other.ru"))
+    db.commit()
+    assert web.get("/api/me").json()["site"]["webmaster_by_setup"] is False
 
 
 @pytest.mark.parametrize(("state", "verified", "host"), [
@@ -667,7 +722,8 @@ def test_site_other_validation_and_update(web, db, gw, api):
     full = {"engine": "tilda", "metrika_counter_id": "11", "webmaster_host_id": "https:b.ru:443"}
     r = web.put("/api/site", json={"url": "b.ru", **full}, headers=H)
     assert r.json() == {"url": "https://b.ru", **full, "gsc_site_url": None, "ga4_property_id": None,
-                        "lead_goal_ids": [], "webmaster_rights": None, "blog_place": None, "blog_url": None,
+                        "lead_goal_ids": [], "webmaster_rights": None, "webmaster_by_setup": False,
+                        "blog_place": None, "blog_url": None,
                         "repo_kept": False, "tilda_connected": False}
     assert count(db, Site) == 1
 

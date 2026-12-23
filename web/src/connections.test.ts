@@ -82,6 +82,12 @@ describe("состояния сервисов на экране «Подключ
     }
   });
 
+  it("права подтвердит идущая настройка: ждем код, отдельного действия не просим (№1206)", () => {
+    const v = (over: object) => by(me({ connections: [ya()], site: site({ webmaster_host_id: "https:lida-ai.ru:443", webmaster_by_setup: true, ...over }) })).webmaster;
+    expect(v({ webmaster_rights: "needs_confirm" })).toMatchObject({ state: "in_progress", note: expect.stringMatching(/^Ждет код на сайте/) });
+    expect(v({ webmaster_rights: "host_missing" }).state).toBe("action_required"); // сайта в Вебмастере нет: код не поможет
+  });
+
   it("проблема с доступом к Яндексу главнее прав на сайт; без выбранного сайта права не показываются", () => {
     expect(by(me({ connections: [ya("revoked")], site: site({ webmaster_host_id: "h", webmaster_rights: "needs_confirm" }) })).webmaster.note).toMatch(/подключите Яндекс заново/);
     expect(by(me({ connections: [ya()], site: site({ webmaster_rights: "needs_confirm" }) })).webmaster.state).toBe("in_progress"); // сайт не выбран

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -322,6 +322,32 @@ describe("Настройка сайта: что нужно от человека
   });
 
   const closed = { status: "done" as const, steps: { counter: true, webmaster: true, code: true, data: true } };
+
+  it("после «Все готово» сотруднику назван следующий шаг, клиенту нет (№1206)", async () => {
+    const row = (code: string, group = "act") => ({ id: "c", group, next: { code, who: "me", reason: null, count: null, date: null }, package: null, visits: null, services: {}, report: null, articles: { published: 0, in_review: 0 } });
+    const projects = [{ id: "c", name: "Магазин", role: "owner", site_url: "https://shop.example" }];
+    const staff = { ...me(), platform_role: "admin", projects } as unknown as Me;
+    const sitesOverview = vi.fn().mockResolvedValue([row("fill_company")]);
+    show(active(closed), { sitesOverview }, staff);
+    expect((await screen.findByRole("link", { name: "Заполнить" })).getAttribute("href")).toBe("/brief");
+    expect(screen.getByText("Не заполнены сведения о компании")).toBeTruthy();
+    cleanup();
+    show(active(closed), { sitesOverview: vi.fn().mockResolvedValue([row("ok", "run")]) }, staff);
+    await screen.findByText(/Все готово/);
+    await waitFor(() => expect(document.querySelector("[data-next-step]")).toBeNull());
+    cleanup();
+    sitesOverview.mockClear();
+    show(active(closed), { sitesOverview }, { ...staff, platform_role: "client" } as Me);
+    await screen.findByText(/Все готово/);
+    expect(sitesOverview).not.toHaveBeenCalled();
+  });
+
+  it("клиент пропустил Яндекс: сотруднику названы оба пути (№1206)", async () => {
+    show(active({ yandex: false, needs: [need("connect_yandex", { skipped: true })] }));
+    expect(await screen.findByText("Клиент пропустил Яндекс")).toBeTruthy();
+    expect(screen.getByText(/заведет его бесплатно.*рабочий аккаунт/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Подключить рабочий Яндекс" })).toBeTruthy();
+  });
 
   it("законченная настройка без доступа к Яндексу не обещает сбор и предлагает подключить", async () => {
     show(active({ ...closed, yandex: false, steps: { ...closed.steps, data: false }, needs: [need("connect_yandex")] }));

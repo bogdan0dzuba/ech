@@ -18,7 +18,7 @@ import { BlogConnect } from "./BlogConnect";
 import { Connections } from "./Connections";
 import { QuickSite } from "./QuickSite";
 import { ENGINE_LABEL, GUIDE, guideUrl } from "../guides";
-import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, yandex } from "../setup";
+import { EMAIL_USER_YANDEX_HINT, needsYandexHint, WEBMASTER_RIGHTS, webmasterReadRefused, webmasterRights, yandex } from "../setup";
 import { google, googleConnectErrorText, googleGrants, googleOffers, googleVisible, gscLabel } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, returnProvider, RETURN_PARAMS, wizardPath, yandexReturnNotice } from "../connectReturn";
 import { GoogleStep, useGoogleDiscover } from "./GoogleAccess";
@@ -544,7 +544,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
   const metrikaRes = disc.status === "ready" ? disc.data.metrika : null;
   const wv = webmasterVerdict(disc.status === "ready" ? disc.data.webmaster : null, siteHost);
   // Последняя проверка или сбор не подтвердили права на сайт (Issue #454): кнопка «Проверить права» нужна, даже если в списке сайт отмечен подтвержденным.
-  const rights = me.site?.webmaster_rights;
+  const rights = webmasterRights(me.site);
   const rightsProblem = rights && rights !== "ok" ? rights : null;
   // Один вывод на экране: плашка о правах главнее общего «сайт подтвержден»; если «не подтвержден» уже сказано плашкой списка, не повторяем.
   const confirmed = wmStatus !== null && wmStatus.state !== "not_started" && wmStatus.state !== "failed";
@@ -812,7 +812,7 @@ function ConnectWizard({ notice }: { notice: { ok: boolean; text: string } | nul
               </div>
             )}
             {rightsRead && <RightsReadRefused onReconnect={me.membership_role === "owner" ? () => void beginConnect(api, back, "statistics").catch((e) => setSaveError(errorText(e))) : undefined} />}
-            {rightsProblem && !rightsRead && !rightsSaid && <Banner kind="warn">{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>}
+            {rightsProblem && !rightsRead && !rightsSaid && <Banner kind={rightsProblem === "setup" ? "info" : "warn"}>{WEBMASTER_RIGHTS[rightsProblem].what}. Проверить права можно кнопкой ниже.</Banner>}
             {disc.status === "loading" && <LoadingBlock rows={2} label="Ищем сайты в Вебмастере" />}
             {disc.status === "failed" && <ErrorState title="Не удалось найти сайты" hint={disc.message} onRetry={retry} />}
             {disc.status === "ready" && (

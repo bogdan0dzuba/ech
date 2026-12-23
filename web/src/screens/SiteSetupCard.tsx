@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useApi } from "../api/context";
-import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupOp } from "../api/types";
+import { ApiRequestError, type SiteSetup, type SiteSetupAction, type SiteSetupOp, type SiteSummary } from "../api/types";
 import { beginConnect } from "../auth/login";
 import { useMe, useSession, useTeam } from "../auth/session";
 import { CONNECTIONS_PATH } from "../connectReturn";
@@ -12,6 +12,7 @@ import { badge, blogLag, codeSteps, common, consentStale, developerTask, INSTALL
 import { Badge, Banner, fmtDate, toast } from "../ui/kit";
 import { CopyForAi } from "./CopyForAi";
 import { CopyButton } from "./ProviderGuide";
+import { siteStep } from "./siteNext";
 import { withContact } from "../ui/contact";
 
 const POLL_MS = 5000;
@@ -373,6 +374,35 @@ function StartBlock({ data, owner, lock, onYandex, onStart }: { data: SiteSetup;
   );
 }
 
+/**
+ * Сайт настроен, а до первой статьи еще анкета, тариф и блог. Сотруднику здесь же называем следующий шаг, тот же, что в
+ * «Моих сайтах» (№1206). Не прочиталось: молчим, «Мои сайты» его покажут.
+ */
+function NextStep() {
+  const api = useApi();
+  const me = useMe();
+  const staff = useTeam() && !me.support;
+  const [site, setSite] = useState<SiteSummary | null>(null);
+  const id = me.client.id;
+  useEffect(() => {
+    if (!staff) return;
+    let live = true;
+    Promise.resolve().then(() => api.sitesOverview()).then((rows) => live && setSite(rows.find((r) => r.id === id) ?? null), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [api, id, staff]);
+  const project = me.projects?.find((p) => p.id === id);
+  if (!staff || !project || site?.id !== id || site.group !== "act") return null;
+  const step = siteStep(site, project, me);
+  return (
+    <div className="stack ss-need" data-next-step={site.next.code}>
+      <p>Чтобы статьи начали выходить, нужен следующий шаг: <b>{step.text}</b>.</p>
+      {step.action && <div className="row"><Link className="btn primary" to={step.action.to}>{step.action.label}</Link></div>}
+    </div>
+  );
+}
+
 function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoose }: { data: SiteSetup; saved: boolean; plugin: string; lock: boolean; onYandex: () => void; onStart: (add: string[]) => void; onCheck: (closed?: number) => void; onChoose: (id: string) => void }) {
   const needs = data.needs.map((n) => ({ need: n, text: needText(n, data) }));
   // Главная кнопка одна: у первой причины, где человек может что-то сделать; остальные причины строками ниже.
@@ -394,6 +424,7 @@ function Active({ data, saved, plugin, lock, onYandex, onStart, onCheck, onChoos
     <div className="stack">
       {data.busy && <p role="status">Работаем с сайтом. Страница обновится сама.</p>}
       {data.status === "done" && !main && <p>Все готово: счетчик работает, данные о посещениях идут. Дальше мы собираем их сами.</p>}
+      {data.status === "done" && !main && <NextStep />}
       {data.status === "active" && !main && !data.busy && <p>Сейчас от вас ничего не нужно. Мы проверяем сайт сами и напишем здесь, если понадобится ваш шаг.</p>}
       {main && (
         <div className="stack ss-need" data-need={main.need.code}>

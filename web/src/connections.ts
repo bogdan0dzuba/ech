@@ -6,7 +6,7 @@ import { useMemo, useSyncExternalStore } from "react";
 import type { BlogView, Me, RepoAccess, WordPressAccess } from "./api/types";
 import { repoStateNote } from "./repoAccess";
 import { GA4_NOT_CONNECTED, google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, googleReconnectLoses, gscLabel } from "./google";
-import { WEBMASTER_RIGHTS, yandex } from "./setup";
+import { WEBMASTER_RIGHTS, webmasterRights, yandex } from "./setup";
 import { webmasterHostName } from "./domain/url";
 import { platformOf } from "./found";
 import { BLOG_BLOCKED_NOTE, blogBlockedByDns } from "./dnsGuide";
@@ -172,10 +172,10 @@ function viaYandex(me: Me, picked: boolean, what: string): { state: ConnState; n
  * Нет данных о правах (null) ничего не меняет: утверждать «не подтверждено» без ответа сервера нельзя.
  */
 export function webmasterState(me: Me, base: { state: ConnState; note: string }): { state: ConnState; note: string } {
-  const rights = me.site?.webmaster_rights;
+  const rights = webmasterRights(me.site);
   if (base.state !== "connected" || !rights || rights === "ok") return base;
   const note = WEBMASTER_RIGHTS[rights].note;
-  if (rights === "checking") return { state: "in_progress", note };
+  if (rights === "checking" || rights === "setup") return { state: "in_progress", note };
   if (rights === "unavailable") return { state: "no_data", note };
   return { state: "action_required", note };
 }
@@ -188,7 +188,7 @@ export function metrikaLine(me: Me): string | null {
 export function webmasterLine(me: Me): string | null {
   const id = me.site?.webmaster_host_id;
   if (!id) return null;
-  const rights = me.site?.webmaster_rights;
+  const rights = webmasterRights(me.site);
   const problem = viaYandex(me, true, "").note || (rights && rights !== "ok" ? WEBMASTER_RIGHTS[rights].what : "");
   return [webmasterHostName(id) ?? "сайт выбран", problem].filter(Boolean).join(". ");
 }
@@ -388,7 +388,10 @@ function accessState(me: Me, wp: Loadable<WordPressAccess> | undefined, repo?: L
 export function blogState(me: Me, blog: Loadable<BlogView> | undefined): { state: ConnState; note: string } {
   if (!me.site) return { state: "not_connected", note: "Сначала нужен адрес сайта" };
   // Ответа «где выходят статьи» нет: поддомен не предлагаем, просим ответить (решение 768).
-  if (!me.site.blog_place) return { state: "not_connected", note: "Блог не подключен: кабинет сам найдет его на сайте" };
+  if (!me.site.blog_place) {
+    const own = me.site.engine === "tilda" && !me.site.repo_kept ? platformOf(me.site.url) : null; // tilda.ws: блог завести негде
+    return { state: "not_connected", note: own ? `Для статей нужен свой домен: у сайта на ${own} его нет. Подключите домен в Тильде и смените адрес сайта здесь` : "Блог не подключен: кабинет сам найдет его на сайте" };
+  }
   // Раздел сайта, куда сами мы класть статьи не умеем: настраивать нечего, публикует клиент (решение 94).
   if (me.site.blog_place === "path") {
     // блог на поддомене остался включенным: публикатор ждет, чтобы статья не вышла на двух адресах (place_conflict)

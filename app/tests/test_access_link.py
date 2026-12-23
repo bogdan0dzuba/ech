@@ -2040,7 +2040,7 @@ def test_setup_waits_for_the_client_while_the_link_is_alive(web, staff, phone, y
     db.commit()
     assert needs() == [{"code": "connect_yandex", "link": True}]
     phone.post("/access-link/skip", headers=H, json={"token": token, "provider": "yandex"})
-    assert needs() == [{"code": "connect_yandex"}]  # клиент отказался: подключает сотрудник
+    assert needs() == [{"code": "connect_yandex", "skipped": True}]  # клиент отказался: подключает сотрудник
     issue(web, staff)
     web.post("/api/access-link/revoke", headers=staff, json={"domain": HOST})
     assert needs() == [{"code": "connect_yandex"}]
@@ -2125,14 +2125,15 @@ def test_link_does_not_restart_a_finished_setup(web, staff, db, queue, state):
     assert len(queue.jobs) == jobs
 
 
-@pytest.mark.parametrize("step, link", [("pending", True), ("waiting", True), ("failed", True), ("skipped", None),
+@pytest.mark.parametrize("step, link", [("pending", True), ("waiting", True), ("failed", True), ("skipped", False),
                                         ("missing", None)])
 def test_who_connects_yandex_depends_on_the_client_step(web, staff, db, queue, step, link):
     ask(web, staff, offer(web, staff))
     change(db, update(SiteSetup).values(needs=[{"code": "connect_yandex"}, {"code": "x"}]),
            invites._step.update().where(invites._step.c.provider == "yandex").values(status=step))
     got = web.get("/api/site/setup", headers=staff).json()["needs"]
-    assert got == [{"code": "connect_yandex", **({"link": True} if link else {})}, {"code": "x"}]
+    mark = {"link": True} if link else {"skipped": True} if link is False else {}
+    assert got == [{"code": "connect_yandex", **mark}, {"code": "x"}]
 
 
 @pytest.mark.parametrize("change, status, code", [

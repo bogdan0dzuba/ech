@@ -125,10 +125,18 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   assert.match(saved.text(0), /Раньше сайт был подключен через другой аккаунт/);
   assert.doesNotMatch(saved.text(0), /разрешите нам добавить/);
-  // все пропущено: «Готово» не обещаем
+  // все пропущено: «Готово» не обещаем, а говорим, чего не будет без Яндекса и как завести аккаунт
   const none = setup('#secret', {replies: [{...status, yandex:step('skipped'), google:step('skipped')}]});
   await settle();
-  assert.equal(none.elements.done.hidden, true);
+  assert.equal(none.elements.done.hidden, false);
+  assert.match(none.elements.done.textContent, /^Без Яндекса мы не сможем.*бесплатный.*по этой же ссылке/);
+  assert.doesNotMatch(none.elements.done.textContent, /Готово|все сделаем мы|Остальное получено/);
+  const noYandex = setup('#secret', {replies: [{...status, yandex:step('skipped'), google:step('connected')}]});
+  await settle();
+  assert.match(noYandex.elements.done.textContent, /^Остальное получено\. Без Яндекса/);
+  const still1 = setup('#secret', {replies: [{...status, yandex:step('skipped'), google:step('pending')}]});
+  await settle();
+  assert.equal(still1.elements.done.hidden, true); // Google еще ждет ответа
   // чужой адрес входа
   const attack = setup('#secret', {replies: [status, {url:'https://oauth.yandex.ru.evil.test/'}]});
   await settle();
@@ -551,6 +559,14 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   await settle();
   await button(last(soon), 'Сделано, проверить').onclick();
   assert.match(soon.elements.notice.textContent, /только что проверяли.*через полминуты/);
+  // запись домена уже на месте: «только что проверяли» рядом с «Подключено» спорит
+  const codeAnd = state => ({wordpress:null, code:{...code('ready', given).site.code}, dns:{status:state, host:'blog.example.org', checked:false,
+    records:[{type:'CNAME', name:'blog.example.org', short:'blog', value:'x.test'}]}});
+  const seen = setup('#secret', {replies: [{...both, site:codeAnd('pending')}, {site:codeAnd('done'), soon:true}]});
+  await settle();
+  await button(last(seen), 'Запись добавлена, проверить').onclick();
+  assert.match(seen.elements.notice.textContent, /^Адрес для статей подключен\./);
+  assert.doesNotMatch(seen.elements.notice.textContent, /только что проверяли/);
   // настройка перестала смотреть сайт: «дальше все сделаем мы» неправда
   const stopped = setup('#secret', {replies: [{...both, site:{wordpress:null, code:null, dns:null, stopped:true}}]});
   await settle();

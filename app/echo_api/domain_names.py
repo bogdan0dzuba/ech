@@ -122,6 +122,18 @@ def on_platform(host: str) -> bool:
     return any(low == s or low.endswith("." + s) for s in _SHARED_SUFFIXES)
 
 
+# Страница в соцсети или мессенджере: сайта, который можно подключить, за таким адресом нет
+_SOCIAL = frozenset((
+    "instagram.com vk.com vk.ru vkvideo.ru t.me telegram.me ok.ru facebook.com fb.com youtube.com youtu.be tiktok.com "
+    "dzen.ru rutube.ru threads.net threads.com x.com twitter.com pinterest.com linkedin.com wa.me whatsapp.com "
+    "max.ru").split())
+
+
+def is_social(host: str) -> bool:
+    low = host.lower().rstrip(".")
+    return any(low == s or low.endswith("." + s) for s in _SOCIAL)
+
+
 def registrable_domain(host: str) -> str:
     """Домен, который считается одним сайтом: s0.victim.ru и s1.victim.ru это victim.ru. Хост в ASCII (punycode)."""
     labels = [x for x in host.lower().rstrip(".").split(".") if x]

@@ -2723,13 +2723,14 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (state.scenario === "member") throw new ApiRequestError("owner_only", 403);
       await delay();
       if (!/^https?:\/\/[^\s/]+\.[^\s/]+/.test(input.url)) throw new ApiRequestError("invalid_url", 422);
-      const { expected, ...next } = input;
+      const { expected, ...given } = input;
+      const next = { ...given, metrika_counter_id: given.metrika_counter_id === undefined ? (state.site?.metrika_counter_id ?? null) : given.metrika_counter_id };
       const now = expectedSite(state.site);
       if (expected && Object.entries(expected).some(([k, v]) => now[k as keyof typeof now] !== v)) throw new ApiRequestError("site_changed", 409);
       // Как на сервере: выбор Google сохраняется, пока домен тот же, и снимается при смене домена.
       const sameHost = state.site ? googleHost(state.site.url) === googleHost(input.url) : false;
       // Как на сервере (Issue #603): выбор целей-заявок относится к счетчику; другой или снятый счетчик его сбрасывает.
-      const sameCounter = state.site?.metrika_counter_id === input.metrika_counter_id;
+      const sameCounter = state.site?.metrika_counter_id === next.metrika_counter_id;
       state.site = {
         ...next,
         webmaster_host_id: next.webmaster_host_id === undefined ? (state.site?.webmaster_host_id ?? null) : next.webmaster_host_id,

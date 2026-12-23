@@ -7,13 +7,13 @@ from datetime import UTC, date, datetime
 
 from helpers import sign_in
 from notify_support import make_article, make_published
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, update
 from test_content_input import item_of, manifest_of, run
 from test_strategy_api import client_of, sign_boss
 from test_strategy_generation_input import H, ready
 
 from echo_api import client_progress, numbers_summary
-from echo_api.models import Client, Publication, ServicePackage
+from echo_api.models import AppUser, Client, Membership, Publication, ServicePackage
 
 KEYS = ["service", "site", "yandex", "data", "site_study", "company", "package", "strategy", "plan", "handoff",
         "articles", "publish_channel", "published"]
@@ -55,6 +55,30 @@ def test_new_client_waits_for_site_company_and_package(web, db, gw, monkeypatch)
     assert s["plan"]["after"] == ["Стратегия готова", "Пакет назначен"]
     assert s["published"]["state"] == "wait" and p["articles"] == {} and p["pubs"] == {}
     assert "codes" not in p  # коды для сводки сервера, экрану не нужны
+
+
+def test_staff_project_does_client_steps_itself(web, db, gw, monkeypatch):
+    """№1206: клиент пришел по ссылке и в кабинет не входит, анкету и способ публикации за него делает сотрудник."""
+    sign_in(web)
+    cid = client_of(db)
+    assert web.put("/api/site", json={"url": "https://example.ru", "engine": "other"}, headers=H).status_code == 200
+    client = db.get(Client, cid)
+    before = steps(client_progress.build(db, client))
+    assert (before["company"]["who"], before["publish_channel"]["who"]) == ("client", "client")
+    assert before["publish_channel"]["code"].startswith("publish_action_required")
+    db.execute(update(AppUser).values(platform_role="admin"))
+    db.commit()
+    after = steps(client_progress.build(db, client))
+    assert (after["company"]["who"], after["publish_channel"]["who"]) == ("team", "team")
+    assert "за клиента" in after["company"]["text"] and "Клиент" not in after["publish_channel"]["text"]
+    assert after["yandex"]["who"] == before["yandex"]["who"] == "client"  # доступ по ссылке дает клиент
+    # второй владелец клиент: шаги снова его
+    other = AppUser(yandex_uid="77", yandex_login="klient", platform_role="client", display_name="Клиент")
+    db.add(other)
+    db.flush()
+    db.add(Membership(user_id=other.id, client_id=cid, role="owner"))
+    db.commit()
+    assert steps(client_progress.build(db, client))["company"]["who"] == "client"
 
 
 def test_ready_client_moves_from_ymyl_to_articles(web, db, gw, monkeypatch):
@@ -327,7 +351,7 @@ def test_numbers_cycle_lines_are_codes_only(web, db, gw, monkeypatch):
     assert "  cycle articles: in_review:1" in got and "  cycle pubs: 0" in got
     assert "  cycle blocked: yandex/client,handoff/system,publish_channel/client" in got
     # клиент без сайта (сотрудник из ready): сайт, анкета и пакет
-    assert "  cycle blocked: site/client,company/client,package/team" in got
+    assert "  cycle blocked: site/client,company/team,package/team" in got
 
 
 # Самые длинные коды, которые бывают у каждого поля (решение 950), и шестизначные числа: строки сводки не подходят

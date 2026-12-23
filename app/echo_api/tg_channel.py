@@ -308,10 +308,9 @@ def confirm(db: Session, checker: Checker, client_id, user_id, found_at: str, *,
         raise ConnectError("busy", 503) from None
     if report.problem is not None:
         raise _refusal(report.problem)
-    # канал может перейти от прежнего держателя (_release_stale). Порядок общий: человек, замки клиентов, их строки
-    db.execute(select(AppUser.id).where(AppUser.id == user_id).with_for_update(key_share=True))
+    # канал может перейти от прежнего держателя (_release_stale): его замок и строка нужны тоже
     holders = db.scalars(select(TgChannel.client_id).where(TgChannel.chat_id == chat_id)).all()
-    lock_clients(db, [client_id, *holders])
+    crosspost.lock_change(db, [client_id, *holders], user_id)
     _still_owner(db, client_id, user_id, link_valid)
     by_link = link_valid is not None
     if by_link:
@@ -497,7 +496,8 @@ def bot_changed(db: Session, user_id=None) -> int:
 def revoke(db: Session, client_id, user_id, reason: str = "client", expected: str | None = None) -> bool:
     """Стереть подключение у нас. True, если оно было. Бот остается в канале, пока его не уберет клиент.
     expected: версия с экрана (shown_version); доступ уже другой: Changed, ничего не стерто."""
-    _lock_parents(db, [client_id], user_id)
+    crosspost.lock_change(db, [client_id], user_id)
+    _lock_parents(db, [client_id])
     row = get(db, client_id, lock=True)
     shown_version.check(db, row, expected)
     had = row is not None and row.status != "revoked"
@@ -523,6 +523,7 @@ def set_autopost(db: Session, client_id, user_id, on: bool, expected: str | None
     """Переключатель «Публиковать автоматически». Включить можно только у подключенного канала.
     expected: autopost_version с экрана. Канал, сайт или разрешение с тех пор другие: ничего не меняем. Без нее
     (вкладка прежней сборки) можно только выключить."""
+    crosspost.lock_change(db, [client_id], user_id)
     _still_owner(db, client_id, user_id)
     row = get(db, client_id, lock=True)
     if row is None or row.status == "revoked":

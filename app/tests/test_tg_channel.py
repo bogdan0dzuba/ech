@@ -51,7 +51,7 @@ from echo_api.models import (
     now,
 )
 from echo_api.notify import bot as bot_mod
-from echo_api.publishing import content
+from echo_api.publishing import content, crosspost
 from echo_api.publishing.base import NotSent, NotSentFree, Outgoing, Published, Rejected, Unknown
 from echo_api.publishing.channels import TelegramChannel
 from echo_api.publishing.live import LiveSource
@@ -1610,6 +1610,129 @@ def blocked(bind):
                              "AND wait_event_type = 'Lock'")) > 0
 
 
+def meet(monkeypatch, bind, module, name, first, second):
+    """first доходит до module.name, тут стартует second(сеанс) и доходит до ожидания (или до конца). Итоги обоих."""
+    real, jobs = getattr(module, name), []
+
+    def run():
+        with Session(bind=bind) as s:
+            return second(s)
+
+    with ThreadPoolExecutor(1) as pool:
+        def slow(*a, **kw):
+            result = real(*a, **kw) if name == "lock_client" else None
+            if not jobs:
+                jobs.append(pool.submit(run))
+                until = time.monotonic() + 10
+                while not blocked(bind) and not jobs[0].done():
+                    assert time.monotonic() < until
+                    time.sleep(0.02)
+            return result if name == "lock_client" else real(*a, **kw)
+
+        monkeypatch.setattr(module, name, slow)
+        mine = first()
+        assert jobs, "работы не встретились"
+        return mine, jobs[0].result(timeout=20)
+
+
+def confirming(bot, cid, user, seen):
+    def run(s):
+        try:
+            return tg_channel.confirm(s, tg_channel.Checker(transport=bot.transport), cid, user, seen, consent=True,
+                                      consent_version=VERSION).status
+        except tg_channel.ConnectError as e:
+            return e.code
+    return run
+
+
+def pressing(web, what):
+    if what == "disconnect":
+        return lambda: web.delete(URL, headers=H).status_code
+    return lambda: web.put(URL + "/autopost", json={"enabled": False}, headers=H).status_code
+
+
+@pytest.mark.parametrize("what", ["disconnect", "autopost_off"])
+def test_holder_presses_a_button_while_channel_is_taken_over(web, db, bot, gw, monkeypatch, what):
+    """Приемка 1437, Б1: канал забирает другой клиент, а прежний держатель отключает его или выключает анонсы."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    holder = row(db).client_id
+    db.execute(text("UPDATE tg_channel SET status = 'needs_action', reason = 'bot_removed'"))
+    db.commit()
+    unlimit(db)
+    rival = web_user(gw, "4004", "kirill")
+    post_code(web, take_code(rival))
+    seen = pending(rival)["found_at"]
+    cid = db.scalar(select(TgChannel.client_id).where(TgChannel.client_id != holder))
+    job = confirming(bot, cid, owner_of(db, cid), seen)
+    db.rollback()
+    assert meet(monkeypatch, db.get_bind(), crosspost, "revoke", pressing(web, what), job) == (200, "active")
+
+
+@pytest.mark.parametrize("what,confirmed", [("disconnect", "code_expired"), ("autopost_off", "active")])
+def test_button_in_another_tab_while_channel_is_confirmed(web, db, bot, monkeypatch, what, confirmed):
+    """Б1, один проект: подтверждение уже получило ответ Telegram, а в другой вкладке канал отключают."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    past(db)
+    unlimit(db)
+    post_code(web, take_code(web))
+    unlimit(db)
+    seen, cid = pending(web)["found_at"], row(db).client_id
+    user, bind, real = owner_of(db, cid), db.get_bind(), crosspost.revoke
+    db.rollback()
+    reached, answered = threading.Event(), threading.Event()
+
+    def slow(*a, **kw):  # кнопка уже держит строку канала
+        reached.set()
+        assert answered.wait(10)
+        until = time.monotonic() + 10
+        while not blocked(bind):
+            assert time.monotonic() < until
+            time.sleep(0.02)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(crosspost, "revoke", slow)
+    with ThreadPoolExecutor(1) as pool, Session(bind=bind) as s:
+        jobs = []
+
+        class Answering(tg_channel.Checker):
+            def check(self, token, chat_id):
+                jobs.append(pool.submit(pressing(web, what)))
+                assert reached.wait(10)
+                answered.set()
+                return super().check(token, chat_id)
+
+        try:
+            mine = tg_channel.confirm(s, Answering(transport=bot.transport), cid, user, seen, consent=True,
+                                      consent_version=VERSION).status
+        except tg_channel.ConnectError as e:
+            mine = e.code
+        assert (jobs[0].result(timeout=20), mine) == (200, confirmed)
+
+
+@pytest.mark.parametrize("what", ["disconnect", "autopost_off"])
+def test_article_consent_and_own_channel_button_do_not_deadlock(web, db, bot, monkeypatch, what):
+    """#1438: согласование статей берет замок клиента, потом его строку; кнопки канала теперь так же."""
+    sign_in(web)
+    web.put("/api/site", json={"url": "https://kuhni.ru"}, headers=H)
+    connect(web)
+    cid = row(db).client_id
+    user = owner_of(db, cid)
+    db.rollback()
+
+    def job(s):
+        if what == "disconnect":
+            return tg_channel.revoke(s, cid, user)
+        return tg_channel.set_autopost(s, cid, user, False).status
+
+    mine, his = meet(monkeypatch, db.get_bind(), content, "lock_client", lambda: web.put(
+        "/api/articles/auto-accept", json={"enabled": False}, headers=H).status_code, job)
+    assert mine < 500 and his == (True if what == "disconnect" else "active")
+
+
 def while_site_moves(web, db, monkeypatch, job):
     """Настоящий PUT /api/site держит человека, клиента и сайт; job(сеанс) в это время доходит до ожидания, и только
     потом смена адреса берет строку канала. Возвращает (ответ смены адреса, итог job)."""
@@ -1713,27 +1836,11 @@ def test_taking_over_a_channel_waits_for_the_article_consent_of_its_holder(web, 
     post_code(web, take_code(rival))
     seen = pending(rival)["found_at"]
     cid = db.scalar(select(TgChannel.client_id).where(TgChannel.client_id != holder))
-    user, bind, lock, jobs = owner_of(db, cid), db.get_bind(), content.lock_client, []
+    job = confirming(bot, cid, owner_of(db, cid), seen)
     db.rollback()
-
-    def take():
-        with Session(bind=bind) as s:
-            return tg_channel.confirm(s, tg_channel.Checker(transport=bot.transport), cid, user, seen, consent=True,
-                                      consent_version=VERSION).status
-
-    with ThreadPoolExecutor(1) as pool:
-        def slow(session, client_id):
-            lock(session, client_id)
-            if client_id == holder and not jobs:
-                jobs.append(pool.submit(take))
-                until = time.monotonic() + 10
-                while not blocked(bind):
-                    assert time.monotonic() < until and not jobs[0].done()
-                    time.sleep(0.02)
-
-        monkeypatch.setattr(content, "lock_client", slow)
-        answer = web.put("/api/articles/auto-accept", json={"enabled": False}, headers=H)
-        assert answer.status_code < 500 and jobs[0].result(timeout=15) == "active"
+    mine, his = meet(monkeypatch, db.get_bind(), content, "lock_client", lambda: web.put(
+        "/api/articles/auto-accept", json={"enabled": False}, headers=H).status_code, job)
+    assert mine < 500 and his == "active"
 
 
 def test_taking_over_a_channel_does_not_deadlock_with_site_change_of_its_holder(web, db, bot, gw, monkeypatch):

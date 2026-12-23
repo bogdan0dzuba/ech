@@ -410,7 +410,8 @@ def apply(db: Session, client_ref: str, *, backup_at: datetime, overdue: bool = 
     request_id = req.id
 
     # одна транзакция: строка клиента под FOR UPDATE, новые строки клиента ждут ее
-    # люди раньше клиента, как везде (смена адреса сайта, отключение канала): иначе встречные записи ждали бы друг друга
+    # люди раньше клиента, как смена адреса сайта и отключение канала. Запись, которая держит клиента и потом ссылается
+    # на человека (контакты клиента, привязка аудита), может прервать исполнение: все откатится, повтор после dry-run
     members = select(Membership.user_id).where(Membership.client_id == req.client_id)
     db.execute(select(AppUser.id).where(AppUser.id.in_(members)).order_by(AppUser.id).with_for_update())
     client = db.scalar(select(Client).where(Client.id == req.client_id).with_for_update())

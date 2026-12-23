@@ -15,8 +15,10 @@ from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from notify_support import web_user
 from sqlalchemy import select, text, update
+from sqlalchemy.orm import Session
 from test_announce import BODY, DESC
 from test_publisher import MERGE, FakeChannel, FakeClock, Platform, approve, pub, publisher, seal_baseline, sha
+from test_tg_channel import meet
 
 from echo_api import crypto, deletion_revoke, projects, rewrap, vk_access
 from echo_api.backup_check import check as backup_check
@@ -27,6 +29,7 @@ from echo_api.models import (
     ChannelAutopost,
     Client,
     DeletionRequest,
+    Membership,
     Publication,
     PublisherGuard,
     Site,
@@ -335,6 +338,78 @@ def test_two_clients_at_once_get_one_community(web, db, gw, fake):
     with ThreadPoolExecutor(2) as pool:
         got = sorted(r.status_code for r in pool.map(put, (web, other)))
     assert got == [200, 409]
+
+
+@pytest.mark.parametrize("what", ["connect", "autopost_off", "disconnect"])
+def test_article_consent_and_community_change_do_not_deadlock(web, db, fake, monkeypatch, what):
+    """#1438: замок клиента берут до его строки и строки сообщества, как согласование статей."""
+    enter(web, db)
+    put(web)
+    cid = row(db).client_id
+    user = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    db.rollback()
+
+    def job(s):
+        if what == "connect":
+            return vk_access.connect(s, vk_access.Checker(httpx.MockTransport(fake)), cid, user, KEY, consent=True,
+                                     consent_version=vk_access.CONSENT_VERSION).status
+        if what == "disconnect":
+            return vk_access.revoke(s, cid, user)
+        return vk_access.set_autopost(s, cid, user, False).status
+
+    mine, his = meet(monkeypatch, db.get_bind(), c, "lock_client", lambda: web.put(
+        "/api/articles/auto-accept", json={"enabled": False}, headers=H).status_code, job)
+    assert mine < 500 and his == (True if what == "disconnect" else "active")
+
+
+@pytest.mark.parametrize("what", ["autopost_off", "disconnect"])
+def test_holder_presses_a_button_while_community_is_taken_over(web, db, gw, fake, monkeypatch, what):
+    enter(web, db)
+    put(web)
+    holder = row(db).client_id
+    db.execute(text("UPDATE vk_channel SET status = 'needs_action', reason = 'key_invalid'"))
+    db.commit()
+    web_user(gw, "4004", "kirill")
+    sites(db)
+    cid = db.scalar(select(Client.id).where(Client.id != holder))
+    user = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    db.rollback()
+
+    def job(s):
+        return vk_access.connect(s, vk_access.Checker(httpx.MockTransport(fake)), cid, user, KEY, consent=True,
+                                 consent_version=vk_access.CONSENT_VERSION).status
+
+    def press():
+        if what == "disconnect":
+            return web.delete(URL, headers=H).status_code
+        return web.put(URL + "/autopost", json={"enabled": False}, headers=H).status_code
+
+    assert meet(monkeypatch, db.get_bind(), crosspost, "revoke", press, job) == (200, "active")
+
+
+def test_community_is_taken_over_when_holder_only_starts_to_disconnect(web, db, gw, fake, monkeypatch):
+    """Прежний держатель уже взял свой замок, но еще не строку: новый владелец ждет замка, а не держит строку."""
+    enter(web, db)
+    put(web)
+    holder = row(db).client_id
+    db.execute(text("UPDATE vk_channel SET status = 'needs_action', reason = 'key_invalid'"))
+    db.commit()
+    web_user(gw, "4004", "kirill")
+    sites(db)
+    cid = db.scalar(select(Client.id).where(Client.id != holder))
+    user = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    bind = db.get_bind()
+    db.rollback()
+
+    def leave():
+        with Session(bind=bind) as s:
+            return vk_access.revoke(s, holder, None)
+
+    def job(s):
+        return vk_access.connect(s, vk_access.Checker(httpx.MockTransport(fake)), cid, user, KEY, consent=True,
+                                 consent_version=vk_access.CONSENT_VERSION).status
+
+    assert meet(monkeypatch, bind, vk_access, "get", leave, job) == (True, "active")
 
 
 def test_service_hold_blocks_connect_but_not_switching_off(web, db, fake):

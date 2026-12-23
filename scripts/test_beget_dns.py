@@ -308,7 +308,8 @@ class Cname(unittest.TestCase):
         self.assertNotIn("secret-code", text)
 
     def test_zone_served_elsewhere_changes_nothing(self):
-        for ns in (("pns61.cloudns.net",), ("ns1.beget.com", "pns61.cloudns.net"), (), None):
+        for ns in (("pns61.cloudns.net",), ("ns1.beget.com", "pns61.cloudns.net"),
+                   ("ns1.beget.com", "ns3.beget.ru"), (), None):
             for action in ("plan", "apply"):
                 with self.subTest(ns=ns, action=action):
                     self.assertEqual(self.go(action, ns=ns), (1, []))

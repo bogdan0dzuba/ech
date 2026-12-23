@@ -335,7 +335,8 @@ def _planned(db: Session, client_id, today: date) -> dict:
     ).all()
     t0 = now()
     held = [client_progress.held_by_numbers(pub, after, t0) for _, after, pub in rows]
-    waits = any(held) and client_progress.numbers_wait(db, db.get(Client, client_id), t0)
+    client = db.get(Client, client_id) if any(held) else None
+    waits = client is not None and client_progress.numbers_wait(db, client, t0)
     queue = [{"title": t, "state": _queue_state(pub.status, pub.target),
               "after": _day(after).isoformat() if after is not None else None, "waits_numbers": waits and h}
              for (t, after, pub), h in zip(rows, held, strict=True)]

@@ -18,11 +18,11 @@ on:
         type: string
         default: "159.194.252.11"
       zone:
-        description: "Зона (должна входить в ALLOWED_ZONES скрипта)"
+        description: "Зона (из ALLOWED_ZONES скрипта, а с cname из CNAME_ZONES)"
         type: string
         default: "echo-ai.tech"
       cname:
-        description: "Вместо A: цель CNAME <токен>.b.echo-ai.tech, только для тестовых зон из CNAME_ZONES скрипта; пусто: обычная запись A"
+        description: "Вместо A: цель CNAME <токен>.b.echo-ai.tech без точки в конце, только имя blog в тестовых зонах из CNAME_ZONES скрипта; пусто: обычная запись A"
         type: string
         default: ""
       wait:

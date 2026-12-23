@@ -294,9 +294,18 @@ class Cname(unittest.TestCase):
         self.assertEqual(self.go(subs={self.F: {"CNAME": [self.T + "."]}}), (0, []))
 
     def test_any_other_record_stops(self):
-        for recs in ({"A": ["1.2.3.4"]}, {"CNAME": ["other.example"]}, {"MX": ["mx1.beget.com"]}, {}):
+        for recs in ({"A": ["1.2.3.4"]}, {"CNAME": ["other.example"]}, {"MX": ["mx1.beget.com"]}, {},
+                     {"CNAME": [self.T], "A": ["1.2.3.4"]}, {"CNAME": [self.T], "TXT": ["x"]}, {"CNAME": [self.T, "other.example"]}):
             self.assertEqual(self.go(subs={self.F: recs}), (1, []), recs)
         self.assertEqual(self.go(auth=["1.2.3.4"]), (1, []))  # имя живет в DNS вне списка поддоменов
+
+    def test_stop_after_the_node_is_created_repeats_as_conflict(self):
+        node = {"A": ["10.0.0.1"], "MX": ["mx1.beget.com"], "TXT": ["v=spf1 redirect=beget.com"]}
+        self.assertEqual(self.go(subs={self.F: node}), (1, []))
+
+    def test_zone_absent_in_the_account(self):
+        with mock.patch.object(b, "call", lambda m, d=None: [{"id": 1, "fqdn": "echo-ai.tech"}] if m == "domain/getList" else self.fail(m)):
+            self.assertEqual(b.main(["--action", "apply", "--names", "blog", "--zone", self.Z, "--cname", self.T]), 1)
 
     def test_unexpected_default_or_unconfirmed_write_is_error(self):
         rc, changes = self.go(default={"A": ["10.0.0.1"], "TXT": ["google-site-verification=x"]})
@@ -304,7 +313,7 @@ class Cname(unittest.TestCase):
         self.assertEqual(self.go(keep=True)[0], 1)
 
     def test_only_narrow_form(self):
-        for bad in ({"zone": "echo-ai.tech"}, {"zone": "lida-ai.ru"}, {"names": "*.b"}, {"names": "blog,www"}, {"names": "a.b"},
+        for bad in ({"zone": "echo-ai.tech"}, {"zone": "lida-ai.ru"}, {"names": "*.b"}, {"names": "blog,www"}, {"names": "www"}, {"names": "mail"}, {"names": "a.b"},
                     {"names": "@"}, {"target": "evil.example"}, {"target": "x.y.b.echo-ai.tech"}, {"target": "*.b.echo-ai.tech"},
                     {"target": self.T + "\n"}):
             self.assertEqual(self.go(**bad), (1, []), bad)

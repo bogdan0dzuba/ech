@@ -11,8 +11,8 @@
   и проверочное имя `<метка>.<метка>` (только check, только чтение), и обе формы лишь под родителями из
   WILDCARD_PARENTS (по умолчанию только `b`);
   Beget changeRecords заменяет набор записей, поэтому при любых других записях у поддомена скрипт останавливается;
-- одна запись CNAME `<метка>.<зона>` на `<токен>.b.echo-ai.tech` (`--cname`, живое испытание блога клиента, Issue #497)
-  и только в зонах из CNAME_ZONES; записи A в этих зонах скрипт не меняет, существующее имя с другими записями не трогает;
+- одна запись CNAME `blog.<зона>` на `<токен>.b.echo-ai.tech` (`--cname`, живое испытание блога клиента, Issue #497)
+  и только в зонах из CNAME_ZONES; записи A и прочие имена этих зон скрипт не меняет, занятое имя не трогает;
 - при конфликте (другой A, CNAME и т.п.) останавливается, ничего не меняя;
 - plan и check ничего не меняют.
 """
@@ -173,11 +173,11 @@ def validate(zone, names, ip, allowed, action="plan"):
 
 
 def validate_cname(zone, names, target):
-    """Режим CNAME: одно имя из одной метки в тестовой зоне, цель только `<токен>.b.echo-ai.tech`."""
+    """Режим CNAME: только имя blog в тестовой зоне, цель только `<токен>.b.echo-ai.tech`."""
     if not ZONE_RE.fullmatch(zone) or zone not in CNAME_ZONES:
         raise DnsError(f"Зона {zone!r} не входит в зоны для CNAME: {', '.join(sorted(CNAME_ZONES))}")
-    if len(names) != 1 or not LABEL_RE.fullmatch(names[0]):
-        raise DnsError("Для CNAME нужно ровно одно имя из одной метки a-z, 0-9, дефис; корень зоны менять нельзя")
+    if names != ["blog"]:
+        raise DnsError("В режиме CNAME разрешено только имя blog; корень и прочие имена зоны менять нельзя")
     if not CNAME_TARGET_RE.fullmatch(target):
         raise DnsError("Цель CNAME должна иметь вид <токен>.b.echo-ai.tech")
     return f"{names[0]}.{zone}"
@@ -414,6 +414,7 @@ def apply_cname(zone, name, target, p):
     if p["action"] == "conflict":
         raise DnsError(f"Конфликт: {describe(p)}. Ничего не изменено, нужно решение человека")
     create_subdomain(zone, name)
+    print(f"{fqdn}: узел создан; если запуск остановится дальше, владелец удаляет поддомен в панели Beget, затем повтор")
     st = get_state(fqdn) or {"A": [], "other": []}
     if parent_conflict(st):  # на новом узле допустимы только записи, которые Beget кладет сам: их и заменяем
         raise DnsError(f"{fqdn}: после создания найдены записи {describe_state(st)} ({describe_values(st)}), остановка")

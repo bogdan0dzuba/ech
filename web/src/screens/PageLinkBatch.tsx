@@ -10,7 +10,7 @@ export type LinkBatchRequest = { urls: string[]; n: number };
 const PAUSE_MS = 3200; // сервер принимает подбор не чаще раза в 3 секунды
 const RETRIES = 4;
 /** Отказ относится к одной странице: остальные продолжаем. Любой другой останавливает подбор. */
-const ONE_PAGE = new Set(["no_sources", "trial_control", "bad_target", "target_not_found", "target_not_ready", "target_mismatch", "target_closed",
+const ONE_PAGE = new Set(["no_sources", "sources_not_in_repo", "trial_control", "bad_target", "target_not_found", "target_not_ready", "target_mismatch", "target_closed",
   "stale", "already_open", "already_linked", "no_place", "bad_place", "text_not_used", "source_not_read", "source_closed", "page_not_found", "page_not_ready", "page_mismatch"]);
 
 const wait = (ms: number) => new Promise((done) => setTimeout(done, ms));
@@ -81,7 +81,7 @@ export function LinkBatch({ state, request, served, busy, onState, onApprove }: 
       {!at && found === 0 && !problem && !missed.length && <p className="small" role="status">Для этих страниц ссылки уже предложены или стоят.</p>}
       {problem && <p className="small" role="alert">Подбор остановился. {problem}</p>}
       {missed.length > 0 && (
-        <details>
+        <details open={!at && found === 0}>
           <summary className="small">Не подобрали ({fmtValue(missed.length)})</summary>
           <ul className="small stack" style={{ margin: 0, paddingLeft: 18 }}>{missed.map((m) => <li key={m.url} style={{ overflowWrap: "anywhere" }}>{path(m.url)}: {m.why}</li>)}</ul>
         </details>

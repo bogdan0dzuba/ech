@@ -63,6 +63,16 @@ describe("Общий список ссылок", () => {
     expect(screen.getByRole("button", { name: /Согласовать все \(2\)/ })).toBeTruthy();
   });
 
+  it("файлов в репозитории нет ни для одной страницы: причина видна сразу, без раскрытия", async () => {
+    const autoPageLink = vi.fn(async (): Promise<PageEditState> => { throw new ApiRequestError("sources_not_in_repo", 409); });
+    show(demoPageEdit({ edits: [] }), { autoPageLink }, { urls: ["https://example.ru/a/", "https://example.ru/b/"], n: 1 });
+    expect(await screen.findByText(/Подбираем места для ссылок/)).toBeTruthy();
+    await tick(10000);
+    expect(autoPageLink).toHaveBeenCalledTimes(2);
+    expect(within(box()).getAllByText(/в основной ветке репозитория сайта не нашли/)).toHaveLength(2);
+    expect(box().querySelector("details")?.open).toBe(true);
+  });
+
   it("общий отказ останавливает подбор; повторное нажатие начинает заново", async () => {
     const autoPageLink = vi.fn(async (): Promise<PageEditState> => { throw new ApiRequestError("hourly_limit", 429); });
     const { again } = show(demoPageEdit({ edits: [] }), { autoPageLink }, { urls: ["https://example.ru/a/", "https://example.ru/b/"], n: 1 });

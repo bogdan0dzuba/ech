@@ -537,7 +537,7 @@ def test_member_cannot_start(web, db, gw, fake):
 APP_TEXT_SHA = {
     ("app-consent-text", "APP_CONSENT_VERSION", "2026-12-17.1"):
         "04617af42edd286b71725f76e9120988361cfc54da3dd48279803a69958d2621",
-    # решение __PR__: согласие на подключение содержит и автослияние
+    # решение 1478: согласие на подключение содержит и автослияние
     ("app-consent-text", "APP_CONSENT_VERSION", "2026-12-23.2"):
         "e1e434c338fd561c2cb9eacdd77bba0542c4bb25a5ddf373556af3308a5d5cc7",
     ("app-auto-merge-text", "APP_AUTO_MERGE_VERSION", "2026-12-17.1"):

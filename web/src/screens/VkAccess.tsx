@@ -111,7 +111,7 @@ export function VkAccess() {
 
   const live = data?.status === "active" || data?.status === "needs_action";
   const outdated = data !== null && data.consent_version !== VK_CONSENT_VERSION;
-  if ((!data && loading) || vkHidden(me, data)) return null; // до ответа сервера карточка не мелькает
+  if ((!data && loading) || (vkHidden(me, data) && !(data && error))) return null; // до ответа сервера карточка не мелькает, итог нажатия не пропадает
   return (
     <section className="card stack tg-card" id="vk" ref={root} aria-labelledby="vk-h">
       <div className="panel-title">

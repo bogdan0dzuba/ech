@@ -414,6 +414,7 @@ def test_disconnect_of_replaced_access_touches_nothing(web, db, remote):
     web.post(URL + "/check", headers=H)
     fresh = web.get(URL).json()["version"]
     assert web.delete(URL, params={"expected": fresh}, headers=H).status_code == 200 and len(remote.revoked) == 1
+    assert web.delete(URL, params={"expected": fresh}, headers=H).json() == {"error": "not_connected"}  # повтор
 
 
 def test_disconnect_when_github_refuses_revoke_still_erases_and_says_so(web, db, remote):

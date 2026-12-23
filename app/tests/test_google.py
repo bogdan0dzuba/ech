@@ -666,6 +666,9 @@ def test_disconnect_of_replaced_google_neither_erases_nor_revokes(genv, web, db,
     assert ggw.revoked == [] and gconn(db).status == "active" and gconn(db).refresh_token_enc is not None
     r = web.delete("/api/connections/google", params={"expected": _version(web)}, headers=H)
     assert r.json() == {"google_revoked": True} and ggw.revoked == [G_REFRESH]
+    # повтор после обрыва связи: уже отключено, экран советует проверить доступы в аккаунте Google
+    r = web.delete("/api/connections/google", params={"expected": shown}, headers=H)
+    assert r.json() == {"google_revoked": False} and ggw.revoked == [G_REFRESH]
 
 
 def test_late_google_return_does_not_restore_access(genv, web, db, gw, ggw):

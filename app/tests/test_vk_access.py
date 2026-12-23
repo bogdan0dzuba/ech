@@ -229,6 +229,7 @@ def test_disconnect_of_replaced_key_is_refused(web, db, fake):
     web.post(URL + "/check", headers=H)
     fresh = web.get(URL).json()["version"]
     assert web.delete(URL, params={"expected": fresh}, headers=H).json() == {"disconnected": True}
+    assert web.delete(URL, params={"expected": fresh}, headers=H).json() == {"error": "not_connected"}  # повтор
 
 
 def test_community_belongs_to_one_client(web, db, gw, fake):

@@ -147,7 +147,7 @@ def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None, req
     except y.OAuthError:
         return _back(settings, "oauth_failed")
     raw = svc.create_session(db, user, settings, method="yandex", device=device)
-    stored = _store_login_tokens(db, user, info, tokens)
+    stored = _store_login_tokens(db, user, info, tokens, y.started_at(query["state"]))
     response = _back(settings) if stored else _back_connect(settings, "storage")
     put_cookie(response, SESSION_COOKIE, raw, settings, "/", settings.session_days * 86400)
     if request is not None:  # прежний аккаунт этого браузера остается доступен сменой аккаунта (account_switch)
@@ -155,12 +155,12 @@ def _finish_login(query, flow_id, nonce, db, settings, gateway, device=None, req
     return response
 
 
-def _store_login_tokens(db, user, info, tokens) -> bool:
+def _store_login_tokens(db, user, info, tokens, started=None) -> bool:
     """Токены аналитики, выданные при входе, сохраняются в подключение клиента только если подключения еще нет.
 
     Вход не перезаписывает существующее подключение: иначе «Отключить» отменялось бы следующим входом,
     а подключение другого Яндекс-аккаунта заменялось бы аккаунтом входа. Токены владельца пишет только
-    владелец клиента. Вход от сбоя хранилища не зависит.
+    владелец клиента. Вход от сбоя хранилища не зависит. started: начало входа, более новое подключение он не меняет.
     """
     granted = set((tokens.scope or "").split())
     if tokens.scope is not None and not granted & {"metrika:read", "webmaster:hostinfo"}:
@@ -179,7 +179,9 @@ def _store_login_tokens(db, user, info, tokens) -> bool:
         if existing is not None and not healing:
             db.rollback()
             return True  # отозванное и чужого аккаунта подключение вход не трогает
-        connections.save_tokens(db, client.id, user.id, info.uid, tokens)
+        connections.save_tokens(db, client.id, user.id, info.uid, tokens, started=started)
+        return True
+    except connections.Superseded:
         return True
     except IntegrityError:  # параллельный вход мог уже создать подключение
         db.rollback()

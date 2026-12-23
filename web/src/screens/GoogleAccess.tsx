@@ -104,7 +104,7 @@ export function GoogleCard() {
   const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
 
   const active = googleActive(g);
-  if (!me.google_available && !active && !unconfirmed) return null;
+  if (!me.google_available && !active && !unconfirmed && !error) return null;
   const st = CONNECTION_STATUS[g?.status ?? "not_connected"];
   const offers = googleOffers(me);
   // Что доступно клиенту: предлагаемое плюс уже выданное (решение 103, п. 2). «Пока не подключаем» только для не предлагаемого и не выданного.

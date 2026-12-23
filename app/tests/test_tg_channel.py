@@ -569,6 +569,7 @@ def test_disconnect_of_replaced_channel_is_refused(web, db, bot):
     assert row(db).status == "active" and row(db).chat_id == str(CHAT)
     fresh = web.get(URL).json()["version"]
     assert web.delete(URL, params={"expected": fresh}, headers=H).json() == {"disconnected": True}
+    assert web.delete(URL, params={"expected": fresh}, headers=H).json() == {"error": "not_connected"}  # повтор
 
 
 

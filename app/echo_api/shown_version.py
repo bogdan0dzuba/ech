@@ -13,7 +13,7 @@ Expected = Annotated[str | None, Query(max_length=64)]
 
 
 class Changed(HTTPException):
-    """Подключение с тех пор заменили или отключили: ничего не стерто, наружу запросов не было."""
+    """Подключение с тех пор заменили: ничего не стерто, наружу запросов не было."""
 
     def __init__(self):
         super().__init__(409, "connection_changed")
@@ -28,7 +28,8 @@ def of(row) -> str | None:
 
 
 def check(db, row, expected: str | None) -> None:
-    """Сверить под блокировкой строки, до стирания и отзыва в сервисе."""
-    if expected is not None and of(row) != expected:
+    """Сверить под блокировкой строки, до стирания и отзыва в сервисе. Уже отключено: пропускаем, это повтор после
+    обрыва связи, и маршрут отвечает на него как без версии. Стирать нечего."""
+    if expected is not None and of(row) not in (None, expected):
         db.rollback()
         raise Changed()

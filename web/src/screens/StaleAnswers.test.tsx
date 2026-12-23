@@ -582,6 +582,21 @@ describe("вопрос «Отключить?» после замены подк�
   });
 });
 
+describe("подключение уже отключено, а окно об этом не знает (раунд 14, п. 4)", () => {
+  it("ВКонтакте, который клиенту больше не предлагают: причина видна, карточка не пропала", async () => {
+    const vk = { version: "A", status: "active", reason: null, group: "Кухни", group_url: null, checked_at: null, autopost: true, available: false, consent_version: VK_CONSENT_VERSION, problem: null };
+    const get = vi.fn().mockResolvedValue(vk);
+    setActiveProject("c");
+    await show(<VkAccess />, base, "/connect", { getVkAccess: get, disconnectVk: vi.fn().mockRejectedValue(new ApiRequestError("not_connected", 409)) });
+    const u = userEvent.setup();
+    await u.click(await screen.findByRole("button", { name: "Отключить" }));
+    get.mockResolvedValue({ ...vk, version: undefined, status: "none", group: null });
+    await u.click(screen.getByRole("button", { name: "Да, отключить" }));
+    expect(await screen.findByText("Сообщество не подключено.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Да, отключить" })).toBeNull();
+  });
+});
+
 describe("«Отключить» Метрики после смены адреса сайта (раунд 14, п. 11)", () => {
   it("номер счетчика тот же, адрес другой: вопрос закрыт", async () => {
     const at = (url: string): Me => ({ ...base, site: { ...site, url, metrika_counter_id: 11 } as unknown as Site });

@@ -5,7 +5,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
-from helpers import ORIGIN, TOKEN, count, sign_in, state_of
+from helpers import ORIGIN, TOKEN, begin, count, sign_in, state_of
 from sqlalchemy import func, select, text, update
 
 from echo_api import connections as conn_svc
@@ -393,8 +393,7 @@ def test_disconnect_of_replaced_connection_is_refused(web, db, gw, api):
     fresh = version_of(web)
     assert fresh != shown and drop(web, expected=fresh).status_code == 204
     assert version_of(web) is None
-    # отключили в другом окне: версии больше нет, это тоже «изменилось»
-    assert drop(web, expected=fresh).json() == {"error": "connection_changed"}
+    assert drop(web, expected=fresh).status_code == 204  # повтор после обрыва связи: уже отключено
 
 
 def test_same_account_reconnected_is_another_version(web, db, gw, api):
@@ -440,6 +439,29 @@ def test_later_attempt_wins_whatever_the_order_of_returns(web, db, gw, api):
     assert back(phone, early) == {"connect_error": ["superseded"]}
     db.expire_all()
     assert db.scalar(select(Connection.provider_uid)) == "9009"
+
+
+def test_login_started_earlier_does_not_beat_later_connect(web, db, gw, api):
+    """Вход «лечит» мертвое подключение временем своего начала: начатое позже подключение действует."""
+    sign_in(web)
+    db.execute(update(Connection).values(status="needs_action"))
+    db.commit()
+    phone = TestClient(app, follow_redirects=False)
+    login = begin(phone)
+    later = connect_start(web)
+    phone.get("/auth/yandex/callback", params={"code": "c", "state": state_of(login)})
+    assert db.scalar(select(Connection.status)) == "active"
+    gw.info = y.YandexUser("9009", "late", "Б")
+    assert back(web, later) == {"connected": ["1"]}
+    db.execute(update(Connection).values(status="needs_action", provider_uid="1001"))
+    db.commit()
+    gw.info = y.YandexUser("1001", "ivan", "Иван")
+    login = begin(phone)
+    db.execute(update(Connection).values(attempt_at=now()))
+    db.commit()
+    r = phone.get("/auth/yandex/callback", params={"code": "c", "state": state_of(login)})
+    assert "connect_error" not in r.headers["location"]  # вход удался, подключение новее не тронуто
+    assert db.scalar(select(Connection.status)) == "needs_action"
 
 
 def test_disconnect_before_attempt_time_was_stored_still_counts(web, db, gw, api):

@@ -26,10 +26,10 @@ export const expectedGoogle = (site: Site | null | undefined, fields: string[]):
 /** Сайт с тех пор изменили: экран пора перечитать. */
 export const isSiteChanged = (e: unknown): boolean => e instanceof ApiRequestError && e.code === "site_changed" && e.status === 409;
 
-/** Подключение с тех пор заменили или отключили: ничего не отключено, состояние пора перечитать. */
-export const isConnectionChanged = (e: unknown): boolean => e instanceof ApiRequestError && e.code === "connection_changed" && e.status === 409;
+/** Показанного подключения больше нет: его заменили (connection_changed) или уже отключили (not_connected). Пора перечитать. */
+export const isConnectionChanged = (e: unknown): boolean => e instanceof ApiRequestError && (e.code === "connection_changed" || e.code === "not_connected") && e.status === 409;
 
-/** Текст isConnectionChanged. */
-export const CONNECTION_CHANGED = "Подключение изменили в другом окне. Мы ничего не отключили: проверьте, что подключено сейчас, и повторите.";
+/** Текст connection_changed. */
+export const CONNECTION_CHANGED = "Подключение заменили в другом окне. Мы ничего не отключили: проверьте, что подключено сейчас, и повторите.";
 /** Возврат из Яндекса или Google по попытке, начатой раньше отключения или более нового подключения. */
 export const CONNECT_SUPERSEDED = "Пока вы подтверждали доступ, подключение изменили в другом окне. Мы оставили все как есть: посмотрите, что подключено сейчас, и при необходимости подключите заново.";

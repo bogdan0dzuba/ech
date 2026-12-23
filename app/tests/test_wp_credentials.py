@@ -334,6 +334,8 @@ def test_disconnect_of_replaced_access_touches_nothing(web, db, gw, site):
     assert len(site.requests) == n and site.deleted == [] and row(db).app_password_enc is not None
     r = web.delete("/api/connections/wordpress", params={"expected": fresh}, headers=H)
     assert r.json() == {"remote_revoked": True}
+    r = web.delete("/api/connections/wordpress", params={"expected": fresh}, headers=H)
+    assert r.json() == {"error": "not_connected"}  # повтор
 
 
 def test_disconnect_erases_even_if_site_refuses(web, db, gw, site):

@@ -33,7 +33,7 @@ import migration_gate
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "echo-dev"
-LOCKS = ("app/requirements.lock", "scripts/requirements-articles.txt")
+LOCKS = ("app/requirements.lock", "app/requirements-types.lock", "scripts/requirements-articles.txt")
 WEB_CONFIG = re.compile(r"^web/([^/]+\.(json|ts|mjs|html)|src/test-setup\.ts|scripts/.+)$")
 # тесты python, а в scripts/ еще bash и node
 TEST = re.compile(r"^(app/tests/test_[^/]+\.py|scripts/(.+/)?(test_[^/]+\.py|test-[^/]+\.sh|[^/]+\.test\.mjs))$")
@@ -141,6 +141,33 @@ def manual_migrations(changed, base="origin/main", root=ROOT):
     return found
 
 
+# «уточняет решения 911, 950 и 1366»: что новое решение называет измененным
+REFINES = re.compile(r"(?<!не )(?<![а-яё])(?:изменяет|меняет|уточняет|заменяет|отменяет)\s+(?:прежн\w+\s+)?"
+                     r"(?:пункт\w*\s+\d+\s+|п\.\s*\d+\s+)?решени\w*\s+(\d+(?:(?:\s*,\s*|\s+и\s+)\d+)*)", re.IGNORECASE)
+
+
+def unmarked_decisions(changed, root=ROOT):
+    """[(N, M)]: решение N из правки меняет решение M, а в M пометки про N нет (REVIEW.md, п. 6)."""
+    found = []
+    for p in changed:
+        name = re.fullmatch(r"docs/decisions/(\d+|__PR__)\.md", p)
+        if not name or not (root / p).is_file():
+            continue
+        number = name[1]
+        named = {m for hit in REFINES.findall((root / p).read_text(encoding="utf-8")) for m in re.findall(r"\d+", hit)}
+        for old in sorted(named - {number}, key=int):
+            path = root / "docs/decisions" / f"{old}.md"
+            if path.is_file():
+                text = path.read_text(encoding="utf-8")
+            else:  # старые решения живут строкой в общем файле
+                log = root / "docs/DECISIONS.md"
+                lines = log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+                text = next((s for s in lines if re.match(rf"{old}\.\s", s)), None)
+            if text is not None and not re.search(rf"(?<!\d){number}(?!\d)", text):
+                found.append((number, old))
+    return found
+
+
 def test_command(path):
     name = path[len("scripts/"):]
     if path.endswith(".py"):
@@ -162,6 +189,9 @@ def plan(changed, files, graph=None):
         jobs.append(("api", "api", [*user, sys.executable, "-I", "-B", "-m", "unittest", "discover", "-s", "tests"], 1))
     if any(p.endswith(".py") for p in under("app/")):
         jobs.append(("ruff", "app", ["ruff", "check", "."], 1))
+    # задание CI «backend: типы»: без него PR возвращали за красную проверку
+    if any(p.startswith("app/echo_api/") and p.endswith(".py") for p in changed) or "app/pyproject.toml" in changed:
+        jobs.append(("типы", ".", ["python", "-I", "scripts/mypy_baseline.py"], 1))
     if under("app/migrations/"):
         # своя база: общую копируют себе воркеры pytest
         both_ways = "alembic upgrade head && alembic check && alembic downgrade base && alembic upgrade head && alembic check"
@@ -363,6 +393,13 @@ def main(argv=None):
             note += " Миграция сама на сервер не уедет."
             print("Автовыкат остановится и вместе со всеми следующими PR будет ждать человека. Если правка только добавляет, "
                   "перепиши: прямые op.add_column и op.create_table без циклов и своих функций:\n  " + "\n  ".join(held))
+        if marks := unmarked_decisions(changed):
+            note += " В прежних решениях нет пометок, выше."
+            print("Решение называет прежнее измененным, а в прежнем пометки нет (за это возвращают, REVIEW.md п. 6). "
+                  "Допиши «Уточнено решением N» или «ЗАМЕНЕНО решением N»:\n  "
+                  + "\n  ".join(f"в решении {old} нет пометки о {new}" for new, old in marks))
+        if any(p.startswith("app/echo_api/") and p.endswith(".py") for p in changed):
+            note += " Держат ли тесты новые условия: python3 scripts/mutate.py --changed."
         if o.list or not jobs:
             for name, cwd, cmd, _ in jobs:
                 print(f"  {name}: (cd {cwd} && {' '.join(cmd)})")

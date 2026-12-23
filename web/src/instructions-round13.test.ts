@@ -30,7 +30,7 @@ describe("инструкции подключения, раунд 13", () => {
   });
 
   it("26: аккаунт подключенного Яндекса не путают со входом в кабинет", () => {
-    for (const id of ["metrika-find-counter", "metrika-create-counter", "metrika-install-code", "foreign-account"]) {
+    for (const id of ["metrika-find-counter", "metrika-create-counter", "metrika-install-code", "foreign-account", "webmaster-verify"]) {
       expect(guide(id)).not.toMatch(/тем же, что и в кабинете|каким входили в кабинет|войти в кабинет тем/);
       expect(guide(id)).toContain("подключен");
     }

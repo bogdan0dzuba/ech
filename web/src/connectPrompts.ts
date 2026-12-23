@@ -105,7 +105,7 @@ const OWNER_STEP: Partial<Record<ConnectMethod, string>> = {
   github_app: "установка приложения Echo AI в GitHub",
   wordpress: "разрешение доступа в WordPress",
   tilda: "приглашение соавтора в Тильде",
-  subdomain: "запись домена (ее имя и значение показывает кабинет)",
+  subdomain: "записи домена (их число, типы, имена и значения показывает кабинет)",
 };
 function noSecrets(method: ConnectMethod | null): string[] {
   const own = method ? OWNER_STEP[method] : undefined;

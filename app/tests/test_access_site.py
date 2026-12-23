@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-from sqlalchemy import select, text, update
+from sqlalchemy import event, select, text, update
 from test_access_link import H, browser, change, cid, create, issue, phone, seen, staff, status  # noqa: F401
 from test_blog import dns  # noqa: F401
 from test_site_setup import EMPTY, UIN, begin, codes, go, repo_row, with_counter, world, wp_access  # noqa: F401
@@ -19,6 +19,7 @@ from test_wp_credentials import PASSWORD, PLAIN, UUID, row, unlimit
 from echo_api import access_site, blog_sweep, service_hold, site_setup
 from echo_api import wp_authorize as wa
 from echo_api import wp_credentials as wpc
+from echo_api.database import session_factory
 from echo_api.main import app
 from echo_api.models import AuditLog, Client, Membership, Site, SiteSetup
 
@@ -450,10 +451,13 @@ def test_sleeping_counter_is_shown_where_we_install_the_code(db, world, monkeypa
     want = {"status": "staff", "tag": True} if channel == "repo" else None
     assert (access_site.page_state(db, client) or {}).get("code") == want
     real = site_setup.view
-    for reason, verified, want in (("in_template", False, {"status": "staff", "tag": True}), ("inactive", False, None),
-                                   ("in_template", True, None)):
+    tag = {"status": "staff", "tag": True}
+    for need, verified, want in ((("install_code", "in_template"), False, tag),
+                                 (("install_code", "inactive"), False, None),
+                                 (("install_code", "in_template"), True, None), (("approve_repo_pr", None), False, tag),
+                                 (("approve_repo_pr", None), True, None)):
         steps = {"code": True, "webmaster": verified, "counter": True, "data": True}
-        need = {"code": "install_code", "reason": reason}
+        need = {"code": need[0], "reason": need[1]}
         monkeypatch.setattr(site_setup, "view", lambda *a, need=need, steps=steps: {
             **real(*a), "status": "active", "needs": [need], "steps": steps})
         assert (access_site.page_state(db, client) or {}).get("code") == want
@@ -461,7 +465,8 @@ def test_sleeping_counter_is_shown_where_we_install_the_code(db, world, monkeypa
     for needs, want in ((("install_code", "inactive"), "check"), (("install_code", "metrika_silent"), "wait"),
                         (("install_code", "pr_closed"), "staff"), (("install_code", None), "staff"),
                         (("code_not_visible", None), "staff" if channel == "repo" else None),
-                        (("choose_counter", None), None)):
+                        (("choose_counter", None), "staff"), (("approve_repo_pr", None), "staff"),
+                        (("reconnect_repo", None), "staff"), (("add_webmaster", None), None)):
         need = {"code": needs[0], **({"reason": needs[1]} if needs[1] else {})}
         monkeypatch.setattr(site_setup, "view", lambda *a, need=need: {**real(*a), "status": "active", "needs": [need],
                                                                        "steps": steps})
@@ -490,12 +495,31 @@ def test_recheck_that_finds_the_access_alive_continues_the_setup(web, owner, pho
     token = issue(web, owner, WP_HOST)
     assert allow(phone, state_of(press(phone, token))) == "ok"
     setup_state(db, owner, needs=[{"code": "reconnect_wordpress"}])
-    assert wpc.mark_lost(db, cid(owner), row(db).app_password_enc, "credentials")
+    read = row(db)  # «Проверить» прочла доступ, пока он еще работал
+    with session_factory()() as other:  # а настройка тем временем его сняла
+        assert wpc.mark_lost(other, cid(owner), read.app_password_enc, "credentials")
     change(db, text("UPDATE site_setup SET next_at = now() + interval '1 day'"))
-    found = wpc.record_check(db, row(db), row(db).app_password_enc, wpc.CheckResult(None), None)
+    found = wpc.record_check(db, read, read.app_password_enc, wpc.CheckResult(None), None)
     assert found.status == "active"
     assert db.scalar(text("SELECT next_at <= now() FROM site_setup"))
     assert seen(phone, token)["site"]["wordpress"]["status"] == "reconnect_wordpress"  # до прохода это не «Подключено»
+
+
+def test_recheck_locks_the_client_before_the_access(web, owner, phone, wp, db):  # noqa: F811
+    """Порядок как в PUT /api/site: иначе «Проверить» и сохранение сайта блокируют друг друга."""
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    read, seen_sql = row(db), []
+    used = read.app_password_enc
+    log = lambda conn, cur, sql, *a: seen_sql.append(sql)  # noqa: E731
+    event.listen(db.get_bind(), "before_cursor_execute", log)
+    try:
+        wpc.record_check(db, read, used, wpc.CheckResult(None), None)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", log)
+    locks = [q for q in seen_sql if " FOR " in q or q.startswith("UPDATE")]
+    assert "FROM client" in locks[0] and "FOR KEY SHARE" in locks[0]
+    assert "wp_credential" in locks[1] and "FOR UPDATE" in locks[1]
 
 
 def test_link_restores_the_access_the_site_refused(web, owner, phone, wp, db):  # noqa: F811

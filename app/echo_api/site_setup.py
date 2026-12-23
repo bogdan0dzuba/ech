@@ -1066,9 +1066,10 @@ class Pass:
 
     def _wordpress_lost(self, adapter, used: bytes) -> bool:
         """Плагин ответил 401. Доступ потерян, только если сам WordPress тоже не узнал пароль: тогда это видят кабинет,
-        публикатор и ссылка клиента. Сбой сети, защита одного адреса или доступ, который тем временем вернули: False."""
+        публикатор и ссылка клиента. Сбой сети, 401 не от WordPress (хостинг закрыл сайт своим паролем), защита одного
+        адреса или доступ, который тем временем вернули: False."""
         report = adapter.check_access()
-        if report.problem not in wp_credentials.LOST:
+        if report.problem not in wp_credentials.LOST or not report.code:
             return False
         with self.factory() as db:
             return wp_credentials.mark_lost(db, self.client_id, used, report.problem)

@@ -103,6 +103,7 @@ class AccessReport:
     can_publish: bool = False
     can_reconcile: bool = False
     excessive_caps: tuple = ()
+    code: str = ""  # код отказа 401 из ответа самого WordPress; пусто: ответил кто-то перед ним (пароль хостинга)
 
 
 EDIT_FIELDS = ("title", "excerpt")
@@ -637,7 +638,8 @@ class WordPressAdapter:
         if status == 401:
             # rest_not_logged_in: заголовок Authorization не дошел (хостинг срезает его, Apache + CGI) или пароли приложений выключены;
             # неверный пароль дает другой код
-            return AccessReport(False, "not_logged_in" if _code(raw) == "rest_not_logged_in" else "credentials")
+            code = _code(raw)
+            return AccessReport(False, "not_logged_in" if code == "rest_not_logged_in" else "credentials", code=code)
         if status == 403:
             return AccessReport(False, "forbidden")
         if status == 404:

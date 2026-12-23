@@ -70,6 +70,8 @@ PLUGIN_TROUBLE = ("plugin_blocked", "plugin_other_values", "code_not_visible", "
 # причины, при которых мы еще смотрим сайт; вторые две, только пока на сайте нет счетчика
 CHECKING = ("counter_unknown",)
 CHECKING_CODE = ("add_webmaster", "site_closed")
+# код ставим мы, а мешает то, что решает сотрудник: выбрать счетчик, принять наш запрос в репозитории, вернуть доступ
+STAFF_CODE = ("choose_counter", "approve_repo_pr", "reconnect_repo")
 
 
 class Secret(BaseModel):
@@ -170,17 +172,19 @@ def _code_by_us(data) -> dict | None:
     if data["status"] != "active" or not data["yandex"]:
         return None
     reasons = [n.get("reason") for n in data["needs"] if n["code"] == "install_code"]
+    waits = any(n["code"] in STAFF_CODE for n in data["needs"])
     if data["steps"]["code"]:  # счетчик работает: не хватать может только кода подтверждения Яндекса
         reasons = [] if data["steps"]["webmaster"] else [r for r in reasons if r not in (
             *site_setup.COUNTER_REASONS, "metrika_silent")]
-        return {"status": "staff", "tag": True} if reasons else None
+        waits = waits and not data["steps"]["webmaster"]
+        return {"status": "staff", "tag": True} if reasons or waits else None
     if any(r in STAFF_REASONS for r in reasons):
         return {"status": "wait"}
     if any(r in site_setup.COUNTER_REASONS for r in reasons):
         return {"status": "check", "check": "off" if "inactive" in reasons else "unseen",
                 "counter_id": data["values"]["counter_id"]}
     hidden = data["channel"] == "repo" and any(n["code"] == "code_not_visible" for n in data["needs"])
-    return {"status": "staff"} if reasons or hidden else None
+    return {"status": "staff"} if reasons or hidden or waits else None
 
 
 # что мешает адресу подтвержденного блога и что с этим сделать. Кодов нет здесь: запись клиента верна, чинить нам

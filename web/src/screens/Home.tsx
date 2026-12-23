@@ -7,7 +7,7 @@ import { briefFilled } from "../brief-fields";
 import { applyPublishConnection, computeSteps, EMAIL_USER_YANDEX_HINT, needsYandexHint, readiness, type BlogLoad, type Readiness, type SetupStep } from "../setup";
 import { badgeOf as connBadge, connectionsSummary, publishKind, serviceViews, useSkipped } from "../connections";
 import { type ArticlesLoad, headline, needFromYou, publishNotes, PUBLISHING_SETUP_NOTE, STEP_LINKS } from "../overview";
-import { publishScope, useLoadable } from "./Connections";
+import { useLoadable } from "./Connections";
 import { connectErrorText, githubConnectErrorText } from "../errors";
 import { google as googleConn, googleActive, googleAvailable, googleConnectErrorText, googleOffers, googleVisible } from "../google";
 import { githubReturnText, googleReturnText, markGithubChoose, pathWithReturn, returnProvider, takeReturn, wizardPath, yandexReturnNotice } from "../connectReturn";
@@ -179,11 +179,11 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
   // Доступ WordPress и блог на поддомене загружаются так же, как на «Подключениях» (Issue #568): одни ответы, одни статусы на обоих экранах.
   // Раньше «Обзор» брал только /api/me и не знал, выдан ли доступ WordPress, поэтому писал «нет данных» там, где «Подключения» видели «не выдан».
   const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
-  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress", publishScope(me));
-  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo", publishScope(me));
-  const blogRaw = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog", publishScope(me));
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
+  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
+  const blogRaw = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
   // Итог места публикации решает единый статус сервера, как на экране «Подключение блога» (приемка PR 926, С1).
-  const pc = useLoadable(() => api.getPublishConnection(), Boolean(me.site), publishScope(me));
+  const pc = useLoadable(() => api.getPublishConnection(), Boolean(me.site));
   const views = serviceViews(me, skipped, {
     wordpress: me.site && kind === "wordpress" ? wordpress : undefined,
     repo: me.site && kind === "repo" ? repo : undefined,

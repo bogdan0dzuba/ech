@@ -24,10 +24,11 @@ import "./connections-screen.css";
 
 /**
  * Ответ сервера для карточки: загружается, не получен или готов. Сбой не прячет остальные карточки.
- * of: о каком сайте ответ (publishScope). Сайт сменился или источник стал другим: прежний ответ, в том числе поздний,
+ * Ответ относится к сайту и месту статей (publishScope). Сайт сменился или источник стал другим: прежний ответ, в том числе поздний,
  * не показываем и спрашиваем заново (№1206).
  */
-export function useLoadable<T>(load: () => Promise<T>, enabled: boolean, of: string): Loadable<T> & { retry: () => void } {
+export function useLoadable<T>(load: () => Promise<T>, enabled: boolean): Loadable<T> & { retry: () => void } {
+  const of = publishScope(useMe());
   const [n, setN] = useState(0);
   const run = `${enabled}|${n}|${of}`;
   const [got, setGot] = useState<{ run: string; state: Loadable<T> } | null>(null);
@@ -53,7 +54,7 @@ export function useLoadable<T>(load: () => Promise<T>, enabled: boolean, of: str
 }
 
 /** К какому сайту и месту статей относятся ответы о доступе и блоге. */
-export function publishScope(me: Me): string {
+function publishScope(me: Me): string {
   const s = me.site;
   return JSON.stringify([me.client.id, s?.url, s?.engine, s?.blog_place, s?.blog_url]);
 }
@@ -135,9 +136,9 @@ export function Connections() {
   const { refresh } = useSession();
   const skipped = useSkipped(me.client.id);
   const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
-  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress", publishScope(me));
-  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo", publishScope(me));
-  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog", publishScope(me));
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
+  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
+  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
   const [confirming, setConfirming] = useState<ServiceId | null>(null);
   const [busy, setBusy] = useState<ServiceId | null>(null);
   const [error, setError] = useState<string | null>(null);

@@ -8,7 +8,7 @@ import { badgeOf, firstOpenService, publishKind, serviceViews, useSkipped } from
 import { attentionFor, buildHelpMessage, nextConnectUrl, resolveTopic, TOPICS, type HelpLink } from "../help";
 import { GUIDE, guideUrl } from "../guides";
 import { Banner, PageHead, toast } from "../ui/kit";
-import { publishScope, useLoadable } from "./Connections";
+import { useLoadable } from "./Connections";
 import { withContact } from "../ui/contact";
 
 /** Ссылка помощи: инструкция или страница кабинета (внутри приложения) либо страница сервиса (новая вкладка, только https). */
@@ -43,9 +43,9 @@ export default function Help() {
   const skipped = useSkipped(me.client.id);
   // Состояние доступа к сайту и блога дает только сервер, как на экране «Подключения»: без ответа это «загружаем» или «нет данных».
   const kind = publishKind(me.site?.engine, me.site?.blog_place, me.site?.repo_kept);
-  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress", publishScope(me));
-  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo", publishScope(me));
-  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog", publishScope(me));
+  const wordpress = useLoadable(() => api.getWordPressAccess(), Boolean(me.site) && kind === "wordpress");
+  const repo = useLoadable(() => api.getRepoAccess(), Boolean(me.site) && kind === "repo");
+  const blog = useLoadable(() => api.getBlog(), Boolean(me.site) && kind === "blog");
   const extras = { wordpress, repo, blog };
   const views = serviceViews(me, skipped, extras);
   const [openedAt] = useState(() => new Date());

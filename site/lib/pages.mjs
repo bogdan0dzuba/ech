@@ -75,7 +75,7 @@ export function cabinetPage() {
 <ul class="check">
 <li>бриф: контакты, сайт и каналы, правила бренда, факты и ограничения;</li>
 <li>подключение площадок для автоматической публикации, с возможностью отозвать доступ;</li>
-<li>подключение Google Search Console и Google Analytics 4 по желанию (числа только читаем, сайт в Search Console добавляем с вашего согласия) и отключение одной кнопкой;</li>
+<li>подключение Google Search Console по желанию (числа только читаем, сайт в Search Console добавляем с вашего согласия) и отключение одной кнопкой;</li>
 <li>просмотр статей до выхода, согласование по желанию и календарь публикаций;</li>
 <li>отчет с четырьмя слоями метрик, источником и датой у каждого числа.</li>
 </ul>
@@ -85,7 +85,7 @@ export function cabinetPage() {
   return {
     path: '/kabinet/',
     title: 'Личный кабинет Echo AI: вход для клиентов | Echo AI',
-    description: 'Личный кабинет клиента Echo AI: бриф, подключение площадок и Google Search Console с GA4, просмотр статей до выхода и отчеты.',
+    description: 'Личный кабинет клиента Echo AI: бриф, подключение площадок и Google Search Console, просмотр статей до выхода и отчеты.',
     body,
     nav: '',
     noindex: true,
@@ -125,7 +125,7 @@ export function privacyPage() {
 <article class="wrap prose">
 <nav class="crumbs" aria-label="Хлебные крошки"><a href="/">Главная</a> / Политика конфиденциальности</nav>
 <h1>Политика конфиденциальности</h1>
-<p class="muted small">Редакция от 23.12.2026.</p>
+<p class="muted small">Редакция от 24.12.2026.</p>
 <h2>Кто обрабатывает данные</h2>
 <p>Данные посетителей сайта echo-ai.tech и клиентов сервиса Echo AI обрабатывает ${operator}. Почта для обращений: ${mail}.</p>
 <h2>Какие данные и зачем</h2>
@@ -147,7 +147,7 @@ ${googlePolicy(email)}
 </article>`;
   return {
     path: '/politika-konfidencialnosti/',
-    lastmod: '2026-12-23',
+    lastmod: '2026-12-24',
     title: 'Политика конфиденциальности сайта echo-ai.tech | Echo AI',
     description: 'Какие данные обрабатывает Echo AI: журналы сервера, Яндекс Метрика, письма, данные клиентов и Google. Где они хранятся и как их удалить.',
     body,

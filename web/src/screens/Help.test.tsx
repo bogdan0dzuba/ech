@@ -194,7 +194,7 @@ describe("Кнопка «Нужна помощь» в шапке", () => {
     const link = await screen.findByRole("link", { name: "Нужна помощь" });
     expect(link.getAttribute("href")).toBe("/help?from=%2Fconnect%3Fstep%3Dgoogle");
     await userEvent.click(link);
-    expect(await screen.findByRole("heading", { name: "Google: Search Console и Google Analytics" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Google Search Console" })).toBeTruthy();
     expect(screen.getByTestId("where").textContent).toBe("/help?from=%2Fconnect%3Fstep%3Dgoogle");
     // на самой странице помощи кнопка не вкладывает адрес в адрес
     expect(screen.getByRole("link", { name: "Нужна помощь" }).getAttribute("href")).toBe("/help");

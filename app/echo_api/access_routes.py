@@ -294,6 +294,7 @@ def _view(db, token):
                 "ask" in steps["yandex"] or "tried" in steps["yandex"]
                 or access_site.login_helps(db, data["client_id"])),
             "google_available": google_oauth.configured(),
+            "google_ga4": google_oauth.GA4_SCOPE in (google_oauth.requested_scopes() or ()),
             "counter_offered": y.write_enabled(), "google_add": google_site.wanted(db, data["client_id"]),
             "telegram": access_telegram.page_state(db, data["client_id"]),
             "site": access_site.page_state(db, data["client_id"], data),

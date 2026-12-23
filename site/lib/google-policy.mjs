@@ -17,7 +17,7 @@ export function googlePolicy(email) {
 <h3>Какие права мы запрашиваем</h3>
 <ul class="check">
 <li>${scope('webmasters.readonly')}: читать данные Search Console.</li>
-<li>${scope('analytics.readonly')}: читать данные Google Analytics 4. Читаем только ресурс, который у вас уже есть, новый не создаем и счетчик Google на сайт не ставим.</li>
+<li>${scope('analytics.readonly')}: читать данные Google Analytics 4. Читаем только ресурс, который у вас уже есть, новый не создаем и счетчик Google на сайт не ставим. С 24.12.2026 при подключении это право не просим; пользуемся им, только если вы дали его раньше и не отозвали.</li>
 <li>${scope('webmasters')} вместо первого права и ${scope('siteverification.verify_only')}: добавить ваш сайт в ваш Search Console и подтвердить его. Эти два права просим, только если сайт в Search Console еще не выбран и у кнопки подключения написано, что мы его добавим.</li>
 </ul>
 <p>На странице Google можно разрешить не все.</p>
@@ -72,7 +72,7 @@ export function googlePolicy(email) {
 <h3>Scopes we request</h3>
 <ul class="check">
 <li>${scope('webmasters.readonly')}: read Search Console data.</li>
-<li>${scope('analytics.readonly')}: read Google Analytics 4 data. We read only a property you already have; we do not create properties or place a Google tag on your website.</li>
+<li>${scope('analytics.readonly')}: read Google Analytics 4 data. We read only a property you already have; we do not create properties or place a Google tag on your website. Since 24 December 2026 we do not request this scope when you connect Google; we use it only if you granted it earlier and have not revoked it.</li>
 <li>${scope('webmasters')} instead of the first scope, and ${scope('siteverification.verify_only')}: add your website to your Search Console and verify it. We request these two only if no Search Console site has been selected yet and the text next to the connect button says that we will add it.</li>
 </ul>
 <p>You may grant only some of them on the Google page.</p>

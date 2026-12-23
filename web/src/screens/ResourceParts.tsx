@@ -91,14 +91,16 @@ export const fitBadge = <Badge tone="ok">Совпадает с вашим сай
  * Вошли не в тот аккаунт (Issue #578): подсказка и кнопка подключить другой аккаунт. Логин подключенного аккаунта не показываем:
  * сервер его не хранит (в подключении только идентификатор), угадывать нельзя. Новое подключение заменяет текущее.
  */
-export function OtherAccount({ service, onSwitch, busy = false }: { service: "yandex" | "google"; onSwitch: () => void; busy?: boolean }) {
+export function OtherAccount({ service, onSwitch, busy = false, ga4 = true }: { service: "yandex" | "google"; onSwitch: () => void; busy?: boolean; /** Называть ли GA4 (showsGa4). */ ga4?: boolean }) {
   const yandex = service === "yandex";
   return (
     <Banner kind="info">
       <p>
         {yandex
           ? "Сейчас подключен один Яндекс-аккаунт. Если счетчик или сайт Вебмастера вашего сайта заведены на другом аккаунте Яндекса, подключите его."
-          : "Сейчас подключен один аккаунт Google. Если сайт Search Console или ресурс GA4 вашего сайта заведены на другом аккаунте Google, подключите его."}{" "}
+          : ga4
+            ? "Сейчас подключен один аккаунт Google. Если сайт Search Console или ресурс GA4 вашего сайта заведены на другом аккаунте Google, подключите его."
+            : "Сейчас подключен один аккаунт Google. Если ваш сайт добавлен в Search Console на другом аккаунте Google, подключите его."}{" "}
         Новое подключение заменит текущее{yandex ? ": сайт в Вебмастере придется выбрать заново" : ""}.
       </p>
       <p>

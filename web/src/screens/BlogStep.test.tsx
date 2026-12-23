@@ -180,6 +180,17 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(String(write.mock.calls[1][0])).toContain("/handoff#");
   });
 
+  it("«Инструкция для разработчика»: ссылку, которую страница задания не откроет, не предлагаем", async () => {
+    const write = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: write }, configurable: true });
+    const blog = "https://ventprom.example/index.php?route=blog";
+    await show(meWith("unknown", "path", blog), "/connect?step=access", { getProbe: vi.fn().mockResolvedValue(astroProbe) });
+    await userEvent.click(await screen.findByRole("button", { name: "Инструкция для разработчика" }));
+    expect(await screen.findByText(/Ссылкой эту инструкцию не отправить/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Скопировать ссылку" })).toBeNull();
+    expect(String(write.mock.calls[0][0])).toContain(blog);
+  });
+
   it("«Подключить позже» в помощнике отмечает отложенное и ведет на следующий шаг", async () => {
     const api = await show(meWith("unknown", null), "/connect?step=access&guided=1", { getProbe: vi.fn().mockResolvedValue(astroProbe) });
     await userEvent.click(await screen.findByRole("button", { name: "Подключить позже" }));

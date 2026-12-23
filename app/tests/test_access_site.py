@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+import httpx
 import pytest
 from sqlalchemy import select, text, update
 from test_access_link import H, browser, change, cid, create, issue, phone, seen, staff, status  # noqa: F401
@@ -86,7 +87,8 @@ def test_allow_button_connects_without_sign_in(web, owner, phone, wp, db, queue)
     setup_state(db, owner, needs=[])
     token = issue(web, owner, WP_HOST)
     assert seen(phone, token)["site"]["wordpress"] == {
-        "status": "pending", "again": False, "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload",
+        "status": "pending", "again": False, "tag": False,
+        "upload_url": "https://client.example/wp-admin/plugin-install.php?tab=upload",
         "settings_url": "https://client.example/wp-admin/options-general.php?page=echo-ai-connect"}
     assert status(web, owner)["wordpress"] == "pending"
     assert allow(phone, state_of(press(phone, token))) == "ok"
@@ -371,7 +373,8 @@ def test_page_waits_while_the_setup_finds_out_itself(web, owner, phone, db, monk
     token = issue(web, owner, WP_HOST)
     real = site_setup.view
     monkeypatch.setattr(site_setup, "view", lambda *a, **kw: {**real(*a, **kw), "yandex": True})
-    for needs, want in (([], True), ([{"code": "counter_unknown"}], True), ([{"code": "write_consent"}], False)):
+    for needs, want in (([], True), ([{"code": "counter_unknown"}], True), ([{"code": "write_consent"}], False),
+                        ([{"code": "add_webmaster"}], True), ([{"code": "site_closed"}], True)):
         setup_state(db, owner, needs=needs)
         assert seen(phone, token)["site"]["checking"] is want
 
@@ -438,8 +441,16 @@ def test_sleeping_counter_is_shown_where_we_install_the_code(db, world, monkeypa
     assert code() == {"status": "check", "check": "unseen", "counter_id": "555001"}
     world.visits = {555001: 4}
     go(db, client, world)
-    assert (access_site.page_state(db, client) or {}).get("code") is None  # данные идут: искать нечего
+    # данные идут, счетчик искать нечего; без плагина метатег Вебмастера ставит сотрудник: называем только его
+    want = {"status": "staff", "tag": True} if channel == "repo" else None
+    assert (access_site.page_state(db, client) or {}).get("code") == want
     real = site_setup.view
+    steps = {"code": True, "webmaster": False, "counter": True, "data": True}
+    for reason, want in (("in_template", {"status": "staff", "tag": True}), ("inactive", None)):
+        need = {"code": "install_code", "reason": reason}
+        monkeypatch.setattr(site_setup, "view", lambda *a, need=need, steps=steps: {
+            **real(*a), "status": "active", "needs": [need], "steps": steps})
+        assert (access_site.page_state(db, client) or {}).get("code") == want
     steps = {"code": False, "webmaster": True, "counter": True, "data": False}
     for needs, want in ((("install_code", "inactive"), "check"), (("install_code", "metrika_silent"), "wait"),
                         (("install_code", "pr_closed"), "staff"), (("install_code", None), "staff"),
@@ -451,6 +462,34 @@ def test_sleeping_counter_is_shown_where_we_install_the_code(db, world, monkeypa
         assert ((access_site.page_state(db, client) or {}).get("code") or {}).get("status") == want, needs
         if needs[1] == "inactive":
             assert code()["check"] == "off"
+
+
+def test_working_counter_is_not_blamed_for_the_missing_tag(db, world):  # noqa: F811
+    """Счетчик работает, плагин не дает поставить только код подтверждения Яндекса: так и говорим."""
+    client, user = with_counter(db, world)
+    wp_access(db, client, user, world)
+    world.html_ids, world.wp = ["555001"], lambda request: httpx.Response(500)
+    begin(db, client, user)
+    card = lambda: access_site.page_state(db, client)["wordpress"]  # noqa: E731
+    go(db, client, world, 5)
+    assert codes(db, client) == ["plugin_blocked"]
+    assert (card()["status"], card()["tag"]) == ("plugin_blocked", True)
+    assert access_site.page_state(db, client)["code"] is None
+    world.html_ids = []
+    go(db, client, world, 5)
+    assert (card()["status"], card()["tag"]) == ("plugin_blocked", False)
+
+
+def test_recheck_that_finds_the_access_alive_continues_the_setup(web, owner, phone, wp, db):  # noqa: F811
+    token = issue(web, owner, WP_HOST)
+    assert allow(phone, state_of(press(phone, token))) == "ok"
+    setup_state(db, owner, needs=[{"code": "reconnect_wordpress"}])
+    assert wpc.mark_lost(db, cid(owner), row(db).app_password_enc, "credentials")
+    change(db, text("UPDATE site_setup SET next_at = now() + interval '1 day'"))
+    found = wpc.record_check(db, row(db), row(db).app_password_enc, wpc.CheckResult(None), None)
+    assert found.status == "active"
+    assert db.scalar(text("SELECT next_at <= now() FROM site_setup"))
+    assert seen(phone, token)["site"]["wordpress"]["status"] == "reconnect_wordpress"  # до прохода это не «Подключено»
 
 
 def test_link_restores_the_access_the_site_refused(web, owner, phone, wp, db):  # noqa: F811

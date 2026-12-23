@@ -5,7 +5,7 @@ import type { Engine, PublishConnection, PublishHandoff, SiteProbe } from "../ap
 import { useMe, useSession } from "../auth/session";
 import { AUTO_LABEL, autoAvailable, bestMethod, blogAddress, blogBlocked, checkNote, connectContext, effectiveEngine, engineSource, leadText, primaryAction, statusView, type Tone } from "../blogConnect";
 import { placeHint } from "../blogPlace";
-import { agentConnectPrompt, developerSpec, handoffLink, selfSteps } from "../connectPrompts";
+import { agentConnectPrompt, developerSpec, HANDOFF_NO_LINK, handoffLink, selfSteps } from "../connectPrompts";
 import { githubChoosePending } from "../connectReturn";
 import { loadProbe } from "../loadProbe";
 import { errorText } from "../errors";
@@ -137,6 +137,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 
   const addr = blogAddress(site, probe);
   const ctx = connectContext(site, probe, window.location.origin, tildaReady);
+  const devLink = handoffLink(window.location.origin, ctx, "dev");
   const engine = effectiveEngine(site, probe);
   const view = shown;
   // домен подтвержден, а блог не откроется: подключать заново нечего, помеху и запись домена показывает карточка блога
@@ -300,13 +301,15 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
       {panel === "developer" && (
         <div className="ai-task" data-handoff-panel="developer">
           <b>{copied ? "Инструкция скопирована" : "Скопируйте инструкцию вручную"}</b>
-          <span className="small muted">Отправьте ее разработчику текстом или ссылкой. Паролей в ней нет. Когда он закончит, нажмите кнопку подключения, которую он назовет.</span>
+          <span className="small muted">{devLink ? "Отправьте ее разработчику текстом или ссылкой." : HANDOFF_NO_LINK} Паролей в ней нет. Когда он закончит, нажмите кнопку подключения, которую он назовет.</span>
           {!copied && <SentButton busy={busy !== null} onClick={() => run("developer", async () => { await handoff("developer"); setCopied(true); })} />}
-          <div className="row">
-            <button type="button" className="btn sm" onClick={() => void copy(handoffLink(window.location.origin, ctx, "dev"), "Ссылка скопирована: отправьте ее разработчику")}>
-              Скопировать ссылку
-            </button>
-          </div>
+          {devLink && (
+            <div className="row">
+              <button type="button" className="btn sm" onClick={() => void copy(devLink, "Ссылка скопирована: отправьте ее разработчику")}>
+                Скопировать ссылку
+              </button>
+            </div>
+          )}
           <details open={!copied}>
             <summary className="small">Показать инструкцию</summary>
             <pre className="ai-task-text mono small">{developerSpec(ctx)}</pre>

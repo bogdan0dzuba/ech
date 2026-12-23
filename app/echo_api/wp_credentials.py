@@ -409,11 +409,16 @@ def record_check(db: Session, row: WpCredential, used: bytes, result: CheckResul
             values["app_password_uuid"] = result.app_password_uuid
     elif result.problem in PERMANENT:
         values.update(status="needs_action", reason=result.problem)
-    db.execute(update(WpCredential)
-               .where(WpCredential.id == row.id, WpCredential.status != "revoked",
-                      WpCredential.app_password_enc == used)
-               .values(**values))
+    waited = row.status == "needs_action"  # до UPDATE: он меняет и загруженную строку
+    done = db.execute(update(WpCredential)
+                      .where(WpCredential.id == row.id, WpCredential.status != "revoked",
+                             WpCredential.app_password_enc == used)
+                      .values(**values)).rowcount == 1
     _audit(db, row.client_id, user_id, "wordpress.check", problem=result.problem)
+    if result.problem is None and waited and done:  # доступ снова годится: настройка его ждала
+        from echo_api import site_setup  # как в save: импорт на месте, без цикла
+
+        site_setup.nudge(db, row.client_id)
     db.commit()
     db.refresh(row)
     return row

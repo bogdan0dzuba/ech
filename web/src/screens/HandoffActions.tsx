@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { agentConnectPrompt, developerSpec, handoffHash, handoffLink, parseHandoffHash, type ConnectContext, type HandoffKind } from "../connectPrompts";
+import { agentConnectPrompt, developerSpec, HANDOFF_NO_LINK, handoffLink, type ConnectContext, type HandoffKind } from "../connectPrompts";
 import { toast } from "../ui/kit";
 
 async function copyText(text: string, ok: string): Promise<boolean> {
@@ -23,8 +23,7 @@ export function HandoffActions({ ctx }: { ctx: ConnectContext }) {
   const [open, setOpen] = useState<HandoffKind | null>(null);
   const agent = agentConnectPrompt(ctx);
   const dev = developerSpec(ctx);
-  // получатель принимает не всякий адрес раздела (parseHandoffHash): ссылку, которая у него не откроется, не предлагаем
-  const link = parseHandoffHash(handoffHash(ctx, "dev"), ctx.cabinetUrl) ? handoffLink(window.location.origin, ctx, "dev") : null;
+  const link = handoffLink(window.location.origin, ctx, "dev");
   async function copy(kind: HandoffKind) {
     const ok = await copyText(kind === "agent" ? agent : dev, kind === "agent" ? "Задание скопировано: вставьте его в чат с вашим ИИ-агентом" : "Инструкция скопирована: отправьте ее разработчику");
     if (!ok) setOpen(kind);
@@ -64,7 +63,7 @@ export function HandoffActions({ ctx }: { ctx: ConnectContext }) {
       </div>
       {!link && (
         <p className="small muted" style={{ margin: 0 }} data-handoff-no-link>
-          Для этого раздела ссылки на инструкцию нет: его адрес в нее не помещается. Нажмите «Инструкция для разработчика» и отправьте скопированный текст, адрес раздела в нем верный.
+          {HANDOFF_NO_LINK}
         </p>
       )}
       <details open={open === "agent"} onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open ? "agent" : open === "agent" ? null : open)}>

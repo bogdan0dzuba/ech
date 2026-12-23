@@ -51,7 +51,7 @@ describe("кнопки передачи подключения", () => {
     const { container } = render(<HandoffActions ctx={ctx} />);
     expect(screen.queryByRole("button", { name: "Отправить ссылку разработчику" })).toBeNull();
     expect(container.querySelector('a[href*="/handoff"]')).toBeNull();
-    expect(screen.getByText(/ссылки на инструкцию нет/)).toBeTruthy();
+    expect(screen.getByText(/Ссылкой эту инструкцию не отправить/)).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Инструкция для разработчика" }));
     expect(writeText.mock.calls.at(-1)![0]).toContain(ctx.blogUrl);
   });
@@ -59,7 +59,7 @@ describe("кнопки передачи подключения", () => {
   it("обычный раздел: ссылка есть, о ее отсутствии не говорим", () => {
     render(<HandoffActions ctx={LIDA} />);
     expect(screen.getByRole("button", { name: "Отправить ссылку разработчику" })).toBeTruthy();
-    expect(screen.queryByText(/ссылки на инструкцию нет/)).toBeNull();
+    expect(screen.queryByText(/Ссылкой эту инструкцию не отправить/)).toBeNull();
   });
 
   it("буфер недоступен: текст раскрывается, чтобы выделить вручную", async () => {

@@ -290,14 +290,17 @@ a { color: #2358b8 }
    });
  };
  const pluginNeeds = ['install_plugin', 'allow_plugin'];
- const pluginTrouble = { // доступ для статей есть, а счетчика на сайте нет: что мешает и за кем следующий шаг
-   plugin_blocked: 'Счетчик посещений пока не поставлен: сайт не принимает его от нас, обычно мешает защита сайта ' +
+ const pluginTrouble = { // доступ есть, а кода на сайте нет: что мешает и за кем следующий шаг; what: какой это код
+   plugin_blocked: what => what + ' пока не поставлен: сайт не принимает его от нас, обычно мешает защита сайта ' +
      'или хостинга. Дальше этим займется тот, кто прислал ссылку, причину он видит у себя.',
-   plugin_other_values: 'Счетчик посещений мы не поставили: в плагине уже вписан другой, а чужое мы не меняем. Какой ' +
-     'оставить, решит тот, кто прислал ссылку. Если знаете, чей это счетчик, напишите ему.',
-   code_not_visible: 'Счетчик посещений поставлен, но на сайте его не видно: чаще всего мешает кэш. Тому, кто входит ' +
-     'в админку сайта, нужно очистить кэш. Если это не вы, перешлите ему ссылку кнопкой внизу.'
+   plugin_other_values: what => what + ' мы не поставили: в плагине уже вписаны другие значения, а чужое мы не ' +
+     'меняем. Что оставить, решит тот, кто прислал ссылку. Если знаете, кто их вписал, напишите ему.',
+   code_not_visible: what => what + ' поставлен, но на сайте его не видно: чаще всего мешает кэш. Тому, кто входит ' +
+     'в админку сайта, нужно очистить кэш. Если это не вы, перешлите ему ссылку кнопкой внизу.',
+   reconnect_wordpress: () => 'Доступ к сайту нужно проверить еще раз. Этим займется тот, кто прислал ссылку.'
  };
+ // счетчик уже работает, не хватает только кода подтверждения Яндекса: про счетчик плохого не говорим
+ const lacks = tag => tag ? 'сайт в Яндексе пока не подтвержден' : 'счетчик на сайте пока не работает';
  // отказ по сайту словами о сайте: у канала те же коды значат другое
  const siteAsk = async (path, body = {token}) => {
    try { return await request(path, body, siteTexts); }
@@ -401,7 +404,7 @@ a { color: #2358b8 }
      const item = document.createElement('section'); item.className = 'card';
      cards.append(item); add(item, 'h2', title); return item;
    };
-   let open = 0, connected = 0, stuck = false; // stuck: счетчик не встал, дальше сотрудник
+   let open = 0, connected = 0, stuck = ''; // stuck: что не вышло, дальше сотрудник
    let checking = Boolean(site.checking); // сайт еще смотрим: нужен ли код, пока неизвестно
    const later = []; // работа того, кто ведет сайт: доступов от человека она не требует
    const {wordpress: wp, code, dns} = site;
@@ -420,12 +423,13 @@ a { color: #2358b8 }
      if (wp.status === 'connected') { add(item, 'p', labels.connected, 'status'); connected += 1; }
      else if (Object.hasOwn(pluginTrouble, wp.status)) {
        connected += 1;
-       add(item, 'p', 'Доступ для статей есть, счетчик не работает', 'status');
-       add(item, 'p', pluginTrouble[wp.status]);
+       const recheck = wp.status === 'reconnect_wordpress';
+       add(item, 'p', recheck ? 'Доступ проверяем' : 'Доступ для статей есть, ' + lacks(wp.tag), 'status');
+       add(item, 'p', pluginTrouble[wp.status](wp.tag ? 'Код подтверждения Яндекса' : 'Счетчик посещений'));
        if (wp.status === 'code_not_visible') {
          later.push('очистить кэш сайта');
          add(item, 'button', 'Кэш очищен, проверить').onclick = siteCheck;
-       } else stuck = true;
+       } else stuck = recheck ? 'доступ к сайту нужно проверить еще раз' : lacks(wp.tag);
      }
      else if (pluginNeeds.includes(wp.status)) {
        open += 1; connected += 1;
@@ -469,8 +473,9 @@ a { color: #2358b8 }
      if (code.status === 'done') { add(item, 'p', 'Работает', 'status'); connected += 1; }
      else if (code.status === 'wait') { checking = true;
        add(item, 'p', 'Счетчик посещений проверяем сами: от вас сейчас ничего не нужно.'); }
-     else if (code.status === 'staff') { stuck = true;
-       add(item, 'p', 'Счетчик пока не поставлен или его не видно на сайте. Дальше этим займется тот, кто прислал ' +
+     else if (code.status === 'staff') { stuck = lacks(code.tag);
+       add(item, 'p', (code.tag ? 'Счетчик работает, осталось подтвердить сайт в Яндексе.'
+         : 'Счетчик пока не поставлен или его не видно на сайте.') + ' Дальше этим займется тот, кто прислал ' +
          'ссылку, причину он видит у себя.'); }
      else if (code.status === 'check') { later.push('проверить счетчик на сайте'); counterCheck(item, code); }
      else {
@@ -579,7 +584,7 @@ a { color: #2358b8 }
    const cards = by('cards'); cards.replaceChildren(); by('inapp').hidden = true;
    by('intro').hidden = data.held === true;
    if (data.held === true) return showHeld(cards, data);
-   let open = 0, connected = 0, later = [], checking = false, off = false, stuck = false;
+   let open = 0, connected = 0, later = [], checking = false, off = false, stuck = '';
    for (const [id, service] of Object.entries(services)) {
      if (id === 'google' && !data.google_available) continue;
      const before = open;
@@ -690,7 +695,7 @@ a { color: #2358b8 }
      'подтвердит, что его дали вы: напишите ему. ' + rest + 'Страница обновится сама. Если понадобится код для ' +
      'сайта, он появится здесь и у него.' : checking ? 'Доступ получен, проверяем сайт. ' + rest +
      'Если понадобится код, он появится здесь и у того, кто прислал ссылку.' : stuck ?
-     'Доступ получен, но счетчик на сайте пока не работает. Дальше этим займется тот, кто прислал ссылку. ' + rest +
+     'Доступ получен, но ' + stuck + '. Дальше этим займется тот, кто прислал ссылку. ' + rest +
      'Страницу можно закрыть.' : rest ? 'От вас здесь больше ' +
      'ничего не нужно. ' + rest + 'Страницу можно закрыть.' : data.site && data.site.dns &&
      data.site.dns.status === 'wait' ? 'Доступ получен, проверяем адрес для статей. Страницу можно закрыть.' :
@@ -762,8 +767,8 @@ a { color: #2358b8 }
      return code === 'service_hold' ? refuse(code)
        : notice('Ответ не пришел, и обновить страницу не вышло. Проверьте интернет и попробуйте еще раз.');
    }
-   if (code === 'timeout' && last.held !== true) notice('Ответ не пришел, мы перестали ждать. Ниже показано, что ' +
-     'получилось на самом деле. Если шаг не завершен, нажмите кнопку еще раз.');
+   if (code === 'timeout' && last.held !== true) notice('Ответ не пришел, мы перестали ждать. Ниже то, что ' +
+     'известно сейчас. Если шаг не завершен, нажмите кнопку еще раз.');
    else if (last.held !== true) refuse(code); // остановку успели снять
  }
  async function run(action) {

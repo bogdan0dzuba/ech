@@ -723,7 +723,7 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.equal(net.text(0), 'Яндекс | Подключено');
   // ответа нет: ждем ограниченное время, действие не повторяем, состояние перечитываем
   const entered = {...status, yandex:step('waiting')};
-  for (const [after, words, busy] of [[entered, /перестали ждать.*на самом деле/, /Вход начат/], [undefined, /обновить страницу не вышло/, /Метрика/],
+  for (const [after, words, busy] of [[entered, /перестали ждать.*известно сейчас/, /Вход начат/], [undefined, /обновить страницу не вышло/, /Метрика/],
     [410, /больше не действует/, null]]) {
     const hung = setup('#secret', {replies: [status, 'hang', after]});
     await settle();
@@ -777,11 +777,11 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   }
   // доступ для статей есть, а счетчик не встал: не «Готово», назван тот, за кем следующий шаг
   for (const [state, words, end] of [['plugin_blocked', /не принимает его от нас.*займется тот, кто прислал/, /счетчик на сайте пока не работает.*займется тот/],
-    ['plugin_other_values', /вписан другой, а чужое мы не меняем/, /счетчик на сайте пока не работает.*займется тот/],
+    ['plugin_other_values', /вписаны другие значения, а чужое мы не меняем/, /счетчик на сайте пока не работает.*займется тот/],
     ['code_not_visible', /мешает кэш/, /Осталось очистить кэш сайта/]]) {
     const page = setup('#secret', {replies: state === 'code_not_visible' ? [plugin(state), {site:plugin(state).site}] : [plugin(state), plugin('connected')]});
     await settle();
-    assert.match(page.text(2), /Доступ для статей есть, счетчик не работает/);
+    assert.match(page.text(2), /Доступ для статей есть, счетчик на сайте пока не работает/);
     assert.match(page.text(2), words);
     assert.match(page.elements.done.textContent, end);
     assert.doesNotMatch(page.elements.done.textContent, /Готово/);
@@ -793,6 +793,18 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
       assert.match(page.elements.done.textContent, /^Готово/);
     }
   }
+  // счетчик работает, не хватает подтверждения в Яндексе: счетчик не ругаем
+  const tagged = plugin('plugin_blocked'); tagged.site.wordpress.tag = true;
+  for (const reply of [tagged, code('staff', {tag:true})]) {
+    const page = setup('#secret', {replies: [reply]});
+    await settle();
+    assert.match(page.elements.done.textContent, /^Доступ получен, но сайт в Яндексе пока не подтвержден\./);
+    assert.doesNotMatch(page.text(2) + page.elements.done.textContent, /[Сс]четчик[^.]*не (работает|поставлен)/);
+  }
+  const verify = setup('#secret', {replies: [plugin('reconnect_wordpress')]});
+  await settle();
+  assert.match(verify.text(2), /Доступ проверяем/);
+  assert.match(verify.elements.done.textContent, /доступ к сайту нужно проверить еще раз/);
   const team = setup('#secret', {replies: [code('staff'), code('done')]});
   await settle();
   assert.match(last(team).children[1].textContent, /займется тот, кто прислал ссылку/);

@@ -480,7 +480,7 @@ describe("Главная: график показателей", () => {
   const setup = (code: boolean, status = "active", needs: string[] = []) => ({ site: "https://ventprom.example", yandex: true, held: false, status, steps: { counter: true, webmaster: false, code, data: false }, needs: needs.map((code) => ({ code })), consent: null, offer: { version: "1", actions: [] } });
   const never = (reason: string) => vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(closed(s, p, reason === "first_collect" ? "pending" : "no_data", reason)));
   it.each([
-    ["счетчика на сайте нет", "not_collected_yet", {}, setup(false), "Числа появятся после установки счетчика.", false],
+    ["счетчика на сайте нет", "not_collected_yet", {}, setup(false), "Числа появятся, когда счетчик заработает на сайте.", false],
     ["счетчик не выбран, его ведет настройка", "counter_not_selected", { metrika_counter_id: null }, setup(false), "Числа появятся после настройки счетчика.", false],
     ["счетчик не выбран, настройка ждет https", "counter_not_selected", { metrika_counter_id: null }, setup(false, "active", ["site_no_https"]), "Числа появятся после настройки счетчика.", false],
     ["подходящих счетчиков два, выбирает человек", "counter_not_selected", { metrika_counter_id: null }, setup(false, "active", ["choose_counter"]), "Числа появятся, когда вы выберете счетчик Метрики. Выбрать счетчик", false],
@@ -523,13 +523,13 @@ describe("Главная: график показателей", () => {
     load.mockImplementation(() => new Promise(() => undefined));
     fireEvent.click(screen.getByRole("button", { name: "90 дней" }));
     await waitFor(() => expect(load).toHaveBeenCalledWith("goals", "90"));
-    expect(screen.getByTestId("v10-wait").textContent).toBe("Числа появятся после установки счетчика.");
+    expect(screen.getByTestId("v10-wait").textContent).toBe("Числа появятся, когда счетчик заработает на сайте.");
     expect(screen.queryByTestId("v10-chart")).toBeNull();
   });
 
   it("настройка остановилась по сроку без счетчика; данные уже шли; прежние числа есть", async () => {
     await show(base, { getMetricPeriods: never("not_collected_yet"), getSiteSetup: vi.fn().mockResolvedValue(setup(false, "expired")) });
-    expect((await screen.findByTestId("v10-wait")).textContent).toBe("Числа появятся после установки счетчика.");
+    expect((await screen.findByTestId("v10-wait")).textContent).toBe("Числа появятся, когда счетчик заработает на сайте.");
     expect(screen.queryByText("Сейчас на сайте")).toBeTruthy(); // код могли поставить без настройки: свежие визиты не прячем
     const flowing = setup(false);
     expect(numbersWait(base, { ...flowing, steps: { ...flowing.steps, data: true } } as never)).toBe("collect");
@@ -542,7 +542,7 @@ describe("Главная: график показателей", () => {
   it("у одного источника числа есть или он в сбое: экран прежний", async () => {
     await show(base, { getMetricPeriods: vi.fn((s: MetricDaySource, p: MetricPeriod) => Promise.resolve(s === "goals" ? closed(s, p, "no_data", "not_collected_yet") : closed(s, p, "error", "forbidden"))) });
     expect(await screen.findByTestId("v10-chart")).toBeTruthy();
-    await screen.findByText("Нет доступа к данным", { exact: false });
+    expect((await screen.findAllByText("Нет доступа к данным", { exact: false })).length).toBe(2); // у переходов и у показов
     expect(screen.queryByTestId("v10-wait")).toBeNull();
   });
 
@@ -636,30 +636,87 @@ describe("«Обзор» с Google, пока счетчик заводит на�
     site: site.url, host: "ventprom.example", status: "active", busy: false, held: false, yandex: true, channel: null, consent: { at: null, version: "1", actions: ["counter_create", "webmaster_add"], source: "owner" }, offer: { version: "1", actions: [] },
     steps: { counter: false, webmaster: false, code: false, data: false }, needs: needs.map((code) => ({ code, reason: null, counters: [], url: null, connected: false, link: true })), values: {}, checked_at: null, next_at: null, deadline_at: null, journal: [],
   });
-  const getMetricPeriods = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? closed(s, p, "action_required", "counter_not_selected") : s === "search" ? closed(s, p, "action_required", "host_not_selected") : ok(s, p, { clicks: 5, impressions: 50, position: 4, ctr: 10 })));
+  const getMetricPeriods = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? closed(s, p, "action_required", "counter_not_selected") : s === "search" ? closed(s, p, "action_required", "host_not_selected") : google(s, p)));
+  const google = (s: MetricDaySource, p: MetricPeriod) => ok(s, p, { clicks: 5, impressions: 50, position: 4, ctr: 10 }, { days: [{ day: "2026-12-10", state: "ok", values: { clicks: 5, impressions: 50, avg_position: 4 } }] });
+  /** Google подключен, но и его чисел нет. */
+  const noGoogle = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s.startsWith("google_") ? closed(s, p, "no_data", "no_rows") : getMetricPeriods(s, p)));
   const getTrafficSources = vi.fn().mockResolvedValue({ status: "action_required", reason: "counter_not_selected", rows: [], ai: [], notes: [], total: null, period: null });
   const numbers = () => screen.getByTestId("v10-metrics").textContent ?? "";
 
   it("плитки, пояснения и источники визитов называют шаг настройки, выбирать не просят", async () => {
-    await show(me, { getMetricPeriods, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(setup(["check_account"])) });
+    await show(me, { getMetricPeriods: noGoogle, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(setup(["check_account"])) });
     await waitFor(() => expect(tile("site_visits")?.textContent).toContain("Счетчик найдем или создадим сами"));
     expect(tile("site_visits")?.querySelector("a")?.getAttribute("href")).toBe("/connect#site-setup");
     expect(tile("site_ya_clicks")?.textContent).toContain("Сайт добавим в Вебмастер сами");
-    await waitFor(() => expect(numbers()).not.toMatch(/ыберите его/));
+    // у четвертой плитки та же причина, под плитками ее не повторяем, график не советует другой период
+    expect(tile("site_ya_impressions")?.textContent).toContain("Сайт добавим в Вебмастер сами");
+    expect(document.querySelector("[data-note]")).toBeNull();
+    expect(screen.getByTestId("v10-chart").textContent).toContain("чего они ждут, сказано в показателях выше");
+    expect(numbers()).not.toMatch(/ыберите (его|другой)/);
     expect(document.querySelector(".v10-traffic")?.textContent).toContain("Счетчик найдем или создадим сами");
   });
 
   it("счетчик есть, кода на сайте нет: плитка ждет код и ведет на шаг настройки", async () => {
     const counted = { ...me, site: { ...me.site, metrika_counter_id: "11" } } as unknown as Me;
-    const waiting = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? closed(s, p, "no_data", "not_collected_yet") : ok(s, p, { clicks: 5, impressions: 50, position: 4, ctr: 10 })));
+    const waiting = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? closed(s, p, "no_data", "not_collected_yet") : closed(s, p, "no_data", "no_rows")));
     await show(counted, { getMetricPeriods: waiting, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(setup([])) });
-    await waitFor(() => expect(tile("site_visits")?.textContent).toContain("Числа появятся после установки счетчика"));
+    await waitFor(() => expect(tile("site_visits")?.textContent).toContain("Числа появятся, когда счетчик заработает на сайте"));
     expect(tile("site_visits")?.querySelector("a")?.textContent).toBe("Что сделать");
   });
 
   it("настройки нет: слова прежние", async () => {
-    await show(me, { getMetricPeriods, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(null) });
+    await show(me, { getMetricPeriods: noGoogle, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(null) });
     await waitFor(() => expect(numbers()).toMatch(/Не выбран счетчик Метрики\. Выберите его/));
     expect(numbers()).not.toContain("создадим сами");
+    expect(screen.getByTestId("v10-chart").textContent).toContain("Выберите другой период");
+  });
+
+  describe("чисел Яндекса нет, у Google есть (замечание 37)", () => {
+    const labels = () => [...document.querySelectorAll('[data-testid="v10-metrics"] .kpi')].map((x) => x.querySelector(".kpi-label")?.textContent?.trim());
+    const key = "echo.home.metrics.v1:c1:u";
+    const over = (periods = getMetricPeriods) => ({ getMetricPeriods: periods, getTrafficSources, getSiteSetup: vi.fn().mockResolvedValue(setup(["check_account"])) });
+
+    it("показаны переходы и показы Google с графиком, а почему молчит Яндекс, сказано по строке на источник", async () => {
+      await show(me, over());
+      await waitFor(() => expect(labels()).toEqual(["Показы в Google", "Переходы из Google"]));
+      expect(screen.getByTestId("v10-chart").textContent).toContain("Показы в Google по дням");
+      await waitFor(() => expect(document.querySelector('[data-note="goals"]')?.textContent).toContain("Счетчик найдем или создадим сами"));
+      expect(document.querySelector('[data-note="goals"] a')?.getAttribute("href")).toBe("/connect#site-setup");
+      expect(document.querySelectorAll("[data-note]")).toHaveLength(2);
+      fireEvent.click(screen.getByText("Настроить показатели"));
+      expect((screen.getByRole("checkbox", { name: "Показы в Google" }) as HTMLInputElement).checked).toBe(true);
+      expect((screen.getByRole("checkbox", { name: "Визиты людей" }) as HTMLInputElement).checked).toBe(false);
+    });
+
+    it("свой набор человека не трогаем", async () => {
+      window.localStorage.setItem(key, JSON.stringify(["goals:leads"]));
+      try {
+        await show(me, over());
+        await waitFor(() => expect(tile("site_leads")).toBeTruthy());
+        expect(labels()).toEqual(["Заявки"]);
+        await waitFor(() => expect(tile("site_leads")?.textContent).toContain("Счетчик найдем или создадим сами"));
+        expect(document.querySelector("[data-note]")).toBeNull();
+        cleanup();
+        window.localStorage.setItem(key, JSON.stringify(["search:avg_position"]));
+        await show(me, over());
+        await waitFor(() => expect(tile("search:avg_position")?.textContent).toContain("Сайт добавим в Вебмастер сами"));
+      } finally { window.localStorage.removeItem(key); }
+    });
+
+    it("визитов за период нет: «Сейчас на сайте» по-прежнему стоит над раскрытием", async () => {
+      const quiet = vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? closed(s, p, "no_data", "metrika_no_visits") : getMetricPeriods(s, p)));
+      await show({ ...me, site: { ...me.site, metrika_counter_id: "11" } } as unknown as Me, over(quiet));
+      await waitFor(() => expect(labels()).toContain("Показы в Google"));
+      await waitFor(() => expect(screen.getByRole("region", { name: "Сейчас на сайте" }).closest("details")).toBeNull());
+    });
+
+    it("у Яндекса есть хоть одно число или он не ответил: набор прежний", async () => {
+      for (const goals of [async (p: MetricPeriod) => ok("goals", p, { visits_no_robots: 5, leads: 1 }), async () => { throw new Error("500"); }]) {
+        await show(me, over(vi.fn(async (s: MetricDaySource, p: MetricPeriod) => (s === "goals" ? goals(p) : getMetricPeriods(s, p)))));
+        await waitFor(() => expect(tile("site_ya_clicks")).toBeTruthy());
+        expect(labels()).not.toContain("Показы в Google");
+        cleanup();
+      }
+    });
   });
 });

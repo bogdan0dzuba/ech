@@ -138,7 +138,7 @@ describe("«Аналитика»: блоки, которые ждут настр
   const from = (reason: string, status?: string) => vi.fn().mockResolvedValue(stop(reason, status));
   const periods = (reason: string) => vi.fn(async (source: string, period: string) => ({ source, title: "", origin: "", period, status: "no_data", reason, metrics: [], current: null, previous: null, changes: null, compare_reason: null, no_control: null }));
   const chosen = { metrika_counter_id: "11", webmaster_host_id: "https:example.ru:443", webmaster_rights: "ok" } as Partial<Site>;
-  const CODE = "Числа появятся после установки счетчика.";
+  const CODE = "Числа появятся, когда счетчик заработает на сайте.";
   const text = () => document.getElementById("an-panel")?.textContent ?? "";
 
   it("«Страницы и статьи»: счетчик заводит настройка, выбирать не просим", async () => {

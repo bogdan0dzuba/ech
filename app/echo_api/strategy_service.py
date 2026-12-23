@@ -26,6 +26,7 @@ from echo_api import brief as brief_mod
 from echo_api import site_index_service as sis
 from echo_api import strategy as st
 from echo_api import strategy_plan as plan_mod
+from echo_api.db_locks import person_first
 from echo_api.models import (
     Article,
     AuditLog,
@@ -80,6 +81,14 @@ def _site_required(db: Session, client_id) -> Site:
 
 def _lock(db: Session, site: Site) -> None:
     db.execute(select(func.pg_advisory_xact_lock(LOCK_KEY, func.hashtext(str(site.id)))))
+
+
+def _rows_first(db: Session, client_id, user_id) -> None:
+    """Перед вставкой набора, версии и отклонения: база проверяет у них сайт раньше клиента и человека, навстречу
+    сохранению сайта (#1496). Берем сами в общем порядке (db_locks)."""
+    if user_id is not None:
+        person_first(db, user_id)
+    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
 
 
 def topic_set_of(db: Session, client_id, site: Site) -> StrategyTopicSet | None:
@@ -273,6 +282,7 @@ def import_topic_set(db: Session, client_id, admin_user, body) -> StrategyTopicS
         raise StrategyError("brief_mismatch")  # набор сделан не по текущей анкете: темы и факты могли разойтись
     if _today_count(db, StrategyTopicSet, StrategyTopicSet.imported_at, client_id, site.id) >= SETS_PER_DAY:
         raise StrategyError("rate_limited", 429)
+    _rows_first(db, client_id, admin_user.id if admin_user else None)
     ts = StrategyTopicSet(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url,
                           source=clean["source"], generator=clean["generator"], sha256=st.sha(clean),
                           brief_sha=clean["brief_sha"], topics=clean["topics"], imported_at=now(),
@@ -321,6 +331,7 @@ def import_delivered_topic_set(db: Session, client_id, body, *, merge_sha: str) 
         raise StrategyError("brief_mismatch")
     if _today_count(db, StrategyTopicSet, StrategyTopicSet.imported_at, client_id, site.id) >= SETS_PER_DAY:
         raise StrategyError("rate_limited", 429)
+    _rows_first(db, client_id, None)
     ts = StrategyTopicSet(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url,
                           source=clean["source"], generator=clean["generator"], sha256=digest,
                           brief_sha=clean["brief_sha"], topics=clean["topics"], imported_at=now(), imported_by=None)
@@ -467,6 +478,7 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
     if follow_up:
         strategy_next.accept(db, client_id, result, known)
     version = (db.scalar(select(func.max(Strategy.version)).where(Strategy.site_id == site.id)) or 0) + 1
+    _rows_first(db, client_id, user_id)
     row = Strategy(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url, version=version,
                    topic_set_id=ts.id if ts else None, veto_sha=veto_sha, inputs=inputs, result=result,
                    plan_sha=st.plan_sha(result), built_at=now(), built_by=user_id)
@@ -631,6 +643,7 @@ def reject(db: Session, client_id, user_id, key, reason) -> None:
     _lock(db, site)
     card = _key_in_latest(db, client_id, site, key)
     row = db.get(StrategyTopicVeto, (client_id, site.id, key))
+    _rows_first(db, client_id, user_id)
     if row is None:
         db.add(StrategyTopicVeto(client_id=client_id, site_id=site.id, topic_key=key, query=card["query"][:200],
                                  reason=reason, rejected_at=now(), rejected_by=user_id))
@@ -723,6 +736,7 @@ def swap(db: Session, client_id, user_id, out_key, in_key) -> None:
     out_card = by_key[out_key]
     reason = ("Заменена по вашему выбору на тему «%s»" % card["query"])[:REASON_MAX]
     veto = db.get(StrategyTopicVeto, (client_id, site.id, out_key))
+    _rows_first(db, client_id, user_id)
     if veto is None:
         db.add(StrategyTopicVeto(client_id=client_id, site_id=site.id, topic_key=out_key, query=out_card["query"][:200],
                                  reason=reason, rejected_at=now(), rejected_by=user_id))

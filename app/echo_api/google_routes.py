@@ -465,7 +465,7 @@ def put_site_google(
         # до блокировок: вызов Google не держит строки
         found = _verify_property(db, cur, gateway, api, ga4_value, checked_url)
     # блокировки в том же порядке, что в put_site: строка человека, потом строка сайта
-    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
+    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
     site = db.scalar(
         select(Site).where(Site.client_id == cur.client.id).with_for_update().execution_options(populate_existing=True)
     )

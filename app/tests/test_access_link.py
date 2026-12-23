@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import OperationalError
+from test_person_locks import paused_at
 
 from echo_api import access_invites as invites
 from echo_api import access_providers as providers
@@ -1920,6 +1921,23 @@ def test_lock_order_is_the_same_as_in_put_site(web, staff, phone, ya, db):
         assert _free("client", "site", "access_invite")
         holder.rollback()
     thread.join(10)
+    assert not thread.is_alive() and conn(db, staff).status == "active"
+
+
+def test_saving_by_link_does_not_hold_up_the_journal(web, staff, phone, ya, db):
+    """Сотрудник работает с клиентом, пока тот подключает сервис по его ссылке: журнал сотрудника не ждет (#1496)."""
+    state = begin(phone, issue(web, staff))["state"][0]
+    person = db.scalar(select(AppUser.id))
+    db.rollback()
+    with paused_at(r"FROM membership .*FOR UPDATE$") as (reached, go):  # человек и клиент уже взяты
+        thread = threading.Thread(target=back, args=(phone, state))
+        thread.start()
+        assert reached.wait(10)
+        with session_factory()() as work:
+            work.execute(text("SET LOCAL lock_timeout = '2s'"))
+            work.execute(select(AppUser.id).where(AppUser.id == person).with_for_update(read=True, key_share=True))
+        go.set()
+        thread.join(10)
     assert not thread.is_alive() and conn(db, staff).status == "active"
 
 

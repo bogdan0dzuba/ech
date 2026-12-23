@@ -110,8 +110,8 @@ def _target(db, cur, domain=None):
 
 
 def _lock_actor(db, cur):
-    """Человек блокируется раньше клиента, как в `put_site`: журнал и ссылка ссылаются на него внешним ключом."""
-    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update())
+    """Человек блокируется раньше клиента, как в `put_site`, и в том же режиме (db_locks)."""
+    db.execute(select(AppUser.id).where(AppUser.id == cur.user.id).with_for_update(key_share=True))
 
 
 def _status(db, cur, domain):
@@ -374,7 +374,7 @@ def _save(db, data, provider, found):
     проекта или остановить работу: все проверяется заново под блокировками. Возвращает (состояние, причина) или None."""
     cid = data["client_id"]
     # порядок блокировок: человек, клиент, ссылка (как в put_site), подключение, сайт (как в connections.revoke)
-    user = db.scalar(select(AppUser).where(AppUser.id == data["actor_id"]).with_for_update())
+    user = db.scalar(select(AppUser).where(AppUser.id == data["actor_id"]).with_for_update(key_share=True))
     if not invites.confirm(db, data["id"], cid):
         return None
     if not invites.current(db, data["id"], provider, data["attempt"]):

@@ -8,7 +8,8 @@
 Это подсказка, а не доказательство: строки у транзакций могут быть разные (ложная тревога), вложенный SELECT, CTE,
 внешние ключи при DELETE, pg_try_advisory и усиление блокировки одной и той же строки не разбираются (пропуск). Пары,
 которые уже были на main, лежат в lock_order_known.txt: они НЕ разобраны и не означают «безопасно», новый путь по такой
-паре подсказка не покажет. Разобрал пару, и порядок безопасен: добавь ее строкой в этот файл.
+паре подсказка не покажет. Разобрал встречу, она безопасна или риск принят: добавь строку «первая вторая место», где
+место это файл и функция, которые берут первую. Замолчит только это место, остальные пути по паре видны.
 """
 import json
 import os
@@ -22,11 +23,17 @@ from sqlalchemy import event
 from sqlalchemy.engine import Engine
 
 KNOWN = Path(__file__).with_name("lock_order_known.txt")
+TESTS = str(KNOWN.parent) + os.sep
 KEY_SHARE, SHARE, NO_KEY_UPDATE, UPDATE = range(4)
 MODES = {"KEY SHARE": KEY_SHARE, "SHARE": SHARE, "NO KEY UPDATE": NO_KEY_UPDATE, "UPDATE": UPDATE}
 # какие режимы строки мешают друг другу: документация PostgreSQL, 13.3.2
 CONFLICTS = {(KEY_SHARE, UPDATE), (SHARE, NO_KEY_UPDATE), (SHARE, UPDATE),
              (NO_KEY_UPDATE, NO_KEY_UPDATE), (NO_KEY_UPDATE, UPDATE), (UPDATE, UPDATE)}
+# внешние ключи в том порядке, в каком база проверяет их при вставке: триггеры идут по имени, а не по колонкам
+CHECKS = """SELECT k.conrelid::regclass::text, array_agg(a.attname::text), max(k.confrelid::regclass::text)
+FROM pg_constraint k JOIN pg_trigger t ON t.tgconstraint = k.oid AND t.tgrelid = k.conrelid AND t.tgtype & 4 = 4
+JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = ANY (k.conkey)
+WHERE k.contype = 'f' GROUP BY k.oid, t.tgname ORDER BY t.tgname COLLATE "C" """
 LOCKING = re.compile(r'\bFOR (NO KEY UPDATE|UPDATE|KEY SHARE|SHARE)(?: OF ([\w", .]+?))?(?: SKIP LOCKED| NOWAIT)?\s*$')
 
 
@@ -39,17 +46,18 @@ def table(name):
 
 
 def statement_locks(sql, params, parents, place):
-    """[(ресурс, режим)] одной команды. parents: {таблица: {колонка: таблица, на которую ссылается внешний ключ}}."""
+    """[(ресурс, режим)] одной команды. parents: {таблица: [(колонки внешнего ключа, на какую таблицу)]}."""
     sql = " ".join(sql.split())
 
-    def referenced(child, columns):
+    def referenced(child, columns, touched=set.issubset):
         # проверка внешнего ключа берет строку родителя FOR KEY SHARE; пустая ссылка ничего не проверяет
         given = params if isinstance(params, dict) else {}
-        return [(p, KEY_SHARE) for c, p in parents.get(child, {}).items()
-                if c in columns and p != child and given.get(c, "") is not None]
+        return [(p, KEY_SHARE) for cols, p in parents.get(child, ())
+                if p != child and touched(set(cols), columns) and all(given.get(c, "") is not None for c in cols)]
 
     if m := re.match(r'UPDATE ([\w".]+) SET (.*?)(?: WHERE|$)', sql):
-        return [(table(m[1]), NO_KEY_UPDATE), *referenced(table(m[1]), set(re.findall(r"(\w+)\s*=", m[2])))]
+        changed = set(re.findall(r"(\w+)\s*=", m[2]))
+        return [(table(m[1]), NO_KEY_UPDATE), *referenced(table(m[1]), changed, set.intersection)]
     if m := re.match(r'DELETE FROM ([\w".]+)', sql):
         return [(table(m[1]), UPDATE)]
     if m := re.match(r'INSERT INTO ([\w".]+) \((.*?)\)', sql):
@@ -69,13 +77,21 @@ def statement_locks(sql, params, parents, place):
     return []
 
 
-def crossed(transactions):
-    """{(A, B): (пример A->B, пример B->A)}. transactions: [(замки [(ресурс, режим, место)], тест)]; A < B."""
+def foreign_keys(rows):
+    parents = {}
+    for child, columns, parent in rows:
+        parents.setdefault(table(child), []).append((tuple(columns), table(parent)))
+    return parents
+
+
+def crossed(transactions, reviewed=()):
+    """{(A, B): (пример A->B, пример B->A)}. transactions: [(замки [(ресурс, режим, место)], тест)]; A < B.
+    reviewed: разобранные (первая, вторая, место первой)."""
     edges = {}
     for locks, test in transactions:
         for j, (b, mode_b, at_b) in enumerate(locks):
             for i, (a, mode_a, at_a) in enumerate(locks[:j]):
-                if a != b:
+                if a != b and (a, b, at_a) not in reviewed:
                     before = {}
                     for r, m, _ in locks[:i + 1]:
                         before[r] = max(m, before.get(r, KEY_SHARE))
@@ -94,7 +110,7 @@ def crossed(transactions):
 
 def known_pairs():
     lines = KNOWN.read_text(encoding="utf-8").splitlines()
-    return {tuple(line.split()) for line in lines if line and not line.startswith("#")}
+    return {tuple(line.split(" ", 2)) for line in lines if line and not line.startswith("#")}
 
 
 def report(found, known):
@@ -121,6 +137,8 @@ class LockOrder:
     def place():
         frame = sys._getframe(2)
         while frame:
+            if frame.f_code.co_filename.startswith(TESTS):
+                return None  # запрос самого теста из подмены, которую вызвал сервер
             if "/echo_api/" in frame.f_code.co_filename:
                 return "%s %s" % (frame.f_code.co_filename.split("/echo_api/")[1], frame.f_code.co_name)
             frame = frame.f_back
@@ -131,9 +149,9 @@ class LockOrder:
         if not place or cursor.rowcount == 0:
             return
         if self.parents is None:
-            from echo_api.models import Base
-            self.parents = {t.name: {c.name: f.column.table.name for c in t.columns for f in c.foreign_keys}
-                            for t in Base.metadata.tables.values()}
+            self.parents = {}  # запрос ниже сам попадет сюда же
+            if conn.dialect.name == "postgresql":
+                self.parents = foreign_keys(conn.exec_driver_sql(CHECKS).all())
         locks = self.open.setdefault(conn, [])
         for name, mode in statement_locks(statement, parameters, self.parents, place):
             if not any(name == n and mode <= m for n, m, _ in locks):
@@ -154,8 +172,9 @@ class LockOrder:
         part.write_text(json.dumps(list(self.seen.items())), encoding="utf-8")
         if not self.worker:  # воркеры pytest-xdist к этому моменту уже закончили
             parts = [p for p in part.parent.glob(Path(self.out).name + ".*") if p.suffix[1:].isdigit()]
-            found = crossed([x for p in parts for x in json.loads(p.read_text(encoding="utf-8"))])
-            Path(self.out).write_text(report(found, known_pairs()), encoding="utf-8")
+            known = known_pairs()
+            found = crossed([x for p in parts for x in json.loads(p.read_text(encoding="utf-8"))], known)
+            Path(self.out).write_text(report(found, known), encoding="utf-8")
 
 
 def register(config, out):

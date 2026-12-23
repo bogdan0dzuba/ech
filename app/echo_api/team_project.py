@@ -193,7 +193,7 @@ def assign(db: Session, actor: AppUser, project_id):
     """Вызывается после проверки свежего второго фактора. Право владельца проверяется под блокировкой."""
     # Единственный суперадмин сериализует изменение настройки, включая ее первое создание.
     locked_actor = db.scalar(select(AppUser).where(AppUser.id == actor.id)
-                             .with_for_update().execution_options(populate_existing=True))
+                             .with_for_update(key_share=True).execution_options(populate_existing=True))
     if locked_actor is None or locked_actor.disabled_at is not None or locked_actor.platform_role != "super_admin":
         return False
     if project_id is not None:

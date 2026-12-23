@@ -11,13 +11,17 @@ from sqlalchemy import select, text, update
 
 from echo_api.models import Client
 
-PARENTS = {"page": {"client_id": "client", "parent_id": "page"}, "log": {"actor_id": "app_user", "client_id": "client"}}
+PARENTS = {"page": [(("client_id",), "client"), (("parent_id",), "page")],
+           "log": [(("actor_id",), "app_user"), (("client_id",), "client"), (("client_id", "page_id"), "page")]}
 
 
 @pytest.mark.parametrize("sql, params, want", [
     ("INSERT INTO log (id, actor_id, note) VALUES (1, 2, 3)", {}, [("app_user", KEY_SHARE)]),
     ("INSERT INTO log (id, actor_id, client_id) VALUES (1, 2, 3)",
      {"actor_id": None, "client_id": 3}, [("client", KEY_SHARE)]),
+    ("INSERT INTO log (id, client_id, page_id) VALUES (1, 2, 3)", {"client_id": 2, "page_id": None},
+     [("client", KEY_SHARE)]),
+    ("INSERT INTO log (id, client_id, page_id) VALUES (1, 2, 3)", {}, [("client", KEY_SHARE), ("page", KEY_SHARE)]),
     ("INSERT INTO page (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET note = 1", {}, [("page", NO_KEY_UPDATE)]),
     ("INSERT INTO page (id, parent_id) VALUES (1, 2)", {}, []),
     ("UPDATE page SET note=1 WHERE page.client_id = 5", {}, [("page", NO_KEY_UPDATE)]),
@@ -62,7 +66,33 @@ def test_report_is_silent_about_known_pairs():
     found = lo.crossed([tx(("page", UPDATE), ("state", UPDATE)), tx(("state", UPDATE), ("page", UPDATE))])
     assert lo.report(found, {("page", "state")}) == ""
     assert lo.report(found, set()).splitlines()[0] == "page и state"
-    assert ("app_user", "client") in lo.known_pairs()
+    assert ("site", "client") not in lo.known_pairs() and ("client", "site") in lo.known_pairs()
+
+
+def test_reviewed_place_is_silent_and_the_rest_of_the_pair_is_not():
+    one, two = tx(("page", UPDATE), ("state", UPDATE)), tx(("state", UPDATE), ("page", UPDATE))
+    assert not lo.crossed([one, two], {("page", "state", "место page")})
+    assert lo.crossed([one, two], {("page", "state", "другое место"), ("page", "state")})
+    assert ("app_user", "client", "client_delete.py apply") in lo.known_pairs()
+
+
+def test_foreign_keys_go_in_the_order_the_database_checks_them(db):
+    """Отклонение темы: база проверяет сайт (ключ из двух колонок) раньше клиента."""
+    got = lo.foreign_keys(db.execute(text(lo.CHECKS)).all())
+    assert [(set(cols), p) for cols, p in got["strategy_topic_veto"]] == [
+        ({"site_id", "client_id"}, "site"), ({"client_id"}, "client"), ({"rejected_by"}, "app_user")]
+    assert got["client_payment"]  # таблица из схемы finance названа без схемы
+
+
+def test_query_of_the_test_itself_is_not_the_server():
+    """Подмена из теста, которую вызвал сервер, ходит в базу сама: это подготовка данных, а не действие сервера."""
+    code = "def call(f):\n    return f()\n"
+    server, fake = {}, {}
+    exec(compile(code, "/x/echo_api/a.py", "exec"), server)
+    exec(compile(code, lo.TESTS + "test_a.py", "exec"), fake)
+    probe = lo.LockOrder.place  # два кадра сверху: сама place и ее вызывающий
+    assert server["call"](lambda: probe()) == "a.py call"
+    assert server["call"](lambda: fake["call"](lambda: probe())) is None
 
 
 def test_records_only_server_code_and_only_touched_rows(db, monkeypatch):
@@ -80,6 +110,7 @@ def test_records_only_server_code_and_only_touched_rows(db, monkeypatch):
         seen = [[(n, m) for n, m, _ in locks] for locks in watch.seen]
         assert seen == [[("adv:a.py", UPDATE), ("client", NO_KEY_UPDATE)]]
         assert not watch.open
+        assert [p for _, p in watch.parents["strategy_topic_veto"]] == ["site", "client", "app_user"]
     finally:
         watch.close()
 
@@ -122,3 +153,13 @@ def test_pair_reaches_the_report(tmp_path, workers):
                           cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout
     assert out.read_text(encoding="utf-8").splitlines()[0] == "a_row и b_row", done.stdout
+    # та же встреча, внесенная в список с местом, больше не показана
+    known = tmp_path / "known.txt"
+    known.write_text("a_row b_row code.py run\n", encoding="utf-8")
+    line = "        lock_order.register"
+    quiet = conftest.replace(line, "        lock_order.KNOWN = lock_order.Path(%r)\n%s" % (str(known), line))
+    assert quiet != conftest
+    (tmp_path / "conftest.py").write_text(quiet, encoding="utf-8")
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *workers, str(tmp_path)],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and out.read_text(encoding="utf-8") == "", done.stdout

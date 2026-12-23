@@ -393,8 +393,8 @@ class AutoAccept(BaseModel):
 def put_auto_accept(body: AutoAccept, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Владелец проекта берет согласование статей на себя или отдает его системе. Выключенное сотрудником он включить не
     может. Уже начатую отправку выключение не отменяет."""
-    # строка человека первой, как в put_site: журнал ссылается на нее, иначе одновременная смена адреса дала бы взаимную
-    # блокировку. Только KEY SHARE: решение по статье держит блокировку клиента и тоже пишет журнал с этим человеком
+    # строка человека первой: журнал ссылается на нее, порядок общий (db_locks). Только KEY SHARE: решение по статье
+    # держит блокировку клиента и тоже пишет журнал с этим человеком
     person_first(db, cur.user.id)
     content.lock_client(db, cur.client.id)
     db.scalar(select(Client.id).where(Client.id == cur.client.id).with_for_update())

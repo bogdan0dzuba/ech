@@ -84,13 +84,6 @@ GEO_WORDS = [
     "томске", "оренбург", "оренбурге", "кемерово", "рязань", "рязани", "тула", "туле", "калининград",
     "калининграде", "сочи", "ставрополь", "ставрополе", "подмосковье", "подмосковье", "минск", "минске", "алматы",
 ]
-# обычные слова, основа которых совпала с городом или ценой: «шкаф купе» (купить), «рост волос» (Ростов), «чугунный казан»
-# (Казань), «УФ печать» (Уфа), «выбрать СТО» (стоит), «ценные бумаги» (цена). Их не убираем: без них запрос о другом
-KEEP_WORDS = frozenset(
-    "купе рост роста росту ростом росте ростовая ростовой ростовое ростового ростовую ростовые ростовых казан казана "
-    "казану казаном казане казаны казанов казанам казанами казанах сто уф ценный ценная ценное ценного ценной ценную "
-    "ценные ценных ценным ценными".split()
-)
 
 LINK_PHRASES = [
     r"по данным исследований", r"исследования показывают", r"эксперты считают", r"статистик\w*",
@@ -234,12 +227,7 @@ def _drop_stems(commercial_extra: tuple, geo_extra: tuple) -> frozenset:
 def _query_stemset(query: str, commercial_extra: tuple, geo_extra: tuple) -> frozenset:
     drop = _drop_stems(commercial_extra, geo_extra)
     toks = [t for t in tokens(query) if t not in STOP_WORDS]
-    stemmed, out = stems(toks), set()
-    for i, (token, stem) in enumerate(zip(toks, stemmed, strict=True)):
-        city = stem != "нижн" or stemmed[i + 1:i + 2] == ["новгород"]  # «нижнее белье» не город
-        if stem not in drop or token in KEEP_WORDS or not city:
-            out.add(stem)
-    return frozenset(out)
+    return frozenset(s for s in stems(toks) if s not in drop)
 
 
 def jaccard(a: frozenset, b: frozenset) -> float:

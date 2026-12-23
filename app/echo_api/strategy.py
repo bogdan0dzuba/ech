@@ -189,8 +189,15 @@ def close_topics(a: frozenset, a_segment: frozenset, b: frozenset, b_segment: fr
     return query_norm.jaccard(a, b) >= query_norm.SIMILARITY
 
 
+_HOME_PATH = re.compile(r"/*([a-z]{2}/*)?(index\.(html?|php))?", re.IGNORECASE)
+
+
 def is_home(url) -> bool:
-    return isinstance(url, str) and "/" not in re.split(r"[?#]", url.split("://", 1)[-1])[0].rstrip("/")
+    """Главная: корень сайта, /index.html, /index.php и корень языка (/ru/)."""
+    if not isinstance(url, str):
+        return False
+    _host, _slash, path = re.split(r"[?#]", url.split("://", 1)[-1])[0].partition("/")
+    return _HOME_PATH.fullmatch(path) is not None
 
 
 def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: frozenset = frozenset(),
@@ -387,7 +394,8 @@ def pages_state(plan_row: dict | None, index: dict | None) -> str:
 
 
 def _address(url: str) -> str:
-    return url.split("://", 1)[-1].removeprefix("www.").rstrip("/")
+    host, slash, path = url.split("://", 1)[-1].partition("/")
+    return (host.lower().removeprefix("www.") + slash + path).rstrip("/")
 
 
 def _nearest(pages: list, stems: frozenset, segment: frozenset, intent: str) -> dict | None:

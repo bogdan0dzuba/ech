@@ -92,6 +92,29 @@ def test_inv1_change_after_row_creation_cancels_the_message(world, db, tg, chang
     assert counts["cancelled"] == 1
 
 
+def test_disabled_person_gets_nothing_in_private_chat_until_enabled(world, db, tg):
+    """Вход сотрудника отключили: сводки клиента в его личный Telegram не идут. Группу клиента это не трогает, а после
+    включения входа сводки возвращаются сами."""
+    group = make_chat(db, world.client, -1002, chat_type="group")
+    world.chat.linked_by = group.linked_by = world.user.id
+    r, _ = runner(tg)
+    r.create_slots()  # строка для личного чата готова до отключения
+    world.user.disabled_at = NOW
+    db.commit()
+    run(tg)
+    assert [call["chat_id"] for call in tg.sent()] == [-1002]
+    assert [(m.status, m.error) for m in messages(db, world.chat)] == [("cancelled", "chat_not_allowed")]
+
+    later = NOW + timedelta(days=1)
+    run(tg, later)
+    assert len(messages(db, world.chat)) == 1  # и новых строк для него не готовим
+    db.execute(text("UPDATE app_user SET disabled_at = NULL"))
+    db.commit()
+    tg.calls.clear()
+    run(tg, later)
+    assert 1001 in [call["chat_id"] for call in tg.sent()]
+
+
 def test_inv1_pending_row_for_chat_without_consent_is_never_sent(world, db, tg):
     chat = make_chat(db, world.client, 1002, consent=False, kinds=())
     pending_row(db, chat)

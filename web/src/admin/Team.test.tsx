@@ -20,9 +20,9 @@ const catalog: AdminSection[] = [
   { key: "finance", label: "ДДС и финансы", hint: "Остатки и выписки", default_for_admin: false, grantable: true },
   { key: "team", label: "Команда", hint: "Только суперадмин", default_for_admin: false, grantable: false },
 ];
-const boss: AdminUser = { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, totp: true, sections: ["clients", "articles", "ai_keys", "finance", "team"] };
-const anna: AdminUser = { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, totp: true, sections: ["clients", "articles"] };
-const maksim: AdminUser = { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: true, sections: [] };
+const boss: AdminUser = { id: "u1", login: "ivan.petrov", display_name: "Иван Петров", platform_role: "super_admin", last_login_at: "2026-12-09T08:30:00Z", is_me: true, disabled: false, totp: true, sections: ["clients", "articles", "ai_keys", "finance", "team"], projects: [] };
+const anna: AdminUser = { id: "u2", login: "anna.sidorova", display_name: "Анна Сидорова", platform_role: "admin", last_login_at: "2026-12-07T14:10:00Z", is_me: false, disabled: false, totp: true, sections: ["clients", "articles"], projects: [] };
+const maksim: AdminUser = { id: "u3", login: "maksim.kuznetsov", display_name: "Максим Кузнецов", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: true, sections: [], projects: [] };
 const invite: AdminInvite = { id: "i1", login: "olga.novikova", created_at: "2026-12-08T09:00:00Z", expires_at: "2026-12-15T09:00:00Z" };
 const signup: SignupSettings = {
   mode: "allowlist",
@@ -94,7 +94,7 @@ describe("экран «Команда»: админы", () => {
 
   it("логин существующего пользователя: «Права выданы, действуют сразу», админ появляется в списке", async () => {
     const api = makeApi();
-    const item: AdminUser = { id: "u9", login: "existing.user", display_name: "Существующий", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: [] };
+    const item: AdminUser = { id: "u9", login: "existing.user", display_name: "Существующий", platform_role: "admin", last_login_at: null, is_me: false, disabled: false, totp: false, sections: [], projects: [] };
     api.grantAdmin.mockResolvedValue({ result: "granted", item });
     await show(api);
     await userEvent.type(screen.getByLabelText("Логин Яндекса или e-mail"), "  Existing.User@yandex.ru  ");
@@ -210,10 +210,25 @@ describe("экран «Команда»: админы", () => {
     expect(api.revokeAdmin).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Снять права у «anna.sidorova»" }));
     await userEvent.click(screen.getByRole("button", { name: "Да, снять права" }));
-    await waitFor(() => expect(api.revokeAdmin).toHaveBeenCalledWith("u2"));
+    await waitFor(() => expect(api.revokeAdmin).toHaveBeenCalledWith("u2", []));
     await waitFor(() => expect(screen.queryByText("anna.sidorova")).toBeNull());
     expect(confirm).not.toHaveBeenCalled();
     expect(alert).not.toHaveBeenCalled();
+  });
+
+  it("за человеком сайты клиентов: названы до снятия, кнопка говорит, что они останутся ему", async () => {
+    const api = makeApi({ listAdmins: vi.fn().mockResolvedValue({ items: [boss, { ...anna, projects: [{ id: "c/7", name: "Кухни", url: "https://kuhni.example" }] }], invites: [], catalog, fresh_until: FUTURE() }) });
+    api.revokeAdmin.mockRejectedValueOnce(new ApiRequestError("has_projects", 409));
+    await show(api);
+    await userEvent.click(screen.getByRole("button", { name: "Снять права у «anna.sidorova»" }));
+    expect(screen.getByText(/останется их владельцем/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "https://kuhni.example" }).getAttribute("href")).toBe("/admin/clients/c%2F7");
+    expect(screen.queryByRole("button", { name: "Да, снять права" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Снять права, сайты оставить ему" }));
+    expect(api.revokeAdmin).toHaveBeenCalledWith("u2", ["c/7"]);
+    // за это время за человеком появился еще сайт: сервер отказал, список перечитан
+    await screen.findByText(/Список сайтов этого человека изменился/);
+    expect(api.listAdmins).toHaveBeenCalledTimes(2);
   });
 
   it("снятие прав не удалось (cannot_change_self): текст ошибки, админ остается в списке", async () => {

@@ -331,8 +331,8 @@ describe("боевой клиент: админы и регистрация", ()
     expect((await api.grantAdmin("anna")).result).toBe("granted");
     expect(JSON.parse(call(1)[1].body as string)).toEqual({ login: "anna" });
     expect(await api.grantAdmin("x")).toMatchObject({ result: "invited", invite: { mail_status: "accepted" } });
-    await api.revokeAdmin("u 2");
-    expect(call(3)[0]).toBe("https://api.test/api/admin/admins/u%202");
+    await api.revokeAdmin("u 2", ["c/1", "c2"]);
+    expect(call(3)[0]).toBe("https://api.test/api/admin/admins/u%202?keep=c%2F1&keep=c2");
     expect(call(3)[1].method).toBe("DELETE");
     await api.cancelAdminInvite("i1");
     expect(call(4)[0]).toBe("https://api.test/api/admin/admin-invites/i1");

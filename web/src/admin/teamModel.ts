@@ -92,6 +92,8 @@ export function teamErrorText(e: unknown): string {
         return "Права суперадмина так не меняются.";
       case "not_admin":
         return "Этот пользователь не админ. Обновите страницу.";
+      case "has_projects":
+        return "Список сайтов этого человека изменился. Проверьте его и повторите.";
       case "super_admin_only":
         return "Только для суперадмина.";
       case "section_closed":
@@ -123,7 +125,7 @@ export function teamErrorText(e: unknown): string {
 
 export const isSuperOnly = (e: unknown) => e instanceof ApiRequestError && e.code === "super_admin_only";
 /** Данные на сервере изменились: список на экране устарел и его надо перечитать. */
-export const isStale = (e: unknown) => e instanceof ApiRequestError && (e.code === "conflict" || e.code === "not_found" || e.code === "not_admin" || e.code === "already_invited");
+export const isStale = (e: unknown) => e instanceof ApiRequestError && (e.code === "conflict" || e.code === "not_found" || e.code === "not_admin" || e.code === "has_projects" || e.code === "already_invited");
 export const grantResultUnknown = (e: unknown) => !(e instanceof ApiRequestError) || e.code === "network" || e.code === "bad_response" || e.status >= 500;
 export const GRANT_RESULT_UNKNOWN_TEXT = "Не удалось подтвердить результат. Проверьте список админов и приглашений перед повторным действием.";
 

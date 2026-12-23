@@ -162,6 +162,14 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     return Redeemed("ok", name, chat_id)
 
 
+def person_allowed(table: str = "notify_chat") -> str:
+    """Условие SQL на чат: личный Telegram человека, которому отключили вход, данных клиента не получает
+    (docs/TELEGRAM-NOTIFY.md, инвариант 1). Включили вход: сводки идут снова. Группы и каналы не трогаем, их видит
+    клиент. table: как таблица чата названа в запросе."""
+    return ("NOT (%s.chat_type = 'private' AND EXISTS (SELECT 1 FROM app_user u WHERE u.id = %s.linked_by "
+            "AND u.disabled_at IS NOT NULL))" % (table, table))
+
+
 def cancel_pending(db: Session, chat_ids, reason: str, reports: bool = True, digests: bool = True) -> int:
     """Неотправленные сводки и тексты отчета этих чатов -> cancelled. Строки sending не трогаем: запрос уже мог уйти.
     reports/digests: какие очереди (снятие вида weekly_report отменяет только отчет, сводки идут по своим видам)."""

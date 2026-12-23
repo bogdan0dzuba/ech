@@ -27,10 +27,12 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
+from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from echo_api.models import NotifyChat, NotifyReportMessage
+from echo_api.notify import link
 from echo_api.notify.digest import FOOTER, TEXT_LIMIT, clean
 from echo_api.telegram_publisher import tg_len
 
@@ -219,9 +221,10 @@ def render(parts: dict, week: date, data_as_of: Optional[date] = None) -> Option
 # ---------- очередь ----------
 
 def weekly() -> tuple:
-    """Чат, в который недельный отчет приходит сам: работает, не на паузе, согласие на этот вид есть."""
+    """Чат, в который недельный отчет приходит сам: работает, не на паузе, согласие на этот вид есть, вход у человека
+    в личном чате не отключен."""
     return (NotifyChat.status == "active", NotifyChat.paused_at.is_(None), NotifyChat.consent_at.is_not(None),
-            NotifyChat.kinds.contains([KIND]))
+            NotifyChat.kinds.contains([KIND]), sql_text(link.person_allowed()))
 
 
 def enqueue(db: Session, client_id, week: date, parts: dict, built_at: datetime, now: datetime,

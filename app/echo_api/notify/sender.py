@@ -35,7 +35,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from echo_api import alert_channel, crypto, service_hold, site_health
 from echo_api.models import NotifyChat, NotifyMessage, NotifyReportMessage, NotifyTgUpdate
 from echo_api.notify import bot as bot_mod
-from echo_api.notify import digest, report
+from echo_api.notify import digest, link, report
 from echo_api.notify.webhook import block, block_binding, migrate
 from echo_api.telegram_publisher import OK, REJECTED, RETRY, UNKNOWN_REPLY, TelegramApi, TelegramConfig
 
@@ -211,6 +211,7 @@ class Runner:
         with self._sessions() as db:
             chats = list(db.scalars(select(NotifyChat).where(
                 NotifyChat.status == "active", NotifyChat.paused_at.is_(None), NotifyChat.consent_at.is_not(None),
+                text(link.person_allowed()),
                 NotifyChat.kinds.overlap(list(digest.KINDS)),  # нет видов сводок (только отчет или пусто): не слать
                 service_hold.not_held(NotifyChat.client_id, service_hold.FULL, moment))  # полная остановка (#627)
                 .order_by(NotifyChat.linked_at, NotifyChat.id)))
@@ -269,7 +270,8 @@ class Runner:
         Возвращает (текст, tg_chat_id, взятий, тип чата, тема) или None (не взята: чат не подходит или уже взята)."""
         moment = self._clock()
         q = self._queue
-        allowed = ("c.status = 'active' AND c.paused_at IS NULL AND c.consent_at IS NOT NULL AND " + q.kinds_sql)
+        allowed = ("c.status = 'active' AND c.paused_at IS NULL AND c.consent_at IS NOT NULL AND "
+                   + link.person_allowed("c") + " AND " + q.kinds_sql)
         with self._sessions() as db, db.begin():
             row = db.execute(text(
                 "UPDATE %s m SET status = 'sending', attempts = m.attempts + 1, "

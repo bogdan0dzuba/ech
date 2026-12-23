@@ -356,6 +356,24 @@ def test_late_check_does_not_settle_the_engine(web, db, gw, site, why):
     assert engine_now(db) == "unknown"
 
 
+def test_engine_named_during_the_check_is_kept(web, db, gw, site, monkeypatch):
+    """Человек назвал движок, пока сайт отвечал на проверку: сайт к этому времени уже прочитан, решает свежая строка."""
+    owner_with_site(web)
+    connect(web)
+    engine_now(db, "unknown")
+    unlimit(db)
+    real = wpc.Checker.check
+
+    def named(self, creds):
+        result = real(self, creds)
+        assert web.put("/api/site", json={"url": "client.example", "engine": "tilda"}, headers=H).status_code == 200
+        return result
+    monkeypatch.setattr(wpc.Checker, "check", named)
+    body = web.post("/api/publish-connection/check", headers=H).json()  # этот путь читает сайт до проверки
+    assert (body["check"]["ran"], body["check"]["error"]) == (True, None)
+    assert engine_now(db) == "tilda"
+
+
 def test_unknown_engine_does_not_replace_a_proven_one(web, db, gw, site):
     """«Не знаю» при работающем доступе не останавливает публикацию, другой движок человек выбрать может. Без доступа
     или для другого сайта «Не знаю» остается ответом."""

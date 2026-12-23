@@ -12,9 +12,6 @@ adv:publishing/content.py publication
 adv:publishing/content.py publisher_guard
 adv:publishing/content.py service_package
 adv:publishing/content.py site
-adv:site_edit.py app_user
-adv:site_edit.py client
-adv:site_edit.py site
 adv:strategy_service.py client
 adv:strategy_service.py strategy
 ai_panel client

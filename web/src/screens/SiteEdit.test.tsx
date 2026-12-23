@@ -79,6 +79,13 @@ describe("Безопасная правка", () => {
     expect(api.getSiteEdit).toHaveBeenCalledTimes(2);
   });
 
+  it("сайт сменился, пока правку включали: сказано, что проверить", async () => {
+    show({ getSiteEdit: vi.fn().mockResolvedValue(state({ enabled: false })), setSiteEditEnabled: vi.fn().mockRejectedValue(new ApiRequestError("site_changed", 409)) });
+    await userEvent.click(await screen.findByRole("checkbox"));
+    await userEvent.click(screen.getByRole("button", { name: "Включить безопасную правку" }));
+    expect(await screen.findByText(/Пока вы включали правку, адрес сайта изменился/)).toBeTruthy();
+  });
+
   it("нет доступа к WordPress: причина словами и ссылка на подключения, кнопок правки нет", async () => {
     show({ getSiteEdit: vi.fn().mockResolvedValue(state({ available: false, reason: "no_access", enabled: false })) });
     expect(await screen.findByText("Безопасная правка пока недоступна")).toBeTruthy();

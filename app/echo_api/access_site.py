@@ -483,5 +483,6 @@ def _finish(request: Request, db: Session, checker: wpc.Checker, used: list, res
     if result != "ok":
         wpc.audit_authorize(db, cid, author, result)
     else:
+        site_setup.allow_plugin(db, cid, author)
         resume(cid)
     return result

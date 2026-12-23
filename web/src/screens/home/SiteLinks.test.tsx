@@ -1,0 +1,80 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../../api/context";
+import { ApiRequestError } from "../../api/types";
+import type { Api, Me, SiteConnection } from "../../api/types";
+import { SessionProvider, useSession } from "../../auth/session";
+import { SiteLinks } from "./SiteLinks";
+
+const link = (key: SiteConnection["key"], state: SiteConnection["state"], more: Partial<SiteConnection> = {}): SiteConnection =>
+  ({ key, state, name: null, kind: null, checked_at: null, checked: null, note: null, optional: false, url: null, autopost: null, ...more });
+const person: Me = {
+  user: { id: "u", display_name: "Иван Петров", yandex_login: "ivan", email: null, yandex_linked: true },
+  client: { id: "c1", name: "ВентПром", slug: "v" }, platform_role: "client", membership_role: "owner", admin_sections: [], connections: [],
+  site: { url: "https://ventprom.example", engine: "wordpress", metrika_counter_id: null, webmaster_host_id: null, blog_place: null },
+};
+const ready = [link("metrika", "on", { name: "11" }), link("site", "on", { kind: "wordpress", url: "https://ventprom.example/blog/" }),
+  link("telegram", "on", { name: "Новости", url: "https://t.me/ventprom", autopost: true }), link("vk", "off"), link("notify", "on", { name: "Сводки" })];
+
+function Ready() {
+  return useSession().state.status === "ready" ? <SiteLinks /> : null;
+}
+function show(siteConnections: ReturnType<typeof vi.fn>, me: Partial<Me> = {}) {
+  render(
+    <ApiProvider api={{ me: vi.fn().mockResolvedValue({ ...person, ...me }), siteConnections } as unknown as Api}>
+      <SessionProvider><MemoryRouter><Routes><Route path="/" element={<Ready />} /><Route path="/notifications" element={<p>экран уведомлений</p>} /></Routes></MemoryRouter></SessionProvider>
+    </ApiProvider>,
+  );
+}
+
+describe("куда выходят статьи на обзоре сайта", () => {
+  it("все подключено: ссылки на блог и канал, ВКонтакте клиенту не обещан", async () => {
+    const load = vi.fn().mockResolvedValue(ready);
+    show(load);
+    expect(await screen.findByText("Все подключено")).toBeTruthy();
+    expect(load).toHaveBeenCalledWith("c1");
+    expect(screen.getAllByRole("link").map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("rel")])).toEqual([
+      ["ventprom.example/blog", "https://ventprom.example/blog/", "noreferrer"], ["Новости", "https://t.me/ventprom", "noreferrer"]]);
+    expect(screen.queryByText("Сообщество ВКонтакте")).toBeNull();
+    expect(screen.queryByText("Яндекс Метрика")).toBeNull(); // аналитика на обзоре не повторяется
+    await userEvent.click(screen.getByRole("button", { name: "Открыть: Уведомления в Telegram" }));
+    expect(await screen.findByText("экран уведомлений")).toBeTruthy();
+  });
+
+  it("видно, чего не хватает и что анонсы в канал выключены", async () => {
+    show(vi.fn().mockResolvedValue([link("metrika", "off"), link("telegram", "on", { name: "Новости", autopost: false }), link("vk", "on", { name: "Окна", url: "https://vk.com/club7", autopost: true }), link("notify", "off", { optional: true })]));
+    const row = (await screen.findByText("Telegram-канал")).closest("li")!;
+    expect(within(row).getByText("анонсы выключены")).toBeTruthy();
+    expect(within(row).queryByRole("link")).toBeNull(); // у закрытого канала адреса для всех нет
+    expect(screen.getByRole("link", { name: "Окна" })).toBeTruthy(); // подключенное сообщество клиент видит
+    expect(screen.queryByText("Все подключено")).toBeNull();
+  });
+
+  it.each([["метрика не подключена", link("metrika", "off")], ["анонсы выключены", link("telegram", "on", { name: "Новости", autopost: false })]])("%s: «Все подключено» не пишем", async (_name, row) => {
+    show(vi.fn().mockResolvedValue([...ready.filter((c) => c.key !== row.key), row]));
+    await screen.findByRole("link", { name: "ventprom.example/blog" });
+    expect(screen.queryByText("Все подключено")).toBeNull();
+  });
+
+  it("участник видит ссылки без кнопок", async () => {
+    show(vi.fn().mockResolvedValue(ready), { membership_role: "member" });
+    expect(await screen.findByRole("link", { name: "Новости" })).toBeTruthy();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("сбой виден и повторяется, остальной обзор цел", async () => {
+    const load = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue(ready);
+    show(load);
+    await userEvent.click(await screen.findByRole("button", { name: /повторить|еще раз/i }));
+    expect(await screen.findByText("Все подключено")).toBeTruthy();
+  });
+
+  it("в режиме поддержки запрос не уходит", async () => {
+    const load = vi.fn();
+    show(load, { support: { client_name: "ВентПром", expires_at: "2026-12-23T12:00:00Z" } as unknown as Me["support"] });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(load).not.toHaveBeenCalled();
+  });
+});

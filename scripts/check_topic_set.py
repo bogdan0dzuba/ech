@@ -52,7 +52,7 @@ CODES = {
     "too_many_segments": "страниц под отрасли больше %d: оставить отрасли, которые ищут чаще" % st.MAX_SEGMENTS,
     "no_segment_demand": "отрасль без доказанного спроса: такого запроса нет в снимке Вордстата или его ищут реже %d раз в "
                          "месяц (словоформа и порядок слов не важны)" % SEGMENT_SHOWS,
-    "demand_from_model": "в наборе от модели спрос не принимается: число модели не проверить",
+    "demand_from_model": "в наборе от модели спрос не пишется: число из снимка Вордстата ставит доставка",
     "not_model": "набор треда пишется с source: model (manual только для набора сотрудника, флаг --manual)",
     "brief_mismatch": "brief_sha не равен sha256 файла brief-public.md входа: набор сделан не по этому брифу",
     "no_brief": "во входе нет brief-public.md",
@@ -208,6 +208,9 @@ def main(argv=None) -> int:
     for n in notes:
         print(_line("замечание", n))
     if clean is not None:
+        found = wk.demands(args.input, [t["query"] for t in clean["topics"]])
+        if wk.client_rows(args.input)[1]:  # числа в карточки поставит доставка, здесь только сколько тем их получит
+            print("тем, чей запрос есть в снимке Вордстата: %d из %d (им доставка поставит число, если клиент в wordstat-clients.txt)" % (sum(d is not None for d in found), len(found)))
         clusters = sorted({t["cluster"] for t in clean["topics"]})
         intents = {k: sum(1 for t in clean["topics"] if t["intent"] == k) for k in st.INTENTS}
         print("тем: %d, из них страниц под отрасль: %d, кластеров: %d, намерения: %s" % (

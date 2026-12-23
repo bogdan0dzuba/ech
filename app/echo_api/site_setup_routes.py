@@ -37,6 +37,7 @@ def get_setup(cur: Current = Depends(current), db: Session = Depends(get_db)):
     out = ss.view(db, cur.client.id)
     if cur.role == "support" and "values" in out:  # код подтверждения сайта поддержке не показываем, как в /connections
         out["values"].update(verification_code=None, verification_tag=None)
+        out["needs"] = [{k: v for k, v in n.items() if k != "account"} for n in out["needs"]]  # логин клиента тоже
     return out
 
 

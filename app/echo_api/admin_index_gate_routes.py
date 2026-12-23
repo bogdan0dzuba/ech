@@ -17,7 +17,7 @@ from echo_api.route_tools import client_id_or_none
 
 router = APIRouter(prefix="/api/admin/clients", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-NO_STORE = {"Cache-Control": "no-store"}
+NO_STORE = {"Cache-Control": "no-store"}  # не route_tools.reply: там еще Referrer-Policy, ответ изменился бы
 
 
 class GateIn(BaseModel):

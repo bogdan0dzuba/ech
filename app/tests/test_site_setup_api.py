@@ -2,6 +2,7 @@
 
 Яндекс, WordPress и сайт поддельные (test_site_setup.SiteWorld), настоящих запросов нет."""
 import io
+import uuid
 import zipfile
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
@@ -162,6 +163,13 @@ def test_support_mode_reads_but_cannot_act(web, db, gw, world, monkeypatch):
     sign_in(admin, "code-9")
     assert admin.post("/api/support/start", json={"client_id": cid, "reason": "Проверка"}, headers=H).status_code == 200
     assert petr.get("/api/site/setup").json()["values"]["verification_code"]
+    kept = ss.setup_of(db, uuid.UUID(cid)).needs
+    db.execute(update(SiteSetup).values(needs=[{"code": "check_account", "account": "petr"}]))
+    db.commit()
+    assert petr.get("/api/site/setup").json()["needs"][0]["account"] == "petr"
+    assert admin.get("/api/site/setup").json()["needs"] == [{"code": "check_account"}]
+    db.execute(update(SiteSetup).values(needs=kept))
+    db.commit()
     v = admin.get("/api/site/setup").json()
     assert v["values"]["verification_code"] is None and v["values"]["verification_tag"] is None
     assert v["status"] == "active" and "google" not in str(v).lower().replace("google_verification", "")

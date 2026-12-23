@@ -415,7 +415,8 @@ def test_choice_between_repositories(web, owner, phone, fake, db):  # noqa: F811
     assert back(phone, go(phone, token)) == "choose"
     assert step(phone, token)["status"] == status(web, owner)["github"]["status"] == "choosing"
     got = listed(phone, token).json()
-    assert [i["repo"] for i in got["items"]] == [REPO, "acme-web/two"] and got["whole_account"] is False
+    assert [i["repo"] for i in got["items"]] == [REPO, "acme-web/two"]
+    assert got["whole_account"] is got["hidden"] is False
     assert listed(browser(), token).json() == {"error": "no_choice"}  # список только в том браузере, где входили
     fake.gh.foreign_file("CNAME", b"another.example\n")
     wrong = choose(phone, token)
@@ -438,6 +439,17 @@ def test_whole_account_asks_even_for_one(web, owner, phone, fake):  # noqa: F811
     fake.whole.add(INSTALL)
     token = issue(web, owner, SITE)
     assert back(phone, go(phone, token)) == "choose" and listed(phone, token).json()["whole_account"] is True
+
+
+def test_guarded_repository_is_named_as_hidden(web, owner, phone, fake, db, monkeypatch):  # noqa: F811
+    """Репозиторий аккаунта Echo AI в список не попал: говорим об этом, а оставшийся сами не подключаем."""
+    several(fake, "acme-web/two")
+    fake.installs[INSTALL]["owner_id"] = 90786425
+    monkeypatch.setenv("ECHO_GH_GUARDED_REPO_IDS", str(REPO_ID))
+    token = issue(web, owner, SITE)
+    assert back(phone, go(phone, token)) == "choose" and row(db, owner).status == "revoked"
+    got = listed(phone, token).json()
+    assert [i["repo"] for i in got["items"]] == [REPO] and got["hidden"] is True
 
 
 def test_choice_belongs_to_the_link(web, owner, phone, fake, db):  # noqa: F811

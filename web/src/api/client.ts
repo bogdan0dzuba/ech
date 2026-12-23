@@ -1676,7 +1676,7 @@ export function normalizeAppPage(v: unknown): string | null {
 
 export function normalizeGithubChoices(raw: unknown): GithubAppChoices {
   const r = asObj(raw);
-  return { items: normalizeGithubChoiceItems(r.items), more: r.more === true, wholeAccount: r.whole_account === true };
+  return { items: normalizeGithubChoiceItems(r.items), more: r.more === true, wholeAccount: r.whole_account === true, hidden: r.hidden === true };
 }
 
 function normalizeGithubChoiceItems(items: unknown): GithubAppChoice[] {

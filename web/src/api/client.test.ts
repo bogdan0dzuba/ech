@@ -720,6 +720,7 @@ describe("доступ к репозиторию через приложение
       ],
       more: true,
       wholeAccount: true,
+      hidden: false,
     });
     expect((f.mock.calls[0] as [string, RequestInit])[0]).toBe("https://api.test/api/repo-access/github-app/choices");
     await expect(api.getGithubAppChoices()).rejects.toMatchObject({ code: "no_choice", status: 404 });

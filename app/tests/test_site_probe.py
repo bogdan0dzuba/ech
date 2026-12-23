@@ -509,6 +509,12 @@ class CommentedCodeTests(ProbeCase):
                      'class App{constructor(){%s}}', 'const App=class{later(){%s}}', 'class App extends Base{later(){%s}}',
                      'const later=()=>run\n  .a(%s)', 'const later=()=>({a:1,b:%s})', 'const later=()=>run()+\n%s', 'const later=()=>run()\n\n  !=%s',
                      'const app={part:{later(){%s},a(){}}};app.part.a()',
+                     # раунд 11: имя в строке, ключ и одноименный метод другого объекта не вызов
+                     "const later=()=>%s;console.log('later')", 'const later=()=>%s;const cfg={later:true}',
+                     'const app={init(){%s}};const box={init(){}};box.init()', 'function init(){} init();const app={init(){%s}}',
+                     'function later(){%s} const box={async later(){}};box.later()', '// later()\nfunction later(){%s}',
+                     'function a(){later()} function later(){%s}', 'class App{tracking=%s}', 'class App{static B=class{tracking=%s}};new App', 'class App{a=1;tracking=%s\nb(){}}',
+                     'function* track(){%s};track()', 'function* track(){%s}\ntrack()\n',
                      'function App(){} App.prototype.later=function(){%s};new App()'):
             with self.subTest(code):
                 self.check('<script>%s</script>' % code.replace('%s', call), ['12345678'], ['12345678'])
@@ -527,12 +533,25 @@ class CommentedCodeTests(ProbeCase):
                      'class App extends Base{later(){%s}};new App', 'export default {mounted(){%s}}', 'switch(a){case b:{%s}}', 'if(a){%s}',
                      'class App{static B=class extends Base{later(){%s}}};new App.B()', 'class App{a=run(1,\n  cb=()=>{%s})};new App',
                      'for(;cb=()=>run(),a;)%s', 'const app={a:function(){%s}(),b:1}',
+                     'const later=()=>%s;setTimeout("later()")', 'const later=()=>%s;window["later"]()', 'const later=()=>%s;run({later})',
+                     'const later=()=>%s;run({cb:later})', 'const later=()=>%s;run(...later)',
+                     'const app={init(){%s}};const box={init(){}};app.init()',
+                     'function a(){later()} function later(){%s} a()', 'class App{tracking=%s} new App', 'class App{static tracking=%s}',
+                     'class App{static make(){return new this} tracking=%s} App.make()', 'class App{#a(){%s} b(){this.#a()}} new App().b()',
+                     'function* track(){%s};track().next()', 'function* track(){%s};[...track()]', 'function* track(){%s};for(a of track());',
+                     'function* track(){%s};const a=track();a.next()',
                      'var app={init(){%s}}.init()', 'window.app={init:function(){%s}}["init"]()', 'var app={later(){%s}}?.later()',
                      'class App{static later(){%s} static{this.later()}}', 'class App{static later(){%s} static a=this.later()}',
                      'class App{constructor(){%s} static a=new this}', 'const app={a:{later(){%s}}};run(app.a)',
                      'const inc=()=>i++\n%s', 'const dec=()=>i--\n%s', 'const re=()=>/x/\n%s', 'const f=()=>run()\n++i+%s'):
             with self.subTest(code):
                 self.check('<script>%s</script>' % code.replace('%s', call), ['12345678'])
+        for first in ('const later=()=>0', 'const later=()=>run()'):  # раунд 11: следующий script выражение не продолжает
+            for code in ('(function(){%s})()', '[1].forEach(()=>%s)', '+function(){%s}()'):
+                self.check('<script>%s</script><script>%s</script>' % (first, code.replace('%s', call)), ['12345678'])
+        self.check('<script>function later(){%s}</script><script>later()</script>' % call, ['12345678'])
+        self.check('<body onload="later()" id="x"><script>function later(){%s}</script>' % call, ['12345678'])
+        self.check('<div id="later" class="later"><script>function later(){%s}</script>' % call, ['12345678'], ['12345678'])
         self.check('<script>const later=()=>run()%s\n%s</script>' % (' ' * 200, call), ['12345678'])
         for code in ('const app={later(){%s}}', 'const app={};app.later=()=>%s'):
             self.check('<a onclick="run(this,\'later\')">x</a><script>%s</script>' % code.replace('%s', call), ['12345678'])
@@ -585,7 +604,7 @@ class CommentedCodeTests(ProbeCase):
         for piece in ('\\', '/*', '(/[', 'ym(', 'ym(a,"init")', 'Ya.Metrika({id:a})', '"\\', '`', 'init function a(', 'init a=(', 'init a=a=>{', 'init {',
                       'init function a(){}', 'ym.call(', '1234567,', '`${', '=/[', 'if(a)/', '((', '))', 'init{', 'init z=1,f=a=>{},',
                       'init export function a(){}', 'init a=()=>', 'init a=()=>b\n', 'init a={', 'init a={b(){},', 'init class a{b(){}',
-                      'init a:{', 'init a.b=()=>', 'init,a={b:()=>c,', 'async ', 'new ', 'a.', '*', 'init class a extends '):
+                      'init a:{', 'init a.b=()=>', 'init,a={b:()=>c,', 'init function*a(){}', 'init a();', 'init{a:', 'init class a{b=', 'init["a"', 'init function a(){b()}', 'async ', 'new ', 'a.', '*', 'init class a extends '):
             started = time.monotonic()
             sp.find_counters('<script>' + piece * (size // len(piece)) + '</script>')
             self.assertLess(time.monotonic() - started, 5, piece)

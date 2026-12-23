@@ -109,6 +109,7 @@ class SiteWorld:
         return {k: found[k] for k in ("id", "name", "site")}
 
     def metrika_table(self, token, counter, dimensions, metrics, date_from, date_to, limit, sort):
+        assert counter in self.visits
         assert (dimensions, metrics, sort) == (["ym:s:startURLDomain"], ["ym:s:visits"], "visits")
         if self.table_error:
             raise ApiError(self.table_error)
@@ -1163,13 +1164,13 @@ THEIRS = {"id": 555002, "name": "Чужой", "site": "other.example", "mirrors"
     ("", [OURS, THEIRS], 555001, None),
     (OFF_OTHER, [THEIRS], None, "choose_counter"),
     ('<script>ym(555002,"init",{})</script>', [OURS, THEIRS], None, "choose_counter"),
-    ('<script>ym(555002,"init",{})</script>', [THEIRS], 555002, None),
+    ('<script>ym(555002,"init",{})</script>', [THEIRS], None, "choose_counter"),  # раунд 11: визитов отсюда нет
     ('<script type="text/plain">ym(555001,"init",{})</script>', [OURS], 555001, None),
     # раунд 10: функцию и метод никто не вызывает
     ("<script>const later=()=>ym(555002,'init',{});</script>", [THEIRS], None, "choose_counter"),
     ("<script>const app={later(){ym(555002,'init',{})}};</script>", [THEIRS], None, "choose_counter"),
     ("<script>class App{later(){ym(555002,'init',{})}}</script>", [THEIRS], None, "choose_counter"),
-    ("<script>const later=()=>ym(555002,'init',{});later()</script>", [THEIRS], 555002, None),
+    ("<script>const later=()=>ym(555002,'init',{});later()</script>", [THEIRS], None, "choose_counter"),
 ])
 def test_switched_off_code_does_not_bind_a_counter_of_another_domain(db, world, page, counters, chosen, need):
     cid, uid = make(db, world, engine="tilda")
@@ -1184,6 +1185,31 @@ def test_switched_off_code_does_not_bind_a_counter_of_another_domain(db, world, 
         assert need in codes(db, cid)
     if chosen != 555002:
         assert ss.view(db, cid)["steps"]["data"] is False
+
+
+@pytest.mark.parametrize("domains, error, chosen", [
+    ({"HOST": 3, "other.example": 120}, None, 555002), ({"other.example": 123}, None, None), ({}, None, None),
+    ({"HOST": 3}, "unavailable", None),
+])
+def test_running_code_of_another_domain_needs_visits_from_here(db, world, domains, error, chosen):
+    """Раунд 11: что код работает, разбор страницы только предполагает. Номер чужого адреса берем сами, когда Метрика
+    видела визиты с этого сайта; иначе выбирает человек, второй счетчик не создаем."""
+    cid, uid = make(db, world, engine="tilda")
+    world.engine, world.counters = "tilda", [dict(THEIRS)]
+    world.visits, world.table_error = {555002: 123}, error
+    world.domains = {world.host if d == "HOST" else d: n for d, n in domains.items()}
+    real_scan(world, ['<script>ym(555002,"init",{})</script>'])
+    begin(db, cid, uid)
+    go(db, cid, world, 2)
+    db.expire_all()
+    assert db.scalar(select(Site.metrika_counter_id).where(Site.client_id == cid)) == chosen and world.created == 0
+    assert [n["reason"] for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"] == (
+        [] if chosen else ["other_address"])
+    if not chosen:  # человек ответил или визиты пошли: выбор идет дальше сам
+        world.table_error, world.domains = None, {"www." + world.host: 1}
+        go(db, cid, world)
+        db.expire_all()
+        assert db.scalar(select(Site.metrika_counter_id).where(Site.client_id == cid)) == 555002
 
 
 def test_function_nobody_calls_leaves_the_task_to_check_the_code(db, world):

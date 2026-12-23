@@ -544,6 +544,9 @@ class Pass:
         if one is not None and full and str(one["id"]) not in running:  # второй подходящий мог остаться за пределом
             return self.need("choose_counter", reason="list_full", counters=_choices([one]))
         if one is not None:
+            # счетчик другого адреса: что код работает, разбор страницы только предполагает, доказывают визиты отсюда
+            if not resource_match.counter_fits(one, self.url) and not self._counts_us(one["id"]):
+                return self.need("choose_counter", reason="other_address", counters=_choices([one]))
             return self.attach(one["id"])
         if free:
             return self.need("choose_counter", counters=_choices(free))
@@ -804,9 +807,17 @@ class Pass:
             return "new"
         return "foreign" if found and hosts else "unknown"
 
-    def _visits_here(self, today) -> bool:
-        """Есть ли среди визитов счетчика те, что начались на этом сайте."""
-        got = self.api.metrika_table(self.token, self.counter, ["ym:s:startURLDomain"], ["ym:s:visits"],
+    def _counts_us(self, counter: int) -> bool:
+        """Шли ли визиты этого сайта в счетчик, который еще не выбран. Метрика не ответила: спросим человека."""
+        try:
+            return self._visits_here(now().astimezone(MSK).date(), counter)
+        except ApiError:
+            self.soon = True
+            return False
+
+    def _visits_here(self, today, counter: int | None = None) -> bool:
+        """Есть ли среди визитов счетчика (по умолчанию выбранного) те, что начались на этом сайте."""
+        got = self.api.metrika_table(self.token, counter or self.counter, ["ym:s:startURLDomain"], ["ym:s:visits"],
                                      today - timedelta(days=DATA_DAYS - 1), today, limit=DOMAINS_MAX, sort="visits")
         if any(host_of(r["dims"][0]["name"] or r["dims"][0]["id"]) == self.host and (r["values"][0] or 0) > 0
                for r in got["rows"]):

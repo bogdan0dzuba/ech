@@ -87,6 +87,14 @@ describe("Главная: пакет и ход работы", () => {
     expect(nextFact(null, "", null).value).toBe("Нет данных");
   });
 
+  it("следующая публикация: первая статья ждет чисел сайта, остановка важнее", () => {
+    const p = planned({ queue: [{ title: "Первая", state: "scheduled", after: "2026-12-18", waits_numbers: true }], queue_total: 1 });
+    const f = nextFact(p, "2026-12-18", null);
+    expect(f.value).toBe("Ждем числа сайта");
+    expect(f.note).toContain("Первая. Перед первой статьей");
+    expect(nextFact(p, "2026-12-18", "site_off").value).toBe("Сейчас не выходит");
+  });
+
   it("следующая публикация: непроверенная пауза или подключение называются, а не молчат", () => {
     const p = planned({ queue: [{ title: "Первая", state: "scheduled", after: "2026-12-21" }], queue_total: 1 });
     const f = nextFact(p, "2026-12-18", null, ["пауза выпуска"]);

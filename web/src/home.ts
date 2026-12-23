@@ -5,6 +5,7 @@ import type { AiResults, HomeDone, HomeResults, Me, MetricPeriod, MetricPeriods,
 import { metrikaLead } from "./setupLead";
 import type { SetupStep } from "./setup";
 import type { ChartPoint } from "./ui/LineChart";
+import { NUMBERS_WAIT_SHORT } from "./ui/status";
 import { reasonText } from "./screens/siteHealthModel";
 import { systemTitle } from "./screens/aiVisibilityModel";
 
@@ -375,6 +376,7 @@ const QUEUE_TEXT: Record<HomeResults["planned"]["queue"][number]["state"], strin
 };
 
 export function queueText(q: HomeResults["planned"]["queue"][number]): string {
+  if (q.waits_numbers) return NUMBERS_WAIT_SHORT;
   return q.state === "scheduled" && q.after ? `выйдет ${ddmm(q.after)}` : QUEUE_TEXT[q.state];
 }
 

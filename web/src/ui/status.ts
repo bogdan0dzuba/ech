@@ -88,6 +88,10 @@ export function publishBlockText(target: PublishTarget, siteUrl?: string | null)
   return "Статья готова, но не выйдет, пока нет доступа к сайту. Выдайте доступ WordPress, и статья встанет в очередь публикации.";
 }
 
+/** Перед первой статьей система ждет числа сайта для исходного среза, до 26 часов (решение 1313). Срок не обещаем точно. */
+export const NUMBERS_WAIT_SHORT = "ждем числа сайта, обычно не дольше суток";
+export const NUMBERS_WAIT_NOTE = "Перед первой статьей собираем числа сайта, чтобы потом сравнить «до и после». Обычно это не дольше суток, дальше статья выйдет сама. От вас ничего не нужно.";
+
 /** Куда вести кнопку под плашкой: при неопределенном движке на шаг «Сайт», иначе на шаг «Доступ». */
 export const publishBlockLink = (target: PublishTarget): string => (target.reason === "engine_unknown" || target.reason === "engine_changed" ? "/connect?step=site" : "/connect?step=access");
 
@@ -96,10 +100,11 @@ export const publishBlockLink = (target: PublishTarget): string => (target.reaso
  * и запланированной статьи при рабочей площадке (Issue #574); для остальных дата плановая, у отклоненной даты нет.
  * Возвращает null, если подписывать нечем (тогда показывают «Обновлена»).
  */
-export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string, target?: PublishTarget | null): string | null {
+export function articleDateCaption(status: ArticleStatus, publishAt: string | null, fmt: (iso: string) => string, target?: PublishTarget | null, waitsNumbers = false): string | null {
   if (serverPending(status, target)) return "Выйдет после того, как команда Echo AI настроит подключение к блогу на Тильде";
   if (formatPending(status, target)) return "Выйдет после того, как команда Echo AI настроит формат статьи";
   if (publishBlocked(status, target)) return "Не выйдет, пока нет доступа к сайту";
+  if (waitsNumbers) return "Выйдет, когда соберем числа сайта, обычно не дольше суток";
   if (!publishAt || status === "rejected") return null;
   if (status === "published") return `Опубликована: ${fmt(publishAt)}`;
   if (status === "approved" || status === "scheduled") return `Выйдет: ${fmt(publishAt)}`;

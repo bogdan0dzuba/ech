@@ -8,7 +8,7 @@ import { ApiRequestError } from "../api/types";
 import { errorText } from "../errors";
 import { Badge, Banner, ErrorState, fmtDate, LoadingBlock, PageHead, toast, useAsync } from "../ui/kit";
 import { articleSiteNote, safePrUrl } from "../repoAccess";
-import { articleDateCaption, formatPending, manualSection, needsDecision, publishBlocked, releaseStatus, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
+import { articleDateCaption, formatPending, manualSection, needsDecision, NUMBERS_WAIT_NOTE, publishBlocked, releaseStatus, serverPending, workBadge, publishBlockLink, publishBlockText } from "../ui/status";
 import { ManualPublishing } from "./ManualPublishing";
 import { Announcements } from "./articles/Announcements";
 import { heldArticle } from "./articles/heldArticle";
@@ -201,7 +201,7 @@ export default function ArticleView() {
   const release = releaseStatus(a);
   return (
     <>
-      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
+      <PageHead title={a.title} sub={<span className="row" style={{ gap: 8 }}><Badge tone={st.tone}>{st.label}</Badge><span className="small">{saved?.caption ?? articleDateCaption(release, a.publish_at, fmtDate, a.publish_target, a.waits_numbers) ?? `Обновлена: ${fmtDate(a.updated_at)}`}</span></span>}>
         <Link className="btn sm" to={listPath}>К списку</Link>
       </PageHead>
       {notice && <Banner kind="warn">{notice}</Banner>}
@@ -224,6 +224,11 @@ export default function ArticleView() {
       {!saved && serverPending(release, a.publish_target) && (
         <Banner kind="info">
           <p data-server-pending>{publishBlockText({ ready: false, kind: "tilda", reason: "server_pending" })}</p>
+        </Banner>
+      )}
+      {!saved && a.waits_numbers && (
+        <Banner kind="info">
+          <p data-numbers-wait>{NUMBERS_WAIT_NOTE}</p>
         </Banner>
       )}
       {!saved && formatPending(release, a.publish_target) && (

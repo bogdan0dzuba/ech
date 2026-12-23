@@ -514,6 +514,30 @@ def test_feedback_raises_and_lowers_groups(db, full):  # noqa: F811
     assert not any("визит" in v["reason"] or "ё" in v["reason"] for v in got["clusters"].values())
 
 
+def test_group_is_raised_by_visits_per_article_not_by_their_number(db, full):  # noqa: F811
+    """У «Много» 12 визитов на четыре статьи, у «Мало» 11 на одну: поднимается только вторая."""
+    fp = pick_goals(db, full)
+    topic_set(db, full, *[topic("mnogo %s" % x, cluster="Много") for x in "abcd"], topic("malo a", cluster="Мало"))
+    long_ago = END - 40 * DAY
+    many = [published(db, full, "mnogo-%s" % x, long_ago) for x in "abcd"]
+    few = published(db, full, "malo-a", long_ago)
+    put_days(db, full, "metrika", FIRST90, END - DAY, (10, 1), {}, leads_set=fp)
+    put_days(db, full, "metrika", END, END, (100, 9), {**dict.fromkeys(many, (3, 1)), few: (11, 0)}, leads_set=fp)
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    # заявки есть только у «Много»: на статью их больше среднего, поэтому группа поднята за заявки, а не за визиты
+    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Много"): "leads", st.topic_key("Мало"): "visits"}
+    db.execute(ArticleDayPage.__table__.update().values(leads=0))
+    db.commit()
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Мало"): "visits"}
+    # одна заявка на четыре статьи против трех на одну: меньше среднего, за заявки поднята только «Мало»
+    db.execute(ArticleDayPage.__table__.update().where(ArticleDayPage.publication_id == many[0]).values(leads=1))
+    db.execute(ArticleDayPage.__table__.update().where(ArticleDayPage.publication_id == few).values(leads=3))
+    db.commit()
+    got = rv.topic_feedback(db, full, TODAY)["clusters"]
+    assert {k: v["verdict"] for k, v in got.items()} == {st.topic_key("Мало"): "leads"}
+
+
 def test_silent_group_needs_enough_old_articles_and_a_visible_site(db, full):  # noqa: F811
     topic_set(db, full, *[topic("tiho %s" % x, cluster="Тихо") for x in "abc"])
     for x, day in (("a", FIRST90 - DAY), ("b", FIRST90 - DAY), ("c", END - 40 * DAY)):

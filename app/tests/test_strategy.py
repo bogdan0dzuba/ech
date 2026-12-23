@@ -239,6 +239,26 @@ def test_priority_reasons_and_plan_cap():
     assert build(topic("установка бойлера", asset="к"), month=None)["month_plan"]["reason"].startswith("нет тарифа")
 
 
+def test_equal_topics_take_turns_between_clusters():
+    """Без спроса темы равны: план не уходит в одну группу по алфавиту, первой идет группа, где статей меньше."""
+    from echo_api.generation_input import translit
+
+    boilers = [topic("бойлер %s" % x, cluster="Бойлеры") for x in ("гудит", "капает", "ржавеет")]
+    pumps = [topic("насос %s" % x, cluster="Насосы") for x in ("шумит", "греется")]
+
+    def queries(*topics, month, articles=()):
+        r = build(*topics, month=month, articles=list(articles))
+        by_key = {t["key"]: t["query"] for t in r["topics"]}
+        return [by_key[k] for k in r["month_plan"]["topics"]]
+
+    assert queries(*boilers, *pumps, month=4) == ["бойлер гудит", "насос греется", "бойлер капает", "насос шумит"]
+    written = [{"title": "бойлер гудит", "slug": translit("бойлер гудит")}]
+    assert queries(*boilers, *pumps, month=2, articles=written) == ["насос греется", "бойлер капает"]
+    # спрос сильнее очереди групп: темы одной группы с большим спросом остаются первыми
+    popular = [topic("бойлер %s" % x, cluster="Бойлеры", demand=demand(900)) for x in ("гудит", "капает")]
+    assert queries(*popular, *pumps, month=2) == ["бойлер гудит", "бойлер капает"]
+
+
 def test_month_two_prefers_new_article_to_updates_unless_pinned():
     popular = "установка бойлера"
     fresh = "промывка системы отопления"

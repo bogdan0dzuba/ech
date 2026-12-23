@@ -414,6 +414,8 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
     сайте сработали), visits (привели людей), silent (не меньше FEEDBACK_MIN_ARTICLES статей старше FEEDBACK_OLD_DAYS
     дней, ни одного визита, а сайт в целом люди из поиска находят). Статья считается молчащей, только если счетчик за
     это время видел хоть один визит на какую-нибудь статью того же адреса: иначе счетчика там может не быть вовсе.
+    Группа поднимается, только если на одну ее статью приходится не меньше визитов (заявок), чем в среднем на статью всех
+    групп: иначе выше стояла бы группа, где статей просто больше, и следующие статьи снова шли бы в нее.
     Только полные дни; группа без вывода не попадает."""
     last = today - timedelta(days=ac.LAG_DAYS)
     first = last - timedelta(days=FEEDBACK_DAYS - 1)
@@ -435,18 +437,24 @@ def topic_feedback(db: Session, client_id, today: date) -> dict:
         key = st.topic_key((topics.get(pid) or {}).get("cluster") or "")
         if not key or age < ao.MIN_AGE_DAYS:
             continue
-        g = groups.setdefault(key, {"visits": 0, "leads": 0, "old": 0})
+        g = groups.setdefault(key, {"articles": 0, "visits": 0, "leads": 0, "old": 0})
+        g["articles"] += 1
         row = rows.get(pid)
         g["visits"] += row.visits if row else 0
         g["leads"] += (row.leads or 0) if row else 0
         g["old"] += age >= FEEDBACK_OLD_DAYS and ya.host_of(url) in seen_hosts
     period = "Метрика, %s-%s" % tuple(date.fromisoformat(out[k]).strftime("%d.%m.%Y") for k in ("from", "to"))
     with_leads = block["site"]["leads"] is not None
+    total = {k: sum(g[k] for g in groups.values()) for k in ("articles", "visits", "leads")}
+
+    def not_below_average(g: dict, what: str) -> bool:
+        return g[what] * total["articles"] >= total[what] * g["articles"]
+
     for key, g in groups.items():
-        if with_leads and g["leads"] > 0 and g["visits"] >= FEEDBACK_VISITS:
+        if with_leads and g["leads"] > 0 and g["visits"] >= FEEDBACK_VISITS and not_below_average(g, "leads"):
             got = ("leads", LEADS_POINTS, "вышедшие статьи этой группы приводят людей из поиска, и отмеченные цели на "
                                           "сайте срабатывают (%s)" % period)
-        elif g["visits"] >= FEEDBACK_VISITS:
+        elif g["visits"] >= FEEDBACK_VISITS and not_below_average(g, "visits"):
             got = ("visits", VISITS_POINTS, "вышедшие статьи этой группы уже приводят людей из поиска (%s)" % period)
         elif g["old"] >= FEEDBACK_MIN_ARTICLES and g["visits"] == 0 and block["site"]["visits"] >= FEEDBACK_SITE_VISITS:
             got = ("silent", SILENT_POINTS, "вышедшие статьи этой группы за три месяца никого не привели из поиска, "

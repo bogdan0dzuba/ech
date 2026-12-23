@@ -635,7 +635,7 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
     # Обновления не идут в генерацию статей. Явные замены клиента учитывает apply_pins ниже.
     admitted.sort(key=lambda c: (c["decision"] != "new", RANK[c["priority"]], -c["_score"],
                                  -(c["demand"]["count"] if c["demand"] else -1), c["query"]))
-    admitted = _spread_segments(admitted, month_articles)
+    admitted = _spread_segments(_take_turns(admitted, _written(raw, articles)), month_articles)
     if topic_set is None:
         plan = {"status": "no_data", "reason": "набор тем еще не загружен", "month_articles": month_articles, "topics": []}
     elif not brief_match:
@@ -681,6 +681,36 @@ def build(*, brief: dict, site_url: str, health: dict | None, plan_row: dict | N
                 "source": topic_set.get("source"), "generator": topic_set.get("generator") or None,
                 "imported_at": topic_set.get("imported_at"), "count": len(raw), "brief_match": brief_match},
             "decisions": DECISIONS, "note": NOTE}
+
+
+def _written(topics: list, articles: list) -> dict:
+    """{группа: сколько ее тем уже стали статьями}: статья узнается по slug, как в _decide."""
+    from echo_api.generation_input import translit
+
+    slugs = {a.get("slug") for a in articles if a.get("slug")}
+    out: dict[str, int] = {}
+    for t in topics:
+        if translit(t["query"]) in slugs:
+            out[t["cluster"]] = out.get(t["cluster"], 0) + 1
+    return out
+
+
+def _take_turns(cards: list, written: dict) -> list:
+    """Темы для новых статей с одинаковым баллом и спросом берем по очереди из разных групп: первой ту, где статей меньше.
+    Раньше такую ничью решал алфавит, и план месяца мог целиком уйти в одну группу, а об остальных движок ничего не
+    узнавал."""
+    def rank(c: dict) -> tuple:
+        return c["priority"], c["_score"], (c["demand"] or {}).get("count")
+
+    count, out = dict(written), []
+    new = [c for c in cards if c["decision"] == "new"]
+    while new:
+        same = [c for c in new if rank(c) == rank(new[0])]
+        chosen = min(same, key=lambda c: count.get(c["cluster"], 0))
+        count[chosen["cluster"]] = count.get(chosen["cluster"], 0) + 1
+        new = [c for c in new if c is not chosen]
+        out.append(chosen)
+    return out + [c for c in cards if c["decision"] != "new"]
 
 
 def _spread_segments(cards: list, cap: int | None) -> list:

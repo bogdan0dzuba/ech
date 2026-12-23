@@ -112,13 +112,13 @@ def _text(raw, field: str, index: int, required: bool) -> str:
     return value
 
 
-def _demand(raw, index: int, today: date, source_set: str):
+def _demand(raw, index: int, today: date, source_set: str, measured: bool):
     if raw is None:
         return None
-    if source_set != "manual":
+    if source_set != "manual" and not measured:
         # число от модели не проверить: выдать его за Вордстат значит нарушить «у числа есть источник» (приемка, Д3)
         raise TopicSetError("demand_from_model", index, "demand")
-    if not isinstance(raw, dict) or set(raw) - {"count", "month", "region", "checked_at", "source", "snapshot"}:
+    if not isinstance(raw, dict) or set(raw) - {"count", "month", "region", "checked_at", "source", "snapshot", "phrase"}:
         raise TopicSetError("bad_demand", index, "demand")
     count = raw.get("count")
     if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= MAX_DEMAND:
@@ -140,8 +140,9 @@ def _demand(raw, index: int, today: date, source_set: str):
     if not isinstance(snapshot, str) or not _SNAPSHOT.fullmatch(snapshot) or ".." in snapshot:
         raise TopicSetError("bad_demand", index, "demand.snapshot")
     region = _text(raw.get("region"), "region", index, False)
+    phrase = _text(raw.get("phrase"), "query", index, False)
     return {"count": count, "month": month, "region": region or None, "checked_at": checked, "source": source,
-            "snapshot": snapshot}
+            "snapshot": snapshot, **({"phrase": phrase} if phrase else {})}
 
 
 def page_url_ok(value) -> bool:
@@ -202,9 +203,20 @@ def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: 
     return _similar(stems, page)
 
 
-def validate_topic_set(body, today: date | None = None) -> dict:
+def without_demand(clean: dict) -> dict:
+    """Проверенный набор без чисел спроса: по нему узнается тот же набор до и после замера Вордстата."""
+    return {**clean, "topics": [{**t, "demand": None} for t in clean["topics"]]}
+
+
+def has_demand(topics) -> bool:
+    return any(t.get("demand") for t in topics or [])
+
+
+def validate_topic_set(body, today: date | None = None, measured: bool = False) -> dict:
     """Проверить набор тем (формат docs/STRATEGY.md, раздел 4). Возвращает чистый набор; ошибка: TopicSetError.
-    Неверное поле отклоняет весь набор: частично загруженный набор выдавал бы пропуски за отказ темы."""
+    Неверное поле отклоняет весь набор: частично загруженный набор выдавал бы пропуски за отказ темы.
+    measured: набор пришел доставкой, где спрос ставит из снимка Вордстата упаковка (scripts/content_ext_pack.py), стерев
+    все, что написал автор набора: только тогда число принимается и у набора от модели."""
     today = today or datetime.now(UTC).date()
     if not isinstance(body, dict) or set(body) - {"source", "generator", "brief_sha", "topics"}:
         raise TopicSetError("bad_body")
@@ -239,7 +251,7 @@ def validate_topic_set(body, today: date | None = None) -> dict:
             "intent": intent,
             "asset": _text(raw.get("asset"), "asset", i, False),
             "reason": _text(raw.get("reason"), "reason", i, False),
-            "demand": _demand(raw.get("demand"), i, today, source),
+            "demand": _demand(raw.get("demand"), i, today, source, measured),
             **_pages(raw.get("pages"), i),
             **_segment(raw.get("segment"), i, query, segments),
         })
@@ -440,8 +452,9 @@ def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: 
     d = topic.get("demand")
     if d is not None:
         score += 1 + math.log10(d["count"] + 1)
-        reasons.append("спрос %s в месяц (%s, %s%s, снято %s)" % (
-            "{:,}".format(d["count"]).replace(",", " "), DEMAND_SOURCES[d["source"]], d["month"],
+        reasons.append("спрос %s в месяц%s (%s, %s%s, снято %s)" % (
+            "{:,}".format(d["count"]).replace(",", " "),
+            " по запросу «%s»" % d["phrase"] if d.get("phrase") else "", DEMAND_SOURCES[d["source"]], d["month"],
             ", " + d["region"] if d.get("region") else "", d["checked_at"]))
     else:
         reasons.append("спрос: нет данных")

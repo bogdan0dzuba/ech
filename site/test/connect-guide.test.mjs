@@ -33,5 +33,6 @@ test('первые шаги у всех одни, дальше свое: пла�
   const titles = Object.fromEntries(GUIDES.map((g) => [g.kind, g.steps.map((s) => s.title)]));
   for (const t of Object.values(titles)) assert.deepEqual(t.slice(0, 3), ['Яндекс', 'Google', 'Telegram']);
   assert.ok(titles.wordpress.includes('Плагин') && !titles.wordpress.includes('Код на сайт'));
+  assert.deepEqual(GUIDES.filter((g) => titles[g.kind].includes('Сайт на GitHub')).map((g) => g.kind), ['drugoy']); // у WordPress и Тильды такого шага на странице нет
   for (const k of ['tilda', 'drugoy']) assert.ok(!titles[k].includes('Плагин') && titles[k].includes('Код на сайт'));
 });

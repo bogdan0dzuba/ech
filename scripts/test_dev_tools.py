@@ -131,7 +131,7 @@ class PlanTests(unittest.TestCase):
             self.assertNotIn("типы", self.names(path))
 
     def test_decision_without_mark_is_named(self):
-        head = "20. 23.12.2026 (уточняет решения 5 (кроме п. 2), 6 и 7 и меняет прежнее решение 8; отменяет в решении 9 пункт; не меняет решение 4). "
+        head = "20. 23.12.2026 (уточняет решения 5 (кроме п. 12), 6 и 7 и меняет прежнее решение 8; дополняет решение 4; отменяет в решении 9 пункт; не меняет решение 4). "
         with tempfile.TemporaryDirectory() as tmp:
             root = make_repo(tmp, {"docs/decisions/5.md": "5. Уточнено решением 20.\n",
                                    "docs/decisions/6.md": "6. Уточнено решением 120.\n", "docs/decisions/4.md": "4.\n",

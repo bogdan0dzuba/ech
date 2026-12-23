@@ -141,9 +141,10 @@ def manual_migrations(changed, base="origin/main", root=ROOT):
     return found
 
 
-# «уточняет решения 911, 950 и 1366»: что новое решение называет измененным
-REFINES = re.compile(r"(?<!не )(?<![а-яё])(?:изменяет|меняет|уточняет|заменяет|отменяет|дополняет)\s+(?:прежн\w+\s+)?"
-                     r"(?:пункт\w*\s+\d+\s+|п\.\s*\d+\s+)?решени\w*\s+(\d+(?:(?:\s*,\s*|\s+и\s+)\d+)*)", re.IGNORECASE)
+# «уточняет решения 911, 950 (кроме п. 2) и 1366»: что новое решение называет измененным
+NUMBER = r"\d+(?:\s*\([^()]*\))?"  # уточнение в скобках перечень не обрывает
+REFINES = re.compile(r"(?<!не )(?<![а-яё])(?:изменяет|меняет|уточняет|заменяет|отменяет)\s+(?:прежн\w+\s+)?"
+                     r"(?:пункт\w*\s+\d+\s+|п\.\s*\d+\s+)?решени\w*\s+(" + NUMBER + r"(?:(?:\s*,\s*|\s+и\s+)" + NUMBER + r")*)", re.IGNORECASE)
 
 
 def unmarked_decisions(changed, base="origin/main", root=ROOT):
@@ -155,9 +156,8 @@ def unmarked_decisions(changed, base="origin/main", root=ROOT):
     found = []
     for p in new:
         number = Path(p).stem
-        # «решения 141 (пункт 3), 146 (кроме п. 2) и 142»: уточнения в скобках перечень не обрывают
-        body = re.sub(r"(?<=\d)\s*\([^()]*\)", "", (root / p).read_text(encoding="utf-8"))
-        named = {m for hit in REFINES.findall(body) for m in re.findall(r"\d+", hit)}
+        hits = REFINES.findall((root / p).read_text(encoding="utf-8"))
+        named = {m for hit in hits for m in re.findall(r"\d+", re.sub(r"\([^()]*\)", "", hit))}
         for old in sorted(named - {number}, key=int):
             path = root / "docs/decisions" / f"{old}.md"
             if path.is_file():

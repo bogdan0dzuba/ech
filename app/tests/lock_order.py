@@ -2,13 +2,13 @@
 
 Включает scripts/dev_check.py (ECHO_TEST_LOCK_ORDER=файл отчета), CI не использует. Во время обычных тестов записывает,
 в каком порядке каждая транзакция сервера берет строки таблиц и advisory-блокировки. Если одна берет A, потом B, а
-другая B, потом A в несовместимых режимах и общей блокировки перед ними нет, при совпадении во времени PostgreSQL отменит
-одну из них: ответ 500. Гонку тесты не устраивают, достаточно, чтобы они прошли оба пути по отдельности.
+другая B, потом A в несовместимых режимах и общей блокировки перед ними нет, при совпадении во времени PostgreSQL
+отменит одну из них: ответ 500. Гонку тесты не устраивают, достаточно, чтобы они прошли оба пути по отдельности.
 
-Это подсказка, а не доказательство: строки у транзакций могут быть разные (ложная тревога), вложенный SELECT, CTE и
-внешние ключи при DELETE не разбираются (пропуск). Пары, которые уже были на main, лежат в lock_order_known.txt: они НЕ
-разобраны и не означают «безопасно», новый путь по такой паре подсказка не покажет. Разобрал пару, и порядок безопасен:
-добавь ее строкой в этот файл.
+Это подсказка, а не доказательство: строки у транзакций могут быть разные (ложная тревога), вложенный SELECT, CTE,
+внешние ключи при DELETE, pg_try_advisory и усиление блокировки одной и той же строки не разбираются (пропуск). Пары,
+которые уже были на main, лежат в lock_order_known.txt: они НЕ разобраны и не означают «безопасно», новый путь по такой
+паре подсказка не покажет. Разобрал пару, и порядок безопасен: добавь ее строкой в этот файл.
 """
 import json
 import os
@@ -53,7 +53,8 @@ def statement_locks(sql, params, parents, place):
     if m := re.match(r'DELETE FROM ([\w".]+)', sql):
         return [(table(m[1]), UPDATE)]
     if m := re.match(r'INSERT INTO ([\w".]+) \((.*?)\)', sql):
-        return referenced(table(m[1]), {c.strip().strip('"') for c in m[2].split(",")})
+        changed = [(table(m[1]), NO_KEY_UPDATE)] if " DO UPDATE SET " in sql else []
+        return changed + referenced(table(m[1]), {c.strip().strip('"') for c in m[2].split(",")})
     if m := re.search(r"pg_advisory_xact_lock\((.*)\)", sql):
         values = params.values() if isinstance(params, dict) else params or ()
         name = re.search(r"'([^']*)'", m[1]) or re.search(r"'(\w+):", str(list(values)))
@@ -76,7 +77,7 @@ def crossed(transactions):
             for i, (a, mode_a, at_a) in enumerate(locks[:j]):
                 if a != b:
                     before = {}
-                    for r, m, _ in locks[:i]:
+                    for r, m, _ in locks[:i + 1]:
                         before[r] = max(m, before.get(r, KEY_SHARE))
                     how = (mode_a, mode_b, frozenset(before.items()))
                     edges.setdefault((a, b), {}).setdefault(how, (at_a, at_b, test))
@@ -84,7 +85,7 @@ def crossed(transactions):
     for (a, b), there in edges.items():
         for (a1, b1, gate1), one in there.items() if a < b else ():
             for (b2, a2, gate2), two in edges.get((b, a), {}).items():
-                # общая блокировка, взятая обеими раньше, не дает им идти одновременно
+                # общая блокировка (хотя бы сама A), взятая обеими раньше, не дает им идти одновременно
                 gated = any(r == r2 and conflict(m, m2) for r, m in gate1 for r2, m2 in gate2)
                 if conflict(a1, a2) and conflict(b1, b2) and not gated:
                     found.setdefault((a, b), (one, two))

@@ -125,21 +125,25 @@ class PlanTests(unittest.TestCase):
 
     def test_guides_reach_their_tests(self):
         """PR 1417: правку guides/*.md инструмент называл проверенной, а тест инструкций падал уже в CI."""
-        job = dc.plan(["web/src/guides/google-ga4-find.md", "web/src/deleted.md"], {})[-1]
-        self.assertEqual((job[0], job[2][-1]), ("кабинет: связанные тесты", "src/guides/google-ga4-find.md"))
+        for path in ("web/src/guides/google-ga4-find.md", "web/src/guides/deleted.md"):
+            self.assertIn("кабинет: все тесты", self.names(path))
 
     def test_migration_that_waits_for_a_person_is_named(self):
         head = "import sqlalchemy as sa\nfrom alembic import op\nrevision = '1'\ndown_revision = '0'\n\n\ndef upgrade():\n"
         add = "op.add_column('t', sa.Column('a', sa.Integer(), nullable=True))\n"
+        place, plain = "app/migrations/versions/", head + "    " + add
         with tempfile.TemporaryDirectory() as tmp:
-            root, place = Path(tmp), "app/migrations/versions/"
-            (root / place).mkdir(parents=True)
-            (root / place / "1.py").write_text(head + "    " + add, encoding="utf-8")
-            (root / place / "2.py").write_text(head + "    for t in 'ab':\n        " + add, encoding="utf-8")
-            held = dc.manual_migrations([place + "1.py", place + "2.py", place + "deleted.py", "app/echo_api/x.py"], root)
-        self.assertEqual(len(held), 1)
-        self.assertIn("2.py: ", held[0])
-        self.assertIn("For", held[0])
+            root = make_repo(tmp, {place + "0001_old.py": plain, place + "0002_gone.py": plain, "app/migrations/env.py": "a = 1\n"})
+            new = {"0001_old.py": plain + "\n", "0003_ok.py": plain, "0004-Bad.py": plain,
+                   "0005_loop.py": head + "    for t in 'ab':\n        " + add}
+            for name, text in new.items():
+                (root / place / name).write_text(text, encoding="utf-8")
+            (root / place / "0002_gone.py").unlink()
+            paths = [place + n for n in (*new, "0002_gone.py")] + ["app/migrations/env.py", "app/echo_api/x.py"]
+            held = dc.manual_migrations(paths, "HEAD", root)
+        self.assertEqual([h.split(": ")[0].split("/")[-1] for h in held],
+                         ["0001_old.py", "0004-Bad.py", "0005_loop.py", "0002_gone.py", "env.py"])
+        self.assertIn("For", held[2])
 
     def test_api_runs_without_root(self):
         for uid, first in ((0, "runuser"), (1000, sys.executable)):
@@ -361,7 +365,8 @@ class OpenPrTests(unittest.TestCase):
                 return mock.Mock(returncode=docs)
             return mock.Mock(returncode=0)
 
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed), \
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed,
+                                                                                 manual_migrations=lambda _: ['причина']), \
                 mock.patch.object(open_pr.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
             body = Path(tmp) / "b.md"
             body.write_text(self.BODY, encoding="utf-8")

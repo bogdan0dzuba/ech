@@ -3,7 +3,6 @@
 access_grant adv:client_invite_mail.py
 access_grant app_user
 access_grant client
-access_invite client
 adv:connections.py site
 adv:notify/team.py tg_channel
 adv:publishing/content.py article
@@ -36,6 +35,7 @@ app_user notify_chat
 app_user page_watch
 app_user page_watch_day
 app_user page_watch_page
+app_user platform_setting
 app_user site
 app_user support_session
 app_user user_session
@@ -67,10 +67,13 @@ client_payment fin_transaction
 connection notify_chat
 connection site
 connection site_setup
+content_import_mark publisher_guard
 membership notify_chat
 notify_chat notify_message
 notify_chat notify_report_message
 notify_chat support_session
 publication publisher_guard
+site site_metric
+site site_metric_history
 site site_setup
 weekly_report_part weekly_signal

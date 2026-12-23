@@ -13,6 +13,7 @@ PARENTS = {"page": {"client_id": "client", "parent_id": "page"}, "log": {"actor_
     ("INSERT INTO log (id, actor_id, note) VALUES (1, 2, 3)", {}, [("app_user", KEY_SHARE)]),
     ("INSERT INTO log (id, actor_id, client_id) VALUES (1, 2, 3)",
      {"actor_id": None, "client_id": 3}, [("client", KEY_SHARE)]),
+    ("INSERT INTO page (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET note = 1", {}, [("page", NO_KEY_UPDATE)]),
     ("INSERT INTO page (id, parent_id) VALUES (1, 2)", {}, []),
     ("UPDATE page SET note=1 WHERE page.client_id = 5", {}, [("page", NO_KEY_UPDATE)]),
     ("UPDATE page SET client_id=1 WHERE id = 5", {}, [("page", NO_KEY_UPDATE), ("client", KEY_SHARE)]),
@@ -39,6 +40,9 @@ def test_crossed_order_is_found_and_common_first_lock_clears_it():
     assert not lo.crossed([tx(*one), tx(*one)])
     gate = ("client", UPDATE)
     assert not lo.crossed([tx(gate, *one), tx(("client", KEY_SHARE), *two)])
+    # page уже взята раньше: усиление не встречается, если первая блокировка не пускает двоих; KEY SHARE пускает
+    assert not lo.crossed([tx(*one), tx(("page", NO_KEY_UPDATE), *two)])
+    assert lo.crossed([tx(("page", KEY_SHARE), *two)])
     # общая блокировка в совместимых режимах или взятая позже никого не останавливает
     assert lo.crossed([tx(("client", KEY_SHARE), *one), tx(("client", KEY_SHARE), *two)])
     assert ("page", "state") in lo.crossed([tx(gate, *one), tx(*two, gate)])

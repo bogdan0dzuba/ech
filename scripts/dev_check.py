@@ -127,11 +127,18 @@ def uncovered(changed, files, graph):
     return [p for p in changed if not areas.search(p) and not select_tests([p], files, graph)]
 
 
-def manual_migrations(changed, root=ROOT):
-    """Новые миграции, с которыми автовыкат остановится и будет ждать человека, и почему (scripts/migration_gate.py)."""
-    files = [p for p in changed if re.match(r"app/migrations/versions/[^/]+\.py$", p) and (root / p).is_file()]
-    found = [(p, migration_gate.reasons((root / p).read_bytes())) for p in files]
-    return [f"{p}: {'; '.join(why)}" for p, why in found if why]
+def manual_migrations(changed, base="origin/main", root=ROOT):
+    """Файлы миграций, с которыми автовыкат остановится и будет ждать человека, и почему (как deploy_auto_gate.manual_changes)."""
+    files = [p for p in changed if p.startswith("app/migrations/")]
+    old = set(git("ls-tree", "-r", "--name-only", "-z", git("merge-base", base, "HEAD", root=root).strip(), "--", "app/migrations/",
+                  root=root).split("\0")) if files else set()
+    found = []
+    for p in files:
+        if p in old or not migration_gate.VERSION_RE.match(p) or not (root / p).is_file():
+            found.append(f"{p}: без человека едет только новый файл миграции с обычным именем")
+        elif why := migration_gate.reasons((root / p).read_bytes()):
+            found.append(f"{p}: {'; '.join(why)}")
+    return found
 
 
 def test_command(path):
@@ -162,10 +169,10 @@ def plan(changed, files, graph=None):
     if app:
         jobs.append(("сервер", "app", ["pytest", "-q", "-n", "3", "--dist", "loadfile", *app], 3))
     if under("web/"):
-        # не только ts: тесты читают и инструкции (guides/*.md)
-        src = [p[4:] for p in under("web/src/") if (ROOT / p).is_file()]
+        src = [p[4:] for p in under("web/src/") if p.endswith((".ts", ".tsx")) and (ROOT / p).is_file()]
         jobs.append(("кабинет: типы", "web", ["npx", "tsc", "--noEmit"], 1))
-        if any(WEB_CONFIG.match(p) for p in changed):
+        # инструкции (guides/*.md) тесты читают через import.meta.glob: такую связь vitest related не видит
+        if any(WEB_CONFIG.match(p) or p.endswith(".md") for p in under("web/")):
             jobs.append(("кабинет: все тесты", "web", ["npx", "vitest", "run"], 3))
         elif src:
             jobs.append(("кабинет: связанные тесты", "web", ["npx", "vitest", "related", "--run", "--passWithNoTests", *src], 3))
@@ -350,7 +357,7 @@ def main(argv=None):
         if blind:
             note += f" Без проверки здесь: {len(blind)}, список выше."
             print("Для этих файлов тестов не нашел (ops/ проверяет только CI, bootstrap: его тесты меняют систему):\n  " + "\n  ".join(blind))
-        if held := manual_migrations(changed):
+        if held := manual_migrations(changed, o.base):
             note += " Миграция сама на сервер не уедет."
             print("Автовыкат остановится и вместе со всеми следующими PR будет ждать человека. Если правка только добавляет, "
                   "перепиши: прямые op.add_column и op.create_table без циклов и своих функций:\n  " + "\n  ".join(held))

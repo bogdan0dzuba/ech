@@ -147,6 +147,8 @@ export interface Me {
   admin_mfa?: AdminMfa | null;
   /** Подключение Google настроено на сервере (Issue #332). false или нет поля: кнопку Google не показывать. */
   google_available?: boolean;
+  /** Сервер сам добавляет сайт клиента в Search Console, если его там нет (Issue #357). Нет поля: не добавляет. */
+  google_site_add?: boolean;
   /**
    * Какие сервисы Google сервер предлагает сейчас (настройка ECHO_GOOGLE_SCOPES, Issue #354): ["gsc"] или ["gsc", "ga4"]
    * (также ["ga4"]); [] при недопустимой настройке или без ключей приложения (google_available false). Нет поля: считать оба. Не звать переподключаться ради сервиса,
@@ -3919,6 +3921,24 @@ export interface SiteSetupValues {
   verification_tag: string | null;
 }
 /** GET /api/site/setup. null: сайт еще не указан. */
+/** Добавление сайта в Search Console за клиента (Issue #357). need: причина словом сервера, тексты в src/googleSite.ts. */
+export interface GoogleSiteAdd {
+  status: "off" | "active" | "done" | "expired";
+  need: string | null;
+  busy: boolean;
+  /** Начать можно кнопкой: доступ есть, сайт не выбран, проверка не идет. */
+  can_start: boolean;
+  /** Готовый метатег, если его вставляет человек. Поддержке не приходит. */
+  tag: string | null;
+  site: string | null;
+  channel: SiteSetupChannel;
+  /** Доступ давал клиент по ссылке: заново его дает тоже он. */
+  by_link: boolean;
+  /** Какое подключение на экране: его отправляем с подтверждением аккаунта. */
+  version: string;
+  checked_at: string | null;
+}
+
 export interface SiteSetup {
   site: string;
   host: string;
@@ -4203,8 +4223,15 @@ export interface Api {
   /**
    * POST /api/connections/google/start (только владелец): адрес согласия Google. 503 not_configured, если приложение Google на сервере не настроено.
    * Сервер всегда просит все предложенные права на чтение: Search Console и GA4 (решение владельца 19.12.2026); ga4 остался для совместимости.
+   * add: у кнопки сказано, что сайт добавим сами; только тогда сервер просит права на это.
    */
-  startGoogleConnect(opts?: { ga4?: boolean }): Promise<string>;
+  startGoogleConnect(opts?: { ga4?: boolean; add?: boolean }): Promise<string>;
+  /** GET /api/site/google/add: ход добавления сайта в Search Console (читают все участники клиента). */
+  getGoogleSiteAdd(): Promise<GoogleSiteAdd>;
+  /** POST /api/site/google/add (только владелец): начать или проверить сейчас. 429 rate_limited, 409 not_available, service_hold. */
+  checkGoogleSiteAdd(): Promise<GoogleSiteAdd>;
+  /** POST /api/site/google/add/account (только владелец): доступ дал сам клиент. 409 connection_changed. */
+  confirmGoogleAccount(version: string): Promise<GoogleSiteAdd>;
   /** POST /api/connections/google/discover (только владелец): сайты Search Console и ресурсы GA4 на доступе клиента. */
   discoverGoogle(): Promise<GoogleDiscoverResponse>;
   /** PUT /api/site/google (только владелец): выбрать или снять сайт Search Console и ресурс GA4. */
@@ -4264,7 +4291,7 @@ export interface Api {
   findPageLinks(url: string, source: string | null): Promise<PageLinkOptions>;
   /** POST /api/site/page-edit/links/proposals: предпросмотр ссылки со страницы source на url. */
   proposePageLink(input: { url: string; source: string; file_sha: string; mode: "wrap" | "line"; at: number; text: string }): Promise<PageEditState>;
-  /** POST /api/site/page-edit/links/auto: сервер сам выбирает страницу и место и готовит предпросмотр. 409 no_sources, link_exists. */
+  /** POST /api/site/page-edit/links/auto: сервер сам выбирает страницу и место и готовит предпросмотр. 409 no_sources, sources_not_in_repo, link_exists. */
   autoPageLink(url: string): Promise<PageEditState>;
   /** POST /api/site/page-edit/links/approve: одно согласие на все показанные ссылки или ни на одну. */
   approvePageLinks(items: { id: string; preview_sha: string }[]): Promise<PageEditState>;

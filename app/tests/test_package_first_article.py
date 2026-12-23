@@ -215,6 +215,20 @@ def test_second_payment_before_the_start_leaves_no_gap(boss, petr, db, clock, se
         assert work_access._result(db, client, day, delivery=False) is None
 
 
+def test_only_a_waiting_paid_pair_keeps_the_old_boundary(petr, db, clock):  # noqa: F811
+    """Граница прежнего договора переходит от ожидающего тарифа к ожидающему, пробный начинается с выбранного дня."""
+    client = db.scalar(select(Client.id))
+    day = ASSIGNED + timedelta(days=5)
+    trial = {"kind": "trial", "ends_on": day + timedelta(days=20)}
+    assign(db, client)
+    clock(day)
+    pkg, _ = assign(db, client, day, **trial)
+    assert pkg.start_day == day  # ожидающий на пробный
+    clock(day + timedelta(days=5))
+    pkg, _ = assign(db, client, day + timedelta(days=5))
+    assert pkg.awaits_first_article and pkg.start_day == day + timedelta(days=5)  # пробный на ожидающий
+
+
 def test_replacing_with_an_agreed_later_start_keeps_that_day(petr, db, clock):  # noqa: F811
     client = db.scalar(select(Client.id))
     assign(db, client)
@@ -344,6 +358,11 @@ def test_closed_before_the_first_article_never_started(petr, db, clock):  # noqa
      [(date(2027, 3, 1), date(2027, 3, 5)), (date(2027, 3, 6), date(2027, 3, 10))]),
     (date(2027, 2, 1), [(date(2027, 1, 20), date(2027, 2, 19)), (date(2026, 12, 11), date(2027, 1, 10))],
      [(date(2027, 3, 1), date(2027, 3, 31)), (date(2027, 2, 1), date(2027, 2, 28))]),
+    # частичное пересечение сохраняется: один отрезок, а не два подряд
+    (date(2027, 3, 1), [(date(2027, 1, 10), date(2027, 1, 20)), (date(2027, 1, 15), date(2027, 1, 25)),
+                        (date(2027, 1, 26), date(2027, 1, 30))],
+     [(date(2027, 3, 1), date(2027, 3, 11)), (date(2027, 3, 6), date(2027, 3, 16)),
+      (date(2027, 3, 17), date(2027, 3, 21))]),
     # две части оплаты одного месяца остаются одним месяцем
     (date(2027, 3, 1), [(date(2027, 1, 10), date(2027, 2, 9)), (date(2027, 1, 10), date(2027, 2, 9))],
      [(date(2027, 3, 1), date(2027, 3, 31)), (date(2027, 3, 1), date(2027, 3, 31))]),

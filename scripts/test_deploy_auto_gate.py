@@ -1157,6 +1157,8 @@ class WorkflowTests(unittest.TestCase):
         run = [s["run"] for s in jobs["build"]["steps"] if "build.sh" in s.get("run", "")]
         self.assertEqual(len(run), 1)
         self.assertIn('"$CODE"', run[0])
+        # сборщик читает и данные справочника вне site/: без них страниц /obnovleniya/ в сборке нет
+        self.assertEqual(jobs["build"]["steps"][0]["with"]["sparse-checkout"].split(), [".nvmrc", "site", "content/echo-ai/updates"])
 
     def test_pages_catchup_after_deploy(self):
         """Правка текстовой страницы, вышедшая во время выката, и откат: задание без секретов сверяет сайт с main."""

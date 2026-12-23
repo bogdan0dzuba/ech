@@ -35,7 +35,7 @@
 | 6 | Ссылка на политику на экране согласия | владелец | Раздел Branding в консоли: ссылки на главную `https://echo-ai.tech/` и политику `https://echo-ai.tech/politika-konfidencialnosti/` |
 | 7 | Авторизованный домен подтвержден | владелец | echo-ai.tech подтвержден в Search Console (сделано владельцем 15.12.2026). Внести `echo-ai.tech` в авторизованные домены в консоли; `api.echo-ai.tech` и `app.echo-ai.tech` покрыты этим доменом. Подтвердить, что запись TXT в Search Console не убрана |
 | 8 | Брендинг: имя, логотип | частично | Имя «Echo AI» (`SITE.name`, `web/src/brand.ts`). Логотип: `site/assets/favicon.svg` и `apple-touch-icon.png` (180x180). Файл для консоли: квадратный PNG не больше 1 МБ (рекомендуется 120x120); готового именно под консоль нет, подходит `apple-touch-icon.png`, но выбор логотипа за владельцем. Имя на экране согласия должно совпадать с именем на главной |
-| 9 | Все права объявлены в Data Access | владелец | Ровно два: `webmasters.readonly`, `analytics.readonly` (код запрашивает только их; белый список вызовов `test_google_whitelist.py`). Другие права в консоли не должны стоять. В консоли сверить класс каждого права (`webmasters.readonly` показано как «не чувствительное», `analytics.readonly` как «чувствительное», решение 100) |
+| 9 | Все права объявлены в Data Access | владелец | Ровно два: `webmasters.readonly`, `analytics.readonly` (код запрашивает только их; белый список вызовов `test_google_whitelist.py`). Другие права в консоли не должны стоять. Исключение: перед включением `ECHO_GOOGLE_SITE_ADD` добавляются `webmasters` и `siteverification.verify_only`, тогда прав четыре (раздел 2, дополнение). В консоли сверить класс каждого права (`webmasters.readonly` показано как «не чувствительное», `analytics.readonly` как «чувствительное», решение 100) |
 | 10 | Обоснование каждого права | есть | Раздел 2, тексты для вставки |
 | 11 | Видео на английском, YouTube Unlisted | нет | Сценарий в разделе 3; записывает и выкладывает владелец |
 | 12 | Приложение запрашивает ровно то, что в заявке | не проверено на сервере | При `ECHO_GOOGLE_SCOPES` не заданной или `gsc,ga4` сервер предлагает и запрашивает оба права при любом подключении (решение 1044). Если на сервере уже выполнено `set-public` со значением `gsc` (порядок быстрого запуска), GA4 не запрашивается и в видео не покажется. Перед записью проверить: `google_offered` в `/api/me` дает `["gsc","ga4"]` |
@@ -90,6 +90,19 @@ analytics.readonly: то же для GA4. Вызываем accountSummaries.list
 
 Оговорка. Чтение показателей (пункт 2) подключено к экрану с PR #485 (решение 110), но форматы ответов Google на живом аккаунте не проверены (#336), а без ключей приложения на сервере сборщик ничего не собирает. Перед подачей владельцу проверить на живом аккаунте, что «Аналитика» (вкладка «Обзор», система Google) в видео показывает числа, иначе в видео будет только список и выбор, а обоснование заявит больше. Правило решения 100: на проверку подаются права, функция которых показана в видео.
 
+### Дополнение: добавление сайта за клиента (Issue #357)
+Если заявка подается вместе с `ECHO_GOOGLE_SITE_ADD` (docs/oauth-google.md, «Добавление сайта за клиента»), прав четыре: к чтению GA4 и Search Console добавляются два, а фраза «never changes anything in the customer's Search Console» выше становится неверной и заменяется.
+
+```
+Scope: https://www.googleapis.com/auth/webmasters
+Echo AI adds the customer's own website to the customer's Search Console (sites.add) when it is not there yet, after the customer pressed a button that says so. The same scope covers reading performance data. Echo AI never deletes sites, sitemaps or users. webmasters.readonly is not enough because it cannot add a site.
+
+Scope: https://www.googleapis.com/auth/siteverification.verify_only
+Echo AI requests a META verification token, places it on the customer's website and asks Google to verify the site. We use verify_only, not the full siteverification scope, because we never read, change or remove site owners.
+```
+
+В видео добавить: слова у кнопки, экран согласия с новыми правами, карточку «Сайт в Google» и сайт, появившийся в Search Console.
+
 ## 3. Сценарий видео
 
 Язык кабинета русский, английского интерфейса нет (`web/index.html` `lang="ru"`, переключателя нет, подтверждено по коду 15.12.2026). Google требует видео на английском, поэтому записываем так.
@@ -120,6 +133,14 @@ analytics.readonly: то же для GA4. Вызываем accountSummaries.list
 ## 4. Черновик раздела политики конфиденциальности о данных Google
 
 Черновик для юриста (#16): текст ничего не обещает сверх того, что делает код 15.12.2026. Публикует на сайте (`privacyPage` в `site/lib/pages.mjs`) отдельная задача после проверки юристом. Каждое утверждение сверено с кодом: `connections.py` (хранение, отзыв), `crypto.py` (AES-256-GCM), `google_oauth.py` (права), `google_routes.py` (отключение), `token_health.py` (проверка живости), решения 100 и 103. Скобки `[...]` - решения юриста или владельца.
+
+Текст верен, пока `ECHO_GOOGLE_SITE_ADD` выключен. Перед включением заменить в обоих языках (решение 1472): «доступ только на чтение» и перечень прав. Замена для юриста:
+
+```text
+Мы читаем данные Search Console и Google Analytics 4. Если вашего сайта в Search Console нет и вы согласились у кнопки подключения, мы подтвердим сайт и добавим его в ваш Search Console, для этого поставим на сайт код подтверждения или дадим его вам. Другие сайты, пользователей и настройки мы не меняем и ничего не удаляем. Права для этого: https://www.googleapis.com/auth/webmasters и https://www.googleapis.com/auth/siteverification.verify_only. После отключения Google добавленный сайт и код остаются у вас.
+
+We read your Search Console and Google Analytics 4 data. If your website is not in your Search Console and you agreed next to the connect button, we verify the website and add it to your Search Console; to do this we place a verification tag on the website or give it to you. We do not change other sites, users or settings and delete nothing. Scopes used for this: https://www.googleapis.com/auth/webmasters and https://www.googleapis.com/auth/siteverification.verify_only. After you disconnect Google, the added site and the tag stay with you.
+```
 
 Русский текст:
 
@@ -194,7 +215,7 @@ Compliance: Echo AI's use and transfer to any other app of information received 
 1. Перед началом: убедиться, что на сервере приложение запрашивает оба права (пункт 12 чек-листа), политика с разделом о данных Google опубликована на `https://echo-ai.tech/politika-konfidencialnosti/` после юриста (#16), реквизиты оператора заполнены (пункт 4).
 2. Branding: https://console.cloud.google.com/auth/branding?project=echo-ai-517121. Имя «Echo AI», почта поддержки, логотип (пункт 8), главная `https://echo-ai.tech/`, политика `https://echo-ai.tech/politika-konfidencialnosti/`, авторизованный домен `echo-ai.tech`, почта разработчика для писем Google. Сохранить.
 3. Audience (описание: https://support.google.com/cloud/answer/15549945): https://console.cloud.google.com/auth/audience?project=echo-ai-517121. Тип пользователей External; убедиться, что в сведениях нет лишнего. Кнопка «Publish app» (перевод Testing в In production) по решению владельца 15.12.2026, после пунктов 2 и 4 (Data Access): подтвердить предупреждение. До проверки Google приложение у клиентов покажет «не проверено» (пункт 17 чек-листа).
-4. Data Access: https://console.cloud.google.com/auth/scopes?project=echo-ai-517121. Добавить ровно `.../auth/webmasters.readonly` и `.../auth/analytics.readonly`, других прав не оставлять. Заполнить обоснования для каждого права: тексты из раздела 2 (английские блоки). Сверить, какое право консоль называет чувствительным (решение 100: `webmasters.readonly` не чувствительное, `analytics.readonly` чувствительное).
+4. Data Access: https://console.cloud.google.com/auth/scopes?project=echo-ai-517121. Добавить ровно `.../auth/webmasters.readonly` и `.../auth/analytics.readonly`, других прав не оставлять (при включении `ECHO_GOOGLE_SITE_ADD` еще два: `.../auth/webmasters` и `.../auth/siteverification.verify_only`, docs/oauth-google.md, «Добавление сайта за клиента»). Заполнить обоснования для каждого права: тексты из раздела 2 (английские блоки). Сверить, какое право консоль называет чувствительным (решение 100: `webmasters.readonly` не чувствительное, `analytics.readonly` чувствительное).
 5. Не менять брендинг во время проверки (Google просит сначала отменить проверку). В форме можно дать до трех ссылок на документацию. Видео: подготовить аккаунт и записать по разделу 3; выложить на YouTube с доступом Unlisted; ссылку держать под рукой для формы.
 6. Verification Center: https://console.cloud.google.com/auth/verification?project=echo-ai-517121. Нажать «Prepare for verification» (или аналог), проверить поля брендинга, вставить ссылку на видео и обоснования, ответить на вопросы о домене, прочитать условия и отправить. Срок ответа Google до 10 дней, может быть дольше; письма Google приходят на почту разработчика, на вопросы отвечать в той же переписке.
 7. Если Google попросит правку (политика, видео, язык кабинета, показ данных): записать в Issue #359, Claude готовит правки текстов, владелец повторно отправляет.

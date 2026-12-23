@@ -22,8 +22,9 @@
   metrika:write (его просит только кнопка со словами про счетчик, решение 1284). Если связь аккаунта с сайтом не
   доказана (`_unproven`), сначала сотрудник подтверждает, что это аккаунт клиента (`account_checked`). Подтверждение
   привязано к аккаунту и к другому аккаунту не переходит.
-- GA4 не создается и на сайт не ставится (решения 802 и 1044), Search Console ждет проверки приложения Google (#343,
-  #357): здесь их нет. Правка записей клиента это другой механизм (site_edit, решение 109), он не используется.
+- GA4 не создается и на сайт не ставится (решения 802 и 1044). Search Console добавляет отдельный модуль google_site
+  (#343, #357), здесь только его события и обход. Правка записей клиента это другой механизм (site_edit,
+  решение 109), он не используется.
 Журнал службы: id клиента и короткие коды, без номеров, адресов и ответов сервисов."""
 import hashlib
 import io
@@ -1778,10 +1779,17 @@ def _closed_by_person(db: Session, setup: SiteSetup, number: int) -> bool:
     return True
 
 
+def _google():
+    from echo_api import google_site  # google_site -> site_setup: импорт на месте, без цикла
+
+    return google_site
+
+
 def nudge(db: Session, client_id, *, counter_changed: bool = False, account_changed: bool = False,
           access_renewed: bool = False) -> None:
     """Человек сделал свою часть (подключил Яндекс, выбрал счетчик, подключил WordPress или репозиторий): ближайший
     обход пройдет сразу. Без commit. Настройка не запущена: ничего не меняется."""
+    _google().nudge(db, client_id)
     values = {"next_at": func.now(), "checks": 0, "updated_at": func.now()}
     if access_renewed:  # причины прошлого прохода относились к прежнему доступу: не просим подключить уже подключенное
         values["needs"] = []
@@ -1810,6 +1818,7 @@ def resume(db: Session, client_id, runner=None, deps=None) -> None:
 
 def on_site_changed(db: Session, client_id, new_url: str) -> None:
     """Адрес сайта в кабинете сменился: согласие было для прежнего. Без commit (одна транзакция с сохранением сайта)."""
+    _google().on_site_changed(db, client_id, new_url)
     setup = setup_of(db, client_id, lock=True)
     if setup is not None and setup.host != host_of(new_url):
         _switch_off(setup)
@@ -1819,6 +1828,7 @@ def on_site_changed(db: Session, client_id, new_url: str) -> None:
 def on_owner_changed(db: Session, client_id) -> bool:
     """Проект передали другому сотруднику: согласие давал прежний. Журнал и отмена остаются. Без commit (одна
     транзакция с передачей). True: настройка шла и остановлена."""
+    _google().forget(db, client_id)
     setup = setup_of(db, client_id, lock=True)
     if setup is None or setup.status == "off":
         return False
@@ -2019,6 +2029,7 @@ def _sweep_loop(interval: int, first: int) -> None:
     while True:
         try:
             sweep_once()
+            _google().sweep_once()
         except Exception:  # noqa: BLE001 - база недоступна: следующий обход
             log.warning("настройка сайтов: обход не выполнен (%s)", type(sys.exc_info()[1]).__name__)
         time.sleep(interval)

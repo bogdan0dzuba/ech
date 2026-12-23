@@ -2,7 +2,8 @@
 
 Правило «для клиентов только чтение»: docs/SEO-INTEGRATIONS.md и проект решения в Issue #332, комментарий 7704259981,
 раздел 3. Тест падает, если в коде появился адрес googleapis.com, метод HTTP или имя вызова, которых нет в списке.
-Запись (ступень 2, часть B) добавляется сюда осознанно, одной правкой списка и приемкой; удаление, изменение
+Запись добавляется сюда осознанно, одной правкой списка и приемкой: 23.12.2026 добавлены подтверждение и добавление
+сайта (Issue #357, выбор Кати), их вызывает только google_site.py; удаление, изменение
 владельцев и пользователей не добавляется никогда. Модулем Google считается любой файл, который называется google*,
 содержит адрес googleapis.com или импортирует echo_api.google_api или echo_api.google_oauth, а не только файл с
 «google» в имени (приемка «сломай» PR 434, F1). Живой Google не вызывается: сеть подменена записью вызовов."""
@@ -25,6 +26,10 @@ ALLOWED_URLS = {
     "https://www.googleapis.com/webmasters/v3/sites/%s/searchAnalytics/query",
     # URL Inspection: состояние адреса в индексе (POST index:inspect: чтение, решение 1344)
     "https://searchconsole.googleapis.com/v1/urlInspection/index:inspect",
+    # Подтверждение сайта клиента и добавление в Search Console (Issue #357, только google_site.py)
+    "https://www.googleapis.com/siteVerification/v1/token",
+    "https://www.googleapis.com/siteVerification/v1/webResource?verificationMethod=META",
+    "https://www.googleapis.com/webmasters/v3/sites/%s",
     # GA4: список ресурсов и потоков (GET), отчет (POST runReport: чтение)
     "https://analyticsadmin.googleapis.com/v1beta/accountSummaries",
     "https://analyticsadmin.googleapis.com/v1beta/properties/%s/dataStreams",
@@ -36,7 +41,8 @@ ALLOWED_URLS = {
     "https://pagespeedonline.googleapis.com/pagespeedonline/v5/runPagespeed?",
     # тот же runPagespeed (GET, чтение публичного замера) из сборщика скорости: имя узла отдельно от пути (#38, 1016)
     "pagespeedonline.googleapis.com",
-    # Права OAuth: чтение запрашиваем; три права ступени 2 только названы для флагов возможностей, не запрашиваются
+    # Права OAuth: чтение запрашиваем; webmasters и verify_only только при ECHO_GOOGLE_SITE_ADD=on и по кнопке с этими
+    # словами (Issue #357); analytics.edit только назван для флага возможностей, не запрашивается
     "https://www.googleapis.com/auth/webmasters.readonly",
     "https://www.googleapis.com/auth/analytics.readonly",
     "https://www.googleapis.com/auth/webmasters",
@@ -47,6 +53,10 @@ ALLOWED_REQUESTS = {  # (метод, имя константы с адресом
     ("GET", "GSC_SITES"), ("GET", "GA_ACCOUNTS"), ("GET", "GA_STREAMS"),
     ("POST", "GSC_QUERY"), ("POST", "GA_REPORT"), ("POST", "GSC_INSPECT"),
 }
+# Запись: ровно эти три вызова и только из google_site.py (Issue #357)
+WRITE_REQUESTS = {("POST", "SV_TOKEN"), ("POST", "SV_VERIFY"), ("PUT", "GSC_ADD")}
+WRITE_METHODS = {"gsc_verify_token", "gsc_verify_site", "gsc_add_site"}
+WRITE_URLS = {ga.SV_TOKEN, ga.SV_VERIFY}
 # check: проверка живости токена (#334, token_health)
 # gsc_generative_totals: генеративный поиск, тот же searchAnalytics.query со scope=generativeAi (#605)
 # gsc_daily, gsc_generative_daily, ga4_daily: те же чтения с разрезом по дням (догрузка истории, #643)
@@ -221,26 +231,42 @@ def test_every_googleapis_address_in_code_is_whitelisted(source_facts):
 
 
 def test_no_write_http_methods_in_google_code(source_facts):
-    """DELETE, PUT, PATCH нигде в модулях, которые ходят к Google или ссылаются на него."""
+    """DELETE, PUT, PATCH нигде в модулях, которые ходят к Google или ссылаются на него. Один PUT: добавить сайт."""
     bad = [item for _, (_, http_bad, _) in source_facts() for item in http_bad]
-    assert not bad, bad
+    assert [(name, value) for name, _, value in bad] == [("google_api.py", "PUT")], bad
 
 
 def test_no_write_url_parts_in_any_module(source_facts):
     """/sitemaps, webResource, siteVerification в строках кода любого модуля: адреса записи и подтверждения (F1)."""
     bad = [(path.name, lineno, part) for path, (strings, _, _) in source_facts()
-           for lineno, value in strings for part in FORBIDDEN_URL_PARTS if part in value]
+           for lineno, value in strings for part in FORBIDDEN_URL_PARTS if part in value
+           and not (path.name == "google_api.py" and value in WRITE_URLS)]
     assert not bad, bad
+
+
+def test_only_google_site_writes_to_google():
+    """Запись в Google вызывает один модуль: выключатель, согласие и проверки перед записью в нем."""
+    found = {}
+    for path in _source_paths():
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and node.attr in WRITE_METHODS:
+                found.setdefault(path.name, []).append(node.attr)
+            elif isinstance(node, ast.Constant) and node.value in WRITE_METHODS:  # getattr(api, "gsc_add_site")
+                found.setdefault(path.name, []).append(node.value)
+    assert set(found) == {"google_site.py"} and set(found["google_site.py"]) == WRITE_METHODS, found
 
 
 def test_forbidden_google_operations_are_not_called_anywhere(source_facts):
     """sites.delete, sitemaps.delete, webResource.update/delete, owners, users: нет ни в именах, ни в строках кода."""
-    bad = [item for _, (_, _, names_bad) in source_facts() for item in names_bad]
+    bad = [item for _, (_, _, names_bad) in source_facts() for item in names_bad
+           if item not in {("google_api.py", url[:80]) for url in WRITE_URLS}
+           and item[1] not in {"google_site_add", "ECHO_GOOGLE_SITE_ADD"}]  # поле /api/me и выключатель, не вызов
     assert not bad, bad
 
 
 def test_google_api_requests_are_read_only_and_whitelisted():
-    """Разбор google_api.py: каждый вызов request/_get идет по адресу из списка, методы только GET и POST (чтение)."""
+    """Разбор google_api.py: каждый вызов request/_get идет по адресу из списка, методы GET и POST (чтение); запись
+    только из WRITE_REQUESTS."""
     tree = ast.parse(Path(inspect.getsourcefile(ga)).read_text(encoding="utf-8"))
     seen = set()
     local = {}  # url = GSC_QUERY % ...: имя переменной -> константа адреса (в пределах файла, имена не повторяются)
@@ -269,12 +295,13 @@ def test_google_api_requests_are_read_only_and_whitelisted():
         if (method, name) == ("GET", "url"):
             continue  # сами _get и _pages передают url параметром; их вызовы проверяются отдельно по аргументу
         seen.add((method, local.get(name, name)))
-    assert seen and seen <= ALLOWED_REQUESTS, seen - ALLOWED_REQUESTS
+    assert seen and seen <= ALLOWED_REQUESTS | WRITE_REQUESTS, seen - ALLOWED_REQUESTS
+    assert WRITE_REQUESTS <= seen
 
 
 def test_google_api_public_surface_is_the_known_read_set():
     methods = {n for n, v in inspect.getmembers(ga.GoogleApi, inspect.isfunction) if not n.startswith("_")}
-    assert methods == ALLOWED_PUBLIC_METHODS, methods ^ ALLOWED_PUBLIC_METHODS
+    assert methods == ALLOWED_PUBLIC_METHODS | WRITE_METHODS, methods ^ ALLOWED_PUBLIC_METHODS
 
 
 def test_runtime_calls_stay_inside_the_whitelist():
@@ -314,6 +341,46 @@ def test_runtime_calls_stay_inside_the_whitelist():
         base = url.split("?")[0]
         assert (method, base) in allowed, (method, url)
     assert {m for m, _ in calls} == {"GET", "POST"}
+
+
+def test_write_calls_are_exactly_these():
+    calls = []
+
+    def fake(method, url, headers, body=None):
+        calls.append((method, url, body))
+        return {"token": '<meta name="google-site-verification" content="abcdefghijklmnop_-=" />'}
+
+    api, site = ga.GoogleApi(request=fake), {"type": "SITE", "identifier": "https://example.ru/"}
+    assert api.gsc_verify_token("t", "https://example.ru/") == "abcdefghijklmnop_-="
+    assert api.gsc_verify_site("t", "https://example.ru/") is True
+    api.gsc_add_site("t", "https://example.ru/")
+    assert calls == [
+        ("POST", "https://www.googleapis.com/siteVerification/v1/token",
+         {"verificationMethod": "META", "site": site}),
+        ("POST", "https://www.googleapis.com/siteVerification/v1/webResource?verificationMethod=META", {"site": site}),
+        ("PUT", "https://www.googleapis.com/webmasters/v3/sites/https%3A%2F%2Fexample.ru%2F", None)]
+
+
+@pytest.mark.parametrize("got", [None, "", "<script>alert(1)</script>", '<meta content="a\"><script>">', "a" * 101,
+                                 '<meta name="google-site-verification" content="short" />', {"x": 1}])
+def test_odd_verification_code_never_reaches_a_site(got):
+    api = ga.GoogleApi(request=lambda *a, **k: {"token": got})
+    with pytest.raises(ga.ApiError) as e:
+        api.gsc_verify_token("t", "https://example.ru/")
+    assert e.value.code == "unavailable"
+
+
+@pytest.mark.parametrize("status, outcome", [(400, False), (403, "raises"), (500, "raises")])
+def test_verify_site_tells_missing_tag_from_failure(status, outcome):
+    def fail(*a, **k):
+        raise ga.ApiError("unavailable", status=status)
+
+    api = ga.GoogleApi(request=fail)
+    if outcome is False:
+        assert api.gsc_verify_site("t", "https://example.ru/") is False
+    else:
+        with pytest.raises(ga.ApiError):
+            api.gsc_verify_site("t", "https://example.ru/")
 
 
 def test_whitelist_test_catches_a_violation(tmp_path, monkeypatch):

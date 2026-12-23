@@ -41,14 +41,17 @@ PROVIDER = "github"
 METHOD_TOKEN, METHOD_APP = "token", "app"
 # версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
 # вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
-CONSENT_VERSION = "2026-12-16.5"
+CONSENT_VERSION = "2026-12-23.1"
 # версия отдельного текста согласия на автослияние (блок auto-merge-text в web/src/repoAccess.ts, Issue #755):
 # согласие с другой версией не действует (публикатор не сливает, пока клиент не подтвердит новый текст)
 AUTO_MERGE_VERSION = "2026-12-16.2"
 # версия текста согласия для подключения через GitHub App (блок app-consent-text в web/src/repoAccess.ts, Issue #757)
-APP_CONSENT_VERSION = "2026-12-17.1"
+APP_CONSENT_VERSION = "2026-12-23.2"
 # версия текста согласия на автослияние для доступа через приложение (блок app-auto-merge-text в web/src/repoAccess.ts)
 APP_AUTO_MERGE_VERSION = "2026-12-18.1"
+# прежние тексты, которые для уже подключенных остаются в силе: новый текст добавил к ним только автослияние, а его у
+# подключенных включает сам клиент (выбор Кати 23.12.2026). Подключиться с прежним текстом нельзя
+EARLIER_CONSENTS = {"token": frozenset({"2026-12-16.5"}), "app": frozenset({"2026-12-17.1"})}
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
@@ -108,6 +111,11 @@ def _decrypt(row: RepoAccess) -> str:
 def expected_consent(row: RepoAccess | None) -> str:
     """Версия текста согласия для способа доступа строки: у приложения свой текст (другие права и риски)."""
     return APP_CONSENT_VERSION if row is not None and row.method == METHOD_APP else CONSENT_VERSION
+
+
+def consent_valid(row: RepoAccess, consented: str | None) -> bool:
+    """Согласие нынешнего доступа (consent_version) действует: текст нынешний или прежний, который остается в силе."""
+    return consented == expected_consent(row) or consented in EARLIER_CONSENTS[row.method]
 
 
 def token_for(row: RepoAccess, write: bool, gateway: app_gh.Gateway | None = None, fresh: bool = False) -> str:
@@ -261,6 +269,21 @@ def _lock_current(db: Session, client_id, attempt: int, host: str) -> RepoAccess
     return row
 
 
+def _merge_on_connect(row: RepoAccess, method: str, same_repo: bool, agreed: bool) -> bool:
+    """Автослияние при сохранении доступа, до смены способа в строке. Согласие на подключение содержит и его: новое
+    подключение включает, час до слияния идет от каждого нового согласия. Пока доступ подключен, выключенное не
+    включается ничем: ни новым ключом, ни сменой способа, ни другим именем репозитория (его могли переименовать).
+    agreed False: вызов из кода без текста, ничего не включает. True: дано новое согласие."""
+    if row.status != "revoked" and row.auto_merge_at is None:
+        return False
+    if agreed:
+        row.auto_merge_at = now()
+        row.auto_merge_version = APP_AUTO_MERGE_VERSION if method == METHOD_APP else AUTO_MERGE_VERSION
+    elif not same_repo or row.method != method:
+        row.auto_merge_at, row.auto_merge_version = None, None  # согласие давалось к другому репозиторию или тексту
+    return agreed
+
+
 def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, token_raw: str, *, consent: bool,
             limit: bool = True, consent_version: str | None = None) -> RepoAccess:
     """Проверить доступ чтением и сохранить зашифрованным. Непроверенный доступ не сохраняется. ConnectError при отказе.
@@ -290,7 +313,7 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     row = _lock_current(db, client_id, attempt, host)
     replaced = row.status != "revoked"
     same_repo = row.repo is not None and row.repo.lower() == repo.lower()
-    method_changed = row.status != "revoked" and row.method != METHOD_TOKEN
+    merge_agreed = _merge_on_connect(row, METHOD_TOKEN, same_repo, consent_version is not None)
     row.method, row.installation_id, row.repository_id = METHOD_TOKEN, None, None
     row.repo = repo
     row.base_branch = report.base_branch
@@ -300,9 +323,6 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     if not same_repo:
         row.format, row.format_confirmed_at, row.format_source = None, None, None
         row.format_proposal, row.format_proposed_at = None, None  # предложение относилось к прежнему репозиторию
-    if not same_repo or method_changed:
-        # согласие на автослияние дано для прежнего репозитория или к тексту другого способа (приложение, не ваш ключ)
-        row.auto_merge_at, row.auto_merge_version = None, None
     row.status, row.reason = "active", None
     row.created_by = user_id
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
@@ -311,6 +331,8 @@ def connect(db: Session, checker: Checker, client_id, user_id, repo_raw: str, to
     _audit(db, client_id, user_id, "repo.connect", method=METHOD_TOKEN, replaced=replaced, same_repo=same_repo,
            consent_version=consent_version,  # без версии (вызов из кода) запись не считается согласием с текстом
            expires=row.token_expires_at.isoformat() if row.token_expires_at else None)
+    if merge_agreed:
+        _audit(db, client_id, user_id, "repo.auto_merge", enabled=True, version=row.auto_merge_version, by="connect")
     _nudge_setup(db, client_id)
     if not same_repo:
         _page_edits_lost(db, client_id, user_id, "repo_changed")
@@ -359,7 +381,7 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
         raise ConnectError("repo_taken", 409)
     replaced = row.status != "revoked"
     same_repo = row.repo is not None and row.repo.lower() == repo.lower()
-    method_changed = replaced and row.method != METHOD_APP
+    merge_agreed = _merge_on_connect(row, METHOD_APP, same_repo, True)
     previous = row.installation_id
     row.method, row.installation_id, row.repository_id = METHOD_APP, cand.installation_id, cand.repository_id
     row.repo = repo
@@ -368,8 +390,6 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     if not same_repo:
         row.format, row.format_confirmed_at, row.format_source = None, None, None
         row.format_proposal, row.format_proposed_at = None, None  # предложение относилось к прежнему репозиторию
-    if not same_repo or method_changed:
-        row.auto_merge_at, row.auto_merge_version = None, None  # согласие давалось к другому репозиторию или тексту
     row.status, row.reason = "active", None
     row.created_by = user_id
     row.consented_at = row.created_at = row.updated_at = row.checked_at = now()
@@ -378,6 +398,8 @@ def connect_app(db: Session, checker: Checker, client_id, user_id, cand: app_gh.
     _audit(db, client_id, user_id, "repo.connect", method=METHOD_APP, replaced=replaced, same_repo=same_repo,
            installation_id=cand.installation_id, repository_id=cand.repository_id, account=cand.account,
            consent_version=consent_version)
+    if merge_agreed:
+        _audit(db, client_id, user_id, "repo.auto_merge", enabled=True, version=row.auto_merge_version, by="connect")
     _nudge_setup(db, client_id)
     try:
         if not same_repo:
@@ -845,7 +867,7 @@ def _proposal_view(row: RepoAccess) -> dict | None:
 
 def view(row: RepoAccess | None, client_state: str, consented: str | None = None) -> dict:
     """Для кабинета: без токена, только маска (у доступа через приложение маски и срока нет). consented: версия согласия
-    нынешнего доступа (consent_version): отличается от версии своего способа, значит клиент подтверждает новый текст
+    нынешнего доступа (consent_version): больше не действует (consent_valid), значит клиент подтверждает новый текст
     (consent_current false)."""
     if row is None or row.status == "revoked":
         return {"status": "none", "reason": row.reason if row is not None else None, "method": None,
@@ -860,7 +882,7 @@ def view(row: RepoAccess | None, client_state: str, consented: str | None = None
             "format": row.format if row.format_confirmed_at else None, "consent_version": expected,
             "format_source": row.format_source if row.format_confirmed_at else None,
             "proposal": _proposal_view(row),
-            "consent_current": consented == expected,
+            "consent_current": consent_valid(row, consented),
             # автослияние: действует ли, и было ли согласие с прежним текстом (тогда клиент подтверждает заново)
             "auto_merge": auto_merge_on(row),
             "auto_merge_outdated": row.auto_merge_at is not None and row.auto_merge_version != merge_expected,

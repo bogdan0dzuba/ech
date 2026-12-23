@@ -123,6 +123,28 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.names("ops/deploy-switch"), [])
         self.assertEqual(self.names("api/seo/wordstat.py"), ["api"])
 
+    def test_guides_reach_their_tests(self):
+        """PR 1417: правку guides/*.md инструмент называл проверенной, а тест инструкций падал уже в CI."""
+        for path in ("web/src/guides/google-ga4-find.md", "web/src/guides/deleted.md"):
+            self.assertIn("кабинет: все тесты", self.names(path))
+
+    def test_migration_that_waits_for_a_person_is_named(self):
+        head = "import sqlalchemy as sa\nfrom alembic import op\nrevision = '1'\ndown_revision = '0'\n\n\ndef upgrade():\n"
+        add = "op.add_column('t', sa.Column('a', sa.Integer(), nullable=True))\n"
+        place, plain = "app/migrations/versions/", head + "    " + add
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {place + "0001_old.py": plain, place + "0002_gone.py": plain, "app/migrations/env.py": "a = 1\n"})
+            new = {"0001_old.py": plain + "\n", "0003_ok.py": plain, "0004-Bad.py": plain,
+                   "0005_loop.py": head + "    for t in 'ab':\n        " + add}
+            for name, text in new.items():
+                (root / place / name).write_text(text, encoding="utf-8")
+            (root / place / "0002_gone.py").unlink()
+            paths = [place + n for n in (*new, "0002_gone.py")] + ["app/migrations/env.py", "app/echo_api/x.py"]
+            held = dc.manual_migrations(paths, "HEAD", root)
+        self.assertEqual([h.split(": ")[0].split("/")[-1] for h in held],
+                         ["0001_old.py", "0004-Bad.py", "0005_loop.py", "0002_gone.py", "env.py"])
+        self.assertIn("For", held[2])
+
     def test_api_runs_without_root(self):
         for uid, first in ((0, "runuser"), (1000, sys.executable)):
             with mock.patch.object(dc.os, "geteuid", return_value=uid):
@@ -194,6 +216,19 @@ class PlanTests(unittest.TestCase):
         first, second = (c[0] for c in seen.call_args_list)
         self.assertEqual([j[0][2] for j in (first[0], second[0])], [["pytest"], ["pytest", "--lf"]])
         self.assertFalse({"DATABASE_URL", "PYTHONPATH"} & set(first[1]))
+
+    def test_crossed_locks_are_shown_even_when_tests_pass(self):
+        def run(jobs, env, cores, logs):
+            Path(env["ECHO_TEST_LOCK_ORDER"]).write_text(text, encoding="utf-8")
+            return []
+        for text in ("page и state\n", ""):
+            out = io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), \
+                    mock.patch.multiple(dc, CACHE=Path(tmp), changed_files=lambda _: ["x"], read_sources=dict, uncovered=lambda *_: [],
+                                        plan=lambda *_: [("а", ".", ["true"], 1)], catch_signals=lambda: None, execute=run):
+                self.assertEqual(dc.main([]), 0)
+            self.assertEqual("page и state" in out.getvalue(), bool(text))
+            self.assertEqual("Есть встречный порядок блокировок" in out.getvalue(), bool(text))
 
     def test_failed_reruns_only_failed_and_never_nothing(self):
         jobs = [("а", ".", ["true"], 1), ("б", ".", ["true"], 1)]
@@ -330,7 +365,8 @@ class OpenPrTests(unittest.TestCase):
                 return mock.Mock(returncode=docs)
             return mock.Mock(returncode=0)
 
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed), \
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(open_pr, api=api, git=git, changed_files=lambda: changed,
+                                                                                 manual_migrations=lambda _: ['причина']), \
                 mock.patch.object(open_pr.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
             body = Path(tmp) / "b.md"
             body.write_text(self.BODY, encoding="utf-8")

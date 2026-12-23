@@ -1285,8 +1285,8 @@ def enable(web, db, cid, hold_new=False):
     return save(web, hold_new)
 
 
-def save(web, hold_new):
-    r = web.put("/api/site/page-watch/settings", headers=H, json={"enabled": True, "hold_new": hold_new})
+def save(web, hold_new, enabled=True):
+    r = web.put("/api/site/page-watch/settings", headers=H, json={"enabled": enabled, "hold_new": hold_new})
     assert r.status_code == 200
     return r.json()["gate"]
 
@@ -1311,16 +1311,35 @@ def test_stuck_site_is_held_and_released_without_owner(cid, ggw, web, db):  # no
     assert (r.gate_state, r.auto_state) == ("open", None) and r.released_at and not gate.blocked(db, cid, now())
 
 
-def test_unknown_share_does_not_hold_by_itself(cid, ggw, web, db):  # noqa: F811
+NOVEL = {"verdict": "VERDICT_UNSPECIFIED", "coverage": "Новая формулировка Google"}
+NOINDEX = {"verdict": "NEUTRAL", "coverage": "Excluded by ‘noindex’ tag", "indexing": "BLOCKED_BY_META_TAG"}
+
+
+@pytest.mark.parametrize("answer", [ga.ApiError("bad_response", 400), NOVEL, NOINDEX])
+def test_refusals_and_site_errors_are_not_a_stall(cid, ggw, web, db, answer):  # noqa: F811
+    """Отказ Google, незнакомый ответ и ошибки самого сайта выпуск не останавливают."""
     enable(web, db, cid)
-    api, site = stuck(gate.AUTO_MIN_STUCK + 100)
-    go(cid, ggw, api, site)
-    db.execute(update(PageWatchPage).values(bucket=None, inspected_at=None))
-    db.execute(update(PageWatch).values(auto_state=None))
-    db.commit()
-    pw._evaluate(db, row(db, cid), now())
-    db.commit()
-    assert (row(db, cid).gate_reason, row(db, cid).auto_state) == ("unchecked", None)
+    items = paths(gate.AUTO_MIN_STUCK + 11)
+    go(cid, ggw, Api({p: answer for p in items[1:]}), site_of(*items))
+    r = row(db, cid)
+    assert (r.checked, r.gate_reason, r.auto_state) == (len(items), "low", None)
+
+
+@pytest.mark.parametrize("rest, held", [(None, False), (NOVEL, False), (NOINDEX, True)])
+def test_stall_must_be_proven_whatever_the_rest_is(cid, ggw, web, db, rest, held):  # noqa: F811
+    """Затор 50 страниц из 201: пока об остальных ничего не известно, доля может быть и выше порога."""
+    enable(web, db, cid)
+    items = paths(201)
+    stuck_ones = items[1:gate.AUTO_MIN_STUCK + 1]
+    go(cid, ggw, Api({p: UNKNOWN for p in stuck_ones}, default=rest or GOOD), site_of(*items))
+    if rest is None:
+        db.execute(update(PageWatchPage).where(PageWatchPage.bucket == pw.INDEXED).values(bucket=None))
+        db.execute(update(PageWatch).values(auto_state=None))
+        db.commit()
+        pw._evaluate(db, row(db, cid), now())
+        db.commit()
+        assert row(db, cid).gate_reason == "unchecked"
+    assert (row(db, cid).auto_state == "held") is held
 
 
 @pytest.mark.parametrize("own", [False, True])
@@ -1344,6 +1363,27 @@ def test_auto_hold_survives_switch_off_and_goes_with_the_site(cid, ggw, web, db)
     assert (r.enabled, r.hold_new, r.auto_state) == (False, False, "held") and gate.blocked(db, cid, now())
     conns.revoke(db, cid, provider=conns.GOOGLE)
     assert gate.blocked(db, cid, now())
-    gate.forget(db, cid, auto_state=None)  # адрес сайта сменили (api_routes)
-    db.commit()
-    assert not gate.blocked(db, cid, now())
+    r = web.put("/api/site", headers=H, json={"url": "https://drugoy.ru", "engine": "wordpress"})
+    assert r.status_code == 200, r.text
+    assert row(db, cid).auto_state is None and not gate.blocked(db, cid, now())
+
+
+def test_switching_the_check_does_not_lift_auto_hold(cid, ggw, web, db):  # noqa: F811
+    """Снимает только отдельная кнопка: страница, открытая до ночного запрета, и повторное включение его не трогают."""
+    enable(web, db, cid)
+    go(cid, ggw, *stuck(gate.AUTO_MIN_STUCK))
+    assert save(web, False, enabled=False)["auto"] == "held"
+    assert save(web, False)["auto"] == "held" and gate.blocked(db, cid, now())
+    save(web, True, enabled=False)
+    assert row(db, cid).hold_new is False  # кабинет вернул запрет проверки, владелец свой не ставил
+    save(web, True)
+    assert (row(db, cid).hold_new, row(db, cid).auto_state) == (True, "held")  # при включении галочку ставит владелец
+    assert save(web, False)["auto"] == "released" and not gate.blocked(db, cid, now())
+
+
+def test_own_hold_lifted_before_first_check_promises_nothing(cid, ggw, web, db):  # noqa: F811
+    """Владелец не стал ждать неизвестную долю: о заторе он еще не знал, доказанный затор выпуск остановит."""
+    enable(web, db, cid, True)
+    assert save(web, False)["auto"] is None and not gate.blocked(db, cid, now())
+    go(cid, ggw, *stuck(gate.AUTO_MIN_STUCK))
+    assert row(db, cid).auto_state == "held"

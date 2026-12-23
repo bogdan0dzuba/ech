@@ -290,6 +290,25 @@ def test_index_hold_marks_pages_and_goes_away(full, db):
     assert item_of(run(db, manifest_of(after)))["files"] == {"site-pages.tsv": first["files"]["site-pages.tsv"]}
 
 
+def test_index_hold_does_not_wait_for_brief_approval(full, db):
+    """Бриф меняют, прежний план лежит в ech-content: отметка о запрете и ее снятие доходят, бриф не выдается."""
+    first = item_of(run(db))
+    db.get(Brief, full[1]).approved_sha = None
+    db.add(PageWatch(client_id=full[1], auto_state="held"))
+    db.commit()
+    assert run(db)["items"] == []  # файлов у клиента еще нет: до одобрения не выдаем и список страниц
+    held = item_of(run(db, manifest_of(first)))["files"]
+    assert held == {"site-pages.tsv": gen.HOLD_MARK + "\n" + first["files"]["site-pages.tsv"]}
+    after = {**first, "files": {**first["files"], **held}}
+    assert run(db, manifest_of(after))["items"] == []
+    db.get(PageWatch, full[1]).auto_state = None
+    db.commit()
+    assert item_of(run(db, manifest_of(after)))["files"] == {"site-pages.tsv": first["files"]["site-pages.tsv"]}
+    db.get(Client, full[1]).status = "suspended"
+    db.commit()
+    assert run(db, manifest_of(after))["items"] == []  # обслуживание остановлено: ничего не выдаем
+
+
 def test_new_approved_brief_gives_new_brief_and_second_journal_row(full, db):
     boss, cid = full
     first = item_of(run(db))

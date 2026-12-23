@@ -16,7 +16,8 @@ from sqlalchemy.orm import Session
 from echo_api.models import PageTrial, PageWatch, PageWatchDay, PageWatchPage
 
 HOLD_REASON = "index_share_hold"  # publication.last_reason: PR статьи ждет доли страниц, а не человека
-AUTO_MIN_STUCK = 50  # столько проверенных страниц карты Google не взял: меньше это обычная жизнь сайта, а не затор
+AUTO_MIN_STUCK = 50  # столько страниц карты Google не прочитал или не взял: меньше это обычная жизнь сайта, а не затор
+STUCK_BUCKETS = ("not_crawled", "crawled_not_indexed")  # состояния page_watch, из которых складывается затор
 GATE_FRESH = timedelta(days=3)  # проход суточный; три дня без итога значат, что доля неизвестна
 
 
@@ -36,15 +37,19 @@ def forget(db: Session, client_id, **values) -> None:
         gate_state=None, gate_reason=None, gate_at=None, numbers_from=None, numbers_to=None, numbers_at=None, **values))
 
 
-def decide_auto(row: PageWatch) -> bool:
-    """Поставить или снять запрет самим по только что посчитанному итогу (gate_state, checked, indexed). Ответ: запрет
-    поставлен сейчас. Ставим, только когда доля ниже порога при любом ответе о непроверенных (причина low) и доказанно
-    вне индекса не меньше AUTO_MIN_STUCK страниц. Снятый владельцем запрет сам не вернется, пока доля хоть раз не
+def decide_auto(row: PageWatch, buckets) -> bool:
+    """Поставить или снять запрет самим по только что посчитанному итогу. buckets: сколько свежих страниц в каком
+    состоянии (Counter). Ответ: запрет поставлен сейчас. Ставим, только когда доля ниже порога при любом ответе о
+    непроверенных и не меньше AUTO_MIN_STUCK страниц Google не прочитал или прочитал и не взял. Отказ Google и
+    незнакомый ответ (other) считаем неизвестностью, как непроверенную страницу; noindex, 404 и переадресации в 50
+    страниц не идут: это ошибки сайта, а не затор. Снятый владельцем запрет сам не вернется, пока доля хоть раз не
     дойдет до порога."""
+    total = row.total or 0
+    may_be_in = (row.indexed or 0) + total - (row.checked or 0) + buckets["other"]
     if row.gate_state == "open":
         row.auto_state = None
-    elif (row.auto_state is None and not row.hold_new and row.gate_reason == "low"
-          and (row.checked or 0) - (row.indexed or 0) >= AUTO_MIN_STUCK):
+    elif (row.auto_state is None and not row.hold_new and may_be_in * 100 < row.min_share * total
+          and sum(buckets[b] for b in STUCK_BUCKETS) >= AUTO_MIN_STUCK):
         row.auto_state = "held"
         return True
     return False

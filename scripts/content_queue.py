@@ -386,7 +386,7 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
     if plan["state"] == "error":
         item.update(reason="plan_error", detail=plan["detail"])
         return item
-    if HOLD_MARK in pages.read_text(encoding="utf-8").splitlines()[:1]:
+    if HOLD_MARK in pages.read_text(encoding="utf-8", errors="replace").splitlines()[:1]:
         item["reason"] = "index_hold"  # новое не пишем, начатое выше доводится до конца
         return item
     # 2. Новая работа: предел попыток держит вне очереди клиента, у которого вид работы не получается

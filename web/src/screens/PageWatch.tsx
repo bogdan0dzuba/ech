@@ -194,11 +194,11 @@ function Body({ first, onEdit, onLinks }: { first: PageWatch; onEdit?: OnEdit; o
       <p className="small" data-role="hold">
         {w.gate.hold_new
           ? w.gate.blocked
-            ? <><Badge tone="warn">Новые статьи не выходят</Badge> Нужно {w.gate.min_share}% страниц в индексе Google: {GATE_REASON[w.gate.reason ?? ""] ?? "свежей проверки нет"}. {w.gate.auto === "held" && "Echo AI остановил выпуск сам: Google не берет уже вышедшие страницы, сначала чиним их. "}Вышедшие статьи и ручная публикация не затронуты.</>
+            ? <><Badge tone="warn">Новые статьи не выходят</Badge> Нужно {w.gate.min_share}% страниц в индексе Google: {GATE_REASON[w.gate.reason ?? ""] ?? "свежей проверки нет"}. {w.gate.auto === "held" && "Echo AI остановил выпуск сам: Google не читает или не берет уже вышедшие страницы, сначала чиним их. "}Вышедшие статьи и ручная публикация не затронуты.</>
             : <><Badge tone="ok">Новые статьи выходят</Badge> В индексе Google не меньше {w.gate.min_share}% страниц. Опустится ниже: выпуск остановится сам.</>
           : w.gate.auto === "released"
-            ? <>Новые статьи выходят: запрет сняли вручную. Сам он вернется, только если доля дойдет до {w.gate.min_share}% и снова опустится.</>
-            : <>Новые статьи выходят. Остановим их сами, если в индексе Google станет меньше {w.gate.min_share}% страниц и не меньше 50 страниц Google не возьмет.</>}
+            ? <>Запрет новых статей сняли вручную. Сам он вернется, только если доля дойдет до {w.gate.min_share}% и снова опустится.</>
+            : <>Запрета новых статей нет. Поставим его сами, если в индексе Google меньше {w.gate.min_share}% страниц и хотя бы 50 Google не прочитал или не взял.</>}
       </p>
       {w.cycle && <PageCycleBlock cycle={w.cycle} />}
       {groups.length > 0 ? groups.map((g) => <Group key={g.kind} kind={g.kind} count={g.count} rows={g.rows} decide={decide && ((r, s) => decide(r, g.kind, s))} onEdit={onEdit}

@@ -330,6 +330,12 @@ class Queue(Base):
         self.branch("gen/kuhni/2026-12-18-1")
         self.assertEqual(self.one(self.run_queue(["gen/kuhni/2026-12-18-1"]))["action"], "review")
 
+    def test_unreadable_pages_do_not_break_the_queue(self):
+        self.client()
+        (self.repo / "content/kuhni/site-pages.tsv").write_bytes("https://a.ru/\tКухни\n".encode("cp1251"))
+        self.commit()
+        self.assertEqual(self.one(self.run_queue())["action"], "topics")
+
     def test_written_topic_is_not_pending(self):
         self.client()
         self.plan("kuhni", [ROW, ROW2])

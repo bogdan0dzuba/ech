@@ -382,14 +382,15 @@ def _evaluate(db: Session, row: PageWatch, at: datetime) -> None:
     if state == "open" and holds(row, at):  # запрет держал выпуск до этого итога: сроки ждавших PR идут отсюда
         row.released_at = at
     row.gate_state, row.gate_reason, row.gate_at = state, reason, at
-    if decide_auto(row):
+    buckets = Counter(p.bucket for p in fresh)
+    if decide_auto(row, buckets):
         _journal(db, row.client_id, None, "system", "page_watch.auto_hold", {"min_share": need})
     if not fresh:  # Google ничего не ответил: дня в истории нет, а не «0 в индексе»
         return
     seen = [p for p in pages if p.yandex_in_search is not None and p.yandex_at >= at - FRESH]
     values = {"total": total, "checked": row.checked, "indexed": row.indexed,
               "yandex_in_search": sum(1 for p in seen if p.yandex_in_search) if seen else None,
-              "buckets": dict(Counter(p.bucket for p in fresh))}
+              "buckets": dict(buckets)}
     db.execute(insert(PageWatchDay).values(client_id=row.client_id, day=at.date(), **values).on_conflict_do_update(
         index_elements=[PageWatchDay.client_id, PageWatchDay.day], set_=values))
 
@@ -721,18 +722,22 @@ def configure(db: Session, client_id, enabled: bool, hold_new: bool, user_id) ->
         if why is not None:
             db.rollback()
             raise WatchError(why, 409)
-    auto = row.auto_state == "held"
-    if holds(row, now()) and not hold_new:
+    # Запрет проверки (held) снимает только отдельное действие «снять запрет»: включение и выключение проверки
+    # присылают hold_new заодно, а открытая с вечера страница о ночном запрете не знает.
+    auto = row.auto_state == "held" and enabled != row.enabled
+    own = hold_new
+    if row.auto_state == "held" and hold_new and not (enabled and not row.enabled):
+        own = row.hold_new  # кабинет вернул запрет проверки как включенный: запретом владельца он не становится
+    if holds(row, now()) and not hold_new and not auto:
         row.released_at = now()
-        row.auto_state = "released"  # решение человека: сами не остановим, пока доля не дойдет до порога
+        if row.auto_state == "held" or row.gate_reason == "low":
+            row.auto_state = "released"  # решение при известном заторе: не остановим, пока доля не дойдет до порога
         db.flush()
     if row.enabled and not enabled:
         forget(db, client_id)
         db.refresh(row)
-    # запрет проверки кабинет показывает как включенный (hold_new в ответе) и возвращает его с другими настройками:
-    # запретом владельца он от этого не становится
-    row.enabled, row.hold_new, row.updated_by, row.updated_at = enabled, hold_new and not auto, user_id, now()
-    _journal(db, client_id, user_id, "client", "page_watch.settings", {"enabled": enabled, "hold_new": hold_new})
+    row.enabled, row.hold_new, row.updated_by, row.updated_at = enabled, own, user_id, now()
+    _journal(db, client_id, user_id, "client", "page_watch.settings", {"enabled": enabled, "hold_new": own})
     db.commit()
 
 

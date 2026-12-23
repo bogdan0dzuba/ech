@@ -71,7 +71,7 @@ describe("Страницы в поиске", () => {
     expect(await screen.findByText(/Echo AI остановил выпуск сам/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Снять запрет новых статей" }));
     await waitFor(() => expect(api.savePageWatch).toHaveBeenCalledWith({ enabled: true, hold_new: false }));
-    expect(await screen.findByText(/запрет сняли вручную/)).toBeTruthy();
+    expect(await screen.findByText(/Запрет новых статей сняли вручную/)).toBeTruthy();
   });
 
   it("Google ответил не обо всех адресах: проход не выглядит успешным", async () => {

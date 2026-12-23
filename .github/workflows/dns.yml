@@ -18,9 +18,13 @@ on:
         type: string
         default: "159.194.252.11"
       zone:
-        description: "Зона (должна входить в ALLOWED_ZONES скрипта)"
+        description: "Зона (из ALLOWED_ZONES скрипта, а с cname из CNAME_ZONES)"
         type: string
         default: "echo-ai.tech"
+      cname:
+        description: "Вместо A: цель CNAME <токен>.b.echo-ai.tech без точки в конце, только имя blog в тестовых зонах из CNAME_ZONES скрипта; пусто: обычная запись A"
+        type: string
+        default: ""
       wait:
         description: "check: сколько секунд ждать публичные резолверы"
         type: string
@@ -70,6 +74,7 @@ jobs:
           IP: ${{ inputs.ip }}
           ZONE: ${{ inputs.zone }}
           WAIT: ${{ inputs.wait }}
+          CNAME: ${{ inputs.cname }}
         run: |
           set -euo pipefail
           if [[ "$ACTION" != "check" ]]; then
@@ -77,4 +82,4 @@ jobs:
             echo "::add-mask::$BEGET_API_PASSWORD"
           fi
           [[ "$WAIT" =~ ^[0-9]{1,4}$ ]] || { echo "::error::wait должен быть числом"; exit 1; }
-          python3 -I scripts/beget_dns.py --action "$ACTION" --names "$NAMES" --ip "$IP" --zone "$ZONE" --wait "$WAIT"
+          python3 -I scripts/beget_dns.py --action "$ACTION" --names "$NAMES" --ip "$IP" --zone "$ZONE" --wait "$WAIT" --cname "$CNAME"

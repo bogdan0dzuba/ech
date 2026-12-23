@@ -24,6 +24,7 @@ import { nextFact, stopReason } from "./home/packageNowModel";
 import { AiBlock, PlanBlock } from "./home/PlanAndAi";
 import { PromotionHome, promotionHold } from "./home/PromotionHome";
 import { PackageNow } from "./home/PackageNow";
+import { SiteLinks } from "./home/SiteLinks";
 import { SiteNow } from "./home/SiteNow";
 import { FreshNow } from "./FreshNow";
 import { TopOfPeriod, WorkAndResults } from "./home/Summary";
@@ -464,6 +465,7 @@ function ActiveHome({ notice }: { notice: { ok: boolean; text: string } | null }
           <AiBlock support={support} />
           {isTeam(me) && <V10Health google={{ gsc: googleNums, ga4: freshGoogle.ga4 }} />}
         </div>}
+        {v10 && <SiteLinks />}
         {v10 && noNumbers && freshNow}
         <More wrap={v10}>
         {v10 && <p className="small muted" data-testid="home-launch-summary">{head}</p>}

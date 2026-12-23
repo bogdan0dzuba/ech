@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -206,6 +206,24 @@ describe("Аудит сайта в кабинете", () => {
     sessionStorage.setItem(PENDING_KEY, KEY);
     await show("/audit", owner, { checkAuditClaim: vi.fn().mockRejectedValue(new ApiRequestError("network", 0)) });
     await screen.findByText(/Нет связи с сервером/);
+    expect(sessionStorage.getItem(PENDING_KEY)).toBe(KEY);
+  });
+
+  it("сбой сервера (500) оставляет ключ: при проверке и при привязке", async () => {
+    sessionStorage.setItem(PENDING_KEY, KEY);
+    await show("/audit", owner, { checkAuditClaim: vi.fn().mockRejectedValue(new ApiRequestError("internal_error", 500)) });
+    await screen.findByText(/Сервер не смог выполнить запрос/);
+    expect(sessionStorage.getItem(PENDING_KEY)).toBe(KEY);
+    cleanup();
+    const api = await show("/audit", owner, {
+      checkAuditClaim: vi.fn().mockResolvedValue({ already: false, report: { domain: "example.ru", domain_display: "example.ru", status: "done", created_at: summary.created_at, checked_at: null } }),
+      claimAuditReport: vi.fn().mockRejectedValue(new ApiRequestError("internal_error", 500)),
+    });
+    const card = await screen.findByRole("region", { name: "Привязать отчет аудита к кабинету?" });
+    const bind = within(card).getByRole("button", { name: "Привязать отчет" });
+    await userEvent.click(bind);
+    await waitFor(() => expect(bind).toHaveProperty("disabled", false));
+    expect(api.claimAuditReport).toHaveBeenCalledTimes(1);
     expect(sessionStorage.getItem(PENDING_KEY)).toBe(KEY);
   });
 

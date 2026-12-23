@@ -786,11 +786,13 @@ def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
         return next(s for s in client_progress.build(db, db.get(Client, cid))["steps"] if s["key"] == "site_study")
     s = step()
     assert (s["who"], s["code"]) == ("team", "plan_failed")
-    assert "сайт не ответил вовремя. Сервер повторит проверку сам, ближайшая попытка" in s["text"] and "МСК" in s["text"]
+    assert "сайт не ответил вовремя. Сервер повторит проверку сам, ближайшая попытка" in s["text"]
+    assert "МСК" in s["text"]
     assert "shop.ru" not in s["text"]  # текст уходит в Telegram команды
     age(db, 70)
     assert "в ближайшие минуты" in step()["text"]
-    db.execute(text("UPDATE site_plan SET result = result || jsonb_build_object('retries', :n)"), {"n": len(svc.RETRY_HOURS)})
+    db.execute(text("UPDATE site_plan SET result = result || jsonb_build_object('retries', :n)"),
+               {"n": len(svc.RETRY_HOURS)})
     db.commit()
     assert "больше не повторит" in step()["text"] and "запустите проверку заново" in step()["text"]
     db.execute(text("UPDATE site_plan SET result = result - 'retries'"))
@@ -810,7 +812,8 @@ def test_team_step_names_the_reason_and_who_acts(web, db, gw, monkeypatch):
     assert (step()["who"], step()["code"]) == ("team", "plan_interrupted")
     monkeypatch.setenv("ECHO_SITE_AUTO_PLAN", "on")
     assert web.get("/api/site/plan").json()["retry_at"] is None  # у обрывов свой предел
-    db.execute(text("UPDATE site_plan SET running = false, result = (result - 'interrupted') || '{\"status\": \"ok\"}'"))
+    db.execute(text("UPDATE site_plan SET running = false,"
+                    " result = (result - 'interrupted') || '{\"status\": \"ok\"}'"))
     db.commit()
     assert (step()["who"], step()["code"]) == ("system", "no_pages")  # проверка прошла, список дочитывается
     db.execute(text("UPDATE site_plan SET result = result || '{\"status\": \"no_data\"}', site_url = 'https://old.ru'"))

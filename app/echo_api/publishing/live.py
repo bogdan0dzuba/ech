@@ -186,9 +186,12 @@ class LiveSource:
         bind = db.get_bind()
         chat_id = loaded.chat_id
 
-        def on_access_problem(reason: str) -> None:
+        def on_access_problem(reason: str, sent_at) -> None:
+            if reason == "token_invalid":  # общий бот: в этом запуске не берем строки и остальных клиентов
+                self._tg_bot_ok = False
+                return
             with Session(bind=bind) as own:  # отдельная сессия: транзакция публикатора не фиксируется отметкой доступа
-                tg_channel.mark_problem(own, client_id, chat_id, reason)
+                tg_channel.mark_problem(own, client_id, chat_id, reason, sent_at)
 
         try:
             api = TelegramApi(TelegramConfig(loaded.token), self._tg_transport)

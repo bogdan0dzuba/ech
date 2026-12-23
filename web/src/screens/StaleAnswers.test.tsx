@@ -281,6 +281,18 @@ describe("код Telegram и запоздалое чтение (п. 14)", () => 
   const connected = { ...empty, status: "active", channel: "kuhni", channel_title: "Кухни" };
   const changed = () => act(async () => void window.dispatchEvent(new Event(TELEGRAM_CHANGED)));
   const start = () => userEvent.click(screen.getByRole("button", { name: /Подключить/ }));
+
+  it("адрес сайта сменили: переключатель анонсов перечитан", async () => {
+    const site = { url: "https://old.example", engine: "tilda", metrika_counter_id: null, webmaster_host_id: null } as Me["site"];
+    const on = { ...connected, autopost: true, site: "https://old.example" };
+    const getTelegramAccess = vi.fn().mockResolvedValueOnce(on).mockResolvedValue({ ...on, autopost: false, site: "https://new.example" });
+    await show(<TelegramAccess />, { ...base, site }, "/connect", { getTelegramAccess });
+    await screen.findByRole("checkbox", { name: /old\.example/ });
+    await update({ ...base, site: { ...site!, url: "https://new.example" } });
+    const box = await screen.findByRole<HTMLInputElement>("checkbox", { name: /new\.example/ });
+    expect(box.checked).toBe(false);
+  });
+
   const issueTelegramCode = vi.fn(async () => ({ ...waiting, code: "kanal-1" }));
 
   it("чтение, начатое до выдачи кода, его не убирает", async () => {

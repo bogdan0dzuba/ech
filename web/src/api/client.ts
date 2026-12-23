@@ -1556,6 +1556,7 @@ export function normalizeTelegram(raw: unknown): TelegramAccess {
     add_url: typeof r.add_url === "string" && r.add_url.startsWith("https://t.me/") ? r.add_url : null,
     channel: strOrNull(r.channel), channel_title: strOrNull(r.channel_title), checked_at: strOrNull(r.checked_at),
     pending: telegramPending(r.pending), autopost: r.autopost === true,
+    autopost_version: strOrNull(r.autopost_version), site: strOrNull(r.site),
     consent_version: typeof r.consent_version === "string" ? r.consent_version : "",
     problem: strOrNull(r.problem),
   };
@@ -4136,7 +4137,8 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     },
     confirmTelegram: async (input: TelegramConfirm) => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/confirm", input)),
     checkTelegramAccess: async () => normalizeTelegram(await must<unknown>("POST", "/api/connections/telegram/check")),
-    setTelegramAutopost: async (enabled: boolean) => normalizeTelegram(await must<unknown>("PUT", "/api/connections/telegram/autopost", { enabled })),
+    setTelegramAutopost: async (enabled: boolean, expected: string | null) =>
+      normalizeTelegram(await must<unknown>("PUT", "/api/connections/telegram/autopost", expected === null ? { enabled } : { enabled, expected })),
     disconnectTelegram: async () => {
       const r = asObj(await must<unknown>("DELETE", "/api/connections/telegram"));
       return { disconnected: r.disconnected === true };

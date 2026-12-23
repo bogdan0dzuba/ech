@@ -955,7 +955,7 @@ export const scenarios = {
     await shot("telegram-found");
     await card.getByRole("button", { name: "Да, разрешить и подключить" }).click();
     await card.getByText("Канал подключен, анонсы новых статей включены.").waitFor();
-    const auto = card.getByRole("checkbox", { name: "Публиковать анонсы новых статей автоматически" });
+    const auto = card.getByRole("checkbox", { name: /^Публиковать анонсы новых статей .*автоматически$/ });
     check(await auto.isChecked(), "подтверждение канала включает анонсы");
     await noYo("подключенный Telegram-канал");
     await noOverflow("подключенный Telegram-канал");

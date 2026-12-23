@@ -47,7 +47,7 @@ echo json_encode(array('db' => (object) $GLOBALS['db'], 'html' => $html));
 
 
 def page(values, user=0, post=None):
-    """Открыть (post=None) или отправить форму, когда в базе values и user. Возвращает (значения, пользователь, html)."""
+    """Открыть (post=None) или отправить форму, когда в базе values и user: (значения, пользователь, html)."""
     db = {"echo_ai_connect": values, "echo_ai_connect_user": user}
     out = subprocess.run(["php", "-d", "display_errors=stderr", "-r", WORDPRESS, "--", str(PLUGIN)],
                          input=json.dumps({"db": db, "post": post or {}}), capture_output=True, text=True, timeout=30,

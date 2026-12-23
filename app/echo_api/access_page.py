@@ -132,8 +132,8 @@ a { color: #2358b8 }
      }
      return await response.json();
    } catch (_) {
-     throw limit.signal.aborted ? new Error('timeout')
-       : refusal || new Error(path === 'status' ? 'request' : 'unknown');
+     // сорвалось чтение: ничего не менялось, прежний экран остается
+     throw refusal || new Error(path === 'status' ? 'request' : limit.signal.aborted ? 'timeout' : 'unknown');
    } finally { clearTimeout(timer); }
  }
  function add(parent, tag, text, cls) {
@@ -260,7 +260,7 @@ a { color: #2358b8 }
    return {open:true, connected:false};
  }
  // состояние без действия человека: опрос, возврат на вкладку
- let turn = 0, answered = 0; // чтения идут разом: ответ, начатый раньше уже полученного, устарел, даже если экран тот же
+ let turn = 0, answered = 0; // чтения идут разом: начатое раньше уже полученного устарело, даже если экран тот же
  async function reread() {
    if (!last) return load(); // на экране ничего нет: обычная загрузка со своими сообщениями
    const before = last, mine = ++turn;
@@ -761,6 +761,7 @@ a { color: #2358b8 }
    failed: 'Сайт не подключился. Нажмите «Подключить сайт» еще раз, а если не помогло, напишите тому, кто ' +
      'прислал ссылку.'
  };
+ let unsure = ''; // исход последнего шага неизвестен: слова об этом держатся, пока состояние не прочитано
  function refuse(code) {
    if (code === 'gone') {  // больше не опрашиваем
      by('content').hidden = true; tgStatus = ''; last = null; dead = true;
@@ -768,7 +769,7 @@ a { color: #2358b8 }
    }
    by('retry').hidden = dead || Boolean(last); // первая загрузка сорвалась: на экране ничего нет, даем повторить
    notice(texts[code] || (last ? 'Не удалось продолжить. Проверьте интернет и попробуйте снова.'
-     : 'Страница не загрузилась. Проверьте интернет и нажмите «Повторить».'));
+     : unsure || 'Страница не загрузилась. Проверьте интернет и нажмите «Повторить».'));
  }
  // итог действия неизвестен или работу остановили: само действие не повторяем, показываем, что есть на сервере
  async function settled(code) {
@@ -777,9 +778,10 @@ a { color: #2358b8 }
      if (error.message === 'gone') return refuse('gone');
      if (code === 'service_hold') return refuse(code);
      // прошел ли шаг, неизвестно: прежние кнопки звали бы повторить его. «Повторить» здесь только перечитывает
-     last = null; by('content').hidden = true; by('retry').hidden = false;
-     return notice('Ответ не пришел, и обновить страницу не вышло. Прошел ли последний шаг, пока неизвестно. ' +
-       'Проверьте интернет и нажмите «Повторить»: страница покажет, что получилось.');
+     last = null; by('content').hidden = true;
+     unsure = 'Ответ не пришел, и обновить страницу не вышло. Прошел ли последний шаг, пока неизвестно. ' +
+       'Проверьте интернет и нажмите «Повторить»: страница покажет, что получилось.';
+     return refuse(code);
    }
    if (code !== 'service_hold' && last.held !== true) notice((code === 'timeout'
      ? 'Ответ не пришел, мы перестали ждать.' : 'Ответ не дошел.') + ' Ниже то, что известно сейчас. Если шаг не ' +

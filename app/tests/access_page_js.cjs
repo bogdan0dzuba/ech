@@ -886,6 +886,23 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
     assert.equal(page.elements.retry.hidden, true);
     assert.equal(page.elements.notice.textContent, ''); // «вход не завершился» второй раз не говорим
   }
+  // опрос и повтор тоже сорвались: слова о неизвестном исходе остаются
+  const cutOff = setup('#secret', {replies: [{...ready, telegram:tg('waiting', {expires_at:'1'})}]});
+  await settle();
+  await button(last(cutOff), 'Показать новый код').onclick();
+  await cutOff.tick(); await settle();
+  assert.equal(cutOff.calls.length, 4);
+  assert.match(cutOff.elements.notice.textContent, /Прошел ли последний шаг, пока неизвестно/);
+  // зависло само чтение, действия не было: прежний экран остается
+  const onlyRead = setup('#secret', {replies: [status, 'hang', half]});
+  await settle();
+  onlyRead.restore(); await settle();
+  onlyRead.expire(); await settle();
+  assert.equal(onlyRead.calls.length, 2);
+  assert.equal(onlyRead.elements.content.hidden, false);
+  assert.match(onlyRead.elements.notice.textContent, /Не удалось продолжить/);
+  await onlyRead.online(); await settle();
+  assert.equal(onlyRead.text(0), 'Яндекс | Подключено');
   // пункт 32: ссылка погашена, страницу вернули из истории: не перечитываем, сообщение остается
   const buried = setup('#secret', {replies: [status, 410, 503]});
   await settle();

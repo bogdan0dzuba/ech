@@ -112,13 +112,13 @@ def _text(raw, field: str, index: int, required: bool) -> str:
     return value
 
 
-def _demand(raw, index: int, today: date, source_set: str):
+def _demand(raw, index: int, today: date, source_set: str, measured: bool):
     if raw is None:
         return None
-    if source_set != "manual":
+    if source_set != "manual" and not measured:
         # число от модели не проверить: выдать его за Вордстат значит нарушить «у числа есть источник» (приемка, Д3)
         raise TopicSetError("demand_from_model", index, "demand")
-    if not isinstance(raw, dict) or set(raw) - {"count", "month", "region", "checked_at", "source", "snapshot"}:
+    if not isinstance(raw, dict) or set(raw) - {"count", "month", "region", "checked_at", "source", "snapshot", "phrase"}:
         raise TopicSetError("bad_demand", index, "demand")
     count = raw.get("count")
     if isinstance(count, bool) or not isinstance(count, int) or not 0 <= count <= MAX_DEMAND:
@@ -140,8 +140,9 @@ def _demand(raw, index: int, today: date, source_set: str):
     if not isinstance(snapshot, str) or not _SNAPSHOT.fullmatch(snapshot) or ".." in snapshot:
         raise TopicSetError("bad_demand", index, "demand.snapshot")
     region = _text(raw.get("region"), "region", index, False)
+    phrase = _text(raw.get("phrase"), "query", index, False)
     return {"count": count, "month": month, "region": region or None, "checked_at": checked, "source": source,
-            "snapshot": snapshot}
+            "snapshot": snapshot, **({"phrase": phrase} if phrase else {})}
 
 
 def page_url_ok(value) -> bool:
@@ -189,12 +190,37 @@ def close_topics(a: frozenset, a_segment: frozenset, b: frozenset, b_segment: fr
     return query_norm.jaccard(a, b) >= query_norm.SIMILARITY
 
 
-def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: frozenset = frozenset()) -> bool:
+_HOME_PATH = re.compile(r"/*((ru|en|uk|be|kk|uz|de|fr|es|zh)/*)?(index\.(html?|php))?", re.IGNORECASE)
+
+
+def is_home(url) -> bool:
+    """Главная: корень сайта, /index.html, /index.php и корень языка (/ru/); /it/ или /pr/ это раздел
+    услуги, а не язык."""
+    if not isinstance(url, str):
+        return False
+    _host, _slash, path = re.split(r"[?#]", url.split("://", 1)[-1])[0].partition("/")
+    return _HOME_PATH.fullmatch(path) is not None
+
+
+def home_head(url, title) -> frozenset | None:
+    """Основы начала заголовка главной, до двоеточия, запятой, черты или тире: чему посвящен сайт целиком («Стоматология
+    Улыбка в Казани: имплантация, брекеты» → стоматология, улыбка). Дальше обычно список услуг. Не главная: None."""
+    if not is_home(url):
+        return None
+    return stemset(re.split(r"[:,;|•—–]|\s-\s", title if isinstance(title, str) else "", maxsplit=1)[0])
+
+
+def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: frozenset = frozenset(),
+           head: frozenset | None = None) -> bool:
     """Своя страница уже отвечает на запрос. Для страницы отрасли это любая страница, где названы и отрасль, и хоть что-то
     еще из запроса («Клиенты для юристов: компании под вашу практику» для «поиск клиентов для юристов»); общая страница
     услуги без отрасли ее не заменяет. Обратно тоже: наша статья под отрасль (page_segment) общую тему услуги не закрывает.
     Слова «сайт», «услуга», «компания» сами по себе услугу не называют; но почти тот же
-    заголовок («Сайты для клиник» для «создание сайта клиники») это та же страница, как и у обычной темы."""
+    заголовок («Сайты для клиник» для «создание сайта клиники») это та же страница, как и у обычной темы.
+    head (home_head): страница главная. Ее заголовок перечисляет все услуги сразу, и слова темы внутри него еще не страница
+    этой услуги. Главная отвечает на запрос, если заголовок почти тот же или все слова запроса в его начале."""
+    if head is not None and not stems <= head and query_norm.jaccard(stems, page) < query_norm.SIMILARITY:
+        return False
     if segment:
         return segment <= page and (bool((stems - segment - _SEGMENT_COMMON) & page) or _similar(stems, page))
     if not page_segment <= stems:
@@ -202,9 +228,20 @@ def covers(stems: frozenset, segment: frozenset, page: frozenset, page_segment: 
     return _similar(stems, page)
 
 
-def validate_topic_set(body, today: date | None = None) -> dict:
+def without_demand(clean: dict) -> dict:
+    """Проверенный набор без чисел спроса: по нему узнается тот же набор до и после замера Вордстата."""
+    return {**clean, "topics": [{**t, "demand": None} for t in clean["topics"]]}
+
+
+def has_demand(topics) -> bool:
+    return any(t.get("demand") for t in topics or [])
+
+
+def validate_topic_set(body, today: date | None = None, measured: bool = False) -> dict:
     """Проверить набор тем (формат docs/STRATEGY.md, раздел 4). Возвращает чистый набор; ошибка: TopicSetError.
-    Неверное поле отклоняет весь набор: частично загруженный набор выдавал бы пропуски за отказ темы."""
+    Неверное поле отклоняет весь набор: частично загруженный набор выдавал бы пропуски за отказ темы.
+    measured: набор пришел доставкой, где спрос ставит из снимка Вордстата упаковка (scripts/content_ext_pack.py), стерев
+    все, что написал автор набора: только тогда число принимается и у набора от модели."""
     today = today or datetime.now(UTC).date()
     if not isinstance(body, dict) or set(body) - {"source", "generator", "brief_sha", "topics"}:
         raise TopicSetError("bad_body")
@@ -239,7 +276,7 @@ def validate_topic_set(body, today: date | None = None) -> dict:
             "intent": intent,
             "asset": _text(raw.get("asset"), "asset", i, False),
             "reason": _text(raw.get("reason"), "reason", i, False),
-            "demand": _demand(raw.get("demand"), i, today, source),
+            "demand": _demand(raw.get("demand"), i, today, source, measured),
             **_pages(raw.get("pages"), i),
             **_segment(raw.get("segment"), i, query, segments),
         })
@@ -377,11 +414,32 @@ def pages_state(plan_row: dict | None, index: dict | None) -> str:
     return "unanswered" if index["unreadable"] else "links_lost" if index["lost"] else "no_pages"
 
 
+def _address(url: str) -> str:
+    host, slash, path = url.split("://", 1)[-1].partition("/")
+    return (host.lower().removeprefix("www.") + slash + path).rstrip("/")
+
+
+def _nearest(pages: list, stems: frozenset, segment: frozenset, intent: str) -> dict | None:
+    """Самая близкая своя страница под запрос, а не первая по списку: тему «лечение кариеса» закрывает страница услуги,
+    а не общий список. Главный запрос сайта («стоматология») остается у главной, а не уходит на «Детскую стоматологию»,
+    пока нет страницы почти с тем же заголовком. При равной близости: для покупки страница услуги, для остальных
+    намерений статья."""
+    found = [p for p in pages if covers(stems, segment, p["key"], p.get("segment", frozenset()), p.get("head"))]
+    first = "page" if intent in PAGE_UPDATE_INTENTS else "article"
+
+    def rank(p: dict) -> tuple:
+        near = query_norm.jaccard(stems, p["key"])
+        return near >= query_norm.SIMILARITY or stems <= (p.get("head") or frozenset()), near, p["kind"] == first
+
+    return max(found, key=rank, default=None)
+
+
 def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None):
     """Свои страницы для проверки дублей: индекс страниц сайта (карта сайта целиком и дочитывание, Issue #624), индекс
     обхода плана оптимизации того же адреса и статьи клиента. status: ok (список полный: индекс по карте сайта полный
     или почти полный, либо обход полный), partial (что-то прочитано, но не все), none (списка страниц нет). Только ok
-    допускает «новую» статью (приемка схемы, Д1). Страницы под noindex тоже свои (Issue #624). why: чего не хватает в
+    допускает «новую» статью (приемка схемы, Д1). Страницы под noindex тоже свои (Issue #624). Страница списка с адресом
+    нашей статьи это статья, а не страница услуги: иначе тема по ней уходила бы человеку. why: чего не хватает в
     списке: причина для «нужна проверка», а при ok пробелы почти полного индекса (их видно в карточке темы)."""
     pages, seen, full, near = [], set(), False, False
     plan = (plan_row or {}).get("plan") if plan_row else None
@@ -396,18 +454,21 @@ def _own_pages(plan_row: dict | None, articles: list, index: dict | None = None)
         full = full or bool(index.get("complete"))
         near = not full and bool(index.get("near"))
         listed.extend(index.get("pages") or [])
+    ours = {_address(a["url"]): a for a in articles if isinstance(a.get("url"), str)}
     for p in listed:
         if not isinstance(p, dict) or not isinstance(p.get("url"), str):
             continue
-        k = p["url"].split("://", 1)[-1].removeprefix("www.").rstrip("/")
-        if k in seen:
+        address = _address(p["url"])
+        if address in seen:
             continue
-        seen.add(k)
+        seen.add(address)
+        ours_here = ours.get(address)
         for text in (p.get("title"), p.get("h1")):
             stems = stemset(text)
             if stems:
-                pages.append({"url": p["url"], "slug": None, "title": p.get("title") or p.get("h1"), "key": stems,
-                              "kind": "page", "noindex": bool(p.get("noindex"))})
+                pages.append({"url": p["url"], "slug": ours_here.get("slug") if ours_here else None,
+                              "title": p.get("title") or p.get("h1"), "key": stems,
+                              "head": home_head(p["url"], text), "kind": "article" if ours_here else "page", "noindex": bool(p.get("noindex"))})
     checked = len(seen)
     status = "ok" if (full or near) and checked else "partial" if checked or index else "none"
     why = None if status == "ok" and not near else ("нет списка страниц сайта" if status == "none" else _index_why(index, crawl, checked))
@@ -440,8 +501,9 @@ def _points(topic: dict, services: frozenset, yandex: dict | None = None, meta: 
     d = topic.get("demand")
     if d is not None:
         score += 1 + math.log10(d["count"] + 1)
-        reasons.append("спрос %s в месяц (%s, %s%s, снято %s)" % (
-            "{:,}".format(d["count"]).replace(",", " "), DEMAND_SOURCES[d["source"]], d["month"],
+        reasons.append("спрос %s в месяц%s (%s, %s%s, снято %s)" % (
+            "{:,}".format(d["count"]).replace(",", " "),
+            " по запросу «%s»" % d["phrase"] if d.get("phrase") else "", DEMAND_SOURCES[d["source"]], d["month"],
             ", " + d["region"] if d.get("region") else "", d["checked_at"]))
     else:
         reasons.append("спрос: нет данных")
@@ -481,7 +543,7 @@ def _decide(card: dict, stems: frozenset, segment: frozenset, pages: list, page_
     slug = translit(card["query"])
     match = next((p for p in pages if slug and p["kind"] == "article" and p["slug"] == slug), None)
     if match is None:
-        match = next((p for p in pages if covers(stems, segment, p["key"], p.get("segment", frozenset()))), None)
+        match = _nearest(pages, stems, segment, card["intent"])
     if match is not None:
         card["nearest"] = {"url": match["url"], "slug": match["slug"], "title": match["title"], "kind": match["kind"]}
         if match.get("noindex"):

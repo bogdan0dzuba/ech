@@ -45,6 +45,7 @@ from echo_api import google_oauth as go
 from echo_api import site_health as sh
 from echo_api import webmaster_sitemap as sm
 from echo_api import yandex_oauth as y
+from echo_api.article_opportunities import wilson
 from echo_api.collect_budget import CLIENT_LIMIT, SITEMAP_LIMIT, Budget, ClientTimeout
 from echo_api.models import (
     AuditLog,
@@ -86,6 +87,8 @@ KINDS = ("fix", "title", "merge", "rework", "links")
 WEAK_KINDS = ("merge", "rework")  # один вопрос о слабой странице: решение по одному виду закрывает и другой
 STATUSES = ("in_work", "done", "dismissed")
 TITLE_SHOWS, TITLE_POSITION, TITLE_CTR = 50, 10.0, 0.02  # показов за 28 дней, средняя позиция, доля кликов
+# при 50 показах один лишний клик меняет долю на 2%: «кликают мало» говорим, когда и верхняя граница доли ниже порога
+TITLE_LEVEL = 0.8  # уровень интервала Уилсона
 SIMILAR = 0.6  # доля общих слов заголовков с весом редкости, с которой страницы похожи
 ROWS_MAX = 300  # строк одного вида в ответе, общее число видно отдельно
 YANDEX_WEAK = "LOW_QUALITY"
@@ -569,7 +572,8 @@ def classify(pages: list[dict]) -> list[dict]:
         if bucket in FIX_BUCKETS:
             out.append({**p, "kind": "fix", "reason": bucket})
         elif (shows is not None and shows >= TITLE_SHOWS and p["position"] is not None
-                and p["position"] <= TITLE_POSITION and clicks < shows * TITLE_CTR):
+                and p["position"] <= TITLE_POSITION and clicks < shows * TITLE_CTR
+                and wilson(clicks, shows, TITLE_LEVEL)[1] < TITLE_CTR):
             out.append({**p, "kind": "title", "reason": "low_ctr"})
         elif yandex_weak or bucket == "crawled_not_indexed":
             reason = "both" if yandex_weak and bucket == "crawled_not_indexed" else \

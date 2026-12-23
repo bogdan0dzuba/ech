@@ -62,6 +62,17 @@ class Topics(unittest.TestCase):
                 self.assertEqual([r for _, r in dropped], [reason])
         self.assertEqual(at.filter_topics([GOOD[0]], have_queries=["высота нижних модулей"])[0], [])
 
+    def test_home_listing_services_does_not_drop_their_topics(self):
+        """Главная перечисляет услуги: как и на сервере, это еще не страница каждой из них."""
+        t = {**GOOD[0], "query": "протезирование зубов"}
+        title = "Клиника Улыбка: имплантация, протезирование зубов, лечение кариеса"
+        for path, count in (("", 1), ("/ru/", 1), ("/uslugi", 0)):
+            kept, dropped = at.filter_topics([t], "https://zub.example%s\t%s\t\n" % (path, title))
+            self.assertEqual((len(kept), [r for _, r in dropped]), (count, [] if count else ["есть своя страница"]), path)
+        self.assertEqual(at.filter_topics([t], "https://zub.example/\tПротезирование зубов\t\n")[1][0][1], "есть своя страница")
+        main = at.filter_topics([{**t, "query": "клиника"}], "https://zub.example/\t%s\t\n" % title)
+        self.assertEqual(main[1][0][1], "есть своя страница")
+
     def test_text_is_tidied_for_plan(self):
         data = at.build_set(reply(topic('тёмная  "кухня" <b>\tв интерьере')), RAW, "м")
         self.assertEqual(data["topics"][0]["query"], "темная кухня b в интерьере")

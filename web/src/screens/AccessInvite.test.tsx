@@ -60,7 +60,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     mocks.api.getSiteSetup.mockResolvedValue(setupOf(channel));
     draw();
     await waitFor(() => expect(guideLink()).toBe(G + page));
-    expect(document.querySelector("[data-connect-guide] p")!.textContent).toMatch(text);
+    expect(document.querySelector("[data-connect-guide] span")!.textContent).toMatch(text);
     fireEvent.click(screen.getByRole("button", { name: "Запросить доступы" }));
     fireEvent.click(await screen.findByText("Текст сообщения"));
     expect((screen.getByLabelText("Сообщение клиенту") as HTMLTextAreaElement).value).toMatch(new RegExp(`access-link#token\\n[^]*${page}$`));
@@ -83,7 +83,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
       mocks.api.getSiteSetup.mockRejectedValue(new Error("сеть"));
       draw();
       await waitFor(() => expect(guideLink()).toBe(G + page));
-      expect(document.querySelector("[data-connect-guide] p")!.textContent).toMatch(text);
+      expect(document.querySelector("[data-connect-guide] span")!.textContent).toMatch(text);
     } finally {
       site.engine = before;
     }
@@ -358,7 +358,7 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     await screen.findByText(/^Ссылка готова/);
     fireEvent.click(screen.getByRole("button", { name: "Скопировать инструкцию" }));
     await screen.findByText(/^Копирование недоступно/);
-    expect(screen.getByText(guideLink()!)).toBeTruthy();
+    expect(screen.getByText(/^Копирование недоступно/).textContent).toContain(guideLink()!);
     expect(screen.queryByLabelText("Сообщение клиенту")).toBeNull();
   });
 
@@ -680,8 +680,14 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, github: { ...hub, ...over } });
     draw();
     expect((await screen.findByText(/^Сайт на GitHub: /)).textContent).toMatch(want);
-    expect(screen.getByText(/он подключит/).textContent).toContain("сайт");
+    expect(screen.queryByText(/он подключит/)).toBeNull(); // ссылка отправлена: объяснять ее больше не надо (замечание 19)
     expect(document.querySelector("[data-github-next]")).toBeNull();
+  });
+
+  it("GitHub по ссылке: пока ссылки нет, среди обещанного назван сайт", async () => {
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, active: false, url: undefined, github: hub });
+    draw();
+    expect((await screen.findByText(/он подключит .*сайт/)).textContent).toContain("Регистрация и пароли не нужны");
   });
 
   it.each([
@@ -941,13 +947,16 @@ describe("«Запросить доступы» (Issue #1206)", () => {
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, yandex: "connected", google: "pending", google_missing: true, google_available: false });
     draw();
     await screen.findByText("Яндекс: подключено");
-    expect(document.body.textContent).toContain("он подключит Яндекс. Регистрация");
     expect(document.body.textContent).not.toMatch(/Google/);
+    expect(document.body.textContent).not.toContain("Регистрация"); // ссылка уже есть: что она дает, второй раз не объясняем
     cleanup();
     mocks.api.getAccessLink.mockResolvedValue({ ...issued, url: undefined, google: "connected", google_available: false });
     draw();
     await screen.findByText("Google: подключено"); // работающий доступ виден
-    expect(document.body.textContent).toContain("он подключит Яндекс. Регистрация");
+    cleanup();
+    mocks.api.getAccessLink.mockResolvedValue({ ...issued, active: false, url: undefined, yandex: "missing", google: "missing", google_available: false });
+    draw();
+    await waitFor(() => expect(document.body.textContent).toContain("он подключит Яндекс. Регистрация"));
   });
 
   it("WordPress потерял доступ: пока ссылка действует, зовем по ней же", async () => {

@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
@@ -67,6 +67,47 @@ describe("обзор и пропущенные подключения (Issue #43
     await waitFor(() => expect(step().textContent).toContain("Счетчик найдем или создадим сами. Подтвердите, что доступ дал клиент"));
     expect(step().querySelector("a")!.getAttribute("href")).toBe("/connect#site-setup");
     expect(step().querySelector("a")!.textContent).toBe("Что сделать");
+  });
+
+  it("сотруднику «Обзор» называет шаг «Моих сайтов»; без ответа сервера прежний порядок (№1206, замечание 16)", async () => {
+    const staff = { ...me, platform_role: "admin", projects: [{ id: "c1", name: "ВентПром", role: "owner", site_url: me.site!.url }] } as Me;
+    const row = { id: "c1", group: "act", next: { code: "fill_company", who: "me", reason: null, count: null, date: null }, package: null, visits: null, services: {}, report: null, articles: { published: 0, in_review: 0 } };
+    await show(staff, { siteSummary: vi.fn().mockResolvedValue(row) });
+    expect(await screen.findByText("Не заполнены сведения о компании")).toBeTruthy();
+    expect(screen.getAllByRole("link", { name: "Заполнить" }).length).toBe(1);
+    cleanup();
+    await show(staff, { siteSummary: vi.fn().mockRejectedValue(new Error("сбой")) });
+    await waitFor(() => expect(document.querySelector("[data-need]")).not.toBeNull());
+    expect(screen.queryByText("Не заполнены сведения о компании")).toBeNull();
+  });
+
+  describe("рядом с шагом «Моих сайтов» (№1206)", () => {
+    const summary = (code: string, group = "act", reason: string | null = null) => vi.fn().mockResolvedValue({ id: "c1", group, next: { code, who: "me", reason, count: null, date: null }, package: null, visits: null, services: {}, report: null, articles: { published: 0, in_review: 0 } });
+    const staffOf = (site: Me["site"]) => ({ ...me, site, platform_role: "admin", projects: [{ id: "c1", name: "ВентПром", role: "owner", site_url: site?.url ?? null }] }) as Me;
+
+    it("адреса нет: просим его один раз", async () => {
+      await show(staffOf(null), { siteSummary: summary("add_site") });
+      expect(await screen.findByRole("link", { name: "Подключить сайт" })).toBeTruthy();
+      expect(screen.queryByText("Адрес сайта не указан")).toBeNull();
+    });
+
+    it("готовая статья, которая не выйдет, видна отдельной строкой; о площадке говорит сам шаг: второй раз не пишем", async () => {
+      const article = { id: "a", slug: "a", title: "А", status: "approved", publish_at: null, updated_at: "2026-12-16T00:00:00Z", publish_target: { ready: false, kind: "blog", reason: "no_access" } };
+      const listArticles = vi.fn().mockResolvedValue([article]);
+      await show(staffOf(me.site), { listArticles, siteSummary: summary("ask_access") });
+      expect(await screen.findByText("1 готовая статья не выйдет")).toBeTruthy();
+      expect(screen.getByText("Нет доступа к Яндексу")).toBeTruthy();
+      cleanup();
+      await show(staffOf(me.site), { listArticles, siteSummary: summary("publish_action_required") });
+      expect(await screen.findByText("Некуда публиковать статьи")).toBeTruthy();
+      expect(screen.queryByText("1 готовая статья не выйдет")).toBeNull();
+    });
+  });
+
+  it("клиенту сводка сотрудника не запрашивается", async () => {
+    const siteSummary = vi.fn();
+    await show(me, { siteSummary });
+    expect(siteSummary).not.toHaveBeenCalled();
   });
 
   it("без пометок про пропуск ничего не сказано", async () => {

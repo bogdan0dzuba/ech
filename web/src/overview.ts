@@ -1,6 +1,7 @@
 // «Обзор» (Issue #568): что сказать в шапке и какое одно действие просить у клиента. Чистые функции, каждый случай проверяется тестом.
 // Правило честности: «все в порядке» только когда это известно; нет данных = «нет данных»; утвержденная статья, которой некуда выйти,
 // важнее любого подключения по желанию. Блок «Нужно от вас» по решению 134 (docs/SERVICE-CABINET.md): одно действие, только когда оно нужно.
+import type { NextStep } from "./screens/nextStep";
 import type { ArticleSummary } from "./api/types";
 import { type ReadinessTrack, type SetupStep, TRACK } from "./setup";
 import { formatPending, needsDecision, NO_SUBDOMAIN_NOTE, noSubdomain, publishBlocked, publishBlockLink, publishBlockText, releaseStatus, serverPending } from "./ui/status";
@@ -44,17 +45,30 @@ const plural = (n: number, one: string, few: string, many: string) => {
 /** Одно действие для блока «Нужно от вас». */
 export interface Need {
   /** Откуда действие: статьи не выходят, шаг запуска, статьи ждут решения. */
-  kind: "blocked" | "step" | "review";
+  kind: "blocked" | "step" | "review" | "next";
   title: string;
   note: string;
   link: string;
   linkText: string;
+  /** Код шага сервера у kind «next». */
+  code?: string;
   /** Шаг запуска, если действие это шаг. */
   stepId?: SetupStep["id"];
   /** Шаг обязательный (не «по желанию»). */
   required?: boolean;
   /** К какой готовности относится шаг (решение 926): для всего, для аналитики или для статей. */
   track?: ReadinessTrack;
+}
+
+/**
+ * То же дело, что в строке «Моих сайтов» и вверху «Подключений» (Issue #1206, замечание 16): сотруднику шаг выбирает сервер.
+ * undefined: сервер не ответил или экран открыл клиент, действует порядок needFromYou. null: сейчас ничего не нужно.
+ */
+export function needFromNext(next: NextStep): Need | null | "loading" | undefined {
+  if (next.status === "off") return undefined;
+  if (next.status === "loading") return "loading";
+  const { action, text } = next.step;
+  return action && next.mine ? { kind: "next", code: next.code, title: text, note: "", link: action.to, linkText: action.label } : null;
 }
 
 /** Почему статьи не выходят, коротко: подробно и с кнопкой на странице статьи. */

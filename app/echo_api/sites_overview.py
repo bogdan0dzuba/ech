@@ -45,6 +45,7 @@ from echo_api import publish_connection as pc
 from echo_api.models import (
     AppUser,
     Brief,
+    ClientBlog,
     Connection,
     DeletionRequest,
     Site,
@@ -293,7 +294,7 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
         return step("stopped", "paused", facts["paused"])
     publish = facts["publish"]
     if publish in ("action_required", "error"):
-        return step("act", "publish_" + publish, "me")
+        return step("act", "publish_" + publish, "me", reason="dns_pending" if facts.get("dns") else None)
     if facts["brief"]:
         return step("act", facts["brief"], "me")
     if articles["in_review"] and facts["access"] == "ok":  # раньше пакета: остаток закончившегося выходит без доплаты
@@ -372,6 +373,19 @@ def build(db: Session, user: AppUser) -> list[dict]:
     return out
 
 
+def one(db: Session, user: AppUser, member: tuple) -> list[dict]:
+    """Строка одного сайта из того же расчета: «Обзор» и «Подключения» сотрудника называют то же следующее действие,
+    что «Мои сайты» (№1206). member: пара (клиент, роль)."""
+    return _rows(db, user, [member])
+
+
+def _dns_waits(db: Session, ids: list) -> set:
+    """Блог на поддомене заведен, осталась запись домена: «некуда публиковать» про такой сайт неправда."""
+    rows = db.scalars(sa.select(ClientBlog.client_id).where(
+        ClientBlog.client_id.in_(ids), ClientBlog.enabled.is_(True), ClientBlog.verified_at.is_(None)))
+    return {cid for cid in rows if pc.status(db, cid)["fix"] == "dns_pending"}
+
+
 def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
     clients, owned = {c.id: c for c, _ in members}, {c.id for c, role in members if role == "owner"}
     ids = list(clients)
@@ -384,7 +398,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
     packages, visits = client_overview.plans(db, ids), _visits(db, sites, ids)
     reports = site_connections.reports(db, ids)
     briefs = {b.client_id: b for b in db.scalars(sa.select(Brief).where(Brief.client_id.in_(ids)))}
-    publisher = pc.publisher_state(db)
+    publisher, dns = pc.publisher_state(db), _dns_waits(db, ids)
     channels = {m: dict(db.execute(sa.select(m.client_id, m.status).where(m.client_id.in_(ids))).all())
                 for m in (TgChannel, VkChannelAccess)}
     # Ссылка просит доступ у клиента. Сам клиент подключает сервис кнопкой, ждать ему некого.
@@ -400,7 +414,7 @@ def _rows(db: Session, user: AppUser, members: list) -> list[dict]:
         analytics = stage_mod.next_action(info["stage"], sources, info["setup"])
         group, step = _next({
             "hold": holds[cid], "has_site": cid in sites, "counts": count, "link": links.get(cid),
-            "analytics": analytics, "publish": publish,
+            "analytics": analytics, "publish": publish, "dns": cid in dns,
             "paused": _paused(client, user.id),
             "merge": count["pubs"]["awaiting"] > count["page_wait"] + count["index_wait"],
             "brief": _brief(db, cid, briefs.get(cid)),

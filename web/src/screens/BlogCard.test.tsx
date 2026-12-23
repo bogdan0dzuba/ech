@@ -322,12 +322,12 @@ describe("инструкция для человека и задание для 
     expect(document.querySelector('[data-record="a"]')!.textContent).not.toContain("Прокси");
   });
 
-  it("«Скопировать для ИИ» копирует задание с точными значениями и без лишнего", async () => {
+  it("«Скопировать задание» копирует задание с точными значениями и без лишнего", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     await open({ getBlog: vi.fn().mockResolvedValue(saved), getProbe: vi.fn().mockResolvedValue(cfProbe) });
     await waitFor(() => expect(document.querySelector("[data-provider='cloudflare']")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Скопировать для ИИ" }));
+    fireEvent.click(screen.getByRole("button", { name: "Скопировать задание" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledOnce());
     const text = writeText.mock.calls[0][0] as string;
     expect(text).toContain("Значение: 159.194.252.11");
@@ -343,7 +343,7 @@ describe("инструкция для человека и задание для 
   it("буфер недоступен: текст задания раскрывается, чтобы выделить вручную", async () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText: vi.fn().mockRejectedValue(new Error("denied")) }, configurable: true });
     await open({ getBlog: vi.fn().mockResolvedValue(saved) });
-    fireEvent.click(await screen.findByRole("button", { name: "Скопировать для ИИ" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Скопировать задание" }));
     await waitFor(() => expect((document.querySelector("[data-ai-task] details") as HTMLDetailsElement).open).toBe(true));
   });
 
@@ -366,7 +366,7 @@ describe("инструкция для человека и задание для 
     await waitFor(() => expect(document.querySelector("[data-trouble]")).toBeTruthy());
     expect(document.querySelector('[data-record="a"]')!.textContent).toContain("неверное значение");
     expect(document.querySelector('[data-record="txt"]')!.textContent).toContain("не найдена");
-    expect(document.querySelector("[data-trouble]")!.textContent).toContain("Скопировать для ИИ");
+    expect(document.querySelector("[data-trouble]")!.textContent).toContain("Скопировать задание");
   });
 });
 

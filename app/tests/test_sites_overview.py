@@ -1025,6 +1025,37 @@ def test_query_count_does_not_grow(web, db):
     assert db.scalar(select(Client.id).limit(1)) and db.scalar(select(Site.id).limit(1))
 
 
+def test_one_site_is_the_same_row(web, db):
+    """«Обзор» и «Подключения» берут ту же строку, что «Мои сайты». Чужой сайт не отдается."""
+    user, own = me(web, db)
+    cid = make(db, yandex="active", url="https://one.example.test")
+    join(db, user, cid, "member")
+    foreign = make(db, url="https://foreign.example.test")
+    db.commit()
+    for pid in (own, str(cid)):
+        assert web.get(f"/api/projects/{pid}/overview").json()["sites"] == [by_id(web)[pid]]
+    assert web.get(f"/api/projects/{foreign}/overview").status_code == 404
+
+
+def test_blog_waits_for_domain_record(web, db):
+    """Блог заведен, нет записи домена: причину называем, а «некуда публиковать» остается только без блога."""
+    user, _ = me(web, db)
+    ids = {}
+    for name, blog in (("dns", {}), ("ready", {"verified_at": now()}), ("none", None)):
+        cid = ids[name] = make(db, yandex="active", metrika_counter_id="11",
+                               webmaster_host_id=f"https:{name}.example.test:443",
+                               url=f"https://{name}.example.test", engine="tilda", blog_place="subdomain")
+        join(db, user, cid)
+        rec(db, cid, "goals", {"visits": 5})
+        if blog is not None:
+            db.add(ClientBlog(client_id=cid, host=f"blog.{name}.example.test", verify_token=name, enabled=True, **blog))
+    db.commit()
+    assert so._dns_waits(db, list(ids.values())) == {ids["dns"]}
+    group, step = so._next(facts(publish="action_required", dns=True), True)
+    assert (group, step) == ("act", {"code": "publish_action_required", "who": "me", "reason": "dns_pending"})
+    assert "reason" not in so._next(facts(publish="action_required"), True)[1]
+
+
 def test_requires_login(web):
     assert web.get("/api/projects/overview").status_code == 401
 

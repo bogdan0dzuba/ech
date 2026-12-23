@@ -2313,6 +2313,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         return { id: p.id, ...(main ? demoFacts(demoSite("run", "ok", "on", google ? "on" : "off", "on"), 71, 820, 5.2) : demoSite("act", "ask_access", "off", "off", "off")) };
       });
     },
+    async siteSummary(id) {
+      return (await this.sitesOverview()).find((x) => x.id === id) ?? null;
+    },
     async siteConnections(id) {
       need();
       await delay(150);

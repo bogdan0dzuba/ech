@@ -3980,6 +3980,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     setTeamProject: (project_id) => must<{ project_id: string | null }>("PUT", "/api/projects/team", { project_id }),
     listProjects: async () => normalizeProjectList(await must<unknown>("GET", "/api/projects")),
     sitesOverview: async () => normalizeSites(await must<unknown>("GET", "/api/projects/overview")),
+    siteSummary: async (id) => normalizeSites(await must<unknown>("GET", `/api/projects/${encodeURIComponent(id)}/overview`))[0] ?? null,
     siteConnections: async (id) => normalizeSiteConnections(await must<unknown>("GET", `/api/projects/${encodeURIComponent(id)}/connections`)),
     siteReport: async (id) => normalizeSiteReport(await must<unknown>("GET", `/api/projects/${encodeURIComponent(id)}/weekly-report`)),
     siteReportPdf: async (id, week) => (await raw("GET", `/api/projects/${encodeURIComponent(id)}/weekly-report.pdf?week=${encodeURIComponent(week)}`, undefined, undefined, "application/pdf, application/json")).blob(),

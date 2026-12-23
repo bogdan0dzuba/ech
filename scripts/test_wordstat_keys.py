@@ -348,5 +348,37 @@ class WriterTests(unittest.TestCase):
             self.assertEqual(ga.load_plan(cdir)[0][0].keys, ["собрать базу компаний"])
 
 
+class SiteQueries(unittest.TestCase):
+    HEAD = "# queries_yandex=1\n# fetched=2026-12-20\n# запрос<TAB>показы\n"
+
+    def found(self, text, today=TODAY):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / wk.SITE_FILE).write_text(text, encoding="utf-8")
+            return wk.site_queries(Path(tmp), today)
+
+    def test_first_page_is_left_out_and_forms_are_summed(self):
+        fetched, rows = self.found(self.HEAD + "база компаний\t100\t3\t30.0\nбазы компаний\t50\t0\t15.0\nпоиск клиентов\t900\t9\t10.0\n"
+                                   "список фирм\t20\tнет данных\tнет данных\nремонт котла\t10\t1\t3.0\nремонт котлов\t300\t0\t30.0\n")
+        self.assertEqual(fetched, "2026-12-20")
+        self.assertEqual(rows, [("база компаний", 150, "25.0"), ("список фирм", 20, "нет данных")])
+
+    def test_withdrawn_old_and_missing_are_refused(self):
+        for text, today in (("# queries_yandex=1\n# withdrawn=1\n", TODAY), (self.HEAD, dt.date(2027, 2, 4))):
+            with self.subTest(text=text), self.assertRaises(wk.Refuse):
+                self.found(text, today)
+        self.found(self.HEAD, dt.date(2027, 2, 3))
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(wk.Refuse):
+            wk.site_queries(Path(tmp), TODAY)
+
+    def test_command_prints_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            today = dt.datetime.now(dt.timezone.utc).date()
+            (Path(tmp) / wk.SITE_FILE).write_text("# fetched=%s\nбаза компаний\t100\t3\t30.0\n" % today, encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(wk.main(["site", "--dir", tmp]), 0)
+            self.assertIn("100\t30.0\tбаза компаний", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

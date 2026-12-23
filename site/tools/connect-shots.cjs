@@ -10,7 +10,7 @@ const HOST = 'https://api.echo-ai.tech';
 
 const idle = { status: 'pending', reason: null, tried: null, gap: null, gap_skipped: false, ask: false };
 const base = (domain) => ({
-  held: false, domain, name: domain, counter_offered: true, google_available: true, google_add: false, yandex_extend: false,
+  held: false, domain, name: domain, counter_offered: true, google_available: true, google_add: true, yandex_extend: false,
   yandex: idle, google: idle,
   telegram: { status: 'none', bot: 'echo_ai_bot', add_url: 'https://t.me/', expires_at: null, found_at: null },
   site: null,

@@ -350,7 +350,7 @@ def test_unavailable_site_and_script_site(web, gw, db, tools, monkeypatch):
     tools.result = {**tools.result, "status": "no_data"}
     save_site(web)
     state = get(web)
-    assert state["analysis"]["status"] == "unavailable" and "Сайт не открылся" in state["analysis"]["reason_text"]
+    assert state["analysis"]["status"] == "unavailable" and state["analysis"]["reason_text"] == "Не смогли прочитать страницы сайта"
     assert all(f["empty_text"] == "Не нашли на сайте" for f in state["fields"])
 
 

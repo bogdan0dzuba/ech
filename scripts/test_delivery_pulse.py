@@ -49,6 +49,7 @@ class Due(unittest.TestCase):
         # публикатор закончил после начала прошлой синхронизации: ждать интервал нельзя, даже если она идет или упала
         for last in (run(5), run(5, "failure"), run(5, None, "in_progress")):
             self.assertTrue(self.due(last, cause=run(9, ended=2)))
+        self.assertTrue(self.due(run(5), cause=run(9, ended=5)))
         # запуск в очереди прочитает свежее состояние сам
         self.assertFalse(self.due(run(5, None, "queued"), cause=run(9, ended=2)))
         # закончил раньше: синхронизация его результат уже видела
@@ -92,7 +93,25 @@ class Main(unittest.TestCase):
     def test_one_failure_does_not_stop_others(self):
         code, sent, out = self.call({"site-blog-sync.yml": RuntimeError("HTTP 502")})
         self.assertEqual((code, len(sent)), (1, len(dp.INTERVALS) - 1))
-        self.assertIn("::error::site-blog-sync.yml: HTTP 502", out)
+        self.assertIn("::error::site-blog-sync.yml: RuntimeError: HTTP 502", out)
+
+
+    def test_broken_answer_does_not_stop_others(self):
+        for bad in (None, [], {"workflow_runs": [{"created_at": None}]}):
+            code, sent, _ = self.call({"content-deliver.yml": bad})
+            self.assertEqual((code, len(sent)), (1, len(dp.INTERVALS) - 1), bad)
+
+    def test_queries(self):
+        # запуск из ветки не сдвигает интервал, а незаконченный «Запуск API» не причина: статья еще может не слиться
+        asked = []
+        with mock.patch.object(dp, "gh", lambda *a: asked.append(a[0]) or '{"workflow_runs": []}'):
+            self.assertIsNone(dp.last_run("b", "x.yml"))
+        self.assertEqual(asked, ["b/x.yml/runs?branch=main&per_page=1"])
+        with mock.patch.object(dp, "last_run", return_value=None) as last, \
+                mock.patch.object(dp, "gh", return_value='{"state": "active"}'), \
+                mock.patch.dict(os.environ, GITHUB_REPOSITORY="o/r"), redirect_stdout(io.StringIO()):
+            dp.main()
+        self.assertIn(mock.call("repos/o/r/actions/workflows", "launch-api.yml", "&status=completed"), last.mock_calls)
 
 
 class Workflow(unittest.TestCase):
@@ -125,6 +144,8 @@ class Workflow(unittest.TestCase):
         self.assertEqual(wf["permissions"], {"contents": "read", "actions": "write"})
         self.assertNotIn("secrets.", text)
         self.assertNotIn("github.event.", text)
+        self.assertEqual(wf["jobs"]["pulse"]["if"], "${{ github.ref == 'refs/heads/main' }}")
+        self.assertFalse(wf["concurrency"]["cancel-in-progress"])
         self.assertNotIn("environment", wf["jobs"]["pulse"])
 
 

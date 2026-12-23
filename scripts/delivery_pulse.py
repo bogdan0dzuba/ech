@@ -75,9 +75,9 @@ def main() -> int:
             if go:
                 gh("-X", "POST", f"{base}/{workflow}/dispatches", "-f", "ref=main")
             print(f"{workflow}: {'запущен' if go else 'рано'}, {why}")
-        except (RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError) as e:
+        except (RuntimeError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError, AttributeError) as e:
             failed = 1
-            print(f"::error::{workflow}: {e}")
+            print(f"::error::{workflow}: {type(e).__name__}: {e}")
     return failed
 
 

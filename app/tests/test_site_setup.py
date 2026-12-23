@@ -537,6 +537,43 @@ def test_lost_reply_when_one_candidate_is_enough_and_when_not(db, world, write_o
     assert ss.site_of(db, cid).metrika_counter_id == (70001 if sure else None)
 
 
+@pytest.mark.parametrize("doubt", ["closed", "manager", "own_and_manager", "variable", "asleep"])
+def test_lost_reply_and_a_page_that_hides_the_running_counter(db, world, write_on, doubt):
+    """Приемка 1416: главная не прочитана или показывает не все, а на ней уже работает 555002. Созданный без ответа
+    70001 сами не выбираем и плагину не передаем: сначала ждем чтения, потом спрашиваем человека."""
+    cid, uid = make(db, world)
+    wp_access(db, cid, uid, world)
+    world.create_mode, world.plugin = "yes:unavailable", dict(EMPTY)
+    begin(db, cid, uid)
+    go(db, cid, world)
+    if doubt == "closed":
+        world.probe_status = "no_data"
+    else:
+        manager = '<script src="https://www.googletagmanager.com/gtm.js?id=GTM-A"></script>'
+        real_scan(world, [{
+            "manager": manager,
+            "own_and_manager": manager + '<script>const later=()=>ym(70001,"init",{});</script>',
+            "variable": '<script src="https://mc.yandex.ru/metrika/tag.js"></script><script>ym(id,"init",{})</script>',
+            "asleep": '<script>const later=()=>ym(555002,"init",{});</script>'}[doubt]])
+
+    def asked():
+        db.expire_all()
+        assert ss.site_of(db, cid).metrika_counter_id is None and world.plugin["metrika_id"] == ""
+        assert [o.status for o in ops(db, cid, "counter_create")] == ["unknown"] and world.created == 1
+        return [n["reason"] for n in ss.view(db, cid)["needs"] if n["code"] == "choose_counter"]
+
+    go(db, cid, world)
+    assert asked() == (["created_unknown"] if doubt == "asleep" else [])
+    db.execute(update(SiteSetupOp).values(created_at=func.now() - timedelta(minutes=16)))
+    db.commit()
+    go(db, cid, world)
+    assert asked() == ["created_unknown"]
+    real_scan(world, ["<p>кода нет</p>"])  # главная прочиталась, другого номера нет: свой узнаем сами
+    go(db, cid, world)
+    db.expire_all()
+    assert ss.site_of(db, cid).metrika_counter_id == 70001
+
+
 def test_lost_reply_and_a_running_foreign_counter_leave_the_choice_to_a_person(db, world, write_on):
     """Созданный без ответа счетчик в списке есть, но на сайте заработал чужой: второй поверх не ставим."""
     cid, uid = make(db, world)

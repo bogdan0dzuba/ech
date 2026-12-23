@@ -1027,18 +1027,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("needs.verify.outputs.go == 'true'", bf["if"])
         for s in bf["steps"][1:]:
             self.assertTrue(s.get("continue-on-error"), s.get("name"))
+        # сборка продукта блога не ждет и о нем не знает: сбой блога не меняет release.tgz
         b = self.jobs["build"]
-        self.assertEqual(b["needs"], ["verify", "blog-fetch"])
+        self.assertEqual(b["needs"], "verify")
         self.assertIn("!cancelled()", b["if"])
         self.assertIn("needs.verify.result == 'success'", b["if"])
-        blog_steps = [s for s in b["steps"] if (s.get("name") or "").startswith("Блог echo-ai.tech")]
-        self.assertEqual(len(blog_steps), 4)
-        for s in blog_steps:
+        self.assertNotIn("site-live", yaml.safe_dump(b, allow_unicode=True))
+        bb = self.jobs["blog-build"]
+        self.assertEqual(bb["needs"], ["verify", "blog-fetch"])
+        self.assertIn("needs.verify.outputs.go == 'true'", bb["if"])
+        self.assertIn("needs.blog-fetch.outputs.ok == 'true'", bb["if"])
+        # чужие статьи разбираются только здесь, и доступа к серверу у задания нет
+        self.assertNotIn("environment", bb)
+        self.assertNotIn("secrets.", yaml.safe_dump(bb, allow_unicode=True))
+        self.assertEqual(bb["permissions"], {"contents": "read"})
+        self.assertEqual(bb["steps"][0]["with"]["ref"], "${{ needs.verify.outputs.sha }}")
+        run = [s["run"] for s in bb["steps"] if "build.sh" in s.get("run", "")]
+        self.assertEqual(len(run), 1)
+        self.assertIn('"${{ needs.verify.outputs.sha }}"', run[0])
+        for i, s in enumerate(bb["steps"]):
             self.assertTrue(s.get("continue-on-error"), s.get("name"))
-            self.assertIn("if", s)
-        names = [s.get("name") or s.get("uses") for s in b["steps"]]
-        # сборка блога после архива релиза: сбой блога не меняет release.tgz
-        self.assertLess(next(i for i, n in enumerate(names) if (n or "").startswith("actions/upload-artifact@")), names.index(blog_steps[0]["name"]))
+            self.assertTrue(i == 0 or ".outcome == 'success'" in s["if"], s.get("name"))
         d = self.jobs["deploy"]
         self.assertIn("verify", d["needs"])
         self.assertIn("build", d["needs"])
@@ -1054,15 +1063,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("env.GO == '1'", st[follow]["if"])
         # приемка «сломай» PR 1001, С1: зависание ssh в шагах блога не валит выкат и не запускает откат
         self.assertTrue(st[follow].get("continue-on-error"))
-        for k in (deliver, follow, "livedl"):
+        for k in (deliver, follow, "livewait", "livedl"):
             self.assertIsInstance(st[k].get("timeout-minutes"), int, k)
-        # шаги блога в blog-fetch и build с пределом, сумма пределов меньше предела задания
+        # сборку страниц ждем только после переключения и проверок здоровья, и ожидание выкат не валит
+        self.assertLess(ids.index("apihealth"), ids.index("livewait"))
+        self.assertLess(ids.index("livewait"), ids.index("livedl"))
+        self.assertLess(ids.index("livedl"), ids.index(deliver))
+        for k in ("livewait", "livedl"):
+            self.assertTrue(st[k].get("continue-on-error"), k)
+            self.assertIn("env.GO == '1'", st[k]["if"])
+            self.assertIn("success()", st[k]["if"])
+        self.assertIn("steps.livewait.outputs.ready == 'true'", st["livedl"]["if"])
+        self.assertIn("'%s' site-live" % bb["name"], st["livewait"]["run"])
+        self.assertEqual([s["with"]["name"] for s in bb["steps"] if s.get("id") == "liveup"], ["site-live"])
+        self.assertEqual(st["livedl"]["with"]["name"], "site-live")
+        # шаги блога в blog-fetch и blog-build с пределом, сумма пределов меньше предела задания
         bf_limits = [s.get("timeout-minutes") for s in bf["steps"]]
         self.assertTrue(all(isinstance(x, int) for x in bf_limits), bf_limits)
         self.assertLess(sum(bf_limits), bf["timeout-minutes"])
-        blog_limits = [s.get("timeout-minutes") for s in blog_steps]
+        blog_limits = [s.get("timeout-minutes") for s in bb["steps"]]
         self.assertTrue(all(isinstance(x, int) for x in blog_limits), blog_limits)
-        self.assertLessEqual(sum(blog_limits) + 15, b["timeout-minutes"])
+        self.assertLess(sum(blog_limits), bb["timeout-minutes"])
         # follow сам не падает: любой код дает предупреждение (иначе откат после успешного выката)
         self.assertNotIn("exit", st[follow]["run"])
 
@@ -1076,7 +1097,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("needs.build.result == 'success'", cond)
         self.assertIn("github.ref == 'refs/heads/main'", cond)
         self.assertNotIn("||", cond)
-        self.assertNotIn("blog-fetch", self.jobs["deploy"]["needs"])
+        self.assertEqual(self.jobs["deploy"]["needs"], ["verify", "build"])
         self.assertIn("!inputs.rollback", self.jobs["build"]["if"])
 
     def test_site_blog_sync_own_queue(self):

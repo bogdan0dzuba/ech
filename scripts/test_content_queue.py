@@ -651,6 +651,15 @@ class Queue(Base):
         res = self.run_queue()
         self.assertEqual((self.one(res)["reason"], res["no_services"]), ("no_services", ["kuhni"]))
 
+    def test_set_for_old_brief_does_not_hide_no_services(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.topics("kuhni", "0" * 64)
+        self.commit()
+        self.no_services()
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], res["no_services"]), ("articles", ["kuhni"]))
+
     def test_no_services_of_removed_client_expires(self):
         self.client()
         self.client("shkafy")

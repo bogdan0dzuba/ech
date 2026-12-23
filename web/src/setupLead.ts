@@ -25,8 +25,10 @@ const WEBMASTER = ["grant_webmaster", "webmaster_limit", "webmaster_other_code",
 const CODE = ["install_code", "install_plugin", "allow_plugin", "plugin_blocked", "plugin_other_values", "reconnect_wordpress", "reconnect_repo", "close_repo_pr", "approve_repo_pr", "code_not_visible"];
 /** Отметка прошлого прохода (доступ уже есть) и блог: этих строк не касаются. */
 const ASIDE = ["connect_yandex", "blog_old_counter"];
+/** Главная не прочитана. */
+const UNREAD = ["site_closed", "site_no_https"];
 /** После этих шагов мы продолжим сами, поэтому рядом говорим, что сделаем. */
-const THEN_US = ["check_account", "site_closed"];
+const THEN_US = ["check_account", ...UNREAD];
 
 /** Счетчик выбирает или заводит человек, и шаг «Метрика» для этого и есть. */
 const byHand = (n: SiteSetupNeed): boolean =>
@@ -65,7 +67,7 @@ export function metrikaLead(me: Me, s: SiteSetup | null): SetupLead | null {
   if (!need) return wait(ours);
   if (need.code === "counter_unknown") return wait("Проверяем, создался ли счетчик");
   if (byHand(need)) return null;
-  return act(setupLine(need.code), need.code === "site_closed", THEN_US.includes(need.code) ? ours : "");
+  return act(setupLine(need.code), UNREAD.includes(need.code), THEN_US.includes(need.code) ? ours : "");
 }
 
 /** Сайт в Вебмастере не выбран или не подтвержден. Подтвержденные раньше и потерянные права настройка не проверяет. */
@@ -80,7 +82,7 @@ export function webmasterLead(me: Me, s: SiteSetup | null): SetupLead | null {
   if (!need) return wait(ours);
   if (byHand(need)) return null;
   if (CODE.includes(need.code)) return act(join(ours, added ? "Ждем код на сайте" : ""), true);
-  return act(setupLine(need.code), need.code === "site_closed", added || THEN_US.includes(need.code) ? ours : "");
+  return act(setupLine(need.code), UNREAD.includes(need.code), added || THEN_US.includes(need.code) ? ours : "");
 }
 
 export interface SetupLeads {

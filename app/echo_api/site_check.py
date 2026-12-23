@@ -72,7 +72,8 @@ def _view_of(result: dict, url: str) -> dict:
         nested = (result.get("metrika") or {}).get("reason") if isinstance(result.get("metrika"), dict) else None
         found = (result.get("reason"), nested)
         reason = next((r for r in found if isinstance(r, str) and r), "Сайт не удалось проверить")
-        return _no_data(url, checked_at, reason, result)
+        view = _no_data(url, checked_at, reason, result)
+        return {**view, "no_https": True} if result.get("reason_code") == "no_https" else view
     engine = (result.get("engine") or {}).get("value")
     generator = (result.get("engine") or {}).get("generator")
     counters = result.get("metrika") or {}

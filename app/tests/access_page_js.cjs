@@ -1072,6 +1072,26 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(words(last(passHub)), /Пропущено.*Подключить GitHub/);
   assert.equal(button(last(passHub), 'Пропустить'), undefined);
   assert.equal(passHub.elements.done.hidden, false);
+  // главный шаг пропущен: статьям некуда выходить, «все сделаем мы» неправда; движок не узнали: обещание прежнее
+  const NO_HUB = 'Без доступа к GitHub новые статьи на сайте выходить не будут. Подключить его можно и позже: ' +
+    'откройте эту же ссылку, карточка «Сайт на GitHub».';
+  assert.equal(passHub.elements.done.textContent, 'То, что вы подключили, получено. ' + NO_HUB);
+  const said = async state => { const page = setup('#secret', {replies: [state]}); await settle(); return page.elements.done.textContent; };
+  assert.equal(await said(hub('skipped', {main:false})), 'Готово. Страницу можно закрыть, дальше все сделаем мы.');
+  assert.equal(await said(hub('connected')), 'Готово. Страницу можно закрыть, дальше все сделаем мы.');
+  const bothOff = await said({...hub('skipped'), yandex:step('skipped')});
+  assert.match(bothOff, /^То, что вы подключили, получено\. Без Яндекса.*Без доступа к GitHub/);
+  const staffSite = why => ({...hub('skipped'), site:{wordpress:null, dns:null, google:null, code:{status:'staff', why}}});
+  const noHttps = await said(staffSite('no_https'));
+  assert.ok(noHttps.startsWith('Доступ получен, но на сайте не работает защищенное соединение (https). Попросите') && noHttps.endsWith(' ' + NO_HUB), noHttps);
+  const withCode = await said({...hub('skipped'), site:{wordpress:null, dns:null, google:null, code:{status:'ready', text:'x', steps:['Шаг'], counter:true}}});
+  assert.equal(withCode, 'То, что вы подключили, получено. Осталось поставить код на сайт: это делает тот, кто ведет сайт. ' + NO_HUB);
+  for (const [tag, start] of [[false, /На сайте не работает.*бесплатный сертификат/], [true, /^Счетчик на сайте \| Счетчик работает, но.*https.*бесплатный сертификат/]]) {
+    const page = setup('#secret', {replies: [{...ready, site:{wordpress:null, dns:null, google:null, code:{status:'staff', why:'no_https', tag}}}]});
+    await settle();
+    assert.match(words(last(page)), start);
+    assert.doesNotMatch(words(last(page)), /Дальше этим займется/);
+  }
   // возврат: подключено, вид статей еще проверяют; потом статьи выходят сами
   const backHub = (code, reply, more = []) => setup('', {storage:{echo_access_token:'secret'}, search:'?github=' + code, replies:[reply, ...more]});
   const linked = backHub('ok', hub('connected'));

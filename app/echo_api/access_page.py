@@ -92,12 +92,14 @@ a { color: #2358b8 }
  const inApp = Boolean(window.TelegramWebviewProxy || window.TelegramWebview ||
    /; wv|Telegram|Instagram|FBAN|FBAV/.test(navigator.userAgent));
  const notice = message => { by('notice').textContent = message; by('notice').hidden = !message; };
+ // согласие на просмотр сотрудником: его требует Google, политика (site/lib/google-policy.mjs) ссылается на эти слова
+ const googleSeen = 'Числа Google увидит сотрудник Echo AI, который ведет ваш сайт: подключая, вы соглашаетесь.';
  const services = {
    yandex: {name:'Яндекс', host:'oauth.yandex.ru', about:'Метрика считает, сколько людей зашло на ' +
      'сайт. Вебмастер показывает, как сайт виден в поиске Яндекса.'},
    google: {name:'Google', host:'accounts.google.com', about:'Search Console показывает, как сайт виден в ' +
      'поиске Google, Analytics считает посещения. Мы только читаем. Если сайта там нет или вы о них не слышали, ' +
-     'пропустите этот шаг.'}
+     'пропустите этот шаг. ' + googleSeen}
  };
  const addText = 'Если этого сайта в вашем Search Console нет, мы сами добавим его и подтвердим, что он ваш: на ' +
    'WordPress можем поставить код подтверждения через плагин. Другие сайты и настройки мы не меняем. На странице ' +
@@ -106,7 +108,7 @@ a { color: #2358b8 }
  const googleReadOnly = card => { if (addSite) add(card, 'button', 'Только чтение, ничего не добавлять', 'secondary')
    .onclick = () => connect('google', false); };
  const googleAbout = 'Search Console показывает, как сайт виден в поиске Google, Analytics считает посещения. ' +
-   addText + ' Нет аккаунта Google: пропустите этот шаг.';
+   addText + ' Нет аккаунта Google: пропустите этот шаг. ' + googleSeen;
  const unverified = 'Яндекс может предупредить, что сервис еще не верифицирован: эту проверку мы пока не прошли. ' +
    'Продолжайте, только если знаете того, кто прислал ссылку.';
  const labels = {connected:'Подключено', skipped:'Пропущено', failed:'Не подключилось',
@@ -714,6 +716,7 @@ GITHUBSCRIPT // состояние без действия человека: о�
          const names = gap.map(name => rightNames[name]).join(' и ');
          if (gapSkipped) {
            add(card, 'p', 'Без ' + names + ': этот доступ вы пропустили.');
+           add(card, 'p', googleSeen);
            if (addSite) add(card, 'p', addText);
            add(card, 'button', 'Дать доступ', 'secondary').onclick = () => connect(id, addSite);
            googleReadOnly(card);
@@ -724,6 +727,7 @@ GITHUBSCRIPT // состояние без действия человека: о�
               'Google, что и в первый раз.' : reasons[reason]);
            add(card, 'p', 'Не дан доступ: ' + names + '. На странице Google поставьте все отметки. То, что уже ' +
              'подключено, продолжит работать. Если вы этим не пользуетесь, пропустите.');
+           add(card, 'p', googleSeen);
            if (addSite) add(card, 'p', addText);
            add(card, 'button', 'Дать недостающий доступ').onclick = () => connect(id, addSite);
            googleReadOnly(card);

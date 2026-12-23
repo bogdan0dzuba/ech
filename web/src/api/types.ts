@@ -54,6 +54,8 @@ export interface Site {
    * checking: Яндекс проверяет. unavailable: Яндекс не ответил. null или нет поля: нет данных, ничего не утверждаем.
    */
   webmaster_rights?: WebmasterRights | null;
+  /** Права подтвердит идущая настройка сайта, когда на нем появится код: отдельного действия не просим. */
+  webmaster_by_setup?: boolean;
   /**
    * Где выходят статьи, по ответу клиента в шаге «Как будут выходить статьи» (решение 768). path: раздел основного сайта
    * (blog_url, например https://lida-ai.ru/blog/); subdomain: блог на поддомене, который ведем мы; none: блога нет.
@@ -394,7 +396,8 @@ export interface GoogleRevokeResult {
 export interface SiteInput {
   url: string;
   engine: Engine;
-  metrika_counter_id: string | null;
+  /** Не передано: сохраненный выбор остается, даже если его только что записала наша настройка. */
+  metrika_counter_id?: string | null;
   /** Не передано: сохраненный выбор остается. */
   webmaster_host_id?: string | null;
   /** Что показывал экран. Сайт с тех пор изменили (другое окно, наша настройка): 409 site_changed, ничего не записано. */
@@ -403,8 +406,8 @@ export interface SiteInput {
 export interface SiteExpected {
   url: string | null;
   engine: Engine | null;
-  metrika_counter_id: string | null;
   /** Не передано: не сверяется. */
+  metrika_counter_id?: string | null;
   webmaster_host_id?: string | null;
 }
 
@@ -3894,6 +3897,8 @@ export interface SiteSetupNeed {
   connected: boolean;
   /** Доступ к Яндексу дал клиент по ссылке: шаг за ним, а не за сотрудником. */
   link: boolean;
+  /** Клиент отложил Яндекс по действующей ссылке. */
+  skipped?: boolean;
   /** Логин Яндекса, которым дали доступ по ссылке: сотрудник узнает по нему клиента. */
   account?: string;
   /** Строки Вебмастера на главной точно нет (страница прочитана вся). */
@@ -4027,6 +4032,8 @@ export interface Api {
    * setup: согласие на показанный у кнопки список действий, настройка начнется сама после подтверждения клиента.
    * blog: имя блога, показанное у кнопки (`AccessLink.blog`, offer): завести его вместе со ссылкой. */
   issueAccessLink(domain: string, link: string | null | undefined, forget?: boolean, setup?: { version: string; actions: string[] }, blog?: string): Promise<AccessLink>;
+  /** Предложенный блог к уже выданной ссылке; 409 blog_offer_changed: предложение изменилось, ничего не записано. */
+  addAccessBlog(domain: string, host: string): Promise<AccessLink>;
   revokeAccessLink(domain: string, link: string | null | undefined): Promise<AccessLink>;
   listOrganizations(): Promise<OrganizationData>;
   renameOrganization(id: string, input: { label: string; expected_version: string | null }): Promise<OrganizationData>;

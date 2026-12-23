@@ -93,7 +93,14 @@ export function readiness(steps: SetupStep[]): { analytics: Readiness; articles:
  * Что клиенту сказать о правах на сайт Вебмастера, если последняя проверка или сбор их не подтвердили (Issue #454).
  * what: суть, ее же показывает шаг мастера; note: то же с действием для строки в «Подключениях» и «Обзоре».
  */
-export const WEBMASTER_RIGHTS: Record<Exclude<WebmasterRights, "ok">, { what: string; note: string }> = {
+type Rights = WebmasterRights | "setup";
+/** Права для показа. setup: их подтвердит идущая настройка, вторую просьбу рядом с ее карточкой не пишем. */
+export function webmasterRights(site: Me["site"] | undefined): Rights | null {
+  const rights = site?.webmaster_rights ?? null;
+  return rights === "needs_confirm" && site?.webmaster_by_setup ? "setup" : rights;
+}
+
+export const WEBMASTER_RIGHTS: Record<Exclude<Rights, "ok">, { what: string; note: string }> = {
   needs_confirm: {
     what: "Нет доступа к данным сайта в Вебмастере: Яндекс не дал их прочитать",
     note: "Нет доступа к данным сайта в Вебмастере: Яндекс не дал их прочитать. Откройте шаг «Вебмастер», там написано, что сделать, и нажмите «Проверить права»",
@@ -101,6 +108,10 @@ export const WEBMASTER_RIGHTS: Record<Exclude<WebmasterRights, "ok">, { what: st
   host_missing: {
     what: "Этого сайта нет в Вебмастере: добавьте его и подтвердите права",
     note: "Этого сайта нет в Вебмастере: добавьте его и подтвердите права. Откройте шаг «Вебмастер»",
+  },
+  setup: {
+    what: "Ждет код на сайте: права подтвердим сами, когда он появится",
+    note: "Ждет код на сайте: он в «Подключениях», в карточке «Настройка сайта». Права подтвердим сами",
   },
   checking: {
     what: "Яндекс проверяет права на сайт, это обычно недолго",
@@ -131,10 +142,10 @@ export function webmasterReadRefused(): { title: string; why: string; steps: str
 
 /** Шаг «Вебмастер» в «Обзоре»: сделан, только если права на сайт не опровергнуты. Нет данных о правах ничего не меняет. */
 function webmasterStep(me: Me, base: Pick<SetupStep, "state" | "note">): Pick<SetupStep, "state" | "note"> {
-  const rights = me.site?.webmaster_rights;
+  const rights = webmasterRights(me.site);
   if (base.state !== "done" || !rights || rights === "ok") return base;
   const note = WEBMASTER_RIGHTS[rights].note;
-  if (rights === "checking") return { state: "todo", note };
+  if (rights === "checking" || rights === "setup") return { state: "todo", note };
   if (rights === "unavailable") return { state: "unknown", note };
   return { state: "attention", note };
 }

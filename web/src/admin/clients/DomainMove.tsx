@@ -46,6 +46,7 @@ function sameDomain(url: string, host: string) {
 
 function failure(code: string) {
   switch (code) {
+    case "social_url": return "Это страница в соцсети, а нужен домен сайта.";
     case "bad_url": return "Укажите другой публичный домен без пути, порта и параметров.";
     case "project_exists": return "У владельца уже есть проект или подготовленная карточка с таким доменом.";
     case "project_limit": return "Достигнут лимит проектов владельца.";
@@ -107,7 +108,7 @@ function Controls({ id, url, sourceDisplay, available, initial, reload }: Props 
     : sameDomain(url, host) ? "Укажите другой домен. Адреса с www и без него считаются одним сайтом." : "";
   const next = pending ? pending.url || "Карточка " + pending.id : "https://" + host;
   const newId = pending ? encodeURIComponent(pending.id) : "";
-  const stale = error && !["payment_required", "service_hold", "bad_url", "project_exists", "project_limit", "confirmation_required", "reauth_required"].includes(error);
+  const stale = error && !["payment_required", "service_hold", "bad_url", "social_url", "project_exists", "project_limit", "confirmation_required", "reauth_required"].includes(error);
 
   function review(action: Action | null) {
     setError("");

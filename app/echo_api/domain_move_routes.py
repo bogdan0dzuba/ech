@@ -20,7 +20,7 @@ from echo_api import (
     work_access,
 )
 from echo_api.admin_routes import Admin, fresh_until, require_admin, require_section
-from echo_api.api_routes import normalize_site_url
+from echo_api.api_routes import bad_url, normalize_site_url
 from echo_api.audit_service import display_domain
 from echo_api.database import Base, get_db
 from echo_api.domain_moves import ACTIVATE, CANCEL, PREPARE
@@ -63,8 +63,8 @@ def _url(raw: str) -> str:
         raise HTTPException(422, "bad_url")
     try:
         url = normalize_site_url(raw)
-    except ValueError:
-        raise HTTPException(422, "bad_url") from None
+    except ValueError as e:
+        raise bad_url(e) from None
     host = url.removeprefix("https://")
     if (len(host) > projects.MAX_NAME or host.rsplit(".", 1)[-1].isdigit()
             or any(label.startswith("-") or label.endswith("-") for label in host.split("."))):

@@ -45,6 +45,14 @@ export function generatorOf(site: Site | null, probe: SiteProbe | null): string 
  * предлагаем при любом ответе (№1206). Другого способа нет: null.
  */
 export function bestMethod(site: Site | null, probe: SiteProbe | null, tildaReady = false): ConnectMethod | null {
+  const own = ownMethod(site, probe, tildaReady);
+  // Битрикс и самописный без найденного раздела: своего канала нет, а блог на поддомене ведем сами. Помощник и
+  // раздел сайта остаются рядом (№1206).
+  return own ?? (site && platformOf(site.url) === null && !engineUnknown(effectiveEngine(site, probe)) ? "subdomain" : null);
+}
+
+/** То же без запасного поддомена: помощнику его не навязываем, он может поставить статьи в раздел сайта. */
+function ownMethod(site: Site | null, probe: SiteProbe | null, tildaReady: boolean): ConnectMethod | null {
   if (!site) return null;
   const engine = effectiveEngine(site, probe);
   const place = site.blog_place ?? null;
@@ -78,7 +86,7 @@ export function connectContext(site: Site, probe: SiteProbe | null, origin: stri
     engine: effectiveEngine(site, probe),
     engineBy: engineSource(site, probe),
     generator: generatorOf(site, probe),
-    method: bestMethod(site, probe, tildaReady),
+    method: ownMethod(site, probe, tildaReady),
     cabinetUrl: `${origin}/connect?step=access`,
   };
 }
@@ -96,7 +104,7 @@ export const AUTO_LABEL: Record<"github_app" | "wordpress" | "subdomain" | "tild
 
 /**
  * Одно главное действие экрана: auto, кнопка способа (AUTO_LABEL); engine, движок неизвестен, спросить его (без ответа
- * способ не выбрать); agent, движок известен, а своего канала у нас нет (Битрикс, «другое»): подключает помощник;
+ * способ не выбрать); agent, движок известен, статьи выходят в разделе сайта, а своего канала у нас нет (Битрикс, «другое»): подключает помощник;
  * later, на адресе платформы подключать сейчас нечего ни нам, ни помощнику.
  */
 export function primaryAction(method: ConnectMethod | null, engine: Engine | null, platform: string | null = null): "auto" | "engine" | "agent" | "later" {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate, Navigate } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type Project, type ProjectList, type SiteGroup, type SiteSummary } from "../api/types";
 import { ACCESS_INVITE_PATH } from "../accessLink";
@@ -35,6 +35,15 @@ const FILTERS: { id: SiteGroup; label: string; short: string; client?: string }[
 export function MySites() {
   const me = useMe();
   return me.support ? null : <SitesForAccount key={me.user.id} />;
+}
+
+/** Адрес /sites. У сотрудника с разделом «Клиенты» его сайты стоят на том экране (Issue #1206); просмотр сайта коллеги остается здесь. */
+export function SitesScreen() {
+  const me = useMe();
+  const location = useLocation();
+  if (!me.support && me.platform_role !== "client" && hasSection(me, "clients") && !new URLSearchParams(location.search).has("team"))
+    return <Navigate to={{ pathname: "/admin/clients", search: location.search, hash: location.hash }} state={location.state} replace />;
+  return <MySites />;
 }
 
 function SitesForAccount() {
@@ -233,7 +242,10 @@ function SitesForAccount() {
   }
 
   function group(title: string | null, all: Project[]) {
+    // Сотруднику сверху сайты, где нужно действие (Issue #1206); внутри групп порядок прежний
+    const rank = (p: Project) => FILTERS.findIndex((f) => f.id === states?.get(p.id)?.group) + 1 || FILTERS.length + 1;
     const rows = all.filter(visible);
+    if (states && me.platform_role !== "client") rows.sort((a, b) => rank(a) - rank(b));
     if (all.length > 0 && rows.length === 0) return null;
     return (
       <div className="stack">

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { IS_MOCK } from "../api";
-import { isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
+import { adminStartPath, isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
 import { beginConnect, beginGoogleConnect } from "../auth/login";
 import { hasSection } from "../roles";
 import { ScreenApi, useApi } from "../api/context";
@@ -72,7 +72,6 @@ export interface NavItem {
   superOnly?: boolean;
   /** Ключ раздела в каталоге сервера (me.admin_sections): админ видит пункт, только если раздел ему открыт. */
   section?: string;
-  alternativeSections?: string[];
   /** Другие адреса, на которых пункт тоже подсвечен (вкладки того же экрана). */
   also?: string[];
 }
@@ -104,9 +103,7 @@ export const WORK_NAV: NavItem[] = [
 
 /** Блок «Управление · для админов». Добавляется только для admin и super_admin. */
 export const ADMIN_NAV: NavItem[] = [
-  { to: "/admin/overview", label: "Обзор бизнеса", icon: ICONS.overview, section: "finance", alternativeSections: ["clients", "leads"] },
   { to: "/admin/clients", label: "Клиенты", icon: ICONS.users, section: "clients" },
-  { to: "/admin/attention", label: "Ждет решения", icon: ICONS.bell, section: "clients" },
   // правила улучшения статей на вымышленных примерах (Issue #859): раздел «Клиенты»
   { to: "/admin/article-rules", label: "Улучшение статей", icon: ICONS.log, section: "clients" },
   { to: "/admin/finance", label: "Финансы", icon: ICONS.money, section: "finance" },
@@ -121,7 +118,7 @@ export const ADMIN_NAV: NavItem[] = [
 
 export function visibleAdminItems(me: Me) {
   return ADMIN_NAV.filter((it) => (!it.superOnly || me.platform_role === "super_admin")
-    && (!it.section || hasSection(me, it.section) || it.alternativeSections?.some((key) => hasSection(me, key))));
+    && (!it.section || hasSection(me, it.section)));
 }
 
 function NavigationLink({ item, onNavigate }: { item: NavItem; onNavigate?: () => void }) {
@@ -148,7 +145,7 @@ function ClientNav({ onNavigate }: { onNavigate?: () => void }) {
 }
 
 const ADMIN_GROUPS = [
-  { name: "Управление", paths: ["/admin/overview", "/admin/clients", "/admin/attention", "/admin/article-rules", "/admin/finance"] },
+  { name: "Управление", paths: ["/admin/clients", "/admin/article-rules", "/admin/finance"] },
   { name: "Продажи", paths: ["/admin/leads"] },
   { name: "Система", paths: ["/admin/team", "/admin/audit", "/admin/ai-keys", "/admin/security"] },
 ];
@@ -442,8 +439,10 @@ export default function Layout() {
   const mfaGate = isAdmin(me.platform_role) && me.admin_mfa === "verify";
   const admin = isAdmin(me.platform_role) && !me.support;
   const inAdmin = loc.pathname.startsWith("/admin");
-  const canBusiness = admin && ["finance", "clients", "leads"].some((section) => hasSection(me, section));
-  const adminHome = canBusiness ? "/admin/overview" : "/admin/security";
+  const adminHome = adminStartPath(me) ?? "/admin/security";
+  // У сотрудника с разделом «Клиенты» его сайты стоят на этом же экране, отдельного пункта для них нет (Issue #1206)
+  const oneList = admin && hasSection(me, "clients");
+  const sites = oneList ? { to: "/admin/clients", label: "Клиенты" } : { to: "/sites", label: "Мои сайты" };
   const onOverview = loc.pathname === "/" || loc.pathname === "/overview";
   const hasProject = Boolean(me.client?.id);
   const selected = viewedSite(me, loc.pathname, loc.search);
@@ -472,9 +471,9 @@ export default function Layout() {
       {admin && <aside className="v10-sidebar">
         <V10Logo to={adminHome} />
         {hasProject && <div className="v10-project">
-          <Link to="/sites" className={loc.pathname === "/sites" ? "v10-site-link active" : "v10-site-link"}>
+          {!oneList && <Link to="/sites" className={loc.pathname === "/sites" ? "v10-site-link active" : "v10-site-link"}>
             {ICONS.overview}Мои сайты
-          </Link>
+          </Link>}
           {sideSwitcher && <ProjectSwitcher />}
         </div>}
         <AdminNav />
@@ -491,13 +490,13 @@ export default function Layout() {
             {admin && <span className="v10-mobile-logo"><V10Logo to={adminHome} /></span>}
           </div>
           {!inAdmin && hasProject && !selected.team && <ClientNav />}
-          {inAdmin && <div className="v10-crumb"><span>Управление</span> / <b>{visibleAdminItems(me).find((item) => loc.pathname === item.to || item.also?.includes(loc.pathname))?.label ?? "Обзор бизнеса"}</b></div>}
+          {inAdmin && <div className="v10-crumb"><span>Управление</span> / <b>{visibleAdminItems(me).find((item) => loc.pathname === item.to || loc.pathname.startsWith(`${item.to}/`) || item.also?.includes(loc.pathname))?.label ?? "Начало"}</b></div>}
           <div className="v10-header-actions">
             {/* на широком экране разделы управления уже в боковой панели */}
-            {admin && !inAdmin && !wide && <Link className="btn sm" to={adminHome}>В управление</Link>}
+            {admin && !inAdmin && !wide && !oneList && <Link className="btn sm" to={adminHome}>В управление</Link>}
             {/* На широком экране «Мои сайты» уже в боковой панели. Вторая кнопка вытесняла «Настройки» из меню. */}
-            {admin && hasProject && !sideSwitcher && <Link className="btn sm v10-sites-button" to="/sites">
-              <span>Мои сайты<small>{selected.url ? siteUrl : selected.name}</small></span>
+            {admin && hasProject && !sideSwitcher && <Link className="btn sm v10-sites-button" to={sites.to}>
+              <span>{sites.label}<small>{selected.url ? siteUrl : selected.name}</small></span>
             </Link>}
             {(admin || me.support) && hasProject && !selected.team && <SiteTools />}
             {IS_MOCK && inAdmin && <DemoTag label="Демо-режим: данные вымышленные" />}
@@ -507,7 +506,7 @@ export default function Layout() {
         </header>
         <div className="content">
           {!inAdmin && hasProject && !sideSwitcher && <div className="v10-project-bar">
-            {me.support ? <span>Сайт клиента</span> : <Link to="/sites">Мои сайты</Link>}<ProjectSwitcher />
+            {me.support ? <span>Сайт клиента</span> : <Link to={sites.to}>{sites.label}</Link>}<ProjectSwitcher />
             {IS_MOCK && <DemoTag label="Демо-режим: данные вымышленные" />}
           </div>}
             <>
@@ -556,7 +555,7 @@ export default function Layout() {
             onKeyDown={onDrawerKeyDown}>
             <div className="v10-drawer-head"><V10Logo to={adminHome} /><button className="btn sm" onClick={dismissMenu} autoFocus>Закрыть</button></div>
             {hasProject && <div className="v10-project">
-              <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}Мои сайты</Link>
+              {!oneList && <Link className="v10-site-link" to="/sites" onClick={closeMenu}>{ICONS.overview}Мои сайты</Link>}
               <ProjectSwitcher onNavigate={closeMenu} />
               {!selected.team && <ClientNav onNavigate={closeMenu} />}
               {(admin || me.support) && !selected.team && <SiteTools onNavigate={closeMenu} />}

@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
-import type { AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AdminQueueItem, AttentionOutcome, BlogFileOutcome } from "../api/types";
+import type { AdminAttention, AdminAttentionArticle, AdminAttentionPublication, AdminBlogFile, AdminQueueItem, AttentionOutcome, BlogFileOutcome } from "../api/types";
 import { useMe } from "../auth/session";
-import { Badge, Banner, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
+import { Badge, Banner, fmtDate, useAsync } from "../ui/kit";
 import {
   ARTICLE_STATUS,
   attentionErrorText,
@@ -21,6 +21,7 @@ import {
   publicationStatusView,
   safeHttpsUrl,
 } from "./attentionModel";
+import { useHashFold } from "./hashFold";
 import { saveBlob } from "./ledgerModel";
 import { ActionError } from "./Totp";
 
@@ -37,8 +38,8 @@ function Queue({ items }: { items: AdminQueueItem[] }) {
         <h2 id="att-queue-h">Очередь: что стоит по клиентам</h2>
         <Badge tone="warn">{items.length}</Badge>
       </div>
-      <div className="table-wrap">
-        <table className="t">
+      <div className="table-wrap cards">
+        <table className="t t-cards">
           <thead>
             <tr>
               <th>Клиент</th>
@@ -50,13 +51,13 @@ function Queue({ items }: { items: AdminQueueItem[] }) {
           <tbody>
             {items.map((x) => (
               <tr key={x.client_id + "/" + x.step}>
-                <td><Link to={`/admin/clients/${encodeURIComponent(x.client_id)}`}>{x.client_name}</Link></td>
-                <td>
+                <td data-label="Клиент" className="card-title"><Link to={`/admin/clients/${encodeURIComponent(x.client_id)}`}>{x.client_name}</Link></td>
+                <td data-label="Какой шаг стоит" className="wide">
                   {x.title}
                   {x.text && <div className="xs muted">{x.text}</div>}
                 </td>
-                <td>{QUEUE_WHO[x.who]}</td>
-                <td className="nowrap">{queueAge(x.hours)}</td>
+                <td data-label="Кто действует">{QUEUE_WHO[x.who]}</td>
+                <td data-label="Сколько" className="nowrap">{queueAge(x.hours)}</td>
               </tr>
             ))}
           </tbody>
@@ -93,6 +94,13 @@ export default function Attention() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const [last, setLast] = useState<AdminAttention | null>(null);
+  useEffect(() => {
+    if (q.status === "ready") setLast(q.data);
+  }, [q]);
+  // ссылки из оповещений и со строки сайта ведут на #decisions: раздел открыт сразу
+  const fold = useHashFold("decisions", last !== null);
+
   const isSuper = me.platform_role === "super_admin";
 
   async function run(fn: () => Promise<unknown>, errorText: (e: unknown) => string = attentionErrorText) {
@@ -125,20 +133,30 @@ export default function Attention() {
     setError(null);
   };
 
-  if (q.status === "loading") return <LoadingBlock rows={3} label="Загружаем список" />;
-  if (q.status === "error") return <Banner kind="crit">Список не загрузился: {attentionErrorText(q.error)}</Banner>;
-  const { publications, articles, files, exhausted = [], queue = [] } = q.data;
+  if (q.status === "error") return <Banner kind="crit">«Ждет решения» не загрузилось: {attentionErrorText(q.error)} <button className="btn sm" onClick={q.retry}>Повторить</button></Banner>;
+  // пока список перечитывается после решения, прежний остается на экране: раздел не сворачивается под рукой
+  const data = q.status === "ready" ? q.data : last;
+  if (!data) return null;
+  const { publications, articles, files, exhausted = [], queue = [] } = data;
+  const count = publications.length + articles.length + files.length + exhausted.length + queue.length;
+  // сервер прислал строки, которых эта версия кабинета не понимает: молчать нельзя, это не «решений нет»
+  const partial = data.counts_incomplete && <Banner kind="warn">«Ждет решения» прочитано не полностью: могут быть строки, которых здесь не видно. <button className="btn sm" disabled={q.status !== "ready"} onClick={() => q.status === "ready" && q.retry()}>Повторить</button></Banner>;
+  if (count === 0) return partial || null;
+  // список сервера обрезан пределом: точного числа нет
+  const cut = [publications, articles, files, exhausted].some((rows) => rows.length >= data.limit);
   // адрес обязателен: сервер без него ответит invalid_url; адрес PR (url строки «Ждет слияния PR») не подставляется, это не страница сайта
   const urlOk = safeHttpsUrl(url.trim()) !== null;
 
   return (
-    <div className="stack">
-      <PageHead
-        title="Ждет решения"
-        sub="Здесь то, что система сама решить не может: публикатор не понял, вышла ли статья, или публикация не удалась; клиент вернул статью на правки или отказался. Проверьте площадку и отметьте результат."
-      />
+    <details className="card cl-fold" id="decisions" ref={fold.ref} open={fold.open} onToggle={fold.onToggle}>
+      <summary>
+        <h2>Ждет решения</h2>
+        <Badge tone="warn">{cut ? `не менее ${count}` : count}</Badge>
+      </summary>
+      <div className="stack">
+      <p className="small muted">Здесь то, что система сама решить не может: публикатор не понял, вышла ли статья, или публикация не удалась; клиент вернул статью на правки или отказался. Проверьте площадку и отметьте результат.</p>
+      {partial}
       <ActionError error={error} onReauthDone={() => setError(null)} />
-      {publications.length === 0 && articles.length === 0 && files.length === 0 && exhausted.length === 0 && queue.length === 0 && <p className="small muted">Решений не ждет ничего.</p>}
       {exhausted.length > 0 && (
         <section className="card stack" aria-labelledby="att-exhausted">
           <div className="panel-title">
@@ -153,7 +171,7 @@ export default function Attention() {
               </li>
             ))}
           </ul>
-          {exhausted.length === q.data.limit && <p className="xs muted">Показаны первые {q.data.limit} статей.</p>}
+          {exhausted.length === data.limit && <p className="xs muted">Показаны первые {data.limit} статей.</p>}
         </section>
       )}
       {publications.length > 0 && (
@@ -162,8 +180,8 @@ export default function Attention() {
             <h2 id="att-pub-h">Публикации</h2>
             <Badge tone="warn">{publications.length}</Badge>
           </div>
-          <div className="table-wrap">
-            <table className="t">
+          <div className="table-wrap cards">
+            <table className="t t-cards">
               <thead>
                 <tr>
                   <th>Клиент</th>
@@ -181,26 +199,26 @@ export default function Attention() {
                   const here = asking?.id === p.id ? asking : null;
                   return (
                     <tr key={p.id}>
-                      <td>
+                      <td data-label="Клиент" className="card-title">
                         {p.client_name}
                         <div className="xs">
                           <ExtLink href={p.site_url}>Открыть сайт</ExtLink>
                         </div>
                       </td>
-                      <td>
+                      <td data-label="Статья">
                         {p.title}
                         <div className="xs muted">{p.article_slug}</div>
                       </td>
-                      <td>{CHANNEL_LABEL[p.channel]}</td>
-                      <td>
+                      <td data-label="Канал">{CHANNEL_LABEL[p.channel]}</td>
+                      <td data-label="Статус">
                         <Badge tone={st.tone}>{st.label}</Badge>
                         {st.reason && <div className="xs muted">{st.reason}</div>}
                         <div className="xs">
                           <ExtLink href={p.url}>Открыть публикацию</ExtLink>
                         </div>
                       </td>
-                      <td className="nowrap">{fmtDate(p.attempt_started_at ?? p.updated_at)}</td>
-                      <td>
+                      <td data-label="С какого времени" className="nowrap">{fmtDate(p.attempt_started_at ?? p.updated_at)}</td>
+                      <td data-label="Решение" className="wide">
                         {!here && (
                           <span className="row">
                             {has("published") && (
@@ -276,8 +294,8 @@ export default function Attention() {
             <h2 id="att-art-h">Правки и отказы клиентов</h2>
             <Badge tone="warn">{articles.length}</Badge>
           </div>
-          <div className="table-wrap">
-            <table className="t">
+          <div className="table-wrap cards">
+            <table className="t t-cards">
               <thead>
                 <tr>
                   <th>Клиент</th>
@@ -292,24 +310,22 @@ export default function Attention() {
                   const st = ARTICLE_STATUS[a.status];
                   return (
                     <tr key={a.id}>
-                      <td>{a.client_name}</td>
-                      <td>
+                      <td data-label="Клиент" className="card-title">{a.client_name}</td>
+                      <td data-label="Статья">
                         {a.title}
                         <div className="xs muted">{a.slug}</div>
                       </td>
-                      <td>
+                      <td data-label="Статус">
                         <Badge tone={st.tone}>{st.label}</Badge>
                         <div className="xs muted">{fmtDate(a.updated_at)}</div>
                       </td>
-                      <td>
+                      <td data-label="Комментарий клиента" className="wide">
                         <div style={{ whiteSpace: "pre-wrap" }}>{a.comment}</div>
                         {a.comment_pii.length > 0 && (
-                          <div className="xs">
-                            <Badge tone="warn">{PII_NOTE}</Badge>
-                          </div>
+                          <Banner kind="warn">{PII_NOTE}</Banner>
                         )}
                       </td>
-                      <td>
+                      <td data-label="Для автора">
                         {isSuper && (
                           <button className="btn sm" disabled={busy} onClick={() => void download(a)}>
                             Скачать правки для автора
@@ -331,8 +347,8 @@ export default function Attention() {
             <Badge tone="warn">{files.length}</Badge>
           </div>
           <p className="small muted">{BLOG_FILES_NOTE}</p>
-          <div className="table-wrap">
-            <table className="t">
+          <div className="table-wrap cards">
+            <table className="t t-cards">
               <thead>
                 <tr>
                   <th>Клиент</th>
@@ -348,20 +364,20 @@ export default function Attention() {
                   const here = asking?.id === f.id ? asking : null;
                   return (
                     <tr key={f.id}>
-                      <td>{f.client_name}</td>
-                      <td>
+                      <td data-label="Клиент" className="card-title">{f.client_name}</td>
+                      <td data-label="Файл">
                         <code>{f.path}</code>
                         {f.repo && <div className="xs muted">{f.repo}</div>}
                         <div className="xs">
                           {safeHttpsUrl(f.history_url) ? <ExtLink href={f.history_url}>История файла</ExtLink> : <span className="muted">{NO_HISTORY_NOTE}</span>}
                         </div>
                       </td>
-                      <td>
+                      <td data-label="Что изменилось">
                         <Badge tone={k.tone}>{k.label}</Badge>
                         <div className="xs muted">Если выпустить: {k.approve}</div>
                       </td>
-                      <td className="nowrap">{fmtDate(f.first_seen_at)}</td>
-                      <td>
+                      <td data-label="С какого времени" className="nowrap">{fmtDate(f.first_seen_at)}</td>
+                      <td data-label="Решение" className="wide">
                         {!here && (
                           <span className="row">
                             <button className="btn sm" disabled={busy} onClick={() => ask(f.id, "blog_approve")}>
@@ -407,6 +423,7 @@ export default function Attention() {
         </section>
       )}
       {queue.length > 0 && <Queue items={queue} />}
-    </div>
+      </div>
+    </details>
   );
 }

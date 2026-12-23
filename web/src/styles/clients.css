@@ -78,6 +78,8 @@ button.cl-chip:focus-visible { outline: 2px solid var(--accent); outline-offset:
 .tf-form .field { display: grid; gap: 4px; }
 .tf-form > .btn { align-self: flex-start; margin-top: 22px; }
 /* Заявки на удаление над списком занимают одну строку и раскрываются (Issue #1316) */
+/* ссылка на раздел: заголовок не прячется под закрепленной шапкой */
+.cl-fold { scroll-margin-top: 110px; }
 .cl-fold > summary { cursor: pointer; }
 .cl-fold > summary h2 { display: inline; font-size: 1rem; margin-right: 8px; }
 .cl-fold > summary .badge { margin-right: 6px; vertical-align: middle; }

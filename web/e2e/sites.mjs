@@ -155,7 +155,7 @@ export const siteScenarios = {
   async staffManySites({ page, start, check, noOverflow, noYo, shot }) {
     const at = path => page.waitForURL(url => url.pathname + url.hash === path);
     await start("staff&mock_many=agency", "/");
-    await at("/sites");
+    await at("/admin/clients");
     await card(page, "dental.example").getByText("Нет доступа к Яндексу").waitFor();
     check(await sites(page).getByRole("article").count() === 8, "видны все сайты сотрудника");
     await noOverflow("много сайтов");

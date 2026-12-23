@@ -1,6 +1,6 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeAdminAttention } from "../api/client";
 import { ApiProvider } from "../api/context";
@@ -31,10 +31,10 @@ const data = (publications: AdminAttentionPublication[], articles: AdminAttentio
   publications, articles, files, limit: 200, counts: { unknown: 0, unknown_needs_human: 0, failed: 0, awaiting_needs_human: 0, revision_requested: 0, rejected: 0, blog_files: files.length },
 });
 
-function show(over: Record<string, unknown> = {}, d = data([pub()], [art()])) {
+function show(over: Record<string, unknown> = {}, d = data([pub()], [art()]), path = "/admin/clients") {
   const api = { listAttention: vi.fn().mockResolvedValue(d), ...over };
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[path]}>
     <ApiProvider api={api as unknown as Api}>
       <Attention />
     </ApiProvider>
@@ -70,9 +70,73 @@ describe("экран «Ждет решения»", () => {
     expect(within(section).getByRole("link", { name: "Кухни на заказ" }).getAttribute("href")).toBe("/admin/clients/c1");
   });
 
-  it("пусто: «Решений не ждет ничего»", async () => {
-    show({}, data([]));
-    expect(await screen.findByText("Решений не ждет ничего.")).toBeTruthy();
+  it("пусто: раздела на экране нет", async () => {
+    const api = show({}, data([]));
+    await waitFor(() => expect(api.listAttention).toHaveBeenCalled());
+    await waitFor(() => expect(document.body.textContent).toBe(""));
+  });
+
+  it("свернут, в заголовке число; по ссылке #decisions открыт сразу", async () => {
+    show();
+    const box = (await screen.findByRole("heading", { name: "Ждет решения" })).closest("details")!;
+    expect(box.open).toBe(false);
+    expect(box.querySelector("summary")?.textContent).toBe("Ждет решения2");
+    cleanup();
+    show({}, undefined, "/admin/clients#decisions");
+    await waitFor(() => expect(screen.getByRole("heading", { name: "Ждет решения" }).closest("details")!.open).toBe(true));
+  });
+
+  it("список обрезан пределом сервера: «не менее», а не точное число", async () => {
+    show({}, { ...data([pub()], [art()]), limit: 1 });
+    expect(await screen.findByText("не менее 2")).toBeTruthy();
+  });
+
+  it("повторное нажатие той же ссылки открывает свернутый раздел снова", async () => {
+    const api = { listAttention: vi.fn().mockResolvedValue(data([pub()])) };
+    render(
+      <MemoryRouter initialEntries={["/admin/clients"]}>
+        <ApiProvider api={api as unknown as Api}><Link to="/admin/clients#decisions">Разобрать</Link><Attention /></ApiProvider>
+      </MemoryRouter>,
+    );
+    const box = (await screen.findByRole("heading", { name: "Ждет решения" })).closest("details")!;
+    for (let i = 0; i < 2; i++) {
+      await userEvent.click(screen.getByRole("link", { name: "Разобрать" }));
+      await waitFor(() => expect(box.open).toBe(true));
+      await userEvent.click(box.querySelector("summary")!);
+      await waitFor(() => expect(box.open).toBe(false));
+    }
+  });
+
+  it("строки, которых кабинет не понял: предупреждение, а не «решений нет»", async () => {
+    show({}, normalizeAdminAttention({ ...data([]), exhausted: [], publications: [{ ...pub(), channel: "fax" }] }));
+    expect(await screen.findByText(/прочитано не полностью/)).toBeTruthy();
+    cleanup();
+    const full = normalizeAdminAttention({ ...data([pub()]), exhausted: [] });
+    expect(full.counts_incomplete).toBeUndefined();
+  });
+
+  it("сбой загрузки виден, «Повторить» читает список заново", async () => {
+    const listAttention = vi.fn().mockRejectedValueOnce(new ApiRequestError("network", 0)).mockResolvedValue(data([pub()]));
+    show({ listAttention });
+    await userEvent.click(await screen.findByRole("button", { name: "Повторить" }));
+    expect(await screen.findByText("Как выбрать столешницу")).toBeTruthy();
+  });
+
+  it("пока список перечитывается после решения, раздел остается открытым", async () => {
+    let finish!: (d: AdminAttention) => void;
+    const listAttention = vi.fn().mockResolvedValueOnce(data([pub()], [art()])).mockReturnValue(new Promise((r) => { finish = r; }));
+    show({ listAttention, decidePublication: vi.fn().mockResolvedValue({ status: "published" }) }, undefined, "/admin/clients#decisions");
+    await userEvent.click(await screen.findByRole("button", { name: "Вышла" }));
+    const input = screen.getByLabelText(/Адрес вышедшей статьи/);
+    await userEvent.clear(input);
+    await userEvent.type(input, "https://kitchens.example/stoleshnitsa");
+    await userEvent.click(screen.getByRole("button", { name: "Отметить вышедшей" }));
+    await waitFor(() => expect(listAttention).toHaveBeenCalledTimes(2));
+    const box = () => screen.getByRole("heading", { name: "Ждет решения" }).closest("details")!;
+    expect(box().open).toBe(true);
+    finish(data([], [art()]));
+    await waitFor(() => expect(screen.queryByText("Как выбрать столешницу")).toBeNull());
+    expect(box().open).toBe(true);
   });
 
   it("показывает очередь сверх остатка без действий над публикацией и согласованием", async () => {
@@ -84,7 +148,6 @@ describe("экран «Ждет решения»", () => {
     const section = await screen.findByRole("region", { name: "Остаток выпущен" });
     expect(section.textContent).toContain("Согласованная статья");
     expect(section.querySelector("button")).toBeNull();
-    expect(screen.queryByText("Решений не ждет ничего.")).toBeNull();
   });
 
   it("«Вышла» отправляет адрес и перечитывает список", async () => {

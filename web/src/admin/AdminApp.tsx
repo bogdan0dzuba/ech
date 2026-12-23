@@ -1,11 +1,10 @@
 import type { ReactNode } from "react";
 import { Navigate, NavLink, Outlet, Route, Routes } from "react-router-dom";
-import { useMe } from "../auth/session";
+import { adminStartPath, useMe } from "../auth/session";
 import { hasSection } from "../roles";
 import { ADMIN_NAV } from "../screens/Layout";
 import { InTabs, PageHead } from "../ui/kit";
 import { SectionClosedNotice, SectionsPendingNotice, SuperAdminOnlyNotice } from "./AdminOnly";
-import Attention from "./Attention";
 import AiKeys from "./AiKeys";
 import ArticleRules from "./ArticleRules";
 import Audit from "./Audit";
@@ -76,6 +75,7 @@ function KeysAndBots() {
 }
 
 const FINANCE_TABS = [
+  { to: "/admin/finance/business", label: "Бизнес", end: false },
   { to: "/admin/finance", label: "Обзор", end: true },
   { to: "/admin/finance/dds", label: "ДДС", end: false },
   { to: "/admin/finance/organizations", label: "Организации", end: false },
@@ -115,9 +115,16 @@ function Finance() {
 function AdminIndex() {
   const me = useMe();
   // «Защита входа» есть у каждого админа, но стартовым разделом не становится: без разделов показываем «Раздел закрыт»
+  const start = adminStartPath(me);
+  if (start) return <Navigate to={start} replace />;
   const first = ADMIN_NAV.find((it) => it.section && (!it.superOnly || me.platform_role === "super_admin") && hasSection(me, it.section));
   if (first) return <Navigate to={first.to} replace />;
   return me.admin_sections.length ? <SectionsPendingNotice /> : <SectionClosedNotice />;
+}
+
+/** Прежний «Обзор бизнеса»: клиенты и решения на экране «Клиенты», выручка и заявки во вкладке «Финансы» (Issue #1206). */
+function OldOverview() {
+  return <Navigate to={adminStartPath(useMe()) ?? "/admin"} replace />;
 }
 
 export default function AdminApp() {
@@ -128,7 +135,7 @@ export default function AdminApp() {
   return (
     <Routes>
       <Route index element={<AdminIndex />} />
-      <Route path="overview" element={<BusinessOverview />} />
+      <Route path="overview" element={<OldOverview />} />
       <Route path="security" element={<Security />} />
       <Route
         element={
@@ -168,7 +175,7 @@ export default function AdminApp() {
         path="attention"
         element={
           <Gate section="clients">
-            <Attention />
+            <Navigate to={{ pathname: "/admin/clients", hash: "#decisions" }} replace />
           </Gate>
         }
       />
@@ -191,6 +198,7 @@ export default function AdminApp() {
         }
       >
         <Route index element={<FinanceOverview />} />
+        <Route path="business" element={<BusinessOverview />} />
         <Route path="dds" element={<Dds />} />
         <Route path="clients" element={<Income />} />
         <Route path="transactions" element={<Transactions />} />

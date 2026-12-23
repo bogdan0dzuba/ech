@@ -83,13 +83,13 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     suspended: () => ({ text: "Работы приостановлены", action: inAdmin(me, "clients", "Карточка клиента", card) }),
     closed: () => ({ text: "Договор закрыт" }),
     deleted: () => ({ text: "Данные удалены" }),
-    deletion_request: () => ({ text: "Подана заявка на удаление данных", action: inAdmin(me, "clients", "Открыть заявку", "/admin/clients") }),
-    deletion_overdue: () => ({ text: "Заявка на удаление ждет решения", action: inAdmin(me, "clients", "Открыть заявку", "/admin/clients") }),
+    deletion_request: () => ({ text: "Подана заявка на удаление данных", action: inAdmin(me, "clients", "Открыть заявку", "/admin/clients#deletion") }),
+    deletion_overdue: () => ({ text: "Заявка на удаление ждет решения", action: inAdmin(me, "clients", "Открыть заявку", "/admin/clients#deletion") }),
     deletion_approved: () => ({ text: "Данные готовятся к удалению" }),
     add_site: () => ({ text: "Адрес сайта не указан", action: { label: "Указать адрес", to: "/connect?step=site&guided=1" } }),
     publish_problem: () => ({
       text: staff ? "Публикация статьи не прошла" : "Публикация статьи задержалась, мы разбираемся",
-      action: inAdmin(me, "clients", "Разобрать", "/admin/attention"),
+      action: inAdmin(me, "clients", "Разобрать", "/admin/clients#decisions"),
     }),
     // отправил ли сотрудник ссылку, сервер не знает: говорим только «создана» (№1206)
     wait_access: () => ({

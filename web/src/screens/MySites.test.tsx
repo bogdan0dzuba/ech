@@ -6,7 +6,8 @@ import { ApiProvider } from "../api/context";
 import { activeProject, setActiveProject } from "../api/project";
 import { ApiRequestError, type Api, type Me, type Project, type SiteConnection, type SiteSummary } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
-import { existingSite, MySites } from "./MySites";
+import { existingSite, MySites, SitesScreen } from "./MySites";
+import { siteStep } from "./siteNext";
 import { siteHost } from "./siteSearch";
 
 vi.mock("./TeamOverview", () => ({
@@ -559,5 +560,36 @@ describe("Мои сайты", () => {
     expect(activeProject()).toBe("p1");
     expect(server()).toBe("p1");
     expect(button.getAttribute("aria-expanded")).toBe("true");
+  });
+});
+
+describe("адрес /sites (Issue #1206)", () => {
+  function Screen() {
+    return useSession().state.status === "ready" ? <SitesScreen /> : null;
+  }
+  const open = async (path: string, role: Me["platform_role"], sections: string[], support = false) => {
+    const api = fixture(10, role);
+    api.me.mockResolvedValue({ ...meOf(own, support), platform_role: role, admin_sections: sections });
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter initialEntries={[path]}><CurrentPath /><Screen /></MemoryRouter></SessionProvider></ApiProvider>);
+    await waitFor(() => expect(api.me).toHaveBeenCalled());
+    await new Promise((r) => setTimeout(r, 20));
+    return screen.getByTestId("path").textContent;
+  };
+
+  it.each([
+    ["admin", ["clients"], false, "/admin/clients"], ["super_admin", [], false, "/admin/clients"],
+    ["admin", ["leads"], false, "/sites"], ["client", ["clients"], false, "/sites"], ["admin", ["clients"], true, "/sites"],
+  ] as const)("%s %j, поддержка %s: %s", async (role, sections, support, path) => {
+    expect(await open("/sites", role, [...sections], support)).toBe(path);
+  });
+
+  it("просмотр сайта коллеги остается на /sites", async () => {
+    expect(await open("/sites?team=p9", "admin", ["clients"])).toBe("/sites");
+  });
+
+  it("заявка на удаление и публикация ведут прямо к своему разделу", () => {
+    const me: Me = { ...meOf(own), platform_role: "super_admin" };
+    const to = (code: string) => siteStep({ ...summaryOf(own), next: { code } } as SiteSummary, own, me).action?.to;
+    expect(["deletion_request", "deletion_overdue", "publish_problem"].map(to)).toEqual(["/admin/clients#deletion", "/admin/clients#deletion", "/admin/clients#decisions"]);
   });
 });

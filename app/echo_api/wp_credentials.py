@@ -324,6 +324,8 @@ def save(db: Session, client_id, user_id, site_url: str, username: str, password
            confirmed=result.app_password_uuid is not None, **({"by_link": True} if link_valid is not None else {}))
     from echo_api import site_setup  # site_setup -> wp_credentials: импорт на месте, без цикла
 
+    if link_valid is not None:
+        site_setup.allow_plugin(db, client_id, user_id)
     site_setup.nudge(db, client_id)  # настройка сайта могла ждать доступа к WordPress (Issue #1207)
     db.commit()
     return row

@@ -1,0 +1,44 @@
+name: Пульс доставки статей
+
+# Расписание GitHub ненадежно: вместо раза в 15 минут и раза в час доставки шли раз в 2-9 часов (замер 18-23.12.2026).
+# Поэтому доставки будят события самого репозитория (docs/decisions/1455.md): закончилась проверка, выкат, карта или работа
+# «Запуск API» (в ней публикатор сливает статьи), плюс запуск очереди содержимого раз в 2 часа (docs/CONTENT-QUEUE-RUN.md).
+# Что пора запускать, решает scripts/delivery_pulse.py по времени последних запусков: частые события лишних доставок не дают.
+# Секретов и окружения нет. Право actions: write GitHub дает на все workflow репозитория, ограничивает его код: только из main,
+# список доставок и вызов без входов зашиты в скрипте (решение 1455 (4)). Доставки сами проверяют все, что проверяли по расписанию.
+# Красный пульс: сбой доставки после прошлого пульса (ссылка в журнале) либо доставку не удалось проверить или запустить.
+# Доставок в списке workflows нет намеренно: иначе пульс будил бы сам себя. Из события ничего не читается: оно только будит.
+on:
+  workflow_run:
+    workflows: [Проверка приложения, Выкат, Дорожная карта, Запуск API]
+    types: [completed]
+  schedule:
+    - cron: '9,29,49 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+# ждет не больше одного запуска: вытесненный ничего не теряет, следующий смотрит на то же состояние
+concurrency:
+  group: delivery-pulse
+  cancel-in-progress: false
+
+jobs:
+  pulse:
+    name: Какие доставки пора запустить
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: scripts/delivery_pulse.py
+          sparse-checkout-cone-mode: false
+      - name: Запустить просроченные доставки
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/delivery_pulse.py

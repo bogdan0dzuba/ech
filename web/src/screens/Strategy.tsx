@@ -19,6 +19,7 @@ function Demand({ t }: { t: StrategyTopic }) {
   return (
     <>
       {fmtNumber(d.count)} в месяц
+      {d.phrase && <div className="small">по запросу «{d.phrase}»</div>}
       <div className="small muted">
         Вордстат, {d.month}
         {d.region ? `, ${d.region}` : ""}, снято {d.checked_at}

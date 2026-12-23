@@ -29,7 +29,7 @@ describe("счетчик ведет настройка", () => {
   it("подтвердите аккаунт или откройте сайт: говорим, что счетчик создадим сами, и ведем в карточку настройки", () => {
     expect(metrikaLead(me(), setup([need("check_account")]))).toEqual({ note: "Счетчик найдем или создадим сами. Подтвердите, что доступ дал клиент", ask: "Подтвердите, что доступ дал клиент", to: "/connect#site-setup", label: "Что сделать", self: false, manual: false });
     expect(metrikaLead(me(), setup([need("site_closed")]))).toMatchObject({ note: "Счетчик найдем или создадим сами. Сайт не открылся для проверки", self: false, manual: true });
-    expect(metrikaLead(me(), setup([need("site_no_https")]))).toMatchObject({ note: "Счетчик найдем или создадим сами. На сайте нет защищенного соединения (https)", self: false, manual: true });
+    expect(metrikaLead(me(), setup([need("site_no_https")]))).toMatchObject({ note: "Счетчик найдем или создадим сами. На сайте не работает защищенное соединение (https)", self: false, manual: true });
   });
 
   it("ничего не нужно: человека не зовем", () => {

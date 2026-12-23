@@ -61,7 +61,7 @@ REDIRECT_CODES = {301, 302, 303, 307, 308}
 DNS_MISSING = 'Сайт с таким адресом не найден (проверьте, что адрес написан без ошибок)'
 
 # https не отвечает, а http отвечает (№1206, замечание 27). Только в пробе кабинета: аудит смотрит такой сайт по http.
-NO_HTTPS = 'На сайте нет защищенного соединения (https)'
+NO_HTTPS = 'На сайте не работает защищенное соединение (https)'
 
 
 class ProbeError(Exception):
@@ -402,7 +402,11 @@ class Fetcher:
                 if hop and error.code == 'blocked_address':
                     raise ProbeError('blocked_address', 'Редирект на внутренний или служебный адрес') from None
                 raise
-            response = self._once(scheme, host, port, path, ips, limit, request_headers)
+            try:
+                response = self._once(scheme, host, port, path, ips, limit, request_headers)
+            except ProbeError as error:
+                error.tls_failed = error.tls_failed and hop == 0  # после перехода https самого сайта уже ответил
+                raise
             status, headers, body, truncated = response
             current = '%s://%s%s' % (scheme, host, path)
             if follow and status in REDIRECT_CODES:
@@ -1498,7 +1502,7 @@ def _http_only(host, broken):
     plain.deadline = broken.deadline
     try:
         page = plain.get('http://%s/' % host, LIMIT_PAGE)
-    except ProbeError:
+    except Exception:  # noqa: BLE001 - кривой адрес перехода; проба не бросает исключений
         return False
     return page.url.startswith('http://') and page.status < 400
 

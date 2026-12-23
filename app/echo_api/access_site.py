@@ -98,7 +98,7 @@ WHY = {"choose_counter": "choose", "counter_no_access": "no_access", "site_no_ht
        **dict.fromkeys(COUNTER_GRANTS, "grant"),
        **dict.fromkeys(("foreign_counter", "counter_maybe", "counter_shared", "counter_in_other_project"), "taken")}
 WHY_TAG = {"webmaster_limit": "limit", "webmaster_other_code": "other_code", "grant_webmaster": "grant",
-           "write_consent": "grant"}
+           "write_consent": "grant", "site_no_https": "no_https"}
 
 
 class Secret(BaseModel):

@@ -1083,7 +1083,15 @@ const CREATE = 'Подключить и добавить сайт в Вебма�
   assert.match(bothOff, /^То, что вы подключили, получено\. Без Яндекса.*Без доступа к GitHub/);
   const staffSite = why => ({...hub('skipped'), site:{wordpress:null, dns:null, google:null, code:{status:'staff', why}}});
   const noHttps = await said(staffSite('no_https'));
-  assert.ok(noHttps.startsWith('Доступ получен, но на сайте нет защищенного соединения (https).') && noHttps.endsWith(' ' + NO_HUB), noHttps);
+  assert.ok(noHttps.startsWith('Доступ получен, но на сайте не работает защищенное соединение (https). Попросите') && noHttps.endsWith(' ' + NO_HUB), noHttps);
+  const withCode = await said({...hub('skipped'), site:{wordpress:null, dns:null, google:null, code:{status:'ready', text:'x', steps:['Шаг'], counter:true}}});
+  assert.equal(withCode, 'То, что вы подключили, получено. Осталось поставить код на сайт: это делает тот, кто ведет сайт. ' + NO_HUB);
+  for (const [tag, start] of [[false, /На сайте не работает.*бесплатный сертификат/], [true, /^Счетчик на сайте \| Счетчик работает, но.*https.*бесплатный сертификат/]]) {
+    const page = setup('#secret', {replies: [{...ready, site:{wordpress:null, dns:null, google:null, code:{status:'staff', why:'no_https', tag}}}]});
+    await settle();
+    assert.match(words(last(page)), start);
+    assert.doesNotMatch(words(last(page)), /Дальше этим займется/);
+  }
   // возврат: подключено, вид статей еще проверяют; потом статьи выходят сами
   const backHub = (code, reply, more = []) => setup('', {storage:{echo_access_token:'secret'}, search:'?github=' + code, replies:[reply, ...more]});
   const linked = backHub('ok', hub('connected'));

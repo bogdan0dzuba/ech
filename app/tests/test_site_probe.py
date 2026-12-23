@@ -1232,6 +1232,81 @@ class BlogTests(ProbeCase):
             self.assertEqual((result['status'], result['reason_code']), ('unavailable', 'connection'), answer)
         self.assertNotIn('other.test', [host for host, *_ in self.site.requests])
 
+    def test_broken_target_of_a_redirect_is_not_the_site_without_https(self):
+        class Plain:  # рукопожатие удается только у самого сайта, адрес перехода отвечает не TLS
+            verify_mode, check_hostname = ssl.CERT_REQUIRED, True
+
+            def wrap_socket(self, sock, server_hostname=None, **kw):
+                if server_hostname != 'site.test':
+                    raise ssl.SSLError('bad')
+                return Quiet(sock)
+
+        class Quiet:
+            def __init__(self, sock):
+                self.sock = sock
+
+            def do_handshake(self):
+                pass
+
+            def __getattr__(self, name):
+                return getattr(self.sock, name)
+
+        answers = [(301, {'Location': 'https://www.site.test/'}, b''), html('hi')]
+        def flip(handler):
+            status, headers, body = answers.pop(0)
+            handler.send_response(status)
+            for key, value in headers.items():
+                handler.send_header(key, value)
+            handler.end_headers()
+        self.site.routes[('site.test', '/')] = flip
+        self.assertEqual(self.broken_https(None, context=Plain())['reason_code'], 'tls')
+        self.assertEqual(self.ports, [443, 443])
+
+    def test_https_that_came_back_is_not_called_missing(self):
+        class Plain:
+            verify_mode, check_hostname = ssl.CERT_REQUIRED, True
+
+            def wrap_socket(self, sock, **kw):
+                return mock.Mock(wraps=sock, do_handshake=lambda: None)
+
+        failed = []
+
+        def once(ip, port, timeout):  # первый вход на 443 сорвался, следующий прошел
+            if port == 443 and not failed:
+                failed.append(port)
+                raise ConnectionRefusedError()
+            return self.site.connector(ip, port, timeout)
+        answers = [(301, {'Location': 'https://site.test/'}, b''), html('hi')]
+
+        def flip(handler):
+            status, headers, body = answers.pop(0)
+            handler.send_response(status)
+            for key, value in headers.items():
+                handler.send_header(key, value)
+            handler.end_headers()
+            handler.wfile.write(body if isinstance(body, bytes) else body.encode())
+        self.site.routes[('site.test', '/')] = flip
+        result = self.discover(url='https://site.test/', connector=once, context=Plain())
+        self.assertEqual((result['reason_code'], answers), ('connection', []))
+
+    def test_broken_http_answer_does_not_raise(self):
+        for target in ('http://[', '//[x', 'http://[abc]/'):
+            self.home((301, {'Location': target}, b''))
+            result = self.broken_https()
+            self.assertEqual((result['reason_code'], result['domain']['provider']), ('connection', 'beget'))
+
+    def test_second_request_keeps_the_same_deadline(self):
+        self.home(html('hi'))
+        now = [0.0]
+
+        def slow(ip, port, timeout):
+            self.ports.append(port)
+            now[0] += sp.TOTAL_TIMEOUT + 1
+            raise ConnectionRefusedError()
+        self.ports = []
+        self.discover(url='https://site.test/', connector=slow, clock=lambda: now[0])
+        self.assertEqual(self.ports, [443])
+
     def test_http_is_not_tried_without_need(self):
         self.home(html('hi'))
         self.assertEqual(self.broken_https(discover=False)['reason_code'], 'connection')  # аудит решает сам

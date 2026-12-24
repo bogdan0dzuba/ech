@@ -15,7 +15,7 @@ import { CopyButton } from "./ProviderGuide";
 
 const BUSY_MS = 4000;
 const WAIT_MS = 15000;
-const ASKED_MS = 180_000; // дольше итога нажатия не ждем
+const ASKED_MS = 180_000; // дольше кнопку не держим
 const SLOW = "Проверка затянулась. Итог появится здесь сам.";
 
 /**
@@ -98,17 +98,15 @@ function Card({ inside, quiet, onShown, onDone, onState }: { inside: boolean; qu
   useEffect(() => {
     if (!asked || !data || (data.status === "active" && (data.busy || data.checked_at === asked.was))) return;
     setAsked(null);
+    setSlow(false);
     setChecked({ at: data.checked_at, code: asked.code });
   }, [asked, data]);
   useEffect(() => {
     if (!asked) return;
-    const timer = setTimeout(() => {
-      setAsked(null);
-      setSlow(true);
-    }, ASKED_MS);
+    const timer = setTimeout(() => setSlow(true), ASKED_MS);
     return () => clearTimeout(timer);
   }, [asked]);
-  const pause = data?.status === "active" ? (data.busy || asked ? BUSY_MS : WAIT_MS) : failed ? WAIT_MS : null;
+  const pause = data?.status === "active" ? (data.busy || (asked && !slow) ? BUSY_MS : WAIT_MS) : failed ? WAIT_MS : null;
   useEffect(() => {
     if (pause === null) return;
     const timer = setInterval(() => document.visibilityState !== "hidden" && void load(), pause);
@@ -118,6 +116,7 @@ function Card({ inside, quiet, onShown, onDone, onState }: { inside: boolean; qu
   async function act(fn: () => Promise<GoogleSiteAdd>, check = false) {
     setBusy(true);
     setError(null);
+    setAsked(null);
     setChecked(null);
     setSlow(false);
     acts.current += 1;
@@ -135,7 +134,7 @@ function Card({ inside, quiet, onShown, onDone, onState }: { inside: boolean; qu
 
   if (!visible || !data) return null;
   const say = addText(data);
-  const checking = data.busy || asked !== null;
+  const checking = data.busy || (asked !== null && !slow);
   const lock = busy || checking;
   const starts = data.status === "expired" || data.can_start;
   const manual = data.tag !== null;

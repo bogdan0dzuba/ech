@@ -459,6 +459,9 @@ def test_held_client_is_left_alone(db, world, monkeypatch):
     google_site.arm(db, client, user)
     monkeypatch.setattr(google_site.service_hold, "is_held", lambda db, cid: True)
     assert google_site.run(client, world) == "skipped" and world.log == []
+    with pytest.raises(google_site.Refused) as e:  # кнопка говорит об остановке, а не обещает итог
+        google_site.check_now(db, client, user)
+    assert e.value.code == "service_hold"
 
 
 def test_address_change_and_disconnect_erase_the_code(db, world):

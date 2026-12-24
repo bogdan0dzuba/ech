@@ -389,6 +389,8 @@ describe("состояния сервисов на экране «Подключ
     const waits = me({ site: site(), google_available: true, google_offered: ["gsc"], connections: [g({ scopes: [GSC_SCOPE] })] });
     expect(row(waits, wait)).toBe("Google подключен. Поставьте код Google на сайт");
     expect(row(waits, { ...wait, status: "off" })).toContain("осталось выбрать сайт Search Console");
+    // ход карточки экрану неизвестен («Помощь», Главная): выбирать не зовем, сайта в списке может и не быть
+    expect(serviceViews({ ...waits, google_site_add: true }, new Set()).find((v) => v.id === "google")!.note).toBe("Google подключен, сайт в Search Console не выбран");
     const withGa4 = me({ site: site({ ga4_property_id: "5" }), google_available: true, connections: [g({ scopes: [GSC_SCOPE, GA4_SCOPE] })] });
     expect(row(withGa4, wait)).toMatch(/Поставьте код Google на сайт/);
     expect(row(withGa4, wait)).not.toContain("выберите сайт");

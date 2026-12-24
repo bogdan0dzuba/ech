@@ -377,7 +377,7 @@ function googleState(me: Me, add?: GoogleSiteAdd | null): { state: ConnState; no
     const again = reconnect > 0 ? (lost ? `Недостающий доступ сейчас можно подключить только вместо ${lost}: после повторного подключения ${lost} перестанет собираться` : `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 ? "оба права" : "это право"}`) : "";
     return { state: "in_progress", note: ["Google подключен", ...stale, ...missing, again].filter(Boolean).join(". ") };
   }
-  return { state: "in_progress", note: [step ? `Google подключен. ${step}` : `Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };
+  return { state: "in_progress", note: [step ? `Google подключен. ${step}` : me.google_site_add && what.startsWith("сайт") ? "Google подключен, сайт в Search Console не выбран" : `Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };
 }
 
 /** Раздел для статей искали и не выбрали: что сделать сотруднику. Выбран или не искали (прежние подключения): молчим. */

@@ -162,12 +162,18 @@ describe("карточка «Сайт в Google»", () => {
   it("итог нажатия не пришел за три минуты: кнопка снова работает, а карточка говорит об этом", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      show(add({ need: "install_code", tag: TAG }));
+      const need = add({ need: "install_code", tag: TAG });
+      const get = vi.fn().mockResolvedValue(need);
+      show(need, base, { getGoogleSiteAdd: get });
       fireEvent.click(await screen.findByRole("button", { name: "Код вставлен, проверить" }));
       await screen.findByRole("button", { name: "Проверяем…" });
       await act(() => vi.advanceTimersByTimeAsync(181_000));
       expect(screen.getByText(/Проверка затянулась/)).toBeTruthy();
       expect((screen.getByRole("button", { name: "Код вставлен, проверить" }) as HTMLButtonElement).disabled).toBe(false);
+      get.mockResolvedValue({ ...need, checked_at: "2026-12-24T07:15:00Z" }); // итог пришел позже: обещание сдержано
+      await act(() => vi.advanceTimersByTimeAsync(15_100));
+      expect(screen.queryByText(/Проверка затянулась/)).toBeNull();
+      expect(screen.getByText(/Google пока не подтвердил сайт/)).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

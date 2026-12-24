@@ -6,7 +6,7 @@ import { ApiProvider } from "./api/context";
 import { SessionProvider } from "./auth/session";
 import { capturePendingKey } from "./auditKey";
 import App from "./App";
-import { loadScreens } from "./screenLoad";
+import { loadFirst } from "./screenLoad";
 import Handoff, { isHandoffPath } from "./screens/Handoff";
 import { ToastHost } from "./ui/kit";
 import { CrashGuard } from "./ui/CrashGuard";
@@ -23,7 +23,7 @@ if (isHandoffPath(window.location.pathname)) {
     </StrictMode>,
   );
 } else {
-  loadScreens(window.location.pathname);
+  loadFirst(window.location.pathname);
   capturePendingKey(); // ключ отчета аудита из #audit=… откладываем до входа и убираем из адреса
   createApi().then((api) => {
     createRoot(document.getElementById("root")!).render(

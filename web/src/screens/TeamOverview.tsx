@@ -7,9 +7,10 @@ import { DayChart } from "../ui/DayChart";
 import { KpiRow, KpiTile } from "../ui/KpiTile";
 import { useMe, useSession } from "../auth/session";
 import { ErrorState, LoadingBlock } from "../ui/kit";
+import { needed } from "../screenLoad";
 
 // Ввод кода живет в чанке админки: обычный клиент его не скачивает
-const TotpReauth = lazy(() => import("../admin/Totp").then((m) => ({ default: m.TotpReauth })));
+const TotpReauth = lazy(() => needed(() => import("../admin/Totp")).then((m) => ({ default: m.TotpReauth })));
 
 type Overview = Awaited<ReturnType<Api["teamOverview"]>>;
 

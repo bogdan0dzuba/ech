@@ -1,6 +1,6 @@
 # Объединение слабых страниц через репозиторий сайта
 
-Обновлено: 24.12.2026. Решения 1489 и __PR__, Issue #1359, этап 3. Код: `app/echo_api/page_merge.py` (правила, очередь, проход, кабинет), `page_merge_routes.py`, `admin_page_merge_routes.py` (сотрудник), `publishing/merge_repo.py` (PR из нескольких файлов), `publishing/redirects.py` (файл переадресаций), `publishing/page_section.py` (перенос раздела), `publishing/live_page.py` (`moved`), общие проверки слияния `publishing/github_repo.py` (`_merge_checked`), экран `web/src/screens/PageMerge.tsx`, тексты `web/src/pageMerge.ts`. Миграция 0121. Тесты: `app/tests/test_page_merge.py`, `test_page_merge_files.py`, `web/src/screens/PageMerge.test.tsx`. Заголовки и ссылки: docs/PAGE-EDIT.md.
+Обновлено: 24.12.2026. Решения 1489 и 1575, Issue #1359, этап 3. Код: `app/echo_api/page_merge.py` (правила, очередь, проход, кабинет), `page_merge_routes.py`, `admin_page_merge_routes.py` (сотрудник), `publishing/merge_repo.py` (PR из нескольких файлов), `publishing/redirects.py` (файл переадресаций), `publishing/page_section.py` (перенос раздела), `publishing/live_page.py` (`moved`), общие проверки слияния `publishing/github_repo.py` (`_merge_checked`), экран `web/src/screens/PageMerge.tsx`, тексты `web/src/pageMerge.ts`. Миграция 0121. Тесты: `app/tests/test_page_merge.py`, `test_page_merge_files.py`, `web/src/screens/PageMerge.test.tsx`. Заголовки и ссылки: docs/PAGE-EDIT.md.
 
 ## 1. Зачем
 

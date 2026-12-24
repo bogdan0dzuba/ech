@@ -10,7 +10,7 @@ import pytest
 from fake_github import TOKEN
 from helpers import sign_in
 from sqlalchemy import delete, func, select, update
-from test_page_edit import PATH, SEEN, SITE, TITLE, URL, Deps, H, fresh, main_file, make_env
+from test_page_edit import PATH, SEEN, SITE, TITLE, URL, Deps, H, fresh, main_file, make_env, slot
 from test_page_edit import propose as human_propose
 
 from echo_api import connections, page_trials, page_watch, page_watch_gate, repo_access, support
@@ -27,10 +27,12 @@ from echo_api.models import (
     PageWatch,
     PageWatchPage,
     Site,
+    SiteIndexPage,
     now,
 )
 from echo_api.publishing import live_page
 from echo_api.publishing import page_file as pf
+from echo_api.publishing.github_repo import blob_sha
 
 DESCRIPTION = "Размеры шкафов и техники в одной таблице: измерьте стену и выберите кухню по плану"
 BODY = "Размеры шкафов и техники собраны в таблицу: ширина 60 см, глубина 56 см, высота цоколя 10 см. " \
@@ -943,11 +945,15 @@ def test_edit_that_changed_nothing_does_not_wait_half_a_year(st):
 
 def test_hidden_end_of_a_paragraph_is_not_sent(st):
     """Первые двести знаков абзаца страница показывает, а хвоста на ней нет: наружу абзац не идет."""
-    long = BODY + " Скрытая заметка редактора: закупка 100 рублей."
-    st.gh.foreign_file(PATH, FILE.replace(BODY.encode(), long.encode(), 1))
-    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание", text=live_page.norm_text(BODY * 3))
+    first, other = BODY.replace("60", "45"), BODY + " " + BODY
+    file = FILE.replace(first.encode(), (other + " Заметка редактора: закупка.").encode(), 1)
+    shown, other = other, (BODY + " Мойку ставьте ближе к окну. ") * 2
+    assert len(shown) > live_page.MAX_FRAGMENT
+    st.gh.foreign_file(PATH, file.replace(BODY.encode(), other.encode(), 1))
+    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание",
+                                        text=live_page.norm_text(shown + " " + other))
     step(st)
-    assert "закупка" not in "".join(t["text"] for t in pi.tasks(st.db, st.cid))
+    assert next(t["text"] for t in pi.tasks(st.db, st.cid) if t["url"] == URL) == other.strip()
 
 
 @pytest.mark.parametrize("item", [None, 5, "x", [], {"id": []}])
@@ -1035,3 +1041,93 @@ def test_google_off_waits_for_the_row_we_are_writing(st):
     st.db.rollback()
     t.join(10)
     assert done.is_set()
+
+
+def test_edits_of_a_person_do_not_use_up_our_day(st, monkeypatch):
+    """Свой предел считает только правки без человека, а общий предел правок сайта действует и на них."""
+    monkeypatch.setattr(pi, "PER_DAY", 1)
+    step(st)
+    answer(st)
+    human_edit(st)
+    monkeypatch.setattr(pe, "MAX_PER_DAY", 1)
+    step(st)
+    assert st.db.scalar(select(func.count()).select_from(PageEdit).where(PageEdit.auto)) == 0
+    monkeypatch.setattr(pe, "MAX_PER_DAY", 10)
+    step(st)
+    assert st.db.scalar(select(func.count()).select_from(PageEdit).where(PageEdit.auto)) == 1
+
+
+def human_edit(st):
+    """Человек сегодня поправил другую страницу."""
+    path = PATH.replace("kak-vybrat", "drugaya-1")
+    slot(st.db)
+    edit = pe.propose(st.db, client_id=st.cid, user_id=st.uid, url=OTHERS[0], title=TITLE, description=None,
+                      file_sha=blob_sha(st.gh.branches["main"]["files"][path]), deps=st.deps)
+    pe.approve(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id, sha=edit.preview_sha, deps=st.deps,
+               runner=st.runner)
+    assert st.db.get(PageEdit, edit.id, populate_existing=True).status == "verified"
+
+
+def test_page_waiting_for_the_owner_stays_out_of_the_queue(st):
+    """Ждать запрос перестали, но он открыт: страница не возвращается в очередь «Переписать заголовок»."""
+    step(st)
+    answer(st)
+    st.gh.mergeable_state = "blocked"
+    step(st)
+    st.db.execute(update(PageEdit).values(error="pr_old", next_at=None))
+    st.db.commit()
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "pr_old")
+    assert st.db.scalar(select(PageTask.status).where(PageTask.kind == "title")) == "in_work"
+
+
+def test_return_finished_by_a_person_is_ours_too(st):
+    applied(st)
+    edit = st.db.scalar(select(PageEdit))
+    pe.start_rollback(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id, deps=st.deps, runner=st.runner)
+    st.db.execute(update(PageImprove).where(PageImprove.url == URL).values(status="returning", result="worse",
+                                                                         ended_at=now()))
+    st.db.commit()
+    step(st)
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("done", "returned")
+
+
+def test_google_off_keeps_the_marks_of_returned_pages(st):
+    applied(st)
+    for reason in ("returned", "not_returned"):
+        st.db.execute(update(PageImprove).where(PageImprove.url == URL).values(
+            status="done", result="worse", reason=reason, ended_at=now()))
+        page_watch_gate.forget(st.db, st.cid, enabled=False)
+        st.db.commit()
+        assert (rows(st)[0].result, rows(st)[0].reason) == (None, reason)
+
+
+def test_title_of_a_closed_page_does_not_move_it_up(st):
+    site, fmt = pe.site_of(st.db, st.cid), pe._access(st.db, st.cid)[1]
+    order = pi._queue_to_ask(st.db, st.cid, site, fmt, [])
+    page = SiteIndexPage(client_id=st.cid, site_id=st.site, url=order[-1], kind="page", title="Мало", noindex=True)
+    st.db.add(page)
+    st.db.commit()
+    assert pi._queue_to_ask(st.db, st.cid, site, fmt, []) == order
+    page.noindex = False
+    st.db.commit()
+    assert pi._queue_to_ask(st.db, st.cid, site, fmt, [])[0] == order[-1]
+
+
+@pytest.mark.parametrize("moment,left", [("head", []), ("approve", ["rejected"])])
+def test_permission_narrowed_while_we_work(st, monkeypatch, moment, left):
+    """Во время обхода действует уже прежний текст: правку согласует человек, наша не записывается и не уходит."""
+    step(st)
+    answer(st)
+    target = st.deps if moment == "head" else pe
+    was = getattr(target, moment)
+
+    def narrowed(*a, **kw):
+        with st.deps.factory()() as db:
+            db.execute(update(PageEditSetting).values(version="2026-12-23.1"))
+            db.commit()
+        return was(*a, **kw)
+    monkeypatch.setattr(target, moment, narrowed)
+    step(st)
+    assert st.db.scalars(select(PageEdit.status)).all() == left and st.gh.writes() == []

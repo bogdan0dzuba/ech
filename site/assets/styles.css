@@ -3,7 +3,8 @@
 @font-face{font-family:"Manrope";font-style:normal;font-weight:200 800;font-display:swap;src:url(/fonts/manrope-latin-wght-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 :root{--bg:#f7f7f9;--surface:#fff;--alt:#f4f5f7;--line:#e6e8ec;--line-2:#d6d9e0;--fg:#0b0d12;--muted:#565d6b;--faint:#7a8190;--accent:#2146e0;--accent-ink:#fff;--accent-soft:#eef2ff;--ok:#127a46;--ok-bg:#ecf8f1;--warn:#7a5200;--warn-bg:#fff6dc;--warn-line:#e8c66b;--display:"Manrope",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;--violet:#7b6cf6;--font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;--r:14px;--r-lg:22px;--shadow:0 1px 2px rgba(16,20,30,.04),0 8px 24px rgba(16,20,30,.06);color-scheme:light}
 *{box-sizing:border-box}html,body{margin:0}html{scroll-behavior:smooth;scroll-padding-top:72px}
-body{background:var(--bg);color:var(--fg);font:400 16px/1.6 var(--font);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+html{overflow-x:clip}
+body{overflow-x:clip;background:var(--bg);color:var(--fg);font:400 16px/1.6 var(--font);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 h1,h2,h3,h4{margin:0;line-height:1.08;letter-spacing:-.03em;font-weight:700;text-wrap:balance;font-family:var(--display)}
 h1{font-size:clamp(34px,6.2vw,68px);letter-spacing:-.035em}h2{font-size:clamp(26px,3.8vw,42px);margin-bottom:12px}h3{font-size:19px;letter-spacing:-.01em;margin-bottom:8px;font-weight:650}
 p{margin:0 0 12px}a{color:var(--accent)}a:hover{text-decoration:none}
@@ -357,7 +358,7 @@ th{background:var(--alt);font-weight:600}tr:last-child td{border-bottom:0}.num{f
 .plain{list-style:none;padding:0;margin:0}.plain li{margin-bottom:6px}
 .cards{list-style:none;padding:0;margin:0 0 28px;display:grid;gap:20px;grid-template-columns:repeat(auto-fit,minmax(280px,1fr))}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:24px}.card-t{font-weight:650;font-size:18px;display:block;margin-bottom:8px;color:var(--fg);text-decoration:none;line-height:1.3}.card-t:hover{color:var(--accent)}
-.prose{padding-top:40px;padding-bottom:72px;max-width:780px}.prose h1{margin-bottom:12px;font-size:clamp(30px,4.6vw,46px)}.prose h2{margin-top:36px;font-size:clamp(22px,3vw,30px)}.prose h3{margin-top:22px}
+.prose{padding-top:40px;padding-bottom:72px;max-width:780px}.prose h1{margin-bottom:12px;font-size:clamp(27px,4.6vw,46px)}.prose h2{margin-top:36px;font-size:clamp(22px,3vw,30px)}.prose h3{margin-top:22px}
 .prose img{max-width:100%;height:auto}.prose blockquote{margin:16px 0;padding:4px 16px;border-left:3px solid var(--accent);color:var(--muted)}
 .prose code{background:var(--alt);padding:1px 5px;border-radius:4px;font-size:.92em;overflow-wrap:anywhere}.prose pre{background:var(--alt);padding:14px;border-radius:var(--r);overflow-x:auto}
 .crumbs{font-size:14px;color:var(--muted);margin-bottom:14px}hr{border:0;border-top:1px solid var(--line);margin:32px 0 16px}
@@ -557,3 +558,10 @@ th{background:var(--alt);font-weight:600}tr:last-child td{border-bottom:0}.num{f
 .cg-path li:not(:first-child)::before{content:"›";color:var(--accent)}
 .cg-end{margin-top:20px;background:var(--ok-bg);border-radius:var(--r-lg);padding:24px 28px}.cg-end p:last-child{margin:0}
 @media(max-width:760px){.cg-step{grid-template-columns:minmax(0,1fr);padding:20px 16px}.cg-end{padding:20px 16px}}
+
+/* Уведомление о cookie и статистике (lib/layout.mjs, cookieNotice) */
+.ck{position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:60;width:max-content;max-width:calc(100vw - 24px);display:flex;align-items:center;gap:10px 18px;padding:8px 10px 8px 16px;background:#fff;color:#1b2130;border:1px solid var(--line);border-radius:var(--r);box-shadow:0 8px 30px rgba(20,30,60,.16);font-size:13px}
+.ck[hidden]{display:none}.linklike{padding:0;border:0;background:none;color:var(--muted);font:inherit;cursor:pointer;text-align:left}.linklike:hover{color:var(--fg)}.ck p{margin:0}.ck-act{display:flex;flex-wrap:wrap;gap:8px;flex:none}
+@media (max-width:900px){.ck{flex-direction:column;align-items:stretch;width:auto;left:12px;right:12px;transform:none;padding:10px 12px}}
+/* Телефон: карточки ролей и цен не шире экрана */
+@media (max-width:720px){.role,.plans{grid-template-columns:minmax(0,1fr)}.plan .btn{white-space:normal;text-align:center}}

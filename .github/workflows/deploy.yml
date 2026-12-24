@@ -250,8 +250,6 @@ jobs:
           SITE_INDEX: ${{ vars.SITE_INDEX }}
           CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL }}
           CONTACT_TELEGRAM: ${{ vars.CONTACT_TELEGRAM }}
-          OPERATOR_NAME: ${{ vars.OPERATOR_NAME }}
-          OPERATOR_INN: ${{ vars.OPERATOR_INN }}
           METRIKA_ID: ${{ vars.METRIKA_ID }}
         run: |
           npm ci
@@ -382,8 +380,6 @@ jobs:
           SITE_INDEX: ${{ vars.SITE_INDEX }}
           CONTACT_EMAIL: ${{ vars.CONTACT_EMAIL }}
           CONTACT_TELEGRAM: ${{ vars.CONTACT_TELEGRAM }}
-          OPERATOR_NAME: ${{ vars.OPERATOR_NAME }}
-          OPERATOR_INN: ${{ vars.OPERATOR_INN }}
           METRIKA_ID: ${{ vars.METRIKA_ID }}
         run: bash tools/scripts/site-live/build.sh site "$RUNNER_TEMP/blog" "${{ needs.verify.outputs.sha }}" "$RUNNER_TEMP/site-live"
       - name: 'Блог echo-ai.tech: сборка заданию выката (артефакт на 1 сутки)'

@@ -37,9 +37,10 @@ def _detail(raw) -> dict:
 
 @router.get("/audit")
 def audit_list(
-    before: int | None = Query(None, ge=1, description="id записи: вернуть более старые"),
+    before: int | None = Query(None, ge=1, le=2**63 - 1, description="id записи: вернуть более старые"),
     limit: int = Query(50, ge=1, le=MAX_LIMIT),
-    action: str | None = Query(None, max_length=64, description="точное действие или префикс до точки (signup)"),
+    action: str | None = Query(None, max_length=64, pattern=r"^[^\x00]*$",
+                               description="точное действие или префикс до точки (signup)"),
     admin: Admin = Depends(require_audit),
     db: Session = Depends(get_db),
 ):

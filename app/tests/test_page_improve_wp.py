@@ -30,6 +30,7 @@ from echo_api.models import (
     PageTask,
     PageTrial,
     PageWatch,
+    PageWatchPage,
     Publication,
     SiteEdit,
     SiteEditEvent,
@@ -561,16 +562,42 @@ def test_edit_of_staff_before_ours_does_not_matter(st):
     assert not improve_replaced(st)
 
 
+@pytest.mark.parametrize("title", ["Кухни от хозяина", NEW + " и цены 2026"])
 @pytest.mark.parametrize("clicks", [80, 0])
-def test_title_replaced_by_the_client_is_not_our_result(st, clicks):
-    """Клиент сменил заголовок в WordPress сам: правки в кабинете нет, видно это только на странице."""
-    judged(st, 1000, clicks, lambda: st.fake.edit_by_client(st.w.post, title="Кухни от хозяина"))
+def test_title_replaced_by_the_client_is_not_our_result(st, clicks, title):
+    """Клиент сменил или дописал заголовок в WordPress сам: правки в кабинете нет, видно это только на странице."""
+    judged(st, 1000, clicks, lambda: st.fake.edit_by_client(st.w.post, title=title))
+    assert rows(st)[0].status == "watching"  # одному чтению не верим
+    step(st)
     assert (rows(st)[0].status, rows(st)[0].result, rows(st)[0].reason) == ("done", None, "replaced")
-    assert st.w.post["title"]["raw"] == "Кухни от хозяина" and len(st.fake.writes) == 1
+    assert st.w.post["title"]["raw"] == title and len(st.fake.writes) == 1
+
+
+@pytest.mark.parametrize("head", [live_page.Head(live_page.NOT_FOUND, ""), live_page.Head(live_page.MISMATCH, ""),
+                                  live_page.Head(live_page.OK, "Проверка браузера")])
+def test_page_that_is_wrong_once_does_not_keep_the_worse_title(st, head):
+    """Сайт один раз ответил 404, увел на другую страницу или отдал заглушку: прежний все равно вернем."""
+    judged(st, 1000, 0, lambda: st.fake.heads.update({URL: head}))
+    assert rows(st)[0].status == "watching" and rows(st)[0].next_at > now() + timedelta(minutes=50)
+    st.fake.heads.clear()
+    step(st)
+    step(st)
+    step(st)
+    assert (rows(st)[0].result, rows(st)[0].reason, st.w.post["title"]["raw"]) == ("worse", "returned", "Кухни")
+
+
+def test_page_without_numbers_is_not_opened(st):
+    """Страница пропала из чисел Google: сайт не читаем каждый обход."""
+    judged(st, 1000, 0, lambda: (st.db.execute(delete(PageWatchPage).where(PageWatchPage.url == URL)), st.db.commit()))
+    seen = []
+    st.wp = iw.Deps(st.wp.editor, st.wp.runner, lambda url: seen.append(url) or st.fake.head(url))
+    step(st)
+    assert seen == [] and rows(st)[0].status == "watching"
 
 
 def test_title_put_back_by_the_client_is_never_changed_again(st):
     judged(st, 1000, 5, lambda: st.fake.edit_by_client(st.w.post, title="Кухни"))
+    step(st)
     assert rows(st)[0].reason == "replaced"
     for days in (185, 185):
         ago(st, days)
@@ -591,7 +618,7 @@ def test_site_that_is_down_is_asked_again_before_the_result(st):
     row = rows(st)[0]
     assert (row.status, seen) == ("watching", [URL]) and row.next_at > now()
     pi.sweep_once(wp=st.wp)
-    assert seen == [URL]
+    assert seen == [URL] and rows(st)[0].status == "watching"  # не дождались ответа: вслепую не сравниваем
     st.wp = real
     step(st)
     assert (rows(st)[0].status, rows(st)[0].result) == ("done", "better")
@@ -1183,6 +1210,54 @@ def test_task_taken_by_a_person_stays_theirs(st):
     kept = set(st.db.execute(select(PageTask.url, PageTask.kind, PageTask.status)))
     assert kept == {(URL, "title", "done"), (URL, "links", "in_work"), (OTHERS[0], "title", "dismissed")}
     st.db.rollback()
+
+
+def test_offer_left_by_a_cut_sweep_is_ours_to_withdraw(st, monkeypatch):
+    """Обход оборвался между предложением и согласием: снимаем свое предложение, соседское остается."""
+    other = neighbour(st, "ready")
+    was = state(st, other)
+    walk(st)
+    answer(st)
+    monkeypatch.setattr(iw, "approve", lambda *a: None)
+    walk(st)
+    assert own(st)[:2] == ("proposed", "applying")
+    monkeypatch.undo()
+    monkeypatch.setattr(pi, "_paused", lambda *a: True)
+    walk(st)
+    assert own(st)[:2] == ("rejected", "ready") and state(st, other) == was
+
+
+def test_permission_of_the_neighbour_is_not_ours(st):
+    other = World(st.db, Site(), slug="bez", on=False)
+    assert (se.old_enabled(st.db, st.site), se.old_enabled(st.db, other.site.id)) == (True, False)
+
+
+@pytest.mark.parametrize("status", se.ACTIVE_STATES)
+def test_edit_in_progress_is_waited_for(st, status):
+    """Запись на сайт еще идет: правку не хороним и вторую не ставим."""
+    edit = sent(st)
+    st.db.execute(update(SiteEdit).where(SiteEdit.id == edit.id).values(status=status, updated_at=now()))
+    st.db.commit()
+    step(st)
+    assert (edits(st)[0].status, rows(st)[0].status, len(edits(st))) == (status, "applying", 1)
+
+
+def test_old_title_put_back_by_a_person_before_we_saw_ours(st):
+    """Причина rolled_back, даже если на сайте прежнее уже стояло: такую запись больше не трогаем."""
+    edit = sent(st)
+    st.db.execute(update(SiteEdit).where(SiteEdit.id == edit.id).values(status="rolled_back", error="already"))
+    st.db.commit()
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "rolled_back")
+
+
+def test_return_is_repeated_once_an_hour(st):
+    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    step(st)
+    n = len(st.fake.requests)
+    assert rows(st)[0].status == "returning" and rows(st)[0].next_at > now()
+    pi.sweep_once(wp=st.wp)
+    assert len(st.fake.requests) == n and rows(st)[0].status == "returning"
 
 
 def test_three_edits_of_staff_leave_room_for_ours(st):

@@ -237,18 +237,18 @@ def replaced(db: Session, row: PageImprove) -> bool:
 
 def standing(db: Session, row: PageImprove, deps: Deps) -> str:
     """Наш ли заголовок показывает сайт перед сравнением чисел: ours, again (сайт не ответил), replaced (заголовок
-    сменил сам клиент или страницы больше нет) или site_changed."""
+    сменил или дописал сам клиент, страницы больше нет; одному чтению page_improve не верит) или site_changed."""
     edit = _edit(db, row)
     if edit is None:
         return "ours"  # чем кончилось, скажет _evaluate
     if _moved_away(db, edit):
         return "site_changed"
-    url, title, before = edit.post_url, edit.after_value, edit.before_value
+    url, title = edit.post_url, edit.after_value
     db.rollback()
     head = deps.head(url)
     if head.state == live_page.NOT_READY:
         return "again"
-    return "ours" if shows(head, title, before) else "replaced"
+    return "ours" if _whole(head, title) else "replaced"  # у неоткрывшейся страницы заголовка нет
 
 
 def give_back(db: Session, row: PageImprove, due: bool, deps: Deps) -> str:

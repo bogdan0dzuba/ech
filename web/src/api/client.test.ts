@@ -35,6 +35,32 @@ describe("боевой клиент API", () => {
     expect(JSON.parse(f.mock.calls[0][1].body)).toEqual({ enabled: true, confirm: true, site: "https://shop.ru" });
   });
 
+  it("старые записи: разрешение уходит с версией текста и сайтом, действия сотрудника идут на клиента, поля ответа не теряются", async () => {
+    const raw = { available: true, old: { open: true, enabled: true, allowed: true }, edits: [{ id: "o 1", publication_id: null, old: true, status: "proposed", before_sha: "s", can_approve: true }] };
+    const f = vi.fn().mockImplementation(async () => json(raw));
+    const api = createHttpApi("https://api.test", f as unknown as typeof fetch);
+    const got = await api.setOldPosts(true, { version: "v", site: "https://shop.ru" });
+    await api.setOldPosts(false);
+    expect(got.old).toEqual({ open: true, enabled: true, allowed: true });
+    expect(got.edits[0]).toMatchObject({ old: true, publication_id: "", can_approve: true });
+    const own = api.clientOldPosts("c 1");
+    await own.getOldPosts();
+    await own.proposeOldPost({ url: "https://shop.ru/a/", field: "excerpt", value: "x" });
+    await own.actOldPost(got.edits[0], "approve");
+    await own.actOldPost(got.edits[0], "rollback");
+    const base = "https://api.test/api/admin/clients/c%201/site-edit";
+    expect(f.mock.calls.map(([url, init]) => [init.method, url, init.body && JSON.parse(init.body)])).toEqual([
+      ["PUT", "https://api.test/api/site/edit/old-posts", { enabled: true, version: "v", site: "https://shop.ru" }],
+      ["PUT", "https://api.test/api/site/edit/old-posts", { enabled: false }],
+      ["GET", base, undefined],
+      ["POST", `${base}/proposals`, { url: "https://shop.ru/a/", field: "excerpt", value: "x" }],
+      ["POST", `${base}/o%201/approve`, { before_sha: "s" }],
+      ["POST", `${base}/o%201/rollback`, undefined],
+    ]);
+    f.mockImplementation(async () => json({ old: { open: 1, enabled: "да" }, edits: [{ id: "x" }] }));
+    expect(await api.getSiteEdit()).toMatchObject({ old: { open: false, enabled: false, allowed: false }, edits: [{ old: false }] });
+  });
+
   it("/api/me не отвечает или обрывается на теле: отказ «timeout», а не вечная заставка; свои отказы прежние", async () => {
     vi.useFakeTimers();
     try {

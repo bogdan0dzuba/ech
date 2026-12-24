@@ -1,0 +1,49 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { ApiProvider } from "../api/context";
+import { demoOldPosts } from "../api/mockOldPosts";
+import { ApiRequestError, type Api, type SiteEditState } from "../api/types";
+import { OLD_POSTS_VERSION } from "../oldPosts";
+import { OldPostsConsent } from "./OldPostsConsent";
+
+const off = { open: true, enabled: false, allowed: false };
+const on = { open: true, enabled: true, allowed: true };
+
+function show(first: SiteEditState, setOldPosts = vi.fn(async (enabled: boolean) => demoOldPosts({ old: enabled ? on : off }))) {
+  const getSiteEdit = vi.fn(async () => first);
+  render(<MemoryRouter><ApiProvider api={{ getSiteEdit, setOldPosts } as unknown as Api}><OldPostsConsent /></ApiProvider></MemoryRouter>);
+  return { getSiteEdit, setOldPosts };
+}
+
+describe("Разрешение на старые записи", () => {
+  it("по умолчанию выключено; включается галочкой, с версией текста и сайтом; потом выключается", async () => {
+    const { setOldPosts } = show(demoOldPosts({ old: off }));
+    const button = (await screen.findByText("Разрешить правку старых записей")) as HTMLButtonElement;
+    const box = screen.getByRole("checkbox", { hidden: true }) as HTMLInputElement;
+    expect([box.checked, button.disabled]).toEqual([false, true]);
+    fireEvent.click(box);
+    fireEvent.click(button);
+    await waitFor(() => expect(setOldPosts).toHaveBeenCalledWith(true, { version: OLD_POSTS_VERSION, site: "https://example.ru" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Выключить правку старых записей" }));
+    await waitFor(() => expect(setOldPosts).toHaveBeenLastCalledWith(false, undefined));
+  });
+
+  it("доступ старые записи не открывает: клиенту ничего не показываем", async () => {
+    const { getSiteEdit } = show(demoOldPosts({ old: { ...off, open: false } }));
+    await waitFor(() => expect(getSiteEdit).toHaveBeenCalled());
+    expect(document.querySelector("[data-role=old-posts]")).toBeNull();
+  });
+
+  it("разрешал прежний владелец: новый решает сам", async () => {
+    show(demoOldPosts({ old: { ...on, allowed: false } }));
+    expect(await screen.findByText("Разрешить правку старых записей")).toBeTruthy();
+  });
+
+  it("отказ сервера виден рядом с кнопкой", async () => {
+    show(demoOldPosts({ old: off }), vi.fn(async () => { throw new ApiRequestError("site_changed", 409); }));
+    fireEvent.click(await screen.findByRole("checkbox", { hidden: true }));
+    fireEvent.click(screen.getByText("Разрешить правку старых записей"));
+    expect((await screen.findByRole("alert")).textContent).toContain("Адрес сайта с тех пор изменился");
+  });
+});

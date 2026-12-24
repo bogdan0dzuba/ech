@@ -75,6 +75,14 @@ describe("карточка статьи", () => {
     expect(region("После улучшений").textContent).toContain("Улучшений статьи после выхода пока не записано.");
   });
 
+  it("сайт отключен, а рекомендация готова: чье решение, сказано по-прежнему", async () => {
+    const me = { user: { id: "u" }, client: { id: "c", site_off: { at: "2026-12-17T10:00:00Z" } }, platform_role: "admin", membership_role: "owner", connections: [], admin_sections: [], site: { site_url: "https://v.example" } };
+    const c = card({ recommendation: { ...card().recommendation, action: { code: "x", text: "Дополнить" } as never } });
+    const api = { me: vi.fn().mockResolvedValue(me), getArticleCard: vi.fn().mockResolvedValue(c), getArticleReading: vi.fn().mockResolvedValue(reading({ status: "no_data", reason: "not_collected_yet", weeks: [] })) };
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><ArticleCard articleId="a1" /></MemoryRouter></SessionProvider></ApiProvider>);
+    expect((await screen.findByRole("region", { name: "Что можно улучшить" })).textContent).toMatch(/Решение о правке принимает редактор/);
+  });
+
   it("шапка: дата выхода, площадка, возраст, ссылки на сайт и на текст", async () => {
     const get = show(card());
     await screen.findByRole("region", { name: "В поиске: показы и переходы" });

@@ -281,6 +281,55 @@ describe("шаг «Блог»: экран «Подключение блога»"
       await waitFor(() => expect(get.mock.calls.length).toBe(before + 1));
     });
 
+    /** Экран, у которого данные сайта можно перечитать, а ответы о статусе приходят по команде. */
+    async function slow(first: PublishConnection, next: Me) {
+      const late: { checked: (r: unknown) => void; read: ((r: PublishConnection) => void)[]; fail: ((e: Error) => void)[] } = { checked: () => {}, read: [], fail: [] };
+      const get = vi.fn().mockResolvedValueOnce(first).mockImplementation(() => new Promise((r, f) => (late.read.push(r), late.fail.push(f))));
+      const Again = () => { const s = useSession(); return <button onClick={() => void s.refreshQuiet()}>Перечитать</button>; };
+      const Screen = () => (useSession().state.status === "ready" ? <BlogConnect /> : null);
+      const api = { ...calls, me: vi.fn().mockResolvedValueOnce(site).mockResolvedValue(next), getPublishConnection: get, getProbe: vi.fn().mockResolvedValue(null), getBlog: vi.fn().mockResolvedValue(blogView()), getWordPressAccess: vi.fn().mockResolvedValue({ status: "not_connected" }),
+        checkPublishConnection: vi.fn(() => new Promise((r) => (late.checked = r))) };
+      render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Again /><Screen /></MemoryRouter></SessionProvider></ApiProvider>);
+      await screen.findByRole("button", { name: "Проверить подключение" });
+      return { late, get };
+    }
+    const press = (name: string) => userEvent.click(screen.getByRole("button", { name, hidden: true }));
+    const checkedAs = (r: PublishConnection) => ({ ...r, check: { ran: true, kind: "repo", error: null, problem: null } });
+    const moved = meWith("static", "path", "https://ventprom.example/news/");
+
+    it("подтвердили во время проверки: ее поздний ответ не отменяет более новое чтение", async () => {
+      const { late, get } = await slow(waits, site);
+      await press("Проверить подключение");
+      await press("Подтвердить");
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      await act(async () => late.checked(checkedAs(waits)));
+      expect(screen.getByText(/свежий статус выше/)).toBeTruthy();
+      await act(async () => late.read[0](ready));
+      expect(screen.getByText("Автопубликация доступна")).toBeTruthy();
+    });
+
+    it("адрес раздела сменился во время проверки: статус нового адреса показан", async () => {
+      const { late, get } = await slow(ready, moved);
+      await press("Проверить подключение");
+      await press("Перечитать");
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      await act(async () => late.checked(checkedAs(waits)));
+      expect(screen.queryByText("Требуется ваше действие")).toBeNull();
+      await act(async () => late.read[0](ready));
+      expect(screen.getByText("Автопубликация доступна")).toBeTruthy();
+    });
+
+    it("ошибка устаревшего чтения не ложится поверх свежего статуса", async () => {
+      const { late, get } = await slow(waits, moved);
+      await press("Подтвердить");
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      await press("Проверить подключение");
+      await act(async () => late.checked(checkedAs(ready)));
+      await act(async () => late.fail[0](new Error("сбой")));
+      expect(screen.getByText("Автопубликация доступна")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
     it("строка на «Статьях» при ходе клиента есть, при ходе команды нет", async () => {
       for (const [format_wait, shown] of [["article", true], ["team", false]] as const) {
         const get = vi.fn().mockResolvedValue({ ...waits, format_wait });

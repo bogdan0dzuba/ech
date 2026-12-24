@@ -164,7 +164,7 @@ def page_state(db: Session, client_id, link: dict) -> dict | None:
 def staff_state(db: Session, client_id, link: dict | None) -> dict:
     """Строка «Сайт на GitHub» карточки сотрудника. None: шага у клиента нет. repo: по имени видно, что клиент подключил
     не тот репозиторий. next: кто делает следующий шаг после подключения: study (кабинет изучит репозиторий, когда
-    откроют экран), confirm (сотрудник подтверждает вид статей), article (на сайте нет ни одной статьи,
+    откроют экран), confirm (сотрудник подтверждает вид статей), article (в репозитории нет ни одной статьи,
     адрес проверить не на чем), team (подтверждает команда Echo AI)."""
     offer = _offer(db, client_id)
     if offer is None or service_hold.is_held(db, client_id):

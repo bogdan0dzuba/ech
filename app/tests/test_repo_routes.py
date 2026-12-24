@@ -1040,8 +1040,7 @@ def test_status_says_what_the_format_waits_for(web, db, remote, det):
             ({"reasons": ["url_unconfirmed", "contract_dir_missing"]}, "article"),
             ({"reasons": ["url_unconfirmed", "no_deploy_workflow"]}, "team"),  # статья одна не поможет
             ({"reasons": ["contract_dir_missing"]}, "team"),
-            ({"evidence": dict(ev, files={"index.md": 0})}, "article"),
-            ({"evidence": dict(ev, files={"md": 2})}, "team"),  # статьи есть, страница по адресу не открылась
+            ({"evidence": dict(ev, no_articles=False)}, "team"),
             ({"evidence": {}}, "team")):
         r.format_proposal = dict(good, **change)
         db.commit()
@@ -1059,6 +1058,29 @@ def test_status_says_what_the_format_waits_for(web, db, remote, det):
     assert waits() is None
     db.refresh(r)
     assert repo_access.format_wait(r) == "team"  # подтвержденный формат клиент не меняет
+    # в базе таких строк не бывает (ck_repo_access_format_proposal), но ответ от них не падает
+    odd = RepoAccess(status="active", format_proposal=dict(good, confidence="high"), format_proposed_at=None)
+    assert repo_access.format_wait(odd) == "study"
+    odd.status = "revoked"
+    assert repo_access.format_wait(odd) is None and repo_access.format_wait(None) is None
+
+
+@pytest.mark.parametrize("contract,files,want", [
+    (dict(CONTRACT, dir="posts"), {}, "article"),  # каталога еще нет, статей тоже
+    (CONTRACT, {"NOTES.md": b"x", "docs/README.md": b"x", ".github/note.md": b"x"}, "article"),
+    (dict(CONTRACT, dir="posts"), {"blog/alpha.md": None, "blog/beta.md": None}, "team"),
+    (CONTRACT, {"blog/alpha/index.md": None}, "team"),
+    (CONTRACT, {"blog/alpha.mdx": None}, "team"),
+    (CONTRACT, {"blog/2026/beta.md": None}, "team"),
+])
+def test_one_article_is_asked_only_when_there_are_none(web, db, remote, det, contract, files, want):
+    """Статьи есть, но не там, где сказано в договоре: еще одна не поможет, и причину скрывать нельзя."""
+    owner_with_site(web)
+    det["files"](contract=contract, articles=False, extra={p: b or post_md("alpha") for p, b in files.items()})
+    connect(web)
+    p = detect(web, db).json()["proposal"]
+    assert "url_unconfirmed" in p["reasons"] and p["needs_article"] is (want == "article")
+    assert web.get("/api/publish-connection").json()["format_wait"] == want
 
 
 def test_member_cannot_detect_or_confirm_and_other_repo_drops_proposal(web, db, remote, det, gw):

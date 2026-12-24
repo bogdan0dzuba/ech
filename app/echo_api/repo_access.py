@@ -586,7 +586,7 @@ def proposal_hash(proposal: dict | None) -> str | None:
 def format_wait(row: RepoAccess | None) -> str | None:
     """Чего ждет доступ в состоянии no_format (`state`; кабинет говорит это первым): study, предложения нет или готовое
     устарело, кабинет изучит репозиторий; confirm, предложение готово, подтверждает владелец кабинета; article, все
-    решено, кроме адреса, а проверить его не на чем: в каталоге нет ни одной статьи; team, решает команда.
+    решено, кроме адреса, а проверить его не на чем: в репозитории нет ни одной статьи; team, решает команда.
     None: доступа нет."""
     if row is None or row.status == "revoked":
         return None
@@ -597,8 +597,8 @@ def format_wait(row: RepoAccess | None) -> str | None:
         return "study"
     if prop.get("confidence") == "high":
         return "study" if _proposal_stale(row) else "confirm"
-    # статья в каталоге есть, а страница по адресу не открылась: новая статья этого не исправит, разбирает команда
-    empty = (prop.get("evidence") or {}).get("files") in ({"md": 0}, {"index.md": 0})
+    # статьи есть, но страница не открылась или лежат они не там, где сказано в договоре: новая статья не поможет
+    empty = (prop.get("evidence") or {}).get("no_articles") is True
     reasons = set(prop.get("reasons") or [])
     only_url = "url_unconfirmed" in reasons and reasons <= {"url_unconfirmed", "contract_dir_missing"}
     return "article" if empty and only_url else "team"

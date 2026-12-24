@@ -99,11 +99,15 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   scopeNow.current = scope;
   const [got, setGot] = useState<{ of: string; pc: PublishConnection } | null>(null);
   const pc = got?.of === scope ? got.pc : null;
-  const asked = useRef(0); // номер последнего чтения или записи статуса
-  /** Ответ на вопрос о прежнем состоянии сайта более новый не заменяет. */
-  const setPc = (r: PublishConnection) => {
-    asked.current += 1; // начатое раньше чтение этот ответ не перекроет
-    if (scopeNow.current === scope) setGot({ of: scope, pc: r });
+  const asked = useRef(0); // номер последнего начатого запроса о статусе
+  /** Зовут до запроса: действует ответ того, что начато последним и о нынешнем состоянии сайта. false: ответ уже не нужен. */
+  const answer = () => {
+    const mine = ++asked.current;
+    return (r: PublishConnection): boolean => {
+      if (mine !== asked.current || scopeNow.current !== scope) return false;
+      setGot({ of: scope, pc: r });
+      return true;
+    };
   };
   const [loadError, setLoadError] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
@@ -184,7 +188,10 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
     }
   }
 
-  const handoff = (mode: PublishHandoff) => api.setPublishHandoff(mode).then(setPc);
+  const handoff = async (mode: PublishHandoff) => {
+    const show = answer();
+    show(await api.setPublishHandoff(mode));
+  };
 
   // главная кнопка способа: найденный пробой раздел и распознанный движок сохраняем сами (нажатие и есть согласие клиента)
   const auto = () =>
@@ -256,9 +263,9 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 
   const check = () =>
     run("check", async () => {
+      const show = answer();
       const r = await api.checkPublishConnection();
-      setPc(r);
-      setNote(checkNote(r));
+      setNote(show(r) ? checkNote(r) : "Проверили только что. Данные за это время изменились, свежий статус выше.");
       if (site?.engine === "unknown" && r.kind === "wordpress") void refreshQuiet().catch(() => undefined); // движок узнала проверка
       setCardKey((n) => n + 1); // карточка блога читает помеху сама: после проверки прежний ответ устарел
     });

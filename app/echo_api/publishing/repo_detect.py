@@ -221,6 +221,17 @@ def articles_by_dir(paths: list[str]) -> dict[str, Counter]:
     return out
 
 
+def no_articles(paths: list[str]) -> bool:
+    """В репозитории нет ни одного файла, похожего на статью: любой Markdown в любом каталоге, кроме корня, служебных
+    каталогов с точкой, README и подобных. Сомнение значит «статьи есть»: тогда разбирает команда."""
+    for p in paths:
+        *dirs, name = p.lower().split("/")
+        if dirs and not any(d.startswith(".") for d in dirs) and name.endswith((".md", ".mdx", ".markdown")) \
+                and name.rsplit(".", 1)[0] not in ("readme", "changelog", "contributing", "license"):
+            return False
+    return True
+
+
 def candidate_dirs(paths: list[str], glob_bases: list[str]) -> dict[str, Counter]:
     counts = articles_by_dir(paths)
     keep = {}
@@ -606,6 +617,7 @@ def suggest(client: GitHubClient, site_url: str, *, live_check=live_page.check, 
         out.warnings.append("tree_truncated")
     paths = [e["path"] for e in t.data["tree"][:MAX_TREE]
              if isinstance(e, dict) and e.get("type") == "blob" and isinstance(e.get("path"), str)]
+    out.evidence["no_articles"] = len(t.data["tree"]) <= MAX_TREE and no_articles(paths)
     signs = product_signs(paths)
     out.evidence["product_signs"] = signs
     if any(s in STRONG_SIGNS for s in signs):

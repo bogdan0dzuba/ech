@@ -134,7 +134,7 @@ describe("статус", () => {
   });
 
   it("формат ждет статью или подтверждение: говорим это первым, без «ничего не нужно» (№1206, замечание 48)", () => {
-    for (const [format_wait, want] of [["article", /нет ни одной статьи/], ["confirm", /подтвердит их формат/]] as const) {
+    for (const [format_wait, want] of [["article", /в репозитории сайта нет ни одной статьи/], ["confirm", /подтвердит их формат/]] as const) {
       const p = pc({ state: "team_pending", kind: "repo", reason: "format_pending", format_wait });
       expect(statusView(p)).toMatchObject({ tone: "warn", title: "Требуется ваше действие", text: expect.stringMatching(want) });
       expect(statusView(p).text).not.toMatch(/ничего не нужно/);
@@ -142,6 +142,7 @@ describe("статус", () => {
     }
     for (const format_wait of ["study", "team", null] as const)
       expect(statusView(pc({ state: "team_pending", kind: "repo", reason: "format_pending", format_wait })).title).toBe("Доступ предоставлен");
+    expect(statusView(pc({ state: "team_pending", kind: "repo", reason: "format_pending", format_wait: "study" })).text).toMatch(/открывает владелец кабинета/);
   });
 
   it("раздельные статусы и причина вместо «ручной публикации» (пункты 4 и 7)", () => {

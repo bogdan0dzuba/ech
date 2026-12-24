@@ -451,7 +451,18 @@ describe("автопредложение формата статьи (решен
   it("не хватает только статьи: говорим это, а не «проверяет команда»", async () => {
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({ confidence: "team", reasons: ["url_unconfirmed"], needs_article: true })) });
     expect(await screen.findByText(/Нужна одна статья на сайте/)).toBeTruthy();
+    expect(screen.getByText("Нужна статья на сайте")).toBeTruthy();
     expect(screen.queryByText(/проверяет команда|не нашли опубликованную статью/)).toBeNull();
+  });
+
+  it("статья стала не нужна, остальное прежнее: экран над карточкой узнает об этом", async () => {
+    const team = { confidence: "team" as const, reasons: ["url_unconfirmed"] };
+    const onChange = vi.fn();
+    const api = { me: async () => owner, getRepoAccess: async () => withProposal({ ...team, needs_article: true }), detectRepoFormat: async () => withProposal({ ...team, needs_article: false }) };
+    const Ready = () => (useSession().state.status === "ready" ? <RepoAccess onChange={onChange} /> : null);
+    render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><Ready /></MemoryRouter></SessionProvider></ApiProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "Изучить репозиторий заново" }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
   });
 
   it("участник: сводка без кнопок, detect не вызывается", async () => {

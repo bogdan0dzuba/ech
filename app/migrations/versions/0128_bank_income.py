@@ -3,8 +3,8 @@
 Только добавляющая: две новые таблицы, прежний код их не знает. Сумм, плательщиков и номеров счетов в них нет.
 Откат удаляет таблицы: токен банка и привязку чата придется ввести заново.
 
-Revision ID: 0127
-Revises: 0125
+Revision ID: 0128
+Revises: 0126
 Create Date: 2026-12-24
 """
 from typing import Sequence, Union
@@ -13,8 +13,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = '0127'
-down_revision: Union[str, Sequence[str], None] = '0125'
+revision: str = '0128'
+down_revision: Union[str, Sequence[str], None] = '0126'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

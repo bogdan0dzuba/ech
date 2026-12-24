@@ -165,6 +165,20 @@ def test_changed_operation_id_is_not_a_second_income(db, tg, bank, feed, when):
     assert go(db, tg, bank)["sent"] == 4
 
 
+@pytest.mark.parametrize("change", [{"accountAmount": Decimal(1)}, {"payPurpose": "Другой счет"}, "account",
+                                    {"payer": {"name": "ИП Иванов", "inn": "1"}}])
+def test_other_income_of_the_same_day_is_not_taken_for_a_shown_one(db, tg, bank, feed, change):
+    go(db, tg, bank)
+    day = {"operationDate": now().strftime("%Y-%m-%dT00:00:00Z")}
+    bank.ops[RS] = [op("a", **day)]
+    go(db, tg, bank)
+    if change == "account":
+        bank.ops[RS], bank.ops[BOX] = [], [op("b", **day)]
+    else:
+        bank.ops[RS] = [op("b", **{**day, **change})]
+    assert go(db, tg, bank)["sent"] == 1
+
+
 def test_changed_id_of_income_from_before_the_link(db, tg, bank, feed):
     at = {"operationDate": ago(minutes=5)}
     bank.ops[RS] = [op("evening", **at)]
@@ -215,27 +229,17 @@ def test_unreadable_token_is_not_blamed_on_the_bank(db, tg, bank, feed):
 
 
 def test_bank_is_asked_over_ipv4_only(monkeypatch):
-    server = socket.create_server(("127.0.0.1", 0))
-    v6 = (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", server.getsockname()[1], 0, 0))
-    v4 = (socket.AF_INET, socket.SOCK_STREAM, 6, "", server.getsockname())
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [v6, v4])
-    peers = []
+    """Токен ограничен IPv4 сервера. Адрес источника IPv4 не дает соединиться по IPv6."""
+    tried = []
 
-    class Seen(Exception):
-        pass
+    def refuse(address, _timeout, source):
+        tried.append((address, source))
+        raise ConnectionRefusedError
 
-    def wrap(_self, sock, **_k):
-        peers.append(sock.family)
-        raise Seen
-
-    monkeypatch.setattr(ssl.SSLContext, "wrap_socket", wrap)
-    with pytest.raises(Seen):
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    with pytest.raises(ConnectionRefusedError):
         bank_api.https_transport("/", {})
-    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [v6])
-    with pytest.raises(OSError):
-        bank_api.https_transport("/", {})
-    server.close()
-    assert peers == [socket.AF_INET]
+    assert tried == [(("business.tbank.ru", 443), ("0.0.0.0", 0))]
 
 
 def test_unsent_income_is_repeated(db, tg, bank, feed):
@@ -401,10 +405,11 @@ def test_new_trouble_is_told_again(db, tg, bank, feed):
     go(db, tg, bank)
     bank.ops[RS], bank.status = [], {}
     go(db, tg, bank)
-    bank.status[BOX] = 400  # починилось и сломалось опять
-    go(db, tg, bank)
+    for status in (400, None, 400):  # починилось и сломалось опять, дважды
+        bank.status = {BOX: status} if status else {}
+        go(db, tg, bank)
     both = bank_income.TEXT_ACCOUNT + "\n\n" + bank_income.TEXT_UNCLEAR
-    assert texts(tg) == [bank_income.TEXT_ACCOUNT, both, bank_income.TEXT_ACCOUNT]
+    assert texts(tg) == [bank_income.TEXT_ACCOUNT, both, bank_income.TEXT_ACCOUNT, bank_income.TEXT_ACCOUNT]
 
 
 def test_account_opened_later_sends_only_new(db, tg, bank, feed):
@@ -608,10 +613,10 @@ def test_notify_timer_reads_the_bank(monkeypatch, capsys):
 
 
 def test_unreadable_token_is_seen_by_maintenance(db, feed, capsys):
-    assert rewrap.main() == 0 and backup_check.check(db)["bank"] == (1, 0)
+    assert rewrap.main() == 0 and other_session(backup_check.check)["bank"] == (1, 0)
     db.execute(update(BankFeed).values(token_enc=b"broken"))
     db.commit()
-    assert rewrap.main() == 1 and backup_check.check(db)["bank"] == (1, 1)
+    assert rewrap.main() == 1 and other_session(backup_check.check)["bank"] == (1, 1)
 
 
 # ---------- выписка ----------
@@ -852,6 +857,8 @@ def test_screen_flow(admin, db, tg):
     assert admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True}
     assert admin.patch(URL, json={"show_payer": True}, headers=HEADERS).json()["show_payer"] is True
     assert "поступлениях" in post_update(admin, private_msg(7, "/status", chat_id=5)).json()["text"]
+    post_update(admin, private_msg(10, "/stop", chat_id=5, date=int(time.time()) - 3600))  # старое, до привязки
+    assert admin.get(URL).json()["linked"] is True
     assert "остановлены" in post_update(admin, private_msg(8, "/stop", chat_id=5)).json()["text"]
     assert admin.get(URL).json()["linked"] is False
     assert admin.post(URL + "/test", headers=HEADERS).json() == {"error": "not_linked"}

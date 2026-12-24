@@ -263,6 +263,8 @@ export interface SiteReport {
   week_end: string | null;
   lines: string[];
   waiting: string | null;
+  /** Какой отчет ждать, пока waiting = "waiting": неделя и день готовности. */
+  expected?: { week_start: string; week_end: string; ready_on: string; first: boolean } | null;
   bot: boolean;
   chats: SiteReportChat[];
 }

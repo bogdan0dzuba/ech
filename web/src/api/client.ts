@@ -444,9 +444,12 @@ export function normalizeSiteConnections(raw: unknown): SiteConnection[] {
 }
 
 export function normalizeSiteReport(raw: unknown): SiteReport {
-  const r = asObj(raw), week = strOrNull(r.week_start);
+  const r = asObj(raw), week = strOrNull(r.week_start), next = r.expected ? asObj(r.expected) : {};
+  const from = strOrNull(next.week_start), to = strOrNull(next.week_end), ready = strOrNull(next.ready_on);
   return {
-    week_start: week, week_end: strOrNull(r.week_end), waiting: strOrNull(r.waiting), bot: r.bot === true,
+    week_start: week, week_end: strOrNull(r.week_end), waiting: strOrNull(r.waiting),
+    expected: from && to && ready ? { week_start: from, week_end: to, ready_on: ready, first: next.first === true } : null,
+    bot: r.bot === true,
     lines: week ? stringList(r.lines) : [],
     chats: (Array.isArray(r.chats) ? r.chats : []).map((row) => {
       const c = asObj(row);

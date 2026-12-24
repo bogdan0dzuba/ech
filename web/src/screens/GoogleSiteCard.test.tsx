@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -128,6 +128,49 @@ describe("карточка «Сайт в Google»", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Код вставлен, проверить" }));
     expect(await screen.findByText(/Повторите через полминуты/)).toBeTruthy();
     expect(screen.getByText(TAG)).toBeTruthy();
+  });
+
+  it("нажали «Код вставлен, проверить», а кода нет: ждем проверку и называем итог (№1206, замечание 53)", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const need = add({ need: "install_code", tag: TAG, checked_at: "2026-12-24T07:00:00Z" });
+      const again = { ...need, checked_at: "2026-12-24T07:05:00Z" };
+      const get = vi.fn().mockResolvedValue(need);
+      const states: (string | null)[] = [];
+      const onState = (d: GoogleSiteAdd | null) => void states.push(d ? d.need : null);
+      show(need, base, { getGoogleSiteAdd: get, checkGoogleSiteAdd: vi.fn().mockResolvedValue(need) }, <GoogleSiteCard onState={onState} />);
+      const button = await screen.findByRole("button", { name: "Код вставлен, проверить" });
+      expect(screen.queryByText(/Проверили только что/)).toBeNull();
+      fireEvent.click(button);
+      expect(((await screen.findByRole("button", { name: "Проверяем…" })) as HTMLButtonElement).disabled).toBe(true);
+      get.mockResolvedValue({ ...again, busy: true });
+      await act(() => vi.advanceTimersByTimeAsync(4100));
+      expect(screen.queryByText(/Проверили только что/)).toBeNull(); // проверка еще идет
+      get.mockResolvedValue(again);
+      await act(() => vi.advanceTimersByTimeAsync(4100));
+      expect(screen.getByText(/Google пока не подтвердил сайт. Проверьте, что код стоит на главной странице/)).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Код вставлен, проверить" }) as HTMLButtonElement).disabled).toBe(false);
+      expect(states).toContain("install_code");
+      get.mockResolvedValue({ ...again, checked_at: "2026-12-24T07:15:00Z" });
+      await act(() => vi.advanceTimersByTimeAsync(15100));
+      expect(screen.queryByText(/Проверили только что/)).toBeNull(); // эту проверку запустило уже не нажатие
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("итог нажатия не пришел за три минуты: кнопка снова работает, а карточка говорит об этом", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      show(add({ need: "install_code", tag: TAG }));
+      fireEvent.click(await screen.findByRole("button", { name: "Код вставлен, проверить" }));
+      await screen.findByRole("button", { name: "Проверяем…" });
+      await act(() => vi.advanceTimersByTimeAsync(181_000));
+      expect(screen.getByText(/Проверка затянулась/)).toBeTruthy();
+      expect((screen.getByRole("button", { name: "Код вставлен, проверить" }) as HTMLButtonElement).disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("у каждой причины сервера есть слова, незнакомая читается как «работаем сами»", () => {

@@ -119,6 +119,12 @@ def _row(db: Session, client_id, lock: bool = False) -> GoogleSite | None:
     return db.scalar(query)
 
 
+def _current(db: Session, client_id, conn, host: str) -> GoogleSite | None:
+    """Строка нынешнего сайта и нынешнего подключения: прежняя ничего не говорит о них."""
+    row = _row(db, client_id)
+    return row if row is not None and row.host == host and row.conn_version == shown_version.of(conn) else None
+
+
 def _allowed(conn, host: str) -> bool:
     """Разрешил ли тот, кто дал доступ, добавить именно этот сайт."""
     if conn is None or conn.status != "active" or not go.can_add(conn.scopes):
@@ -619,6 +625,19 @@ def sweep_once(runner=None, deps=None) -> int:
 
 # ---------- кабинет ----------
 
+def progress(db: Session, conn, site) -> tuple[bool, bool]:
+    """Для «Запросить доступы у клиента»: подтвердил ли сотрудник, чей это аккаунт Google, и ведет ли сайт карточка
+    «Сайт в Google» (тогда шаг называет она одна)."""
+    if conn is None or site is None:
+        return False, False
+    host = host_of(site.url)
+    row = _current(db, conn.client_id, conn, host)
+    if row is None:
+        return False, False
+    return row.account_checked, (go.add_enabled() and row.status == "active" and site.gsc_site_url is None
+                                 and _allowed(conn, host))
+
+
 def view(db: Session, client_id) -> dict:
     """Карточка в шаге Google. Только база. status: off (не идет), active, done, expired. need: чего ждем."""
     site = db.scalar(select(Site).where(Site.client_id == client_id))
@@ -628,8 +647,8 @@ def view(db: Session, client_id) -> dict:
            "version": shown_version.of(conn), "checked_at": None}
     if site is None or not out["offered"]:
         return out
-    host, row = host_of(site.url), _row(db, client_id)
-    row = row if row is not None and row.host == host and row.conn_version == out["version"] else None
+    host = host_of(site.url)
+    row = _current(db, client_id, conn, host)
     active = conn is not None and conn.status == "active"
     if site.gsc_site_url is not None:
         out["status"] = "done" if row is not None and row.status == "done" else "off"

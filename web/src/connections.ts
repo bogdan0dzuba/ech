@@ -3,7 +3,8 @@
 // пометка «пропущено» это выбор клиента, она хранится в браузере и никогда не выдается за факт подключения.
 // Правило честности: нет данных = «нет данных», а не «не подключено» и не ноль.
 import { useMemo, useSyncExternalStore } from "react";
-import type { BlogView, Me, RepoAccess, SiteSetup, WordPressAccess } from "./api/types";
+import type { BlogView, GoogleSiteAdd, Me, RepoAccess, SiteSetup, WordPressAccess } from "./api/types";
+import { addText } from "./googleSite";
 import { repoStateNote } from "./repoAccess";
 import { GA4_NOT_CONNECTED, google, googleAvailable, googleGrants, googleOffers, googleVisible, googleNotOfferedText, googlePartialText, googleReconnectLoses, googleTitle, gscLabel, showsGa4 } from "./google";
 import { WEBMASTER_RIGHTS, webmasterRights, yandex } from "./setup";
@@ -110,6 +111,8 @@ export interface Extras {
   blog?: Loadable<BlogView>;
   repo?: Loadable<RepoAccess>;
   setup?: Loadable<SiteSetup | null>;
+  /** Ход карточки «Сайт в Google»: пока она ведет сайт, строка Google повторяет ее шаг. */
+  googleSite?: GoogleSiteAdd | null;
 }
 
 // publishKind живет в blogPlace.ts (его читает и setup.ts, который connections.ts импортирует): здесь тот же экспорт.
@@ -265,7 +268,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
       id: "google",
       title: googleTitle(me),
       about: `${showsGa4(me) ? "Поиск и посещаемость" : "Поиск"} из Google, числа раз в сутки. ${me.google_site_add ? "По желанию. Если сайта в Search Console нет, добавим его сами." : "По желанию, только чтение."}`,
-      ...withSkip("google", googleState(me), skipped),
+      ...withSkip("google", googleState(me, extras.googleSite), skipped),
       needsSite: !site,
       skippable: true,
       canDisconnect: false, // отключение Google в «Настройках», карточка Google
@@ -316,7 +319,7 @@ export function serviceViews(me: Me, skipped: ReadonlySet<ServiceId>, extras: Ex
 }
 
 /** Google по ответу сервера: подключение (`me.connections`) и выбранные сайт Search Console и ресурс GA4 (`me.site`). */
-function googleState(me: Me): { state: ConnState; note: string; partial?: boolean; longNote?: boolean } {
+function googleState(me: Me, add?: GoogleSiteAdd | null): { state: ConnState; note: string; partial?: boolean; longNote?: boolean } {
   const g = google(me);
   const st = g?.status;
   // Приложение Google на сервере выключено: кнопки «подключить» нет, говорим прямо (отключить можно в настройках).
@@ -355,9 +358,10 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
   }
   // Невыбранный сервис назван прямо. GA4 необязателен (счетчик есть не у всех): «не подключен», карточку не делает частичной.
   const missing: string[] = [];
+  const step = add?.status === "active" ? addText(add).title : null; // сайт ведет карточка «Сайт в Google»: выбирать его не зовем
   const scOk = Boolean(site?.gsc_site_url) && gsc !== false;
   if (site?.gsc_site_url && !site.ga4_property_id && offers.ga4) missing.push(GA4_NOT_CONNECTED);
-  if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push("Search Console: не подключен, выберите сайт в шаге Google");
+  if (site?.ga4_property_id && !site.gsc_site_url && offers.gsc && gsc === true) missing.push(step ?? "Search Console: не подключен, выберите сайт в шаге Google");
   // Неполным считаем, только если не работает то, что клиент выбрал (сервис без права, stale), или нужное для продвижения: Search Console
   // (предлагается или уже выдан), а у клиента его нет (не выбран, право не выдано или снято). Права неизвестны (null): это «нет данных», не недостача.
   const incomplete = (offers.gsc && !scOk && gsc !== null) || stale.length > 0;
@@ -373,7 +377,7 @@ function googleState(me: Me): { state: ConnState; note: string; partial?: boolea
     const again = reconnect > 0 ? (lost ? `Недостающий доступ сейчас можно подключить только вместо ${lost}: после повторного подключения ${lost} перестанет собираться` : `Подключите Google заново и отметьте ${asked.gsc && asked.ga4 ? "оба права" : "это право"}`) : "";
     return { state: "in_progress", note: ["Google подключен", ...stale, ...missing, again].filter(Boolean).join(". ") };
   }
-  return { state: "in_progress", note: [`Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };
+  return { state: "in_progress", note: [step ? `Google подключен. ${step}` : `Google подключен, осталось выбрать ${what}`, partial].filter(Boolean).join(". ") };
 }
 
 /** Раздел для статей искали и не выбрали: что сделать сотруднику. Выбран или не искали (прежние подключения): молчим. */

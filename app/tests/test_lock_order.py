@@ -34,7 +34,10 @@ PARENTS = {"page": [(("client_id",), "client"), (("parent_id",), "page")],
     ("SELECT 1 FROM page WHERE true FOR NO KEY UPDATE SKIP LOCKED", {}, [("page", NO_KEY_UPDATE)]),
     ("SELECT id FROM page WHERE id = 1", {}, []),
     ("SELECT pg_advisory_xact_lock(hashtext(%(k)s))", {"k": "strategy:7"}, [("adv:strategy", UPDATE)]),
-    ("SELECT pg_advisory_xact_lock(%(k)s)", {"k": 7}, [("adv:notify/team.py", UPDATE)]),
+    ("SELECT pg_advisory_xact_lock(%(k)s)", {"k": 7}, [("adv:7", UPDATE)]),
+    ("SELECT pg_advisory_xact_lock(%(a)s, %(b)s)", {"a": 186, "b": 2}, [("adv:186,2", UPDATE)]),
+    ("SELECT pg_advisory_xact_lock(%(a)s, %(b)s)", {"a": 95, "b": -1234567}, [("adv:95", UPDATE)]),
+    ("SELECT pg_advisory_xact_lock(95, 2)", {}, [("adv:notify/team.py", UPDATE)]),
 ])
 def test_statement_locks(sql, params, want):
     assert lo.statement_locks(sql, params, PARENTS, "notify/team.py _lock") == want
@@ -76,8 +79,12 @@ def test_report_is_silent_about_known_pairs():
     found = lo.crossed([tx(("page", UPDATE), ("state", UPDATE)), tx(("state", UPDATE), ("page", UPDATE))])
     assert lo.report(found, {("page", "state")}) == ""
     assert lo.report(found, set()).splitlines()[0] == "page и state"
-    assert ("connection", "client") not in lo.known_pairs() and ("client", "connection") in lo.known_pairs()
-    assert ("client", "site") not in lo.known_pairs()  # разобрана и исправлена (Issue #1514)
+
+
+
+def test_every_line_of_the_list_names_its_place():
+    """Пара без места молчала бы целиком, и новый встречный путь по ней прошел бы незамеченным (Issue #1514)."""
+    assert lo.known_pairs() and all(len(line) == 3 for line in lo.known_pairs())
 
 
 def test_reviewed_place_is_silent_and_the_rest_of_the_pair_is_not():
@@ -115,8 +122,7 @@ def test_calls_of_the_test_are_told_apart():
 
     def ask():
         return lo.LockOrder.call()
-    first, second = server["call"](ask), server["call"](ask)
-    assert first and second and first != second
+    assert len({server["call"](ask) for _ in range(5)}) == 5  # и витки одного цикла
     # подмена из теста, которую вызвал сервер, снова зовет сервер: вызов все тот же, внешний
     seen = []
     server["call"](lambda: (seen.append(lo.LockOrder.call()), fake["call"](lambda: server["call"](
@@ -136,12 +142,77 @@ def test_records_only_server_code_and_only_touched_rows(db, monkeypatch):
         db.flush()
         db.execute(update(Client).where(Client.slug == "lock-order").values(name="y"))
         monkeypatch.setattr(watch, "place", lambda: None)
-        db.execute(text("SELECT pg_advisory_xact_lock(2)"))
+        db.execute(update(Client).where(Client.slug == "lock-order").values(name="z"))
         db.rollback()
         seen = [[(n, m) for n, m, *_ in locks] for locks in watch.seen]
         assert seen == [[("adv:a.py", UPDATE), ("client", NO_KEY_UPDATE)]]
         assert not watch.open
         assert [p for _, p in watch.parents["strategy_topic_veto"]] == ["site", "client", "app_user"]
+    finally:
+        watch.close()
+
+
+def test_same_lock_in_the_next_call_is_recorded_again(db, monkeypatch):
+    """Первый вызов теста уже взял строку A. Второй берет A, потом B: его порядок A, B не должен потеряться."""
+    watch = lo.LockOrder("нет", True)
+    try:
+        monkeypatch.setattr(watch, "place", lambda: "a.py f")
+        monkeypatch.setattr(watch, "flushed", lambda: False)
+        for number, keys in enumerate(((1,), (1, 1, 2))):
+            monkeypatch.setattr(watch, "call", lambda number=number: number)
+            for key in keys:
+                db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": key})
+        db.rollback()
+        assert [[(n, call) for n, _, _, call in locks] for locks in watch.seen] == [
+            [("adv:1", 0), ("adv:1", 1), ("adv:2", 1)]]
+    finally:
+        watch.close()
+
+
+def test_lock_taken_by_the_test_is_common_but_gives_no_order(db):
+    """Тест берет клиента, как маршрут, и зовет функцию сервера: пары с замком теста нет, замок закрывает встречу."""
+    server = {}
+    exec(compile("def lock(db, *sql):\n    [db.execute(one) for one in sql]\n", "/x/echo_api/a.py", "exec"), server)
+    db.add(Client(slug="lock-own", name="x"))
+    db.commit()
+    one, two = (text("SELECT pg_advisory_xact_lock(hashtext('%s:1'))" % name) for name in ("one", "two"))
+    watch = lo.LockOrder("нет", True)
+    try:
+        for pair in ((one, two), (two, one)):
+            db.execute(select(Client.id).with_for_update())
+            server["lock"](db, *pair)
+            db.rollback()
+        both = list(watch.seen.items())
+        assert [[n for n, *_ in locks] for locks, _ in both] == [
+            ["client", "adv:one:1", "adv:two:1"], ["client", "adv:two:1", "adv:one:1"]]
+        assert not lo.crossed(both) and lo.crossed([(locks[1:], test) for locks, test in both])
+        assert len({call for *_, call in both[0][0]}) == 2
+    finally:
+        watch.close()
+
+
+def test_rows_changed_by_the_test_are_not_the_order_of_the_server(db):
+    """Тест поменял клиента и не записал. Его пишет autoflush первого запроса сервера: это другой вызов. То, что сервер
+    поменял сам и записал своим следующим запросом, остается порядком сервера."""
+    server = {}
+    exec(compile("def lock(db, sql):\n    db.execute(sql)\n\n\ndef work(db, client, sql):\n    lock(db, sql)\n"
+                 "    client.name = 'сервер'\n    lock(db, sql)\n", "/x/echo_api/a.py", "exec"), server)
+    client = Client(slug="lock-flush", name="x")
+    db.add(client)
+    db.commit()
+    first, own = text("SELECT pg_advisory_xact_lock(1)"), text("SELECT pg_advisory_xact_lock(2)")
+    assert client.name == "x"
+    watch = lo.LockOrder("нет", True)
+    try:
+        client.name = "тест"
+        server["lock"](db, first)
+        db.rollback()
+        assert client.name == "x"
+        server["work"](db, client, own)
+        db.rollback()
+        flushed, served = [[(n, call) for n, _, _, call in locks] for locks in watch.seen]
+        assert [n for n, _ in flushed] == ["client", "adv:a.py"] and flushed[0][1] != flushed[1][1]
+        assert [n for n, _ in served] == ["adv:a.py", "client"] and served[0][1] == served[1][1]
     finally:
         watch.close()
 

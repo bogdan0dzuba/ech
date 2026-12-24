@@ -27,7 +27,7 @@ from echo_api import brief as brief_mod
 from echo_api import site_index_service as sis
 from echo_api import strategy as st
 from echo_api import strategy_plan as plan_mod
-from echo_api.db_locks import person_first
+from echo_api.db_locks import client_first, person_first
 from echo_api.models import (
     Article,
     AuditLog,
@@ -89,7 +89,7 @@ def _rows_first(db: Session, client_id, user_id) -> None:
     сохранению сайта (#1496). Берем сами в общем порядке (db_locks)."""
     if user_id is not None:
         person_first(db, user_id)
-    db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
+    client_first(db, client_id)
 
 
 def topic_set_of(db: Session, client_id, site: Site) -> StrategyTopicSet | None:
@@ -333,6 +333,8 @@ def import_delivered_topic_set(db: Session, client_id, body, *, merge_sha: str) 
     if _today_count(db, StrategyTopicSet, StrategyTopicSet.imported_at, client_id, site.id) >= SETS_PER_DAY:
         raise StrategyError("rate_limited", 429)
     _rows_first(db, client_id, None)
+    # сборка первого плана в этой же транзакции возьмет подключение, а набор ниже уже держит сайт (Issue #1514)
+    webmaster_queries.hold_connection(db, client_id)
     ts = StrategyTopicSet(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url,
                           source=clean["source"], generator=clean["generator"], sha256=digest,
                           brief_sha=clean["brief_sha"], topics=clean["topics"], imported_at=now(), imported_by=None)
@@ -478,8 +480,11 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
     known = strategy_next.check(db, client_id, site, ts) if follow_up else None
     # Отключение Google берет ту же блокировку (erase_google_data): оно либо дождется этой версии и сотрет в ней числа,
     # либо уже сняло выбор сайта, и числа из здоровья, собранного раньше, в версию не попадут (решение 1507). Строка
-    # подключения Яндекса раньше нее, как у connections.revoke: иначе сборка и отключение Яндекса ждут друг друга
+    # подключения Яндекса и сайт раньше нее, как у connections.revoke: иначе сборка и отключение ждут друг друга.
+    # Человек и клиент до них, в общем порядке (db_locks)
+    _rows_first(db, client_id, user_id)
     webmaster_queries.hold_connection(db, client_id)
+    db.execute(select(Site.id).where(Site.id == site.id).with_for_update(read=True, key_share=True))
     db.execute(select(func.pg_advisory_xact_lock(connections.REPORT_LOCK_NS, connections.report_lock_key(client_id))))
     db.refresh(site, ["gsc_site_url", "ga4_property_id"])
     health = _without_changed_google(health, google, {"gsc": site.gsc_site_url, "ga4": site.ga4_property_id})
@@ -495,7 +500,6 @@ def build(db: Session, client_id, user_id, *, delivery: StrategyTopicSet | None 
     if follow_up:
         strategy_next.accept(db, client_id, result, known)
     version = (db.scalar(select(func.max(Strategy.version)).where(Strategy.site_id == site.id)) or 0) + 1
-    _rows_first(db, client_id, user_id)
     row = Strategy(id=uuid.uuid4(), client_id=client_id, site_id=site.id, site_url=site.url, version=version,
                    topic_set_id=ts.id if ts else None, veto_sha=veto_sha, inputs=inputs, result=result,
                    plan_sha=st.plan_sha(result), built_at=now(), built_by=user_id)
@@ -954,6 +958,7 @@ def approve(db: Session, client_id, user_id, version, plan_sha, *, system: bool 
     `system`: согласует сервер (звать через `strategy_next.approve_ready`), режим проверяется под блокировкой."""
     site = _site_required(db, client_id)
     _lock(db, site)
+    _rows_first(db, client_id, user_id)  # журнал сошлется на человека, а проверка оплаты держит клиента
     if system and not auto_approves(db, client_id):
         raise StrategyError("client_approves")
     row = latest(db, client_id, site)

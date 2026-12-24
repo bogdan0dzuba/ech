@@ -32,6 +32,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import mail, mail_templates, monthly_report, service_hold, strategy_service, weekly_report
 from echo_api.config import get_settings
+from echo_api.db_locks import client_first
 from echo_api.models import (
     AppUser,
     Client,
@@ -155,6 +156,7 @@ def _one(factory, send, user_id, client_id, moment: datetime, app_origin: str,
          reports: bool = False) -> str | None:
     """Одно письмо одному человеку по одному проекту. Возвращает код исхода или None: писать не о чем."""
     with factory() as db, db.begin():
+        client_first(db, client_id)  # проверка оплаты ниже возьмет клиента, а смена проекта команды ждет членство с ним
         member = _membership(db, user_id, client_id)
         user = db.get(AppUser, user_id)
         if (member is None or member.role != "owner" or user is None or not user.email

@@ -181,7 +181,9 @@ def registration_target(db: Session, settings: Settings, keys, *, yandex=False) 
     if mode == "closed":
         query = query.join(AppUser, AppUser.id == AccessGrant.created_by).where(
             AppUser.platform_role == "super_admin", AppUser.disabled_at.is_(None))
-    grant = db.scalar(query.order_by(AccessGrant.created_at).limit(1).with_for_update(of=AccessGrant))
+    query = query.order_by(AccessGrant.created_at).limit(1)
+    ci.card_first(db, query)
+    grant = db.scalar(query.with_for_update(of=AccessGrant))
     if grant is not None and grant.invited_client_id is not None:
         try:
             client = ci.paid_client(db, grant.invited_client_id, grant.id)

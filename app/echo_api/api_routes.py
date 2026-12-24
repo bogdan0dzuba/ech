@@ -47,7 +47,7 @@ from echo_api import yandex_oauth as y
 from echo_api.auth_routes import NONCE_COOKIE, OAUTH_PATH, SESSION_COOKIE, put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.db_locks import person_first
+from echo_api.db_locks import client_first, person_first
 from echo_api.gateway import YandexGateway, get_gateway
 from echo_api.google_api import gsc_matches
 from echo_api.models import AppUser, AuditLog, Client, ClientBlog, Membership, Site, now
@@ -825,6 +825,7 @@ def put_brief(body: BriefBody, cur: Current = Depends(current), db: Session = De
 
     try:
         person_first(db, cur.user.id)
+        client_first(db, cur.client.id)  # выгрузки для статей и тем берут клиента, потом анкету (Issue #1514)
         cps.lock_for_brief(db, cur.client.id)
         locked = brief_svc.locked(db, cur.client.id)
         journal = enabled_for(cur.client.id)

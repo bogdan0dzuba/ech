@@ -164,6 +164,7 @@ def test_voided_prepayment_does_not_activate_at_start_or_remove_membership(boss,
     void(boss, receipt)
     check_totals(db, boss, sites=1, active=0, covered=0, receipts=0)
     assert not work_access.invitation_access(db, project.id)
+    db.rollback()  # проверка держит клиента и оплаты до конца транзакции, ввод оплаты ниже ждал бы ее
     assert me(customer)["client"]["id"] == str(project.id)
     assert promotions(customer) == {str(project.id): "awaiting_payment"}
     # Оплата со второго дня не восстанавливает обещание старта.

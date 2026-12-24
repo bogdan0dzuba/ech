@@ -680,11 +680,12 @@ def claim(db: Session, key, client_id, user_id=None) -> tuple[AuditReport, bool]
         raise AuditError("not_found", 404)
     if user_id is not None:
         person_first(db, user_id)
+    # отчет раньше клиента, как в «Заявках» и в списании за заявку: обе работы ведут от отчета (Issue #1514)
+    row = db.scalar(select(AuditReport).where(AuditReport.id == found.id).with_for_update()
+                    .execution_options(populate_existing=True))
     if db.execute(select(Client.id).where(Client.id == client_id).with_for_update()).first() is None:
         db.rollback()  # клиент удален между проверкой сессии и привязкой: отказ, а не ошибка внешнего ключа
         raise AuditError("not_found", 404)
-    row = db.scalar(select(AuditReport).where(AuditReport.id == found.id).with_for_update()
-                    .execution_options(populate_existing=True))
     if via_token and (row is None or row.claim_token_sha256 != key_hash(key)
                       or row.claim_token_expires_at is None or row.claim_token_expires_at <= datetime.now(UTC)):
         db.rollback()  # токен потрачен или отозван параллельным запросом, пока ждали блокировку

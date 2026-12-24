@@ -18,6 +18,7 @@ from test_team_project import enroll
 from echo_api import (
     access,
     auth_service,
+    client_mail,
     connections,
     google_metrics,
     mfa,
@@ -25,6 +26,7 @@ from echo_api import (
     site_health,
     strategy_service,
     support,
+    team_project,
     totp,
     webmaster_queries,
 )
@@ -32,7 +34,7 @@ from echo_api.config import get_settings
 from echo_api.database import session_factory
 from echo_api.finance import finance_db
 from echo_api.finance.models import ClientPayment, FinTransaction
-from echo_api.models import AppUser, Client, Connection, Site, StrategyTopicSet, UserTotp
+from echo_api.models import AppUser, Client, Connection, Membership, Site, StrategyTopicSet, UserTotp
 from echo_api.notify.sender import Runner
 
 LABEL = "/api/admin/finance/transactions/label"
@@ -168,17 +170,44 @@ def test_checking_payments_and_moving_paid_periods(cycle, db, monkeypatch, work)
     assert (done, moved) == (True, 1)
 
 
+def paid_period(db, cid):
+    """Оплаченный срок: с ECHO_PAID_ACCESS=enforce план можно согласовать."""
+    today = service_package.today()
+    db.add(ClientPayment(client_id=cid, amount_minor=1, paid_on=today, period_from=today,
+                         period_to=today + timedelta(days=70)))
+    if service_package.open_package(db, cid) is None:
+        make_pkg(db, db.get(Client, cid), today, term=2)
+
+
+def test_letter_about_the_plan_and_handing_the_project_to_the_team(cycle, db, monkeypatch):  # noqa: F811
+    """Письмо «план ждет согласования» держит членство и проверяет оплату, а проект в эту секунду отдают команде."""
+    cid, first = cycle
+    write(db, cid, planned(first))
+    assert tick(db) == 1
+    paid_period(db, cid)
+    uid = db.scalar(select(Membership.user_id).where(Membership.client_id == cid))
+    db.execute(update(AppUser).values(platform_role="client"))  # суперадмин один
+    db.execute(update(AppUser).where(AppUser.id == uid).values(email="ivan@example.ru", platform_role="super_admin"))
+    db.execute(update(Membership).where(Membership.client_id == cid).values(mail_notify=True))
+    db.commit()
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    sent = []
+
+    def letter():
+        return client_mail._one(session_factory(), lambda *a: sent.append(a), uid, cid, datetime.now(UTC),
+                                "https://app.example.ru")
+
+    out = meet(db, letter, r"FROM notify_chat", act(db, lambda s: team_project.assign(s, s.get(AppUser, uid), cid)))
+    assert out == ("sent", True) and "план" in sent[0][2].lower()
+
+
 def test_agreeing_the_plan_and_joining_the_accounts(cycle, db, monkeypatch):  # noqa: F811
     """Клиент согласует план, а в другой вкладке привязывает способ входа аккаунта, где лежит этот проект."""
     cid, first = cycle
     write(db, cid, planned(first))
     assert tick(db) == 1
     plan = versions(db, cid)[-1]
-    today = service_package.today()
-    db.add(ClientPayment(client_id=cid, amount_minor=1, paid_on=today, period_from=today,
-                         period_to=today + timedelta(days=70)))
-    if service_package.open_package(db, cid) is None:
-        make_pkg(db, db.get(Client, cid), today, term=2)
+    paid_period(db, cid)
     person = AppUser(yandex_uid="77", yandex_login="ivan", display_name="Иван")
     db.add(person)
     db.commit()

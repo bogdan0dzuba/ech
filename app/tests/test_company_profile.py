@@ -18,6 +18,7 @@ from echo_api import site_plan_service as svc
 from echo_api import yandex_oauth as y
 from echo_api.main import app
 from echo_api.models import (
+    AppUser,
     AuditLog,
     Brief,
     Client,
@@ -839,3 +840,17 @@ def test_saving_the_profile_and_the_export_do_not_deadlock(owner, db, tools, way
 
     saved, ready = meet(db, save, r"^(INSERT INTO|UPDATE brief SET)", act(db, export))
     assert (saved.status_code, ready) == (200, True), saved.text
+
+
+def test_confirming_the_profile_and_joining_the_accounts(owner, db, tools):
+    """Подтверждение держит клиента и пишет журнал со ссылкой на человека, а в другой вкладке он привязывает вход."""
+    cid = uuid.UUID(cid_of(owner))
+    state = get(owner)
+
+    def join(s):  # порядок строк auth_service.link_identity
+        s.scalar(select(AppUser.id).with_for_update())
+        return s.scalar(select(Client.id).where(Client.id == cid).with_for_update())
+
+    saved, joined = meet(db, lambda: confirm(owner, state["version"], state["version"]),
+                         r"FROM company_profile_draft .*FOR UPDATE$", act(db, join))
+    assert (saved.status_code, joined) == (200, cid), saved.text

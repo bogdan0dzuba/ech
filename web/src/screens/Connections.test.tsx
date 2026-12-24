@@ -7,6 +7,7 @@ import { ApiRequestError, type Api, type Connection, type DiscoverResponse, type
 import { SessionProvider, useSession } from "../auth/session";
 import { setupChanged } from "../siteSetup";
 import Connect from "./Connect";
+import { reportGroupShown } from "./ReportGroup";
 
 const ya: Connection = { provider: "yandex", status: "connected", scopes: [], updated_at: null };
 const baseMe: Me = {
@@ -776,6 +777,7 @@ describe("«Подключения» глазами сотрудника (Issue 
       ["группа с отчетом", [chat({})], "Подключено", "Кухни"],
       ["большая группа (супергруппа)", [chat({ type: "supergroup" })], "Подключено", "Кухни"],
       ["группа на паузе", [chat({ state: "paused" })], "Подключено", "Кухни, на паузе"],
+      ["рабочая группа важнее заблокированной", [chat({ id: "c0", title: "Старая", state: "blocked" }), chat({})], "Подключено", "Кухни"],
       ["канал группой не считается", [chat({ type: "channel" })], "Не подключено", "Недельный отчет клиенту, по желанию"],
       ["бота удалили", [chat({ state: "blocked" })], "Нужно действие", "Кухни"],
       ["личный чат и группа без отчета группой отчета не считаются", [chat({ type: "private" }), chat({ id: "c2", weekly: false })], "Не подключено", "Недельный отчет клиенту, по желанию"],
@@ -786,15 +788,20 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect(line.querySelector(".cx-note")!.textContent).toBe(note);
     });
 
-    it("не владельцу и в режиме поддержки группу не предлагаем: сервер откажет", async () => {
-      for (const who of [{ ...mine, membership_role: "member" as const }, { ...mine, support: { reason: "r" } as unknown as Me["support"] }]) {
-        const siteReport = groups();
-        await show(who, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport });
-        expect(document.querySelector('[data-service="report-group"]')).toBeNull();
-        expect(document.querySelector("#report-group")).toBeNull();
-        expect(siteReport).not.toHaveBeenCalled();
-        cleanup();
-      }
+    it("в режиме поддержки группу не предлагаем: сервер откажет", async () => {
+      const siteReport = groups();
+      await show({ ...mine, support: { expires_at: "2026-12-24T13:00:00Z" } }, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport });
+      await screen.findAllByText("Telegram-канал"); // список уже на экране
+      expect(document.querySelector('[data-service="report-group"]')).toBeNull();
+      expect(document.querySelector("#report-group")).toBeNull();
+      expect(siteReport).not.toHaveBeenCalled();
+    });
+
+    it("карточку группы видит только владелец сайта вне поддержки", () => {
+      expect(reportGroupShown(mine)).toBe(true);
+      expect(reportGroupShown({ ...mine, membership_role: "member" })).toBe(false);
+      expect(reportGroupShown({ ...mine, support: { expires_at: "2026-12-24T13:00:00Z" } })).toBe(false);
+      expect(reportGroupShown({ ...mine, site: null })).toBe(false);
     });
 
     it("клиент-владелец подключает группу карточкой рядом с каналом", async () => {

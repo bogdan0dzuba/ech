@@ -657,3 +657,48 @@ describe("«Снять выбор» Google в старом окне (раунд 
     expect(save).toHaveBeenCalledExactlyOnceWith({ gsc_site_url: item.site_url, expected: { url: site.url, gsc_site_url: null } });
   });
 });
+
+const rep = (...chats: object[]) => ({ week_start: "2026-12-14", week_end: "2026-12-20", waiting: null, bot: true, lines: ["x"], chats });
+const ch = (title: string) => ({ id: title, type: "group", title, weekly: true, state: "active", sent: null });
+describe("группа для отчета в «Подключениях»: проект или адрес сменились при открытой карточке", () => {
+  for (const platform_role of ["client", "admin"] as const) {
+    const me = { ...base, platform_role } as Me;
+    const other = { ...me, client: { id: "d", name: "Б", slug: "b" } } as Me; // адрес сайта тот же: различает проекты только сам проект
+    const box = () => document.querySelector<HTMLElement>("#report-group")!;
+    it(`${platform_role}: опоздавший ответ прежнего проекта не попадает в новый`, async () => {
+      const g = gate<object>();
+      const siteReport = vi.fn((id: string) => id === "c" ? g.wait : Promise.resolve(rep()));
+      await show(<Connections />, me, "/connect#report-group", { siteReport });
+      await waitFor(() => expect(siteReport).toHaveBeenCalledWith("c"));
+      server = other; await act(async () => { await session.refresh(); });
+      await waitFor(() => expect(siteReport).toHaveBeenCalledWith("d"));
+      await act(async () => { g.open(rep(ch("Чужая"))); await g.wait; });
+      expect(document.body.textContent).not.toContain("Чужая");
+      expect(within(box()).getByRole("button", { name: "Подключить группу" })).toBeTruthy();
+    });
+    it(`${platform_role}: выданная ссылка прежнего проекта исчезает, и опоздавшая тоже`, async () => {
+      const g = gate<object>(); let n = 0;
+      const connectReportGroup = vi.fn(() => ++n === 1 ? Promise.resolve({ id: "k", link: "https://t.me/x?startgroup=old1", expires_at: "2026-12-24T13:00:00Z" }) : g.wait);
+      await show(<Connections />, me, "/connect#report-group", { siteReport: vi.fn(async (id: string) => id === "c" ? rep(ch("Первая")) : rep()), connectReportGroup, reportGroupState: vi.fn(async () => ({ state: "waiting", chat: null })) });
+      await userEvent.click(await within(box()).findByRole("button", { name: "Подключить группу" }));
+      await within(box()).findByRole("link", { name: "Добавить бота в группу" });
+      server = other; await act(async () => { await session.refresh(); });
+      await waitFor(() => expect(document.body.innerHTML).not.toContain("old1"));
+      await waitFor(() => expect(document.body.textContent).not.toContain("Первая"));
+      await userEvent.click(await within(box()).findByRole("button", { name: "Подключить группу" }));
+      server = me; await act(async () => { await session.refresh(); });
+      await act(async () => { g.open({ id: "z", link: "https://t.me/x?startgroup=late", expires_at: "2026-12-24T13:00:00Z" }); await g.wait; });
+      expect(document.body.innerHTML).not.toContain("startgroup=late");
+    });
+    it(`${platform_role}: сменили адрес сайта, прежний адрес в шагах не остается`, async () => {
+      await show(<Connections />, me, "/connect#report-group", { siteReport: vi.fn(async () => rep()), connectReportGroup: vi.fn(async () => ({ id: "k", link: "https://t.me/x?startgroup=k", expires_at: "2026-12-24T13:00:00Z" })), reportGroupState: vi.fn(async () => ({ state: "waiting", chat: null })) });
+      await userEvent.click(await within(box()).findByRole("button", { name: "Подключить группу" }));
+      expect((await within(box()).findByText(/где ведете/)).textContent).toContain("ventprom.example");
+      server = { ...me, site: { ...site, url: "https://new.example" } } as Me; await act(async () => { await session.refresh(); });
+      await waitFor(() => expect(box().textContent).not.toContain("ventprom.example"));
+      expect(within(box()).queryByRole("link", { name: "Добавить бота в группу" })).toBeNull();
+      await userEvent.click(await within(box()).findByRole("button", { name: "Все уведомления" }));
+      expect(where()).toBe("/notifications");
+    });
+  }
+});

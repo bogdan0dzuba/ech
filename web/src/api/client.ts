@@ -1639,6 +1639,7 @@ export function normalizeRepoAccess(raw: unknown): RepoAccess {
     consent_current: status === "none" ? true : r.consent_current !== false,
     auto_merge: status !== "none" && r.auto_merge === true,
     auto_merge_outdated: status !== "none" && r.auto_merge_outdated === true,
+    auto_merge_unenforced: status !== "none" && r.auto_merge_unenforced === true,
     auto_merge_version: typeof r.auto_merge_version === "string" ? r.auto_merge_version : "",
     method: status === "none" ? null : r.method === "app" || r.method === "token" ? r.method : null,
     app_available: r.app_available === true,

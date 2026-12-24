@@ -5,6 +5,7 @@
 """
 from datetime import timedelta
 
+import pytest
 from fake_github import FakeGitHub
 from sqlalchemy import select, text
 from test_publisher import T0, imp, new_article
@@ -15,7 +16,7 @@ from echo_api.database import session_factory
 from echo_api.models import AuditLog, PublisherGuard, RepoAccess
 from echo_api.publishing import content as c
 from echo_api.publishing import publisher as P
-from echo_api.publishing.github_repo import blob_sha
+from echo_api.publishing.github_repo import NO_RULES_PLAN, blob_sha
 
 
 def consent(db, cid, version=None, at=T0 - timedelta(days=1)):
@@ -230,6 +231,33 @@ def test_ruleset_requiring_review_blocks_but_harmless_rules_do_not(db):
     cid, aid, gh2, env = opened(db, gh2)
     env.run(hours=1, minutes=6)
     assert len(gh2.merges) == 1
+
+
+def give_consent(db, cid, version):
+    """Согласие с этой версией текста, дано давно (прежний текст нынешний код уже не принимает)."""
+    consent(db, cid)
+    db.execute(text("UPDATE repo_access SET auto_merge_version = :v"), {"v": version})
+    db.commit()
+
+
+@pytest.mark.parametrize("version, merged", [(repo_access.AUTO_MERGE_VERSION, True), ("2026-12-16.2", False)])
+def test_protection_github_does_not_enforce(db, version, merged):
+    """Закрытый репозиторий на бесплатном тарифе (Issue #1591): статью сливаем только при согласии с новым текстом,
+    прежний обещал при настроенной защите не сливать вовсе и остается в силе."""
+    cid, aid, gh, env = opened(db, on=False)
+    give_consent(db, cid, version)
+    gh.branch_json = {"name": "main", "protected": False, "protection": {"enabled": True}}
+    gh.rules_refuse = (403, {"message": NO_RULES_PLAN, "status": "403"})
+    env.run(hours=1, minutes=6)
+    assert (len(gh.merges), row(db, aid).last_reason) == ((1, "auto_merged") if merged else (0, "auto_merge_protected"))
+
+
+def test_earlier_consent_still_merges_without_protection(db):
+    cid, aid, gh, env = opened(db, on=False)
+    give_consent(db, cid, "2026-12-16.2")
+    env.run(hours=1, minutes=6)
+    assert len(gh.merges) == 1
+    assert repo_access.view(db.scalar(select(RepoAccess)), "active")["auto_merge_outdated"] is False
 
 
 def test_unreadable_protection_counts_as_protected(db):

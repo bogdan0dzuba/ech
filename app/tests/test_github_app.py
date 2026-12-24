@@ -592,11 +592,16 @@ APP_TEXT_SHA = {
     # решение 1478: согласие на подключение содержит и автослияние
     ("app-consent-text", "APP_CONSENT_VERSION", "2026-12-23.2"):
         "e6d9e32f48f5084c0a6212bf62f19c74231cc8604999ad26043156df873f256d",
+    # Issue 1591: защита, которую GitHub не применяет на бесплатном тарифе, слиянию не мешает
+    ("app-consent-text", "APP_CONSENT_VERSION", "2026-12-24.2"):
+        "3c2ccb969fca7ecf54505516522b61e94e209f2206011f1c4a9156b2b48071e2",
     ("app-auto-merge-text", "APP_AUTO_MERGE_VERSION", "2026-12-17.1"):
         "9041006662c22b6eaeeeef2c80179f294252c86399382db16dc3d7cf2cb4a469",
     # решение 1024: правила наборов, которые приложение не обходит, автослиянию не мешают
     ("app-auto-merge-text", "APP_AUTO_MERGE_VERSION", "2026-12-18.1"):
         "66d6c0dfa6fc01e5e07178710d8251741a924862e7c70b763473b61a2e2848e3",
+    ("app-auto-merge-text", "APP_AUTO_MERGE_VERSION", "2026-12-24.2"):  # Issue 1591
+        "9f3670b6d13e1e836fe429073f087fc342bd1c61102214c500455d3f1549d218",
 }
 
 

@@ -26,7 +26,7 @@ FORMAT = {"generator": "astro", "dir": "src/content/blog", "file": "{slug}.md",
           "url": "https://%s/blog/{slug}/" % SITE_HOST,
           "fields": {"title": "title", "description": "description", "date": "pubDate"}}
 VERSION = repo_access.CONSENT_VERSION
-NO_AUTO_MERGE = {"auto_merge": False, "auto_merge_outdated": False,
+NO_AUTO_MERGE = {"auto_merge": False, "auto_merge_outdated": False, "auto_merge_unenforced": False,
                  "auto_merge_version": repo_access.AUTO_MERGE_VERSION,
                  # подключение через GitHub App (этап 5): на стенде ключа приложения нет, способ выключен
                  "method": None, "app_available": False, "app_consent_version": repo_access.APP_CONSENT_VERSION,
@@ -720,6 +720,8 @@ CONSENT_TEXT_SHA = {
     "2026-12-16.5": "2ecd7abb9c6bc2c9fc82b960a4cf6ccbedb72882886d08b7d2fde9d34854069c",
     # решение 1478: согласие на подключение содержит и автослияние
     "2026-12-23.1": "36648afd619e12971bc4ce575f896dd4b7970a511777977e6d2e9c8491d25491",
+    # Issue 1591: защита, которую GitHub не применяет на бесплатном тарифе, слиянию не мешает
+    "2026-12-24.1": "54488dafb8a957bf7078946d14c77c80ebf2b16b38663140e17a86dbd48190c2",
 }
 
 
@@ -850,6 +852,31 @@ def test_earlier_consents_are_per_method():
     assert not repo_access.consent_valid(app_row, "2026-12-16.5")
     assert not repo_access.consent_valid(token, repo_access.APP_CONSENT_VERSION)
     assert not repo_access.consent_valid(token, None)
+    # 24.12.2026 (Issue #1591): согласия на подключение от 23.12 в силе
+    assert repo_access.consent_valid(token, "2026-12-23.1") and repo_access.consent_valid(app_row, "2026-12-23.2")
+    assert repo_access.consent_valid(app_row, "2026-12-23.link1")
+    assert not repo_access.consent_valid(token, "2026-12-23.link1")
+
+
+@pytest.mark.parametrize("method, version, on, unenforced", [
+    ("token", repo_access.AUTO_MERGE_VERSION, True, True),
+    ("app", repo_access.APP_AUTO_MERGE_VERSION, True, True),
+    ("token", "2026-12-16.2", True, False),
+    ("app", "2026-12-18.1", True, False),
+    ("token", "2026-12-16.1", False, False),
+    ("app", "2026-12-17.1", False, False),
+    ("token", "2026-12-18.1", False, False),  # текст другого способа
+    ("app", "2026-12-16.2", False, False),
+])
+def test_what_each_auto_merge_consent_allows(method, version, on, unenforced):
+    from echo_api.models import RepoAccess, now
+
+    r = RepoAccess(method=method, status="active", created_at=now(), auto_merge_at=now(), auto_merge_version=version)
+    assert (repo_access.auto_merge_on(r), repo_access.merge_unenforced(r)) == (on, unenforced)
+    view = repo_access.view(r, "active")
+    assert (view["auto_merge"], view["auto_merge_outdated"], view["auto_merge_unenforced"]) == (on, not on, unenforced)
+    r.status = "revoked"
+    assert not repo_access.auto_merge_on(r) and not repo_access.merge_unenforced(r)
 
 
 def test_earlier_consent_stays_valid_and_nothing_turns_on(web, db, remote):
@@ -910,6 +937,7 @@ def test_auto_merge_text_is_pinned_to_its_version():
 AUTO_MERGE_TEXT_SHA = {
     "2026-12-16.1": "962cf59b3e919de71bd52b613ce36726ace3a1bcdc3395a58e93a1a6dd949522",
     "2026-12-16.2": "5612e9b7b8f32ee4d61e6c6909e975a101635ed86e82d265291b3eaf33ed8fea",
+    "2026-12-24.1": "d799ce5574b1bde9ef4bba2d432caf813a3b699a491f23e7c6a96970035ff34c",  # Issue 1591
 }
 
 

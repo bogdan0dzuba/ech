@@ -309,10 +309,10 @@ describe("проверка при отказе записи", () => {
     const on = { ...active, auto_merge: true };
     const first = await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(on) });
     await screen.findByText(/Включено: мы сами сливаем/);
-    expect(screen.queryByText(/на бесплатном тарифе: GitHub/)).toBeNull();
+    expect(screen.queryByText(/на бесплатном тарифе, GitHub/)).toBeNull();
     first.view.unmount();
     await show(owner, { getRepoAccess: vi.fn().mockResolvedValue({ ...on, auto_merge_unenforced: true }) });
-    await screen.findByText(/Включено: мы сами сливаем.*на бесплатном тарифе: GitHub защиту и правила не применяет/);
+    await screen.findByText(/Включено: мы сами сливаем.*на бесплатном тарифе, GitHub защиту и правила не применяет/);
   });
 
   it("автослияние выключается одним нажатием", async () => {

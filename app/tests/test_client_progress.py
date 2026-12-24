@@ -13,7 +13,7 @@ from test_content_input import item_of, manifest_of, run
 from test_strategy_api import client_of, sign_boss
 from test_strategy_generation_input import H, ready
 
-from echo_api import client_overview, client_progress, numbers_summary, work_access
+from echo_api import client_overview, client_progress, numbers_summary, strategy_next, work_access
 from echo_api.models import AppUser, Client, Membership, Publication, ServicePackage
 
 KEYS = ["service", "site", "yandex", "data", "site_study", "company", "package", "strategy", "plan", "handoff",
@@ -370,21 +370,25 @@ def test_numbers_cycle_lines_are_codes_only(web, db, gw, monkeypatch):
 
 
 @pytest.mark.parametrize("handed", [False, True])
-def test_numbers_cycle_does_not_show_paid_access(web, db, gw, monkeypatch, handed):
-    """Issue 1380: при строгой оплате строки cycle внешнего клиента одинаковы с допуском и без него."""
+@pytest.mark.parametrize("topics_over", [False, True])
+def test_numbers_cycle_does_not_show_paid_access(web, db, gw, monkeypatch, handed, topics_over):
+    """Issue 1380: при строгой оплате строки cycle внешнего клиента одинаковы с допуском и без него, а карточка
+    админки по-прежнему называет отказ."""
     boss, cid = ready(web, db, gw, monkeypatch)
     if handed:
         run(db, manifest_of(item_of(run(db))))
+    if topics_over:  # без допуска шаг ymyl не сделан, и «нужен новый набор» не считался бы
+        monkeypatch.setattr(strategy_next, "missing", lambda *a, **kw: "no_new_topics")
     monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
     seen = []
     for reason in (None, "payment_required"):
         monkeypatch.setattr(work_access, "_result", lambda *a, _reason=reason, **kw: _reason)
-        card_code = client_progress.build(db, db.get(Client, cid))["codes"]["handoff"]
-        seen.append([x for x in cycle_lines(numbers(db)) if "cycle:" in x or "blocked:" in x])
-        assert "work_unavailable" not in card_code and "work_unavailable" not in "\n".join(seen[-1])
-    assert seen[0] == seen[1]
-    assert any(" handoff=%s" % ("ok" if handed else "waiting") in x for x in seen[0])
-    assert any("articles/team" in x for x in seen[0]) is handed
+        seen.append([x for x in numbers(db) if x.startswith("  cycle")])
+    assert seen[0] == seen[1] and "work_unavailable" not in "\n".join(seen[1])
+    assert any(" handoff=%s" % ("ok" if handed else "awaiting_delivery") in x for x in seen[1])
+    assert any("strategy/team" in x for x in seen[1]) is topics_over
+    codes = client_progress.build(db, db.get(Client, cid))["codes"]  # вне сводки допуск действует снова
+    assert codes["handoff"].endswith("work_unavailable")
 
 
 # Самые длинные коды, которые бывают у каждого поля (решение 950), и шестизначные числа: строки сводки не подходят

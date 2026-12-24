@@ -643,27 +643,10 @@ def _named_blocked(client: Client, steps: list[dict]) -> list[dict]:
             and (client.internal or s["key"] != "published" or s["code"] in _PUBLIC_PUBLISHED)]
 
 
-def _paid_blind(db: Session, client: Client, steps: list[dict]) -> tuple[str, list[dict]]:
-    """Передача плана и мешающие шаги внешнего клиента, одинаковые с допуском по оплате и без него. Допуск закрывает
-    канал входа (`work_unavailable`), а любой другой код отказа, как и «ok» без передачи, доказывал бы, что допуск
-    есть. Поэтому код один из двух: план передавали (ok) или нет (waiting). Сам шаг в мешающих не назван, а «Статьи
-    подготовлены» считается от факта передачи."""
-    plan = svc.approved_plan(db, client.id)
-    handed = plan["status"] == "ok" and svc.plan_handed_at(db, client.id, plan["plan_sha"]) is not None
-    done = {s["key"] for s in steps if s["done"] and s["key"] != "handoff"} | ({"handoff"} if handed else set())
-    named = []
-    for s in _named_blocked(client, [{**s, "state": "blocked"} if s["key"] == "articles" else s for s in steps]):
-        if s["key"] == "handoff" or (s["key"] == "articles" and (s["done"] or not set(NEEDS["articles"]) <= done)):
-            continue
-        named.append({**s, "who": "team"} if s["key"] == "articles" else s)
-    return "ok" if handed else "waiting", named
-
-
 def _codes(db: Session, client: Client, steps: list[dict], view: dict, counts: dict) -> dict:
     """Короткие коды для строки `cycle` в numbers: только закрытые наборы и числа, без имен, адресов и текста тем.
     Журнал запуска публичный, поэтому признака оплаты внешнего клиента здесь нет: принятое системой считается вместе с
-    ожидающим согласования, а шаг «Статьи выходят» назван, только когда его причина от оплаты не зависит. При строгой
-    оплате передачу плана у внешнего клиента называет только факт передачи (`_paid_blind`, Issue 1380)."""
+    ожидающим согласования, а шаг «Статьи выходят» назван, только когда его причина от оплаты не зависит."""
     cid = client.id
     by = {s["key"]: s for s in steps}
     articles = Counter(counts["articles"])
@@ -672,17 +655,13 @@ def _codes(db: Session, client: Client, steps: list[dict], view: dict, counts: d
     left = sum(1 for t in review.get("topics") or [] if t["rule_decision"] == "check" and t["review"] is None)
     ymyl_left = sum(1 for t in view.get("plan_topics") or [] if not t["ymyl"])
     ts = view["topic_set"]
-    handoff, named = by["handoff"]["code"], _named_blocked(client, steps)
-    if not client.internal and work_access.enforcing():
-        handoff, named = _paid_blind(db, client, steps)
-        ymyl_left = 0  # темы плана есть только у проекта с допуском
     return {
         "service": by["service"]["code"],
-        "blocked": ",".join("%s/%s" % (s["key"], s["who"]) for s in named) or "-",
+        "blocked": ",".join("%s/%s" % (s["key"], s["who"]) for s in _named_blocked(client, steps)) or "-",
         "package": package_state(db, cid), "cap": by["package"]["code"], "articles_per_month": view["month_articles"],
         "brief": by["company"]["code"], "pages": by["site_study"]["code"], "index": _index(db, cid),
         "topics": "none" if ts is None else ("stale" if ts["brief_sha"] != view["brief_sha"] else "loaded"),
-        "review_left": left, "plan": by["plan"]["code"], "ymyl_left": ymyl_left, "handoff": handoff,
+        "review_left": left, "plan": by["plan"]["code"], "ymyl_left": ymyl_left, "handoff": by["handoff"]["code"],
         "articles": ",".join("%s:%d" % (k, articles[k]) for k in ARTICLE_STATUSES if articles[k])
         or "0",
         "pubs": ",".join("%s:%d" % (k, counts["pubs"][k]) for k in PUB_STATUSES if counts["pubs"][k]) or "0",

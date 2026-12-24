@@ -104,7 +104,7 @@ class Base(unittest.TestCase):
 
 class Queue(Base):
     def test_empty_repo(self):
-        self.assertEqual(self.run_queue(), {"clients": [], "next": None, "stuck": [], "expired": [],
+        self.assertEqual(self.run_queue(), {"clients": [], "next": None, "tasks": [], "hard_topics": [], "stuck": [], "expired": [],
                                             "needs_specialist": [], "plan_error": [], "no_services": [], "tips": {}})
 
     def test_no_input_until_both_files(self):
@@ -236,7 +236,7 @@ class Queue(Base):
         self.commit()
         old = f"rejected/gen/kuhni/{self.stamp(cq.REJECT_DAYS * 24 + 1)}-2026-12-01-1"
         self.branch(old, age_h=1)  # вершина свежая, срок считается по времени отказа в имени
-        self.branch(f"rejected/gen/kuhni/{self.stamp(1)}-2026-12-18-1", age_h=1)
+        self.work_branch(f"rejected/gen/kuhni/{self.stamp(1)}-2026-12-18-1", {"content/kuhni/x.md": "x"}, age_h=1)
         res = self.run_queue()
         self.assertEqual(res["expired"], [old])
         self.assertEqual(self.one(res)["rejected"], {"gen": 1})
@@ -647,7 +647,7 @@ class Queue(Base):
         self.plan("kuhni", [ROW])
         self.commit()
         for n in range(cq.MAX_REJECTS):
-            self.branch(f"rejected/gen/kuhni/{self.stamp(n + 1)}-2026-12-18-1")
+            self.work_branch(f"rejected/gen/kuhni/{self.stamp(n + 1)}-2026-12-18-1", {"content/kuhni/x.md": "x"})
         self.client(brief=BRIEF + "\nУслуга: замер.\n")
         self.plan("kuhni", [ROW, ROW2])
         self.commit()
@@ -704,8 +704,108 @@ class Queue(Base):
         self.plan("kuhni", [ROW])
         self.commit()
         for n in range(cq.MAX_REJECTS):
-            self.branch(f"rejected/gen/kuhni/2026-12-18-{n}", age_h=1)
+            self.work_branch(f"rejected/gen/kuhni/2026-12-18-{n}", {f"content/kuhni/x{n}.md": "x"}, age_h=1)
         self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
+
+    def test_partial_rejections_do_not_take_client_out(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.branch(f"rejected/gen/kuhni/{self.stamp(n + 1)}-partial-{n}-2026-12-18-1", age_h=1)
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+
+    def hard_topic(self, times, age_h=1.0, name="partial-7-x"):
+        path = "content/kuhni/2027-01/07-kuhnya-razmery.md"
+        for n in range(times):
+            self.work_branch(f"rejected/gen/kuhni/{self.stamp(age_h + n)}-{name}", {path: ARTICLE + str(n)}, age_h=age_h)
+
+    def test_topic_rejected_too_often_is_skipped_and_others_go_on(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.hard_topic(cq.MAX_REJECTS - 1)
+        self.assertEqual(self.one(self.run_queue())["skip_topics"], [])
+        self.hard_topic(cq.MAX_REJECTS)
+        i = self.one(self.run_queue())
+        self.assertEqual((i["action"], i["skip_topics"]), ("articles", ["kuhnya-razmery"]))
+        self.assertEqual(self.run_queue()["hard_topics"], ["kuhni"])
+
+    def test_whole_rejections_also_count_for_topic(self):
+        self.client()
+        self.plan("kuhni", [ROW, ROW2])
+        self.commit()
+        self.hard_topic(1, name="2026-12-18-1")
+        self.hard_topic(cq.MAX_REJECTS - 1, age_h=5)
+        self.assertEqual(self.one(self.run_queue())["skip_topics"], ["kuhnya-razmery"])
+
+    def test_only_hard_topics_left_is_stuck(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.hard_topic(cq.MAX_REJECTS)
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], res["stuck"]), (None, ["kuhni"]))
+
+    def test_old_topic_rejections_do_not_count(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.hard_topic(cq.MAX_REJECTS, age_h=cq.REJECT_DAYS * 24 + 1)
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+
+    def test_foreign_files_in_rejected_branch_do_not_count(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.work_branch(f"rejected/gen/kuhni/{self.stamp(n + 1)}-partial-1-x",
+                             {"content/drugoy/2027-01/07-kuhnya-razmery.md": ARTICLE})
+        self.assertEqual(self.one(self.run_queue())["skip_topics"], [])
+
+    def test_tasks_of_one_run(self):
+        for n in range(cq.TASKS + 3):
+            self.client(f"art-{n:02}")
+            self.plan(f"art-{n:02}", [ROW])
+        for n in range(3):
+            self.client(f"top-{n}")
+        self.commit()
+        tasks = self.run_queue()["tasks"]
+        self.assertEqual(len(tasks), cq.TASKS)
+        self.assertEqual(len({t["slug"] for t in tasks}), cq.TASKS)
+        self.assertEqual([t["action"] for t in tasks], ["topics"] + ["articles"] * (cq.TASKS - 1))
+
+    def test_cleanup_goes_alone_and_whole(self):
+        for slug in ("a-art", "b-old", "c-old"):
+            self.client(slug)
+            self.plan(slug, [ROW])
+        self.commit()
+        for slug in ("b-old", "c-old"):
+            self.branch(f"gen/{slug}/2026-12-18-1", age_h=cq.ABANDON_H + 1)
+        self.assertEqual([(t["action"], t["slug"]) for t in self.run_queue()["tasks"]],
+                         [("cleanup", "b-old"), ("cleanup", "c-old")])
+        again = cq.build(self.repo, [], now=self.now, cleanup=False)["tasks"]
+        self.assertEqual([(t["action"], t["slug"]) for t in again], [("articles", "a-art")])
+
+    def test_broken_runs_have_their_own_limit(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        for n in range(cq.MAX_BREAKS - 1):
+            self.branch(f"rejected/gen/kuhni/{self.stamp(n + 1)}-2026-12-18-1", age_h=1)
+        self.assertEqual(self.one(self.run_queue())["action"], "articles")
+        self.branch(f"rejected/gen/kuhni/{self.stamp(20)}-2026-12-18-1", age_h=1)
+        self.assertEqual(self.one(self.run_queue())["reason"], "stuck")
+
+    def test_partial_tip_is_not_moved_work(self):
+        # вершина с принятыми статьями лежит в partial: открытый PR с ней снимать нельзя, в нем пройденные статьи
+        self.client()
+        self.plan("kuhni", [ROW])
+        self.commit()
+        self.branch("gen/kuhni/2026-12-18-1", age_h=1)
+        self.git("update-ref", f"refs/remotes/origin/rejected/gen/kuhni/{self.stamp(1)}-partial-5-2026-12-18-1",
+                 "refs/remotes/origin/gen/kuhni/2026-12-18-1")
+        self.assertEqual(self.one(self.run_queue(["gen/kuhni/2026-12-18-1"]))["action"], "review")
 
     def test_round_robin_least_recent_first(self):
         # приемка «сломай»: один клиент с длинным планом не держит остальных

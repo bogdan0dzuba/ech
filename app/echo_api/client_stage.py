@@ -17,7 +17,7 @@ reauth (нужно заново разрешить доступ: подключ�
 
 Этапы (`STAGES`) это готовность аналитики: registered (сайта нет), site_added (сайт есть, ни одно подключение не
 создано), connecting (подключение начато, счетчик Метрики или сайт Вебмастера не выбраны, права не подтверждены),
-analytics_connected (выбраны и счетчик, и сайт Вебмастера, права не опровергнуты). Готовность публикации статей
+analytics_connected (выбраны счетчик и сайт Вебмастера, права не под сомнением). Готовность публикации статей
 отдельная (`publish`, состояние `publish_connection.status`) и этап не меняет (решение 926): клиент с подключенной
 аналитикой готов к сбору чисел, даже если блог еще не подключен, а неподключенный блог не прячет проблем аналитики.
 «Готов к работе» (статус из поручения владельца 18.12, пункт 4; решение 894 п. 7, Issue 915) остается производной
@@ -147,28 +147,43 @@ def _webmaster(site: Site | None, conn, rows: dict) -> dict:
     if view["host_mismatch"]:
         return _s("problem", "host_mismatch", at, "access")
     state = view["state"]
-    if state is None:
-        return _s("waiting", "not_checked_yet")
+    subject = sh.norm_subject(site.webmaster_host_id)
     if state in ("not_started", "failed"):
         return _s("problem", "verification_failed" if state == "failed" else "verification_needed", at, "access")
-    if state == "checking":
-        return _s("waiting", "verification_running", at, "access")
-    subject = sh.norm_subject(site.webmaster_host_id)
-    if state != "verified":
-        out = _s("error", "yandex_error", at, "access")  # Яндекс не сказал о правах ничего понятного: техника
-        # числа этого сайта уже собирались: права были, повторная проверка их не снимает. Чисел нет: не подтверждены
-        out["unproven"] = not any(r is not None and r.data and r.subject == subject for r in map(rows.get, _WM_ROWS))
-        return out
-    # права подтверждены, но последний сбор мог не получить доступ к сайту (Issue #454): как у кабинета клиента
+    # последний сбор мог не получить доступ к сайту (Issue #454): как у кабинета клиента, при любом ответе о правах
     checked = sh._aware(site.wm_checked_at) if site.wm_checked_at else None  # noqa: SLF001 - то же правило, что у клиента
+    since = None if state == "verified" or conn.attempt_at is None else sh._aware(conn.attempt_at)  # noqa: SLF001
     # «Яндекс не ответил» у подтвержденного сайта это сбой чтения чисел, а не права: только forbidden и not_found
     for code, reason in (("forbidden", "verification_needed"), ("not_found", "host_not_found")):
         for name in _WM_ROWS:
             row = rows.get(name)
             if (row is not None and row.status == "error" and row.error == code and row.subject == subject
-                    and (checked is None or sh._aware(row.attempted_at) > checked)):  # noqa: SLF001
+                    and (checked is None or sh._aware(row.attempted_at) > checked)  # noqa: SLF001
+                    and (since is None or sh._aware(row.attempted_at) >= since)):  # noqa: SLF001
                 return _s("problem", reason, row.attempted_at, "data")
-    return _row_state("search", rows.get("search"), site, False)
+    if state == "verified":
+        return _row_state("search", rows.get("search"), site, False)
+    # права не подтверждены и не опровергнуты: этап закрывают только числа (`_rights_seen`, Issue #1447, #1450)
+    if state is None:
+        out = _s("waiting", "not_checked_yet")
+    elif state == "checking":
+        out = _s("waiting", "verification_running", at, "access")
+    else:
+        out = _s("error", "yandex_error", at, "access")  # Яндекс не сказал о правах ничего понятного: техника
+    out["unproven"] = not _rights_seen(conn, rows, subject)
+    return out
+
+
+def _rights_seen(conn, rows: dict, subject: str) -> bool:
+    """Подтверждены ли права числами, когда сама проверка прав ничего не говорит: есть числа этого сайта, собранные при
+    нынешнем доступе Яндекса (повторная проверка их не снимает), и сбор с тех пор не получал отказ по этому сайту.
+    Числа, собранные до переподключения, о правах нынешнего аккаунта не говорят (Issue #1450)."""
+    mine = [r for r in map(rows.get, _WM_ROWS) if r is not None and r.subject == subject]
+    if any(r.status == "error" and r.error in ("forbidden", "not_found") for r in mine):
+        return False
+    since = conn.attempt_at
+    return any(r.data and (since is None or sh._aware(r.fetched_at) >= sh._aware(since))  # noqa: SLF001
+               for r in mine)
 
 
 def _google(key: str, site: Site | None, gconn, row) -> dict:
@@ -243,7 +258,8 @@ def source_states(db: Session, client_ids) -> dict[uuid.UUID, dict]:
 
 
 def _analytics_done(states: dict) -> bool:
-    """Счетчик и сайт Вебмастера выбраны, права не опровергнуты: подключено и выбрано, даже если чисел еще нет."""
+    """Счетчик и сайт Вебмастера выбраны, и права на сайт ничем не поставлены под сомнение (`unproven`, см.
+    `_webmaster`): подключено и выбрано, даже если чисел еще нет."""
     return all(states[k]["state"] in CONNECTED and not states[k].get("unproven") for k in REQUIRED)
 
 

@@ -298,6 +298,15 @@ class Render(unittest.TestCase):
             self.assertIn("**85%**", Path(op).read_text(encoding="utf-8"))
 
 
+class Workflow(unittest.TestCase):
+    def test_collect_job_can_read_issues(self):
+        # без issues: read GitHub отдает в списке Issue только PR, и сводка пишет 0 открытых задач (Issue 316)
+        text = (ROOT / ".github/workflows/roadmap.yml").read_text(encoding="utf-8")
+        collect = text.split("\n  collect:\n")[1].split("\n  write:\n")[0]
+        permissions = collect.split("\n    permissions:\n")[1].split("\n    outputs:\n")[0]
+        self.assertIn("issues: read", [line.split("#")[0].strip() for line in permissions.splitlines()])
+
+
 class Connect(unittest.TestCase):
     """Рубеж «можно начать подключать»: пометка connect в items.json (Issue 366)."""
 

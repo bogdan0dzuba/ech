@@ -79,6 +79,9 @@ def test_from_domain_to_published_article(team, ya, goo, db, monkeypatch, tmp_pa
     site = db.scalar(select(Site).where(Site.client_id == cid))
     assert (site.metrika_counter_id, site.webmaster_host_id) == (11, "https:shop.ru:443")
     assert (site.gsc_site_url, site.ga4_property_id) == ("sc-domain:shop.ru", "111")
+    assert steps(db, cid)["yandex"] == "blocked"  # права на сайт еще не читали (Issue #1447)
+    site.wm_state, site.wm_checked_at = "VERIFIED", now()  # на сервере это пишут настройка сайта и первый сбор
+    db.commit()
     assert steps(db, cid)["yandex"] == "done"
 
     # 2. сведения о компании, темы и план месяца

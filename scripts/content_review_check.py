@@ -4,7 +4,12 @@
 API GitHub, сохраненные в файлы, поэтому сессии и SHA не переписываются руками.
 
     python3 -I content_review_check.py --pull pull.json --commits commits.json --runs runs.json \
+        --files files.json --passed <путь статьи> [--passed ...] [--trim trim.json] \
         --review-session session_... --reviewed-sha <SHA итога> --verdict пройдено
+
+`--files` это ответ pulls/N/files, `--passed` каждый файл PR, который проверяющий назвал пройденным: наборы обязаны
+совпасть. `--trim` это ответ commits/<SHA вершины>, когда проверяющий сам убрал из PR непройденные статьи: такой коммит
+только удаляет файлы, стоит прямо на SHA итога и автором его не делает.
 
 Код 0 и слово «пройдено»: сливать можно. Код 1 и коды причин через пробел: сливать нельзя, действие по каждому коду в
 docs/CONTENT-QUEUE-RUN.md, раздел 3. Строку сессии пишет сам автор коммита, учетная запись GitHub у всех сессий одна:
@@ -43,6 +48,13 @@ def ci_result(ci, head):
     return ci.get("conclusion")
 
 
+def valid_trim(trim, head, reviewed_sha):
+    """Коммит вершины только удаляет файлы, и его единственный родитель это SHA, на котором дан итог."""
+    files = trim["files"]
+    return (trim["sha"] == head and [p["sha"] for p in trim["parents"]] == [reviewed_sha]
+            and bool(files) and all(f["status"] == "removed" for f in files))
+
+
 def check(snapshot):
     """Причины отказа по снимку PR; пустой список значит, что статью можно сливать."""
     if not isinstance(snapshot, dict):
@@ -65,8 +77,12 @@ def check(snapshot):
         errors.append("author_not_in_commits")
     if reviewer is not None and (reviewer == author or reviewer in commits):
         errors.append("not_independent")
-    if snapshot.get("reviewed_sha") != head:
+    if snapshot.get("trim") is False:
+        errors.append("invalid_trim")
+    elif snapshot.get("trim") is None and snapshot.get("reviewed_sha") != head:
         errors.append("stale_review")
+    if snapshot.get("passed_only") is not True:
+        errors.append("files_not_passed")
     if snapshot.get("verdict") != "пройдено":
         errors.append("review_not_passed")
     if ci_result(snapshot.get("content_ci"), head) != "success":
@@ -82,13 +98,19 @@ def paid_run(pull, message):
     return f"run:{number}" if re.search(rf"запуск {re.escape(number)}(?![0-9])", message) else None
 
 
-def collect(pull, commits, runs, review_session, reviewed_sha, verdict):
+def collect(pull, commits, runs, review_session, reviewed_sha, verdict, files, passed, trim=None):
     """Снимок из ответов API: pulls/N, pulls/N/commits, runs по head_sha. Неполный или чужой ответ дает ValueError."""
     head = pull["head"]["sha"]
     if not commits or len(commits) != pull["commits"] or commits[-1]["sha"] != head:
         raise ValueError("список коммитов не соответствует вершине PR")
+    if len(files) != pull["changed_files"]:
+        raise ValueError("список файлов PR неполный")
+    trim_ok = None if trim is None else valid_trim(trim, head, reviewed_sha)
+    if trim_ok:  # коммит удаления пишет проверяющий: чужая сессия в нем означает, что убирал не он
+        own = [session_id(s) for s in TRAILER.findall(commits[-1]["commit"]["message"])]
+        trim_ok = own == [session_id(review_session)]
     sessions = []
-    for commit in commits:
+    for commit in commits[:-1] if trim_ok else commits:
         message = commit["commit"]["message"]
         sessions += TRAILER.findall(message) or [paid_run(pull, message)]
     author = sessions[0]
@@ -100,7 +122,9 @@ def collect(pull, commits, runs, review_session, reviewed_sha, verdict):
     ci = last and {"workflow": WORKFLOW, "head_sha": last["head_sha"], "status": last["status"],
                    "conclusion": last["conclusion"]}
     return {"head": head, "author_session": author, "commit_sessions": sessions, "review_session": review_session,
-            "reviewed_sha": reviewed_sha, "verdict": verdict, "content_ci": ci}
+            "reviewed_sha": reviewed_sha, "verdict": verdict, "content_ci": ci, "trim": trim_ok,
+            "passed_only": all(f["status"] == "added" for f in files)
+            and sorted(f["filename"] for f in files) == sorted(passed)}
 
 
 def main(argv=None):
@@ -108,13 +132,18 @@ def main(argv=None):
     ap.add_argument("--pull", required=True, type=Path, help="ответ pulls/<N>")
     ap.add_argument("--commits", required=True, type=Path, help="ответ pulls/<N>/commits?per_page=100")
     ap.add_argument("--runs", required=True, type=Path, help="ответ actions/workflows/content-ci.yml/runs?head_sha=<SHA>")
+    ap.add_argument("--files", required=True, type=Path, help="ответ pulls/<N>/files?per_page=100")
+    ap.add_argument("--passed", required=True, action="append", help="путь файла PR с итогом «пройдено», много раз")
+    ap.add_argument("--trim", type=Path, help="ответ commits/<SHA вершины>, если непройденные статьи убраны из PR")
     ap.add_argument("--review-session", required=True, help="session_... проверяющей сессии")
     ap.add_argument("--reviewed-sha", required=True, help="SHA, на котором дан итог")
     ap.add_argument("--verdict", required=True, help="пройдено, доработка или заблокировано")
     a = ap.parse_args(argv)
     try:
         pull, commits, runs = (json.loads(p.read_text(encoding="utf-8")) for p in (a.pull, a.commits, a.runs))
-        errors = check(collect(pull, commits, runs, a.review_session, a.reviewed_sha, a.verdict))
+        files = json.loads(a.files.read_text(encoding="utf-8"))
+        trim = json.loads(a.trim.read_text(encoding="utf-8")) if a.trim else None
+        errors = check(collect(pull, commits, runs, a.review_session, a.reviewed_sha, a.verdict, files, a.passed, trim))
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError):
         errors = ["invalid_snapshot"]
     print(" ".join(errors) if errors else "пройдено")

@@ -31,11 +31,11 @@ OUTCOMES = ('done', 'unpaid', 'rejected', 'unknown')
 
 
 class GenError(RuntimeError):
-    """Отказ или сбой. unpaid: деньги не списаны, вопрос можно задать снова. raw: ответ пришел, но не разобран."""
+    """Отказ или сбой. unpaid: деньги не списаны, вопрос можно задать снова."""
 
-    def __init__(self, message, unpaid=False, raw=None):
+    def __init__(self, message, unpaid=False):
         super().__init__(message)
-        self.unpaid, self.raw = unpaid, raw
+        self.unpaid = unpaid
 
 
 class Ledger:
@@ -112,11 +112,11 @@ def parse(text):
     try:
         items = _objects(text)
     except ValueError:
-        raise GenError('Нейросеть Яндекса: ответ не разобран', raw=text) from None
+        raise GenError('Нейросеть Яндекса: ответ не разобран') from None
     answer = {'text': '', 'sources': [], 'rejected': False, 'bullet': False}
     for item in items:
         if not isinstance(item, dict) or 'error' in item:
-            raise GenError('Нейросеть Яндекса: ошибка в ответе', raw=text)
+            raise GenError('Нейросеть Яндекса: ошибка в ответе')
         message = item.get('message')
         content = message.get('content') if isinstance(message, dict) else None
         if isinstance(content, str) and content.strip():
@@ -129,12 +129,13 @@ def parse(text):
         answer['rejected'] = answer['rejected'] or _either(item, 'isAnswerRejected') is True
         answer['bullet'] = answer['bullet'] or _either(item, 'isBulletAnswer') is True
     if not answer['text'] and not answer['rejected']:
-        raise GenError('Нейросеть Яндекса: в ответе нет текста', raw=text)
+        raise GenError('Нейросеть Яндекса: в ответе нет текста')
     return answer
 
 
-def ask(ledger, folder_id, key, client_id, question, transport=_http, now=None):
-    """Один платный вопрос. Повтора нет: неясный исход считается оплаченным."""
+def ask(ledger, folder_id, key, client_id, question, keep, transport=_http, now=None):
+    """Один платный вопрос. Повтора нет: неясный исход считается оплаченным. keep(тело ответа) вызывается до разбора:
+    что бы ни случилось дальше, оплаченное уже на диске и исправленный код прочтет его без новой оплаты."""
     if not isinstance(question, str) or not question.strip() or len(question) > 400 or CONTROL.search(question):
         raise GenError('Недопустимый вопрос', unpaid=True)
     if not re.fullmatch(r'[A-Za-z0-9]{1,50}', folder_id or '') or not key:
@@ -143,7 +144,9 @@ def ask(ledger, folder_id, key, client_id, question, transport=_http, now=None):
     row = ledger.reserve(client_id, now or dt.datetime.now(dt.timezone.utc))
     ledger.mark(row, 'unknown')
     try:
-        answer = parse(transport(body, key))
+        raw = transport(body, key)
+        keep(raw)
+        answer = parse(raw)
     except GenError as error:
         ledger.mark(row, 'unpaid' if error.unpaid else 'rejected' if 'HTTP' in str(error) else 'unknown')
         raise

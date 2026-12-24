@@ -62,7 +62,7 @@ def read_order(raw):
 
 class Store:
     """Ход одного заказа на диске. Каждая запись это {'state', ...}: sent (отправлен, исход неизвестен), wait (ждем
-    операцию), done, failed, unparsed (оплаченный ответ не разобран и лежит как есть: его прочтет исправленный код)."""
+    операцию), done, failed, unparsed (оплаченный ответ не разобран). raw: ответ нейросети как пришел, с сервера не уходит."""
 
     def __init__(self, order):
         self.path = ic.state_dir('sales') / (order['order'] + '.json')
@@ -82,7 +82,7 @@ class Store:
     def put(self, part, key, **entry):
         """entry без state убирает запись: запрос не был оплачен."""
         if entry:
-            self.data[part][key] = dict(entry, at=f'{dt.datetime.now(dt.timezone.utc):%Y-%m-%d}')
+            self.data[part][key] = dict({'at': f'{dt.datetime.now(dt.timezone.utc):%Y-%m-%d}'}, **entry)
         else:
             self.data[part].pop(key, None)
         tmp = self.path.with_suffix('.part')
@@ -224,7 +224,7 @@ def answers(order, store):
         for question in order['questions']:
             entry = store.data['gen'].get(question)
             try:
-                if entry and entry['state'] == 'unparsed':
+                if entry and 'raw' in entry:  # деньги уже отданы: читаем сохраненное, вдруг разбор с тех пор исправлен
                     try:
                         answer = gen_search.parse(entry['raw'])
                     except gen_search.GenError as error:
@@ -235,14 +235,13 @@ def answers(order, store):
                 else:
                     time.sleep(3)
                     store.put('gen', question, state='sent')
-                    answer = gen_search.ask(ledger, folder, key, CLIENT, question)
+                    answer = gen_search.ask(ledger, folder, key, CLIENT, question,
+                                            lambda raw: store.put('gen', question, state='unparsed', raw=raw))
             except gen_search.GenError as error:
-                if error.raw is not None:
-                    store.put('gen', question, state='unparsed', raw=error.raw)
-                elif error.unpaid:
+                if error.unpaid:
                     store.put('gen', question)
                 return str(error)
-            store.put('gen', question, state='done', **answer)
+            store.put('gen', question, **dict(store.data['gen'][question], state='done', **answer))
     return old
 
 

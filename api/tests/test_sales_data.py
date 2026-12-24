@@ -149,6 +149,29 @@ class SalesTests(unittest.TestCase):
             data = self.run_order()
         self.assertEqual((data['gen'][0]['text'], len(self.asked)), ('<html>', 2))
 
+    def test_answer_is_on_disk_before_parsing(self):
+        with mock.patch.object(s.gen_search, 'parse', side_effect=RecursionError):
+            self.assertIn('RecursionError', self.run_order()['stop'])
+        data = self.run_order()
+        self.assertEqual(([e['text'] for e in data['gen']], len(self.asked)), (['Советуем Shop B [1]'] * 2, 2))
+
+    def test_good_answer_is_read_again_by_fixed_parser(self):
+        data = self.run_order()
+        self.assertNotIn('raw', data['gen'][0])
+        fixed = {'text': 'полный', 'sources': [], 'rejected': False, 'bullet': False}
+        with mock.patch.object(s.gen_search, 'parse', return_value=fixed), mock.patch.object(s.dt, 'datetime', wraps=s.dt.datetime) as clock:
+            clock.now.return_value = s.dt.datetime(2027, 1, 5, tzinfo=s.dt.timezone.utc)
+            again = self.run_order()
+        self.assertEqual(([e['text'] for e in again['gen']], again['gen'][0]['at'], len(self.asked)),
+                         (['полный'] * 2, data['gen'][0]['at'], 2))
+
+    def test_cyrillic_domain_is_found_in_both_forms(self):
+        for host in ('пример.рф', 'www.xn--e1afmkfd.xn--p1ai'):
+            docs = {'status': 'complete', 'docs': [{'position': 4, 'host': host.removeprefix('www.')}]}
+            for domain in ('xn--e1afmkfd.xn--p1ai', 'пример.рф'):
+                self.assertEqual(y.position_of(docs, domain), 4)
+        self.assertEqual(y.position_of({'status': 'complete', 'docs': [{'position': 1, 'host': 'я' * 70 + '.рф'}]}, 'a.ru'), 'absent')
+
     def test_broken_answer_does_not_hold_other_questions(self):
         self.gen = lambda q: '[{' if q == ORDER['questions'][0] else json.dumps(ANSWER)
         self.run_order()
@@ -330,9 +353,8 @@ class ParseTests(unittest.TestCase):
 
     def test_bad_answers(self):
         for text in ('', '[]', 'нет', '{"message": {"content": " "}}', '[1]', '{"error": {"code": 3}}', json.dumps([ANSWER[0], {'error': {'code': 3}}]), '[{"message": "x"}]'):
-            with self.subTest(text=text), self.assertRaises(g.GenError) as caught:
+            with self.subTest(text=text), self.assertRaises(g.GenError):
                 g.parse(text)
-            self.assertEqual(caught.exception.raw, text)
 
     def test_half_symbol_does_not_break_saving(self):
         self.assertEqual(g.parse('[{"message": {"content": "да \\ud83d"}}]')['text'], 'да ?')

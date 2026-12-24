@@ -66,14 +66,18 @@ class Superseded(RuntimeError):
 
 
 def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
-                provider: str = PROVIDER, *, commit: bool = True, started: datetime | None = None) -> Connection:
+                provider: str = PROVIDER, *, commit: bool = True, started: datetime | None = None,
+                delegated_domain: str | None = None, write_consent_at: datetime | None = None) -> Connection:
     """Создать или заменить подключение. Права аналитики не выданы полностью: статус needs_action, токены хранятся.
 
     Google: provider_uid пустой (личность в Google не запрашиваем, google_oauth.py), выбор сайта и ресурса при смене
     аккаунта не сбрасывается здесь: поиск показывает, есть ли выбранное в списке нового доступа.
 
     started: когда человек начал подключение в кабинете (y.started_at). Доступ с тех пор отключили или дали заново:
-    Superseded, ничего не записано. None: вызывающий сверяет сам (вход, ссылка клиента)."""
+    Superseded, ничего не записано. None: вызывающий сверяет сам (вход, ссылка клиента).
+
+    delegated_domain, write_consent_at: доступ дал клиент по ссылке (access_providers.save), для какого домена и когда
+    разрешил писать. Пишутся вместе с токенами: вторая запись этой строки после сайта была бы не в общем порядке."""
     if provider not in PROVIDERS:
         raise ValueError(provider)
     granted = set((tokens.scope or "").split())
@@ -100,7 +104,7 @@ def save_tokens(db: Session, client_id, user_id, provider_uid: str, tokens,
         from echo_api import webmaster_queries
 
         webmaster_queries.erase(db, client_id)
-    conn.delegated_domain = conn.write_consent_at = None  # их ставит access_providers
+    conn.delegated_domain, conn.write_consent_at = delegated_domain, write_consent_at
     conn.provider_uid = provider_uid
     conn.scopes = " ".join(sorted(granted)) if tokens.scope is not None else " ".join(_requested(provider))
     conn.access_token_enc = crypto.encrypt(tokens.access_token, client_id, provider, "access")
@@ -322,8 +326,10 @@ def erase_google_data(db: Session, client_id) -> None:
     GA4 (Issue #502, решение владельца 15.12.2026).
     Только этот client_id; Яндекс (числа, счетчик, Вебмастер) и исходный срез (решение 85: Google в него вручную не
     пишется) не затрагиваются.
-    Сначала блокировка сборки недельного отчета этого клиента (ждет, пока идущая сборка допишет части): сборка читает
+    Сначала сайт, как у передачи проекта: подключения Google может не быть, и общей строки у них нет (Issue #1514).
+    Затем блокировка сборки недельного отчета этого клиента (ждет, пока идущая сборка допишет части): сборка читает
     Google в своем снимке и без этого вставила бы части Google уже после стирания (решение 110, приемка PR 744, С1)."""
+    db.execute(select(Site.id).where(Site.client_id == client_id).with_for_update(key_share=True))
     db.execute(select(func.pg_advisory_xact_lock(REPORT_LOCK_NS, report_lock_key(client_id))))
     db.execute(
         delete(SiteMetric).where(SiteMetric.client_id == client_id, SiteMetric.source.in_(GOOGLE_METRIC_SOURCES))

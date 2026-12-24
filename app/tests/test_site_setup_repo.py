@@ -403,8 +403,10 @@ def test_link_that_replaces_the_counter_reopens_a_finished_setup(db, world):
     go(db, cid, world)
     assert ss.view(db, cid)["status"] == "done"
     db.execute(update(Connection).values(status="needs_action"))
-    site = ss.site_of(db, cid)
-    assert ss.access_providers.forget(db, site, connections.get(db, cid))
+    # строки в том порядке, в каком их берет маршрут ссылки (access_routes.issue): подключение, сайт
+    conn = connections.get(db, cid, lock=True)
+    site = db.scalar(select(Site).where(Site.client_id == cid).with_for_update())
+    assert ss.access_providers.forget(db, site, conn)
     db.commit()
     setup = ss.setup_of(db, cid)
     assert (setup.status, setup.code_seen_at, setup.data_seen_at) == ("active", None, None)

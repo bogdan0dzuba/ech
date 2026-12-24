@@ -223,6 +223,15 @@ def paid_client(db: Session, client_id, except_grant=None) -> Client:
     return client
 
 
+def card_first(db: Session, grants) -> None:
+    """Строка карточки, к которой привязано приглашение, до строки самого приглашения: новое приглашение держит
+    карточку и ждет прежнее приглашение того же адреса (Issue #1514). Привязку ставит создание приглашения или первый
+    вход, потом она не меняется, поэтому читать ее можно до блокировки. grants: запрос приглашений, первое из них."""
+    cid = db.scalar(grants.with_only_columns(AccessGrant.invited_client_id))
+    if cid is not None:
+        db.execute(select(Client.id).where(Client.id == cid).with_for_update())
+
+
 def status_of(grant: AccessGrant) -> str:
     if grant.used_at is not None:
         return "registered"
@@ -275,6 +284,7 @@ def prepare_resend(db: Session, actor: AppUser, invite_id) -> AccessGrant:
     при выключенной почте или пределе в час повтор срок не меняет (иначе продление без предела и паузы)."""
     from echo_api import client_invite_mail as cim
 
+    card_first(db, select(AccessGrant).where(AccessGrant.id == _uuid(invite_id), AccessGrant.kind == KIND))
     grant = get(db, invite_id, lock=True)
     if grant.used_at is not None:
         raise InviteError("already_registered", 409)

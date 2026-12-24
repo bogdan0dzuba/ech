@@ -362,12 +362,12 @@ def _withdraw_removed(sessions, client_id, client_slug: str, present: set[str], 
     for slug in gone:
         try:
             with sessions() as db:
+                lock_client(db, client_id)  # раньше строки клиента, как у кнопок кабинета (Issue #1514)
                 _lock_client_slug(db, client_id, client_slug)
                 if service_hold.service_hold(db, client_id) is not None:  # остановка наступила во время импорта
                     db.rollback()
                     reports.append(FileReport(NO_FILE, "skipped", HOLD_REASON, slug))
                     continue
-                lock_client(db, client_id)
                 month, occupied, _ = _active_state(db, client_id, slug)
                 result = withdraw_article(db, client_id, slug, now=now, reason=REMOVED)
                 if result.status == "withdrawn" and freed is not None:
@@ -533,7 +533,7 @@ def month_cap_reason(db, client_id, parsed: ParsedArticle, extra_new: int = 0, *
 
 
 def _lock_client_slug(db, client_id, client_slug: str) -> None:
-    """Первое действие транзакции файла: строка клиента под FOR KEY SHARE с проверкой, что slug все еще прежний
+    """Начало транзакции файла, сразу после замка публикации: строка клиента под FOR KEY SHARE с проверкой, что slug все еще прежний
     (Issue #457). Переименование slug берет FOR UPDATE той же строки, поэтому либо оно ждет эту транзакцию и после ее
     коммита видит статью и отказывает, либо импорт ждет переименование и после него не находит клиента по старому
     slug: статья не ляжет клиенту с другим именем папки."""
@@ -598,13 +598,14 @@ def import_tree(sessions, client_slug: str, root: Path, *, merge_sha: str, pr_nu
             continue
         try:
             with sessions() as db:
+                # Та же блокировка, что у импорта и публикатора, действует до фиксации этого файла. Раньше строки
+                # клиента: кнопка автопринятия держит этот замок и ждет клиента (Issue #1514).
+                lock_client(db, client_id)
                 _lock_client_slug(db, client_id, client_slug)
                 if service_hold.service_hold(db, client_id) is not None:  # остановка наступила во время импорта
                     db.rollback()
                     reports.append(FileReport(rel, "skipped", HOLD_REASON, parsed.slug))
                     continue
-                # Та же блокировка, что у импорта и публикатора, действует до фиксации этого файла.
-                lock_client(db, client_id)
                 prior, occupied, rejected_sha = _active_state(db, client_id, parsed.slug)
                 month = (parsed.date.year, parsed.date.month)
                 if parsed.status == "draft":

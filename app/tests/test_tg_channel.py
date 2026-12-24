@@ -35,6 +35,7 @@ from PIL import Image
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from test_person_locks import meet as meet_at
 
 from echo_api import telegram_publisher as tp
 from echo_api import tg_channel
@@ -1068,6 +1069,23 @@ def test_other_bot_or_no_bot_makes_channels_wait(web, db, bot):
     assert stored.status == "needs_action" and stored.reason == "bot_changed" and stored.code_sha256 is None
     unlimit(db)
     assert web.post(URL + "/check", headers=H).json() == {"error": "reconnect_needed"}
+
+
+def test_bot_removed_from_a_channel_while_the_bot_is_changed(web, db, bot):
+    """Событие Telegram держит канал и ждет замок оповещений команды, удаление бота берет их наоборот."""
+    sign_in(web)
+    connect(web)
+    past(db)
+    admin = SimpleNamespace(id=None, platform_role="super_admin")
+
+    def remove():
+        with Session(bind=db.get_bind()) as s:
+            return bot_mod.remove(s, admin, FakeTelegram().transport)
+
+    _, removed = meet_at(db, lambda: deliver(web, make=member_update, chat_id=CHAT, status="left", chat_type="channel"),
+                         r"pg_advisory_xact_lock", remove)
+    db.expire_all()
+    assert removed is True and row(db).reason == "bot_changed"
 
 
 def test_new_token_of_the_same_bot_keeps_channels(web, db, bot):

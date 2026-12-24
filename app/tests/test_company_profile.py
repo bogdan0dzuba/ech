@@ -9,8 +9,10 @@ from fastapi.testclient import TestClient
 from helpers import ORIGIN, count, sign_in
 from sqlalchemy import select, text
 from test_company_draft import FACTS, fact
+from test_person_locks import act, meet
 from test_site_plan_api import FakeTools, expire, save_site
 
+from echo_api import brief as brief_mod
 from echo_api import company_profile_service as cps
 from echo_api import site_plan_service as svc
 from echo_api import yandex_oauth as y
@@ -18,6 +20,7 @@ from echo_api.main import app
 from echo_api.models import (
     AuditLog,
     Brief,
+    Client,
     CompanyProfileChange,
     CompanyProfileConfirm,
     CompanyProfileDraft,
@@ -818,3 +821,21 @@ def test_site_not_opened_reason_does_not_repeat_the_screen_words():
 
     text = service.REASON_TEXT["probe_failed"]
     assert "не открылся" not in text and "Ответьте" not in text
+
+
+@pytest.mark.parametrize("way", ["brief", "confirm"])
+def test_saving_the_profile_and_the_export_do_not_deadlock(owner, db, tools, way):
+    """Выгрузка для статей и тем держит клиента (имя папки) и ждет анкету, а сохранение ее держит (#1514)."""
+    cid = uuid.UUID(cid_of(owner))
+    db.add(Brief(client_id=cid, data={}))  # строка анкеты уже есть: вставка сама взяла бы клиента раньше
+    db.commit()
+    state = get(owner)
+    save = {"brief": lambda: owner.put("/api/brief", json={"data": {"services": "Монтаж"}}, headers=H),
+            "confirm": lambda: confirm(owner, state["version"], state["version"])}[way]
+
+    def export(s):  # порядок строк generation_input.export
+        s.scalar(select(Client.id).where(Client.id == cid).with_for_update())
+        return brief_mod.locked(s, cid) is not None
+
+    saved, ready = meet(db, save, r"^(INSERT INTO|UPDATE brief SET)", act(db, export))
+    assert (saved.status_code, ready) == (200, True), saved.text

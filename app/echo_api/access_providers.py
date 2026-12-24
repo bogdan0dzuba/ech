@@ -261,11 +261,11 @@ def save(db, provider, found, client_id, user, existing, site, create_allowed, d
                     continue
                 raise AccessError("other_account")
         setattr(site, name, None)
-    conn = connections.save_tokens(db, client_id, user.id, found.uid, found.tokens, provider=provider, commit=False)
+    conn = connections.save_tokens(db, client_id, user.id, found.uid, found.tokens, provider=provider, commit=False,
+                                   delegated_domain=host_of(site.url),
+                                   write_consent_at=now() if create_allowed else None)
     if conn.status != "active":
         raise AccessError("scopes")
-    conn.delegated_domain = host_of(site.url)
-    conn.write_consent_at = now() if create_allowed else None
     db.refresh(site)  # save_tokens при смене аккаунта Яндекса сбрасывает сайт Вебмастера запросом
     probed = match.probe_counter_ids if provider == "yandex" else match.probe_ga4_ids
     installed = probed(db, client_id, site.url, running=True)

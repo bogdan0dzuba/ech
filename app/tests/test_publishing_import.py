@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import func, select
+from test_person_locks import act, meet
 from test_publisher import (
     SECRET,
     Alerts,
@@ -20,7 +21,7 @@ from test_publisher import (
     publisher,
 )
 
-from echo_api.models import Article, ArticleVariant, AuditLog, BriefExport, Publication
+from echo_api.models import Article, ArticleVariant, AuditLog, BriefExport, Client, Publication
 from echo_api.publishing import __main__ as cli
 from echo_api.publishing import content as c
 from echo_api.publishing.importer import (
@@ -1566,3 +1567,19 @@ def test_import_release_uses_start_time_for_month_cap(db, cid, tmp_path, monkeyp
     set_cap(db, cid, override=5)
     assert full() == [3, 3]
     assert art(db) is not None and art(db, "proshlyy-mesyac") is None
+
+
+@pytest.mark.parametrize("removed", [False, True])
+def test_import_and_the_acceptance_button_do_not_deadlock(db, cid, tmp_path, removed):
+    """Кнопка автопринятия держит замок публикации и ждет клиента, а импорт брал их наоборот (#1514)."""
+    path = write(tmp_path)
+    if removed:
+        assert [r.status for r in run_import(tmp_path)] == ["created"]
+        path.unlink()
+
+    def button(s):  # порядок строк articles_routes.put_auto_accept
+        c.lock_client(s, cid)
+        return s.scalar(select(Client.id).where(Client.id == cid).with_for_update())
+
+    reports, seen = meet(db, lambda: run_import(tmp_path), r"pg_advisory_xact_lock", act(db, button))
+    assert ([r.status for r in reports], seen) == (["withdrawn" if removed else "created"], cid)

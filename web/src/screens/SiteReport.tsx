@@ -11,7 +11,7 @@ import "./SiteReport.css";
 
 const WAITING: Record<string, string> = {
   no_sources: "Отчет появится после первой полной недели с данными Яндекса.",
-  waiting: "Отчет за прошлую неделю еще собирается, обычно он готов в среду.",
+  waiting: "Отчет еще собирается.",
   error: "Отчет за прошлую неделю не собрался, мы разбираемся.",
 };
 const ERRORS: Record<string, string> = {
@@ -110,6 +110,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
   }
 
   const week = report?.week_start;
+  const expected = report?.waiting === "waiting" ? report.expected : null;
   const chats = report?.chats.filter((c) => !groupsOnly || c.type === "group" || c.type === "supergroup") ?? [];
   const group = chats.find(live) ?? chats.find((c) => c.weekly);
   useChannelState(onState, report && (!group ? "none" : group.state === "active" || group.state === "paused" ? "active" : "needs_action"), !error, !owner, group ? `${group.title ?? "Группа без названия"}${group.state === "paused" ? ", на паузе" : ""}` : null);
@@ -143,7 +144,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
   return (
     <section className="site-report stack" aria-label={`${groupsOnly ? "Группа для отчета" : "Отчет"} ${groupsOnly ? readable(host) : host}`}>
       {!report && !error && <p role="status">Загружаем отчет…</p>}
-      {report && !week && <p>{WAITING[report.waiting ?? ""] ?? "Отчета с числами пока нет."}</p>}
+      {report && !week && <p>{expected ? `${expected.first ? "Первый отчет будет" : "Отчет"} за неделю ${fmtDate(expected.week_start)} - ${fmtDate(expected.week_end)}, ожидаем ${fmtDate(expected.ready_on)}.` : WAITING[report.waiting ?? ""] ?? "Отчета с числами пока нет."}</p>}
       {report && week && !groupsOnly && <>
         <h4>{period}</h4>
         {moved}

@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMe } from "../auth/session";
 import { isOwner } from "../roles";
+import { Badge } from "../ui/kit";
 import { useHashAnchor } from "../ui/useHashAnchor";
 import type { ChannelState } from "./channelState";
 import { SiteReport } from "./SiteReport";
@@ -11,16 +12,21 @@ export function ReportGroup({ onState }: { onState?: (s: ChannelState) => void }
   const me = useMe();
   const navigate = useNavigate();
   const root = useRef<HTMLElement>(null);
-  const [ready, setReady] = useState(false);
-  useHashAnchor("#report-group", root, ready);
+  const [status, setStatus] = useState<ChannelState["status"]>("loading");
+  useHashAnchor("#report-group", root, status !== "loading");
   const tell = useCallback((s: ChannelState) => {
-    setReady(s.status !== "loading");
+    setStatus(s.status);
     onState?.(s);
   }, [onState]);
   if (!reportGroupShown(me)) return null;
   return (
     <section className="card stack tg-card" id="report-group" ref={root} aria-labelledby="rg-h">
-      <div className="panel-title"><h2 id="rg-h">Группа Telegram для отчета</h2></div>
+      <div className="panel-title">
+        <h2 id="rg-h">Группа Telegram для отчета</h2>
+        {status !== "loading" && status !== "failed" && <Badge tone={status === "active" ? "ok" : status === "needs_action" ? "warn" : undefined}>
+          {status === "active" ? "Подключена" : status === "needs_action" ? "Нужно действие" : "Не подключена"}
+        </Badge>}
+      </div>
       <p className="muted">Раз в неделю бот присылает в группу отчет по этому сайту. Группа для каждого сайта своя.</p>
       <SiteReport projectId={me.client.id} host={me.site!.url} owner groupsOnly onSetup={() => navigate("/notifications")} onState={tell} />
     </section>

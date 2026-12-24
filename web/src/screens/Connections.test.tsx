@@ -808,7 +808,15 @@ describe("«Подключения» глазами сотрудника (Issue 
       await show({ ...mine, platform_role: "client" }, "/connect", { ...days, siteReport: groups(chat({})) });
       const box = document.querySelector<HTMLElement>(".cx-social #report-group")!;
       expect(await within(box).findByText("Группа «Кухни»")).toBeTruthy();
+      expect(within(box).getByText("Подключена")).toBeTruthy();
       expect(within(box).getByRole("button", { name: "Подключить группу" })).toBeTruthy();
+      cleanup();
+      await show({ ...mine, platform_role: "client" }, "/connect", { ...days, siteReport: groups() });
+      expect(await screen.findByText("Не подключена")).toBeTruthy();
+      cleanup();
+      await show({ ...mine, platform_role: "client" }, "/connect", { ...days, siteReport: groups(chat({ state: "blocked" })) });
+      const stopped = document.querySelector<HTMLElement>("#report-group")!;
+      expect(await within(stopped).findByText("Нужно действие")).toBeTruthy();
     });
   });
 

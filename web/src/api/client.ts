@@ -314,6 +314,9 @@ import {
   type PageEditItem,
   type PageEditPage,
   type PageEditState,
+  type PageImprove,
+  type ImproveNumbers,
+  type ImproveStatus,
   type PageEditStatus,
   type SiteReach,
   type PageMergeApi,
@@ -2661,16 +2664,39 @@ export function normalizePageEdit(raw: unknown): PageEditState {
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.edits)) throw new ApiRequestError("bad_response", 502);
   const limits = isRec(r.limits) ? r.limits : {};
   return {
-    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, staff: r.staff === true, renew: r.renew === true, version: strOrNull(r.version), repo: strOrNull(r.repo), site_url: strOrNull(r.site_url), url_pattern: httpUrl(r.url_pattern), reach: siteReach(r.reach),
+    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, staff: r.staff === true, auto: r.auto === true, renew: r.renew === true, version: strOrNull(r.version), repo: strOrNull(r.repo), site_url: strOrNull(r.site_url), url_pattern: httpUrl(r.url_pattern), reach: siteReach(r.reach),
     limits: { per_day: finiteOrNull(limits.per_day) ?? 10, title_max: finiteOrNull(limits.title_max) ?? 200, description_max: finiteOrNull(limits.description_max) ?? 500 },
     edits: recs(r.edits).filter((e) => httpUrl(e.url) && typeof e.id === "string" && PAGE_EDIT_STATUSES.includes(e.status as PageEditStatus)).map((e): PageEditItem => ({
-      id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),
+      id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", auto: e.auto === true, url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),
       before_title: str(e.before_title), after_title: str(e.after_title), before_description: strOrNull(e.before_description), after_description: strOrNull(e.after_description), search_title: e.search_title === true,
       other_titles: recs(e.other_titles).map((o) => ({ before: str(o.before), after: str(o.after) })),
       link: isRec(e.link) && httpUrl(e.link.url) ? { url: str(e.link.url), title: str(e.link.title), ...linkText(e.link) } : null,
       preview_sha: str(e.preview_sha), pr_url: githubUrl(e.pr_url), created_at: strOrNull(e.created_at), expires_at: strOrNull(e.expires_at), approved_at: strOrNull(e.approved_at),
       merged_at: strOrNull(e.merged_at), verified_at: strOrNull(e.verified_at), checked_at: strOrNull(e.checked_at),
       can_approve: e.can_approve === true, can_reject: e.can_reject === true, can_check: e.can_check === true, can_rollback: e.can_rollback === true,
+    })),
+  };
+}
+
+const IMPROVE_STATUSES: ImproveStatus[] = ["applying", "watching", "returning", "done", "stopped"];
+const improveNumbers = (v: unknown): ImproveNumbers | null => {
+  if (!isRec(v)) return null;
+  const shows = nonNegOrNull(v.shows), clicks = nonNegOrNull(v.clicks);
+  return shows === null || clicks === null ? null : { shows, clicks, position: finiteOrNull(v.position), from: strOrNull(v.from), to: strOrNull(v.to) };
+};
+/** Улучшение страниц без человека (Issue #1605). Страница с неизвестным состоянием пропускается. */
+export function normalizePageImprove(raw: unknown): PageImprove {
+  const r = asObj(raw);
+  if (typeof r.enabled !== "boolean" || !Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  const counts = isRec(r.counts) ? r.counts : {}, n = (key: string) => nonNegOrNull(counts[key]) ?? 0;
+  return {
+    enabled: r.enabled, numbers: r.numbers === true, preparing: nonNegOrNull(r.preparing) ?? 0,
+    counts: { total: n("total"), better: n("better"), returned: n("returned"), waiting: n("waiting") },
+    items: recs(r.items).filter((i) => typeof i.id === "string" && httpUrl(i.url) && IMPROVE_STATUSES.includes(i.status as ImproveStatus)).map((i) => ({
+      id: str(i.id), url: str(i.url), status: i.status as ImproveStatus, before_title: str(i.before_title), after_title: str(i.after_title),
+      before_description: strOrNull(i.before_description), after_description: strOrNull(i.after_description), applied_at: strOrNull(i.applied_at), due_at: strOrNull(i.due_at),
+      result: (["better", "worse", "same", "unknown"] as const).find((x) => x === i.result) ?? null, reason: strOrNull(i.reason), returned: i.returned === true,
+      before: improveNumbers(i.before), after: improveNumbers(i.after),
     })),
   };
 }
@@ -4229,6 +4255,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     savePageWatch: async (input) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/settings", input)),
     decidePage: async (input) => normalizePageWatch(await must<unknown>("POST", "/api/site/page-watch/tasks", input)),
     setPageTrial: async (on) => normalizePageWatch(await must<unknown>("PUT", "/api/site/page-watch/trial", { on })),
+    getPageImprove: async () => normalizePageImprove(await must<unknown>("GET", "/api/site/page-improve")),
     ...pageEditApi("/api/site/page-edit"),
     ...pageMergeApi("/api/site/page-merge"),
     clientPageMerge: (clientId) => pageMergeApi(`/api/admin/clients/${encodeURIComponent(clientId)}/page-merge`),

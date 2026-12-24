@@ -23,7 +23,7 @@ import { activeProject } from "./project";
 import { ALL_FIELDS, textLength } from "../brief-fields";
 import { APP_AUTO_MERGE_VERSION, APP_CONSENT_VERSION, AUTO_MERGE_VERSION, CONSENT_VERSION } from "../repoAccess";
 import { createLedgerMock } from "./mockLedger";
-import { demoPageEditApi } from "./mockPageEdit";
+import { demoPageEditApi, demoPageImprove } from "./mockPageEdit";
 import { demoOldPostsApi } from "./mockOldPosts";
 import { demoPageMergeApi } from "./mockPageMerge";
 import { demoPageWatch, type DemoPageWatch } from "./mockPageWatch";
@@ -3096,6 +3096,12 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       return demoPageWatch(state.google?.status === "connected", state.pageWatch);
+    },
+    async getPageImprove() {
+      need();
+      await delay(120);
+      const on = state.google?.status === "connected" && state.pageWatch?.enabled !== false && repoAccess.status === "active";
+      return on ? demoPageImprove() : { enabled: false, numbers: false, preparing: 0, counts: { total: 0, better: 0, returned: 0, waiting: 0 }, items: [] };
     },
     async savePageWatch(input) {
       need();

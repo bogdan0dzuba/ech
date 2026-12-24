@@ -35,16 +35,16 @@ export function googlePolicy(email) {
 <ul class="check">
 <li>Токены доступа Google, список выданных прав, состояние подключения и время последней проверки.</li>
 <li>Выбранные сайт и ресурс.</li>
-<li>Числа и состояния страниц из списка выше, их историю по дням, недельные и месячные отчеты, стратегия, проверки ссылок и подсказки, в которые они вошли.</li>
+<li>Числа и состояния страниц из списка выше, их историю по дням, недельные и месячные отчеты, стратегия, проверки ссылок и подсказки, в которые они вошли, числа до и после правок, которые Echo AI сделал сам, и итог сравнения.</li>
 <li>При добавлении сайта: адрес, код подтверждения, ход работы и запись в журнале о том, что сайт подтвержден и добавлен.</li>
 </ul>
 <h3>Зачем</h3>
-<p>Чтобы показать результат вашего сайта в Google: в кабинете и отчетах в нем, с источником и датой, и подсказать, какие страницы исправить и на какие поставить ссылки. Если в проекте включен запрет новых статей при малой доле страниц в Google, по этим данным мы приостанавливаем выпуск. Другого применения у данных Google нет.</p>
+<p>Чтобы показать результат вашего сайта в Google: в кабинете и отчетах в нем, с источником и датой, и подсказать, какие страницы исправить и на какие поставить ссылки. Если в проекте включен запрет новых статей при малой доле страниц в Google, по этим данным мы приостанавливаем выпуск. Если вы отдельно разрешили Echo AI самому менять заголовки и описания слабых страниц, по этим данным мы выбираем такие страницы, сравниваем показы и клики до и после правки и возвращаем прежнее, если стало хуже. Другого применения у данных Google нет.</p>
 <h3>Кто видит данные</h3>
 <ul class="check">
 <li>Участники вашего проекта в кабинете.</li>
 <li>Если вы дали доступ по ссылке от нашего сотрудника, числа Google по вашему сайту видит сотрудник Echo AI, который его ведет. Об этом сказано у кнопки, и, нажимая ее, вы на это соглашаетесь. Если вы подключились раньше и этих слов не видели, вы можете возразить письмом или отключить Google. Если сайт начнет вести другой сотрудник, их будет видеть он.</li>
-<li>Если вы разрешили нам править страницы сайта, наш сотрудник видит, какие страницы отобраны для ссылок, есть ли названная им страница в Google и участвует ли она в проверке ссылок.</li>
+<li>Если вы разрешили нам править страницы сайта, наш сотрудник видит, какие страницы отобраны для ссылок, есть ли названная им страница в Google, участвует ли она в проверке ссылок, и какие страницы Echo AI изменил сам.</li>
 <li>Остальные сотрудники видят только состояние подключения, выданные права, выбранные сайт и ресурс, число подсказок по данным Google без самих данных и то, что выпуск статей остановлен из-за малой доли страниц в Google.</li>
 </ul>
 <p>В других случаях люди данные Google не читают, кроме трех: вы согласились показать конкретные данные; это нужно для безопасности, например чтобы расследовать сбой или злоупотребление; этого требует закон.</p>
@@ -56,7 +56,7 @@ export function googlePolicy(email) {
 <h3>Сколько хранятся и как удалить</h3>
 <ul class="check">
 <li>Данные хранятся, пока подключен Google. Если доступ перестал работать, они остаются до отключения или удаления проекта.</li>
-<li>Есть кабинет: «Настройки», карточка Google, кнопка «Отключить Google». Токены, выбор сайта и ресурса, числа и состояния страниц стираются у нас сразу, и мы просим Google отозвать доступ. Остаются отметка об отключении, список прав, время последней проверки, список дел по страницам и записи журнала с адресом сайта, но без чисел: они удаляются вместе с проектом.</li>
+<li>Есть кабинет: «Настройки», карточка Google, кнопка «Отключить Google». Токены, выбор сайта и ресурса, числа и состояния страниц стираются у нас сразу, и мы просим Google отозвать доступ. Остаются отметка об отключении, список прав, время последней проверки, список дел по страницам, отметки о том, какие страницы Echo AI изменил сам, каким вернул прежний текст и каким не смог, и записи журнала с адресом сайта, но без чисел: они удаляются вместе с проектом.</li>
 <li>Доступ дан по ссылке: напишите нашему сотруднику или на ${mail}, мы сотрем данные у себя. Разрешение в аккаунте Google уберите сами: ${PERMISSIONS}. Там же его можно отозвать в любой момент, но данные у нас стирает только отключение или ваше письмо.</li>
 <li>Удалить весь проект: заявка в кабинете («Настройки», «Удаление данных») или письмо на ${mail}. Ответим не позже чем через 10 рабочих дней, удалим в срок, установленный законом.</li>
 <li>В резервных копиях удаленное остается до 56 дней, затем копии удаляются по расписанию.</li>
@@ -90,16 +90,16 @@ export function googlePolicy(email) {
 <ul class="check">
 <li>Google access tokens, the list of granted scopes, the connection state and the time of the last check.</li>
 <li>The selected site and property.</li>
-<li>The numbers and page statuses listed above, their daily history, and the weekly and monthly reports, strategy, link checks and suggestions that include them.</li>
+<li>The numbers and page statuses listed above, their daily history, and the weekly and monthly reports, strategy, link checks and suggestions that include them, the numbers before and after the edits Echo AI made on its own, and the result of the comparison.</li>
 <li>When we add a website: its address, the verification tag, the progress, and a log record that the website was verified and added.</li>
 </ul>
 <h3>Why</h3>
-<p>To show how your website performs in Google, in the dashboard and the reports in it, with the source and date, and to suggest which pages to fix and which pages need links. If the project has the option to pause new articles while few pages are in Google turned on, we use this data to pause publishing. We use Google user data for nothing else.</p>
+<p>To show how your website performs in Google, in the dashboard and the reports in it, with the source and date, and to suggest which pages to fix and which pages need links. If the project has the option to pause new articles while few pages are in Google turned on, we use this data to pause publishing. If you have separately allowed Echo AI to change titles and descriptions of weak pages on its own, we use this data to select such pages, compare impressions and clicks before and after the edit, and restore the previous text if the results got worse. We use Google user data for nothing else.</p>
 <h3>Who can see the data</h3>
 <ul class="check">
 <li>Members of your project in the dashboard.</li>
 <li>If you gave access through a link from our employee, the Echo AI employee who manages your website sees its Google numbers. The text next to the button says so, and by pressing it you agree. If you connected earlier and did not see this text, you can object by email or disconnect Google. If another employee takes over your website, they will see them.</li>
-<li>If you allowed us to edit pages of your website, our employee sees which pages were selected for links, whether a page they name is in Google, and whether it takes part in a link check.</li>
+<li>If you allowed us to edit pages of your website, our employee sees which pages were selected for links, whether a page they name is in Google, whether it takes part in a link check, and which pages Echo AI changed on its own.</li>
 <li>Other employees see only the connection state, the granted scopes, the selected site and property, the number of suggestions based on Google data without the data itself, and the fact that publishing is paused because few pages are in Google.</li>
 </ul>
 <p>Otherwise people do not read Google user data, with three exceptions: you agreed to show specific data; it is necessary for security, for example to investigate a failure or abuse; or the law requires it.</p>
@@ -111,7 +111,7 @@ export function googlePolicy(email) {
 <h3>How long we keep data and how to delete it</h3>
 <ul class="check">
 <li>We keep the data while Google is connected. If the access stops working, the data stays until Google is disconnected or the project is deleted.</li>
-<li>If you have a dashboard: Settings («Настройки»), the Google card, the Disconnect Google («Отключить Google») button. We erase the tokens, the selected site and property, the numbers and the page statuses immediately and ask Google to revoke the access. A disconnection mark, the list of scopes, the time of the last check, the list of page tasks and log records with the website address but without numbers remain; they are deleted with the project.</li>
+<li>If you have a dashboard: Settings («Настройки»), the Google card, the Disconnect Google («Отключить Google») button. We erase the tokens, the selected site and property, the numbers and the page statuses immediately and ask Google to revoke the access. A disconnection mark, the list of scopes, the time of the last check, the list of page tasks, marks showing which pages Echo AI changed on its own and for which it restored or could not restore the previous text, and log records with the website address but without numbers remain; they are deleted with the project.</li>
 <li>If you gave access through a link: write to our employee or to ${mail}, and we will erase the data on our side. Remove the permission in your Google account yourself: ${PERMISSIONS}. You can revoke it there at any time, but only disconnecting or your message erases the data on our side.</li>
 <li>To delete the whole project: send a request in the dashboard (Settings, «Удаление данных») or write to ${mail}. We reply within 10 business days and delete the data within the period set by law.</li>
 <li>Deleted data remains in backups for up to 56 days, then the backups are deleted on schedule.</li>

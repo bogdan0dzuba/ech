@@ -9,6 +9,7 @@ import { ErrorState, fmtDate, LoadingBlock, useAsync } from "../../ui/kit";
 import { PageEditOffer } from "../PageEditConsent";
 import { NOT_READY } from "../PageWatch";
 import { fmtValue } from "../analyticsModel";
+import { ImprovedPages } from "./ImprovedPages";
 
 const DONE: Record<PageTaskKind, string> = {
   title: "обновили заголовок и описание",
@@ -110,7 +111,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
   const off = useSiteOff();
   const ownerClient = me !== null && isOwner(me) && !isTeam(me);
   const allowed = ownerClient && (w.enabled || permission?.enabled === true);
-  const asked = !off && ownerClient && permission !== null && permission.available && !permission.staff;
+  const asked = !off && ownerClient && permission !== null && permission.available && !permission.auto;
   if (!w.enabled && !paused && !works.length && !active && !allowed && !asked && !(ownerClient && edits === null)) return null;
 
   if (off && !google && yandex === null && !works.length && !allowed && edits !== null) return null;
@@ -170,6 +171,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
           </details>
         </>
       )}
+      <ImprovedPages />
       {active > 0 && !off && <p className="small">Сейчас улучшаем страниц: {fmtValue(active)}.</p>}
       {asked && <PageEditOffer state={permission} onState={setPermission} />}
       {allowed && (
@@ -184,7 +186,7 @@ function Outcome({ first, edits: firstEdits }: { first: PageWatch; edits: PageEd
             )}
             {permission?.enabled && (
               <div className="row" style={{ gap: 8 }}>
-                <span className="small">Правка заголовков, описаний и ссылок на страницах сайта{permission.staff && ", каждую согласует сотрудник Echo AI"}. Выключите, и предложения и ссылки в очереди снимутся. Если прежнее нужно вернуть, напишите нам до выключения.</span>
+                <span className="small">Правка заголовков, описаний и ссылок на страницах сайта{permission.auto ? ": заголовки слабых страниц меняем сами, остальное согласует сотрудник Echo AI" : permission.staff && ", каждую согласует сотрудник Echo AI"}. Выключите, и предложения и ссылки в очереди снимутся. Если прежнее нужно вернуть, напишите нам до выключения.</span>
                 <button type="button" className="btn sm" disabled={busy} onClick={() => void run(async () => setPermission(await api.setPageEditPermission(false)))}>Выключить правку страниц</button>
               </div>
             )}

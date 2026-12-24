@@ -42,6 +42,7 @@ function EditCard({ item, owner, enabled, stopped, canReturn, busy, act }: { ite
         <Badge tone={status.tone}>{status.label}</Badge>
       </div>
       {item.kind === "rollback" && <p className="small muted">{item.link ? "Убираем ссылку" : "Возврат прежнего текста"}</p>}
+      {item.auto && <p className="small muted">{item.kind === "rollback" ? "Возврат сделан без отдельного согласия, по разрешению владельца." : "Правка сделана без отдельного согласия, по разрешению владельца."}</p>}
       {item.link && <LinkPreview link={item.link} />}
       <Change label={item.search_title ? "Заголовок для поиска (на самой странице прежний)" : "Заголовок"} before={item.before_title} after={item.after_title} />
       {item.other_titles.map((o) => <Change key={o.before + o.after} label="Заголовок для поиска" before={o.before} after={o.after} />)}
@@ -180,7 +181,7 @@ function Body({ first, request, batch, staff, onReady }: { staff: boolean; first
   const shown = all ? s.edits : s.edits.filter((e, n) => n < FIRST || (e.link !== null && e.can_approve));
   return (
     <>
-      <p className="small">Echo AI меняет заголовок и описание вышедших страниц и ставит в тексте ссылки на другие страницы сайта через его репозиторий. Каждую правку согласует {s.staff ? "сотрудник Echo AI или владелец проекта" : "владелец проекта"}.</p>
+      <p className="small">Echo AI меняет заголовок и описание вышедших страниц и ставит в тексте ссылки на другие страницы сайта через его репозиторий. {s.auto ? "Заголовки слабых страниц меняет сам, остальные правки согласует сотрудник Echo AI или владелец проекта." : `Каждую правку согласует ${s.staff ? "сотрудник Echo AI или владелец проекта" : "владелец проекта"}.`}</p>
       {blocked && <p className="small" role="status">{blocked} {!s.available && !staff && <Link to="/connect">Открыть «Подключения»</Link>}</p>}
       <SiteReachNote reach={s.reach?.edits === "one" && !on ? { ...s.reach, edits: "ok" } : s.reach} what="edits" />
       {staff && s.available && !s.staff && (

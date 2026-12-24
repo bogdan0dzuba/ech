@@ -1398,7 +1398,7 @@ def test_consent_text_is_pinned():
     block = src.split("// page-edit-text:begin\n")[1].split("// page-edit-text:end")[0]
     assert pe.PERMISSION_VERSION in src
     assert (pe.PERMISSION_VERSION, hashlib.sha256(block.encode()).hexdigest()) == (
-        "2026-12-23.1", "c1555500021d248da80ba0769c90247aa1a3a909575770a4cbddc37cd4680903")
+        "2026-12-24.1", "bfbaa6c1de74ceed8544813773d29eec059d6a05951b1bd99bb1207087741283")
 
 
 # ---------- заголовок для поиска отдельно от заголовка статьи ----------

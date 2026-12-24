@@ -328,6 +328,7 @@ ISOLATION = {
     "page_trial": ROUTE + " (site/page-watch/trial); итог: " + WORKER,
     "page_task": ROUTE + " (site/page-watch/tasks)",
     "page_edit_setting": ROUTE + " (site/page-edit)", "page_edit": ROUTE + " (site/page-edit)",
+    "page_improve": ROUTE + " (site/page-improve); запись: " + WORKER,
     "page_merge_batch": ROUTE + " (site/page-merge)", "page_merge_item": ROUTE + " (site/page-merge)",
     "index_gate": ADMIN + "; расчет: " + WORKER,
     "notify_chat": ROUTE, "notify_message": WORKER, "notify_report_message": WORKER, "notify_link_code": ROUTE,

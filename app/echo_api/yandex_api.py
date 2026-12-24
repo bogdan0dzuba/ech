@@ -1202,9 +1202,40 @@ class YandexApi:
         400 (Яндекс не принял тело, например search_location) это bad_request без повтора без поля: числа другого
         охвата выдачи смешались бы с прежними днями и дали бы ложные пересмотры (приемка PR 690, С4).
         check: функция без аргументов перед каждой страницей (предел времени клиента, collect_budget)."""
-        body = {"offset": 0, "limit": QA_PAGE, "device_type_indicator": "ALL", "text_indicator": "URL",
+        got = self._query_analytics(token, host_id, "URL", check)
+        return {"urls": got.pop("found"), "bad_urls": got.pop("bad"), **got}
+
+    def webmaster_query_analytics_queries(self, token, host_id, check=None):
+        """Тот же метод с text_indicator=QUERY (Issue #679): запросы сайта за последние две недели. Запасной источник,
+        когда search-queries/popular пуст. Метод только читает; строки QUERY есть в справочнике, на нашем приложении
+        живьем до выката не проверены.
+
+        Дни запроса складываются: показы и клики суммой, позиция средняя по дням, взвешенная показами (дни без позиции
+        не входят). Порядок строк Яндекс не обещает, поэтому читаются все страницы (предел QA_MAX_PAGES), и только потом
+        берутся POPULAR_LIMIT лучших по показам. Ответ той же формы, что у webmaster_popular_queries: listed это число
+        разных запросов до отбора, строка без показов и строка с неверными числами отбрасываются, date_from и date_to
+        это первый и последний день, которые прислал Яндекс (None, если дней нет)."""
+        got = self._query_analytics(token, host_id, "QUERY", check)
+        rows, dates = [], set()
+        for text_, days in got["found"].items():
+            dates.update(days)
+            shows = sum(d["impressions"] for d in days.values())
+            if not shows:
+                continue
+            placed = [d for d in days.values() if d["position"] is not None and d["impressions"]]
+            weight = sum(d["impressions"] for d in placed)
+            rows.append({"query": text_, "shows": shows, "clicks": sum(d["clicks"] for d in days.values()),
+                         "position": round(sum(d["position"] * d["impressions"] for d in placed) / weight, 2)
+                         if weight else None})
+        rows.sort(key=lambda row: (-row["shows"], row["query"]))
+        return {"rows": rows[:POPULAR_LIMIT], "listed": got["unique"], "total": got["count"],
+                "date_from": min(dates, default=None), "date_to": max(dates, default=None)}
+
+    def _query_analytics(self, token, host_id, kind, check):
+        """Страницы query-analytics/list для вида строк kind (URL или QUERY), описание у вызывающих."""
+        body = {"offset": 0, "limit": QA_PAGE, "device_type_indicator": "ALL", "text_indicator": kind,
                 "search_location": QA_LOCATION}
-        urls, bad, total, rows, dupes, pages = {}, set(), None, 0, 0, 0
+        found, bad, total, rows, dupes, pages = {}, set(), None, 0, 0, 0
         for _ in range(QA_MAX_PAGES):
             if check is not None:
                 check()
@@ -1220,23 +1251,23 @@ class YandexApi:
             total = count if count is not None else total
             fresh = 0
             for item in items:
-                address, days, broken = _qa_row(item)
+                text_, days, broken = _qa_row(item, kind)
                 rows += 1
-                if address in urls:
+                if text_ in found:
                     dupes += 1
                     continue
-                urls[address] = days
+                found[text_] = days
                 if broken:
-                    bad.add(address)
+                    bad.add(text_)
                 fresh += 1
             if not items or not fresh:
                 break  # пустая страница или ничего нового (offset не работает): дальше не идем
             body["offset"] += len(items)
-            if total is not None and len(urls) >= total:
+            if total is not None and len(found) >= total:
                 break
-        return {"urls": {u: d for u, d in urls.items() if d is not None}, "bad_urls": sorted(bad), "count": total,
-                "unique": len(urls), "dupes": dupes, "rows": rows, "pages": pages,
-                "complete": total is not None and len(urls) == total}
+        return {"found": {t: d for t, d in found.items() if d is not None}, "bad": sorted(bad), "count": total,
+                "unique": len(found), "dupes": dupes, "rows": rows, "pages": pages,
+                "complete": total is not None and len(found) == total}
 
     def webmaster_diagnostics(self, token, host_id):
         """GET .../diagnostics: число найденных проблем по важности. UNDEFINED у проблемы = Яндекс не знает, в
@@ -1371,8 +1402,9 @@ class _BadRow(Exception):
     """Числа строки мониторинга запросов неверны: строка считается для полноты списка, дней не несет."""
 
 
-def _qa_row(item):
-    """Строка мониторинга запросов: (адрес, {день: {"impressions", "clicks", "position"}} или None, неверна ли).
+def _qa_row(item, kind="URL"):
+    """Строка мониторинга запросов: (адрес, а при kind QUERY текст запроса, {день: {"impressions",
+    "clicks", "position"}} или None, неверна ли).
     Неверная форма строки (не тот тип, нет адреса, незнакомая дата) это bad_response для всего чтения: без адреса
     полноту не посчитать. Неверные числа одного адреса (повтор показателя за день, отрицательное, бесконечное или
     нецелое число показов и кликов, у дня нет показов или кликов, кликов больше показов) делают неверной только эту
@@ -1383,7 +1415,7 @@ def _qa_row(item):
     if not isinstance(item, dict):
         raise ApiError("bad_response")
     ind = item.get("text_indicator")
-    address = ind.get("value") if isinstance(ind, dict) and ind.get("type") == "URL" else None
+    address = ind.get("value") if isinstance(ind, dict) and ind.get("type") == kind else None
     if not isinstance(address, str) or not address:
         raise ApiError("bad_response")
     stats = item.get("statistics")

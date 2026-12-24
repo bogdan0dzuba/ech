@@ -77,6 +77,10 @@ describe("Безопасная правка", () => {
     show({ getSiteEdit: vi.fn().mockResolvedValue(state({ enabled: false, edits: [old], old: { open: true, enabled: true, allowed: true, auto: true } })), rollbackSiteEdit });
     expect(await screen.findByText("Заголовок записи, старая запись сайта")).toBeTruthy();
     expect(screen.getByText(/Старые записи сайта правит сотрудник Echo AI/)).toBeTruthy();
+    // правки без согласия на каждую разрешены отдельно: обещать обратное нельзя
+    expect(screen.getByText(/заголовки слабых записей, старых и наших, меняем сами/)).toBeTruthy();
+    expect(screen.getByText(/Исключение: заголовки слабых записей мы меняем сами/)).toBeTruthy();
+    expect(document.body.textContent).not.toContain("Ничего не пишется на сайт без него");
     await userEvent.click(screen.getByRole("button", { name: "Откатить" }));
     expect(rollbackSiteEdit).toHaveBeenCalledWith("e1");
   });

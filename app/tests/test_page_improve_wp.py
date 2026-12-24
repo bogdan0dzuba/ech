@@ -21,6 +21,7 @@ from echo_api import page_improve as pi
 from echo_api import page_watch_gate
 from echo_api import site_edit as se
 from echo_api import wp_credentials as wpc
+from echo_api.database import session_factory
 from echo_api.models import (
     PageImprove,
     PageTask,
@@ -111,6 +112,12 @@ def sent(e):
     assert answer(e) == {"ready": 1}
     step(e)
     return edits(e)[0]
+
+
+def held_off(fn, *a):
+    with pytest.raises(pe.Refused) as e:
+        fn(*a)
+    return e.value.code
 
 
 def ago(e, days):
@@ -207,6 +214,7 @@ def test_return_waits_for_the_site(st):
     step(st)
     assert rows(st)[0].reason == "returned"
 
+
 def test_return_gives_up_in_two_weeks(st):
     judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
     ago(st, 15)
@@ -236,6 +244,27 @@ def test_title_the_visitor_never_sees_is_taken_back(st):
     for _ in range(2):
         step(st)
     assert (rows(st)[0].status, rows(st)[0].reason) == ("done", "returned") and st.w.post["title"]["raw"] == "Кухни"
+    # решать человеку: пункт «Переписать заголовок» снова открыт
+    assert st.db.scalar(select(func.count()).select_from(PageTask).where(PageTask.status == "in_work")) == 0
+    numbers(st, OTHERS[0], 900, 4, since=31)
+    answer(st, OTHERS[0])
+    step(st)
+    assert len(edits(st)) == 1  # сайт не показывает правок: неделю новых нет
+    ago(st, 8)
+    numbers(st, OTHERS[0], 900, 4, since=31)
+    step(st)
+    assert len(edits(st)) == 2
+
+
+def test_shorter_title_is_not_seen_in_the_old_one(st):
+    st.w.post["title"]["raw"] = old = NEW + " и советы мастеров"
+    st.fake.cached[URL] = old
+    sent(st)
+    step(st)
+    assert (st.w.post["title"]["raw"], rows(st)[0].status) == (NEW, "applying")
+    st.fake.cached.clear()
+    step(st)
+    assert rows(st)[0].status == "watching"
 
 
 def test_seo_plugin_sets_the_title_the_post_is_left(st):
@@ -378,6 +407,82 @@ def test_support_does_not_learn_which_posts_are_weak(st, web):
     assert "auto" not in str(hidden["journal"]) and hidden["journal"]
 
 
+def test_support_journal_does_not_say_who_started(st):
+    """Наша статья при выключенной «Безопасной правке» или возврат без человека: по журналу этого не узнать."""
+    judged(st, 1000, 0)
+    step(st)
+    se.set_permission(st.db, client_id=st.cid, site=st.w.site, user_id=st.w.owner, on=True, seen=SITE)
+    se.set_permission(st.db, client_id=st.cid, site=st.w.site, user_id=st.w.owner, on=False)
+    full = st.w.view(staff=False)
+    kinds = {"permission_on", "permission_off", "proposed", "approved", "rollback_start"}
+    assert kinds <= {e["action"] for e in full["journal"]}
+    left = {e["action"] for e in se.hide_auto(full)["journal"]}
+    assert left and not left & (kinds | {"rejected", "limit", "check_start"})
+
+
+def test_restored_database_does_not_write(st, monkeypatch):
+    """В копии могло лежать разрешение, которое владелец потом снял."""
+    held = {"on": True}
+    monkeypatch.setattr(se.restore_guard, "held_readonly", lambda db: held["on"])
+    step(st)
+    assert st.fake.requests == [] and rows(st) == []
+    held["on"] = False
+    step(st)
+    answer(st)
+    made = iw.propose(st.db, st.cid, rows(st)[0], st.wp)
+    held["on"] = True
+    assert held_off(iw.approve, st.db, st.cid, *made, URL, st.wp) == "permission_off"
+    assert held_off(iw.propose, st.db, st.cid, rows(st)[0], st.wp) == "permission_off"
+    held["on"] = False
+
+    class Later:
+        def submit(self, fn):
+            held["on"] = True
+            fn()
+    iw.approve(st.db, st.cid, *made, URL, iw.Deps(st.wp.editor, Later(), st.fake.head))
+    assert (edits(st)[0].status, edits(st)[0].error) == ("failed", "permission_off") and st.fake.writes == []
+
+
+@pytest.mark.parametrize("stop", ["hold", "owner"])
+def test_return_stopped_at_the_last_moment(st, monkeypatch, stop):
+    """Запрет или снятое разрешение, пока возврат ждал очереди; до очереди: возврат не начинаем."""
+    edit = sent(st)
+    held = {"on": False}
+    monkeypatch.setattr(se.restore_guard, "held_readonly", lambda db: held["on"])
+    act = {"client_id": st.cid, "site": st.w.site, "user_id": None, "edit_id": edit.id, "editor": st.wp.editor, "auto": True}
+
+    def off():
+        if stop == "hold":
+            held["on"] = True
+        else:
+            st.w.allow(on=False)
+
+    class Later:
+        def submit(self, fn):
+            off()
+            fn()
+    se.start_rollback(st.db, runner=Later(), **act)
+    assert (edits(st)[0].status, edits(st)[0].error) == ("verified", "permission_off")
+    assert refused(se.start_rollback, st.db, runner=st.wp.runner, **act) == "permission_off"
+    assert st.w.post["title"]["raw"] == NEW
+
+
+def test_offer_for_our_article_goes_with_the_permission(st, monkeypatch):
+    post, _ = published(st)
+    numbers(st, URL, 400, 40, since=31)
+    numbers(st, post["link"], 1000, 5, since=31)
+    step(st)
+    answer(st, post["link"])
+    monkeypatch.setattr(iw, "approve", lambda *a: None)
+    step(st)
+    assert edits(st)[0].publication_id is not None
+    se.set_permission(st.db, client_id=st.cid, site=st.w.site, user_id=st.w.owner, on=True, seen=SITE)
+    se.set_permission(st.db, client_id=st.cid, site=st.w.site, user_id=st.w.owner, on=False)
+    assert edits(st)[0].status == "proposed"  # «Безопасная правка» это другое согласие
+    st.w.allow(on=False)
+    assert (edits(st)[0].status, edits(st)[0].error) == ("rejected", "permission_off")
+
+
 # ---------- какие записи ----------
 
 def published(e, slug="nasha", **kw):
@@ -401,6 +506,45 @@ def test_our_own_article_is_improved_too(st):
     assert (edit.publication_id, edit.auto, edit.status, post["title"]["raw"]) == (row.id, True, "verified", NEW)
     assert not se.enabled(st.db, st.site)  # «Безопасная правка» выключена: ее согласие на другое
     assert [e["id"] for e in st.w.view(staff=False)["edits"]] == [str(edit.id)] and st.w.view()["edits"] == []
+
+
+def test_article_of_two_projects_is_left_alone(st):
+    post, row = published(st)
+    other = World(st.db, st.fake, slug="other")
+    second = pub(st.db, new_article(st.db, other.cid, slug="nasha"))
+    second.status, second.external_id, second.url, second.target = "published", row.external_id, row.url, row.target
+    st.db.commit()
+    numbers(st, post["link"], 1000, 5, since=31)
+    step(st)
+    assert rows(st, post["link"])[0].reason == "other_project"
+
+
+def test_plugin_removed_before_the_write_of_our_article(st):
+    """Без плагина WordPress вырезал бы из статьи видео: проверяем и перед самой записью."""
+    post, _ = published(st)
+    numbers(st, URL, 400, 40, since=31)
+    numbers(st, post["link"], 1000, 5, since=31)
+    step(st)
+    answer(st, post["link"])
+
+    class Later:
+        def submit(self, fn):
+            st.fake.plugin = 404
+            fn()
+    st.wp = iw.Deps(st.wp.editor, Later(), st.fake.head)
+    step(st)
+    assert (edits(st)[0].status, edits(st)[0].error) == ("failed", "plugin_needed") and st.fake.writes == []
+
+
+def test_answer_and_the_permission_share_the_lock(st):
+    """Ответ и снятие разрешения идут под одним замком сайта: текст не ляжет после снятия."""
+    step(st)
+    row = rows(st)[0]
+    st.db.refresh(row)
+    assert pi._claim(st.db, row, "asked")
+    with session_factory()() as other:
+        assert not other.scalar(select(func.pg_try_advisory_xact_lock(se.LOCK_KEY, func.hashtext(str(st.site)))))
+    st.db.rollback()
 
 
 @pytest.mark.parametrize("change,reason", [
@@ -469,6 +613,76 @@ def test_broken_site_is_asked_once_an_hour(st, breaks, code):
     n = len(st.fake.requests)
     step(st)
     assert len(st.fake.requests) == n
+
+
+def test_broken_site_is_not_read_for_every_ready_post(st):
+    numbers(st, OTHERS[0], 900, 4, since=31)
+    step(st)
+    answer(st)
+    answer(st, OTHERS[0])
+    st.fake.fail_one = 500
+    step(st)
+    assert [r.next_at is not None for r in rows(st) + rows(st, OTHERS[0])] == [True, True]
+    n = len(st.fake.requests)
+    pi.sweep_once(wp=st.wp)
+    assert len(st.fake.requests) == n
+
+
+def test_cut_edit_of_staff_does_not_hold_the_site(st):
+    step(st)
+    answer(st)
+    other = st.w.done(url=OTHERS[0])
+    st.db.execute(update(SiteEdit).values(status="applying", updated_at=now() - timedelta(hours=1)))
+    st.db.commit()
+    step(st)
+    assert st.w.fresh(other).status == "unknown" and edits(st)[-1].auto
+
+
+def test_unclear_return_by_the_owner_is_waited_for(st):
+    """Владелец вернул прежнее, ответ потерян: сравнивать рано, после «Проверить» сравним."""
+    judged_by = {"status": "unknown", "error": "verify_x"}
+
+    def lost():
+        st.db.execute(update(SiteEdit).values(**judged_by))
+        st.db.commit()
+    judged(st, 1000, 0, lost)
+    assert rows(st)[0].status == "watching"
+    st.db.execute(update(SiteEdit).values(status="verified", error=None))
+    st.db.commit()
+    step(st)
+    assert rows(st)[0].result == "worse"
+
+
+def test_unclear_return_is_not_waited_forever(st):
+    judged(st, 1000, 0, lambda: (st.db.execute(update(SiteEdit).values(status="unknown")), st.db.commit()))
+    ago(st, 60)
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].result, rows(st)[0].reason) == ("done", None, "unknown")
+
+
+@pytest.mark.parametrize("state", ["applying", "returning"])
+def test_edit_left_on_the_previous_site(st, state):
+    if state == "applying":
+        st.fake.cached[URL] = "Кухни"
+        sent(st)
+    else:
+        judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    st.w.site.url = "https://drugoy.example"
+    st.db.commit()
+    seen = []
+    st.wp = iw.Deps(st.wp.editor, st.wp.runner, lambda url: seen.append(url) or st.fake.head(url))
+    n = len(st.fake.requests)
+    step(st)
+    want = ("stopped", "site_changed") if state == "applying" else ("done", "not_returned")
+    assert (rows(st)[0].status, rows(st)[0].reason) == want and seen == [] and len(st.fake.requests) == n
+
+
+def test_text_for_the_post_is_dropped_when_the_repository_takes_over(st, monkeypatch):
+    step(st)
+    answer(st)
+    monkeypatch.setattr(pe, "enabled", lambda db, site_id: True)
+    step(st)
+    assert st.db.scalar(select(func.count()).select_from(PageImprove).where(PageImprove.wp)) == 0
 
 
 def test_mark_in_the_plugin_is_needed(st):

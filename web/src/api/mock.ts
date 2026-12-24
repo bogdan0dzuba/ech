@@ -267,7 +267,7 @@ let editEnabled = false;
 let oldPosts = false;
 let editItems: SiteEditItem[] = [];
 let editJournal: SiteEditState["journal"] = [];
-const editNote = "Безопасная правка меняет только заголовок и краткое описание записей, опубликованных Echo AI, и только после вашего согласия на каждую правку.";
+const editNote = "Безопасная правка меняет только заголовок и краткое описание записей, опубликованных Echo AI, и только после вашего согласия на каждую правку, кроме заголовков слабых записей, если вы отдельно разрешили менять их нам самим.";
 const editView = (): SiteEditState => ({
   available: true,
   reason: null,

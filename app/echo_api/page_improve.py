@@ -351,6 +351,13 @@ def _repo_progress(db: Session, row: PageImprove) -> tuple[str, str | None, Any]
     return "closing" if edit.status in pe.MOVING else "failed", edit.error or edit.status, None
 
 
+def _reopen(db: Session, row: PageImprove) -> None:
+    """Правки не будет: страница снова в очереди «Переписать заголовок»."""
+    db.execute(delete(PageTask).where(
+        PageTask.client_id == row.client_id, PageTask.url.in_(pe._spellings(row.url)),
+        PageTask.kind == "title", PageTask.status == "in_work", PageTask.decided_by.is_(None)))
+
+
 def _follow(db: Session, site_id, wp: improve_wp.Deps) -> None:
     """Правка, которую мы отправили: дошла до страницы или сорвалась."""
     # согласие и отправка идут сразу за предложением; ничье предложение осталось от прерванного обхода
@@ -376,13 +383,12 @@ def _follow(db: Session, site_id, wp: improve_wp.Deps) -> None:
             _journal(db, row, "applied")
         elif state == "hidden":  # записали, а посетителю сайт показывает прежнее: в поиск правка не попадет
             row.status, row.reason, row.ended_at, row.next_at = "returning", reason, now(), None
+            _reopen(db, row)
             _journal(db, row, "stopped", reason=reason)
         else:
             _stop(row, reason or state)
-            if state == "failed":  # правки не будет: страница снова в очереди «Переписать заголовок»
-                db.execute(delete(PageTask).where(
-                    PageTask.client_id == row.client_id, PageTask.url.in_(pe._spellings(row.url)),
-                    PageTask.kind == "title", PageTask.status == "in_work", PageTask.decided_by.is_(None)))
+            if state == "failed":
+                _reopen(db, row)
             _journal(db, row, "stopped", reason=row.reason)
         db.commit()
     for edit_id in lost_wp:
@@ -423,14 +429,15 @@ def _evaluate(db: Session, client_id, site_id) -> None:
             continue
         edited = SiteEdit if row.wp else PageEdit
         status = db.scalar(select(edited.status).where(edited.id == _moved(row)))
-        if row.wp and status in se.ACTIVE_STATES:  # человек возвращает прежнее или сверяет
+        applied = row.applied_at or row.asked_at
+        # человек возвращает прежнее, или чем это кончилось, неясно: ответит его «Проверить»
+        if row.wp and (status in se.ACTIVE_STATES or status == "unknown" and now() - applied <= NUMBERS_TTL):
             db.rollback()
             continue
         if status not in ("merged", "verified"):  # вернул человек, заменила другая правка
             _done(row, None, status or "gone")
             db.commit()
             continue
-        applied = row.applied_at or row.asked_at
         if not _allowed(db, site_id, row.wp):  # на сравнение нужно то же разрешение: ждем его, пока числа еще сравнимы
             if now() - applied > NUMBERS_TTL:
                 _done(row, "unknown", "no_permission")
@@ -539,12 +546,14 @@ def _paused(db: Session, site_id, by_wp: bool) -> bool:
         return True
     if improve_wp.busy(db, site_id, PER_DAY) if by_wp else _repo_busy(db, site_id):
         return True
-    ended = db.execute(select(PageImprove.status, PageImprove.result, PageImprove.ended_at).where(
+    ended = db.execute(select(PageImprove.status, PageImprove.result, PageImprove.ended_at, PageImprove.reason).where(
         PageImprove.site_id == site_id, _EDITED, PageImprove.ended_at.is_not(None))
         .order_by(PageImprove.ended_at.desc()).limit(20)).all()
-    if any(status == "stopped" and at is not None and at > now() - PAUSE_FAILED for status, _, at in ended):
+    # возврат без итога: сайт так и не показал новый заголовок (improve_wp.progress, hidden)
+    if any((status == "stopped" or result is None and reason in ("returned", "not_returned"))
+           and at > now() - PAUSE_FAILED for status, result, at, reason in ended):
         return True
-    known = [(result, at) for _, result, at in ended if result in ("better", "worse", "same")][:2]
+    known = [(result, at) for _, result, at, _ in ended if result in ("better", "worse", "same")][:2]
     return len(known) == 2 and all(r == "worse" for r, _ in known) \
         and known[0][1] is not None and known[0][1] > now() - PAUSE_WORSE
 
@@ -582,6 +591,9 @@ def _apply(db: Session, client_id, site: Site, weak: list[str], deps, runner, wp
             if _claim(db, row, "ready"):
                 if _temporary(e):
                     row.next_at = now() + RETRY
+                    if e.code in improve_wp.SITE_CODES:  # не читать сайт каждый обход ради следующей записи
+                        db.execute(update(PageImprove).where(PageImprove.site_id == site_id, PageImprove.wp,
+                                                             PageImprove.status == "ready").values(next_at=row.next_at))
                 else:
                     _stop(row, e.code)
                 db.commit()
@@ -737,6 +749,7 @@ def one_site(db: Session, client_id, deps=None, runner=None, wp: improve_wp.Deps
         return
     site_id = site.id
     _expire(db, site_id)
+    improve_wp.tidy(db, client_id, site_id)
     _follow(db, site_id, wp)
     _evaluate(db, client_id, site_id)
     _return(db, client_id, site_id, deps, runner, wp)
@@ -745,6 +758,11 @@ def one_site(db: Session, client_id, deps=None, runner=None, wp: improve_wp.Deps
     if site is None:
         return db.rollback()
     by_wp = _by_wp(db, site)
+    if db.scalar(select(PageImprove.id).where(PageImprove.site_id == site_id, PageImprove.wp != by_wp,
+                                              PageImprove.status.in_(("asked", "ready"))).limit(1)):
+        _lock(db, client_id, site_id, not by_wp)
+        drop(db, client_id, site_id, wp=not by_wp)  # сайт правим теперь другим путем: тексты просим заново
+        db.commit()
     try:
         if by_wp:
             improve_wp.require_on(db, client_id)

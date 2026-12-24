@@ -24,7 +24,7 @@ from echo_api import page_edit as pe
 from echo_api import page_watch
 from echo_api import site_edit as se
 from echo_api.models import PageImprove, PageTask, Site, SiteEdit, SiteEditSetting, now
-from echo_api.publishing import live_page
+from echo_api.publishing import live_page, restore_guard
 from echo_api.publishing.page_links import page_id
 
 SHOW_TTL = timedelta(days=7)  # столько ждем, пока сайт покажет новый заголовок: дальше возвращаем прежний
@@ -63,6 +63,8 @@ def require_on(db: Session, client_id) -> Site:
     with _codes():
         site = _site(db, client_id)
         se._require_paid_edit(db, client_id)
+        if restore_guard.held_readonly(db):
+            raise se.Refused("restore_hold")
         if not se.auto_allowed(db, site.id):
             raise se.Refused("auto_not_allowed")
         access = se._access_row(db, client_id, site)
@@ -87,8 +89,10 @@ def _norm(value: str) -> str:
     return re.sub(r"(?<=\d)×(?=\d)", "x", live_page.norm_text(html.unescape(value)))
 
 
-def shows(head: live_page.Head, title: str) -> bool:
-    return head.state == live_page.OK and _norm(title) in _norm(head.title)
+def shows(head: live_page.Head, title: str, before: str = "") -> bool:
+    """before: прежний заголовок. Новый бывает его частью, тогда прежнего на странице быть не должно (page_edit.shows)."""
+    seen, new, old = _norm(head.title), _norm(title), _norm(before)
+    return head.state == live_page.OK and new in seen and not (old != new and new in old and old in seen)
 
 
 def _article_text(rendered: str, head: live_page.Head) -> str:
@@ -155,13 +159,22 @@ def withdraw(db: Session, client_id, edit_id) -> None:
 
 
 def _edit(db: Session, row: PageImprove) -> SiteEdit | None:
-    """Правка, в том числе оборванная перезапуском службы: site_edit снимает такие при следующем действии."""
-    if row.site_edit_id is None:
-        return None
-    se._lock(db, row.client_id, row.site_id)
-    se._sweep(db, row.site_id)
+    return db.get(SiteEdit, row.site_edit_id, populate_existing=True) if row.site_edit_id else None
+
+
+def tidy(db: Session, client_id, site_id) -> None:
+    """Правки, оборванные перезапуском службы, и наши, и человека: пока они числятся в работе, сайт занят, а сам
+    site_edit снимает их только при следующем действии или открытом экране."""
+    if db.scalar(select(SiteEdit.id).where(SiteEdit.site_id == site_id, SiteEdit.status.in_(se.ACTIVE_STATES)).limit(1)):
+        se._lock(db, client_id, site_id)
+        se._sweep(db, site_id)
     db.commit()
-    return db.get(SiteEdit, row.site_edit_id, populate_existing=True)
+
+
+def _moved_away(db: Session, edit: SiteEdit) -> bool:
+    """Правка осталась на прежнем сайте клиента."""
+    site = se.site_of(db, edit.client_id)
+    return site is None or not fits(site, edit.post_url)
 
 
 def _start(db: Session, fn, client_id, edit_id, deps: Deps) -> pe.Refused | None:
@@ -185,15 +198,17 @@ def progress(db: Session, row: PageImprove, due: bool, deps: Deps) -> tuple[str,
         return "lost", None, None
     if edit.status in se.ACTIVE_STATES or edit.status in ("unknown", "verified") and not due:
         return "wait", None, None
+    if _moved_away(db, edit):
+        return "failed", "site_changed", None
     if edit.status == "unknown":
         if now() - (edit.applying_at or edit.created_at) > CHECK_TTL:
             return "failed", "unknown", None
         _start(db, se.start_check, row.client_id, edit.id, deps)
         return "again", None, None
     if edit.status == "verified":
-        url, title, since = edit.post_url, edit.after_value, edit.verified_at or now()
+        url, title, before, since = edit.post_url, edit.after_value, edit.before_value, edit.verified_at or now()
         db.rollback()
-        if shows(deps.head(url), title):
+        if shows(deps.head(url), title, before):
             return "live", None, now()
         return ("hidden", "not_live", None) if now() - since > SHOW_TTL else ("again", None, None)
     return "failed", edit.status if edit.status == "rolled_back" else edit.error or edit.status, None
@@ -209,7 +224,7 @@ def give_back(db: Session, row: PageImprove, due: bool, deps: Deps) -> str:
         return "not_returned"
     if edit.status in se.ACTIVE_STATES:
         return "wait"
-    if late:
+    if late or _moved_away(db, edit):
         return "not_returned"
     if not due:
         return "wait"

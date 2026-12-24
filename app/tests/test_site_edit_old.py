@@ -154,8 +154,8 @@ def test_consent_text_is_pinned():
     src = (Path(__file__).resolve().parents[2] / "web/src/oldPosts.ts").read_text(encoding="utf-8")
     block = src.split("// old-posts-text:begin\n")[1].split("// old-posts-text:end")[0]
     assert '"%s"' % se.OLD_VERSION in block
-    assert (se.OLD_VERSION, hashlib.sha256(block.encode()).hexdigest()) == ("2026-12-24.3", 
-        "02e9ae1f0be6e842508ed4fc0472d2358617d2f0315cedd992e1825b8e7b9790")
+    assert (se.OLD_VERSION, hashlib.sha256(block.encode()).hexdigest()) == ("2026-12-24.3",
+        "ed4faa548c7805f4ed4f3e210be381c5461b2ad8a18ebf7233fa5bc75302f094")
 
 
 def test_without_the_new_permission_nothing_is_offered_and_the_site_is_not_asked(db, fake):

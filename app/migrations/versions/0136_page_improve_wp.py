@@ -4,8 +4,8 @@
 Откат удаляет незаконченные улучшения записей WordPress и связь остальных с правками; сами правки и возврат остаются
 в site_edit.
 
-Revision ID: 0135
-Revises: 0134
+Revision ID: 0136
+Revises: 0135
 Create Date: 2026-12-24
 """
 from typing import Sequence, Union
@@ -13,8 +13,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0135'
-down_revision: Union[str, Sequence[str], None] = '0134'
+revision: str = '0136'
+down_revision: Union[str, Sequence[str], None] = '0135'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

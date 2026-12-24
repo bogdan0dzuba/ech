@@ -65,7 +65,7 @@ from echo_api.models import (
     SiteEditSetting,
     now,
 )
-from echo_api.publishing import page_links, wp_links
+from echo_api.publishing import page_links, restore_guard, wp_links
 from echo_api.publishing.base import fit_target
 from echo_api.publishing.channels import wordpress_target
 from echo_api.publishing.page_file import PageFileError
@@ -90,7 +90,7 @@ CALL_DEADLINE = 100.0      # секунд на один вызов сайта (�
 WORKERS = 2
 MAX_PENDING = 8            # действий в очереди и в работе в процессе, дальше 503 busy
 MAX_READERS = 4            # одновременных чтений сайта запросами кабинета (предложения), дальше 503 busy
-LIST_LIMIT = 30
+LIST_LIMIT = 200  # вернуть прежнее можно только у правки из списка: это сорок дней при пяти в сутки
 EVENT_LIMIT = 50
 ELIGIBLE_LIMIT = 200
 # пункты плана оптимизации, которые закрывает правка заголовка или краткого описания записи
@@ -101,7 +101,7 @@ _BAD_CHARS = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
 _POST_ID_RE = r"^[0-9]{1,12}$"
 
 NOTE = ("Безопасная правка меняет только заголовок и краткое описание записей, опубликованных Echo AI, и только после вашего "
-        "согласия на каждую правку. Что станет описанием страницы для поиска, зависит от темы и плагинов сайта: мы меняем "
+        "согласия на каждую правку, кроме заголовков слабых записей, если вы отдельно разрешили менять их нам самим. Что станет описанием страницы для поиска, зависит от темы и плагинов сайта: мы меняем "
         "поле записи и проверяем его на сайте, а не обещаем вид сниппета и позиции.")
 
 
@@ -385,6 +385,12 @@ def auto_allowed(db: Session, site_id) -> bool:
     return _old_accepted(db, site_id, (OLD_VERSION,))
 
 
+def _auto_on(db: Session, site_id) -> bool:
+    """Без согласия на каждую правку пишем сейчас. База из копии могла не застать снятое разрешение: пока стоит запрет
+    после восстановления, сами на сайт не пишем и ничего не возвращаем (как page_edit._stopped)."""
+    return auto_allowed(db, site_id) and not restore_guard.held_readonly(db)
+
+
 def _old_accepted(db: Session, site_id, versions: tuple[str, ...]) -> bool:
     row = db.get(SiteEditSetting, site_id, populate_existing=True)
     return (row is not None and row.old_version in versions and row.old_by is not None
@@ -445,7 +451,7 @@ def on_access_changed(db: Session, client_id, user_id, reason: str) -> None:
 
 def _old_still_on(db: Session, edit: SiteEdit) -> bool:
     """Разрешение, при котором правку согласовали, действует без перерыва: включенное заново прежних согласий не возвращает."""
-    if not (auto_allowed if edit.auto else old_allowed)(db, edit.site_id):
+    if not (_auto_on if edit.auto else old_allowed)(db, edit.site_id):
         return False
     row = db.get(SiteEditSetting, edit.site_id)
     return (row is not None and row.old_at is not None and edit.approved_at is not None
@@ -705,7 +711,7 @@ def propose(db: Session, *, client_id, site: Site | None, user_id, publication_i
         raise Refused("bad_value", 422)
     new = "" if linking else normalize_value(field, value)
     basis = basis if isinstance(basis, str) and BASIS_RE.match(basis) and (basis == "manual" or basis in EDIT_ITEMS) else "manual"
-    allowed = auto_allowed if auto else old_allowed if old else enabled
+    allowed = _auto_on if auto else old_allowed if old else enabled
     if not allowed(db, site.id):
         raise Refused("permission_off")
     pub = None
@@ -900,7 +906,7 @@ def _claim_apply(db: Session, client_id, site: Site, user_id, edit_id, sha, staf
     if not isinstance(sha, str) or sha != edit.before_sha:
         db.rollback()
         raise Refused("preview_changed")
-    if not (auto_allowed if auto else old_allowed if staff else enabled)(db, site.id):
+    if not (_auto_on if auto else old_allowed if staff else enabled)(db, site.id):
         db.rollback()
         raise Refused("permission_off")
     if _access_row(db, client_id, site) is None:
@@ -1117,7 +1123,7 @@ def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str, sta
         _lock(db, client_id, site.id, user_id)
         _sweep(db, site.id)
         edit = _own_edit(db, client_id, site, edit_id, staff=staff)
-        if staff and not old_allowed(db, site.id) or auto and not (edit.auto and auto_allowed(db, site.id)):
+        if staff and not old_allowed(db, site.id) or auto and not (edit.auto and _auto_on(db, site.id)):
             db.rollback()
             raise Refused("permission_off")
         want = "verified" if kind == "rollback" else "unknown"
@@ -1145,7 +1151,7 @@ def _start(db, client_id, site, user_id, edit_id, editor, runner, kind: str, sta
     except BaseException:
         _job_slots.release()
         raise
-    fn = (lambda: run_rollback(edit.id, editor, staff or auto)) if kind == "rollback" else (lambda: run_check(edit.id, editor, edit.phase))
+    fn = (lambda: run_rollback(edit.id, editor, staff, auto)) if kind == "rollback" else (lambda: run_check(edit.id, editor, edit.phase))
     try:
         runner.submit(fn)
     except Exception:  # noqa: BLE001
@@ -1165,11 +1171,11 @@ def _rollback_limits(db: Session, site_id, edit_id) -> None:
         raise Refused("rollback_limit", 429, retry_after=3600)
 
 
-def run_rollback(edit_id, editor, staff: bool = False) -> None:
-    """staff: возвращает не владелец, поэтому разрешение нужно и перед самой записью."""
+def run_rollback(edit_id, editor, staff: bool = False, auto: bool = False) -> None:
+    """staff, auto: возвращает не владелец, поэтому разрешение нужно и перед самой записью."""
     try:
         with session_factory()() as db:
-            _guard(db, edit_id, "rolling_back", lambda: _rollback(db, edit_id, editor, staff))
+            _guard(db, edit_id, "rolling_back", lambda: _rollback(db, edit_id, editor, staff, auto))
     finally:
         _job_slots.release()
 
@@ -1179,7 +1185,7 @@ def _back(db: Session, edit_id, status: str, error: str, action: str) -> None:
     _finish(db, edit_id, "rolling_back", status, error, "refused", action)
 
 
-def _rollback(db: Session, edit_id, editor, staff: bool) -> None:
+def _rollback(db: Session, edit_id, editor, staff: bool, auto: bool) -> None:
     edit = db.get(SiteEdit, edit_id)
     if edit is None or edit.status != "rolling_back":
         return
@@ -1201,7 +1207,7 @@ def _rollback(db: Session, edit_id, editor, staff: bool) -> None:
         if not _is(st, edit, "after"):  # поле меняли после нас: чужое не затираем
             return _back(db, edit_id, "verified", "changed_since", "rollback")
         _lock(db, edit.client_id, edit.site_id)
-        if staff and not old_allowed(db, edit.site_id):  # выключили, пока возврат ждал очереди
+        if staff and not old_allowed(db, edit.site_id) or auto and not _auto_on(db, edit.site_id):  # выключили, пока возврат ждал очереди
             return _back(db, edit_id, "verified", "permission_off", "rollback")
         _event(db, edit.client_id, edit.site_id, edit.id, "rollback_write", "sent", field=edit.field)
         db.commit()
@@ -1293,7 +1299,8 @@ def edit_view(e: SiteEdit, permission: bool, staff: bool = False) -> dict:
     }
 
 
-_STARTED = ("proposed", "approved", "rejected", "limit", "rollback_start", "check_start")
+# по этим строкам видно, кто начал правку и было ли у владельца разрешение на обычные
+_HINTS = ("permission_on", "permission_off", "proposed", "approved", "rejected", "limit", "rollback_start", "check_start")
 
 
 def event_view(ev: SiteEditEvent) -> dict:
@@ -1303,9 +1310,9 @@ def event_view(ev: SiteEditEvent) -> dict:
 
 def hide_auto(out: dict) -> dict:
     """Ответ view для поддержки. Правка без согласия значит, что запись слабая по числам Google, а их поддержка не видит
-    (решение 110). Кто начал правку, видно и по журналу, поэтому этих строк в нем нет ни у одной."""
+    (решение 110). Об этом говорят и строки журнала _HINTS, поэтому для поддержки их нет ни у одной правки."""
     return {**out, "edits": [{**e, "auto": False} for e in out["edits"]],
-            "journal": [ev for ev in out["journal"] if ev["action"] not in _STARTED]}
+            "journal": [ev for ev in out["journal"] if ev["action"] not in _HINTS]}
 
 
 def view(db: Session, client_id, site: Site | None, *, staff: bool = False) -> dict:

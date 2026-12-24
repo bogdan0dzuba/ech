@@ -367,7 +367,10 @@ def link_payment(payment_id: str, body: LinkIn, admin: Admin = Depends(require_f
                  db: Session = Depends(get_db)):
     """Привязать оплату к операции выписки (один к одному). Сумма или валюта не совпали: связь создается с
     пометкой mismatch и попадает в очередь сверки «расхождение»."""
-    payment = db.scalar(select(ClientPayment).where(ClientPayment.id == _uuid(payment_id)).with_for_update()
+    # операция раньше оплаты, как у разметки выписки (Issue #1514); годится ли она, решает _transaction_for ниже
+    pid, tid = _uuid(payment_id), _uuid(body.transaction_id, "transaction_not_found")
+    db.execute(select(FinTransaction.id).where(FinTransaction.id == tid).with_for_update())
+    payment = db.scalar(select(ClientPayment).where(ClientPayment.id == pid).with_for_update()
                         .execution_options(populate_existing=True))
     if payment is None:
         raise HTTPException(404, "not_found")

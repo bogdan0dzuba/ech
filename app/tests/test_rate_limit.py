@@ -10,11 +10,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from echo_api import source_limit as sl
 from echo_api.main import app
-from echo_api.models import AppUser
+from echo_api.models import AppUser, Client
 from echo_api.source_limit import Counters, RateLimit, Sessions, session_cookie, source_key
 
 
@@ -541,6 +541,8 @@ def test_dropping_a_merged_account_drops_priority_of_its_sessions(client, db):
     user = db.query(AppUser).first()
     cookie = client.cookies.get("echo_session")
     assert sl.sessions.kind(cookie) == "user"
+    db.scalar(select(AppUser.id).with_for_update())  # как link_identity: человек, клиент, потом сеансы
+    db.scalar(select(Client.id).with_for_update())
     _drop_account(db, user)
     db.commit()
     assert sl.sessions.kind(cookie) is None

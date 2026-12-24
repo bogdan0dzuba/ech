@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from echo_api import access
 from echo_api import auth_service as svc
+from echo_api.db_locks import person_first
 from echo_api.models import AppUser, AuditLog, Client, PlatformAuditLog, SupportSession, now
 
 COOKIE = "echo_support"
@@ -53,6 +54,7 @@ DENIED_GET = ("/api/me/deletion-request",)
 def start_session(db: Session, admin: AppUser, client: Client, reason: str) -> str:
     """Закрывает прежнюю сессию админа, создает новую. Возвращает токен для cookie; commit делает вызывающий."""
     moment = now()
+    person_first(db, admin.id)  # отключение админа держит его строку и ждет эту сессию (Issue #1514)
     db.execute(update(SupportSession).where(SupportSession.admin_user_id == admin.id,
                                             SupportSession.ended_at.is_(None)).values(ended_at=moment))
     raw = secrets.token_urlsafe(32)

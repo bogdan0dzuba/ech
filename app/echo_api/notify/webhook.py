@@ -188,13 +188,13 @@ def on_member(db: Session, member: dict) -> None:
     if chat is None or not isinstance(fresh, dict) or since is None:
         return
     chat_id, chat_type, _ = chat
+    gone = fresh.get("status") in ("kicked", "left")
+    if gone:  # чат оповещений команды тоже перестал принимать (решение 1228); раньше каналов, как смена бота (#1514)
+        team.drop_blocked(db, chat_id, since)
     if chat_type == "channel":
         tg_channel.on_bot_member(db, chat_id, fresh, since)
-    if fresh.get("status") not in ("kicked", "left"):
-        return
-    reason = "user_blocked" if chat_type == "private" else "bot_removed"
-    block(db, chat_id, reason, since=since)
-    team.drop_blocked(db, chat_id, since)  # чат оповещений команды тоже перестал принимать (решение 1228)
+    if gone:
+        block(db, chat_id, "user_blocked" if chat_type == "private" else "bot_removed", since=since)
 
 
 def _date(obj: dict) -> Optional[datetime]:

@@ -7,6 +7,7 @@ from helpers import ORIGIN, sign_in
 from notify_support import configure_bot, make_chat
 from sqlalchemy import select
 from test_notify_report import AFTER, H10, KIND, rows, run, tgw  # noqa: F401
+from test_person_locks import meet
 from test_weekly_report import W0, W_1, build, cid, clock, full  # noqa: F401
 from test_weekly_report_api import connect_google
 
@@ -113,6 +114,20 @@ def test_send_goes_once_to_this_chat_and_turns_weekly_on(web, db, mine, tgw):  #
     again = send(web, client_id, chat.id)
     assert (again.status_code, again.json()["error"]) == (409, "already_sent")
     assert len(rows(db)) == 1
+
+
+def test_second_press_while_the_report_is_leaving(web, db, mine, tgw):  # noqa: F811
+    """Отправитель записывает исход, а человек нажал «Отправить» еще раз: кнопка держит чат и ждет строку отчета."""
+    client_id, _ = mine
+    configure_bot(db, tgw)
+    chat = chat_of(db, client_id, 1001)
+    chat_id = chat.id
+    assert send(web, client_id, chat_id).status_code == 202
+    _, again = meet(db, lambda: run(tgw), r"^UPDATE notify_chat SET last_sent_at",
+                    lambda: send(web, client_id, chat_id))
+    db.expire_all()
+    assert (again.status_code, again.json()) == (409, {"error": "already_sent"})
+    assert [r.status for r in rows(db)] == ["sent"]
 
 
 def test_new_week_is_shown_before_it_is_sent(web, db, mine, tgw):  # noqa: F811

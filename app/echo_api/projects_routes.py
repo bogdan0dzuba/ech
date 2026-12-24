@@ -8,6 +8,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import mfa, projects, site_connections, site_plan_service, site_report, sites_overview, team_project
@@ -16,7 +17,7 @@ from echo_api.api_routes import Account, account, bad_url, normalize_site_url
 from echo_api.auth_routes import put_cookie
 from echo_api.config import Settings, get_settings
 from echo_api.database import get_db
-from echo_api.models import now
+from echo_api.models import AppUser, now
 from echo_api.work_access import enforcing, paid_access
 
 router = APIRouter(prefix="/api/projects")
@@ -183,6 +184,8 @@ def create_project(
     """Новый проект: название обязательно, адрес сайта нет (мастер спросит его на первом шаге). Проект сразу
     становится выбранным в этом браузере."""
     strict = enforcing()
+    if strict:  # как в create ниже: проверка оплаты держит клиента, а человек всегда раньше него (Issue #1514)
+        db.execute(select(AppUser.id).where(AppUser.id == acc.user.id).with_for_update(key_share=True))
     if strict and not any(role == "owner" and paid_access(db, c.id)
                           for c, role in projects.memberships(db, acc.user)):
         raise HTTPException(403, "paid_project_required")

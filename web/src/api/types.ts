@@ -2894,6 +2894,10 @@ export interface PageEditItem {
   status: PageEditStatus;
   /** Код причины; текст строит экран (pageEdit.ts). */
   error: string | null;
+  /** Меняется только заголовок для поиска, заголовок самой статьи остается. */
+  search_title: boolean;
+  /** Заголовки для поиска, которые меняются вместе с заголовком статьи и отличаются от него. */
+  other_titles: { before: string; after: string }[];
   before_title: string;
   after_title: string;
   /** null: описания в файле нет. */
@@ -2990,6 +2994,8 @@ export interface PageEditPage {
   description_editable: boolean;
   /** Заголовок для поиска лежит отдельно: правим его, заголовок самой статьи остается. */
   search_title: boolean;
+  /** Прежние заголовки для поиска, которые новый заголовок заменит заодно. */
+  other_titles: string[];
 }
 
 export type PageTaskKind = "fix" | "title" | "merge" | "rework" | "links";

@@ -271,6 +271,17 @@ def test_page_asked_in_the_old_form_is_asked_again(st):  # noqa: F811
     assert rows(st)[0].id != first and BODY in task(st)["text"]
 
 
+@pytest.mark.parametrize("last", [PERSONAL[2], "", "Конец."])
+def test_page_written_without_capitals_is_not_asked_every_time(st, monkeypatch, last):  # noqa: F811
+    """Заглавных в сохраненном тексте нет: абзац с ними персональный или не поместился. Страницу не читаем по кругу."""
+    small = BODY.lower() + pe.PARAGRAPH + BODY.replace("60", "45").lower()
+    monkeypatch.setattr(pi, "TEXT_MAX", len(small))
+    monkeypatch.setattr(pe, "_article_text", lambda page, head: small + pe.PARAGRAPH + last)
+    for _ in range(3):
+        step(st)
+    assert [(r.status, r.reason) for r in rows(st)] == [("stopped", "short_text")]
+
+
 def test_keep_as_is_closes_the_task(st, tmp_path):  # noqa: F811
     """Ответ «оставить как есть» (scripts/check_improve.kept): страница прежняя, задание снято."""
     step(st)

@@ -586,7 +586,7 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps) -> int:
             row.page_text = (text or "")[:TEXT_MAX]
             if text is None:
                 _stop(row, "personal")
-            elif len(row.page_text) < TEXT_MIN:
+            elif len(row.page_text) < TEXT_MIN or _no_capitals(row.page_text):  # иначе _expire удалял бы ее по кругу
                 _stop(row, "short_text")
         except pe.Refused as e:
             db.rollback()

@@ -24,6 +24,12 @@ export function announcementBadge(a: Announcement, articleOut: boolean): { tone?
   }
 }
 
+const REPOST_ERROR: Record<string, string> = {
+  night: "Посты выходят с 10:00 до 21:00 по Москве. Повторите днем.",
+  not_deletable: "Telegram не дал удалить пост. Проверьте, что у бота в канале есть право публиковать, или удалите пост сами.",
+  network: "Telegram не отвечает. Повторите позже, пост на месте.",
+};
+
 const LINK_MARK = "{{article_url}}";
 /** Текст как в канале: без звездочек, список в Telegram точками. Адреса до выхода нет, поэтому ссылка показана словами. */
 function postText({ body, channel }: { body: string; channel: string }) {
@@ -56,16 +62,18 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
   const badge = announcementBadge(a, article.status === "published");
   const head = <><span>Анонс: {name}</span><Badge tone={badge.tone}>{badge.label}</Badge></>;
 
-  async function decline() {
+  async function act(run: () => Promise<ArticleDetail>, done: string) {
     setBusy(true);
     setError(null);
     try {
-      const next = await api.declineAnnouncement(article.id, a.channel);
-      toast("Анонс снят");
+      const next = await run();
+      toast(done);
+      setConfirm(false);
       onDone(next);
     } catch (e) {
-      if (e instanceof ApiRequestError && e.code === "not_decidable") onStale();
-      else setError(errorText(e));
+      const code = e instanceof ApiRequestError ? e.code : null;
+      if (code === "not_decidable" || code === "not_repostable") onStale();
+      else setError((code && REPOST_ERROR[code]) || errorText(e));
     } finally {
       setBusy(false);
     }
@@ -91,12 +99,23 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
           <>
             <p>Не публиковать анонс этой статьи? Вернуть его нельзя. Сама статья выйдет.</p>
             <div className="row">
-              <button type="button" className="btn danger" disabled={busy} onClick={() => void decline()}>Да, не публиковать</button>
+              <button type="button" className="btn danger" disabled={busy} onClick={() => void act(() => api.declineAnnouncement(article.id, a.channel), "Анонс снят")}>Да, не публиковать</button>
               <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(false)}>Отмена</button>
             </div>
           </>
         ) : (
           <div className="row"><button type="button" className="btn" onClick={() => setConfirm(true)}>Не публиковать анонс</button></div>
+        ))}
+        {a.state === "published" && a.can_repost && isOwner(me) && !me.support && (confirm ? (
+          <>
+            <p>Старый пост удалим из канала вместе с просмотрами и реакциями. Новый выйдет в течение 10 минут, текст соберем заново.</p>
+            <div className="row">
+              <button type="button" className="btn danger" disabled={busy} onClick={() => void act(() => api.repostAnnouncement(article.id, a.channel), "Старый пост удален, новый скоро выйдет")}>Удалить и опубликовать</button>
+              <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(false)}>Отмена</button>
+            </div>
+          </>
+        ) : (
+          <div className="row"><button type="button" className="btn" onClick={() => setConfirm(true)}>Опубликовать заново</button></div>
         ))}
       </div>
     </details>

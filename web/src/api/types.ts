@@ -751,6 +751,8 @@ export interface Announcement {
   url: string | null;
   /** Анонс ждет, пока владелец починит подключение канала. */
   waits_channel: boolean;
+  /** Вышедший пост можно удалить и опубликовать заново. */
+  can_repost?: boolean;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
@@ -4557,6 +4559,8 @@ export interface Api {
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/decline (только владелец): анонс этой статьи в канал не уйдет. */
   declineAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
+  /** POST /api/articles/{id}/announcements/{channel}/repost (только владелец): удалить вышедший пост и опубликовать анонс заново. */
+  repostAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
   getManualState(articleId: string): Promise<ManualState>;
   /** POST .../manual/site/take (только владелец): публиковать статью на сайт вручную, автоматика строку не берет. */

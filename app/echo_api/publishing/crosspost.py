@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import String, and_, cast, delete, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
-from echo_api import service_hold, telegram_publisher
+from echo_api import publish_pace, service_hold, telegram_publisher
 from echo_api.models import (
     AppUser,
     Article,
@@ -391,8 +391,80 @@ def for_article(db: Session, art: Article, now: datetime) -> list[dict]:
             body = None if _logged(db, art, "announce_skipped", channel) else _draft(db, art, channel)
             state = "planned" if body else "no_text"
         out.append({"channel": channel, "state": state, "body": body, "url": url,
+                    "can_repost": state == "published" and _repostable(db, art, pub, channel, now),
                     "waits_channel": state == "planned" and _broken(db, art.client_id, channel)})
     return out
+
+
+# ---------- вышедший анонс заново ----------
+
+
+REPOSTED = "announce_reposted"
+REPOST_WITHIN = timedelta(hours=47)  # Telegram удаляет сообщение бота не позже 48 часов после отправки
+
+
+REPOST_SPARE = timedelta(minutes=20)  # запас до конца дневных часов: публикатор проходит раз в 5 минут
+
+
+class RepostError(Exception):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def _repostable(db: Session, art: Article, pub: Publication, channel: str, now: datetime) -> bool:
+    """Старый пост можно удалить, а новый публикатор возьмет: проверяется до удаления, иначе канал остался бы без поста."""
+    row, client = get(db, art.client_id, channel), db.get(Client, art.client_id, populate_existing=True)
+    site = _site_row(db, art.id)
+    return (channel == "tg" and pub.mode == "auto" and (pub.external_id or "").isdigit()
+            and pub.published_at is not None and now - pub.published_at < REPOST_WITHIN
+            and enabled(db, art.client_id, channel) and row.target == pub.target and not _broken(db, art.client_id, channel)
+            and client.publishing_paused_at is None and client.channel_daily_limit > 0
+            and service_hold.service_hold(db, art.client_id, now) is None and not restore_guard.is_held(db)
+            and art.withdrawn_at is None and art.status == "approved" and art.approved_sha256 == art.content_sha256
+            and not _logged(db, art, PUBLISHED_FILE_REMOVED)
+            and site is not None and site.status == "published" and host_belongs(site.url or "", _site(db, art.client_id)))
+
+
+def repost_body(db: Session, art: Article, channel: str, now: datetime) -> tuple[Publication, str]:
+    """Проверить, что вышедший анонс можно заменить, и собрать новый текст. Готовый анонс автора остается своим."""
+    lock_client(db, art.client_id)
+    pub = _own_row(db, art, channel)
+    if pub is None or pub.status != "published" or not _repostable(db, art, pub, channel, now):
+        raise RepostError("not_repostable")
+    if not (publish_pace.send_time(now) and publish_pace.send_time(now + REPOST_SPARE)):
+        raise RepostError("night")
+    var = db.get(ArticleVariant, pub.variant_id, populate_existing=True)
+    if var.origin == "import":
+        return pub, var.body
+    try:
+        return pub, compose(art, _site_row(db, art.id).url, _site(db, art.client_id), channel)
+    except (announce.NoText, VariantError, telegram_publisher.PostError):
+        raise RepostError("not_repostable") from None
+
+
+def requeue(db: Session, art: Article, channel: str, message_id: str, *, user_id, now: datetime) -> bool:
+    """Старый пост message_id уже удален: анонс с новым текстом снова ждет публикатора. Отправляет только он, поэтому
+    второй пост не выйдет и после двойного нажатия. Анонс согласовал человек: срок после выхода статьи не мешает."""
+    pub, body = repost_body(db, art, channel, now)
+    if pub.external_id != message_id:
+        return False
+    digest = sha256_text(body)
+    db.execute(update(ArticleVariant).where(ArticleVariant.id == pub.variant_id).values(
+        body=body, body_sha256=digest, content_sha256=digest, approved_sha256=digest, approved_at=now,
+        approved_by=user_id, updated_at=now))
+    db.execute(update(Publication).where(Publication.id == pub.id).values(
+        status="pending", external_id=None, url=None, published_at=None, attempts=0, auto_retries_from_unknown=0,
+        maybe_posted=False, not_before=None, last_reason="", updated_at=now))
+    audit(db, art.client_id, REPOSTED, role="client", user_id=user_id, object_id=pub.id, now=now, channel=channel)
+    return True
+
+
+def reposted(db: Session, pub: Publication) -> bool:
+    """Анонс выходит взамен удаленного: суточный предел канала его не держит, постов в канале больше не становится."""
+    return db.scalar(select(AuditLog.id).where(
+        AuditLog.client_id == pub.client_id, AuditLog.action == REPOSTED,
+        AuditLog.object_id == str(pub.id)).limit(1)) is not None
 
 
 def decline(db: Session, art: Article, channel: str, *, user_id, now: datetime) -> bool:

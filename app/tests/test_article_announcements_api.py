@@ -9,9 +9,21 @@ from sqlalchemy import select, text, update
 from test_announce import BODY, DESC
 from test_articles_api import MERGE, URL, actions, sha
 from test_crosspost import CHAT, World, article
-from test_publisher import T0, consent, pub, variant
+from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, consent, pub, publisher, variant
 
-from echo_api.models import Article, ArticleVariant, Client, Publication, Site, TgChannel, VkChannelAccess, now
+from echo_api import articles_routes
+from echo_api import telegram_publisher as tp
+from echo_api.models import (
+    Article,
+    ArticleVariant,
+    ChannelAutopost,
+    Client,
+    Publication,
+    Site,
+    TgChannel,
+    VkChannelAccess,
+    now,
+)
 from echo_api.publishing import content, crosspost, restore_guard
 
 
@@ -61,7 +73,7 @@ def test_decline_before_anything_is_queued(sample, db):
     web, client, aid = sample
     card = decline(web, aid).json()
     assert card["announcements"] == [{"channel": "tg", "state": "declined", "body": None, "url": None,
-                                      "waits_channel": False}]
+                                      "waits_channel": False, "can_repost": False}]
     assert decline(web, aid).status_code == 200  # повтор нажатия
     assert actions(db, client).count("channel_declined") == 1
     assert db.get(Article, aid, populate_existing=True).status == "in_review"  # статья остается
@@ -116,7 +128,7 @@ def test_article_without_suitable_text_says_so(sample, db):
         meta_description="", body_md="- 1000 руб."), now=T0)
     db.commit()
     assert shown(web, aid) == [{"channel": "tg", "state": "no_text", "body": None, "url": None,
-                                      "waits_channel": False}]
+                                      "waits_channel": False, "can_repost": False}]
     assert decline(web, aid).status_code == 409
 
 
@@ -266,3 +278,125 @@ def test_skipped_announcement_is_not_promised_again(sample, db):
     content.audit(db, client.id, "announce_skipped", role="system", object_id=aid, now=now(), channel="tg")
     db.commit()
     assert shown(web, aid)[0]["state"] == "no_text"
+
+
+# ---------- вышедший анонс заново ----------
+
+
+class Eraser:
+    def __init__(self, *replies):
+        self.replies, self.calls = list(replies), []
+
+    def call(self, method, payload):
+        self.calls.append((method, payload))
+        return self.replies.pop(0) if self.replies else tp.Reply(tp.OK, result=True)
+
+
+@pytest.fixture
+def out(sample, db, monkeypatch):
+    """Анонс вышел час назад в старом виде: текст собрал прежний код."""
+    web, client, aid = sample
+    db.execute(update(Article).where(Article.id == aid).values(
+        status="approved", approved_sha256=Article.content_sha256, approved_at=T0))
+    db.execute(update(Publication).where(Publication.article_id == aid).values(
+        status="published", url="https://kuhni.ru/kitchen/", published_at=now() - timedelta(hours=1)))
+    db.commit()
+    assert crosspost.prepare(db, client.id, aid, "tg", now()) == "created"
+    db.execute(update(ArticleVariant).values(body="Старый вид {{article_url}}"))
+    db.execute(update(Publication).where(Publication.channel == "tg").values(
+        status="published", external_id="7", url="https://t.me/kuhni/7", target=CHAT, attempts=1,
+        attempt_started_at=now() - timedelta(hours=1), published_at=now() - timedelta(hours=1)))
+    db.commit()
+    eraser = Eraser()
+    monkeypatch.setattr(articles_routes, "post_eraser", lambda: eraser)
+    return web, client, aid, eraser
+
+
+def repost(web, aid, channel="tg"):
+    return web.post(f"{URL}/{aid}/announcements/{channel}/repost", headers=HEADERS)
+
+
+def test_repost_deletes_the_old_post_and_queues_the_new_look(out, db):
+    web, client, aid, eraser = out
+    assert shown(web, aid)[0]["can_repost"] is True
+    [a] = repost(web, aid).json()["announcements"]
+    assert eraser.calls == [("deleteMessage", {"chat_id": CHAT, "message_id": 7})]
+    assert (a["state"], a["url"], a["can_repost"]) == ("planned", None, False)
+    assert "[Читать статью]({{article_url}})" in a["body"] and "Старый вид" not in a["body"]
+    r = repost(web, aid)  # второе нажатие: уже в очереди, второй раз не удаляем
+    assert (r.status_code, r.json(), len(eraser.calls)) == (409, {"error": "not_repostable"}, 1)
+    assert "announce_reposted" in actions(db, client)
+
+
+def test_reposted_goes_out_once_despite_the_daily_limit(out, db):
+    web, client, aid, _ = out
+    other = content.import_article(db, client.id, content.ImportedArticle(
+        slug="drugaya", title="Другая", html="<p>2</p>", content_sha256=sha("2"), merge_sha=MERGE,
+        meta_description=DESC, body_md=BODY, variants=(variant("tg"),)), now=T0).article_id
+    db.execute(update(Publication).where(Publication.article_id == other).values(  # сегодняшний анонс уже вышел
+        status="published", attempt_started_at=now(), published_at=now()))
+    db.commit()
+    repost(web, aid)
+    platform, clock = Platform(), FakeClock(now() + timedelta(seconds=1))
+    worker = publisher(Source(tg=FakeChannel(platform, channel="tg", target=CHAT, auto=False)), clock,
+                       page_ok=lambda url: True)
+    db.execute(update(Client).values(channel_daily_limit=1, site_daily_limit=1))
+    db.commit()
+    for _ in range(3):
+        worker.run_once()
+        clock.advance(minutes=5)
+    db.expire_all()
+    assert platform.calls == 1 and pub(db, aid, "tg").status == "published"
+
+
+@pytest.mark.parametrize("reply,status,error", [
+    (tp.Reply(tp.REJECTED, code=400, description="Bad Request: message can't be deleted"), 409, "not_deletable"),
+    (tp.Reply(tp.UNKNOWN_REPLY, reason="сбой"), 503, "network"),
+    (tp.Reply(tp.RETRY, reason="нет соединения"), 503, "network")])
+def test_repost_keeps_everything_when_the_old_post_is_not_deleted(out, db, reply, status, error):
+    web, _, aid, eraser = out
+    eraser.replies = [reply]
+    r = repost(web, aid)
+    db.expire_all()
+    p = pub(db, aid, "tg")
+    assert (r.status_code, r.json()) == (status, {"error": error})
+    assert (p.status, p.external_id) == ("published", "7")
+
+
+def test_repost_after_the_post_is_already_gone_still_queues(out, db):
+    web, _, aid, eraser = out
+    eraser.replies = [tp.Reply(tp.REJECTED, code=400, description="Bad Request: message to delete not found")]
+    assert repost(web, aid).json()["announcements"][0]["state"] == "planned"
+
+
+@pytest.mark.parametrize("change", [
+    lambda db: db.execute(update(Publication).where(Publication.channel == "tg").values(
+        published_at=now() - timedelta(hours=47, minutes=1))),
+    lambda db: db.execute(update(Publication).where(Publication.channel == "tg").values(target="-1009999999999")),
+    lambda db: db.execute(update(ChannelAutopost).values(enabled=False)),
+    lambda db: db.execute(update(Client).values(channel_daily_limit=0)),
+    lambda db: db.execute(update(Client).values(publishing_paused_at=now())),
+    lambda db: db.execute(update(Article).values(withdrawn_at=now())),
+    lambda db: restore_guard.hold(db, now(), window_from=T0)])
+def test_nothing_is_deleted_when_the_new_post_would_not_go(out, db, change):
+    web, _, aid, eraser = out
+    restore_guard.check(db, now())
+    change(db)
+    db.commit()
+    assert [a["can_repost"] for a in shown(web, aid)] == [False]
+    assert repost(web, aid).status_code == 409 and eraser.calls == []
+
+
+@pytest.mark.parametrize("left", [-5, 5])  # ночь и последние минуты дня: публикатор уже не успеет
+def test_nothing_is_deleted_at_night(out, db, monkeypatch, left):
+    web, _, aid, eraser = out
+    monkeypatch.setattr(crosspost.publish_pace, "send_time", lambda at: at < now() + timedelta(minutes=left))
+    r = repost(web, aid)
+    assert (r.status_code, r.json(), eraser.calls) == (409, {"error": "night"}, [])
+
+
+def test_only_the_owner_reposts(out, db):
+    web, _, aid, eraser = out
+    db.execute(text("UPDATE membership SET role = 'member'"))
+    db.commit()
+    assert repost(web, aid).status_code == 403 and eraser.calls == []

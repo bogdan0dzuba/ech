@@ -1191,7 +1191,7 @@ class Publisher:
                     used[pub.channel] = self._used(db, client_id, pub.channel, since)
                 # своя прошлая попытка, которая могла дойти, место не занимает: повтор после сверки дает не больше 1 поста
                 own = 1 if pub.maybe_posted and pub.attempt_started_at and pub.attempt_started_at > since else 0
-                if used[pub.channel] - own >= limit:
+                if used[pub.channel] - own >= limit and not (pub.channel == "tg" and crosspost.reposted(db, pub)):
                     report.add("limit")
                     continue
                 if art.status == "in_review" and not service_publication.approvable(db, art):

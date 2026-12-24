@@ -14,7 +14,15 @@ from pydantic import BaseModel, ConfigDict, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session, defer
 
-from echo_api import client_progress, page_watch_gate, repo_access, service_activation, service_package, work_access
+from echo_api import (
+    alerts,
+    client_progress,
+    page_watch_gate,
+    repo_access,
+    service_activation,
+    service_package,
+    work_access,
+)
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.db_locks import person_first
@@ -24,6 +32,7 @@ from echo_api.publishing.base import waits_page
 from echo_api.publishing.live import site_target
 from echo_api.publishing.media import NAME_RE
 from echo_api.publishing.media import SCHEME as MEDIA_SCHEME
+from echo_api.telegram_publisher import OK, REJECTED
 
 router = APIRouter(prefix="/api/articles")
 
@@ -515,6 +524,41 @@ def decide(article_id: str, body: Decision, cur: Current = Depends(owner), db: S
         return _error("not_decidable", 409)  # статья отклонена, публикуется или уже вышла
     db.commit()
     db.refresh(art)
+    return _card(db, cur, art)
+
+
+def post_eraser():
+    """Бот платформы, который удаляет пост анонса. Тесты подменяют."""
+    return alerts.cabinet_api()
+
+
+@router.post("/{article_id}/announcements/{channel}/repost")
+def repost_announcement(article_id: str, channel: str, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    """Удалить вышедший пост анонса и поставить анонс в очередь заново, в нынешнем виде. Запрос к Telegram идет вне
+    блокировки. Сбой после удаления: пост вернет повторное нажатие, уже удаленный пост отказом не считается."""
+    art = _article(db, cur.client.id, article_id)
+    if art is None or channel not in crosspost.CHANNELS:
+        return _error("not_found", 404)
+    try:
+        pub, _ = crosspost.repost_body(db, art, channel, now())
+        chat, message_id = pub.target, pub.external_id
+        db.rollback()
+        api = post_eraser()
+        if api is None:
+            return _error("network", 503)
+        reply = api.call("deleteMessage", {"chat_id": chat, "message_id": int(message_id)})
+        gone = reply.kind == REJECTED and "message to delete not found" in (reply.description or "").lower()
+        if reply.kind != OK and not gone:
+            return _error("not_deletable", 409) if reply.kind == REJECTED else _error("network", 503)
+        art = _article(db, cur.client.id, article_id)
+        done = art is not None and crosspost.requeue(db, art, channel, message_id, user_id=cur.user.id, now=now())
+    except crosspost.RepostError as e:
+        db.rollback()
+        return _error(e.code, 409)
+    if not done:
+        db.rollback()
+        return _error("not_repostable", 409)
+    db.commit()
     return _card(db, cur, art)
 
 

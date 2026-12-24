@@ -1,5 +1,7 @@
-"""Форма настроек плагина Echo AI Connect (Issue #1206, раунд 14, пункт 9): открытая раньше форма не стирает то, что
-плагин тем временем получил от Echo AI. Функции WordPress подставные, код плагина настоящий; на настоящем WordPress
+"""Плагин Echo AI Connect. Форма настроек (Issue #1206, раунд 14, пункт 9): открытая раньше форма не стирает то, что
+плагин тем временем получил от Echo AI. Отметка «старые записи» (Issue #1590): по умолчанию
+снята, право ровно одно, чужое, кроме опубликованных записей, остается закрытым.
+Функции WordPress подставные, код плагина настоящий; на настоящем WordPress
 то же проверяет test_wp_stand_setup_live.py."""
 import json
 import re
@@ -22,7 +24,53 @@ define('ABSPATH', '/');
 $in = json_decode(stream_get_contents(STDIN), true);
 $GLOBALS['db'] = $in['db'];
 $_POST = $in['post'];
-function add_action() {}
+function add_action($name, $f) { $GLOBALS['hooks'][$name] = $f; }
+function register_deactivation_hook($file, $f) { $GLOBALS['hooks']['off'] = $f; }
+class WP_User {
+    public $ID = 7;
+    public $user_login = 'echo-ai';
+    public $caps;
+    public $roles;
+    function __construct($caps) { $this->caps = $caps;
+        $this->roles = array_filter(array_keys($caps), fn($c) => in_array($c, ['author', 'editor', 'subscriber'])); }
+    function has_cap($c) { return !empty($this->caps[$c]); }
+    function add_cap($c) { $this->caps[$c] = true; }
+    function remove_cap($c) { unset($this->caps[$c]); }
+}
+class WP_Application_Passwords {
+    static function get_user_application_passwords() { return array(); }
+    static function create_new_application_password() { return $GLOBALS['refuse'] ? null : array('secret'); }
+}
+class Stop extends Exception {}
+$GLOBALS['user'] = empty($in['caps']) ? null : new WP_User($in['caps']);
+$GLOBALS['me'] = $in['me'] ?? 7;
+$GLOBALS['refuse'] = !empty($in['refuse']);
+$GLOBALS['role'] = new WP_User($in['role'] ?? array('publish_posts' => true));
+$_GET = $in['get'] ?? array();
+const HOUR_IN_SECONDS = 3600;
+$GLOBALS['other'] = empty($in['other']) ? null : new WP_User($in['other']);
+if ($GLOBALS['other']) { $GLOBALS['other']->ID = 8; }
+function get_users() { return array_values(array_filter(array($GLOBALS['user'], $GLOBALS['other']))); }
+function get_user_meta($id) { return $id === 7 ? '1' : ''; }
+function get_current_user_id() { return $GLOBALS['me'] ?? 7; }
+function get_userdata($id) { return $id === 7 ? $GLOBALS['user'] : null; }
+function get_role() { return $GLOBALS['role']; }
+const ARRAY_A = 'ARRAY_A';
+function get_post($p, $as = '') { $row = $GLOBALS['posts'][$p] ?? null;
+    return $row && $as === '' ? (object) ($row + array('post_password' => '')) : $row; }
+function wp_slash($v) { return addslashes($v); }
+function get_comment($c) { return $c === 90 ? (object) array('comment_post_ID' => 2) : null; }
+function is_multisite() { return false; }
+function wp_is_application_passwords_available() { return true; }
+function wp_is_application_passwords_available_for_user() { return true; }
+function wp_date() { return 'now'; }
+function wp_generate_password() { return 'x'; }
+function admin_url($p) { return $p; }
+function esc_url($u) { return $u; }
+function site_url() { return 'https://site.example'; }
+function nocache_headers() {}
+function wp_die($text) { throw new Stop($text); }
+function wp_redirect($to) { throw new Stop($to); }
 function add_filter() {}
 function plugin_basename($f) { return $f; }
 function get_option($k, $d = false) { return isset($GLOBALS['db'][$k]) ? $GLOBALS['db'][$k] : $d; }
@@ -32,28 +80,49 @@ function current_user_can() { return true; }
 function user_can() { return true; }
 function check_admin_referer() {}
 function wp_nonce_field() {}
-function submit_button() {}
-function wp_unslash($v) { return $v; }
+function submit_button($text) { echo $text; }
+function wp_unslash($v) { return isset($GLOBALS['posts']) ? stripslashes($v) : $v; }
 function absint($v) { return abs((int) $v); }
 function esc_attr($v) { return htmlspecialchars($v, ENT_QUOTES); }
 function esc_html($v) { return esc_attr($v); }
 function wp_dropdown_users($a) { printf('<select name="%s" data-selected="%d"></select>', $a['name'], $a['selected']); }
 require $argv[1];
+$out = array();
 ob_start();
-echo_ai_connect_page();
+if (isset($in['posts'])) {
+    $GLOBALS['posts'] = $in['posts'];
+    foreach ($in['ask'] as $ask) {
+        $caps = echo_ai_connect_narrow(array('base'), $ask[0], $ask[2] ?? 7, array_slice($ask, 1, 1));
+        $out[] = $caps === array('base');
+    }
+} elseif (isset($in['save'])) {
+    $GLOBALS['posts'] = $in['was'];
+    $out = array(echo_ai_connect_keep($in['save'], $in['sent'], $in['raw'] ?? array()),
+        echo_ai_connect_no_trash($in['empty'] ?? false, $in['sent']));
+} elseif (isset($in['hook'])) {
+    try { $GLOBALS['hooks'][$in['hook']](); } catch (Stop $e) { $out = $e->getMessage(); }
+} else {
+    echo_ai_connect_page();
+}
 $html = ob_get_clean();
-echo json_encode(array('db' => (object) $GLOBALS['db'], 'html' => $html));
+echo json_encode(array('db' => (object) $GLOBALS['db'], 'html' => $html, 'out' => $out,
+    'caps' => $GLOBALS['user'] ? $GLOBALS['user']->caps : null,
+    'other' => $GLOBALS['other'] ? $GLOBALS['other']->caps : null));
 """
+
+
+def php(**data):
+    """Плагин на подставном WordPress: что осталось в базе, что показано, какие права у пользователя «Echo AI»."""
+    out = subprocess.run(["php", "-d", "display_errors=stderr", "-r", WORDPRESS, "--", str(PLUGIN)],
+                         input=json.dumps({"db": {}, "post": {}, **data}), capture_output=True, text=True, timeout=30,
+                         check=False)
+    assert out.returncode == 0 and out.stderr == "", out.stderr
+    return json.loads(out.stdout)
 
 
 def page(values, user=0, post=None):
     """Открыть (post=None) или отправить форму, когда в базе values и user: (значения, пользователь, html)."""
-    db = {"echo_ai_connect": values, "echo_ai_connect_user": user}
-    out = subprocess.run(["php", "-d", "display_errors=stderr", "-r", WORDPRESS, "--", str(PLUGIN)],
-                         input=json.dumps({"db": db, "post": post or {}}), capture_output=True, text=True, timeout=30,
-                         check=False)
-    assert out.returncode == 0 and out.stderr == "", out.stderr
-    got = json.loads(out.stdout)
+    got = php(db={"echo_ai_connect": values, "echo_ai_connect_user": user}, post=post or {})
     return got["db"].get("echo_ai_connect", EMPTY), got["db"].get("echo_ai_connect_user", 0), got["html"]
 
 
@@ -113,3 +182,196 @@ def test_version_is_the_same_everywhere():
     version = re.search(r"\* Version: (\S+)", text)[1]
     assert set(re.findall(r"'version' => '([^']+)'", text)) == {version}
     assert "Stable tag: %s\n" % version in PLUGIN.with_name("readme.txt").read_text()
+
+
+# ---------- отметка «старые записи» (Issue #1590) ----------
+
+AUTHOR, OLD = {"author": True}, {"author": True, "edit_others_posts": True}
+BOX = re.compile(r'<input type="checkbox" name="echo_old_posts" value="1" autocomplete="off"( checked)?>')
+STATE = "s" * 60
+
+
+def press(caps, **post):
+    """Нажать «Разрешить»: права пользователя «Echo AI» после нажатия и ответ."""
+    got = php(hook="admin_post_echo_ai_connect_allow", caps=caps, post={"echo_state": STATE, **post})
+    return got["caps"], got["out"]
+
+
+@pytest.mark.parametrize("caps", [None, AUTHOR, OLD])
+def test_box_in_the_allow_window_is_never_ticked_for_the_person(caps):
+    html = php(get={"echo_state": STATE}, caps=caps)["html"]
+    assert [m[1] for m in BOX.finditer(html)] == [None]
+    assert ("Сейчас старые записи открыты" in html) is (caps == OLD)
+    assert "записи других авторов тоже, если вы не поставите отметку" in html
+
+
+def test_only_the_tick_opens_old_posts_and_pressing_without_it_closes_them():
+    caps, to = press(AUTHOR, echo_old_posts="1")
+    assert caps == OLD and to.startswith("https://api.echo-ai.tech/api/connections/wordpress/callback?")
+    assert press(AUTHOR)[0] == AUTHOR
+    assert press(AUTHOR, echo_old_posts="on")[0] == AUTHOR
+    caps, to = press(OLD)
+    assert caps == AUTHOR and "password=secret" in to
+
+
+def test_refused_password_changes_no_rights():
+    got = php(hook="admin_post_echo_ai_connect_allow", caps=AUTHOR, refuse=True,
+              post={"echo_state": STATE, "echo_old_posts": "1"})
+    assert got["caps"] == AUTHOR and "не дал создать доступ" in got["out"]
+
+
+def test_connected_site_opens_and_closes_old_posts_on_the_settings_page():
+    assert BOX.search(php(caps=AUTHOR)["html"])[1] is None and BOX.search(php(caps=OLD)["html"])[1] == " checked"
+    assert not BOX.search(php()["html"])  # пользователя «Echo AI» нет: открывать нечего
+    assert "Логин этого пользователя: echo-ai" in php(caps=AUTHOR)["html"]
+    nonce = {"echo_ai_connect_old_nonce": "x"}
+    got = php(caps=AUTHOR, post={**nonce, "echo_old_posts": "1"})
+    assert got["caps"] == OLD and "может исправлять старые записи" in got["html"]
+    got = php(caps=OLD, post=nonce)
+    assert got["caps"] == AUTHOR and "старые записи для Echo AI закрыты" in got["html"]
+    assert php(caps=OLD, post={"echo_ai_connect_nonce": "x"})["caps"] == OLD  # соседняя форма отметку не трогает
+
+
+def test_widened_user_is_not_ours():
+    """Право из отметки своего пользователя не прячет, любое другое лишнее право и другая роль прячут."""
+    assert BOX.search(php(caps={"edit_others_posts": True, "author": True})["html"])[1] == " checked"
+    for extra in ("manage_options", "unfiltered_html", "edit_users", "edit_pages", "install_plugins"):
+        assert not BOX.search(php(caps={**OLD, extra: True})["html"]), extra
+    assert not BOX.search(php(caps={"editor": True, "edit_others_posts": True})["html"])
+
+
+@pytest.mark.parametrize("extra", ["subscriber", "edit_pages", "manage_options"])
+def test_old_posts_can_be_closed_after_the_rights_of_our_user_were_changed(extra):
+    """Своим мы его уже не считаем, но право у него осталось: закрыть его там, где обещает текст, можно всегда."""
+    caps = {**OLD, extra: True}
+    html = php(caps=caps)["html"]
+    assert "Закрыть старые записи" in html and "все еще открыты" in html and not BOX.search(html)
+    assert "Закрыть старые записи" not in php(caps={**AUTHOR, extra: True})["html"]
+    assert "Сейчас старые записи открыты" in php(get={"echo_state": STATE}, caps=caps)["html"]
+    for tick in ({}, {"echo_old_posts": "1"}):  # открыть такому пользователю отметкой нельзя
+        got = php(caps=caps, post={"echo_ai_connect_old_nonce": "x", **tick})
+        assert got["caps"] == {**AUTHOR, extra: True} and "старые записи для Echo AI закрыты" in got["html"]
+
+
+def test_right_given_by_the_role_is_not_reported_as_closed():
+    wide = {"publish_posts": True, "edit_others_posts": True}
+    got = php(caps=OLD, role=wide, post={"echo_ai_connect_old_nonce": "x"})
+    assert got["caps"] == AUTHOR and "все еще открыты: на сайте изменили роль" in got["html"]
+
+
+def test_author_role_with_foreign_posts_is_an_obstacle():
+    wide = {"publish_posts": True, "edit_others_posts": True}
+    assert not BOX.search(php(caps=AUTHOR, role=wide)["html"])  # роль расширили позже: закрыть отметкой уже нельзя
+    html = php(get={"echo_state": STATE}, role=wide)["html"]
+    assert "Роль «Автор» на сайте изменена" in html and not BOX.search(html)
+
+
+def test_switching_the_plugin_off_closes_old_posts():
+    assert php(hook="off", caps=OLD)["caps"] == AUTHOR
+
+
+POSTS = {
+    1: {"post_type": "post", "post_status": "publish", "post_author": "7"},
+    2: {"post_type": "post", "post_status": "publish", "post_author": "3"},
+    3: {"post_type": "post", "post_status": "draft", "post_author": "3"},
+    4: {"post_type": "page", "post_status": "publish", "post_author": "3"},
+    5: {"post_type": "wp_block", "post_status": "publish", "post_author": "3"},
+    6: {"post_type": "attachment", "post_status": "inherit", "post_author": "3"},
+    7: {"post_type": "revision", "post_status": "inherit", "post_author": "3", "post_parent": 2},
+    8: {"post_type": "revision", "post_status": "inherit", "post_author": "7", "post_parent": 3},
+    9: {"post_type": "post", "post_status": "draft", "post_author": "7"},
+    10: {"post_type": "post", "post_status": "private", "post_author": "3"},
+    12: {"post_type": "post", "post_status": "publish", "post_author": "3", "post_password": "x"},
+    11: {"post_type": "revision", "post_status": "inherit", "post_author": "3", "post_parent": 1},
+}
+
+
+def test_of_foreign_material_only_published_posts_are_open():
+    asks = {(cap, item): False for cap in ("edit_post", "edit_page", "delete_post", "delete_page") for item in POSTS}
+    asks.update({key: True for key in asks if key[1] in (1, 9)})  # свое: как у любого «Автора»
+    asks.update({("edit_post", 2): True, ("edit_post", 11): True, ("delete_post", 11): True})
+    asks.update({("edit_page", 11): True, ("delete_page", 11): True})
+    asks.update({("edit_comment", 90): False, ("edit_post", 404): False})
+    asks.update({(cap + "_post_meta", item): item == 1 for cap in ("add", "edit", "delete") for item in (1, 2)})
+    got = php(caps=OLD, posts=POSTS, ask=[list(a) for a in asks])["out"]
+    assert dict(zip(asks, got, strict=True)) == asks
+    untouched = [["edit_posts", 3], ["read", 3], ["edit_post"], ["edit_post", 3, 8]]  # другие права и другие люди
+    assert php(caps=OLD, posts=POSTS, ask=untouched)["out"] == [True] * 4
+
+
+FOREIGN = {"post_author": "3", "post_type": "post", "post_status": "publish", "post_name": "staraya",
+           "post_title": "Было",
+           "post_password": "", "post_excerpt": "", "post_content": "текст", "guid": "it's"}
+SENT = {**FOREIGN, "post_author": 7, "post_status": "trash", "post_name": "drugoe", "post_title": "Стало",
+        "post_password": "x", "post_content": "новый", "post_excerpt": "описание", "guid": "g"}
+
+
+def saved(caps, was, data=SENT, me=7):
+    return php(caps=caps, save=data, sent={"ID": 2 if was else 0}, was={"2": was} if was else {}, me=me)["out"][0]
+
+
+def refused(was, status, me=7, empty=False):
+    sent = {"ID": 2 if was else 0, "post_status": status}
+    return php(caps=OLD, save=SENT, sent=sent, was={"2": was} if was else {}, me=me, empty=empty)["out"][1]
+
+
+def test_edit_of_a_foreign_post_changes_only_its_words():
+    """Без этого чужую запись присваивают и удаляют или прячут сменой статуса."""
+    kept = {**FOREIGN, "post_title": "Стало", "post_content": "новый", "post_excerpt": "описание", "guid": "it\\'s"}
+    assert saved(OLD, FOREIGN) == kept
+    assert saved(OLD, FOREIGN, {**SENT, "post_type": "page"}) == kept  # сменой вида записи защиту не обойти
+
+
+def test_own_and_other_material_is_saved_as_sent():
+    assert saved(OLD, {**FOREIGN, "post_author": "7"}, {**SENT, "post_author": 3}) == {**SENT, "post_author": 7}
+    assert saved(OLD, None, {**SENT, "post_author": 3}) == {**SENT, "post_author": 7}
+    assert saved(OLD, {**FOREIGN, "post_type": "log"}) == SENT and saved(
+        OLD, None, {**SENT, "post_type": "log", "post_author": 3})["post_author"] == 3
+    assert saved(OLD, FOREIGN, me=4) == SENT and saved(OLD, None, {**SENT, "post_author": 5}, me=3)["post_author"] == 5
+
+
+def test_untouched_fields_survive_the_cleaning_of_wordpress():
+    """WordPress чистит всю запись при любом сохранении: правка заголовка вырезала бы из текста ролик."""
+    video = "<iframe src='x'></iframe> it's A & B"
+    slashed = video.replace("'", "\\'")
+    cleaned = {**SENT, "post_title": "Стало", "post_content": " A &amp; B"}
+    for author in ("1", "7"):  # в нашу статью ролик мог вставить администратор сайта
+        was = {**FOREIGN, "post_author": author, "post_content": video}
+
+        def got(raw, was=was, me=7):
+            return php(caps=OLD, save=cleaned, sent={"ID": 2}, was={"2": was}, me=me, raw=raw)["out"][0]
+
+        assert got({"ID": 2, "post_title": "Стало", "post_content": slashed})["post_content"] == slashed
+        assert got({"ID": 2, "post_title": "Стало", "post_content": slashed})["post_title"] == "Стало"
+        # новый текст чистит WordPress: разметку, запрещенную роли, право не открывает
+        assert got({"ID": 2, "post_content": slashed + "<script>"})["post_content"] == " A &amp; B"
+        assert got({"ID": 0, "post_content": slashed})["post_content"] == " A &amp; B"
+        assert got({"ID": 2, "post_content": slashed}, me=4)["post_content"] == " A &amp; B"
+        # новая прежняя версия (revision) хранит тот же текст: по ней клиент возвращается назад
+        version = {**cleaned, "post_type": "revision"}
+        copy = php(caps=OLD, save=version, sent={}, was={"2": was}, raw={"post_parent": 2, "post_content": slashed})
+        assert copy["out"][0]["post_content"] == slashed
+        assert got({"post_parent": 2, "post_content": slashed})["post_content"] == " A &amp; B"  # это не версия
+        page = {**was, "post_type": "page"}
+        assert got({"ID": 2, "post_content": slashed}, was=page)["post_content"] == " A &amp; B"
+
+
+def test_foreign_post_cannot_be_trashed_by_an_edit():
+    assert refused(FOREIGN, "trash") is True
+    assert refused(FOREIGN, "publish") is False and refused(FOREIGN, "publish", empty=True) is True
+    assert refused({**FOREIGN, "post_author": "7"}, "trash") is False and refused(None, "trash") is False
+    assert refused({**FOREIGN, "post_type": "log"}, "trash") is False and refused(FOREIGN, "trash", me=4) is False
+
+
+def test_limits_do_not_depend_on_the_role_the_user_has_now():
+    """Личное право переживает смену роли: администратор понизил «Echo AI», а чужие черновики открылись бы."""
+    for caps in (OLD, AUTHOR, {**OLD, "editor": True}, {"edit_others_posts": True}, {**OLD, "edit_pages": True}):
+        got = php(caps=caps, posts=POSTS, ask=[["edit_post", 3], ["delete_post", 2], ["edit_post", 2]])["out"]
+        assert got == [False, False, True], caps
+        assert saved(caps, FOREIGN)["post_status"] == "publish"
+
+
+def test_other_users_of_the_plugin_lose_the_right():
+    got = php(hook="admin_post_echo_ai_connect_allow", caps=AUTHOR, other=OLD,
+              post={"echo_state": STATE, "echo_old_posts": "1"})
+    assert got["caps"] == OLD and got["other"] == AUTHOR

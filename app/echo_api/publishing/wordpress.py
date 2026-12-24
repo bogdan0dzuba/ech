@@ -671,9 +671,12 @@ class WordPressAdapter:
                 return out
             try:
                 total = int(headers["X-WP-TotalPages"])  # без заголовка (CDN, WAF) полноту списка проверить нельзя
+                found = int(headers["X-WP-Total"])
             except (KeyError, ValueError):
                 raise ReconcileError("нет числа страниц в ответе площадки") from None
             if page >= total:
+                if len(out) < found:  # WordPress молча пропускает записи, на которые нет права (чужие черновики, личные)
+                    raise ReconcileError("на сайте есть подходящие записи, которые нам не видно")
                 return out
         raise ReconcileError("слишком много совпадений при сверке")
 

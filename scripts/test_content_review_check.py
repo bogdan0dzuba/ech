@@ -24,6 +24,7 @@ class ReviewCheckTest(unittest.TestCase):
             "verdict": "пройдено",
             "content_ci": {"workflow": "content-ci.yml", "head_sha": self.head,
                            "status": "completed", "conclusion": "success"},
+            "passed_only": True,
         }
 
     def test_valid(self):
@@ -95,11 +96,14 @@ class CollectTest(unittest.TestCase):
 
     def setUp(self):
         self.head = "a" * 40
-        self.pull = {"head": {"sha": self.head, "ref": "gen/shop/2026-12-21-1"}, "commits": 2,
+        self.pull = {"head": {"sha": self.head, "ref": "gen/shop/2026-12-21-1"}, "commits": 2, "changed_files": 2,
                      "user": {"login": "owner"}, "body": f"Автор: тред Claude. Тред: {URL}{AUTHOR}"}
         self.commits = [self.commit("c" * 40, f"захват: shop\n\nClaude-Session: {URL}{AUTHOR}"),
                         self.commit(self.head, f"Статьи\n\nCo-Authored-By: Claude\nClaude-Session: {URL}{AUTHOR}")]
         self.runs = {"workflow_runs": [self.run_(7)]}
+        self.passed = ["content/shop/2027-01/01-a.md", "content/shop/2027-01/02-b.md"]
+        self.files = [{"filename": f, "status": "added"} for f in self.passed]
+        self.trim, self.reviewed = None, self.head
 
     @staticmethod
     def commit(sha, message):
@@ -110,7 +114,54 @@ class CollectTest(unittest.TestCase):
                 "status": "completed", "conclusion": "success"} | change
 
     def errors(self, reviewer="session_" + REVIEWER):
-        return check(collect(self.pull, self.commits, self.runs, reviewer, self.head, "пройдено"))
+        return check(collect(self.pull, self.commits, self.runs, reviewer, self.reviewed, "пройдено", self.files,
+                             self.passed, self.trim))
+
+    def cut(self, session=REVIEWER):
+        """Проверяющий убрал из PR непройденную третью статью отдельным коммитом."""
+        self.reviewed = "d" * 40
+        self.commits[1]["sha"] = self.reviewed
+        self.commits.append(self.commit(self.head, f"Убраны непройденные\n\nClaude-Session: {URL}{session}"))
+        self.pull["commits"] = 3
+        self.trim = {"sha": self.head, "parents": [{"sha": self.reviewed}],
+                     "files": [{"filename": "content/shop/2027-01/03-c.md", "status": "removed"}]}
+
+    def test_reviewer_may_remove_failed_articles(self):
+        self.cut()
+        self.assertEqual(self.errors(), [])
+        self.assertEqual(self.errors("session_" + AUTHOR), ["not_independent", "invalid_trim"])
+        self.trim = None  # без доказательства коммит проверяющего остается авторством
+        self.assertEqual(self.errors(), ["not_independent", "stale_review"])
+
+    def test_trim_must_only_remove_on_top_of_reviewed_sha(self):
+        for change in ({"files": []}, {"parents": [{"sha": "e" * 40}]}, {"sha": "e" * 40},
+                       {"parents": [{"sha": "d" * 40}, {"sha": "e" * 40}]},
+                       {"files": [{"filename": "x", "status": "removed"}, {"filename": "y", "status": "modified"}]}):
+            with self.subTest(change=change):
+                self.setUp()
+                self.cut()
+                self.trim |= change
+                self.assertEqual(self.errors(), ["not_independent", "invalid_trim"])
+
+    def test_trim_by_another_session_is_not_accepted(self):
+        self.cut(session=OTHER)
+        self.assertEqual(self.errors(), ["invalid_trim"])
+
+    def test_trim_keeps_other_checks(self):
+        self.cut()
+        self.runs["workflow_runs"] = [self.run_(7, head_sha=self.reviewed)]
+        self.assertEqual(self.errors(), ["ci_not_passed_on_head"])
+
+    def test_only_passed_files_are_merged(self):
+        self.passed = self.passed[:1]
+        self.assertEqual(self.errors(), ["files_not_passed"])
+        self.setUp()
+        self.files[0]["status"] = "modified"
+        self.assertEqual(self.errors(), ["files_not_passed"])
+        self.setUp()
+        self.pull["changed_files"] = 3
+        with self.assertRaises(ValueError):
+            self.errors()
 
     def test_valid(self):
         self.assertEqual(self.errors(), [])
@@ -168,13 +219,13 @@ class CollectTest(unittest.TestCase):
     def call(self, **files):
         with tempfile.TemporaryDirectory() as tmp:
             args = []
-            for name in ("pull", "commits", "runs"):
+            for name in ("pull", "commits", "runs", "files"):
                 path = Path(tmp) / f"{name}.json"
                 path.write_text(files.get(name) or json.dumps(getattr(self, name)), encoding="utf-8")
                 args += [f"--{name}", str(path)]
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                code = main([*args, "--review-session", "session_" + REVIEWER, "--reviewed-sha", self.head,
+                code = main([*args, *(x for p in self.passed for x in ("--passed", p)), "--review-session", "session_" + REVIEWER, "--reviewed-sha", self.head,
                              "--verdict", "пройдено"])
             return code, out.getvalue().strip()
 

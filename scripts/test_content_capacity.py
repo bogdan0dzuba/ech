@@ -3,6 +3,7 @@
 import unittest
 
 from content_capacity import calculate
+from content_queue import TASKS
 
 
 class CapacityTest(unittest.TestCase):
@@ -33,10 +34,17 @@ class CapacityTest(unittest.TestCase):
         self.assertEqual(row.manual_runs, 22)
         self.assertIsNone(calculate(1, articles=4).manual_runs)
 
+    def test_queue_with_rejects_covers_fifty_clients(self):
+        row = calculate(50, hours_between_runs=2, tasks_per_run=TASKS, accept_percent=58)
+        self.assertEqual((row.runs_per_client, row.required_runs, row.scheduled_slots), (38, 1900, 2880))
+        self.assertEqual(row.slots_needed_days, 20)
+        self.assertLess(calculate(50, hours_between_runs=2, accept_percent=58).spare_slots, 0)
+
     def test_invalid(self):
         for kwargs in [{"clients": 0}, {"clients": 1, "batch": 4},
                        {"clients": 1, "days": 0}, {"clients": 1, "topic_runs": -1},
-                       {"clients": 1, "subscription_runs": -1},
+                       {"clients": 1, "subscription_runs": -1}, {"clients": 1, "tasks_per_run": 0},
+                       {"clients": 1, "accept_percent": 0}, {"clients": 1, "accept_percent": 101},
                        {"clients": 1, "hours_between_runs": 721}]:
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 calculate(**kwargs)

@@ -57,7 +57,8 @@ def receipts(db: Session, on: date) -> dict:
                ClientPayment.paid_on.between(start, on))
     ).one()
     statements = reports.statements(db)
-    accounts = list(db.scalars(select(FinAccount.id).where(FinAccount.currency == "RUB")))
+    accounts = list(db.scalars(select(FinAccount.id).where(FinAccount.currency == "RUB",
+                                                           FinAccount.hidden_at.is_(None))))
     states = [reports.coverage(statements.get(a, []), start, on, on)["state"] for a in accounts]
     complete = bool(states) and all(s == "full" for s in states)
     bank = 0

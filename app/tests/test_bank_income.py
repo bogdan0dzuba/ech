@@ -30,7 +30,7 @@ from sqlalchemy import select, text, update
 from echo_api import admin_bank_routes, admin_routes, alerts, backup_check, bank_api, bank_ca, bank_income, rewrap
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import BankFeed, BankIncomeSeen, now
+from echo_api.models import AppUser, BankFeed, BankIncomeSeen, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import sender
 
@@ -789,6 +789,103 @@ def test_token_check_tells_what_it_read(admin, bank):
     r = put_token(admin)
     assert r.status_code == 502
     assert r.json() == {"error": "bank_bad_answer", "shape": "счета [1 {number:digits20}]"}
+
+
+# ---------- выбор счетов ----------
+def keys(db, *last4):
+    return [a["key"] for a in bank_income.view(db)["accounts"] if a["last4"] in last4]
+
+
+def picked(db):
+    return [a["last4"] for a in bank_income.view(db)["accounts"] if a["picked"]]
+
+
+def test_only_the_picked_account_is_read_and_told(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank_income.set_accounts(db, feed, keys(db, "2222"))
+    assert picked(db) == ["2222"]
+    bank.calls.clear()
+    bank.ops[RS], bank.ops[BOX] = [op("a")], [op("b"), op("own", payer={"acct": RS})]  # с невыбранного: свой перевод
+    assert go(db, tg, bank)["sent"] == 1
+    assert {q.get("accountNumber") for _, q in bank.calls} == {None, BOX}
+    shown = bank_income.view(db)
+    assert [(a["last4"], a["error"]) for a in shown["accounts"]] == [("1111", None), ("2222", None)]
+    assert shown["error"] is None
+    bank_income.set_accounts(db, feed, keys(db, "1111", "2222"))
+    assert picked(db) == ["1111", "2222"] and db.get(BankFeed, "bank").only is None
+    assert go(db, tg, bank)["sent"] == 1
+
+
+def test_trouble_with_an_unpicked_account_is_silent_with_the_picked_one_is_not(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank_income.set_accounts(db, feed, keys(db, "2222"))
+    said = len(texts(tg))
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == BOX]
+    go(db, tg, bank)
+    assert len(texts(tg)) == said and bank_income.view(db)["error"] is None
+    assert [a["last4"] for a in bank_income.view(db)["accounts"]] == ["2222"]
+    bank.accounts = [{"accountNumber": RS, "name": "Основной", "currency": "643"}]
+    go(db, tg, bank)
+    assert bank_income.view(db)["error"] == "account_refused"
+    assert [(a["last4"], a["error"]) for a in bank_income.view(db)["accounts"]] == [("1111", None), ("2222", "missing")]
+
+
+def test_pass_that_started_before_the_choice_does_not_revive_the_account(db, tg, bank, feed):
+    go(db, tg, bank)
+    stale = [dict(a) for a in db.get(BankFeed, "bank").accounts]
+    bank_income.set_accounts(db, feed, keys(db, "2222"))
+    db.get(BankFeed, "bank").accounts = stale  # так запишет проход, начатый до выбора
+    db.commit()
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == BOX]
+    go(db, tg, bank)
+    assert bank_income.view(db)["error"] is None and [a["last4"] for a in bank_income.view(db)["accounts"]] == ["2222"]
+
+
+def test_new_token_keeps_the_choice_unless_it_is_another_company(db, bank, feed):
+    bank_income.set_accounts(db, feed, keys(db, "2222"))
+    bank.calls.clear()
+    bank.ops[RS], bank.ops[BOX] = [op("a")], [op("b"), op("c")]
+    assert bank_income.set_token(db, feed, BANK_TOKEN, bank)["checked"]["incomes"] == 2
+    assert picked(db) == ["2222"] and RS not in {q.get("accountNumber") for _, q in bank.calls}
+    bank.ops["4" * 20] = []
+    bank.accounts = [{"accountNumber": "4" * 20, "name": "Другая", "currency": "643"}]
+    bank_income.set_token(db, feed, BANK_TOKEN, bank)
+    assert picked(db) == ["4444"] and db.get(BankFeed, "bank").only is None
+
+
+def test_choice_in_the_middle_of_the_pass_stops_messages(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a", "1.00"), op("b", "2.00")]
+    said, rest = len(texts(tg)), keys(db, "2222")
+
+    def change():
+        with session_factory()() as other:
+            bank_income.set_accounts(other, other.get(AppUser, feed.id), rest)
+
+    tg.gate = once(change)
+    go(db, tg, bank)
+    assert len(texts(tg)) == said + 1
+
+
+def test_token_without_the_picked_account_is_refused(db, bank, feed):
+    bank_income.set_accounts(db, feed, keys(db, "2222"))
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == RS]
+    with pytest.raises(bank_income.FeedError, match="bank_not_picked"):
+        bank_income.set_token(db, feed, BANK_TOKEN, bank)
+    db.rollback()
+    assert picked(db) == ["2222"]
+
+
+def test_choice_route(admin, bank, db):
+    assert admin.put(URL + "/accounts", json={"keys": ["x"]}, headers=HEADERS).status_code == 409
+    put_token(admin)
+    key = next(a["key"] for a in admin.get(URL).json()["accounts"] if a["last4"] == "2222")
+    for bad in ([], ["x"], [key, "x"]):
+        r = admin.put(URL + "/accounts", json={"keys": bad}, headers=HEADERS)
+        assert (r.status_code, r.json()) == (409, {"error": "bad_accounts"})
+    r = admin.put(URL + "/accounts", json={"keys": [key, key]}, headers=HEADERS)
+    assert r.status_code == 200 and [a["picked"] for a in r.json()["accounts"]] == [False, True]
+    assert RS not in r.text and BOX not in r.text
 
 
 # ---------- сертификат ----------

@@ -3,6 +3,8 @@
 Токена, кода привязки в открытом виде (кроме ссылки сразу после выдачи), id чата, сумм и полных номеров счетов в
 ответах нет.
 """
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 from sqlalchemy.orm import Session
@@ -33,6 +35,11 @@ class SettingsIn(BaseModel):
     show_payer: StrictBool
 
 
+class AccountsIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    keys: list[Annotated[str, Field(max_length=16)]] = Field(max_length=200)
+
+
 def get_bank_transport():
     """Подменяется в тестах. None: настоящий банк."""
     return None
@@ -59,6 +66,16 @@ def bank_settings(body: SettingsIn, response: Response, admin: Admin = Depends(r
                   db: Session = Depends(get_db)):
     try:
         return bank_income.set_show_payer(db, admin.user, body.show_payer)
+    except bank_income.FeedError as e:
+        db.rollback()
+        return _error(response, e.code, 409)
+
+
+@router.put("/accounts")
+def bank_accounts(body: AccountsIn, response: Response, admin: Admin = Depends(require_super_fresh),
+                  db: Session = Depends(get_db)):
+    try:
+        return bank_income.set_accounts(db, admin.user, body.keys)
     except bank_income.FeedError as e:
         db.rollback()
         return _error(response, e.code, 409)

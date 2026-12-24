@@ -175,7 +175,8 @@ async def upload(request: Request, account_id: str, filename: str = "statement.c
 
 @router.get("/finance/imports")
 def list_imports(admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
-    rows = db.scalars(select(FinImport).order_by(FinImport.uploaded_at.desc()).limit(200)).all()
+    rows = db.scalars(select(FinImport).join(FinAccount, FinAccount.id == FinImport.account_id)
+                      .where(FinAccount.hidden_at.is_(None)).order_by(FinImport.uploaded_at.desc()).limit(200)).all()
     return {"items": [_import_view(i) for i in rows]}
 
 

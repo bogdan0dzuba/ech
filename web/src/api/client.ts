@@ -2008,7 +2008,7 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
     ok_at: strOrNull(r.ok_at),
     accounts: (Array.isArray(r.accounts) ? r.accounts : []).map((x) => {
       const a = asObj(x);
-      return { name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error) };
+      return { key: strOrNull(a.key) ?? "", name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error), picked: a.picked !== false };
     }),
     ...(checked ? { checked: { incomes: Number(checked.incomes) || 0, unclear: Number(checked.unclear) || 0, shape: strOrNull(checked.shape) ?? "" } } : {}),
   };
@@ -4498,6 +4498,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     getBankIncome: async () => normalizeBankIncome(await must<unknown>("GET", "/api/admin/bank-income")),
     setBankToken: async (token: string) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/token", { token })),
     setBankShowPayer: async (on: boolean) => normalizeBankIncome(await must<unknown>("PATCH", "/api/admin/bank-income", { show_payer: on })),
+    setBankAccounts: async (keys: string[]) => normalizeBankIncome(await must<unknown>("PUT", "/api/admin/bank-income/accounts", { keys })),
     issueBankCode: async () => normalizeBankCode(await must<unknown>("POST", "/api/admin/bank-income/code")),
     testBankChat: async () => ({ sent: asObj(await must<unknown>("POST", "/api/admin/bank-income/test")).sent === true }),
     removeBankIncome: async () => {

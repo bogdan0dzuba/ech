@@ -250,7 +250,8 @@ def dds(db: Session, period: Period, on: date | None = None) -> dict:
     счетов этой валюты), покрытие выписками и источники (импорты)."""
     on = on or today()
     cats = _categories(db)
-    accounts = list(db.scalars(select(FinAccount).order_by(FinAccount.name, FinAccount.id)))
+    accounts = list(db.scalars(select(FinAccount).where(FinAccount.hidden_at.is_(None))
+                               .order_by(FinAccount.name, FinAccount.id)))
     stmts = statements(db)
     blocks: dict[str, dict] = {}
     per_account: dict = {}
@@ -416,7 +417,8 @@ def income_by_client(db: Session, year: int, on: date | None = None) -> dict:
         out.append({"currency": currency, "rows": rows, "unlabeled": unlabeled, "months": b["months"],
                     "total_minor": total, "unlabeled_minor": unlabeled["total_minor"] if unlabeled else 0})
     stmts = statements(db)
-    accounts = list(db.scalars(select(FinAccount).order_by(FinAccount.name, FinAccount.id)))
+    accounts = list(db.scalars(select(FinAccount).where(FinAccount.hidden_at.is_(None))
+                               .order_by(FinAccount.name, FinAccount.id)))
     return {"year": year, "today": on.isoformat(), "currencies": out,
             "accounts": [{"id": str(a.id), "name": a.name, "currency": a.currency,
                           "coverage": coverage(stmts.get(a.id, []), start, end, on),

@@ -127,7 +127,12 @@ def view(db: Session) -> dict:
             "code_pending": row.code_expires_at is not None and row.code_expires_at > now(),
             "show_payer": row.show_payer, "error": row.error,
             "ok_at": row.ok_at.isoformat() if row.ok_at else None,
-            "accounts": [{k: a[k] for k in ("name", "last4", "error")} for a in row.accounts]}
+            "accounts": [{"key": a["key"], "name": a["name"], "last4": a["last4"], "error": a["error"],
+                          "picked": is_picked(row.only, a["key"])} for a in row.accounts]}
+
+
+def is_picked(only: Optional[list], key: str) -> bool:
+    return only is None or key in only
 
 
 def account_key(account: Account) -> str:
@@ -153,13 +158,17 @@ def _own(accounts: list[Account]) -> frozenset[str]:
     return frozenset(a.number for a in accounts if a.number)
 
 
-def _readable(api: BankApi) -> tuple[list[tuple[Account, Optional[str]]], dict]:
-    """Счета с отказом в выписке по каждому и что видно за неделю: так ошибка чтения всплывет сразу, а не с первой
-    оплатой. Ни одной выписки: BankError."""
+def _readable(api: BankApi, accounts: list[Account],
+              only: Optional[list]) -> tuple[list[tuple[Account, Optional[str]]], dict]:
+    """Счета с отказом в выписке по каждому (невыбранные не читаем) и что видно за неделю: так ошибка чтения всплывет
+    сразу, а не с первой оплатой. Ни одной выписки: BankError."""
     found: list[tuple[Account, Optional[str]]] = []
     seen = {"incomes": 0, "unclear": 0}
-    accounts, last = api.accounts(), BankError("refused")
+    last = BankError("refused")
     for account in accounts:
+        if not is_picked(only, account_key(account)):
+            found.append((account, None))
+            continue
         try:
             incomes, unclear = api.incomes(account, now() - timedelta(days=7), _own(accounts))
         except BankError as e:
@@ -171,7 +180,7 @@ def _readable(api: BankApi) -> tuple[list[tuple[Account, Optional[str]]], dict]:
         seen["incomes"] += len(incomes)
         seen["unclear"] += len(unclear)
         found.append((account, None))
-    if all(error for _, error in found):  # и когда счетов нет вовсе
+    if all(error for a, error in found if is_picked(only, account_key(a))):  # и когда счетов нет вовсе
         raise last
     return found, {**seen, "shape": (api.odd or last.shape)[:MAX_SHAPE]}
 
@@ -182,7 +191,14 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
     if not TOKEN_RE.fullmatch(token):
         raise FeedError("bad_token")
     try:
-        errors, checked = _readable(BankApi(token, transport, time.monotonic() + CHECK_DEADLINE))
+        api = BankApi(token, transport, time.monotonic() + CHECK_DEADLINE)
+        accounts = api.accounts()
+        prior = db.get(BankFeed, NAME, populate_existing=True)
+        only = None if prior is None or _foreign(prior, accounts) else prior.only
+        db.rollback()  # на время запросов к банку транзакцию не держим
+        if accounts and not any(is_picked(only, account_key(a)) for a in accounts):
+            raise FeedError("bank_not_picked")
+        errors, checked = _readable(api, accounts, only)
     except BankError as e:
         raise FeedError("bank_" + e.code, e.shape[:MAX_SHAPE]) from None
     _lock(db)
@@ -191,7 +207,9 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
         row = BankFeed(name=NAME)
         db.add(row)
     row.token_enc, row.token_hint = crypto.encrypt(token, *AAD), token[-4:]
-    read = {a["key"]: a for a in row.accounts or [] if a.get("read_at")}
+    if _foreign(row, accounts):  # выбор могли поменять, пока ждали банк: лишнего не стираем
+        row.only = None
+    read = {a["key"]: a for a in row.accounts or [] if a.get("read_at") and is_picked(row.only, a["key"])}
     briefs = [_brief(a, error, read.pop(account_key(a), {}).get("read_at")) for a, error in errors]
     row.accounts = briefs + _missing(read)  # счет забыли отметить при выпуске токена: проход скажет об этом в чат
     row.error, row.told = None, None
@@ -200,6 +218,29 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
     _audit(db, actor, "bank_feed.token", accounts=len(errors))
     db.commit()
     return {**view(db), "checked": checked}
+
+
+def _foreign(row: BankFeed, accounts: list[Account]) -> bool:
+    """Токен другой компании: ни одного прежнего счета в нем нет, прежний выбор к ней не относится."""
+    known = {a["key"] for a in row.accounts or []}
+    return not any(account_key(a) in known for a in accounts)
+
+
+def set_accounts(db: Session, actor, keys: list[str]) -> dict:
+    """Какие счета вести: и сообщения о приходах, и «Финансы» (там счет скроет или вернет ближайший проход)."""
+    _lock(db)
+    row = _need(db)
+    known = {a["key"] for a in row.accounts}
+    if not keys or not known.issuperset(keys):
+        raise FeedError("bad_accounts")
+    row.only = None if known == set(keys) else sorted(set(keys))
+    row.accounts = [a if a["key"] in keys else {**a, "error": None, "read_at": None} for a in row.accounts]
+    row.error, row.told = None, None
+    row.ledger_at, row.ledger_error = None, None
+    _touch(row, actor)
+    _audit(db, actor, "bank_feed.accounts", picked=len(set(keys)), accounts=len(known))
+    db.commit()
+    return view(db)
 
 
 def set_show_payer(db: Session, actor, value: bool) -> dict:
@@ -359,7 +400,8 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
     if telegram is None:
         return counts
     chat, sealed, since_at, moment = str(row.tg_chat_id), bytes(row.token_enc), row.since_at, now()
-    before = {a["key"]: a for a in row.accounts if a.get("read_at")}
+    only = row.only
+    before = {a["key"]: a for a in row.accounts if a.get("read_at") and is_picked(only, a["key"])}
     deadline = time.monotonic() + DEADLINE
     try:
         api = BankApi(crypto.decrypt(sealed, *AAD), transport, deadline)
@@ -373,7 +415,9 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
         own, failed = _own(accounts), BankError("refused")
         briefs: list[dict] = []
         incomes: list[tuple[Account, Income]] = []
-        for account in accounts:
+        picked = [a for a in accounts if is_picked(only, account_key(a))]
+        briefs += [_brief(a) for a in accounts if a not in picked]
+        for account in picked:
             last = before.pop(account_key(account), {}).get("read_at")
             since = _since(moment, datetime.fromisoformat(last) if last else since_at)
             try:
@@ -390,7 +434,7 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
                 failed = e
                 briefs.append(_brief(account, e.code, last))  # окно чтения этого счета не сдвигается
                 counts["account_refused"] += 1
-        if counts["account_refused"] == len(accounts):  # и когда счетов нет вовсе
+        if not accounts or picked and counts["account_refused"] == len(picked):
             raise failed
     except BankError as e:
         return _failed(db, telegram, chat, sealed, e.code, counts)
@@ -409,8 +453,12 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
         if counts["sent"] >= MAX_MESSAGES or time.monotonic() > deadline or not _current(db, sealed, chat):
             complete = False
             break
-        show_payer = bool(db.scalar(select(BankFeed.show_payer)))  # могли выключить посреди прохода
+        choice = db.execute(select(BankFeed.show_payer, BankFeed.only)).first()  # могли поменять посреди прохода
         db.commit()
+        if choice is None or choice.only != only:  # счета выбрали заново: следующий проход прочитает только их
+            complete = False
+            break
+        show_payer = choice.show_payer
         reply = telegram.send_message(chat, message(account, income, show_payer))
         if reply.kind == REJECTED and reply.code == 400 and show_payer:  # дело может быть в чужом тексте
             reply = telegram.send_message(chat, message(account, income, False))

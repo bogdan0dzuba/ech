@@ -160,6 +160,9 @@ class Membership(Base):
     # человека (null: не выбирал, писем нет), когда включил, когда ушло последнее и о чем оно было (ключи пунктов)
     mail_notify: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     mail_notify_at: Mapped[datetime | None] = _ts(nullable=True)
+    # отдельное согласие на письма о готовом отчете (Issue #1461, миграция 0124): mail_notify его не дает
+    mail_reports: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    mail_reports_at: Mapped[datetime | None] = _ts(nullable=True)
     mail_sent_at: Mapped[datetime | None] = _ts(nullable=True)
     mail_sent_keys: Mapped[list | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
 

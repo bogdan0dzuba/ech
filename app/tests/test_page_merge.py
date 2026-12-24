@@ -15,7 +15,7 @@ from fake_github import REPO, TOKEN, FakeGitHub
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from sqlalchemy import delete, select, text, update
-from test_page_edit import refused, slot
+from test_page_edit import SEEN, refused, slot
 from test_publisher import make_client, new_article, pub
 from test_site_repo_publisher import FORMAT, SITE, setup_client
 
@@ -125,7 +125,7 @@ class Env:
 
     def allow(self, on=True):
         pm.set_permission(self.db, client_id=self.cid, user_id=self.uid, on=on,
-                          version=pm.PERMISSION_VERSION if on else None)
+                          version=pm.PERMISSION_VERSION if on else None, **SEEN)
 
     def main(self):
         return dict(self.gh.branches["main"]["files"])
@@ -660,12 +660,45 @@ def test_own_articles_and_own_blog_are_refused(st, monkeypatch):
 
 def test_nothing_without_the_separate_permission(db):
     e = Env(db, on=False)
-    pe.set_permission(db, client_id=e.cid, user_id=e.uid, on=True, version=pe.PERMISSION_VERSION)
+    pe.set_permission(db, client_id=e.cid, user_id=e.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     refused("permission_off", e.propose, ("a", None))
-    refused("consent_outdated", pm.set_permission, db, client_id=e.cid, user_id=e.uid, on=True, version="2020-01-01.1")
+    refused("consent_outdated", pm.set_permission, db, client_id=e.cid, user_id=e.uid, on=True,
+            version="2020-01-01.1", **SEEN)
     assert e.gh.calls == [] and not e.view()["enabled"]
     e.allow()
     assert e.view()["enabled"] and pe.enabled(db, e.site)
+
+
+def test_permission_is_only_for_the_shown_repository_and_site(db):
+    e = Env(db, on=False)
+    ask = dict(client_id=e.cid, user_id=e.uid, on=True, version=pm.PERMISSION_VERSION)
+    for seen in ({**SEEN, "repo": "acme-web/other"}, {**SEEN, "site_url": "https://other.example"}):
+        refused("place_changed", pm.set_permission, db, **ask, **seen)
+        db.rollback()
+    for seen in ({}, {"repo": REPO}, {"site_url": SITE}):  # кабинет прежней сборки
+        refused("consent_outdated", pm.set_permission, db, **ask, **seen)
+    assert not pm.enabled(db, e.site)
+    view = e.view()
+    assert {k: view[k] for k in SEEN} == SEEN
+    pm.set_permission(db, **ask, **SEEN)
+    assert pm.enabled(db, e.site)
+
+
+@pytest.mark.parametrize("module", [pe, pm])
+def test_address_saved_while_the_permission_waited(db, monkeypatch, module):
+    """Пока ждали строку сайта, в другом окне сохранили другой адрес на том же хосте: доступ цел, разрешения нет."""
+    e, real = Env(db, on=False), module._lock
+
+    def swap(session, site_id):
+        with e.deps.factory()() as other:
+            other.execute(update(Site).where(Site.id == site_id).values(url=SITE + "/new"))
+            other.commit()
+        real(session, site_id)
+    monkeypatch.setattr(module, "_lock", swap)
+    refused("place_changed", module.set_permission, db, client_id=e.cid, user_id=e.uid, on=True,
+            version=module.PERMISSION_VERSION, **SEEN)
+    db.rollback()
+    assert not module.enabled(db, e.site)
 
 
 def test_agreement_is_for_exactly_what_was_shown(st):
@@ -1276,7 +1309,8 @@ def cabinet(web, gw, db):
 
 
 def permit(web, on=True):
-    r = web.put(BASE + "/permission", headers=H, json={"enabled": on, "version": pm.PERMISSION_VERSION if on else None})
+    r = web.put(BASE + "/permission", headers=H,
+                json={"enabled": on, "version": pm.PERMISSION_VERSION if on else None, **SEEN})
     assert r.status_code == 200
     return r.json()
 

@@ -1,23 +1,33 @@
 import { useCallback, useEffect, useState } from "react";
 import { useApi } from "../api/context";
+import { readableSite } from "../domain";
 import type { PageEditState } from "../api/types";
 import { PAGE_EDIT_LABEL, PAGE_EDIT_TERMS, PAGE_EDIT_VERSION, pageEditError } from "../pageEdit";
 
-/** Разрешение владельца на правку страниц: полный текст, галочка и версия прочитанного. Дается один раз (docs/PAGE-EDIT.md, раздел 4). */
+/** К чему относится разрешение. Эти же значения уходят на сервер: сменились в другом окне, он откажет (Issue #1563). */
+export function PermissionPlace({ repo, site_url }: { repo: string | null; site_url: string | null }) {
+  if (!repo || !site_url) return null;
+  return <p className="small" data-role="permission-place" style={{ overflowWrap: "anywhere" }}>Разрешение для сайта <b>{readableSite(site_url) ?? site_url}</b> и репозитория <b>{repo}</b>.</p>;
+}
+
+/** Разрешение владельца на правку страниц: полный текст, галочка, версия прочитанного, сайт и репозиторий. Дается один раз (docs/PAGE-EDIT.md, раздел 4). */
 export function PageEditConsent({ state, onState }: { state: PageEditState; onState: (s: PageEditState) => void }) {
   const api = useApi();
-  const [agree, setAgree] = useState(false);
+  const place = `${state.repo} ${state.site_url}`;
+  const [agreed, setAgreed] = useState<string | null>(null);
+  const agree = agreed === place; // экран обновился, а сайт или репозиторий другие: согласие не переходит
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const allow = async () => {
     setBusy(true); setProblem(null);
-    try { onState(await api.setPageEditPermission(true, PAGE_EDIT_VERSION)); } catch (e) { setProblem(pageEditError(e)); setBusy(false); }
+    try { onState(await api.setPageEditPermission(true, { version: PAGE_EDIT_VERSION, repo: state.repo, site_url: state.site_url })); } catch (e) { setProblem(pageEditError(e)); setBusy(false); }
   };
   return (
     <div className="stack" data-role="page-edit-consent">
       <ul className="small stack" style={{ margin: 0, paddingLeft: 18 }}>{PAGE_EDIT_TERMS.map((t) => <li key={t}>{t}</li>)}</ul>
+      <PermissionPlace repo={state.repo} site_url={state.site_url} />
       {state.url_pattern && <p className="small muted" style={{ overflowWrap: "anywhere" }}>Раздел статей: {state.url_pattern.replace("{slug}", "...")}</p>}
-      <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} />{PAGE_EDIT_LABEL}</label>
+      <label className="row small" style={{ gap: 8, flexWrap: "nowrap", alignItems: "flex-start" }}><input type="checkbox" checked={agree} onChange={(e) => setAgreed(e.target.checked ? place : null)} />{PAGE_EDIT_LABEL}</label>
       <div><button type="button" className="btn primary" disabled={busy || !agree} onClick={() => void allow()}>Разрешить правку страниц</button></div>
       {problem && <p className="small" role="alert">{problem}</p>}
     </div>

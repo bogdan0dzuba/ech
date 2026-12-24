@@ -48,7 +48,18 @@ from echo_api.models import (
     Publication,
     now,
 )
-from echo_api.page_edit import Refused, _access, _iso, _lock, _seconds, _spellings, _stopped, site_of
+from echo_api.page_edit import (
+    Refused,
+    _access,
+    _iso,
+    _lock,
+    _seconds,
+    _spellings,
+    _stopped,
+    check_place,
+    check_version,
+    site_of,
+)
 from echo_api.publishing import live_page, page_file, page_links, page_section, redirects
 from echo_api.publishing.github_repo import GitHubClient, blob_sha
 from echo_api.publishing.merge_repo import Change, MergeRepo, Tree
@@ -140,20 +151,17 @@ def _still_allowed(db: Session, item: PageMergeItem) -> bool:
             and item.approved_at is not None and row.merge_at <= item.approved_at)
 
 
-def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | None) -> None:
+def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | None, repo: str | None = None,
+                   site_url: str | None = None) -> None:
     site = site_of(db, client_id)
     if site is None:
         raise Refused("no_site")
-    repo = None
     if on:
-        if version != PERMISSION_VERSION:
-            raise Refused("consent_outdated")
-        repo = _own_repo(db, client_id)[0]
+        check_version(version, PERMISSION_VERSION, repo, site_url)
     _lock(db, site.id)
     if on:
-        db.expire_all()
-        if _own_repo(db, client_id)[0] != repo:  # пока ждали строку сайта, подключили другой репозиторий
-            raise Refused("wrong_state")
+        db.expire_all()  # пока ждали строку сайта, могли подключить другой репозиторий
+        check_place(db, client_id, repo, site_url, _own_repo(db, client_id)[0])
         if enabled(db, site.id):  # уже разрешено: дату не двигаем, по ней действуют согласия
             db.commit()
             return
@@ -1425,13 +1433,15 @@ def _batch_view(batch: PageMergeBatch, count: int) -> dict:
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-merge. Ни сайт, ни GitHub не вызываются."""
     out: dict[str, Any] = {"available": False, "reason": None, "enabled": False,
-                           "version": PERMISSION_VERSION, "paused": None,
+                           "version": PERMISSION_VERSION, "repo": None, "site_url": None, "paused": None,
                            "limits": {"rows": MAX_ROWS, "open": MAX_OPEN, "batch": BATCH, "per_day": MAX_PER_DAY,
                                       "section_max": page_section.MAX_SECTION},
                            "items": [], "batches": []}
     site, repo = site_of(db, client_id), None
     try:
-        repo = _own_repo(db, client_id)[0].lower()
+        shown = _own_repo(db, client_id)[0]
+        repo = shown.lower()
+        out["repo"], out["site_url"] = shown, site.url if site is not None else None
         out["available"], out["reason"] = True, _stopped(db, client_id)
     except Refused as e:
         out["reason"] = e.code

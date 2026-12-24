@@ -165,7 +165,7 @@ describe("доступ к репозиторию сайта", () => {
     await userEvent.click(screen.getByLabelText(PAGE_EDIT_LABEL));
     await userEvent.click(screen.getByRole("button", { name: "Разрешить правку страниц" }));
     expect(await screen.findByText(/Правка страниц разрешена/)).toBeTruthy();
-    expect((api as unknown as Record<string, unknown>).setPageEditPermission).toHaveBeenCalledWith(true, PAGE_EDIT_VERSION);
+    expect((api as unknown as Record<string, unknown>).setPageEditPermission).toHaveBeenCalledWith(true, { version: PAGE_EDIT_VERSION, repo: "example/site", site_url: "https://example.ru" });
     view.unmount();
     for (const who of [member, { ...owner, platform_role: "admin" as const }]) {
       const next = await show(who, over());

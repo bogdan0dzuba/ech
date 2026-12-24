@@ -36,8 +36,20 @@ describe("Объединение страниц", () => {
     expect(screen.queryByLabelText("Список страниц")).toBeNull();
     fireEvent.click(screen.getByLabelText(PAGE_MERGE_LABEL));
     fireEvent.click(button);
-    await waitFor(() => expect(api.setPageMergePermission).toHaveBeenCalledWith(true, PAGE_MERGE_VERSION));
+    await waitFor(() => expect(api.setPageMergePermission).toHaveBeenCalledWith(true, { version: PAGE_MERGE_VERSION, repo: "example/site", site_url: "https://example.ru" }));
     expect(await screen.findByLabelText("Список страниц")).toBeTruthy();
+  });
+
+  it("согласие показывает сайт и репозиторий; сменились в другом окне: отказ виден, разрешения нет (Issue #1563)", async () => {
+    show(demoPageMerge({ enabled: false, items: [], batches: [] }), { setPageMergePermission: vi.fn(async () => { throw new ApiRequestError("place_changed", 409); }) });
+    fireEvent.click(await screen.findByLabelText(PAGE_MERGE_LABEL));
+    expect(document.querySelector("[data-role=permission-place]")?.textContent).toBe("Разрешение для сайта example.ru и репозитория example/site.");
+    fireEvent.click(screen.getByText("Разрешить объединение страниц", { selector: "button" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("Сайт или репозиторий с тех пор сменился");
+  });
+
+  it("репозиторий и сайт не теряются при разборе ответа", () => {
+    expect(normalizePageMerge({ ...demoPageMerge(), repo: "a/b", site_url: "https://a.ru" })).toMatchObject({ repo: "a/b", site_url: "https://a.ru" });
   });
 
   it("одно согласие на весь показанный список, с меткой каждого предпросмотра", async () => {

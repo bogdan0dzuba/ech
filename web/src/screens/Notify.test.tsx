@@ -1,9 +1,9 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiProvider } from "../api/context";
-import { normalizeNotifyChat, normalizeNotifyCode, normalizeNotifyOverview } from "../api/client";
+import { normalizeMailNotify, normalizeNotifyChat, normalizeNotifyCode, normalizeNotifyOverview } from "../api/client";
 import { ApiRequestError, type Api, type Me, type NotifyChat, type NotifyOverview } from "../api/types";
 import { SessionProvider, useSession } from "../auth/session";
 import Notify from "./Notify";
@@ -387,7 +387,7 @@ describe("письма на почту (Issue #626)", () => {
     const box = await screen.findByRole("checkbox", { name: /a@example\.ru/ });
     expect((box as HTMLInputElement).checked).toBe(false);
     await userEvent.click(box);
-    expect(set).toHaveBeenCalledWith(true);
+    expect(set).toHaveBeenCalledWith({ on: true });
     await waitFor(() => expect((box as HTMLInputElement).checked).toBe(true));
   });
 
@@ -410,9 +410,31 @@ describe("письма на почту (Issue #626)", () => {
     expect((box as HTMLInputElement).checked).toBe(false);
   });
 
-  it("письмо о готовом отчете названо, только когда сервер его шлет", async () => {
-    await show({ getMailNotify: vi.fn().mockResolvedValue({ available: true, address: "a@example.ru", on: false, reports: true }) });
-    await screen.findByRole("checkbox", { name: /или готов отчет/ });
+  it("письма об отчете: своя отметка, отметка о действии ее не ставит (Issue #1461)", async () => {
+    const now = { available: true, address: "a@example.ru", on: true, reports: true, reports_on: false };
+    const set = vi.fn().mockResolvedValue({ ...now, reports_on: true });
+    await show({ getMailNotify: vi.fn().mockResolvedValue(now), setMailNotify: set });
+    const box = (await screen.findByRole("checkbox", { name: /a@example\.ru, когда готов отчет/ })) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect((screen.getByRole("checkbox", { name: /нужно ваше действие/ }) as HTMLInputElement).checked).toBe(true);
+    await userEvent.click(box);
+    expect(set).toHaveBeenCalledWith({ reports_on: true });
+    await waitFor(() => expect(box.checked).toBe(true));
+  });
+
+  it("сервер отчетов не шлет: их отметки нет, но поставленную можно снять", async () => {
+    await show({ getMailNotify: vi.fn().mockResolvedValue({ available: true, address: "a@example.ru", on: true, reports: false, reports_on: false }) });
+    await screen.findByRole("checkbox", { name: /нужно ваше действие/ });
+    expect(screen.queryByRole("checkbox", { name: /готов отчет/ })).toBeNull();
+    cleanup();
+    await show({ getMailNotify: vi.fn().mockResolvedValue({ available: false, address: "a@example.ru", on: false, reports: false, reports_on: true }) });
+    expect(((await screen.findByRole("checkbox", { name: /готов отчет/ })) as HTMLInputElement).checked).toBe(true);
+    screen.getByText(/Сейчас такие письма не отправляются/);
+  });
+
+  it("ответ сервера о согласии на отчеты не теряется при разборе", () => {
+    expect(normalizeMailNotify({ on: false, reports: true, reports_on: true })).toMatchObject({ on: false, reports: true, reports_on: true });
+    expect(normalizeMailNotify({ on: true }).reports_on).toBe(false);
   });
 
   it("отправка писем не настроена: блока нет", async () => {

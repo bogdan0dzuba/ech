@@ -732,11 +732,13 @@ GA4 дополнительный: доступ к нему просится вм
   прежний остается, пока идет новый запуск).
   Запуск старше 12 минут считается оборванным.
   При слиянии аккаунтов строка удаляется вместе с клиентом (план строится заново кнопкой)
-- **site_edit_setting, site_edit, site_edit_event (Issue #365, решение 109, миграция 0041; старые записи: Issue #1590, решения [1598](decisions/1598.md) и [__PR__](decisions/__PR__.md), миграции 0126 и 0129)**
+- **site_edit_setting, site_edit, site_edit_event (Issue #365, решение 109, миграция 0041;
+  старые записи: Issue #1590, решения [1598](decisions/1598.md) и [1603](decisions/1603.md), миграции 0126 и 0129)**
   Безопасная правка сайта.
   `site_edit_setting`: site_id (ключ), client_id NOT NULL, enabled (по умолчанию false), changed_by, changed_at;
   отдельное разрешение на старые записи: old_version (версия принятого текста), old_by, old_at, все три пусты, пока владелец не разрешил.
-  `site_edit`: одна правка заголовка, краткого описания или (только у старой записи) внутренней ссылки в тексте записи WordPress, опубликованной нами или старой (у старой publication_id пуст): client_id и site_id (составной ключ на `site(id, client_id)`), publication_id, post_id, post_url, field (title, excerpt, link), link (только у ссылки: url, title, style, at, words, before, after и хеши текста записи до и после; сам текст не храним), before_value и after_value (было и станет), before_modified (метка записи в предпросмотре), before_sha (что видел согласующий), before_state (хеш всей прочитанной записи: правка в ту же секунду видна), snapshot (состояние записи до правки: статус, slug, адрес, хеш тела, рубрики, второе поле), basis (пункт плана или manual), status (proposed, applying, verified, failed, unknown, stale, rolling_back, rolled_back, rejected, expired), phase, error (короткий код), кто предложил и согласовал, времена.
+  `site_edit`: одна правка заголовка, краткого описания или (только у старой записи) внутренней ссылки в тексте записи WordPress, опубликованной нами или старой (у старой publication_id пуст): client_id и site_id (составной ключ на `site(id, client_id)`), publication_id, post_id, post_url, field (title, excerpt, link), link (только у ссылки: url, title, style, at, words, before, after и хеши текста записи до и после;
+  сам текст не храним), before_value и after_value (было и станет), before_modified (метка записи в предпросмотре), before_sha (что видел согласующий), before_state (хеш всей прочитанной записи: правка в ту же секунду видна), snapshot (состояние записи до правки: статус, slug, адрес, хеш тела, рубрики, второе поле), basis (пункт плана или manual), status (proposed, applying, verified, failed, unknown, stale, rolling_back, rolled_back, rejected, expired), phase, error (короткий код), кто предложил и согласовал, времена.
   Частичные уникальные индексы: одно действие на сайт (applying, rolling_back) и одно открытое предложение на запись и поле (у старых записей по post_id, `ux_site_edit_open_old`).
   `site_edit_event`: журнал без паролей, адресов и ответов сайта (действие, исход, код, номера).
   Все три таблицы удаляются вместе с клиентом или сайтом (CASCADE).
@@ -2163,7 +2165,7 @@ GA4: текущий день;
   Что делает: старые записи WordPress клиента правит сотрудник (решение 1598), раздел «clients», `no-store`; ответ всегда состояние целиком.
   POST proposals `{url, field, value}`: сервер ищет запись по адресу и читает ее.
   Без разрешения нынешнего владельца 409 `permission_off`, к сайту не обращаемся.
-  `field: "link"`: value это адрес страницы этого же сайта, куда поставить ссылку (решение __PR__).
+  `field: "link"`: value это адрес страницы этого же сайта, куда поставить ссылку (решение 1603).
   Место в тексте выбирает сервер; место, которое сотрудник отклонил, второй раз не предлагает.
   В `edits` у ссылки поле `link {url, title, words, before, after}`, у остальных правок `link: null`.
   Отказы ссылки: 422 `bad_target`, `same_page`, остальные 409: `target_foreign`, `target_query`, `target_home`, `target_not_found` (не опубликованная запись и не страница), `ambiguous_target`, `already_linked`, `plugin_old` (плагин старше 1.3.0 или подключен не его кнопкой), `builder` (страницу собрал конструктор), `text_unclear`, `text_not_used` (на странице другой текст), `unclear_body`, `too_big`, `no_place`, `no_more_places`.

@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useApi } from "../api/context";
-import { ApiRequestError, type SiteReport as Report, type SiteReportChat } from "../api/types";
+import { ApiRequestError, type ReportGroupLink, type SiteReport as Report, type SiteReportChat } from "../api/types";
 import { decodeHost } from "../domain";
 import { errorText } from "../errors";
 import { saveBlob } from "../saveBlob";
@@ -21,11 +21,18 @@ const ERRORS: Record<string, string> = {
   service_hold: "Работа по сайту остановлена, отчет не отправляем.",
   report_changed: "Собрался отчет за новую неделю. Посмотрите его и повторите.",
   no_report: "Отчета с числами пока нет.",
+  group_busy: "В этой группе уже подключен другой сайт. Для каждого сайта нужна своя группа.",
+  chat_moved: "Группа только что изменилась в Telegram. Повторите.",
+  rate_limited: "Слишком много ссылок за час. Попробуйте позже.",
+  chat_limit: "К сайту уже привязано 5 чатов. Отвяжите лишний.",
   not_found: "Этого чата уже нет. Откройте отчет заново.",
 };
 const SENT: Record<string, string> = { sent: "Отправлен", unknown: "Отправка не подтверждена, проверьте чат", pending: "В очереди", sending: "Отправляется" };
 /** Точно не дошло: можно отправить снова. */
 const FAILED = ["cancelled", "failed", "skipped"];
+
+const POLL_MS = 4000;
+const live = (c: SiteReportChat) => c.weekly && c.state === "active";
 
 function reportError(e: unknown): string {
   return (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(ERRORS, e.code) && ERRORS[e.code]) || errorText(e);
@@ -40,13 +47,17 @@ export function reportChatTitle(c: Pick<SiteReportChat, "type" | "title">): stri
 const readable = (address: string) => decodeHost(siteHost(address) ?? address);
 
 /** Недельный отчет сайта прямо в списке: вкладка на этот сайт не переключается. */
-export function SiteReport({ projectId, host, owner, onSetup, onClose }: { projectId: string; host: string; owner: boolean; onSetup: () => void; onClose: () => void }) {
+export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, onInvite }: { projectId: string; host: string; owner: boolean; onSetup: () => void; onClose: () => void; /** Группу подключили или отвязали: строка списка перечитывает сводку. */ onChats?: () => void; /** Ссылку выдали: бота могут добавить и после закрытия отчета. */ onInvite?: () => void }) {
   const api = useApi();
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const onChatsRef = useRef(onChats);
+  onChatsRef.current = onChats;
   const [attempt, setAttempt] = useState(0);
+  const [invite, setInvite] = useState<ReportGroupLink | null>(null);
+  const [leaving, setLeaving] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -54,6 +65,32 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose }: { proje
       .catch((e: unknown) => { if (active) setError(reportError(e)); });
     return () => { active = false; };
   }, [api, projectId, attempt]);
+
+  // Бота добавляют в Telegram: кабинет сам узнает, что стало со ссылкой
+  useEffect(() => {
+    if (!invite) return;
+    let active = true, reading = false;
+    const timer = setInterval(() => {
+      if (reading) return;
+      reading = true;
+      api.reportGroupState(projectId, invite.id).then((r) => {
+        if (!active || r.state === "waiting") return;
+        setInvite(null);
+        if (r.state === "connected") {
+          setDone(`Подключено: ${reportChatTitle(r.chat ?? { type: "group", title: null })}. Отчет будет приходить раз в неделю, когда есть данные.`);
+          setAttempt((n) => n + 1);
+          onChatsRef.current?.();
+        } else {
+          setError(r.state === "refused" ? "Не подключено: группа занята другим сайтом или к сайту уже привязано 5 чатов. Причину бот написал в группе."
+            : "Ссылка устарела. Нажмите «Подключить группу» еще раз.");
+        }
+      }).catch((e: unknown) => {
+        // сбой одного чтения не прерывает ожидание; ссылки больше нет: ждать нечего
+        if (active && e instanceof ApiRequestError && (e.status === 404 || e.status === 403)) { setInvite(null); setError(errorText(e)); }
+      }).finally(() => { reading = false; });
+    }, POLL_MS);
+    return () => { active = false; clearInterval(timer); };
+  }, [api, projectId, invite]);
 
   async function act(run: () => Promise<void>) {
     if (busy) return;
@@ -82,6 +119,18 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose }: { proje
     setAttempt((n) => n + 1);
   });
 
+  const connect = () => act(async () => {
+    setInvite(await api.connectReportGroup(projectId));
+    onInvite?.();
+  });
+  const leave = (chat: SiteReportChat) => act(async () => {
+    await api.disconnectReportChat(projectId, chat.id);
+    setLeaving(null);
+    setReport((x) => x && { ...x, chats: x.chats.filter((c) => c.id !== chat.id) });
+    setDone(`Отвязано: ${reportChatTitle(chat)}. Бот туда больше не пишет.`);
+    onChats?.();
+  });
+
   return (
     <section className="site-report stack" aria-label={`Отчет ${host}`}>
       {!report && !error && <p role="status">Загружаем отчет…</p>}
@@ -91,18 +140,34 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose }: { proje
         {site !== readable(host) && <p className="small">Числа прежнего адреса: {site}</p>}
         <ul className="site-report-lines">{report.lines.slice(1).filter((l) => !l.startsWith("Сайт: ")).map((l) => <li key={l}>{l}</li>)}</ul>
       </>}
-      {report && week && report.chats.map((c) => (
+      {report?.chats.map((c) => (
         <div className="site-report-chat" key={c.id}>
           <span>{reportChatTitle(c)}<small>{c.sent === "cancelled" ? "Прошлая отправка отменена. " : c.sent && FAILED.includes(c.sent) ? "Прошлая отправка не удалась. " : ""}{c.weekly ? "отчет приходит сам каждую неделю" : "после отправки отчет будет приходить сам каждую неделю, числа увидят все участники чата; отключить можно в «Уведомлениях» сайта, команда /stop в чате остановит все сообщения бота"}</small></span>
-          {c.sent && !FAILED.includes(c.sent) ? <span className="small muted">{SENT[c.sent] ?? "Нет данных об отправке"}</span>
-            : c.state === "active" ? <button type="button" className="btn sm" disabled={busy || !report.bot} onClick={() => void send(c, week)}>Отправить в Telegram</button>
-              : <span className="small muted">{c.state === "paused" ? "На паузе" : "Бот не может писать"}</span>}
+          <span className="row">
+            {c.state !== "active" ? <span className="small muted">{c.state === "paused" ? "На паузе" : "Бот не может писать"}</span>
+              : !week ? null
+                : c.sent && !FAILED.includes(c.sent) ? <span className="small muted">{SENT[c.sent] ?? "Нет данных об отправке"}</span>
+                  : <button type="button" className="btn sm" disabled={busy || !report.bot} onClick={() => void send(c, week)}>Отправить в Telegram</button>}
+            {owner && (leaving === c.id
+              ? <><span className="small">Бот перестанет писать в этот чат совсем, вместе со сводками. Только отчет выключается во «Всех уведомлениях».</span>
+                <button type="button" className="btn danger sm" disabled={busy} onClick={() => void leave(c)}>Да, отвязать</button>
+                <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setLeaving(null)}>Оставить</button></>
+              : <button type="button" className="btn ghost sm" disabled={busy} aria-label={`Отвязать: ${reportChatTitle(c)}`} onClick={() => setLeaving(c.id)}>Отвязать</button>)}
+          </span>
         </div>
       ))}
-      {report && week && !report.bot && report.chats.length > 0 && <p className="small muted">{ERRORS.bot_not_configured}</p>}
+      {invite && <div className="site-report-invite">
+        <ol>
+          <li>Откройте или создайте в Telegram группу, где ведете {readable(host)}.</li>
+          <li><a className="btn primary sm" href={invite.link} target="_blank" rel="noreferrer">Добавить бота в группу</a></li>
+        </ol>
+        <p className="small muted" role="status">Ждем бота в группе. Ссылка на один раз, действует 30 минут. Отчет увидят все участники группы.</p>
+      </div>}
+      {report && !report.bot && owner && <p className="small muted">{ERRORS.bot_not_configured}</p>}
       <div className="row">
         {week && <button type="button" className="btn sm" disabled={busy} onClick={() => void act(async () => saveBlob(await api.siteReportPdf(projectId, week), `${site} ${week}.pdf`))}>Скачать PDF</button>}
-        {report && owner && <button type="button" className="btn ghost sm" onClick={onSetup}>{report.chats.length ? "Чаты сайта" : "Подключить чат Telegram"}</button>}
+        {report && owner && !invite && <button type="button" className={`btn sm${report.chats.some(live) ? " ghost" : " primary"}`} disabled={busy || !report.bot} onClick={() => void connect()}>Подключить группу</button>}
+        {report && owner && <button type="button" className="btn ghost sm" onClick={onSetup}>Все уведомления</button>}
         <button type="button" className="btn ghost sm" onClick={onClose}>Закрыть</button>
       </div>
       {done && <p className="small" role="status">{done}</p>}

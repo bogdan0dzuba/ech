@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
-import { normalizeSiteReport } from "../api/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeReportGroupLink, normalizeReportGroupState, normalizeSiteReport } from "../api/client";
 import { ApiProvider } from "../api/context";
 import { ApiRequestError, type Api, type SiteReport as Report, type SiteReportChat } from "../api/types";
 import * as files from "../saveBlob";
@@ -85,10 +85,90 @@ describe("отчет сайта в списке", () => {
     await waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.anything(), "old.example 2026-12-14.pdf"));
   });
 
-  it("без чатов ведет подключить, на паузе и без права не предлагает отправку", async () => {
+  it("остальные уведомления открываются в кабинете сайта", async () => {
     const { onSetup } = mount({ siteReport: vi.fn(async () => report({ chats: [] })) });
-    await userEvent.click(await screen.findByRole("button", { name: "Подключить чат Telegram" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Все уведомления" }));
     expect(onSetup).toHaveBeenCalled();
+  });
+
+  describe("группа Telegram", () => {
+    const link = () => ({ id: "l1", link: "https://t.me/echo_bot?startgroup=abc", expires_at: new Date(Date.now() + 1_800_000).toISOString() });
+    beforeEach(() => { vi.useFakeTimers({ shouldAdvanceTime: true }); });
+    afterEach(() => { vi.useRealTimers(); });
+    const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+
+    const show = (api: Partial<Api>, onChats = vi.fn(), onInvite = vi.fn()) => {
+      render(<ApiProvider api={api as Api}><SiteReport projectId="p2" host="example.ru" owner onSetup={vi.fn()} onClose={vi.fn()} onChats={onChats} onInvite={onInvite} /></ApiProvider>);
+      return { onChats, onInvite };
+    };
+
+    it("ссылка открывает Telegram, экран сам узнает о подключении и перестает спрашивать", async () => {
+      const siteReport = vi.fn().mockResolvedValueOnce(report({ week_start: null, lines: [], chats: [] })).mockResolvedValue(report({ chats: [chat({ title: "Клиент", weekly: true, state: "paused" })] }));
+      const reportGroupState = vi.fn().mockResolvedValueOnce({ state: "waiting", chat: null }).mockRejectedValueOnce(new ApiRequestError("network", 0))
+        .mockResolvedValue({ state: "connected", chat: { type: "group", title: "Клиент" } });
+      const connectReportGroup = vi.fn(async () => link());
+      const { onChats, onInvite } = show({ siteReport, connectReportGroup, reportGroupState });
+      fireEvent.click(await screen.findByRole("button", { name: "Подключить группу" }));
+      const open = await screen.findByRole("link", { name: "Добавить бота в группу" });
+      expect(open.getAttribute("href")).toBe("https://t.me/echo_bot?startgroup=abc");
+      expect(connectReportGroup).toHaveBeenCalledWith("p2");
+      expect(onInvite).toHaveBeenCalledTimes(1);
+      await wait(8100); // еще ждем, затем сбой одного чтения: ожидание не прервано
+      expect(reportGroupState).toHaveBeenCalledWith("p2", "l1");
+      expect(screen.queryByRole("link", { name: "Добавить бота в группу" })).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(onChats).not.toHaveBeenCalled();
+      await wait(4100);
+      expect(screen.getByText(/Подключено: Группа «Клиент»/)).toBeTruthy();
+      expect(await screen.findByText("На паузе")).toBeTruthy();
+      expect(screen.queryByRole("link", { name: "Добавить бота в группу" })).toBeNull();
+      expect(onChats).toHaveBeenCalledTimes(1);
+      await wait(20_000);
+      expect(reportGroupState).toHaveBeenCalledTimes(3);
+    });
+
+    it.each([["refused", "занята другим сайтом"], ["expired", "Ссылка устарела"]] as const)("ссылка больше не действует (%s): можно взять новую", async (state, text) => {
+      const { onChats } = show({ siteReport: vi.fn(async () => report({ chats: [] })), connectReportGroup: vi.fn(async () => link()), reportGroupState: vi.fn(async () => ({ state, chat: null })) });
+      fireEvent.click(await screen.findByRole("button", { name: "Подключить группу" }));
+      await screen.findByRole("link", { name: "Добавить бота в группу" });
+      await wait(4100);
+      expect(screen.getByRole("alert").textContent).toContain(text);
+      expect(screen.getByRole("button", { name: "Подключить группу" })).toBeTruthy();
+      expect(onChats).not.toHaveBeenCalled();
+    });
+
+    it("отвязка спрашивает подтверждение и убирает только этот чат", async () => {
+      const disconnectReportChat = vi.fn(async () => {});
+      mount({ siteReport: vi.fn(async () => report({ chats: [chat({ weekly: true }), chat({ id: "c2", title: "Вторая", weekly: true })] })), disconnectReportChat });
+      fireEvent.click(await screen.findByRole("button", { name: "Отвязать: Группа «Кухни»" }));
+      expect(disconnectReportChat).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Да, отвязать" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Отвязать: Группа «Кухни»" })).toBeNull());
+      expect(disconnectReportChat).toHaveBeenCalledWith("p2", "c1");
+      expect(screen.getByRole("button", { name: "Отвязать: Группа «Вторая»" })).toBeTruthy();
+    });
+
+    it("участнику и без бота подключать нечем, отказ назван словами", async () => {
+      mount({ siteReport: vi.fn(async () => report({ chats: [] })) }, false);
+      await screen.findByRole("button", { name: "Скачать PDF" });
+      expect(screen.queryByRole("button", { name: /Подключить|Отвязать/ })).toBeNull();
+      cleanup();
+      mount({ siteReport: vi.fn(async () => report({ chats: [], bot: false })) });
+      expect((await screen.findByRole("button", { name: "Подключить группу" }) as HTMLButtonElement).disabled).toBe(true);
+      cleanup();
+      mount({ siteReport: vi.fn(async () => report({ chats: [chat()] })), sendSiteReport: vi.fn(async () => { throw new ApiRequestError("group_busy", 409); }) });
+      fireEvent.click(await screen.findByRole("button", { name: "Отправить в Telegram" }));
+      expect((await screen.findByRole("alert")).textContent).toContain("своя группа");
+    });
+
+    it("чужой адрес вместо Telegram не открываем", () => {
+      const expires_at = link().expires_at;
+      expect(normalizeReportGroupLink(link()).link).toContain("t.me");
+      for (const bad of ["https://t.me.evil.example/x", "javascript:alert(1)", null]) expect(() => normalizeReportGroupLink({ id: "l1", link: bad, expires_at })).toThrow();
+      expect(() => normalizeReportGroupLink({ id: "l1", link: "https://t.me/x", expires_at: "завтра" })).toThrow();
+      expect(normalizeReportGroupState({ state: "connected", chat: { type: "group", title: "К" } })).toEqual({ state: "connected", chat: { type: "group", title: "К" } });
+      expect(normalizeReportGroupState({ state: "новое" })).toEqual({ state: "waiting", chat: null });
+    });
   });
 
   it("чат на паузе и заблокированный только названы", async () => {

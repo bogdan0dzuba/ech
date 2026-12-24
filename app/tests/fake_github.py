@@ -10,6 +10,7 @@ import hashlib
 import itertools
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
 
 import httpx
@@ -42,7 +43,8 @@ class FakeGitHub:
         # автослияние (Issue #755): mergeable в ответе PR (None: GitHub еще считает), способы слияния репозитория,
         # код отказа PUT .../merge (405 правила ветки, 403 нет права), принятые слияния (номер, способ, тело)
         self.mergeable = True
-        self.merged_at = "2026-12-10T12:00:00Z"  # время слияния, если merge его не назвал
+        # время слияния, если merge его не назвал: сутки назад, постоянная дата устаревает по сроку проверки слияния
+        self.merged_at = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.mergeable_state = "clean"  # clean, blocked, behind, unstable, dirty, unknown, None
         self.protected = False  # защита ветки по умолчанию (GET branches/<ветка>)
         self.rules = []  # правила наборов для ветки по умолчанию (GET rules/branches/<ветка>)

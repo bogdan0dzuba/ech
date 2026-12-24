@@ -71,7 +71,7 @@ test('сайт открыт для поиска, карта сайта толь�
 
 test('контакты: почта и оператор те же, что в политике и оферте; CONTACT_EMAIL заменяет почту', () => {
   const k = read(out, 'kontakty/index.html').match(/<main id="main">.*<\/main>/s)[0];
-  for (const x of ['mailto:mail@micelit.ru', 'Дзюба Богдан Александрович', 'ИНН 780457701365', 'ОГРНИП 325784700177463']) assert.ok(k.includes(x), x);
+  for (const x of ['mailto:bogdan.info.dzuba@gmail.com', 'Дзюба Богдан Александрович', 'ИНН 780457701365', 'ОГРНИП 325784700177463']) assert.ok(k.includes(x), x);
   assert.match(read(out, 'index.html'), /"legalName":"ИП Дзюба Богдан Александрович"/);
   assert.match(read(build({ CONTACT_EMAIL: 'a@example.com' }).out, 'kontakty/index.html'), /mailto:a@example\.com/);
 });
@@ -79,7 +79,7 @@ test('контакты: почта и оператор те же, что в по
 test('уведомление о cookie: на каждой странице со счетчиком, отказ проверяется до кода счетчика', () => {
   for (const f of publicHtml) {
     const h = readFileSync(f, 'utf8');
-    assert.equal((h.match(/id="ck"/g) || []).length, 1, f);
+    for (const id of ['ck', 'ck-open']) assert.equal(h.split(`id="${id}"`).length, 2, `${f}: ${id}`);
     assert.ok(h.includes("localStorage.getItem('echo-metrika')==='off'"), f);
     assert.ok(h.indexOf("localStorage.getItem('echo-metrika')==='off'") < h.indexOf('if(!window.echoNoMetrika){'), f);
     assert.ok(h.indexOf('if(!window.echoNoMetrika){') < h.indexOf('tag.js'), f);
@@ -433,7 +433,7 @@ test('Политика: раздел о данных Google на двух язы
     .map((name) => oauth.match(new RegExp(`^${name} = ["']https://www\\.googleapis\\.com/auth/([\\w.]+)["']$`, 'm'))[1]).sort();
   for (const part of [ru, en]) {
     assert.deepEqual([...part.matchAll(/googleapis\.com\/auth\/([\w.]+)/g)].map((m) => m[1]).sort(), asked);
-    for (const x of ['Limited Use', 'myaccount.google.com/permissions', 'AES-256-GCM', '56 ', 'mailto:mail@micelit.ru']) assert.ok(part.includes(x), x);
+    for (const x of ['Limited Use', 'myaccount.google.com/permissions', 'AES-256-GCM', '56 ', 'mailto:bogdan.info.dzuba@gmail.com']) assert.ok(part.includes(x), x);
   }
   // языки не расходятся по составу
   const shape = (x) => ['<h3>', '<li>', '<p>'].map((t) => x.split(t).length);
@@ -444,5 +444,5 @@ test('Политика: раздел о данных Google на двух язы
   assert.match(en, /Echo AI employee who manages your website sees/);
   assert.ok(!/\[|черновик|в разработке|юрист|undefined/i.test(p));
   const legal = readFileSync(join(root, 'pages', 'oferta.md'), 'utf8');
-  for (const x of ['Дзюба Богдан Александрович', '780457701365', '325784700177463', 'mail@micelit.ru']) assert.ok(p.includes(x) && legal.includes(x), x);
+  for (const x of ['Дзюба Богдан Александрович', '780457701365', '325784700177463', 'bogdan.info.dzuba@gmail.com']) assert.ok(p.includes(x) && legal.includes(x), x);
 });

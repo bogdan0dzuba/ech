@@ -67,6 +67,7 @@ DEFAULTS = {
     "description": {"max": 160},
     "shingles": {"size": 5, "attention": 0.25, "block": 0.5},
     "query": {"similarity_review": 0.6, "geo_extra": [], "commercial_extra": []},
+    "spam": {"share": 0.05, "min_count": 5, "headings": 3},
     "sources": {"max_age_days": 180},
     "variants": {"hook_max": 100, "hashtags_max": 3, "domain_fallback_len": 30, "slug_reserve": 10},
 }
@@ -1157,6 +1158,37 @@ def check_orphan_media(c: Client, changed: set | None, repo: Path | None, out: l
                 out.append(Finding("error", rel, "media-orphan", "каталог картинок без статьи рядом: удалите его или верните статью"))
 
 
+def query_count(query: str, text: str) -> tuple:
+    """Сколько раз запрос целиком стоит в тексте и сколько в тексте значимых слов. Порядок слов, дефис и почти все
+    окончания не важны (беглую гласную стеммер не сводит: «окна» и «окон» для него разные), служебные слова пропускаются: «цена на кухню», «кухни цены» и «цена кухни» это одно и то же. Соседние вхождения не пересекаются."""
+    def content(s):
+        return stems(t for t in tokens(flat(s).replace("-", " ")) if t not in STOP_WORDS)
+    want, have = sorted(content(query)), content(text)
+    n = i = 0
+    while want and i + len(want) <= len(have):
+        if sorted(have[i:i + len(want)]) == want:
+            n, i = n + 1, i + len(want)
+        else:
+            i += 1
+    return n, len(have), len(want)
+
+
+def check_spam(doc: Doc, cfg: dict, review):
+    """Переспам основным запросом: сигнал редактору и проверяющему, не блок. Пороги в quality.toml, раздел [spam]."""
+    query, conf = doc.meta.get("primary_query", ""), cfg["spam"]
+    body = body_without_sources(doc.body)
+    n, total, size = query_count(query, body)
+    if n >= conf["min_count"] and n * size >= conf["share"] * total:
+        review("keyword-density", f"запрос «{query}» стоит в тексте {n} раз, это {n * size / total:.0%} значимых слов "
+               f"(порог внимания {conf['share']:.0%}): проверьте, не переспам ли это")
+    heads = re.findall(r"^#{2,6}\s+(.+)$", body, re.M)
+    hit = sum(query_count(query, h)[0] > 0 for h in heads)
+    if hit >= conf["headings"] and hit * 2 > len(heads):
+        review("keyword-headings", f"запрос «{query}» целиком стоит в {hit} подзаголовках из {len(heads)}: проверьте, не переспам ли это")
+    if query_count(query, doc.meta.get("title", ""))[0] > 1:
+        review("keyword-title", f"запрос «{query}» повторен в title")
+
+
 def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, out: list, added: bool = False):
     def err(code, msg):
         out.append(Finding("error", doc.rel, code, msg))
@@ -1314,6 +1346,8 @@ def check_article(doc: Doc, c: Client, cfg: dict, today: dt.date, others: list, 
             err("text-duplicate", f"текст совпадает с {o.rel} на {sim:.0%} шинглов (порог блока {cfg['shingles']['block']:.0%})")
         elif sim >= cfg["shingles"]["attention"]:
             review("text-similar", f"текст похож на {o.rel}: {sim:.0%} шинглов (порог внимания {cfg['shingles']['attention']:.0%})")
+
+    check_spam(doc, cfg, review)
 
     # 5. источники
     check_sources(doc, src, cfg, today, c, out, err)

@@ -19,3 +19,6 @@
   padding-left: 1.25rem;
   font-size: 0.875rem;
 }
+.site-report-week { font-size: 0.875rem; }
+.site-report-week summary { cursor: pointer; }
+.site-report-week ul { margin: 0.25rem 0 0; padding: 0; list-style: none; line-height: 1.6; }

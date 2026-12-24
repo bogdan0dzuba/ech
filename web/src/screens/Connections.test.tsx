@@ -763,7 +763,7 @@ describe("«Подключения» глазами сотрудника (Issue 
       await waitFor(() => expect(within(line).getByText("Не подключено")).toBeTruthy());
       expect(within(line).getByText("Недельный отчет клиенту, по желанию")).toBeTruthy();
       expect(line.querySelector<HTMLElement>("#b-report-group")!.hidden).toBe(false);
-      expect(within(line).queryByText("Визиты: 5")).toBeNull();
+      expect(within(line).queryByText("Визиты: 5")).toBeNull(); // отправлять пока некуда
       expect(within(line).queryByRole("button", { name: "Скачать PDF" })).toBeNull();
       expect(within(line).queryByRole("button", { name: "Закрыть" })).toBeNull();
       await userEvent.click(within(line).getByRole("button", { name: "Подключить группу" }));
@@ -774,6 +774,9 @@ describe("«Подключения» глазами сотрудника (Issue 
 
     it.each([
       ["группа с отчетом", [chat({})], "Подключено", "Кухни"],
+      ["большая группа (супергруппа)", [chat({ type: "supergroup" })], "Подключено", "Кухни"],
+      ["группа на паузе", [chat({ state: "paused" })], "Подключено", "Кухни, на паузе"],
+      ["канал группой не считается", [chat({ type: "channel" })], "Не подключено", "Недельный отчет клиенту, по желанию"],
       ["бота удалили", [chat({ state: "blocked" })], "Нужно действие", "Кухни"],
       ["личный чат и группа без отчета группой отчета не считаются", [chat({ type: "private" }), chat({ id: "c2", weekly: false })], "Не подключено", "Недельный отчет клиенту, по желанию"],
     ])("строка группы говорит правду: %s", async (_name, chats, badge, note) => {

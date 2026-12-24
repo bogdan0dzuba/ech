@@ -80,8 +80,12 @@ export function VkAccess({ onState }: { onState?: (s: ChannelState) => void } = 
   };
 
   const check = () => act(async () => {
-    const r = await api.checkVkAccess();
+    const r = await api.checkVkAccess().catch((e) => {
+      if (vkError(e) !== vkReason("rate_limited")) throw e;
+      return null; // сразу после подключения: это не сбой
+    });
     if (!alive.current) return;
+    if (!r) return setNotice("Только что проверяли. Повторите через 10 секунд.");
     setData(r);
     if (r.problem) setError(vkReason(r.problem) ?? vkError(null));
     else if (r.status === "active") setNotice("Все в порядке.");
@@ -110,7 +114,7 @@ export function VkAccess({ onState }: { onState?: (s: ChannelState) => void } = 
     if (alive.current) setNotice("Сообщество отключено, ключ у нас стерт. Удалите его и в настройках сообщества.");
   });
 
-  const gone = (!data && loading) || (vkHidden(me, data) && !(data && error));
+  const gone = (!data && loading) || (vkHidden(data) && !(data && error));
   useChannelState(onState, data?.status ?? null, loading, gone && !loading, data?.group ?? null);
   const live = data?.status === "active" || data?.status === "needs_action";
   const outdated = data !== null && data.consent_version !== VK_CONSENT_VERSION;

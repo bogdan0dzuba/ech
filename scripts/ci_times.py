@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Не замедлилась ли проверка PR: полные прогоны CI за неделю против недели до нее (решение __PR__, docs/CI-SPEED.md).
+"""Не замедлилась ли проверка PR: полные прогоны CI за неделю против недели до нее (решение 1551, docs/CI-SPEED.md).
 
   python3 scripts/ci_times.py                 сравнить, назвать самую долгую часть и самые долгие файлы тестов
   python3 scripts/ci_times.py --weights       и записать свежие веса раскладки в app/tests/shard_weights.json
@@ -25,8 +25,10 @@ REPO = "repos/bogdan0dzuba/ech"
 WEIGHTS = ROOT / "app/tests/shard_weights.json"
 PART = re.compile(r"^backend: часть \d+ из \d+$")
 SLOWER = 1.2   # порог: колебания машин GitHub между неделями меньше
-ENOUGH = 5     # меньше прогонов за неделю: сравнивать не с чем
+ENOUGH = 15    # меньше прогонов за неделю: случайность перевесит, вывода нет
 PER_DAY = 5    # полных прогонов на сутки
+# нет ответа GitHub или ответ не разобрать
+BROKEN = (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError, AttributeError)
 LOGS = 3       # прогонов main на веса файлов
 
 
@@ -69,11 +71,11 @@ def week(end):
 
 
 def verdict(now, before):
-    """Строки отчета и признак замедления."""
+    """Строки отчета и признак замедления; None: сравнивать не с чем."""
     lines, slower = [], False
     names = {"machine": "машинное время", "part": "самая долгая часть тестов сервера", "wall": "весь прогон с очередью"}
     if len(now) < ENOUGH or len(before) < ENOUGH:
-        return [f"Сравнивать рано: полных прогонов {len(now)} за неделю и {len(before)} за неделю до нее, нужно по {ENOUGH}"], False
+        return [f"Сравнивать рано: полных прогонов {len(now)} за неделю и {len(before)} за неделю до нее, нужно по {ENOUGH}"], None
     for key, name in names.items():
         a, b = median(m[key] for m in before), median(m[key] for m in now)
         worse = key != "wall" and b > a * SLOWER
@@ -105,20 +107,25 @@ def main(argv=None):
     today = datetime.now(timezone.utc)
     try:
         lines, slower = verdict(now=week(today), before=week(today - timedelta(days=7)))
-        print("\n".join(lines))
-        result = fresh_weights()
-    except (subprocess.SubprocessError, OSError) as e:
+    except BROKEN as e:
         print(f"GitHub не ответил, скорость не измерена: {getattr(e, 'stderr', None) or e}")
         return 2
+    print("\n".join(lines))
+    try:
+        result = fresh_weights()
+    except BROKEN as e:  # вывод о скорости уже есть, терять его нельзя
+        print(f"Журналы main не прочитаны: {getattr(e, 'stderr', None) or e}")
+        result = None
+    code = 2 if slower is None else int(slower)
     if result is None:
-        print(f"В журналах main меньше {LOGS} замеров файлов: веса не пересчитаны")
-        return 2 if args.weights else int(slower)
+        print(f"Замеров файлов по main меньше {LOGS}: веса не пересчитаны")
+        return code or (2 if args.weights else 0)
     longest = sorted(result["seconds"].items(), key=lambda x: -x[1])[:5]
     print("Самые долгие файлы тестов: " + ", ".join(f"{Path(f).name} {s:.0f} с" for f, s in longest))
     if args.weights:
         WEIGHTS.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(f"Записано: {WEIGHTS}, проверить python3 scripts/dev_check.py")
-    return int(slower)
+    return code
 
 
 if __name__ == "__main__":

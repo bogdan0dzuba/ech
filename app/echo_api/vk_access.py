@@ -32,10 +32,9 @@ PROVIDER = "vk"
 CHANNEL = "vk"
 # версия текста согласия из сборки кабинета (web/src/vkChannel.ts): меняется вместе с текстом, пишется в журнал
 CONSENT_VERSION = "2026-12-22.1"
-# Живой проверки на тестовом сообществе еще не было (docs/VK.md): подключать могут только сотрудники Echo AI в своих
-# проектах и владельцы внутренних проектов. После проверки True отдельным PR вместе с записью в STATUS.md
-# (CONTENT-QUALITY 14.1).
-OPEN = False
+# Открыто всем владельцам проектов после живой проверки (docs/VK.md, решение 1596). False снова
+# закроет новые подключения: останутся сотрудники Echo AI и внутренние проекты, подключенные сообщества работают дальше.
+OPEN = True
 CHECK_INTERVAL = 10
 TIMEOUT = 8.0
 MAX_PARALLEL = 4
@@ -47,8 +46,7 @@ PERMANENT = frozenset({"key_invalid", "not_community_key", "no_wall_right"})
 
 
 def available(user, client: Client) -> bool:
-    """Можно ли подключить сообщество сейчас. Внутренний проект (отметку ставит только сотрудник): в проекте Echo AI
-    идет живая проверка, а владеет им вход без роли сотрудника."""
+    """Можно ли подключить сообщество сейчас."""
     return OPEN or client.internal or user.platform_role in ADMIN_ROLES
 
 

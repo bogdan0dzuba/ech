@@ -542,6 +542,24 @@ READY = "Готовый анонс про кухню.\n\nЧитать: {{article
 READY_VARIANT = c.ImportedVariant("vk", READY, sha("vk"))
 
 
+def test_manual_row_is_hidden_while_announcement_goes_itself(web, db, fake, ready):
+    """Рядом с «выйдет сам» строка «публикуете вы» звала бы выложить анонс второй раз."""
+    cid, article, run = ready
+    aid = article(variants=(READY_VARIANT,))
+
+    def rows():
+        return [r["channel"] for r in web.get(f"/api/articles/{aid}/manual").json()["rows"]]
+
+    assert rows() == ["site"]
+    web.put(URL + "/autopost", json={"enabled": False}, headers=H)
+    assert rows() == ["site", "vk"]
+    web.put(URL + "/autopost", json={"enabled": True}, headers=H)
+    assert rows() == ["site"]
+    db.execute(update(VkChannelAccess).values(status="needs_action", reason="key_invalid"))
+    db.commit()
+    assert rows() == ["site", "vk"]  # сам не уйдет, пока ключ не починят
+
+
 @pytest.mark.parametrize("shown", [False, True])
 def test_ready_announcement_from_repo_goes_by_same_permission(web, db, fake, ready, shown):
     """Одно правило: разрешение есть, готовый анонс уходит сам; текст уже выдан человеку: решает человек."""

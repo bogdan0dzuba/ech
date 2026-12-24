@@ -88,8 +88,7 @@ describe("Сообщество ВКонтакте", () => {
     await waitFor(() => expect(getVkAccess).toHaveBeenCalled());
     await getVkAccess.mock.results[0].value;
     expect(screen.queryByText("Сообщество ВКонтакте")).toBeNull();
-    expect(vkHidden(me, null)).toBe(true); // сбой ответа
-    expect(vkHidden({ ...me, platform_role: "admin" }, null)).toBe(false);
+    expect(vkHidden(null)).toBe(false); // сбой ответа: карточка с «Повторить»
     await show(me, get({ ...connected, available: false }));
     expect(button("Отключить")).toBeTruthy();
     expect(normalizeVk({ status: "none" }).available).toBe(false);
@@ -99,6 +98,17 @@ describe("Сообщество ВКонтакте", () => {
     await show(me, get({ ...empty, consent_version: "другая" }));
     await userEvent.click(button("Подключить ВКонтакте"));
     expect((button("Разрешить и подключить") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("проверка сразу после подключения не выглядит сбоем, другой отказ виден", async () => {
+    const checkVkAccess = vi.fn().mockRejectedValueOnce({ code: "rate_limited" }).mockRejectedValue({ code: "network" });
+    await show(me, { ...get(connected), checkVkAccess });
+    await userEvent.click(button("Проверить"));
+    await screen.findByText("Только что проверяли. Повторите через 10 секунд.");
+    expect(document.querySelector(".banner.crit")).toBeNull();
+    await userEvent.click(button("Проверить"));
+    await screen.findByText(/ВКонтакте не отвечает/);
+    expect(document.querySelector(".banner.crit")).toBeTruthy();
   });
 
   it("переключатель, проверка и отключение с подтверждением", async () => {

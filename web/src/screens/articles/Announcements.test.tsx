@@ -133,4 +133,23 @@ describe("анонс статьи", () => {
   it.each([["planned", true, "Скоро выйдет"], ["publishing", false, "Отправляется"], ["failed", false, "Не вышел"], ["unknown", false, "Проверяем, вышел ли"], ["new_state", false, "Проверяем, вышел ли"]])("%s: %s", (state, out, label) => {
     expect(announcementBadge({ ...planned, state: state as Announcement["state"] }, out as boolean).label).toBe(label);
   });
+
+  const out: Announcement = { ...planned, state: "published", url: "https://t.me/kuhni/7", can_repost: true };
+
+  it("вышедший анонс публикуется заново после подтверждения", async () => {
+    const repostAnnouncement = vi.fn(async () => { throw new ApiRequestError("night", 409); });
+    setup([out], { extra: { repostAnnouncement } });
+    await userEvent.click(await screen.findByText(/Анонс: Telegram/));
+    await userEvent.click(screen.getByRole("button", { name: "Опубликовать заново" }));
+    expect(repostAnnouncement).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Удалить и опубликовать" }));
+    expect(repostAnnouncement).toHaveBeenCalledWith("a1", "tg");
+    expect(await screen.findByText(/Посты выходят с 10:00/)).toBeTruthy();
+  });
+
+  it("заново нельзя: сервер не разрешил", async () => {
+    setup([{ ...out, can_repost: false }]);
+    await userEvent.click(await screen.findByText(/Анонс: Telegram/));
+    expect(screen.queryByRole("button", { name: "Опубликовать заново" })).toBeNull();
+  });
 });

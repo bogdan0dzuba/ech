@@ -1991,6 +1991,19 @@ export const scenarios = {
     check(!page.url().includes("SECRET"), "токена нет в адресе");
     await noYo("после сохранения токена");
     await shot("35-admin-telegram-bot-saved");
+    // приходы на счет (Issue #1595): отказ банка, токен, личный чат; токена на странице нет
+    const bank = page.getByRole("region", { name: "Приходы на счет" });
+    await bank.getByLabel("Токен Т-Банка").fill("t.bad-e2eBANK-0123456789");
+    await bank.getByRole("button", { name: "Подключить банк" }).click();
+    await bank.getByText(/Банк не принял токен/).waitFor();
+    await bank.getByLabel("Токен Т-Банка").fill("t.e2eBANK-token-0123456789");
+    await bank.getByRole("button", { name: "Подключить банк" }).click();
+    await bank.getByText("Копилка проекта, …2222").waitFor();
+    check(!(await page.content()).includes("e2eBANK"), "токена банка нет в DOM после сохранения");
+    await bank.getByRole("button", { name: "Подключить чат" }).click();
+    await bank.getByText("Включены").waitFor();
+    await noOverflow("приходы на счет");
+    await noYo("приходы на счет");
     // удаление с подтверждением, потом форма добавления
     await page.getByRole("button", { name: "Удалить бота" }).click();
     await page.getByText(/Удалить бота\?/).waitFor();

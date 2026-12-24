@@ -23,9 +23,9 @@ export function SiteLinks() {
   const used = (keys: string[]) => items.some((c) => keys.includes(c.key) && c.state !== "off");
   // Пока не подключена ни одна площадка и чат уведомлений не сломан, раздел повторял бы «Нужно от вас» (Issue #1206)
   if (q.status === "ready" && !used(["site", "telegram", "vk"]) && !items.some((c) => c.key === "notify" && c.state === "act")) return null;
-  // Как в «Мои сайты»: ВКонтакте пока подключает команда, Google включает сервер
+  // Как в «Мои сайты»: Google включает сервер
   const shown = (key: SiteService) =>
-    key === "vk" ? me.platform_role !== "client" || used(["vk"]) : key !== "google" || googleVisible(me) || used(["gsc", "ga4"]);
+    key !== "google" || googleVisible(me) || used(["gsc", "ga4"]);
   const rows = shownRows(items, shown);
   // «Все подключено» говорит обо всем сайте, вместе с аналитикой; канал без разрешения на анонсы и ручной раздел (решения 804 и 809) не подключены
   const all = rows.length > 0 && rows.every((c) => c.optional || (c.state === "on" && c.autopost !== false && !byHand(c)));

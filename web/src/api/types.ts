@@ -761,6 +761,8 @@ export interface Announcement {
   url: string | null;
   /** Анонс ждет, пока владелец починит подключение канала. */
   waits_channel: boolean;
+  /** Вышедший пост можно удалить и опубликовать заново. */
+  can_repost?: boolean;
 }
 /** content_sha256: версия из карточки. Сервер отвечает 409 stale_version, если текст успел измениться. */
 /** Блок карточки. table: rows по строкам, header = первая строка заголовок. Адреса ссылок идут в скобках в тексте. */
@@ -1109,6 +1111,20 @@ export interface TeamAlertCode {
   link: string;
   group_link: string;
   expires_at: string;
+}
+
+/** Админка: сообщения о приходах на счет компании (Issue #1595). Сумм, токена и полных номеров счетов в ответах нет. */
+export interface BankIncome {
+  /** Адрес нашего сервера: банк просит его при выпуске токена. */
+  server_ip: string;
+  configured: boolean;
+  key_hint: string;
+  linked: boolean;
+  code_pending: boolean;
+  show_payer: boolean;
+  error: string | null;
+  ok_at: string | null;
+  accounts: { name: string; last4: string; error: string | null }[];
 }
 
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
@@ -3744,7 +3760,7 @@ export interface VkAccess {
   group_url: string | null;
   checked_at: string | null;
   autopost: boolean;
-  /** Может ли этот человек подключить сообщество: до живой проверки только сотрудники Echo AI и владелец внутреннего проекта (docs/VK.md). */
+  /** Можно ли подключить сообщество: сервер может закрыть новые подключения (docs/VK.md). */
   available: boolean;
   consent_version: string;
   problem: string | null;
@@ -4590,6 +4606,8 @@ export interface Api {
   decideArticle(id: string, d: ArticleDecision): Promise<ArticleDetail>;
   /** POST /api/articles/{id}/announcements/{channel}/decline (только владелец): анонс этой статьи в канал не уйдет. */
   declineAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
+  /** POST /api/articles/{id}/announcements/{channel}/repost (только владелец): удалить вышедший пост и опубликовать анонс заново. */
+  repostAnnouncement(id: string, channel: string): Promise<ArticleDetail>;
   /** GET /api/articles/{id}/manual: ручные строки статьи. Читают все участники. */
   getManualState(articleId: string): Promise<ManualState>;
   /** POST .../manual/site/take (только владелец): публиковать статью на сайт вручную, автоматика строку не берет. */
@@ -4642,6 +4660,13 @@ export interface Api {
   testTeamAlertChat(): Promise<{ sent: boolean }>;
   /** DELETE /api/admin/telegram-bot/team-chat: отвязать чат. */
   unlinkTeamAlertChat(): Promise<void>;
+  /** /api/admin/bank-income: только super_admin (Issue #1595). */
+  getBankIncome(): Promise<BankIncome>;
+  setBankToken(token: string): Promise<BankIncome>;
+  setBankShowPayer(on: boolean): Promise<BankIncome>;
+  issueBankCode(): Promise<{ link: string; expires_at: string }>;
+  testBankChat(): Promise<{ sent: boolean }>;
+  removeBankIncome(): Promise<void>;
   /** GET /api/notify/telegram (владелец клиента). */
   getMailNotify(): Promise<MailNotify>;
   /** Меняется только названное: письма о действии (on) или об отчете (reports_on). */

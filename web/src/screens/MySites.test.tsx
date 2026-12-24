@@ -430,13 +430,12 @@ describe("Мои сайты", () => {
     }
   });
 
-  it("клиенту не предлагает ВКонтакте, пока его подключает команда", async () => {
+  it("клиенту предлагает подключить ВКонтакте", async () => {
     const api = fixture();
     api.sitesOverview.mockResolvedValueOnce([site("p1", "run", "ok")]);
     mount(api, "/sites");
     const card = await screen.findByRole("article", { name: "Сайт example.ru" });
-    expect(await within(card).findByRole("button", { name: "Подключения example.ru: Работает 1 из 3 сервисов" })).toBeTruthy();
-    expect(within(card).queryByText(/ВКонтакте/)).toBeNull();
+    expect(await within(card).findByRole("button", { name: "Подключения example.ru: Работает 1 из 4 сервисов" })).toBeTruthy();
   });
 
   it("владельцу без доступа к Яндексу рядом два пути: свой аккаунт и ссылка тому, у кого он есть", async () => {

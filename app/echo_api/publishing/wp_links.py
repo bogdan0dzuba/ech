@@ -28,7 +28,7 @@ _BLOCKS = frozenset("""address article aside blockquote body center dd details d
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 _RAW = frozenset("script style textarea title iframe noscript noembed xmp pre code svg object video audio select".split())
 _TAG = re.compile(r"</?([a-zA-Z][\w:-]*)((?:[^<>\"']|\"[^\"]*\"|'[^']*')*+)>")
-_CODE = re.compile(r"\[(/?)([a-zA-Z][\w-]*)([^\[\]<>]*)\]")
+_CODE = re.compile(r"\[(/?)([a-zA-Z][\w-]*)((?:[^\[\]<>\"']|\"[^\"]*\"|'[^']*')*+)\]")
 _WP = re.compile(r"<!--\s+(/?)wp:([a-z][\w/-]*)")
 _AFTER_P = re.compile(r"\s*<!-- /wp:paragraph -->")
 _BLANK = re.compile(r"\n[ \t\r]*\n\s*")
@@ -205,6 +205,8 @@ def paragraphs(raw: str) -> list[Para]:
         clean = edge
         if stack[-1:] == ["p"] and kind != "close":  # новый блок закрывает абзац, как в браузере
             stack.pop()
+        if kind == "code_close" and shut not in stack:  # начало этого шорткода не узнали: что внутри него, неясно
+            raise _unclear()
         if shut is not None:
             if shut in stack:
                 while stack.pop() != shut:
@@ -223,10 +225,15 @@ def shown(text: str) -> str:
     return " ".join(html.unescape(re.sub(r"<[^<>]*>", " ", text)).split())
 
 
-def in_page(para: str, rendered: str) -> bool:
-    """WordPress показывает этот абзац на странице. Сверяем слова: кавычки и тире он при показе заменяет."""
-    want, have = (" ".join(_WORDS.findall(text)) for text in (para, shown(rendered)))
-    return bool(want) and " %s " % want in " %s " % have
+def page_words(rendered: str) -> str:
+    """Слова записи, как ее показывает WordPress. Только слова: кавычки и тире он при показе заменяет."""
+    return " %s " % " ".join(_WORDS.findall(shown(rendered)))
+
+
+def in_page(para: str, words: str) -> bool:
+    """Абзац есть среди слов страницы (page_words)."""
+    want = " ".join(_WORDS.findall(para))
+    return bool(want) and " %s " % want in words
 
 
 def has(text: str, url: str, base: str) -> bool:

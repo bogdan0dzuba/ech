@@ -42,7 +42,7 @@ from dataclasses import replace
 from datetime import timedelta
 from urllib.parse import parse_qsl, unquote, urlsplit
 
-from sqlalchemy import func, or_, select, text, update
+from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -617,10 +617,12 @@ def _find_link(db: Session, client_id, site: Site, adapter, st: PostState, targe
         raise Refused("already_linked")
     refused = {(e["style"], e["words"], e["before"]) for e in db.scalars(select(SiteEdit.link).where(
         SiteEdit.site_id == site.id, SiteEdit.client_id == client_id, SiteEdit.post_id == st.post_id, SiteEdit.field == LINK,
-        SiteEdit.status == "rejected", SiteEdit.error == "staff")) if e["url"] == url}
+        or_(and_(SiteEdit.status == "rejected", SiteEdit.error == "staff"),  # от места отказался сотрудник или плагин
+            and_(SiteEdit.status == "failed", SiteEdit.error == "write_refused")))) if e["url"] == url}
     try:
         places = wp_links.places(st.content, title)
-        shown = [p for p in places if wp_links.in_page(p.para, st.rendered)]
+        words = wp_links.page_words(st.rendered)
+        shown = [p for p in places if wp_links.in_page(p.para, words)]
         fresh = [p for p in shown if (p.style, p.words, p.before) not in refused]
         for place in fresh:
             try:
@@ -1011,23 +1013,23 @@ def _apply(db: Session, edit_id, editor) -> None:
                 # сайт в ответе на запись показал новое значение, а чтение отдало прежнее (кеш): исход неясен, не «не вышло»
                 return _finish(db, edit_id, "applying", "unknown", "read_stale", "error", "verify")
             return _finish(db, edit_id, "applying", "failed", "not_applied", "error", "verify")
-        _undo(db, edit, adapter, snap, after, written)
+        _undo(db, edit, adapter, after, written)
     finally:
         adapter.close()
 
 
-def _undo(db: Session, edit: SiteEdit, adapter, snap: dict, seen: PostState, written: PostState | None = None) -> None:
+def _undo(db: Session, edit: SiteEdit, adapter, seen: PostState, written: PostState | None = None, state: str = "applying") -> None:
     """Сверка не сошлась: вернуть прежнее значение поля и проверить. Не вышло: unknown, решает человек.
     Прежнее значение пишется только если поле сейчас таково, каким сделали его мы: иначе его изменил кто-то еще
     (человек в админке WordPress, плагин), и чужое не затирается, решает человек (unknown, diverged). Наше значение,
     которое сайт сохранил с изменением (фильтр темы), узнается по ответу сайта на нашу запись: оно возвращается."""
-    _step(db, edit, "applying", "verify", "error", reason="mismatch")
+    _step(db, edit, state, "verify", "error", reason="mismatch")
     if _is(seen, edit, "before"):  # поле уже прежнее: трогали лишнее, но не его
-        return _finish(db, edit.id, "applying", "failed", "mismatch", "ok", "auto_rollback", rolled_back_at=now())
+        return _finish(db, edit.id, state, "failed", "mismatch", "ok", "auto_rollback", rolled_back_at=now())
     ours = _is(seen, edit, "after") or (edit.link is None and written is not None
                                         and _same(getattr(seen, edit.field), getattr(written, edit.field)))
     if not ours:  # поле иное и не то, что сайт показал в ответе на нашу запись: его изменил кто-то еще
-        return _finish(db, edit.id, "applying", "unknown", "diverged", "refused", "auto_rollback")
+        return _finish(db, edit.id, state, "unknown", "diverged", "refused", "auto_rollback")
     _event(db, edit.client_id, edit.site_id, edit.id, "auto_rollback", "sent", field=edit.field)
     db.commit()
     try:
@@ -1037,10 +1039,10 @@ def _undo(db: Session, edit: SiteEdit, adapter, snap: dict, seen: PostState, wri
     try:
         st = adapter.read_post(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE))
     except EditError:
-        return _finish(db, edit.id, "applying", "unknown", "rollback_unverified", "error", "auto_rollback")
+        return _finish(db, edit.id, state, "unknown", "rollback_unverified", "error", "auto_rollback")
     if _is(st, edit, "before"):
-        return _finish(db, edit.id, "applying", "failed", "mismatch", "ok", "auto_rollback", rolled_back_at=now())
-    _finish(db, edit.id, "applying", "unknown", "rollback_unverified", "error", "auto_rollback")
+        return _finish(db, edit.id, state, "failed", "mismatch", "ok", "auto_rollback", rolled_back_at=now())
+    _finish(db, edit.id, state, "unknown", "rollback_unverified", "error", "auto_rollback")
 
 
 # ---------- откат и сверка ----------
@@ -1190,13 +1192,15 @@ def _check(db: Session, edit_id, editor, phase) -> None:
     adapter = editor.open(db, edit.client_id)
     try:
         try:
-            st = adapter.read_post(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE))
+            st = adapter.read_post(edit.post_id, deadline=adapter.deadline_in(CALL_DEADLINE), text=edit.link is not None)
         except EditError as e:
             return _finish(db, edit_id, "rolling_back", "unknown", "check_" + e.code, "error", "check")
         code = _drift(db, edit, st)
         if code:
             return _finish(db, edit_id, "rolling_back", "unknown", code, "refused", "check")
         if _is(st, edit, "after"):
+            if phase == "apply" and edit.link is not None and not wp_links.has(st.rendered, edit.link["url"], st.link):
+                return _undo(db, edit, adapter, st, state="rolling_back")  # на странице ее не видно: убираем, как сразу после записи
             return _finish(db, edit_id, "rolling_back", "verified", None, "ok", "check", verified_at=now())
         if _is(st, edit, "before"):
             if phase == "rollback":

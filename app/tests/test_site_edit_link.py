@@ -270,3 +270,72 @@ def test_what_was_shown_is_bound_to_the_consent(w):
     assert edit.before_sha != se.preview_sha(edit.post_id, "link", edit.before_value, edit.after_value, edit.before_state,
                                              {**edit.link, "url": SITE + "/drugaya/"})
     assert refused(w.act, se.approve, edit, sha="0" * 64) == "preview_changed"
+
+
+def test_check_takes_back_a_link_that_the_page_does_not_show(w):
+    """Проверка после записи оборвалась; «Проверить» не называет готовой ссылку, которой на странице нет."""
+    w.fake.link_mode, w.fake.fail_one = "hidden", None
+    edit = offer(w)
+    w.fake.before_link = lambda: setattr(w.fake, "fail_one", 500)
+    edit = w.act(se.approve, edit)
+    assert (edit.status, edit.error, raw(w)) == ("unknown", "verify_server", LINKED)
+    w.fake.before_link = w.fake.fail_one = None
+    edit = w.act(se.start_check, edit)
+    assert (edit.status, edit.error, raw(w)) == ("failed", "mismatch", TEXT)
+
+
+def test_place_the_plugin_refused_is_not_offered_again(w):
+    edit = offer(w)
+    real = w.fake.__class__.__call__
+    w.fake.__class__ = type("Strict", (LinkSite,), {"__call__": lambda self, r: httpx.Response(422, json={"code": "x"})
+                                                    if r.method == "POST" and "/link/" in r.url.path else real(self, r)})
+    edit = w.act(se.approve, edit)
+    assert (edit.status, edit.error, raw(w)) == ("failed", "write_refused", TEXT)
+    assert offer(w).link["at"] != edit.link["at"]
+
+
+def test_refusal_concerns_only_this_post_and_only_a_human_decision(db, fake, w):
+    first = offer(w)
+    w.act(se.reject, first)
+    other = World(db, LinkSite(), slug="shkafy")  # у другого клиента запись с тем же номером
+    other.post["content"] = {"raw": TEXT}
+    second = fake.add_old("vtoraya", content=TEXT)
+    assert other.post["id"] == w.post["id"] and offer(other).link["at"] == first.link["at"] == offer(w, url=second["link"]).link["at"]
+    edit = offer(w)
+    w.allow(on=False)  # снято вместе с разрешением: от места никто не отказывался
+    w.allow()
+    assert offer(w).link["at"] == edit.link["at"] != first.link["at"]
+
+
+@pytest.mark.parametrize("answer", [{}, [], {"plugin": "x", "content_sha256": sha(TEXT), "builder": False},
+                                    {"plugin": "echo-ai-connect", "content_sha256": 1, "builder": False},
+                                    {"plugin": "echo-ai-connect", "content_sha256": sha(TEXT), "builder": "no"}, None])
+def test_foreign_answer_is_not_taken_for_the_plugin(w, answer):
+    """Чужая форма ответа и обрыв связи: отказ до предпросмотра, а после отправки записи исход решает чтение."""
+    ready, real = offer(w), LinkSite.__call__
+
+    def reply(self, r):
+        if "/link/" not in r.url.path:
+            return real(self, r)
+        if answer is None:
+            raise httpx.ConnectError("boom")
+        return httpx.Response(200, json=answer)
+    w.fake.__class__ = type("Foreign", (LinkSite,), {"__call__": reply})
+    assert refused(offer, w) == "site_error"
+    w.fake.__class__ = type("Late", (LinkSite,), {"__call__": lambda self, r: reply(self, r) if r.method == "POST" else real(self, r)})
+    edit = w.act(se.approve, ready)
+    assert (edit.status, edit.error) == (("failed", "write_network") if answer is None else ("unknown", "reply_unconfirmed"))
+
+
+@pytest.mark.parametrize("answer", [{}, [1], [{"link": 1, "title": {"rendered": "x"}}], [{"link": TARGET, "title": "x"}], None])
+def test_foreign_list_of_pages_is_refused(w, answer):
+    real = LinkSite.__call__
+
+    def reply(self, r):
+        if r.url.params.get("_fields") != "link,title":
+            return real(self, r)
+        if answer is None:
+            raise httpx.ConnectError("boom")
+        return httpx.Response(200, json=answer)
+    w.fake.__class__ = type("Foreign", (LinkSite,), {"__call__": reply})
+    assert refused(offer, w) == "site_error"

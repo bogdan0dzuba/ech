@@ -1,6 +1,7 @@
-"""Внутренняя ссылка в тексте старой записи WordPress (Issue #1590, этап 2): место, вставка, проверка. Чистые функции, без
-базы. Плагин собирает и убирает ту же ссылку сам, здесь его код сверяется с нашим до байта; на настоящем WordPress путь
-проходит test_wp_stand_setup_live.py."""
+"""Внутренняя ссылка в тексте старой записи WordPress (Issue #1590, этап 2): место, вставка, проверка. Чистые функции,
+без базы. Плагин собирает и убирает ту же ссылку сам, здесь его код сверяется с нашим до байта; на настоящем WordPress
+путь проходит test_wp_stand_setup_live.py."""
+
 import json
 import random
 import shutil
@@ -32,36 +33,81 @@ def test_words_become_a_link_and_nothing_else_changes():
     assert (place.before, place.after) == ("В цену входят ", " по городу.")
 
 
-@pytest.mark.parametrize("raw,want", [
-    ("Первый абзац.\n\nВторой абзац.", "Первый абзац.\n\nВторой абзац.\n\nЧитайте также: LINK."),
-    ("Первый.\r\n\r\nПро кухни.\r\n\r\n<h2>Дальше</h2>", "Первый.\r\n\r\nПро кухни.\r\n\r\nЧитайте также: LINK.\r\n\r\n<h2>Дальше</h2>"),
-    ("<p>Про кухни.</p><p>Другое.</p>", "<p>Про кухни.</p>\n<p>Читайте также: LINK.</p><p>Другое.</p>"),
-    ("<!-- wp:paragraph -->\n<p>Про кухни.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:image {\"id\":1} -->\n<img src=\"a.png\">\n<!-- /wp:image -->",
-     "<!-- wp:paragraph -->\n<p>Про кухни.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:paragraph -->\n<p>Читайте также: LINK.</p>\n"
-     "<!-- /wp:paragraph -->\n\n<!-- wp:image {\"id\":1} -->\n<img src=\"a.png\">\n<!-- /wp:image -->")])
+@pytest.mark.parametrize(
+    "raw,want",
+    [
+        ("Первый абзац.\n\nВторой абзац.", "Первый абзац.\n\nВторой абзац.\n\nЧитайте также: LINK."),
+        (
+            "Первый.\r\n\r\nПро кухни.\r\n\r\n<h2>Дальше</h2>",
+            "Первый.\r\n\r\nПро кухни.\r\n\r\nЧитайте также: LINK.\r\n\r\n<h2>Дальше</h2>",
+        ),
+        ("<p>Про кухни.</p><p>Другое.</p>", "<p>Про кухни.</p>\n<p>Читайте также: LINK.</p><p>Другое.</p>"),
+        (
+            '<!-- wp:paragraph -->\n<p>Про кухни.</p>\n<!-- /wp:paragraph -->\n\n'
+            '<!-- wp:image {"id":1} -->\n<img src="a.png">\n<!-- /wp:image -->',
+            "<!-- wp:paragraph -->\n<p>Про кухни.</p>\n<!-- /wp:paragraph -->\n\n"
+            "<!-- wp:paragraph -->\n<p>Читайте также: LINK.</p>\n"
+            '<!-- /wp:paragraph -->\n\n<!-- wp:image {"id":1} -->\n<img src="a.png">\n<!-- /wp:image -->',
+        ),
+    ],
+)
 def test_new_line_follows_the_markup_of_the_post(raw, want):
     assert linked(raw) == want.replace("LINK", '<a href="%s">%s</a>' % (URL, TOPIC))
 
 
-@pytest.mark.parametrize("raw", [
-    "<p>Есть <a href='/x/'>ссылка</a>, доставка и сборка кухни.</p>", "<ul><li>доставка и сборка кухни</li></ul>",
-    "<table><tr><td><p>доставка и сборка кухни</p></td></tr></table>", "<div>%s</div>" % P, "<blockquote>%s</blockquote>" % P,
-    "<h2>доставка и сборка кухни</h2>", "<p>доставка и сборка кухни:</p>", "<p>[price] доставка и сборка кухни</p>",
-    "[spoiler]%s[/spoiler]" % P, "[spoiler]\n\nдоставка и сборка кухни\n\n[/spoiler]", "<p style='display:none'>доставка кухни</p>",
-    "<p>доставка и сборка кухни https://a.example/</p>", "<pre>доставка и сборка кухни</pre>", "<script>доставка кухни</script>",
-    "<!-- wp:group -->\n<div>%s</div>\n<!-- /wp:group -->" % P, "<!-- wp:paragraph -->\n<p>a</p>\n<!-- /wp:paragraph -->\nдоставка кухни"[33:],
-    "<h2>Источники</h2>%s" % P, "<h2>Источники</h2><h3>Книги</h3>%s" % P, "<p><strong>Источники</strong></p>%s" % P,
-    "<p>Источники:</p>%s" % P, "<p>доставка <strong>и сборка</p>", "<a href='/x/'>\n\nдоставка и сборка кухни\n\n</a>",
-    "<p>доставка и сборка кухни<img src='a.png'></p>", "<p>5 < 6 доставка кухни</p>", "", "<p></p>", "<p>&nbsp;</p>",
-    "<button>доставка и сборка кухни</button>", "текст <div>x</div>"[7:], "<p>доставка и сборка кухни<div>x</div></p>"])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "<p>Есть <a href='/x/'>ссылка</a>, доставка и сборка кухни.</p>",
+        "<ul><li>доставка и сборка кухни</li></ul>",
+        "<table><tr><td><p>доставка и сборка кухни</p></td></tr></table>",
+        "<div>%s</div>" % P,
+        "<blockquote>%s</blockquote>" % P,
+        "<h2>доставка и сборка кухни</h2>",
+        "<p>доставка и сборка кухни:</p>",
+        "<p>[price] доставка и сборка кухни</p>",
+        "[spoiler]%s[/spoiler]" % P,
+        '[su_box title="<b>x</b>"]%s[/su_box]' % P,
+        "[spoiler]\n\nдоставка и сборка кухни\n\n[/spoiler]",
+        "<p style='display:none'>доставка кухни</p>",
+        "<p>доставка и сборка кухни https://a.example/</p>",
+        "<pre>доставка и сборка кухни</pre>",
+        "<script>доставка кухни</script>",
+        "<!-- wp:group -->\n<div>%s</div>\n<!-- /wp:group -->" % P,
+        "<!-- wp:paragraph -->\n<p>a</p>\n<!-- /wp:paragraph -->\nдоставка кухни"[33:],
+        "<h2>Источники</h2>%s" % P,
+        "<h2>Источники</h2><h3>Книги</h3>%s" % P,
+        "<p><strong>Источники</strong></p>%s" % P,
+        "<p>Источники:</p>%s" % P,
+        "<p>доставка <strong>и сборка</p>",
+        "<a href='/x/'>\n\nдоставка и сборка кухни\n\n</a>",
+        "<p>доставка и сборка кухни<img src='a.png'></p>",
+        "<p>5 < 6 доставка кухни</p>",
+        "",
+        "<p></p>",
+        "<p>&nbsp;</p>",
+        "<button>доставка и сборка кухни</button>",
+        "текст <div>x</div>"[7:],
+        "<p>доставка и сборка кухни<div>x</div></p>",
+    ],
+)
 def test_no_place_outside_a_plain_top_level_paragraph(raw):
     assert found(raw) == []
 
 
-@pytest.mark.parametrize("raw,code", [
-    ("<p>доставка <!-- кухни</p>", "unclear_body"), ("<p>доставка</p><script>x", "unclear_body"), ("<p title=\"x>доставка</p>", "unclear_body"),
-    ("<p>доставка</p><![CDATA[x]]>", "unclear_body"), ("<?php x ?><p>доставка</p>", "unclear_body"), ("<p>доставка</p><textarea>", "unclear_body"),
-    ("ы" * 131_073, "too_big")])
+@pytest.mark.parametrize(
+    "raw,code",
+    [
+        ("<p>доставка <!-- кухни</p>", "unclear_body"),
+        ("<p>доставка</p><script>x", "unclear_body"),
+        ('<p title="x>доставка</p>', "unclear_body"),
+        ("<p>доставка</p><![CDATA[x]]>", "unclear_body"),
+        ("<?php x ?><p>доставка</p>", "unclear_body"),
+        ("<p>доставка</p><textarea>", "unclear_body"),
+        ("[su_box title=<b>x</b>]%s[/su_box]" % P, "unclear_body"),
+        ("ы" * 131_073, "too_big"),
+    ],
+)
 def test_markup_without_clear_borders_is_refused(raw, code):
     with pytest.raises(PageFileError) as e:
         wl.places(raw, TOPIC)
@@ -69,7 +115,9 @@ def test_markup_without_clear_borders_is_refused(raw, code):
 
 
 def test_words_near_tags_entities_and_soft_hyphens():
-    assert found("<p>Наша <strong>доставка кухни</strong>.</p>")[0][0] == wl.HTML  # вплотную к тегу слово может продолжаться
+    assert (
+        found("<p>Наша <strong>доставка кухни</strong>.</p>")[0][0] == wl.HTML
+    )  # вплотную к тегу слово может продолжаться
     assert found("<p>до&shy;ставка кухни.</p>")[0][0] == wl.HTML
     assert found("<p>&laquo;доставка кухни&raquo;&nbsp;есть</p>")[0] == (wl.WRAP, "доставка кухни")
     assert found("<p>доставка&nbsp;кухни есть</p>")[0][0] == wl.HTML
@@ -93,8 +141,18 @@ def test_title_with_signs_of_markup_is_safe():
     assert out.endswith("Кухни &amp; b шкафы /b 2026 ?</a></p>") and "<b>" not in out and "🙂" not in out
 
 
-@pytest.mark.parametrize("url", ["javascript:alert(1)", 'https://a.example/"x', "https://a.example/?p=1", "https://a.example/<b>",
-                                 "https://a.example", "//a.example/x/", "https://a.example/кухня/"])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "javascript:alert(1)",
+        'https://a.example/"x',
+        "https://a.example/?p=1",
+        "https://a.example/<b>",
+        "https://a.example",
+        "//a.example/x/",
+        "https://a.example/кухня/",
+    ],
+)
 def test_address_that_does_not_fit_an_attribute(url):
     with pytest.raises(PageFileError, match="bad_target"):
         wl.add(P, wl.places(P, TOPIC)[0], url)
@@ -112,25 +170,54 @@ def test_second_check_catches_a_wrong_place(at):
 
 def test_has_knows_all_spellings():
     base = "https://client.example/staraya/"
-    for href in ('"%s"' % URL, "'/dostavka-kuhni'", "../dostavka-kuhni/", '"http://www.client.example/dostavka%2Dkuhni/#a"'):
+    for href in (
+        '"%s"' % URL,
+        "'/dostavka-kuhni'",
+        "../dostavka-kuhni/",
+        '"http://www.client.example/dostavka%2Dkuhni/#a"',
+    ):
         assert wl.has("<a class=x href=%s>x</a>" % href, URL, base), href
     for href in ('"https://other.example/dostavka-kuhni/"', '"/dostavka-kuhni-2/"', '"https://[bad/"', '""'):
         assert not wl.has("<a href=%s>x</a>" % href, URL, base), href
-    assert not wl.has(P + URL, URL, base) and not wl.has('<link href="%s"><a data-href="%s">x</a>' % (URL, URL), URL, base)
+    assert not wl.has(P + URL, URL, base) and not wl.has(
+        '<link href="%s"><a data-href="%s">x</a>' % (URL, URL), URL, base
+    )
 
 
 def test_paragraph_is_looked_for_the_way_wordpress_shows_it():
     para = 'Цена "под ключ" - 10 тысяч'
-    assert wl.in_page(para, "<div><p>Цена &#171;под <b>ключ</b>&#187; &#8212; 10<br />тысяч.</p></div>")
-    assert not wl.in_page(para, "<p>Цена под ключ 10 тысячи</p>") and not wl.in_page("...", "<p>...</p>")
+    page = wl.page_words
+    assert wl.in_page(para, page("<div><p>Цена &#171;под <b>ключ</b>&#187; &#8212; 10<br />тысяч.</p></div>"))
+    assert not wl.in_page(para, page("<p>Цена под ключ 10 тысячи</p>")) and not wl.in_page("...", page("<p>...</p>"))
 
 
 # ---------- тот же расчет в плагине ----------
 
-BITS = ["<p>Быстрая доставка кухни.</p>", P, "\n\n", "\r\n\r\n", "Доставка и сборка кухни без тегов", "<h2>Цена</h2>", "<hr>",
-        "<!-- wp:paragraph -->\n<p>Сборка кухни 🙂 &amp; замер</p>\n<!-- /wp:paragraph -->", "<script>if (a < b) x = '<a ';</script>",
-        '<iframe src="https://v.example/?a=1&b=2"></iframe>', "[gallery ids=\"1\"]", "<p>Наша <em>быстрая</em> доставка кухни \\ тест</p>",
-        "<ul><li>доставка кухни</li></ul>", "<p>доставка <a href='/x/'>кухни</a></p>", "<div class='a'>сборка кухни</div>", "it's"]
+BITS = [
+    "<p>Быстрая доставка кухни.</p>",
+    P,
+    "\n\n",
+    "\r\n\r\n",
+    "Доставка и сборка кухни без тегов",
+    "<h2>Цена</h2>",
+    "<hr>",
+    "<!-- wp:paragraph -->\n<p>Сборка кухни 🙂 &amp; замер</p>\n<!-- /wp:paragraph -->",
+    "<script>if (a < b) x = '<a ';</script>",
+    '<iframe src="https://v.example/?a=1&b=2"></iframe>',
+    '[gallery ids="1"]',
+    "<p>Наша <em>быстрая</em> доставка кухни \\ тест</p>",
+    "<ul><li>доставка кухни</li></ul>",
+    "<p>доставка <a href='/x/'>кухни</a></p>",
+    "<div class='a'>сборка кухни</div>",
+    "it's",
+    '<a name="top" />',
+    "</a>",
+    "<p>5 < 6 и <3</p>",
+    "<p>a < b</p>",
+    '<img alt="a > b">',
+    '[su_box title="<b>x</b>"]Доставка кухни[/su_box]',
+    "[video title='a > b']",
+]
 RUN = r"""
 define('ABSPATH', '/');
 function add_action() {}
@@ -150,20 +237,26 @@ echo json_encode($out);
 
 
 def plugin(cases):
-    done = subprocess.run(["php", "-r", RUN, str(PLUGIN)], capture_output=True, text=True, timeout=60, check=False,
-                          input=json.dumps({"cases": cases}))
+    done = subprocess.run(
+        ["php", "-r", RUN, str(PLUGIN)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+        input=json.dumps({"cases": cases}),
+    )
     assert done.returncode == 0, done.stderr[-500:] + done.stdout[-500:]
     return json.loads(done.stdout)
 
 
 def ask(raw, place, **over):
-    return {"style": place.style, "words": place.words, "url": URL, "at": len(raw[:place.at].encode()), **over}
+    return {"style": place.style, "words": place.words, "url": URL, "at": len(raw[: place.at].encode()), **over}
 
 
 @pytest.mark.skipif(shutil.which("php") is None, reason="нет php")
 def test_plugin_builds_the_same_text_and_returns_the_old_one():
     rnd, cases, want = random.Random(1590), [], []
-    for _ in range(400):
+    for _ in range(800):
         raw = "".join(rnd.choice(BITS) for _ in range(rnd.randint(1, 7)))
         for place in wl.places(raw, rnd.choice([TOPIC, "Кухни & шкафы?", "Замер…"])):
             cases.append({"text": raw, "ask": ask(raw, place)})
@@ -176,13 +269,66 @@ def test_plugin_builds_the_same_text_and_returns_the_old_one():
 def test_plugin_takes_nothing_but_one_link_of_its_own_site():
     good = ask(P, wl.places(P, TOPIC)[0])
     line = {**good, "style": "html", "at": len(P.encode())}
-    bad = [{**good, "url": u} for u in ("https://evil.example/x/", "https://client.example.evil.example/", "javascript:alert(1)", "https://client.example/",
-                                        URL + '" onclick="x', URL + "?a=1", URL + "\n")]
+    bad = [
+        {**good, "url": u}
+        for u in (
+            "https://evil.example/x/",
+            "https://client.example.evil.example/",
+            "javascript:alert(1)",
+            "https://client.example/",
+            URL + '" onclick="x',
+            URL + "?a=1",
+            URL + "\n",
+        )
+    ]
     bad += [{**line, "words": w} for w in ("<script>x</script>", 'a" b', "[x]", "", "a\nb", "ы" * 201, "\\")]
-    bad += [{**good, "at": good["at"] + 1}, {**good, "at": -1}, {**good, "at": 10 ** 9}, {**good, "at": "3"}, {**good, "words": "другие слова"},
-            {**good, "style": "x"}, {**line, "at": 1}, {k: v for k, v in good.items() if k != "url"}, {**good, "words": ["x"]}]
+    bad += [
+        {**good, "at": good["at"] + 1},
+        {**good, "at": -1},
+        {**good, "at": 10**9},
+        {**good, "at": "3"},
+        {**good, "words": "другие слова"},
+        {**good, "style": "x"},
+        {**line, "at": 1},
+        {k: v for k, v in good.items() if k != "url"},
+        {**good, "words": ["x"]},
+    ]
     assert plugin([{"text": P, "ask": a} for a in bad]) == [[None, None]] * len(bad)
-    for text in ("<a href='/x/'>%s", "<script>%s", "<!-- %s", "<div title='%s", "<style>%s", "<textarea>%s"):
+    for text in (
+        "<a href='/x/'>%s",
+        "<script>%s",
+        "<!-- %s",
+        "<div title='%s",
+        "<style>%s",
+        "<textarea>%s",
+        '<img alt="a > %s">',
+        "[video title='%s']",
+        "<title>%s</title>",
+        "<noscript>%s</noscript>",
+        "<select><option>%s",
+        "<pre><code>x</code> %s",
+        "<button>%s",
+        "<svg/>%s",
+    ):
         raw = text % "доставка кухни"
         inside = {**good, "words": "доставка", "at": text.index("%")}
-        assert plugin([{"text": raw, "ask": inside}, {"text": raw, "ask": {**line, "at": text.index("%")}}]) == [[None, None]] * 2, text
+        assert (
+            plugin([{"text": raw, "ask": inside}, {"text": raw, "ask": {**line, "at": text.index("%")}}])
+            == [[None, None]] * 2
+        ), text
+
+
+@pytest.mark.skipif(shutil.which("php") is None, reason="нет php")
+def test_plugin_removes_only_the_link_with_the_same_words():
+    place = wl.places(P, TOPIC)[0]
+    good, new = ask(P, place), wl.add(P, place, URL)
+    done = subprocess.run(
+        ["php", "-r", RUN.replace("$c['text'], false", "$c['text'], true"), str(PLUGIN)],
+        capture_output=True,
+        text=True,
+        check=True,
+        input=json.dumps(
+            {"cases": [{"text": new, "ask": a} for a in (good, {**good, "words": "ж" * len(place.words)})]}
+        ),
+    )
+    assert [row[0] for row in json.loads(done.stdout)] == [P, None]

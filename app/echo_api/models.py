@@ -1181,8 +1181,9 @@ EDIT_STATUSES = ("proposed", "applying", "verified", "failed", "unknown", "stale
 
 class SiteEdit(Base):
     """Одна правка записи на сайте клиента (Issue #365, решение 109): что было, что станет, кто согласовал, итог.
-    Поля title и excerpt записи WordPress; link: внутренняя ссылка в тексте, только у старой записи. publication_id: запись опубликовали мы; пусто: старая запись сайта, ее
-    правит сотрудник по отдельному разрешению (Issue #1590). before_* это то, что прочитано с сайта до правки
+    Поля title и excerpt записи WordPress; link: внутренняя ссылка в тексте, только у старой
+    записи. publication_id: запись опубликовали мы; пусто: старая запись сайта, ее правит сотрудник по отдельному
+    разрешению (Issue #1590). before_* это то, что прочитано с сайта до правки
     (откат пишет его обратно); before_sha связывает согласие клиента с тем состоянием, которое он видел в предпросмотре.
     Одно действие на сайт за раз (частичный уникальный индекс) и одно открытое предложение на запись и поле."""
 
@@ -1217,8 +1218,8 @@ class SiteEdit(Base):
     before_sha: Mapped[str] = mapped_column(String(64))
     snapshot: Mapped[dict | None] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=True)
     # ссылка: url, title, style, at (байт текста), words, before, after (вокруг слов), before_sha256, after_sha256
-    link: Mapped[dict | None] = mapped_column(JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"),
-                                              nullable=True)
+    link: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     basis: Mapped[str] = mapped_column(String(40), default="manual")  # пункт плана оптимизации или manual
     status: Mapped[str] = mapped_column(String(16), default="proposed")
     phase: Mapped[str | None] = mapped_column(String(10), nullable=True)  # последнее действие на сайте: apply, rollback

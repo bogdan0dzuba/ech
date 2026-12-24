@@ -5,7 +5,7 @@
 остаются.
 
 Revision ID: 0129
-Revises: 0126
+Revises: 0127
 Create Date: 2026-12-24
 """
 from typing import Sequence, Union
@@ -15,13 +15,14 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = '0129'
-down_revision: Union[str, Sequence[str], None] = '0126'
+down_revision: Union[str, Sequence[str], None] = '0127'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    op.add_column('site_edit', sa.Column('link', sa.JSON().with_variant(postgresql.JSONB(), 'postgresql'), nullable=True))
+    op.add_column('site_edit', sa.Column(
+        'link', sa.JSON().with_variant(postgresql.JSONB(), 'postgresql'), nullable=True))
     op.drop_constraint('ck_site_edit_field', 'site_edit', type_='check')
     op.create_check_constraint('ck_site_edit_field', 'site_edit', "field IN ('title', 'excerpt', 'link')")
     op.create_check_constraint('ck_site_edit_link', 'site_edit', "(field = 'link') = (link IS NOT NULL)")

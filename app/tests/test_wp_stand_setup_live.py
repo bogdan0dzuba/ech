@@ -480,7 +480,8 @@ def test_reconcile_with_the_tick_never_takes_a_hidden_post_for_a_missing_one(plu
 
 def put(post, text):
     """Текст записи прямо в базе сайта: так он лежит у записей, которые писал администратор."""
-    php("global $wpdb;$wpdb->update($wpdb->posts,array('post_content'=>base64_decode('%s')),array('ID'=>%d));clean_post_cache(%d);"
+    php("global $wpdb;$wpdb->update($wpdb->posts,array('post_content'=>base64_decode('%s')),array('ID'=>%d));"
+        "clean_post_cache(%d);"
         % (base64.b64encode(text.encode()).decode(), post, post))
 
 
@@ -489,19 +490,23 @@ def text_of(post):
 
 
 HARD = ('<p style="color:red;display:grid" onclick="x()">A & B</p><iframe src="https://video.example/1"></iframe>'
-        '<script>var a = "x\\n";</script><form><input name="q"></form><svg><path d="M0"/></svg><a href="https://o.example" target="_blank">o</a>')
+        '<script>var a = "x\\n";</script><form><input name="q"></form><svg><path d="M0"/></svg>'
+        '<a href="https://o.example" target="_blank">o</a>')
 STYLES = {
     "wrap": "<p>В цену входят доставка и сборка кухни.</p>" + HARD, "html": "<p>О кухнях 🙂 it's.</p>" + HARD,
     "text": "Первый абзац о кухнях.\r\n\r\nВторой абзац.\r\n\r\n<h2>Видео</h2>" + HARD,
-    "block": "<!-- wp:paragraph -->\n<p>О кухнях.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:html -->\n" + HARD + "\n<!-- /wp:html -->"}
+    "block": "<!-- wp:paragraph -->\n<p>О кухнях.</p>\n<!-- /wp:paragraph -->\n\n"
+             "<!-- wp:html -->\n" + HARD + "\n<!-- /wp:html -->"}
 
 
 def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F811
     """Этап 2: текст, который WordPress «Автору» вычистил бы, остается прежним и со ссылкой, и после возврата."""
     from echo_api.publishing import wp_links as wl
     creds = creds_of(allow(old=True)[1])
-    goal = php("echo get_permalink(%d);" % made_by_admin(post_status="publish", post_type="page", post_name="d" + uuid.uuid4().hex[:8]))
-    row = "echo md5(serialize(array_diff_key((array)get_post(%d),array_flip(array('post_content','post_modified','post_modified_gmt')))));"
+    page = made_by_admin(post_status="publish", post_type="page", post_name="d" + uuid.uuid4().hex[:8])
+    goal = php("echo get_permalink(%d);" % page)
+    row = ("echo md5(serialize(array_diff_key((array)get_post(%d),"
+           "array_flip(array('post_content','post_modified','post_modified_gmt')))));")
     with factory(creds) as a:
         for style, text in STYLES.items():
             post = made_by_admin(post_status="publish", post_name="l" + uuid.uuid4().hex[:8])
@@ -511,7 +516,7 @@ def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F
             st = a.read_post(post, text=True)
             assert st.content == text
             place = wl.places(text, "Доставка и сборка кухни")[0]
-            assert place.style == style and wl.in_page(place.para, st.rendered)
+            assert place.style == style and wl.in_page(place.para, wl.page_words(st.rendered))
             new = wl.add(text, place, goal)
             link = {"style": style, "at": len(text[:place.at].encode()), "words": place.words, "url": goal,
                     "before_sha256": wl.sha(text), "after_sha256": wl.sha(new)}
@@ -525,9 +530,11 @@ def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F
             assert wl.has(shown, goal, STAND) and shown.count(goal) == 1
             version = php("echo base64_encode(array_values(wp_get_post_revisions(%d))[0]->post_content);" % post)
             assert base64.b64decode(version).decode() == new  # и версия, которую сохранил WordPress, целая
-            assert a.put_link(post, link, undo=True) == wl.sha(text) and text_of(post) == text and php(row % post) == other
+            assert a.put_link(post, link, undo=True) == wl.sha(text)
+            assert text_of(post) == text and php(row % post) == other
             # обычным сохранением тот же текст «Автор» не пронесет: право прежнее
-            assert "<script" not in rest(creds, "POST", "/posts/%d" % post, json={"content": new}).json()["content"]["raw"]
+            saved = rest(creds, "POST", "/posts/%d" % post, json={"content": new}).json()
+            assert "<script" not in saved["content"]["raw"]
         closed = [made_by_admin(post_status="draft"), made_by_admin(post_status="publish", post_type="page"),
                   made_by_admin(post_status="publish", post_password="x"), 999999]
         assert [a.link_state(p) for p in closed] == [None] * 4
@@ -538,7 +545,8 @@ def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F
     with adapter(pw, "author_test") as other_user, adapter(pw, "editor_test") as editor:
         assert other_user.link_state(post) is None and editor.link_state(post) is None
     url = STAND + "/wp-json/echo-ai-connect/v1/link/%d" % post
-    assert httpx.get(url, verify=_ctx()).status_code == 401 and httpx.post(url, verify=_ctx(), json=link).status_code == 401
+    assert httpx.get(url, verify=_ctx()).status_code == 401
+    assert httpx.post(url, verify=_ctx(), json=link).status_code == 401
     allow()  # отметку сняли
     with factory(creds) as a:
         assert a.link_state(post) is None

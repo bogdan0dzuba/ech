@@ -3628,7 +3628,7 @@ export interface AdminCompanyProfile {
   facts: AdminCompanyFact[];
 }
 
-/** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
+/** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Наши записи: заголовок и краткое описание. Старые записи сайта: еще и внутренняя ссылка в тексте. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
 /** link: внутренняя ссылка в тексте, только у старых записей. */
 export type SiteEditField = "title" | "excerpt" | "link";

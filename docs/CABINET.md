@@ -2146,7 +2146,7 @@ GA4: текущий день;
   409 `preview_changed` (предпросмотр устарел), `expired`, `permission_off`, `in_progress`, 429 `daily_limit` (5 записей на сайт за 24 часа).
   POST rollback и check: 202;
   rollback из `verified`, check из `unknown`, иначе 409 `wrong_state`;
-  оба разрешения на функцию не требуют (check только читает запись), доступ к WordPress нужен;
+  оба разрешения на функцию не требуют (check только читает запись, но ссылку, которой на странице не видно, убирает), доступ к WordPress нужен;
   rollback: не больше 2 записей на правку и 10 на сайт за 24 часа, иначе 429 `rollback_limit`.
   Смена сайта через `PUT /api/site` (другой хост или не WordPress) выключает разрешение и отклоняет открытые предложения (`site_changed`).
   Блок `old {open, enabled, allowed, version}` в GET: старые записи (решение 1598).

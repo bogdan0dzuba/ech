@@ -261,19 +261,29 @@ function echo_ai_connect_link_pieces($ask, $text) {
     return isset($lines[$ask['style']]) ? array(array($ask['at'], $lines[$ask['style']])) : null;
 }
 
-/** Место в обычном тексте: не внутри тега, комментария, скрипта, другой ссылки и похожего. */
+/** Место в обычном тексте: не внутри тега, комментария, шорткода, скрипта, другой ссылки и похожего. Неясно: нельзя. */
 function echo_ai_connect_link_place($text, $at) {
-    $before = preg_replace('/<(script|style|textarea|iframe|svg)[\s>].*?<\/\1\s*>|<!--.*?-->/is', '', substr($text, 0, $at)); // null: слишком сложно
-    if ($before === null || (int) strrpos('>' . $before, '<') > (int) strrpos('>' . $before, '>')
-        || strpos($before, '<!--') !== false) {
+    $before = substr($text, 0, $at);
+    $raw = 'script|style|textarea|title|iframe|noscript|noembed|xmp|pre|code|svg|object|video|audio|select';
+    $quoted = '"[^"]*"|\'[^\']*\'';
+    $marks = '~<!--.*?-->|<(' . $raw . ')(?=[\s/>]).*?</\1\s*>|</?([a-z][\w:-]*)(?:[^<>"\']|' . $quoted . ')*+>'
+        . '|\[/?[a-z][\w-]*(?:[^\[\]<>"\']|' . $quoted . ')*+\]~is';
+    $rest = preg_replace($marks, '', $before); // null: разобрать не вышло
+    if ($rest === null || preg_match('~<(?:[a-z/!?]|\z)|\[[^\]]*\z~i', $rest) || !is_int(preg_match_all($marks, $before, $found, PREG_SET_ORDER))) {
         return false;
     }
-    foreach (array('a', 'script', 'style', 'textarea', 'iframe', 'pre', 'code', 'button', 'svg') as $tag) {
-        if (preg_match_all('/<' . $tag . '[\s>]/i', $before) !== preg_match_all('/<\/' . $tag . '\s*>/i', $before)) {
-            return false;
+    $open = array('a' => 0, 'button' => 0);
+    foreach ($found as $mark) {
+        $name = isset($mark[2]) ? strtolower($mark[2]) : '';
+        $close = substr($mark[0], 0, 2) === '</';
+        if (!$close && $name !== '' && in_array($name, explode('|', $raw), true)) {
+            return false; // открыт и до места не закрыт
+        }
+        if (isset($open[$name]) && substr($mark[0], -2) !== '/>') {
+            $open[$name] = max(0, $open[$name] + ($close ? -1 : 1));
         }
     }
-    return true;
+    return array_sum($open) === 0;
 }
 
 /** Текст со ссылкой ($undo: без нее) или null: просьба не подходит к этому тексту. */
@@ -283,6 +293,9 @@ function echo_ai_connect_link_apply($ask, $text, $undo) {
         return null;
     }
     if ($undo) {
+        if ($ask['style'] === 'wrap' && substr($text, $pieces[0][0] + strlen($pieces[0][1]), strlen($ask['words'])) !== $ask['words']) {
+            return null;
+        }
         foreach ($pieces as $piece) { // первая уже вынута, поэтому место второй снова прежнее
             if (substr($text, $piece[0], strlen($piece[1])) !== $piece[1]) {
                 return null;
@@ -360,6 +373,7 @@ function echo_ai_connect_link_save($request) {
         return new WP_Error('echo_ai_connect_bad_link', 'Bad link', array('status' => 422));
     }
     echo_ai_connect_link_text($id, $new);
+    remove_action('publish_post', '_publish_post_hook', 5); // уведомление о ссылке (pingback) стало бы комментарием у другой записи
     $saved = wp_update_post(wp_slash(array('ID' => $id, 'post_content' => $new)), true);
     if (is_wp_error($saved)) {
         return new WP_Error('echo_ai_connect_not_saved', 'Not saved', array('status' => 500));

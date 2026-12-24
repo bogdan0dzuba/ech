@@ -438,6 +438,8 @@ def test_report_consent_is_logged_and_needs_switch_and_address(db, gw, monkeypat
     assert first is not None and db.get(Membership, (user.id, client.id)).mail_notify is None
     assert put(reports_on=True)[0] == 200  # повтор: дата согласия прежняя, в журнале одна запись
     monkeypatch.setenv("ECHO_REPORT_MAIL", "off")
+    seen = web.get("/api/notify/mail").json()
+    assert (seen["reports"], seen["reports_on"]) == (False, True)  # отметка видна, иначе от нее не отказаться
     assert put(reports_on=False)[1]["reports_on"] is False  # отказаться можно и при выключенном переключателе
     db.expire_all()
     assert db.get(Membership, (user.id, client.id)).mail_reports_at == first

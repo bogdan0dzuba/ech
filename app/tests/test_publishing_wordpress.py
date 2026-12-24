@@ -22,6 +22,7 @@ PUBLIC_IP = "93.184.216.34"
 SECRET = b"S" * 32
 NOW = datetime(2026, 12, 9, 12, 0, tzinfo=timezone.utc)
 LATE = {"attempt_started_at": NOW - timedelta(minutes=11), "now": NOW}  # сверка после паузы 10 минут
+EMPTY_LIST = {"X-WP-TotalPages": "1", "X-WP-Total": "0"}
 EDITOR_CAPS = {"edit_posts": True, "publish_posts": True, "edit_others_posts": True}
 
 
@@ -143,7 +144,8 @@ class FakeWordPress:
             if "search" in q and q["search"] not in p["content"]["raw"]:
                 continue
             hits.append(p)
-        return httpx.Response(200, json=hits, headers={"X-WP-TotalPages": "1"})
+        shown = [p for p in hits if not p.get("hidden")]  # как WordPress: пропускает молча, а в числе оставляет
+        return httpx.Response(200, json=shown, headers={"X-WP-TotalPages": "1", "X-WP-Total": str(len(hits))})
 
 
 def make(wp, **kw):
@@ -505,7 +507,7 @@ def test_key_found_by_slug_when_site_search_misses_it(wp):
     """Плагин поиска может вернуть пусто на search=...: запись с нашим ключом все равно находится по slug."""
     wp.add("kak-vybrat-kuhnyu-2", mark("echo-1-1") + "\nx")
     orig = wp._list
-    wp._list = lambda q: httpx.Response(200, json=[], headers={"X-WP-TotalPages": "1"}) if "search" in q else orig(q)
+    wp._list = lambda q: httpx.Response(200, json=[], headers=EMPTY_LIST) if "search" in q else orig(q)
     res = make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
     assert res.outcome == base.FOUND and res.post.external_id == "10"
 
@@ -514,6 +516,20 @@ def test_missing_total_pages_header_is_reconcile_error_not_not_found(wp):
     orig = wp._list
     wp._list = lambda q: httpx.Response(200, json=orig(q).json())  # CDN убрал X-WP-TotalPages
     with pytest.raises(ReconcileError):
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
+    wp._list = lambda q: httpx.Response(200, json=orig(q).json(), headers={"X-WP-TotalPages": "1"})  # нет X-WP-Total
+    with pytest.raises(ReconcileError):
+        make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
+
+
+@pytest.mark.parametrize("slug,text,status", [("drugoe-imya", mark("echo-1-1"), "draft"),
+                                              ("drugoe-imya", mark("echo-1-1"), "trash"),
+                                              ("kak-vybrat-kuhnyu", "чужая", "private")])
+def test_post_we_may_not_see_is_never_not_found(wp, slug, text, status):
+    """Право из отметки плагина чужих черновиков и личных записей не открывает (Issue #1590): нашу статью могли
+    передать другому автору и скрыть. «Не найдено» здесь выпустило бы ее второй раз."""
+    wp.add(slug, text, status)["hidden"] = True
+    with pytest.raises(ReconcileError, match="не видно"):
         make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
 
 
@@ -586,7 +602,7 @@ def test_fallback_by_author_finds_trashed_post_with_changed_slug_when_search_is_
     """5: плагин поиска вырезал комментарии из индекса, клиент сменил slug и удалил пост: находим по автору и корзине."""
     wp.add("klient-pomenyal__trashed", mark("echo-1-1") + "\nx", status="trash")
     orig = wp._list
-    wp._list = lambda q: httpx.Response(200, json=[], headers={"X-WP-TotalPages": "1"}) if "search" in q else orig(q)
+    wp._list = lambda q: httpx.Response(200, json=[], headers=EMPTY_LIST) if "search" in q else orig(q)
     res = make(wp).reconcile("echo-1-1", "kak-vybrat-kuhnyu", **LATE)
     assert res.outcome == base.FOUND and res.post.remote_status == "trash"
 

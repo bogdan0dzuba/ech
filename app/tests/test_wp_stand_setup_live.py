@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import subprocess
+import uuid
 import zipfile
 
 import httpx
@@ -18,6 +19,7 @@ from test_wp_stand_live import LIVE, STAND, _ctx, connect_author, factory, live_
 
 from echo_api import site_probe
 from echo_api import site_setup as ss
+from echo_api.publishing import base
 from echo_api.publishing.wordpress import EditError, WordPressCredentials
 
 pytestmark = pytest.mark.skipif(not LIVE, reason="нужен тестовый WordPress: WP_STAND_LIVE=1")
@@ -174,7 +176,7 @@ def test_whole_path_on_the_stand_and_undo(db, plugin, pw, monkeypatch):  # noqa:
     assert ops(db, cid, "install_wordpress")[0].status == "rolled_back" and "mc.yandex.ru" not in home()
 
 
-def allow(state="s" * 60, user="admin_test"):
+def allow(state="s" * 60, user="admin_test", old=False):
     """Нажатие «Разрешить» в браузере администратора: настоящий вход, страница плагина, форма с nonce."""
     import re
     php("wp_set_password('stand-pass-1', get_user_by('login','%s')->ID);" % user)
@@ -188,6 +190,9 @@ def allow(state="s" * 60, user="admin_test"):
                                ours[2].split("</form>", 1)[0])) if ours[1] else {}
         if form:
             form["action"] = "echo_ai_connect_allow"
+            assert 'name="echo_old_posts"' in ours[2] and " checked" not in ours[2].split("</form>", 1)[0]
+            if old:
+                form["echo_old_posts"] = "1"
         return page, browser.post("/wp-admin/admin-post.php", data=form) if form else None
 
 
@@ -257,3 +262,135 @@ def test_allow_needs_admin_state_and_untouched_author_role(plugin, pw):  # noqa:
         "$x->set_role('editor');}")
     second = allow()[1].headers["location"]
     assert first.split("user_login=")[1].split("&")[0] != second.split("user_login=")[1].split("&")[0]
+
+
+# ---------- отметка «старые записи» (Issue #1590) ----------
+
+OURS = "$u=get_users(array('role'=>'author','meta_key'=>'echo_ai_connect_created','meta_value'=>'1'))[0];"
+
+
+def creds_of(done):
+    from urllib.parse import parse_qs, urlsplit
+    got = {k: v[0] for k, v in parse_qs(urlsplit(done.headers["location"]).query).items()}
+    return WordPressCredentials(STAND, got["user_login"], got["password"])
+
+
+def rest(creds, method, route, **kw):
+    return httpx.request(method, STAND + "/wp-json/wp/v2" + route, auth=(creds.username, creds.app_password),
+                         verify=_ctx(), timeout=30, **kw)
+
+
+def made_by_admin(**post):
+    fields = "".join(",'%s'=>'%s'" % item for item in post.items())
+    return int(php("echo wp_insert_post(array('post_title'=>'Старая','post_content'=>'Текст'%s));" % fields))
+
+
+def old_right():
+    return php(OURS + "echo user_can($u->ID,'edit_others_posts')?'yes':'no';").strip() == "yes"
+
+
+def test_tick_opens_only_published_posts_of_other_people(plugin):
+    slug = "staraya-" + uuid.uuid4().hex[:8]
+    post, draft = made_by_admin(post_status="publish", post_name=slug), made_by_admin(post_status="draft")
+    private = made_by_admin(post_status="private")
+    sheet, block = made_by_admin(post_status="publish", post_type="page"), made_by_admin(
+        post_status="publish", post_type="wp_block")
+    comment = int(php("echo wp_insert_comment(array('comment_post_ID'=>%d,'comment_content'=>'x',"
+                      "'comment_approved'=>1));"
+                      % post))
+    edit = {"json": {"title": "Новая"}}
+    plain = creds_of(allow()[1])
+    assert not old_right() and rest(plain, "POST", "/posts/%d" % post, **edit).status_code == 403
+
+    creds = creds_of(allow(old=True)[1])
+    assert creds.username == plain.username and old_right()
+    with factory(creds) as a:
+        report = a.check_access()
+        assert report.ok and report.can_publish and report.can_reconcile and a.connect_state()["can_write"] is True
+        assert a.read_post(post).title == "Старая"
+    assert rest(creds, "POST", "/posts/%d" % post, **edit).json()["title"]["raw"] == "Новая"
+    closed = {"/posts/%d" % draft: "/posts", "/posts/%d" % private: "/posts", "/pages/%d" % sheet: "/pages",
+              "/blocks/%d" % block: "/blocks", "/comments/%d" % comment: "/comments"}
+    for route in closed:
+        body = {"json": {"content": "взлом"}}
+        assert rest(creds, "POST", route, **body).status_code in (401, 403), route
+        assert rest(creds, "DELETE", route).status_code in (401, 403), route
+    assert rest(creds, "DELETE", "/posts/%d" % post).status_code == 403
+    assert rest(creds, "GET", "/posts/%d" % draft, params={"context": "edit"}).status_code == 403
+    assert rest(creds, "POST", "/users/1", json={"name": "x"}).status_code == 403
+
+    # обходы права удалять: корзина и черновик через статус (и XML-RPC, где WordPress это пропускает), запись себе
+    assert rest(creds, "POST", "/posts/%d" % post, json={"status": "draft", "author": int(php(OURS + "echo $u->ID;")),
+                                                         "slug": "drugoy", "password": "x"}).status_code == 200
+    xml = "".join("<param><value>%s</value></param>" % v for v in (
+        "<int>1</int>", creds.username, creds.app_password, "<int>%d</int>" % post,
+        "<struct><member><name>post_status</name><value>trash</value></member></struct>"))
+    call = "<methodCall><methodName>wp.editPost</methodName><params>%s</params></methodCall>" % xml
+    answer = httpx.post(STAND + "/xmlrpc.php", verify=_ctx(), timeout=30, headers={"Content-Type": "text/xml"},
+                        content=call)
+    assert "<fault>" in answer.text
+    assert rest(creds, "DELETE", "/posts/%d" % post).status_code == 403
+    left = json.loads(php("$p=get_post(%d);echo wp_json_encode(array($p->post_status,$p->post_author,$p->post_password,"
+                          "$p->post_title,$p->post_name));" % post))
+    assert left == ["publish", php("echo get_current_user_id();"), "", "Новая", slug]
+    # роль понизили: личное право осталось бы, но чужие черновики и удаление закрыты по-прежнему,
+    # новое «Разрешить» его снимает
+    php(OURS + "$u->set_role('contributor');")
+    assert rest(creds, "POST", "/posts/%d" % draft, json={"title": "x"}).status_code == 403
+    assert rest(creds, "DELETE", "/posts/%d" % draft).status_code == 403
+    old_user = "get_user_by('login','%s')" % creds.username
+    allow()
+    assert php("echo empty(%s->caps['edit_others_posts'])?'off':'on';" % old_user) == "off"
+    php("foreach(get_users(array('role'=>'author','meta_key'=>'echo_ai_connect_created')) as $x)"
+        "$x->set_role('subscriber');"
+        "%s->set_role('author');" % old_user)
+    creds = creds_of(allow(old=True)[1])
+    assert creds.username == plain.username
+    again = creds_of(allow()[1])  # нажали «Разрешить» без отметки: старые записи закрыты и прежнему паролю
+    assert again.username == creds.username and not old_right()
+    for who in (creds, again):
+        assert rest(who, "POST", "/posts/%d" % post, **edit).status_code == 403
+        assert rest(who, "POST", "/posts", json={"title": "Своя", "status": "draft"}).status_code == 201
+
+
+def test_connected_client_uses_the_settings_page_and_keeps_the_password(plugin):
+    creds = creds_of(allow()[1])
+    form = "%s$_REQUEST['echo_ai_connect_old_nonce']=$_POST['echo_ai_connect_old_nonce']=" \
+           "wp_create_nonce('echo_ai_connect_old');echo_ai_connect_page();"
+    assert "может исправлять старые записи" in php(form % "$_POST['echo_old_posts']='1';") and old_right()
+    with factory(creds) as a:
+        assert a.check_access().can_reconcile
+    assert "закрыты" in php(form % "") and not old_right()
+    with factory(creds) as a:
+        assert a.check_access().ok and not a.check_access().can_reconcile
+    assert "1" not in php("$_POST['echo_ai_connect_old_nonce']='x';$_POST['echo_old_posts']='1';"
+                          "add_filter('wp_die_handler',fn()=>function(){exit(0);});echo_ai_connect_page();echo '1';")
+    assert not old_right()  # чужой nonce
+
+
+def test_update_keeps_the_tick_and_switching_off_drops_it(plugin, tmp_path):
+    allow(old=True)
+    archive = tmp_path / "echo-ai-connect.zip"
+    archive.write_bytes(ss.plugin_zip())
+    php("require_once ABSPATH.'wp-admin/includes/class-wp-upgrader.php';define('FS_METHOD','direct');"
+        "$r=(new Plugin_Upgrader(new Automatic_Upgrader_Skin()))->install('%s',array('overwrite_package'=>true));"
+        "if($r!==true)exit(3);" % archive)
+    assert php("echo is_plugin_active('echo-ai-connect/echo-ai-connect.php')?'on':'off';") == "on" and old_right()
+    php("deactivate_plugins('echo-ai-connect/echo-ai-connect.php');")
+    assert not old_right()
+
+
+def test_reconcile_with_the_tick_never_takes_a_hidden_post_for_a_missing_one(plugin):
+    """Вместе с правом включается автоматическая сверка публикаций: скрытая от нас запись не «не найдено»."""
+    from test_publishing_wordpress import LATE
+
+    slug, key = "stand-" + uuid.uuid4().hex[:8], "echo-1-" + str(uuid.uuid4().int % 10**9)
+    with factory(creds_of(allow(old=True)[1])) as a:
+        assert a.reconcile(key, slug, **LATE).outcome == base.NOT_FOUND
+        content = "<!-- ref:%s --> Текст" % a._token(key)
+        mine = made_by_admin(post_status="publish", post_name=slug, post_content=content)
+        assert a.reconcile(key, slug, **LATE).outcome == base.FOUND  # автора сменили, запись вышла
+        for status in ("draft", "private", "trash"):
+            php("wp_update_post(array('ID'=>%d,'post_status'=>'%s'));" % (mine, status))
+            with pytest.raises(base.ReconcileError, match="не видно"):
+                a.reconcile(key, slug, **LATE)

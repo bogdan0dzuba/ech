@@ -3,7 +3,7 @@
  * Plugin Name: Echo AI Connect
  * Plugin URI: https://echo-ai.tech/
  * Description: Подключает сайт к Echo AI: по кнопке администратора создает отдельного пользователя с ролью «Автор», ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google. Исправлять старые записи сайта разрешает только отдельная отметка администратора. Произвольный код не принимает.
- * Version: 1.2.0
+ * Version: 1.3.0
  * Requires at least: 5.6
  * Requires PHP: 7.2
  * Author: Echo AI
@@ -189,6 +189,10 @@ function echo_ai_connect_unchanged($data, $raw) {
                 $data[$key] = wp_slash($was[$key]);
             }
         }
+        // Текст, который собрал сам плагин: прежний и одна ссылка (echo_ai_connect_link_save)
+        if (isset($raw['post_content']) && wp_unslash($raw['post_content']) === echo_ai_connect_link_text($id)) {
+            $data['post_content'] = $raw['post_content'];
+        }
     }
     return $data;
 }
@@ -214,6 +218,154 @@ function echo_ai_connect_keep($data, $sent, $raw = array()) {
     return $data;
 }
 add_filter('wp_insert_post_data', 'echo_ai_connect_keep', PHP_INT_MAX, 3);
+
+/**
+ * Одна внутренняя ссылка в тексте записи. Текст целиком плагин не принимает: сервер называет место, слова и адрес
+ * страницы этого же сайта, а ссылку вставляет и убирает сам плагин. Остальной текст остается прежним до байта, поэтому
+ * чистить его незачем. Хеши текста до и после обязательны: запись успели изменить, значит, ничего не пишем.
+ */
+function echo_ai_connect_link_text($id, $text = null) {
+    static $texts = array();
+    if ($text !== null) {
+        $texts[$id] = $text;
+    }
+    return isset($texts[$id]) ? $texts[$id] : null;
+}
+
+/** Вставки array(место в байтах, текст) для ссылки или null, если просьба не того вида. $text: текст записи сейчас. */
+function echo_ai_connect_link_pieces($ask, $text) {
+    foreach (array('style', 'words', 'url') as $key) {
+        if (!isset($ask[$key]) || !is_string($ask[$key])) {
+            return null;
+        }
+    }
+    $home = home_url('/');
+    if (!isset($ask['at']) || !is_int($ask['at']) || $ask['at'] < 0 || $ask['at'] > strlen($text)
+        || strpos($ask['url'], $home) !== 0 || preg_match('/[\s"\'<>&?#]/', $home)
+        || !preg_match('/\A[A-Za-z0-9\/_.~%-]{1,3000}\z/', substr($ask['url'], strlen($home)))
+        || !preg_match('/\A[^<>\[\]{}|$`"\\\\\x00-\x1f]{1,200}\z/u', $ask['words'])) {
+        return null;
+    }
+    $open = '<a href="' . $ask['url'] . '">';
+    if ($ask['style'] === 'wrap') { // слова уже стоят в тексте
+        return array(array($ask['at'], $open), array($ask['at'] + strlen($ask['words']), '</a>'));
+    }
+    $line = 'Читайте также: ' . $open . str_replace('&', '&amp;', $ask['words']) . '</a>'
+        . (preg_match('/[?!…]\z/u', $ask['words']) ? '' : '.');
+    $eol = strpos($text, "\r\n") === false ? "\n" : "\r\n";
+    $lines = array(
+        'text' => $eol . $eol . $line,
+        'html' => $eol . '<p>' . $line . '</p>',
+        'block' => $eol . $eol . '<!-- wp:paragraph -->' . $eol . '<p>' . $line . '</p>' . $eol . '<!-- /wp:paragraph -->',
+    );
+    return isset($lines[$ask['style']]) ? array(array($ask['at'], $lines[$ask['style']])) : null;
+}
+
+/** Место в обычном тексте: не внутри тега, комментария, скрипта, другой ссылки и похожего. */
+function echo_ai_connect_link_place($text, $at) {
+    $before = preg_replace('/<(script|style|textarea|iframe|svg)[\s>].*?<\/\1\s*>|<!--.*?-->/is', '', substr($text, 0, $at)); // null: слишком сложно
+    if ($before === null || (int) strrpos('>' . $before, '<') > (int) strrpos('>' . $before, '>')
+        || strpos($before, '<!--') !== false) {
+        return false;
+    }
+    foreach (array('a', 'script', 'style', 'textarea', 'iframe', 'pre', 'code', 'button', 'svg') as $tag) {
+        if (preg_match_all('/<' . $tag . '[\s>]/i', $before) !== preg_match_all('/<\/' . $tag . '\s*>/i', $before)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** Текст со ссылкой ($undo: без нее) или null: просьба не подходит к этому тексту. */
+function echo_ai_connect_link_apply($ask, $text, $undo) {
+    $pieces = echo_ai_connect_link_pieces($ask, $text);
+    if ($pieces === null) {
+        return null;
+    }
+    if ($undo) {
+        foreach ($pieces as $piece) { // первая уже вынута, поэтому место второй снова прежнее
+            if (substr($text, $piece[0], strlen($piece[1])) !== $piece[1]) {
+                return null;
+            }
+            $text = substr($text, 0, $piece[0]) . substr($text, $piece[0] + strlen($piece[1]));
+        }
+        return $text;
+    }
+    if (!echo_ai_connect_link_place($text, $ask['at'])
+        || ($ask['style'] === 'wrap' && substr($text, $ask['at'], strlen($ask['words'])) !== $ask['words'])) {
+        return null;
+    }
+    foreach (array_reverse($pieces) as $piece) {
+        $text = substr($text, 0, $piece[0]) . $piece[1] . substr($text, $piece[0]);
+    }
+    return $text;
+}
+
+/** Страницу собрал конструктор: на сайте показан его текст, а не текст записи, и ссылка в записи никому не видна. */
+function echo_ai_connect_builder($id) {
+    $keys = array('_elementor_edit_mode', '_fl_builder_enabled', '_et_pb_use_builder', '_bricks_editor_mode', '_bricks_page_content_2',
+        'ct_builder_shortcodes', 'ct_builder_json', '_ct_builder_json', '_ct_builder_shortcodes', '_breakdance_data', 'breakdance_data',
+        'brizy', 'brizy_post_uid', '_themify_builder_settings_json', 'tve_updated_post', 'panels_data', 'vcv-pageContent',
+        '_seedprod_page', 'mfn-page-items');
+    foreach ($keys as $key) {
+        $value = get_post_meta($id, $key, true);
+        if (!empty($value) && !in_array($value, array('off', 'no', 'false', 'default', 'wordpress'), true)) {
+            return true;
+        }
+    }
+    $post = get_post($id);
+    return $post && $post->post_content_filtered !== ''; // текст пишут в другом виде (Markdown), и он ссылку затрет
+}
+
+function echo_ai_connect_link_reply($id) {
+    clean_post_cache($id);
+    $post = get_post($id);
+    $response = new WP_REST_Response(array(
+        'plugin' => 'echo-ai-connect',
+        'post' => $id,
+        'content_sha256' => hash('sha256', $post ? $post->post_content : ''),
+        'builder' => echo_ai_connect_builder($id),
+    ));
+    $response->header('Cache-Control', 'no-store');
+    return $response;
+}
+
+/** Ссылку ставит только пользователь, которого создал плагин, и только в опубликованной записи, открытой ему для правки. */
+function echo_ai_connect_link_allowed($request) {
+    $id = absint($request['post']);
+    $post = $id ? get_post($id) : null;
+    return $post && $post->post_type === 'post' && $post->post_status === 'publish' && $post->post_password === ''
+        && echo_ai_connect_is_marked(get_current_user_id()) && current_user_can('edit_post', $id);
+}
+
+function echo_ai_connect_link_save($request) {
+    $id = absint($request['post']);
+    $ask = $request->get_json_params();
+    $undo = isset($ask['undo']) && $ask['undo'] === true;
+    $hashes = array();
+    foreach (array('before', 'after') as $key) {
+        if (!isset($ask[$key]) || !is_string($ask[$key]) || !preg_match('/\A[0-9a-f]{64}\z/', $ask[$key])) {
+            return new WP_Error('echo_ai_connect_bad_link', 'Bad link', array('status' => 422));
+        }
+        $hashes[] = $ask[$key];
+    }
+    list($from, $to) = $undo ? array_reverse($hashes) : $hashes;
+    clean_post_cache($id); // сверяем с базой, а не с кешем объектов
+    $now = get_post($id)->post_content;
+    if (hash('sha256', $now) !== $from) {
+        return new WP_Error('echo_ai_connect_changed', 'Changed', array('status' => 409));
+    }
+    $new = echo_ai_connect_link_apply($ask, $now, $undo);
+    if ($new === null || hash('sha256', $new) !== $to || (!$undo && echo_ai_connect_builder($id))) {
+        return new WP_Error('echo_ai_connect_bad_link', 'Bad link', array('status' => 422));
+    }
+    echo_ai_connect_link_text($id, $new);
+    $saved = wp_update_post(wp_slash(array('ID' => $id, 'post_content' => $new)), true);
+    if (is_wp_error($saved)) {
+        return new WP_Error('echo_ai_connect_not_saved', 'Not saved', array('status' => 500));
+    }
+    return echo_ai_connect_link_reply($id);
+}
 
 // Плагин выключен: сужать право больше некому, поэтому старые записи закрываем. Обновление плагина сюда не попадает
 register_deactivation_hook(__FILE__, function () {
@@ -259,7 +411,7 @@ ym(<?php echo esc_js($id); ?>,"init",{clickmap:true,trackLinks:true,accurateTrac
 function echo_ai_connect_reply($status = 200, $extra = array()) {
     $data = array(
         'plugin' => 'echo-ai-connect',
-        'version' => '1.2.0',
+        'version' => '1.3.0',
         'can_write' => echo_ai_connect_can_write(),
         'keeps_text' => echo_ai_connect_is_marked(get_current_user_id()), // правка заголовка не портит текст записи (echo_ai_connect_unchanged)
         'values' => echo_ai_connect_values(),
@@ -275,8 +427,22 @@ add_action('rest_api_init', function () {
         'methods' => 'GET',
         'permission_callback' => '__return_true',
         'callback' => function () {
-            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.2.0'));
+            return new WP_REST_Response(array('plugin' => 'echo-ai-connect', 'version' => '1.3.0'));
         },
+    ));
+    register_rest_route('echo-ai-connect/v1', '/link/(?P<post>\d+)', array(
+        array(
+            'methods' => 'GET',
+            'permission_callback' => 'echo_ai_connect_link_allowed',
+            'callback' => function ($request) {
+                return echo_ai_connect_link_reply(absint($request['post']));
+            },
+        ),
+        array(
+            'methods' => 'POST',
+            'permission_callback' => 'echo_ai_connect_link_allowed',
+            'callback' => 'echo_ai_connect_link_save',
+        ),
     ));
     register_rest_route('echo-ai-connect/v1', '/settings', array(
         array(

@@ -5,7 +5,7 @@ const SITE = "https://example.ru";
 const at = "2026-12-24T09:00:00+00:00";
 
 export const demoOldEdit = (over: Partial<SiteEditItem> = {}): SiteEditItem => ({
-  id: "o1", publication_id: "", old: true, post_url: `${SITE}/kak-vybrat-kuhnyu/`, field: "title", before: "Кухни", after: "Как выбрать кухню: таблица размеров", basis: "manual",
+  id: "o1", publication_id: "", old: true, post_url: `${SITE}/kak-vybrat-kuhnyu/`, field: "title", link: null, before: "Кухни", after: "Как выбрать кухню: таблица размеров", basis: "manual",
   status: "verified", status_text: "", error: null, before_sha: "a".repeat(64), created_at: at, expires_at: "2026-12-27T09:00:00+00:00", verified_at: at,
   can_approve: false, can_reject: false, can_rollback: true, can_check: false, ...over,
 });
@@ -22,6 +22,12 @@ export function demoOldPostsApi(): OldPostsApi {
     getOldPosts: async () => s,
     proposeOldPost: async ({ url, field, value }) => {
       if (!url.includes("example.ru")) throw new ApiRequestError("foreign_site", 409);
+      if (field === "link") {
+        const link = { url: value.trim(), title: "Доставка и сборка", words: "доставка и сборка", before: "В цену входят ", after: " кухни." };
+        if (!link.url.includes("example.ru")) throw new ApiRequestError("target_foreign", 409);
+        s = { ...s, edits: [demoOldEdit({ id: `o${s.edits.length + 1}`, post_url: url.trim(), field, link, before: "В цену входят доставка и сборка кухни.", after: "В цену входят доставка и сборка кухни.", status: "proposed", verified_at: null, can_approve: true, can_reject: true, can_rollback: false }), ...s.edits] };
+        return s;
+      }
       if (/[<>]/.test(value)) throw new ApiRequestError("bad_value", 422);
       s = { ...s, edits: [demoOldEdit({ id: `o${s.edits.length + 1}`, post_url: url.trim(), field, before: field === "title" ? "Фасады" : "", after: value.trim(), status: "proposed", verified_at: null, can_approve: true, can_reject: true, can_rollback: false }), ...s.edits] };
       return s;

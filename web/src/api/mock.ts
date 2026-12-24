@@ -3393,6 +3393,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         old: false,
         post_url: DEMO_POSTS[0].url,
         field: input.field,
+        link: null,
         before: input.field === "title" ? "Кухни" : "",
         after: input.value.trim(),
         basis: "manual",

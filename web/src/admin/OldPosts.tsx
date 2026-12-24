@@ -55,13 +55,14 @@ function Body({ first, own }: { first: SiteEditState; own: ReturnType<ReturnType
     } finally { setBusy(false); }
   };
   const lack = missing(s);
+  const linking = field === "link";
   const max = field === "title" ? s.limits.title_max : s.limits.excerpt_max;
   return (
     <>
       {lack ? <p className="small" role="status">{lack}</p> : (
         <form className="card stack" onSubmit={(e) => {
           e.preventDefault();
-          void run(() => own.proposeOldPost({ url, field, value })).then((ok) => { if (ok) setValue(""); });
+          void run(() => own.proposeOldPost({ url, field, value })).then((ok) => { if (ok && !linking) setValue(""); });
         }}>
           <label className="stack small">
             Адрес записи
@@ -69,15 +70,24 @@ function Body({ first, own }: { first: SiteEditState; own: ReturnType<ReturnType
           </label>
           <label className="stack small">
             Что менять
-            <select className="input" value={field} onChange={(e) => setField(e.target.value as SiteEditField)}>
+            <select className="input" value={field} onChange={(e) => { const next = e.target.value as SiteEditField; if ((next === "link") !== linking) setValue(""); setField(next); }}>
               <option value="title">{FIELD.title}</option>
               <option value="excerpt">{FIELD.excerpt}</option>
+              <option value="link">{FIELD.link}</option>
             </select>
           </label>
-          <label className="stack small">
-            Новое значение (до {max} знаков, одна строка, без тегов)
-            <textarea className="input" rows={2} value={value} maxLength={max} onChange={(e) => setValue(e.target.value)} />
-          </label>
+          {linking ? (
+            <label className="stack small">
+              Куда ведет ссылка: адрес страницы этого же сайта
+              <input className="input" value={value} maxLength={1000} inputMode="url" autoComplete="off" onChange={(e) => setValue(e.target.value)} />
+            </label>
+          ) : (
+            <label className="stack small">
+              Новое значение (до {max} знаков, одна строка, без тегов)
+              <textarea className="input" rows={2} value={value} maxLength={max} onChange={(e) => setValue(e.target.value)} />
+            </label>
+          )}
+          {linking && <p className="small muted">Место в тексте подберем сами. Не подошло: отклоните и нажмите «Показать предпросмотр» еще раз, предложим другое.</p>}
           <div className="row">
             <button className="btn primary" type="submit" disabled={busy || !url.trim() || !value.trim()}>{busy ? "Читаем сайт…" : "Показать предпросмотр"}</button>
             <span className="small muted">Сайт только прочитаем. За сутки правок: {s.limits.used_today} из {s.limits.per_day}.</span>

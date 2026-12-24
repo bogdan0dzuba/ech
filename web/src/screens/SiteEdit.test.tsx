@@ -13,6 +13,7 @@ const edit = (over: Partial<SiteEditItem> = {}): SiteEditItem => ({
   id: "e1",
   publication_id: "p1",
   old: false,
+  link: null,
   post_url: "https://shop.ru/kak-vybrat/",
   field: "title",
   before: "Кухни",

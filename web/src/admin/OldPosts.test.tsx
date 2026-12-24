@@ -56,6 +56,24 @@ describe("Старые записи WordPress в карточке клиента
     expect(own.getOldPosts).toHaveBeenCalledTimes(2);
   });
 
+  it("внутренняя ссылка: вместо текста адрес страницы, в предпросмотре видны слова ссылки и куда она ведет", async () => {
+    const link = { url: "https://example.ru/dostavka/", title: "Доставка", words: "доставка кухни", before: "В цену входит ", after: " по городу." };
+    const offered = demoOldEdit({ id: "p2", field: "link", link, before: "В цену входит доставка кухни по городу.", after: "В цену входит доставка кухни по городу.", status: "proposed", can_approve: true, can_reject: true, can_rollback: false });
+    const { own } = show(demoOldPosts({ edits: [] }), { proposeOldPost: vi.fn(async () => demoOldPosts({ edits: [offered] })) });
+    await screen.findByRole("button", { name: "Показать предпросмотр" });
+    fill(/Адрес записи/, "https://example.ru/a/");
+    fill(/Новое значение/, "Заголовок");
+    fill(/Что менять/, "link");
+    expect((screen.getByLabelText(/Куда ведет ссылка/) as HTMLInputElement).value).toBe(""); // заголовок адресом не станет
+    fill(/Куда ведет ссылка/, link.url);
+    fireEvent.click(screen.getByRole("button", { name: "Показать предпросмотр" }));
+    await waitFor(() => expect(own.proposeOldPost).toHaveBeenCalledWith({ url: "https://example.ru/a/", field: "link", value: link.url }));
+    const after = await screen.findByTestId("edit-after");
+    expect([after.textContent, after.querySelector("strong")?.textContent]).toEqual([offered.after, link.words]);
+    expect(screen.getByText("Ссылка ведет на «Доставка»: https://example.ru/dostavka/")).toBeTruthy();
+    expect((screen.getByLabelText(/Куда ведет ссылка/) as HTMLInputElement).value).toBe(link.url); // место не подошло: можно спросить еще раз
+  });
+
   it("разметка в прежнем значении: сказано, где исправить", async () => {
     show(demoOldPosts({ edits: [] }), { proposeOldPost: vi.fn(async () => { throw new ApiRequestError("has_markup", 409); }) });
     await screen.findByRole("button", { name: "Показать предпросмотр" });

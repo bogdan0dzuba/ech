@@ -1,7 +1,7 @@
 === Echo AI Connect ===
 Requires at least: 5.6
 Requires PHP: 7.2
-Stable tag: 1.2.0
+Stable tag: 1.3.0
 License: GPL-2.0-or-later
 
 Подключает сайт к Echo AI одной кнопкой, ставит код Яндекс Метрики и метатеги подтверждения прав Яндекса и Google.

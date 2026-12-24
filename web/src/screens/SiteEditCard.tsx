@@ -1,8 +1,13 @@
-import type { SiteEditItem } from "../api/types";
+import type { SiteEditItem, SiteEditLink } from "../api/types";
 import { Badge, fmtDate } from "../ui/kit";
 import { editReason, FIELD, STATUS } from "./siteEditModel";
 
 export type EditAct = "approve" | "reject" | "rollback" | "check";
+
+/** Абзац со ссылкой: слова, которые станут ссылкой, подчеркнуты. Сама ссылка не нажимается: на сайте ее может еще не быть. */
+function LinkText({ link }: { link: SiteEditLink }) {
+  return <>{link.before}<strong style={{ textDecoration: "underline" }}>{link.words}</strong>{link.after}</>;
+}
 
 /** Одна правка записи: «было / станет», причина и кнопки. owner: кто решает (владелец или, для старых записей, сотрудник). */
 export function EditCard({ item, owner, enabled, busy, onAct }: { item: SiteEditItem; owner: boolean; enabled: boolean; busy: boolean; onAct: (kind: EditAct, item: SiteEditItem) => void }) {
@@ -25,10 +30,11 @@ export function EditCard({ item, owner, enabled, busy, onAct }: { item: SiteEdit
         <div>
           <div className="muted">Станет</div>
           <div data-testid="edit-after">
-            <strong>{item.after}</strong>
+            {item.link ? <LinkText link={item.link} /> : <strong>{item.after}</strong>}
           </div>
         </div>
       </div>
+      {item.link && <p className="small" style={{ margin: 0, overflowWrap: "anywhere" }}>Ссылка ведет на «{item.link.title}»: {item.link.url}</p>}
       {reason && <p className="small" data-testid="edit-reason">{reason}</p>}
       {item.status === "proposed" && (
         <p className="small muted">

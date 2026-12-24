@@ -478,7 +478,75 @@ def test_reconcile_with_the_tick_never_takes_a_hidden_post_for_a_missing_one(plu
                 a.reconcile(key, slug, **LATE)
 
 
-def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin):
+def put(post, text):
+    """Текст записи прямо в базе сайта: так он лежит у записей, которые писал администратор."""
+    php("global $wpdb;$wpdb->update($wpdb->posts,array('post_content'=>base64_decode('%s')),array('ID'=>%d));clean_post_cache(%d);"
+        % (base64.b64encode(text.encode()).decode(), post, post))
+
+
+def text_of(post):
+    return base64.b64decode(php("echo base64_encode(get_post(%d)->post_content);" % post)).decode()
+
+
+HARD = ('<p style="color:red;display:grid" onclick="x()">A & B</p><iframe src="https://video.example/1"></iframe>'
+        '<script>var a = "x\\n";</script><form><input name="q"></form><svg><path d="M0"/></svg><a href="https://o.example" target="_blank">o</a>')
+STYLES = {
+    "wrap": "<p>В цену входят доставка и сборка кухни.</p>" + HARD, "html": "<p>О кухнях 🙂 it's.</p>" + HARD,
+    "text": "Первый абзац о кухнях.\r\n\r\nВторой абзац.\r\n\r\n<h2>Видео</h2>" + HARD,
+    "block": "<!-- wp:paragraph -->\n<p>О кухнях.</p>\n<!-- /wp:paragraph -->\n\n<!-- wp:html -->\n" + HARD + "\n<!-- /wp:html -->"}
+
+
+def test_plugin_puts_one_link_and_keeps_every_other_byte(plugin, pw):  # noqa: F811
+    """Этап 2: текст, который WordPress «Автору» вычистил бы, остается прежним и со ссылкой, и после возврата."""
+    from echo_api.publishing import wp_links as wl
+    creds = creds_of(allow(old=True)[1])
+    goal = php("echo get_permalink(%d);" % made_by_admin(post_status="publish", post_type="page", post_name="d" + uuid.uuid4().hex[:8]))
+    row = "echo md5(serialize(array_diff_key((array)get_post(%d),array_flip(array('post_content','post_modified','post_modified_gmt')))));"
+    with factory(creds) as a:
+        for style, text in STYLES.items():
+            post = made_by_admin(post_status="publish", post_name="l" + uuid.uuid4().hex[:8])
+            put(post, text)
+            other = php(row % post)
+            assert a.link_state(post) == {"content_sha256": wl.sha(text), "builder": False}
+            st = a.read_post(post, text=True)
+            assert st.content == text
+            place = wl.places(text, "Доставка и сборка кухни")[0]
+            assert place.style == style and wl.in_page(place.para, st.rendered)
+            new = wl.add(text, place, goal)
+            link = {"style": style, "at": len(text[:place.at].encode()), "words": place.words, "url": goal,
+                    "before_sha256": wl.sha(text), "after_sha256": wl.sha(new)}
+            with pytest.raises(EditError, match="refused"):
+                a.put_link(post, {**link, "url": "https://evil.example/x/"})
+            with pytest.raises(EditError, match="conflict"):
+                a.put_link(post, {**link, "before_sha256": "0" * 64})
+            assert text_of(post) == text
+            assert a.put_link(post, link) == wl.sha(new) and text_of(post) == new and php(row % post) == other
+            shown = a.read_post(post, text=True).rendered
+            assert wl.has(shown, goal, STAND) and shown.count(goal) == 1
+            version = php("echo base64_encode(array_values(wp_get_post_revisions(%d))[0]->post_content);" % post)
+            assert base64.b64decode(version).decode() == new  # и версия, которую сохранил WordPress, целая
+            assert a.put_link(post, link, undo=True) == wl.sha(text) and text_of(post) == text and php(row % post) == other
+            # обычным сохранением тот же текст «Автор» не пронесет: право прежнее
+            assert "<script" not in rest(creds, "POST", "/posts/%d" % post, json={"content": new}).json()["content"]["raw"]
+        closed = [made_by_admin(post_status="draft"), made_by_admin(post_status="publish", post_type="page"),
+                  made_by_admin(post_status="publish", post_password="x"), 999999]
+        assert [a.link_state(p) for p in closed] == [None] * 4
+        built = made_by_admin(post_status="publish")
+        php("update_post_meta(%d,'_elementor_edit_mode','builder');" % built)
+        assert a.link_state(built)["builder"] is True
+    save_form("author_test")
+    with adapter(pw, "author_test") as other_user, adapter(pw, "editor_test") as editor:
+        assert other_user.link_state(post) is None and editor.link_state(post) is None
+    url = STAND + "/wp-json/echo-ai-connect/v1/link/%d" % post
+    assert httpx.get(url, verify=_ctx()).status_code == 401 and httpx.post(url, verify=_ctx(), json=link).status_code == 401
+    allow()  # отметку сняли
+    with factory(creds) as a:
+        assert a.link_state(post) is None
+        with pytest.raises(EditError, match="forbidden"):
+            a.put_link(post, link)
+
+
+def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin, monkeypatch):
     """Этап 1 Issue #1590 целиком: разрешение владельца, адрес, предпросмотр, согласие сотрудника, сверка, возврат."""
     text = '<p>Текст</p><iframe src="https://video.example/1"></iframe><script>var a = 1;</script>'
     slug = "staraya-" + uuid.uuid4().hex[:8]
@@ -561,3 +629,18 @@ def test_staff_edits_an_old_post_by_address_and_brings_it_back(db, plugin):
     assert act(se.approve, brief, sha=brief.before_sha).status == "verified"
     assert act(se.start_rollback, brief).status == "rolled_back"
     assert php("echo get_post(%d)->post_title;" % post) == "Кухни<br>лофт" and php(row) == whole
+    monkeypatch.setattr(se, "MAX_PROPOSALS_PER_HOUR", 99)
+    # этап 2: ссылка в тексте, на страницу этого же сайта
+    text = "<p>В цену входят доставка и сборка кухни.</p>" + HARD
+    put(post, text)
+    whole = php(row)
+    goal = "d" + uuid.uuid4().hex[:8]
+    page = made_by_admin(post_status="publish", post_type="page", post_name=goal, post_title="Доставка и сборка кухни")
+    edit = propose(field="link", value=STAND + "/%s/" % goal)
+    assert (edit.link["words"], edit.link["url"]) == ("доставка и сборка кухни", php("echo get_permalink(%d);" % page))
+    edit = act(se.approve, edit, sha=edit.before_sha)
+    assert (edit.status, edit.error) == ("verified", None)
+    want = text.replace("доставка и сборка кухни", '<a href="%s">доставка и сборка кухни</a>' % edit.link["url"])
+    assert text_of(post) == want and want.split("<p>")[1][:40] in httpx.get(url, verify=_ctx()).text
+    assert code(propose, field="link", value=STAND + "/%s/" % goal) == "already_linked"
+    assert act(se.start_rollback, edit).status == "rolled_back" and text_of(post) == text and php(row) == whole

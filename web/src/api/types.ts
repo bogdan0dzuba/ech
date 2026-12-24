@@ -3620,7 +3620,10 @@ export interface AdminCompanyProfile {
 
 /** Безопасная правка сайта (Issue #365, решение 109): GET /api/site/edit и действия. Меняет только заголовок и краткое описание наших записей. */
 export type SiteEditStatus = "proposed" | "applying" | "verified" | "failed" | "unknown" | "stale" | "rolling_back" | "rolled_back" | "rejected" | "expired";
-export type SiteEditField = "title" | "excerpt";
+/** link: внутренняя ссылка в тексте, только у старых записей. */
+export type SiteEditField = "title" | "excerpt" | "link";
+/** Ссылка в тексте записи: куда ведет, на каких словах, и что читатель видит вокруг них. */
+export interface SiteEditLink { url: string; title: string; words: string; before: string; after: string }
 export interface SiteEditItem {
   id: string;
   publication_id: string;
@@ -3628,6 +3631,7 @@ export interface SiteEditItem {
   old: boolean;
   post_url: string;
   field: SiteEditField;
+  link: SiteEditLink | null;
   before: string;
   after: string;
   basis: string;
@@ -3676,7 +3680,7 @@ export interface SiteEditState {
 /** Правка старых записей сотрудником: /api/admin/clients/{id}/site-edit, раздел «Клиенты». Разрешение включает только владелец. */
 export interface OldPostsApi {
   getOldPosts(): Promise<SiteEditState>;
-  /** Предпросмотр по адресу записи: сайт только читаем. */
+  /** Предпросмотр по адресу записи: сайт только читаем. У поля link value это адрес страницы, куда поставить ссылку. */
   proposeOldPost(input: { url: string; field: SiteEditField; value: string }): Promise<SiteEditState>;
   actOldPost(item: Pick<SiteEditItem, "id" | "before_sha">, kind: "approve" | "reject" | "rollback" | "check"): Promise<SiteEditState>;
 }

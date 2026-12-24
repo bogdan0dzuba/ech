@@ -705,6 +705,8 @@ def test_verdict_without_a_reason_is_erased_as_erased(st):
 
 
 def test_page_that_does_not_open_does_not_hold_the_others(st):
+    for url in OTHERS:
+        numbers(st, url, 900, 4, since=31)
     first = pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), pe._access(st.db, st.cid)[1], [])[0]
     st.deps.heads[first] = live_page.Head(live_page.NOT_READY)
     step(st)
@@ -719,7 +721,8 @@ def test_page_that_does_not_open_does_not_hold_the_others(st):
 
 def test_byte_the_database_does_not_keep(st):
     """Байт NUL в тексте страницы не роняет обход: база его не хранит."""
-    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание", text="Другой\0 текст " + "слово " * 100)
+    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание",
+                                      text="Другой\0 текст " + "слово " * 100)
     step(st)
     got = pi.tasks(st.db, st.cid)
     assert len(got) == len(OTHERS) + 1 and all("\0" not in t["text"] for t in got)

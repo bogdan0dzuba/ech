@@ -327,8 +327,8 @@ def _follow(db: Session, site_id) -> None:
             _stop(row, error or status)
             if status not in pe.MOVING:  # правки не будет: страница снова в очереди «Переписать заголовок»
                 db.execute(delete(PageTask).where(
-                    PageTask.client_id == row.client_id, PageTask.url.in_(pe._spellings(row.url)), PageTask.kind == "title",
-                    PageTask.status == "in_work", PageTask.decided_by.is_(None)))
+                    PageTask.client_id == row.client_id, PageTask.url.in_(pe._spellings(row.url)),
+                    PageTask.kind == "title", PageTask.status == "in_work", PageTask.decided_by.is_(None)))
             _journal(db, row, "stopped", reason=row.reason)
         db.commit()
     for edit_id in lost:

@@ -570,6 +570,15 @@ def test_check_read_failure_other_than_refusal_writes_nothing(web, db, gw, fake,
     assert refusals(db) == [] and rights_of(web) == "ok"  # «нет данных», не «нет прав»
 
 
+@pytest.mark.parametrize("code", ["not_loaded", "not_indexed"])
+def test_check_read_without_data_at_yandex_is_pending_not_a_refusal(web, db, gw, fake, code):
+    """Данных по сайту у Яндекса еще нет (№1206, хвост замечания 50): права есть, отказ не пишется."""
+    verified_site(web, db, fake)
+    fake.error["summary"] = ApiError(code)
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "pending"
+    assert refusals(db) == [] and rights_of(web) == "ok"
+
+
 def test_check_read_without_the_flag_is_unknown(web, db, gw, fake):
     verified_site(web, db, fake)
     fake.read_result = None

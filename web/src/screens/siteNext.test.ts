@@ -40,6 +40,11 @@ describe("следующее действие по сайту", () => {
     expect(line("off", "off", "unknown")).toBe("Нет данных");
   });
 
+  it("ждем данные: слова по причине Яндекса (№1206, замечание 50)", () => {
+    const text = (reason: string | null) => siteStep(row("wait_first_data", { reason }), project, me("admin")).text;
+    expect(["wm_not_indexed", "wm_not_loaded", null].map(text)).toEqual(["Яндекс отвечает, что сайта нет в поиске", "Яндекс еще собирает данные по сайту", "Ждем первые данные"]);
+  });
+
   it("ссылка клиенту: «создана», а не «отправлена», пока клиент не входил (№1206)", () => {
     const step = (reason: string | null) => siteStep(row("wait_access", { reason }), project, me("admin"));
     for (const reason of [null, "pending", "constructor"]) expect(step(reason).text).toBe("Ссылка создана, Яндекс по ней еще не подключали");

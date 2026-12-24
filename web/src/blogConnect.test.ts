@@ -174,6 +174,7 @@ describe("статус", () => {
     const r = (check: PublishConnectionCheck["check"], over: Partial<PublishConnection> = {}): PublishConnectionCheck => ({ ...pc(over), check });
     expect(checkNote(r({ ran: false, kind: "repo", error: "rate_limited", problem: null }))).toMatch(/раза в 10 секунд/);
     expect(checkNote(r({ ran: true, kind: "repo", error: null, problem: "network" }))).toMatch(/временной ошибки/);
+    expect(checkNote(r({ ran: true, kind: "wordpress", error: null, problem: "network" }))).toMatch(/сайт не ответил/); // молчит сайт, а не сервис (№1206, замечание 52)
     // «проверять нечего» больше не говорим: кнопки без сохраненного доступа нет (пункт 5)
     expect(checkNote(r({ ran: false, kind: null, error: null, problem: null }))).toBeNull();
     expect(checkNote(r({ ran: false, kind: null, error: null, problem: null }, { state: "manual" }))).toBeNull();

@@ -301,11 +301,17 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
         reply = _start(db, chat_id, chat_type, title, rest.split()[0] if rest else "", thread)
     elif name == "help" and chat_type == "private":  # в группе /help чаще зовет другого бота
         reply = profile.welcome()
+        if site_bot.works_in(db, chat_id):
+            reply["text"] = site_bot.TEXT_HOW + "\n\n" + reply["text"]
+    elif name == site_bot.COMMAND and chat_type == "private":
+        reply = site_bot.on_text(db, chat_id, rest, command=True)
     elif name == "stop":
         since = _date(message)
         reply = _stop(db, chat_id, since, thread) if since is not None else None
         if since is not None and bank_income.unlink(db, chat_id, since):
             reply = " ".join(filter(None, (reply, bank_income.TEXT_STOPPED)))
+        if reply is None and chat_type == "private" and site_bot.works_in(db, chat_id):
+            reply = site_bot.TEXT_STATUS  # сводок нет, а диагностику отключают на экране
     elif name == "status" and not channel:
         reply = _status(db, chat_id, chat_type)
     if channel or reply is None:  # в канал бот не отвечает: ответ видели бы подписчики

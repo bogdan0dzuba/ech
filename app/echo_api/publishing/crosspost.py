@@ -413,7 +413,7 @@ class RepostError(Exception):
         self.code = code
 
 
-def _repost_unsure(db: Session, pub: Publication) -> bool:
+def repost_unsure(db: Session, pub: Publication) -> bool:
     """Удаление этого поста начинали и ответа не получили: поста может не быть, поэтому повтор не ограничен сроком."""
     return db.scalar(select(AuditLog.action).where(
         AuditLog.client_id == pub.client_id, AuditLog.object_id == str(pub.id),
@@ -428,7 +428,7 @@ def _repostable(db: Session, art: Article, pub: Publication, channel: str, now: 
     site = _site_row(db, art.id)
     return (channel == "tg" and pub.mode == "auto" and (pub.external_id or "").isdigit()
             and pub.published_at is not None
-            and (now - pub.published_at < REPOST_WITHIN or _repost_unsure(db, pub))
+            and (now - pub.published_at < REPOST_WITHIN or repost_unsure(db, pub))
             and work_access.allows(db, art.client_id, "publish")
             and enabled(db, art.client_id, channel) and row is not None and row.target == pub.target
             and not _broken(db, art.client_id, channel)

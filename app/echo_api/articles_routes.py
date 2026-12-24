@@ -549,18 +549,20 @@ def repost_announcement(article_id: str, channel: str, cur: Current = Depends(ow
     except crosspost.RepostError as e:
         db.rollback()
         return _error(e.code, 409)
+    unsure = crosspost.repost_unsure(db, pub)  # прошлое удаление осталось без ответа: поста может уже не быть
     chat, message_id = pub.target, pub.external_id or ""  # пустым не бывает: проверено в repost_body
     crosspost.repost_mark(db, pub, crosspost.REPOST_STARTED, user_id=cur.user.id, now=now())
     db.commit()
     reply = api.call("deleteMessage", {"chat_id": chat, "message_id": int(message_id)})
     gone = reply.kind == REJECTED and "message to delete not found" in (reply.description or "").lower()
     if reply.kind != OK and not gone:
-        if reply.sent and reply.kind == UNKNOWN_REPLY:
-            return _error("repost_unsure", 503)  # пост мог исчезнуть: намерение записано, повтор доделает
+        if reply.kind != REJECTED:  # обрыв и 429 о посте ничего не говорят, поэтому отказ не пишем: повтор доделает
+            unsure = unsure or (reply.sent and reply.kind == UNKNOWN_REPLY)
+            return _error("repost_unsure" if unsure else "network", 503)
         person_first(db, cur.user.id)
         crosspost.repost_mark(db, pub, crosspost.REPOST_REFUSED, user_id=cur.user.id, now=now())
         db.commit()
-        return _error("not_deletable", 409) if reply.kind == REJECTED else _error("network", 503)
+        return _error("not_deletable", 409)
     person_first(db, cur.user.id)
     if not crosspost.requeue(db, art, channel, message_id, body, user_id=cur.user.id, now=now()):
         db.rollback()

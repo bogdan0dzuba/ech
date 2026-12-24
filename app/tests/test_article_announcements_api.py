@@ -1,14 +1,17 @@
 """Анонс статьи в карточке: клиент видит текст до выхода и может его не публиковать (Issue #1131). Без сети."""
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
 from helpers import sign_in
 from notify_support import HEADERS, client_of, web_user
 from sqlalchemy import select, text, update
+from sqlalchemy.orm import Session
 from test_announce import BODY, DESC
 from test_articles_api import MERGE, URL, actions, sha
 from test_crosspost import CHAT, World, article
+from test_person_locks import until_waits
 from test_publisher import T0, FakeChannel, FakeClock, Platform, Source, consent, pub, publisher, variant
 
 from echo_api import articles_routes
@@ -381,6 +384,12 @@ def test_repost_after_the_post_is_already_gone_still_queues(out, db):
     lambda db: db.execute(update(Client).values(channel_daily_limit=0)),
     lambda db: db.execute(update(Client).values(publishing_paused_at=now())),
     lambda db: db.execute(update(Article).values(withdrawn_at=now())),
+    lambda db: db.execute(update(Article).values(status="revision_requested")),
+    lambda db: db.execute(update(Article).values(approved_sha256=sha("старая версия"))),
+    lambda db: content.audit(db, db.scalar(select(Client.id)), content.PUBLISHED_FILE_REMOVED, role="system",
+                             object_id=db.scalar(select(Article.id)), now=now()),
+    lambda db: db.execute(update(Publication).where(Publication.channel == "site").values(status="failed")),
+    lambda db: db.execute(update(Publication).where(Publication.channel == "tg").values(mode="manual")),
     lambda db: db.execute(text("UPDATE client SET status = 'suspended'")),
     lambda db: db.execute(update(Publication).where(Publication.channel == "site").values(url="https://chuzhoi.ru/a/")),
     lambda db: db.add(TgChannel(client_id=db.scalar(select(Client.id)), chat_id=CHAT, status="needs_action",
@@ -410,12 +419,15 @@ def test_only_the_owner_reposts(out, db):
     assert repost(web, aid).status_code == 403 and eraser.calls == []
 
 
-def test_retry_after_an_unclear_answer_works_even_after_the_deadline(out, db):
+@pytest.mark.parametrize("again", [tp.Reply(tp.RETRY, reason="нет соединения", sent=False),
+                                   tp.Reply(tp.RETRY, code=429, reason="лимит")])
+def test_retry_after_an_unclear_answer_works_even_after_the_deadline(out, db, again):
     """Ответ потерялся, хотя Telegram пост удалил: через двое суток повтор все равно доводит дело до конца."""
     web, _, aid, eraser = out
     not_found = tp.Reply(tp.REJECTED, code=400, description="Bad Request: message to delete not found")
-    eraser.replies = [tp.Reply(tp.UNKNOWN_REPLY, reason="сбой"), not_found]
+    eraser.replies = [tp.Reply(tp.UNKNOWN_REPLY, reason="сбой"), again, not_found]
     repost(web, aid)
+    assert repost(web, aid).json() == {"error": "repost_unsure"}  # «пост на месте» здесь было бы неправдой
     db.execute(update(Publication).where(Publication.channel == "tg").values(published_at=now() - timedelta(days=3)))
     db.commit()
     assert shown(web, aid)[0]["can_repost"] is True
@@ -494,3 +506,75 @@ def test_foreign_project_and_missing_bot(out, db, gw, monkeypatch):
     assert repost(web_user(gw, "2002", "petr"), aid).status_code == 404 and eraser.calls == []
     monkeypatch.setattr(articles_routes, "post_eraser", lambda: None)
     assert repost(web, aid).status_code == 503 and pub(db, aid, "tg").status == "published"
+
+
+def test_unclear_answer_about_the_old_post_does_not_free_the_new_one(out, db):
+    """Срок 47 часов снимает только неясный ответ о том же посте, что сейчас в строке."""
+    web, _, aid, eraser = out
+    eraser.replies = [tp.Reply(tp.UNKNOWN_REPLY, reason="сбой")]
+    repost(web, aid)
+    db.execute(update(Publication).where(Publication.channel == "tg").values(
+        external_id="8", published_at=now() - timedelta(days=3)))
+    db.commit()
+    assert shown(web, aid)[0]["can_repost"] is False
+
+
+def test_repost_lifts_the_limit_only_for_its_own_row(out, db):
+    web, _, aid, _ = out
+    repost(web, aid)
+    db.expire_all()
+    assert crosspost.reposted(db, pub(db, aid, "tg")) and not crosspost.reposted(db, pub(db, aid, "site"))
+
+
+def test_second_press_waits_and_does_not_queue_the_post_again(out, db):
+    """Оба удаления прошли, первое еще возвращает строку в очередь: второе ждет его и видит, что пост уже заменяют."""
+    _, client, aid, _ = out
+    cid = client.id
+    db.commit()
+
+    def again(s):
+        art = s.get_one(Article, aid)
+        return crosspost.requeue(s, art, "tg", "7", "Новый {{article_url}}", user_id=None, now=now())
+
+    def press():
+        with Session(bind=db.get_bind()) as s:
+            done = again(s)
+            s.commit()
+            return done
+
+    with ThreadPoolExecutor(1) as pool:
+        content.lock_client(db, cid)
+        two = pool.submit(press)
+        until_waits(db, two)
+        assert again(db)
+        db.commit()
+        assert two.result(timeout=20) is False
+
+
+def test_repost_of_an_old_article_after_failures_goes_out(out, db):
+    """Анонс согласован человеком, попытки начинаются заново: ни срок после статьи, ни старые сбои его не снимают."""
+    web, _, aid, _ = out
+    db.execute(update(Publication).where(Publication.channel == "tg").values(attempts=5))
+    db.execute(update(Publication).where(Publication.channel == "site").values(published_at=now() - timedelta(days=30)))
+    db.commit()
+    assert repost(web, aid).status_code == 200
+    db.expire_all()
+    assert pub(db, aid, "tg").attempts == 0
+    platform = Platform()
+    publisher(Source(tg=FakeChannel(platform, channel="tg", target=CHAT, auto=False)),
+              FakeClock(now() + timedelta(seconds=1)), page_ok=lambda url: True).run_once()
+    db.expire_all()
+    assert platform.calls == 1 and pub(db, aid, "tg").status == "published"
+
+
+def test_other_channels_are_never_deleted(out, db):
+    """Строка ВКонтакте с такими же данными: удаление этим ботом к ней не относится."""
+    web, client, aid, eraser = out
+    db.add(ChannelAutopost(client_id=client.id, channel="vk", enabled=True, target=CHAT, site_url="https://kuhni.ru",
+                           since=T0))
+    content.import_article(db, client.id, packet(variants=[variant("vk")]), now=now())
+    db.execute(update(Publication).where(Publication.channel == "vk").values(
+        mode="auto", status="published", external_id="7", url="https://vk.com/wall-1_7", target=CHAT,
+        published_at=now()))
+    db.commit()
+    assert repost(web, aid, "vk").status_code == 409 and eraser.calls == []

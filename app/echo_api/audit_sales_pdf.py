@@ -161,12 +161,17 @@ def _findings(checks: list, issues: list) -> list:
     return sorted(out, key=lambda f: (RANK.get(f["severity"], 3), -f["share"]))
 
 
+def _left(pages: dict | None) -> int:
+    """Сколько найденных страниц осталось без проверки."""
+    return max(0, ((pages or {}).get("total") or 0) - ((pages or {}).get("checked") or 0))
+
+
 def _gaps(checks: list, pages: dict | None) -> list[str]:
     """Чего проверка не увидела. Пока список не пуст, вывод «в порядке» не пишем: нет данных это не успех."""
     out = [c["title"] for c in checks if c["status"] == "no_data" and (c.get("group") == "geo" or c["id"] in KEY_CHECKS)]
     if not (pages or {}).get("checked"):
         out.append("страницы сайта")
-    elif (pages or {}).get("partial"):
+    elif (pages or {}).get("partial") or _left(pages):  # не ответили или не вошли в предел одной проверки
         out.append("часть страниц сайта")
     return out
 
@@ -175,9 +180,10 @@ def _verdict(counts: dict, gaps: list[str], pages: dict | None) -> tuple[str, st
     head, text = _verdict_seen(counts, bool(gaps))
     if gaps:
         text += " Проверить не удалось: %s%s." % (", ".join(gaps[:4]), " и другое" if len(gaps) > 4 else "")
-    checked, total = (pages or {}).get("checked") or 0, (pages or {}).get("total") or 0
-    if checked and total > checked:  # охват стоит рядом с выводом: на большом сайте смотрим не все
-        text += " Смотрели %d %s из %d найденных." % (checked, _word(checked, "страницу", "страницы", "страниц"), total)
+    checked = (pages or {}).get("checked") or 0
+    if checked and _left(pages):  # охват стоит рядом с выводом: на большом сайте смотрим не все
+        text += " Смотрели %d %s из %d найденных." % (
+            checked, _word(checked, "страницу", "страницы", "страниц"), checked + _left(pages))
     return head, text
 
 

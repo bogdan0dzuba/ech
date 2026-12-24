@@ -204,7 +204,10 @@ ADMIN_READ = {("/api/admin/ai-keys", "GET"), ("/api/admin/ai-keys/{key_id}/check
               ("/api/admin/publications/attention", "GET"),
               ("/api/admin/publications/files/{file_id}/decision", "POST"),
               ("/api/admin/publications/{client_id}/{publication_id}/decision", "POST"),
-              ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST")}
+              ("/api/admin/publications/{client_id}/{publication_id}/retry", "POST"),
+              # аудит сайта потенциального клиента и PDF (решение 1617), раздел «clients»
+              ("/api/admin/site-audits", "GET"), ("/api/admin/site-audits", "POST"),
+              ("/api/admin/site-audits/{report_id}/pdf", "POST")}
 # маршруты раздела «finance»: у обычного admin закрыт по умолчанию (решение 52), super_admin проходит
 FINANCE = {("/api/admin/finance", "GET"), ("/api/admin/finance/accounts", "POST"),
            ("/api/admin/finance/template", "GET"), ("/api/admin/finance/imports", "POST"),

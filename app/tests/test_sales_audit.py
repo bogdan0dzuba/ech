@@ -341,9 +341,11 @@ def test_pdf_orders_findings_and_shows_examples(draw):
     assert "Поиску мешают настройки сайта" in out and "Нейросети могут прочитать сайт" in out
 
 
-def test_pdf_names_coverage_next_to_the_verdict(draw):
-    out = draw(pages={**CLEAN, "checked": 100, "total": 540}, scores=GEO)
-    assert "Техническая основа в порядке" in out and "Смотрели 100 страниц из 540 найденных." in out
+@pytest.mark.parametrize("checked,total", [(100, 5000), (21, 61)])  # предел одной проверки; страницы не ответили
+def test_pdf_names_coverage_next_to_the_verdict(draw, checked, total):
+    out = draw(pages={**CLEAN, "checked": checked, "total": total}, scores=GEO)
+    assert "Техническая основа в порядке" not in out and "Проверить удалось не все" in out
+    assert "из %d найденных. " % total in out and "Смотрели %d страниц" % checked in out
 
 
 def test_pdf_whole_site_needs_no_coverage_note(draw):

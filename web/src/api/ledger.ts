@@ -11,6 +11,7 @@ import {
   type DdsReport,
   type DdsSectionKey,
   type FinAccount,
+  type FinAccountBank,
   type FinAccountKind,
   type FinBalance,
   type FinCategory,
@@ -73,6 +74,11 @@ export function normalizeFinCategory(raw: unknown): FinCategory {
   };
 }
 
+function normalizeBank(raw: unknown): FinAccountBank {
+  const o = obj(raw);
+  return { last4: str(o.last4), read_at: strOrNull(o.read_at), error: strOrNull(o.error), balance_minor: moneyOrNull(o.balance_minor) };
+}
+
 export function normalizeFinAccount(raw: unknown): FinAccount {
   const o = obj(raw);
   return {
@@ -83,6 +89,7 @@ export function normalizeFinAccount(raw: unknown): FinAccount {
     is_active: o.is_active === true,
     opening_date: strOrNull(o.opening_date),
     opening_balance_minor: moneyOrNull(o.opening_balance_minor),
+    bank: o.bank && typeof o.bank === "object" ? normalizeBank(o.bank) : null,
   };
 }
 
@@ -140,6 +147,7 @@ export function normalizeOverview(raw: unknown): FinOverview {
     },
     to_label: count(r.to_label),
     imports_parsed: count(r.imports_parsed),
+    bank: r.bank && typeof r.bank === "object" ? { read_at: strOrNull(obj(r.bank).read_at), error: strOrNull(obj(r.bank).error) } : null,
   };
 }
 
@@ -314,6 +322,7 @@ export function normalizeFinImport(raw: unknown): FinImport {
     rows_new: count(o.rows_new),
     rows_duplicate: count(o.rows_duplicate),
     rows_error: count(o.rows_error),
+    source: o.source === "api" ? "api" : "file",
   };
 }
 

@@ -4,11 +4,14 @@ import { useApi } from "../api/context";
 import type { DdsCurrency, DdsReport, FinAccount, FinAccountKind, FinCategory, FinCategoryDirection, FinImportPreview, LedgerFilters, LedgerTx } from "../api/types";
 import { Badge, Banner, EmptyState, ErrorState, fmtDate, LoadingBlock, PageHead, useAsync } from "../ui/kit";
 import { AdminOnlyNotice, SectionClosedNotice } from "./AdminOnly";
-import { isAdminOnly, isSectionClosed } from "./aiKeysModel";
+import { fmtDateTime, isAdminOnly, isSectionClosed } from "./aiKeysModel";
 import { ActionError } from "./Totp";
 import {
   assignable,
   balanceText,
+  bankAccountProblem,
+  bankDiff,
+  bankReadProblem,
   coverageText,
   cumulative,
   currentKey,
@@ -55,17 +58,24 @@ const signed = (v: number | null, currency: string) => (v === null ? "нет д�
 export function FinanceOverview() {
   const api = useApi();
   const q = useAsync(() => api.getFinanceOverview(), [api]);
-  const head = <PageHead title="Обзор финансов" sub="Остатки по счетам, движение денег за текущий месяц, очередь «Разметить». Считается только по загруженным выпискам." />;
+  const head = <PageHead title="Обзор финансов" sub="Остатки по счетам, движение денег за текущий месяц, очередь «Разметить». Считается только по выпискам: из банка или загруженным файлом." />;
   if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем финансы" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить финансы" retry={q.retry} /></div>;
   const d = q.data;
   const bal = new Map(d.balances.map((b) => [b.id, b]));
+  const problem = bankReadProblem(d.bank);
   return (
     <div className="stack-lg">
       {head}
-      {d.accounts.length === 0 ? (
+      {problem && <Banner kind="warn">{problem}</Banner>}
+      {d.bank && !problem && (
+        <p className="small muted">
+          {d.bank.read_at ? `Операции приходят из Т-Банка раз в час, последнее чтение ${fmtDateTime(d.bank.read_at)}. Переводы между своими счетами отмечены сами, остальное ждет разметки.` : "Банк подключен. Операции с начала 2026 года появятся здесь в течение 10 минут."}
+        </p>
+      )}
+      {d.accounts.length === 0 && d.bank ? null : d.accounts.length === 0 ? (
         <EmptyState title="Счетов нет" action={<Link className="btn primary" to="/admin/finance/settings">Добавить счет</Link>}>
-          Добавьте счет и начальный остаток, затем загрузите выписку.
+          Подключите Т-Банк на экране «Telegram-бот», «Приходы на счет» (это делает суперадмин): счета и операции появятся сами. Другой банк: добавьте счет и загрузите выписку файлом.
         </EmptyState>
       ) : (
         <div className="table-wrap">
@@ -81,12 +91,18 @@ export function FinanceOverview() {
             <tbody>
               {d.accounts.map((a) => {
                 const b = bal.get(a.id);
+                const trouble = a.bank && bankAccountProblem(a.bank);
+                const diff = a.bank && bankDiff(a.bank, b?.latest, d.today);
                 return (
                   <tr key={a.id} className={a.is_active ? undefined : "muted"}>
-                    <td>{a.name}{!a.is_active && <span className="xs muted"> (выключен)</span>}</td>
+                    <td>
+                      {a.name}{!a.is_active && <span className="xs muted"> (выключен)</span>}
+                      {trouble && <div className="xs warn">{trouble}</div>}
+                    </td>
                     <td className="nowrap">
                       {b ? balanceText(b.latest, a.currency) : "нет данных"}
                       {b?.latest.end_of && <div className="xs muted">на конец {fmtDay(b.latest.end_of)}{b.latest.end_of !== d.today ? ", дальше выписок нет" : ""}</div>}
+                      {a.bank && diff !== null && <div className="xs warn">в банке {moneyOrNoData(a.bank.balance_minor, a.currency)}, разница {signed(diff, a.currency)}</div>}
                     </td>
                     <td className="nowrap">{b?.last_statement ? `по ${fmtDay(b.last_statement)}` : "нет выписок"}</td>
                     <td>{b ? <Coverage c={b.coverage} /> : null}</td>
@@ -563,7 +579,7 @@ export function Transactions() {
         <LabelPanel selected={selected} categories={m.categories} clients={m.clients} onDone={(n) => { setNotice(`Изменено операций: ${n}.`); setPicked(new Set()); q.reload(); }} />
       )}
       {d.items.length === 0 ? (
-        <EmptyState title="Нет данных">{d.total === 0 && !key ? "Операций нет: загрузите выписку." : "По фильтру операций нет."}</EmptyState>
+        <EmptyState title="Нет данных">{d.total === 0 && !key ? "Операций нет: подключите банк или загрузите выписку." : "По фильтру операций нет."}</EmptyState>
       ) : (
         <div className="table-wrap">
           <table className="t">
@@ -667,7 +683,7 @@ export function Imports() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [preview, setPreview] = useState<FinImportPreview | null>(null);
-  const head = <PageHead title="Загрузка выписок" sub="Файл CSV по нашему шаблону: проверка, предпросмотр, подтверждение. Повторные строки пропускаются; до подтверждения ничего не записывается." />;
+  const head = <PageHead title="Загрузка выписок" sub="Файл CSV по нашему шаблону: проверка, предпросмотр, подтверждение. Повторные строки пропускаются; до подтверждения ничего не записывается. Счета Т-Банка обновляются сами, файлы для них не нужны." />;
   if (q.status === "loading") return <div className="stack-lg">{head}<LoadingBlock rows={4} label="Загружаем" /></div>;
   if (q.status === "error") return <div className="stack-lg">{head}<Gatekeeper error={q.error} title="Не удалось загрузить импорты" retry={q.retry} /></div>;
   const { accounts, imports } = q.data;
@@ -716,7 +732,7 @@ export function Imports() {
               <label htmlFor="imp-acc">Счет</label>
               <select id="imp-acc" className="input" value={account} onChange={(e) => setAccount(e.target.value)}>
                 <option value="">выберите счет</option>
-                {accounts.filter((a) => a.is_active).map((a) => <option key={a.id} value={a.id}>{a.name}, {a.currency}</option>)}
+                {accounts.filter((a) => a.is_active && !a.bank).map((a) => <option key={a.id} value={a.id}>{a.name}, {a.currency}</option>)}
               </select>
             </div>
             <div className="field">
@@ -772,7 +788,7 @@ export function Imports() {
                   </td>
                   <td className="row">
                     {i.status === "confirmed" && <Link className="btn sm" to={ledgerLink({ import_id: i.id })}>Операции</Link>}
-                    {i.status !== "rejected" && <button className="btn sm danger" onClick={() => void reject(i.id)}>Отменить импорт</button>}
+                    {i.status !== "rejected" && i.source === "file" && <button className="btn sm danger" onClick={() => void reject(i.id)}>Отменить импорт</button>}
                   </td>
                 </tr>
               ))}

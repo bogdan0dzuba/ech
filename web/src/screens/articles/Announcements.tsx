@@ -109,7 +109,7 @@ function Row({ article, a, onDone, onStale }: { article: ArticleDetail; a: Annou
         ))}
         {a.state === "published" && a.can_repost && isOwner(me) && !me.support && (confirm ? (
           <>
-            <p>Старый пост удалим из канала вместе с просмотрами и реакциями. Новый выйдет в течение 10 минут, текст соберем заново.</p>
+            <p>Старый пост удалим из канала вместе с просмотрами и реакциями. Новый выйдет в течение 10 минут в нынешнем виде.</p>
             <div className="row">
               <button type="button" className="btn danger" disabled={busy} onClick={() => void act(() => api.repostAnnouncement(article.id, a.channel), "Старый пост удален, новый скоро выйдет")}>Удалить и опубликовать</button>
               <button type="button" className="btn ghost" disabled={busy} onClick={() => setConfirm(false)}>Отмена</button>

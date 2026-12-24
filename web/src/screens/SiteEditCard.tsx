@@ -42,6 +42,7 @@ export function EditCard({ item, owner, enabled, busy, onAct }: { item: SiteEdit
         </div>
       </div>
       {item.link && <p className="small" style={{ margin: 0, overflowWrap: "anywhere" }}>Ссылка ведет на «{item.link.title}»: {item.link.url}</p>}
+      {item.auto && <p className="small muted">Правка сделана без согласия на каждую, по разрешению владельца.</p>}
       {reason && <p className="small" data-testid="edit-reason">{reason}</p>}
       {item.status === "proposed" && (
         <p className="small muted">

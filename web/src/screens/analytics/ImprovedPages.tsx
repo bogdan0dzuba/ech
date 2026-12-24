@@ -18,10 +18,24 @@ const STOPPED: Record<string, string> = {
   not_live: "Правку внесли, но страница две недели показывает прежний заголовок. Проверьте сборку сайта.",
   pr_old: "Правка не вышла: запрос две недели ждет слияния в репозитории.",
   edited: "Правку внесли, но файл страницы поменяли и после нас. Итог по ней не считаем.",
+  unknown: "Сайт два дня не дал проверить правку. Посмотрите заголовок записи на сайте.",
+  rolled_back: "Прежний заголовок вернули вручную.",
 };
+
+/** Запись WordPress: только заголовок, без репозитория и файла. */
+function postText(p: ImprovedPage): string | null {
+  if (p.status === "applying") return "Новый заголовок отправили на сайт, ждем, когда он появится на странице.";
+  if (p.reason === "not_live") return "Сайт неделю показывал посетителям прежний заголовок, возвращаем его и в самой записи.";
+  if (p.status === "returning") return "Стало хуже, возвращаем прежний заголовок.";
+  if (p.status === "done" && p.returned) return p.result === "worse" ? "Стало хуже, вернули прежний заголовок." : "Вернули прежний заголовок.";
+  if (p.status === "done" && p.reason === "not_returned") return `${p.result === "worse" ? "Стало хуже, но вернуть" : "Вернуть"} прежний заголовок само не вышло: запись изменили после нас, сайт не отвечал или нет разрешения.`;
+  return null;
+}
 
 /** Что стало со страницей: словами и без вывода, которого числа не доказывают. */
 export function improveText(p: ImprovedPage): string {
+  const post = p.wordpress ? postText(p) : null;
+  if (post) return post;
   if (p.status === "applying") return "Правку отправили в репозиторий, ждем, когда новый заголовок появится на сайте.";
   if (p.status === "watching") return `На сайте с ${fmtDate(p.applied_at)}. ${p.due_at ? `Что это дало, посчитаем после ${fmtDate(p.due_at)}.` : "Без разрешения на правку страниц показы и клики не сравниваем."}`;
   if (p.status === "returning") return "Стало хуже, возвращаем прежние заголовок и описание.";
@@ -51,9 +65,10 @@ export function ImprovedPages() {
 
 function Improved({ data }: { data: PageImprove }) {
   const { items } = data;
+  const left = data.personal > 0 && <p className="small muted">Оставили без изменений: {plural(data.personal, "страница", "страницы", "страниц")}, где в заголовке или описании имя, телефон или почта. Нейросети их не передаем. Название с именем считается тоже.</p>;
   if (!items.length) {
     if (!data.enabled) return null;
-    return <p className="small" data-role="improved">{!data.numbers ? "Слабые страницы находим по числам Google. Проверка страниц выключена, поэтому сами ничего не меняем." : data.preparing ? "Собираем тексты для новых заголовков. Пока ни одной страницы не меняли." : "Слабые страницы улучшаем сами. Пока ни одной не меняли: подходящих сейчас нет."}</p>;
+    return <div data-role="improved"><p className="small">{!data.numbers ? "Слабые страницы находим по числам Google. Проверка страниц выключена, поэтому сами ничего не меняем." : data.preparing ? "Собираем тексты для новых заголовков. Пока ни одной страницы не меняли." : "Слабые страницы улучшаем сами. Пока ни одной не меняли: подходящих сейчас нет."}</p>{left}</div>;
   }
   return (
     <div className="stack" data-role="improved">
@@ -71,8 +86,9 @@ function Improved({ data }: { data: PageImprove }) {
             </li>
           ))}
         </ul>
-        <p className="small muted" style={{ marginTop: 8 }}>Меняем только заголовок и описание, текст и адрес страницы прежние. Числа из Google Search Console: 28 дней до правки и 28 дней, начиная со второй недели после нее.</p>
+        <p className="small muted" style={{ marginTop: 8 }}>Меняем только заголовок{items.every((p) => p.wordpress) ? "" : " и описание"}, текст и адрес страницы прежние. Числа из Google Search Console: 28 дней до правки и 28 дней, начиная со второй недели после нее.</p>
       </details>
+      {left}
     </div>
   );
 }

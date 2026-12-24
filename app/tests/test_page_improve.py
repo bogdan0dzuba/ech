@@ -101,6 +101,11 @@ def rows(e, url=URL):
     return list(e.db.scalars(select(PageImprove).where(PageImprove.url == url).order_by(PageImprove.asked_at)))
 
 
+def in_repo(e):
+    """Страница из раздела статей репозитория."""
+    return pi._fits(e.db, e.cid, pe.site_of(e.db, e.cid), False)
+
+
 def answer(e, title=TITLE, description=DESCRIPTION, **kw):
     task = next(t for t in pi.tasks(e.db, e.cid) if t["url"] == URL)
     return pi.accept(e.db, e.cid, [{"id": task["id"], "title": title, "description": description, "sensitive": False,
@@ -168,7 +173,7 @@ def test_task_has_the_page_text_and_no_numbers(st):
 
 def test_texts_are_asked_in_parts_until_the_weak_page_has_one(st, monkeypatch):
     monkeypatch.setattr(pi, "READS", 1)
-    order = pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), pe._access(st.db, st.cid)[1], [])
+    order = pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), in_repo(st), [])
     for _ in range(7):
         step(st)
     assert [t["url"] for t in pi.tasks(st.db, st.cid)] == order[:order.index(URL) + 1]
@@ -183,11 +188,10 @@ def test_limits_of_texts(st, monkeypatch, name, limit):
 
 def test_order_of_tasks_does_not_depend_on_the_numbers(st):
     site = pe.site_of(st.db, st.cid)
-    fmt = pe._access(st.db, st.cid)[1]
-    before = pi._queue_to_ask(st.db, st.cid, site, fmt, [])
+    before = pi._queue_to_ask(st.db, st.cid, site, in_repo(st), [])
     for url in [URL, *OTHERS]:
         numbers(st, url, 5000 if url == before[-1] else 60, 1)
-    assert pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), fmt, []) == before and len(before) == 5
+    assert pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), in_repo(st), []) == before and len(before) == 5
 
 
 def test_nothing_is_asked_while_no_page_is_weak(st):
@@ -522,16 +526,16 @@ def test_two_bad_results_in_a_row_stop_the_site(st):
     st.db.execute(update(PageImprove).where(PageImprove.status == "watching").values(
         status="done", result="worse", ended_at=now()))
     st.db.commit()
-    assert pi._paused(st.db, st.site)
+    assert pi._paused(st.db, st.site, False)
     st.db.execute(update(PageImprove).where(PageImprove.url == URL).values(result="same"))
     st.db.commit()
     ago(st, 1)
-    assert not pi._paused(st.db, st.site)
+    assert not pi._paused(st.db, st.site, False)
     st.db.execute(update(PageImprove).where(PageImprove.url == URL).values(result="worse"))
     st.db.commit()
-    assert pi._paused(st.db, st.site)
+    assert pi._paused(st.db, st.site, False)
     ago(st, 27)  # всего четыре недели
-    assert not pi._paused(st.db, st.site)
+    assert not pi._paused(st.db, st.site, False)
 
 
 def test_link_trial_pages_are_left_alone(st):
@@ -747,7 +751,7 @@ def test_verdict_without_a_reason_is_erased_as_erased(st):
 def test_page_that_does_not_open_does_not_hold_the_others(st):
     for url in OTHERS:
         numbers(st, url, 900, 4, since=31)
-    first = pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), pe._access(st.db, st.cid)[1], [])[0]
+    first = pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), in_repo(st), [])[0]
     st.deps.heads[first] = live_page.Head(live_page.NOT_READY)
     step(st)
     assert [r.reason for r in st.db.scalars(select(PageImprove))] == [pi.NOT_READY]
@@ -879,6 +883,7 @@ def test_other_project_is_not_touched(st, db):
     answer(st)
     assert db.scalar(select(func.count()).select_from(Site)) >= 1
     assert pi.view(db, st.uid) == {"enabled": False, "numbers": False, "preparing": 0, "items": [],
+                                   "personal": 0, "wordpress": False,
                                    "counts": {"total": 0, "better": 0, "returned": 0, "waiting": 0}}
     assert pi.tasks(db, st.uid) == []
 
@@ -1117,15 +1122,15 @@ def test_google_off_keeps_the_marks_of_returned_pages(st):
 
 
 def test_title_of_a_closed_page_does_not_move_it_up(st):
-    site, fmt = pe.site_of(st.db, st.cid), pe._access(st.db, st.cid)[1]
-    order = pi._queue_to_ask(st.db, st.cid, site, fmt, [])
+    site = pe.site_of(st.db, st.cid)
+    order = pi._queue_to_ask(st.db, st.cid, site, in_repo(st), [])
     page = SiteIndexPage(client_id=st.cid, site_id=st.site, url=order[-1], kind="page", title="Мало", noindex=True)
     st.db.add(page)
     st.db.commit()
-    assert pi._queue_to_ask(st.db, st.cid, site, fmt, []) == order
+    assert pi._queue_to_ask(st.db, st.cid, site, in_repo(st), []) == order
     page.noindex = False
     st.db.commit()
-    assert pi._queue_to_ask(st.db, st.cid, site, fmt, [])[0] == order[-1]
+    assert pi._queue_to_ask(st.db, st.cid, site, in_repo(st), [])[0] == order[-1]
 
 
 @pytest.mark.parametrize("moment,left", [("head", []), ("approve", ["rejected"])])
@@ -1200,7 +1205,7 @@ def neighbour(st):
 def test_two_projects_with_the_same_pages_do_not_mix(st, monkeypatch):
     """Весь путь одного проекта рядом с другим: чужие строки не меняются и ни на что не влияют."""
     monkeypatch.setattr(pi, "ASK_OPEN", 5)
-    order = pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), pe._access(st.db, st.cid)[1], [])
+    order = pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), in_repo(st), [])
     snapshot = neighbour(st)
     was = snapshot()
 
@@ -1213,7 +1218,7 @@ def test_two_projects_with_the_same_pages_do_not_mix(st, monkeypatch):
     def mine():
         return st.db.scalar(select(PageImprove).where(PageImprove.client_id == st.cid, PageImprove.url == URL))
     slot(st.db)
-    assert pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), pe._access(st.db, st.cid)[1], []) == order
+    assert pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), in_repo(st), []) == order
     one()
     assert {t["url"] for t in pi.tasks(st.db, st.cid)} == {URL, *OTHERS}
     answer(st)

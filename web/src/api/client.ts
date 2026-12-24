@@ -2690,10 +2690,10 @@ export function normalizePageImprove(raw: unknown): PageImprove {
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
   const counts = isRec(r.counts) ? r.counts : {}, n = (key: string) => nonNegOrNull(counts[key]) ?? 0;
   return {
-    enabled: r.enabled, numbers: r.numbers === true, preparing: nonNegOrNull(r.preparing) ?? 0,
+    enabled: r.enabled, numbers: r.numbers === true, preparing: nonNegOrNull(r.preparing) ?? 0, personal: nonNegOrNull(r.personal) ?? 0,
     counts: { total: n("total"), better: n("better"), returned: n("returned"), waiting: n("waiting") },
     items: recs(r.items).filter((i) => typeof i.id === "string" && httpUrl(i.url) && IMPROVE_STATUSES.includes(i.status as ImproveStatus)).map((i) => ({
-      id: str(i.id), url: str(i.url), status: i.status as ImproveStatus, before_title: str(i.before_title), after_title: str(i.after_title),
+      id: str(i.id), wordpress: i.wordpress === true, url: str(i.url), status: i.status as ImproveStatus, before_title: str(i.before_title), after_title: str(i.after_title),
       before_description: strOrNull(i.before_description), after_description: strOrNull(i.after_description), applied_at: strOrNull(i.applied_at), due_at: strOrNull(i.due_at),
       result: (["better", "worse", "same", "unknown"] as const).find((x) => x === i.result) ?? null, reason: strOrNull(i.reason), returned: i.returned === true,
       before: improveNumbers(i.before), after: improveNumbers(i.after),
@@ -2996,6 +2996,7 @@ export function normalizeSiteEditItem(raw: unknown): SiteEditItem {
     id: str(o.id),
     publication_id: str(o.publication_id),
     old: o.old === true,
+    auto: o.auto === true,
     post_url: str(o.post_url),
     field: o.field === "excerpt" || o.field === "link" ? (o.field as SiteEditField) : "title",
     link: link && { url: str(link.url), title: str(link.title), words: str(link.words), before: str(link.before), after: str(link.after), line: link.line === true },
@@ -3025,7 +3026,7 @@ export function normalizeSiteEdit(raw: unknown): SiteEditState {
     available: r.available === true,
     reason: strOrNull(r.reason),
     enabled: r.enabled === true,
-    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true },
+    old: { open: old.open === true, enabled: old.enabled === true, allowed: old.allowed === true, auto: old.auto === true },
     site_url: strOrNull(r.site_url),
     note: str(r.note),
     limits: { per_day: count(lim.per_day), used_today: count(lim.used_today), title_max: count(lim.title_max), excerpt_max: count(lim.excerpt_max) },

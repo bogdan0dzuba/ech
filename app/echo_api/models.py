@@ -1187,7 +1187,8 @@ class SiteEdit(Base):
     записи. publication_id: запись опубликовали мы; пусто: старая запись сайта, ее правит сотрудник по отдельному
     разрешению (Issue #1590). before_* это то, что прочитано с сайта до правки
     (откат пишет его обратно); before_sha связывает согласие клиента с тем состоянием, которое он видел в предпросмотре.
-    Одно действие на сайт за раз (частичный уникальный индекс) и одно открытое предложение на запись и поле."""
+    Одно действие на сайт за раз (частичный уникальный индекс) и одно открытое предложение на запись и поле.
+    auto: заголовок меняет page_improve без человека, согласием служит разрешение владельца (site_edit.auto_allowed)."""
 
     __tablename__ = "site_edit"
     __table_args__ = (
@@ -1223,6 +1224,7 @@ class SiteEdit(Base):
     link: Mapped[dict | None] = mapped_column(
         JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
     basis: Mapped[str] = mapped_column(String(40), default="manual")  # пункт плана оптимизации или manual
+    auto: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     status: Mapped[str] = mapped_column(String(16), default="proposed")
     phase: Mapped[str | None] = mapped_column(String(10), nullable=True)  # последнее действие на сайте: apply, rollback
     error: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -1358,7 +1360,8 @@ class PageImprove(Base):
     сайт (edit_id), watching ждем чисел, returning возвращаем прежнее (back_id), done итог есть, stopped снято
     с причиной (reason). page_text: видимый текст страницы, по которому пишут; стирается, как только
     текст пришел или снят. base: числа Google до правки и страницы сравнения, after: после; вместе с result стираются
-    при отключении Google (page_watch_gate.forget)."""
+    при отключении Google (page_watch_gate.forget). wp: запись сайта на WordPress, ее правка это site_edit_id, а не
+    edit_id; возврат идет в той же правке."""
 
     __tablename__ = "page_improve"
     __table_args__ = (
@@ -1378,7 +1381,7 @@ class PageImprove(Base):
     url: Mapped[str] = mapped_column(String(500))
     status: Mapped[str] = mapped_column(String(16), default="asked")
     reason: Mapped[str | None] = mapped_column(String(40), nullable=True)
-    file_sha: Mapped[str] = mapped_column(String(40))  # версия файла, для которой пишут текст
+    file_sha: Mapped[str] = mapped_column(String(40))  # версия файла или записи, для которой пишут текст
     before_title: Mapped[str] = mapped_column(Text)
     before_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     # описание страница берет из файла: его можно менять (page_edit._description_works)
@@ -1393,6 +1396,9 @@ class PageImprove(Base):
     result: Mapped[str | None] = mapped_column(String(8), nullable=True)
     edit_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("page_edit.id", ondelete="SET NULL"), nullable=True)
     back_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("page_edit.id", ondelete="SET NULL"), nullable=True)
+    wp: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    site_edit_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("site_edit.id", ondelete="SET NULL", name="fk_page_improve_site_edit"), nullable=True)
     asked_at: Mapped[datetime] = _ts(default=now)
     ready_at: Mapped[datetime | None] = _ts(nullable=True)
     applied_at: Mapped[datetime | None] = _ts(nullable=True)  # страница показала новый заголовок

@@ -13,6 +13,7 @@ const edit = (over: Partial<SiteEditItem> = {}): SiteEditItem => ({
   id: "e1",
   publication_id: "p1",
   old: false,
+  auto: false,
   link: null,
   post_url: "https://shop.ru/kak-vybrat/",
   field: "title",
@@ -42,7 +43,7 @@ const state = (over: Partial<SiteEditState> = {}): SiteEditState => ({
   posts: [{ publication_id: "p1", post_id: 10, url: "https://shop.ru/kak-vybrat/", article_title: "Как выбрать кухню" }],
   edits: [],
   journal: [],
-  old: { open: false, enabled: false, allowed: false },
+  old: { open: false, enabled: false, allowed: false, auto: false },
   ...over,
 });
 const me = (role: "owner" | "member"): Me => ({
@@ -73,7 +74,7 @@ describe("Безопасная правка", () => {
   it("старую запись правит сотрудник: владелец видит ее отдельно и может вернуть прежнее", async () => {
     const rollbackSiteEdit = vi.fn().mockResolvedValue({});
     const old = edit({ old: true, publication_id: "", status: "verified", can_approve: false, can_reject: false, can_rollback: true });
-    show({ getSiteEdit: vi.fn().mockResolvedValue(state({ enabled: false, edits: [old], old: { open: true, enabled: true, allowed: true } })), rollbackSiteEdit });
+    show({ getSiteEdit: vi.fn().mockResolvedValue(state({ enabled: false, edits: [old], old: { open: true, enabled: true, allowed: true, auto: true } })), rollbackSiteEdit });
     expect(await screen.findByText("Заголовок записи, старая запись сайта")).toBeTruthy();
     expect(screen.getByText(/Старые записи сайта правит сотрудник Echo AI/)).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Откатить" }));

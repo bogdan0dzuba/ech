@@ -1,0 +1,565 @@
+"""Улучшение записей WordPress без человека (Issue #1605, docs/PAGE-IMPROVE.md, раздел 2а): от чисел до сайта и обратно.
+
+База настоящая, WordPress и живая страница поддельные (test_site_edit_old). Итог по числам общий с репозиторием, его
+проверяет test_page_improve; то же на настоящем WordPress: test_wp_stand_setup_live.
+"""
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import func, select, update
+from test_page_improve import BODY, numbers
+from test_page_improve import TITLE as NEW
+from test_page_improve import rows as rows_of
+from test_publisher import new_article, pub
+from test_site_edit import PLAIN, SITE, editor_for, refused
+from test_site_edit_old import OldSite, World
+
+from echo_api import improve_wp as iw
+from echo_api import page_edit as pe
+from echo_api import page_improve as pi
+from echo_api import page_watch_gate
+from echo_api import site_edit as se
+from echo_api import wp_credentials as wpc
+from echo_api.models import (
+    PageImprove,
+    PageTask,
+    PageTrial,
+    PageWatch,
+    SiteEdit,
+    SiteEditEvent,
+    SiteEditSetting,
+    WpCredential,
+    now,
+)
+from echo_api.publishing import live_page
+
+TEXT = "<p>%s</p>\n<ul><li>Пункт</li></ul>\n<p>%s</p>" % (BODY, BODY.replace("60", "45"))
+URL = SITE + "/staraya-kuhni/"
+OTHERS = [SITE + "/drugaya-%d/" % i for i in range(1, 4)]
+
+
+class Site(OldSite):
+    """Запись видна посетителю, как ее показала бы тема: заголовок в `<title>`, текст, подвал."""
+
+    def __init__(self):
+        super().__init__()
+        self.cached = {}  # адрес: старый заголовок, который отдает кеш сайта
+        self.heads = {}
+
+    def view(self, p):
+        return {**super().view(p), "content": {"raw": p["content"]["raw"], "rendered": p["content"]["raw"]}}
+
+    def head(self, url):
+        if url in self.heads:
+            return self.heads[url]
+        post = next(p for p in self.posts if p["link"] == url)
+        title = self.cached.get(url, post["title"]["raw"])
+        return live_page.Head(live_page.OK, title + " | Сайт", None, text=live_page.norm_text(
+            "Меню " + post["content"]["raw"].replace("<p>", " ").replace("</p>", " ") + " Подвал"))
+
+
+@pytest.fixture
+def fake():
+    return Site()
+
+
+@pytest.fixture
+def st(db, fake, monkeypatch):
+    monkeypatch.setattr(pi, "READS", 5)
+    w = World(db, fake)
+    w.post["content"]["raw"] = TEXT
+    db.add(PageWatch(client_id=w.cid, enabled=True))
+    db.commit()
+    e = SimpleNamespace(db=db, cid=w.cid, w=w, fake=fake, site=w.site.id,
+                        wp=iw.Deps(editor_for(fake), se.InlineRunner(), fake.head))
+    for i, url in enumerate(OTHERS, 1):
+        fake.add_old("drugaya-%d" % i, content=TEXT)
+        numbers(e, url, 400, 40, since=31)
+    numbers(e, URL, 1000, 5, since=31)
+    fake.requests.clear()
+    return e
+
+
+def rows(e, url=URL):
+    return rows_of(e, url)
+
+
+def step(e):
+    e.db.rollback()
+    e.db.execute(update(PageImprove).values(next_at=None))
+    e.db.commit()
+    pi.sweep_once(wp=e.wp)
+    e.db.rollback()
+    e.db.expire_all()
+
+
+def answer(e, url=URL, title=NEW):
+    task = next(t for t in pi.tasks(e.db, e.cid) if t["url"] == url)
+    return pi.accept(e.db, e.cid, [{"id": task["id"], "title": title, "description": None, "sensitive": False}])
+
+
+def edits(e):
+    e.db.rollback()
+    e.db.expire_all()
+    return list(e.db.scalars(select(SiteEdit).order_by(SiteEdit.created_at)))
+
+
+def sent(e):
+    """Новый заголовок записан на сайт."""
+    step(e)
+    assert answer(e) == {"ready": 1}
+    step(e)
+    return edits(e)[0]
+
+
+def ago(e, days):
+    back = timedelta(days=days)
+    e.db.execute(update(PageImprove).values(asked_at=PageImprove.asked_at - back,
+                                            applied_at=PageImprove.applied_at - back,
+                                            ended_at=PageImprove.ended_at - back))
+    e.db.execute(update(SiteEdit).values(
+        applying_at=SiteEdit.applying_at - back, verified_at=SiteEdit.verified_at - back,
+        approved_at=SiteEdit.approved_at - back, created_at=SiteEdit.created_at - back))
+    e.db.execute(update(SiteEditSetting).values(old_at=SiteEditSetting.old_at - back))
+    e.db.execute(update(SiteEditEvent).values(at=SiteEditEvent.at - back))
+    e.db.commit()
+
+
+def judged(e, shows, clicks, act=lambda: None):
+    """Прошло сорок дней, числа после правки собраны. act: что случилось на сайте перед сравнением."""
+    sent(e)
+    step(e)
+    assert rows(e)[0].status == "watching"
+    ago(e, 40)
+    for url in OTHERS:
+        numbers(e, url, 400, 40)
+    numbers(e, URL, shows, clicks)
+    e.db.execute(update(PageWatch).values(numbers_from=(now() - timedelta(days=28)).date(),
+                                          numbers_to=now().date()))
+    e.db.commit()
+    act()
+    step(e)
+
+
+# ---------- путь ----------
+
+def test_weak_post_gets_a_new_title_without_a_person(st):
+    step(st)
+    task = next(t for t in pi.tasks(st.db, st.cid) if t["url"] == URL)
+    assert (task["title"], task["description"], task["with_description"]) == ("Кухни", None, False)
+    assert task["text"] == pe.PARAGRAPH.join((BODY, BODY.replace("60", "45")))
+    assert {t["url"] for t in pi.tasks(st.db, st.cid)} == {URL, *OTHERS} and st.fake.writes == []
+    assert answer(st) == {"ready": 1}
+    step(st)
+    edit = edits(st)[0]
+    assert (edit.auto, edit.status, edit.approved_by, edit.publication_id) == (True, "verified", None, None)
+    assert st.fake.writes == [{"title": NEW}] and st.w.post["content"]["raw"] == TEXT
+    assert st.db.scalar(select(PageTask.status).where(PageTask.kind == "title")) == "in_work"
+    step(st)
+    row = rows(st)[0]
+    assert (row.status, row.wp, row.site_edit_id, row.edit_id) == ("watching", True, edit.id, None)
+    assert (row.base["shows"], row.base["clicks"]) == (1000, 5)
+    assert st.db.scalar(select(PageTask.status).where(PageTask.kind == "title")) == "done"
+    assert len(edits(st)) == 1  # остальные записи не слабые
+    assert set(st.db.scalars(select(SiteEditEvent.actor_role).where(SiteEditEvent.edit_id == edit.id))) == {"system"}
+    seen = pi.view(st.db, st.cid)
+    assert seen["wordpress"] and seen["enabled"] and seen["counts"]["waiting"] == seen["counts"]["total"] == 1
+    item = seen["items"][0]
+    assert (item["before_title"], item["after_title"], item["url"], item["wordpress"]) == ("Кухни", NEW, URL, True)
+    assert item["before_description"] is item["after_description"] is None and item["due_at"]
+
+
+def test_worse_numbers_bring_the_old_title_back(st):
+    judged(st, 1000, 0)
+    assert rows(st)[0].result == "worse"
+    step(st)
+    step(st)
+    row, edit = rows(st)[0], edits(st)[0]
+    assert (row.status, row.reason, edit.status) == ("done", "returned", "rolled_back")
+    assert st.w.post["title"]["raw"] == "Кухни" and pi.view(st.db, st.cid)["counts"]["returned"] == 1
+    ago(st, 400)  # вернули: сами эту запись больше не трогаем
+    numbers(st, URL, 1000, 5, since=31)
+    step(st)
+    assert len(rows(st)) == 1
+
+
+def test_better_numbers_keep_the_title(st):
+    judged(st, 1000, 80)
+    row = rows(st)[0]
+    assert (row.status, row.result) == ("done", "better") and st.w.post["title"]["raw"] == NEW
+    assert pi.view(st.db, st.cid)["counts"]["better"] == 1
+
+
+def test_title_changed_by_the_client_is_not_overwritten(st):
+    judged(st, 1000, 0, lambda: st.fake.edit_by_client(st.w.post, title="Кухни от хозяина"))
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("done", "not_returned")
+    assert st.w.post["title"]["raw"] == "Кухни от хозяина" and len(st.fake.writes) == 1
+
+
+def test_return_waits_for_the_site(st):
+    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    step(st)
+    assert rows(st)[0].status == "returning"
+    st.fake.fail_one = None
+    step(st)
+    step(st)
+    assert rows(st)[0].reason == "returned"
+
+def test_return_gives_up_in_two_weeks(st):
+    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    ago(st, 15)
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("done", "not_returned")
+
+
+# ---------- сайт не показал новый заголовок ----------
+
+def test_cached_page_is_waited_for_and_then_counted(st):
+    st.fake.cached[URL] = "Кухни"
+    sent(st)
+    step(st)
+    assert rows(st)[0].status == "applying"
+    st.fake.cached.clear()
+    step(st)
+    assert rows(st)[0].status == "watching"
+
+
+def test_title_the_visitor_never_sees_is_taken_back(st):
+    st.fake.cached[URL] = "Кухни"
+    sent(st)
+    ago(st, 8)
+    step(st)
+    row = rows(st)[0]
+    assert (row.reason, row.result) in (("not_live", None), ("returned", None))
+    for _ in range(2):
+        step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("done", "returned") and st.w.post["title"]["raw"] == "Кухни"
+
+
+def test_seo_plugin_sets_the_title_the_post_is_left(st):
+    st.fake.heads[URL] = live_page.Head(live_page.OK, "Совсем другой заголовок", None, text=live_page.norm_text(TEXT))
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "title_not_used") and st.fake.writes == []
+
+
+def test_wordpress_typography_is_the_same_title(st):
+    head = live_page.Head(live_page.OK, "Кухни 60×45 — «лофт» | Сайт")
+    assert iw.shows(head, 'Кухни 60x45 - "лофт"') and iw.shows(head, "Кухни 60x45 &#8212; &laquo;лофт&raquo;")
+    assert not iw.shows(head, "Кухни 60x46") and not iw.shows(live_page.Head(live_page.NOT_FOUND, head.title), "Кухни")
+
+
+def test_text_the_visitor_does_not_see_stays_on_the_server(st):
+    st.w.post["content"]["raw"] = TEXT + "<p>Только для участников клуба</p><p>Мастер Петров Иван Сергеевич</p>"
+    seen = live_page.norm_text(BODY + BODY.replace("60", "45") + "Мастер Петров Иван Сергеевич")
+    st.fake.heads[URL] = live_page.Head(live_page.OK, "Кухни | Сайт", None, text=seen)
+    step(st)
+    task = next(t for t in pi.tasks(st.db, st.cid) if t["url"] == URL)
+    assert task["text"] == pe.PARAGRAPH.join((BODY, BODY.replace("60", "45")))
+
+
+# ---------- разрешение ----------
+
+def test_previous_text_of_the_permission_does_not_allow_it(st):
+    st.db.execute(update(SiteEditSetting).values(old_version="2026-12-24.2"))
+    st.db.commit()
+    step(st)
+    assert rows(st) == [] and st.fake.requests == [] and not pi.view(st.db, st.cid)["enabled"]
+    edit = st.w.done()  # а сотрудник правит, как и раньше
+    at = st.db.get(SiteEditSetting, st.site).old_at
+    st.w.allow()  # новый текст принят: согласованное раньше действует, дата прежняя
+    assert se.auto_allowed(st.db, st.site) and st.db.get(SiteEditSetting, st.site).old_at == at
+    assert not edit.auto
+
+
+@pytest.mark.parametrize("how", ["owner", "access", "site"])
+def test_permission_taken_back_drops_the_tasks(st, how):
+    step(st)
+    answer(st, OTHERS[0], NEW)
+    if how == "owner":
+        st.w.allow(on=False)
+    elif how == "access":
+        wpc.revoke(st.db, st.cid, st.w.owner)
+    else:
+        se.on_site_changed(st.db, st.cid, st.w.site, "https://drugoy.example", "wordpress", st.w.owner)
+        st.db.commit()
+    assert st.db.scalar(select(func.count()).select_from(PageImprove)) == 0 and pi.tasks(st.db, st.cid) == []
+    step(st)
+    assert st.fake.writes == []
+
+
+def test_permission_taken_back_before_the_write_stops_it(st):
+    step(st)
+    answer(st)
+
+    class Later:
+        def submit(self, fn):
+            st.w.allow(on=False)
+            st.w.allow()
+            fn()
+    st.wp = iw.Deps(st.wp.editor, Later(), st.fake.head)
+    step(st)
+    assert (edits(st)[0].status, edits(st)[0].error) == ("failed", "permission_off") and st.fake.writes == []
+
+
+def test_no_return_without_the_permission_but_the_owner_can(st):
+    judged(st, 1000, 0, lambda: setattr(st.fake, "fail_one", 500))
+    st.fake.fail_one = None
+    st.w.allow(on=False)
+    step(st)
+    assert rows(st)[0].status == "returning" and st.w.post["title"]["raw"] == NEW
+    edit = st.w.act(se.start_rollback, edits(st)[0], user=st.w.owner, staff=False)
+    assert edit.status == "rolled_back"
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("done", "returned")
+
+
+def test_people_do_not_decide_on_automatic_offers(st, monkeypatch):
+    step(st)
+    answer(st)
+    monkeypatch.setattr(iw, "approve", lambda *a: None)
+    step(st)
+    edit = edits(st)[0]
+    assert (edit.status, edit.auto) == ("proposed", True)
+    for user, staff in ((st.w.staff, True), (st.w.owner, False)):
+        for fn in (se.approve, se.reject):
+            assert refused(st.w.act, fn, edit, user=user, staff=staff) in ("not_proposed", "not_found")
+        assert st.w.view(staff=staff)["edits"] == []
+    # и наоборот: движок не берет чужое предложение
+    mine = st.w.propose(url=OTHERS[0])
+    assert refused(se.approve, st.db, client_id=st.cid, site=st.w.site, user_id=None, edit_id=mine.id,
+                   sha=mine.before_sha, editor=st.wp.editor, runner=st.wp.runner, auto=True) == "not_proposed"
+    done = st.w.act(se.approve, mine)
+    assert refused(se.start_rollback, st.db, client_id=st.cid, site=st.w.site, user_id=None, edit_id=done.id,
+                   editor=st.wp.editor, runner=st.wp.runner, auto=True) == "permission_off"
+
+
+def test_interrupted_offer_goes_again(st, monkeypatch):
+    step(st)
+    answer(st)
+    with monkeypatch.context() as m:
+        m.setattr(iw, "approve", lambda *a: None)
+        step(st)
+    assert rows(st)[0].status == "applying"
+    step(st)
+    assert [(e.status, e.error) for e in edits(st)] == [("rejected", "withdrawn"), ("verified", None)]
+
+
+def test_staff_sees_what_was_changed_and_can_bring_it_back(st):
+    sent(st)
+    seen = st.w.view()["edits"]
+    assert [(e["auto"], e["old"], e["can_rollback"]) for e in seen] == [(True, True, True)]
+    assert st.w.view(staff=False)["edits"][0]["auto"]
+    st.w.act(se.start_rollback, edits(st)[0])
+    step(st)
+    assert rows(st)[0].status == "stopped" and st.w.post["title"]["raw"] == "Кухни"
+
+
+# ---------- какие записи ----------
+
+def published(e, slug="nasha", **kw):
+    """Статья Echo AI на этом сайте."""
+    post = e.fake.add_post(slug=slug, title="Кухни", content=TEXT, **kw)
+    row = pub(e.db, new_article(e.db, e.cid, slug=slug))
+    row.status, row.external_id, row.url = "published", str(post["id"]), post["link"]
+    row.target = "wordpress:client.example"
+    e.db.commit()
+    return post, row
+
+
+def test_our_own_article_is_improved_too(st):
+    post, row = published(st)
+    numbers(st, URL, 400, 40, since=31)
+    numbers(st, post["link"], 1000, 5, since=31)
+    step(st)
+    assert answer(st, post["link"]) == {"ready": 1}
+    step(st)
+    edit = edits(st)[0]
+    assert (edit.publication_id, edit.auto, edit.status, post["title"]["raw"]) == (row.id, True, "verified", NEW)
+    assert not se.enabled(st.db, st.site)  # «Безопасная правка» выключена: ее согласие на другое
+    assert [e["id"] for e in st.w.view(staff=False)["edits"]] == [str(edit.id)] and st.w.view()["edits"] == []
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"title": {"raw": "Кухни<br>лофт"}}, "has_markup"), ({"password": "x"}, "protected"),
+    ({"type": "page"}, "not_a_post"), ({"status": "draft"}, "post_not_found"),
+    ({"content": {"raw": "<p>Коротко</p>"}}, "short_text"),
+    ({"title": {"raw": "Отзыв Ивана Петрова о ремонте кухни"}}, "personal")])
+def test_posts_that_are_left_alone(st, change, reason):
+    st.w.post.update(change)
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", reason) and st.fake.writes == []
+    assert len(pi.tasks(st.db, st.cid)) == len(OTHERS)
+
+
+def test_address_that_is_not_a_post_is_read_twice_a_year(st):
+    numbers(st, SITE + "/o-nas/", 10, 0, since=31)
+    numbers(st, SITE + "/?p=5", 10, 0, since=31)
+    step(st)
+    assert rows(st, SITE + "/?p=5") == [] and rows(st, SITE + "/o-nas/")[0].reason == "post_not_found"
+    ago(st, 100)
+    numbers(st, SITE + "/o-nas/", 10, 0, since=31)
+    step(st)
+    assert len(rows(st, SITE + "/o-nas/")) == 1
+    ago(st, 100)
+    numbers(st, SITE + "/o-nas/", 10, 0, since=31)
+    step(st)
+    assert len(rows(st, SITE + "/o-nas/")) == 2
+
+
+def test_post_changed_after_the_request_is_not_touched(st):
+    step(st)
+    answer(st)
+    st.fake.edit_by_client(st.w.post, excerpt="Новое")
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "stale") and st.fake.writes == []
+
+
+def test_pages_of_the_link_trial_are_left_alone(st):
+    st.db.add(PageTrial(client_id=st.cid, kind="links", status="running", started_at=now(),
+                        apply_until=now() + timedelta(days=14), pages=[{"url": URL, "arm": "control"}]))
+    st.db.commit()
+    step(st)
+    assert rows(st) == [] and refused(st.w.propose) == "trial_control"
+
+
+def test_post_edited_by_staff_is_not_measured_nor_changed(st):
+    """Сотрудник недавно менял запись или ставил на нее ссылку: сравнить стало бы не с чем."""
+    st.w.done(value="Кухни: размеры и планировка")
+    step(st)
+    assert rows(st) == []
+    ago(st, 36)
+    step(st)
+    assert rows(st)[0].status == "asked"
+
+
+# ---------- остановки ----------
+
+@pytest.mark.parametrize("breaks,code", [
+    (lambda f: setattr(f, "plugin", 404), "plugin_needed"), (lambda f: setattr(f, "right", False), "no_right"),
+    (lambda f: setattr(f, "fail_one", 500), "site_error")])
+def test_broken_site_is_asked_once_an_hour(st, breaks, code):
+    breaks(st.fake)
+    step(st)
+    found = list(st.db.scalars(select(PageImprove)))
+    assert [r.reason for r in found] == [code]
+    n = len(st.fake.requests)
+    step(st)
+    assert len(st.fake.requests) == n
+
+
+def test_mark_in_the_plugin_is_needed(st):
+    st.db.execute(update(WpCredential).values(can_reconcile=False))
+    st.db.commit()
+    step(st)
+    assert st.fake.requests == [] and rows(st) == []
+
+
+def test_one_at_a_time_and_three_a_day(st, monkeypatch):
+    for url in OTHERS:
+        numbers(st, url, 900, 4, since=31)
+    step(st)
+    for url in (URL, *OTHERS):
+        assert answer(st, url) == {"ready": 1}
+    st.fake.cached[URL] = "Кухни"
+    step(st)
+    step(st)
+    assert len(edits(st)) == 1  # сайт еще не показал первую
+    st.fake.cached.clear()
+    for _ in range(6):
+        step(st)
+    assert len(edits(st)) == pi.PER_DAY
+    st.db.execute(update(SiteEdit).values(applying_at=SiteEdit.applying_at - timedelta(days=2)))
+    st.db.commit()
+    step(st)
+    assert len(edits(st)) == 4
+
+
+def test_edits_of_staff_use_the_same_day(st):
+    for i in range(se.MAX_PER_DAY):
+        st.w.done(url=OTHERS[0], value="Заголовок номер %d для кухни" % i)
+    step(st)
+    answer(st)
+    step(st)
+    assert not any(e.auto for e in edits(st))
+
+
+def test_failed_write_pauses_the_site_for_a_week(st):
+    numbers(st, OTHERS[0], 900, 4, since=31)
+    step(st)
+    answer(st, OTHERS[0])
+    st.fake.fail_update = 500
+    answer(st)
+    step(st)
+    step(st)
+    for _ in range(3):
+        step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", edits(st)[0].error) and len(edits(st)) == 1
+    st.fake.fail_update = None
+    ago(st, 8)
+    for url in (URL, OTHERS[0]):
+        numbers(st, url, 900, 4, since=31)
+    step(st)
+    assert len(edits(st)) == 2
+
+
+def test_lost_answer_is_checked_on_the_site(st):
+    st.fake.fail_one_after = 500
+    edit = sent(st)
+    assert edit.status == "unknown"
+    st.fake.fail_one_after = None
+    step(st)
+    step(st)
+    assert rows(st)[0].status == "watching" and edits(st)[0].status == "verified"
+
+
+def test_unknown_result_is_not_checked_forever(st):
+    st.fake.fail_one_after = 500
+    sent(st)
+    step(st)
+    assert rows(st)[0].status == "applying"
+    ago(st, 3)
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "unknown")
+
+
+def test_action_cut_by_a_restart_is_checked(st):
+    edit = sent(st)
+    st.db.execute(update(SiteEdit).values(status="applying", updated_at=now() - timedelta(hours=1)))
+    st.db.commit()
+    step(st)
+    step(st)
+    assert edits(st)[0].status == "verified" and rows(st)[0].status == "watching" and edit.auto
+
+
+def test_numbers_are_erased_with_google(st):
+    sent(st)
+    step(st)
+    page_watch_gate.forget(st.db, st.cid)
+    st.db.commit()
+    assert rows(st)[0].base is None
+    ago(st, 40)
+    step(st)
+    assert rows(st)[0].reason == "numbers_erased" and st.w.post["title"]["raw"] == NEW
+
+
+def test_stopped_service_reads_nothing(st, monkeypatch):
+    monkeypatch.setattr(se.service_hold, "service_hold", lambda db, cid: "deletion_request")
+    step(st)
+    assert st.fake.requests == [] and rows(st) == []
+
+
+def test_two_projects_do_not_mix(db, fake, st):
+    other = World(db, fake, slug="other")
+    step(st)
+    assert pi.tasks(db, other.cid) == [] and pi.view(db, other.cid)["items"] == []
+    task = pi.tasks(db, st.cid)[0]
+    got = pi.accept(db, other.cid, [{"id": task["id"], "title": NEW, "description": None, "sensitive": False}])
+    assert got == {"unknown": 1}
+
+
+def test_repository_path_is_stronger_when_both_are_allowed(st, monkeypatch):
+    monkeypatch.setattr(pe, "enabled", lambda db, site_id: True)
+    assert not pi._by_wp(st.db, st.w.site)
+    assert PLAIN not in str(pi.view(st.db, st.cid))

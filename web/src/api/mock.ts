@@ -278,7 +278,7 @@ const editView = (): SiteEditState => ({
   posts: DEMO_POSTS,
   edits: editItems,
   journal: editJournal,
-  old: { open: true, enabled: oldPosts, allowed: oldPosts },
+  old: { open: true, enabled: oldPosts, allowed: oldPosts, auto: oldPosts },
 });
 const editLog = (edit_id: string | null, action: string, outcome = "ok") => {
   editJournal = [{ at: "2026-12-08T12:00:00Z", edit_id, actor: "client", action, outcome }, ...editJournal];
@@ -3101,7 +3101,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(120);
       const on = state.google?.status === "connected" && state.pageWatch?.enabled !== false && repoAccess.status === "active";
-      return on ? demoPageImprove() : { enabled: false, numbers: false, preparing: 0, counts: { total: 0, better: 0, returned: 0, waiting: 0 }, items: [] };
+      return on ? demoPageImprove() : { enabled: false, numbers: false, preparing: 0, personal: 0, counts: { total: 0, better: 0, returned: 0, waiting: 0 }, items: [] };
     },
     async savePageWatch(input) {
       need();
@@ -3466,6 +3466,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         id: `edit-${editItems.length + 1}`,
         publication_id: input.publication_id,
         old: false,
+        auto: false,
         post_url: DEMO_POSTS[0].url,
         field: input.field,
         link: null,

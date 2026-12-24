@@ -6,7 +6,8 @@ Echo AI сам ставит новый заголовок и описание, �
 
 Правила:
 - Только с нынешним разрешением владельца проекта (page_edit.auto_allowed). Все проверки файла, запроса, слияния, живой
-  страницы и остановок делает page_edit, этот модуль решает, что и когда.
+  страницы и остановок делает page_edit, этот модуль решает, что и когда. На сайте с WordPress (PageImprove.wp) то же
+  делает site_edit, а разницу между ними знает improve_wp; решения, пределы и итог здесь общие.
 - Новый текст пишут не здесь: page_improve отдает задания (tasks) и принимает ответы (accept), проверяя их сам. Моделей
   и сети к ним здесь нет (решение 2).
 - Числа Google наружу не идут. Что страница слабая, сервер никому не говорит: тексты запрашиваются для всех страниц
@@ -20,6 +21,7 @@ Echo AI сам ставит новый заголовок и описание, �
 Журнал: действие и код, без адресов и текстов. Обход раз в десять минут в процессе API (start_sweeper).
 """
 import hashlib
+import html
 import logging
 import os
 import sys
@@ -27,15 +29,17 @@ import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Callable
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
-from echo_api import improve_text, page_merge, page_trials, page_watch, pii
+from echo_api import improve_text, improve_wp, page_merge, page_trials, page_watch, pii
 from echo_api import page_edit as pe
+from echo_api import site_edit as se
 from echo_api.article_opportunities import wilson
 from echo_api.collect_run import run_lock
 from echo_api.models import (
@@ -47,6 +51,7 @@ from echo_api.models import (
     PageWatch,
     PageWatchPage,
     Site,
+    SiteEdit,
     SiteIndexPage,
     now,
 )
@@ -68,7 +73,8 @@ SETTLE_DAYS = 7  # дней после правки, за которые Google 
 NUMBERS_TTL = timedelta(days=90)  # столько ждем чисел
 PAUSE_FAILED, PAUSE_WORSE = timedelta(days=7), timedelta(days=28)
 AGAIN = timedelta(days=14)  # текст не пришел, не подошел или файл изменился: через столько просим заново
-AGAIN_EDITED = timedelta(days=180)  # страницу уже правили
+AGAIN_SITE = timedelta(days=1)  # WordPress не дал прочитать запись: дело в сайте, а не в ней
+AGAIN_EDITED = timedelta(days=180)  # страницу уже правили, или по этому адресу в WordPress не запись
 # решает человек; прежний заголовок оказался лучше
 NEVER = ("sensitive", "personal", "returned", "not_returned", "rolled_back")
 LATE = ("pr_old", "not_live")  # ждать перестали, но правка еще может выйти: владелец сольет запрос, сайт соберется
@@ -85,11 +91,45 @@ LIST_LIMIT = 60
 # отказы page_edit, которые пройдут сами или по действию человека: страница здесь ни при чем
 _WAIT = {"no_site", "no_access", "needs_action", "no_format", "service_hold", "work_unavailable", "restore_hold",
          "permission_off", "auto_not_allowed", "site_not_updated", "too_many_open", "already_open", "in_progress",
-         "repo_changed", "expired"}
+         "repo_changed", "expired", "not_wordpress", "reconnect_needed", "already_proposed", *improve_wp.SITE_CODES}
 
 
 def _temporary(e: pe.Refused) -> bool:
     return e.status >= 429 or e.code in _WAIT
+
+
+# ---------- чем правится сайт ----------
+
+def _by_wp(db: Session, site: Site) -> bool:
+    """Страницы правит site_edit. Разрешили правку через репозиторий: этот путь важнее."""
+    return site.engine == "wordpress" and not pe.enabled(db, site.id)
+
+
+def _allowed(db: Session, site_id, wp: bool) -> bool:
+    return (se.auto_allowed if wp else pe.auto_allowed)(db, site_id)
+
+
+def _lock(db: Session, client_id, site_id, wp: bool) -> None:
+    """Тот же замок, под которым снимают разрешение: клиент раньше сайта в обоих случаях."""
+    if wp:
+        se._lock(db, client_id, site_id)
+    else:
+        pe._lock(db, site_id)
+
+
+def _moved(row: PageImprove):
+    """Номер правки, которой страницу меняли."""
+    return row.site_edit_id if row.wp else row.edit_id
+
+
+def _tie(row: PageImprove, edit_id) -> None:
+    if row.wp:
+        row.site_edit_id = edit_id
+    else:
+        row.edit_id = edit_id
+
+
+_EDITED: ColumnElement[bool] = or_(PageImprove.edit_id.is_not(None), PageImprove.site_edit_id.is_not(None))
 
 
 # ---------- новый текст ----------
@@ -123,9 +163,10 @@ def tasks(db: Session, client_id) -> list[dict]:
     """Страницы, для которых нужен текст. Чисел поиска, причины и персональных данных здесь нет. Разрешения нет: текст
     страниц не отдаем."""
     site = pe.site_of(db, client_id)
-    if site is None or not pe.auto_allowed(db, site.id):
+    if site is None or not _allowed(db, site.id, wp := _by_wp(db, site)):
         return []
-    rows = db.scalars(select(PageImprove).where(PageImprove.client_id == client_id, PageImprove.status == "asked")
+    rows = db.scalars(select(PageImprove).where(PageImprove.client_id == client_id, PageImprove.status == "asked",
+                                                PageImprove.wp == wp)
                       .order_by(PageImprove.asked_at, PageImprove.url))
     # запрошенные до этого правила лежат с полным текстом: отбор и здесь
     return [{"id": str(r.id), "url": r.url, "title": r.before_title, "description": r.before_description,
@@ -147,7 +188,7 @@ def accept(db: Session, client_id, items: list[dict]) -> Counter:
         if row is None or not _claim(db, row, "asked"):
             counts["unknown"] += 1
             continue
-        if not pe.auto_allowed(db, row.site_id):  # проект передали: новый владелец еще не разрешил
+        if not _allowed(db, row.site_id, row.wp):  # проект передали: новый владелец еще не разрешил
             db.rollback()
             counts["auto_not_allowed"] += 1
             continue
@@ -174,10 +215,10 @@ def _hold_watch(db: Session, client_id) -> None:
 
 def _claim(db: Session, row: PageImprove, *statuses: str) -> bool:
     """Строка под блокировкой и все еще в этом состоянии: пока шла сеть, ее могли снять. Порядок: клиент, сайт
-    (page_edit._lock), проверка страниц, строка."""
+    (_lock), проверка страниц, строка."""
     try:
         client_id = row.client_id
-        pe._lock(db, row.site_id)
+        _lock(db, client_id, row.site_id, row.wp)
         _hold_watch(db, client_id)
         db.refresh(row, with_for_update=True)
         if row.status in statuses:
@@ -201,12 +242,13 @@ def _journal(db: Session, row: PageImprove, action: str, **detail) -> None:
                     object_id=str(row.id), detail=detail))
 
 
-def drop(db: Session, client_id, site_id) -> None:
+def drop(db: Session, client_id, site_id, wp: bool = False) -> None:
     """Разрешение сняли, доступ отключили, подключили другой репозиторий или сменили сайт: незаконченные тексты
-    удаляем, после нового разрешения попросим заново. Без commit, под блокировкой сайта (page_edit). Правку, которая уже
+    удаляем, после нового разрешения попросим заново. Без commit, под блокировкой сайта (_lock). Правку, которая уже
     на сайте, досмотрим."""
     _hold_watch(db, client_id)
-    db.execute(delete(PageImprove).where(PageImprove.site_id == site_id, PageImprove.status.in_(("asked", "ready"))))
+    db.execute(delete(PageImprove).where(PageImprove.site_id == site_id, PageImprove.wp == wp,
+                                         PageImprove.status.in_(("asked", "ready"))))
 
 
 # ---------- числа ----------
@@ -239,8 +281,7 @@ def weak_pages(db: Session, client_id, site: Site) -> list[str]:
     if watch is None or not watch.enabled or watch.numbers_to is None \
             or watch.numbers_to < (now() - NUMBERS_OLD).date():
         return []
-    ours = {page_id(u) for u in db.scalars(select(PageImprove.url).where(PageImprove.site_id == site.id,
-                                                                        PageImprove.edit_id.is_not(None)))}
+    ours = {page_id(u) for u in db.scalars(select(PageImprove.url).where(PageImprove.site_id == site.id, _EDITED))}
     decided = {(t.url, t.kind): t for t in db.scalars(select(PageTask).where(PageTask.client_id == client_id))
                if t.decided_by is not None or page_id(t.url) not in ours}
     return [i["url"] for i in page_watch._undecided(page_watch.queue(db, client_id, site), "title", decided)]
@@ -290,40 +331,63 @@ def _due(row: PageImprove) -> bool:
 
 def _touched(db: Session, site_id, since) -> set[str]:
     """Страницы, которые меняли после since или меняют сейчас, вместе с теми, на которые поставили ссылку."""
-    out: set[str] = set()
+    out = improve_wp.touched(db, site_id, since)
     for url, links in db.execute(select(PageEdit.url, PageEdit.links).where(
             PageEdit.site_id == site_id, or_(PageEdit.merged_at > since, PageEdit.status.in_(pe.ACTIVE)))):
         out |= {page_id(url), *(page_id(link["url"]) for link in links or ())}
     return out
 
 
-def _follow(db: Session, site_id) -> None:
+def _repo_progress(db: Session, row: PageImprove) -> tuple[str, str | None, Any]:
+    """Что с правкой в репозитории: ответы как у improve_wp.progress. closing: ждать перестали, а запрос открыт."""
+    edit = db.get(PageEdit, row.edit_id, populate_existing=True) if row.edit_id else None
+    if edit is None:
+        return "failed", "gone", None
+    if edit.status in ("opening", "open") and edit.error != "pr_old" \
+            or edit.status == "merged" and edit.next_at is not None:
+        return "wait", None, None
+    if edit.status == "verified":
+        return "live", None, edit.verified_at
+    return "closing" if edit.status in pe.MOVING else "failed", edit.error or edit.status, None
+
+
+def _follow(db: Session, site_id, wp: improve_wp.Deps) -> None:
     """Правка, которую мы отправили: дошла до страницы или сорвалась."""
     # согласие и отправка идут сразу за предложением; ничье предложение осталось от прерванного обхода
     lost = set(db.scalars(select(PageEdit.id).where(PageEdit.site_id == site_id, PageEdit.auto,
                                                     PageEdit.status.in_(("proposed", "expired")))))
+    lost_wp = improve_wp.lost(db, site_id)
     for row in _rows(db, site_id, "applying"):
-        edit = db.get(PageEdit, row.edit_id, populate_existing=True) if row.edit_id else None
-        if edit is not None and (edit.status in ("opening", "open") and edit.error != "pr_old"
-                                 or edit.status == "merged" and edit.next_at is not None):
-            continue
-        status, error, at = (edit.status, edit.error, edit.verified_at) if edit is not None else ("gone", None, None)
-        edit_id = row.edit_id
-        if not _claim(db, row, "applying"):
-            continue
+        edit_id = _moved(row)
+        state, reason, at = improve_wp.progress(db, row, _due(row), wp) if row.wp else _repo_progress(db, row)
         if edit_id in lost:
-            row.status, row.edit_id, row.base, row.next_at = "ready", None, None, None
-        elif status == "verified":
-            row.status, row.applied_at, row.reason = "watching", at or now(), None
+            state = "lost"
+        if state == "wait" or not _claim(db, row, "applying"):
+            continue
+        if state == "again":
+            row.next_at = now() + RETRY
+        elif state == "lost":
+            row.status, row.base, row.next_at = "ready", None, None
+            _tie(row, None)
+        elif state == "live":
+            row.status, row.applied_at, row.reason, row.next_at = "watching", at or now(), None, None
+            if row.wp:
+                improve_wp.task_done(db, row.client_id, row.url)
             _journal(db, row, "applied")
+        elif state == "hidden":  # записали, а посетителю сайт показывает прежнее: в поиск правка не попадет
+            row.status, row.reason, row.ended_at, row.next_at = "returning", reason, now(), None
+            _journal(db, row, "stopped", reason=reason)
         else:
-            _stop(row, error or status)
-            if status not in pe.MOVING:  # правки не будет: страница снова в очереди «Переписать заголовок»
+            _stop(row, reason or state)
+            if state == "failed":  # правки не будет: страница снова в очереди «Переписать заголовок»
                 db.execute(delete(PageTask).where(
                     PageTask.client_id == row.client_id, PageTask.url.in_(pe._spellings(row.url)),
                     PageTask.kind == "title", PageTask.status == "in_work", PageTask.decided_by.is_(None)))
             _journal(db, row, "stopped", reason=row.reason)
         db.commit()
+    for edit_id in lost_wp:
+        client_id = db.scalar(select(SiteEdit.client_id).where(SiteEdit.id == edit_id))
+        improve_wp.withdraw(db, client_id, edit_id)
     for edit_id in lost:
         _withdraw(db, edit_id)
     # ждать перестали, а правка все-таки вышла: ее тоже надо сравнить и при нужде вернуть
@@ -357,13 +421,17 @@ def _evaluate(db: Session, client_id, site_id) -> None:
     for row in _rows(db, site_id, "watching"):
         if not _claim(db, row, "watching"):
             continue
-        status = db.scalar(select(PageEdit.status).where(PageEdit.id == row.edit_id)) if row.edit_id else None
+        edited = SiteEdit if row.wp else PageEdit
+        status = db.scalar(select(edited.status).where(edited.id == _moved(row)))
+        if row.wp and status in se.ACTIVE_STATES:  # человек возвращает прежнее или сверяет
+            db.rollback()
+            continue
         if status not in ("merged", "verified"):  # вернул человек, заменила другая правка
             _done(row, None, status or "gone")
             db.commit()
             continue
         applied = row.applied_at or row.asked_at
-        if not pe.auto_allowed(db, site_id):  # на сравнение нужно то же разрешение: ждем его, пока числа еще сравнимы
+        if not _allowed(db, site_id, row.wp):  # на сравнение нужно то же разрешение: ждем его, пока числа еще сравнимы
             if now() - applied > NUMBERS_TTL:
                 _done(row, "unknown", "no_permission")
             db.commit()
@@ -399,9 +467,23 @@ def _peers_now(db: Session, row: PageImprove, pages: dict, applied) -> list[tupl
             for key, clicks, shows in (row.base or {}).get("peers") or () if key in pages and key not in touched]
 
 
-def _return(db: Session, client_id, site_id, deps, runner) -> None:
+def _return_wp(db: Session, row: PageImprove, wp: improve_wp.Deps) -> None:
+    state = improve_wp.give_back(db, row, _due(row), wp)
+    if state == "wait" or not _claim(db, row, "returning"):
+        return
+    if state == "again":
+        row.next_at = now() + RETRY
+    else:
+        _done(row, row.result, state)
+    db.commit()
+
+
+def _return(db: Session, client_id, site_id, deps, runner, wp: improve_wp.Deps) -> None:
     """Стало хуже: вернуть прежние заголовок и описание."""
     for row in _rows(db, site_id, "returning"):
+        if row.wp:
+            _return_wp(db, row, wp)
+            continue
         back = db.get(PageEdit, row.back_id, populate_existing=True) if row.back_id else None
         if back is None and _due(row):
             code, back_id = None, None
@@ -438,10 +520,7 @@ def _return(db: Session, client_id, site_id, deps, runner) -> None:
             db.commit()
 
 
-def _paused(db: Session, site_id) -> bool:
-    """Сейчас не ставим ничего: правка в пути, исчерпаны сутки или прошлые правки кончились плохо."""
-    if _rows(db, site_id, "applying", "returning"):
-        return True
+def _repo_busy(db: Session, site_id) -> bool:
     try:
         pe._require_slot(db, site_id)
     except pe.Refused:
@@ -451,10 +530,17 @@ def _paused(db: Session, site_id) -> bool:
     day = db.scalar(select(func.count()).select_from(PageEdit).where(
         PageEdit.site_id == site_id, PageEdit.auto, PageEdit.kind == "edit",
         PageEdit.approved_at > now() - timedelta(days=1)))
-    if (day or 0) >= PER_DAY:
+    return (day or 0) >= PER_DAY
+
+
+def _paused(db: Session, site_id, by_wp: bool) -> bool:
+    """Сейчас не ставим ничего: правка в пути, исчерпаны сутки или прошлые правки кончились плохо."""
+    if _rows(db, site_id, "applying", "returning"):
+        return True
+    if improve_wp.busy(db, site_id, PER_DAY) if by_wp else _repo_busy(db, site_id):
         return True
     ended = db.execute(select(PageImprove.status, PageImprove.result, PageImprove.ended_at).where(
-        PageImprove.site_id == site_id, PageImprove.edit_id.is_not(None), PageImprove.ended_at.is_not(None))
+        PageImprove.site_id == site_id, _EDITED, PageImprove.ended_at.is_not(None))
         .order_by(PageImprove.ended_at.desc()).limit(20)).all()
     if any(status == "stopped" and at is not None and at > now() - PAUSE_FAILED for status, _, at in ended):
         return True
@@ -470,19 +556,27 @@ def _off_limits(db: Session, client_id, site_id) -> set[str]:
             | {page_id(p["url"]) for p in (trial.pages if trial is not None else ())})
 
 
-def _apply(db: Session, client_id, site: Site, weak: list[str], deps, runner) -> bool:
+def _apply(db: Session, client_id, site: Site, weak: list[str], deps, runner, wp: improve_wp.Deps) -> bool:
     """Поставить один готовый текст на самую показываемую слабую страницу. True: правка ушла."""
-    site_id = site.id
-    ready = {page_id(r.url): r for r in _rows(db, site_id, "ready") if _due(r)}
+    site_id, by_wp = site.id, _by_wp(db, site)
+    ready = {page_id(r.url): r for r in _rows(db, site_id, "ready") if _due(r) and r.wp == by_wp}
     closed = _off_limits(db, client_id, site_id)
     keys = [page_id(u) for u in weak]
+
+    def withdraw(edit_id) -> None:
+        improve_wp.withdraw(db, client_id, edit_id) if by_wp else _withdraw(db, edit_id)
+
     for key in [k for k in keys if k in ready and k not in closed][:READS]:
         row = ready[key]
         row_id, url, title, description, sha = row.id, row.url, row.title, row.description, row.file_sha
         db.rollback()
         try:
-            edit = pe.propose(db, client_id=client_id, user_id=None, url=url, title=title, description=description,
-                              file_sha=sha, deps=deps, auto=True)
+            if by_wp:
+                edit_id, preview = improve_wp.propose(db, client_id, row, wp)
+            else:
+                edit = pe.propose(db, client_id=client_id, user_id=None, url=url, title=title,
+                                  description=description, file_sha=sha, deps=deps, auto=True)
+                edit_id, preview = edit.id, edit.preview_sha
         except pe.Refused as e:
             db.rollback()
             if _claim(db, row, "ready"):
@@ -494,30 +588,33 @@ def _apply(db: Session, client_id, site: Site, weak: list[str], deps, runner) ->
             if e.code in _WAIT or e.status == 429:
                 return False  # дело не в странице: остальным ответят так же
             continue
-        edit_id, preview = edit.id, edit.preview_sha
         if not _claim(db, row, "ready"):
-            _withdraw(db, edit_id)
+            withdraw(edit_id)
             continue
         got = _numbers(db, client_id)
         base = _measure(got[1], key) if got is not None else None
         if got is None or base is None:  # Google отключили, пока читали страницу
             db.rollback()
-            _withdraw(db, edit_id)
+            withdraw(edit_id)
             return False
         peers = [(k, got[1][k].clicks or 0, got[1][k].impressions or 0) for k in keys
                  if k != key and k in got[1] and k not in closed][:PEERS]
-        row.status, row.edit_id, row.reason = "applying", edit_id, None
+        row.status, row.reason, row.next_at = "applying", None, None
+        _tie(row, edit_id)
         row.base = {**base, "peers": peers, "from": got[0].numbers_from.isoformat() if got[0].numbers_from else None,
                     "to": got[0].numbers_to.isoformat() if got[0].numbers_to else None}
         db.commit()
         try:
-            pe.approve(db, client_id=client_id, user_id=None, edit_id=edit_id, sha=preview, deps=deps, runner=runner,
-                       auto=True)
+            if by_wp:
+                improve_wp.approve(db, client_id, edit_id, preview, url, wp)
+            else:
+                pe.approve(db, client_id=client_id, user_id=None, edit_id=edit_id, sha=preview, deps=deps,
+                           runner=runner, auto=True)
         except pe.Refused:  # заняты места или исчерпаны сутки: правка вернется в готовые (_follow)
             db.rollback()
-            _withdraw(db, edit_id)
+            withdraw(edit_id)
             db.execute(update(PageImprove).where(PageImprove.id == row_id, PageImprove.status == "applying")
-                       .values(status="ready", edit_id=None, base=None, next_at=now() + RETRY))
+                       .values(status="ready", edit_id=None, site_edit_id=None, base=None, next_at=now() + RETRY))
             db.commit()
             return False
         return True
@@ -528,26 +625,30 @@ def _askable(rows: list[PageImprove], merged: set, returned: set) -> dict[str, b
     """{страница: можно ли просить для нее текст}. Страницы без истории в ответе нет: можно. merged: правки, которые
     вышли на сайт; returned: те, что потом вернули, хотя бы и человек после нашего итога."""
     out: dict[str, bool] = {}
-    never = {page_id(r.url) for r in rows if r.edit_id in returned}
+    never = {page_id(r.url) for r in rows if _moved(r) in returned}
     for r in sorted(rows, key=lambda r: r.asked_at):
-        wait = AGAIN_EDITED if r.edit_id in merged else AGAIN
+        wait = AGAIN_EDITED if _moved(r) in merged or r.reason in improve_wp.NOT_POSTS \
+            else AGAIN_SITE if r.reason in improve_wp.SITE_CODES else AGAIN
         out[page_id(r.url)] = (r.status not in ACTIVE and r.reason not in NEVER and page_id(r.url) not in never
                                and r.result != "worse"
                                and r.ended_at is not None and r.ended_at < now() - wait)
     return out
 
 
-def _queue_to_ask(db: Session, client_id, site: Site, fmt, rows: list[PageImprove]) -> list[str]:
+def _queue_to_ask(db: Session, client_id, site: Site, fits: Callable[[str], bool],
+                  rows: list[PageImprove]) -> list[str]:
     """Страницы раздела статей, для которых нет текста. Порядок виден по самому сайту и от чисел поиска не зависит:
     сначала слишком длинные и короткие заголовки, дальше вразбивку."""
     edits = db.execute(select(PageEdit.id, PageEdit.status).where(
         PageEdit.site_id == site.id, PageEdit.auto, PageEdit.kind == "edit", PageEdit.merged_at.is_not(None))).all()
-    can = _askable(rows, {e.id for e in edits}, {e.id for e in edits if e.status == "rolled_back"})
+    on_wp = improve_wp.edited(db, site.id)
+    can = _askable(rows, {e.id for e in edits} | {i for i, _ in on_wp},
+                   {e.id for e in edits if e.status == "rolled_back"} | {i for i, back in on_wp if back})
     lengths = {page_id(u): len(t or "") for u, t in db.execute(select(SiteIndexPage.url, SiteIndexPage.title).where(
         SiteIndexPage.client_id == client_id, SiteIndexPage.kind == "page", ~SiteIndexPage.noindex))}
     closed = _off_limits(db, client_id, site.id)
     urls = [u for u in db.scalars(select(PageWatchPage.url).where(PageWatchPage.client_id == client_id))
-            if len(u) <= 500 and pe.in_format(fmt, u) and page_id(u) not in closed and can.get(page_id(u), True)]
+            if len(u) <= 500 and fits(u) and page_id(u) not in closed and can.get(page_id(u), True)]
 
     def order(url: str):
         size = lengths.get(page_id(url), 40)
@@ -556,30 +657,38 @@ def _queue_to_ask(db: Session, client_id, site: Site, fmt, rows: list[PageImprov
     return sorted(urls, key=order)
 
 
-def _ask(db: Session, client_id, site: Site, weak: list[str], deps) -> int:
+def _fits(db: Session, client_id, site: Site, by_wp: bool) -> Callable[[str], bool]:
+    """Проверка адреса: та ли это страница, которую мы умеем править. Refused: доступа к сайту нет."""
+    if by_wp:
+        return lambda url: improve_wp.fits(site, url)
+    fmt = pe._access(db, client_id)[1]
+    return lambda url: pe.in_format(fmt, url)
+
+
+def _ask(db: Session, client_id, site: Site, weak: list[str], deps, wp: improve_wp.Deps) -> int:
     """Запросить тексты впрок, пока есть слабая страница, которой нечего поставить."""
-    site_id = site.id
+    site_id, by_wp = site.id, _by_wp(db, site)
     rows = list(db.scalars(select(PageImprove).where(PageImprove.site_id == site_id)))
-    if any(r.reason == NOT_READY and r.asked_at > now() - RETRY for r in rows):
+    if any(r.reason in (NOT_READY, *improve_wp.SITE_CODES) and r.asked_at > now() - RETRY for r in rows):
         return 0  # сайт только что не ответил: не перебираем остальные страницы
     room = min(READS, ASK_OPEN - sum(r.status == "asked" for r in rows),
                ASK_PER_DAY - sum(r.asked_at > now() - timedelta(days=1) for r in rows))
     if room <= 0:
         return 0
     try:
-        fmt = pe._access(db, client_id)[1]
+        waiting = _queue_to_ask(db, client_id, site, _fits(db, client_id, site, by_wp), rows)
     except pe.Refused:
         return 0
-    waiting = _queue_to_ask(db, client_id, site, fmt, rows)
     if not {page_id(u) for u in weak} & {page_id(u) for u in waiting}:
         return 0
     asked = 0
     for url in waiting[:room]:
         db.rollback()
         row = PageImprove(id=uuid.uuid4(), client_id=client_id, site_id=site_id, url=url, status="asked", file_sha="",
-                          before_title="", with_description=False)
+                          before_title="", with_description=False, wp=by_wp)
         try:
-            got = pe.read_page(db, client_id=client_id, url=url, deps=deps, auto=True)
+            got = improve_wp.read(db, client_id, url, wp) if by_wp else \
+                pe.read_page(db, client_id=client_id, url=url, deps=deps, auto=True)
             row.file_sha, row.before_title, row.before_description = got["file_sha"], got["title"], got["description"]
             row.with_description = got["description_editable"]
             text = no_personal(got["title"], got["description"], got["text"].replace("\0", ""))  # NUL база не хранит
@@ -590,13 +699,13 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps) -> int:
                 _stop(row, "short_text")
         except pe.Refused as e:
             db.rollback()
-            if _temporary(e) and e.code != NOT_READY:
+            if _temporary(e) and e.code not in (NOT_READY, *improve_wp.SITE_CODES):
                 break
             # такой файл мы не правим или страница не открылась: запомним, чтобы не читать ее каждый обход
             _stop(row, e.code)
         try:
-            pe._lock(db, site_id)
-            if not pe.auto_allowed(db, site_id):
+            _lock(db, client_id, site_id, by_wp)
+            if not _allowed(db, site_id, by_wp):
                 break  # разрешение сняли, пока читали
             db.add(row)
             db.commit()
@@ -604,7 +713,7 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps) -> int:
             db.rollback()
             continue
         asked += row.status == "asked"
-        if row.reason == NOT_READY:
+        if row.reason in (NOT_READY, *improve_wp.SITE_CODES):
             break
     db.rollback()
     return asked
@@ -620,41 +729,49 @@ def _expire(db: Session, site_id) -> None:
     db.commit()
 
 
-def one_site(db: Session, client_id, deps=None, runner=None) -> None:
+def one_site(db: Session, client_id, deps=None, runner=None, wp: improve_wp.Deps | None = None) -> None:
     """Один обход сайта. Начатое доводим и без разрешения, новое только с ним."""
-    deps, runner = deps or pe.get_deps(), runner or pe.get_runner()
+    deps, runner, wp = deps or pe.get_deps(), runner or pe.get_runner(), wp or improve_wp.Deps()
     site = pe.site_of(db, client_id)
     if site is None:
         return
     site_id = site.id
     _expire(db, site_id)
-    _follow(db, site_id)
+    _follow(db, site_id, wp)
     _evaluate(db, client_id, site_id)
-    _return(db, client_id, site_id, deps, runner)
+    _return(db, client_id, site_id, deps, runner, wp)
+    db.expire_all()
+    site = pe.site_of(db, client_id)
+    if site is None:
+        return db.rollback()
+    by_wp = _by_wp(db, site)
     try:
-        pe._require_on(db, client_id, auto=True)
+        if by_wp:
+            improve_wp.require_on(db, client_id)
+        else:
+            pe._require_on(db, client_id, auto=True)
     except pe.Refused:
         return db.rollback()
     site = pe.site_of(db, client_id)
     weak = weak_pages(db, client_id, site) if site is not None else []
     if site is None or not weak:
         return db.rollback()
-    if not _paused(db, site_id):
-        _apply(db, client_id, site, weak, deps, runner)
+    if not _paused(db, site_id, by_wp):
+        _apply(db, client_id, site, weak, deps, runner, wp)
     db.expire_all()
     site = pe.site_of(db, client_id)
     if site is not None:
-        _ask(db, client_id, site, weak, deps)
+        _ask(db, client_id, site, weak, deps, wp)
 
 
 def _clients(db: Session) -> list:
     allowed = select(PageEditSetting.client_id).where(PageEditSetting.enabled,
                                                       PageEditSetting.version == pe.PERMISSION_VERSION)
     begun = select(PageImprove.client_id).where(PageImprove.status.in_(ACTIVE))
-    return sorted(set(db.scalars(allowed)) | set(db.scalars(begun)), key=str)
+    return sorted(set(db.scalars(allowed)) | set(db.scalars(improve_wp.clients())) | set(db.scalars(begun)), key=str)
 
 
-def sweep_once(deps=None, runner=None) -> int:
+def sweep_once(deps=None, runner=None, wp: improve_wp.Deps | None = None) -> int:
     deps = deps or pe.get_deps()
     factory = deps.factory()
     with run_lock(factory, LOCK_KEY) as mine:
@@ -665,7 +782,7 @@ def sweep_once(deps=None, runner=None) -> int:
         for client_id in ids:
             try:
                 with factory() as db:
-                    one_site(db, client_id, deps, runner)
+                    one_site(db, client_id, deps, runner, wp)
             except Exception:  # noqa: BLE001 - сбой одного проекта не останавливает остальных
                 log.warning("улучшение страниц: обход проекта не выполнен (%s)", type(sys.exc_info()[1]).__name__)
     return len(ids)
@@ -708,33 +825,46 @@ def _shown_numbers(raw: dict | None) -> dict | None:
 def view(db: Session, client_id) -> dict:
     """GET /api/site/page-improve: что Echo AI изменил сам и что это дало."""
     site = pe.site_of(db, client_id)
-    out: dict[str, Any] = {"enabled": False, "numbers": False, "preparing": 0,
+    out: dict[str, Any] = {"enabled": False, "numbers": False, "preparing": 0, "personal": 0, "wordpress": False,
                            "counts": dict.fromkeys(("total", "better", "returned", "waiting"), 0), "items": []}
     if site is None:
         return out
-    out["enabled"] = pe.auto_allowed(db, site.id)
+    out["wordpress"] = _by_wp(db, site)
+    out["enabled"] = _allowed(db, site.id, out["wordpress"])
     out["numbers"] = bool(db.scalar(select(PageWatch.enabled).where(PageWatch.client_id == client_id)))
     mine = and_(PageImprove.client_id == client_id, PageImprove.site_id == site.id)
     out["preparing"] = db.scalar(select(func.count()).select_from(PageImprove).where(
         mine, PageImprove.status.in_(("asked", "ready")))) or 0
+    out["personal"] = db.scalar(select(func.count(PageImprove.url.distinct())).where(
+        mine, PageImprove.status == "stopped", PageImprove.reason == "personal")) or 0
     # экран показывает последние LIST_LIMIT страниц, а считает все
-    back = or_(PageEdit.status == "rolled_back", PageImprove.status == "returning")
-    live = select(func.count()).select_from(PageImprove).join(PageEdit, PageEdit.id == PageImprove.edit_id).where(
-        mine, PageImprove.status.not_in(("applying", "stopped")))
+    back = or_(func.coalesce(PageEdit.status, SiteEdit.status) == "rolled_back", PageImprove.status == "returning")
+
+    def with_edit(query):
+        return query.outerjoin(PageEdit, PageEdit.id == PageImprove.edit_id).outerjoin(
+            SiteEdit, SiteEdit.id == PageImprove.site_edit_id).where(mine, _EDITED)
+
+    live = with_edit(select(func.count()).select_from(PageImprove)).where(
+        PageImprove.status.not_in(("applying", "stopped")))
     out["counts"] = {"total": db.scalar(live) or 0, "returned": db.scalar(live.where(back)) or 0,
                      "better": db.scalar(live.where(~back, PageImprove.result == "better")) or 0,
                      "waiting": db.scalar(live.where(~back, PageImprove.status == "watching")) or 0}
-    rows = db.execute(select(PageImprove, PageEdit).join(PageEdit, PageEdit.id == PageImprove.edit_id).where(mine)
-                      .order_by(func.coalesce(PageImprove.applied_at, PageEdit.approved_at).desc().nulls_last(),
-                                PageImprove.url).limit(LIST_LIMIT)).all()
-    for row, edit in rows:
+    rows = db.execute(with_edit(select(PageImprove, PageEdit, SiteEdit)).order_by(
+        func.coalesce(PageImprove.applied_at, PageEdit.approved_at, SiteEdit.approved_at).desc().nulls_last(),
+        PageImprove.url).limit(LIST_LIMIT)).all()
+    for row, edit, post in rows:
         due = row.applied_at + timedelta(days=SETTLE_DAYS + page_watch.PERIOD_DAYS + page_watch.LAG_DAYS) \
             if out["enabled"] and row.applied_at and row.status == "watching" else None
+        changed = {"edit_id": str(edit.id), "url": edit.url, "returned": edit.status == "rolled_back",
+                   "before_title": edit.before_title, "after_title": edit.after_title,
+                   "before_description": edit.before_description, "after_description": edit.after_description} \
+            if edit is not None else {
+                "edit_id": str(post.id), "url": post.post_url, "returned": post.status == "rolled_back",
+                "before_title": html.unescape(post.before_value), "after_title": post.after_value,
+                "before_description": None, "after_description": None}
         out["items"].append({
-            "id": str(row.id), "edit_id": str(edit.id), "url": edit.url, "status": row.status,
-            "before_title": edit.before_title, "after_title": edit.after_title,
-            "before_description": edit.before_description, "after_description": edit.after_description,
+            "id": str(row.id), "status": row.status, "wordpress": row.wp, **changed,
             "applied_at": pe._iso(row.applied_at), "ended_at": pe._iso(row.ended_at), "due_at": pe._iso(due),
-            "result": row.result, "reason": row.reason, "returned": edit.status == "rolled_back",
+            "result": row.result, "reason": row.reason,
             "before": _shown_numbers(row.base), "after": _shown_numbers(row.after)})
     return out

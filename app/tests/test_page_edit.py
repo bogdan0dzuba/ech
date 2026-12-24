@@ -1492,3 +1492,60 @@ def test_search_title_edit_survives_the_next_edit_of_the_file(st):
     del st.deps.heads[URL]
     again(st, first)
     assert (again(st, second).status, fresh(st, first).status) == ("verified", "verified")
+
+
+@pytest.mark.parametrize("title, search, page, names", [
+    # по странице не понять, какой ключ показан: оба
+    ("Кухни", "Кухни | Сайт", "Кухни | Сайт", ["title", "seo_title"]),
+    ("Кухни | Сайт", "Кухни", "Кухни | Сайт", ["title", "seo_title"]),
+    ("Кухни", "Кухни — Сайт", "Кухни - Сайт", ["title", "seo_title"]),
+    ("Кухни", "Сайт | Кухни", "Сайт | Кухни", ["title", "seo_title"]),
+    ("Кухни", "Сайт — Кухни", "Сайт — Кухни", ["title", "seo_title"]),
+    # другой заголовок, а не название сайта
+    ("Кухни", "Кухни на заказ", "Кухни на заказ | Сайт", ["seo_title"]),
+    ("Кухни", "Кухни: цены и сроки", "Кухни: цены и сроки", ["seo_title"]),
+    ("Кухни", "Купить кухни", "Купить кухни | Сайт", ["seo_title"]),
+    # ключ это название сайта, а не заголовок
+    ("Кухни", "ВентПром Москва", "Кухни | ВентПром Москва", ["title"]),
+    ("Кухни", "ВентПром Москва", "ВентПром Москва | Кухни", ["title"]),
+    ("Кухни", "ВентПром", "Совсем другое | ВентПром", []),
+    # показанного ключа нет
+    ("Кухни", "—", "Другое - тоже", []),
+    ("Кухни", "Фасады", "Другое", []),
+])
+def test_which_title_key_the_page_shows(title, search, page, names):
+    def field(value):
+        return pf.Field(value, pf.token_of(value), 0, 0)
+    assert list(pe._title_names({"title": field(title)}, {"seo_title": field(search)}, page)) == names
+
+
+def test_longest_shown_search_title_wins_and_its_twins_follow():
+    def field(value):
+        return pf.Field(value, pf.token_of(value), 0, 0)
+    extra = {"seo_title": field("Кухни на заказ"), "meta_title": field("Кухни на заказ, цены"),
+             "metaTitle": field("Кухни на заказ, цены")}
+    shown = pe._title_names({"title": field("Разбор")}, extra, "Кухни на заказ, цены | Сайт")
+    assert shown == ("meta_title", "metaTitle")
+    assert pe._title_names({"title": field("Разбор")}, {"seo_title": field(" ")}, "Кухни") == ()
+    data = FILE.replace("title: 'Кухни'".encode(), "seo_title: 'Кухни'".encode())
+    assert pf.search_titles(data, {"title": "seo_title"}) == {}
+
+
+def test_title_with_the_site_name_in_the_search_key_reaches_the_page(st):
+    """Приемка PR 1552: сборщик показывает title с хвостом, ключ поиска содержит тот же хвост."""
+    data = seo_env(st, "'%s | Сайт'" % H1, "title")
+    edit = propose(st, description=None)
+    assert sorted(edit.after_tokens) == ["seo_title", "title"]
+    approve(st, edit)
+    assert fresh(st, edit).status == "verified"
+    rollback(st, edit)
+    assert main_file(st) == data
+
+
+def test_card_names_the_search_title(st):
+    seo_env(st, "Кухни на заказ, цены", "seo_title")
+    edit = propose(st, description=None)
+    assert pe.edit_view(edit, current_repo=edit.repo)["search_title"] is True
+    pe.reject(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id)
+    only = propose(st, title=None)
+    assert pe.edit_view(only, current_repo=only.repo)["search_title"] is False

@@ -2575,7 +2575,7 @@ export function normalizePageEdit(raw: unknown): PageEditState {
     limits: { per_day: finiteOrNull(limits.per_day) ?? 10, title_max: finiteOrNull(limits.title_max) ?? 200, description_max: finiteOrNull(limits.description_max) ?? 500 },
     edits: recs(r.edits).filter((e) => httpUrl(e.url) && typeof e.id === "string" && PAGE_EDIT_STATUSES.includes(e.status as PageEditStatus)).map((e): PageEditItem => ({
       id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),
-      before_title: str(e.before_title), after_title: str(e.after_title), before_description: strOrNull(e.before_description), after_description: strOrNull(e.after_description),
+      before_title: str(e.before_title), after_title: str(e.after_title), before_description: strOrNull(e.before_description), after_description: strOrNull(e.after_description), search_title: e.search_title === true,
       link: isRec(e.link) && httpUrl(e.link.url) ? { url: str(e.link.url), title: str(e.link.title), ...linkText(e.link) } : null,
       preview_sha: str(e.preview_sha), pr_url: githubUrl(e.pr_url), created_at: strOrNull(e.created_at), expires_at: strOrNull(e.expires_at), approved_at: strOrNull(e.approved_at),
       merged_at: strOrNull(e.merged_at), verified_at: strOrNull(e.verified_at), checked_at: strOrNull(e.checked_at),

@@ -2894,6 +2894,8 @@ export interface PageEditItem {
   status: PageEditStatus;
   /** Код причины; текст строит экран (pageEdit.ts). */
   error: string | null;
+  /** Меняется только заголовок для поиска, заголовок самой статьи остается. */
+  search_title: boolean;
   before_title: string;
   after_title: string;
   /** null: описания в файле нет. */

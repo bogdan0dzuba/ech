@@ -42,7 +42,7 @@ function EditCard({ item, owner, enabled, canReturn, busy, act }: { item: PageEd
       </div>
       {item.kind === "rollback" && <p className="small muted">{item.link ? "Убираем ссылку" : "Возврат прежнего текста"}</p>}
       {item.link && <LinkPreview link={item.link} />}
-      <Change label="Заголовок" before={item.before_title} after={item.after_title} />
+      <Change label={item.search_title ? "Заголовок для поиска (на самой странице прежний)" : "Заголовок"} before={item.before_title} after={item.after_title} />
       <Change label="Описание" before={item.before_description} after={item.after_description} />
       {reason && <p className="small" data-role="reason">{reason}</p>}
       {item.status === "proposed" && <p className="small muted">Пока ничего не менялось. Согласовать можно до {fmtDate(item.expires_at)}.{!enabled && " Правка страниц выключена."}</p>}

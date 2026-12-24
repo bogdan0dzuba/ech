@@ -83,6 +83,11 @@ describe("Правка страниц", () => {
     expect(await screen.findByText(/Это заголовок для поиска/)).toBeTruthy();
   });
 
+  it("карточка говорит, что меняется только заголовок для поиска", async () => {
+    show(demoPageEdit({ edits: [{ ...proposed, search_title: true }] }), "owner");
+    expect(await screen.findByText(/^Заголовок для поиска \(на самой странице прежний\)/)).toBeTruthy();
+  });
+
   it("отказы сервера словами", async () => {
     show(demoPageEdit({ edits: [proposed] }), "owner", {
       readPageForEdit: vi.fn(async () => { throw new ApiRequestError("title_not_used", 409); }), approvePageEdit: vi.fn(async () => { throw new ApiRequestError("daily_limit", 429); }),

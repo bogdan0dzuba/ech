@@ -31,6 +31,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -217,19 +218,39 @@ def _edit_keys(keys: dict[str, str], tokens) -> dict[str, str]:
     return {**keys, **{name: name for name in tokens if name in page_file.SEARCH_KEYS}}
 
 
+def _search_only(tokens) -> bool:
+    """Правка меняет заголовок для поиска, а заголовок статьи остается."""
+    return "title" not in tokens and any(name in page_file.SEARCH_KEYS for name in tokens)
+
+
+_SITE_TAIL = re.compile(r"\s?[|·•]|\s-\s|\s?::")  # чем сборщики отделяют название сайта; после norm_text
+
+
+def _one_plus_site(longer: str, shorter: str) -> bool:
+    """longer это shorter с приставкой вроде названия сайта: «Кухни | Сайт», «Сайт | Кухни»."""
+    if longer.startswith(shorter) and _SITE_TAIL.match(longer[len(shorter):]):
+        return True
+    return longer.endswith(shorter) and re.search(r"(?:[|·•]|\s-|::)\s?$", longer[:-len(shorter)]) is not None
+
+
 def _title_names(fields: dict, extra: dict, page_title: str) -> tuple[str, ...]:
-    """Какие ключи шапки задают `<title>` живой страницы. Пусто: заголовок задает не этот файл. Заголовок для поиска
-    совпадает с заголовком статьи: меняем оба, иначе по странице не понять, какой из них она показывает. Он другой и
-    стоит в `<title>`: меняем только его, заголовок самой статьи остается."""
+    """Какие ключи шапки менять, чтобы новый заголовок встал в `<title>` живой страницы. Пусто: его задает не этот файл.
+    Заголовок для поиска другой и стоит в `<title>`: меняем только его, заголовок самой статьи остается. По странице не
+    понять, какой из двух она показывает (они равны или один это другой с названием сайта): меняем оба."""
     same = live_page.norm_text
     page, title = same(page_title), same(fields["title"].value)
-    shown = {key: same(f.value) for key, f in extra.items() if same(f.value) and same(f.value) in page}
-    other = [key for key, value in shown.items() if value != title and (title not in page or len(value) > len(title))]
-    if other:
-        longest = max(len(shown[key]) for key in other)
-        value = next(shown[key] for key in other if len(shown[key]) == longest)
-        return tuple(key for key in other if shown[key] == value)
-    return ("title", *(key for key, value in shown.items() if value == title)) if title in page else ()
+    found = {key: value for key, f in extra.items() if (value := same(f.value)) and value in page}
+    if title not in page:  # значение не с начала может быть названием сайта, а не заголовком
+        search = {key: value for key, value in found.items() if page.startswith(value)}
+        both = []
+    else:
+        both = [key for key, value in found.items()
+                if value == title or _one_plus_site(value, title) or _one_plus_site(title, value)]
+        search = {key: value for key, value in found.items() if key not in both and title in value}
+    if search:
+        shown = max(search.values(), key=len)
+        return tuple(key for key, value in search.items() if value == shown)
+    return ("title", *both) if title in page else ()
 
 
 def enabled(db: Session, site_id) -> bool:
@@ -1390,7 +1411,7 @@ def _pull_text(e: PageEdit) -> tuple[str, str]:
     lines = ["Echo AI возвращает прежние заголовок и описание страницы." if back else
              "Echo AI меняет заголовок и описание вышедшей страницы. " + AGREED,
              "", "Страница: %s" % e.url, "Файл: `%s`" % e.path, ""]
-    heading = "Заголовок" if "title" in e.after_tokens else "Заголовок для поиска"
+    heading = "Заголовок для поиска" if _search_only(e.after_tokens) else "Заголовок"
     for label, was, becomes in ((heading, e.before_title, e.after_title),
                                 ("Описание", e.before_description, e.after_description)):
         if was != becomes:
@@ -1527,6 +1548,7 @@ def edit_view(e: PageEdit, *, current_repo: str | None) -> dict:
             "error": None if status == QUEUED else e.error,
             "before_title": e.before_title, "after_title": e.after_title,
             "before_description": e.before_description, "after_description": e.after_description,
+            "search_title": _search_only(e.after_tokens),
             "link": {k: e.links[0][k] for k in LINK_SHOWN} if e.links else None,
             "preview_sha": e.preview_sha,
             "pr_url": "https://github.com/%s/pull/%d" % (e.repo, e.pr_number) if e.pr_number else None,

@@ -5,7 +5,7 @@ const SITE = "https://example.ru/blog/";
 const at = "2026-12-20T09:00:00+00:00";
 
 export const demoEdit = (over: Partial<PageEditItem> = {}): PageEditItem => ({
-  id: "e1", kind: "edit", url: `${SITE}kak-vybrat-kuhnyu/`, status: "verified", error: null, before_title: "Кухни", after_title: "Как выбрать кухню: таблица размеров",
+  id: "e1", kind: "edit", url: `${SITE}kak-vybrat-kuhnyu/`, status: "verified", error: null, before_title: "Кухни", after_title: "Как выбрать кухню: таблица размеров", search_title: false,
   before_description: "Статья о кухнях", after_description: "Размеры шкафов и техники на одном листе", link: null, preview_sha: "a".repeat(64), pr_url: "https://github.com/example/site/pull/12",
   created_at: at, expires_at: "2026-12-23T09:00:00+00:00", approved_at: at, merged_at: at, verified_at: at, checked_at: at,
   can_approve: false, can_reject: false, can_check: false, can_rollback: true, ...over,

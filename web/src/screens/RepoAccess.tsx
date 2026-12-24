@@ -64,8 +64,9 @@ type Load = { status: "loading" } | { status: "failed"; message: string } | { st
  * ключ доступа (токен) остается вторым, свернутым способом. Для доступа через приложение нет маски и срока токена.
  * hideWhenNone: показывать, только если доступ есть (сайт уже не отмечен как собранный из репозитория, а токен остался:
  * его нужно уметь отключить).
+ * onChange: доступ, предложение или формат стали другими, статус над карточкой пора перечитать.
  */
-export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean }) {
+export function RepoAccess({ hideWhenNone = false, onChange }: { hideWhenNone?: boolean; onChange?: () => void }) {
   const api = useApi();
   const me = useMe();
   const siteUrl = me.site?.url ?? null;
@@ -142,6 +143,15 @@ export function RepoAccess({ hideWhenNone = false }: { hideWhenNone?: boolean })
 
   const data = load.status === "ready" ? load.data : null;
   const [confirm, setConfirm] = useAsked(data?.version);
+
+  // первое чтение не изменение: статус над карточкой прочитан тогда же
+  const facts = data && JSON.stringify([data.status, data.reason, data.repo, data.auto_merge, data.format, data.proposal?.hash, data.proposal?.confidence, data.proposal?.reasons, data.proposal?.needs_article, data.proposal?.stale]);
+  const told = useRef<string | null>(null);
+  useEffect(() => {
+    if (facts === null) return;
+    if (told.current !== null && told.current !== facts) onChange?.();
+    told.current = facts;
+  }, [facts, onChange]);
 
   async function detect(auto = false) {
     const mine = link.current.no;
@@ -674,8 +684,8 @@ function FormatProposal({ p, owner, busy, onConfirm }: { p: RepoFormatProposal; 
     return (
       <Banner kind="info">
         <span data-proposal="team">
-          <b>Формат проверяет команда Echo AI.</b>
-          {reasons.length > 0 && (
+          <b>{p.needs_article ? "Нужна одна статья на сайте: по ней проверим адрес." : "Формат проверяет команда Echo AI."}</b>
+          {reasons.length > 0 && !p.needs_article && (
             <ul className="stack small" style={{ margin: "6px 0 0", paddingLeft: 18 }}>
               {reasons.map((r) => (
                 <li key={r}>{r}</li>

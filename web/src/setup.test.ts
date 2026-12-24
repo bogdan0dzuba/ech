@@ -252,6 +252,10 @@ describe("шаг «Доступ» у сайта не на WordPress: состо�
     expect(alone(bad("problem", ["target_caa_blocks"]))).toMatchObject(team);
     expect(full({ state: "error", fix: "blog_dns" })).toMatchObject(client);
     expect(full({ state: "team_pending", reason: "blog_address" })).toMatchObject(team);
+    const waits = (format_wait: string) => full({ state: "team_pending", kind: "repo", reason: "format_pending", format_wait });
+    expect(waits("article")).toMatchObject({ state: "attention", note: expect.stringContaining("нужна одна любая статья") });
+    expect(waits("confirm")).toMatchObject({ state: "attention", note: expect.stringContaining("подтвердите формат") });
+    expect(waits("team")).toMatchObject({ state: "done", waitingUs: true });
     for (const fine of ["ok", null] as const) expect(alone(bad(fine))).toMatchObject({ state: "done", note: expect.stringContaining("домен подтвержден") });
   });
   it("не подключен или выключен: осталось; пропущенное помечено пропущенным", () => {

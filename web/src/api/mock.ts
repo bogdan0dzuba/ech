@@ -1960,7 +1960,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     if (repoAccess.status !== "none") {
       if (site.blog_place === "subdomain" || site.blog_place === "none") return { state: "error", kind: "repo", reason: "place_conflict", fix: "place_conflict", ...base };
       if (repoAccess.status === "active") return { state: "connected", kind: "repo", reason: null, fix: null, ...base };
-      if (repoAccess.status === "no_format") return { state: "team_pending", kind: "repo", reason: "format_pending", fix: null, ...base };
+      if (repoAccess.status === "no_format") return { state: "team_pending", kind: "repo", reason: "format_pending", fix: null, format_wait: !repoAccess.proposal || repoAccess.proposal.stale ? "study" : repoAccess.proposal.confidence === "high" ? "confirm" : repoAccess.proposal.needs_article ? "article" : "team", ...base };
       return { state: "error", kind: "repo", reason: "needs_attention", fix: repoAccess.reason ?? "repo_needs_action", ...base };
     }
     if (blog?.enabled && site.blog_place !== "path") {

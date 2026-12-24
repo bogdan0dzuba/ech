@@ -448,6 +448,12 @@ describe("автопредложение формата статьи (решен
     expect(screen.queryByRole("button", { name: "Подтвердить" })).toBeNull();
   });
 
+  it("не хватает только статьи: говорим это, а не «проверяет команда»", async () => {
+    await show(owner, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({ confidence: "team", reasons: ["url_unconfirmed"], needs_article: true })) });
+    expect(await screen.findByText(/Нужна одна статья на сайте/)).toBeTruthy();
+    expect(screen.queryByText(/проверяет команда|не нашли опубликованную статью/)).toBeNull();
+  });
+
   it("участник: сводка без кнопок, detect не вызывается", async () => {
     const detect = vi.fn();
     await show(member, { getRepoAccess: vi.fn().mockResolvedValue(withProposal({})), detectRepoFormat: detect });

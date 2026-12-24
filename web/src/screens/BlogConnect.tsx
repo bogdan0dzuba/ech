@@ -99,8 +99,12 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   scopeNow.current = scope;
   const [got, setGot] = useState<{ of: string; pc: PublishConnection } | null>(null);
   const pc = got?.of === scope ? got.pc : null;
+  const asked = useRef(0); // номер последнего чтения или записи статуса
   /** Ответ на вопрос о прежнем состоянии сайта более новый не заменяет. */
-  const setPc = (r: PublishConnection) => scopeNow.current === scope && setGot({ of: scope, pc: r });
+  const setPc = (r: PublishConnection) => {
+    asked.current += 1; // начатое раньше чтение этот ответ не перекроет
+    if (scopeNow.current === scope) setGot({ of: scope, pc: r });
+  };
   const [loadError, setLoadError] = useState<string | null>(null);
   const [panel, setPanel] = useState<Panel>(null);
   const [copied, setCopied] = useState(true);
@@ -112,9 +116,11 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const load = useCallback(() => {
     let alive = true;
     const of = scopeNow.current;
+    const mine = ++asked.current;
+    const actual = () => alive && mine === asked.current;
     api.getPublishConnection().then(
-      (r) => alive && scopeNow.current === of && (setGot({ of, pc: r }), setLoadError(null)),
-      (e) => alive && setLoadError(errorText(e)),
+      (r) => actual() && scopeNow.current === of && (setGot({ of, pc: r }), setLoadError(null)),
+      (e) => actual() && setLoadError(errorText(e)),
     );
     return () => {
       alive = false;
@@ -155,7 +161,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
   const blocked = blogBlocked(pc);
   const connected = pc?.state === "connected" || pc?.state === "team_pending" || blocked;
   // формат подтверждает сотрудник с разделом «Клиенты», а не безымянные «мы»
-  const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && !me.support && hasSection(me, "clients");
+  const confirmsFormat = pc?.reason === "format_pending" && pc.state === "team_pending" && pc.format_wait !== "article" && pc.format_wait !== "confirm" && !me.support && hasSection(me, "clients");
   const cardInPanel = panel === "auto" && method === "subdomain";
   const platform = platformOf(site.url);
   const primary = primaryAction(method, engine, platform);
@@ -381,7 +387,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
             </div>
           )}
           <BlogPlaceQuestion connected={pc?.kind === "blog" && (pc.state === "connected" || blocked)} />
-          {(panel !== "auto" || method !== "github_app") && <RepoAccess hideWhenNone={method !== "github_app"} />}
+          {(panel !== "auto" || method !== "github_app") && <RepoAccess hideWhenNone={method !== "github_app"} onChange={load} />}
           {(panel !== "auto" || method !== "wordpress") && site.engine === "wordpress" && <WordPressAccess onChange={wordpressChanged} />}
           {site.blog_place === "path" && <BlogCard onlyIfEnabled onChange={load} />}
           {/* на адресе платформы карточка нужна, только чтобы выключить начатый раньше блог */}
@@ -402,7 +408,7 @@ export function BlogConnect({ onLater, onStatus }: { onLater?: () => void; onSta
 
 /** Блок главного действия: только выбранный способ. */
 function AutoPanel({ method, onChange, onWordPress }: { method: ReturnType<typeof bestMethod>; onChange: () => void; onWordPress: () => void }) {
-  if (method === "github_app") return <RepoAccess />;
+  if (method === "github_app") return <RepoAccess onChange={onChange} />;
   if (method === "wordpress") return <WordPressAccess onChange={onWordPress} />;
   if (method === "subdomain") return <BlogCard onChange={onChange} />;
   if (method === "tilda") return <TildaPanel />;

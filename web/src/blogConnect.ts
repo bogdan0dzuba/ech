@@ -209,6 +209,10 @@ export function manualReason(engine: Engine | null, tildaReady: boolean, platfor
   }
 }
 
+/** Формат ждет не команду, а человека (№1206, замечание 48): причину говорим сразу, а не только в карточке репозитория. */
+export const FORMAT_ARTICLE_TEXT = "Статьи сами пока не выйдут: на сайте нет ни одной статьи, по которой можно проверить адрес. Опубликуйте одну любую, затем в «Других способах и настройках» нажмите «Изучить репозиторий заново».";
+export const FORMAT_CONFIRM_TEXT = "Статьи начнут выходить, когда владелец кабинета подтвердит их формат: он показан в «Других способах и настройках».";
+
 /**
  * Статус одной строкой (поручение владельца 18.12.2026, пункт 7), раздельно: «Ожидается настройка» (задание передано),
  * «Доступ предоставлен» (настраиваем мы), «Подключено» (канал рабочий, но сами статьи не выйдут),
@@ -228,6 +232,8 @@ export function statusView(pc: PublishConnection, now: number = Date.now(), engi
     case "team_pending":
       if (pc.reason === "blog_address")
         return { tone: "info", title: "Настраиваем мы", text: "Домен подтвержден, но блог пока не откроется: адрес не готов с нашей стороны. Записи домена менять не нужно." };
+      if (pc.reason === "format_pending" && (pc.format_wait === "article" || pc.format_wait === "confirm"))
+        return { tone: "warn", title: "Требуется ваше действие", text: pc.format_wait === "article" ? FORMAT_ARTICLE_TEXT : FORMAT_CONFIRM_TEXT };
       return {
         tone: "info",
         title: "Доступ предоставлен",
@@ -268,6 +274,8 @@ export function checkNote(r: PublishConnectionCheck): string | null {
   if (blogBlocked(r)) return "Проверили только что: помеха осталась, подробности ниже.";
   if (r.state === "connected") return "Проверили только что: доступ работает.";
   // нажатие без единого слова не отличить от сбоя (№1206, замечание 47)
+  if (r.reason === "format_pending" && r.format_wait === "article") return "Проверили только что: доступ к репозиторию есть, не хватает одной статьи на сайте.";
+  if (r.reason === "format_pending" && r.format_wait === "confirm") return "Проверили только что: доступ к репозиторию есть, осталось подтвердить формат статей.";
   if (r.reason === "format_pending") return "Проверили только что: доступ к репозиторию есть, ждем настройку формата статей.";
   return "Проверили только что: сами статьи пока не выходят, подробности выше.";
 }

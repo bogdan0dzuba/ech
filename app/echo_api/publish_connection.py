@@ -22,7 +22,8 @@
 статьи сливаем мы по согласию клиента, manual: сливает владелец сайта). `checkable`: есть ли сохраненный доступ, который
 проверяет кнопка «Проверить подключение»; нет, кнопки нет. `tilda_ready`: учетка Echo AI для Тильды объявлена на сервере
 (ECHO_TILDA_SERVER=on); нет, кабинет говорит, что в Тильду сами мы пока не публикуем, и главным действием предлагает
-блог на поддомене.
+блог на поддомене. `format_wait`: только при причине `format_pending`, чего ждет формат статьи (study, confirm, article,
+team, `repo_access.format_wait`): при confirm и article ход за клиентом, и «от вас ничего не нужно» было бы неправдой.
 
 Правило честности: сохраненный адрес блога подключением не считается (раздел сайта без доступа = manual), подключено
 только то, что `site_target` признал рабочим. Кнопка «Проверить подключение» (`check`) перечитывает сохраненный доступ
@@ -163,7 +164,7 @@ def status(db: Session, client_id, publisher: str | None = None) -> dict:
     if site is None:
         return {"state": "action_required", "kind": None, "reason": "no_site", "fix": "no_site", "handoff": None,
                 "handoff_at": None, "blog_place": None, "blog_url": None, "publisher": publisher, "merge": None,
-                "checkable": False, "tilda_ready": get_settings().tilda_server}
+                "checkable": False, "tilda_ready": get_settings().tilda_server, "format_wait": None}
     target = site_target(db, client_id)
     kind, reason = target["kind"], target["reason"]
     fix = None
@@ -193,7 +194,9 @@ def status(db: Session, client_id, publisher: str | None = None) -> dict:
     return {"state": state, "kind": kind, "reason": reason, "fix": fix, "handoff": site.publish_handoff,
             "handoff_at": _iso(site.publish_handoff_at), "blog_place": site.blog_place, "blog_url": site.blog_url,
             "publisher": publisher, "merge": _merge(db, client_id, kind),
-            "checkable": _checkable(db, client_id, site, kind), "tilda_ready": get_settings().tilda_server}
+            "checkable": _checkable(db, client_id, site, kind), "tilda_ready": get_settings().tilda_server,
+            "format_wait": (repo_access.format_wait(repo_access.get(db, client_id))
+                            if reason == "format_pending" else None)}
 
 
 def set_handoff(db: Session, client_id, user_id, mode: str | None) -> dict:

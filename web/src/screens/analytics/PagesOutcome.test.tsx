@@ -81,6 +81,15 @@ describe("Страницы и статьи: клиент и команда", () 
     expect(screen.queryByRole("region", { name: "Сайт в поиске" })).toBeNull();
   });
 
+  it("сайт отключен, показать нечего, но разрешения даны: владелец по-прежнему может их отозвать", async () => {
+    const me = (await createMockApi(memoryStorage(), "?mock=connected&mock_login=1").me())!;
+    show({ ...on(), not_ready: "not_connected", indexed: null, checked: null, total: null, yandex_in_search: null, history: [] } as PageWatch,
+      { membership_role: "owner", client: { ...me.client, site_off: { at: "2026-12-17T10:00:00Z" } } }, { getPageEdit: vi.fn(async () => demoPageEdit({ enabled: true, edits: [] })) });
+    const box = await outcome();
+    expect(within(box).getByRole("button", { name: "Выключить проверку", hidden: true })).toBeTruthy();
+    expect(within(box).getByRole("button", { name: "Выключить правку страниц", hidden: true })).toBeTruthy();
+  });
+
   it("проверка не включена: клиенту не предлагаем ее включать", async () => {
     show(demoPageWatch(true, undefined), {}, { getPageEdit: vi.fn(async () => demoPageEdit({ available: false, reason: "no_access", enabled: false, edits: [] })) });
     await waitFor(() => expect(document.querySelector('[data-role="site-pages"]')).toBeTruthy());

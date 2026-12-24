@@ -125,7 +125,8 @@ def test_no_site(web):
     sign_in(web)
     assert state(web) == {"state": "action_required", "kind": None, "reason": "no_site", "fix": "no_site",
                           "handoff": None, "handoff_at": None, "blog_place": None, "blog_url": None,
-                          "publisher": "off", "merge": None, "checkable": False, "tilda_ready": False}
+                          "publisher": "off", "merge": None, "checkable": False, "tilda_ready": False,
+                          "format_wait": None}
 
 
 def test_requires_login(web):

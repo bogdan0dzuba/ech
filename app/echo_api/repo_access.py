@@ -583,6 +583,30 @@ def proposal_hash(proposal: dict | None) -> str | None:
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
+def format_wait(row: RepoAccess | None) -> str | None:
+    """Чего ждет доступ в состоянии no_format (`state`; кабинет говорит это первым): study, предложения нет или оно
+    устарело, кабинет изучит репозиторий; confirm, предложение готово, подтверждает владелец кабинета; article, все
+    решено, кроме адреса, а проверить его не на чем: в каталоге нет ни одной статьи; team, решает команда. None: доступа нет."""
+    if row is None or row.status == "revoked":
+        return None
+    if row.format_confirmed_at is not None:
+        return "team"  # формат подтвержден, но к нынешнему сайту не подходит: клиент его не меняет
+    prop = row.format_proposal
+    if not isinstance(prop, dict) or _proposal_stale(row):
+        return "study"
+    if prop.get("confidence") == "high":
+        return "confirm"
+    # статья в каталоге есть, а страница по адресу не открылась: новая статья этого не исправит, разбирает команда
+    empty = (prop.get("evidence") or {}).get("files") in ({"md": 0}, {"index.md": 0})
+    reasons = set(prop.get("reasons") or [])
+    only_url = "url_unconfirmed" in reasons and reasons <= {"url_unconfirmed", "contract_dir_missing"}
+    return "article" if empty and only_url else "team"
+
+
+def _proposal_stale(row: RepoAccess) -> bool:
+    return row.format_proposed_at is None or (now() - row.format_proposed_at).total_seconds() >= PROPOSAL_TTL
+
+
 def store_proposal(db: Session, client_id, user_id, body: dict, role: str) -> RepoAccess | None:
     """Сохранить предложение, если доступ тот же (репозиторий не сменили, пока читали). Подтвержденный формат не
     трогается. None: доступа нет или репозиторий другой (предложение отброшено)."""
@@ -899,7 +923,7 @@ def _proposal_view(row: RepoAccess) -> dict | None:
             "dir": fmt.get("dir") if fmt else None, "file": fmt.get("file") if fmt else None,
             "url": fmt.get("url") if fmt else None, "body": fmt.get("body") if fmt else None,
             "sample_url": ev.get("sample_url") if isinstance(ev.get("sample_url"), str) else None,
-            "stale": (now() - row.format_proposed_at).total_seconds() >= PROPOSAL_TTL}
+            "needs_article": format_wait(row) == "article", "stale": _proposal_stale(row)}
 
 
 def view(row: RepoAccess | None, client_state: str, consented: str | None = None) -> dict:

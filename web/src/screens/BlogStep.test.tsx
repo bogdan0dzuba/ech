@@ -237,6 +237,54 @@ describe("шаг «Блог»: экран «Подключение блога»"
     expect(document.querySelector("[data-manual-publishing]")).toBeNull();
   });
 
+  describe("формат статей ждет человека (№1206, замечание 48)", () => {
+    const url = "https://ventprom.example/blog/{slug}/";
+    const proposal = { proposed_at: "2026-12-18T10:00:00Z", hash: "h1", source: "detect", confidence: "high", reasons: [], product_code: false, dir: "blog", file: "{slug}.md", url, body: "markdown", sample_url: null, stale: false };
+    const repo = { status: "no_format", reason: null, repo: "a/site", method: "token", token_mask: "…1", checked_at: null, expires_at: null, format: null, format_source: null, consent_current: true, consent_version: "v", auto_merge: false, proposal };
+    const confirmed = { ...repo, status: "active", proposal: null, format: { dir: "blog", url } };
+    const waits = pc({ state: "team_pending", kind: "repo", reason: "format_pending", fix: null, format_wait: "confirm", checkable: true });
+    const ready = pc({ state: "connected", kind: "repo", reason: null, fix: null, publisher: "on", merge: "auto", checkable: true });
+    const site = meWith("static", "path", "https://ventprom.example/blog/");
+    const calls = {
+      getRepoAccess: vi.fn().mockResolvedValue(repo),
+      confirmRepoFormat: vi.fn().mockResolvedValue(confirmed),
+      getPageEdit: vi.fn().mockResolvedValue({ available: false, reason: "no_access", enabled: false, edits: [] }),
+      checkRepoAccess: vi.fn().mockResolvedValue({ ...confirmed, auto_merge: true, problem: null }),
+      checkPublishConnection: vi.fn().mockResolvedValue({ ...ready, check: { ran: true, kind: "repo", error: null, problem: null } }),
+    };
+
+    // «Проверить доступ» меняет карточку и перечитывает статус, «Проверить подключение» отвечает статусом само
+    it.each(["Проверить доступ", "Проверить подключение"])("подтвердили: верхний статус перечитан, а позднее прежнее чтение не перекрывает ответ «%s»", async (button) => {
+      let late: (r: PublishConnection) => void = () => {};
+      const get = vi.fn().mockResolvedValueOnce(waits).mockReturnValueOnce(new Promise((r) => (late = r))).mockResolvedValue(ready);
+      await show(site, "/connect?step=access", { ...calls, getPublishConnection: get });
+      expect(await screen.findByText("Требуется ваше действие")).toBeTruthy();
+      expect(get).toHaveBeenCalledTimes(1);
+      await userEvent.click(screen.getByRole("button", { name: "Подтвердить", hidden: true }));
+      await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
+      await userEvent.click(await screen.findByRole("button", { name: button, hidden: true }));
+      expect(await screen.findByText("Автопубликация доступна")).toBeTruthy();
+      await act(async () => late(waits));
+      expect(screen.getByText("Автопубликация доступна")).toBeTruthy();
+    });
+
+    it("карточка открыта главной кнопкой: статус тоже перечитан", async () => {
+      const get = vi.fn().mockResolvedValue(pc({ kind: "repo", reason: "no_access", fix: "no_access" }));
+      await show(site, "/connect?step=access", { ...calls, getPublishConnection: get, getProbe: vi.fn().mockResolvedValue(astroProbe) });
+      await userEvent.click(await screen.findByRole("button", { name: "Подключить через GitHub" }));
+      const confirm = await screen.findByRole("button", { name: "Подтвердить" });
+      const before = get.mock.calls.length;
+      await userEvent.click(confirm);
+      await waitFor(() => expect(get.mock.calls.length).toBe(before + 1));
+    });
+
+    it.each([["article", /нет ни одной статьи/], ["confirm", /владелец кабинета подтвердит/]] as const)("сотруднику с разделом «Клиенты» при %s говорим то же, а не про карточку клиента", async (format_wait, want) => {
+      await show({ ...site, admin_sections: ["clients"], platform_role: "admin" } as Me, "/connect?step=access", { ...calls, getPublishConnection: vi.fn().mockResolvedValue({ ...waits, format_wait }) });
+      await waitFor(() => expect(document.querySelector("[data-status-text]")?.textContent).toMatch(want));
+      expect(document.querySelector("[data-status-text]")!.textContent).not.toMatch(/карточка клиента/);
+    });
+  });
+
   it("PR сливает владелец или публикатор выключен: «Подключено» с причиной, выход статей не обещаем", async () => {
     await show(meWith("static", "path", "https://ventprom.example/blog/"), "/connect?step=access", {
       getPublishConnection: vi.fn().mockResolvedValue(pc({ state: "connected", kind: "repo", reason: null, fix: null, publisher: "off", merge: "manual", checkable: true })),

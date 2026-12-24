@@ -68,6 +68,8 @@ export function notifyErrorText(e: unknown): string {
         return "Привязано максимальное число чатов. Отвяжите ненужный и повторите.";
       case "group_busy":
         return "В этой группе уже подключен другой сайт, его люди увидели бы этот отчет. Создайте для сайта отдельную группу.";
+      case "chat_moved":
+        return "Группа только что изменилась в Telegram. Повторите.";
       case "kind_unavailable":
         return "Эту сводку пока выбрать нельзя: данных для нее еще нет.";
       case "invalid_request":

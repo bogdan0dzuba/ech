@@ -62,12 +62,14 @@ def lock_group(db: Session, tg_chat_id: int) -> None:
     db.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": "notify_tg:%s" % tg_chat_id})
 
 
-def lock_group_of(db: Session, client_id, chat_id) -> None:
-    """То же по строке чата своего клиента; строку саму не блокирует."""
+def lock_group_of(db: Session, client_id, chat_id) -> int | None:
+    """То же по строке чата своего клиента; строку саму не блокирует. Возвращает номер, под который взят замок: пока
+    его ждали, группа могла стать супергруппой, поэтому после блокировки строки вызывающий сверяет с ним tg_chat_id."""
     tg_chat_id = db.scalar(select(NotifyChat.tg_chat_id).where(NotifyChat.id == chat_id,
                                                                NotifyChat.client_id == client_id))
     if tg_chat_id is not None:
         lock_group(db, tg_chat_id)
+    return tg_chat_id
 
 
 def group_busy(db: Session, client_id, tg_chat_id: int, chat_type: str, report: bool) -> bool:
@@ -181,11 +183,13 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     lock_group(db, tg_chat_id)
     existing = db.scalar(select(NotifyChat).where(NotifyChat.client_id == found.client_id,
                                                   NotifyChat.tg_chat_id == tg_chat_id))
-    if active_chat_count(db, found.client_id, except_id=existing.id if existing is not None else None) >= MAX_CHATS:
+    full = active_chat_count(db, found.client_id, except_id=existing.id if existing is not None else None) >= MAX_CHATS
+    if full and not found.report:
         return Redeemed("chat_limit")
-    if found.report and not _owner_stands(db, found.client_id, found.created_by):
-        return Redeemed("bad_code", report=True)
     kept = existing.kinds or [] if existing is not None and existing.status != "unlinked" else []
+    reports = bool(found.report) or REPORT_KIND in kept  # обычный код вернул бы остановленному чату прежний отчет
+    if reports and not _owner_stands(db, found.client_id, found.created_by):
+        return Redeemed("bad_code", report=bool(found.report))
     used = db.execute(
         update(NotifyLinkCode)
         .where(NotifyLinkCode.id == found.id, NotifyLinkCode.used_at.is_(None), NotifyLinkCode.expires_at > func.now())
@@ -194,7 +198,9 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     ).first()
     if used is None:  # срок вышел или код уже погашен (в том числе параллельным запросом)
         return Redeemed("bad_code", report=bool(found.report))
-    if group_busy(db, found.client_id, tg_chat_id, chat_type, bool(found.report) or REPORT_KIND in kept):
+    if full:  # код отчета гасим и здесь: его видели в группе, а в другой он включил бы отчет
+        return Redeemed("chat_limit")
+    if group_busy(db, found.client_id, tg_chat_id, chat_type, reports):
         return Redeemed("group_busy")
     moment = now()
     # у личного чата имя человека не храним (в Telegram у него и нет title)

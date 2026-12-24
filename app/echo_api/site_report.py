@@ -87,12 +87,14 @@ def view(db: Session, client_id, owner: bool) -> dict:
 def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, seen: date, moment: datetime) -> dict:
     """Поставить отчет в очередь этого чата. Уже отправленный или стоящий в очереди второй раз не уходит. `seen`:
     неделя, которую человек видел на экране; если собралась новая, сначала показать ее."""
-    link.lock_group_of(db, client_id, chat_id)
+    held = link.lock_group_of(db, client_id, chat_id)
     # Блокировка чата держит и второе нажатие, и сборку недели: вставка строки со ссылкой на чат ждет ее конца.
     chat = db.scalar(select(NotifyChat).where(NotifyChat.id == chat_id, NotifyChat.client_id == client_id,
                                               NotifyChat.status != "unlinked").with_for_update())
     if chat is None:
         raise SendError("not_found")
+    if chat.tg_chat_id != held:  # группа стала супергруппой: соседей по новому номеру мы не блокировали
+        raise SendError("chat_moved")
     if bot_mod.bot_username(db) is None:
         raise SendError("bot_not_configured")
     if chat.status != "active":
@@ -148,7 +150,8 @@ def connect_group(db: Session, client_id, user: AppUser) -> dict:
 
 
 def group_state(db: Session, client_id, code_id: uuid.UUID) -> dict:
-    """Что стало со ссылкой: waiting, connected (и какой это чат), refused (группу занял другой сайт), expired."""
+    """Что стало со ссылкой: waiting, connected (и какой это чат), refused (группу занял другой сайт или чатов уже 5),
+    expired."""
     row = db.scalar(select(NotifyLinkCode).where(NotifyLinkCode.id == code_id, NotifyLinkCode.client_id == client_id,
                                                  NotifyLinkCode.report.is_(True)))
     if row is None:

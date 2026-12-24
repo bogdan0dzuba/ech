@@ -114,9 +114,12 @@ def new_code(body: CodeIn, cur: Current = Depends(owner), db: Session = Depends(
 @router.patch("/chats/{chat_id}")
 def change_chat(chat_id: str, body: ChatPatch, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     seen = _chat(db, cur, chat_id).id
-    if body.kinds is not None and REPORT_KIND in body.kinds:
-        link.lock_group_of(db, cur.client.id, seen)
+    reports = body.kinds is not None and REPORT_KIND in body.kinds
+    held = link.lock_group_of(db, cur.client.id, seen) if reports else None
     chat = _chat(db, cur, chat_id, lock=True)
+    if reports and chat.tg_chat_id != held:  # группа стала супергруппой: соседей по новому номеру мы не блокировали
+        db.rollback()
+        return _error("chat_moved", 409)
     moment = now()
     detail: dict = {}
     if body.kinds is not None:

@@ -6,15 +6,16 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from helpers import ORIGIN
 from notify_support import BOT, configure_bot, group_msg, make_chat, make_client, post_update, private_msg, reload
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from test_notify_report import KIND, built, rows, run, tgw  # noqa: F401
+from test_person_locks import act, meet, paused_at
 from test_site_report import chat_of, mine, send, url  # noqa: F401
 from test_weekly_report import cid, clock, full  # noqa: F401
 
 from echo_api.database import session_factory
 from echo_api.models import AppUser, AuditLog, Client, Membership, NotifyChat, NotifyLinkCode, NotifyReportMessage, Site
 from echo_api.notify import link
-from echo_api.notify.webhook import TEXT_BAD_LINK, TEXT_GROUP_BUSY, migrate
+from echo_api.notify.webhook import TEXT_BAD_CODE, TEXT_BAD_LINK, TEXT_GROUP_BUSY, TEXT_LIMIT, migrate
 
 H = {"Origin": ORIGIN}
 GROUP = -4001
@@ -394,3 +395,74 @@ def test_ticking_the_box_waits_for_the_group_lock(web, db, mine, ready):  # noqa
         make_chat(first, first.get(Client, other.id), GROUP, chat_type="group")  # фиксирует и отпускает замок
     worker.join(20)
     assert answer == [(409, "group_busy")]
+
+
+@pytest.mark.parametrize("press", ["tick", "send"])
+def test_group_becomes_supergroup_while_the_report_is_switched_on(web, db, mine, ready, press):  # noqa: F811
+    """Группа переехала, пока нажимали: замок взят по прежнему номеру, соседа по новому не видно. Отчет не включаем."""
+    new_id = -1001234567890
+    client_id, _ = mine
+    chat = chat_of(db, client_id, GROUP, chat_type="group", kinds=("published",))
+    chat_id = chat.id
+
+    def pressed():
+        if press == "send":
+            return send(web, client_id, chat_id)
+        return web.patch("/api/notify/telegram/chats/%s" % chat_id, json={"kinds": [KIND]},
+                         headers=H | {"X-Echo-Project": str(client_id)})
+
+    db.rollback()
+    with ThreadPoolExecutor(1) as pool, paused_at(r"FROM notify_chat .*FOR UPDATE") as (reached, go):
+        job = pool.submit(pressed)
+        assert reached.wait(10)
+        with session_factory()() as s:
+            migrate(s, GROUP, new_id)
+            s.commit()
+        go.set()
+        r = job.result(20)
+    assert (r.status_code, r.json().get("error") or r.json().get("detail")) == (409, "chat_moved")
+    got = reload(db, chat)
+    assert (got.tg_chat_id, got.kinds) == (new_id, ["published"])
+
+
+def test_plain_code_of_former_owner_does_not_restart_the_report(web, db, bot):
+    client, user = make_client(db)
+    chat = make_chat(db, client, GROUP, chat_type="group", kinds=(KIND,), status="stopped")
+    code = code_for(db, client, user, report=False)
+    db.delete(db.scalar(select(Membership).where(Membership.user_id == user.id)))
+    db.commit()
+    assert enter(web, 1, code) == TEXT_BAD_CODE and reload(db, chat).status == "stopped"
+
+
+def test_move_to_supergroup_waits_for_the_other_site(db, bot):
+    """Второй сайт занимает новую группу, в этот миг приходит весть о переходе первой: отчет туда не переносится."""
+    new_id = -1001234567890
+    first, _ = make_client(db, "Первый", "anna")
+    second, user = make_client(db, "Второй", "boris")
+    chat = make_chat(db, first, GROUP, chat_type="group", kinds=(KIND,))
+    code = code_for(db, second, user, report=False)
+    got, _ = meet(db, act(db, lambda s: link.redeem(s, code, new_id, "supergroup", "Г").status),
+                  r"INSERT INTO notify_chat", act(db, lambda s: migrate(s, GROUP, new_id)))
+    moved = reload(db, chat)
+    assert (got, moved.status, moved.tg_chat_id) == ("ok", "blocked", GROUP)
+
+
+def test_link_state_is_for_the_owner_only(web, db, mine, ready):  # noqa: F811
+    client_id, user = mine
+    _, code_id = ask(web, client_id, with_id=True)
+    db.execute(update(Membership).where(Membership.client_id == client_id, Membership.user_id == user)
+               .values(role="member"))
+    db.commit()
+    r = web.get(url(client_id, "/group/%s" % code_id))
+    assert r.status_code == 403, r.text
+
+
+def test_chat_limit_burns_the_report_link(web, db, bot):
+    """Ссылку показали в группе, а места нет: в другой группе она потом не сработает."""
+    client, user = make_client(db)
+    code = code_for(db, client, user)
+    chats = [make_chat(db, client, -5000 - n, chat_type="group") for n in range(link.MAX_CHATS)]
+    assert enter(web, 1, code) == TEXT_LIMIT
+    chats[0].status = "unlinked"
+    db.commit()
+    assert enter(web, 2, code, chat_id=-7777) == TEXT_BAD_LINK

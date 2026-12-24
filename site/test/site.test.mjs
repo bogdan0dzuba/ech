@@ -79,7 +79,7 @@ test('контакты: почта и оператор те же, что в по
 test('уведомление о cookie: на каждой странице со счетчиком, отказ проверяется до кода счетчика', () => {
   for (const f of publicHtml) {
     const h = readFileSync(f, 'utf8');
-    assert.equal((h.match(/id="ck"/g) || []).length, 1, f);
+    for (const id of ['ck', 'ck-open']) assert.equal(h.split(`id="${id}"`).length, 2, `${f}: ${id}`);
     assert.ok(h.includes("localStorage.getItem('echo-metrika')==='off'"), f);
     assert.ok(h.indexOf("localStorage.getItem('echo-metrika')==='off'") < h.indexOf('if(!window.echoNoMetrika){'), f);
     assert.ok(h.indexOf('if(!window.echoNoMetrika){') < h.indexOf('tag.js'), f);

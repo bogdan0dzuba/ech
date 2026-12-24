@@ -678,6 +678,8 @@ SQL
     trap restore_set_exit EXIT
     trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM   # сигнал завершает команду (уборка в EXIT), а не продолжает ее после уборки
     fetch_set "$2" "$tmp" 0 0
+    # Записи last-ok на новом сервере нет: сумму сверяет человек с журналом «Контроль резервных копий» в GitHub (Issue #410, docs/BACKUP.md)
+    log "комплект ${MF[set]}: manifest_sha256=$(sha_of "$tmp/manifest"); сверьте с журналом «Контроль резервных копий» за тот же день"
     fits=0
     while IFS= read -r pub; do   # в файле может быть несколько ключей (владельца и проверки): подходит любой
       [[ "$pub" =~ ^age1[a-z0-9]{50,}$ ]] || continue

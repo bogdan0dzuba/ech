@@ -36,6 +36,18 @@ def drill_lines(key="да", ok=None, fail=None):
 
 
 class Check(unittest.TestCase):
+    def test_set_and_manifest_sum_are_reported(self):
+        # Issue #410: метка и сумма попадают в журнал backup-watch (он печатает только эту оценку), код от них не зависит
+        h, tail = "ab" * 32, "files=files-x.tar.age"
+        code, msgs = C.evaluate(status().replace(tail, f"{tail} set=20260101T023000Z manifest_sha256={h}"), NOW)
+        self.assertEqual(code, 0, msgs)
+        self.assertIn(f"след: последний комплект 20260101T023000Z, manifest_sha256={h}", msgs)
+        for bad in ("", f" set=20260101T023000Z manifest_sha256={h[:-1]}", f" set=x manifest_sha256={h}"):
+            code, msgs = C.evaluate(status().replace(tail, tail + bad), NOW)
+            self.assertEqual(code, 0, msgs)
+            self.assertFalse([m for m in msgs if m.startswith("след:")], bad)
+            self.assertTrue([m for m in msgs if "внешнего следа" in m], bad)
+
     def test_all_good(self):
         code, msgs = C.evaluate(status(), NOW)
         self.assertEqual(code, 0, msgs)

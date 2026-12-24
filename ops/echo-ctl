@@ -1451,7 +1451,9 @@ case "$cmd" in
         if [[ $f == restore-verified || $f == key-confirmed ]]; then
           if [[ -n $cur_rc ]] && grep -q "rcpt=$cur_rc\$" "$BKDIR/$f"; then mark=" (для текущего ключа: да)"; else mark=" (для текущего ключа: нет)"; fi
         fi
-        printf '%s: %s%s\n' "$f" "$(sed -E 's/ db_sha256=.*//; s/ rcpt=[0-9a-f]+//' "$BKDIR/$f")" "$mark"
+        # last-ok: метка комплекта и сумма манифеста (не секреты) остаются в журнале GitHub, внешний след на случай потери сервера (Issue #410);
+        # строка другого вида печатается только до db_sha256, как раньше
+        printf '%s: %s%s\n' "$f" "$(sed -E 's/ db_sha256=[0-9a-f]{64}( set=[0-9]{8}T[0-9]{6}Z manifest_sha256=[0-9a-f]{64})$/\1/; s/ db_sha256=.*//; s/ rcpt=[0-9a-f]+//' "$BKDIR/$f")" "$mark"
       else echo "$f: нет"; fi
     done
     # ключ проверки и строка в настройках должны быть оба или ни одного: «ключ без строки» и «строка без ключа» это молчаливое выключение

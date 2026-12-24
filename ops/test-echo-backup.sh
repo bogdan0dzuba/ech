@@ -162,6 +162,21 @@ SHIM
     && grep -qx 'verify_key_id=none' "$m1" && grep -qx "db=db-$set1.dump.age" "$m1" && grep -qx "files=files-$set1.tar.age" "$m1" && grep -qx 'tar_code=0' "$m1" || fail "манифест комплекта неполон: $(cat "$m1")"
   grep -qx "db_sha256=$(sha256sum "$T/remote/db/db-$set1.dump.age" | cut -d' ' -f1)" "$m1" || fail "хеш базы в манифесте не совпал"
   grep -q " set=$set1 manifest_sha256=$(sha256sum "$m1" | cut -d' ' -f1)\$" "$T/dir/last-ok" || fail "запись сервера last-ok без метки комплекта и суммы манифеста"
+  # Issue #410: настоящая запись last-ok проходит status -> фильтр журнала -> оценку backup-watch, и сумма манифеста остается в журнале GitHub
+  sum1=$(sha256sum "$m1" | cut -d' ' -f1)
+  st410=$(sed -n '/^    echo "== копии"$/,/^    done$/p' "$here/echo-ctl"); [[ "$st410" == *'last-ok remote-ok'*done ]] || fail "раздел «копии» в echo-ctl status изменился"
+  # shellcheck disable=SC2034  # ETC и BKDIR читает строка echo-ctl внутри eval
+  status410() { ( ETC=$T/etc410 BKDIR=$1; eval "$st410" ) | "$here/redact-status.sh"; }
+  status410 "$T/dir" > "$T/st410"
+  grep -qE "^last-ok: [0-9]+ db=db-$set1\.dump\.age files=files-$set1\.tar\.age set=$set1 manifest_sha256=$sum1\$" "$T/st410" || fail "status не показал метку и сумму манифеста: $(cat "$T/st410")"
+  ! grep -q db_sha256 "$T/st410" || fail "status показал db_sha256"
+  python3 -I "$here/../scripts/check_backup_status.py" < "$T/st410" > "$T/verdict410" || true   # таймера и отметки хранилища здесь нет, код не важен
+  grep -qxF "след: последний комплект $set1, manifest_sha256=$sum1" "$T/verdict410" || fail "оценка backup-watch не показала сумму манифеста: $(cat "$T/verdict410")"
+  # запись другого вида (старая или испорченная) печатается только до db_sha256, как раньше
+  mkdir "$T/dir410"; printf '1 db=a files=b db_sha256=%064d set=20260101T000000Z manifest_sha256=x лишнее\n' 0 > "$T/dir410/last-ok"
+  status410 "$T/dir410" > "$T/st410"; grep -qxF 'last-ok: 1 db=a files=b' "$T/st410" || fail "запись last-ok другого вида напечатана целиком"
+  printf '1 db=a files=b db_sha256=%064d set=20260101T000000Z manifest_sha256=%064d лишнее\n' 0 0 > "$T/dir410/last-ok"
+  status410 "$T/dir410" > "$T/st410"; grep -qxF 'last-ok: 1 db=a files=b' "$T/st410" || fail "хвост после суммы манифеста напечатан"
   ebf verify-remote || { cat "$T/err" >&2; fail "verify-remote завершенного комплекта"; }
   grep -q "завершенный комплект $set1" "$T/err" || fail "verify-remote не назвал комплект"
   # данных и файлов в манифесте нет: только имена, размеры, хеши, метки
@@ -184,6 +199,7 @@ SHIM
   grep -q 'новее последнего завершенного комплекта' "$T/err" || fail "нет предупреждения об остатке прерванной копии"
   rest=$(ebf restore-set latest "$T/key" echo_rs1 "$T/rsroot/1") || { cat "$T/err" >&2; fail "restore-set latest"; }
   grep -q "комплект $set2 восстановлен" "$T/err" || fail "restore-set взял не завершенный комплект"
+  grep -q "комплект $set2: manifest_sha256=$(sha256sum "$T/remote/sets/set-$set2.manifest" | cut -d' ' -f1);" "$T/err" || fail "restore-set не назвал сумму манифеста для сверки (Issue #410)"
   grep -q '^public.t 100 ' <<< "$rest" || fail "restore-set: таблица t"
   [[ -f "$T/rsroot/1/clients/c1/a.txt" && "$(cat "$T/rsroot/1/clients/c1/a.txt")" == "документ клиента" ]] || fail "restore-set: файлы клиента не восстановлены"
   # ОБРЫВ 2: база и файлы загружены, манифеста нет (сама сумма манифеста лежит, манифест нет)

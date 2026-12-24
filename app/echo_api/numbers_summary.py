@@ -60,13 +60,14 @@ import os
 import re
 import sys
 from collections import Counter
+from contextlib import nullcontext
 from datetime import UTC, datetime
 
 from sqlalchemy import cast, func, literal, or_, select, text
 from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.orm import Session
 
-from echo_api import brief, client_analysis, page_watch_gate, repo_access, service_hold
+from echo_api import brief, client_analysis, page_watch_gate, repo_access, service_hold, work_access
 from echo_api import client_progress as progress
 from echo_api import connections as conns
 from echo_api import google_oauth as go
@@ -430,7 +431,10 @@ def _cycle(db: Session, client: Client) -> dict:
     ymyl, передача в подготовку статей, статьи и публикации по статусам, шаги, которые мешают дальше, и кто действует.
     Только коды из закрытых наборов и числа; свой сбой не роняет остальную сводку клиента."""
     try:
-        codes = progress.build(db, client)["codes"]
+        # Журнал запуска публичный, а коды после проверки допуска выдали бы, оплачен ли внешний клиент (Issue 1380):
+        # его ход считается без проверки оплаты. Карточка админки показывает настоящее состояние.
+        with nullcontext() if client.internal else work_access.unchecked():
+            codes = progress.build(db, client)["codes"]
     except Exception as exc:  # noqa: BLE001 - текст ошибки наружу не идет, только имя класса
         db.rollback()
         return {"error": _code(type(exc).__name__.lower())}

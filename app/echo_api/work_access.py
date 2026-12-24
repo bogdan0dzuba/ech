@@ -3,6 +3,8 @@
 import logging
 import os
 from collections import Counter
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date
 
 from sqlalchemy import func, select
@@ -16,8 +18,25 @@ from echo_api.models import Client, Publication, ServicePackage
 log = logging.getLogger(__name__)
 
 
+_UNCHECKED: ContextVar[bool] = ContextVar("work_access_unchecked", default=False)
+
+
+@contextmanager
+def unchecked():
+    """Расчет без проверки оплаты, только для чтения: публичная сводка сервера не должна различаться у внешнего клиента
+    с допуском и без него (Issue 1380). `allows` отвечает «да» и не пишет в журнал, `enforcing` отвечает «нет».
+    Ничего, что пишет в базу, ходит наружу или выдает доступ, внутри не вызывать."""
+    token = _UNCHECKED.set(True)
+    try:
+        yield
+    finally:
+        _UNCHECKED.reset(token)
+
+
 def enforcing() -> bool:
     """До сверки с действующими проектами только наблюдаем. Опечатка не отключает защиту."""
+    if _UNCHECKED.get():
+        return False
     return os.getenv("ECHO_PAID_ACCESS", "observe").strip().lower() != "observe"
 
 
@@ -156,6 +175,8 @@ def project_state(db: Session, client_id) -> str:
 
 def allows(db: Session, client_id, operation: str, *, on: date | None = None) -> bool:
     """Проверка на границе каждой операции. В журнал не попадают контакты, тариф и суммы."""
+    if _UNCHECKED.get():
+        return True
     reason = _reason(db, client_id, on or sp.today(), delivery=operation in {
         "topics", "strategy", "approve", "generate", "import", "publish", "merge",
     }, lock=operation == "approve" and enforcing())

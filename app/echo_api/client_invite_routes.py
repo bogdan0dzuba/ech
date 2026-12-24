@@ -220,6 +220,10 @@ def create_invite(body: InviteIn, response: Response, admin: Admin = Depends(req
             _require_paid_admin(db, admin, settings)
             if body.plan_id or body.terms_given() or company:
                 raise ci.InviteError("prepared_client_required")
+            # адрес сверяем до карточки, как prepare: занять строку сотрудника, держа карточку, значит встретить его же
+            # вход в кабинет этой карточки (Issue #1514)
+            if access.users_by_identity(db, identity, lock=True):
+                raise ci.InviteError("already_registered", 409)
             client = ci.paid_client(db, body.prepared_client_id)
             company = ci.clean_company(client.name)
         if body.plan_id or body.terms_given():

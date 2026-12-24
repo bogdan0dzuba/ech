@@ -32,6 +32,7 @@ from echo_api import brief as brief_mod
 from echo_api import company_draft as cd
 from echo_api import config, service_hold
 from echo_api.database import session_factory
+from echo_api.db_locks import client_first, person_first
 from echo_api.models import (
     AuditLog,
     Brief,
@@ -489,12 +490,14 @@ def _hold(db: Session, client_id) -> None:
         raise ServiceError(409, {"error": "service_hold"})
 
 
-def _draft_for_write(db: Session, client_id, version: int) -> CompanyProfileDraft:
+def _draft_for_write(db: Session, client_id, user_id, version: int) -> CompanyProfileDraft:
     """Строка черновика под блокировкой для записи клиентом. Нет строки или она другого хоста: строится из анкеты
     (версия ответа GET для такого черновика: 0 или версия прежней строки). Чужая версия: 409 version_conflict."""
     site = site_of(db, client_id)
     host = host_key(site.url) if site else ""
     origin = origin_of(site.url if site else "")
+    person_first(db, user_id)
+    client_first(db, client_id)  # выгрузки для статей и тем берут клиента, потом анкету (Issue #1514)
     row = _lock_draft(db, client_id)
     current = row.version if row is not None else 0
     if version != current:
@@ -536,7 +539,7 @@ def patch(db: Session, client_id, user_id, version: int, ops: list) -> dict:
     """Автосохранение черновика. Анкету не трогает (brief_sha не меняется). 409 version_conflict, 422 с полем."""
     try:
         _hold(db, client_id)
-        row = _draft_for_write(db, client_id, version)
+        row = _draft_for_write(db, client_id, user_id, version)
         try:
             data, answers, base = cd.apply_ops(row.data, row.answers, row.base, ops,
                                                brief_data=_brief_data(db, client_id))
@@ -670,7 +673,7 @@ def confirm(db: Session, client_id, user_id, version: int, seen_version: int, op
     try:
         _hold(db, client_id)
         try:
-            row = _draft_for_write(db, client_id, version)
+            row = _draft_for_write(db, client_id, user_id, version)
         except ServiceError as e:
             if e.body.get("error") == "version_conflict":
                 current = db.get(CompanyProfileDraft, client_id)
@@ -731,7 +734,7 @@ def decide(db: Session, client_id, user_id, version: int, ids: list, accept: boo
     блокировок, что confirm; черновик получает новую version и base принятых полей."""
     try:
         _hold(db, client_id)
-        row = _draft_for_write(db, client_id, version)
+        row = _draft_for_write(db, client_id, user_id, version)
         try:
             wanted = [uuid.UUID(i) for i in ids]
         except ValueError:

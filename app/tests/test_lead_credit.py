@@ -4,12 +4,14 @@ from datetime import timedelta
 
 import pytest
 from helpers import ORIGIN
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.orm import Session
 from test_admin_ai_keys import staff_user
 from test_audit_leads import boss, make_lead  # noqa: F401
 from test_client_delete import run_apply, world  # noqa: F401
+from test_person_locks import meet
 
-from echo_api import access
+from echo_api import access, audit_service
 from echo_api.finance.credit_model import LeadCredit
 from echo_api.finance.credit_routes import MSK
 from echo_api.finance.models import ClientPayment
@@ -155,3 +157,21 @@ def test_erasure_includes_unclaimed_report_and_preserves_neighbor(db, world):  #
     assert db.get(AuditReport, r1).contact_enc is None and db.get(AuditReport, r2).contact_enc is not None
     assert list(db.scalars(select(AuditProposal.audit_report_id))) == [r2]
     assert list(db.scalars(select(SalesEvent.report_id))) == [r2]
+
+
+def test_taking_the_report_and_crediting_the_lead_do_not_deadlock(boss, db):  # noqa: F811
+    """Клиент забирает отчет в кабинет, а сотрудник в эту секунду засчитывает оплату этой же заявке (#1514)."""
+    cid = customer(db)
+    p, rid = payment(db, cid), link(db, cid)
+    key = "k" * 43
+    db.execute(update(AuditReport).where(AuditReport.id == rid).values(key_sha256=audit_service.key_hash(key)))
+    db.commit()
+    expected = next(r["link_version"] for i in boss.get(URL).json()["items"] for r in i["candidates"])
+
+    def take():
+        with Session(bind=db.get_bind()) as s:
+            return audit_service.claim(s, key, cid)[1]
+
+    taken, credit = meet(db, take, r"FROM audit_report WHERE audit_report.id = .*FOR UPDATE$",
+                         lambda: assign(boss, p, rid, expected=expected))
+    assert (taken, credit.status_code) == (True, 201), credit.text

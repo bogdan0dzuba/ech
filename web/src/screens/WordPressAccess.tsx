@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import { useApi } from "../api/context";
 import { ApiRequestError, type WordPressAccess as Access } from "../api/types";
 import { useMe, useSession } from "../auth/session";
-import { wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
+import { WORDPRESS_SILENT, wordpressErrorText, wordpressReasonText, wordpressReturnText } from "../errors";
 import { isConnectionChanged } from "../expectedSite";
 import { isOwner } from "../roles";
 import { ConfirmOff } from "../ui/ConfirmOff";
@@ -158,7 +158,9 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
       const { problem, ...data } = await api.checkWordPressAccess();
       if (!alive.current) return;
       put({ status: "ready", data });
-      if (problem) setError("Проверить доступ не удалось: сайт не ответил или ответил неожиданно. Статус прежний, попробуйте позже.");
+      if (problem) setError(WORDPRESS_SILENT);
+      // нажатие без единого слова не отличить от сбоя (№1206, замечание 52); отказ виден ниже своим текстом
+      else if (data.status === "connected") setNote("Проверили только что: доступ работает.");
       learned();
       onChange?.();
     } catch (err) {

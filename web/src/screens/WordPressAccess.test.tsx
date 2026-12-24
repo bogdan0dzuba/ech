@@ -89,6 +89,17 @@ describe("доступ к WordPress в кабинете", () => {
     await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue(connected), checkWordPressAccess: vi.fn().mockResolvedValue({ ...connected, problem: "network" }) });
     await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
     expect(await screen.findByText(/Проверить доступ не удалось/)).toBeTruthy();
+    expect(screen.queryByText(/доступ работает/)).toBeNull();
+  });
+
+  it("удачная проверка называет итог, а отказ не выдается за успех (№1206, замечание 52)", async () => {
+    const check = vi.fn().mockResolvedValueOnce(connected).mockResolvedValue({ ...connected, status: "action_required", reason: "credentials" });
+    await show(owner, { getWordPressAccess: vi.fn().mockResolvedValue(connected), checkWordPressAccess: check });
+    await userEvent.click(await screen.findByRole("button", { name: "Проверить доступ" }));
+    expect(await screen.findByText("Проверили только что: доступ работает.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Проверить доступ" }));
+    expect(await screen.findByText("Нужно действие")).toBeTruthy();
+    expect(screen.queryByText(/доступ работает/)).toBeNull();
   });
 
   it("успешное сохранение показывает «Подключено», пароль стерт и нигде не сохранен", async () => {

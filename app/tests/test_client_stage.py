@@ -329,7 +329,7 @@ def test_next_action_order():
     late["webmaster"]["reason"] = "wm_not_loaded"
     assert cs.next_action("analytics_connected", late) == {"code": "wait_first_data", "who": "team",
                                                            "reason": "wm_not_loaded"}
-    assert client_progress._data("analytics_connected", late)["text"].startswith("Сайт недавно добавлен")
+    assert client_progress._data("analytics_connected", late)["text"].startswith("Яндекс еще собирает данные")
     late["metrika"]["state"] = "no_visits"
     assert cs.next_action("analytics_connected", late)["code"] == "check_counter"
     late["metrika"]["state"] = "waiting"

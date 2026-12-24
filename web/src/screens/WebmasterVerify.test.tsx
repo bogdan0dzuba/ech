@@ -109,6 +109,7 @@ describe("итог «Проверить права»: таблица исход�
   const cases: [string, Parameters<typeof checkOutcome>[0], "ok" | "warn" | null, RegExp | null][] = [
     ["подтвержден, чтение ok", { state: "verified", read: "ok" }, "ok", /Яндекс отдал сводку по сайту.*Остальные числа соберет/],
     ["подтвержден, чтение отказано", { state: "verified", read: "refused" }, "warn", /снова отказал в чтении сайта/],
+    ["подтвержден, данных у Яндекса нет", { state: "verified", read: "pending" }, "ok", /данных по нему у Яндекса сейчас нет/],
     ["подтвержден, чтение неизвестно", { state: "verified", read: "unknown" }, "ok", /ближайший ежедневный сбор/],
     ["подтвержден, без поля read", { state: "verified" }, "ok", /ближайший ежедневный сбор/],
     ["подтвержден, read null", { state: "verified", read: null }, "ok", /ближайший ежедневный сбор/],

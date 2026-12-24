@@ -34,7 +34,8 @@ describe("следующий шаг: настройка сайта", () => {
     const advice = (state: "waiting" | "error", reason: string) => sourceAdvice("webmaster", state, { reason, fresh_visits: null, grace: false });
     for (const t of [next("wm_not_indexed"), advice("waiting", "wm_not_indexed"), advice("error", "wm_not_indexed")]) expect(t).toMatch(/не закрыт ли/);
     for (const t of [next("wm_not_loaded"), advice("waiting", "wm_not_loaded")]) expect(t).not.toMatch(/не закрыт ли/);
-    expect(sourceLook("webmaster", "error", { grace: false, reason: "wm_not_indexed" }).label).toBe("Сайта нет в поиске Яндекса");
+    expect(sourceLook("webmaster", "error", { grace: false, reason: "wm_not_indexed" })).toMatchObject({ label: "Сайта нет в поиске Яндекса", tone: "crit" });
+    expect(sourceLook("webmaster", "error", { grace: true, reason: "wm_not_indexed" })).toMatchObject({ label: "Сайта нет в поиске Яндекса", tone: "warn" });
     expect(sourceLook("webmaster", "error", { grace: false, reason: "yandex_unavailable" }).label).toBe("Техническая ошибка");
   });
 });

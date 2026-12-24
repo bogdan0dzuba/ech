@@ -5,7 +5,7 @@ import type { Engine, PublishConnection, PublishConnectionCheck, Site, SiteProbe
 import type { ConnectContext, ConnectMethod } from "./connectPrompts";
 import { placeHint } from "./blogPlace";
 import { platformOf } from "./found";
-import { repoReasonText, wordpressReasonText } from "./errors";
+import { repoReasonText, WORDPRESS_SILENT, wordpressReasonText } from "./errors";
 import { engineFromProbe, probeIsFor } from "./wizard";
 
 /**
@@ -269,6 +269,7 @@ export function checkNote(r: PublishConnectionCheck): string | null {
   const c = r.check;
   if (c.error === "rate_limited") return "Проверять можно не чаще раза в 10 секунд: подождите и нажмите еще раз.";
   if (c.error === "busy") return "Сейчас идет другая проверка: нажмите еще раз через минуту.";
+  if (c.problem && c.kind === "wordpress") return WORDPRESS_SILENT;
   if (c.problem) return "Проверить не удалось из-за временной ошибки сервиса: попробуйте позже.";
   if (c.error) return r.kind === "repo" ? repoReasonText(c.error) : r.kind === "wordpress" ? wordpressReasonText(c.error) : "Проверка не выполнилась, статус по последним данным.";
   // кнопку без сохраненного доступа не показываем (checkable), поэтому «проверять нечего» не говорим (пункт 5)

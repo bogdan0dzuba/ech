@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWordPress } from "./client";
+import { LOOKUP_PATHS, ME_WAIT_MS, createHttpApi, isGithubUrl, isGoogleUrl, normalizeAppPage, normalizeRepoAccess, normalizeGoogleDiscover, normalizeMe, normalizeProjectList, normalizeRepoFormatSuggestion, normalizeSiteConnections, normalizeWebmaster, normalizeWordPress } from "./client";
 import { errorText } from "../errors";
 import { repoStateNote } from "../repoAccess";
 import { onLeftUnsaved, onProjectChanged, onProjectLost, onUnauthorized } from "./events";
@@ -368,6 +368,12 @@ describe("боевой клиент: админы и регистрация", ()
     const t = await api.listAdmins();
     expect(t.fresh_until).toBeNull();
     expect(t.items[0]).not.toHaveProperty("secret");
+  });
+});
+
+describe("«Проверить права» в Вебмастере", () => {
+  it("исход чтения доходит до экрана, незнакомый это «нет данных» (№1206)", () => {
+    expect(["ok", "refused", "pending", "unknown", "other"].map((read) => normalizeWebmaster({ state: "verified", read }).read)).toEqual(["ok", "refused", "pending", "unknown", null]);
   });
 });
 

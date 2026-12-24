@@ -330,6 +330,11 @@ def test_webmaster_add_check_verify_schedule_only_when_verified(web, db, gw, spy
     assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "refused"  # отказ: сбора нет
     assert queued(cid) == set()
     reset_limit(db)
+    wmfake.error["summary"] = ApiError("not_loaded")
+    assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "pending"  # это не отказ: сбор ставится
+    assert queued(cid) == {"webmaster"}
+    fc._pending.clear()
+    reset_limit(db)
     wmfake.error.clear()
     assert web.post("/api/site/webmaster/check", headers=H).json()["read"] == "ok"
     assert queued(cid) == {"webmaster"}

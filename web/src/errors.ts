@@ -174,6 +174,9 @@ export function projectErrorText(e: unknown): string {
   return errorText(e);
 }
 
+/** Проверка доступа к WordPress сорвалась временно (поле problem): сайт молчит или отвечает непонятно, статус прежний. */
+export const WORDPRESS_SILENT = "Проверить доступ не удалось: сайт не ответил или ответил неожиданно. Статус прежний, попробуйте позже.";
+
 /** Текст причины (поле reason) доступа к WordPress. Незнакомый код показываем как есть, без догадок. */
 export function wordpressReasonText(code: string | null): string | null {
   if (!code) return null;

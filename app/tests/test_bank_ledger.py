@@ -5,7 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from helpers import ORIGIN, sign_in
 from notify_support import make_user
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, select, text, update
 from test_bank_income import BANK_TOKEN, BOX, OWN_INN, RS, FakeBank, op
 
 from echo_api import bank_api, bank_income
@@ -778,6 +778,55 @@ def test_unpicked_account_leaves_even_when_the_bank_is_silent_or_forgot_it(db, b
     db.execute(delete(FinTransaction).where(FinTransaction.account_id == account(db).id))
     db.execute(delete(FinImport).where(FinImport.account_id == account(db).id))
     assert business.receipts(db, reports.today())["statement_complete"]  # скрытый счет без выписок полноте не мешает
+
+
+def totals(db):
+    rub = reports.dds(db, reports.parse_period(day(1)[:4]))["currencies"][0]
+    return rub["in_minor"], rub["complete"], business.receipts(db, reports.today())["statement_complete"]
+
+
+@pytest.mark.parametrize("trouble", ["down", "refused", "garbled", "empty"])
+def test_returned_account_is_not_a_full_zero_until_it_is_read(db, bank, trouble):
+    bank.balance = {RS: 15000, BOX: 0}
+    bank.ops[RS] = [came("rs", "15000")]
+    go(db, bank)
+    whole = totals(db)
+    assert whole == (1500000, True, True)
+    choose(db, "2222")
+    go(db, bank, again=False)
+    choose(db, "1111", "2222")
+    if trouble == "empty":
+        bank.ops[RS] = []
+    elif trouble == "garbled":
+        bank.garbled = RS
+    else:
+        bank.status["accounts" if trouble == "down" else RS] = 500 if trouble == "down" else 403
+    go(db, bank, again=False)
+    go(db, bank)
+    assert totals(db) == (0, False, False)
+    bank.status.clear()
+    bank.garbled, bank.ops[RS] = None, [came("rs", "15000")]
+    go(db, bank)
+    assert totals(db) == whole and account(db).bank_error is None
+
+
+def test_operations_revived_by_the_previous_release_are_removed_again(db, bank):
+    bank.ops[RS], bank.ops[BOX] = [came("rs", "7000")], [came("box", "100")]
+    go(db, bank)
+    choose(db, "2222")
+    go(db, bank, again=False)
+    db.execute(update(FinTransaction).values(deleted_at=None))  # прежний код о выборе не знает
+    db.commit()
+    go(db, bank)
+    assert [t.bank_ref for t in live(db)] == ["box"]
+
+
+def test_transfer_to_an_unpicked_account_is_still_a_transfer(db, bank):
+    choose(db, "1111")
+    bank.ops[RS] = [spent("box", "500", receiver={"inn": OWN_INN, "acct": BOX})]
+    go(db, bank)
+    transfer = db.scalar(select(FinCategory).where(FinCategory.direction == "transfer"))
+    assert [t.category_id for t in live(db)] == [transfer.id]
 
 
 def test_unpicked_account_is_hidden_from_the_screens(db, bank, web, gw, monkeypatch):

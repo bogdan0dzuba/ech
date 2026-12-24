@@ -30,7 +30,7 @@ from sqlalchemy import select, text, update
 from echo_api import admin_bank_routes, admin_routes, alerts, backup_check, bank_api, bank_ca, bank_income, rewrap
 from echo_api.database import session_factory
 from echo_api.main import app
-from echo_api.models import BankFeed, BankIncomeSeen, now
+from echo_api.models import AppUser, BankFeed, BankIncomeSeen, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import sender
 
@@ -851,6 +851,29 @@ def test_new_token_keeps_the_choice_unless_it_is_another_company(db, bank, feed)
     bank.accounts = [{"accountNumber": "4" * 20, "name": "Другая", "currency": "643"}]
     bank_income.set_token(db, feed, BANK_TOKEN, bank)
     assert picked(db) == ["4444"] and db.get(BankFeed, "bank").only is None
+
+
+def test_choice_in_the_middle_of_the_pass_stops_messages(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a", "1.00"), op("b", "2.00")]
+    said, rest = len(texts(tg)), keys(db, "2222")
+
+    def change():
+        with session_factory()() as other:
+            bank_income.set_accounts(other, other.get(AppUser, feed.id), rest)
+
+    tg.gate = once(change)
+    go(db, tg, bank)
+    assert len(texts(tg)) == said + 1
+
+
+def test_token_without_the_picked_account_is_refused(db, bank, feed):
+    bank_income.set_accounts(db, feed, keys(db, "2222"))
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == RS]
+    with pytest.raises(bank_income.FeedError, match="bank_not_picked"):
+        bank_income.set_token(db, feed, BANK_TOKEN, bank)
+    db.rollback()
+    assert picked(db) == ["2222"]
 
 
 def test_choice_route(admin, bank, db):

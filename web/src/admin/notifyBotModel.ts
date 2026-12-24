@@ -53,6 +53,8 @@ export function notifyBotErrorText(e: unknown): string {
         return "Бот уже удален. Обновите страницу.";
       case "not_linked":
         return "Чат оповещений еще не привязан.";
+      case "bank_not_picked":
+        return "В этом токене нет счета, который вы выбрали. Токен не сохранен. Выпустите токен с этим счетом или сначала отметьте другие счета.";
       case "bad_accounts":
         return "Выберите хотя бы один счет. Если список счетов изменился, обновите страницу.";
       case "bank_not_configured":

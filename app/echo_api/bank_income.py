@@ -193,10 +193,11 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
     try:
         api = BankApi(token, transport, time.monotonic() + CHECK_DEADLINE)
         accounts = api.accounts()
-        only = db.scalar(select(BankFeed.only))
+        prior = db.get(BankFeed, NAME, populate_existing=True)
+        only = None if prior is None or _foreign(prior, accounts) else prior.only
         db.rollback()  # на время запросов к банку транзакцию не держим
-        if _foreign(only, accounts):
-            only = None
+        if accounts and not any(is_picked(only, account_key(a)) for a in accounts):
+            raise FeedError("bank_not_picked")
         errors, checked = _readable(api, accounts, only)
     except BankError as e:
         raise FeedError("bank_" + e.code, e.shape[:MAX_SHAPE]) from None
@@ -206,7 +207,7 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
         row = BankFeed(name=NAME)
         db.add(row)
     row.token_enc, row.token_hint = crypto.encrypt(token, *AAD), token[-4:]
-    if _foreign(row.only, accounts):  # выбор могли поменять, пока ждали банк: лишнего не стираем
+    if _foreign(row, accounts):  # выбор могли поменять, пока ждали банк: лишнего не стираем
         row.only = None
     read = {a["key"]: a for a in row.accounts or [] if a.get("read_at") and is_picked(row.only, a["key"])}
     briefs = [_brief(a, error, read.pop(account_key(a), {}).get("read_at")) for a, error in errors]
@@ -219,9 +220,10 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
     return {**view(db), "checked": checked}
 
 
-def _foreign(only: Optional[list], accounts: list[Account]) -> bool:
-    """Токен другой компании: ни одного выбранного счета в нем нет, прежний выбор к ней не относится."""
-    return only is not None and not any(account_key(a) in only for a in accounts)
+def _foreign(row: BankFeed, accounts: list[Account]) -> bool:
+    """Токен другой компании: ни одного прежнего счета в нем нет, прежний выбор к ней не относится."""
+    known = {a["key"] for a in row.accounts or []}
+    return not any(account_key(a) in known for a in accounts)
 
 
 def set_accounts(db: Session, actor, keys: list[str]) -> dict:
@@ -451,8 +453,12 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
         if counts["sent"] >= MAX_MESSAGES or time.monotonic() > deadline or not _current(db, sealed, chat):
             complete = False
             break
-        show_payer = bool(db.scalar(select(BankFeed.show_payer)))  # могли выключить посреди прохода
+        choice = db.execute(select(BankFeed.show_payer, BankFeed.only)).first()  # могли поменять посреди прохода
         db.commit()
+        if choice is None or choice.only != only:  # счета выбрали заново: следующий проход прочитает только их
+            complete = False
+            break
+        show_payer = choice.show_payer
         reply = telegram.send_message(chat, message(account, income, show_payer))
         if reply.kind == REJECTED and reply.code == 400 and show_payer:  # дело может быть в чужом тексте
             reply = telegram.send_message(chat, message(account, income, False))

@@ -113,17 +113,20 @@ def _same(db: Session, sealed: bytes, only: Optional[list], lock: bool = False) 
 
 
 def _choose(db: Session, only: Optional[list], moment: datetime) -> None:
-    """Скрыть счета, с которых сняли галочку, и вернуть те, на которые поставили."""
+    """Скрыть счета, с которых сняли галочку, и вернуть те, на которые поставили. Месяцы снятого счета больше не
+    считаются прочитанными: вернут его, и до первого удачного чтения в отчетах «нет выписки», а не полный ноль."""
     for fin in db.scalars(select(FinAccount).where(FinAccount.bank_key.is_not(None)).with_for_update()):
         picked = bank_income.is_picked(only, fin.bank_key or "")
+        if not picked:  # каждый раз: прежний код после отката мог вернуть операции скрытого счета
+            db.execute(update(FinTransaction).where(
+                FinTransaction.account_id == fin.id, FinTransaction.is_manual.is_(False),
+                FinTransaction.deleted_at.is_(None)).values(deleted_at=moment))
+            db.execute(update(FinImport).where(FinImport.account_id == fin.id, FinImport.source == "api")
+                       .values(status="rejected"))
         if picked == (fin.hidden_at is None):
             continue
         fin.hidden_at = None if picked else moment
         fin.bank_read_at = fin.bank_read_from = fin.bank_error = fin.bank_balance_minor = None
-        if not picked:
-            db.execute(update(FinTransaction).where(
-                FinTransaction.account_id == fin.id, FinTransaction.is_manual.is_(False),
-                FinTransaction.deleted_at.is_(None)).values(deleted_at=moment))
         access.audit(db, None, "finance.account_show" if picked else "finance.account_hide", fin.id)
     db.commit()
 
@@ -182,8 +185,10 @@ def _account(db: Session, api: BankApi, sealed: bytes, only: Optional[list], acc
     if not reports.CURRENCY_CODE.fullmatch(currency):
         raise BankError("bad_answer")
     start = db.scalar(select(FinAccount.bank_read_from).where(FinAccount.bank_key == key)) or LEDGER_FROM
+    # у возвращенного счета (bank_read_at пуст) все операции помечены удаленными, но пустой выписке верить нельзя и тут
     known = db.scalar(select(FinTransaction.id).join(FinAccount, FinAccount.id == FinTransaction.account_id).where(
-        FinAccount.bank_key == key, FinTransaction.is_manual.is_(False), FinTransaction.deleted_at.is_(None),
+        FinAccount.bank_key == key, FinTransaction.is_manual.is_(False),
+        or_(FinTransaction.deleted_at.is_(None), FinAccount.bank_read_at.is_(None)),
         FinTransaction.occurred_on >= start).limit(1))
     db.commit()
     ops, unclear = _read(api, account, start, currency, moment)
@@ -330,5 +335,5 @@ def _imports(db: Session, fin: FinAccount, start: date, unclear: list[Optional[d
             *mine, FinTransaction.deleted_at.is_(None))) or 0
         imp.rows_error = sum(day is None or month <= day <= end for day in unclear)
         imp.rows_new, imp.rows_total = rows, rows + imp.rows_error
-        imp.period_to, imp.uploaded_at = min(end, today), moment
+        imp.period_to, imp.uploaded_at, imp.status = min(end, today), moment, "confirmed"
         month = end + reports.ONE_DAY

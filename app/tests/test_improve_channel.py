@@ -227,6 +227,21 @@ def test_file_that_is_hard_to_read_gives_its_own_blocks(st, ext, extra):  # noqa
     assert task(st)["text"] == pe.PARAGRAPH.join((BODY, BODY.replace("60", "45")))
 
 
+def test_only_paragraphs_of_the_body_are_sent(st):  # noqa: F811
+    """Абзацы разобраны: списки к ним не добавляем. Куски неразобранного файла начинаются после шапки, даже если
+    страница показывает ее целиком."""
+    item, shown = "- Доставка по городу", " ".join((BODY, BODY.replace("60", "45")))
+    page_file_with(st, URL, extra="\n%s\n" % item)
+    page_file_with(st, OTHERS[0], ext=".mdx")
+    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание",
+                                        text=live_page.norm_text(shown + item))
+    st.deps.heads[OTHERS[0]] = live_page.Head(live_page.OK, "Кухни", "Старое описание", text=live_page.norm_text(
+        "--- title: Кухни description: Старое описание --- " + shown))
+    step(st)
+    texts = {t["url"]: t["text"] for t in pi.tasks(st.db, st.cid)}
+    assert texts[URL] == texts[OTHERS[0]] == pe.PARAGRAPH.join((BODY, BODY.replace("60", "45")))
+
+
 def test_page_whose_text_is_not_in_the_file_is_not_sent(st):  # noqa: F811
     st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание",
                                         text=live_page.norm_text("Другой текст. " * 40 + PERSONAL[2]))

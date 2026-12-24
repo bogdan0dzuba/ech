@@ -116,7 +116,7 @@ def no_personal(title: str, description: str | None, text: str | None) -> str | 
 
 def _no_capitals(text: str | None) -> bool:
     """Весь текст строчными: имена людей pii узнает по заглавной букве, проверить такой текст нельзя."""
-    return bool(text) and text == text.lower()
+    return text is not None and text != "" and text == text.lower()
 
 
 def tasks(db: Session, client_id) -> list[dict]:

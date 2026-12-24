@@ -422,10 +422,12 @@ def _withdraw(db: Session, edit_id) -> None:
         db.rollback()
 
 
-def _settled(db: Session, client_id, applied) -> bool:
-    """Числа за окно после правки собраны."""
-    since = db.scalar(select(PageWatch.numbers_from).where(PageWatch.client_id == client_id, PageWatch.enabled))
-    return since is not None and since >= applied.date() + timedelta(days=SETTLE_DAYS)
+def _after(got: tuple[PageWatch, dict[str, PageWatchPage]] | None, url: str, applied) -> dict | None:
+    """Числа страницы за окно, которое началось после правки (got из _numbers). None: еще не собраны или их нет."""
+    if got is None or got[0].numbers_from is None \
+            or got[0].numbers_from < applied.date() + timedelta(days=SETTLE_DAYS):
+        return None
+    return _measure(got[1], page_id(url))
 
 
 def _evaluate(db: Session, client_id, site_id, wp: improve_wp.Deps) -> None:
@@ -433,7 +435,7 @@ def _evaluate(db: Session, client_id, site_id, wp: improve_wp.Deps) -> None:
     for row in _rows(db, site_id, "watching"):
         seen = None  # запись клиент правит и мимо нас: перед сравнением смотрим, наш ли на ней заголовок
         if row.wp and _due(row) and _allowed(db, site_id, True) \
-                and _settled(db, client_id, row.applied_at or row.asked_at):
+                and _after(_numbers(db, client_id), row.url, row.applied_at or row.asked_at) is not None:
             seen = improve_wp.standing(db, row, wp)
         if not _claim(db, row, "watching"):
             continue
@@ -456,17 +458,17 @@ def _evaluate(db: Session, client_id, site_id, wp: improve_wp.Deps) -> None:
             db.commit()
             continue
         got = _numbers(db, client_id)
-        after = None
+        after = _after(got, row.url, applied)
         since = got[0].numbers_from if got is not None else None
-        if got is not None and since is not None and since >= applied.date() + timedelta(days=SETTLE_DAYS):
-            after = _measure(got[1], page_id(row.url))
         if row.base is None:  # Google отключали: итога нет, как и у стертых (page_watch_gate.forget)
             _done(row, None, "numbers_erased")
         elif after is None and now() - applied > NUMBERS_TTL:
             _done(row, "unknown", "no_numbers")
         elif row.wp and after is not None and seen != "ours":
-            if seen in ("replaced", "site_changed"):
+            if seen == "site_changed" or seen == "replaced" and row.reason == "replaced":
                 _done(row, None, seen)
+            elif seen == "replaced":  # бывает и разовый 404 или заглушка защиты сайта: верим второму чтению через час
+                row.reason, row.next_at = seen, now() + RETRY
             elif now() - applied > NUMBERS_TTL:
                 _done(row, "unknown", "no_numbers")
             elif seen == "again":

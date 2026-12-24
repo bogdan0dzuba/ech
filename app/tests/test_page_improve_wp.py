@@ -30,6 +30,7 @@ from echo_api.models import (
     PageTask,
     PageTrial,
     PageWatch,
+    PageWatchPage,
     Publication,
     SiteEdit,
     SiteEditEvent,
@@ -561,16 +562,42 @@ def test_edit_of_staff_before_ours_does_not_matter(st):
     assert not improve_replaced(st)
 
 
+@pytest.mark.parametrize("title", ["Кухни от хозяина", NEW + " и цены 2026"])
 @pytest.mark.parametrize("clicks", [80, 0])
-def test_title_replaced_by_the_client_is_not_our_result(st, clicks):
-    """Клиент сменил заголовок в WordPress сам: правки в кабинете нет, видно это только на странице."""
-    judged(st, 1000, clicks, lambda: st.fake.edit_by_client(st.w.post, title="Кухни от хозяина"))
+def test_title_replaced_by_the_client_is_not_our_result(st, clicks, title):
+    """Клиент сменил или дописал заголовок в WordPress сам: правки в кабинете нет, видно это только на странице."""
+    judged(st, 1000, clicks, lambda: st.fake.edit_by_client(st.w.post, title=title))
+    assert rows(st)[0].status == "watching"  # одному чтению не верим
+    step(st)
     assert (rows(st)[0].status, rows(st)[0].result, rows(st)[0].reason) == ("done", None, "replaced")
-    assert st.w.post["title"]["raw"] == "Кухни от хозяина" and len(st.fake.writes) == 1
+    assert st.w.post["title"]["raw"] == title and len(st.fake.writes) == 1
+
+
+@pytest.mark.parametrize("head", [live_page.Head(live_page.NOT_FOUND, ""), live_page.Head(live_page.MISMATCH, ""),
+                                  live_page.Head(live_page.OK, "Проверка браузера")])
+def test_page_that_is_wrong_once_does_not_keep_the_worse_title(st, head):
+    """Сайт один раз ответил 404, увел на другую страницу или отдал заглушку: прежний все равно вернем."""
+    judged(st, 1000, 0, lambda: st.fake.heads.update({URL: head}))
+    assert rows(st)[0].status == "watching" and rows(st)[0].next_at > now() + timedelta(minutes=50)
+    st.fake.heads.clear()
+    step(st)
+    step(st)
+    step(st)
+    assert (rows(st)[0].result, rows(st)[0].reason, st.w.post["title"]["raw"]) == ("worse", "returned", "Кухни")
+
+
+def test_page_without_numbers_is_not_opened(st):
+    """Страница пропала из чисел Google: сайт не читаем каждый обход."""
+    judged(st, 1000, 0, lambda: (st.db.execute(delete(PageWatchPage).where(PageWatchPage.url == URL)), st.db.commit()))
+    seen = []
+    st.wp = iw.Deps(st.wp.editor, st.wp.runner, lambda url: seen.append(url) or st.fake.head(url))
+    step(st)
+    assert seen == [] and rows(st)[0].status == "watching"
 
 
 def test_title_put_back_by_the_client_is_never_changed_again(st):
     judged(st, 1000, 5, lambda: st.fake.edit_by_client(st.w.post, title="Кухни"))
+    step(st)
     assert rows(st)[0].reason == "replaced"
     for days in (185, 185):
         ago(st, days)
@@ -591,7 +618,7 @@ def test_site_that_is_down_is_asked_again_before_the_result(st):
     row = rows(st)[0]
     assert (row.status, seen) == ("watching", [URL]) and row.next_at > now()
     pi.sweep_once(wp=st.wp)
-    assert seen == [URL]
+    assert seen == [URL] and rows(st)[0].status == "watching"  # не дождались ответа: вслепую не сравниваем
     st.wp = real
     step(st)
     assert (rows(st)[0].status, rows(st)[0].result) == ("done", "better")

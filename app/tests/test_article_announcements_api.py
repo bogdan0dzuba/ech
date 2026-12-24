@@ -381,6 +381,10 @@ def test_repost_after_the_post_is_already_gone_still_queues(out, db):
     lambda db: db.execute(update(Client).values(channel_daily_limit=0)),
     lambda db: db.execute(update(Client).values(publishing_paused_at=now())),
     lambda db: db.execute(update(Article).values(withdrawn_at=now())),
+    lambda db: db.execute(text("UPDATE client SET status = 'suspended'")),
+    lambda db: db.execute(update(Publication).where(Publication.channel == "site").values(url="https://chuzhoi.ru/a/")),
+    lambda db: db.add(TgChannel(client_id=db.scalar(select(Client.id)), chat_id=CHAT, status="needs_action",
+                                reason="bot_removed")),
     lambda db: restore_guard.hold(db, now(), window_from=T0)])
 def test_nothing_is_deleted_when_the_new_post_would_not_go(out, db, change):
     web, _, aid, eraser = out
@@ -441,9 +445,12 @@ def test_deleted_post_is_queued_even_if_conditions_change_during_the_call(out, d
             return super().call(method, payload)
 
     monkeypatch.setattr(articles_routes, "post_eraser", Slow)
+    db.execute(update(Publication).values(page_checks=23))
+    db.commit()
     assert repost(web, aid).status_code == 200
     db.expire_all()
-    assert pub(db, aid, "tg").status == "pending"
+    p = pub(db, aid, "tg")
+    assert (p.status, p.page_checks) == ("pending", 0)
 
 
 def test_another_post_in_the_row_is_not_touched(out, db, monkeypatch):

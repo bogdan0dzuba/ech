@@ -25,7 +25,7 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.orm import Session
 
 from echo_api import access, bank_income, crypto
-from echo_api.bank_api import MSK, Account, BankApi, BankError, Moment, Operation
+from echo_api.bank_api import MSK, Account, BankApi, BankError, Operation
 from echo_api.finance import categories, reports
 from echo_api.finance.importer import _INN
 from echo_api.finance.models import FinAccount, FinCategory, FinImport, FinTransaction

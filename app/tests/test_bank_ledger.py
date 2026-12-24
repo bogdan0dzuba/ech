@@ -1,9 +1,7 @@
 """Операции счетов из банка в «Финансы» (Issue #1613). Поддельный банк, без сети."""
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
 
 import pytest
-from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
 from notify_support import make_user
 from sqlalchemy import select, text
@@ -393,3 +391,75 @@ def test_broken_reading_does_not_stop_digests(db, bank, capsys, monkeypatch):
     assert sender.main() == 0
     out = capsys.readouterr()
     assert "ledger_error=1" in out.out and RS not in out.out + out.err
+
+
+def test_account_currency_must_be_known_and_stay_the_same(db, bank):
+    bank.accounts[1]["currency"] = "000"
+    go(db, bank)
+    assert account(db, BOX) is None and feed(db).ledger_error == "account"
+    bank.accounts[0]["currency"], bank.ops[RS] = "840", [came("in")]
+    go(db, bank)
+    assert live(db) == [] and account(db).bank_error == "bad_answer"
+
+
+def test_late_operation_from_before_the_window_gets_its_month(db, bank):
+    go(db, bank)
+    bank.ops[RS] = [spent("late", operationDate=day(45))]
+    go(db, bank)
+    [tx] = live(db)
+    imp = db.get(FinImport, tx.import_id)
+    assert imp.period_from == tx.occurred_on.replace(day=1) and imp.rows_total == 1
+
+
+def test_operation_at_the_edge_of_the_window_is_not_called_vanished(db, bank):
+    bank.ops[RS] = [spent("edge", operationDate=day(9)), spent("inside", "5", operationDate=day(7)), came("in")]
+    go(db, bank)
+    bank.ops[RS] = [came("in")]
+    assert go(db, bank)["removed"] == 1
+    assert {t.bank_ref for t in live(db)} == {"edge", "in"}
+    totals = db.scalars(select(FinImport.rows_total).where(FinImport.account_id == account(db).id))
+    assert sum(totals) == 2  # удаленная в числе строк месяца не считается
+
+
+def test_account_read_longest_ago_goes_first(db, bank):
+    go(db, bank)
+    account(db, BOX).bank_read_at = now() - timedelta(days=1)
+    db.commit()
+    bank.calls.clear()
+    go(db, bank)
+    assert [q["accountNumber"] for p, q in bank.calls if p == bank_api.STATEMENT_PATH] == [BOX, RS]
+
+
+def test_new_token_is_read_on_the_next_pass(db, bank):
+    from echo_api.models import AppUser
+
+    go(db, bank)
+    boss = db.scalar(select(AppUser))
+    bank_income.set_token(db, boss, BANK_TOKEN, bank)
+    assert feed(db).ledger_at is None
+
+    def replace():
+        bank.on_statement = None
+        with session_factory()() as other:
+            bank_income.set_token(other, other.get(AppUser, boss.id), BANK_TOKEN, bank)
+
+    bank.on_statement = replace  # заменили посреди прохода: итог прежнего токена к новому не относится
+    go(db, bank, again=False)
+    assert feed(db).ledger_at is None
+
+
+def test_day_is_counted_by_moscow(db, bank):
+    bank.ops[RS] = [came("night", operationDate="2026-05-31T22:30:00Z"), came("date", operationDate="2026-06-02")]
+    go(db, bank)
+    assert {t.bank_ref: str(t.occurred_on) for t in live(db)} == {"night": "2026-06-01", "date": "2026-06-02"}
+
+
+def test_only_bank_reading_cuts_the_last_day(db, bank):
+    go(db, bank)
+    acc, yesterday = account(db), reports.today() - timedelta(days=1)
+    db.execute(text("DELETE FROM finance.fin_import"))
+    for source in ("api", "file"):
+        db.add(FinImport(account_id=acc.id, filename=source, sha256=source, source=source, status="confirmed",
+                         period_from=yesterday, period_to=yesterday, uploaded_at=now() - timedelta(days=1)))
+    db.commit()
+    assert [s.filename for s in reports.statements(db)[acc.id]] == ["file"]

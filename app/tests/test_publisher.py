@@ -1847,6 +1847,17 @@ def test_tariff_pace_one_a_day(db):
     assert plat.calls == 2
 
 
+@pytest.mark.parametrize("now,limit,since", [
+    # 14:00 по Москве: место занимает все, что моложе 20 часов, в том числе вчерашний вечер
+    (datetime(2026, 12, 10, 11, 0, tzinfo=UTC), 1, datetime(2026, 12, 9, 15, 0, tzinfo=UTC)),
+    # 23:00 по Москве: весь сегодняшний день, хотя утро было больше 20 часов назад
+    (datetime(2026, 12, 10, 20, 0, tzinfo=UTC), 1, datetime(2026, 12, 9, 20, 59, 59, 999999, tzinfo=UTC)),
+    (datetime(2026, 12, 10, 20, 0, tzinfo=UTC), 2, datetime(2026, 12, 9, 20, 0, tzinfo=UTC)),
+])
+def test_busy_since(now, limit, since):
+    assert publish_pace.busy_since(now, limit) == since
+
+
 @pytest.mark.parametrize("apm,limit", [(30, 1), (31, 1), (32, 2), (60, 2)])
 def test_tariff_pace_boundary(db, apm, limit):
     cid = make_client(db, site_daily_limit=2)

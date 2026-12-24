@@ -3,7 +3,7 @@ title: "Публичная оферта на услуги Echo AI: услови�
 description: "Условия услуг Echo AI: статьи и площадки, срок подключения, оплата без автопродления, личный кабинет, недельные отчеты и права на материалы."
 heading: "Публичная оферта на услуги Echo AI"
 short: "Публичная оферта"
-updated: 2026-12-22
+updated: 2026-12-24
 updated_label: "Редакция от"
 footer: yes
 ---
@@ -50,13 +50,15 @@ footer: yes
 
 4.1. Заказчик оплачивает услуги за весь срок одним платежом по счету, если в счете не указан другой порядок.
 
-4.2. Срок услуг начинается на следующий день после завершения подключения, если в счете не указана другая дата. Время подключения в срок услуг не входит. Исполнитель письменно сообщает Заказчику даты начала и окончания.
+4.2. Срок услуг начинается в день выхода первой статьи на сайте Заказчика или на его поддомене, если в счете не указана другая дата. До этого дня срок не идет. Исполнитель письменно сообщает Заказчику даты начала и окончания.
 
 4.3. Если к дате начала из счета доступа еще нет или он пропал во время услуг, даты услуг не меняются, а невышедшие из-за этого статьи публикуются по пункту 2.4 после восстановления доступа.
 
 4.4. Автоматического продления нет. Продление возможно по новому счету.
 
-4.5. Заказчик может отказаться от услуг в любой момент, в том числе до завершения подключения. Исполнитель возвращает оплату за вычетом стоимости вышедших статей и других фактически понесенных расходов (статья 782 Гражданского кодекса РФ). Стоимость одной статьи равна сумме счета, разделенной на число статей в нем.
+4.5. Заказчик может отказаться от услуг в любой момент, в том числе до завершения подключения. Исполнитель возвращает оплату за вычетом стоимости вышедших статей и других фактически понесенных расходов (статья 782 Гражданского кодекса РФ). Стоимость одной статьи равна сумме счета, разделенной на число статей в нем. Исполнитель возвращает деньги в течение 10 рабочих дней после письменного отказа.
+
+4.6. В течение 5 рабочих дней после окончания срока услуг Исполнитель направляет акт. Если за 5 рабочих дней Заказчик не прислал письменных возражений, услуги считаются принятыми.
 
 ## 5. Личный кабинет и отчеты
 
@@ -112,12 +114,13 @@ footer: yes
 This summary was added on 23 December 2026 for reference and does not change the terms. The Russian text above is the binding version.
 
 - **Who we are.** Echo AI is a search promotion service for businesses. It is operated by individual entrepreneur Bogdan Dziuba (Дзюба Богдан Александрович), Russia, INN 780457701365, OGRNIP 325784700177463.
-- **Agreement.** The website, number of articles, term and price are stated in the invoice. Paying the invoice means accepting these terms. There is no automatic renewal.
+- **Agreement.** The website, number of articles, term and price are stated in the invoice. Paying the invoice means accepting these terms. The service term starts on the day the first article is published on the customer's website, unless the invoice states another date. There is no automatic renewal.
 - **Service.** We plan topics, prepare articles with the help of AI, check them, publish them on the customer's website and show results in the dashboard. The customer can return or reject an article before it is published. Articles on medicine, law, finance and safety are published only after the customer approves them.
 - **Connected accounts.** The customer connects accounts such as Google Search Console and can revoke access at any time. We use the access only to provide the service. How we handle Google data is described in the [Privacy Policy](/politika-konfidencialnosti/#google-user-data).
 - **Employee access.** Echo AI employees may open the customer's dashboard to set it up and help.
 - **Customer's responsibility.** Information for articles is processed by AI services. The customer is responsible for the accuracy of the information provided and for the right to use it, and does not include personal data or trade secrets in the information for articles.
 - **No guarantee of results.** Reports show actual data. We do not guarantee search positions, traffic, number of leads or mentions in AI answers.
-- **Cancellation.** The customer can cancel at any time. We refund the payment less the cost of published articles and other expenses actually incurred.
+- **Cancellation.** The customer can cancel at any time. We refund the payment less the cost of published articles and other expenses actually incurred, within 10 business days after written notice.
+- **Acceptance.** We send an acceptance certificate within 5 business days after the service term ends. If the customer sends no written objections within 5 business days, the services are considered accepted.
 - **Materials.** Published materials stay with the customer, who may use, change and delete them without time limit.
 - **Law and contact.** Russian law applies. Email: [mail@micelit.ru](mailto:mail@micelit.ru)

@@ -918,6 +918,8 @@ def test_page_a_person_returned_after_the_verdict_is_not_touched_again(st, resul
     edit = st.db.scalar(select(PageEdit))
     pe.start_rollback(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id, deps=st.deps, runner=st.runner)
     assert main_file(st) == FILE
+    # возвращенная страница не считается удачной, даже если ее итог был «нажимают чаще»
+    assert pi.view(st.db, st.cid)["counts"] == {"total": 1, "better": 0, "returned": 1, "waiting": 0}
     ago(st, 400)
     numbers(st, URL, 1000, 5, since=31)
     step(st)

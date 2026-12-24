@@ -192,6 +192,10 @@ jobs:
           demand=()
           if ssh $SSH_OPTS echo "grep -q 'measured: bool = False' /opt/echo/current/api/echo_api/strategy.py" 2>/dev/null; then demand=(--demand);
           else echo "::notice::сервер не подтвердил, что принимает число спроса: наборы тем идут без чисел (вернет следующий коммит или reimport)"; fi
+          # Новые заголовки вышедших страниц (docs/PAGE-IMPROVE.md): прежний echo-ctl отверг бы снимок целиком, прежний релиз их не читает.
+          improve=()
+          if ssh $SSH_OPTS echo "grep -qF 'improve/' /opt/echo/bin/echo-ctl && test -f /opt/echo/current/api/echo_api/publishing/improve_answers.py" 2>/dev/null; then improve=(--improve);
+          else echo "::notice::сервер не подтвердил, что принимает новые заголовки: они ждут (вернет следующий коммит или reimport)"; fi
           # Что уже лежит на сервере (Issue 893): едут только новые и измененные файлы, остальное сервер берет из прошлого каталога.
           # Список (в нем имена клиентов) остается в файле раннера. Не получили целиком: едет весь снимок, доставка не встает.
           have="$RUNNER_TEMP/have.txt"; base=none
@@ -204,7 +208,7 @@ jobs:
           fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
           # stderr упаковки в журнал не идет (трассировка Python содержала бы путь с именем клиента)
-          out=$(python3 -I scripts/content_ext_pack.py "$RUNNER_TEMP/ext" "$RUNNER_TEMP/content-ext.tgz" "$ct" "$have" "${demand[@]}" 2>/dev/null) \
+          out=$(python3 -I scripts/content_ext_pack.py "$RUNNER_TEMP/ext" "$RUNNER_TEMP/content-ext.tgz" "$ct" "$have" "${demand[@]}" "${improve[@]}" 2>/dev/null) \
             || { echo "::error::упаковка статей не прошла (предел файлов или размера, либо ошибка чтения); подробности не печатаются: журнал публичный"; exit 1; }
           echo "$out"
           if [[ "$out" == "файлов: 0, "* ]]; then

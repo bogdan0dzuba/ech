@@ -365,14 +365,17 @@ check_content_tree() {  # check_content_tree DIR; пределы CT_MAX_ENTRIES 
   while IFS= read -r -d '' t; do
     rel=${t#* }; t=${t%% *}; n=$((n+1))
     case "$t" in
-      # CT_TOPICS=1 (только снимок ech-content): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, наборы тем (З5, docs/CONTENT-REPO.md, раздел 4, пункт 7)
+      # CT_TOPICS=1 (только снимок ech-content): content/<клиент>/topics/<ГГГГ-ММ-ДД>.json, наборы тем (З5, docs/CONTENT-REPO.md, раздел 4, пункт 7),
+      # и content/<клиент>/improve/<ГГГГ-ММ-ДД>[-n].json, новые заголовки вышедших страниц (docs/PAGE-IMPROVE.md)
       d) if [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}(/[0-9]{4}-[0-9]{2}(/channels)?)?$ ]]; then :
          elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/topics$ ]]; then :
+         elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/improve$ ]]; then :
          # CT_MEDIA=1 (только снимок ech-content): каталог картинок статьи <основа>.media рядом со статьей (Issue 806, решение 888)
          elif [[ ${CT_MEDIA:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}/[A-Za-z0-9._-]{1,150}\.media$ ]]; then :
          else die "content: недопустимый каталог $rel"; fi ;;
       f) if [[ "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}(/channels)?/[A-Za-z0-9._-]{1,150}\.md$ ]]; then :
          elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/topics/[0-9]{4}-[0-9]{2}-[0-9]{2}\.json$ ]]; then :
+         elif [[ ${CT_TOPICS:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/improve/[0-9]{4}-[0-9]{2}-[0-9]{2}(-[1-9][0-9]?)?\.json$ ]]; then :
          elif [[ ${CT_MEDIA:-} == 1 && "$rel" =~ ^[a-z0-9][a-z0-9-]{0,63}/[0-9]{4}-[0-9]{2}/[A-Za-z0-9._-]{1,150}\.media/[a-z0-9][a-z0-9-]{0,59}\.(webp|jpg|jpeg|png)$ ]]; then :
          else die "content: недопустимый файл $rel"; fi ;;
       *) die "content: ссылка или не обычный файл: $rel" ;;
@@ -1359,7 +1362,7 @@ content_input() {  # content_input: вход для тредов в ech-content 
   # имен; ошибки python с redaction адреса базы только в журнал сервера $LOG. В отличие от blog_export пишет в базу (журнал выгрузки брифа
   # brief_export и журнал платформы, от пользователя echo): запись идет ДО выдачи файла, повтор той же версии новую строку не пишет.
   local cur api vid heads line rc=0 tab=$'\t'
-  local line_re="^[a-z0-9][a-z0-9-]{0,63}${tab}((brief-public\\.md|site-pages\\.tsv|queries-yandex\\.tsv)${tab}[0-9a-f]{64}|plan\\.tsv${tab}([0-9a-f]{64}|manual))\$"
+  local line_re="^[a-z0-9][a-z0-9-]{0,63}${tab}((brief-public\\.md|site-pages\\.tsv|queries-yandex\\.tsv|improve-tasks\\.json)${tab}[0-9a-f]{64}|plan\\.tsv${tab}([0-9a-f]{64}|manual))\$"
   cur=$(basename "$(readlink -f "$ROOT/current" 2>/dev/null || true)")
   api=$(release_api "$cur") || exit 1; vid=$(lock_id "$api") || exit 1   # явный выход: в контексте `|| rc=$?` errexit подавлен
   [[ -x $VENVS/$vid/bin/python ]] || die "сначала api-install $cur"

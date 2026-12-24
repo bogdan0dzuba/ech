@@ -95,8 +95,8 @@ class Base(unittest.TestCase):
     def now(self):
         return self.t + 10 * 86400
 
-    def run_queue(self, prs=()):
-        return cq.build(self.repo, list(prs), now=self.now)
+    def run_queue(self, prs=(), **kw):
+        return cq.build(self.repo, list(prs), now=self.now, **kw)
 
     def one(self, res, slug="kuhni"):
         return next(i for i in res["clients"] if i["slug"] == slug)
@@ -1036,6 +1036,135 @@ class Queue(Base):
         self.commit()
         self.client(brief=BRIEF + "Новые сведения")
         self.assertEqual(self.one(self.run_queue())["reason"], "plan_error")
+
+
+class Improve(Base):
+    """Новые заголовки вышедших страниц (docs/PAGE-IMPROVE.md, раздел 3)."""
+
+    def tasks(self, *ids, slug="kuhni"):
+        self.put(f"content/{slug}/improve-tasks.json", json.dumps({"schema": 1, "tasks": [{"id": i} for i in ids]}))
+
+    def answers(self, name, *ids, slug="kuhni"):
+        self.put(f"content/{slug}/improve/{name}.json", json.dumps({"schema": 1, "answers": [{"id": i} for i in ids]}))
+
+    def action(self, prs=(), slug="kuhni"):
+        item = self.one(self.run_queue(prs), slug)
+        return item["action"], item["reason"], item.get("code")
+
+    def writing(self):
+        self.client()
+        self.plan("kuhni", [ROW])
+
+    def test_open_task_goes_before_articles_once_a_day(self):
+        self.writing()
+        self.tasks("a", "b")
+        self.commit()
+        self.assertEqual(self.action(), ("improve", None, None))
+        self.t += 10 * 86400
+        self.answers("2023-11-24", "a")
+        self.commit()
+        self.t -= 10 * 86400  # now = этот коммит: с последних заголовков дня еще не прошло
+        self.assertEqual(self.action()[0], "articles")
+        self.t += 21 * 3600
+        self.assertEqual(self.action()[0], "improve")
+
+    def test_all_answered_or_no_tasks(self):
+        self.writing()
+        self.tasks("a", "b")
+        self.answers("2023-11-14", "a")
+        self.answers("2023-11-14-2", "b")
+        self.commit()
+        self.assertEqual(self.action()[0], "articles")
+        self.tasks()
+        self.commit()
+        self.assertEqual(self.action()[0], "articles")
+
+    def test_broken_files_do_not_stop_the_queue(self):
+        self.writing()
+        for text in ("{", "[]", '{"schema": 1, "tasks": [1]}', '{"schema": 1, "tasks": {"a": 1}}'):
+            self.put("content/kuhni/improve-tasks.json", text)
+            self.commit()
+            self.assertEqual(self.action()[0], "articles", text)
+        self.tasks("a")
+        self.put("content/kuhni/improve/2023-11-14.json", "{")
+        self.commit()
+        self.assertEqual(self.action()[0], "improve")
+
+    def test_published_pages_do_not_wait_for_the_brief_or_the_index(self):
+        self.client(pages=False)
+        self.tasks("a")
+        self.commit()
+        self.assertEqual(self.action(), ("improve", None, None))
+        self.put("content/kuhni/site-pages.tsv", cq.HOLD_MARK + "\nhttps://kuhni.example/\tГлавная\tКухни\n")
+        self.commit()
+        self.assertEqual(self.action()[0], "improve")
+
+    def test_pull_request_is_checked_and_never_blocks_the_client(self):
+        self.writing()
+        self.tasks("a")
+        self.commit()
+        name = "improve/kuhni/2023-11-24"
+        self.work_branch(name, {"content/kuhni/improve/2023-11-24.json": "{}"})
+        self.assertEqual(self.action(), (None, "in_progress", None))
+        self.assertEqual(self.action([name]), ("merge_improve", None, None))
+        self.work_branch(name, {"content/kuhni/improve/2023-11-24.json": "{}"}, age_h=cq.STUCK_H + 1)
+        self.assertEqual(self.action([name]), ("cleanup", None, "abandoned"))
+        self.assertEqual(self.run_queue([name])["stuck"], [])
+
+    def test_three_failures_give_way_to_articles(self):
+        self.writing()
+        self.tasks("a")
+        self.commit()
+        for n in range(cq.MAX_REJECTS):
+            self.assertEqual(self.action()[0], "improve")
+            self.work_branch(f"rejected/improve/kuhni/{self.stamp(0)}-x{n}",
+                             {f"content/kuhni/improve/2023-11-2{n}.json": "{}"})
+            self.assertEqual(self.action()[0], "articles")  # неудачная попытка тоже занимает место: раз в день
+            self.t += (cq.IMPROVE_EVERY_H + 1) * 3600
+        self.assertEqual(self.action()[0], "articles")
+        self.assertEqual(self.run_queue()["stuck"], [])
+        self.t += (cq.REJECT_DAYS + 1) * 86400
+        res = self.run_queue()
+        self.assertEqual((self.one(res)["action"], len(res["expired"])), ("improve", cq.MAX_REJECTS))
+
+    def test_branch_that_was_not_deleted_does_not_hold_articles(self):
+        self.writing()
+        self.tasks("a")
+        self.commit()
+        name = "improve/kuhni/2023-11-24"
+        self.work_branch(name, {"content/kuhni/improve/2023-11-24.json": "{}"}, age_h=cq.STUCK_H + 1)
+        self.assertEqual(self.action(), ("cleanup", None, "abandoned"))
+        item = self.one(self.run_queue(skip=(name,)))
+        self.assertEqual((item["action"], item["reason"]), ("articles", None))
+
+    def test_article_author_does_not_see_titles(self):
+        self.writing()
+        self.tasks("a")
+        self.commit()
+        cdir = self.repo / "content" / "kuhni"
+        self.assertEqual(cq.client_item(self.repo, cdir, {}, self.now)["action"], "improve")
+        item = cq.client_item(self.repo, cdir, {}, self.now, improve=False)
+        self.assertEqual((item["action"], item["plan"]), ("articles", "ok"))
+
+    def test_tasks_from_the_server_do_not_move_the_client_back(self):
+        """Сервер сам обновляет задания хоть каждый час: очередь клиента от этого не отодвигается."""
+        for slug in ("a", "b"):
+            self.client(slug)
+            self.plan(slug, [ROW])
+            self.commit()
+        self.tasks(slug="a")
+        self.commit()
+        self.assertEqual([i["slug"] for i in self.run_queue()["tasks"]], ["a", "b"])
+
+    def test_other_clients_are_served_in_turn(self):
+        """Заголовки идут в общем круге со статьями: раньше тот, у кого дольше ничего не было."""
+        self.client("a")
+        self.plan("a", [ROW])
+        self.commit()
+        self.client("b")
+        self.tasks("x", slug="b")
+        self.commit()
+        self.assertEqual([(i["slug"], i["action"]) for i in self.run_queue()["tasks"]], [("a", "articles"), ("b", "improve")])
 
 
 class Contract(unittest.TestCase):

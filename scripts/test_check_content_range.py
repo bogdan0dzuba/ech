@@ -98,6 +98,27 @@ class Range(unittest.TestCase):
         self.assertEqual(self.run_check(self.base)[0], 1)
         self.assertEqual(self.run_check(self.base, "HEAD", "--counts-only")[0], 1)
 
+    def test_improve_names_and_clients(self):
+        """Новые заголовки вышедших страниц (docs/PAGE-IMPROVE.md): имя как у упаковки, клиент входит в то же правило."""
+        self.put("content/c-1/improve/2026-12-24.json", "{}\n")
+        self.put("content/c-1/improve/2026-12-24-2.json", "{}\n")
+        self.put("content/c-1/improve-tasks.json", "{}\n")
+        self.commit()
+        self.assertEqual(self.run_check()[0], 0)
+        self.put("content/c-1/improve/novoe.json", "{}\n")
+        self.commit("плохое имя")
+        code, out = self.run_check()
+        self.assertEqual(code, 1)
+        self.assertIn("заголовков", out)
+        (self.repo / "content/c-1/improve/novoe.json").unlink()
+        self.put("content/c-2/improve/2026-12-24.json", "{}\n")
+        self.commit("один клиент")
+        self.assertEqual(self.run_check(self.base)[0], 0)
+        self.put("content/c-1/improve/2026-12-25.json", "{}\n")
+        self.put("content/c-2/improve/2026-12-25.json", "{}\n")
+        self.commit("два клиента")
+        self.assertEqual(self.run_check(self.base)[0], 1)
+
     def test_media_names_like_server_pack(self):
         """Картинки статьи (Issue 806, решение 888): имя файла в <основа>.media/ как у упаковки, иначе тихий пропуск."""
         self.put("content/c-1/2026-12/02-a.md", ART)

@@ -10,8 +10,9 @@
 `--pr` (много раз) это головные ветки открытых PR в ech-content (все страницы `pulls?state=open&per_page=100`).
 Ветки читаются из клона (`refs/remotes/origin/*`), поэтому видна и работа без PR: ветка это захват задания.
 
-Виды веток: `gen/<slug>/<имя>` (статьи), `topics/<slug>/<имя>` (набор тем), `plan/<slug>/<имя>` (перенос входа
-человеком, очередь его не трогает; учитывается только при открытом PR), `rejected/<gen|topics>/<slug>/<ГГГГММДДTЧЧММССZ>-<имя>`
+Виды веток: `gen/<slug>/<имя>` (статьи), `topics/<slug>/<имя>` (набор тем), `improve/<slug>/<имя>` (новые заголовки
+вышедших страниц), `plan/<slug>/<имя>` (перенос входа
+человеком, очередь его не трогает; учитывается только при открытом PR), `rejected/<gen|topics|improve>/<slug>/<ГГГГММДДTЧЧММССZ>-<имя>`
 (отклоненная или брошенная работа: счетчик попыток по времени отказа в имени; старше REJECT_DAYS дней уходит в
 `expired`, запуск ее удаляет). Слитая ветка (squash оставляет ее вне истории main) узнается по дереву: слияние ее с main
 не меняет дерево main (`git merge-tree --write-tree`, как в решении 121), и в ней есть изменения, а не только пустой
@@ -20,9 +21,10 @@
 Действия (`action`, по порядку важности): `cleanup` (поле `code`: `merged` слитая ветка, только удалить; `abandoned`
 ветка без PR старше ABANDON_H часов и `duplicate` лишний захват: перенести в rejected/, закрыть PR, удалить;
 `moved` вершина ветки, а у PR с убранными статьями ее родитель, уже в rejected/: только закрыть PR и удалить), `review` (PR статей ждет проверки, раздел 2а), `merge_topics`
-(PR набора тем ждет сверки и слияния), `topics` (вход есть, набора по sha256 текущего брифа нет, либо план написан, а
+(PR набора тем ждет сверки и слияния), `merge_improve` (то же с PR заголовков), `topics` (вход есть, набора по sha256 текущего брифа нет, либо план написан, а
 сервер не соберет следующий из старого набора: `need_next_set`), `articles`
-(согласованный план не старше брифа, есть темы без статьи). Внутри одного вида первым идет клиент, у которого дольше
+(согласованный план не старше брифа, есть темы без статьи), `improve` (в `improve-tasks.json` есть страницы без ответа;
+раз в IMPROVE_EVERY_H часов у клиента, считая и неудачные попытки, идет раньше статей, а среди клиентов в общем круге с ними). Внутри одного вида первым идет клиент, у которого дольше
 всего ничего не происходило (обход по кругу), чтобы один клиент не держал остальных. Набор тем, который за последние
 REJECT_DAYS дней уже не удался, важнее статей не считается: повтор ждет в общем круге со статьями.
 
@@ -65,6 +67,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+import check_improve
 import check_topic_set as cts
 import generate_articles as ga
 
@@ -72,9 +75,9 @@ HOLD_MARK = "# new_articles=index_share_hold"  # как app/echo_api/generation_
 MARK_PREFIX = "# plan_sha="  # как app/echo_api/content_input.MARK_PREFIX (тест сверяет)
 SLUG = r"[a-z0-9][a-z0-9-]{0,62}"
 NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}"  # как scripts/check_gen_branch.BRANCH_RE
-WORK_RE = re.compile(rf"^(gen|topics|plan)/({SLUG})/({NAME})$")
+WORK_RE = re.compile(rf"^(gen|topics|improve|plan)/({SLUG})/({NAME})$")
 STAMP = r"\d{8}T\d{6}Z"  # время отказа в имени: отказы одной ветки в один день не совпадают по имени
-REJECTED_RE = re.compile(rf"^rejected/(gen|topics)/({SLUG})/(?:({STAMP})-)?({NAME})$")
+REJECTED_RE = re.compile(rf"^rejected/(gen|topics|improve)/({SLUG})/(?:({STAMP})-)?({NAME})$")
 NO_SERVICES = "no_services-"  # начало имени отклоненной ветки topics: по этому брифу набор тем невозможен
 PARTIAL = "partial-"  # начало имени отклоненной ветки gen: часть статей PR принята, остальные вернулись в план
 MAX_BREAKS = 6  # прерванных захватов статей без единого файла: сбой запуска задевает сразу всех, предел отдельный
@@ -83,7 +86,8 @@ ABANDON_H = 6  # ветка автора без PR дольше: автор пр
 STUCK_H = 24  # PR без итога дольше: проверка не удается, нужен человек
 REJECT_DAYS, MAX_REJECTS = 7, 3  # столько отклоненных попыток вида за неделю: клиент ждет человека
 NEXT_SET_DAYS = 28  # новый набор по тому же брифу не чаще: сервер успевает собрать план из предыдущего
-ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "topics": 3, "articles": 4}
+IMPROVE_EVERY_H = 20  # заголовки вышедших страниц: не чаще раза в день на клиента, остальное время идет статьям
+ORDER = {"cleanup": 0, "review": 1, "merge_topics": 2, "merge_improve": 2, "topics": 3, "articles": 4, "improve": 4}
 
 
 def rank(item: dict) -> int:
@@ -161,10 +165,10 @@ def stamp_time(stamp: str | None) -> int | None:
         return None
 
 
-def last_commit_time(repo: Path, rel: str) -> int | None:
+def last_commit_time(repo: Path, rel: str, *exclude: str) -> int | None:
     """Время последнего коммита текущей ветки, менявшего путь. В ech-content main меняют только squash-слияния и
     прямые коммиты канала входа (решение 948), поэтому время коммита это время попадания в main."""
-    out = (_git(repo, "log", "-1", "--format=%ct", "--", rel) or "").strip()
+    out = (_git(repo, "log", "-1", "--format=%ct", "--", rel, *(f":(exclude,literal){x}" for x in exclude)) or "").strip()
     return int(out) if out.isdigit() else None
 
 
@@ -304,10 +308,12 @@ def index_branches(repo: Path, heads: list, prs: set, now: int) -> tuple:
             continue
         kind, slug = m.group(1), m.group(2)
         rec = by.setdefault(slug, {"work": {}, "rejected": {}, "last": 0, "no_services": False,
-                                    "topic_rejects": Counter(), "breaks": 0})
+                                    "topic_rejects": Counter(), "breaks": 0, "improve_rejected": 0})
         if name.startswith("rejected/"):
             at = stamp_time(m.group(3)) or ts
             rec["last"] = max(rec["last"], at)
+            if kind == "improve":
+                rec["improve_rejected"] = max(rec["improve_rejected"], at)
             current = kind != "topics" or same_brief(repo, slug, sha)  # наборы по прежнему брифу попытками не считаются
             mark = kind == "topics" and current and m.group(4).startswith(NO_SERVICES)
             rec["no_services"] |= mark
@@ -354,9 +360,11 @@ def branch_action(kind: str, lst: list) -> tuple:
         if w["age_h"] > ABANDON_H:
             return "cleanup", w["branch"], "abandoned"
         return None, w["branch"], "in_progress"
+    if w["age_h"] > STUCK_H and kind == "improve":  # заголовки не держат статьи клиента: попросим заново
+        return "cleanup", w["branch"], "abandoned"
     if w["age_h"] > STUCK_H:
         return None, w["branch"], "stuck"
-    return ("review" if kind == "gen" else "merge_topics"), w["branch"], None
+    return {"gen": "review", "topics": "merge_topics", "improve": "merge_improve"}[kind], w["branch"], None
 
 
 def valid_brief(brief: Path) -> bytes | None:
@@ -394,13 +402,27 @@ def human_marks(repo: Path, cdir: Path, info: dict) -> dict:
     return {k: v for k, v in marks.items() if v}
 
 
-def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = frozenset()) -> dict:
+def want_improve(repo: Path, cdir: Path, info: dict, now: int) -> bool:
+    """Есть вышедшие страницы, которым сервер просит новый заголовок (docs/PAGE-IMPROVE.md). Человек здесь не нужен: после
+    MAX_REJECTS отказов ждем, пока они устареют. Неудачная попытка тоже занимает место в IMPROVE_EVERY_H: иначе она
+    повторялась бы каждый запуск раньше статей."""
+    if info.get("rejected", {}).get("improve", 0) >= MAX_REJECTS or not check_improve.open_tasks(cdir):
+        return False
+    last = max(last_commit_time(repo, f"content/{cdir.name}/improve") or 0, info.get("improve_rejected", 0))
+    return now - last >= IMPROVE_EVERY_H * 3600
+
+
+def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = frozenset(), improve: bool = True) -> dict:
+    """improve=False: только статьи и темы (исполнитель scripts/author_cycle.py заголовков не пишет)."""
     slug = cdir.name
     item = {"slug": slug, "action": None, "branch": None, "reason": None}
     work, rejected = info.get("work", {}), info.get("rejected", {})
     # 1. Ветки работы: сначала то, что разблокирует (снять брошенное, проверить, слить)
-    for kind in ("gen", "topics"):
+    for kind in ("gen", "topics", "improve"):
         act, br, why = branch_action(kind, work.get(kind, []))
+        if act == "cleanup" and br in skip and kind == "improve":
+            improve = False  # неснятая ветка заголовков ждет следующего запуска, статьи клиента идут дальше
+            continue
         if act == "cleanup" and br in skip:
             item.update(branch=br, reason="delete_failed")
             return item
@@ -412,6 +434,9 @@ def client_item(repo: Path, cdir: Path, info: dict, now: int, skip: frozenset = 
         if why and item["reason"] is None:
             item.update(branch=br, reason=why)
     if item["reason"]:
+        return item
+    if improve and want_improve(repo, cdir, info, now):  # план, бриф и запрет новых статей здесь ни при чем: страница уже вышла
+        item["action"] = "improve"
         return item
     brief, pages = _file(cdir, "brief-public.md"), _file(cdir, "site-pages.tsv")
     if brief is None or pages is None:
@@ -496,7 +521,8 @@ def build(repo: Path, prs: list, now: int | None = None, skip: tuple = (), clean
         if item["branch"]:
             item.update(human_marks(repo, cdir, info))
         items.append(item)
-        last[cdir.name] = max(info.get("last", 0), last_commit_time(repo, f"content/{cdir.name}") or 0)
+        last[cdir.name] = max(info.get("last", 0), last_commit_time(
+            repo, f"content/{cdir.name}", f"content/{cdir.name}/{check_improve.TASKS}") or 0)  # задания кладет сервер сам: это не работа с клиентом
     work = sorted((i for i in items if i["action"]), key=lambda i: (rank(i), last[i["slug"]], i["slug"]))
     drop = {*expired, *(w["branch"] for w in work if w["action"] == "cleanup")}
     return {"clients": items, "next": work[0] if work else None, "tasks": pick_tasks(work, cleanup),

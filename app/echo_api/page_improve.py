@@ -22,7 +22,6 @@ Echo AI сам ставит новый заголовок и описание, �
 import hashlib
 import logging
 import os
-import re
 import sys
 import threading
 import time
@@ -35,8 +34,8 @@ from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.orm import Session
 
+from echo_api import improve_text, page_merge, page_trials, page_watch
 from echo_api import page_edit as pe
-from echo_api import page_merge, page_trials, page_watch, query_norm
 from echo_api.article_opportunities import wilson
 from echo_api.collect_run import run_lock
 from echo_api.models import (
@@ -51,8 +50,7 @@ from echo_api.models import (
     SiteIndexPage,
     now,
 )
-from echo_api.publishing import live_page, page_file
-from echo_api.publishing.page_file import PageFileError
+from echo_api.publishing import live_page
 from echo_api.publishing.page_links import page_id
 
 log = logging.getLogger("echo_api.page_improve")
@@ -78,7 +76,6 @@ MIN_SHOWS, SITE_SHOWS, PEER_SHOWS, PEER_CLICKS = page_watch.TITLE_SHOWS, 200, 30
 FELL_SHOWS = 100  # показов до правки: меньше, и падение вдвое может быть случайным
 LEVEL = page_watch.TITLE_LEVEL
 FELL = 0.5  # показов осталось меньше половины, а у остального сайта нет: стало хуже
-TITLE_LEN, DESCRIPTION_LEN = (15, 70), (60, 200)
 SWEEP_INTERVAL, SWEEP_FIRST = 600, 150
 NOT_READY = "page_" + live_page.NOT_READY
 ACTIVE = ("asked", "ready", "applying", "watching", "returning")
@@ -96,40 +93,14 @@ def _temporary(e: pe.Refused) -> bool:
 
 # ---------- новый текст ----------
 
-_CLAIMS = re.compile(r"лучш|гаранти|№\s*1\b|номер один|идеальн|уникальн|лидер|эксклюзив|премиум|выгодн|\bтоп\b|"
-                     r"самы[йехм]|бесплатн|дешев|100\s*%", re.I)
-_NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
-
-
-def _stems(value: str) -> frozenset[str]:
-    return frozenset(query_norm.stems(t for t in query_norm.tokens(value) if t not in query_norm.STOP_WORDS))
-
-
 def check_text(row: PageImprove, title, description) -> tuple[str, str | None]:
-    """(заголовок, описание) для записи в файл или Refused с кодом. Писал текст кто угодно, поэтому ничему не верим:
-    числа и обещания только те, что есть на странице, тема прежняя."""
+    """(заголовок, описание) для записи в файл или Refused с кодом (improve_text.check)."""
     try:
-        title = page_file.normalize("title", title)
-        description = page_file.normalize("description", description) \
-            if description is not None and row.with_description else None
-    except PageFileError:
-        raise pe.Refused("bad_value", 422) from None
-    if not TITLE_LEN[0] <= len(title) <= TITLE_LEN[1]:
-        raise pe.Refused("bad_length", 422)
-    if description is not None and not DESCRIPTION_LEN[0] <= len(description) <= DESCRIPTION_LEN[1]:
-        raise pe.Refused("bad_length", 422)
-    source = "\n".join((row.before_title, row.before_description or "", row.page_text or ""))
-    for value in (title, description or ""):
-        if not set(_NUMBER.findall(value)) <= set(_NUMBER.findall(source)):
-            raise pe.Refused("new_number", 422)
-        if {m.group().lower() for m in _CLAIMS.finditer(value)} - {m.group().lower() for m in _CLAIMS.finditer(source)}:
-            raise pe.Refused("new_claim", 422)
-    want, old = _stems(title), _stems(row.before_title)
-    if 3 * len(want & old) < len(old) or 3 * len(want - _stems(source)) > len(want):
-        raise pe.Refused("other_topic", 422)
-    if query_norm.tokens(title) == query_norm.tokens(row.before_title):
-        raise pe.Refused("no_change", 422)
-    return title, description
+        return improve_text.check(title, description, before_title=row.before_title,
+                                  before_description=row.before_description, page_text=row.page_text,
+                                  with_description=row.with_description)
+    except improve_text.TextError as e:
+        raise pe.Refused(e.code, 422) from None
 
 
 def tasks(db: Session, client_id) -> list[dict]:
@@ -561,7 +532,7 @@ def _queue_to_ask(db: Session, client_id, site: Site, fmt, rows: list[PageImprov
 
     def order(url: str):
         size = lengths.get(page_id(url), 40)
-        return 25 <= size <= TITLE_LEN[1], hashlib.sha256(("%s %s" % (site.id, url)).encode()).hexdigest()
+        return 25 <= size <= improve_text.TITLE_LEN[1], hashlib.sha256(("%s %s" % (site.id, url)).encode()).hexdigest()
 
     return sorted(urls, key=order)
 

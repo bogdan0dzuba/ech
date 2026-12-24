@@ -94,6 +94,8 @@ def bot(web, gw, db, tg, monkeypatch):
     monkeypatch.setattr(audit_service, "get_runner", lambda: queue)
     monkeypatch.setattr(sales_audit, "pdf_limiter", audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0]))
     monkeypatch.setattr(site_bot, "deliver_async", site_bot.deliver_quietly)
+    monkeypatch.setattr(site_bot, "menu_async", site_bot.set_menu)
+    monkeypatch.setattr(site_bot, "_menus", {})
     b = Bot(web, db, tg, staff, probe, queue)
     b.person = person
     return b
@@ -390,20 +392,29 @@ def test_forwarded_post_with_a_picture_or_a_hidden_link(linked):
     assert linked.post(post)["text"] == site_bot.TEXT_STARTED % "hidden-site.ru"
     sticker = private_msg(9202, "", CHAT)
     sticker["message"].update(text=None, entities="x")
-    assert linked.post(sticker)["text"] == site_bot.TEXT_NO_SITE
+    assert linked.post(sticker) is None
 
 
 def test_start_status_and_stop_in_staff_chat(linked):
-    assert linked.text("/start") == site_bot.TEXT_ASK
+    assert linked.text("/start") == site_bot.TEXT_HOW
     assert linked.text("/status") == site_bot.TEXT_STATUS
-    assert linked.say("/stop") is None  # сводок здесь нет, а диагностика отвечает только на просьбу
+    assert linked.text("/stop") == site_bot.TEXT_STATUS  # сводок здесь нет, а диагностику отключают на экране
+    assert linked.say("/stop", chat_id=777) is None
+    assert linked.text("/help") == site_bot.TEXT_HOW + "\n\n" + profile.welcome()["text"]
+    assert linked.text("/help", chat_id=777) == profile.welcome()["text"]
     assert linked.text("/start", chat_id=777) == profile.welcome()["text"]
     assert linked.text("lead-site.ru") == site_bot.TEXT_STARTED % "lead-site.ru"
+
+
+def test_stop_of_client_digests_is_not_replaced(linked, monkeypatch):
+    monkeypatch.setattr(webhook, "_stop", lambda *_a: webhook.TEXT_STOPPED)
+    assert linked.text("/stop") == webhook.TEXT_STOPPED
 
 
 # ---------------------------------------------------------------- адрес в сообщении
 
 @pytest.mark.parametrize("message,sites", [
+    ("отчет report.pdf", []), ("report.PDF и company.ru", ["company.ru"]), ("ivan.petrov+x@shop.ru", []),
     ("company.ru", ["company.ru"]), ("Наш сайт: https://company.ru/about?a=1.", ["https://company.ru"]),
     ("диагностика Company.RU!", ["Company.RU"]), ("пример.рф", ["пример.рф"]), ("shop.company.ru", ["shop.company.ru"]),
     ("company.ru и www.company.ru", ["company.ru"]), ("a-shop.ru, b-shop.ru", ["a-shop.ru", "b-shop.ru"]),
@@ -619,3 +630,84 @@ def test_texts_have_no_yo():
     texts = [v for k, v in vars(site_bot).items() if k.startswith(("TEXT_", "CAPTION")) and isinstance(v, str)]
     assert len(texts) > 15 and not any("ё" in t for t in [*texts, *site_bot.TEXT_SITE.values()])
     assert admin_routes.access.ADMIN_DEFAULT >= {site_bot.SECTION}
+
+
+# ---------------------------------------------------------------- команда в меню
+
+def menus(tg):
+    """Что ушло в Telegram про меню: (чат, есть ли команда)."""
+    return [(body["scope"]["chat_id"], method == "setMyCommands") for method, body in tg.calls
+            if method in ("setMyCommands", "deleteMyCommands")]
+
+
+def test_command_does_the_same_as_the_button(linked, tg):
+    assert linked.text("/diagnostika") == linked.text("/диагностика") == site_bot.TEXT_ASK
+    assert linked.text("/diagnostika привет") == site_bot.TEXT_ASK
+    assert linked.text("/diagnostika one.ru two.ru") == site_bot.TEXT_MANY
+    assert linked.text("/diagnostika lead-site.ru") == site_bot.TEXT_STARTED % "lead-site.ru"
+    linked.finish()
+    assert len(tg.files()) == 1
+    for words in ("/diagnostika", "/diagnostika lead-site.ru"):
+        assert linked.text(words, chat_id=777) == site_bot.TEXT_NOT_LINKED
+    assert linked.post(group_msg(9100, "/diagnostika lead-site.ru", chat_id=CHAT)) is None
+    assert linked.queue.jobs == [] and linked.statuses() == ["sent"]
+
+
+def test_only_the_staff_chat_has_the_command(linked, tg):
+    [(method, body)] = [c for c in tg.calls if c[0] == "setMyCommands"]
+    assert body["scope"] == {"type": "chat", "chat_id": CHAT}
+    assert [c["command"] for c in body["commands"]] == ["diagnostika", "help", "status", "stop"]
+    assert "diagnostika" not in json.dumps(profile.COMMANDS)
+    linked.say("Диагностика")
+    linked.say("Диагностика", chat_id=777)
+    assert menus(tg) == [(CHAT, True)]  # второй раз не отправляем, чужому чату не ставим
+    linked.staff.delete(URL, headers=HEADERS)
+    linked.staff.delete(URL, headers=HEADERS)
+    assert menus(tg) == [(CHAT, True), (CHAT, False)]
+    for _ in range(2):  # привязка ставит команду всегда: прежнее меню Telegram мог стереть
+        linked.text("/start " + code_for(linked))
+    assert menus(tg)[2:] == [(CHAT, True)] * 2
+
+
+def test_chat_linked_before_the_command_gets_it_with_the_next_message(linked, tg):
+    for message in ("привет", "/start"):
+        site_bot._menus.clear()  # служба перезапущена
+        tg.calls.clear()
+        tg.on("setMyCommands", (500, {"ok": False, "error_code": 500, "description": "x"}))
+        linked.say(message)
+        linked.say(message)  # сбой повторит следующее сообщение
+        linked.say(message)
+        assert menus(tg) == [(CHAT, True)] * 2
+
+
+def test_new_chat_and_lost_right_take_the_command_away(linked, db, tg):
+    linked.text("/start " + code_for(linked), chat_id=556)
+    assert sorted(menus(tg)[1:]) == [(CHAT, False), (556, True)]
+    db.get(AppUser, linked.person.id).disabled_at = now()
+    db.commit()
+    linked.say("спасибо", chat_id=556)
+    linked.say("спасибо", chat_id=556)
+    assert menus(tg)[3:] == [(556, False)]
+
+
+def test_menu_failure_does_not_touch_the_answer(linked, monkeypatch):
+    monkeypatch.setattr(bot_mod, "get_row", lambda _db: 1 / 0)
+    site_bot.set_menu(CHAT, True, again=True)
+
+
+def test_message_without_words_is_ignored(linked):
+    for extra in ({"voice": {"file_id": "x"}}, {"photo": [], "media_group_id": "1"},
+                  {"pinned_message": {"text": "a.ru"}}):
+        update = private_msg(9200 + len(json.dumps(extra)), "", CHAT)
+        del update["message"]["text"]
+        update["message"].update(extra)
+        assert linked.post(update) is None
+
+
+def test_pause_after_an_unclear_answer(linked, tg):
+    tg.on("sendDocument", (502, {"ok": False, "error_code": 502, "description": "x"}))
+    linked.say("lead-site.ru")
+    before = now()
+    linked.finish()
+    send = linked.db.scalar(select(StaffAuditSend))
+    assert send.status == "pending" and 59 <= (send.not_before - before).total_seconds() <= 70

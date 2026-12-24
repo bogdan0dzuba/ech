@@ -7,6 +7,7 @@
   сообщении и еще раз перед отправкой файла. Группа, канал и чужой чат ничего не запускают.
 - Просьба прислать отчет лежит в `staff_audit_send`: пока она не выполнена, второй такой же нет. Доставку зовет конец
   проверки (sales_audit.start), а потерянное при перезапуске и отложенное досылает echo-notify раз в 5 минут.
+- Команду в меню видит только чат сотрудника (setMyCommands с областью «один чат»), клиентам она не показана.
 - Неясный ответ Telegram: файл уйдет еще раз. Второй файл сотруднику лучше, чем ни одного.
 - Адреса сайтов не попадают ни в журнал действий, ни в вывод службы.
 """
@@ -40,13 +41,18 @@ RETRY_AFTER = 60
 REVOKED_AFTER = 30 * 60
 BATCH = 50
 BUTTON = "Диагностика"
+COMMAND = "diagnostika"  # Telegram разрешает в командах только латиницу
 KEYBOARD = {"keyboard": [[{"text": BUTTON}]], "resize_keyboard": True, "is_persistent": True,
             "input_field_placeholder": "Адрес сайта"}
 NO_KEYBOARD = {"remove_keyboard": True}
 
 WHERE = "админка Echo AI, «Аудит для продаж»"
-TEXT_OK = ("Готово. Пришлите адрес сайта, например company.ru: проверю его и пришлю PDF, который можно сразу переслать "
-           "потенциальному клиенту.")
+TEXT_HOW = ("Как получить диагностику сайта:\n"
+            "1. Пришлите сюда адрес, например company.ru.\n"
+            "2. Подождите несколько минут: бот проверит сайт и соберет отчет.\n"
+            "3. Перешлите готовый PDF клиенту.\n\n"
+            "Подсказка всегда под рукой: кнопка «%s» внизу или команда /%s в меню." % (BUTTON, COMMAND))
+TEXT_OK = "Готово, диагностика подключена.\n\n" + TEXT_HOW
 TEXT_BAD = "Код не подошел или устарел. Получите новый: %s, «Подключить бота»." % WHERE
 TEXT_MOVED = ("Echo AI: диагностика сайтов теперь подключена к другому чату. Если это были не вы: %s, "
               "«Отключить бота», затем завершите чужие сеансы в настройках." % WHERE)
@@ -75,8 +81,9 @@ CAPTION = ("Диагностика сайта %s от Echo AI: наскольк�
 
 # Адрес внутри любого текста: пересланного сообщения, ссылки из браузера. Почта (…@site.ru) адресом сайта не считается.
 # Хвост ссылки пропускаем целиком: точки в нем (index.php, utm_source=ads.google.com) это не второй сайт.
-_SITE = re.compile(r"(?<![\w@.-])((?:https?://)?(?:[\w-]+\.)+([^\W\d_][\w-]+)(?![\w@-])(?::\d+)?)(?:[/?#]\S*)?", re.I)
+_SITE = re.compile(r"(?<![\w@.-])((?:https?://)?(?:[\w-]+\.)+([^\W\d_][\w-]+)(?![\w@+-])(?::\d+)?)(?:[/?#]\S*)?", re.I)
 # Русские слова через точку («ул.Ленина», «спасибо.Пока») не адрес: кириллица только у настоящих зон.
+FILE_ZONES = frozenset("pdf doc docx xls xlsx ppt pptx txt csv jpg jpeg png webp".split())  # «отчет.pdf» это имя файла
 CYRILLIC_ZONES = frozenset("рф рус дети москва онлайн сайт орг ком бел укр срб мкд мон бг қаз".split())
 
 
@@ -132,20 +139,25 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str) -> bool:
     db.execute(update(StaffChat).where(StaffChat.user_id == user.id)
                .values(tg_chat_id=tg_chat_id, linked_at=now(), code_sha256=None, code_expires_at=None))
     access.audit(db, user, "staff_chat.linked")
+    _menu_later(db, tg_chat_id, True, again=True)
     if previous is not None and previous != tg_chat_id:  # тихая подмена опасна, как у чата команды (решение 1228)
         from echo_api import alerts
 
         db.info.setdefault("after_commit", []).append(lambda: alerts.send_async_to(str(previous), TEXT_MOVED))
+        _menu_later(db, previous, False, again=True)
     return True
 
 
 def unlink(db: Session, user: AppUser) -> None:
     _lock(db)
     row = db.get(StaffChat, user.id)
+    chat_id = row.tg_chat_id if row is not None else None
     if row is not None:
         db.delete(row)
         access.audit(db, user, "staff_chat.unlinked")
     db.commit()
+    if chat_id is not None:
+        menu_async(chat_id, False, again=True)
 
 
 def unlink_chat(db: Session, tg_chat_id: Optional[int] = None, since: Optional[datetime] = None) -> None:
@@ -172,6 +184,42 @@ def _person(db: Session, chat_id: int) -> Optional[AppUser]:
                      .where(StaffChat.tg_chat_id == chat_id))
 
 
+# ---------------------------------------------------------------- команда в меню чата
+
+_menus: dict[int, tuple[str, bool]] = {}  # что уже отправлено из этого процесса: чат -> (бот, есть ли команда)
+
+
+def _menu_later(db: Session, chat_id: int, on: bool, again: bool = False) -> None:
+    db.info.setdefault("after_commit", []).append(lambda: menu_async(chat_id, on, again))
+
+
+def menu_async(chat_id: int, on: bool, again: bool = False) -> None:
+    """Ответ сотруднику не ждет Telegram. Сбой не страшен: команду поставит следующее сообщение из чата, а лишняя
+    команда ответит, что диагностика не подключена."""
+    threading.Thread(target=set_menu, args=(chat_id, on, again), name="echo-site-menu", daemon=True).start()
+
+
+def set_menu(chat_id: int, on: bool, again: bool = False) -> None:
+    """Показать или убрать «/diagnostika» в меню одного чата. again: отправить, даже если уже отправляли."""
+    from echo_api.database import session_factory
+    from echo_api.notify import bot, profile
+
+    try:
+        with session_factory()() as db:
+            row = bot.get_row(db)
+            if row is None or (not again and _menus.get(chat_id) == (row.model, on)):
+                return
+            name, api = row.model, bot.api_for(row)
+        payload: dict[str, Any] = {"scope": {"type": "chat", "chat_id": chat_id}}
+        if on:
+            payload["commands"] = [{"command": COMMAND, "description": "Проверить сайт и получить PDF"},
+                                   *profile.COMMANDS]
+        if api.call("setMyCommands" if on else "deleteMyCommands", payload).kind == OK:
+            _menus[chat_id] = (name, on)
+    except Exception as e:  # noqa: BLE001 - меню только подсказка
+        log.warning("Меню чата не обновлено: %s", type(e).__name__)
+
+
 # ---------------------------------------------------------------- сообщение сотрудника
 
 def say(message: str, keyboard: Optional[dict] = None) -> dict:
@@ -180,14 +228,17 @@ def say(message: str, keyboard: Optional[dict] = None) -> dict:
 
 def welcome(db: Session, chat_id: int) -> Optional[dict]:
     """/start без кода. None: чат не сотрудника, отвечает общее приветствие."""
-    return say(TEXT_ASK) if allowed(db, _person(db, chat_id)) else None
+    if not works_in(db, chat_id):
+        return None
+    _menu_later(db, chat_id, True)
+    return say(TEXT_HOW)
 
 
 def find_sites(message: str) -> list[str]:
     """Адреса сайтов из сообщения без повторов (www и без www один сайт)."""
     found: dict[str, str] = {}
     for site, zone in _SITE.findall(message):
-        if not zone.isascii() and zone.lower() not in CYRILLIC_ZONES:
+        if zone.lower() in FILE_ZONES or not zone.isascii() and zone.lower() not in CYRILLIC_ZONES:
             continue
         try:
             _url, host, _explicit = audit_service.parse_site(site)
@@ -205,16 +256,21 @@ def words(message: dict) -> str:
     return " ".join(part for part in [body, *links] if isinstance(part, str))
 
 
-def on_text(db: Session, chat_id: int, message: str) -> Optional[dict]:
-    """Обычное сообщение в личном чате. None: молчим, как и на любой другой текст."""
-    person, asked = _person(db, chat_id), message.strip().lower() == BUTTON.lower()
+def on_text(db: Session, chat_id: int, message: str, command: bool = False) -> Optional[dict]:
+    """Сообщение в личном чате или слова после команды /diagnostika. None: молчим, как и на любой другой текст."""
+    person, message = _person(db, chat_id), message.strip()
+    asked = command or message.lstrip("/").lower() == BUTTON.lower()
     if person is None:
         return say(TEXT_NOT_LINKED, NO_KEYBOARD) if asked else None
     sites = find_sites(message)
     if not allowed(db, person):
+        _menu_later(db, chat_id, False)
         return say(TEXT_CLOSED, NO_KEYBOARD) if asked or sites else None
-    if asked:
+    _menu_later(db, chat_id, True)
+    if asked and not sites:
         return say(TEXT_ASK)
+    if not message:  # закрепление, голосовое, картинка из альбома
+        return None
     if len(sites) != 1:
         return say(TEXT_MANY if sites else TEXT_NO_SITE)
     return say(_request(db, person.id, sites[0]))

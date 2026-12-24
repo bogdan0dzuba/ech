@@ -498,6 +498,10 @@ def test_telegram_report_of_another_client_or_week_does_not_hold_the_letter(db, 
     other, _ = world(db, on=False, name="Второй", owner="petr", email="petr@example.ru")
     queued(db, other, make_chat(db, other, 2002, kinds=("weekly_report",)), "sent")
     queued(db, client, make_chat(db, client, kinds=("weekly_report",)), "sent", week=date(2026, 11, 23))
+    chat = make_chat(db, client, 1003, kinds=("monthly_report",))
+    db.add(NotifyReportMessage(client_id=client.id, chat_id=chat.id, period="month", week_start=date(2026, 11, 30),
+                               text="т", text_sha256="0" * 64, status="sent", expires_at=DAY, send_started_at=DAY))
+    db.commit()
     weekly(db, client)
     box = Box()
     go(box)

@@ -253,6 +253,8 @@ export interface SiteReportChat {
   title: string | null;
   /** Недельный отчет уже приходит в этот чат сам. */
   weekly: boolean;
+  /** То же о месячном. */
+  monthly: boolean;
   state: "active" | "paused" | "blocked" | "stopped";
   /** Отправка отчета этой недели: pending, sending, sent, unknown; cancelled, failed, skipped можно повторить. null: не отправляли. */
   sent: string | null;
@@ -1129,11 +1131,13 @@ export interface BankIncome {
   error: string | null;
   ok_at: string | null;
   accounts: { name: string; last4: string; error: string | null }[];
+  /** Только в ответе на сохранение токена: что бот прочитал за неделю. shape: вид непонятого, без значений. */
+  checked?: { incomes: number; unclear: number; shape: string };
 }
 
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
 export type NotifyFrequency = "daily1" | "daily2" | "daily3" | "weekly";
-export type NotifyKind = "published" | "awaiting" | "connections" | "weekly_report" | "positions";
+export type NotifyKind = "published" | "awaiting" | "connections" | "weekly_report" | "monthly_report" | "positions";
 export type NotifyPurpose = "private" | "group" | "channel";
 export type NotifyChatStatus = "active" | "stopped" | "blocked" | "unlinked";
 export interface NotifyChat {
@@ -4393,7 +4397,11 @@ export interface Api {
   siteReportPdf(id: string, week: string): Promise<Blob>;
   /** Отправить отчет в чат этого сайта. now: false, если отправка ждет утра по Москве. */
   sendSiteReport(id: string, chatId: string, week: string): Promise<{ now: boolean }>;
-  /** Одноразовая ссылка: добавить бота в группу Telegram, где ведут этот сайт, и включить там недельный отчет. */
+  /** Пример с вымышленными числами: по сообщению на каждый включенный отчет. */
+  sendReportSample(id: string, chatId: string): Promise<{ now: boolean }>;
+  /** Какие отчеты приходят в этот чат сами. */
+  chooseReports(id: string, chatId: string, choice: { weekly: boolean; monthly: boolean }): Promise<void>;
+  /** Одноразовая ссылка: добавить бота в группу Telegram, где ведут этот сайт, и включить там отчеты. */
   connectReportGroup(id: string): Promise<ReportGroupLink>;
   reportGroupState(id: string, linkId: string): Promise<ReportGroupState>;
   /** Отвязать чат этого сайта: бот в него больше не пишет. */
@@ -4931,6 +4939,8 @@ export interface Api {
 
 /** Дополнительные числа из тела ошибки: bad_code несет attempts_left, rate_limited несет retry_after (секунды). */
 export interface ApiErrorData {
+  /** Вид непонятного ответа банка: имена полей без значений (Issue #1595). */
+  shape?: string;
   attempts_left?: number;
   retry_after?: number;
   /** Короткий код причины (site_error безопасной правки: auth, forbidden, network и т.п.). */

@@ -145,7 +145,7 @@ textarea.input { min-height: 84px; resize: vertical; }
 .panel-title h2, .panel-title h3 { font-size: 16px; }
 .divider { height: 1px; background: var(--line); border: 0; margin: 0; }
 
-.banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 16px; border-radius: 12px; font-size: 13px; line-height: 1.45; background: var(--surface-2); }
+.banner { display: flex; gap: 10px; align-items: flex-start; padding: 12px 16px; border-radius: 12px; font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; background: var(--surface-2); }
 .banner.demo { background: var(--demo-bg); color: var(--fg); border: 1px dashed var(--demo-line); }
 .banner.warn { background: var(--warn-soft); }
 .banner.crit { background: var(--crit-soft); }

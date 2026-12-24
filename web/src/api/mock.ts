@@ -391,7 +391,7 @@ interface State {
   bankIncome?: BankIncome;
   notifyChats: NotifyChat[];
   /** Отправленные из списка отчеты по сайтам. */
-  siteReports?: Record<string, { weekly: boolean; sent: string | null }>;
+  siteReports?: Record<string, { weekly: boolean; monthly: boolean; sent: string | null }>;
   /** Группы отчета по сайтам: сколько раз спросили о ссылке (после двух «подключилась»), on, off (отвязана). */
   reportGroups?: Record<string, number | "on" | "off">;
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
@@ -701,7 +701,7 @@ function notifyChatsInitial(scenario: MockScenario): NotifyChat[] {
     },
   ];
 }
-const NOTIFY_KINDS: NotifyKind[] = ["published", "awaiting", "connections", "weekly_report"];
+const NOTIFY_KINDS: NotifyKind[] = ["published", "awaiting", "connections", "weekly_report", "monthly_report"];
 const NOTIFY_FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
 const TG_TOKEN_RE = /^\d{5,}:[A-Za-z0-9_-]{30,}$/;
 
@@ -2357,7 +2357,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const project = ((await this.me()) as Me).projects?.find((p) => p.id === id);
       if (!site || !project) throw new ApiRequestError("project_not_found", 404);
       const linked = state.reportGroups?.[id] === "on" || (state.reportGroups?.[id] === undefined && site.report?.auto === true);
-      const chats: SiteReportChat[] = linked ? [{ id: `${id}-chat`, type: "supergroup", title: "Клиент и Echo AI", weekly: true, state: "active", sent: null, ...state.siteReports?.[id] }] : [];
+      const chats: SiteReportChat[] = linked ? [{ id: `${id}-chat`, type: "supergroup", title: "Клиент и Echo AI", weekly: true, monthly: true, state: "active", sent: null, ...state.siteReports?.[id] }] : [];
       if (!site.visits) {
         const connected = site.services.yandex === "on", now = new Date();
         const day = (n: number) => new Date(now.getTime() + (n - ((now.getUTCDay() + 6) % 7)) * 86_400_000).toISOString().slice(0, 10);
@@ -2382,9 +2382,20 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(150);
       if (state.siteReports?.[id]?.sent) throw new ApiRequestError("already_queued", 409);
-      (state.siteReports ??= {})[id] = { weekly: true, sent: "pending" };
+      (state.siteReports ??= {})[id] = { monthly: state.siteReports?.[id]?.monthly ?? true, weekly: true, sent: "pending" };
       save();
       return { now: true };
+    },
+    async sendReportSample() {
+      need();
+      await delay(150);
+      return { now: true };
+    },
+    async chooseReports(id, _chatId, choice) {
+      need();
+      await delay(150);
+      (state.siteReports ??= {})[id] = { sent: state.siteReports?.[id]?.sent ?? null, ...choice };
+      save();
     },
     async connectReportGroup(id) {
       need();
@@ -2399,7 +2410,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const polls = state.reportGroups?.[id];
       if (typeof polls === "number") {
         state.reportGroups![id] = polls >= 1 ? "on" : polls + 1;
-        if (polls >= 1) (state.siteReports ??= {})[id] = { weekly: true, sent: null };
+        if (polls >= 1) (state.siteReports ??= {})[id] = { weekly: true, monthly: true, sent: null };
         save();
       }
       return state.reportGroups?.[id] === "on" ? { state: "connected", chat: { type: "group", title: "Клиент и Echo AI" } } : { state: "waiting", chat: null };
@@ -5017,7 +5028,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
         ],
       };
       save();
-      return { ...state.bankIncome };
+      return { ...state.bankIncome, checked: { incomes: 3, unclear: 0, shape: "" } };
     },
     async setBankShowPayer(on: boolean) {
       needFresh();

@@ -745,7 +745,8 @@ def _report_sent(db: Session, client_id, today=None) -> str:
 
     week = weekly_report.last_complete_week(today or weekly_report._today())
     got = db.execute(select(NotifyReportMessage.status, NotifyReportMessage.error).where(
-        NotifyReportMessage.client_id == client_id, NotifyReportMessage.week_start == week)).all()
+        NotifyReportMessage.client_id == client_id, NotifyReportMessage.period == "week",
+        NotifyReportMessage.week_start == week)).all()
     if not got:
         ticked = db.scalar(select(func.count()).select_from(NotifyChat).where(
             NotifyChat.client_id == client_id, NotifyChat.status == "active", NotifyChat.kinds.contains([KIND])))

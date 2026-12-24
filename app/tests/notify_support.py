@@ -47,7 +47,8 @@ class FakeTelegram:
         self.script.setdefault(method, []).extend(outcomes)
 
     def sent(self):
-        return [body for method, body in self.calls if method == "sendMessage"]
+        """Все сообщения чатам: текстом и таблицей (отчет)."""
+        return [body for method, body in self.calls if method in ("sendMessage", "sendRichMessage")]
 
     def transport(self, path, body):
         assert path.startswith("/bot" + TOKEN + "/"), "токен бота должен быть только в пути запроса"
@@ -68,7 +69,7 @@ class FakeTelegram:
             result = {"id": 123456789, "is_bot": True, "username": BOT}
         elif method == "getWebhookInfo":
             result = {"url": "https://api.echo-ai.tech/tg/notify", "pending_update_count": 2}
-        elif method == "sendMessage":
+        elif method in ("sendMessage", "sendRichMessage"):
             with self.lock:
                 self.message_id += 1
                 result = {"message_id": self.message_id}

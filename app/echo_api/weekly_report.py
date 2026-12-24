@@ -799,18 +799,18 @@ def _locked(db: Session, client_id) -> bool:
 
 
 def _enqueue_report(db: Session, client_id, week: date, parts: dict, built_at: datetime, info: Counter,
-                    data_as_of: date | None = None) -> None:
-    """Текст отчета в очередь Telegram для чатов клиента с видом weekly_report (Issue #722). Под своей точкой
+                    data_as_of: date | None = None, period: str = "week") -> None:
+    """Отчет в очередь Telegram для чатов клиента с его видом (Issue #722). Под своей точкой
     сохранения: сбой текста или очереди не отменяет сам отчет (код queue_error в итоге запуска, строк очереди нет)."""
     savepoint = db.begin_nested()
     try:
-        info.update(notify_report.enqueue(db, client_id, week, parts, built_at, _moment(), data_as_of))
+        info.update(notify_report.enqueue(db, client_id, week, parts, built_at, _moment(), data_as_of, period))
         savepoint.commit()
     except DBAPIError as e:
         savepoint.rollback()
         if getattr(e.orig, "sqlstate", None) in ("40001", "23505"):
             raise  # параллельное изменение чата или сборки: вся неделя соберется заново следующим запуском
-        log.error("недельный отчет: текст для Telegram не поставлен в очередь (%s)", type(e).__name__)
+        log.error("отчет: текст для Telegram не поставлен в очередь (%s)", type(e).__name__)
         info["queue_error"] += 1
     except Exception as e:  # noqa: BLE001 - значения в журнал не пишем
         savepoint.rollback()

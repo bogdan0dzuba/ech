@@ -12,6 +12,16 @@
   display: block;
   color: var(--muted);
 }
+.site-report-kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+}
+.site-report-kinds label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
 .site-report-invite ol {
   display: grid;
   gap: 0.5rem;

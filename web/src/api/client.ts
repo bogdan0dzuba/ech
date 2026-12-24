@@ -457,7 +457,7 @@ export function normalizeSiteReport(raw: unknown): SiteReport {
     chats: (Array.isArray(r.chats) ? r.chats : []).map((row) => {
       const c = asObj(row);
       return {
-        id: reqId(c.id), title: strOrNull(c.title), weekly: c.weekly === true, sent: strOrNull(c.sent),
+        id: reqId(c.id), title: strOrNull(c.title), weekly: c.weekly === true, monthly: c.monthly === true, sent: strOrNull(c.sent),
         type: (CHAT_TYPES as readonly string[]).includes(c.type as string) ? (c.type as SiteReportChat["type"]) : "private",
         state: c.state === "active" || c.state === "paused" || c.state === "stopped" ? c.state : "blocked",
       };
@@ -1946,7 +1946,7 @@ export function normalizeAdminAttention(raw: unknown): AdminAttention {
 }
 
 const FREQS: NotifyFrequency[] = ["daily1", "daily2", "daily3", "weekly"];
-const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "weekly_report", "positions"];
+const KINDS: NotifyKind[] = ["published", "awaiting", "connections", "weekly_report", "monthly_report", "positions"];
 const CHAT_TYPES = ["private", "group", "supergroup", "channel"] as const;
 const CHAT_STATUSES = ["active", "stopped", "blocked", "unlinked"] as const;
 const boolOrNull = (v: unknown): boolean | null => (typeof v === "boolean" ? v : null);
@@ -1970,6 +1970,7 @@ export function normalizeTeamAlertChat(raw: unknown): TeamAlertChat {
 /** Ссылки привязки: только адреса Telegram (t.me), любой другой адрес считается ошибкой ответа. */
 export function normalizeBankIncome(raw: unknown): BankIncome {
   const r = asObj(raw);
+  const checked = asObj(r.checked);
   if (typeof r.configured !== "boolean") throw new ApiRequestError("bad_response", 502);
   return {
     server_ip: strOrNull(r.server_ip) ?? "",
@@ -1984,6 +1985,7 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
       const a = asObj(x);
       return { name: strOrNull(a.name) ?? "Счет", last4: strOrNull(a.last4) ?? "", error: strOrNull(a.error) };
     }),
+    ...(r.checked ? { checked: { incomes: Number(checked.incomes) || 0, unclear: Number(checked.unclear) || 0, shape: strOrNull(checked.shape) ?? "" } } : {}),
   };
 }
 
@@ -3913,9 +3915,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       let code = `http_${res.status}`;
       const data: ApiErrorData = {};
       try {
-        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown; brief_value?: unknown; draft_value?: unknown; new_items?: unknown; last_run_at?: unknown };
+        const j = (await res.json()) as { error?: unknown; attempts_left?: unknown; retry_after?: unknown; reason?: unknown; index?: unknown; field?: unknown; code?: unknown; limit?: unknown; brief_value?: unknown; draft_value?: unknown; new_items?: unknown; last_run_at?: unknown; shape?: unknown };
         if (typeof j.error === "string") code = j.error;
         if (typeof j.code === "string" && /^[a-z0-9_]{1,40}$/.test(j.code)) data.detail = j.code;
+        if (typeof j.shape === "string") data.shape = j.shape.slice(0, 1500);
         if (typeof j.attempts_left === "number" && Number.isFinite(j.attempts_left)) data.attempts_left = Math.max(0, Math.floor(j.attempts_left));
         if (typeof j.retry_after === "number" && Number.isFinite(j.retry_after)) data.retry_after = Math.max(1, Math.ceil(j.retry_after));
         if (typeof j.reason === "string" && /^[a-z0-9_]{1,40}$/.test(j.reason)) data.reason = j.reason;
@@ -4094,6 +4097,12 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     sendSiteReport: async (id, chatId, week) => ({
       now: asObj(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/telegram`, { chat_id: chatId, week_start: week })).now === true,
     }),
+    sendReportSample: async (id, chatId) => ({
+      now: asObj(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/chats/${encodeURIComponent(chatId)}/sample`)).now === true,
+    }),
+    chooseReports: async (id, chatId, choice) => {
+      await must<unknown>("PUT", `/api/projects/${encodeURIComponent(id)}/weekly-report/chats/${encodeURIComponent(chatId)}/kinds`, choice);
+    },
     connectReportGroup: async (id) => normalizeReportGroupLink(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/group`)),
     reportGroupState: async (id, linkId) => normalizeReportGroupState(await must<unknown>("GET", `/api/projects/${encodeURIComponent(id)}/weekly-report/group/${encodeURIComponent(linkId)}`)),
     disconnectReportChat: async (id, chatId) => {

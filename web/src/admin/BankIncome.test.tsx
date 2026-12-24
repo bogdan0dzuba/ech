@@ -59,6 +59,37 @@ describe("админка: приходы на счет", () => {
     expect(screen.getByText(/Банк не принимает токен/)).toBeTruthy();
   });
 
+  it("после сохранения видно, сколько приходов прочитано", async () => {
+    await show({ setBankToken: vi.fn().mockResolvedValue({ ...saved, checked: { incomes: 4, unclear: 1, shape: "операция {sum:number}" } }) });
+    await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "t.token-0123456789-abc");
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
+    await screen.findByText(/приходов за последние 7 дней 4/);
+    expect(screen.getByText(/операция \{sum:number\}/)).toBeTruthy();
+  });
+
+  it("непонятный ответ и сертификат банка названы по-разному", async () => {
+    const setBankToken = vi.fn().mockRejectedValueOnce(new ApiRequestError("bank_tls", 502)).mockRejectedValueOnce(new ApiRequestError("bank_bad_answer", 502, { shape: "счета {x:number}" }));
+    await show({ setBankToken });
+    await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "t.token-0123456789-abc");
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
+    await screen.findByText(/проверить сертификат банка/);
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
+    await screen.findByText(/счета \{x:number\}/);
+  });
+
+  it("счет с пометкой говорит, что именно не так", async () => {
+    const accounts = [["Р", "1111", "refused"], ["Б", "2222", "bad_answer"], ["Налог", "", "refused"], ["С", "3333", "missing"]].map(([name, last4, error]) => ({ name, last4, error }));
+    await show({ setBankToken: vi.fn().mockResolvedValue({ ...saved, accounts, checked: { incomes: 0, unclear: 0, shape: "выписка {rows:number}" } }) });
+    await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "t.token-0123456789-abc");
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
+    await screen.findByText(/Р, …1111 \(банк не дает выписку/);
+    expect(screen.getByText(/Б, …2222 \(не смогли разобрать выписку/)).toBeTruthy();
+    expect(screen.getByText(/Налог \(банк не назвал номер счета/)).toBeTruthy();
+    expect(screen.getByText(/С, …3333 \(счета больше нет/)).toBeTruthy();
+    expect(screen.getByText(/Выписку по одному из счетов не смогли разобрать/)).toBeTruthy();
+    expect(bankProblem({ ...saved, linked: true, error: "tls" })).toMatch(/сертификат банка/);
+  });
+
   it("две беды сразу: названы обе", () => {
     const text = bankProblem({ ...on, error: "account_unclear" });
     expect(text).toContain("по одному из счетов");

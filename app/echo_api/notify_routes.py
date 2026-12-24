@@ -22,12 +22,11 @@ from echo_api.notify import bot as bot_mod
 from echo_api.notify import link
 from echo_api.notify.digest import KINDS as DIGEST_KINDS
 from echo_api.notify.digest import SLOTS
-from echo_api.notify.report import KIND as REPORT_KIND
 from echo_api.publishing.content import audit as client_audit
 
 router = APIRouter(prefix="/api/notify/telegram")
 FREQUENCIES = tuple(SLOTS)
-KINDS = DIGEST_KINDS + (REPORT_KIND,)  # виды сообщений: сводки и недельный отчет (по умолчанию ничего не выбрано)
+KINDS = DIGEST_KINDS + link.REPORT_KINDS  # виды сообщений: сводки и отчеты (по умолчанию ничего не выбрано)
 UNAVAILABLE_KINDS = ("positions",)  # нет сборщика позиций: галочку выбрать нельзя (нет данных, а не ноль)
 BLOCKED_STATES = ("blocked",)
 
@@ -114,7 +113,7 @@ def new_code(body: CodeIn, cur: Current = Depends(owner), db: Session = Depends(
 @router.patch("/chats/{chat_id}")
 def change_chat(chat_id: str, body: ChatPatch, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     seen = _chat(db, cur, chat_id).id
-    reports = body.kinds is not None and REPORT_KIND in body.kinds
+    reports = body.kinds is not None and bool(set(link.REPORT_KINDS) & set(body.kinds))
     held = link.lock_group_of(db, cur.client.id, seen) if reports else None
     chat = _chat(db, cur, chat_id, lock=True)
     if reports and chat.tg_chat_id != held:  # группа стала супергруппой: соседей по новому номеру мы не блокировали
@@ -131,12 +130,12 @@ def change_chat(chat_id: str, body: ChatPatch, cur: Current = Depends(owner), db
             db.rollback()
             return _error("invalid_request")
         if kinds != list(chat.kinds or []):
-            if REPORT_KIND in (chat.kinds or []) and REPORT_KIND not in kinds:
-                link.cancel_pending(db, [chat.id], "kind_removed", digests=False)  # снятая галочка: отчет не уйдет
-            elif REPORT_KIND in kinds and REPORT_KIND not in (chat.kinds or []) and chat.status == "active" and \
-                    link.group_busy(db, cur.client.id, chat.tg_chat_id, chat.chat_type, report=True):
+            was, now_on = ({k for k in link.REPORT_KINDS if k in source} for source in (chat.kinds or [], kinds))
+            if now_on - was and chat.status == "active" and link.group_busy(
+                    db, cur.client.id, chat.tg_chat_id, chat.chat_type, report=True):
                 db.rollback()
                 return _error("group_busy", 409)  # отчет увидели бы люди другого сайта
+            link.cancel_reports(db, chat.id, was - now_on)  # снятая галочка: отчет не уйдет
             chat.kinds = kinds
             detail["kinds"] = kinds
         if kinds and chat.consent_at is None:  # первое сохранение с непустым выбором = согласие на отправку в чат

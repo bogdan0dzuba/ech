@@ -856,6 +856,8 @@ def test_earlier_consents_are_per_method():
     assert repo_access.consent_valid(token, "2026-12-23.1") and repo_access.consent_valid(app_row, "2026-12-23.2")
     assert repo_access.consent_valid(app_row, "2026-12-23.link1")
     assert not repo_access.consent_valid(token, "2026-12-23.link1")
+    assert not repo_access.consent_valid(token, "2026-12-23.2")
+    assert not repo_access.consent_valid(app_row, "2026-12-23.1")
 
 
 @pytest.mark.parametrize("method, version, on, unenforced", [
@@ -875,6 +877,8 @@ def test_what_each_auto_merge_consent_allows(method, version, on, unenforced):
     assert (repo_access.auto_merge_on(r), repo_access.merge_unenforced(r)) == (on, unenforced)
     view = repo_access.view(r, "active")
     assert (view["auto_merge"], view["auto_merge_outdated"], view["auto_merge_unenforced"]) == (on, not on, unenforced)
+    # с этой версией кабинет включает автослияние заново: всегда нынешняя, а не сохраненная
+    assert view["auto_merge_version"] == repo_access.expected_auto_merge(r)
     r.status = "revoked"
     assert not repo_access.auto_merge_on(r) and not repo_access.merge_unenforced(r)
 

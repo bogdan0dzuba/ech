@@ -260,6 +260,20 @@ def test_earlier_consent_still_merges_without_protection(db):
     assert repo_access.view(db.scalar(select(RepoAccess)), "active")["auto_merge_outdated"] is False
 
 
+@pytest.mark.parametrize("method, version", [("token", "2026-12-16.2"), ("app", "2026-12-18.1")])
+def test_earlier_text_cannot_be_agreed_to_again(db, method, version):
+    """Прежний текст в силе только у тех, кто согласился раньше: включить с ним заново нельзя, иначе в строку записалась
+    бы нынешняя версия, которую человек не читал."""
+    cid, _ = setup_client(db)
+    if method == "app":
+        db.execute(text("UPDATE repo_access SET method = 'app', installation_id = 1, repository_id = 1, "
+                        "token_enc = NULL, token_last4 = NULL"))
+    db.commit()
+    with pytest.raises(repo_access.ConnectError, match="consent_outdated"):
+        repo_access.set_auto_merge(db, cid, None, True, version)
+    assert db.scalar(select(RepoAccess.auto_merge_at)) is None
+
+
 def test_unreadable_protection_counts_as_protected(db):
     cid, aid, gh, env = opened(db)
     gh.fail.append(("GET", r"/rules/branches/", 403))

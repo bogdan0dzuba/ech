@@ -1,5 +1,15 @@
 """Разовая перешифровка токенов после смены ключа: `python -m echo_api.rewrap` (с теми же переменными, что у службы)."""
-from echo_api import ai_keys, audit_service, connections, mfa, passwords, repo_access, vk_access, wp_credentials
+from echo_api import (
+    ai_keys,
+    audit_service,
+    bank_income,
+    connections,
+    mfa,
+    passwords,
+    repo_access,
+    vk_access,
+    wp_credentials,
+)
 from echo_api.database import session_factory
 from echo_api.notify import bot as notify_bot
 
@@ -15,9 +25,10 @@ def main() -> int:
         repo_done, repo_unreadable = repo_access.rewrap_all(db)  # токены репозиториев сайтов (решение 131)
         vk_done, vk_unreadable = vk_access.rewrap_all(db)  # ключи сообществ ВКонтакте (Issue #1131)
         pw_done, pw_unreadable = passwords.rewrap_all(db)  # строки хеша паролей входа (Issue #889)
-    done = done + keys_done + bot_done + lead_done + totp_done + wp_done + repo_done + vk_done + pw_done
+        bank_done, bank_unreadable = bank_income.rewrap_all(db)  # токен банка (Issue #1595)
+    done = done + keys_done + bot_done + lead_done + totp_done + wp_done + repo_done + vk_done + pw_done + bank_done
     unreadable = (unreadable + keys_unreadable + bot_unreadable + lead_unreadable + totp_unreadable + wp_unreadable
-                  + repo_unreadable + vk_unreadable + pw_unreadable)
+                  + repo_unreadable + vk_unreadable + pw_unreadable + bank_unreadable)
     print(f"перешифровано полей: {done}, нечитаемых: {unreadable}")  # значения токенов не печатаются
     return 1 if unreadable else 0
 

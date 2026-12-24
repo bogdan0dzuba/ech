@@ -1,0 +1,83 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { normalizeBankCode, normalizeBankIncome } from "../api/client";
+import { ApiProvider } from "../api/context";
+import { ApiRequestError, type Api, type BankIncome as Feed } from "../api/types";
+import BankIncome, { bankProblem } from "./BankIncome";
+
+const off: Feed = { server_ip: "192.0.2.7", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [] };
+const saved: Feed = { ...off, configured: true, key_hint: "…6789", accounts: [{ name: "Копилка", last4: "2222", error: null }] };
+const on: Feed = { ...saved, linked: true, ok_at: "2026-12-24T10:00:00Z" };
+const CODE = { link: "https://t.me/echo_bot?start=bank-AbCdEfGhIjKlMnOpQrStUv", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
+
+async function show(over: Record<string, unknown>, onReauth = vi.fn()) {
+  const api = {
+    getBankIncome: vi.fn().mockResolvedValue(off),
+    setBankToken: vi.fn().mockResolvedValue(saved),
+    setBankShowPayer: vi.fn().mockResolvedValue({ ...on, show_payer: true }),
+    issueBankCode: vi.fn().mockResolvedValue(CODE),
+    testBankChat: vi.fn().mockResolvedValue({ sent: true }),
+    removeBankIncome: vi.fn().mockResolvedValue(undefined),
+    ...over,
+  };
+  render(<ApiProvider api={api as unknown as Api}><BankIncome botReady onReauth={onReauth} /></ApiProvider>);
+  await waitFor(() => expect(screen.getByText(/^(Не подключены|Включены|Есть ошибка)$/)).toBeTruthy());
+  return api;
+}
+
+describe("админка: приходы на счет", () => {
+  it("токен сохраняется, поле исчезает, дальше предлагают чат", async () => {
+    const api = await show({});
+    expect(screen.getByLabelText("Токен Т-Банка").getAttribute("aria-describedby")).toBe("bi-token-h");
+    expect(document.getElementById("bi-token-h")!.textContent).toContain("адрес сервера Echo AI 192.0.2.7");
+    await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "  t.secret-token-0123456789 ");
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
+    expect(api.setBankToken).toHaveBeenCalledWith("t.secret-token-0123456789");
+    await screen.findByText(/Копилка, …2222/);
+    expect(screen.queryByLabelText("Токен Т-Банка")).toBeNull();
+    expect(document.body.innerHTML).not.toContain("secret-token");
+    await userEvent.click(screen.getByRole("button", { name: "Подключить чат" }));
+    expect((await screen.findByRole("link", { name: "Открыть бота" })).getAttribute("href")).toBe(CODE.link);
+  });
+
+  it("отказ банка и просьба войти заново показаны, форма остается", async () => {
+    const onReauth = vi.fn();
+    const setBankToken = vi.fn().mockRejectedValueOnce(new ApiRequestError("bank_rejected", 400)).mockRejectedValueOnce(new ApiRequestError("reauth_required", 403));
+    await show({ setBankToken }, onReauth);
+    await userEvent.type(screen.getByLabelText("Токен Т-Банка"), "t.token-0123456789-abc");
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
+    await screen.findByText(/Банк не принял токен/);
+    await userEvent.click(screen.getByRole("button", { name: "Подключить банк" }));
+    await waitFor(() => expect(onReauth).toHaveBeenCalled());
+    expect(screen.getByLabelText("Токен Т-Банка")).toBeTruthy();
+  });
+
+  it("ошибка банка не выглядит как «все хорошо»", async () => {
+    await show({ getBankIncome: vi.fn().mockResolvedValue({ ...on, error: "rejected" }) });
+    expect(screen.getByText("Есть ошибка")).toBeTruthy();
+    expect(screen.getByText(/Банк не принимает токен/)).toBeTruthy();
+  });
+
+  it("две беды сразу: названы обе", () => {
+    const text = bankProblem({ ...on, error: "account_unclear" });
+    expect(text).toContain("по одному из счетов");
+    expect(text).toContain("не смогли разобрать");
+  });
+
+  it("имя плательщика выключено, включается галочкой; отключение спрашивает", async () => {
+    const api = await show({ getBankIncome: vi.fn().mockResolvedValue(on) });
+    const box = screen.getByRole("checkbox") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    await userEvent.click(box);
+    expect(api.setBankShowPayer).toHaveBeenCalledWith(true);
+    await userEvent.click(screen.getByRole("button", { name: "Отключить" }));
+    expect(api.removeBankIncome).not.toHaveBeenCalled();
+    expect(screen.getByText(/Токен банка будет стерт/)).toBeTruthy();
+  });
+
+  it("чужой вид ответа сервера не принимается", () => {
+    expect(() => normalizeBankIncome({})).toThrow();
+    expect(() => normalizeBankCode({ link: "https://evil.example/?start=bank-a", expires_at: "x" })).toThrow();
+  });
+});

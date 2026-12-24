@@ -2269,6 +2269,48 @@ class TeamAlertChat(Base):
     updated_at: Mapped[datetime] = _ts(default=now)
 
 
+class BankFeed(Base):
+    """Сообщения о приходах на счет компании (Issue #1595, миграция 0128, echo_api.bank_income). Одна строка `bank`.
+
+    Токен банка только зашифрованным. accounts: названия счетов, последние 4 цифры и код отказа по счету. Сумм,
+    плательщиков и полных номеров счетов нет.
+    """
+
+    __tablename__ = "bank_feed"
+    __table_args__ = (
+        CheckConstraint("name = 'bank'", name="ck_bank_feed_name"),
+        CheckConstraint("(tg_chat_id IS NULL) = (linked_at IS NULL)", name="ck_bank_feed_linked"),
+        CheckConstraint("(code_sha256 IS NULL) = (code_expires_at IS NULL)", name="ck_bank_feed_code"),
+    )
+    name: Mapped[str] = mapped_column(String(16), primary_key=True)
+    token_enc: Mapped[bytes] = mapped_column(LargeBinary)
+    token_hint: Mapped[str] = mapped_column(String(8))
+    show_payer: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa.false())
+    code_sha256: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    code_expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    tg_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    linked_at: Mapped[datetime | None] = _ts(nullable=True)
+    # чей это чат: перестал быть суперадмином, приходы туда больше не идут
+    linked_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"), nullable=True)
+    since_at: Mapped[datetime | None] = _ts(nullable=True)  # с какой минуты шлем приходы; перенос чата не меняет
+    ok_at: Mapped[datetime | None] = _ts(nullable=True)  # последний проход, в котором прочитано и отправлено все
+    error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    told: Mapped[str | None] = mapped_column(String(16), nullable=True)  # о какой причине уже сказали в чат
+    accounts: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
+                                           server_default=sa.text("'[]'"))
+    updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),
+                                                         nullable=True)
+    updated_at: Mapped[datetime] = _ts(default=now, server_default=sa.func.now())
+
+
+class BankIncomeSeen(Base):
+    """Показанные поступления, 60 дней: sha256 номера счета и операции и HMAC содержания (bank_income._plan)."""
+
+    __tablename__ = "bank_income_seen"
+    op_sha256: Mapped[bytes] = mapped_column(LargeBinary, primary_key=True)
+    seen_at: Mapped[datetime] = _ts()
+
+
 class AccessGrant(Base):
     """Допуск по логину Яндекса или e-mail до того, как человек вошел (решение 52, миграция 0010).
 

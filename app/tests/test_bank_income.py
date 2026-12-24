@@ -1,0 +1,942 @@
+"""Приходы на счет компании в личный Telegram (Issue #1595). Поддельные банк и Telegram, без сети."""
+import http.client
+import json
+import socket
+import ssl
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from helpers import sign_in
+from notify_support import (
+    HEADERS,
+    TOKEN,
+    configure_bot,
+    fail,
+    group_msg,
+    make_user,
+    member_update,
+    post_update,
+    private_msg,
+    web_user,
+)
+from sqlalchemy import select, text, update
+
+from echo_api import admin_bank_routes, admin_routes, alerts, backup_check, bank_api, bank_income, rewrap
+from echo_api.database import session_factory
+from echo_api.main import app
+from echo_api.models import BankFeed, BankIncomeSeen, now
+from echo_api.notify import bot as bot_mod
+from echo_api.notify import sender
+
+URL = "/api/admin/bank-income"
+BANK_TOKEN = "t.not-a-real-token_0123456789"
+RS, BOX, SAFE = "4080281000000000" + "1111", "4080281000000000" + "2222", "4210281000000000" + "3333"
+OWN_INN = "500100732259"
+
+
+def op(op_id, amount="45000.00", **over):
+    base = {"operationId": op_id, "operationStatus": "Transaction", "typeOfOperation": "Credit",
+            "accountAmount": Decimal(amount), "operationDate": now().strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "payPurpose": "Оплата по счету 7", "payer": {"name": "ООО «Ромашка»", "inn": "7707083893", "acct": "1"},
+            "receiver": {"inn": OWN_INN}}
+    return {**base, **over}
+
+
+def ago(**kw):
+    return (now() - timedelta(**kw)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class FakeBank:
+    def __init__(self):
+        self.accounts = [{"accountNumber": RS, "name": "Основной", "currency": "643"},
+                         {"accountNumber": BOX, "name": "Проект", "currency": "643"}]
+        self.ops = {RS: [], BOX: []}
+        self.status = {}  # путь или номер счета -> статус
+        self.error = None
+        self.page = 1000
+        self.calls = []
+
+    def __call__(self, path, headers):
+        assert headers["Authorization"] == "Bearer " + BANK_TOKEN and BANK_TOKEN not in path
+        parts = urlsplit(path)
+        query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+        self.calls.append((parts.path, query))
+        if self.error:
+            raise self.error
+        if parts.path == bank_api.ACCOUNTS_PATH:
+            return self.status.get("accounts", 200), json.dumps(self.accounts).encode()
+        assert parts.path == bank_api.STATEMENT_PATH
+        number, start = query["accountNumber"], int(query.get("cursor", "0"))
+        chunk = self.ops[number][start:start + self.page]
+        after = start + self.page
+        body = {"operations": chunk, "nextCursor": str(after) if after < len(self.ops[number]) else None}
+        return self.status.get(number, 200), json.dumps(body, default=float).encode()
+
+
+@pytest.fixture
+def bank():
+    return FakeBank()
+
+
+@pytest.fixture
+def feed(db, tg, bank):
+    """Токен введен, чат привязан, первый проход еще не был."""
+    configure_bot(db, tg)
+    boss = make_user(db, "boss", role="super_admin")
+    db.commit()
+    bank_income.set_token(db, boss, BANK_TOKEN, bank)
+    code, _ = bank_income.issue(db, boss)
+    assert bank_income.redeem(db, code, 777, "private")
+    db.commit()
+    return boss
+
+
+def go(db, tg, bank):
+    db.rollback()
+    counts = bank_income.run(session_factory(), bank, bot_mod.api_for(bot_mod.get_row(db), tg.transport))
+    db.rollback()
+    db.expire_all()
+    return counts
+
+
+def texts(tg):
+    return [m["text"] for m in tg.sent()]
+
+
+def test_first_run_is_silent_then_each_income_comes_once(db, tg, bank, feed):
+    bank.ops[RS] = [op("old", operationDate=ago(minutes=5))]
+    assert go(db, tg, bank)["baseline"] == 1 and texts(tg) == []
+    bank.ops[BOX] = [op("new")]
+    assert go(db, tg, bank)["sent"] == 1
+    assert go(db, tg, bank)["sent"] == 0
+    [body] = tg.sent()
+    assert body["chat_id"] == "777"
+    assert body["text"].startswith("Приход: 45 000,00 ₽\nСчет: Проект, …2222\n")
+    assert now().astimezone(bank_income.MSK).strftime("%d.%m.%Y ") in body["text"]
+    assert "Ромашка" not in body["text"] and "Оплата" not in body["text"]
+
+
+def test_payer_and_purpose_only_when_switched_on(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank_income.set_show_payer(db, feed, True)
+    bank.ops[RS] = [op("a", payPurpose="Счет 7\nПриход: 1 ₽")]
+    go(db, tg, bank)
+    [body] = texts(tg)
+    assert "От: ООО «Ромашка»" in body
+    assert body.splitlines()[-1] == "Назначение: Счет 7 Приход: 1 ₽"  # чужой текст не рисует своих строк
+
+
+def test_not_incomes(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("debit", typeOfOperation="Debit"), op("hold", operationStatus="Authorization"),
+                    op("self", payer={"inn": OWN_INN, "name": "Я"}), op("box", payer={"acct": BOX})]
+    assert go(db, tg, bank)["sent"] == 0
+    bank.ops[RS].append(op("noinn", payer={"inn": "0"}, receiver={"inn": "0"}))  # пустой ИНН не «свой»
+    assert go(db, tg, bank)["sent"] == 1
+
+
+def test_same_operation_id_on_two_accounts_and_pages(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.page = 2
+    bank.ops[RS] = [op(str(i)) for i in range(5)]
+    bank.ops[BOX] = [op("1")]
+    assert go(db, tg, bank)["sent"] == 6
+
+
+@pytest.mark.parametrize("when", ["%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT00:00:00Z"])  # время или только дата
+def test_changed_operation_id_is_not_a_second_income(db, tg, bank, feed, when):
+    go(db, tg, bank)
+    at = {"operationDate": now().strftime(when)}
+    bank.ops[RS] = [op("evening", **at)]
+    assert go(db, tg, bank)["sent"] == 1
+    bank.ops[RS] = [op("morning", **at)]
+    assert go(db, tg, bank)["sent"] == 0
+    bank.ops[RS].append(op("twin", **at))  # второй настоящий такой же платеж
+    assert go(db, tg, bank)["sent"] == 1
+    bank.ops[RS] = [op("x", **at), op("y", **at)]  # сменились оба номера
+    assert go(db, tg, bank)["sent"] == 0
+    bank.ops[RS] += [op("other", **{**at, "payPurpose": "Оплата по счету 8"}), op("sum", "1.00", **at),
+                     op("payer", **{**at, "payer": {"name": "ИП Иванов", "inn": "1"}})]
+    bank.ops[BOX] = [op("box", **at)]  # другой счет это другой приход
+    assert go(db, tg, bank)["sent"] == 4
+
+
+@pytest.mark.parametrize("change", [{"accountAmount": Decimal(1)}, {"payPurpose": "Другой счет"}, "account",
+                                    {"payer": {"name": "ИП Иванов", "inn": "1"}}])
+def test_other_income_of_the_same_day_is_not_taken_for_a_shown_one(db, tg, bank, feed, change):
+    go(db, tg, bank)
+    day = {"operationDate": now().strftime("%Y-%m-%dT00:00:00Z")}
+    bank.ops[RS] = [op("a", **day)]
+    go(db, tg, bank)
+    if change == "account":
+        bank.ops[RS], bank.ops[BOX] = [], [op("b", **day)]
+    else:
+        bank.ops[RS] = [op("b", **{**day, **change})]
+    assert go(db, tg, bank)["sent"] == 1
+
+
+def test_changed_id_of_income_from_before_the_link(db, tg, bank, feed):
+    at = {"operationDate": ago(minutes=5)}
+    bank.ops[RS] = [op("evening", **at)]
+    assert go(db, tg, bank)["baseline"] == 1
+    bank.ops[RS] = [op("morning", **at)]
+    assert go(db, tg, bank)["sent"] == 0
+
+
+def test_without_date_only_the_id_counts(db, tg, bank, feed):
+    go(db, tg, bank)
+    for name in ("a", "b"):  # такой же платеж через неделю не должен пропасть
+        bank.ops[RS] = [op(name, operationDate=None)]
+        assert go(db, tg, bank)["sent"] == 1
+
+
+def test_new_encryption_key_does_not_repeat_or_forget(db, tg, bank, feed, monkeypatch):
+    go(db, tg, bank)
+    at = {"operationDate": ago(seconds=0)}
+    bank.ops[RS] = [op("evening", **at)]
+    assert go(db, tg, bank)["sent"] == 1
+    bank.ops[RS] = [op("midnight", **at)]
+    assert go(db, tg, bank)["sent"] == 0
+    monkeypatch.setattr(bank_income.crypto, "derive", lambda _label: b"n" * 32)
+    assert go(db, tg, bank)["sent"] == 0
+    bank.ops[RS] = [op("morning", **at)]
+    assert go(db, tg, bank)["sent"] == 0
+
+
+@pytest.mark.parametrize("spoil", ["role", "disabled"])
+def test_former_owner_gets_nothing(db, tg, bank, feed, spoil):
+    go(db, tg, bank)
+    if spoil == "role":
+        feed.platform_role = "admin"
+    else:
+        feed.disabled_at = now()
+    db.commit()
+    bank.ops[RS] = [op("a")]
+    assert go(db, tg, bank) == {"owner_changed": 1}
+    assert texts(tg) == [] and bank_income.chat_id(db) is None
+
+
+def test_unreadable_token_is_not_blamed_on_the_bank(db, tg, bank, feed):
+    db.execute(update(BankFeed).values(token_enc=b"broken"))
+    db.commit()
+    go(db, tg, bank)
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_KEY]
+
+
+def test_bank_is_asked_over_ipv4_only(monkeypatch):
+    """Токен ограничен IPv4 сервера. Адрес источника IPv4 не дает соединиться по IPv6."""
+    tried = []
+
+    def refuse(address, _timeout, source):
+        tried.append((address, source))
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(socket, "create_connection", refuse)
+    with pytest.raises(ConnectionRefusedError):
+        bank_api.https_transport("/", {})
+    assert tried == [(("business.tbank.ru", 443), ("0.0.0.0", 0))]
+
+
+def test_unsent_income_is_repeated(db, tg, bank, feed):
+    go(db, tg, bank)
+    before = db.get(BankFeed, "bank").ok_at
+    bank.ops[RS] = [op("a"), op("b")]
+    tg.on("sendMessage", fail(429, "Too Many Requests", retry_after=1))
+    assert go(db, tg, bank)["sent"] == 0
+    assert db.get(BankFeed, "bank").ok_at == before  # окно не сдвинулось
+    assert go(db, tg, bank)["sent"] == 2
+
+
+def test_window_reaches_back_to_last_success(db, tg, bank, feed):
+    go(db, tg, bank)
+    row = db.get(BankFeed, "bank")
+    row.accounts = [{**a, "read_at": (now() - timedelta(days=10)).isoformat()} for a in row.accounts]
+    db.commit()
+    bank.calls.clear()
+    go(db, tg, bank)
+    start = datetime.fromisoformat(next(q["from"] for p, q in bank.calls if p == bank_api.STATEMENT_PATH))
+    assert timedelta(days=10) < datetime.now(UTC) - start < timedelta(days=12)
+
+
+def test_many_incomes_are_split_between_runs(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op(str(i)) for i in range(bank_income.MAX_MESSAGES + 3)]
+    assert go(db, tg, bank)["sent"] == bank_income.MAX_MESSAGES
+    assert go(db, tg, bank)["sent"] == 3
+
+
+def test_rejected_token_is_told_once_and_recovers(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.status["accounts"] = 401
+    go(db, tg, bank)
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_REJECTED]
+    assert bank_income.view(db)["error"] == "rejected"
+    bank.status.clear()
+    bank.ops[RS] = [op("while-down")]
+    assert go(db, tg, bank)["sent"] == 1 and bank_income.view(db)["error"] is None
+
+
+def test_silent_bank_is_told_after_three_hours(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.error = TimeoutError()
+    go(db, tg, bank)
+    assert texts(tg) == [] and bank_income.view(db)["error"] == "unavailable"
+    db.execute(update(BankFeed).values(ok_at=now() - timedelta(hours=4)))
+    db.commit()
+    go(db, tg, bank)
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_SILENT]
+
+
+def test_one_refused_account_does_not_stop_others(db, tg, bank, feed):
+    bank.accounts.append({"accountNumber": SAFE, "name": "Вклад", "currency": "643"})
+    bank.ops[SAFE], bank.status[SAFE] = [], 400
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    assert go(db, tg, bank)["sent"] == 1
+    assert [a["error"] for a in bank_income.view(db)["accounts"]] == [None, None, "refused"]
+
+
+@pytest.mark.parametrize("bad", [{"typeOfOperation": "Приход"}, {"operationId": None}, {"accountAmount": "NaN"},
+                                 {"accountAmount": None},                                  {"accountAmount": True}])
+def test_unknown_shape_is_an_error_not_silence(db, tg, bank, feed, bad):
+    go(db, tg, bank)
+    was = db.get(BankFeed, "bank").accounts[0]["read_at"]
+    bank.ops[RS] = [op("a", **bad), op("b")]
+    bank.ops[BOX] = [op("c")]
+    counts = go(db, tg, bank)
+    assert (counts["unclear"], counts["sent"]) == (1, 2)  # остальные приходы доходят
+    go(db, tg, bank)
+    assert texts(tg)[2:] == [bank_income.TEXT_UNCLEAR] and bank_income.view(db)["error"] == "bad_answer"
+    rs, box = db.get(BankFeed, "bank").accounts
+    assert rs["read_at"] == was < box["read_at"]  # окно ждет, пока операцию не научимся читать
+    bank.ops[RS][0] = op("a")
+    assert go(db, tg, bank)["sent"] == 1 and bank_income.view(db)["error"] is None
+
+
+def test_same_id_with_other_amount_is_not_swallowed(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("same", "1.00"), op("same", "2.00"), op("twice"), op("twice")]
+    counts = go(db, tg, bank)
+    assert (counts["unclear"], counts["sent"]) == (1, 2)
+
+
+@pytest.mark.parametrize("error, code", [(ssl.SSLCertVerificationError(), "tls"),
+                                         (ConnectionResetError(), "unavailable")])
+def test_transport_errors(bank, error, code):
+    bank.error = error
+    with pytest.raises(bank_api.BankError) as e:
+        bank_api.BankApi(BANK_TOKEN, bank).accounts()
+    assert e.value.code == code
+
+
+def test_blocked_bot_unlinks(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    tg.on("sendMessage", fail(403, "Forbidden: bot was blocked by the user"))
+    go(db, tg, bank)
+    assert bank_income.chat_id(db) is None
+    assert go(db, tg, bank) == {}
+
+
+def test_nothing_private_is_stored(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("secret-op")]
+    go(db, tg, bank)
+    dump = " ".join(db.execute(text(
+        "SELECT (SELECT string_agg(f::text, ' ') FROM bank_feed f) || (SELECT string_agg(s::text, ' ') "
+        "FROM bank_income_seen s) || (SELECT string_agg(a::text, ' ') FROM platform_audit_log a)")).scalars())
+    for value in (BANK_TOKEN, RS, BOX, "45000", "Ромашка", "secret-op", "Оплата"):
+        assert value not in dump
+    assert "45000" not in repr(bank_api.BankApi(BANK_TOKEN, bank).incomes(
+        bank_api.Account(RS, "x", "643"), now(), frozenset()))
+
+
+def test_old_marks_are_removed(db, tg, bank, feed):
+    db.add(BankIncomeSeen(op_sha256=b"x" * 32, seen_at=now() - timedelta(days=61)))
+    db.commit()
+    go(db, tg, bank)
+    assert db.scalars(select(BankIncomeSeen)).all() == []
+
+
+def test_income_during_first_outage_is_not_lost(db, tg, bank, feed):
+    bank.error = TimeoutError()
+    go(db, tg, bank)
+    bank.error = None
+    bank.ops[RS] = [op("before", operationDate=ago(minutes=5)), op("after"),
+                    op("today", operationDate=now().astimezone(bank_income.MSK).strftime("%Y-%m-%dT00:00:00+03:00")),
+                    op("yesterday", operationDate=(now().astimezone(bank_income.MSK) - timedelta(days=1))
+                       .strftime("%Y-%m-%dT00:00:00+03:00"))]
+    db.execute(update(BankFeed).values(since_at=now() - timedelta(seconds=30)))
+    db.commit()
+    counts = go(db, tg, bank)
+    assert (counts["baseline"], counts["sent"]) == (2, 2)
+
+
+def test_empty_account_list_is_an_error(db, tg, bank, feed):
+    go(db, tg, bank)
+    ok_at = db.get(BankFeed, "bank").ok_at
+    bank.accounts = []
+    go(db, tg, bank)
+    assert bank_income.view(db)["error"] == "refused" and texts(tg) == [bank_income.TEXT_REFUSED]
+    assert db.get(BankFeed, "bank").ok_at == ok_at and len(bank_income.view(db)["accounts"]) == 2
+
+
+def test_account_missing_from_the_new_token_is_told(db, tg, bank, feed):
+    go(db, tg, bank)
+    listed, bank.accounts = bank.accounts, bank.accounts[:1]
+    for _ in range(2):  # и повторная замена пометку не стирает
+        shown = bank_income.set_token(db, feed, BANK_TOKEN, bank)["accounts"]
+        assert [(a["last4"], a["error"]) for a in shown] == [("1111", None), ("2222", "missing")]
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_ACCOUNT] and bank_income.view(db)["error"] == "account_refused"
+    bank.accounts = listed
+    bank.ops[BOX] = [op("while-missing")]
+    assert go(db, tg, bank)["sent"] == 1 and bank_income.view(db)["error"] is None
+
+
+@pytest.mark.parametrize("how", ["refused", "missing"])
+def test_account_with_an_unclear_first_pass_is_watched_too(db, tg, bank, feed, how):
+    db.execute(update(BankFeed).values(since_at=now() - timedelta(days=90)))  # счет завели позже привязки
+    db.commit()
+    bank.ops[BOX] = [op("odd", typeOfOperation="?")]
+    go(db, tg, bank)
+    if how == "refused":
+        bank.status[BOX] = 400
+    else:
+        bank.accounts = bank.accounts[:1]
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_UNCLEAR, bank_income.TEXT_ACCOUNT]
+    assert bank_income.view(db)["accounts"][1]["error"] == how
+
+
+def test_unclear_operation_from_before_the_link_is_silent(db, tg, bank, feed):
+    bank.ops[RS] = [op("odd", typeOfOperation="?", operationDate=ago(days=1))]
+    go(db, tg, bank)
+    assert texts(tg) == [] and bank_income.view(db)["error"] is None
+    bank.ops[RS] = ["не операция"]  # времени нет: молчать нельзя
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_UNCLEAR]
+
+
+def test_closed_account_leaves_the_screen(db, tg, bank, feed):
+    row = db.get(BankFeed, "bank")
+    row.accounts = [{**a, "read_at": (now() - timedelta(days=31)).isoformat()} for a in row.accounts]
+    db.commit()
+    bank.accounts = bank.accounts[:1]
+    go(db, tg, bank)
+    assert texts(tg) == [] and [a["last4"] for a in bank_income.view(db)["accounts"]] == ["1111"]
+
+
+def test_new_trouble_is_told_again(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.status[BOX] = 400
+    go(db, tg, bank)
+    bank.ops[RS] = [op("odd", typeOfOperation="?")]  # к прежней беде добавилась новая
+    go(db, tg, bank)
+    assert bank_income.view(db)["error"] == "account_unclear"
+    bank.ops[RS], bank.status = [], {}
+    go(db, tg, bank)
+    for status in (400, None, 400):  # починилось и сломалось опять, дважды
+        bank.status = {BOX: status} if status else {}
+        go(db, tg, bank)
+    both = bank_income.TEXT_ACCOUNT + "\n\n" + bank_income.TEXT_UNCLEAR
+    assert texts(tg) == [bank_income.TEXT_ACCOUNT, both, bank_income.TEXT_ACCOUNT, bank_income.TEXT_ACCOUNT]
+
+
+def test_account_opened_later_sends_only_new(db, tg, bank, feed):
+    bank.status[BOX] = 400
+    go(db, tg, bank)
+    bank.status.clear()
+    bank.ops[BOX] = [op("before-link", operationDate=ago(days=2)), op("after")]
+    counts = go(db, tg, bank)
+    assert (counts["baseline"], counts["sent"]) == (1, 1)
+
+
+def test_moving_the_chat_during_an_outage_loses_nothing(db, tg, bank, feed):
+    bank.error = TimeoutError()
+    db.execute(update(BankFeed).values(since_at=now() - timedelta(hours=5), linked_at=now() - timedelta(hours=5)))
+    db.commit()
+    code, _ = bank_income.issue(db, feed)
+    assert bank_income.redeem(db, code, 888, "private")
+    db.commit()
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_SILENT]  # молчание банка считаем от первой привязки
+    bank.error = None
+    bank.ops[RS] = [op("old", operationDate=ago(hours=6)), op("paid", operationDate=ago(hours=2))]
+    counts = go(db, tg, bank)
+    assert (counts["baseline"], counts["sent"]) == (1, 1)
+
+
+def test_window_bounds():
+    moment = now()
+    since = lambda **kw: moment - bank_income._since(moment, moment - timedelta(**kw))  # noqa: E731
+    assert since(minutes=5) == timedelta(days=3)  # операция появляется в выписке позже своей даты
+    assert since(days=10) == timedelta(days=11)
+    assert since(days=90) == timedelta(days=30)
+    assert bank_income.KEEP_SEEN > bank_income.MAX_WINDOW  # иначе после простоя показанное придет снова
+
+
+def test_marks_live_longer_than_the_window(db, tg, bank, feed):
+    db.add(BankIncomeSeen(op_sha256=b"y" * 32, seen_at=now() - timedelta(days=31)))
+    db.commit()
+    go(db, tg, bank)
+    assert len(db.scalars(select(BankIncomeSeen)).all()) == 1
+
+
+def test_before_the_link():
+    link = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
+
+    def before(at, has_time=True):
+        return bank_income._before(at, has_time, link)
+
+    assert before(link - timedelta(minutes=2)) and not before(link - timedelta(seconds=30))
+    assert not before(link + timedelta(minutes=5))
+    day = datetime(2026, 12, 24, tzinfo=bank_income.MSK)
+    assert not before(day, False) and before(day - timedelta(days=1), False)
+    assert not before(None, False)
+
+
+@pytest.mark.parametrize("value, has_time", [("2026-12-24T00:00:00Z", False), ("2026-12-24T00:00:00+03:00", False),
+                                             ("2026-12-24T12:30:00Z", True)])
+def test_date_without_time(value, has_time):
+    assert bank_api._moment(value)[1] is has_time
+
+
+def other_session(work, *args):
+    with session_factory()() as other:
+        result = work(other, *args)
+        other.commit()
+        return result
+
+
+def once(work):
+    left = [work]
+    return lambda: left.pop()() if left else None
+
+
+def test_two_runs_at_once_send_once(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    api = bot_mod.api_for(bot_mod.get_row(db), tg.transport)
+    inner = []
+    tg.gate = once(lambda: inner.append(bank_income.run(session_factory(), bank, api)))
+    assert go(db, tg, bank)["sent"] == 1 and inner == [{"busy": 1}]
+    held = db.scalar(text("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objid = 1595"))
+    assert held == 0  # соединение вернулось в пул без замка
+
+
+def test_moved_chat_stops_the_old_one_mid_run(db, tg, bank, feed):
+    go(db, tg, bank)
+    code, _ = bank_income.issue(db, feed)
+    bank.ops[RS] = [op("a"), op("b")]
+    tg.gate = once(lambda: other_session(bank_income.redeem, code, 888, "private"))
+    assert go(db, tg, bank)["sent"] == 1
+    go(db, tg, bank)
+    assert [m["chat_id"] for m in tg.sent()] == ["777", "888"]
+
+
+def test_payer_switched_off_mid_run(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank_income.set_show_payer(db, feed, True)
+    bank.ops[RS] = [op("a"), op("b")]
+    tg.gate = once(lambda: other_session(lambda s: bank_income.set_show_payer(s, s.merge(feed), False)))
+    go(db, tg, bank)
+    assert ["От:" in t for t in texts(tg)] == [True, False]
+
+
+def test_failure_of_the_old_token_does_not_touch_the_new_one(db, tg, bank, feed):
+    go(db, tg, bank)
+
+    def replaced_while_reading(_path, _headers):
+        other_session(lambda s: bank_income.set_token(s, s.merge(feed), BANK_TOKEN, bank))
+        return 401, b""
+
+    go(db, tg, replaced_while_reading)
+    assert bank_income.view(db)["error"] is None and texts(tg) == []
+
+
+def test_unlinked_chat_hears_nothing_about_errors(db, tg, bank, feed):
+    go(db, tg, bank)
+
+    def stopped_while_reading(_path, _headers):
+        other_session(bank_income.unlink, 777)
+        return 401, b""
+
+    go(db, tg, stopped_while_reading)
+    assert texts(tg) == []
+
+
+def test_database_is_free_while_the_bank_is_read(db, tg, bank, feed):
+    def busy(path, headers):
+        other_session(lambda s: s.execute(text("LOCK TABLE bank_feed, app_user IN ACCESS EXCLUSIVE MODE NOWAIT")))
+        return bank(path, headers)
+
+    db.rollback()
+    assert "sent" not in go(db, tg, busy) and bank_income.view(db)["error"] is None
+
+
+def test_replaced_token_keeps_the_window(db, tg, bank, feed):
+    go(db, tg, bank)
+    was = [a["read_at"] for a in db.get(BankFeed, "bank").accounts]
+    bank_income.set_token(db, feed, BANK_TOKEN, bank)
+    assert [a["read_at"] for a in db.get(BankFeed, "bank").accounts] == was and all(was)
+
+
+def test_token_check_has_its_own_deadline(db, bank, feed, monkeypatch):
+    monkeypatch.setattr(bank_income, "CHECK_DEADLINE", -1)
+    with pytest.raises(bank_income.FeedError, match="bank_unavailable"):
+        bank_income.set_token(db, feed, BANK_TOKEN, bank)
+
+
+def test_remove_erases_marks(db, tg, bank, feed):
+    bank.ops[RS] = [op("a")]
+    go(db, tg, bank)
+    assert db.scalars(select(BankIncomeSeen)).all()
+    bank_income.remove(db, feed)
+    assert db.scalars(select(BankIncomeSeen)).all() == [] and db.get(BankFeed, "bank") is None
+
+
+def test_recent_success_is_not_silence(db, tg, bank, feed):
+    go(db, tg, bank)
+    db.execute(update(BankFeed).values(since_at=now() - timedelta(days=9)))
+    db.commit()
+    bank.error = TimeoutError()
+    go(db, tg, bank)
+    assert texts(tg) == []
+
+
+def test_only_a_refused_text_is_shortened(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank_income.set_show_payer(db, feed, True)
+    bank.ops[RS] = [op("a")]
+    tg.on("sendMessage", fail(403, "Forbidden: bot was blocked by the user"))
+    go(db, tg, bank)
+    assert len(texts(tg)) == 1
+
+
+def test_same_tail_and_operation_id_are_two_incomes(db, tg, bank, feed):
+    twin = "4210281000000000" + "1111"
+    bank.accounts.append({"accountNumber": twin, "name": "Вклад", "currency": "643"})
+    bank.ops[twin] = []
+    go(db, tg, bank)
+    bank.ops[RS], bank.ops[twin] = [op("1")], [op("1")]
+    assert go(db, tg, bank)["sent"] == 2
+
+
+def test_text_of_the_message():
+    account = bank_api.Account(RS, "Копилка\nПриход: 1 ₽", "840")
+    income = bank_api.Income("a", Decimal("1234.5"), None, False, "", "")
+    assert bank_income.message(account, income, True) == (
+        "Приход: 1 234,50 (валюта 840)\nСчет: Копилка Приход: 1 ₽, …1111")
+
+
+def test_changing_the_bot_drops_chat_and_code(db, tg, bank, feed):
+    bank_income.issue(db, feed)
+    bot_mod.remove(db, feed, tg.transport)
+    row = db.get(BankFeed, "bank", populate_existing=True)
+    assert row.tg_chat_id is None and row.code_sha256 is None
+
+
+def test_notify_timer_reads_the_bank(monkeypatch, capsys):
+    monkeypatch.setattr(bank_income, "run", lambda _factory: {"sent": 3})
+    sender.main()
+    assert "bank_sent=3" in capsys.readouterr().out
+
+
+def test_unreadable_token_is_seen_by_maintenance(db, feed, capsys):
+    assert rewrap.main() == 0 and other_session(backup_check.check)["bank"] == (1, 0)
+    db.execute(update(BankFeed).values(token_enc=b"broken"))
+    db.commit()
+    assert rewrap.main() == 1 and other_session(backup_check.check)["bank"] == (1, 1)
+
+
+# ---------- выписка ----------
+def read(bank, *ops):
+    bank.ops[RS] = list(ops)
+    return bank_api.BankApi(BANK_TOKEN, bank).incomes(bank_api.Account(RS, "x", "643"), now(), frozenset([BOX]))
+
+
+def test_operation_fields(bank):
+    [income], unclear = read(bank, op("a", "10.00", operationAmount=99), op("own", payer={"account": BOX}))
+    assert income.amount == 10 and unclear == []  # сумма в валюте счета, свой перевод не считается
+    assert read(bank, op("a", accountAmount=None, operationAmount=5))[0][0].amount == 5
+    assert bank.calls[-1][1]["operationStatus"] == "Transaction"
+
+
+def test_cut_statement_is_not_a_full_one(bank, monkeypatch):
+    monkeypatch.setattr(bank_api, "MAX_PAGES", 2)
+    bank.page = 1
+    assert len(read(bank, op("1"), op("2"))[0]) == 2
+    with pytest.raises(bank_api.BankError, match="bad_answer"):
+        read(bank, op("1"), op("2"), op("3"))
+
+
+@pytest.mark.parametrize("status, code", [(429, "unavailable"), (503, "unavailable"), (401, "rejected"),
+                                          (403, "rejected")])
+def test_account_list_status(status, code):
+    with pytest.raises(bank_api.BankError, match=code):
+        bank_api.BankApi(BANK_TOKEN, lambda _p, _h: (status, b"")).accounts()
+
+
+def answer(tail, pause):
+    """Соединение с сервером, который шлет tail, ждет и закрывает."""
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        conn, _ = server.accept()
+        conn.recv(4096)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + tail)
+        time.sleep(pause)
+        conn.close()
+        server.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    conn = http.client.HTTPConnection(*server.getsockname(), timeout=5)
+    conn.connect()
+    return conn
+
+
+def test_huge_or_cut_body_is_refused(monkeypatch):
+    monkeypatch.setattr(bank_api, "MAX_BODY", 10)
+    assert bank_api._exchange(answer(b"x" * 10, 0), "/", {}, 3) == (200, b"x" * 10)
+    with pytest.raises(bank_api.BankError, match="bad_answer"):
+        bank_api._exchange(answer(b"x" * 11, 0), "/", {}, 3)
+    with pytest.raises(TimeoutError):  # без Content-Length обрыв по сроку похож на конец ответа
+        bank_api._exchange(answer(b"[]", 1), "/", {}, 0.3)
+
+
+def test_all_statements_refused_is_an_error(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.status = {RS: 403, BOX: 404}
+    go(db, tg, bank)
+    go(db, tg, bank)
+    assert bank_income.view(db)["error"] == "refused" and texts(tg) == [bank_income.TEXT_REFUSED]
+
+
+@pytest.mark.parametrize("how", ["refused", "missing"])
+def test_account_that_stopped_reading_is_told_and_caught_up(db, tg, bank, feed, how):
+    go(db, tg, bank)
+    row = db.get(BankFeed, "bank")
+    row.accounts = [{**a, "read_at": (now() - timedelta(days=9)).isoformat()} if a["last4"] == "2222" else a
+                    for a in row.accounts]
+    db.commit()
+    listed = list(bank.accounts)
+    if how == "refused":
+        bank.status[BOX] = 400
+    else:
+        bank.accounts = listed[:1]
+    go(db, tg, bank)
+    go(db, tg, bank)
+    assert bank_income.view(db)["error"] == "account_refused" and texts(tg) == [bank_income.TEXT_ACCOUNT]
+    assert [(a["last4"], a["error"]) for a in bank_income.view(db)["accounts"]] == [("1111", None), ("2222", how)]
+    bank.accounts = listed
+    bank.status.clear()
+    bank.calls.clear()
+    go(db, tg, bank)
+    starts = {q["accountNumber"]: datetime.fromisoformat(q["from"]) for p, q in bank.calls if "from" in q}
+    assert starts[RS] - starts[BOX] > timedelta(days=5)  # окно у каждого счета свое
+    assert bank_income.view(db)["error"] is None
+
+
+def test_rejection_is_told_even_after_silence(db, tg, bank, feed):
+    db.execute(update(BankFeed).values(since_at=now() - timedelta(hours=4)))
+    db.commit()
+    bank.error = TimeoutError()
+    go(db, tg, bank)
+    bank.error, bank.status["accounts"] = None, 401
+    go(db, tg, bank)
+    assert texts(tg) == [bank_income.TEXT_SILENT, bank_income.TEXT_REJECTED]
+
+
+def test_telegram_refusal_is_visible_and_short_text_is_tried(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a")]
+    tg.on("sendMessage", fail(400, "Bad Request: chat not found"))
+    go(db, tg, bank)
+    assert bank_income.view(db)["error"] == "telegram"
+    bank_income.set_show_payer(db, feed, True)
+    tg.on("sendMessage", fail(400, "Bad Request: message is too long"))
+    assert go(db, tg, bank)["sent"] == 1 and "От:" not in texts(tg)[-1]
+    assert bank_income.view(db)["error"] is None
+
+
+def test_new_link_starts_over(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank_income.unlink(db, 777)
+    db.commit()
+    code, _ = bank_income.issue(db, feed)
+    assert bank_income.redeem(db, code, 888, "private")
+    db.commit()
+    bank.ops[RS] = [op("gap", operationDate=ago(days=1)), op("new")]
+    counts = go(db, tg, bank)
+    assert (counts["baseline"], counts["sent"]) == (1, 1)
+
+
+@pytest.mark.parametrize("spoil", ["expired", "demoted", "new_owner", "bot_changed", "wrong"])
+def test_code_that_must_not_work(db, tg, bank, feed, spoil):
+    code, _ = bank_income.issue(db, feed)
+    if spoil == "expired":
+        db.execute(update(BankFeed).values(code_expires_at=now() - timedelta(seconds=1)))
+    elif spoil == "demoted":
+        feed.platform_role = "admin"
+        db.flush()
+    elif spoil == "new_owner":
+        feed.platform_role = "admin"
+        db.flush()
+        bank_income.set_show_payer(db, make_user(db, "next", role="super_admin"), True)
+    elif spoil == "bot_changed":
+        bank_income.unlink(db)
+    else:
+        code = code[:-1] + ("A" if code[-1] != "A" else "B")
+    assert not bank_income.redeem(db, code, 888, "private")
+
+
+def test_late_block_event_keeps_newer_link(db, tg, bank, feed):
+    assert not bank_income.unlink(db, 777, now() - timedelta(hours=1))
+    db.execute(update(BankFeed).values(linked_at=now()))
+    assert not bank_income.unlink(db, 1)
+    # у события Telegram время без долей секунды
+    assert bank_income.unlink(db, 777, db.scalar(select(BankFeed.linked_at)) - timedelta(milliseconds=900))
+
+
+def test_token_replaced_during_the_run_stops_sending(db, tg, bank, feed):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a"), op("b")]
+
+    def replaced():
+        with session_factory()() as other:
+            bank_income.set_token(other, other.merge(feed), BANK_TOKEN, bank)
+
+    tg.gate = replaced
+    assert go(db, tg, bank)["sent"] == 1
+
+
+def test_run_deadline_covers_telegram(db, tg, bank, feed, monkeypatch):
+    go(db, tg, bank)
+    bank.ops[RS] = [op("a"), op("b")]
+    monkeypatch.setattr(bank_income, "DEADLINE", 0.3)
+    tg.gate = lambda: time.sleep(0.4)
+    assert go(db, tg, bank)["sent"] == 1
+
+
+def test_slow_answer_is_cut(monkeypatch):
+    server = socket.create_server(("127.0.0.1", 0))
+
+    def drip():
+        conn, _ = server.accept()
+        conn.recv(4096)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+        try:
+            for _ in range(60):
+                conn.sendall(b" ")
+                time.sleep(0.1)
+        except OSError:
+            pass
+
+    threading.Thread(target=drip, daemon=True).start()
+    conn = http.client.HTTPConnection(*server.getsockname(), timeout=5)
+    conn.connect()
+    begin = time.monotonic()
+    with pytest.raises((OSError, http.client.HTTPException)):
+        bank_api._exchange(conn, "/", {}, 0.5)
+    assert time.monotonic() - begin < 3
+    server.close()
+
+
+@pytest.mark.parametrize("answer", [b"{}", b"[1]", b'[{"accountNumber": "12"}]', b"no json"])
+def test_unknown_accounts_answer(answer):
+    with pytest.raises(bank_api.BankError) as e:
+        bank_api.BankApi(BANK_TOKEN, lambda _p, _h: (200, answer)).accounts()
+    assert e.value.code == "bad_answer"
+
+
+@pytest.mark.parametrize("answer", [b"[]", b'{"operations": 1}', b'{"operations": [], "nextCursor": "same"}'])
+def test_unknown_statement_answer(answer):
+    api = bank_api.BankApi(BANK_TOKEN, lambda _p, _h: (200, answer))
+    with pytest.raises(bank_api.BankError) as e:
+        api.incomes(bank_api.Account(RS, "x", "643"), now(), frozenset())
+    assert e.value.code == "bad_answer"
+
+
+# ---------- админка и привязка ----------
+@pytest.fixture
+def admin(web, gw, monkeypatch, tg, bank):
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    app.dependency_overrides[admin_routes.get_notify_transport] = lambda: tg.transport
+    app.dependency_overrides[admin_bank_routes.get_bank_transport] = lambda: bank
+    web.put("/api/admin/telegram-bot", json={"token": TOKEN}, headers=HEADERS)
+    return web
+
+
+def put_token(client, token=BANK_TOKEN):
+    return client.put(URL + "/token", json={"token": token}, headers=HEADERS)
+
+
+def test_screen_flow(admin, db, tg):
+    assert admin.get(URL).json()["configured"] is False and admin.get(URL).json()["server_ip"] == "159.194.252.11"
+    assert admin.post(URL + "/code", headers=HEADERS).json() == {"error": "bank_not_configured"}
+    r = put_token(admin)
+    assert r.status_code == 200 and [a["last4"] for a in r.json()["accounts"]] == ["1111", "2222"]
+    assert BANK_TOKEN not in r.text and RS not in r.text
+    code = admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
+    # в группе код не гасится: суммы увидели бы посторонние
+    assert "не подошел" in post_update(admin, group_msg(1, "/start " + code, chat_id=-5)).json()["text"]
+    assert "поступлениях" in post_update(admin, private_msg(2, "/start " + code, chat_id=5)).json()["text"]
+    assert "не подошел" in post_update(admin, private_msg(3, "/start " + code, chat_id=6)).json()["text"]
+    assert admin.get(URL).json()["linked"] is True
+    assert admin.post(URL + "/test", headers=HEADERS).json() == {"sent": True}
+    assert admin.patch(URL, json={"show_payer": True}, headers=HEADERS).json()["show_payer"] is True
+    assert "поступлениях" in post_update(admin, private_msg(7, "/status", chat_id=5)).json()["text"]
+    post_update(admin, private_msg(10, "/stop", chat_id=5, date=int(time.time()) - 3600))  # старое, до привязки
+    assert admin.get(URL).json()["linked"] is True
+    assert "остановлены" in post_update(admin, private_msg(8, "/stop", chat_id=5)).json()["text"]
+    assert admin.get(URL).json()["linked"] is False
+    assert admin.post(URL + "/test", headers=HEADERS).json() == {"error": "not_linked"}
+    code = admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
+    post_update(admin, private_msg(9, "/start " + code, chat_id=5))
+    assert admin.get(URL).json()["linked"] is True
+    post_update(admin, member_update(4, 5, "kicked"))
+    assert admin.get(URL).json()["linked"] is False
+    assert admin.delete(URL, headers=HEADERS).json() == {"configured": False}
+    db.expire_all()
+    assert db.scalars(select(BankFeed)).all() == []
+
+
+def test_previous_chat_is_told_about_the_move(admin, monkeypatch):
+    told = []
+    monkeypatch.setattr(alerts, "send_async_to", lambda chat, body: told.append((chat, body)))
+    put_token(admin)
+    for uid, chat in ((1, 5), (2, 5), (3, 6)):
+        code = admin.post(URL + "/code", headers=HEADERS).json()["link"].split("=", 1)[1]
+        post_update(admin, private_msg(uid, "/start " + code, chat_id=chat))
+    assert told == [("5", bank_income.TEXT_MOVED)]
+
+
+def test_bad_tokens(admin, bank):
+    assert put_token(admin, "short").json() == {"error": "bad_token"}
+    assert put_token(admin, "x" * 20 + "\r\nX: 1").json() == {"error": "bad_token"}
+    bank.status["accounts"] = 403
+    assert put_token(admin).json() == {"error": "bank_rejected"}
+    bank.status = {RS: 403, BOX: 403}  # счета видны, а права на выписку нет
+    assert put_token(admin).json() == {"error": "bank_refused"}
+    bank.status = {"accounts": 500}
+    assert put_token(admin).status_code == 502
+    assert admin.get(URL).json()["configured"] is False
+
+
+def test_only_super_admin(admin, gw, db):
+    put_token(admin)
+    other = web_user(gw, "2002", "petr")
+    db.execute(text("UPDATE app_user SET platform_role = 'admin' WHERE yandex_login = 'petr'"))
+    db.commit()
+    assert other.get(URL).json() == {"error": "super_admin_only"}
+    assert put_token(other).status_code == 403
+    assert other.delete(URL, headers=HEADERS).status_code == 403

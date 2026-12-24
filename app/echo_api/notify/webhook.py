@@ -21,7 +21,7 @@ from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
-from echo_api import crypto, tg_channel
+from echo_api import bank_income, crypto, tg_channel
 from echo_api.database import get_db
 from echo_api.models import Client, NotifyChat, NotifyTgUpdate, TeamAlertChat, now
 from echo_api.notify import bot as bot_mod
@@ -196,6 +196,7 @@ def on_member(db: Session, member: dict) -> None:
         tg_channel.on_bot_member(db, chat_id, fresh, since)
     if gone:
         block(db, chat_id, "user_blocked" if chat_type == "private" else "bot_removed", since=since)
+        bank_income.unlink(db, chat_id, since)  # приходы последними: тот же порядок замков, что в notify.bot (#1595)
 
 
 def _date(obj: dict) -> Optional[datetime]:
@@ -299,6 +300,8 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
     elif name == "stop":
         since = _date(message)
         reply = _stop(db, chat_id, since, thread) if since is not None else None
+        if since is not None and bank_income.unlink(db, chat_id, since):
+            reply = " ".join(filter(None, (reply, bank_income.TEXT_STOPPED)))
     elif name == "status" and not channel:
         reply = _status(db, chat_id, chat_type)
     if channel or reply is None:  # в канал бот не отвечает: ответ видели бы подписчики
@@ -317,6 +320,8 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
             return TEXT_TEAM_OK + TEXT_HELP
         # тему мы не храним (Issue #1239): подтверждение отвечает в ней, а оповещения идут в общий чат группы
         return TEXT_TEAM_OK + (TEXT_TEAM_TOPIC if thread is not None else "")
+    if bank_income.is_code(code):  # приходы на счет компании, только личный чат суперадмина (Issue #1595)
+        return bank_income.TEXT_OK if bank_income.redeem(db, code, chat_id, chat_type) else bank_income.TEXT_BAD
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
     if result.status == "group_busy":
         return TEXT_GROUP_BUSY
@@ -359,6 +364,8 @@ def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
     if not rows:
         if chat_type == "private" and team.chat_id(db) == chat_id:
             return TEXT_TEAM_STATUS
+        if chat_type == "private" and bank_income.chat_id(db) == chat_id:
+            return bank_income.TEXT_STATUS
         return TEXT_NOTHING if chat_type == "private" else None
     if chat_type != "private":
         # в группе команду видит и вызывает любой участник: названий кабинетов и настроек не показываем

@@ -1,0 +1,504 @@
+"""Приходы на счет компании: сообщение в личный Telegram (решение 1599, Issue #1595, docs/TELEGRAM-NOTIFY.md).
+
+Раз в 5 минут (echo-notify) читаем выписку Т-Банка токеном на просмотр (bank_api) и пишем о новых поступлениях в личный
+чат, который суперадмин привязал кодом `bank-…`. Чат отдельный от оповещений команды: суммы видит только владелец.
+
+Правила:
+- в базе нет сумм, плательщиков, назначений и полных номеров счетов: только хеши уже показанных операций, названия
+  счетов и последние 4 цифры. В журнал идут только счетчики и коды;
+- банк может сменить номер операции, проведенной ночью (22:00-03:00 по Москве), поэтому показанное узнаем и по
+  содержанию (_plan);
+- приходы, которые были до подключения чата (since_at), не шлем, только запоминаем;
+- операция отмечается показанной после ответа Telegram «принято». При неясном исходе она уйдет еще раз: лишнее
+  сообщение о деньгах лучше пропавшего;
+- имя плательщика и назначение (персональные данные, Telegram зарубежный) только при включенном show_payer;
+- отказ банка виден на экране и один раз приходит в чат.
+"""
+import hashlib
+import hmac
+import json
+import secrets
+import time
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from typing import Any, Optional, cast
+
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.engine import CursorResult
+from sqlalchemy.orm import Session
+
+from echo_api import crypto
+from echo_api.bank_api import TOKEN_RE, Account, BankApi, BankError, Income
+from echo_api.models import AppUser, BankFeed, BankIncomeSeen, PlatformAuditLog, now
+from echo_api.telegram_publisher import OK, REJECTED, TelegramApi
+
+NAME = "bank"
+PREFIX = "bank-"
+CODE_TTL = timedelta(minutes=30)
+AAD = ("platform", "tbank", "token")
+RUN_LOCK = (97, 1595)
+WINDOW = timedelta(days=3)  # операция может появиться в выписке позже своей даты
+MAX_WINDOW = timedelta(days=30)
+KEEP_SEEN = timedelta(days=60)  # больше MAX_WINDOW: показанная операция не вернется
+QUIET = timedelta(hours=3)  # столько банк может не отвечать, прежде чем об этом скажем в чат
+CHECK_DEADLINE = 40.0  # секунд на проверку токена при сохранении: человек ждет
+DEADLINE = 90.0  # секунд на весь проход: сводки клиентам идут в том же запуске
+MAX_MESSAGES = 20
+MSK = timezone(timedelta(hours=3))
+
+TEXT_OK = "Готово. Сюда будут приходить сообщения о поступлениях на счет. Отключить можно в админке: Telegram-бот."
+TEXT_BAD = "Код не подошел или устарел. Получите новый в админке Echo AI: Telegram-бот, «Приходы на счет»."
+TEXT_MOVED = ("Echo AI: сообщения о приходах на счет теперь уходят в другой чат. Если это были не вы: Админка, "
+              "Команда, закройте сессии, затем отзовите токен в Т-Бизнесе.")
+TEXT_TEST = "Echo AI: проверка. Сюда будут приходить сообщения о поступлениях на счет."
+TEXT_REJECTED = ("Echo AI: банк не принял токен, сообщения о приходах остановлены. Выпустите новый токен в Т-Бизнесе и "
+                 "вставьте его в админке: Telegram-бот, «Приходы на счет».")
+TEXT_KEY = ("Echo AI: сохраненный токен банка не читается, сообщения о приходах остановлены. Вставьте токен заново в "
+            "админке: Telegram-бот, «Приходы на счет». Выпускать новый не обязательно.")
+TEXT_REFUSED = ("Echo AI: банк не дает выписку, сообщения о приходах остановлены. Проверьте в Т-Бизнесе, что токену "
+                "открыт просмотр выписки, или выпустите новый.")
+TEXT_ACCOUNT = ("Echo AI: банк перестал давать выписку по одному из счетов, о приходах на него мы не узнаем. "
+                "Какой счет: админка, Telegram-бот, «Приходы на счет». Если вы сами закрыли "
+                "счет, делать ничего не нужно.")
+TEXT_UNCLEAR = ("Echo AI: банк прислал операцию, которую мы не смогли разобрать: это может быть приход. "
+                "Проверьте выписку в Т-Бизнесе. Об остальных приходах сообщаем как обычно.")
+TEXT_STATUS = "Сюда приходят сообщения о поступлениях на счет. Остановить: /stop"
+TEXT_STOPPED = "Сообщения о поступлениях на счет остановлены. Включить снова можно в админке: Telegram-бот."
+TEXT_SILENT = ("Echo AI: не получается прочитать выписку больше трех часов, сообщения о приходах могут опаздывать. "
+               "Подробности в админке: Telegram-бот, «Приходы на счет».")
+
+
+class FeedError(ValueError):
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+def is_code(code: str) -> bool:
+    return code.startswith(PREFIX)
+
+
+def _sha(value: str) -> bytes:
+    return hashlib.sha256(value.encode("utf-8")).digest()
+
+
+def _lock(db: Session) -> None:
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtext('bank_feed'))"))
+
+
+def _changed(db: Session, query) -> bool:
+    return bool(cast(CursorResult, db.execute(query)).rowcount)
+
+
+def _audit(db: Session, actor, action: str, **detail) -> None:
+    """Без токена, кода, id чата и данных счета."""
+    db.add(PlatformAuditLog(actor_user_id=getattr(actor, "id", None),
+                            actor_role=getattr(actor, "platform_role", "system"), action=action, object_id=NAME,
+                            detail=detail))
+
+
+def _touch(row: BankFeed, actor) -> None:
+    if row.updated_by != actor.id:  # код выдал прежний владелец: чужой ссылкой чат не подключить
+        row.code_sha256, row.code_expires_at = None, None
+    row.updated_by, row.updated_at = actor.id, now()
+
+
+def _boss():
+    return select(AppUser.id).where(AppUser.platform_role == "super_admin", AppUser.disabled_at.is_(None))
+
+
+def view(db: Session) -> dict:
+    from echo_api import blog
+
+    row, server_ip = db.get(BankFeed, NAME), blog.server_ip()  # server_ip: его просит банк при выпуске токена
+    if row is None:
+        return {"server_ip": server_ip, "configured": False, "key_hint": "", "linked": False, "code_pending": False,
+                "show_payer": False, "error": None, "ok_at": None, "accounts": []}
+    return {"server_ip": server_ip, "configured": True, "key_hint": "…" + row.token_hint,
+            "linked": row.tg_chat_id is not None,
+            "code_pending": row.code_expires_at is not None and row.code_expires_at > now(),
+            "show_payer": row.show_payer, "error": row.error,
+            "ok_at": row.ok_at.isoformat() if row.ok_at else None,
+            "accounts": [{k: a[k] for k in ("name", "last4", "error")} for a in row.accounts]}
+
+
+def _key(account: Account) -> str:
+    return _sha(account.number).hex()[:16]
+
+
+def _brief(account: Account, error: Optional[str] = None, read_at: Optional[str] = None) -> dict:
+    """read_at: когда выписка этого счета последний раз прочитана и все приходы из нее ушли."""
+    from echo_api.notify.digest import clean
+
+    return {"key": _key(account), "name": clean(account.name, 60) or "Счет", "last4": account.number[-4:],
+            "error": error, "read_at": read_at}
+
+
+def _missing(accounts: dict) -> list[dict]:
+    """Счета, которые читались, а теперь их нет в списке: на экране с ошибкой, пока не вышло окно чтения."""
+    return [{**a, "error": "missing"} for a in accounts.values()
+            if datetime.fromisoformat(a["read_at"]) > now() - MAX_WINDOW]
+
+
+def _readable(api: BankApi) -> list[tuple[Account, Optional[str]]]:
+    """Счета и отказ в выписке по каждому. Ни одной выписки: BankError, иначе нехватка права всплыла бы потом."""
+    found: list[tuple[Account, Optional[str]]] = []
+    for account in api.accounts():
+        try:
+            api.incomes(account, now() - timedelta(hours=1), frozenset())
+            found.append((account, None))
+        except BankError as e:
+            if e.code != "refused":
+                raise
+            found.append((account, e.code))
+    if all(error for _, error in found):  # и когда счетов нет вовсе
+        raise BankError("refused")
+    return found
+
+
+def set_token(db: Session, actor, raw: str, transport=None) -> dict:
+    """Проверить токен списком счетов и записать зашифрованным. Замена токена привязку и начало отсчета не меняет."""
+    token = raw.strip()
+    if not TOKEN_RE.fullmatch(token):
+        raise FeedError("bad_token")
+    try:
+        errors = _readable(BankApi(token, transport, time.monotonic() + CHECK_DEADLINE))
+    except BankError as e:
+        raise FeedError("bank_" + e.code) from None
+    _lock(db)
+    row = db.get(BankFeed, NAME, populate_existing=True)
+    if row is None:
+        row = BankFeed(name=NAME)
+        db.add(row)
+    row.token_enc, row.token_hint = crypto.encrypt(token, *AAD), token[-4:]
+    read = {a["key"]: a for a in row.accounts or [] if a.get("read_at")}
+    briefs = [_brief(a, error, read.pop(_key(a), {}).get("read_at")) for a, error in errors]
+    row.accounts = briefs + _missing(read)  # счет забыли отметить при выпуске токена: проход скажет об этом в чат
+    row.error, row.told = None, None
+    _touch(row, actor)
+    _audit(db, actor, "bank_feed.token", accounts=len(errors))
+    db.commit()
+    return view(db)
+
+
+def set_show_payer(db: Session, actor, value: bool) -> dict:
+    _lock(db)
+    row = _need(db)
+    row.show_payer = value
+    _touch(row, actor)
+    _audit(db, actor, "bank_feed.show_payer", on=value)
+    db.commit()
+    return view(db)
+
+
+def remove(db: Session, actor) -> None:
+    """Стереть токен, привязку и отметки показанных операций."""
+    _lock(db)
+    row = db.get(BankFeed, NAME, populate_existing=True)
+    if row is not None:
+        db.delete(row)
+        db.execute(delete(BankIncomeSeen))
+        _audit(db, actor, "bank_feed.remove")
+    db.commit()
+
+
+def _need(db: Session) -> BankFeed:
+    row = db.get(BankFeed, NAME, populate_existing=True)
+    if row is None:
+        raise FeedError("bank_not_configured")
+    return row
+
+
+def issue(db: Session, actor) -> tuple[str, datetime]:
+    _lock(db)
+    row = _need(db)
+    code = PREFIX + secrets.token_urlsafe(16)
+    row.code_sha256, row.code_expires_at = _sha(code), now() + CODE_TTL
+    row.updated_by, row.updated_at = actor.id, now()
+    _audit(db, actor, "bank_feed.code")
+    expires = row.code_expires_at
+    db.commit()
+    return code, expires
+
+
+def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str) -> bool:
+    """Webhook: погасить код. Только личный чат: в группе суммы увидели бы посторонние. commit делает webhook."""
+    if chat_type != "private":
+        return False
+    _lock(db)
+    moment, previous = now(), chat_id(db)
+    # чата не было: отсчет заново с этой минуты; перенос в другой чат отсчет продолжает
+    fresh = {"since_at": moment, "ok_at": None} if previous is None else {}
+    done = _changed(db, update(BankFeed)
+                    .where(BankFeed.name == NAME, BankFeed.code_sha256 == _sha(code),
+                           BankFeed.code_expires_at > moment, BankFeed.updated_by.in_(_boss()))
+                    .values(tg_chat_id=tg_chat_id, linked_at=moment, linked_by=BankFeed.updated_by,
+                            code_sha256=None, code_expires_at=None, error=None, told=None, updated_at=moment, **fresh))
+    if done:
+        _audit(db, None, "bank_feed.linked")
+        if previous is not None and previous != tg_chat_id:  # тихая подмена опасна, как у чата команды (решение 1228)
+            from echo_api import alerts
+
+            db.info.setdefault("after_commit", []).append(lambda: alerts.send_async_to(str(previous), TEXT_MOVED))
+    return done
+
+
+def unlink(db: Session, tg_chat_id: Optional[int] = None, since: Optional[datetime] = None) -> bool:
+    """Снять чат: сменился бот (без аргументов, гаснет и выданный код) или человек остановил бота (его чат, привязка не
+    новее события)."""
+    _lock(db)
+    if tg_chat_id is None:
+        db.execute(update(BankFeed).values(code_sha256=None, code_expires_at=None))
+    query = update(BankFeed).where(BankFeed.tg_chat_id.is_not(None))
+    if tg_chat_id is not None:
+        query = query.where(BankFeed.tg_chat_id == tg_chat_id)
+    if since is not None:
+        query = query.where(BankFeed.linked_at < since + timedelta(seconds=1))
+    done = _changed(db, query.values(tg_chat_id=None, linked_at=None, linked_by=None, error=None, updated_at=now()))
+    if done:
+        _audit(db, None, "bank_feed.unlinked")
+    return done
+
+
+def chat_id(db: Session) -> Optional[int]:
+    row = db.get(BankFeed, NAME)
+    return row.tg_chat_id if row is not None else None
+
+
+def money(amount: Decimal, currency: str) -> str:
+    whole = f"{amount:,.2f}".replace(",", " ").replace(".", ",")
+    return whole + (" ₽" if currency in ("643", "810", "RUB", "") else " (валюта %s)" % currency[:3])
+
+
+def message(account: Account, income: Income, show_payer: bool) -> str:
+    from echo_api.notify.digest import clean
+
+    brief = _brief(account)
+    lines = ["Приход: " + money(income.amount, account.currency), "Счет: %s, …%s" % (brief["name"], brief["last4"])]
+    if income.at is not None:
+        local = income.at.astimezone(MSK)
+        lines.append(local.strftime("%d.%m.%Y %H:%M") if income.has_time else income.at.strftime("%d.%m.%Y"))
+    if show_payer:
+        if payer := clean(income.payer, 200):
+            lines.append("От: " + payer)
+        if purpose := clean(income.purpose, 400):
+            lines.append("Назначение: " + purpose)
+    return "\n".join(lines)
+
+
+def run(factory, transport=None, telegram: Optional[TelegramApi] = None) -> Counter:
+    """Один проход. Второй одновременный выходит сразу. Наружу только счетчики."""
+    with factory() as lock_db:
+        conn = lock_db.connection(execution_options={"isolation_level": "AUTOCOMMIT"})
+        args = {"a": RUN_LOCK[0], "b": RUN_LOCK[1]}
+        if not conn.execute(text("SELECT pg_try_advisory_lock(:a, :b)"), args).scalar():
+            return Counter(busy=1)
+        try:
+            with factory() as db:
+                return _run(db, transport, telegram)
+        finally:
+            conn.execute(text("SELECT pg_advisory_unlock(:a, :b)"), args)
+
+
+def _telegram(db: Session) -> Optional[TelegramApi]:
+    from echo_api.notify import bot
+
+    row = bot.get_row(db)
+    return bot.api_for(row) if row is not None else None
+
+
+def _since(moment: datetime, last_read: datetime) -> datetime:
+    return max(min(moment - WINDOW, last_read - timedelta(days=1)), moment - MAX_WINDOW)
+
+
+def _before(at: Optional[datetime], has_time: bool, since_at: datetime) -> bool:
+    """Приход был до подключения чата. Время неизвестно: сравниваем дни, сегодняшний лучше показать, чем потерять."""
+    if at is None:
+        return False
+    if has_time:
+        return at < since_at - timedelta(minutes=1)  # часы банка и наши расходятся
+    return at.astimezone(MSK).date() < since_at.astimezone(MSK).date()
+
+
+def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
+    counts: Counter = Counter()
+    row = db.get(BankFeed, NAME)
+    if row is None or row.tg_chat_id is None or row.since_at is None:
+        return counts
+    if db.scalar(_boss().where(AppUser.id == row.linked_by)) is None:  # чат подключал тот, кто больше не суперадмин
+        unlink(db, row.tg_chat_id)
+        db.commit()
+        counts["owner_changed"] = 1
+        return counts
+    telegram = telegram or _telegram(db)
+    if telegram is None:
+        return counts
+    chat, sealed, since_at, moment = str(row.tg_chat_id), bytes(row.token_enc), row.since_at, now()
+    before = {a["key"]: a for a in row.accounts if a.get("read_at")}
+    deadline = time.monotonic() + DEADLINE
+    try:
+        api = BankApi(crypto.decrypt(sealed, *AAD), transport, deadline)
+    except crypto.KeyUnavailable:
+        raise
+    except crypto.CryptoError:
+        return _failed(db, telegram, chat, sealed, "key_unreadable", counts)
+    db.commit()  # на время запросов к банку транзакцию не держим
+    try:
+        accounts = api.accounts()
+        own = frozenset(a.number for a in accounts)
+        briefs: list[dict] = []
+        incomes: list[tuple[Account, Income]] = []
+        for account in accounts:
+            last = before.pop(_key(account), {}).get("read_at")
+            since = _since(moment, datetime.fromisoformat(last) if last else since_at)
+            try:
+                found, unclear = api.incomes(account, since, own)
+                incomes += [(account, x) for x in found]
+                unclear = [x for x in unclear if not _before(*x, since_at)]
+                counts["unclear"] += len(unclear)
+                # непонятная операция держит окно: научимся ее читать, придет и она
+                held = last or (since + timedelta(days=1)).isoformat()  # _since вычтет этот день обратно
+                briefs.append(_brief(account, read_at=held if unclear else moment.isoformat()))
+            except BankError as e:
+                if e.code != "refused":  # refused: выписки по этому счету банк не дает, остальные счета читаем
+                    raise
+                briefs.append(_brief(account, e.code, last))  # окно чтения этого счета не сдвигается
+                counts["account_refused"] += 1
+        if counts["account_refused"] == len(accounts):  # и когда счетов нет вовсе
+            raise BankError("refused")
+    except BankError as e:
+        return _failed(db, telegram, chat, sealed, e.code, counts)
+
+    briefs += _missing(before)
+    fresh, repeated = _plan(db, incomes)
+    _remember(db, repeated, moment)
+    old = [marks for marks, (_, income) in fresh if _before(income.at, income.has_time, since_at)]
+    _remember(db, [mark for marks in old for mark in marks], moment)
+    counts["baseline"] += len(old)
+    fresh = [(marks, pair) for marks, pair in fresh if marks not in old]
+    db.execute(delete(BankIncomeSeen).where(BankIncomeSeen.seen_at < moment - KEEP_SEEN))
+    db.commit()
+    complete, error = True, None
+    for marks, (account, income) in fresh:
+        if counts["sent"] >= MAX_MESSAGES or time.monotonic() > deadline or not _current(db, sealed, chat):
+            complete = False
+            break
+        show_payer = bool(db.scalar(select(BankFeed.show_payer)))  # могли выключить посреди прохода
+        db.commit()
+        reply = telegram.send_message(chat, message(account, income, show_payer))
+        if reply.kind == REJECTED and reply.code == 400 and show_payer:  # дело может быть в чужом тексте
+            reply = telegram.send_message(chat, message(account, income, False))
+        if reply.kind != OK:
+            counts["tg_rejected" if reply.kind == REJECTED else "tg_retry"] += 1
+            if reply.kind == REJECTED and reply.code == 403:  # человек заблокировал бота
+                unlink(db, int(chat))
+                db.commit()
+                return counts
+            complete, error = False, "telegram"
+            break
+        _remember(db, marks, moment)
+        db.commit()
+        counts["sent"] += 1
+    lost = sorted(b["key"] for b in briefs if b["error"] and b["read_at"])  # раньше читался, теперь отказ или пропал
+    if lost or counts["unclear"]:
+        error = error or ("bad_answer" if not lost else "account_unclear" if counts["unclear"] else "account_refused")
+        kind = _sha(json.dumps([lost, counts["unclear"] > 0])).hex()[:16]
+        _tell(db, telegram, chat, sealed, kind, "\n\n".join([TEXT_ACCOUNT] * bool(lost)
+                                                            + [TEXT_UNCLEAR] * bool(counts["unclear"])))
+    values: dict[str, Any] = {"error": error}
+    if error is None:
+        values["told"] = None
+    if complete:  # недосланное должно остаться в окне следующего прохода
+        values |= {"ok_at": moment, "accounts": briefs}
+    _save(db, sealed, values)
+    return counts
+
+
+def _mark(account: Account, income: Income) -> bytes:
+    return _sha(account.number + "|" + income.operation_id)
+
+
+def _alike(account: Account, income: Income) -> Optional[str]:
+    """Содержание операции. None: времени нет, и такой же платеж через неделю приняли бы за показанный."""
+    if income.at is None:
+        return None
+    return json.dumps([account.number, str(income.amount.normalize()), income.at.astimezone(timezone.utc).isoformat(),
+                       income.payer, income.purpose])
+
+
+def _plan(db: Session, incomes: list) -> tuple[list[tuple[list, tuple]], list]:
+    """Что прислать, вместе с отметками, и отметки уже показанного, которых не хватает.
+
+    Одинаковые по содержанию операции считаем: показали k, в выписке n, значит новых n - k. Поэтому смена номера не дает
+    второго сообщения, а два настоящих одинаковых платежа дают два. Отметка содержания это HMAC: сумму и имя из sha256
+    можно подобрать. Сменился ключ шифрования: отметки содержания пишутся заново по номерам операций."""
+    pairs = {_mark(a, x): (a, x) for a, x in incomes}
+    groups: dict[str, list] = {}
+    for mark, (account, income) in pairs.items():
+        groups.setdefault(_alike(account, income) or mark.hex(), []).append(mark)
+    key = crypto.derive("bank-income")
+    places = {alike: [hmac.new(key, f"{alike}|{i}".encode(), hashlib.sha256).digest() for i in range(len(marks))]
+              for alike, marks in groups.items()}
+    wanted = [*pairs, *(p for found in places.values() for p in found)]
+    known = set(db.scalars(select(BankIncomeSeen.op_sha256).where(BankIncomeSeen.op_sha256.in_(wanted))))
+    show: dict[bytes, list] = {}
+    repeated: list[bytes] = []
+    for alike, marks in groups.items():
+        new = [m for m in marks if m not in known]
+        old = len(marks) - len(new)
+        shown = max(old, sum(p in known for p in places[alike]))
+        renamed = shown - old
+        repeated += [m for m in new[:renamed] + places[alike][:shown] if m not in known]
+        show |= {m: [m, places[alike][shown + i]] for i, m in enumerate(new[renamed:])}
+    return [(show[m], pair) for m, pair in pairs.items() if m in show], repeated
+
+
+def _remember(db: Session, marks: list, moment: datetime) -> None:
+    if marks:
+        db.execute(pg_insert(BankIncomeSeen).values([{"op_sha256": m, "seen_at": moment} for m in marks])
+                   .on_conflict_do_nothing())
+
+
+def _current(db: Session, sealed: bytes, chat: str) -> bool:
+    """Пока шел проход, владелец мог отключить сообщения, сменить чат или токен: дальше по старым данным не шлем."""
+    found = db.execute(select(BankFeed.token_enc, BankFeed.tg_chat_id).where(BankFeed.name == NAME)).first()
+    db.commit()
+    return found is not None and bytes(found.token_enc) == sealed and str(found.tg_chat_id) == chat
+
+
+def _save(db: Session, sealed: bytes, values: dict) -> None:
+    db.execute(update(BankFeed).where(BankFeed.name == NAME, BankFeed.token_enc == sealed).values(**values))
+    db.commit()
+
+
+def _tell(db: Session, telegram, chat: str, sealed: bytes, kind: str, body: str) -> None:
+    """Одно сообщение на причину: о том же второй раз не пишем, пока все не заработает."""
+    told = db.scalar(select(BankFeed.told).where(BankFeed.name == NAME))
+    db.commit()
+    if told != kind and _current(db, sealed, chat) and telegram.send_message(chat, body).kind == OK:
+        _save(db, sealed, {"told": kind})
+
+
+def _failed(db: Session, telegram, chat: str, sealed: bytes, code: str, counts: Counter) -> Counter:
+    """Записать причину и сказать в чат: об отказе сразу, о молчании банка после трех часов."""
+    counts["failed_" + code] += 1
+    _save(db, sealed, {"error": code})
+    row = db.get(BankFeed, NAME, populate_existing=True)
+    quiet_since = (row.ok_at or row.since_at) if row is not None else None
+    db.commit()
+    if code == "key_unreadable":
+        _tell(db, telegram, chat, sealed, "key", TEXT_KEY)
+    elif code == "rejected":
+        _tell(db, telegram, chat, sealed, "token", TEXT_REJECTED)
+    elif code == "refused":
+        _tell(db, telegram, chat, sealed, "refused", TEXT_REFUSED)
+    elif quiet_since is not None and now() - quiet_since > QUIET:
+        _tell(db, telegram, chat, sealed, "silent", TEXT_SILENT)
+    return counts
+
+
+def rewrap_all(db: Session) -> tuple[int, int]:
+    """После смены TOKEN_ENC_KEY: перешифровать токен банка (BankFeed.token_enc)."""
+    return crypto.rewrap_rows(db, select(BankFeed), lambda row: [("token_enc", *AAD)])

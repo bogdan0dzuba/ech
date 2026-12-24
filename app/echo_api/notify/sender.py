@@ -494,6 +494,13 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 - только тип, без текста
         print("письма клиентам: ошибка %s" % type(e).__name__, file=sys.stderr)
         counts["mail_error"] += 1
+    try:  # приходы на счет компании (Issue #1595): без токена и чата ничего не делает
+        from echo_api import bank_income
+
+        counts.update({"bank_" + k: v for k, v in bank_income.run(factory or session_factory()).items()})
+    except Exception as e:  # noqa: BLE001 - только тип, без текста
+        print("приходы на счет: ошибка %s" % type(e).__name__, file=sys.stderr)
+        counts["bank_error"] += 1
     try:  # описание и команды бота: отправляются, только когда сменился бот или текст
         from echo_api.notify import profile
 

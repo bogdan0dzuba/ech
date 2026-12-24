@@ -2,6 +2,7 @@
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import lock_order as lo
@@ -39,8 +40,8 @@ def test_statement_locks(sql, params, want):
     assert lo.statement_locks(sql, params, PARENTS, "notify/team.py _lock") == want
 
 
-def tx(*locks):
-    return [(name, mode, "место " + name) for name, mode in locks], "тест"
+def tx(*locks, calls=None):
+    return [(name, mode, "место " + name, call) for (name, mode), call in zip(locks, calls or [0] * len(locks))], "тест"
 
 
 def test_crossed_order_is_found_and_common_first_lock_clears_it():
@@ -62,18 +63,30 @@ def test_compatible_modes_do_not_cross():
     assert not lo.crossed([tx(("a", SHARE), ("b", UPDATE)), tx(("b", UPDATE), ("a", SHARE))])
 
 
+def test_order_made_by_the_test_itself_does_not_count():
+    """Тест вызвал подряд две функции сервера в одной транзакции: порядок между ними не серверный, общий замок держится."""
+    one, two = (("page", UPDATE), ("state", UPDATE)), (("state", UPDATE), ("page", UPDATE))
+    assert not lo.crossed([tx(*one), tx(*two, calls=[0, 1])])
+    assert lo.crossed([tx(*one), tx(*two, calls=[1, 1])])
+    gate = ("client", UPDATE)
+    assert not lo.crossed([tx(gate, *one, calls=[0, 1, 1]), tx(gate, *two)])
+
+
 def test_report_is_silent_about_known_pairs():
     found = lo.crossed([tx(("page", UPDATE), ("state", UPDATE)), tx(("state", UPDATE), ("page", UPDATE))])
     assert lo.report(found, {("page", "state")}) == ""
     assert lo.report(found, set()).splitlines()[0] == "page и state"
-    assert ("site", "client") not in lo.known_pairs() and ("client", "site") in lo.known_pairs()
+    assert ("connection", "client") not in lo.known_pairs() and ("client", "connection") in lo.known_pairs()
+    assert ("client", "site") not in lo.known_pairs()  # разобрана и исправлена (Issue #1514)
 
 
 def test_reviewed_place_is_silent_and_the_rest_of_the_pair_is_not():
     one, two = tx(("page", UPDATE), ("state", UPDATE)), tx(("state", UPDATE), ("page", UPDATE))
     assert not lo.crossed([one, two], {("page", "state", "место page")})
     assert lo.crossed([one, two], {("page", "state", "другое место"), ("page", "state")})
-    assert ("app_user", "client", "client_delete.py apply") in lo.known_pairs()
+    assert not lo.crossed([one, two], {("*", "*", "место state")})
+    assert lo.crossed([one, two], {("*", "*", "другое место")})
+    assert ("*", "*", "client_delete.py apply") in lo.known_pairs()
 
 
 def test_foreign_keys_go_in_the_order_the_database_checks_them(db):
@@ -95,6 +108,24 @@ def test_query_of_the_test_itself_is_not_the_server():
     assert server["call"](lambda: fake["call"](lambda: probe())) is None
 
 
+def test_calls_of_the_test_are_told_apart():
+    server, fake = {}, {}
+    exec(compile("def call(f):\n    return f()\n", "/x/echo_api/a.py", "exec"), server)
+    exec(compile("def call(f):\n    return f()\n", lo.TESTS + "test_a.py", "exec"), fake)
+
+    def ask():
+        return lo.LockOrder.call()
+    first, second = server["call"](ask), server["call"](ask)
+    assert first and second and first != second
+    # подмена из теста, которую вызвал сервер, снова зовет сервер: вызов все тот же, внешний
+    seen = []
+    server["call"](lambda: (seen.append(lo.LockOrder.call()), fake["call"](lambda: server["call"](
+        lambda: seen.append(lo.LockOrder.call())))))
+    assert seen[0] == seen[1]
+    with ThreadPoolExecutor(1) as pool:  # запрос через веб-клиент идет в другом потоке: теста над сервером нет
+        assert pool.submit(server["call"], ask).result() is None
+
+
 def test_records_only_server_code_and_only_touched_rows(db, monkeypatch):
     watch = lo.LockOrder("нет", True)
     try:
@@ -107,7 +138,7 @@ def test_records_only_server_code_and_only_touched_rows(db, monkeypatch):
         monkeypatch.setattr(watch, "place", lambda: None)
         db.execute(text("SELECT pg_advisory_xact_lock(2)"))
         db.rollback()
-        seen = [[(n, m) for n, m, _ in locks] for locks in watch.seen]
+        seen = [[(n, m) for n, m, *_ in locks] for locks in watch.seen]
         assert seen == [[("adv:a.py", UPDATE), ("client", NO_KEY_UPDATE)]]
         assert not watch.open
         assert [p for _, p in watch.parents["strategy_topic_veto"]] == ["site", "client", "app_user"]

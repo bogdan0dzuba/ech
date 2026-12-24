@@ -267,10 +267,13 @@ def _directory(row: RepoAccess | None, repo: str) -> str | None:
 
 
 def _still_owner(db: Session, client_id, user_id) -> None:
-    """Проект передали другому сотруднику, пока GitHub отвечал: доступ прежнего не сохраняется."""
+    """Проект передали другому сотруднику, пока GitHub отвечал: доступ прежнего не сохраняется. Клиент взят раньше
+    сайта и без человека: иначе журнал ждал бы его, держа сайт, навстречу сохранению сайта (Issue #1514)."""
     if user_id is not None and not svc.lock_owner(db, user_id, client_id):
         db.rollback()
         raise ConnectError("owner_only", 403)
+    if user_id is None:
+        db.execute(select(Client.id).where(Client.id == client_id).with_for_update(read=True, key_share=True))
 
 
 def _lock_current(db: Session, client_id, attempt: int, host: str) -> RepoAccess:

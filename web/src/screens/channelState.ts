@@ -9,7 +9,7 @@ export interface ChannelState {
   muted?: boolean;
   /** Нашли канал и ждем ответа «Это ваш?». */
   asks?: boolean;
-  /** Внутри есть что прочесть: причина сбоя или вопрос. Клиенту такая строка открывается сама. */
+  /** Внутри есть что прочесть: причина сбоя, ошибка загрузки или вопрос. Клиенту такая строка открывается сама. */
   alert?: boolean;
 }
 
@@ -19,6 +19,6 @@ export function useChannelState(tell: ((s: ChannelState) => void) | undefined, s
   fn.current = tell;
   const st: ChannelState["status"] = status === "active" || status === "needs_action" ? status : status !== null ? "none" : loading ? "loading" : "failed";
   const muted = st === "active" && Boolean(more.muted), asks = Boolean(more.asks);
-  const alert = st === "needs_action" || asks || Boolean(more.reason && more.reason !== "client");
+  const alert = st === "needs_action" || st === "failed" || asks || Boolean(more.reason && more.reason !== "client");
   useEffect(() => fn.current?.({ status: st, hidden, name, muted, asks, alert }), [st, hidden, name, muted, asks, alert]);
 }

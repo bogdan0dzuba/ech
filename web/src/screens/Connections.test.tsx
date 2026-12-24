@@ -761,6 +761,16 @@ describe("«Подключения» глазами сотрудника (Issue 
       }
     });
 
+    it("канал не загрузился: клиент сразу видит ошибку и «Повторить», строка сотрудника свернута", async () => {
+      for (const who of ["client", mine.platform_role] as const) {
+        await show({ ...mine, platform_role: who }, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), getTelegramAccess: vi.fn().mockRejectedValue(new Error("сбой")) });
+        await waitFor(() => expect(card("telegram").querySelector(".badge")!.textContent).toBe("Нет данных"));
+        expect(card("telegram").querySelector<HTMLElement>("#b-telegram")!.hidden).toBe(who !== "client");
+        expect(card("telegram").textContent).toContain("Повторить");
+        cleanup();
+      }
+    });
+
     it("ВКонтакте: выключенные анонсы и потерянный доступ видны в строке", async () => {
       const vk = (over: object) => vi.fn().mockResolvedValue({ status: "active", reason: null, group: "Кухни", group_url: null, checked_at: null, autopost: true, available: true, consent_version: "", problem: null, ...over });
       const client = { ...mine, platform_role: "client" as const };
@@ -794,7 +804,7 @@ describe("«Подключения» глазами сотрудника (Issue 
       expect([...document.querySelectorAll("[data-service]")].map((e) => e.getAttribute("data-service")).slice(-3)).toEqual(["telegram", "report-group", "vk"]);
       const line = card("report-group");
       await waitFor(() => expect(within(line).getByText("Не подключено")).toBeTruthy());
-      expect(within(line).getByText("Недельный отчет клиенту, по желанию")).toBeTruthy();
+      expect(within(line).getByText("Отчеты клиенту за неделю и месяц, по желанию")).toBeTruthy();
       expect(line.querySelector<HTMLElement>("#b-report-group")!.hidden).toBe(false);
       expect(within(line).queryByText("Визиты: 5")).toBeNull(); // отправлять пока некуда
       expect(within(line).queryByRole("button", { name: "Скачать PDF" })).toBeNull();
@@ -810,9 +820,10 @@ describe("«Подключения» глазами сотрудника (Issue 
       ["большая группа (супергруппа)", [chat({ type: "supergroup" })], "Подключено", "Кухни"],
       ["группа на паузе", [chat({ state: "paused" })], "Подключено", "Кухни, на паузе"],
       ["рабочая группа важнее заблокированной", [chat({ id: "c0", title: "Старая", state: "blocked" }), chat({})], "Подключено", "Кухни"],
-      ["канал группой не считается", [chat({ type: "channel" })], "Не подключено", "Недельный отчет клиенту, по желанию"],
+      ["только месячный отчет", [chat({ weekly: false, monthly: true })], "Подключено", "Кухни"],
+      ["канал группой не считается", [chat({ type: "channel" })], "Не подключено", "Отчеты клиенту за неделю и месяц, по желанию"],
       ["бота удалили", [chat({ state: "blocked" })], "Нужно действие", "Кухни"],
-      ["личный чат и группа без отчета группой отчета не считаются", [chat({ type: "private" }), chat({ id: "c2", weekly: false })], "Не подключено", "Недельный отчет клиенту, по желанию"],
+      ["личный чат и группа без отчета группой отчета не считаются", [chat({ type: "private" }), chat({ id: "c2", weekly: false })], "Не подключено", "Кухни, отчеты выключены"],
     ])("строка группы говорит правду: %s", async (_name, chats, badge, note) => {
       await show(mine, "/connect", { ...days, siteSummary: vi.fn(async () => row("ok", "run")), siteReport: groups(...chats) });
       const line = card("report-group");

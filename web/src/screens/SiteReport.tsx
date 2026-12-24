@@ -34,7 +34,8 @@ const SENT: Record<string, string> = { sent: "Отправлен", unknown: "О�
 const FAILED = ["cancelled", "failed", "skipped"];
 
 const POLL_MS = 4000;
-const live = (c: SiteReportChat) => c.weekly && c.state === "active";
+const receives = (c: SiteReportChat) => c.weekly || c.monthly;
+const live = (c: SiteReportChat) => receives(c) && c.state === "active";
 
 function reportError(e: unknown): string {
   return (e instanceof ApiRequestError && Object.prototype.hasOwnProperty.call(ERRORS, e.code) && ERRORS[e.code]) || errorText(e);
@@ -79,7 +80,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
         if (!active || r.state === "waiting") return;
         setInvite(null);
         if (r.state === "connected") {
-          setDone(`Подключено: ${reportChatTitle(r.chat ?? { type: "group", title: null })}. Отчет будет приходить раз в неделю, когда есть данные.`);
+          setDone(`Подключено: ${reportChatTitle(r.chat ?? { type: "group", title: null })}. Отчеты за неделю и за месяц будут приходить сами, лишний снимите галочкой.`);
           setAttempt((n) => n + 1);
           onChatsRef.current?.();
         } else {
@@ -112,8 +113,8 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
   const week = report?.week_start;
   const expected = report?.waiting === "waiting" ? report.expected : null;
   const chats = report?.chats.filter((c) => !groupsOnly || c.type === "group" || c.type === "supergroup") ?? [];
-  const group = chats.find(live) ?? chats.find((c) => c.weekly);
-  useChannelState(onState, report && (!group ? "none" : group.state === "active" || group.state === "paused" ? "active" : "needs_action"), !error, !owner, group ? `${group.title ?? "Группа без названия"}${group.state === "paused" ? ", на паузе" : ""}` : null);
+  const group = chats.find(live) ?? chats.find(receives) ?? (groupsOnly ? chats[0] : undefined);
+  useChannelState(onState, report && (!group || !receives(group) ? "none" : group.state === "active" || group.state === "paused" ? "active" : "needs_action"), !error, !owner, group ? `${group.title ?? "Группа без названия"}${!receives(group) ? ", отчеты выключены" : group.state === "paused" ? ", на паузе" : ""}` : null);
   // Адрес сайта могли сменить после этой недели: числа в отчете тогда о прежнем адресе
   const line = report?.lines.find((l) => l.startsWith("Сайт: "));
   const site = line ? readable(line.slice("Сайт: ".length)) : readable(host);
@@ -123,6 +124,17 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
     setReport((x) => x && x.week_start === seen ? { ...x, chats: x.chats.map((c) => (c.id === chat.id ? { ...c, sent: "pending" } : c)) } : x);
     setDone(r.now ? "Отчет поставлен в очередь, придет в чат в течение нескольких минут." : "Бот пишет с 10:00 до 20:00 по Москве: отчет придет в ближайшие 10:00.");
     setAttempt((n) => n + 1);
+  });
+
+  const sample = (chat: SiteReportChat) => act(async () => {
+    const r = await api.sendReportSample(projectId, chat.id);
+    setDone(r.now ? "Пример с вымышленными числами придет в чат в течение нескольких минут." : "Бот пишет с 10:00 до 20:00 по Москве: пример придет в ближайшие 10:00.");
+  });
+  const choose = (chat: SiteReportChat, choice: { weekly: boolean; monthly: boolean }) => act(async () => {
+    await api.chooseReports(projectId, chat.id, choice);
+    setReport((x) => x && { ...x, chats: x.chats.map((c) => (c.id === chat.id ? { ...c, ...choice } : c)) });
+    setAttempt((n) => n + 1);
+    onChats?.();
   });
 
   const connect = () => act(async () => {
@@ -157,14 +169,19 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
       </>}
       {chats.map((c) => (
         <div className="site-report-chat" key={c.id}>
-          <span>{reportChatTitle(c)}<small>{c.sent === "cancelled" ? "Прошлая отправка отменена. " : c.sent && FAILED.includes(c.sent) ? "Прошлая отправка не удалась. " : ""}{c.weekly ? "отчет приходит сам каждую неделю" : "после отправки отчет будет приходить сам каждую неделю, числа увидят все участники чата; отключить можно в «Уведомлениях» сайта, команда /stop в чате остановит все сообщения бота"}</small></span>
+          <span>{reportChatTitle(c)}<small>{c.sent === "cancelled" ? "Прошлая отправка отменена. " : c.sent && FAILED.includes(c.sent) ? "Прошлая отправка не удалась. " : ""}отчеты увидят все участники чата{week && !c.weekly ? "; «Отправить» включит и недельный" : ""}</small></span>
+          {owner && <span className="site-report-kinds">
+            <label><input type="checkbox" checked={c.weekly} disabled={busy} onChange={(e) => void choose(c, { weekly: e.target.checked, monthly: c.monthly })} /> Недельный</label>
+            <label><input type="checkbox" checked={c.monthly} disabled={busy} onChange={(e) => void choose(c, { weekly: c.weekly, monthly: e.target.checked })} /> Месячный</label>
+          </span>}
           <span className="row">
             {c.state !== "active" ? <span className="small muted">{c.state === "paused" ? "На паузе" : "Бот не может писать"}</span>
               : !week ? null
                 : c.sent && !FAILED.includes(c.sent) ? <span className="small muted">{SENT[c.sent] ?? "Нет данных об отправке"}</span>
                   : <button type="button" className="btn sm" disabled={busy || !report.bot} onClick={() => void send(c, week)}>Отправить в Telegram</button>}
+            {owner && c.state === "active" && leaving !== c.id && <button type="button" className="btn ghost sm" disabled={busy || !report?.bot} onClick={() => void sample(c)}>Прислать пример</button>}
             {owner && (leaving === c.id
-              ? <><span className="small">Бот перестанет писать в этот чат совсем, вместе со сводками. Только отчет выключается {onSetup ? "во «Всех уведомлениях»" : "в «Уведомлениях» сайта"}.</span>
+              ? <><span className="small">Бот перестанет писать в этот чат совсем, вместе со сводками. Только отчеты выключаются галочками выше.</span>
                 <button type="button" className="btn danger sm" disabled={busy} onClick={() => void leave(c)}>Да, отвязать</button>
                 <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setLeaving(null)}>Оставить</button></>
               : <button type="button" className="btn ghost sm" disabled={busy} aria-label={`Отвязать: ${reportChatTitle(c)}`} onClick={() => setLeaving(c.id)}>Отвязать</button>)}
@@ -176,7 +193,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
           <li>Откройте или создайте в Telegram группу, где ведете {readable(host)}.</li>
           <li><a className="btn primary sm" href={invite.link} target="_blank" rel="noreferrer">Добавить бота в группу</a></li>
         </ol>
-        <p className="small muted" role="status">Ждем бота в группе. Ссылка на один раз, действует 30 минут. Отчет увидят все участники группы.</p>
+        <p className="small muted" role="status">Ждем бота в группе. Ссылка на один раз, действует 30 минут. Включатся отчеты за неделю и за месяц, их увидят все участники группы.</p>
       </div>}
       {report && !report.bot && owner && <p className="small muted">{ERRORS.bot_not_configured}</p>}
       <div className="row">

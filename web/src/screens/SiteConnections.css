@@ -4,3 +4,5 @@
   .site-links .cx-row { grid-template-columns: 24px 220px minmax(0, 1fr) 150px 110px; }
   .site-links .cx-act { min-width: 0; }
 }
+/* Внутри раскрытой строки сайта: панель уже есть, второй рамки у списка нет, строки от края до края. */
+.my-sites .site-report > .site-links { margin: -0.75rem -1rem 0; border-width: 0 0 1px; border-radius: 0; background: none; }

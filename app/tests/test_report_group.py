@@ -26,6 +26,7 @@ from echo_api.notify.webhook import (
 
 H = {"Origin": ORIGIN}
 GROUP = -4001
+MONTH = link.MONTH_KIND
 
 
 def ask(web, client_id, with_id=False):
@@ -63,9 +64,9 @@ def test_group_gets_the_report_of_its_site(web, db, mine, ready, tgw):  # noqa: 
     client_id, user = mine
     said = enter(web, 1, ask(web, client_id))
     host = db.scalar(select(Site.url).where(Site.client_id == client_id)).split("//")[1].strip("/")
-    assert "отчет по сайту %s," % host in said and "на паузе" not in said
+    assert "отчет по сайту %s:" % host in said and "на паузе" not in said
     chat, = groups(db)
-    assert (chat.client_id, chat.tg_chat_id, chat.kinds, chat.consent_by) == (client_id, GROUP, [KIND], user)
+    assert (chat.client_id, chat.tg_chat_id, chat.kinds, chat.consent_by) == (client_id, GROUP, [KIND, MONTH], user)
     assert chat.consent_at is not None
     log = {a.action: a.detail for a in db.scalars(select(AuditLog).where(AuditLog.client_id == client_id))}
     assert log["notify.code"]["report"] is True and log["notify.link"]["report"] is True
@@ -74,7 +75,7 @@ def test_group_gets_the_report_of_its_site(web, db, mine, ready, tgw):  # noqa: 
     assert send(web, client_id, chat.id).status_code == 202
     run(tgw)
     message, = [m for m in tgw.sent() if m["chat_id"] == GROUP]
-    assert "Сайт: " + host in message["text"]
+    assert "Сайт: <b>%s</b>" % host in message["rich_message"]["html"]
 
 
 def test_next_week_goes_to_the_group_by_itself(web, db, full, ready, tgw):  # noqa: F811
@@ -204,9 +205,9 @@ def test_reconnect_keeps_other_kinds_and_the_pause(web, db, bot):
     agreed = chat.consent_at
     assert "на паузе" in enter(web, 1, code_for(db, client, user))
     got = reload(db, chat)
-    assert (got.kinds, got.consent_at) == (["published", KIND], agreed) and got.paused_at is not None
+    assert (got.kinds, got.consent_at) == (["published", KIND, MONTH], agreed) and got.paused_at is not None
     enter(web, 2, code_for(db, client, user))
-    assert reload(db, chat).kinds == ["published", KIND]
+    assert reload(db, chat).kinds == ["published", KIND, MONTH]
 
 
 def test_two_sites_enter_one_group_at_once(db, bot):
@@ -372,7 +373,7 @@ def test_bot_names_the_site_of_the_link(web, db, bot):
         client, user = make_client(db, login, login)
         db.add(Site(client_id=client.id, url="https://%s.example" % login))
         said = enter(web, number, code_for(db, client, user), chat_id=GROUP - number)
-        assert "отчет по сайту %s.example," % login in said
+        assert "отчет по сайту %s.example:" % login in said
 
 
 def test_ordinary_code_answer_has_no_internal_id(web, db, mine, ready):  # noqa: F811

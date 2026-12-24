@@ -7,7 +7,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -122,6 +122,37 @@ def send_site_report(project_id: UUID, body: SendReportBody, acc: Account = Depe
         db.rollback()
         raise HTTPException(404 if e.code in ("not_found", "no_report") else 409, e.code) from None
     return JSONResponse(done, status_code=202, headers=NO_STORE)
+
+
+@router.post("/{project_id}/weekly-report/chats/{chat_id}/sample", status_code=202)
+def send_report_sample(project_id: UUID, chat_id: UUID, acc: Account = Depends(account),
+                       db: Session = Depends(get_db)):
+    """Пример отчета с вымышленными числами в чат этого сайта. Только владелец."""
+    client = _owned(db, acc, project_id)
+    try:
+        done = site_report.send_sample(db, client.id, acc.user, chat_id, now())
+    except site_report.SendError as e:
+        db.rollback()
+        raise HTTPException(404 if e.code == "not_found" else 409, e.code) from None
+    return JSONResponse(done, status_code=202, headers=NO_STORE)
+
+
+class ReportChoice(BaseModel):
+    weekly: StrictBool
+    monthly: StrictBool
+
+
+@router.put("/{project_id}/weekly-report/chats/{chat_id}/kinds")
+def choose_reports(project_id: UUID, chat_id: UUID, body: ReportChoice, acc: Account = Depends(account),
+                   db: Session = Depends(get_db)):
+    """Какие отчеты бот присылает в этот чат сам: недельный, месячный. Только владелец."""
+    client = _owned(db, acc, project_id)
+    try:
+        done = site_report.choose(db, client.id, acc.user, chat_id, body.weekly, body.monthly)
+    except site_report.SendError as e:
+        db.rollback()
+        raise HTTPException(404 if e.code == "not_found" else 409, e.code) from None
+    return JSONResponse(done, headers=NO_STORE)
 
 
 def _owned(db: Session, acc: Account, project_id: UUID):

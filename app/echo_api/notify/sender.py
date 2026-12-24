@@ -12,11 +12,12 @@
 5. один запуск за раз: pg_try_advisory_lock(97, 0);
 6. пределы Telegram: по одному сообщению, не меньше 50 мс между ними, один слот на чат за прогон, не больше 1000
    сообщений за прогон, 429 останавливает прогон.
-7. недельный отчет (Issue #722, docs/WEEKLY-REPORT.md, раздел 7.2) идет второй очередью той же машины (таблица
-   notify_report_message, ключ (chat_id, week_start)) после сводок: те же инварианты 1-6 (предел 1000 сообщений общий
-   на прогон; у отчета повтор после 429, 401 и несостоявшегося соединения без предела взятий: границей служит срок
-   годности, потому что следующего выпуска той же недели нет), плюс окно отправки 10:00-20:00 по Москве, срок
-   годности строки (expires_at, 48 часов от сборки), условие в UPDATE: у чата выбран вид weekly_report.
+7. отчеты за неделю и месяц и примеры (Issue #722, docs/WEEKLY-REPORT.md, раздел 7.2) идут второй очередью той же
+   машины (таблица notify_report_message, ключ (chat_id, period, week_start)) после сводок: те же инварианты 1-6
+   (предел 1000 сообщений общий на прогон; у отчета повтор после 429, 401 и несостоявшегося соединения без предела
+   взятий: границей служит срок годности, потому что следующего выпуска той же недели нет), плюс окно отправки
+   10:00-20:00 по Москве, срок годности строки (expires_at, 48 часов от сборки), условие в UPDATE: у чата выбран вид
+   отчета этого периода (примеру вид не нужен).
    Сводки и отчет не делят таблицу, слоты и окно сводки; в один Telegram-чат за прогон уходит одно сообщение.
 В вывод, журнал и ошибки не попадают ни токен, ни тексты сводок, ни ответы Telegram: только счетчики и коды.
 """
@@ -68,7 +69,10 @@ class Queue:
 
 _DIGEST_KINDS = "ARRAY[%s]::varchar[]" % ", ".join("'%s'" % k for k in digest.KINDS)
 DIGESTS = Queue(NotifyMessage, "notify_message", "c.kinds && " + _DIGEST_KINDS)
-REPORTS = Queue(NotifyReportMessage, "notify_report_message", "c.kinds @> ARRAY['%s']::varchar[]" % report.KIND,
+# отчет уходит в чат, где включен его вид; пример человек попросил сам
+_REPORT_KINDS = "(m.period IN ('week_sample', 'month_sample') OR %s)" % " OR ".join(
+    "(m.period = '%s' AND c.kinds @> ARRAY['%s']::varchar[])" % pair for pair in link.KIND_OF_PERIOD.items())
+REPORTS = Queue(NotifyReportMessage, "notify_report_message", _REPORT_KINDS,
                 "AND m.expires_at > :now", "rpt_", None)
 
 
@@ -101,6 +105,14 @@ def blocked_reason(code: Optional[int], description: str, chat_type: str = "") -
     if code == 400 and ("chat not found" in low or is_topic_error(description)):
         return "chat_not_found"  # тема удалена или закрыта: привязку надо сделать заново
     return None
+
+
+def not_a_table(reply, chat_type: str) -> bool:
+    """Telegram точно отказал самому оформленному сообщению, а не чату: чат, тема и переезд группы разбираются ниже."""
+    return (reply.kind == REJECTED and reply.code in (400, 404) and reply.migrate_to_chat_id is None
+            and not is_topic_closed(reply.description)
+            # «rights» бывает и про саму таблицу: текст покажет, потерял ли бот право писать
+            and blocked_reason(reply.code, reply.description, chat_type) in (None, "no_rights"))
 
 
 class Runner:
@@ -267,7 +279,8 @@ class Runner:
 
     def _claim(self, message_id):
         """pending -> sending одним UPDATE: условия инварианта 1 в нем же; send_started_at ставится здесь.
-        Возвращает (текст, tg_chat_id, взятий, тип чата, тема) или None (не взята: чат не подходит или уже взята)."""
+        Возвращает (текст, tg_chat_id, взятий, тип чата, тема, таблица) или None (не взята: чат не
+        подходит или уже взята)."""
         moment = self._clock()
         q = self._queue
         allowed = ("c.status = 'active' AND c.paused_at IS NULL AND c.consent_at IS NOT NULL AND "
@@ -279,11 +292,11 @@ class Runner:
                 "FROM notify_chat c "
                 "WHERE m.id = :id AND m.status = 'pending' AND (m.not_before IS NULL OR m.not_before <= :now) "
                 "AND c.id = m.chat_id AND %s %s "
-                "RETURNING m.text, c.tg_chat_id, m.attempts, c.chat_type, c.tg_thread_id"
-                % (q.table, allowed, q.extra_sql)),
+                "RETURNING m.text, c.tg_chat_id, m.attempts, c.chat_type, c.tg_thread_id, %s AS rich"
+                % (q.table, allowed, q.extra_sql, "m.rich" if q is REPORTS else "NULL")),
                 {"id": message_id, "now": moment}).first()
             if row is not None:
-                return row.text, row.tg_chat_id, row.attempts, row.chat_type, row.tg_thread_id
+                return row.text, row.tg_chat_id, row.attempts, row.chat_type, row.tg_thread_id, row.rich
             # не взята: если это не пауза после 429 (время еще не пришло), условия не выполнены -> cancelled
             cancelled = db.execute(text(
                 "UPDATE %s m SET status = 'cancelled', error = 'chat_not_allowed' "
@@ -332,22 +345,26 @@ class Runner:
             claimed = self._claim(message_id)
             if claimed is None:
                 continue
-            body, tg_chat_id, attempts, chat_type, thread = claimed
+            body, tg_chat_id, attempts, chat_type, thread, rich = claimed
             sent_chats.add(pending_tg_chat)
             sent_chats.add(tg_chat_id)  # id мог смениться (миграция группы) между выборкой и взятием
             self._total += 1
             self._pace()
-            payload = {"chat_id": tg_chat_id, "text": body, "link_preview_options": {"is_disabled": True}}
-            if thread is not None:
-                payload["message_thread_id"] = thread
-            reply = api.call("sendMessage", payload)
+            where = {"chat_id": tg_chat_id} | ({} if thread is None else {"message_thread_id": thread})
+            reply = api.call("sendRichMessage", where | {"rich_message": {"html": rich}}) if rich else None
+            if reply is None or not_a_table(reply, chat_type):  # таблицу не приняли, она не вышла: тот же отчет текстом
+                if reply is not None:
+                    self._count("table_refused")
+                    self._last_request = self._mono()
+                    self._pace()
+                reply = api.call("sendMessage", where | {"text": body, "link_preview_options": {"is_disabled": True}})
             self._last_request = self._mono()
             if self._settle(message_id, chat_id, tg_chat_id, attempts, reply, chat_type, thread):
                 return True  # 429 или нет соединения: дальше в этом прогоне не шлем
         return False
 
     def send_reports(self, api: TelegramApi, sent_chats: Optional[set] = None) -> bool:
-        """Тексты недельного отчета: только в окне 10:00-20:00 по Москве (вне его строки ждут, срок годности 48 часов
+        """Отчеты и примеры: только в окне 10:00-20:00 по Москве (вне его строки ждут, срок годности 48 часов
         от сборки). Остальное как у сводок (send_pending)."""
         if not report.in_window(self._clock()):
             self.counts["rpt_outside_window"] += 1
@@ -461,7 +478,7 @@ def main() -> int:
     try:
         factory = session_factory()
         report = weekly_report.safe_run(factory)
-        month = monthly_report.safe_run(factory)  # месячный отчет (Issue #1315): только сборка, без сообщений
+        month = monthly_report.safe_run(factory)  # месячный отчет (Issue #1315)
     except Exception:  # noqa: BLE001 - база недоступна: сводки скажут об этом сами
         factory, report, month = None, Counter({"error": 1}), Counter()
     rc = 0

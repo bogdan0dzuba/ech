@@ -266,7 +266,7 @@ export function Connections() {
         <TelegramAccess key={telegramKey} onState={setTg} />
       </ChannelRow>
       {reportGroupShown(me) && (
-        <ChannelRow id="report-group" title="Группа Telegram для отчета" note={staff ? "Недельный отчет клиенту, по желанию" : "Недельный отчет, по желанию"} state={group} unfold={!staff}>
+        <ChannelRow id="report-group" title="Группа Telegram для отчета" note={staff ? "Отчеты клиенту за неделю и месяц, по желанию" : "Отчеты за неделю и месяц, по желанию"} state={group} unfold={!staff}>
           <ReportGroup key={reportKey} onState={setGroup} />
         </ChannelRow>
       )}

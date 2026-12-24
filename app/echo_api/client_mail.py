@@ -105,7 +105,8 @@ def report_items(db: Session, client_id, moment: datetime, since: datetime) -> l
     # Строка очереди появляется вместе с частями отчета. Нет строки (чат привязан позже) или Telegram не доставил
     # (failed, cancelled): отчет уходит письмом, даже если чат активен
     in_telegram = db.scalar(select(func.count()).select_from(NotifyReportMessage).where(
-        NotifyReportMessage.client_id == client_id, NotifyReportMessage.week_start == week,
+        NotifyReportMessage.client_id == client_id, NotifyReportMessage.period == "week",
+        NotifyReportMessage.week_start == week,
         NotifyReportMessage.status.not_in(("failed", "cancelled"))))
     if not in_telegram and db.scalar(
             select(func.count()).select_from(WeeklyReportPart).where(

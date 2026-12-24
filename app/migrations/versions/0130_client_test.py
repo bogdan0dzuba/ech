@@ -2,8 +2,8 @@
 
 Только добавляющая: колонка со значением по умолчанию, прежний код ее не читает. Откат теряет сами метки.
 
-Revision ID: 0129
-Revises: 0128
+Revision ID: 0130
+Revises: 0129
 Create Date: 2026-12-24
 """
 from typing import Sequence, Union
@@ -11,8 +11,8 @@ from typing import Sequence, Union
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = '0129'
-down_revision: Union[str, Sequence[str], None] = '0128'
+revision: str = '0130'
+down_revision: Union[str, Sequence[str], None] = '0129'
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

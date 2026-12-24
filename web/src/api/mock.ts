@@ -2358,7 +2358,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (!site || !project) throw new ApiRequestError("project_not_found", 404);
       const linked = state.reportGroups?.[id] === "on" || (state.reportGroups?.[id] === undefined && site.report?.auto === true);
       const chats: SiteReportChat[] = linked ? [{ id: `${id}-chat`, type: "supergroup", title: "Клиент и Echo AI", weekly: true, state: "active", sent: null, ...state.siteReports?.[id] }] : [];
-      if (!site.visits) return { week_start: null, week_end: null, lines: [], waiting: "no_sources", bot: true, chats };
+      if (!site.visits) {
+        const connected = site.services.yandex === "on", now = new Date();
+        const day = (n: number) => new Date(now.getTime() + (n - ((now.getUTCDay() + 6) % 7)) * 86_400_000).toISOString().slice(0, 10);
+        return { week_start: null, week_end: null, lines: [], waiting: connected ? "waiting" : "no_sources", expected: connected ? { week_start: day(0), week_end: day(6), ready_on: day(9), first: true } : null, bot: true, chats };
+      }
       const v = site.visits, end = new Date(Date.parse(v.week_start) + 6 * 86_400_000).toISOString().slice(0, 10);
       return {
         week_start: v.week_start, week_end: end, waiting: null, bot: true,

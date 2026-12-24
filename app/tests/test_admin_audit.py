@@ -70,3 +70,5 @@ def test_bad_params(web, db, gw, monkeypatch):
     boss = boss_client(web, monkeypatch)
     assert boss.get("/api/admin/audit?limit=0").status_code == 422
     assert boss.get("/api/admin/audit?limit=101").status_code == 422
+    assert boss.get("/api/admin/audit?before=%d" % 2**63).status_code == 422  # вне bigint: было 500
+    assert boss.get("/api/admin/audit?action=a%00b").status_code == 422  # NUL в PostgreSQL: было 500

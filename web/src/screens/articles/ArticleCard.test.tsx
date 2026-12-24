@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -36,6 +36,32 @@ describe("карточка статьи", () => {
     await screen.findByRole("region", { name: "Что менялось" });
     expect(screen.queryByRole("region", { name: "Что можно улучшить" })).toBeNull();
     expect(screen.queryByRole("region", { name: "После улучшений" })).toBeNull();
+  });
+
+  const closed = { status: "action_required", reason: "action_required" };
+  it.each([
+    { name: "Google не подключен", c: card({ results: { ...card().results, google: "not_connected", yandex: "action_required" }, periods: { ...card().periods, "28": { ...card().periods["28"], google: closed, metrika: closed } } as Card["periods"] }), said: /Подключите Google|не подключено|требует действия/ },
+    { name: "статья новая", c: card({ results: { ...card().results, item: cardItem({ too_early: true, age_days: 3 }) } }), said: /Числа покажем через/ },
+    { name: "период еще идет", c: card(), said: /ждем до/ },
+  ])("сайт отключен, $name: без просьб и сроков (№1206, замечание 46)", async ({ c, said }) => {
+    const open = async (site_off: { at: string } | null) => {
+      const me = { user: { id: "u" }, client: { id: "c", site_off }, platform_role: "client", membership_role: "owner", connections: [], admin_sections: [], site: { site_url: "https://v.example" } };
+      const api = { me: vi.fn().mockResolvedValue(me), getArticleCard: vi.fn().mockResolvedValue(c), getArticleReading: vi.fn().mockResolvedValue(reading({ status: "no_data", reason: "not_collected_yet", weeks: [] })) };
+      const { unmount } = render(<ApiProvider api={api as unknown as Api}><SessionProvider><MemoryRouter><ArticleCard articleId="a1" /></MemoryRouter></SessionProvider></ApiProvider>);
+      await screen.findByRole("region", { name: "В поиске: показы и переходы" });
+      await waitFor(() => expect(document.querySelector("[data-slot='reader-behavior']")).toBeTruthy());
+      const out = { text: document.body.textContent!, links: document.querySelectorAll("a[href='/connect']").length };
+      unmount();
+      return out;
+    };
+    const works = await open(null);
+    expect(works.text).toMatch(said);
+    expect(works.text).toMatch(/ближайшего сбора/);
+    const off = await open({ at: "2026-12-17T10:00:00Z" });
+    expect(off.text).not.toMatch(said);
+    expect(off.text).not.toMatch(/ближайшего сбора|не подключено|требует действия/);
+    expect(off.links).toBe(0);
+    expect(off.text).toMatch(/нет данных/i);
   });
 
   it("шапка: дата выхода, площадка, возраст, ссылки на сайт и на текст", async () => {

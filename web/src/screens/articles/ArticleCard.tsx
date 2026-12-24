@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../../api/context";
-import { useTeam } from "../../auth/session";
+import { useSiteOff, useTeam } from "../../auth/session";
 import type { ArticleCard as Card, ArticleCardBlock, ArticleCardPeriod } from "../../api/types";
 import { SITE_URL } from "../../brand";
 import { errorText } from "../../errors";
@@ -90,6 +90,7 @@ function CardBody({ card, initialSystem, returnToPublished }: { card: Card; init
 // ---------- показы, переходы, позиция ----------
 
 function SearchBlock({ card, initialSystem }: { card: Card; initialSystem?: System }) {
+  const off = useSiteOff();
   const item = card.results.item!;
   const [system, setSystem] = useState<System>(initialSystem ?? (card.results.google === "ok" || card.results.yandex !== "ok" ? "google" : "yandex"));
   const state = systemState({ google: card.results.google, yandex: card.results.yandex, min_age_days: card.results.min_age_days, items: [] }, system);
@@ -114,10 +115,10 @@ function SearchBlock({ card, initialSystem }: { card: Card; initialSystem?: Syst
       </div>
       {item.too_early && state.ok ? (
         <p className="small" data-state="too-early">
-          Рано судить: с выхода прошло {plural(item.age_days, "день", "дня", "дней")}. Числа покажем через {plural(card.results.min_age_days, "день", "дня", "дней")} после выхода, с {fmtDate(new Date(Date.parse(item.published_on) + card.results.min_age_days * 86_400_000).toISOString())}.
+          Рано судить: с выхода прошло {plural(item.age_days, "день", "дня", "дней")}.{!off && <> Числа покажем через {plural(card.results.min_age_days, "день", "дня", "дней")} после выхода, с {fmtDate(new Date(Date.parse(item.published_on) + card.results.min_age_days * 86_400_000).toISOString())}.</>}
         </p>
       ) : !state.ok ? (
-        <p className="small muted">{system === "google" ? "Google" : "Яндекс"}: {state.reason}. Чисел по этой системе пока нет.</p>
+        <p className="small muted">{system === "google" ? "Google" : "Яндекс"}: {off ? "нет данных" : `${state.reason}. Чисел по этой системе пока нет`}.</p>
       ) : (
         <div className="stable-wrap">
           <table className="stable acard-table">
@@ -133,7 +134,7 @@ function SearchBlock({ card, initialSystem }: { card: Card; initialSystem?: Syst
             <tbody>
               {spans.map(({ span, label }) => {
                 const w = system === "google" ? item.windows[span] : item.yandex_windows?.[span as Span];
-                const cells = (["impressions", "clicks", "position"] as const).map((f) => cell(w, f, fmtDate));
+                const cells = (["impressions", "clicks", "position"] as const).map((f) => cell(w, f, fmtDate, off));
                 const wholeNote = cells.every((c) => c.value === null) ? cells[0].note : null;
                 return (
                   <tr key={span}>
@@ -169,20 +170,22 @@ function SearchBlock({ card, initialSystem }: { card: Card; initialSystem?: Syst
           {more > 0 ? `; и еще ${more} в справочнике` : ""}. <a href={`${SITE_URL}/obnovleniya/`} target="_blank" rel="noopener noreferrer">Справочник обновлений</a>
         </p>
       )}
-      {card.results.google === "not_connected" && system === "google" && <p className="small"><Link to="/connect">Подключите Google Search Console</Link>, чтобы видеть показы и переходы.</p>}
+      {card.results.google === "not_connected" && system === "google" && !off && <p className="small"><Link to="/connect">Подключите Google Search Console</Link>, чтобы видеть показы и переходы.</p>}
     </Block>
   );
 }
 
 // ---------- визиты и заявки по периодам ----------
 
-function blockWarn(b: ArticleCardBlock | ArticleCardPeriod["google"]): string | null {
+function blockWarn(b: ArticleCardBlock | ArticleCardPeriod["google"], off: boolean): string | null {
   if (b.status === "ok") return null;
+  if (off) return "нет данных";
   const code = b.reason ?? "";
   return BLOCK_REASON[code] ?? (code ? `нет данных (${code})` : "нет данных");
 }
 
 function PeriodsBlock({ periods }: { periods: Card["periods"] }) {
+  const off = useSiteOff();
   const [p, setP] = useState<"28" | "90" | "start">("28");
   const cur = periods[p];
   const g = cur?.google;
@@ -204,28 +207,28 @@ function PeriodsBlock({ periods }: { periods: Card["periods"] }) {
           label="Визиты из поиска"
           value={mv && typeof mv.values.visits === "number" ? fmtInt(mv.values.visits) : "нет данных"}
           foot={mv ? [mv.source, shareText(mv, "visits", "визитов из поиска")].filter(Boolean).join(" · ") : "Яндекс Метрика"}
-          warn={mv ? undefined : m ? blockWarn(m) : "нет данных"}
+          warn={mv ? undefined : m ? blockWarn(m, off) : "нет данных"}
           data={{ metric: "visits" }}
         />
         <KpiTile
           label="Достижения целей"
           value={mv && typeof mv.values.leads === "number" ? fmtInt(mv.values.leads) : "нет данных"}
           foot={mv ? mv.source : "Яндекс Метрика"}
-          warn={mv?.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : mv?.leads_reason === "no_data" ? "заявок нет данных" : mv ? undefined : m ? blockWarn(m) : "нет данных"}
+          warn={mv?.leads_reason === "not_chosen" ? "цели-заявки не выбраны" : mv?.leads_reason === "no_data" ? "заявок нет данных" : mv ? undefined : m ? blockWarn(m, off) : "нет данных"}
           data={{ metric: "leads" }}
         />
         <KpiTile
           label="Клики Google"
           value={gv && typeof gv.values.clicks === "number" ? fmtInt(gv.values.clicks) : "нет данных"}
           foot={gv ? [gv.source, shareText(gv, "clicks", "кликов")].filter(Boolean).join(" · ") : "Google Search Console"}
-          warn={gv ? undefined : g ? blockWarn(g) : "нет данных"}
+          warn={gv ? undefined : g ? blockWarn(g, off) : "нет данных"}
           data={{ metric: "google-clicks" }}
         />
         <KpiTile
           label="Показы Google"
           value={gv && typeof gv.values.impressions === "number" ? fmtInt(gv.values.impressions) : "нет данных"}
           foot={gv ? gv.source : "Google Search Console"}
-          warn={gv ? undefined : g ? blockWarn(g) : "нет данных"}
+          warn={gv ? undefined : g ? blockWarn(g, off) : "нет данных"}
           data={{ metric: "google-impressions" }}
         />
       </KpiRow>

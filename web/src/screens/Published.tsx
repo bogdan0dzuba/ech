@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { useApi } from "../api/context";
 import { Link } from "react-router-dom";
+import { useSiteOff } from "../auth/session";
 import type { ArticleVisits, PublishedItem, PublishedResultItem } from "../api/types";
 import { errorText } from "../errors";
 import { Hint } from "../ui/Hint";
@@ -47,6 +48,7 @@ function NumCell({ c, label, pos }: { c: Cell; label: string; pos?: boolean }) {
 
 /** Список без шапки: его же показывает вкладка «Страницы и статьи» в Аналитике. */
 export function PublishedList() {
+  const off = useSiteOff();
   const api = useApi();
   const q = useAsync(() => api.listPublished(), [api]);
   const res = useAsync(() => api.listPublishedResults(), [api]);
@@ -77,7 +79,7 @@ export function PublishedList() {
   if (q.status === "loading") return <LoadingBlock rows={4} label="Загружаем вышедшие материалы" />;
   if (q.status === "error") return <ErrorState title="Не удалось загрузить список" hint={errorText(q.error)} onRetry={q.retry} />;
   const { items } = q.data;
-  if (items.length === 0) return <EmptyState title="Пока ничего не вышло">Как только первая статья выйдет на сайт или в канал, она появится здесь со ссылкой.</EmptyState>;
+  if (items.length === 0) return <EmptyState title="Пока ничего не вышло">{off ? null : <>Как только первая статья выйдет на сайт или в канал, она появится здесь со ссылкой.</>}</EmptyState>;
 
   const sys: System = system ?? (results && systemState(results, "google").ok ? "google" : results && systemState(results, "yandex").ok ? "yandex" : "google");
   const state = systemState(results, sys);
@@ -169,15 +171,15 @@ export function PublishedList() {
         <KpiTile
           label={`Показы ${SYSTEM_LABEL[sys]}`}
           value={tot.impressions === null ? "нет данных" : fmtInt(tot.impressions)}
-          foot={state.ok ? `${SPAN_TEXT[span]}; статей с готовыми данными: ${tot.counted} из ${tot.total}` : `${SYSTEM_LABEL[sys]}: ${state.reason}`}
+          foot={state.ok ? `${SPAN_TEXT[span]}; статей с готовыми данными: ${tot.counted} из ${tot.total}` : off ? undefined : `${SYSTEM_LABEL[sys]}: ${state.reason}`}
           busy={pending}
-          warn={!pending && state.ok && tot.counted === 0 ? (failed ? "результаты не загрузились" : hidden && sys === "google" ? "скрыто в режиме поддержки" : "данные появятся, когда закончится период после выхода") : undefined}
+          warn={!pending && state.ok && tot.counted === 0 ? (failed ? "результаты не загрузились" : hidden && sys === "google" ? "скрыто в режиме поддержки" : off ? undefined : "данные появятся, когда закончится период после выхода") : undefined}
           data={{ metric: "impressions" }}
         />
         <KpiTile
           label={`Переходы ${SYSTEM_LABEL[sys]}`}
           value={tot.clicks === null ? "нет данных" : fmtInt(tot.clicks)}
-          foot={state.ok ? "нажатия на страницу в результатах поиска" : `${SYSTEM_LABEL[sys]}: ${state.reason}`}
+          foot={state.ok ? "нажатия на страницу в результатах поиска" : off ? undefined : `${SYSTEM_LABEL[sys]}: ${state.reason}`}
           busy={pending}
           data={{ metric: "clicks" }}
         />
@@ -233,7 +235,7 @@ export function PublishedList() {
             Результаты не загрузились. <button type="button" className="btn sm" onClick={res.retry}>Повторить</button>
           </div>
         )}
-        {!state.ok && results && <div className="alist-empty small muted">{SYSTEM_LABEL[sys]}: {state.reason}. Чисел по этой системе пока нет.</div>}
+        {!state.ok && results && !off && <div className="alist-empty small muted">{SYSTEM_LABEL[sys]}: {state.reason}. Чисел по этой системе пока нет.</div>}
         <div className="arow-head" aria-hidden="true">
           <span>Статья</span>
           <span>В Яндексе</span>
@@ -273,9 +275,9 @@ export function PublishedList() {
                       <div className="arow-cell" data-label="В Яндексе">
                         {r ? (indexShort(r) === "yes" ? <Badge tone="ok">в поиске</Badge> : indexShort(r) === "no" ? <Badge tone="warn">не найдена</Badge> : <span className="muted">нет данных</span>) : <span className="muted">нет данных</span>}
                       </div>
-                      <NumCell c={w ? cell(w, "impressions", fmtDate) : none} label="Показы" />
-                      <NumCell c={w ? cell(w, "clicks", fmtDate) : none} label="Переходы" />
-                      <NumCell c={w ? cell(w, "position", fmtDate) : none} label="Позиция" pos />
+                      <NumCell c={w ? cell(w, "impressions", fmtDate, off) : none} label="Показы" />
+                      <NumCell c={w ? cell(w, "clicks", fmtDate, off) : none} label="Переходы" />
+                      <NumCell c={w ? cell(w, "position", fmtDate, off) : none} label="Позиция" pos />
                     </div>
                   );
                 })}

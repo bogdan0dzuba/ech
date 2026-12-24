@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useApi } from "../api/context";
 import { SITE_URL } from "../brand";
-import { useTeam } from "../auth/session";
+import { useSiteOff, useTeam } from "../auth/session";
 import type { MetricPeriod, PageGroup, PageNumbers, SitePageRow, SitePages } from "../api/types";
 import { errorText } from "../errors";
 import { EmptyState, ErrorState, fmtDate, LoadingBlock, sentence, useAsync } from "../ui/kit";
@@ -52,6 +52,8 @@ export function SitePagesBody({ p }: { p: SitePages }) {
   const [all, setAll] = useState(false);
   const blocked = pagesBlocked(p);
   const lead = useStopWhy("goals", blocked ? p.reason : null);
+  const off = useSiteOff();
+  if (blocked && off) return <EmptyState title="Нет данных о страницах сайта" />;
   if (blocked) {
     return (
       <EmptyState title="Нет данных о страницах сайта" action={lead ? <Link className="btn sm" to={lead.to}>{lead.label}</Link> : needsConnectLink({ status: p.status, reason: p.reason }) ? <Link className="btn sm" to="/connect">Открыть «Подключения»</Link> : undefined}>
@@ -67,7 +69,7 @@ export function SitePagesBody({ p }: { p: SitePages }) {
     { id: "all", label: `Все (${p.rows.length})` },
     ...p.groups.map((g) => ({ id: g.key as GroupFilter, label: `${g.label} (${g.pages})` })),
   ];
-  const notes = pagesNotes(p, fmtDate);
+  const notes = pagesNotes(p, fmtDate, off);
   const updates = pagesUpdates(p);
   return (
     <div className="stack-lg" data-role="site-pages">
@@ -126,7 +128,7 @@ export function SitePagesBody({ p }: { p: SitePages }) {
       <div className="stack" style={{ gap: 4 }}>
         {notes.map((n) => <p key={n} className="small muted">{n}</p>)}
         {p.notes.map((n) => <p key={n} className="small muted">{n}</p>)}
-        {!leads && p.leads_text && <p className="small muted">Заявки: {p.leads_text}.</p>}
+        {!leads && p.leads_text && <p className="small muted">Заявки: {off ? "нет данных" : p.leads_text}.</p>}
       </div>
       {team && updates.shown.length > 0 && (
         <div className="small" data-role="search-updates">

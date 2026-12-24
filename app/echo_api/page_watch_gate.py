@@ -10,7 +10,7 @@ auto_state: ставит и снимает сама проверка (decide_aut
 Ручную публикацию и уже вышедшие статьи запрет не трогает."""
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, case, delete, or_, select, update
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from echo_api.models import PageImprove, PageTrial, PageWatch, PageWatchDay, PageWatchPage
@@ -35,7 +35,8 @@ def forget(db: Session, client_id, **values) -> None:
     db.execute(update(PageImprove).where(PageImprove.client_id == client_id).values(
         base=None, after=None, result=None,
         # причина итога это тоже вывод по числам; то, что прежнее вернули, видно и по самой странице
-        reason=case((and_(PageImprove.result.is_not(None), PageImprove.reason.not_in(("returned", "not_returned"))),
+        reason=case((and_(PageImprove.result.is_not(None),
+                          func.coalesce(PageImprove.reason, "").not_in(("returned", "not_returned"))),
                      "numbers_erased"), else_=PageImprove.reason)))
     db.execute(update(PageWatch).where(PageWatch.client_id == client_id).values(
         subject=None, run_at=None, run_status=None, run_error=None, total=None, checked=None, indexed=None,

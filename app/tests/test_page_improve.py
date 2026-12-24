@@ -656,8 +656,139 @@ def test_lost_access_drops_the_texts(st):
     answer(st)
     repo_access.revoke(st.db, st.cid, st.uid)
     st.db.commit()
-    assert {r.status for r in st.db.scalars(select(PageImprove).execution_options(populate_existing=True))} == {
-        "stopped"}
+    assert st.db.scalar(select(func.count()).select_from(PageImprove)) == 0
+
+
+def test_permission_off_drops_the_texts_and_new_permission_asks_at_once(st):
+    step(st)
+    task = pi.tasks(st.db, st.cid)[0]
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=False, version=None)
+    assert pi.tasks(st.db, st.cid) == [] and st.db.scalar(select(func.count()).select_from(PageImprove)) == 0
+    assert pi.accept(st.db, st.cid, [{"id": task["id"], "title": TITLE, "sensitive": False}]) == {"unknown": 1}
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
+    step(st)
+    assert rows(st)[0].status == "asked"
+
+
+def test_new_owner_has_not_allowed_yet(st):
+    """Проект передали: текст страниц не отдаем и ответ не берем, пока новый владелец не разрешил."""
+    step(st)
+    task = next(t for t in pi.tasks(st.db, st.cid) if t["url"] == URL)
+    st.db.execute(update(PageEditSetting).values(changed_by=None))
+    st.db.commit()
+    assert pi.tasks(st.db, st.cid) == []
+    assert pi.accept(st.db, st.cid, [{"id": task["id"], "title": TITLE, "sensitive": False}]) == {"auto_not_allowed": 1}
+    assert rows(st)[0].status == "asked"
+
+
+def test_old_numbers_do_not_start_an_edit(st):
+    """Доступ Google сломался без отключения: числа лежат, но слабых страниц по ним не называем."""
+    step(st)
+    answer(st)
+    late = pi.page_watch.LAG_DAYS + 27 + 8
+    numbers(st, URL, 1000, 5, since=late)
+    step(st)
+    assert st.gh.writes() == [] and rows(st)[0].status == "ready"
+    numbers(st, URL, 1000, 5, since=late - 1)
+    step(st)
+    assert len(st.gh.prs) == 1
+
+
+def test_verdict_without_a_reason_is_erased_as_erased(st):
+    applied(st)
+    numbers(st, URL, 1000, 6, since=30)
+    step(st)
+    assert (rows(st)[0].result, rows(st)[0].reason) == ("same", None)
+    connections.erase_google_data(st.db, st.cid)
+    st.db.commit()
+    assert (rows(st)[0].result, rows(st)[0].reason) == (None, "numbers_erased")
+
+
+def test_page_that_does_not_open_does_not_hold_the_others(st):
+    first = pi._queue_to_ask(st.db, st.cid, pe.site_of(st.db, st.cid), pe._access(st.db, st.cid)[1], [])[0]
+    st.deps.heads[first] = live_page.Head(live_page.NOT_READY)
+    step(st)
+    assert [r.reason for r in st.db.scalars(select(PageImprove))] == [pi.NOT_READY]
+    step(st)  # сайт мог лечь целиком: остальные страницы в этот час не перебираем
+    assert st.db.scalar(select(func.count()).select_from(PageImprove)) == 1
+    st.db.execute(update(PageImprove).values(asked_at=now() - pi.RETRY))
+    st.db.commit()
+    step(st)
+    assert len(pi.tasks(st.db, st.cid)) == len(OTHERS)
+
+
+def test_byte_the_database_does_not_keep(st):
+    """Байт NUL в тексте страницы не роняет обход: база его не хранит."""
+    st.deps.heads[URL] = live_page.Head(live_page.OK, "Кухни", "Старое описание", text="Другой\0 текст " + "слово " * 100)
+    step(st)
+    got = pi.tasks(st.db, st.cid)
+    assert len(got) == len(OTHERS) + 1 and all("\0" not in t["text"] for t in got)
+
+
+def test_edit_merged_after_we_stopped_waiting_is_compared_too(st):
+    step(st)
+    answer(st)
+    st.deps.built = False
+    st.deps.shown = dict(st.gh.branches["main"]["files"])
+    step(st)
+    st.db.execute(update(PageEdit).values(error="not_live", next_at=None))
+    st.db.commit()
+    step(st)
+    assert (rows(st)[0].status, rows(st)[0].reason) == ("stopped", "not_live")
+    step(st)
+    assert rows(st)[0].status == "stopped"  # сайт все еще показывает прежнее
+    st.deps.built = True
+    st.db.execute(update(PageEdit).values(checked_at=None))
+    st.db.commit()
+    pe.check(st.db, client_id=st.cid, edit_id=rows(st)[0].edit_id, deps=st.deps, runner=st.runner)
+    step(st)
+    row = rows(st)[0]
+    assert (row.status, row.reason, row.ended_at) == ("watching", None, None) and row.applied_at is not None
+
+
+def weak(st):
+    st.db.rollback()
+    return pi.weak_pages(st.db, st.cid, pe.site_of(st.db, st.cid))
+
+
+def test_edit_that_did_not_come_out_gives_the_page_back_to_the_queue(st):
+    step(st)
+    answer(st)
+    st.gh.mergeable_state = "blocked"
+    step(st)
+    task = select(PageTask.status).where(PageTask.client_id == st.cid, PageTask.kind == "title")
+    assert st.db.scalar(task) == "in_work"
+    st.db.execute(update(PageEdit).values(status="closed", error=None, next_at=None))
+    st.db.commit()
+    step(st)
+    assert st.db.scalar(task) is None and weak(st) == [URL]
+
+
+def test_improved_page_may_be_improved_again_in_half_a_year(st):
+    applied(st)
+    numbers(st, URL, 1000, 60, since=30)
+    step(st)
+    assert st.db.scalar(select(PageTask.status)) == "done"
+    numbers(st, URL, 1000, 5, since=31)
+    step(st)
+    assert weak(st) == [URL] and len(rows(st)) == 1
+    ago(st, 181)
+    step(st)
+    assert [r.status for r in rows(st)] == ["done", "asked"]
+    st.db.execute(update(PageTask).values(decided_by=st.uid))  # а решение человека остается
+    st.db.commit()
+    assert weak(st) == []
+
+
+def test_page_a_person_returned_is_not_touched_again(st):
+    applied(st)
+    edit = st.db.scalar(select(PageEdit))
+    pe.start_rollback(st.db, client_id=st.cid, user_id=st.uid, edit_id=edit.id, deps=st.deps, runner=st.runner)
+    step(st)
+    ago(st, 400)
+    numbers(st, URL, 1000, 5, since=31)
+    step(st)
+    assert [(r.status, r.reason) for r in rows(st)] == [("done", "rolled_back")]
 
 
 # ---------- кабинет ----------
@@ -707,3 +838,21 @@ def test_other_project_is_not_touched(st, db):
     assert db.scalar(select(func.count()).select_from(Site)) >= 1
     assert pi.view(db, st.uid) == {"enabled": False, "numbers": False, "preparing": 0, "items": []}
     assert pi.tasks(db, st.uid) == []
+
+
+def test_support_does_not_learn_which_pages_are_weak(st, web):
+    """Правка без согласия значит, что страница слабая по числам Google: поддержке этого не говорим (решение 110)."""
+    from echo_api.api_routes import current
+    from echo_api.main import app
+
+    applied(st)
+    st.user.yandex_uid = "1001"
+    st.db.commit()
+    sign_in(web)
+    assert web.get("/api/site/page-edit", headers=H).json()["edits"][0]["auto"] is True
+    cur = type("Cur", (), {"support": object(), "client": type("Client", (), {"id": st.cid})})
+    app.dependency_overrides[current] = lambda: cur
+    try:
+        assert web.get("/api/site/page-edit", headers=H).json()["edits"][0]["auto"] is False
+    finally:
+        del app.dependency_overrides[current]

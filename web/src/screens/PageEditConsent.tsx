@@ -42,7 +42,7 @@ export function PageEditOffer({ state, onState }: { state: PageEditState; onStat
       <p className="small">
         <b>Разрешите нам улучшать страницы сайта.</b>{" "}
         {state.staff ? "Сейчас каждую правку согласует сотрудник Echo AI." : state.enabled ? "Сейчас без согласия владельца на каждую правку мы ничего не меняем." : "Достаточно одного раза."}{" "}
-        Разрешите, и заголовки слабых страниц мы будем улучшать сами, а если станет хуже, вернем прежние. Ссылки проверяет и согласует сотрудник Echo AI.
+        Разрешите, и заголовки слабых страниц мы будем улучшать сами, а если по числам Google станет хуже, вернем прежние. Ссылки проверяет и согласует сотрудник Echo AI.
       </p>
       <details><summary className="small">Прочитать и разрешить</summary><div style={{ marginTop: 8 }}><PageEditConsent state={state} onState={onState} /></div></details>
     </div>

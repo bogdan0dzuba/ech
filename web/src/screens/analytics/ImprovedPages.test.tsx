@@ -13,7 +13,7 @@ function show(data: PageImprove | Error) {
   const api = { ...createMockApi(), getPageImprove: vi.fn(async () => { if (data instanceof Error) throw data; return data; }) };
   return render(<MemoryRouter><ApiProvider api={api}><ImprovedPages /></ApiProvider></MemoryRouter>);
 }
-const box = async () => (await screen.findByText(/Слабые страницы|новые заголовки|улучшили сами/)).closest('[data-role="improved"]')!;
+const box = async () => (await screen.findByText(/Слабые страницы|новых заголовков|улучшили сами/)).closest('[data-role="improved"]')!;
 
 describe("Улучшили сами", () => {
   it("каждая страница в одном числе, было и стало, числа до и после", async () => {
@@ -28,7 +28,7 @@ describe("Улучшили сами", () => {
 
   it.each([
     [{ enabled: true, numbers: false, preparing: 0, items: [] }, /Проверка страниц выключена/],
-    [{ enabled: true, numbers: true, preparing: 2, items: [] }, /Готовим новые заголовки/],
+    [{ enabled: true, numbers: true, preparing: 2, items: [] }, /Собираем тексты для новых заголовков/],
     [{ enabled: true, numbers: true, preparing: 0, items: [] }, /Пока ни одной не меняли/],
   ])("пока ничего не меняли: говорим почему", async (data, said) => {
     show(data);
@@ -46,11 +46,13 @@ describe("Улучшили сами", () => {
   });
 
   it.each([
-    [{ status: "applying", result: null }, "Правка идет на сайт."],
+    [{ status: "applying", result: null }, "Правку отправили в репозиторий"],
     [{ status: "returning", result: "worse" }, "возвращаем прежние"],
     [{ status: "stopped", result: null, reason: "closed" }, "закрыли в репозитории"],
     [{ status: "stopped", result: null, reason: "новый код" }, "Правка не дошла до сайта."],
     [{ result: "worse", reason: "not_returned" }, "вернуть прежнее само не вышло"],
+    [{ result: null, reason: "not_returned" }, "вернуть не вышло"],
+    [{ status: "stopped", result: null, reason: "edited" }, "поменяли и после нас"],
     [{ result: null, reason: "rolled_back", returned: true }, "Вернули прежние"],
     [{ result: null, reason: "replaced" }, "меняли еще раз"],
     [{ result: "better" }, "чем на такие же страницы без правки"],

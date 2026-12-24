@@ -445,6 +445,9 @@ def set_permission(db: Session, *, client_id, user_id, on: bool, version: str | 
     _audit(db, client_id, user_id, "permission", enabled=on, version=row.version)
     if not on:
         _drop_proposed(db, site.id, "permission_off")
+        from echo_api import page_improve  # page_improve -> page_edit: импорт на месте, без цикла
+
+        page_improve.drop(db, client_id, site.id)
     db.commit()
 
 
@@ -467,7 +470,7 @@ def on_access_lost(db: Session, client_id, user_id, reason: str) -> None:
     _drop_proposed(db, site.id, reason)
     from echo_api import page_improve  # page_improve -> page_edit: импорт на месте, без цикла
 
-    page_improve.drop(db, client_id, site.id, reason)
+    page_improve.drop(db, client_id, site.id)
     db.execute(update(PageEdit).where(PageEdit.site_id == site.id, PageEdit.status.in_(ACTIVE))
                .values(status="failed", error=reason, next_at=None))
 
@@ -1436,8 +1439,8 @@ class _Pass:
             Publication.repo_blob_sha == e.before_blob, Publication.article_id.in_(
                 select(Article.id).where(Article.client_id == e.client_id, Article.slug == e.slug)))
             .values(repo_blob_sha=e.after_blob))
-        # блог, который выкладываем сами (решение 895): этот переход «было -> стало» согласовал человек, поэтому
-        # выкладка его не держит. Отклоненное человеком не меняется
+        # блог, который выкладываем сами (решение 895): этот переход «было -> стало» согласовал человек или, для правок
+        # page_improve, разрешил владелец проекта, поэтому выкладка его не держит. Отклоненное человеком не меняется
         row = repo_access.get(self.db, e.client_id)
         if row is None or row.repository_id != site_blog.REPO_ID or not site_blog.blog_path(e.path):
             return

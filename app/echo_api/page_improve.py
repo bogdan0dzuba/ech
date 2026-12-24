@@ -31,7 +31,7 @@ from collections import Counter
 from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -51,7 +51,7 @@ from echo_api.models import (
     SiteIndexPage,
     now,
 )
-from echo_api.publishing import page_file
+from echo_api.publishing import live_page, page_file
 from echo_api.publishing.page_file import PageFileError
 from echo_api.publishing.page_links import page_id
 
@@ -64,13 +64,15 @@ TEXT_MAX, TEXT_MIN = 6000, 300  # знаков текста страницы в 
 ASK_TTL = timedelta(days=14)  # столько ждем текст
 RETRY = timedelta(hours=1)  # правку сейчас не поставить (доступ, оплата, пределы): повторим
 RETURN_TTL = timedelta(days=14)  # столько пытаемся вернуть прежнее
+NUMBERS_OLD = timedelta(days=page_watch.LAG_DAYS + 7)  # числа не обновлялись неделю: доступ Google мог сломаться
 RECENT = timedelta(days=35)  # страницу меняли недавно: ее числа еще не устоялись
 SETTLE_DAYS = 7  # дней после правки, за которые Google перечитает страницу; окно чисел начинается позже
 NUMBERS_TTL = timedelta(days=90)  # столько ждем чисел
 PAUSE_FAILED, PAUSE_WORSE = timedelta(days=7), timedelta(days=28)
 AGAIN = timedelta(days=14)  # текст не пришел, не подошел или файл изменился: через столько просим заново
 AGAIN_EDITED = timedelta(days=180)  # страницу уже правили
-NEVER = ("sensitive", "returned", "not_returned")  # решает человек; прежний заголовок оказался лучше
+NEVER = ("sensitive", "returned", "not_returned", "rolled_back")  # решает человек; прежний заголовок оказался лучше
+LATE = ("pr_old", "not_live")  # ждать перестали, но правка еще может выйти: владелец сольет запрос, сайт соберется
 PEERS = 50  # страниц для сравнения
 MIN_SHOWS, SITE_SHOWS, PEER_SHOWS, PEER_CLICKS = page_watch.TITLE_SHOWS, 200, 300, 5
 FELL_SHOWS = 100  # показов до правки: меньше, и падение вдвое может быть случайным
@@ -78,6 +80,7 @@ LEVEL = page_watch.TITLE_LEVEL
 FELL = 0.5  # показов осталось меньше половины, а у остального сайта нет: стало хуже
 TITLE_LEN, DESCRIPTION_LEN = (15, 70), (60, 200)
 SWEEP_INTERVAL, SWEEP_FIRST = 600, 150
+NOT_READY = "page_" + live_page.NOT_READY
 ACTIVE = ("asked", "ready", "applying", "watching", "returning")
 LIST_LIMIT = 60
 
@@ -93,7 +96,8 @@ def _temporary(e: pe.Refused) -> bool:
 
 # ---------- новый текст ----------
 
-_CLAIMS = re.compile(r"лучш|гаранти|№\s*1\b|номер один|идеальн|уникальн|самы[йехм]|бесплатн|дешев|100\s*%", re.I)
+_CLAIMS = re.compile(r"лучш|гаранти|№\s*1\b|номер один|идеальн|уникальн|лидер|эксклюзив|премиум|выгодн|\bтоп\b|"
+                     r"самы[йехм]|бесплатн|дешев|100\s*%", re.I)
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)*")
 
 
@@ -129,7 +133,10 @@ def check_text(row: PageImprove, title, description) -> tuple[str, str | None]:
 
 
 def tasks(db: Session, client_id) -> list[dict]:
-    """Страницы, для которых нужен текст. Чисел поиска и причины здесь нет."""
+    """Страницы, для которых нужен текст. Чисел поиска и причины здесь нет. Разрешения нет: текст страниц не отдаем."""
+    site = pe.site_of(db, client_id)
+    if site is None or not pe.auto_allowed(db, site.id):
+        return []
     rows = db.scalars(select(PageImprove).where(PageImprove.client_id == client_id, PageImprove.status == "asked")
                       .order_by(PageImprove.asked_at, PageImprove.url))
     return [{"id": str(r.id), "url": r.url, "title": r.before_title, "description": r.before_description,
@@ -149,6 +156,10 @@ def accept(db: Session, client_id, items: list[dict]) -> Counter:
         row = db.scalar(select(PageImprove).where(PageImprove.id == wanted, PageImprove.client_id == client_id))
         if row is None or not _claim(db, row, "asked"):
             counts["unknown"] += 1
+            continue
+        if not pe.auto_allowed(db, row.site_id):  # проект передали: новый владелец еще не разрешил
+            db.rollback()
+            counts["auto_not_allowed"] += 1
             continue
         try:
             if item.get("sensitive") is not False:
@@ -197,12 +208,12 @@ def _journal(db: Session, row: PageImprove, action: str, **detail) -> None:
                     object_id=str(row.id), detail=detail))
 
 
-def drop(db: Session, client_id, site_id, reason: str) -> None:
-    """Доступ отключен, подключен другой репозиторий или сменился сайт: тексты относились к прежнему. Без commit, под
-    блокировкой сайта (page_edit.on_access_lost). Правку, которая уже на сайте, досмотрим."""
+def drop(db: Session, client_id, site_id) -> None:
+    """Разрешение сняли, доступ отключили, подключили другой репозиторий или сменили сайт: незаконченные тексты
+    удаляем, после нового разрешения попросим заново. Без commit, под блокировкой сайта (page_edit). Правку, которая уже
+    на сайте, досмотрим."""
     _hold_watch(db, client_id)
-    db.execute(update(PageImprove).where(PageImprove.site_id == site_id, PageImprove.status.in_(("asked", "ready")))
-               .values(status="stopped", reason=reason, ended_at=now(), next_at=None, page_text=None))
+    db.execute(delete(PageImprove).where(PageImprove.site_id == site_id, PageImprove.status.in_(("asked", "ready"))))
 
 
 # ---------- числа ----------
@@ -228,11 +239,17 @@ def _measure(pages: dict[str, PageWatchPage], key: str) -> dict | None:
 
 
 def weak_pages(db: Session, client_id, site: Site) -> list[str]:
-    """Адреса, по которым мало кликают, важные первыми: очередь page_watch без решений человека."""
+    """Адреса, по которым мало кликают, важные первыми: очередь page_watch без решений человека. Отметки, которые
+    оставили наши прошлые правки, не мешают: когда страницу можно менять снова, решает _askable. Старым числам
+    не верим."""
     watch = db.get(PageWatch, client_id, populate_existing=True)
-    if watch is None or not watch.enabled:
+    if watch is None or not watch.enabled or watch.numbers_to is None \
+            or watch.numbers_to < (now() - NUMBERS_OLD).date():
         return []
-    decided = {(t.url, t.kind): t for t in db.scalars(select(PageTask).where(PageTask.client_id == client_id))}
+    ours = {page_id(u) for u in db.scalars(select(PageImprove.url).where(PageImprove.site_id == site.id,
+                                                                        PageImprove.edit_id.is_not(None)))}
+    decided = {(t.url, t.kind): t for t in db.scalars(select(PageTask).where(PageTask.client_id == client_id))
+               if t.decided_by is not None or page_id(t.url) not in ours}
     return [i["url"] for i in page_watch._undecided(page_watch.queue(db, client_id, site), "title", decided)]
 
 
@@ -308,10 +325,23 @@ def _follow(db: Session, site_id) -> None:
             _journal(db, row, "applied")
         else:
             _stop(row, error or status)
+            if status not in pe.MOVING:  # правки не будет: страница снова в очереди «Переписать заголовок»
+                db.execute(delete(PageTask).where(
+                    PageTask.client_id == row.client_id, PageTask.url.in_(pe._spellings(row.url)), PageTask.kind == "title",
+                    PageTask.status == "in_work", PageTask.decided_by.is_(None)))
             _journal(db, row, "stopped", reason=row.reason)
         db.commit()
     for edit_id in lost:
         _withdraw(db, edit_id)
+    # ждать перестали, а правка все-таки вышла: ее тоже надо сравнить и при нужде вернуть
+    for row in db.scalars(select(PageImprove).join(PageEdit, PageEdit.id == PageImprove.edit_id).where(
+            PageImprove.site_id == site_id, PageImprove.status == "stopped", PageImprove.reason.in_(LATE),
+            PageImprove.ended_at > now() - AGAIN_EDITED, PageEdit.status == "verified")).all():
+        if _claim(db, row, "stopped"):
+            row.status, row.reason, row.ended_at = "watching", None, None
+            row.applied_at = db.scalar(select(PageEdit.verified_at).where(PageEdit.id == row.edit_id)) or now()
+            _journal(db, row, "applied")
+            db.commit()
 
 
 def _withdraw(db: Session, edit_id) -> None:
@@ -387,8 +417,8 @@ def _return(db: Session, client_id, site_id, deps, runner) -> None:
             if not _claim(db, row, "returning"):
                 continue
             if back_id is not None:
+                # в журнал возврат пишет page_edit; вывод по числам туда не идет
                 row.back_id, row.next_at = back_id, None
-                _journal(db, row, "return")
             elif code == "retry":
                 row.next_at = now() + RETRY
             else:
@@ -520,6 +550,8 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps) -> int:
     """Запросить тексты впрок, пока есть слабая страница, которой нечего поставить."""
     site_id = site.id
     rows = list(db.scalars(select(PageImprove).where(PageImprove.site_id == site_id)))
+    if any(r.reason == NOT_READY and r.asked_at > now() - RETRY for r in rows):
+        return 0  # сайт только что не ответил: не перебираем остальные страницы
     room = min(READS, ASK_OPEN - sum(r.status == "asked" for r in rows),
                ASK_PER_DAY - sum(r.asked_at > now() - timedelta(days=1) for r in rows))
     if room <= 0:
@@ -539,14 +571,16 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps) -> int:
         try:
             got = pe.read_page(db, client_id=client_id, url=url, deps=deps, auto=True)
             row.file_sha, row.before_title, row.before_description = got["file_sha"], got["title"], got["description"]
-            row.with_description, row.page_text = got["description_editable"], got["text"][:TEXT_MAX]
-            if len(got["text"]) < TEXT_MIN:
+            row.with_description = got["description_editable"]
+            row.page_text = got["text"].replace("\0", "")[:TEXT_MAX]  # NUL база не хранит
+            if len(row.page_text) < TEXT_MIN:
                 _stop(row, "short_text")
         except pe.Refused as e:
             db.rollback()
-            if _temporary(e):
+            if _temporary(e) and e.code != NOT_READY:
                 break
-            _stop(row, e.code)  # такой файл мы не правим: запомним, чтобы не читать его каждый обход
+            # такой файл мы не правим или страница не открылась: запомним, чтобы не читать ее каждый обход
+            _stop(row, e.code)
         try:
             pe._lock(db, site_id)
             if not pe.auto_allowed(db, site_id):
@@ -557,6 +591,8 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps) -> int:
             db.rollback()
             continue
         asked += row.status == "asked"
+        if row.reason == NOT_READY:
+            break
     db.rollback()
     return asked
 

@@ -42,7 +42,7 @@ function EditCard({ item, owner, enabled, stopped, canReturn, busy, act }: { ite
         <Badge tone={status.tone}>{status.label}</Badge>
       </div>
       {item.kind === "rollback" && <p className="small muted">{item.link ? "Убираем ссылку" : "Возврат прежнего текста"}</p>}
-      {item.auto && <p className="small muted">{item.kind === "rollback" ? "Вернули сами: стало хуже." : "Правка сделана без согласия человека, по разрешению владельца."}</p>}
+      {item.auto && <p className="small muted">{item.kind === "rollback" ? "Возврат сделан без отдельного согласия, по разрешению владельца." : "Правка сделана без отдельного согласия, по разрешению владельца."}</p>}
       {item.link && <LinkPreview link={item.link} />}
       <Change label={item.search_title ? "Заголовок для поиска (на самой странице прежний)" : "Заголовок"} before={item.before_title} after={item.after_title} />
       {item.other_titles.map((o) => <Change key={o.before + o.after} label="Заголовок для поиска" before={o.before} after={o.after} />)}

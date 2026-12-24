@@ -785,7 +785,7 @@ def test_merged_owner_edit_held_by_our_deploy_waits_without_deadlines(db):
     data = gh.branches["echo/kak-vybrat"]["files"][PATH]
     edited = data.replace("Как выбрать кухню".encode(), "Кухня: выбор".encode(), 1)
     gh.owner_edit(1, PATH, edited)
-    gh.merge(1)
+    gh.merge(1, at=T0.strftime("%Y-%m-%dT%H:%M:%SZ"))  # часы теста свои, слияние по ним же
     db.add(RepoBlobApproval(client_id=cid, repository_id=7, path=PATH, base_sha="",
                             blob_sha=blob_sha(edited), state="pending", first_seen_at=now(), last_seen_at=now()))
     db.commit()

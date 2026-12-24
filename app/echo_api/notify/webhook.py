@@ -41,6 +41,7 @@ TEXT_TOPIC = " Сводки будут приходить в эту тему."
 TEXT_HELP = "\n\nЧто умеет бот и как подключить канал: /help"
 TEXT_BAD_CODE = "Код не подошел или устарел. Получите новый в кабинете Echo AI: Уведомления"
 TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
+TEXT_LIMIT_REPORT = ". Эта ссылка больше не действует: потом получите новую."
 TEXT_REPORT = ("Готово. Раз в неделю сюда будет приходить отчет по сайту %s, если за неделю есть данные. "
                "Его увидят все участники чата. Остановить: /stop")
 TEXT_REPORT_PAUSED = " Сейчас чат на паузе: снимите ее в кабинете, Уведомления."
@@ -325,7 +326,7 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
     if result.status == "ok":
         return (TEXT_LINKED % digest.clean(result.client_name, 100)) + (TEXT_TOPIC if thread is not None else "")
     if result.status == "chat_limit":
-        return TEXT_LIMIT
+        return TEXT_LIMIT + (TEXT_LIMIT_REPORT if result.report else "")
     return TEXT_BAD_LINK if result.report else TEXT_BAD_CODE
 
 

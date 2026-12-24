@@ -15,7 +15,7 @@ from test_weekly_report import cid, clock, full  # noqa: F401
 from echo_api.database import session_factory
 from echo_api.models import AppUser, AuditLog, Client, Membership, NotifyChat, NotifyLinkCode, NotifyReportMessage, Site
 from echo_api.notify import link
-from echo_api.notify.webhook import TEXT_BAD_CODE, TEXT_BAD_LINK, TEXT_GROUP_BUSY, TEXT_LIMIT, migrate
+from echo_api.notify.webhook import TEXT_BAD_CODE, TEXT_BAD_LINK, TEXT_GROUP_BUSY, TEXT_LIMIT, TEXT_LIMIT_REPORT, migrate
 
 H = {"Origin": ORIGIN}
 GROUP = -4001
@@ -462,7 +462,7 @@ def test_chat_limit_burns_the_report_link(web, db, bot):
     client, user = make_client(db)
     code = code_for(db, client, user)
     chats = [make_chat(db, client, -5000 - n, chat_type="group") for n in range(link.MAX_CHATS)]
-    assert enter(web, 1, code) == TEXT_LIMIT
+    assert enter(web, 1, code) == TEXT_LIMIT + TEXT_LIMIT_REPORT
     chats[0].status = "unlinked"
     db.commit()
     assert enter(web, 2, code, chat_id=-7777) == TEXT_BAD_LINK

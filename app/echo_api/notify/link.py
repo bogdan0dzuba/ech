@@ -199,7 +199,7 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     if used is None:  # срок вышел или код уже погашен (в том числе параллельным запросом)
         return Redeemed("bad_code", report=bool(found.report))
     if full:  # код отчета гасим и здесь: его видели в группе, а в другой он включил бы отчет
-        return Redeemed("chat_limit")
+        return Redeemed("chat_limit", report=True)
     if group_busy(db, found.client_id, tg_chat_id, chat_type, reports):
         return Redeemed("group_busy")
     moment = now()

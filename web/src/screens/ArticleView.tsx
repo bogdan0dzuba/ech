@@ -117,14 +117,14 @@ function Decision({ a, onDone, onStale, onHold }: { a: ArticleDetail; onDone: (a
   if (!isOwner(me) || me.support) {
     return (
       <section className="card decision" aria-labelledby="dec-h">
-        <h2 id="dec-h" style={{ fontSize: 16 }}>Согласование</h2>
+        <h2 id="dec-h">Согласование</h2>
         <p className="hint">Решение по статье принимает только владелец кабинета. Вы можете читать статью, но утвердить или отклонить ее не можете.</p>
       </section>
     );
   }
   return (
     <section className="card decision" aria-labelledby="dec-h">
-      <h2 id="dec-h" style={{ fontSize: 16 }}>Ваше решение</h2>
+      <h2 id="dec-h">Ваше решение</h2>
       {error && <Banner kind="crit">{error}</Banner>}
       {mode === "idle" && (
         <div className="row">

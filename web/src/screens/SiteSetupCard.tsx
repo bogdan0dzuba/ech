@@ -224,7 +224,7 @@ export function SiteSetupCard({ onState, quiet = false }: { onState?: (state: Lo
 
   return (
     <section className="card stack" aria-labelledby="ss-title" data-site-setup={data.status} ref={card} id="site-setup" tabIndex={-1}>
-      <div className="panel-title" style={{ marginBottom: 0 }}>
+      <div className="panel-title">
         <h2 id="ss-title">Настройка сайта</h2>
         <Badge tone={mark.tone}>{mark.label}</Badge>
       </div>
@@ -245,18 +245,21 @@ export function SiteSetupCard({ onState, quiet = false }: { onState?: (state: Lo
           </button>
         </Banner>
       )}
-      <ol className="ss-steps" aria-label="Ход настройки">
-        {STEPS.map((step) => (
-          <li key={step.id} className={data.steps[step.id] ? "ok" : ""}>
-            <span className="ss-mark" aria-hidden="true">
-              {data.steps[step.id] ? "✓" : ""}
-            </span>
-            <span>
-              {step.title}
-              {stepNote(data, step) && <span className="small muted">: {stepNote(data, step)}</span>}
-            </span>
-          </li>
-        ))}
+      <ol className="list cx-list ss-steps" aria-label="Ход настройки">
+        {STEPS.map((step) => {
+          const done = data.steps[step.id];
+          const note = stepNote(data, step);
+          return (
+            <li key={step.id} className={`cx-row${note ? "" : " cx-short"}`}>
+              <span className={`cx-ico${done ? " ok" : ""}`} aria-hidden="true">
+                {done ? "✓" : ""}
+              </span>
+              <span className="cx-name">{step.title}</span>
+              {note && <span className="cx-note">{note}</span>}
+              <span className={`badge ${done ? "ok" : ""}`}>{done ? "Сделано" : "Еще нет"}</span>
+            </li>
+          );
+        })}
       </ol>
       <details>
         <summary className="small">Что значат эти слова</summary>

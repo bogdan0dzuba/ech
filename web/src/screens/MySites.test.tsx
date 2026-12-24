@@ -374,11 +374,11 @@ describe("Мои сайты", () => {
     await userEvent.click(open);
     await userEvent.click(open);
     const list = await within(card).findByRole("region", { name: "Подключения shared.ru" });
-    await within(list).findByText("счетчик 10000001");
+    await within(list).findByText(/^счетчик 10000001/);
     expect(within(list).getAllByRole("listitem").map((x) => x.textContent)).toEqual([
-      "✓Яндекс Метрикасчетчик 10000001данные получены 21.12.2026Открыть", "✓Яндекс Вебмастерокна.рфданные не обновлялись с 01.12.2026Открыть",
-      "✓Google Search Consoleshared.ruработаетОткрыть", "+Google Analytics 4не подключено, необязательноПодключить",
-      "✓Публикация статейshared.ru/blog, WordPressподключеноОткрыть", "+Telegram-каналне подключеноПодключить", "+Сообщество ВКонтактене подключеноПодключить", "+Уведомления в Telegramне подключено, необязательноПодключить",
+      "✓Яндекс Метрикасчетчик 10000001, данные получены 21.12.2026ПодключеноОткрыть", "✓Яндекс Вебмастерокна.рф, данные не обновлялись с 01.12.2026ПодключеноОткрыть",
+      "✓Google Search Consoleshared.ruПодключеноОткрыть", "Google Analytics 4необязательноНе подключеноПодключить",
+      "✓Публикация статейshared.ru/blog, WordPressПодключеноОткрыть", "Telegram-каналНе подключеноПодключить", "Сообщество ВКонтактеНе подключеноПодключить", "Уведомления в TelegramнеобязательноНе подключеноПодключить",
     ]);
     expect(within(list).getByRole("link", { name: "Публикация статей: shared.ru/blog, в новой вкладке" }).getAttribute("href")).toBe("https://shared.ru/blog/");
     expect(siteConnections).toHaveBeenLastCalledWith("p2");

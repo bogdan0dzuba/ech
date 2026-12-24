@@ -4,7 +4,7 @@ import type { SiteConnection, SiteService } from "../api/types";
 import { decodeHost } from "../domain";
 import { errorText } from "../errors";
 import { fmtDate } from "../ui/kit";
-import { SERVICES, SERVICE_STATE } from "./siteNext";
+import { SERVICES } from "./siteNext";
 import "./SiteConnections.css";
 
 const ITEMS: Record<SiteConnection["key"], { service: SiteService | null; name: string; to?: string; detail?: (name: string) => string }> = {
@@ -41,35 +41,47 @@ function short(url: string): string {
   try { return decodeHost(u.host) + decodeURI(path); } catch { return decodeHost(u.host) + path; }
 }
 
-function status(c: SiteConnection): string {
-  if (c.optional && c.state === "off") return "не подключено, необязательно";
+/** То, чего не говорит метка. */
+function extra(c: SiteConnection): string {
+  if (c.optional && c.state === "off") return "необязательно";
   if (c.note === "silent") return "сообщения не приходят";
-  if (c.state !== "on") return SERVICE_STATE[c.state].text;
-  if (c.autopost === false) return "анонсы выключены";
+  if (c.state !== "on" || c.autopost === false) return "";
   if (c.note === "no_visits") return "посещений пока не видно";
-  if (byHand(c)) return "настроено";
-  if (c.key === "site") return "подключено"; // выпускаются ли статьи сейчас, говорит «Выпуск статей», а не эта строка
-  if (!c.checked_at) return SERVICE_STATE.on.text;
+  // выпускаются ли статьи сейчас, говорит «Выпуск статей», а не эта строка
+  if (c.key === "site" || !c.checked_at) return "";
   if (c.note === "stale") return `данные не обновлялись с ${fmtDate(c.checked_at)}`;
   return `${c.checked === "data" ? "данные получены" : "проверено"} ${fmtDate(c.checked_at)}`;
+}
+
+/** Метка строки теми же словами, что на «Подключениях» (hide: на телефоне ее заменяет галочка); подробность (когда проверено, чего не хватает) стоит в пояснении. */
+function mark(c: SiteConnection): { icon: string; tone: string; label: string; hide?: string } {
+  if (byHand(c)) return { icon: "", tone: "", label: "Настроено" };
+  if (c.state === "on" && c.autopost === false) return { icon: "!", tone: "warn", label: "Анонсы выключены" };
+  switch (c.state) {
+    case "on": return { icon: "✓", tone: "ok", label: "Подключено", hide: " st-connected" };
+    case "act": return { icon: "!", tone: "warn", label: "Нужно действие" };
+    case "off": return { icon: "", tone: "", label: "Не подключено", hide: " st-not_connected" };
+    case "wait": return { icon: "", tone: "", label: "Ждем" };
+    default: return { icon: "", tone: "", label: "Нет данных" };
+  }
 }
 
 /** Строки подключений со ссылками туда, где читают статьи и анонсы: «Мои сайты» и обзор сайта. */
 export function ConnectionRows({ rows, canAct, busy, onOpen }: { rows: SiteConnection[]; canAct: boolean; busy: boolean; onOpen: (to: string) => void }) {
   return (
-    <ul className="site-links">
+    <ul className="list cx-list site-links">
       {rows.map((c) => {
         const item = ITEMS[c.key], text = detail(c), address = c.url && (c.kind ? short(c.url) : text || short(c.url));
-        const mark = c.state === "on" && c.autopost === false ? "act" : c.state; // анонсы не уходят: галочки «готово» нет
+        const m = mark(c), more = [c.url ? (c.kind ? text : "") : text, extra(c)].filter(Boolean).join(", ");
         return (
-          <li key={c.key} className={byHand(c) ? "svc-hand" : `svc-${mark}`}>
-            <span className="site-link-mark" aria-hidden="true">{byHand(c) ? "·" : SERVICE_STATE[mark].mark}</span>
-            <b>{item.name}</b>
-            <span>{c.url ? <a href={c.url} target="_blank" rel="noreferrer" aria-label={`${item.name}: ${address}, в новой вкладке`}>{address}</a> : text}{c.url && c.kind && text ? `, ${text}` : ""}</span>
-            <small>{status(c)}</small>
-            {canAct && <button type="button" className={`btn sm${(c.state === "off" && !c.optional) || c.state === "act" ? "" : " ghost"}`} disabled={busy}
+          <li key={c.key} className="cx-row" data-state={c.state}>
+            <span className={`cx-ico ${m.tone}`} aria-hidden="true">{m.icon}</span>
+            <b className="cx-name">{item.name}</b>
+            <span className="cx-note">{c.url && <a href={c.url} target="_blank" rel="noreferrer" aria-label={`${item.name}: ${address}, в новой вкладке`}>{address}</a>}{(c.url && more ? ", " : "") + more}</span>
+            <span className={`badge ${m.tone}${m.hide ?? ""}`}>{m.label}</span>
+            <span className="cx-act">{canAct && <button type="button" className="cx-link" disabled={busy}
               aria-label={`${ACTION[c.state]}: ${item.name}`}
-              onClick={() => onOpen(item.to ?? SERVICES.find((s) => s.key === item.service)!.to)}>{ACTION[c.state]}</button>}
+              onClick={() => onOpen(item.to ?? SERVICES.find((s) => s.key === item.service)!.to)}>{ACTION[c.state]}</button>}</span>
           </li>
         );
       })}

@@ -8,7 +8,7 @@ import { projectErrorText } from "../errors";
 import { decodeHost } from "../domain";
 import { googleVisible } from "../google";
 import { hasSection } from "../roles";
-import { Badge, fmtDate } from "../ui/kit";
+import { Badge, fmtDate, PageHead } from "../ui/kit";
 import { SiteTags } from "../ui/SiteTags";
 import { Segmented } from "../ui/Segmented";
 import { promotionLabel } from "./ProjectSwitcher";
@@ -44,7 +44,9 @@ export function SitesScreen() {
   const location = useLocation();
   if (!me.support && me.platform_role !== "client" && hasSection(me, "clients") && !new URLSearchParams(location.search).has("team"))
     return <Navigate to={{ pathname: "/admin/clients", search: location.search, hash: location.hash }} state={location.state} replace />;
-  return <MySites />;
+  // сайт коллеги показывает свой заголовок
+  if (new URLSearchParams(location.search).has("team")) return <MySites />;
+  return <div className="stack-lg my-sites-page"><PageHead title="Мои сайты" /><MySites /></div>;
 }
 
 function SitesForAccount() {

@@ -75,7 +75,7 @@ export default function Help() {
       </PageHead>
 
       <section className="card stack" aria-labelledby="help-topic">
-        <h2 id="help-topic" style={{ fontSize: 20 }}>
+        <h2 id="help-topic">
           {topic.title}
         </h2>
         {attention.length > 0 && (
@@ -154,7 +154,7 @@ export default function Help() {
       </section>
 
       <section className="card stack" aria-labelledby="help-write">
-        <h2 id="help-write" style={{ fontSize: 18 }}>
+        <h2 id="help-write">
           Написать нам
         </h2>
         <p className="small">
@@ -182,7 +182,7 @@ export default function Help() {
       </section>
 
       <section className="card stack" aria-labelledby="help-all">
-        <h2 id="help-all" style={{ fontSize: 18 }}>
+        <h2 id="help-all">
           Другие подсказки
         </h2>
         <ul className="help-links">

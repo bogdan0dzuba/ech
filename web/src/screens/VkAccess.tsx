@@ -115,7 +115,8 @@ export function VkAccess({ onState }: { onState?: (s: ChannelState) => void } = 
   });
 
   const gone = (!data && loading) || (vkHidden(data) && !(data && error));
-  useChannelState(onState, data?.status ?? null, loading, gone && !loading, data?.group ?? null);
+  useChannelState(onState, data?.status ?? null, loading, gone && !loading, data?.group ?? null,
+    { reason: data?.reason, muted: data?.autopost === false });
   const live = data?.status === "active" || data?.status === "needs_action";
   const outdated = data !== null && data.consent_version !== VK_CONSENT_VERSION;
   if (gone) return null; // до ответа сервера карточка не мелькает, итог нажатия не пропадает

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeDds, normalizeLedgerTx, normalizeOverview } from "../api/ledger";
+import { normalizeDds, normalizeFinImport, normalizeLedgerTx, normalizeOverview } from "../api/ledger";
 import { ApiRequestError, type FinCategory } from "../api/types";
 import { assignable, balanceText, coverageText, cumulative, currentKey, filtersFrom, ledgerLink, parseSignedRubles, periodTitle, share, shiftPeriod } from "./ledgerModel";
 
@@ -24,6 +24,17 @@ describe("финансы: логика экранов", () => {
     expect(share(0, 0)).toBeNull();
     expect(share(1, 3)).toBe("33,3 %");
     expect(cumulative([1, 0, 2])).toEqual([1, 1, 3]);
+  });
+
+  it("сведения банка не теряются при разборе ответа", () => {
+    const bank = { last4: "1111", read_at: "2026-12-14T09:00:00Z", error: "refused", balance_minor: 5 };
+    const raw = { accounts: [{ id: "a", bank }, { id: "b", bank: null }], today: "2026-12-14", balances: [], month: { period: "2026-12", currencies: [] }, bank: { read_at: null, error: "tls" } };
+    const ov = normalizeOverview(raw);
+    expect(ov.accounts.map((a) => a.bank)).toEqual([bank, null]);
+    expect(ov.bank).toEqual({ read_at: null, error: "tls" });
+    expect(normalizeOverview({ ...raw, bank: null }).bank).toBeNull();
+    expect(normalizeFinImport({ id: "i", source: "api" }).source).toBe("api");
+    expect(normalizeFinImport({ id: "i" }).source).toBe("file");
   });
 
   it("покрытие выписками: подписи", () => {

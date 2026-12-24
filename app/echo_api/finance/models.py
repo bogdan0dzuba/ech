@@ -40,6 +40,7 @@ class FinAccount(Base):
     __table_args__ = (
         CheckConstraint("kind IN ('bank', 'cash', 'payment_system')", name="ck_fin_account_kind"),
         CheckConstraint(CURRENCY_CHECK, name="ck_fin_account_currency"),
+        UniqueConstraint("bank_key", name="uq_fin_account_bank_key"),
         _T,
     )
     id: Mapped[uuid.UUID] = _id()
@@ -49,8 +50,15 @@ class FinAccount(Base):
     opening_balance_minor: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     opening_date: Mapped[date | None] = mapped_column(Date, nullable=True)  # нет даты = «нет данных»
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # счет ведет банк (finance.bank_sync, миграция 0132): bank_key это хеш номера счета, самого номера нет
+    bank_key: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    bank_last4: Mapped[str | None] = mapped_column(String(4), nullable=True)
+    bank_read_at: Mapped[datetime | None] = _ts(nullable=True)  # когда выписка последний раз прочитана целиком
+    bank_read_from: Mapped[date | None] = mapped_column(Date, nullable=True)  # с какого дня читать в следующий раз
+    bank_error: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    bank_balance_minor: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # остаток, который назвал банк
 
-    @validates("opening_balance_minor")
+    @validates("opening_balance_minor", "bank_balance_minor")
     def _money(self, key, value):
         return _whole_minor(value)
 

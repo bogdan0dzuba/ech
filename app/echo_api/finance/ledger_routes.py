@@ -18,6 +18,7 @@ from echo_api import access
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.db_locks import client_first
+from echo_api.finance import categories as starter
 from echo_api.finance import reports
 from echo_api.finance.models import ClientPayment, FinAccount, FinCategory, FinImport, FinTransaction
 from echo_api.finance.payment_routes import (
@@ -28,7 +29,7 @@ from echo_api.finance.payment_routes import (
     _uuid,
     require_finance_fresh,
 )
-from echo_api.models import Client
+from echo_api.models import BankFeed, Client
 
 router = APIRouter(prefix="/api/admin/finance", dependencies=[Depends(require_admin)])
 require_finance = require_section("finance")
@@ -38,17 +39,6 @@ KINDS = ("bank", "cash", "payment_system")
 MAX_LABEL_IDS = 500
 MAX_EXPORT_ROWS = 20000
 MAX_BALANCE = 10**15  # 10 трлн рублей: больше это опечатка
-STARTER_CATEGORIES = (  # раздел 5, «Стартовый набор категорий»
-    ("Оплата от клиента", "in", "operating"),
-    ("Прочие поступления", "in", "operating"),
-    ("Подписки и сервисы ИИ", "out", "operating"),
-    ("Хостинг и домены", "out", "operating"),
-    ("Налоги и взносы", "out", "operating"),
-    ("Реклама и маркетинг", "out", "operating"),
-    ("Подрядчики и услуги", "out", "operating"),
-    ("Прочие расходы", "out", "operating"),
-    ("Перевод между счетами", "transfer", "operating"),
-)
 
 
 # --- статьи ДДС ------------------------------------------------------------------------------------------------
@@ -112,15 +102,10 @@ def _check_kind(direction: str, section: str, sort: int) -> None:
         raise HTTPException(400, "invalid_sort")
 
 
-def _lock_categories(db: Session) -> None:
-    """Создание и переименование статей идут по очереди: проверка «имя занято» без гонки (уникального индекса нет)."""
-    db.execute(select(func.pg_advisory_xact_lock(69_001)))
-
-
 @router.post("/categories", status_code=201)
 def create_category(body: CategoryIn, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
     _check_kind(body.direction, body.dds_section, body.sort)
-    _lock_categories(db)
+    starter.lock(db)
     name = _category_name(db, body.name)
     cat = FinCategory(name=name, direction=body.direction, dds_section=body.dds_section, sort=body.sort)
     db.add(cat)
@@ -133,14 +118,10 @@ def create_category(body: CategoryIn, admin: Admin = Depends(require_finance_fre
 @router.post("/categories/seed", status_code=201)
 def seed_categories(admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
     """Стартовый набор статей (раздел 5) одной кнопкой, только пока статей нет совсем."""
-    _lock_categories(db)
-    if db.scalar(select(FinCategory.id).limit(1)) is not None:
+    starter.lock(db)
+    if not starter.seed(db, admin.user):
         db.rollback()
         raise HTTPException(409, "categories_exist")
-    for i, (name, direction, section) in enumerate(STARTER_CATEGORIES):
-        db.add(FinCategory(name=name, direction=direction, dds_section=section, sort=(i + 1) * 10))
-    db.flush()
-    access.audit(db, admin.user, "finance.category_seed", "", count=len(STARTER_CATEGORIES))
     db.commit()
     return {"items": [_category_view(c) for c in _all_categories(db)]}
 
@@ -151,7 +132,7 @@ def update_category(category_id: str, body: CategoryPatch, admin: Admin = Depend
     """Имя, раздел, порядок, активность. Направление меняется только у статьи без операций: иначе у размеченных
     операций статья разойдется с направлением денег. Неактивная статья остается в отчетах, но не выдается при
     разметке."""
-    _lock_categories(db)
+    starter.lock(db)
     cat = db.scalar(select(FinCategory).where(FinCategory.id == _uuid(category_id)).with_for_update()
                     .execution_options(populate_existing=True))
     if cat is None:
@@ -177,6 +158,16 @@ def update_category(category_id: str, body: CategoryPatch, admin: Admin = Depend
 
 
 # --- счета -------------------------------------------------------------------------------------------------------
+
+def account_view(a: FinAccount) -> dict:
+    """bank: счет ведет банк (bank_sync), файлы в него не загружают. balance_minor: остаток, который назвал банк."""
+    return {"id": str(a.id), "name": a.name, "kind": a.kind, "currency": a.currency, "is_active": a.is_active,
+            "opening_date": a.opening_date.isoformat() if a.opening_date else None,
+            "opening_balance_minor": a.opening_balance_minor if a.opening_date else None,
+            "bank": None if a.bank_key is None else {
+                "last4": a.bank_last4, "read_at": a.bank_read_at.isoformat() if a.bank_read_at else None,
+                "error": a.bank_error, "balance_minor": a.bank_balance_minor}}
+
 
 class AccountPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -218,9 +209,7 @@ def update_account(account_id: str, body: AccountPatch, admin: Admin = Depends(r
         acc.opening_date = None if body.opening_date is None else _date(body.opening_date, "bad_date")
     access.audit(db, admin.user, "finance.account_update", acc.id, fields=sorted(fields))
     db.commit()
-    return {"id": str(acc.id), "name": acc.name, "kind": acc.kind, "currency": acc.currency,
-            "is_active": acc.is_active, "opening_date": acc.opening_date.isoformat() if acc.opening_date else None,
-            "opening_balance_minor": acc.opening_balance_minor if acc.opening_date else None}
+    return account_view(acc)
 
 
 # --- операции ----------------------------------------------------------------------------------------------------
@@ -404,7 +393,7 @@ def label(body: LabelIn, admin: Admin = Depends(require_finance_fresh), db: Sess
     ids = sorted({_uuid(raw, "transaction_not_found") for raw in body.ids})
     cat = None
     if "category_id" in fields and body.category_id is not None:
-        _lock_categories(db)  # иначе параллельная смена направления или выключение статьи проходит мимо проверки
+        starter.lock(db)  # иначе параллельная смена направления или выключение статьи проходит мимо проверки
         cat = db.scalar(select(FinCategory).where(FinCategory.id == _uuid(body.category_id, "category_not_found"))
                         .execution_options(populate_existing=True))
         if cat is None:
@@ -488,6 +477,7 @@ def overview_extra(db: Session) -> dict:
     parsed = db.scalar(select(func.count()).select_from(FinImport).where(FinImport.status == "parsed"))
     stmts = reports.statements(db)
     accounts = {a.id: a for a in db.scalars(select(FinAccount))}
+    feed = db.scalar(select(BankFeed))
     return {
         "today": on.isoformat(),
         "balances": [{"id": a["id"], "closing": a["closing"], "last_statement": a["last_statement"],
@@ -501,4 +491,7 @@ def overview_extra(db: Session) -> dict:
              "no_data": b["no_data"]}
             for b in month["currencies"]]},
         "to_label": to_label, "imports_parsed": parsed,
+        # чтение выписки из банка (bank_sync): null, пока токена нет
+        "bank": None if feed is None else {
+            "read_at": feed.ledger_at.isoformat() if feed.ledger_at else None, "error": feed.ledger_error},
     }

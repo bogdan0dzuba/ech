@@ -17,7 +17,7 @@ from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.database import get_db
 from echo_api.finance import finance_db, importer
 from echo_api.finance import payments as pay
-from echo_api.finance.ledger_routes import overview_extra
+from echo_api.finance.ledger_routes import account_view, overview_extra
 from echo_api.finance.models import FinAccount, FinImport, FinTransaction
 from echo_api.finance.payment_routes import _date, require_finance_fresh
 from echo_api.models import now
@@ -40,17 +40,11 @@ def _safe_text(value: str) -> str:
     return " ".join(cleaned.split())
 
 
-def _account_view(a: FinAccount) -> dict:
-    return {"id": str(a.id), "name": a.name, "kind": a.kind, "currency": a.currency, "is_active": a.is_active,
-            "opening_date": a.opening_date.isoformat() if a.opening_date else None,
-            "opening_balance_minor": a.opening_balance_minor if a.opening_date else None}
-
-
 @router.get("/finance")
 def overview(admin: Admin = Depends(require_finance), db: Session = Depends(get_db)):
     """Счета и «Обзор» (Issue #69): остаток на сегодня (null, если не хватает выписок или нет начального остатка),
     дата последней выписки, ДДС текущего месяца, очередь «Разметить»."""
-    return {"accounts": [_account_view(a) for a in finance_db.accounts(db)], **overview_extra(db)}
+    return {"accounts": [account_view(a) for a in finance_db.accounts(db)], **overview_extra(db)}
 
 
 class AccountIn(BaseModel):
@@ -84,7 +78,7 @@ def create_account(body: AccountIn, admin: Admin = Depends(require_finance_fresh
     db.flush()
     access.audit(db, admin.user, "finance.account_create", acc.id)
     db.commit()
-    return _account_view(acc)
+    return account_view(acc)
 
 
 @router.get("/finance/template")
@@ -99,7 +93,7 @@ def _import_view(imp: FinImport, extra: dict | None = None) -> dict:
             "period_from": imp.period_from.isoformat() if imp.period_from else None,
             "period_to": imp.period_to.isoformat() if imp.period_to else None,
             "rows_total": imp.rows_total, "rows_new": imp.rows_new, "rows_duplicate": imp.rows_duplicate,
-            "rows_error": imp.rows_error}
+            "rows_error": imp.rows_error, "source": imp.source}
     view.update(extra or {})
     return view
 
@@ -131,6 +125,8 @@ async def upload(request: Request, account_id: str, filename: str = "statement.c
     acc = db.get(FinAccount, _uuid(account_id))
     if acc is None:
         raise HTTPException(404, "not_found")
+    if acc.bank_key is not None:  # операции пришли из банка: файл добавил бы их второй раз
+        raise HTTPException(409, "bank_account")
     if (period_from is None) != (period_to is None):
         raise HTTPException(400, "bad_period")
     declared = None
@@ -229,6 +225,8 @@ def confirm(import_id: str, admin: Admin = Depends(require_finance_fresh), db: S
 def reject(import_id: str, admin: Admin = Depends(require_finance_fresh), db: Session = Depends(get_db)):
     """Отмена импорта целиком: операции помечаются удаленными, ключи освобождаются (файл можно загрузить снова)."""
     imp = _load(db, import_id)
+    if imp.source == "api":  # не файл: следующее чтение банка вернуло бы эти операции
+        raise HTTPException(409, "bank_import")
     if imp.status == "rejected":
         raise HTTPException(409, "already_rejected")
     _lock_account(db, imp.account_id)

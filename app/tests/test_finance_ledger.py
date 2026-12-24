@@ -134,7 +134,7 @@ def test_client_and_closed_section_get_nothing(boss, petr, db, gw):
 
 def test_seed_once_and_category_rules(boss):
     cats = seed(boss)
-    assert len(cats) == 9 and "Перевод между счетами" in cats
+    assert len(cats) == 13 and "Перевод между счетами" in cats
     assert boss.post(f"{F}/categories/seed", headers=H).json() == {"error": "categories_exist"}
     r = boss.post(f"{F}/categories", json={"name": "оплата ОТ клиента", "direction": "in"}, headers=H)
     assert (r.status_code, r.json()) == (409, {"error": "name_taken"})  # без учета регистра

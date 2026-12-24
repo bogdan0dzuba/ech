@@ -108,12 +108,18 @@ def new_code(body: CodeIn, cur: Current = Depends(owner), db: Session = Depends(
             return _error("rate_limited", 429, **{"Retry-After": "3600"})
         return _error(e.code, 409)
     db.commit()
-    return issued
+    return {k: v for k, v in issued.items() if k != "id"}
 
 
 @router.patch("/chats/{chat_id}")
 def change_chat(chat_id: str, body: ChatPatch, cur: Current = Depends(owner), db: Session = Depends(get_db)):
+    seen = _chat(db, cur, chat_id).id
+    reports = body.kinds is not None and REPORT_KIND in body.kinds
+    held = link.lock_group_of(db, cur.client.id, seen) if reports else None
     chat = _chat(db, cur, chat_id, lock=True)
+    if reports and chat.tg_chat_id != held:  # группа стала супергруппой: соседей по новому номеру мы не блокировали
+        db.rollback()
+        return _error("chat_moved", 409)
     moment = now()
     detail: dict = {}
     if body.kinds is not None:
@@ -127,6 +133,10 @@ def change_chat(chat_id: str, body: ChatPatch, cur: Current = Depends(owner), db
         if kinds != list(chat.kinds or []):
             if REPORT_KIND in (chat.kinds or []) and REPORT_KIND not in kinds:
                 link.cancel_pending(db, [chat.id], "kind_removed", digests=False)  # снятая галочка: отчет не уйдет
+            elif REPORT_KIND in kinds and REPORT_KIND not in (chat.kinds or []) and chat.status == "active" and \
+                    link.group_busy(db, cur.client.id, chat.tg_chat_id, chat.chat_type, report=True):
+                db.rollback()
+                return _error("group_busy", 409)  # отчет увидели бы люди другого сайта
             chat.kinds = kinds
             detail["kinds"] = kinds
         if kinds and chat.consent_at is None:  # первое сохранение с непустым выбором = согласие на отправку в чат
@@ -151,9 +161,7 @@ def change_chat(chat_id: str, body: ChatPatch, cur: Current = Depends(owner), db
 def unlink_chat(chat_id: str, cur: Current = Depends(owner), db: Session = Depends(get_db)):
     """Отвязать: unlinked, неотправленные сводки cancelled. В чат ничего не пишется."""
     chat = _chat(db, cur, chat_id, lock=True)
-    chat.status, chat.status_reason = "unlinked", "unlinked"
-    link.cancel_pending(db, [chat.id], "unlinked")
-    client_audit(db, cur.client.id, "notify.unlink", role="client", user_id=cur.user.id, object_id=chat.id, now=now())
+    link.unlink(db, cur.client.id, cur.user.id, chat)
     db.commit()
     return Response(status_code=204)
 

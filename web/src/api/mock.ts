@@ -185,6 +185,7 @@ import {
   type SiteOff,
   type SiteServiceState,
   type SiteConnection,
+  type SiteReportChat,
   type SiteSummary,
   type TotpSetup,
   type TotpState,
@@ -389,7 +390,9 @@ interface State {
   teamAlert?: { linked_at: string | null; polls: number | null };
   notifyChats: NotifyChat[];
   /** Отправленные из списка отчеты по сайтам. */
-  siteReports?: Record<string, { weekly: boolean; sent: string }>;
+  siteReports?: Record<string, { weekly: boolean; sent: string | null }>;
+  /** Группы отчета по сайтам: сколько раз спросили о ссылке (после двух «подключилась»), on, off (отвязана). */
+  reportGroups?: Record<string, number | "on" | "off">;
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
   /** Дополнительные проекты (демо, решение 107): данные экранов в демо одни на все проекты, различаются название и сайт. */
@@ -2311,13 +2314,16 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const me = (await this.me()) as Me;
       const main = me.connections.find((c) => c.provider === "yandex")?.status === "connected";
       const google = me.connections.find((c) => c.provider === "google")?.status === "connected";
-      return (me.projects ?? []).filter((p) => p.role !== "team_viewer" || p.lead).map((p) => {
+      // подключенная в демо группа видна и в строке списка
+      const bot = <T extends SiteSummary>(row: T): T => typeof state.reportGroups?.[row.id] === "string"
+        ? { ...row, report: { auto: state.reportGroups[row.id] === "on", sent_at: null, problem: null } } : row;
+      return (me.projects ?? []).filter((p) => p.role !== "team_viewer" || p.lead).map((p) => bot(((): SiteSummary => {
         if (p.lead) return { id: p.id, ...DEMO_SITES[0] };
         const other = state.extraProjects.findIndex((x) => x.id === p.id);
         if (!p.site_url) return { id: p.id, ...demoSite("act", "add_site", "off", "off", "off") };
         if (other >= 0) return { id: p.id, ...DEMO_SITES[other % DEMO_SITES.length] };
         return { id: p.id, ...(main ? demoFacts(demoSite("run", "ok", "on", google ? "on" : "off", "on"), 71, 820, 5.2) : demoSite("act", "ask_access", "off", "off", "off")) };
-      });
+      })()));
     },
     async siteSummary(id) {
       return (await this.sitesOverview()).find((x) => x.id === id) ?? null;
@@ -2345,7 +2351,9 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const site = (await this.sitesOverview()).find((x) => x.id === id);
       const project = ((await this.me()) as Me).projects?.find((p) => p.id === id);
       if (!site || !project) throw new ApiRequestError("project_not_found", 404);
-      if (!site.visits) return { week_start: null, week_end: null, lines: [], waiting: "no_sources", bot: true, chats: [] };
+      const linked = state.reportGroups?.[id] === "on" || (state.reportGroups?.[id] === undefined && site.report?.auto === true);
+      const chats: SiteReportChat[] = linked ? [{ id: `${id}-chat`, type: "group", title: "Клиент и Echo AI", weekly: true, state: "active", sent: null, ...state.siteReports?.[id] }] : [];
+      if (!site.visits) return { week_start: null, week_end: null, lines: [], waiting: "no_sources", bot: true, chats };
       const v = site.visits, end = new Date(Date.parse(v.week_start) + 6 * 86_400_000).toISOString().slice(0, 10);
       return {
         week_start: v.week_start, week_end: end, waiting: null, bot: true,
@@ -2353,9 +2361,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
           "Показы в поиске Яндекса: 12 480, было 11 020, +13,2 %", "Клики из поиска Яндекса: 386, было 341, +13,2 %",
           `Визиты без роботов (Метрика): ${v.count}, было ${v.before}${v.pct === null ? " (мало для процентов)" : `, ${v.pct > 0 ? "+" : ""}${v.pct} %`}`,
           "Наши статьи Echo AI: вышло за неделю 2, всего 14", "Google: в кабинете"],
-        chats: site.group === "stopped" ? [] : [
-          { id: `${id}-chat`, type: "group", title: "Клиент и Echo AI", weekly: false, state: "active", sent: null, ...state.siteReports?.[id] },
-        ],
+        chats,
       };
     },
     async siteReportPdf() {
@@ -2366,10 +2372,35 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async sendSiteReport(id) {
       need();
       await delay(150);
-      if (state.siteReports?.[id]) throw new ApiRequestError("already_queued", 409);
+      if (state.siteReports?.[id]?.sent) throw new ApiRequestError("already_queued", 409);
       (state.siteReports ??= {})[id] = { weekly: true, sent: "pending" };
       save();
       return { now: true };
+    },
+    async connectReportGroup(id) {
+      need();
+      await delay(150);
+      (state.reportGroups ??= {})[id] = 0;
+      save();
+      return { id, link: "https://t.me/echo_ai_demo_bot?startgroup=demo", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
+    },
+    async reportGroupState(id) {
+      need();
+      await delay(150);
+      const polls = state.reportGroups?.[id];
+      if (typeof polls === "number") {
+        state.reportGroups![id] = polls >= 1 ? "on" : polls + 1;
+        if (polls >= 1) (state.siteReports ??= {})[id] = { weekly: true, sent: null };
+        save();
+      }
+      return state.reportGroups?.[id] === "on" ? { state: "connected", chat: { type: "group", title: "Клиент и Echo AI" } } : { state: "waiting", chat: null };
+    },
+    async disconnectReportChat(id) {
+      need();
+      await delay(150);
+      (state.reportGroups ??= {})[id] = "off";
+      delete state.siteReports?.[id];
+      save();
     },
     async createProject(input) {
       need();

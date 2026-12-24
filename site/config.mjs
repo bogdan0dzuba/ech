@@ -44,7 +44,7 @@ export const SITE = {
   metrikaId: normMetrika(env.METRIKA_ID),
   // Контакты. Почта по умолчанию та же, что в опубликованной оферте и политике.
   contact: {
-    email: env.CONTACT_EMAIL || 'mail@micelit.ru',
+    email: env.CONTACT_EMAIL || 'bogdan.info.dzuba@gmail.com',
     telegram: normTelegram(env.CONTACT_TELEGRAM || ''), // https://t.me/имя или @имя
   },
   // Бесплатный аудит по адресу сайта (форма на главной). AUDIT_API = адрес сервера проверки.
@@ -62,7 +62,7 @@ export const SITE = {
   legal: {
     name: 'ИП Дзюба Богдан Александрович',
     operator: 'индивидуальный предприниматель Дзюба Богдан Александрович, ИНН 780457701365, ОГРНИП 325784700177463',
-    email: 'mail@micelit.ru',
+    email: 'bogdan.info.dzuba@gmail.com',
   },
   updated: '2026-12-24',
   caseDate: '04.12.2026',

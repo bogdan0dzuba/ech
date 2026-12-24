@@ -676,7 +676,7 @@ def test_operation_fields(bank):
 
 @pytest.mark.parametrize("cursor", ["last", 7])
 def test_cursor_without_continuation_is_the_end(cursor):
-    """Банк присылает nextCursor всегда, и когда операций нет."""
+    """nextCursor может прийти и тогда, когда операций больше нет."""
     calls = []
 
     def statement(ops, then):
@@ -710,6 +710,14 @@ def test_full_page_is_never_taken_for_the_end(monkeypatch):
 
     with pytest.raises(bank_api.BankError, match="bad_answer"):
         bank_api.BankApi(BANK_TOKEN, same_cursor).incomes(account, now(), frozenset())
+
+    turns = iter(range(9))
+
+    def same_page(_path, _headers):  # банк не учел отметку: сама отметка новая, а порция та же
+        return 200, json.dumps({"operations": [op("a")], "nextCursor": str(next(turns))}, default=float).encode()
+
+    with pytest.raises(bank_api.BankError, match="bad_answer"):
+        bank_api.BankApi(BANK_TOKEN, same_page).incomes(account, now(), frozenset())
 
     def refused(path, _headers):
         return (400, b"") if "cursor=" in path else same_cursor(path, _headers)

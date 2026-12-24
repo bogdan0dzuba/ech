@@ -219,8 +219,13 @@ class BankApi:
                 if found.setdefault(income.operation_id, income).amount != income.amount:  # один номер, разные суммы
                     unclear.append((income.at, income.has_time))
             cursor = data.get("nextCursor")
-            # банк присылает nextCursor и тогда, когда продолжать нечего: конец это порция без новых операций
-            if not cursor or len(seen) == before:
+            # nextCursor может прийти и тогда, когда продолжать нечего (так делает песочница банка). Конец это неполная
+            # порция без новых операций; полная значит, что банк не учел отметку и остаток выписки мы не видели
+            if not cursor:
+                break
+            if len(seen) == before:
+                if size >= PAGE:
+                    raise BankError("bad_answer", "выписка: полная порция повторилась")
                 break
             if not isinstance(cursor, (str, int)) or cursor == params.get("cursor") and size >= PAGE:
                 raise BankError("bad_answer", "выписка: отметка продолжения " + shape_of(cursor))

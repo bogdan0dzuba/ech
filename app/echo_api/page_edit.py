@@ -291,7 +291,7 @@ def _choice(db: Session, site_id) -> PageEditSetting | None:
 
 
 def _by_connection(db: Session, site_id) -> bool:
-    """Правка включена вместе с подключением репозитория (решение __PR__): о ней сказано в тексте, с которым его
+    """Правка включена вместе с подключением репозитория (решение 1638): о ней сказано в тексте, с которым его
     подключили, или это внутренний проект. Подключенным раньше прежний текст обещал сливать только статьи."""
     client = db.scalar(select(Client).join(Site, Site.client_id == Client.id).where(Site.id == site_id))
     row = repo_access.get(db, client.id) if client is not None else None

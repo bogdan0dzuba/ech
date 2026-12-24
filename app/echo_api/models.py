@@ -2376,6 +2376,45 @@ class BankIncomeSeen(Base):
     seen_at: Mapped[datetime] = _ts()
 
 
+class StaffChat(Base):
+    """Личный Telegram сотрудника для диагностики сайтов (notify.site_bot, миграция 0135). Код только как sha256."""
+
+    __tablename__ = "staff_chat"
+    __table_args__ = (
+        UniqueConstraint("code_sha256", name="uq_staff_chat_code"),
+        UniqueConstraint("tg_chat_id", name="uq_staff_chat_tg"),
+        CheckConstraint("(code_sha256 IS NULL) = (code_expires_at IS NULL)", name="ck_staff_chat_code"),
+        CheckConstraint("(tg_chat_id IS NULL) = (linked_at IS NULL)", name="ck_staff_chat_linked"),
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"), primary_key=True)
+    code_sha256: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    code_expires_at: Mapped[datetime | None] = _ts(nullable=True)
+    tg_chat_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    linked_at: Mapped[datetime | None] = _ts(nullable=True)
+
+
+class StaffAuditSend(Base):
+    """Просьба сотрудника прислать отчет в Telegram (миграция 0135). Незакрытая просьба на отчет у человека одна.
+    Удаляется вместе с отчетом или сотрудником."""
+
+    __tablename__ = "staff_audit_send"
+    __table_args__ = (
+        CheckConstraint("status IN ('pending', 'sending', 'sent', 'failed', 'cancelled')",
+                        name="ck_staff_audit_send_status"),
+        Index("uq_staff_audit_send_open", "report_id", "user_id", unique=True,
+              postgresql_where=text("status IN ('pending', 'sending')")),
+        Index("ix_staff_audit_send_user", "user_id"),
+    )
+    id: Mapped[uuid.UUID] = _id()
+    report_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("audit_report.id", ondelete="CASCADE"))
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("app_user.id", ondelete="CASCADE"))
+    status: Mapped[str] = mapped_column(String(10), default="pending", server_default="pending")
+    attempts: Mapped[int] = mapped_column(SmallInteger, default=0, server_default="0")
+    created_at: Mapped[datetime] = _ts(default=now, server_default=sa.func.now())
+    claimed_at: Mapped[datetime | None] = _ts(nullable=True)
+    not_before: Mapped[datetime | None] = _ts(nullable=True)
+
+
 class AccessGrant(Base):
     """Допуск по логину Яндекса или e-mail до того, как человек вошел (решение 52, миграция 0010).
 

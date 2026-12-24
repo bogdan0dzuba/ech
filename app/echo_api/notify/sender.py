@@ -518,6 +518,13 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001 - только тип, без текста
         print("приходы на счет: ошибка %s" % type(e).__name__, file=sys.stderr)
         counts["bank_error"] += 1
+    try:  # отчеты сотрудникам: что не ушло сразу после проверки (отказ связи, перезапуск службы)
+        from echo_api.notify import site_bot
+
+        counts.update({"site_" + k: v for k, v in site_bot.deliver(factory or session_factory()).items()})
+    except Exception as e:  # noqa: BLE001 - только тип, без текста
+        print("диагностика сайтов: ошибка %s" % type(e).__name__, file=sys.stderr)
+        counts["site_error"] += 1
     try:  # операции счетов в «Финансы» (Issue #1613): тем же токеном, раз в час
         from echo_api.finance import bank_sync
 

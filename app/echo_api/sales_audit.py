@@ -16,7 +16,24 @@ from echo_api.models import AppUser, AuditReport
 
 LIMIT_STAFF = ((3600, 30), (86400, 100))
 LIST_MAX = 100
+pdf_limiter = audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0])  # файлов в час на человека: с экрана и через бота
 ACTIVE = ("queued", "running")
+
+
+class _ThenDeliver:
+    """Очередь, которая после каждой проверки отправляет готовые отчеты тем, кто просил их в Telegram."""
+
+    def __init__(self, runner):
+        self._runner = runner
+
+    def submit(self, fn) -> None:
+        from echo_api.notify import site_bot
+
+        def job() -> None:
+            fn()
+            site_bot.deliver_quietly()
+
+        self._runner.submit(job)
 
 
 def _subject(user: AppUser) -> str:
@@ -52,7 +69,7 @@ def start(db: Session, user: AppUser, raw_url, prober, runner) -> AuditReport:
     if fresh is not None and not _complete(fresh):
         fresh = None
     row = audit_service.accept(db, url, host, explicit, fresh, [("staff", "staff", _subject(user), LIMIT_STAFF)],
-                               prober, runner, staff_at=func.now(), staff_by=user.id)
+                               prober, _ThenDeliver(runner), staff_at=func.now(), staff_by=user.id)
     access.audit(db, user, "site_audit.create", row.id)
     db.commit()
     return row

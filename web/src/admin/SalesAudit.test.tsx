@@ -8,6 +8,7 @@ import { saveBlob } from "./ledgerModel";
 import SalesAudit, { salesAuditErrorText } from "./SalesAudit";
 
 vi.mock("./ledgerModel", () => ({ saveBlob: vi.fn() }));
+vi.mock("./SiteBot", () => ({ default: () => null })); // свой тест: SiteBot.test.tsx
 
 const row = (over: Partial<SiteAudit> = {}): SiteAudit => ({
   id: "r1", domain: "company.example", status: "done", site_status: "ok", by: "Дарина", created_at: "2026-12-24T15:00:00Z",

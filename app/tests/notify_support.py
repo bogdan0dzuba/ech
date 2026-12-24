@@ -5,6 +5,8 @@ import threading
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from email.parser import BytesParser
+from email.policy import HTTP
 
 from fastapi.testclient import TestClient
 from helpers import ORIGIN, sign_in
@@ -50,10 +52,27 @@ class FakeTelegram:
         """Все сообщения чатам: текстом и таблицей (отчет)."""
         return [body for method, body in self.calls if method in ("sendMessage", "sendRichMessage")]
 
-    def transport(self, path, body):
+    def files(self):
+        """Отправленные файлы: поля запроса, имя, тип и байты."""
+        return [body for method, body in self.calls if method == "sendDocument"]
+
+    @staticmethod
+    def _form(body, content_type):
+        """Разбор multipart почтовым разборщиком, а не нашим кодом сборки."""
+        parsed = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + content_type.encode() + b"\r\n\r\n" + body)
+        fields = {}
+        for part in parsed.iter_parts():
+            name, data = part.get_param("name", header="content-disposition"), part.get_payload(decode=True)
+            if part.get_filename():
+                fields.update(file=data, filename=part.get_filename(), mime=part.get_content_type())
+            else:
+                fields[name] = data.decode()
+        return fields
+
+    def transport(self, path, body, content_type=None):
         assert path.startswith("/bot" + TOKEN + "/"), "токен бота должен быть только в пути запроса"
         method = path.rsplit("/", 1)[-1]
-        payload = json.loads(body)
+        payload = json.loads(body) if content_type is None else self._form(body, content_type)
         with self.lock:
             self.calls.append((method, payload))
             queue = self.script.get(method)
@@ -69,7 +88,7 @@ class FakeTelegram:
             result = {"id": 123456789, "is_bot": True, "username": BOT}
         elif method == "getWebhookInfo":
             result = {"url": "https://api.echo-ai.tech/tg/notify", "pending_update_count": 2}
-        elif method in ("sendMessage", "sendRichMessage"):
+        elif method in ("sendMessage", "sendRichMessage", "sendDocument"):
             with self.lock:
                 self.message_id += 1
                 result = {"message_id": self.message_id}

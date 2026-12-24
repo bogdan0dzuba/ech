@@ -2,6 +2,7 @@
 
 Доступ: раздел «clients» (открыт админам по умолчанию). Не путать с admin_leads_routes.py (заявки с лендинга) и
 admin_audit_routes.py (журнал действий). Домен в журнал не пишется: в нем только номер отчета.
+`/bot`: свой личный чат сотрудника для диагностики через бота (notify.site_bot).
 """
 import uuid
 
@@ -14,11 +15,11 @@ from echo_api import audit_service, sales_audit
 from echo_api.admin_routes import Admin, require_admin, require_section
 from echo_api.audit_service import AuditError
 from echo_api.database import get_db
+from echo_api.notify import bot, site_bot
 from echo_api.route_tools import NO_STORE, reply
 
 router = APIRouter(prefix="/api/admin/site-audits", dependencies=[Depends(require_admin)])
 require_clients = require_section("clients")
-pdf_limiter = audit_service.MemoryLimiter(*audit_service.LIMIT_PDF[0])
 
 
 class SiteIn(BaseModel):
@@ -45,13 +46,34 @@ def site_audit_start(body: SiteIn, admin: Admin = Depends(require_clients), db: 
     return reply({"id": str(row.id)}, 202)
 
 
+@router.get("/bot")
+def site_bot_view(admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    return reply(site_bot.view(db, admin.user))
+
+
+@router.post("/bot/code")
+def site_bot_code(admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    """Одноразовая ссылка на 30 минут в личный чат с ботом."""
+    username = bot.bot_username(db)
+    if username is None:
+        return reply({"error": "not_configured"}, 409)
+    code, expires = site_bot.issue(db, admin.user)
+    return reply({"link": "https://t.me/%s?start=%s" % (username.lstrip("@"), code), "expires_at": expires.isoformat()})
+
+
+@router.delete("/bot")
+def site_bot_unlink(admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
+    site_bot.unlink(db, admin.user)
+    return reply(site_bot.view(db, admin.user))
+
+
 @router.post("/{report_id}/pdf")
 def site_audit_pdf(report_id: str, admin: Admin = Depends(require_clients), db: Session = Depends(get_db)):
     try:
         number = uuid.UUID(report_id)
     except ValueError:
         return reply({"error": "not_found"}, 404)
-    wait = pdf_limiter.allow(str(admin.user.id))
+    wait = sales_audit.pdf_limiter.allow(str(admin.user.id))
     if wait is not None:
         return reply({"error": "rate_limited"}, 429, {"Retry-After": str(wait)})
     try:

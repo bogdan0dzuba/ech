@@ -5,6 +5,7 @@
 - тело не больше 64 КБ; update_id пишется (ON CONFLICT DO NOTHING) в той же транзакции, что и обработка: сбой
   обработки откатывает отметку, Telegram повторит доставку; повтор уже принятого update_id ничего не делает;
 - ответ на команду уходит в теле ответа webhook (method sendMessage), исходящих запросов обработчик не делает;
+- в личном чате сотрудника адрес сайта запускает диагностику (notify.site_bot);
 - остальные сообщения бот игнорирует: в группах он не шумит.
 """
 import hmac
@@ -25,7 +26,7 @@ from echo_api import bank_income, crypto, tg_channel
 from echo_api.database import get_db
 from echo_api.models import Client, NotifyChat, NotifyTgUpdate, TeamAlertChat, now
 from echo_api.notify import bot as bot_mod
-from echo_api.notify import digest, link, profile, team
+from echo_api.notify import digest, link, profile, site_bot, team
 from echo_api.notify import report as notify_report
 from echo_api.publishing.content import audit as client_audit
 
@@ -287,7 +288,8 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
         return None
     found = _COMMAND.fullmatch(text.strip()) if isinstance(text, str) else None
     if found is None:
-        return None
+        ask = isinstance(text, str) and chat_type == "private" and site_bot.on_text(db, chat_id, text)
+        return _say(chat_id, ask) if ask else None
     name, target, rest = found.group(1).lower(), found.group(2), (found.group(3) or "").strip()
     if target is not None and target.lower() != bot.lstrip("@").lower():
         return None  # команда другому боту в той же группе
@@ -312,7 +314,9 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
 def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code: str,
            thread: Optional[int] = None) -> str | dict:
     if not code:  # открыл бота сам, без ссылки из кабинета
-        return profile.welcome()
+        return (site_bot.welcome(db, chat_id) if chat_type == "private" else None) or profile.welcome()
+    if site_bot.is_code(code):  # диагностика сайтов, только личный чат сотрудника
+        return site_bot.say(site_bot.TEXT_OK) if site_bot.redeem(db, code, chat_id, chat_type) else site_bot.TEXT_BAD
     if team.is_team_code(code):  # оповещения команды, а не сводки клиента (решение 1228)
         if not team.redeem(db, code, chat_id, chat_type):
             return TEXT_TEAM_BAD
@@ -366,6 +370,8 @@ def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
             return TEXT_TEAM_STATUS
         if chat_type == "private" and bank_income.chat_id(db) == chat_id:
             return bank_income.TEXT_STATUS
+        if chat_type == "private" and site_bot.works_in(db, chat_id):
+            return site_bot.TEXT_STATUS
         return TEXT_NOTHING if chat_type == "private" else None
     if chat_type != "private":
         # в группе команду видит и вызывает любой участник: названий кабинетов и настроек не показываем

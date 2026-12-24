@@ -151,6 +151,7 @@ import {
   type AuditEntry,
   type AuditLead,
   type SiteAudit,
+  type SiteBotState,
   type AuditLeadCounts,
   type AuditLeadPage,
   type AuditPage,
@@ -2013,12 +2014,22 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
   };
 }
 
-export function normalizeBankCode(raw: unknown): { link: string; expires_at: string } {
+/** Ссылка привязки личного чата. prefix: для чего код. */
+function normalizeStartCode(raw: unknown, prefix: string): { link: string; expires_at: string } {
   const r = asObj(raw);
   const expires = strOrNull(r.expires_at);
-  if (typeof r.link !== "string" || !/^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=bank-[A-Za-z0-9_-]+$/.test(r.link) || !expires)
-    throw new ApiRequestError("bad_response", 502);
-  return { link: r.link, expires_at: expires };
+  const m = typeof r.link === "string" ? /^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=([a-z]+-)[A-Za-z0-9_-]+$/.exec(r.link) : null;
+  if (!m || m[1] !== prefix || !expires) throw new ApiRequestError("bad_response", 502);
+  return { link: m[0], expires_at: expires };
+}
+
+export const normalizeBankCode = (raw: unknown) => normalizeStartCode(raw, "bank-");
+export const normalizeSiteBotCode = (raw: unknown) => normalizeStartCode(raw, "site-");
+
+export function normalizeSiteBot(raw: unknown): SiteBotState {
+  const r = asObj(raw);
+  if (typeof r.linked !== "boolean") throw new ApiRequestError("bad_response", 502);
+  return { linked: r.linked, code_pending: r.code_pending === true };
 }
 
 export function normalizeTeamAlertCode(raw: unknown): TeamAlertCode {
@@ -4528,6 +4539,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("not_ready", 409);
       return res.blob();
     },
+    getSiteBot: async () => normalizeSiteBot(await must<unknown>("GET", "/api/admin/site-audits/bot")),
+    issueSiteBotCode: async () => normalizeSiteBotCode(await must<unknown>("POST", "/api/admin/site-audits/bot/code")),
+    unlinkSiteBot: async () => normalizeSiteBot(await must<unknown>("DELETE", "/api/admin/site-audits/bot")),
     listAuditLeads: async (q = {}) => {
       const p = new URLSearchParams();
       if (q.status) p.set("status", q.status);

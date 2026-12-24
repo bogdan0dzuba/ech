@@ -58,6 +58,8 @@ def branch_of(mark: str) -> str:
 
 
 class MergeRepo(RepoChannel):
+    trust_no_rules_plan = True  # разрешение владельца: сливаем, если «GitHub не видит препятствий»
+
     def __init__(self, client, fmt, *, on_access_problem=None, app_rules: bool = False):
         super().__init__(client, fmt, marker_secret=os.urandom(32), on_access_problem=on_access_problem,
                          app_rules=app_rules)

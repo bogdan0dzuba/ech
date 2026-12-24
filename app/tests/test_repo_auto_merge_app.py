@@ -5,7 +5,8 @@ import pytest
 from fake_github import REPO, TOKEN, FakeGitHub
 from test_site_repo_adapter import Live, fmt, item
 
-from echo_api.publishing.github_repo import GitHubClient, RepoChannel
+from echo_api.publishing.github_repo import GitHubClient, RepoChannel, blob_sha
+from echo_api.publishing.page_repo import PageRepo
 
 CHECKS = {"type": "required_status_checks", "ruleset_id": 11,
           "parameters": {"required_status_checks": [{"context": "build"}],
@@ -308,18 +309,36 @@ def free_plan(branch=FREE_BRANCH, status=403, body=FREE_RULES):
     return gh
 
 
+def edited(gh, app_rules=True):
+    """Согласованная правка вышедшей страницы: путь page_edit (PageRepo). Возвращает итог слияния."""
+    old, new = b"---\ntitle: a\n---\nold\n", b"---\ntitle: a\n---\nnew\n"
+    path = fmt().path("page")
+    gh.branches["main"]["files"][path] = old
+    repo = PageRepo(GitHubClient(TOKEN, REPO, transport=gh.transport()), fmt(), app_rules=app_rules)
+    number, _ = repo.propose(mark="a" * 32, path=path, before_blob=blob_sha(old), data=new, title="x", body="x")
+    return repo.merge_edit(number, mark="a" * 32, path=path, before_blob=blob_sha(old), after_blob=blob_sha(new),
+                           title="x", allowed=lambda: True)
+
+
 @pytest.mark.parametrize("app_rules", [True, False])
-def test_private_repo_on_free_plan_is_merged(app_rules):
+def test_page_edit_in_private_repo_on_free_plan_is_merged(app_rules):
     gh = free_plan()
-    ch, it, blob = opened(gh, app_rules)
-    assert ch.merge(it, "1", blob).merged and len(gh.merges) == 1
+    assert edited(gh, app_rules).merged and len(gh.merges) == 1
 
 
 def test_free_plan_still_needs_clean_state():
     gh = free_plan()
-    ch, it, blob = opened(gh)
     gh.mergeable_state = "unstable"
-    assert ch.merge(it, "1", blob).code == "refused" and gh.merges == []
+    assert edited(gh).code == "refused" and gh.merges == []
+
+
+@pytest.mark.parametrize("app_rules", [True, False])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_article_on_free_plan_is_left_to_the_owner(app_rules, enabled):
+    """Согласие на автослияние статей обещает не сливать ветку с настроенной защитой вовсе, даже недействующей."""
+    gh = free_plan(branch={**FREE_BRANCH, "protection": {"enabled": enabled}})
+    ch, it, blob = opened(gh, app_rules)
+    assert ch.merge(it, "1", blob).code == "protected" and gh.merges == []
 
 
 @pytest.mark.parametrize("status,body", [
@@ -339,8 +358,7 @@ def test_free_plan_still_needs_clean_state():
 ])
 def test_any_other_refusal_to_read_rules_is_protected(status, body):
     gh = free_plan(status=status, body=body)
-    ch, it, blob = opened(gh)
-    assert ch.merge(it, "1", blob).code == "protected" and gh.merges == []
+    assert edited(gh).code == "protected" and gh.merges == []
 
 
 @pytest.mark.parametrize("branch", [
@@ -353,5 +371,4 @@ def test_any_other_refusal_to_read_rules_is_protected(status, body):
 ])
 def test_plan_refusal_is_not_trusted_unless_protected_is_exactly_false(branch):
     gh = free_plan(branch=branch)
-    ch, it, blob = opened(gh)
-    assert ch.merge(it, "1", blob).code == "protected" and gh.merges == []
+    assert edited(gh).code == "protected" and gh.merges == []

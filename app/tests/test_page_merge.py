@@ -41,7 +41,7 @@ from echo_api.models import (
 from echo_api.publishing import live_page, redirects
 from echo_api.publishing import page_file as pf
 from echo_api.publishing.base import Rejected
-from echo_api.publishing.github_repo import GitHubClient, mark_line
+from echo_api.publishing.github_repo import NO_RULES_PLAN, GitHubClient, mark_line
 from echo_api.publishing.merge_repo import Change, MergeRepo
 from echo_api.publishing.page_links import page_id
 from echo_api.publishing.page_repo import PageRepoError
@@ -336,6 +336,17 @@ def test_file_that_stopped_being_plain_before_the_merge(st):
     st.gh.mergeable_state = "clean"
     st.sweep()
     assert st.gh.merges == [] and RULES not in st.main() and st.status("a") == ["stale"]
+
+
+@pytest.mark.parametrize("protected, merged", [(False, True), (True, False)])
+def test_private_repo_on_free_plan(st, protected, merged):
+    """403 о бесплатном тарифе не защита, если protected ровно false (решение 1588)."""
+    st.gh.branch_json = {"name": "main", "protected": protected, "protection": {"enabled": True}}
+    st.gh.rules_refuse = (403, {"message": NO_RULES_PLAN, "status": "403"})
+    st.propose(("a", "silnaya"))
+    st.approve("a")
+    st.sweep()
+    assert bool(st.gh.merges) is merged
 
 
 def test_return_does_not_wait_for_a_stuck_request(st):

@@ -29,6 +29,15 @@ function show(first: PageMergeState, { role = "owner", staff = false, ...over }:
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 
 describe("Объединение страниц", () => {
+  it("сайт не снимает страницы (Issue #1584): новых не убираем, список разобрать и вернуть страницу можно", async () => {
+    show(normalizePageMerge(demoPageMerge({ reach: { edits: "ok", merges: "stopped", match: "yes", pages: 4, missing: 0, checked_at: null }, items: [proposed(), demoMerge()] })));
+    expect((await screen.findByText(/Объединение остановлено/)).textContent).toContain("клиента ни о чем не просим");
+    expect(screen.queryByLabelText("Список страниц")).toBeNull();
+    expect(screen.queryByText(/Согласовать все/)).toBeNull();
+    expect(screen.getByText("Убрать из списка")).toBeTruthy();
+    expect(screen.getByText("Вернуть страницу")).toBeTruthy();
+  });
+
   it("выключено: включается только после галочки, с версией прочитанного текста", async () => {
     const api = show(demoPageMerge({ enabled: false, items: [], batches: [] }));
     const button = (await screen.findByText("Разрешить объединение страниц", { selector: "button" })) as HTMLButtonElement;

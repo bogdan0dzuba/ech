@@ -9,6 +9,7 @@ from pydantic import Field
 from sqlalchemy.orm import Session
 
 from echo_api import page_merge as pm
+from echo_api import repo_reach
 from echo_api.api_routes import Current, current, owner
 from echo_api.database import get_db
 from echo_api.page_edit_routes import ListedIn, PermissionIn, Strict, _error
@@ -53,8 +54,11 @@ def get_page_merge(cur: Current = Depends(current), db: Session = Depends(get_db
 
 @router.put("/permission")
 def put_permission(body: PermissionIn, cur: Current = Depends(owner), db: Session = Depends(get_db)):
-    return _run(cur, db, pm.set_permission, user_id=cur.user.id, on=body.enabled, version=body.version,
-                repo=body.repo, site_url=body.site_url)
+    out = _run(cur, db, pm.set_permission, user_id=cur.user.id, on=body.enabled, version=body.version,
+               repo=body.repo, site_url=body.site_url)
+    if body.enabled and isinstance(out, dict):
+        repo_reach.check_later(cur.client.id)  # до первой правки узнаем, дойдет ли она до сайта (Issue #1584)
+    return out
 
 
 @router.post("/proposals")

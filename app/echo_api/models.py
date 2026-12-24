@@ -551,6 +551,10 @@ class RepoAccess(Base):
     # согласие клиента «сливать статьи автоматически» (Issue #755): когда и с какой версией текста; пусто = выключено
     auto_merge_at: Mapped[datetime | None] = _ts(nullable=True)
     auto_merge_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # дойдет ли правка страницы до сайта (repo_reach, Issue #1584, миграция 0125): итог и время последней попытки
+    reach: Mapped[dict | None] = mapped_column(
+        JSON(none_as_null=True).with_variant(JSONB(none_as_null=True), "postgresql"), nullable=True)
+    reach_at: Mapped[datetime | None] = _ts(nullable=True)
 
 
 class RepoBlobApproval(Base):

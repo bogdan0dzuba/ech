@@ -46,6 +46,7 @@ class FakeGitHub:
         self.mergeable_state = "clean"  # clean, blocked, behind, unstable, dirty, unknown, None
         self.protected = False  # защита ветки по умолчанию (GET branches/<ветка>)
         self.rules = []  # правила наборов для ветки по умолчанию (GET rules/branches/<ветка>)
+        self.rules_refuse = None  # (код, тело) вместо правил: отказ GitHub в GET rules/branches/<ветка>
         self.branch_json = None  # ответ GET branches/<ветка по умолчанию> целиком (снятый с настоящего GitHub)
         self.rulesets = {}  # номер набора -> current_user_can_bypass в ответе GET rulesets/<номер> (нет: 404)
         self.repo_flags = {}
@@ -211,6 +212,8 @@ class FakeGitHub:
                                                  "enforcement_level": "everyone" if classic else "off",
                                                  "contexts": [], "checks": []}}})
         m = re.fullmatch(r"/rules/branches/(.+)", rest)
+        if m and method == "GET" and self.rules_refuse is not None:
+            return httpx.Response(self.rules_refuse[0], json=self.rules_refuse[1])
         if m and method == "GET":  # постранично, как GitHub: per_page по умолчанию 30, максимум 100, ссылка Link
             rules = self.rules if unquote(m.group(1)) == self.default else []
             per, page = min(int(params.get("per_page", 30)), 100), int(params.get("page", 1))

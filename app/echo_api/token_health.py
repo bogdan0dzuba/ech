@@ -543,20 +543,21 @@ def _main() -> int:
     # busy (идет другой прогон) и google_not_configured (выключатель) не ошибки
     bad = ("key_unavailable", "error", "alert_failed", "not_checked")
     failed = any(counts[k] or counts["google_" + k] for k in bad)
-    repo_failed = _repo_health(session_factory)
+    repo_failed = _repo_health(session_factory, started)
     numbers_failed = _collect_numbers(session_factory, started, counts)
     gate_failed = _index_gate(session_factory)
     return 1 if numbers_failed or gate_failed or repo_failed or failed else 0
 
 
-def _repo_health(session_factory) -> bool:
-    """Суточная проверка доступов к репозиторию сайта и сверка установок приложения GitHub (Issue #824, решение 895
-    (1), echo_api/repo_health.py) до сборщиков чисел: около 3 минут из их общего срока
-    (срок проверяется перед вызовом, часть может выйти за предел на один вызов). True = сбой."""
+def _repo_health(session_factory, started: float) -> bool:
+    """Суточная проверка доступов к репозиторию сайта, сверка установок приложения GitHub (Issue #824, решение 895
+    (1)) и проверка «дойдет ли правка до сайта» (Issue #1584), echo_api/repo_health.py, до сборщиков чисел: до 5 минут
+    из их общего срока, а последний взятый клиент может добавить до 3. После METRICS_DEADLINE путь правок не
+    проверяем: служба не выходит за TimeoutStartSec. True = сбой."""
     from echo_api import repo_health
 
     try:
-        rcounts = repo_health.run(session_factory())
+        rcounts = repo_health.run(session_factory(), reach_until=started + METRICS_DEADLINE)
     except Exception as e:  # noqa: BLE001 - проверка не должна ронять сборщиков
         log.error("Проверка доступов к репозиторию упала: %s", type(e).__name__)
         return True

@@ -295,6 +295,8 @@ def revoke_token(token: str, *, transport=None) -> bool:
 
 
 RULES_PAGE = 100  # правил ветки на одной странице GET rules/branches (максимум GitHub)
+# тело 403 на GET rules/branches у закрытого репозитория на бесплатном тарифе (Issue #755): правила ветки там не действуют
+NO_RULES_PLAN = "Upgrade to GitHub Pro or make this repository public to enable this feature."
 
 class RepoChannel:
     """Канал `site` для сайта из репозитория (контракт ChannelAdapter, решение 47). Состояние не хранит."""
@@ -303,6 +305,9 @@ class RepoChannel:
     channel = "site"
     auto_reconcile = True  # шаги повторяемы и находят свой PR по метке: сверка не дает дублей
     max_open = MAX_OPEN_PRS
+    # статьи: согласие клиента обещает не сливать ветку с настроенной защитой вовсе, а на бесплатном тарифе она может быть
+    # настроена, но не действовать. Правкам и объединению страниц их разрешение это позволяет (PageRepo, MergeRepo)
+    trust_no_rules_plan = False
 
     def __init__(self, client: GitHubClient, fmt: RepoFormat, *, marker_secret: bytes, live_check=None,
                  on_access_problem=None, auto_merge: bool = False, app_rules: bool = False):
@@ -543,7 +548,10 @@ class RepoChannel:
         всегда: ее подробности и список обхода без права Administration не прочитать. GitHub ставит `protected: true` и
         ветке только с наборами правил (описание API: «branch protections or rulesets»), классическую защиту отличает
         `protection.enabled`: `protected: true` при `protection.enabled: false` значит «только наборы», читаем правила
-        (решение 1024 (1)); нет поля `protection` или оно не false: защита."""
+        (решение 1024 (1)); нет поля `protection` или оно не false: защита. Один отказ в чтении правил не защита, и
+        только для правок страниц (trust_no_rules_plan): у закрытого репозитория на бесплатном тарифе GitHub отвечает 403
+        NO_RULES_PLAN, наборы там не действуют. Верим ему при точном тексте и `protected` ровно false; `protection.enabled`
+        при этом бывает true: возможно, защита настроена, но не применяется (docs/SITE-REPO.md, раздел 4а)."""
         self._rule_methods = None
         r = self._gh.call("GET", self._gh.repo_path("/branches/" + _segments(branch)))
         if r.status >= 500:
@@ -560,6 +568,9 @@ class RepoChannel:
                               params={"per_page": RULES_PAGE})
         if rules.status >= 500:
             raise _Transport(sent=True)
+        if (self.trust_no_rules_plan and rules.status == 403 and r.data.get("protected") is False
+                and isinstance(rules.data, dict) and rules.data.get("message") == NO_RULES_PLAN):
+            return False
         if (rules.status != 200 or not isinstance(rules.data, list) or len(rules.data) >= RULES_PAGE
                 or 'rel="next"' in (rules.headers.get("link") or "")):
             return True

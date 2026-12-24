@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from test_client_invites import URL as INVITES
 from test_client_invites import _pay, _prepare_paid, boss, box, invite  # noqa: F401
 from test_client_payments import add, clean, tx  # noqa: F401
-from test_person_locks import H, act, meet, staff_site
+from test_person_locks import PUT_SITE, H, act, meet, staff_site
 from test_service_package import make_pkg
 from test_strategy_next import cycle, deliver, planned, tick, versions, write  # noqa: F401
 from test_team_project import enroll
@@ -168,6 +168,32 @@ def test_checking_payments_and_moving_paid_periods(cycle, db, monkeypatch, work)
     assert (done, moved) == (True, 1)
 
 
+def test_agreeing_the_plan_and_joining_the_accounts(cycle, db, monkeypatch):  # noqa: F811
+    """Клиент согласует план, а в другой вкладке привязывает способ входа аккаунта, где лежит этот проект."""
+    cid, first = cycle
+    write(db, cid, planned(first))
+    assert tick(db) == 1
+    plan = versions(db, cid)[-1]
+    today = service_package.today()
+    db.add(ClientPayment(client_id=cid, amount_minor=1, paid_on=today, period_from=today,
+                         period_to=today + timedelta(days=70)))
+    if service_package.open_package(db, cid) is None:
+        make_pkg(db, db.get(Client, cid), today, term=2)
+    person = AppUser(yandex_uid="77", yandex_login="ivan", display_name="Иван")
+    db.add(person)
+    db.commit()
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    version, sha, uid = plan.version, plan.plan_sha, person.id
+
+    def join(s):  # порядок строк auth_service.link_identity
+        s.scalar(select(AppUser.id).where(AppUser.id == uid).with_for_update())
+        return s.scalar(select(Client.id).where(Client.id == cid).with_for_update())
+
+    agreed, joined = meet(db, act(db, lambda s: strategy_service.approve(s, cid, uid, version, sha).version),
+                          r"^(INSERT INTO audit_log|UPDATE strategy SET)", act(db, join))
+    assert (agreed, joined) == (version, cid)
+
+
 def test_marking_a_receipt_and_entering_the_payment(web, db, monkeypatch):
     """Операции выписки ставят клиента, а в другой вкладке по ней же вводят его оплату."""
     cid, _ = staff_site(web, db, monkeypatch)
@@ -223,6 +249,20 @@ def test_support_mode_and_inviting_the_same_admin(boss, box, db, monkeypatch):  
         db, lambda: boss.post("/api/support/start", json={"client_id": cid, "reason": "вопрос"}, headers=H),
         r"^INSERT INTO support_session", lambda: invite(boss, "ivan@yandex.ru", prepared_client_id=cid))
     assert (opened.status_code, invited.json()) == (200, {"error": "already_registered"}), opened.text
+
+
+def test_second_project_and_saving_the_first_site(web, db, monkeypatch):
+    """Владелец оплаченного проекта заводит второй, а в другой вкладке сохраняет сайт первого."""
+    cid, own = staff_site(web, db, monkeypatch)
+    today = service_package.today()
+    make_pkg(db, db.get(Client, cid), today, term=1)
+    db.add(ClientPayment(client_id=cid, amount_minor=1, paid_on=today, period_from=today,
+                         period_to=today + timedelta(days=40)))
+    db.commit()
+    monkeypatch.setenv("ECHO_PAID_ACCESS", "enforce")
+    saved, made = meet(db, lambda: web.put("/api/site", json=PUT_SITE, headers=own), r"FROM client .*FOR UPDATE$",
+                       lambda: web.post("/api/projects", json={"name": "Второй"}, headers=H))
+    assert (saved.status_code, made.status_code) == (200, 201), (saved.text, made.text)
 
 
 def test_support_mode_and_switching_the_admin_off(web, db, monkeypatch):

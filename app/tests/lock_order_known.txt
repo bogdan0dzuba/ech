@@ -37,3 +37,7 @@ yandex_qa_day article_search_day article_results.py record_search
 client adv:95 publishing/service_publication.py approve
 # обе стороны до этих строк держат замок отчета 719001: сборка берет его без ожидания (pg_try), подсказка такой не видит
 weekly_signal weekly_report_part webmaster_queries.py erase
+
+# проверка оплаты сама держит клиента раньше его оплат, поэтому навстречу никого. Клиент дальше другой: новый проект,
+# его строку вставил этот же запрос, и имя из адреса берет ее же
+client_payment client finance/finance_db.py covers_service

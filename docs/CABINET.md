@@ -2619,7 +2619,8 @@ GA4: текущий день;
   Менять может владелец (403 `owner_only`, в том числе если проект передали, пока шла проверка).
   Ошибки `{error}`: `not_open` 403, `no_site` 409, `key_format`, `key_invalid`, `not_community_key`, `no_wall_right`, `group_taken` 409, `network` 502, `busy` 503, `rate_limited` 429, `consent_required`, `consent_outdated` 409, `not_connected` 409, `service_hold` 409
 - **GET, PUT, DELETE /api/connections/wordpress, POST /api/connections/wordpress/check**
-  Что делает: доступ к сайту на WordPress (решение 76): GET статус (`can_reconcile`: есть право на чужие записи, `edit_others_posts`; от него зависят сверка публикаций и строка «Старые записи сайта» в карточке, ее видит только команда, решение __PR__) `{status, site_url, username, can_reconcile, app_password_confirmed, reason, checked_at, updated_at}` без пароля (любой участник, режим «поддержка»);
+  Что делает: доступ к сайту на WordPress (решение 76): GET статус (`can_reconcile`: есть право на чужие записи, `edit_others_posts`;
+  от него зависят сверка публикаций и строка «Старые записи сайта» в карточке, ее видит только команда, решение __PR__) `{status, site_url, username, can_reconcile, app_password_confirmed, reason, checked_at, updated_at}` без пароля (любой участник, режим «поддержка»);
   PUT `{username, app_password, path}` проверяет на сайте и сохраняет (только владелец;
   422 код проблемы, 409 no_site, site_changed или superseded (пока шла проверка, доступ заменили, отключили или меняли адрес сайта, решение 1432), 429 rate_limited, 503 busy);
   check повторная проверка, более поздний итог более ранняя не затирает, временный сбой сайта статус не меняет и назван в поле `problem`;

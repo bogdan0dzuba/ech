@@ -123,6 +123,28 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.names("ops/deploy-switch"), [])
         self.assertEqual(self.names("api/seo/wordstat.py"), ["api"])
 
+    def test_types_as_in_ci(self):
+        """PR 1378, 1379, 1482, 1518 вернули за красную «backend: типы»: локально ее никто не гонял."""
+        for path in ("app/echo_api/x.py", "app/pyproject.toml", "app/requirements-types.lock", "scripts/mypy_baseline.py"):
+            self.assertIn("типы", self.names(path))
+        for path in ("app/tests/test_x.py", "app/echo_api/x.json", "scripts/x.py"):
+            self.assertNotIn("типы", self.names(path))
+
+    def test_decision_without_mark_is_named(self):
+        head = "20. 23.12.2026 (уточняет решения 5 (кроме п. 12), 6 и 7 и меняет прежнее решение 8; дополняет решение 4; отменяет в решении 9 пункт; не меняет решение 4). "
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {"docs/decisions/5.md": "5. Уточнено решением 20.\n",
+                                   "docs/decisions/6.md": "6. Уточнено решением 120.\n", "docs/decisions/4.md": "4.\n",
+                                   "docs/decisions/3.md": "3.\n", "docs/DECISIONS.md": "7. Старое.\n8. Уточнено решением 20.\n"})
+            (root / "docs/decisions/20.md").write_text(head + "Подменяет решение 3.\n", encoding="utf-8")
+            changed = ["docs/decisions/20.md", "docs/decisions/99.md", "docs/x.md"]
+            self.assertEqual(dc.unmarked_decisions(changed, root=root), [("20", "6"), ("20", "7")])
+            # старое решение, в которое только дописали пометку, чужих напоминаний не дает
+            (root / "docs/decisions/6.md").write_text("6. Дополняет решение 4. Уточнено решением 20.\n", encoding="utf-8")
+            self.assertEqual(dc.unmarked_decisions(["docs/decisions/6.md"], root=root), [])
+            (root / "docs/decisions/__PR__.md").write_text("__PR__. Заменяет решение 4.\n", encoding="utf-8")
+            self.assertEqual(dc.unmarked_decisions(["docs/decisions/__PR__.md"], root=root), [("__PR__", "4")])
+
     def test_guides_reach_their_tests(self):
         """PR 1417: правку guides/*.md инструмент называл проверенной, а тест инструкций падал уже в CI."""
         for path in ("web/src/guides/google-ga4-find.md", "web/src/guides/deleted.md"):
@@ -230,6 +252,17 @@ class PlanTests(unittest.TestCase):
         for text in ("Порядок блокировок НЕ проверен", "0999.py: цикл", "Миграция сама на сервер не уедет", "Повтор только упавшего"):
             self.assertIn(text, out.getvalue())
 
+    def test_hints_for_the_author_before_review(self):
+        for changed, marks, hinted in ((["app/echo_api/a.py"], [("20", "6")], True), (["app/tests/a.py"], [], False)):
+            out = io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(out), mock.patch.multiple(
+                    dc, CACHE=Path(tmp), changed_files=lambda _: changed, read_sources=dict, uncovered=lambda *_: [],  # noqa: B023
+                    plan=lambda *_: [("а", ".", ["true"], 1)], catch_signals=lambda: None, execute=lambda *_: [],
+                    unmarked_decisions=lambda *_: marks):  # noqa: B023
+                self.assertEqual(dc.main([]), 0)
+            self.assertEqual("в решении 6 нет пометки о 20" in out.getvalue(), bool(marks))
+            self.assertEqual("mutate.py --changed" in out.getvalue(), hinted)
+
     def test_crossed_locks_are_shown_even_when_tests_pass(self):
         def run(jobs, env, cores, logs):
             Path(env["ECHO_TEST_LOCK_ORDER"]).write_text(text, encoding="utf-8")
@@ -327,6 +360,110 @@ class MutateTests(unittest.TestCase):
         code, _ = mutate.run(["sh", "-c", "sleep 30 & wait"], "/", 0.3)
         self.assertIsNone(code)
         self.assertLess(time.time() - started, 10)
+
+
+class AutoMutateTests(unittest.TestCase):
+    OLD = "def keep(rows):\n    return rows\n"
+    NEW = ("def keep(rows, who, stop):\n    q = rows.where(who.id == 1, who.on)\n    if stop and who.on:\n        return None\n"
+           "    while stop:\n        break\n    имя = 'я' if stop else 'он'\n    return [r for r in q if r]\n")
+
+    def made(self, text, lines):
+        return [(rank, *mutate.shown(old, new)) for rank, _, (_, old, new) in mutate.auto_mutations(text, "m.py", lines)]
+
+    def test_kinds_of_mutations(self):
+        got = self.made(self.NEW, set(range(1, 9)))
+        self.assertEqual(sorted(g[2] for g in got if g[0] == 0),
+                         ["q = rows.where(True, who.on)", "q = rows.where(who.id == 1, True)"])
+        self.assertEqual(sorted(g[2] for g in got if g[0] == 1),
+                         sorted(["if False:", "if True:", "while False:", "имя = 'я' if False else 'он'", "имя = 'я' if True else 'он'",
+                                 "return [r for r in q if False]", "return [r for r in q if True]"]))
+        self.assertEqual(sorted(g[2] for g in got if g[0] == 2), ["if ((stop)):", "if ((who.on)):"])
+
+    def test_meaning_of_the_rest_is_kept(self):
+        text = "def a(x, y, z):\n    s = 'a\u2028b'\n    if (x or y) and z:\n        return (m := x) and m\n    if __name__ == '__main__':\n        pass\n    if TYPE_CHECKING:\n        pass\n"
+        got = self.made(text, set(range(1, 9)))
+        self.assertIn((2, "if (x or y) and z:", "if ((x or y)):"), got)
+        self.assertIn((2, "if (x or y) and z:", "if ((z)):"), got)
+        self.assertFalse([g for g in got if "__main__" in g[1] or "TYPE_CHECKING" in g[1]])
+        self.assertEqual([g[2] for g in got if "m :=" in g[1]], ["return ((m := x))"])
+        for _, _, (_, old, new) in mutate.auto_mutations(text, "m.py", set(range(1, 9))):
+            compile(text.replace(old, new), "m.py", "exec")
+
+    def test_joining_word_and_short_view(self):
+        for word in ("and", "or"):
+            got = self.made(f"def a(x, y, z):\n    return x {word} y {word} z\n", {2})
+            self.assertIn(f"return ((x) {word} (y))", [g[2] for g in got])
+        self.assertEqual(mutate.shown("a = 1\nif x:\n    pass\n", "a = 1\nif True:\n    pass\n"), ("if x:", "if True:"))
+        self.assertEqual(self.made("def a(rows, c):\n    return rows.where(*c)\n", {2}), [])
+
+    def test_only_changed_lines_and_old_is_unique(self):
+        text = "def a(x):\n    if x:\n        return 1\n\n\ndef b(x):\n    if x:\n        return 2\n"
+        found = mutate.auto_mutations(text, "m.py", {7})
+        self.assertEqual([line for _, line, _ in found], [7, 7])
+        for _, _, (_, old, new) in found:
+            self.assertEqual(text.count(old), 1)
+            self.assertIn("def a(x):\n    if x:", text.replace(old, new))
+        self.assertEqual(mutate.auto_mutations(text, "m.py", {3}), [])
+
+    def test_plan_from_the_working_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = make_repo(tmp, {"app/echo_api/m.py": self.OLD, "app/tests/test_m.py": "x = 1\n"})
+            self.assertEqual(mutate.auto_plan("origin/main", root), ([], 0))
+            (root / "app/echo_api/m.py").write_text(self.NEW, encoding="utf-8")
+            (root / "app/tests/test_m.py").write_text("x = 1 if x else 2\n", encoding="utf-8")
+            (root / "scripts").mkdir()
+            (root / "scripts/new.py").write_text("if 1:\n    pass\n", encoding="utf-8")
+            (root / "scripts/test_new.py").write_text("if 1:\n    pass\n", encoding="utf-8")
+            (root / "scripts/new.sh").write_text("if true; then :; fi\n", encoding="utf-8")
+            made, left = mutate.auto_plan("origin/main", root)
+            self.assertEqual((left, {m[0] for m in made}), (0, {"app/echo_api/m.py", "scripts/new.py"}))
+            self.assertIn("where", made[0][1])  # условия запросов первыми: при пределе они не выпадают
+            self.assertEqual(mutate.auto_plan("origin/main", root, limit=3), (made[:3], len(made) - 3))
+            self.assertEqual({m[0] for m in mutate.auto_plan("origin/main", root, only=mutate.MUTATED[:1])[0]}, {"app/echo_api/m.py"})
+
+    def test_main_takes_changed_or_a_file(self):
+        seen = mock.Mock(return_value=[("m", "поймана")])
+        plan = mock.Mock(return_value=([("a.py", "x", "y")], 2))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.multiple(
+                mutate, check=seen, catch_signals=lambda: None, auto_plan=plan, changed_lines=lambda *_: {"scripts/a.py": {1}},
+                selected_command=lambda *_: ["pytest"]):
+            self.assertEqual(mutate.main(["--changed"]), 0)
+            self.assertEqual(mutate.main(["--changed", "--", "true"]), 0)
+        self.assertEqual([c[0][1] for c in seen.call_args_list], [["pytest"], ["true"]])
+        # без своей команды тесты только сервера, поэтому scripts/ не мутируются и об этом сказано
+        self.assertEqual([c[1]["only"] for c in plan.call_args_list], [("app/echo_api/",), mutate.MUTATED])
+        self.assertEqual(out.getvalue().count("scripts/ не мутирую"), 1)
+        self.assertIn("не проверено из-за предела 2", out.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as only_scripts, mock.patch.multiple(
+                mutate, catch_signals=lambda: None, auto_plan=lambda *_, **__: ([], 0), changed_lines=lambda *_: {"scripts/a.py": {1}}):
+            self.assertEqual(mutate.main(["--changed"]), 2)
+        self.assertNotIn("мутировать нечего", only_scripts.getvalue())
+        for argv in ([], ["m.json"], ["m.json", "--changed", "--", "true"]):
+            with self.assertRaises(SystemExit):
+                mutate.main(argv)
+        with contextlib.redirect_stdout(io.StringIO()), mock.patch.multiple(mutate, check=seen, catch_signals=lambda: None,
+                                                                            auto_plan=lambda *_, **__: ([], 0),
+                                                                            changed_lines=lambda *_: {}):
+            self.assertEqual(mutate.main(["--changed"]), 0)
+        self.assertEqual(seen.call_count, 2)
+
+    def test_selected_command(self):
+        def command(changed, selected):
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), mock.patch.multiple(
+                    dc, select_tests=lambda *_: selected, changed_files=lambda *_: changed, read_sources=lambda *_: {}):
+                root = make_repo(tmp, {"app/tests/test_own.py": "x = 1\n", "app/tests/helpers.py": "x = 1\n"})
+                return mutate.selected_command("origin/main", root)[1:]
+
+        head = ["scripts/dev_check.py", "--env", "--", "pytest", "-q", "-x"]
+        many = [f"app/tests/test_{n}.py" for n in range(mutate.AUTO_TESTS)]
+        # тесты из правки важнее отобранных по связям; удаленный и не тест не берутся
+        self.assertEqual(command(["app/tests/test_own.py", "app/tests/test_gone.py", "app/tests/helpers.py"], many), [*head, "tests/test_own.py"])
+        self.assertEqual(command(["app/echo_api/m.py"], ["app/tests/test_m.py", "scripts/test_x.py"]), [*head, "tests/test_m.py"])
+        self.assertEqual(len(command([], many)), len(head) + mutate.AUTO_TESTS)
+        for selected in ([], [*many, "app/tests/test_more.py"]):
+            with self.assertRaises(SystemExit):
+                command([], selected)
 
 
 class OpenPrTests(unittest.TestCase):

@@ -13,7 +13,7 @@ from test_work_access import pay
 from echo_api import client_progress, manual_routes
 from echo_api import site_baseline as sb
 from echo_api import site_health as sh
-from echo_api.models import AuditLog, Client, Site, SiteBaseline, SiteBaselineItem
+from echo_api.models import AuditLog, Client, Site, SiteBaseline, SiteBaselineItem, SiteMetric
 
 
 def collect(db, cid, *sources, hours=7):
@@ -104,7 +104,12 @@ def test_new_site_in_webmaster_is_awaited_then_recorded_as_new(db):
     db.commit()
     assert queue(db, cid) == "baseline_wait"
     platform = Platform()
-    run(platform)
+    assert run(platform)["baseline_wait"] == 1 and sb.baseline_of(db, cid) is None  # число еще может прийти
+    row = db.get(SiteMetric, (cid, "search"))
+    assert sb._absence(site, "search", row) == ("site_new", True)
+    row.data = {"impressions": 1}  # числа были: сайт не новый, срез неизменяемый
+    assert sb._absence(site, "search", row) == ("not_collected", True)
+    db.rollback()
     run(platform, T0 + sb.WAIT)
     assert items(db, cid)["search"] == ("unavailable", "site_new", None)
 

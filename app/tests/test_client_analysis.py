@@ -145,7 +145,12 @@ def test_demand_from_webmaster_queries(db, monkeypatch):
     site, row = db.scalar(select(Site)), db.scalar(select(WmQuery))
     src = {"webmaster": {"state": "waiting"}}
     assert (lambda d: (d["state"], d["reason"]))(ca._demand_stage(site, src, row)) == ("queued", "wm_not_loaded")
-    row.error = "unavailable"
+    row.error = "not_indexed"
+    assert ca._demand_stage(site, src, row)["reason"] == "wm_not_indexed"
+    row.rows = [{"query": "x", "shows": 1}]
+    assert (lambda d: (d["state"], d["reason"], d["detail"]["queries"]))(ca._demand_stage(site, src, row)) == (
+        "partial", "wm_not_indexed", 1)
+    row.rows, row.error = None, "unavailable"
     assert ca._demand_stage(site, src, row)["state"] == "failed"
     db.rollback()
 

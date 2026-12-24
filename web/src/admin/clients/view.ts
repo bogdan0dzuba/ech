@@ -45,7 +45,9 @@ export const STATE: Record<ClientSourceState, { label: string; tone?: Tone; mark
  * «не подключен» нейтральные (это выбор клиента, не неисправность). Google без чисел и дат для админа (решение 110): у него
  * «данные поступают» звучит как «подключено и выбрано».
  */
-export function sourceLook(source: ClientSourceKey, state: ClientSourceState, d?: Pick<ClientSourceDetail, "grace">): { label: string; tone?: Tone; mark: string } {
+export function sourceLook(source: ClientSourceKey, state: ClientSourceState, d?: Pick<ClientSourceDetail, "grace"> & { reason?: string | null }): { label: string; tone?: Tone; mark: string } {
+  // числа были, а теперь Яндекс отвечает, что сайта нет в поиске: это не наша ошибка (№1206, замечание 50)
+  if (state === "error" && d?.reason === "wm_not_indexed") return { label: "Сайта нет в поиске Яндекса", tone: d.grace ? "warn" : "crit", mark: "!" };
   // разовая техническая ошибка при недавних числах (приемка PR 946, Н3): желтая, сбор повторится сам
   const s = state === "error" && d?.grace && !SOURCE[source].optional ? { label: "Разовый сбой сбора", tone: "warn" as Tone, mark: "×" } : STATE[state];
   if (!SOURCE[source].optional) return s;
@@ -86,6 +88,7 @@ export function sourceAdvice(source: ClientSourceKey, state: ClientSourceState, 
       if (d.reason === "host_not_found" || d.reason === "not_found") return `Клиенту проверить, что ${source === "metrika" ? "счетчик" : "сайт"} существует, и выбрать заново в «Подключениях».${tail}`;
       return `Клиенту открыть «Подключения» и выполнить шаг, который там предложен.${tail}`;
     case "error":
+      if (d.reason === "wm_not_indexed") return "Числа были, а теперь Яндекс отвечает, что сайта нет в поиске. Проверить с клиентом, не закрыт ли сайт от поиска. Прежние числа сохранены.";
       // grace бывает только у Яндекса: у Google свежесть чисел не раскрывается (решение 110)
       if (d.grace && !google) return "Ничего пока: прежние данные получены меньше полутора суток назад, сбор повторится сам. Если сбой продлится дольше, значок станет красным.";
       return `Разобраться нам: сбой сбора или сервиса. Сбор повторится сам; если ошибка держится дольше полутора суток, смотреть журнал сервера.${tail}`;
@@ -144,7 +147,7 @@ const REASON: Record<string, string> = {
   host_mismatch: "В Вебмастере выбран сайт с другим адресом",
   yandex_error: "Яндекс не ответил",
   wm_not_loaded: "Яндекс еще собирает данные по новому сайту",
-  wm_not_indexed: "Сайта пока нет в поиске Яндекса",
+  wm_not_indexed: "Яндекс отвечает, что сайта нет в поиске",
   yandex_unavailable: "Яндекс не ответил при сборе",
   token_rejected: "Яндекс отклонил доступ, нужно подключить заново",
   refresh_rejected: "Доступ к Яндексу истек, нужно подключить заново",

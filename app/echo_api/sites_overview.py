@@ -317,7 +317,7 @@ def _next(facts: dict, staff: bool) -> tuple[str, dict]:
     if facts["access"] == "scheduled":  # до начала пакета статьи не пишутся, а согласование сервер не примет
         return step("run", "starts", "none", date=facts["starts"])
     if code in _SYSTEM:
-        return step("run", code, "system")
+        return step("run", code, "system", reason=analytics.get("reason") if code == "wait_first_data" else None)
     if articles["revision_requested"] and not articles["approved"] + articles["automatic"]:
         return step("run", "revision_requested", "team")
     if not sum(articles.values()):

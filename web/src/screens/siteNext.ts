@@ -148,7 +148,7 @@ export function siteStep(site: SiteSummary, project: Project, me: Me): SiteStep 
     scheduled: () => ({ text: date ? `Следующая статья выйдет ${fmtDate(date)}` : "Статья выйдет по календарю" }),
     starts: () => ({ text: date ? `Статьи начнут выходить ${fmtDate(date)}, с начала пакета` : "Статьи начнут выходить с начала пакета" }),
     queued: () => ({ text: "Статья в очереди на публикацию" }),
-    wait_first_data: () => ({ text: "Ждем первые данные" }),
+    wait_first_data: () => ({ text: reason === "wm_not_indexed" ? "Яндекс отвечает, что сайта нет в поиске" : reason === "wm_not_loaded" ? "Яндекс еще собирает данные по сайту" : "Ждем первые данные" }),
     visits_delayed: () => ({ text: "Метрика задерживает данные, проверяем сами" }),
     data_stale: () => ({ text: "Данные обновятся сами" }),
     tech_error_metrika: () => ({ text: "Метрика не ответила, повторим сами" }),

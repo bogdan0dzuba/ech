@@ -94,9 +94,9 @@ def _row_state(key: str, row: SiteMetric | None, site: Site, google: bool) -> di
             # счетчик мог встать недавно, окно анализа кончается за несколько дней до сегодня (решение 937)
             return _s("no_visits", sh.NO_ROWS_REASON.get(key, "no_rows"), at, "data")
         if row.error in sh.WM_NOT_READY:  # данных по сайту у Яндекса еще нет: это ожидание, а не сбой
-            if row.data:
-                return _s("stale" if sh.data_old(spec, row) else "ok", None, at, "data")
-            return _s("waiting", row.error, at, "data")
+            # числа были, а теперь сайта нет в поиске: он мог закрыться от поиска, это требует внимания
+            if not row.data or row.error != "wm_not_indexed":
+                return _s("waiting", row.error, at, "data")
         code = row.error if row.error in sh.ERROR_CODES else "error"
         if code in _REAUTH_CODES:
             return _s("reauth", code, at, "data")
@@ -363,11 +363,11 @@ def next_action(stage: str, sources: dict, setup: dict | None = None) -> dict:
         return {"code": "pick_counter", "who": "client"}
     if s["webmaster"] == "todo":
         return {"code": "pick_host", "who": "client"}
-    if "error" in (s["metrika"], s["webmaster"]):
+    # данных нет у самого Яндекса: это может длиться неделями и не заслоняет то, что можно сделать сейчас
+    not_ready = r["webmaster"] in sh.WM_NOT_READY
+    if s["metrika"] == "error" or (s["webmaster"] == "error" and not not_ready):
         which = "metrika" if s["metrika"] == "error" else "webmaster"
         return {"code": "tech_error_" + which, "who": "team", "reason": r[which]}
-    # данных нет у самого Яндекса: это может длиться неделями и не заслоняет то, что можно сделать сейчас
-    not_ready = s["webmaster"] == "waiting" and r["webmaster"] in sh.WM_NOT_READY
     if s["metrika"] == "waiting" or (s["webmaster"] == "waiting" and not not_ready):
         return {"code": "wait_first_data", "who": "team"}
     if s["metrika"] == "no_visits":

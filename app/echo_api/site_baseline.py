@@ -450,7 +450,7 @@ def _absence(site: Site, source: str, row: SiteMetric | None) -> tuple[str, bool
             return "history_stalled", False  # сбор свежий, а наблюдение давнее: новый сбор вернет то же самое
         if row.status == "error" and row.error == "no_rows" and not _outdated(source, row.attempted_at):
             return "no_rows", False  # проверка была, данных за период нет: ждать нечего
-        if row.status == "error" and row.error == "wm_not_loaded":
+        if row.status == "error" and row.error == "wm_not_loaded" and not row.data:
             return "site_new", True  # сайт недавно в Вебмастере: число еще может прийти до конца ожидания
         if row.status == "error" and row.error in NO_ACCESS:
             return "no_access", True

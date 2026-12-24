@@ -322,8 +322,8 @@ describe("Подписи здоровья сайта", () => {
     for (const reason of ["subject_changed", "no_numbers", "data_unreadable", "last_check_failed", "not_collected_yet"]) {
       expect(reasonText({ status: "no_data", reason })).toBeTruthy();
     }
-    expect(reasonText({ status: "no_data", reason: "wm_not_loaded" })).toMatch(/еще собирает по нему данные.*ничего не нужно/);
-    expect(reasonText({ status: "no_data", reason: "wm_not_indexed" })).toMatch(/нет в поиске Яндекса.*не закрыт ли/);
+    expect(reasonText({ status: "no_data", reason: "wm_not_loaded" })).toMatch(/еще собирает данные.*ничего не нужно/);
+    expect(reasonText({ status: "no_data", reason: "wm_not_indexed" })).toMatch(/нет в поиске.*не закрыт ли/);
     expect(needsConnectLink({ status: "no_data", reason: "wm_not_loaded" })).toBe(false);
     expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).toMatch(/еще не собирались/);
     expect(reasonText({ status: "no_data", reason: "not_collected_yet" })).not.toMatch(/по расписанию/);

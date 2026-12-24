@@ -749,14 +749,15 @@ def _no_rows(key: str, spec: dict, row: SiteMetric, has_data: bool, common: dict
 
 def _not_ready(key: str, spec: dict, row: SiteMetric, has_data: bool, common: dict) -> dict:
     """Яндекс ответил, что данных по сайту в Вебмастере еще нет (сайт недавно добавлен или не попал в поиск): это «нет
-    данных» с причиной, а не сбой. Прежние числа, если были, показаны со своей датой."""
+    данных» с причиной, а не сбой. Прежние числа, если были, показаны со своей датой, причина остается: сайт с числами,
+    которого больше нет в поиске, не «все в порядке»."""
     title, origin = spec["title"], spec["origin"]
     checked = _aware(row.attempted_at).astimezone(UTC).strftime("%d.%m.%Y")
     if not has_data:
         return _source(key, title, origin, "no_data", reason=row.error, note="Проверено: " + checked)
-    own = "При последней проверке %s Яндекс ответил, что данных по сайту пока нет: показаны прежние числа." % checked
+    own = "При последней проверке %s Яндекс новых данных по сайту не дал: показаны прежние числа." % checked
     over = dict(common, note=own if not common.get("note") else "%s %s" % (own, common["note"]))
-    return _source(key, title, origin, "stale" if data_old(spec, row) else "ok", **over)
+    return _source(key, title, origin, "stale", reason=row.error, **over)
 
 
 def goals_for_capture(site: Site, data: dict) -> dict:

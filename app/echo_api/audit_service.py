@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from echo_api import audit_checks, audit_crawl, audit_leads, crypto, site_probe
@@ -49,6 +49,7 @@ LIMIT_PDF = ((3600, 30),)
 LIMIT_CLAIM_TOKEN = ((3600, 30),)  # выдача токенов привязки с одного посетителя в час
 CLAIM_TOKEN_TTL = 600  # секунд жизни токена привязки к кабинету (решение 81)
 PURGE_DAYS = 30  # отчеты без заявки удаляются через 30 дней
+STAFF_KEEP_DAYS = 365  # проверки сотрудника для продажи (sales_audit) живут год: к клиенту возвращаются через месяцы
 HIT_KEEP = "1 day"
 
 KEY_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
@@ -296,8 +297,10 @@ def housekeeping(db: Session) -> None:
                                         AuditReport.claim_token_expires_at < func.now())  # просроченные токены привязки
                .values(claim_token_sha256=None, claim_token_expires_at=None))
     db.execute(delete(AuditReport).where(
-        AuditReport.lead_at.is_(None), AuditReport.client_id.is_(None),
-        AuditReport.created_at < func.now() - text("interval '%d days'" % PURGE_DAYS)))
+        AuditReport.lead_at.is_(None), AuditReport.client_id.is_(None), or_(
+            and_(AuditReport.staff_at.is_(None),
+                 AuditReport.created_at < func.now() - text("interval '%d days'" % PURGE_DAYS)),
+            AuditReport.staff_at < func.now() - text("interval '%d days'" % STAFF_KEEP_DAYS))))
     db.commit()
     reap(db)
 
@@ -400,17 +403,29 @@ def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> Audi
     if network:
         check_hit(db, "create48", network, LIMIT_CREATE_NET, record=False, scope="visitor")
     maybe_housekeeping(db)
-    fresh = db.scalar(
-        select(AuditReport).where(
-            AuditReport.host == host, AuditReport.status == "done",
-            AuditReport.site_status != "unavailable",  # сбой мог быть временным: недоступный сайт проверяем заново
-            AuditReport.finished_at > func.now() - text("interval '%d seconds'" % FRESH_SECONDS))
-        .order_by(AuditReport.finished_at.desc()).limit(1))
     # Учет одной транзакцией: все лимиты принятого запроса записываются вместе, отказ по любому не записывает ничего
     # (отказ «занято» не тратит лимит чужого домена, залп запросов не списывает общий потолок сверх принятых отчетов).
     items = [("visitor", "create", visitor, LIMIT_CREATE)]
     if network:
         items.append(("network", "create48", network, LIMIT_CREATE_NET))
+    return accept(db, url, host, explicit, fresh_copy(db, host), items, prober, runner)
+
+
+def fresh_copy(db: Session, host: str) -> AuditReport | None:
+    """Готовая проверка того же сайта моложе 15 минут: сайт второй раз не обходим."""
+    return db.scalar(
+        select(AuditReport).where(
+            AuditReport.host == host, AuditReport.status == "done",
+            AuditReport.site_status != "unavailable",  # сбой мог быть временным: недоступный сайт проверяем заново
+            AuditReport.finished_at > func.now() - text("interval '%d seconds'" % FRESH_SECONDS))
+        .order_by(AuditReport.finished_at.desc()).limit(1))
+
+
+def accept(db: Session, url: str, host: str, explicit: bool, fresh: AuditReport | None, items: list, prober: Prober,
+           runner, **fields) -> AuditReport:
+    """Общая часть открытой формы и проверки сотрудника (sales_audit): лимиты, потолок очереди, отчет и его запуск.
+    items: лимиты того, кто просит; лимит домена и общий потолок добавляются здесь и действуют для всех."""
+    items = list(items)
     if fresh is None:
         if _pending(db) >= MAX_PENDING:  # дешевый отказ; точная проверка ниже под блокировками (guard)
             raise AuditError("busy", 503, retry_after=20)
@@ -418,7 +433,7 @@ def create(db: Session, raw_url, ip: str | None, prober: Prober, runner) -> Audi
         items.append(("domain", "host", hashlib.sha256(registrable_domain(host).encode()).hexdigest(), LIMIT_HOST))
         items.append(("global", "all", "probe", LIMIT_GLOBAL))
     key = new_key()
-    row = AuditReport(key_sha256=key_hash(key), host=host, url=url[:300])
+    row = AuditReport(key_sha256=key_hash(key), host=host, url=url[:300], **fields)
     if fresh is not None:  # тот же сайт смотрели меньше 15 минут назад: результат тот же, дата проверки прежняя
         row.status, row.site_status, row.result = "done", fresh.site_status, fresh.result
         row.checked_at, row.copied_from = fresh.checked_at, fresh.id

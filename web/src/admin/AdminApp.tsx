@@ -14,6 +14,7 @@ import BusinessOverview from "./BusinessOverview";
 import Clients from "./Clients";
 import { Dds, FinanceOverview, FinanceSettings, Imports, Income, Transactions } from "./Ledger";
 import Leads from "./Leads";
+import SalesAudit from "./SalesAudit";
 import NotifyBot from "./NotifyBot";
 import Payments, { Reconciliation } from "./Payments";
 import { Tariffs } from "./ServicePackage";
@@ -154,6 +155,7 @@ export default function AdminApp() {
           </Gate>
         }
       />
+      <Route path="site-audit" element={<Gate section="clients"><SalesAudit /></Gate>} />
       <Route
         path="leads/*"
         element={

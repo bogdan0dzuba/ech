@@ -172,6 +172,7 @@ import {
   type AuditEntry,
   type AuditLead,
   type AuditLeadPage,
+  type SiteAudit,
   type AuditPage,
   type AuditQuery,
   type AdminClient,
@@ -1625,6 +1626,11 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
   const demoLeads: (AuditLead & { value: string })[] = [
     { id: "l2", domain: "ventprom.example", lead_at: "2026-12-10T09:20:00Z", expires_at: "2027-12-10T09:20:00Z", status: "new", contact_kind: "telegram", contact_masked: "@de***", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-10T09:15:00Z", claimed: false, value: "@demo_contact" },
     { id: "l1", domain: "old-ventprom.example", lead_at: "2026-12-08T14:00:00Z", expires_at: "2027-12-08T14:00:00Z", status: "in_work", contact_kind: "phone", contact_masked: "+7********00", contact_readable: true, consent_version: "2026-12-10", report_status: "done", checked_at: "2026-12-08T13:50:00Z", claimed: false, value: "+79990000000" },
+  ];
+  // Аудит для продаж: проверка в демо «идет» до второго обновления списка, файла в демо нет.
+  const demoSiteAudits: SiteAudit[] = [
+    { id: "s1", domain: "ventprom.example", status: "done", site_status: "ok", by: "Анна", created_at: "2026-12-10T09:10:00Z", checked_at: "2026-12-10T09:11:00Z", pages_checked: null, pages_total: null, error: null, pdf: true },
+    { id: "s0", domain: "closed-site.example", status: "done", site_status: "unavailable", by: "Анна", created_at: "2026-12-10T08:00:00Z", checked_at: "2026-12-10T08:01:00Z", pages_checked: null, pages_total: null, error: null, pdf: false },
   ];
   const leadCounts = () => ({
     new: demoLeads.filter((l) => l.status === "new").length,
@@ -4282,6 +4288,24 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       ];
       const all = seed.filter((e) => !q.action || e.action === q.action || e.action.startsWith(`${q.action}.`));
       return { items: all, next_before: null };
+    },
+    async listSiteAudits() {
+      needAdmin();
+      await delay(150);
+      const shown = demoSiteAudits.map((a) => ({ ...a }));
+      for (const a of demoSiteAudits) if (a.status === "running") Object.assign(a, { status: "done", site_status: "ok", checked_at: NOW, pages_checked: null, pages_total: null, pdf: true });
+      return shown;
+    },
+    async startSiteAudit(url) {
+      needAdmin();
+      await delay(120);
+      const domain = url.replace(/^https?:\/\//, "").replace(/\/.*$/, "").toLowerCase();
+      if (!/^[^\s:@]+\.[^\s:@\d][^\s:@]*$/.test(domain)) throw new ApiRequestError("bad_url", 422);
+      demoSiteAudits.unshift({ id: `s${demoSiteAudits.length}`, domain, status: "running", site_status: null, by: "Вы", created_at: NOW, checked_at: null, pages_checked: 12, pages_total: 40, error: null, pdf: false });
+    },
+    async getSiteAuditPdf() {
+      needAdmin();
+      throw new ApiRequestError("demo_pdf", 409);
     },
     async listAuditLeads(q = {}): Promise<AuditLeadPage> {
       needAdmin();

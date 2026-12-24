@@ -150,6 +150,7 @@ import {
   type BlogView,
   type AuditEntry,
   type AuditLead,
+  type SiteAudit,
   type AuditLeadCounts,
   type AuditLeadPage,
   type AuditPage,
@@ -965,6 +966,29 @@ export function normalizeAuditPage(raw: unknown): AuditPage {
 }
 
 const countOr0 = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0);
+
+const SITE_AUDIT_STATUSES = ["queued", "running", "done", "failed"];
+export function normalizeSiteAudits(raw: unknown): SiteAudit[] {
+  const r = asObj(raw);
+  if (!Array.isArray(r.items)) throw new ApiRequestError("bad_response", 502);
+  return r.items.map((item): SiteAudit => {
+    const a = asObj(item);
+    return {
+      id: reqId(a.id),
+      domain: str(a.domain),
+      // незнакомое состояние не выдаем за идущее: иначе экран опрашивал бы сервер бесконечно
+      status: SITE_AUDIT_STATUSES.includes(a.status as string) ? (a.status as SiteAudit["status"]) : "failed",
+      site_status: strOrNull(a.site_status),
+      by: strOrNull(a.by),
+      created_at: strOrNull(a.created_at),
+      checked_at: strOrNull(a.checked_at),
+      pages_checked: countOrNull(a.pages_checked),
+      pages_total: countOrNull(a.pages_total),
+      error: strOrNull(a.error),
+      pdf: a.pdf === true,
+    };
+  });
+}
 
 const LEAD_STATUSES = ["new", "in_work", "done"];
 export function normalizeAuditLead(raw: unknown): AuditLead {
@@ -4467,6 +4491,15 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       if (q.action) p.set("action", q.action);
       const qs = p.toString();
       return normalizeAuditPage(await must<unknown>("GET", `/api/admin/audit${qs ? `?${qs}` : ""}`));
+    },
+    listSiteAudits: async () => normalizeSiteAudits(await must<unknown>("GET", "/api/admin/site-audits")),
+    startSiteAudit: async (url: string) => {
+      await must<unknown>("POST", "/api/admin/site-audits", { url });
+    },
+    getSiteAuditPdf: async (id: string) => {
+      const res = await raw("POST", `/api/admin/site-audits/${encodeURIComponent(id)}/pdf`, undefined, {}, "application/pdf, application/json");
+      if (res.headers.get("content-type")?.split(";")[0].trim() !== "application/pdf") throw new ApiRequestError("not_ready", 409);
+      return res.blob();
     },
     listAuditLeads: async (q = {}) => {
       const p = new URLSearchParams();

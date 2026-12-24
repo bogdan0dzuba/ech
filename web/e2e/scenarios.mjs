@@ -2579,6 +2579,23 @@ export const scenarios = {
     await panel.getByText("Проект ведет Анна (anna)").waitFor();
   },
 
+  async salesAudit({ page, check, go, noOverflow, noYo, shot }) {
+    await go("/admin/site-audit?mock=admin&mock_login=1");
+    const table = page.getByRole("table", { name: "Проверки сайтов" });
+    await table.waitFor();
+    check(await table.getByRole("button", { name: /Скачать PDF/ }).count() === 1, "PDF только у открывшегося сайта");
+    await page.getByLabel("Сайт", { exact: true }).fill("localhost");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText(/Нужен адрес сайта/).waitFor();
+    await page.getByLabel("Сайт", { exact: true }).fill("https://new-lead.example/catalog");
+    await page.getByRole("button", { name: "Проверить сайт" }).click();
+    await page.getByText("Страниц: 12 из 40").waitFor();
+    await noOverflow("аудит для продаж");
+    await noYo("аудит для продаж");
+    await shot("sales-audit");
+    await page.getByRole("button", { name: "Скачать PDF: new-lead.example" }).waitFor();
+  },
+
   async proposalPrint({ page, check, go, noOverflow, noYo, shot }) {
     await go("/admin/leads?mock=admin&mock_login=1&mock_proposal=1");
     await page.getByRole("button", { name: "Переговоры", exact: true }).click();

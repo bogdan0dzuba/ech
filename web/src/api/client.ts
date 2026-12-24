@@ -1951,7 +1951,6 @@ export function normalizeBankIncome(raw: unknown): BankIncome {
     linked: r.linked === true,
     code_pending: r.code_pending === true,
     show_payer: r.show_payer === true,
-    started: r.started === true,
     error: strOrNull(r.error),
     ok_at: strOrNull(r.ok_at),
     accounts: (Array.isArray(r.accounts) ? r.accounts : []).map((x) => {

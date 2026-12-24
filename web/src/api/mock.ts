@@ -456,7 +456,7 @@ const signupInitial = (): State["signup"] => ({
 /** Как на сервере: без регистра, без @yandex.ru и @ya.ru; пустой результат или лишние знаки = неверный логин. */
 /** Ключ для сравнения, как на сервере: регистр не важен, точка равна дефису, @yandex.ru и @ya.ru сводятся к логину. */
 const bankOff = (): BankIncome => ({
-  server_ip: "159.194.252.11", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, started: false, error: null, ok_at: null, accounts: [],
+  server_ip: "159.194.252.11", configured: false, key_hint: "", linked: false, code_pending: false, show_payer: false, error: null, ok_at: null, accounts: [],
 });
 function canon(raw: string): string {
   const v = raw.trim().toLowerCase();
@@ -4933,7 +4933,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       needAdmin();
       await delay(150);
       const b = (state.bankIncome ??= bankOff());
-      if (b.code_pending) Object.assign(b, { code_pending: false, linked: true, started: true, ok_at: new Date().toISOString() });
+      if (b.code_pending) Object.assign(b, { code_pending: false, linked: true, ok_at: new Date().toISOString() });
       save();
       return { ...b };
     },

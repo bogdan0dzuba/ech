@@ -1110,8 +1110,6 @@ export interface BankIncome {
   linked: boolean;
   code_pending: boolean;
   show_payer: boolean;
-  /** Был первый полный проход: дальше новые приходы приходят в чат. */
-  started: boolean;
   error: string | null;
   ok_at: string | null;
   accounts: { name: string; last4: string; error: string | null }[];

@@ -146,20 +146,31 @@ class BankApi:
             found.append(Account(number, _text(item.get("name")), str(item.get("currency") or "")))
         return found
 
-    def incomes(self, account: Account, since: datetime, own: frozenset[str]) -> list[Income]:
-        """Проведенные поступления на счет с since, кроме переводов между своими счетами. Старые первыми."""
+    def incomes(self, account: Account, since: datetime, own: frozenset[str]) -> tuple[list[Income], int]:
+        """Проведенные поступления на счет с since, кроме переводов между своими счетами, старые первыми, и сколько
+        операций разобрать не удалось: одна непонятная не должна остановить остальные."""
         params = {"accountNumber": account.number, "from": since.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                   "operationStatus": "Transaction", "limit": PAGE}
-        found: list[Income] = []
+        found: dict[str, Income] = {}
+        unclear = 0
         for _ in range(MAX_PAGES):
             data = self._get(STATEMENT_PATH, params)
             operations = data.get("operations") if isinstance(data, dict) else None
             if not isinstance(operations, list):
                 raise BankError("bad_answer")
-            found += [x for x in (_income(op, own) for op in operations) if x is not None]
+            for op in operations:
+                try:
+                    income = _income(op, own)
+                except BankError:
+                    unclear += 1
+                    continue
+                if income is None:
+                    continue
+                if found.setdefault(income.operation_id, income).amount != income.amount:  # один номер, разные суммы
+                    unclear += 1
             cursor = data.get("nextCursor")
             if not cursor:
-                return sorted(found, key=lambda x: x.at or since)
+                return sorted(found.values(), key=lambda x: x.at or since), unclear
             if not isinstance(cursor, str) or cursor == params.get("cursor"):
                 raise BankError("bad_answer")
             params["cursor"] = cursor
@@ -192,7 +203,9 @@ def _income(op, own: frozenset[str]) -> Optional[Income]:
     if same_person or _text(payer.get("acct") or payer.get("account")) in own:
         return None
     op_id = _text(op.get("operationId"))
-    raw = op.get("accountAmount", op.get("operationAmount"))
+    raw = op.get("accountAmount")
+    if raw is None:
+        raw = op.get("operationAmount")
     if not op_id or isinstance(raw, bool) or not isinstance(raw, (int, str, Decimal)):
         raise BankError("bad_answer")
     try:

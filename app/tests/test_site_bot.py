@@ -27,6 +27,7 @@ from echo_api.database import session_factory
 from echo_api.models import AppUser, AuditReport, NotifyTgUpdate, PlatformAuditLog, StaffAuditSend, StaffChat, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import profile, sender, site_bot, webhook
+from echo_api.telegram_publisher import PostError, TelegramApi, TelegramConfig
 
 URL = "/api/admin/site-audits/bot"
 CHAT = 555
@@ -238,6 +239,31 @@ def test_unlinked_chat_gets_no_file(linked, tg):
     assert tg.files() == [] and linked.statuses() == ["cancelled"]
     assert linked.say("lead-site.ru") is None
     assert linked.staff.delete(URL, headers=HEADERS).status_code == 200  # повтор безопасен
+
+
+def test_new_code_after_unlinking_does_not_bring_the_old_file(linked, tg):
+    linked.say("lead-site.ru")
+    linked.staff.delete(URL, headers=HEADERS)
+    code_for(linked)  # строка привязки есть, чата в ней еще нет
+    linked.finish()
+    assert tg.files() == [] and tg.sent() == [] and linked.statuses() == ["cancelled"]
+
+
+def test_address_that_cannot_be_checked_is_not_called_busy(linked):
+    assert linked.text("https://site.ru:99999/") == site_bot.TEXT_NO_SITE
+    assert linked.statuses() == []
+
+
+def test_file_name_and_caption_fit_telegram(tg):
+    api = TelegramApi(TelegramConfig(TOKEN), tg.transport)
+    for host in ("пример.рф", "xn--e1afmkfd.xn--p1ai", "a" * 78 + ".ru"):
+        site_bot._send(api, "1", host, host, b"%PDF-1.4", "")
+        assert tg.files()[-1]["filename"] == "echo-ai-audit.pdf"
+    with pytest.raises(PostError):
+        api.send_document("1", b"%PDF-1.4", "audit.pdf", "application/pdf", "я" * 1025)
+    for name, mime in (('a"; name="chat_id".pdf', "application/pdf"), ("audit.pdf", "text/html")):
+        with pytest.raises(PostError):
+            api.send_document("1", b"%PDF-1.4", name, mime, "")
 
 
 # ---------------------------------------------------------------- привязка

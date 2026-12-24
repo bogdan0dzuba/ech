@@ -2606,7 +2606,7 @@ GA4: текущий день;
 - **GET, PUT, DELETE /api/connections/vk, POST /api/connections/vk/check, PUT /api/connections/vk/autopost**
   Что делает: Сообщество ВКонтакте клиента (решение 1286, docs/VK.md).
   GET: `{status: none|active|needs_action, reason, group, group_url, checked_at, autopost, consent_version, available}`, ключа нет;
-  `available: false`: этому человеку подключение еще не открыто (до живой проверки только сотрудники Echo AI), карточка скрыта.
+  `available: false`: этому человеку подключение еще не открыто (до живой проверки только сотрудники Echo AI и владелец внутреннего проекта), карточка скрыта.
   PUT `{key, consent, consent_version}` проверяет ключ сообщества, подключает и включает анонсы;
   /autopost `{enabled}`.
   /check отвечает тем же видом и полем `problem`, если ВКонтакте не ответил и статус не менялся.

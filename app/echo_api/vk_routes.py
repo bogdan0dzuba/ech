@@ -43,13 +43,13 @@ class AutopostBody(BaseModel):
 
 @router.get("")
 def get_access(cur: Current = Depends(current), db: Session = Depends(get_db)):
-    return reply(vk.view(db, vk.get(db, cur.client.id), cur.user))
+    return reply(vk.view(db, vk.get(db, cur.client.id), cur.user, cur.client))
 
 
 @router.put("")
 def connect(body: ConnectBody, cur: Current = Depends(owner), db: Session = Depends(get_db),
             checker: vk.Checker = Depends(vk.get_checker)):
-    if not vk.available(cur.user):
+    if not vk.available(cur.user, cur.client):
         return _error("not_open", 403)
     if (held := _held(db, cur.client.id)) is not None:
         return held
@@ -58,7 +58,7 @@ def connect(body: ConnectBody, cur: Current = Depends(owner), db: Session = Depe
                          consent_version=body.consent_version)
     except vk.ConnectError as e:
         return _error(e.code, e.status)
-    return reply(vk.view(db, row, cur.user))
+    return reply(vk.view(db, row, cur.user, cur.client))
 
 
 @router.put("/autopost")
@@ -70,7 +70,7 @@ def set_autopost(body: AutopostBody, cur: Current = Depends(owner), db: Session 
         row = vk.set_autopost(db, cur.client.id, cur.user.id, body.enabled)
     except vk.ConnectError as e:
         return _error(e.code, e.status)
-    return reply(vk.view(db, row, cur.user))
+    return reply(vk.view(db, row, cur.user, cur.client))
 
 
 @router.post("/check")
@@ -81,7 +81,7 @@ def check(cur: Current = Depends(owner), db: Session = Depends(get_db), checker:
         row, transient = vk.recheck(db, checker, cur.client.id, cur.user.id)
     except vk.ConnectError as e:
         return _error(e.code, e.status)
-    return reply({**vk.view(db, row, cur.user), **({"problem": transient} if transient else {})})
+    return reply({**vk.view(db, row, cur.user, cur.client), **({"problem": transient} if transient else {})})
 
 
 @router.delete("")

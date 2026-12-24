@@ -37,7 +37,7 @@ export function vkError(error: unknown): string {
   return vkReason(code) ?? "Не получилось. Повторите позже.";
 }
 
-/** Подключение пока открыто только сотрудникам Echo AI (docs/VK.md): клиенту его не показываем, в том числе при сбое ответа. */
+/** Подключение пока открыто только сотрудникам Echo AI и во внутренних проектах (docs/VK.md): клиенту его не показываем, в том числе при сбое ответа. */
 export function vkHidden(me: Me, data: VkAccess | null): boolean {
   return data ? data.status === "none" && !data.available : me.platform_role === "client";
 }

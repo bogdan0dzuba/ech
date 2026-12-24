@@ -28,7 +28,7 @@ from test_publisher import (
     variant,
 )
 
-from echo_api import service_hold
+from echo_api import publish_pace, service_hold
 from echo_api.models import (
     Article,
     ArticleVariant,
@@ -536,6 +536,48 @@ def test_channel_keeps_pace_with_site(db):
     assert w.site.calls == 2 and w.tg_platform.calls == 2
     w.run(times=12, hours=5)
     assert w.site.calls == 3 and w.tg_platform.calls == 3
+
+
+@pytest.mark.send_hours
+def test_announcements_go_out_in_daytime_once_a_day(db):
+    """Статьи согласованы ночью, отправка ждет 10:00 по Москве. Две вышедшие подряд статьи: анонсы в разные дни."""
+    w = World(db, site_daily_limit=1)
+    w.allow()
+    w.clock.advance(hours=11)  # 23:00 по Москве
+    for i in range(3):
+        article(db, w.cid, slug=f"noch-{i}")
+    sent = []
+    for _ in range(3 * 24 * 2):
+        before = w.tg_platform.calls
+        w.run(minutes=30)
+        if w.tg_platform.calls > before:
+            sent.append((w.clock() - timedelta(minutes=30)).astimezone(publish_pace.MSK))
+    assert w.site.calls == 3 and len(sent) == 3 and len({t.date() for t in sent}) == 3
+    assert all(10 <= t.hour < 21 for t in sent) and sent[0].hour == 10
+
+
+@pytest.mark.send_hours
+def test_next_announcement_does_not_wait_full_24_hours(db):
+    """Анонс вышел в полдень, следующий утром другого дня: сдвиг не копится (решение 1581)."""
+    w = World(db, site_daily_limit=1)
+    w.allow()
+    for i in range(2):
+        article(db, w.cid, slug=f"den-{i}")
+    w.run(times=2, minutes=30)
+    assert w.tg_platform.calls == 1
+    while w.clock().astimezone(publish_pace.MSK).hour != 12:
+        w.run(minutes=30)
+    assert w.site.calls == 2 and w.tg_platform.calls == 2
+
+
+@pytest.mark.send_hours
+def test_night_announcement_is_not_work(db):
+    w = World(db)
+    w.allow()
+    article(db, w.cid)
+    w.run()
+    w.clock.advance(hours=9)  # 21:05 по Москве
+    assert w.run()["clients_selected"] == 0 and w.tg_platform.calls == 0
 
 
 def test_zero_channel_limit_stops_announcements(db):

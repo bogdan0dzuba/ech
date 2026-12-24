@@ -76,6 +76,21 @@ def test_other_refusals_are_not_repeated_as_text(db, full, tgw, answer, status):
     assert len(tgw.sent()) == 1 and rows(db, chat)[0].status == status
 
 
+@pytest.mark.parametrize(("text_answer", "status", "chat_status"), [
+    (None, "sent", "active"),
+    (fail(400, "Bad Request: not enough rights to send text messages"), "cancelled", "blocked"),
+])
+def test_rights_refusal_is_decided_by_the_text(db, full, tgw, text_answer, status, chat_status):  # noqa: F811
+    chat = make_chat(db, db.get(Client, full), GROUP, chat_type="group", kinds=(KIND,), tg_thread_id=77)
+    built(full)
+    tgw.on("sendRichMessage", fail(400, "Bad Request: not enough rights to send rich messages"))
+    if text_answer:
+        tgw.on("sendMessage", text_answer)
+    run(tgw)
+    assert [b["message_thread_id"] for b in tgw.sent()] == [77, 77]  # таблица и текст идут в тему группы
+    assert (rows(db, chat)[0].status, reload(db, chat).status) == (status, chat_status)
+
+
 def test_missing_numbers_are_words_with_a_reason():
     changes = {"impressions": {"now": 120, "before": 9, "pct": None, "reason": "small_base"}}
     html = nr.table_of({"summary_yandex": summary(changes, "partial", "week", "not_chosen")}, W0)
@@ -125,6 +140,28 @@ def test_month_is_queued_only_for_its_kind_and_in_time(db, full, tgw, monkeypatc
         assert "Отчет за декабрь 2026" in tgw.sent()[0]["rich_message"]["html"]
         assert monthly_report.build_month(session_factory(), full, date(2026, 12, 1), date(2027, 1, 3)) == "exists"
         assert len(rows(db, chat)) == 1
+
+
+def test_month_date_is_without_google_and_a_changed_chat_is_retried(db, full, monkeypatch):  # noqa: F811
+    from sqlalchemy.exc import IntegrityError
+
+    make_chat(db, db.get(Client, full), 1001, kinds=(MONTH,))
+    monkeypatch.setattr(monthly_report, "build_parts", lambda ctx: {
+        "header": {"status": "ok", "body": {}}, "materials": {"status": "ok", "body": {"counts": {"site": 1}}}})
+    monkeypatch.setattr(monthly_report.wr, "data_as_of", lambda ctx, google: date(2027, 1, 2 if google else 1))
+    real, args = monthly_report.wr._enqueue_report, (session_factory(), full, date(2026, 12, 1), date(2027, 1, 3))
+
+    class Lost(Exception):
+        sqlstate = "40001"
+
+    def lost(*a, **kw):
+        raise IntegrityError("", {}, Lost())
+    monkeypatch.setattr(monthly_report.wr, "_enqueue_report", lost)
+    assert monthly_report.build_month(*args) == "exists" and rows(db) == []
+    monkeypatch.setattr(monthly_report.wr, "_enqueue_report", real)
+    assert monthly_report.build_month(*args) == "built"  # следующий запуск собирает месяц и ставит отчет
+    row, = rows(db)
+    assert "данные на 01.01.2027" in row.text
 
 
 def test_month_and_sample_do_not_stand_for_the_week(web, db, mine, tgw):  # noqa: F811
@@ -237,6 +274,32 @@ def test_sample_of_each_chosen_report(web, db, mine, tgw):  # noqa: F811
     assert all(m.text.count("числа вымышленные") == 1 for m in rows(db))
     assert sample(web, client_id, chat).status_code == 202  # посмотрел, хочет еще раз
     assert {m.status for m in rows(db)} == {"pending"} and len(rows(db)) == 2
+
+
+def test_sample_waiting_for_the_morning_is_not_doubled_after_midnight(web, db, mine, tgw, monkeypatch):  # noqa: F811
+    from echo_api import projects_routes
+
+    client_id, _ = mine
+    configure_bot(db, tgw)
+    chat = chat_of(db, client_id, GROUP, chat_type="group", kinds=(KIND,))
+    late = H10 + timedelta(hours=13)
+    for at, code in ((late, 202), (late + timedelta(hours=2), 409)):
+        monkeypatch.setattr(projects_routes, "now", lambda at=at: at)
+        assert sample(web, client_id, chat).status_code == code
+    assert len(rows(db)) == 1
+
+
+def test_group_with_only_the_month_does_not_move_into_a_taken_one(db, mine):  # noqa: F811
+    from echo_api.notify import webhook
+
+    chat = chat_of(db, mine[0], GROUP, chat_type="group", kinds=(MONTH,))
+    other = Client(name="Окна", slug="c-okna")
+    db.add(other)
+    db.flush()
+    make_chat(db, other, -1001999888777, chat_type="supergroup", kinds=("published",))
+    webhook.migrate(db, GROUP, -1001999888777)
+    db.commit()
+    assert reload(db, chat).status == "blocked"
 
 
 @pytest.mark.parametrize("kinds", [(), ("published",)])

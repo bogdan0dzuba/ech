@@ -168,6 +168,11 @@ def send_sample(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, momen
     chat = _chat_to_write(db, client_id, chat_id, moment)
     if link.group_busy(db, client_id, chat.tg_chat_id, chat.chat_type, report=True):
         raise SendError("group_busy")
+    # ключ строки это день нажатия: поставленный вечером пример ждал бы утра вместе с поставленным после полуночи
+    if db.scalar(select(NotifyReportMessage.id).where(
+            NotifyReportMessage.chat_id == chat.id, NotifyReportMessage.period.in_(("week_sample", "month_sample")),
+            NotifyReportMessage.status.in_(("pending", "sending")), NotifyReportMessage.expires_at > moment).limit(1)):
+        raise SendError("already_queued")
     site = db.scalar(select(Site.url).where(Site.client_id == client_id))
     today = moment.astimezone(notify_report.MSK).date()
     periods = [p for p, kind in link.KIND_OF_PERIOD.items() if kind in (chat.kinds or [])] or ["week"]

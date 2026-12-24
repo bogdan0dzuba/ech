@@ -111,7 +111,8 @@ def not_a_table(reply, chat_type: str) -> bool:
     """Telegram точно отказал самому оформленному сообщению, а не чату: чат, тема и переезд группы разбираются ниже."""
     return (reply.kind == REJECTED and reply.code in (400, 404) and reply.migrate_to_chat_id is None
             and not is_topic_closed(reply.description)
-            and blocked_reason(reply.code, reply.description, chat_type) is None)
+            # «rights» бывает и про саму таблицу: текст покажет, потерял ли бот право писать
+            and blocked_reason(reply.code, reply.description, chat_type) in (None, "no_rights"))
 
 
 class Runner:

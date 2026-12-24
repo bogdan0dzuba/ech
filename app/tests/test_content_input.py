@@ -679,3 +679,31 @@ def test_export_public_once_keeps_all_refusals(full, db, state):
     with pytest.raises(brief_mod.BriefError) as e:
         brief_mod.export_public(db, cid, sha_, None, "ech-content", once=True)  # строка журнала есть, проверки идут
     assert e.value.code == "service_hold"
+
+
+def test_improve_tasks_travel_apart_from_the_plan(full, db, monkeypatch):
+    """Задания на заголовки: отдельный файл, передачу плана не отменяют; у необслуживаемого клиента файл пустеет."""
+    first = item_of(run(db))
+    assert ci.IMPROVE not in first["files"]
+    tasks = [{"id": "1", "url": "https://shop.example/a/", "title": "Кухни", "description": None,
+              "with_description": False, "text": "Текст"}]
+    monkeypatch.setattr(ci.page_improve, "tasks", lambda db, client_id: tasks)
+    out = run(db, manifest_of(first))
+    item = item_of(out)
+    assert set(item["files"]) == {ci.IMPROVE} and json.loads(item["files"][ci.IMPROVE]) == {"schema": 1, "tasks": tasks}
+    assert out["counts"]["file_improve_tasks"] == 1
+    assert svc.last_plan_transfer(db, full[1]).action == svc.PLAN_SEEN
+    have = manifest_of(first) + manifest_of(item)
+    assert run(db, have)["items"] == []
+    # ждет одобрения брифа: страницы уже вышли, задания живут и обновляются, но без лежащего файла не появляются
+    monkeypatch.setattr(ci.tin, "preview", lambda db, client: {"blocked": {"code": "not_approved_brief"}})
+    assert run(db, have)["items"] == [] and run(db, manifest_of(first))["items"] == []
+    tasks[0]["title"] = "Кухни на заказ"
+    assert json.loads(item_of(run(db, have))["files"][ci.IMPROVE])["tasks"] == tasks
+    monkeypatch.setattr(ci, "MAX_TOTAL_BYTES", 0)
+    assert run(db, have)["items"] == []
+    # клиента не обслуживаем: файл пустеет даже при исчерпанном пределе ответа
+    monkeypatch.setattr(ci.tin, "preview", lambda db, client: {"blocked": {"code": "service_hold"}})
+    gone = item_of(run(db, have))
+    assert gone["files"] == {ci.IMPROVE: ci.improve_text([])}
+    assert run(db, manifest_of(first) + manifest_of(gone))["items"] == []

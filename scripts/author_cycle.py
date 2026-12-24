@@ -229,7 +229,7 @@ def read_input(repo: Path, client: str, now: dt.datetime) -> Input:
 def _read_input(repo: Path, client: str, now: dt.datetime) -> Input:
     try:
         cdir = ga.client_dir(repo, client)
-        queue = cq.client_item(repo, cdir, {}, int(now.timestamp()))  # ветки gen/ этот исполнитель не использует
+        queue = cq.client_item(repo, cdir, {}, int(now.timestamp()), improve=False)  # ветки gen/ этот исполнитель не использует
         brief, _ = ga.read_brief(cdir)
     except ga.GenError:
         raise Refusal("no_input") from None

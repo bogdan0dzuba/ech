@@ -9,6 +9,8 @@
   site-pages.tsv   свои страницы сайта (список и формат как у topics_input и generation_input); первой строкой
                    HOLD_MARK, пока новые статьи стоят по доле страниц в индексе (page_watch_gate): новое не пишется
   queries-yandex.tsv  запросы Яндекс Вебмастера, только у двух наших сайтов (queries_export, #679)
+  improve-tasks.json  вышедшие страницы, которым нужен новый заголовок (page_improve.tasks, docs/PAGE-IMPROVE.md):
+                   только с разрешения владельца на правку страниц, без чисел поиска; ответы идут обратно доставкой
   plan.tsv         темы согласованного плана (generation_input.prepare), с отметкой `# plan_sha=<хеш плана>`
 
 Что решает человек и что не меняется:
@@ -46,7 +48,7 @@ from collections import Counter
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import access, client_slug, page_watch_gate, queries_export, strategy_next
+from echo_api import access, client_slug, page_improve, page_watch_gate, queries_export, strategy_next
 from echo_api import brief as brief_mod
 from echo_api import generation_input as gen
 from echo_api import strategy_service as svc
@@ -57,7 +59,8 @@ log = logging.getLogger("echo_api.content_input")
 
 SCHEMA = 1
 RECIPIENT = gen.RECIPIENT  # ech-content
-FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME)
+IMPROVE = "improve-tasks.json"
+FILES = ("brief-public.md", "site-pages.tsv", "plan.tsv", queries_export.NAME, IMPROVE)
 BRIEF_WAIT = ("no_brief", "incomplete", "pii_found", "not_approved_brief")  # коды topics_input._brief_block
 MANUAL = "manual"
 SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")  # как CLIENT_RE в scripts/check_content_range.py
@@ -184,6 +187,24 @@ def _queries(db: Session, client_id, have: str | None, counts: Counter, decide) 
         return None
 
 
+def improve_text(tasks: list[dict]) -> str:
+    return json.dumps({"schema": SCHEMA, "tasks": tasks}, ensure_ascii=False, sort_keys=True, indent=1) + "\n"
+
+
+def _improve(db: Session, client_id, have: str | None, counts: Counter, served: bool = True) -> str | None:
+    """Страницы, которым нужен новый заголовок. Нет заданий, сняли разрешение или клиента не обслуживаем: файл, который
+    уже лежит, заменяется пустым списком. Сбой остальному входу не мешает: в журнале только тип ошибки."""
+    try:
+        with db.begin_nested():
+            tasks = page_improve.tasks(db, client_id) if served else []
+    except Exception as exc:  # noqa: BLE001 - см. выше
+        log.warning("задания на заголовки не подготовлены (%s)", type(exc).__name__)
+        counts["improve_error"] += 1
+        return None
+    text = improve_text(tasks)
+    return None if have == sha256(text) or (have is None and not tasks) else text
+
+
 def _size(text: str) -> int:
     return len(text.encode("utf-8"))
 
@@ -200,6 +221,7 @@ def build(db: Session, manifest: dict) -> dict:
     items = []
     total = 0
     served = set()  # клиенты, у которых запросы Вебмастера уже рассмотрены в основном проходе
+    stopped = set()  # клиента не обслуживаем: задания на заголовки стираются
     waiting = set()  # клиента обслуживаем, но бриф не готов: по прежнему плану пишут, отметка о запрете нужна и там
     for client in db.scalars(select(Client).order_by(Client.slug)).all():
         view = tin.preview(db, client)
@@ -207,6 +229,8 @@ def build(db: Session, manifest: dict) -> dict:
             counts["blocked"] += 1
             if view["blocked"]["code"] in BRIEF_WAIT:
                 waiting.add(client.id)
+            else:
+                stopped.add(client.id)
             continue
         # Случайный slug заменяется читаемым ДО выдачи (решение 825), как в выгрузках админки: папка клиента в
         # ech-content и путь в журнале брифа берутся из slug, а после первой выдачи он уже не меняется.
@@ -258,10 +282,14 @@ def build(db: Session, manifest: dict) -> dict:
         served.add(client.id)
         if queries is not None:
             files[queries_export.NAME] = queries
+        improve = _improve(db, client.id, have.get(IMPROVE), counts)
+        if improve is not None:
+            files[IMPROVE] = improve
         if files:
             access.audit(db, None, "content_input.export", client.id, files=sorted(files))
-        # Передачу плана подтверждают план и бриф, лежащие в ech-content; новый список страниц и запросы ее не отменяют.
-        _record_transfer(db, client.id, None if set(files) - {"site-pages.tsv", queries_export.NAME} else seen)
+        # Передачу плана подтверждают план и бриф, лежащие в ech-content; новый список страниц, запросы и
+        # задания на заголовки ее не отменяют.
+        _record_transfer(db, client.id, None if set(files) - {"site-pages.tsv", queries_export.NAME, IMPROVE} else seen)
         db.commit()
         if files:
             items.append({"slug": client.slug, "files": files})
@@ -279,6 +307,13 @@ def build(db: Session, manifest: dict) -> dict:
         have = manifest[client.slug].get(queries_export.NAME)
         gone = _queries(db, client.id, have, counts, queries_export.withdrawal)
         files = {} if gone is None else {queries_export.NAME: gone}
+        # Заголовки вышедших страниц от брифа не зависят: пустеют у остановленного клиента, а не у ждущего одобрения.
+        if manifest[client.slug].get(IMPROVE) and (client.id in stopped or total < MAX_TOTAL_BYTES):
+            improve = _improve(db, client.id, manifest[client.slug][IMPROVE], counts, served=client.id not in stopped)
+            if improve is not None:
+                files[IMPROVE] = improve
+                total += _size(improve)
+                access.audit(db, None, "content_input.export", client.id, files=[IMPROVE])
         pages = gen.site_pages(db, client.id) if client.id in waiting else []
         old = manifest[client.slug].get("site-pages.tsv")
         if pages and old and total < MAX_TOTAL_BYTES:

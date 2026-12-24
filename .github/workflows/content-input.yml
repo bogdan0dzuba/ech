@@ -2,7 +2,7 @@ name: Вход для тредов в закрытый репозиторий
 
 # Канал входа в ech-content (PR 829, З6, решение 829, docs/CONTENT-REPO.md раздел 6а): вместо ручного скачивания архива и переноса в чат или веб
 # GitHub сервер сам отдает ТОЛЬКО то, чего в ech-content еще нет (облачный бриф одобренной версии, список своих страниц, согласованный план
-# `plan.tsv`, запросы Вебмастера двух наших сайтов), а эта работа коммитит файлы по одному клиенту на коммит прямо в main ech-content. Сервер ключа записи не видит: ключ только здесь, в wordstat-keys.yml (решение 1333) и sales-data.yml, в
+# `plan.tsv`, запросы Вебмастера двух наших сайтов, страницы, которым нужен новый заголовок), а эта работа коммитит файлы по одному клиенту на коммит прямо в main ech-content. Сервер ключа записи не видит: ключ только здесь, в wordstat-keys.yml (решение 1333) и sales-data.yml, в
 # секрете окружения production. Модель сервер не вызывает (этап 1 продукта).
 # Репозиторий ech публичный, журнал этого workflow видят все (решения 67 и 83): имена клиентов, файлов, текст брифа и сообщения коммитов в журнал не
 # идут, только счетчики и фиксированные слова; ответ сервера пишется в файл раннера, ошибки ssh не печатаются. Артефактов нет.
@@ -103,6 +103,15 @@ jobs:
             sed -i $'/\tqueries-yandex.tsv\t/d' "$RUNNER_TEMP/manifest.tsv"
             echo "::notice::сервер еще не знает файла запросов Вебмастера: он не обновляется"
           fi
+          # То же для заданий на заголовки (docs/PAGE-IMPROVE.md).
+          known=0
+          ssh $SSH_OPTS echo "grep -qF 'improve-tasks' /opt/echo/bin/echo-ctl && grep -qF 'improve-tasks' /opt/echo/current/api/echo_api/content_input.py" >/dev/null 2>&1 || known=$?
+          if [ $known -eq 255 ]; then echo "::error::нет связи с сервером"; exit 1; fi
+          if [ $known -ne 0 ]; then
+            sed -i $'/\timprove-tasks.json\t/d' "$RUNNER_TEMP/manifest.tsv"
+            touch "$RUNNER_TEMP/no-improve"  # новый релиз при старом echo-ctl отдал бы задания, но отозвать их не смог бы
+            echo "::notice::сервер еще не знает заданий на заголовки: они не обновляются"
+          fi
           (umask 077; ssh $SSH_OPTS echo "sudo -n /opt/echo/bin/echo-ctl content-input" < "$RUNNER_TEMP/manifest.tsv" > "$RUNNER_TEMP/input.json" 2>/dev/null) || rc=$?
           [ $rc -eq 0 ] || { echo "::error::echo-ctl content-input завершился с кодом $rc (на сервере нет новой версии echo-ctl: системные обновления, решение 62; либо отказ, подробности в журнале сервера)"; exit 1; }
           [ "$(wc -l < "$RUNNER_TEMP/input.json")" -eq 1 ] || { echo "::error::ответ сервера не одна строка"; exit 1; }
@@ -112,7 +121,8 @@ jobs:
         if: ${{ steps.key.outputs.configured == '1' }}
         run: |
           set +x
-          out=$(python3 -I scripts/content_input_apply.py apply --repo "$RUNNER_TEMP/repo" --json "$RUNNER_TEMP/input.json") || { echo "$out"; exit 1; }
+          without=(); [ ! -f "$RUNNER_TEMP/no-improve" ] || without=(--without improve-tasks.json)
+          out=$(python3 -I scripts/content_input_apply.py apply --repo "$RUNNER_TEMP/repo" --json "$RUNNER_TEMP/input.json" "${without[@]}") || { echo "$out"; exit 1; }
           rm -f "$RUNNER_TEMP/input.json"
           echo "$out"
           commits=$(git -C "$RUNNER_TEMP/repo" rev-list --count "${{ steps.repo.outputs.base }}..HEAD")

@@ -66,6 +66,8 @@ grep -q 'chgrp echo ' "$T/chgrp" || fail "группа echo не выдана к
 # 1а. файл запросов Вебмастера (#679) допустим только с хэшем
 printf 'shop-ru%squeries-yandex.tsv%s%s\n' "$TAB" "$TAB" "$H64" > "$T/mq"
 try ci < "$T/mq"; [[ $rc -eq 0 ]] || fail "queries-yandex.tsv отвергнут: rc=$rc"
+printf 'shop-ru%simprove-tasks.json%s%s\n' "$TAB" "$TAB" "$H64" > "$T/mq"
+try ci < "$T/mq"; [[ $rc -eq 0 ]] || fail "improve-tasks.json отвергнут: rc=$rc"
 # 1б. выключатель выгрузки: нет строки on, последняя строка решает, любое чужое значение выключает
 eval "$(sed -n '/^wm_queries_export() {/,/^}/p' "$here/echo-ctl")"
 ETC=$T/etc; mkdir -p "$ETC"
@@ -94,6 +96,7 @@ bad "slug с точками" "../x\tbrief-public.md\t$H64\n"
 bad "slug с дефисом в начале" "-x\tbrief-public.md\t$H64\n"
 bad "чужое имя файла" "shop\tprices.md\t$H64\n"
 bad "manual у брифа" "shop\tbrief-public.md\tmanual\n"
+bad "manual у заданий" "shop\timprove-tasks.json\tmanual\n"
 bad "manual у запросов" "shop\tqueries-yandex.tsv\tmanual\n"
 bad "заглавный hex" "shop\tbrief-public.md\t$(printf 'A%.0s' {1..64})\n"
 bad "короткий hex" "shop\tbrief-public.md\tabc\n"

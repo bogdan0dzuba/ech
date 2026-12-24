@@ -46,7 +46,7 @@ export function reportChatTitle(c: Pick<SiteReportChat, "type" | "title">): stri
 const readable = (address: string) => decodeHost(siteHost(address) ?? address);
 
 /** Недельный отчет сайта прямо в списке: вкладка на этот сайт не переключается. */
-export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats }: { projectId: string; host: string; owner: boolean; onSetup: () => void; onClose: () => void; /** Группу подключили или отвязали: строка списка перечитывает сводку. */ onChats?: () => void }) {
+export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, onInvite }: { projectId: string; host: string; owner: boolean; onSetup: () => void; onClose: () => void; /** Группу подключили или отвязали: строка списка перечитывает сводку. */ onChats?: () => void; /** Ссылку выдали: бота могут добавить и после закрытия отчета. */ onInvite?: () => void }) {
   const api = useApi();
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -57,7 +57,6 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats }
   const [attempt, setAttempt] = useState(0);
   const [invite, setInvite] = useState<ReportGroupLink | null>(null);
   const [leaving, setLeaving] = useState<string | null>(null);
-  const known = useRef(new Set<string>()); // чаты, куда отчет приходил до ссылки: новая группа та, которой здесь нет
 
   useEffect(() => {
     let active = true;
@@ -66,27 +65,28 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats }
     return () => { active = false; };
   }, [api, projectId, attempt]);
 
-  // Бота добавляют в Telegram: кабинет сам замечает новую группу, пока ссылка действует
+  // Бота добавляют в Telegram: кабинет сам узнает, что стало со ссылкой
   useEffect(() => {
     if (!invite) return;
     let active = true, reading = false;
     const timer = setInterval(() => {
-      if (Date.parse(invite.expires_at) <= Date.now()) {
-        setInvite(null);
-        setError("Ссылка устарела. Нажмите «Подключить группу» еще раз.");
-        return;
-      }
       if (reading) return;
       reading = true;
-      api.siteReport(projectId).then((r) => {
-        if (!active) return;
-        setReport(r);
-        const added = r.chats.find((c) => live(c) && !known.current.has(c.id));
-        if (!added) return;
+      api.reportGroupState(projectId, invite.id).then((r) => {
+        if (!active || r.state === "waiting") return;
         setInvite(null);
-        setDone(`Подключено: ${reportChatTitle(added)}. Отчет будет приходить сам раз в неделю.`);
-        onChatsRef.current?.();
-      }).catch(() => {}).finally(() => { reading = false; }); // сбой одного чтения не прерывает ожидание
+        if (r.state === "connected") {
+          setDone(`Подключено: ${reportChatTitle(r.chat ?? { type: "group", title: null })}. Отчет будет приходить раз в неделю, когда есть данные.`);
+          setAttempt((n) => n + 1);
+          onChatsRef.current?.();
+        } else {
+          setError(r.state === "refused" ? "Эта группа занята другим сайтом. Создайте отдельную и нажмите «Подключить группу» еще раз."
+            : "Ссылка устарела. Нажмите «Подключить группу» еще раз.");
+        }
+      }).catch((e: unknown) => {
+        // сбой одного чтения не прерывает ожидание; ссылки больше нет: ждать нечего
+        if (active && e instanceof ApiRequestError && (e.status === 404 || e.status === 403)) { setInvite(null); setError(errorText(e)); }
+      }).finally(() => { reading = false; });
     }, POLL_MS);
     return () => { active = false; clearInterval(timer); };
   }, [api, projectId, invite]);
@@ -119,8 +119,8 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats }
   });
 
   const connect = () => act(async () => {
-    known.current = new Set(report?.chats.filter(live).map((c) => c.id));
     setInvite(await api.connectReportGroup(projectId));
+    onInvite?.();
   });
   const leave = (chat: SiteReportChat) => act(async () => {
     await api.disconnectReportChat(projectId, chat.id);

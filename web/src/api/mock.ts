@@ -388,7 +388,7 @@ interface State {
   notifyChats: NotifyChat[];
   /** Отправленные из списка отчеты по сайтам. */
   siteReports?: Record<string, { weekly: boolean; sent: string | null }>;
-  /** Группы отчета по сайтам: сколько раз список перечитан после ссылки (после двух «подключилась»), on, off (отвязана). */
+  /** Группы отчета по сайтам: сколько раз спросили о ссылке (после двух «подключилась»), on, off (отвязана). */
   reportGroups?: Record<string, number | "on" | "off">;
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
   notifyPending: { purpose: NotifyPurpose; polls: number } | null;
@@ -2347,12 +2347,6 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const site = (await this.sitesOverview()).find((x) => x.id === id);
       const project = ((await this.me()) as Me).projects?.find((p) => p.id === id);
       if (!site || !project) throw new ApiRequestError("project_not_found", 404);
-      const polls = state.reportGroups?.[id];
-      if (typeof polls === "number") {
-        state.reportGroups![id] = polls >= 1 ? "on" : polls + 1;
-        if (polls >= 1) (state.siteReports ??= {})[id] = { weekly: true, sent: null };
-        save();
-      }
       const linked = state.reportGroups?.[id] === "on" || (state.reportGroups?.[id] === undefined && site.report?.auto === true);
       const chats: SiteReportChat[] = linked ? [{ id: `${id}-chat`, type: "group", title: "Клиент и Echo AI", weekly: true, state: "active", sent: null, ...state.siteReports?.[id] }] : [];
       if (!site.visits) return { week_start: null, week_end: null, lines: [], waiting: "no_sources", bot: true, chats };
@@ -2384,7 +2378,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       await delay(150);
       (state.reportGroups ??= {})[id] = 0;
       save();
-      return { link: "https://t.me/echo_ai_demo_bot?startgroup=demo", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
+      return { id, link: "https://t.me/echo_ai_demo_bot?startgroup=demo", expires_at: new Date(Date.now() + 30 * 60_000).toISOString() };
+    },
+    async reportGroupState(id) {
+      need();
+      await delay(150);
+      const polls = state.reportGroups?.[id];
+      if (typeof polls === "number") {
+        state.reportGroups![id] = polls >= 1 ? "on" : polls + 1;
+        if (polls >= 1) (state.siteReports ??= {})[id] = { weekly: true, sent: null };
+        save();
+      }
+      return state.reportGroups?.[id] === "on" ? { state: "connected", chat: { type: "group", title: "Клиент и Echo AI" } } : { state: "waiting", chat: null };
     },
     async disconnectReportChat(id) {
       need();

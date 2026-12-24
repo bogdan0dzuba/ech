@@ -144,6 +144,16 @@ def connect_report_group(project_id: UUID, acc: Account = Depends(account), db: 
     return JSONResponse(done, status_code=201, headers=NO_STORE)
 
 
+@router.get("/{project_id}/weekly-report/group/{code_id}")
+def report_group_state(project_id: UUID, code_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
+    """Экран ждет, пока бота добавят в группу: погашена ли ссылка и какой чат подключился. Кода в ответе нет."""
+    client = _owned(db, acc, project_id)
+    try:
+        return JSONResponse(site_report.group_state(db, client.id, code_id), headers=NO_STORE)
+    except site_report.SendError as e:
+        raise HTTPException(404, e.code) from None
+
+
 @router.delete("/{project_id}/weekly-report/chats/{chat_id}", status_code=204)
 def disconnect_report_chat(project_id: UUID, chat_id: UUID, acc: Account = Depends(account),
                            db: Session = Depends(get_db)):

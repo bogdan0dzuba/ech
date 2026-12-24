@@ -17,6 +17,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from echo_api.models import (
+    AppUser,
     Client,
     Membership,
     NotifyChat,
@@ -136,7 +137,7 @@ def issue(db: Session, client_id, user, purpose: str, bot: str, report: bool = F
         link = "https://t.me/%s?start=%s" % (_bare(bot), code)
     elif purpose == "group":
         link = "https://t.me/%s?startgroup=%s" % (_bare(bot), code)
-    return {"code": code, "link": link, "purpose": purpose, "expires_at": row.expires_at.isoformat(),
+    return {"id": str(row.id), "code": code, "link": link, "purpose": purpose, "expires_at": row.expires_at.isoformat(),
             "instruction": instruction(purpose, bot, code)}
 
 
@@ -150,6 +151,13 @@ class Redeemed:
     paused: bool = False
 
 
+def _owner_stands(db: Session, client_id, user_id) -> bool:
+    """Выдавший код все еще владелец проекта и может войти: иначе его согласие на отчет больше не действует."""
+    return db.scalar(select(AppUser.id).join(Membership, Membership.user_id == AppUser.id).where(
+        AppUser.id == user_id, AppUser.disabled_at.is_(None), Membership.client_id == client_id,
+        Membership.role == "owner")) is not None
+
+
 def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optional[str],
            thread: Optional[int] = None) -> Redeemed:
     """Погасить код и привязать чат. Все действия в транзакции вызывающего (вместе с отметкой update_id).
@@ -158,13 +166,14 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
     Повторная привязка остановленного или заблокированного чата (client, tg_chat_id) возвращает его в `active` и
     сбрасывает причину; настройки, согласие и пауза сохраняются. У отвязанного в кабинете чата согласие и выбор
     сбрасываются: без нового сохранения в кабинете сводок нет. Код от отчета (`report`) добавляет чату вид
-    weekly_report и согласие выдавшего код; остальной выбор и паузу не меняет. Группа с отчетом другого клиента не
-    привязывается, код при этом не тратится: его можно открыть в правильной группе."""
+    weekly_report и согласие выдавшего код (он еще владелец, вход открыт); остальной выбор и паузу не меняет. Группа,
+    занятая другим клиентом, не привязывается, а код гасится: его уже увидели чужие люди, и он открыл бы им отчет."""
     purpose = PURPOSE_OF_CHAT.get(chat_type)
     if purpose is None or not CODE_RE.fullmatch(code or ""):
         return Redeemed("bad_code")
     digest = code_hash(code)
-    found = db.execute(select(NotifyLinkCode.id, NotifyLinkCode.client_id, NotifyLinkCode.purpose, NotifyLinkCode.report)
+    found = db.execute(select(NotifyLinkCode.id, NotifyLinkCode.client_id, NotifyLinkCode.purpose, NotifyLinkCode.report,
+                              NotifyLinkCode.created_by)
                        .where(NotifyLinkCode.code_sha256 == digest)).first()
     if found is None or found.purpose != purpose:
         return Redeemed("bad_code")
@@ -174,11 +183,9 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
                                                   NotifyChat.tg_chat_id == tg_chat_id))
     if active_chat_count(db, found.client_id, except_id=existing.id if existing is not None else None) >= MAX_CHATS:
         return Redeemed("chat_limit")
+    if found.report and not _owner_stands(db, found.client_id, found.created_by):
+        return Redeemed("bad_code", report=True)
     kept = existing.kinds or [] if existing is not None and existing.status != "unlinked" else []
-    if group_busy(db, found.client_id, tg_chat_id, chat_type, bool(found.report) or REPORT_KIND in kept):
-        live = db.scalar(select(NotifyLinkCode.id).where(
-            NotifyLinkCode.id == found.id, NotifyLinkCode.used_at.is_(None), NotifyLinkCode.expires_at > func.now()))
-        return Redeemed("group_busy" if live is not None else "bad_code")
     used = db.execute(
         update(NotifyLinkCode)
         .where(NotifyLinkCode.id == found.id, NotifyLinkCode.used_at.is_(None), NotifyLinkCode.expires_at > func.now())
@@ -186,7 +193,9 @@ def redeem(db: Session, code: str, tg_chat_id: int, chat_type: str, title: Optio
         .returning(NotifyLinkCode.created_by)
     ).first()
     if used is None:  # срок вышел или код уже погашен (в том числе параллельным запросом)
-        return Redeemed("bad_code")
+        return Redeemed("bad_code", report=bool(found.report))
+    if group_busy(db, found.client_id, tg_chat_id, chat_type, bool(found.report) or REPORT_KIND in kept):
+        return Redeemed("group_busy")
     moment = now()
     # у личного чата имя человека не храним (в Telegram у него и нет title)
     stored_title = None if chat_type == "private" else ((title or "").strip()[:128] or None)

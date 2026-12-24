@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from echo_api import audit_pdf, service_hold, weekly_report
-from echo_api.models import AppUser, NotifyChat, NotifyReportMessage, WeeklyReportPart
+from echo_api.models import AppUser, NotifyChat, NotifyLinkCode, NotifyReportMessage, WeeklyReportPart, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import link
 from echo_api.notify import report as notify_report
@@ -144,7 +144,21 @@ def connect_group(db: Session, client_id, user: AppUser) -> dict:
     except link.LinkError as e:
         raise SendError(e.code) from None
     db.commit()
-    return {"link": issued["link"], "expires_at": issued["expires_at"]}
+    return {k: issued[k] for k in ("id", "link", "expires_at")}
+
+
+def group_state(db: Session, client_id, code_id: uuid.UUID) -> dict:
+    """Что стало со ссылкой: waiting, connected (и какой это чат), refused (группу занял другой сайт), expired."""
+    row = db.scalar(select(NotifyLinkCode).where(NotifyLinkCode.id == code_id, NotifyLinkCode.client_id == client_id,
+                                                 NotifyLinkCode.report.is_(True)))
+    if row is None:
+        raise SendError("not_found")
+    chat = db.get(NotifyChat, row.used_chat) if row.used_chat is not None else None
+    if row.used_at is not None:
+        state = "connected" if chat is not None else "refused"
+    else:
+        state = "waiting" if row.expires_at > now() else "expired"
+    return {"state": state, "chat": chat and {"type": chat.chat_type, "title": chat.title}}
 
 
 def disconnect(db: Session, client_id, user: AppUser, chat_id: uuid.UUID) -> None:

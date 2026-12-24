@@ -265,8 +265,14 @@ export interface SiteReport {
   chats: SiteReportChat[];
 }
 export interface ReportGroupLink {
+  id: string;
   link: string;
   expires_at: string;
+}
+/** Что стало со ссылкой. refused: группу уже занимает другой сайт, ссылка погашена. */
+export interface ReportGroupState {
+  state: "waiting" | "connected" | "refused" | "expired";
+  chat: Pick<SiteReportChat, "type" | "title"> | null;
 }
 export interface ProjectInput {
   name: string;
@@ -4305,6 +4311,7 @@ export interface Api {
   sendSiteReport(id: string, chatId: string, week: string): Promise<{ now: boolean }>;
   /** Одноразовая ссылка: добавить бота в группу Telegram, где ведут этот сайт, и включить там недельный отчет. */
   connectReportGroup(id: string): Promise<ReportGroupLink>;
+  reportGroupState(id: string, linkId: string): Promise<ReportGroupState>;
   /** Отвязать чат этого сайта: бот в него больше не пишет. */
   disconnectReportChat(id: string, chatId: string): Promise<void>;
   teamOverview(id: string): Promise<TeamSite>;

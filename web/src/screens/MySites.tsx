@@ -97,6 +97,14 @@ function SitesForAccount() {
   const refreshSummary = () => {
     api.sitesOverview().then((rows) => setSummary(new Map(rows.map((row) => [row.id, row])))).catch(() => {}); // прежняя сводка остается на экране
   };
+  // Отчет закрыли, а бота добавляют в Telegram: вернулись в кабинет, перечитали сводку
+  const invited = useRef(false), refresh = useRef(refreshSummary);
+  refresh.current = refreshSummary;
+  useEffect(() => {
+    const back = () => { if (invited.current) refresh.current(); };
+    window.addEventListener("focus", back);
+    return () => window.removeEventListener("focus", back);
+  }, []);
   const ready = list !== null && (me.platform_role === "client" || summary !== null);
 
   useEffect(() => {
@@ -317,7 +325,7 @@ function SitesForAccount() {
                 {site && opened(p.id, "links") && <SiteConnections projectId={p.id} host={shown ?? p.name} busy={busy}
                   canAct={me.platform_role !== "client" || p.role === "owner"} shown={(key) => shownService(key, site)} onOpen={(to) => void choose(p, false, to)} onClose={() => setOpen(null)} />}
                 {opened(p.id, "report") && <SiteReport projectId={p.id} host={shown ?? p.name} owner={p.role === "owner"}
-                  onChats={refreshSummary} onSetup={() => void choose(p, false, "/notifications")} onClose={() => setOpen(null)} />}
+                  onChats={refreshSummary} onInvite={() => { invited.current = true; }} onSetup={() => void choose(p, false, "/notifications")} onClose={() => setOpen(null)} />}
               </article>
             );
           })}

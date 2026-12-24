@@ -411,6 +411,27 @@ describe("Мои сайты", () => {
     expect(siteReport).toHaveBeenCalledWith("p1");
   });
 
+  it("отчет закрыли, бота добавили позже: возврат в окно перечитывает сводку, без выданной ссылки нет", async () => {
+    const api = fixture(10, "admin");
+    const off = { auto: false, sent_at: null, problem: null };
+    api.sitesOverview.mockResolvedValueOnce([{ ...site("p1", "run", "ok"), report: off }]).mockResolvedValue([{ ...site("p1", "run", "ok"), report: { ...off, auto: true } }]);
+    Object.assign(api, {
+      siteReport: vi.fn(async () => ({ week_start: null, week_end: null, lines: [], waiting: "waiting", bot: true, chats: [] })),
+      connectReportGroup: vi.fn(async () => ({ id: "l1", link: "https://t.me/b?startgroup=c", expires_at: "2099-01-01T00:00:00Z" })),
+    });
+    mount(api, "/sites");
+    const card = await screen.findByRole("article", { name: "Сайт example.ru" });
+    const offer = await within(card).findByRole("button", { name: /Подключить группу Telegram/ });
+    window.dispatchEvent(new Event("focus"));
+    expect(api.sitesOverview).toHaveBeenCalledTimes(1);
+    await userEvent.click(offer);
+    await userEvent.click(await within(card).findByRole("button", { name: "Подключить группу" }));
+    await within(card).findByRole("link", { name: "Добавить бота в группу" });
+    await userEvent.click(within(card).getByRole("button", { name: "Закрыть" }));
+    window.dispatchEvent(new Event("focus"));
+    expect(await within(card).findByText("бот еще не отправлял")).toBeTruthy();
+  });
+
   it("клиенту в его списке вместо кнопки прежнее пояснение", async () => {
     const api = fixture();
     api.sitesOverview.mockResolvedValueOnce([{ ...site("p1", "run", "ok"), report: { auto: false, sent_at: null, problem: null } }]);

@@ -107,7 +107,7 @@ def new_code(body: CodeIn, cur: Current = Depends(owner), db: Session = Depends(
             return _error("rate_limited", 429, **{"Retry-After": "3600"})
         return _error(e.code, 409)
     db.commit()
-    return issued
+    return {k: v for k, v in issued.items() if k != "id"}
 
 
 @router.patch("/chats/{chat_id}")

@@ -1,4 +1,4 @@
-"""Группа Telegram для недельного отчета прямо из списка сайтов: ссылка, включение, отвязка и чужой сайт в той же группе."""
+"""Группа Telegram для недельного отчета из списка сайтов: ссылка, включение, отвязка, чужой сайт в той же группе."""
 import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -12,20 +12,20 @@ from test_site_report import chat_of, mine, send, url  # noqa: F401
 from test_weekly_report import cid, clock, full  # noqa: F401
 
 from echo_api.database import session_factory
-from echo_api.models import AuditLog, Client, Membership, NotifyChat, NotifyLinkCode, NotifyReportMessage, Site
+from echo_api.models import AppUser, AuditLog, Client, Membership, NotifyChat, NotifyLinkCode, NotifyReportMessage, Site
 from echo_api.notify import link
-from echo_api.notify.webhook import TEXT_BAD_CODE, TEXT_GROUP_BUSY
+from echo_api.notify.webhook import TEXT_BAD_LINK, TEXT_GROUP_BUSY, migrate
 
 H = {"Origin": ORIGIN}
 GROUP = -4001
 
 
-def ask(web, client_id):
+def ask(web, client_id, full=False):
     r = web.post(url(client_id, "/group"), headers=H)
     assert r.status_code == 201 and r.headers["cache-control"] == "no-store", r.text
     head, code = r.json()["link"].split("?startgroup=")
     assert head == "https://t.me/" + BOT
-    return code
+    return (code, r.json()["id"]) if full else code
 
 
 def code_for(db, client, user, report=True):
@@ -55,7 +55,7 @@ def test_group_gets_the_report_of_its_site(web, db, mine, ready, tgw):  # noqa: 
     client_id, user = mine
     said = enter(web, 1, ask(web, client_id))
     host = db.scalar(select(Site.url).where(Site.client_id == client_id)).split("//")[1].strip("/")
-    assert "отчет по сайту %s." % host in said and "на паузе" not in said
+    assert "отчет по сайту %s," % host in said and "на паузе" not in said
     chat, = groups(db)
     assert (chat.client_id, chat.tg_chat_id, chat.kinds, chat.consent_by) == (client_id, GROUP, [KIND], user)
     assert chat.consent_at is not None
@@ -125,8 +125,9 @@ def test_disconnect_frees_the_group_and_drops_the_queue(web, db, mine, ready):  
     assert "отчет по сайту" in enter(web, 2, ask(web, own))  # группа свободна для другого сайта
 
 
-def test_group_of_another_site_is_refused_and_the_link_survives(web, db, bot):
-    """Сотрудник открыл ссылку второго клиента в группе первого: отчет второго туда не попадает, ссылка еще годится."""
+def test_group_of_another_site_is_refused_and_the_link_dies(web, db, bot):
+    """Сотрудник открыл ссылку второго клиента в группе первого. Команду с кодом видят люди первого: в своей группе с
+    ботом они получили бы отчет второго, поэтому отказ гасит код."""
     first, anna = make_client(db, "Первый", "anna")
     second, boris = make_client(db, "Второй", "boris")
     enter(web, 1, code_for(db, first, anna))
@@ -134,9 +135,8 @@ def test_group_of_another_site_is_refused_and_the_link_survives(web, db, bot):
     said = enter(web, 2, code)
     assert said == TEXT_GROUP_BUSY and "Первый" not in said
     assert [c.client_id for c in groups(db)] == [first.id]
-    assert "«" not in enter(web, 3, code, -4002) and [c.tg_chat_id for c in groups(db)] == [GROUP, -4002]
-    assert enter(web, 4, code, -4003) == TEXT_BAD_CODE  # и работает один раз
-    assert enter(web, 5, code, GROUP) == TEXT_BAD_CODE  # потраченная ссылка не говорит, занята ли группа
+    assert enter(web, 3, code, -4002) == TEXT_BAD_LINK and len(groups(db)) == 1
+    assert enter(web, 4, code, GROUP) == TEXT_BAD_LINK  # потраченная ссылка не говорит, занята ли группа
 
 
 @pytest.mark.parametrize("theirs,report,busy", [
@@ -239,3 +239,68 @@ def test_switching_on_and_entering_do_not_deadlock(web, db, mine, ready):  # noq
     worker.join(20)
     assert order == [202]
     assert db.scalar(select(NotifyReportMessage.status)) == "pending"
+
+
+@pytest.mark.parametrize("change", ["disabled", "member", "gone"])
+def test_link_of_a_former_owner_is_dead(web, db, bot, change):
+    client, user = make_client(db)
+    code = code_for(db, client, user)
+    member = db.scalar(select(Membership).where(Membership.client_id == client.id))
+    if change == "disabled":
+        user.disabled_at = user.created_at
+    elif change == "member":
+        member.role = "member"
+    else:
+        db.delete(member)
+    db.commit()
+    assert enter(web, 1, code) == TEXT_BAD_LINK and groups(db) == []
+
+
+@pytest.mark.parametrize("ours,theirs,moved", [
+    ((KIND,), ("published",), False), (("published",), (KIND,), False), (("published",), ("published",), True)])
+def test_supergroup_taken_by_another_site(db, bot, ours, theirs, moved):
+    """Весть о переходе в супергруппу запоздала, и новую группу успел занять другой сайт."""
+    first, _ = make_client(db, "Первый", "anna")
+    second, _ = make_client(db, "Второй", "boris")
+    old = make_chat(db, first, GROUP, chat_type="group", kinds=ours)
+    make_chat(db, second, -1001234567890, chat_type="supergroup", kinds=theirs)
+    migrate(db, GROUP, -1001234567890)
+    db.commit()
+    got = reload(db, old)
+    assert (got.status, got.tg_chat_id) == (("active", -1001234567890) if moved else ("blocked", GROUP))
+
+
+def test_supergroup_keeps_those_who_shared_the_group(db, bot):
+    """Группу делили еще до правила: переход в супергруппу никого не отключает."""
+    pairs = [make_client(db, "Сайт %d" % n, "user%d" % n) for n in range(2)]
+    for client, _ in pairs:
+        make_chat(db, client, GROUP, chat_type="group", kinds=(KIND,))
+    migrate(db, GROUP, -1001234567890)
+    db.commit()
+    assert [(c.status, c.tg_chat_id) for c in groups(db)] == [("active", -1001234567890)] * 2
+
+
+def test_screen_learns_what_became_of_the_link(web, db, mine, ready):  # noqa: F811
+    client_id, _ = mine
+    other, boris = make_client(db, "Второй", "boris")
+    own = web.headers["X-Echo-Project"]
+
+    def state(code_id, project=client_id):
+        return web.get(url(project, "/group/%s" % code_id))
+
+    code, first = ask(web, client_id, full=True)
+    assert state(first).json() == {"state": "waiting", "chat": None} and code not in state(first).text
+    assert state(first, own).status_code == state(uuid.uuid4()).status_code == 404
+    enter(web, 1, code)
+    assert state(first).json() == {"state": "connected", "chat": {"type": "group", "title": "Наша группа"}}
+    make_chat(db, other, -4002, chat_type="group")
+    code, second = ask(web, client_id, full=True)
+    enter(web, 2, code, -4002)
+    assert state(second).json() == {"state": "refused", "chat": None}
+    _, third = ask(web, client_id, full=True)
+    db.execute(text("UPDATE notify_link_code SET expires_at = now() - interval '1 second' WHERE used_at IS NULL"))
+    db.commit()
+    assert state(third).json()["state"] == "expired"
+    plain = link.issue(db, client_id, db.get(AppUser, mine[1]), "group", "@" + BOT)["id"]
+    db.commit()
+    assert state(plain).status_code == 404  # обычный код «Уведомлений» этот маршрут не показывает

@@ -422,9 +422,19 @@ def _withdraw(db: Session, edit_id) -> None:
         db.rollback()
 
 
-def _evaluate(db: Session, client_id, site_id) -> None:
+def _settled(db: Session, client_id, applied) -> bool:
+    """Числа за окно после правки собраны."""
+    since = db.scalar(select(PageWatch.numbers_from).where(PageWatch.client_id == client_id, PageWatch.enabled))
+    return since is not None and since >= applied.date() + timedelta(days=SETTLE_DAYS)
+
+
+def _evaluate(db: Session, client_id, site_id, wp: improve_wp.Deps) -> None:
     """Прошло пять недель: сравнить числа."""
     for row in _rows(db, site_id, "watching"):
+        seen = None  # запись клиент правит и мимо нас: перед сравнением смотрим, наш ли на ней заголовок
+        if row.wp and _due(row) and _allowed(db, site_id, True) \
+                and _settled(db, client_id, row.applied_at or row.asked_at):
+            seen = improve_wp.standing(db, row, wp)
         if not _claim(db, row, "watching"):
             continue
         edited = SiteEdit if row.wp else PageEdit
@@ -434,6 +444,8 @@ def _evaluate(db: Session, client_id, site_id) -> None:
         if row.wp and (status in se.ACTIVE_STATES or status == "unknown" and now() - applied <= NUMBERS_TTL):
             db.rollback()
             continue
+        if row.wp and status == "verified" and improve_wp.replaced(db, row):
+            status = "replaced"
         if status not in ("merged", "verified"):  # вернул человек, заменила другая правка
             _done(row, None, status or "gone")
             db.commit()
@@ -452,6 +464,13 @@ def _evaluate(db: Session, client_id, site_id) -> None:
             _done(row, None, "numbers_erased")
         elif after is None and now() - applied > NUMBERS_TTL:
             _done(row, "unknown", "no_numbers")
+        elif row.wp and after is not None and seen != "ours":
+            if seen in ("replaced", "site_changed"):
+                _done(row, None, seen)
+            elif now() - applied > NUMBERS_TTL:
+                _done(row, "unknown", "no_numbers")
+            elif seen == "again":
+                row.next_at = now() + RETRY
         elif after is not None and got is not None and since is not None:
             peers = _peers_now(db, row, got[1], applied)
             row.after = {**after, "peers": len(peers), "from": since.isoformat(),
@@ -647,15 +666,20 @@ def _askable(rows: list[PageImprove], merged: set, returned: set) -> dict[str, b
     return out
 
 
+def _reached(db: Session, site_id) -> tuple[set, set]:
+    """Наши правки, которые вышли на сайт, и те из них, что потом вернули."""
+    edits = db.execute(select(PageEdit.id, PageEdit.status).where(
+        PageEdit.site_id == site_id, PageEdit.auto, PageEdit.kind == "edit", PageEdit.merged_at.is_not(None))).all()
+    on_wp = improve_wp.edited(db, site_id)
+    return ({e.id for e in edits} | {i for i, _ in on_wp},
+            {e.id for e in edits if e.status == "rolled_back"} | {i for i, back in on_wp if back})
+
+
 def _queue_to_ask(db: Session, client_id, site: Site, fits: Callable[[str], bool],
                   rows: list[PageImprove]) -> list[str]:
     """Страницы раздела статей, для которых нет текста. Порядок виден по самому сайту и от чисел поиска не зависит:
     сначала слишком длинные и короткие заголовки, дальше вразбивку."""
-    edits = db.execute(select(PageEdit.id, PageEdit.status).where(
-        PageEdit.site_id == site.id, PageEdit.auto, PageEdit.kind == "edit", PageEdit.merged_at.is_not(None))).all()
-    on_wp = improve_wp.edited(db, site.id)
-    can = _askable(rows, {e.id for e in edits} | {i for i, _ in on_wp},
-                   {e.id for e in edits if e.status == "rolled_back"} | {i for i, back in on_wp if back})
+    can = _askable(rows, *_reached(db, site.id))
     lengths = {page_id(u): len(t or "") for u, t in db.execute(select(SiteIndexPage.url, SiteIndexPage.title).where(
         SiteIndexPage.client_id == client_id, SiteIndexPage.kind == "page", ~SiteIndexPage.noindex))}
     closed = _off_limits(db, client_id, site.id)
@@ -687,6 +711,9 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps, wp: improve_
                ASK_PER_DAY - sum(r.asked_at > now() - timedelta(days=1) for r in rows))
     if room <= 0:
         return 0
+    # прежние заголовки, которые мы уже меняли: стоит снова такой, значит, его вернул человек мимо нас
+    reached, _ = _reached(db, site_id)
+    was = {(page_id(r.url), r.before_title) for r in rows if _moved(r) in reached}
     try:
         waiting = _queue_to_ask(db, client_id, site, _fits(db, client_id, site, by_wp), rows)
     except pe.Refused:
@@ -705,7 +732,9 @@ def _ask(db: Session, client_id, site: Site, weak: list[str], deps, wp: improve_
             row.with_description = got["description_editable"]
             text = no_personal(got["title"], got["description"], got["text"].replace("\0", ""))  # NUL база не хранит
             row.page_text = (text or "")[:TEXT_MAX]
-            if text is None:
+            if (page_id(url), row.before_title) in was:
+                _stop(row, "rolled_back")
+            elif text is None:
                 _stop(row, "personal")
             elif len(row.page_text) < TEXT_MIN or _no_capitals(row.page_text):  # иначе _expire удалял бы ее по кругу
                 _stop(row, "short_text")
@@ -751,7 +780,7 @@ def one_site(db: Session, client_id, deps=None, runner=None, wp: improve_wp.Deps
     _expire(db, site_id)
     improve_wp.tidy(db, client_id, site_id)
     _follow(db, site_id, wp)
-    _evaluate(db, client_id, site_id)
+    _evaluate(db, client_id, site_id, wp)
     _return(db, client_id, site_id, deps, runner, wp)
     db.expire_all()
     site = pe.site_of(db, client_id)

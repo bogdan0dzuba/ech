@@ -949,12 +949,13 @@ def run_apply(edit_id, editor) -> None:
         _job_slots.release()
 
 
-def _guard(db: Session, edit_id, expect: str, fn) -> None:
+def _guard(db: Session, edit_id, expect: str, fn, refused: str = "failed") -> None:
+    """refused: состояние, когда отказали до обращения к сайту."""
     try:
         fn()
     except Refused as e:
         db.rollback()
-        _finish(db, edit_id, expect, "failed", e.code, "refused")
+        _finish(db, edit_id, expect, refused, e.code, "refused")
     except Exception as e:  # noqa: BLE001 - причину в ответ не отдаем: исход неизвестен, решает сверка кнопкой
         log.warning("правка сайта: сбой (%s)", type(e).__name__)
         try:
@@ -1175,7 +1176,8 @@ def run_rollback(edit_id, editor, staff: bool = False, auto: bool = False) -> No
     """staff, auto: возвращает не владелец, поэтому разрешение нужно и перед самой записью."""
     try:
         with session_factory()() as db:
-            _guard(db, edit_id, "rolling_back", lambda: _rollback(db, edit_id, editor, staff, auto))
+            # доступ сломался до возврата: на сайте по-прежнему наша правка, вернуть ее можно и потом
+            _guard(db, edit_id, "rolling_back", lambda: _rollback(db, edit_id, editor, staff, auto), "verified")
     finally:
         _job_slots.release()
 
@@ -1232,7 +1234,7 @@ def _rollback(db: Session, edit_id, editor, staff: bool, auto: bool) -> None:
 def run_check(edit_id, editor, phase) -> None:
     try:
         with session_factory()() as db:
-            _guard(db, edit_id, "rolling_back", lambda: _check(db, edit_id, editor, phase))
+            _guard(db, edit_id, "rolling_back", lambda: _check(db, edit_id, editor, phase), "unknown")
     finally:
         _job_slots.release()
 

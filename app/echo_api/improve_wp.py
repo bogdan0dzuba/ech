@@ -95,6 +95,17 @@ def shows(head: live_page.Head, title: str, before: str = "") -> bool:
     return head.state == live_page.OK and new in seen and not (old != new and new in old and old in seen)
 
 
+# чем темы и плагины отделяют заголовок записи от названия сайта; тире и дефис только с пробелом: «кухни-столовые»
+_EDGE = r"[|·•~*<>/\\]|::"
+
+
+def _whole(head: live_page.Head, title: str) -> bool:
+    """Заголовок стоит в `<title>` целиком, рядом только название сайта. Слово «Кухни» внутри «Кухни на заказ в Туле»
+    это заголовок SEO-плагина: от правки записи он не изменится."""
+    return re.search(r'(?:^|%s|\s[-:"]\s)\s*%s\s*(?:$|%s|(?<=\s)[-:"]\s)' % (_EDGE, re.escape(_norm(title)), _EDGE),
+                     _norm(head.title)) is not None
+
+
 def _article_text(rendered: str, head: live_page.Head) -> str:
     """Абзацы записи, которые страница показывает посетителю целиком: закрытое от него наружу не идет."""
     parser = live_page._Text(paragraphs=True)
@@ -121,7 +132,7 @@ def read(db: Session, client_id, url: str, deps: Deps) -> dict:
     head = deps.head(st.link)
     if head.state != live_page.OK:
         raise pe.Refused("page_" + head.state, 502 if head.state == live_page.NOT_READY else 409)
-    if not shows(head, st.title):
+    if not _whole(head, st.title):
         raise pe.Refused("title_not_used")
     return {"file_sha": se._state_sha(st)[:40], "title": html.unescape(st.title), "description": None,
             "description_editable": False, "text": _article_text(st.rendered, head)}
@@ -213,6 +224,31 @@ def progress(db: Session, row: PageImprove, due: bool, deps: Deps) -> tuple[str,
             return "live", None, now()
         return ("hidden", "not_live", None) if now() - since > SHOW_TTL else ("again", None, None)
     return "failed", edit.status if edit.status == "rolled_back" else edit.error or edit.status, None
+
+
+def replaced(db: Session, row: PageImprove) -> bool:
+    """После нас заголовок или описание этой записи меняли через «Править страницы»: числа уже не о нашей правке."""
+    ours = _edit(db, row)
+    return ours is not None and db.scalar(select(SiteEdit.id).where(
+        SiteEdit.site_id == ours.site_id, SiteEdit.post_id == ours.post_id, SiteEdit.id != ours.id,
+        SiteEdit.field.in_(("title", "excerpt")), SiteEdit.applying_at > ours.applying_at,
+        SiteEdit.status.in_(("verified", "rolled_back", "unknown", *se.ACTIVE_STATES))).limit(1)) is not None
+
+
+def standing(db: Session, row: PageImprove, deps: Deps) -> str:
+    """Наш ли заголовок показывает сайт перед сравнением чисел: ours, again (сайт не ответил), replaced (заголовок
+    сменил сам клиент или страницы больше нет) или site_changed."""
+    edit = _edit(db, row)
+    if edit is None:
+        return "ours"  # чем кончилось, скажет _evaluate
+    if _moved_away(db, edit):
+        return "site_changed"
+    url, title, before = edit.post_url, edit.after_value, edit.before_value
+    db.rollback()
+    head = deps.head(url)
+    if head.state == live_page.NOT_READY:
+        return "again"
+    return "ours" if shows(head, title, before) else "replaced"
 
 
 def give_back(db: Session, row: PageImprove, due: bool, deps: Deps) -> str:

@@ -542,3 +542,56 @@ def test_night_errors_keep_connected_analytics(db):
                                                                  url="https://new.example.test"))
     db.commit()
     assert cs.stages(db, [cid])[cid]["stage"] == "connecting"
+
+
+def _wm_chosen(db, wm_state):
+    cid = make(db, yandex="active", **{**CHOSEN, "wm_state": wm_state, "wm_checked_at": None})
+    rec(db, cid, "goals", {"visits": 5})
+    return cid
+
+
+def _step_text(db, cid, key="yandex"):
+    return {s["key"]: s for s in client_progress.build(db, db.get(Client, cid))["steps"]}[key]
+
+
+def test_rights_never_read_are_not_connected(db):
+    """Issue #1447: права на выбранный сайт ни разу не прочитаны и чисел по нему нет: не «аналитика подключена»."""
+    cid = _wm_chosen(db, None)
+    info = cs.stages(db, [cid])[cid]
+    assert info["sources"]["webmaster"]["reason"] == "not_checked_yet" and info["stage"] == "connecting"
+    assert cs.next_action(info["stage"], info["sources"]) == {"code": "wait_first_data", "who": "team"}
+    step = _step_text(db, cid)
+    assert step["code"] == "wait_first_data" and "еще не проверены" in step["text"]
+    rec(db, cid, "search", {"impressions": 10, "clicks": 1, "avg_position": 3.5})  # числа есть: права были
+    assert cs.stages(db, [cid])[cid]["stage"] == "analytics_connected"
+
+
+def test_unclear_rights_step_names_the_team(db):
+    """Issue #1450: причина технической ошибки проверки прав не теряется в ходе работы."""
+    cid = _wm_chosen(db, "INTERNAL_ERROR")
+    step = _step_text(db, cid)
+    assert step["code"] == "tech_error_webmaster.yandex_error" and step["who"] == "team"
+    assert "клиенту делать ничего не нужно" in step["text"]
+
+
+@pytest.mark.parametrize("wm_state", [None, "INTERNAL_ERROR"])
+def test_numbers_of_former_access_do_not_prove_rights(db, wm_state):
+    """Issue #1450: переподключение другим аккаунтом и тот же сайт: прежние числа прав нового не подтверждают."""
+    cid = _wm_chosen(db, wm_state)
+    rec(db, cid, "search", {"impressions": 10}, fetched_at=now() - timedelta(days=2))
+    assert cs.stages(db, [cid])[cid]["stage"] == "analytics_connected"
+    db.execute(update(Connection).where(Connection.client_id == cid).values(attempt_at=now() - timedelta(days=1)))
+    db.commit()
+    assert cs.stages(db, [cid])[cid]["stage"] == "connecting"
+    rec(db, cid, "search", {"impressions": 11})  # новый доступ прочитал числа
+    assert cs.stages(db, [cid])[cid]["stage"] == "analytics_connected"
+
+
+@pytest.mark.parametrize("code", ["forbidden", "not_found"])
+def test_refused_rights_are_not_restored_by_unclear_check(db, code):
+    """Issue #1450: сбор получил отказ по сайту, а повторная проверка прав ответила непонятно: не «Готов к работе»."""
+    cid = _wm_chosen(db, "INTERNAL_ERROR")
+    rec(db, cid, "search", {"impressions": 10})
+    assert cs.stages(db, [cid])[cid]["stage"] == "analytics_connected"
+    sh.record_error(db, cid, "search", sh.norm_subject(CHOSEN["webmaster_host_id"]), code)
+    assert cs.stages(db, [cid])[cid]["stage"] == "connecting"

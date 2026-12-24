@@ -20,12 +20,12 @@ H = {"Origin": ORIGIN}
 GROUP = -4001
 
 
-def ask(web, client_id, full=False):
+def ask(web, client_id, with_id=False):
     r = web.post(url(client_id, "/group"), headers=H)
     assert r.status_code == 201 and r.headers["cache-control"] == "no-store", r.text
     head, code = r.json()["link"].split("?startgroup=")
     assert head == "https://t.me/" + BOT
-    return (code, r.json()["id"]) if full else code
+    return (code, r.json()["id"]) if with_id else code
 
 
 def code_for(db, client, user, report=True):
@@ -288,19 +288,94 @@ def test_screen_learns_what_became_of_the_link(web, db, mine, ready):  # noqa: F
     def state(code_id, project=client_id):
         return web.get(url(project, "/group/%s" % code_id))
 
-    code, first = ask(web, client_id, full=True)
+    code, first = ask(web, client_id, with_id=True)
     assert state(first).json() == {"state": "waiting", "chat": None} and code not in state(first).text
     assert state(first, own).status_code == state(uuid.uuid4()).status_code == 404
     enter(web, 1, code)
     assert state(first).json() == {"state": "connected", "chat": {"type": "group", "title": "Наша группа"}}
     make_chat(db, other, -4002, chat_type="group")
-    code, second = ask(web, client_id, full=True)
+    code, second = ask(web, client_id, with_id=True)
     enter(web, 2, code, -4002)
     assert state(second).json() == {"state": "refused", "chat": None}
-    _, third = ask(web, client_id, full=True)
+    _, third = ask(web, client_id, with_id=True)
     db.execute(text("UPDATE notify_link_code SET expires_at = now() - interval '1 second' WHERE used_at IS NULL"))
     db.commit()
     assert state(third).json()["state"] == "expired"
     plain = link.issue(db, client_id, db.get(AppUser, mine[1]), "group", "@" + BOT)["id"]
     db.commit()
     assert state(plain).status_code == 404  # обычный код «Уведомлений» этот маршрут не показывает
+
+
+def test_neighbours_are_not_touched(web, db, mine, ready):  # noqa: F811
+    """Рядом другой клиент и другой чат того же сайта: ни отчет, ни согласие, ни имя сайта, ни отвязка их не задевают."""
+    client_id, user = mine
+    other, _ = make_client(db, "Сосед", "boris")
+    db.add(Site(client_id=other.id, url="https://aaa-neighbour.example"))
+    theirs = make_chat(db, other, -5001, chat_type="group", consent=False, paused=True)
+    second = chat_of(db, client_id, -5002, chat_type="group", consent=False)
+    said = enter(web, 1, ask(web, client_id))
+    assert "aaa-neighbour" not in said and "на паузе" not in said
+    for chat in (theirs, second):
+        got = reload(db, chat)
+        assert (got.kinds, got.consent_at) == (["published"], None)
+    linked = db.scalar(select(NotifyChat).where(NotifyChat.tg_chat_id == GROUP))
+    assert web.delete(url(client_id, "/chats/%s" % linked.id), headers=H).status_code == 204
+    assert [reload(db, c).status for c in (linked, second, theirs)] == ["unlinked", "active", "active"]
+
+
+def test_owner_of_another_site_does_not_vouch_for_the_link(web, db, bot):
+    """Выдавший больше не владелец этого сайта, хотя владеет другим, а у этого сайта есть другой владелец."""
+    client, anna = make_client(db, "Первый", "anna")
+    other, boris = make_client(db, "Второй", "boris")
+    code = code_for(db, client, anna)
+    mine_ = db.scalar(select(Membership).where(Membership.user_id == anna.id))
+    theirs = db.scalar(select(Membership).where(Membership.user_id == boris.id))
+    db.delete(mine_)
+    db.delete(theirs)
+    db.flush()
+    db.add_all([Membership(user_id=anna.id, client_id=other.id, role="owner"),
+                Membership(user_id=boris.id, client_id=client.id, role="owner")])
+    db.commit()
+    assert enter(web, 1, code) == TEXT_BAD_LINK and groups(db) == []
+
+
+def test_ordinary_code_is_not_marked_as_report(web, db, bot):
+    client, user = make_client(db)
+    enter(web, 1, code_for(db, client, user, report=False))
+    chat, = groups(db)
+    assert (chat.kinds, chat.consent_at) == ([], None)
+    assert not [a for a in db.scalars(select(AuditLog)) if "report" in (a.detail or {})]
+
+
+def test_supergroup_moves_only_that_group(db, bot):
+    client, _ = make_client(db)
+    moved = make_chat(db, client, GROUP, chat_type="group")
+    beside = make_chat(db, client, -4002, chat_type="group")
+    other, _ = make_client(db, "Второй", "boris")
+    private = make_chat(db, other, GROUP)  # тот же номер у личного чата: переход группы его не касается
+    migrate(db, GROUP, -1001234567890)
+    db.commit()
+    assert [reload(db, c).tg_chat_id for c in (moved, beside, private)] == [-1001234567890, -4002, GROUP]
+
+
+def test_ticking_the_box_waits_for_the_group_lock(web, db, mine, ready):  # noqa: F811
+    """Галочка «Недельный отчет» ждет того, кто сейчас занимает эту группу, и после него получает отказ."""
+    client_id, _ = mine
+    other, _ = make_client(db, "Второй", "boris")
+    chat = chat_of(db, client_id, GROUP, chat_type="group")
+    answer = []
+
+    def tick():
+        r = web.patch("/api/notify/telegram/chats/%s" % chat.id, json={"kinds": [KIND]},
+                      headers=H | {"X-Echo-Project": str(client_id)})
+        answer.append((r.status_code, r.json().get("error")))
+
+    with session_factory()() as first:
+        link.lock_group(first, GROUP)
+        worker = threading.Thread(target=tick)
+        worker.start()
+        worker.join(1)
+        assert worker.is_alive()
+        make_chat(first, first.get(Client, other.id), GROUP, chat_type="group")  # фиксирует и отпускает замок
+    worker.join(20)
+    assert answer == [(409, "group_busy")]

@@ -4,6 +4,7 @@ import { IS_MOCK } from "../api";
 import { adminStartPath, isAdmin, siteOverviewPath, useMe, useSession } from "../auth/session";
 import { beginConnect, beginGoogleConnect } from "../auth/login";
 import { hasSection } from "../roles";
+import { loadRest } from "../screenLoad";
 import { ScreenApi, useApi } from "../api/context";
 import { onLeftUnsaved } from "../api/events";
 import type { Me } from "../api/types";
@@ -375,6 +376,7 @@ export default function Layout() {
   const { logout } = useSession();
   const loc = useLocation();
   useTrackMoves();
+  useEffect(() => loadRest(), []);
   // Сайт сменили посреди сохранения (Issue #1269): плашка остается, пока человек ее не закроет
   const [unsaved, setUnsaved] = useState<string | null>(null);
   useEffect(() => onLeftUnsaved(setUnsaved), []);

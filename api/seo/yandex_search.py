@@ -197,13 +197,21 @@ def best_positions(docs):
     return best
 
 
+def _ascii(host):
+    """Имя .рф приходит и кириллицей, и в виде xn--: для сравнения один вид."""
+    try:
+        return host.encode('idna').decode()
+    except UnicodeError:
+        return host
+
+
 def position_of(result, domain):
     """Позиция сайта клиента (хост равен домену или его поддомен): число, 'absent' (полная выдача без сайта) или
     None (неизвестно: выдача неполная, ошибка или пропуски)."""
     domain = domain.rstrip('.').lower()
-    domain = domain[4:] if domain.startswith('www.') else domain
+    domain = _ascii(domain[4:] if domain.startswith('www.') else domain)
     for doc in result['docs']:
-        host = doc['host']
+        host = _ascii(doc['host']) if doc['host'] else None
         if host and (host == domain or host.endswith('.' + domain)):
             return doc['position']
     return 'absent' if result['status'] in ('complete', 'empty') else None

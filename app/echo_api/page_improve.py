@@ -109,7 +109,14 @@ def no_personal(title: str, description: str | None, text: str | None) -> str | 
     нейросети не нужны. None: они в самом заголовке или описании, такую страницу оставляем человеку."""
     if pii.kinds(title) or pii.kinds(description or ""):
         return None
+    if _no_capitals(text):
+        return ""
     return pe.PARAGRAPH.join(p for p in (text or "").split(pe.PARAGRAPH) if not pii.kinds(p))
+
+
+def _no_capitals(text: str | None) -> bool:
+    """Весь текст строчными: имена людей pii узнает по заглавной букве, проверить такой текст нельзя."""
+    return bool(text) and text == text.lower()
 
 
 def tasks(db: Session, client_id) -> list[dict]:
@@ -123,7 +130,7 @@ def tasks(db: Session, client_id) -> list[dict]:
     # запрошенные до этого правила лежат с полным текстом: отбор и здесь
     return [{"id": str(r.id), "url": r.url, "title": r.before_title, "description": r.before_description,
              "with_description": r.with_description, "text": text} for r in rows
-            if (text := no_personal(r.before_title, r.before_description, r.page_text)) is not None]
+            if (text := no_personal(r.before_title, r.before_description, r.page_text))]
 
 
 def accept(db: Session, client_id, items: list[dict]) -> Counter:
@@ -607,6 +614,9 @@ def _expire(db: Session, site_id) -> None:
     db.execute(update(PageImprove).where(PageImprove.site_id == site_id, PageImprove.status == "asked",
                                          PageImprove.asked_at < now() - ASK_TTL)
                .values(status="stopped", reason="no_text", ended_at=now(), page_text=None))
+    # до решения 1625 текст страницы брали одной строкой строчными буквами: просим заново
+    old = [r.id for r in _rows(db, site_id, "asked") if _no_capitals(r.page_text)]
+    db.execute(delete(PageImprove).where(PageImprove.id.in_(old), PageImprove.status == "asked"))
     db.commit()
 
 

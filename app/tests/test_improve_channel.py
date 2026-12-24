@@ -244,6 +244,18 @@ def test_page_asked_before_the_rule_is_cleaned_on_the_way_out(st):  # noqa: F811
     assert task(st)["text"] == BODY and OTHERS[0] not in {t["url"] for t in pi.tasks(st.db, st.cid)}
 
 
+def test_page_asked_in_the_old_form_is_asked_again(st):  # noqa: F811
+    """До решения 1625 текст страницы брали одной строкой строчными буквами: имен в нем не найти, наружу он не идет."""
+    step(st)
+    first = rows(st)[0].id
+    st.db.execute(update(pi.PageImprove).where(pi.PageImprove.url == URL).values(
+        page_text=live_page.norm_text(BODY + " Отзыв: Мария Иванова.")))
+    st.db.commit()
+    assert URL not in {t["url"] for t in pi.tasks(st.db, st.cid)} and len(pi.tasks(st.db, st.cid)) == len(OTHERS)
+    step(st)
+    assert rows(st)[0].id != first and BODY in task(st)["text"]
+
+
 def test_keep_as_is_closes_the_task(st, tmp_path):  # noqa: F811
     """Ответ «оставить как есть» (scripts/check_improve.kept): страница прежняя, задание снято."""
     step(st)

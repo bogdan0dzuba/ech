@@ -118,7 +118,7 @@ _MARKER_RE = re.compile(r"<!-- ref:[0-9a-f]{24} -->")
 
 @dataclass(frozen=True)
 class PostState:
-    """Что адаптер прочитал о записи (Issue #365). Текста статьи здесь нет: только хеш, чтобы заметить его изменение."""
+    """Что адаптер прочитал о записи (Issue #365). От текста статьи обычно только хеш, чтобы заметить его изменение."""
     post_id: int
     status: str
     type: str
@@ -132,6 +132,8 @@ class PostState:
     categories: tuple
     author: int
     extra: dict = field(default_factory=dict)  # что правка трогать не должна: метки, пароль записи, обложка, дата, закрепление
+    content: str = field(default="", repr=False)   # текст и его вид на странице: только по просьбе (read_post, text=True)
+    rendered: str = field(default="", repr=False)
 
 
 class EditError(RuntimeError):
@@ -726,8 +728,8 @@ class WordPressAdapter:
 
     # --- чтение и правка записи, опубликованной нами (Issue #365, решение 109) --------------------------------------
 
-    def read_post(self, post_id, deadline=None):
-        """Один GET записи с правами автора (context=edit). Ничего не меняет. Бросает EditError."""
+    def read_post(self, post_id, deadline=None, text=False):
+        """Один GET записи с правами автора (context=edit). Ничего не меняет. Бросает EditError. text: вернуть и текст."""
         if not isinstance(post_id, int) or isinstance(post_id, bool) or post_id <= 0:
             raise ValueError("post_id: положительное целое")
         err = None
@@ -737,7 +739,61 @@ class WordPressAdapter:
             err = _edit_net_error(e)
         if err is not None:
             raise err
-        return _post_state(_edit_json(status, raw, write=False))
+        return _post_state(_edit_json(status, raw, write=False), text=text)
+
+    def find_page(self, slug, deadline=None):
+        """Опубликованные записи и страницы с этим slug: [(адрес, заголовок)]. Два GET. Бросает EditError."""
+        out = []
+        for route in ("/posts", "/pages"):
+            err = None
+            try:
+                status, _, raw = self._request("GET", route, params={"slug": slug, "status": "publish", "per_page": 10,
+                                                                     "_fields": "link,title"}, deadline=deadline)
+            except Exception as e:  # без цепочки: в исключении запрос с паролем
+                err = _edit_net_error(e)
+            if err is not None:
+                raise err
+            items = _edit_json(status, raw, write=False)
+            if not isinstance(items, list) or not all(
+                    isinstance(i, dict) and isinstance(i.get("link"), str) and isinstance(i.get("title"), dict)
+                    and isinstance(i["title"].get("rendered"), str) for i in items):
+                raise EditError("unexpected")
+            out += [(i["link"], i["title"]["rendered"]) for i in items]
+        return out
+
+    def link_state(self, post_id, deadline=None):
+        """Может ли плагин Echo AI на сайте поставить ссылку в эту запись: {"content_sha256", "builder"}. None: плагин старее
+        1.3.0, подключен не его кнопкой или эта запись ему закрыта. builder: страницу собрал конструктор. Один GET."""
+        err = None
+        try:
+            status, _, raw = self._request("GET", "/link/%d" % post_id, api=CONNECT_API, deadline=deadline, max_body=SMALL_BODY)
+        except Exception as e:  # без цепочки: в исключении запрос с паролем
+            err = _edit_net_error(e)
+        if err is not None:
+            raise err
+        if status in (403, 404):
+            return None
+        return _link_view(_edit_json(status, raw, write=False), write=False)
+
+    def put_link(self, post_id, link, undo=False, deadline=None):
+        """Поставить ссылку в текст записи (undo: убрать). Делает это плагин и только если текст на сайте все еще тот, что в
+        before (undo: after). Возвращает хеш текста после записи. EditError: conflict (текст другой) и refused (плагин не
+        взялся), в обоих случаях ничего не записано; sent=True: запрос мог дойти до сайта."""
+        payload = {"style": link["style"], "at": link["at"], "words": link["words"], "url": link["url"],
+                   "before": link["before_sha256"], "after": link["after_sha256"], "undo": bool(undo)}
+        err = None
+        try:
+            status, _, raw = self._request("POST", "/link/%d" % post_id, api=CONNECT_API, payload=payload, deadline=deadline,
+                                           max_body=SMALL_BODY)
+        except Exception as e:
+            err = _edit_net_error(e, write=True)
+        if err is not None:
+            raise err
+        if status == 409:
+            raise EditError("conflict")
+        if status == 422:
+            raise EditError("refused")
+        return _link_view(_edit_json(status, raw, write=True), write=True)["content_sha256"]
 
     def find_posts(self, slug, deadline=None):
         """Опубликованные записи с этим slug: [(номер, адрес)]. Один GET, ничего не меняет. Бросает EditError."""
@@ -1095,12 +1151,19 @@ def _connect_view(data, write):
     return {"can_write": data["can_write"], "values": {k: values[k] for k in CONNECT_KEYS}}
 
 
+def _link_view(data, write):
+    if (not isinstance(data, dict) or data.get("plugin") != "echo-ai-connect" or not isinstance(data.get("builder"), bool)
+            or not isinstance(data.get("content_sha256"), str)):
+        raise EditError("unexpected", sent=write)
+    return {"content_sha256": data["content_sha256"], "builder": data["builder"]}
+
+
 def _raw(node):
     value = node.get("raw") if isinstance(node, dict) else None
     return value if isinstance(value, str) else None
 
 
-def _post_state(d, write=False):
+def _post_state(d, write=False, text=False):
     """Разбор записи в context=edit. Любое отклонение формы это EditError: неполный ответ за состояние не принимаем."""
     try:
         title, excerpt, content = _raw(d.get("title")), _raw(d.get("excerpt")), _raw(d.get("content"))
@@ -1118,7 +1181,8 @@ def _post_state(d, write=False):
                      modified=d["modified_gmt"][:40], title=title, excerpt=excerpt,
                      content_sha256=hashlib.sha256(content.encode("utf-8", "replace")).hexdigest(),
                      has_marker=bool(_MARKER_RE.search(content)), categories=tuple(sorted(cats)), author=d["author"],
-                     extra=_post_extra(d))
+                     extra=_post_extra(d), content=content if text else "",
+                     rendered=str(d["content"].get("rendered") or "") if text else "")
 
 
 def _post_extra(d) -> dict:

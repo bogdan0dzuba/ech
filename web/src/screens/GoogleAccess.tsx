@@ -732,7 +732,7 @@ export function GoogleStep({
       </p>
       {connected && (
         <p className="small" data-google-now>
-          Сейчас: Search Console {savedGsc && g?.status === "connected" && grants.gsc !== false ? "подключен" : "не подключен"}{ga4Shown && <>, GA4 {savedGa && grants.ga4 !== false ? "подключен" : "не подключен (по желанию)"}</>}.
+          Сейчас: Search Console {savedGsc && grants.gsc !== false ? "подключен" : !grants.gsc || savedGsc ? "не подключен" : adding ? "подключен, сайт пока не добавлен" : "подключен, сайт не выбран"}{ga4Shown && <>, GA4 {savedGa && grants.ga4 !== false ? "подключен" : "не подключен (по желанию)"}</>}.
         </p>
       )}
       <GoogleMore />

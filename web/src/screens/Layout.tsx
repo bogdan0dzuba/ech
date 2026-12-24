@@ -462,7 +462,7 @@ export default function Layout() {
           <div className="v10-header-actions">{help}<AccountMenu onSignOut={() => void signOut()} /></div>
         </header>
         <div className="content">
-          {loc.pathname === "/help" ? <Outlet /> : <Suspense fallback={<LoadingBlock rows={3} />}><TotpGate /></Suspense>}
+          <Suspense fallback={<LoadingBlock rows={3} />}>{loc.pathname === "/help" ? <Outlet /> : <TotpGate />}</Suspense>
         </div>
       </div>
     </div>
@@ -544,7 +544,9 @@ export default function Layout() {
               {/* Ошибка одного экрана не уносит меню: можно перейти в другой раздел. */}
               <CrashGuard resetKey={`${me.client?.id}|${Boolean(me.support)}|${loc.pathname}`}>
                 <ScreenApi client={me.client?.id} support={Boolean(me.support)}>
-                  <Outlet key={me.support ? `${me.client?.id}:support` : me.client?.id} />
+                  <Suspense fallback={<LoadingBlock rows={3} />}>
+                    <Outlet key={me.support ? `${me.client?.id}:support` : me.client?.id} />
+                  </Suspense>
                 </ScreenApi>
               </CrashGuard>
             </>

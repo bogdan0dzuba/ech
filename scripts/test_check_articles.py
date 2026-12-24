@@ -1012,6 +1012,50 @@ class InputChange(Base):
         self.assertEqual(a, ca.query_stemset("SEO продвижение сайта цена Москва", {"query": {}}))
 
 
+class KeywordSpam(Base):
+    """Переспам основным запросом: сигнал редактору, не блок (решение 1574)."""
+    QUERY = "SEO продвижение сайта цена"
+
+    def _codes(self, body, **meta):
+        self.r.art(meta=card(**meta), body=GOOD_BODY + "\n" + body)
+        f = self.r.run()
+        self.assertFalse([c for c in codes(f) if c.startswith("keyword")])
+        return [c for c in codes(f, "review") if c.startswith("keyword")]
+
+    def test_normal_article_is_silent(self):
+        self.assertEqual(self._codes("SEO продвижение сайта: цена зависит от работ.\n\n## Цена продвижения сайта SEO\n\n" + words(5, 200)), [])
+
+    def test_repeats_in_any_form_and_order(self):
+        forms = ["SEO продвижение сайта цена", "цены на SEO продвижение сайтов", "цену SEO продвижения сайта"]
+        self.assertEqual(self._codes("\n\n".join(f"{forms[i % 3]} {words(i + 10, 6)}." for i in range(8))), ["keyword-density"])
+
+    def test_hyphen_is_a_space(self):
+        self.assertEqual(self._codes(" ".join(["SEO-продвижение сайта цена"] * 6)), ["keyword-density"])
+
+    def test_four_repeats_are_below_minimum(self):
+        self.assertEqual(self._codes(" ".join([self.QUERY] * 4)), [])
+        self.assertEqual(self._codes(" ".join([self.QUERY] * 5)), ["keyword-density"])
+
+    def test_same_count_in_long_text_is_silent(self):
+        self.assertEqual(self._codes(" ".join([self.QUERY] * 5) + " " + words(7, 600)), [])
+
+    def test_sources_do_not_count(self):
+        line = f"- [{self.QUERY}](https://example.com/a), проверено 09.12.2026\n"
+        self.assertEqual(self._codes("## Источники\n\n" + line * 8), [])
+
+    def test_headings(self):
+        def heads(with_query, other):
+            hs = [f"## {self.QUERY}: {words(i + 50, 2)}" for i in range(with_query)] + [f"## {words(i + 70, 3)}" for i in range(other)]
+            return self._codes("\n\n".join(h + "\n\n" + words(i + 90, 60) for i, h in enumerate(hs)))
+        self.assertEqual(heads(3, 2), ["keyword-headings"])
+        self.assertEqual(heads(3, 3), [])
+        self.assertEqual(heads(2, 0), [])
+
+    def test_title(self):
+        self.assertEqual(self._codes("", primary_query="SEO сайта", title="SEO сайта: как заказать SEO для сайта и проверить счет"), ["keyword-title"])
+        self.assertEqual(self._codes("", primary_query="SEO сайта", title="SEO сайта: как заказать работы и проверить счет 2026"), [])
+
+
 class ChangedFilesGit(unittest.TestCase):
     """changed_files видит удаление и переименование и не портит кириллицу в путях (-z)."""
 

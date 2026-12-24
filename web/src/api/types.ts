@@ -1930,8 +1930,10 @@ export interface MailNotify {
   available: boolean;
   address: string | null;
   on: boolean;
-  /** Приходит ли письмо и о готовом отчете (выключатель на сервере). */
+  /** Шлет ли сервер письма о готовом отчете (выключатель ECHO_REPORT_MAIL). */
   reports?: boolean;
+  /** Отдельное согласие на письма о готовом отчете (Issue #1461): отметка `on` его не дает. */
+  reports_on?: boolean;
 }
 
 export interface AdminAttention {
@@ -2919,6 +2921,8 @@ export interface PageEditItem {
   can_check: boolean;
   can_rollback: boolean;
 }
+/** Что человек видел, когда разрешал: версия текста, репозиторий и адрес сайта. */
+export interface SeenPermission { version: string; repo: string | null; site_url: string | null }
 export interface PageEditState {
   available: boolean;
   reason: string | null;
@@ -2928,6 +2932,9 @@ export interface PageEditState {
   /** Включали с прежним текстом разрешения: нужно прочитать новый и включить заново. */
   renew: boolean;
   version: string | null;
+  /** К какому репозиторию и сайту относится разрешение: показываем рядом с текстом и отправляем обратно (Issue #1563). */
+  repo: string | null;
+  site_url: string | null;
   url_pattern: string | null;
   limits: { per_day: number; title_max: number; description_max: number };
   edits: PageEditItem[];
@@ -2951,8 +2958,9 @@ export interface PageMergeItem {
   status: PageMergeStatus;
   /** Код причины; текст строит экран (pageMerge.ts). */
   error: string | null;
-  /** Что теряем, только у ждущих согласия. visited: заходили ли из поиска за 28 дней по Метрике, null: данных нет. */
-  info: { words: number; heads: string[]; visited: boolean | null } | null;
+  /** Что теряем, только у ждущих согласия. visited: заходили ли из поиска за 28 дней по Метрике, null: данных нет.
+   *  old_redirects: ведут ли на страницу прежние переадресации, только у исхода «убрать»; unknown: файл не прочитан. */
+  info: { words: number; heads: string[]; visited: boolean | null; old_redirects?: "yes" | "no" | "unknown" | null } | null;
   preview_sha: string;
   expires_at: string | null;
   approved_at: string | null;
@@ -2976,6 +2984,9 @@ export interface PageMergeState {
   enabled: boolean;
   /** Разрешил нынешний владелец: сотрудник может работать со списком. */
   version: string | null;
+  /** Как в PageEditState. */
+  repo: string | null;
+  site_url: string | null;
   /** Очередь ждет решения человека: error это код причины. */
   paused: { error: string } | null;
   limits: { rows: number; open: number; batch: number; per_day: number; section_max: number };
@@ -4400,8 +4411,8 @@ export interface Api {
   setPageTrial(on: boolean): Promise<PageWatch>;
   /** GET /api/site/page-edit: разрешение и правки вышедших страниц (Issue #1359). */
   getPageEdit(): Promise<PageEditState>;
-  /** PUT /api/site/page-edit/permission: только владелец. Включение с версией прочитанного текста; 409 consent_outdated. */
-  setPageEditPermission(enabled: boolean, version?: string): Promise<PageEditState>;
+  /** PUT /api/site/page-edit/permission: только владелец. Включение с версией прочитанного текста, репозиторием и сайтом с экрана; 409 consent_outdated, place_changed. */
+  setPageEditPermission(enabled: boolean, seen?: SeenPermission): Promise<PageEditState>;
   /** POST /api/site/page-edit/read: файл и живая страница сейчас, ничего не меняет. 429 rate_limited. */
   readPageForEdit(url: string): Promise<PageEditPage>;
   /** POST /api/site/page-edit/proposals: предпросмотр. null: это поле не меняем. */
@@ -4420,8 +4431,8 @@ export interface Api {
   actPageEdit(id: string, kind: "reject" | "rollback" | "check"): Promise<PageEditState>;
   /** GET /api/site/page-merge: объединение слабых страниц (docs/PAGE-MERGE.md). Ни сайт, ни GitHub не вызываются. */
   getPageMerge(): Promise<PageMergeState>;
-  /** PUT /api/site/page-merge/permission: только владелец, с версией прочитанного текста. */
-  setPageMergePermission(enabled: boolean, version?: string): Promise<PageMergeState>;
+  /** PUT /api/site/page-merge/permission: только владелец, включение как у page-edit. */
+  setPageMergePermission(enabled: boolean, seen?: SeenPermission): Promise<PageMergeState>;
   /** POST /api/site/page-merge/proposals: до limits.rows строк, ответ по каждой. busy: повторить через 3 секунды. */
   proposePageMerge(rows: PageMergeRow[]): Promise<PageMergeProposed>;
   /** POST /api/site/page-merge/approve: одно согласие на все показанные страницы или ни на одну. */
@@ -4585,7 +4596,8 @@ export interface Api {
   unlinkTeamAlertChat(): Promise<void>;
   /** GET /api/notify/telegram (владелец клиента). */
   getMailNotify(): Promise<MailNotify>;
-  setMailNotify(on: boolean): Promise<MailNotify>;
+  /** Меняется только названное: письма о действии (on) или об отчете (reports_on). */
+  setMailNotify(input: { on: boolean } | { reports_on: boolean }): Promise<MailNotify>;
   notifyOverview(): Promise<NotifyOverview>;
   /** POST /api/notify/telegram/codes: одноразовый код привязки (30 минут). */
   notifyNewCode(purpose: NotifyPurpose): Promise<NotifyCode>;

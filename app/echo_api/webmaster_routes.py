@@ -163,7 +163,7 @@ def check(
 ):
     """Прочитать у Яндекса состояние подтверждения (для сайта, выбранного или добавленного ранее). Права подтверждены, а
     сводка прочитана или ее у Яндекса еще нет: ставится первый сбор чисел Вебмастера (first_collect), без ожидания
-    суточного сбора."""
+    суточного сбора. Сводки все еще нет, а сбор только что был: повторно не ставится."""
     site = _site_or_409(db, cur)
     if not site.webmaster_host_id:
         raise HTTPException(409, "no_host")
@@ -182,7 +182,7 @@ def check(
     # отказ так же, как сборщик (Issue #758), иначе плашка в кабинете пропала бы до суточного сбора. Поиск и диагностику
     # читает сборщик: после удачного чтения сразу первым сбором (first_collect, решение 840), дальше суточный сбор.
     view["read"] = _read_site(db, site, api, token, host_id) if result["state"] == "VERIFIED" else None
-    if view["read"] in ("ok", "pending"):
+    if view["read"] == "ok" or view["read"] == "pending" and not first_collect.waiting(db, cur.client.id):
         first_collect.safely(cur.client.id, ("webmaster",), collector, collect_deps)
     return view
 

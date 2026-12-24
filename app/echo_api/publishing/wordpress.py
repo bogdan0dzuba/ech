@@ -66,6 +66,8 @@ RECONCILE_DEADLINE = 120.0  # секунд на всю сверку (обычн�
 TOTAL_DEADLINE = 110.0       # секунд на один вызов: меньше 2 минут правила 3
 LEARN_DEADLINE = 20.0       # секунд на оба чтения корней: зависший корень не съедает срок самой записи
 SECTION_DEADLINE = 20.0     # секунд на проверку раздела перед записью
+SECTION_CLOSED = ("раздел для статей: сайт не дал его прочитать, проверьте доступ на экране «Подключение блога» и не закрыты "
+                  "ли рубрики плагином защиты")
 MAX_BODY = 4 * 1024 * 1024   # байт ответа, который мы готовы читать (после распаковки: предел один и тот же)
 SMALL_BODY = 1024 * 1024     # ответы «кто я», проверка пароля, отзыв пароля: в них нет списков и текстов записей
 MAX_PAGES = 5                # страниц по 100 записей при сверке; больше значит, что что-то не так
@@ -451,6 +453,8 @@ class WordPressAdapter:
         post = _post_result(status, headers, raw)
         if article.images:
             self._verify_images(post, featured, [urls[n] for n in inline if n in urls])
+        if article.section_id is not None:
+            self._verify_section(post, article.section_id, raw)
         return post
 
     # --- раздел (рубрика) для статей -------------------------------------------------------------------------------
@@ -468,9 +472,27 @@ class WordPressAdapter:
             raise NotSent("раздел: ответ площадки не разобран, записи еще нет")
         if status == 404 and _code(raw) == "rest_term_invalid":
             raise Rejected("раздела для статей на сайте больше нет: выберите другой на экране «Подключение блога» и повторите")
-        if 300 <= status < 500 and status not in (408, 425, 429):
+        if 300 <= status < 400:
             _post_result(status, headers, raw)
-        _media_status_error(status, headers, raw, "раздел")
+        _media_status_error(status, headers, raw, SECTION_CLOSED if status in (401, 403, 404) else "раздел")
+
+    def _verify_section(self, post, section_id, raw):
+        """Запись создана; раздел могли удалить между `_require_section` и записью, тогда она вышла без рубрики. Другой
+        номер в ответе сам по себе не расхождение: плагин языков подставляет перевод раздела. Поэтому при нем спрашиваем,
+        на месте ли раздел. Ответ без списка рубрик или сайт молчит: ничего не утверждаем."""
+        data = _safe_json(raw)
+        got = data.get("categories") if isinstance(data, dict) else None
+        if not isinstance(got, list) or section_id in got:
+            return
+        if got:
+            try:
+                status, _, answer = self._request("GET", "/categories/%d" % section_id, params={"_fields": "id"})
+            except Exception:  # noqa: BLE001 - сеть: запись от этого не меняется
+                return
+            if status != 404 or _code(answer) != "rest_term_invalid":
+                return
+        raise UnknownNeedsHuman("запись вышла без раздела для статей: проверьте раздел на экране «Подключение блога» и "
+                                "рубрику записи на сайте", external_id=str(post.external_id), url=post.url or "")
 
     def sections(self, deadline=None):
         """Разделы сайта (`wp_sections.parse`), самые наполненные первыми. Больше 300: только первые 300. None: прочитать

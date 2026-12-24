@@ -718,6 +718,15 @@ class Thread(Base):
             self.assertEqual(ga.main([*args, str(self.repo / "net")]), 1)
         self.assertIn("нет каталога справочника", err.getvalue())
 
+    def test_cli_prepare_skips_named_topics(self):
+        self.plan([f"tema-{i}\tзапрос номер {i}\t" + CARD for i in range(3)])
+        args = ["prepare", "--repo", str(self.repo), "--client", "c-1a2b3c4d", "--out", str(self.out),
+                "--max-articles", "3", "--skip", "tema-0", "--skip", "net-takoy"]
+        with mock.patch.object(ga, "today_moscow", return_value=TODAY), redirect_stdout(io.StringIO()):
+            self.assertEqual(ga.main(args), 0)
+        task = json.loads((self.out / "task.json").read_text(encoding="utf-8"))
+        self.assertEqual([t["slug"] for t in task["topics"]], ["tema-1", "tema-2"])
+
     def test_paid_run_reports_a_stale_directory(self):
         with mock.patch.object(ga, "UPDATES_DIR", self.updates({"checked_at": "2026-10-01"})):
             res, _, _ = self.run_gen([ok()])

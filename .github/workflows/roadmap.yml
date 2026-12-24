@@ -32,6 +32,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      issues: read  # без него список Issue отдает только PR и сводка пишет «открытых Issue 0» (Issue 316)
       actions: read
       checks: read
       statuses: read

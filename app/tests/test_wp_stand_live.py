@@ -272,6 +272,21 @@ def test_deleted_section_stops_the_article_before_the_post(db, pw, admin, stati)
     assert admin.posts(slug) == []
 
 
+def test_section_deleted_after_the_check_is_noticed(db, pw, admin, stati, monkeypatch):
+    """Issue 1488: раздел удалили между проверкой и записью. Запись вышла без рубрики, решает человек."""
+    cid, real = new_client(db, pw), WordPressAdapter._require_section
+
+    def deleted(self, section_id):
+        real(self, section_id)
+        assert admin.c.delete("/categories/%d" % stati, params={"force": "true"}).status_code == 200
+
+    monkeypatch.setattr(WordPressAdapter, "_require_section", deleted)
+    slug = "stand-race-" + uuid.uuid4().hex[:8]
+    row = run_one(db, cid, slug)
+    assert (row.status, row.needs_human) == ("unknown", True) and "без раздела" in row.last_reason
+    post, = admin.posts(slug)
+    assert post["categories"] == [] and row.external_id == str(post["id"])
+
 
 # ---------- безопасная правка ----------
 

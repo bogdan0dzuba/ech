@@ -85,6 +85,9 @@ class Env:
     pass
 
 
+SEEN = {"repo": REPO, "site_url": SITE}  # что кабинет показал рядом с текстом разрешения
+
+
 def make_env(db, on=True, data=FILE):
     e = Env()
     e.db = db
@@ -101,7 +104,7 @@ def make_env(db, on=True, data=FILE):
     e.deps = Deps(e.gh)
     e.runner = pe.InlineRunner()
     if on:
-        pe.set_permission(db, client_id=e.cid, user_id=e.uid, on=True, version=pe.PERMISSION_VERSION)
+        pe.set_permission(db, client_id=e.cid, user_id=e.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     e.gh.calls.clear()
     return e
 
@@ -217,8 +220,9 @@ def test_without_permission_nothing_is_read_or_written(db):
     e = make_env(db, on=False)
     refused("permission_off", propose, e)
     refused("permission_off", pe.read_page, db, client_id=e.cid, url=URL, deps=e.deps)
-    refused("consent_outdated", pe.set_permission, db, client_id=e.cid, user_id=e.uid, on=True, version="2020-01-01.1")
-    refused("consent_outdated", pe.set_permission, db, client_id=e.cid, user_id=e.uid, on=True, version=None)
+    refused("consent_outdated", pe.set_permission, db, client_id=e.cid, user_id=e.uid, on=True,
+            version="2020-01-01.1", **SEEN)
+    refused("consent_outdated", pe.set_permission, db, client_id=e.cid, user_id=e.uid, on=True, version=None, **SEEN)
     db.add(PageEditSetting(site_id=e.site, client_id=e.cid, enabled=True, version="2020-01-01.1"))  # прежний текст
     db.commit()
     refused("permission_off", propose, e)
@@ -629,7 +633,7 @@ def test_permission_turned_on_again_does_not_revive_old_approvals(st):
     st.gh.mergeable_state = "blocked"
     approve(st, edit)
     for on in (False, True):
-        pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=on, version=pe.PERMISSION_VERSION)
+        pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=on, version=pe.PERMISSION_VERSION, **SEEN)
     st.gh.mergeable_state = "clean"
     assert (again(st, edit).status, edit.error) == ("open", "permission_off") and st.gh.merges == []
     st.gh.merge(1)  # владелец слил сам: ведем дальше
@@ -640,7 +644,7 @@ def test_turning_on_twice_keeps_approvals(st):
     edit = propose(st)
     st.gh.mergeable_state = "blocked"
     approve(st, edit)
-    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+    pe.set_permission(st.db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **SEEN)
     st.gh.mergeable_state = "clean"
     assert again(st, edit).status == "verified"
 
@@ -730,10 +734,36 @@ def test_permission_is_not_given_to_a_repository_connected_meanwhile(st, monkeyp
             other.commit()
         real(db, site_id)
     monkeypatch.setattr(pe, "_lock", swap)
-    refused("wrong_state", pe.set_permission, st.db, client_id=st.cid, user_id=st.uid, on=True,
-            version=pe.PERMISSION_VERSION)
+    refused("place_changed", pe.set_permission, st.db, client_id=st.cid, user_id=st.uid, on=True,
+            version=pe.PERMISSION_VERSION, **SEEN)
     st.db.rollback()
     assert not pe.enabled(st.db, st.site)
+
+
+def test_permission_from_an_old_tab_is_not_for_the_new_repository(st):
+    """Вкладка открыта с прежним репозиторием; новый к запросу уже подключен (Issue #1563)."""
+    old = pe.view(st.db, st.cid)
+    assert {k: old[k] for k in SEEN} == SEEN
+    connect_second(st, second_repo(), st.db)
+    repo_access.set_format(st.db, st.cid, FORMAT, None)
+    ask = dict(client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+    refused("place_changed", pe.set_permission, st.db, **ask, **SEEN)
+    st.db.rollback()
+    assert not pe.enabled(st.db, st.site)
+    new = pe.view(st.db, st.cid)
+    pe.set_permission(st.db, **ask, repo=new["repo"], site_url=new["site_url"])
+    assert new["repo"] == "acme-web/second" and pe.enabled(st.db, st.site)
+
+
+def test_permission_from_an_old_tab_is_not_for_the_new_site(db):
+    e = make_env(db, on=False)
+    ask = dict(client_id=e.cid, user_id=e.uid, on=True, version=pe.PERMISSION_VERSION)
+    refused("place_changed", pe.set_permission, db, **ask, repo=REPO, site_url="https://old.example")
+    db.rollback()
+    for seen in ({}, {"repo": REPO}, {"site_url": SITE}):  # кабинет прежней сборки
+        refused("consent_outdated", pe.set_permission, db, **ask, **seen)
+    assert not pe.enabled(db, e.site)
+    pe.set_permission(db, client_id=e.cid, user_id=e.uid, on=False, version=None)  # выключить можно из любой вкладки
 
 
 def test_next_edit_of_the_page_closes_the_previous_one(st):
@@ -983,7 +1013,8 @@ def test_repository_replaced_while_reading_for_the_preview(st):
     def swap(db):
         connect_second(st, second, db)
         repo_access.set_format(db, st.cid, FORMAT, None)
-        pe.set_permission(db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION)
+        pe.set_permission(db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION,
+                          **{**SEEN, "repo": "acme-web/second"})
     during(st, r"GET .*/contents/", swap)
     refused("needs_action", propose, st)
     assert st.db.scalar(select(PageEdit.id)) is None
@@ -1318,7 +1349,7 @@ def test_cabinet_flow(cabinet, db):
     assert (v["available"], v["enabled"], v["url_pattern"]) == (True, False, FORMAT["url"]) and v["edits"] == []
     assert web.post(base + "/read", json={"url": URL}, headers=H).json() == {"error": "permission_off"}
     assert web.put(base + "/permission", json={"enabled": True, "version": "x"}, headers=H).status_code == 409
-    v = web.put(base + "/permission", json={"enabled": True, "version": v["version"]}, headers=H).json()
+    v = web.put(base + "/permission", json={"enabled": True, "version": v["version"], **SEEN}, headers=H).json()
     assert v["enabled"] is True
     page = web.post(base + "/read", json={"url": URL}, headers=H).json()
     assert (page["title"], page["description"], page["description_editable"]) == ("Кухни", "Старое описание", True)

@@ -1874,7 +1874,7 @@ function normalizeQueueItem(raw: unknown): AdminQueueItem | null {
 
 export function normalizeMailNotify(raw: unknown): MailNotify {
   const r = asObj(raw);
-  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true };
+  return { available: r.available === true, address: str(r.address) || null, on: r.on === true, reports: r.reports === true, reports_on: r.reports_on === true };
 }
 
 export function normalizeAdminAttention(raw: unknown): AdminAttention {
@@ -2573,7 +2573,7 @@ export function normalizePageEdit(raw: unknown): PageEditState {
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.edits)) throw new ApiRequestError("bad_response", 502);
   const limits = isRec(r.limits) ? r.limits : {};
   return {
-    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, staff: r.staff === true, renew: r.renew === true, version: strOrNull(r.version), url_pattern: httpUrl(r.url_pattern),
+    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, staff: r.staff === true, renew: r.renew === true, version: strOrNull(r.version), repo: strOrNull(r.repo), site_url: strOrNull(r.site_url), url_pattern: httpUrl(r.url_pattern),
     limits: { per_day: finiteOrNull(limits.per_day) ?? 10, title_max: finiteOrNull(limits.title_max) ?? 200, description_max: finiteOrNull(limits.description_max) ?? 500 },
     edits: recs(r.edits).filter((e) => httpUrl(e.url) && typeof e.id === "string" && PAGE_EDIT_STATUSES.includes(e.status as PageEditStatus)).map((e): PageEditItem => ({
       id: str(e.id), kind: e.kind === "rollback" ? "rollback" : "edit", url: str(e.url), status: e.status as PageEditStatus, error: strOrNull(e.error),
@@ -2596,13 +2596,13 @@ export function normalizePageMerge(raw: unknown): PageMergeState {
   if (typeof r.enabled !== "boolean" || !Array.isArray(r.items) || !isRec(r.limits)) throw new ApiRequestError("bad_response", 502);
   const l = r.limits;
   return {
-    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, version: strOrNull(r.version),
+    available: r.available === true, reason: strOrNull(r.reason), enabled: r.enabled, version: strOrNull(r.version), repo: strOrNull(r.repo), site_url: strOrNull(r.site_url),
     paused: isRec(r.paused) && typeof r.paused.error === "string" ? { error: r.paused.error } : null,
     limits: { rows: finiteOrNull(l.rows) || 10, open: finiteOrNull(l.open) ?? 300, batch: finiteOrNull(l.batch) ?? 20, per_day: finiteOrNull(l.per_day) ?? 40, section_max: finiteOrNull(l.section_max) ?? 6000 },
     items: recs(r.items).filter((i) => httpUrl(i.url) && typeof i.id === "string" && (i.target === null || httpUrl(i.target)) && PAGE_MERGE_STATUSES.includes(i.status as PageMergeStatus)).map((i): PageMergeItem => ({
       id: str(i.id), batch: strOrNull(i.batch), url: str(i.url), title: str(i.title), target: strOrNull(i.target), target_title: strOrNull(i.target_title),
       section: strOrNull(i.section), has_section: i.has_section === true, status: i.status as PageMergeStatus, error: strOrNull(i.error),
-      info: isRec(i.info) ? { words: finiteOrNull(i.info.words) ?? 0, heads: Array.isArray(i.info.heads) ? i.info.heads.filter((h): h is string => typeof h === "string") : [], visited: typeof i.info.visited === "boolean" ? i.info.visited : null } : null,
+      info: isRec(i.info) ? { words: finiteOrNull(i.info.words) ?? 0, heads: Array.isArray(i.info.heads) ? i.info.heads.filter((h): h is string => typeof h === "string") : [], visited: typeof i.info.visited === "boolean" ? i.info.visited : null, old_redirects: (["yes", "no", "unknown"] as const).find((v) => v === (i.info as Record<string, unknown>).old_redirects) ?? null } : null,
       preview_sha: str(i.preview_sha), expires_at: strOrNull(i.expires_at), approved_at: strOrNull(i.approved_at), verified_at: strOrNull(i.verified_at), can_rollback: i.can_rollback === true,
     })),
     batches: recs(r.batches).filter((b) => typeof b.id === "string" && MERGE_BATCH_STATUSES.includes(b.status as PageMergeBatch["status"])).map((b): PageMergeBatch => ({
@@ -3906,7 +3906,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   /** «Правка страниц» по одному адресу для владельца и по другому для сотрудника: действия и ответы одинаковы. */
   const pageMergeApi = (base: string): PageMergeApi => ({
     getPageMerge: async () => normalizePageMerge(await must<unknown>("GET", base)),
-    setPageMergePermission: async (enabled, version) => normalizePageMerge(await must<unknown>("PUT", `${base}/permission`, { enabled, version: version ?? null })),
+    setPageMergePermission: async (enabled, seen) => normalizePageMerge(await must<unknown>("PUT", `${base}/permission`, { enabled, ...seen })),
     proposePageMerge: async (rows) => {
       const raw = await must<unknown>("POST", `${base}/proposals`, { rows });
       return { state: normalizePageMerge(raw), results: recs(asObj(raw).results).map((r) => ({ url: str(r.url), error: strOrNull(r.error) })) };
@@ -3917,7 +3917,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
   });
   const pageEditApi = (base: string): PageEditApi => ({
     getPageEdit: async () => normalizePageEdit(await must<unknown>("GET", base)),
-    setPageEditPermission: async (enabled, version) => normalizePageEdit(await must<unknown>("PUT", `${base}/permission`, { enabled, version: version ?? null })),
+    setPageEditPermission: async (enabled, seen) => normalizePageEdit(await must<unknown>("PUT", `${base}/permission`, { enabled, ...seen })),
     readPageForEdit: async (url) => normalizePageEditPage(await must<unknown>("POST", `${base}/read`, { url })),
     proposePageEdit: async (input) => normalizePageEdit(await must<unknown>("POST", `${base}/proposals`, input)),
     findPageLinks: async (url, source) => normalizePageLinks(await must<unknown>("POST", `${base}/links`, { url, source })),
@@ -4339,7 +4339,7 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
       await call("DELETE", "/api/admin/telegram-bot/team-chat");
     },
     getMailNotify: async () => normalizeMailNotify(await must<unknown>("GET", "/api/notify/mail")),
-    setMailNotify: async (on: boolean) => normalizeMailNotify(await must<unknown>("PUT", "/api/notify/mail", { on })),
+    setMailNotify: async (input) => normalizeMailNotify(await must<unknown>("PUT", "/api/notify/mail", input)),
     notifyOverview: async () => normalizeNotifyOverview(await must<unknown>("GET", "/api/notify/telegram")),
     notifyNewCode: async (purpose: NotifyPurpose) => normalizeNotifyCode(await must<unknown>("POST", "/api/notify/telegram/codes", { purpose })),
     notifyPatchChat: async (id: string, patch: NotifyChatPatch) =>

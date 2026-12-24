@@ -9,7 +9,20 @@ from types import SimpleNamespace
 import pytest
 from markdown_it import MarkdownIt
 from sqlalchemy import select, update
-from test_page_edit import Deps, H, again, approve, cabinet, fresh, main_file, make_env, refused, rollback, slot  # noqa: F401
+from test_page_edit import (  # noqa: F401
+    SEEN,
+    Deps,
+    H,
+    again,
+    approve,
+    cabinet,
+    fresh,
+    main_file,
+    make_env,
+    refused,
+    rollback,
+    slot,
+)
 from test_publisher import make_client
 from test_site_repo_publisher import PATH, SITE
 
@@ -708,7 +721,7 @@ def test_cabinet_link_flow(cabinet, db):  # noqa: F811
     base = "/api/site/page-edit"
     ask = {"url": TARGET, "source": SOURCE}
     assert web.post(base + "/links", json=ask, headers=H).json() == {"error": "permission_off"}
-    web.put(base + "/permission", json={"enabled": True, "version": pe.PERMISSION_VERSION}, headers=H)
+    web.put(base + "/permission", json={"enabled": True, "version": pe.PERMISSION_VERSION, **SEEN}, headers=H)
     source = web.post(base + "/links", json=ask, headers=H).json()["sources"][0]
     p = source["places"][0]
     body = {**ask, "file_sha": source["file_sha"], "mode": p["mode"], "at": p["at"], "text": p["text"]}

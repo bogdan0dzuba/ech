@@ -1,5 +1,7 @@
-# Пары со встречным порядком блокировок, которые были на main 23.12.2026: не разобраны, безопасность не доказана.
-# Подсказка lock_order.py о них молчит. Новая строка: разобранная встреча «первая вторая место» и причина над ней.
+# Пары со встречным порядком блокировок, которые остались на main 24.12.2026: не разобраны, безопасность не доказана
+# (Issue #1514; 23.12 их было 64).
+# Подсказка lock_order.py о них молчит. Новая строка: разобранная встреча «первая вторая место» и причина над ней;
+# «* * место» это все пары, где первую берет это место.
 access_grant adv:client_invite_mail.py
 access_grant app_user
 access_grant client
@@ -9,20 +11,13 @@ adv:publishing/content.py article
 adv:publishing/content.py client
 adv:publishing/content.py client_payment
 adv:publishing/content.py publication
-adv:publishing/content.py publisher_guard
 adv:publishing/content.py service_package
 adv:publishing/content.py site
-adv:strategy_service.py client
 adv:strategy_service.py strategy
-ai_panel_question client
-ai_probe_run ai_probe_spend
-app_user audit_report
-app_user brief
-app_user brief_export
 # Принятый риск, а не доказанная безопасность: удаление клиента запускают командой после остановки и отзыва доступов.
-# При встрече база отменяет одно из двух: удаление откатывается целиком, а кнопка отвечает 500, и ее нажимают снова
-app_user client client_delete.py apply
-app_user site client_delete.py apply
+# При встрече база отменяет одно из двух: удаление откатывается целиком, а кнопка отвечает 500, и ее нажимают снова;
+# фоновая работа, отмененная такой встречей, шла для клиента, которого уже удаляют
+* * client_delete.py apply
 # принятый риск: привязка способа входа, который уже есть у другого аккаунта. Встретиться может только этот же человек,
 # если в ту же секунду нажал кнопку в другой вкладке; отмененное повторяют
 app_user client auth_service.py link_identity
@@ -32,13 +27,6 @@ client app_user auth_service.py _drop_account
 # после клиента пишет журнал (KEY SHARE), а если адрес приглашенного уже зарегистрирован, берет его строку FOR UPDATE
 # (users_by_identity) и сразу отвечает 409 с откатом. Навстречу никого: у карточки до первого входа участников нет
 client app_user client_invites.py paid_client
-app_user company_profile_change
-app_user company_profile_draft
-app_user company_profile_run
-app_user connection
-app_user deletion_request
-app_user membership
-app_user notify_chat
 app_user support_session
 app_user user_session
 app_user user_totp
@@ -46,32 +34,17 @@ article client
 article_search_day yandex_qa_day
 audit_report client
 brief client
-brief company_profile_change
-brief company_profile_draft
 client client_payment
-client company_profile_change
-client company_profile_draft
 client connection
-client deletion_request
 client fin_transaction
 client membership
-client notify_chat
-client repo_access
 client service_package
-client service_plan
-client site
-client support_session
 client user_session
-client wp_credential
 client_payment fin_transaction
-connection notify_chat
 connection site
 connection site_setup
-content_import_mark publisher_guard
-membership notify_chat
 notify_chat notify_message
 notify_chat notify_report_message
-notify_chat support_session
 publication publisher_guard
 site site_metric
 site site_metric_history

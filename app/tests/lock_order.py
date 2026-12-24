@@ -8,8 +8,11 @@
 Это подсказка, а не доказательство: строки у транзакций могут быть разные (ложная тревога), вложенный SELECT, CTE,
 внешние ключи при DELETE, pg_try_advisory и усиление блокировки одной и той же строки не разбираются (пропуск). Пары,
 которые уже были на main, лежат в lock_order_known.txt: они НЕ разобраны и не означают «безопасно», новый путь по такой
-паре подсказка не покажет. Разобрал встречу, она безопасна или риск принят: добавь строку «первая вторая место», где
-место это файл и функция, которые берут первую. Замолчит только это место, остальные пути по паре видны.
+паре подсказка не покажет. Порядок, который сложил сам тест, вызвав подряд две функции сервера в одной транзакции, не
+считается: на сервере такой транзакции нет. Если ее собирает обработчик, порядок виден в тесте этого обработчика.
+Замок из прошлого вызова того же теста при этом считается общим и может снять пару (пропуск).
+Разобрал встречу, она безопасна или риск принят: добавь строку «первая вторая место», где место это файл и функция,
+которые берут первую. Замолчит только это место, остальные пути по паре видны. «* * место»: все пары с этого места.
 """
 import json
 import os
@@ -84,16 +87,17 @@ def foreign_keys(rows):
     return parents
 
 
-def crossed(transactions, reviewed=()):
-    """{(A, B): (пример A->B, пример B->A)}. transactions: [(замки [(ресурс, режим, место)], тест)]; A < B.
-    reviewed: разобранные (первая, вторая, место первой)."""
+def crossed(transactions, reviewed=frozenset()):
+    """{(A, B): (пример A->B, пример B->A)}. transactions: [(замки [(ресурс, режим, место, вызов)], тест)]; A < B.
+    Пара это два замка одного вызова: порядок между вызовами задал тест.
+    reviewed: разобранные (первая, вторая, место первой); («*», «*», место) это все пары с места."""
     edges = {}
     for locks, test in transactions:
-        for j, (b, mode_b, at_b) in enumerate(locks):
-            for i, (a, mode_a, at_a) in enumerate(locks[:j]):
-                if a != b and (a, b, at_a) not in reviewed:
+        for j, (b, mode_b, at_b, call_b) in enumerate(locks):
+            for i, (a, mode_a, at_a, call_a) in enumerate(locks[:j]):
+                if a != b and call_a == call_b and not reviewed & {(a, b, at_a), ("*", "*", at_a)}:
                     before = {}
-                    for r, m, _ in locks[:i + 1]:
+                    for r, m, *_ in locks[:i + 1]:
                         before[r] = max(m, before.get(r, KEY_SHARE))
                     how = (mode_a, mode_b, frozenset(before.items()))
                     edges.setdefault((a, b), {}).setdefault(how, (at_a, at_b, test))
@@ -144,6 +148,18 @@ class LockOrder:
             frame = frame.f_back
         return None  # подготовка данных самим тестом
 
+    @staticmethod
+    def call():
+        """Какой вызов из теста привел сюда; None: запрос обработал сервер. Витки цикла могут не различаться."""
+        frame, outer, test = sys._getframe(2), None, None
+        while frame:
+            if "/echo_api/" in frame.f_code.co_filename:
+                outer, test = frame, None
+            elif outer and not test and frame.f_code.co_filename.startswith(TESTS):
+                test = frame
+            frame = frame.f_back
+        return (id(outer), id(test), test.f_lasti) if test else None
+
     def executed(self, conn, cursor, statement, parameters, context, executemany):
         place = self.place()
         if not place or cursor.rowcount == 0:
@@ -152,13 +168,17 @@ class LockOrder:
             self.parents = {}  # запрос ниже сам попадет сюда же
             if conn.dialect.name == "postgresql":
                 self.parents = foreign_keys(conn.exec_driver_sql(CHECKS).all())
-        locks = self.open.setdefault(conn, [])
+        locks, calls = self.open.setdefault(conn, ([], []))
+        call = self.call()
+        if call not in calls:
+            calls.append(call)
+        now = calls.index(call)
         for name, mode in statement_locks(statement, parameters, self.parents, place):
-            if not any(name == n and mode <= m for n, m, _ in locks):
-                locks.append((name, mode, place))
+            if not any(name == n and mode <= m and now == c for n, m, _, c in locks):
+                locks.append((name, mode, place, now))
 
     def ended(self, conn):
-        locks = self.open.pop(conn, ())
+        locks, _ = self.open.pop(conn, ((), ()))
         if len(locks) > 1:
             self.seen.setdefault(tuple(locks), self.test)
 

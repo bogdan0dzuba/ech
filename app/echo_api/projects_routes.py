@@ -11,8 +11,17 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from echo_api import mfa, projects, site_connections, site_plan_service, site_report, sites_overview, team_project
-from echo_api.admin_routes import Admin, require_super, require_super_fresh
+from echo_api import (
+    mfa,
+    projects,
+    report_topic,
+    site_connections,
+    site_plan_service,
+    site_report,
+    sites_overview,
+    team_project,
+)
+from echo_api.admin_routes import Admin, get_notify_transport, require_super, require_super_fresh
 from echo_api.api_routes import Account, account, bad_url, normalize_site_url
 from echo_api.auth_routes import put_cookie
 from echo_api.config import Settings, get_settings
@@ -152,6 +161,24 @@ def choose_reports(project_id: UUID, chat_id: UUID, body: ReportChoice, acc: Acc
     except site_report.SendError as e:
         db.rollback()
         raise HTTPException(404 if e.code == "not_found" else 409, e.code) from None
+    return JSONResponse(done, headers=NO_STORE)
+
+
+class ReportTopic(BaseModel):
+    link: StrictStr = Field(max_length=300)
+
+
+@router.put("/{project_id}/weekly-report/chats/{chat_id}/topic")
+def choose_report_topic(project_id: UUID, chat_id: UUID, body: ReportTopic, acc: Account = Depends(account),
+                        db: Session = Depends(get_db), transport=Depends(get_notify_transport)):
+    """Тема группы, куда бот пишет по этому сайту: ссылка на нее из Telegram, пусто это общий чат. Только владелец."""
+    client = _owned(db, acc, project_id)
+    try:
+        done = report_topic.choose(db, client.id, acc.user, chat_id, body.link, now(), transport)
+    except site_report.SendError as e:
+        db.rollback()
+        status = {"not_found": 404, "topic_link_bad": 422, "too_often": 429, "telegram_unavailable": 503}
+        raise HTTPException(status.get(e.code, 409), e.code) from None
     return JSONResponse(done, headers=NO_STORE)
 
 

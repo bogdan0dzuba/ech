@@ -27,6 +27,14 @@ const ERRORS: Record<string, string> = {
   chat_moved: "Группа только что изменилась в Telegram. Повторите.",
   rate_limited: "Слишком много ссылок за час. Попробуйте позже.",
   chat_limit: "К сайту уже привязано 5 чатов. Отвяжите лишний.",
+  topic_link_bad: "Это не похоже на ссылку темы. Нужна ссылка вида t.me/c/1234567890/77.",
+  topic_other_group: "Ссылка ведет в другую группу. Скопируйте ссылку темы из этой группы.",
+  topic_not_found: "Такой темы в группе нет. Скопируйте ссылку самой темы, а не сообщения из общего чата.",
+  topic_closed: "Эта тема закрыта. Откройте ее в Telegram или выберите другую.",
+  topic_refused: "Бот не может писать в эту тему. Проверьте, что он в группе и ему разрешены сообщения.",
+  no_topics: "В этой группе темы не включены. Их включает владелец группы в ее настройках в Telegram.",
+  too_often: "Повторите через 10 секунд.",
+  telegram_unavailable: "Telegram не ответил. Тема не изменилась, посмотрите группу и повторите.",
   not_found: "Этого чата уже нет. Откройте отчет заново.",
 };
 const SENT: Record<string, string> = { sent: "Отправлен", unknown: "Отправка не подтверждена, проверьте чат", pending: "В очереди", sending: "Отправляется" };
@@ -60,6 +68,7 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
   onChatsRef.current = onChats;
   const [attempt, setAttempt] = useState(0);
   const [invite, setInvite] = useState<ReportGroupLink | null>(null);
+  const [topic, setTopic] = useState<{ chat: string; link: string } | null>(null);
   const [leaving, setLeaving] = useState<string | null>(null);
 
   useEffect(() => {
@@ -137,6 +146,13 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
     onChats?.();
   });
 
+  const toTopic = (chat: SiteReportChat, link: string) => act(async () => {
+    const r = await api.chooseReportTopic(projectId, chat.id, link);
+    setTopic(null);
+    setReport((x) => x && { ...x, chats: x.chats.map((c) => (c.id === chat.id ? { ...c, ...r } : c)) });
+    setDone(r.thread_id === null ? "Бот будет писать в общий чат группы." : "Тема сохранена, бот написал в нее.");
+  });
+
   const connect = () => act(async () => {
     setInvite(await api.connectReportGroup(projectId));
     onInvite?.();
@@ -174,6 +190,19 @@ export function SiteReport({ projectId, host, owner, onSetup, onClose, onChats, 
             <label><input type="checkbox" checked={c.weekly} disabled={busy} onChange={(e) => void choose(c, { weekly: e.target.checked, monthly: c.monthly })} /> Недельный</label>
             <label><input type="checkbox" checked={c.monthly} disabled={busy} onChange={(e) => void choose(c, { weekly: c.weekly, monthly: e.target.checked })} /> Месячный</label>
           </span>}
+          {owner && c.state === "active" && (c.type === "group" || c.type === "supergroup") && (topic?.chat === c.id
+            ? <form className="site-report-topic" onSubmit={(e) => { e.preventDefault(); void toTopic(c, topic.link.trim()); }}>
+              <label>Ссылка на тему
+                <input className="input" type="text" inputMode="url" autoComplete="off" spellCheck={false} autoFocus maxLength={300} placeholder="https://t.me/c/1234567890/77" value={topic.link} disabled={busy} onChange={(e) => setTopic({ chat: c.id, link: e.target.value })} /></label>
+              <small>Откройте тему в Telegram, нажмите на любое сообщение в ней и выберите «Копировать ссылку».</small>
+              <span className="row">
+                <button type="submit" className="btn sm" disabled={busy || !topic.link.trim()}>Сохранить тему</button>
+                {c.thread_id != null && <button type="button" className="btn ghost sm" disabled={busy} onClick={() => void toTopic(c, "")}>Писать в общий чат</button>}
+                <button type="button" className="btn ghost sm" disabled={busy} onClick={() => setTopic(null)}>Отмена</button>
+              </span>
+            </form>
+            : <span className="site-report-topic row"><span className="small">{c.thread_id == null ? "Бот пишет в общий чат группы" : `Бот пишет в тему № ${c.thread_id}`}</span>
+              <button type="button" className="btn ghost sm" disabled={busy || !report?.bot} onClick={() => setTopic({ chat: c.id, link: "" })}>{c.thread_id == null ? "Указать тему" : "Сменить тему"}</button></span>)}
           <span className="row">
             {c.state !== "active" ? <span className="small muted">{c.state === "paused" ? "На паузе" : "Бот не может писать"}</span>
               : !week ? null

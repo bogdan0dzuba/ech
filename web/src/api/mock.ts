@@ -391,7 +391,7 @@ interface State {
   bankIncome?: BankIncome;
   notifyChats: NotifyChat[];
   /** Отправленные из списка отчеты по сайтам. */
-  siteReports?: Record<string, { weekly: boolean; monthly: boolean; sent: string | null }>;
+  siteReports?: Record<string, { weekly: boolean; monthly: boolean; sent: string | null; thread_id?: number | null }>;
   /** Группы отчета по сайтам: сколько раз спросили о ссылке (после двух «подключилась»), on, off (отвязана). */
   reportGroups?: Record<string, number | "on" | "off">;
   /** Выданный код: через два обновления списка демо «привязывает» чат. */
@@ -2382,7 +2382,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       need();
       await delay(150);
       if (state.siteReports?.[id]?.sent) throw new ApiRequestError("already_queued", 409);
-      (state.siteReports ??= {})[id] = { monthly: state.siteReports?.[id]?.monthly ?? true, weekly: true, sent: "pending" };
+      (state.siteReports ??= {})[id] = { ...(state.siteReports?.[id] ?? { monthly: true }), weekly: true, sent: "pending" };
       save();
       return { now: true };
     },
@@ -2394,8 +2394,18 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
     async chooseReports(id, _chatId, choice) {
       need();
       await delay(150);
-      (state.siteReports ??= {})[id] = { sent: state.siteReports?.[id]?.sent ?? null, ...choice };
+      (state.siteReports ??= {})[id] = { ...(state.siteReports?.[id] ?? { sent: null }), ...choice };
       save();
+    },
+    async chooseReportTopic(id, _chatId, link) {
+      need();
+      await delay(150);
+      const found = /^(?:https?:\/\/)?t\.me\/(?:c\/)?\w+\/(\d+)/.exec(link.trim());
+      if (link.trim() && !found) throw new ApiRequestError("topic_link_bad", 422);
+      const thread_id = found && found[1] !== "1" ? Number(found[1]) : null;
+      (state.siteReports ??= {})[id] = { ...(state.siteReports?.[id] ?? { weekly: true, monthly: true, sent: null }), thread_id };
+      save();
+      return { thread_id };
     },
     async connectReportGroup(id) {
       need();

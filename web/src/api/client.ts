@@ -454,7 +454,7 @@ export function normalizeSiteReport(raw: unknown): SiteReport {
     chats: (Array.isArray(r.chats) ? r.chats : []).map((row) => {
       const c = asObj(row);
       return {
-        id: reqId(c.id), title: strOrNull(c.title), weekly: c.weekly === true, monthly: c.monthly === true, sent: strOrNull(c.sent),
+        id: reqId(c.id), title: strOrNull(c.title), weekly: c.weekly === true, monthly: c.monthly === true, thread_id: intOrNull(c.thread_id), sent: strOrNull(c.sent),
         type: (CHAT_TYPES as readonly string[]).includes(c.type as string) ? (c.type as SiteReportChat["type"]) : "private",
         state: c.state === "active" || c.state === "paused" || c.state === "stopped" ? c.state : "blocked",
       };
@@ -4077,6 +4077,9 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     chooseReports: async (id, chatId, choice) => {
       await must<unknown>("PUT", `/api/projects/${encodeURIComponent(id)}/weekly-report/chats/${encodeURIComponent(chatId)}/kinds`, choice);
     },
+    chooseReportTopic: async (id, chatId, link) => ({
+      thread_id: intOrNull(asObj(await must<unknown>("PUT", `/api/projects/${encodeURIComponent(id)}/weekly-report/chats/${encodeURIComponent(chatId)}/topic`, { link })).thread_id),
+    }),
     connectReportGroup: async (id) => normalizeReportGroupLink(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/group`)),
     reportGroupState: async (id, linkId) => normalizeReportGroupState(await must<unknown>("GET", `/api/projects/${encodeURIComponent(id)}/weekly-report/group/${encodeURIComponent(linkId)}`)),
     disconnectReportChat: async (id, chatId) => {

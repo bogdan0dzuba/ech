@@ -151,6 +151,14 @@ describe("этапы во время «Настройки сайта» (№1206,
     expect(row("sources")?.getAttribute("data-state")).toBe("partial"); // Google подключен: «Частично» остается
   });
 
+  it("Google не предлагается и не подключен: этап называет только Яндекс (#783)", async () => {
+    for (const [google_available, title] of [[false, "Данные Яндекса."], [true, "Данные Яндекса и Google."]] as const) {
+      show({ ...meOf({}), google_available } as Me, Promise.resolve(setupOf()), [sources("sources_none", "todo")]);
+      await waitFor(() => expect(row("sources")?.textContent).toContain(title));
+      cleanup();
+    }
+  });
+
   it("счетчик выбирает человек: строка источников прежняя, шаг Вебмастера ее не заслоняет", async () => {
     show(meOf({}), Promise.resolve(setupOf(["choose_counter"])), [demand, sources("sources_none", "todo")]);
     await waitFor(() => expect(row("demand")?.textContent).toContain("Сайт добавим в Вебмастер сами."));

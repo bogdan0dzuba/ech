@@ -46,6 +46,8 @@ QUIET = timedelta(hours=3)  # столько банк может не отвеч
 CHECK_DEADLINE = 40.0  # секунд на проверку токена при сохранении: человек ждет
 DEADLINE = 90.0  # секунд на весь проход: сводки клиентам идут в том же запуске
 MAX_MESSAGES = 20
+MAX_SHAPE = 1500
+ACCOUNT_ERRORS = ("refused", "bad_answer")  # беда одного счета: остальные читаем
 MSK = timezone(timedelta(hours=3))
 
 TEXT_OK = "Готово. Сюда будут приходить сообщения о поступлениях на счет. Отключить можно в админке: Telegram-бот."
@@ -71,9 +73,12 @@ TEXT_SILENT = ("Echo AI: не получается прочитать выпис
 
 
 class FeedError(ValueError):
-    def __init__(self, code: str):
+    """shape: вид непонятного ответа банка без значений (bank_api.shape_of)."""
+
+    def __init__(self, code: str, shape: str = ""):
         super().__init__(code)
         self.code = code
+        self.shape = shape
 
 
 def is_code(code: str) -> bool:
@@ -125,7 +130,7 @@ def view(db: Session) -> dict:
 
 
 def _key(account: Account) -> str:
-    return _sha(account.number).hex()[:16]
+    return _sha(account.number or "без номера " + account.name).hex()[:16]
 
 
 def _brief(account: Account, error: Optional[str] = None, read_at: Optional[str] = None) -> dict:
@@ -142,20 +147,31 @@ def _missing(accounts: dict) -> list[dict]:
             if datetime.fromisoformat(a["read_at"]) > now() - MAX_WINDOW]
 
 
-def _readable(api: BankApi) -> list[tuple[Account, Optional[str]]]:
-    """Счета и отказ в выписке по каждому. Ни одной выписки: BankError, иначе нехватка права всплыла бы потом."""
+def _own(accounts: list[Account]) -> frozenset[str]:
+    return frozenset(a.number for a in accounts if a.number)
+
+
+def _readable(api: BankApi) -> tuple[list[tuple[Account, Optional[str]]], dict]:
+    """Счета с отказом в выписке по каждому и что видно за неделю: так ошибка чтения всплывет сразу, а не с первой
+    оплатой. Ни одной выписки: BankError."""
     found: list[tuple[Account, Optional[str]]] = []
-    for account in api.accounts():
+    seen = {"incomes": 0, "unclear": 0}
+    accounts, last = api.accounts(), BankError("refused")
+    for account in accounts:
         try:
-            api.incomes(account, now() - timedelta(hours=1), frozenset())
-            found.append((account, None))
+            incomes, unclear = api.incomes(account, now() - timedelta(days=7), _own(accounts))
         except BankError as e:
-            if e.code != "refused":
+            if e.code not in ACCOUNT_ERRORS:
                 raise
+            last = last if last.shape else e
             found.append((account, e.code))
+            continue
+        seen["incomes"] += len(incomes)
+        seen["unclear"] += len(unclear)
+        found.append((account, None))
     if all(error for _, error in found):  # и когда счетов нет вовсе
-        raise BankError("refused")
-    return found
+        raise last
+    return found, {**seen, "shape": (api.odd or last.shape)[:MAX_SHAPE]}
 
 
 def set_token(db: Session, actor, raw: str, transport=None) -> dict:
@@ -164,9 +180,9 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
     if not TOKEN_RE.fullmatch(token):
         raise FeedError("bad_token")
     try:
-        errors = _readable(BankApi(token, transport, time.monotonic() + CHECK_DEADLINE))
+        errors, checked = _readable(BankApi(token, transport, time.monotonic() + CHECK_DEADLINE))
     except BankError as e:
-        raise FeedError("bank_" + e.code) from None
+        raise FeedError("bank_" + e.code, e.shape[:MAX_SHAPE]) from None
     _lock(db)
     row = db.get(BankFeed, NAME, populate_existing=True)
     if row is None:
@@ -180,7 +196,7 @@ def set_token(db: Session, actor, raw: str, transport=None) -> dict:
     _touch(row, actor)
     _audit(db, actor, "bank_feed.token", accounts=len(errors))
     db.commit()
-    return view(db)
+    return {**view(db), "checked": checked}
 
 
 def set_show_payer(db: Session, actor, value: bool) -> dict:
@@ -347,7 +363,7 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
     db.commit()  # на время запросов к банку транзакцию не держим
     try:
         accounts = api.accounts()
-        own = frozenset(a.number for a in accounts)
+        own, failed = _own(accounts), BankError("refused")
         briefs: list[dict] = []
         incomes: list[tuple[Account, Income]] = []
         for account in accounts:
@@ -362,12 +378,13 @@ def _run(db: Session, transport, telegram: Optional[TelegramApi]) -> Counter:
                 held = last or (since + timedelta(days=1)).isoformat()  # _since вычтет этот день обратно
                 briefs.append(_brief(account, read_at=held if unclear else moment.isoformat()))
             except BankError as e:
-                if e.code != "refused":  # refused: выписки по этому счету банк не дает, остальные счета читаем
+                if e.code not in ACCOUNT_ERRORS:
                     raise
+                failed = e
                 briefs.append(_brief(account, e.code, last))  # окно чтения этого счета не сдвигается
                 counts["account_refused"] += 1
         if counts["account_refused"] == len(accounts):  # и когда счетов нет вовсе
-            raise BankError("refused")
+            raise failed
     except BankError as e:
         return _failed(db, telegram, chat, sealed, e.code, counts)
 

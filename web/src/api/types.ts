@@ -1129,6 +1129,8 @@ export interface BankIncome {
   error: string | null;
   ok_at: string | null;
   accounts: { name: string; last4: string; error: string | null }[];
+  /** Только в ответе на сохранение токена: что бот прочитал за неделю. shape: вид непонятого, без значений. */
+  checked?: { incomes: number; unclear: number; shape: string };
 }
 
 /** Кабинет: уведомления клиенту в Telegram (docs/TELEGRAM-NOTIFY.md, раздел «API кабинета»). Только владелец клиента. */
@@ -4891,6 +4893,8 @@ export interface Api {
 
 /** Дополнительные числа из тела ошибки: bad_code несет attempts_left, rate_limited несет retry_after (секунды). */
 export interface ApiErrorData {
+  /** Вид непонятного ответа банка: имена полей без значений (Issue #1595). */
+  shape?: string;
   attempts_left?: number;
   retry_after?: number;
   /** Короткий код причины (site_error безопасной правки: auth, forbidden, network и т.п.). */

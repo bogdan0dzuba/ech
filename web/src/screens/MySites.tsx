@@ -94,6 +94,9 @@ function SitesForAccount() {
   }, [api, attempt]);
 
   // Сотруднику порядок строк задает сводка: до ее ответа строк нет, иначе они менялись бы местами под рукой (решение 1515)
+  const refreshSummary = () => {
+    api.sitesOverview().then((rows) => setSummary(new Map(rows.map((row) => [row.id, row])))).catch(() => {}); // прежняя сводка остается на экране
+  };
   const ready = list !== null && (me.platform_role === "client" || summary !== null);
 
   useEffect(() => {
@@ -231,6 +234,8 @@ function SitesForAccount() {
     const change = site.visits && visitsChange(site.visits);
     const note = site.report && reportNote(site.report);
     const name = decodeHost(siteHost(p.site_url ?? "") ?? p.name);
+    // Отчет еще никуда не приходил: сотруднику вместо пояснения сразу действие (группа, где он ведет клиента)
+    const offer = me.platform_role !== "client" && p.role === "owner" && site.report !== null && !site.report.auto && !site.report.sent_at && !site.report.problem;
     return <>
       <div className={`site-fact${plan?.warn ? " warn" : ""}`}><span>Тариф: </span>
         {me.platform_role !== "client" && hasSection(me, "clients") ? <Link to={`/admin/clients/${encodeURIComponent(p.id)}`}>{text}</Link> : text}</div>
@@ -240,7 +245,8 @@ function SitesForAccount() {
       <div className={`site-fact site-bot${note?.warn ? " warn" : ""}`}>
         {site.services.yandex !== "off" && p.role !== "team_viewer" ? <button type="button" className="site-report-open" aria-label={`Отчет ${name}`} aria-expanded={opened(p.id, "report")}
           onClick={() => toggle(p.id, "report")}>Отчет</button> : <span>Отчет: </span>}
-        {note && <small>{note.text}</small>}</div>
+        {offer ? <button type="button" className="site-report-open" aria-label={`Подключить группу Telegram для отчета ${name}`} aria-expanded={opened(p.id, "report")}
+          onClick={() => toggle(p.id, "report")}>+ Группа Telegram</button> : note && <small>{note.text}</small>}</div>
     </>;
   }
 
@@ -311,7 +317,7 @@ function SitesForAccount() {
                 {site && opened(p.id, "links") && <SiteConnections projectId={p.id} host={shown ?? p.name} busy={busy}
                   canAct={me.platform_role !== "client" || p.role === "owner"} shown={(key) => shownService(key, site)} onOpen={(to) => void choose(p, false, to)} onClose={() => setOpen(null)} />}
                 {opened(p.id, "report") && <SiteReport projectId={p.id} host={shown ?? p.name} owner={p.role === "owner"}
-                  onSetup={() => void choose(p, false, "/notifications")} onClose={() => setOpen(null)} />}
+                  onChats={refreshSummary} onSetup={() => void choose(p, false, "/notifications")} onClose={() => setOpen(null)} />}
               </article>
             );
           })}

@@ -528,7 +528,7 @@ describe("повторная отправка отчета (п. 22)", () => {
     await show(<SiteReport projectId="p" host="ventprom.example" owner onSetup={() => {}} onClose={() => {}} />, base, "/", { siteReport, sendSiteReport });
     await userEvent.click(screen.getAllByRole("button", { name: "Отправить в Telegram" })[0]);
     expect(siteReport).toHaveBeenCalledTimes(2);
-    expect(screen.getByText("В очереди").parentElement!.textContent).toContain("Кухни");
+    expect(screen.getByText("В очереди").closest(".site-report-chat")!.textContent).toContain("Кухни");
     expect(screen.getAllByRole("button", { name: "Отправить в Telegram" })).toHaveLength(1);
     expect(sendSiteReport).toHaveBeenCalledTimes(1);
   });

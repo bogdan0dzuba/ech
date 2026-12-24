@@ -67,6 +67,7 @@ import {
   type SiteServiceState,
   type SiteReport,
   type SiteReportChat,
+  type ReportGroupLink,
   type SiteConnection,
   type SiteSummary,
   type AiAnswerFlags,
@@ -453,6 +454,13 @@ export function normalizeSiteReport(raw: unknown): SiteReport {
       };
     }),
   };
+}
+
+/** Ссылка ведет только в Telegram: другую не открываем. */
+export function normalizeReportGroupLink(raw: unknown): ReportGroupLink {
+  const r = asObj(raw), link = strOrNull(r.link), expires = strOrNull(r.expires_at);
+  if (!link || !link.startsWith("https://t.me/") || !expires || Number.isNaN(Date.parse(expires))) throw new ApiRequestError("bad_response", 502);
+  return { link, expires_at: expires };
 }
 
 /** Отметка «сайт отключен»: только объект с датой; иначе сайт считается работающим (решение 917). */
@@ -4011,6 +4019,10 @@ export function createHttpApi(origin: string = DEFAULT_API_ORIGIN, fetchFn: type
     sendSiteReport: async (id, chatId, week) => ({
       now: asObj(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/telegram`, { chat_id: chatId, week_start: week })).now === true,
     }),
+    connectReportGroup: async (id) => normalizeReportGroupLink(await must<unknown>("POST", `/api/projects/${encodeURIComponent(id)}/weekly-report/group`)),
+    disconnectReportChat: async (id, chatId) => {
+      await must<unknown>("DELETE", `/api/projects/${encodeURIComponent(id)}/weekly-report/chats/${encodeURIComponent(chatId)}`);
+    },
     createProject: async (input: ProjectInput) => projectOrFail(await must<unknown>("POST", "/api/projects", input)),
     selectProject: async (id: string) => projectOrFail(await must<unknown>("PUT", "/api/projects/current", { id })),
     renameProject: async (id: string, name: string) => projectOrFail(await must<unknown>("PATCH", `/api/projects/${encodeURIComponent(id)}`, { name })),

@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session
 from echo_api import audit_pdf, service_hold, weekly_report
 from echo_api.models import AppUser, NotifyChat, NotifyReportMessage, WeeklyReportPart
 from echo_api.notify import bot as bot_mod
+from echo_api.notify import link
 from echo_api.notify import report as notify_report
 from echo_api.notify.digest import FOOTER
 from echo_api.publishing.content import audit
@@ -86,6 +87,7 @@ def view(db: Session, client_id, owner: bool) -> dict:
 def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, seen: date, moment: datetime) -> dict:
     """Поставить отчет в очередь этого чата. Уже отправленный или стоящий в очереди второй раз не уходит. `seen`:
     неделя, которую человек видел на экране; если собралась новая, сначала показать ее."""
+    link.lock_group_of(db, client_id, chat_id)
     # Блокировка чата держит и второе нажатие, и сборку недели: вставка строки со ссылкой на чат ждет ее конца.
     chat = db.scalar(select(NotifyChat).where(NotifyChat.id == chat_id, NotifyChat.client_id == client_id,
                                               NotifyChat.status != "unlinked").with_for_update())
@@ -119,6 +121,8 @@ def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, seen: date, 
     else:
         raise SendError("already_sent" if row.status in ("sent", "unknown") else "already_queued")
     enabled = notify_report.KIND not in (chat.kinds or [])
+    if link.group_busy(db, client_id, chat.tg_chat_id, chat.chat_type, report=True):
+        raise SendError("group_busy")
     if enabled:
         chat.kinds = [*(chat.kinds or []), notify_report.KIND]
     if chat.consent_at is None:
@@ -127,6 +131,30 @@ def send(db: Session, client_id, user: AppUser, chat_id: uuid.UUID, seen: date, 
           week=week.isoformat(), enabled=enabled)
     db.commit()
     return {"send_after": first.isoformat(), "now": first == moment}
+
+
+def connect_group(db: Session, client_id, user: AppUser) -> dict:
+    """Ссылка «добавить бота в группу» для отчета этого сайта: код внутри одноразовый и привязан к сайту, поэтому группа
+    получит отчет только по нему. Отчет включается погашением кода, отдельной настройки не нужно."""
+    bot = bot_mod.bot_username(db)
+    if bot is None:
+        raise SendError("bot_not_configured")
+    try:
+        issued = link.issue(db, client_id, user, "group", bot, report=True)
+    except link.LinkError as e:
+        raise SendError(e.code) from None
+    db.commit()
+    return {"link": issued["link"], "expires_at": issued["expires_at"]}
+
+
+def disconnect(db: Session, client_id, user: AppUser, chat_id: uuid.UUID) -> None:
+    """Отвязать чат этого сайта, не заходя в его кабинет: то же, что «Отвязать» в «Уведомлениях»."""
+    chat = db.scalar(select(NotifyChat).where(NotifyChat.id == chat_id, NotifyChat.client_id == client_id,
+                                              NotifyChat.status != "unlinked").with_for_update())
+    if chat is None:
+        raise SendError("not_found")
+    link.unlink(db, client_id, user.id, chat)
+    db.commit()
 
 
 def pdf(text: str, week: date) -> bytes:

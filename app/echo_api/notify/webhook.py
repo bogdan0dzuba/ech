@@ -26,6 +26,7 @@ from echo_api.database import get_db
 from echo_api.models import Client, NotifyChat, NotifyTgUpdate, TeamAlertChat, now
 from echo_api.notify import bot as bot_mod
 from echo_api.notify import digest, link, profile, team
+from echo_api.notify import report as notify_report
 from echo_api.publishing.content import audit as client_audit
 
 MAX_BODY = 64 * 1024
@@ -40,6 +41,10 @@ TEXT_TOPIC = " Сводки будут приходить в эту тему."
 TEXT_HELP = "\n\nЧто умеет бот и как подключить канал: /help"
 TEXT_BAD_CODE = "Код не подошел или устарел. Получите новый в кабинете Echo AI: Уведомления"
 TEXT_LIMIT = "К кабинету уже привязано максимум чатов (%d). Отвяжите лишний в кабинете: Уведомления" % link.MAX_CHATS
+TEXT_REPORT = "Готово. Раз в неделю сюда будет приходить отчет по сайту %s. Его увидят все участники чата. Остановить: /stop"
+TEXT_REPORT_PAUSED = " Сейчас чат на паузе: снимите ее в кабинете, Уведомления."
+TEXT_GROUP_BUSY = ("Не подключено: эта группа уже занята другим сайтом, а отчет одного сайта не должны видеть люди другого. "
+                   "Создайте для этого сайта отдельную группу и откройте в ней ту же ссылку.")
 TEXT_TEAM_OK = ("Готово. Сюда будут приходить оповещения команды Echo AI: сбои публикации и сбора данных, заявки "
                 "на удаление, входы админов. Отключить можно в админке: Telegram-бот.")
 TEXT_TEAM_TOPIC = " Оповещения будут приходить в общий чат группы, а не в эту тему."
@@ -303,6 +308,11 @@ def _start(db: Session, chat_id: int, chat_type: str, title: Optional[str], code
         # тему мы не храним (Issue #1239): подтверждение отвечает в ней, а оповещения идут в общий чат группы
         return TEXT_TEAM_OK + (TEXT_TEAM_TOPIC if thread is not None else "")
     result = link.redeem(db, code, chat_id, chat_type, title, thread)
+    if result.status == "group_busy":
+        return TEXT_GROUP_BUSY
+    if result.status == "ok" and result.report:
+        name = notify_report.site_host(result.site) or digest.clean(result.client_name, 100)
+        return TEXT_REPORT % name + (TEXT_REPORT_PAUSED if result.paused else "")
     if result.status == "ok":
         return (TEXT_LINKED % digest.clean(result.client_name, 100)) + (TEXT_TOPIC if thread is not None else "")
     return TEXT_LIMIT if result.status == "chat_limit" else TEXT_BAD_CODE

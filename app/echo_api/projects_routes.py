@@ -114,15 +114,46 @@ class SendReportBody(BaseModel):
 def send_site_report(project_id: UUID, body: SendReportBody, acc: Account = Depends(account),
                      db: Session = Depends(get_db)):
     """Отправить отчет в чат этого сайта и включить чату недельный отчет. Только владелец, как и «Уведомления»."""
-    client, role = _member(db, acc, project_id)
-    if role != "owner":
-        raise HTTPException(403, "owner_only")
+    client = _owned(db, acc, project_id)
     try:
         done = site_report.send(db, client.id, acc.user, body.chat_id, body.week_start, now())
     except site_report.SendError as e:
         db.rollback()
         raise HTTPException(404 if e.code in ("not_found", "no_report") else 409, e.code) from None
     return JSONResponse(done, status_code=202, headers=NO_STORE)
+
+
+def _owned(db: Session, acc: Account, project_id: UUID):
+    client, role = _member(db, acc, project_id)
+    if role != "owner":
+        raise HTTPException(403, "owner_only")
+    return client
+
+
+@router.post("/{project_id}/weekly-report/group", status_code=201)
+def connect_report_group(project_id: UUID, acc: Account = Depends(account), db: Session = Depends(get_db)):
+    """Одноразовая ссылка: добавить бота в группу этого сайта и сразу включить там недельный отчет. Только владелец."""
+    client = _owned(db, acc, project_id)
+    try:
+        done = site_report.connect_group(db, client.id, acc.user)
+    except site_report.SendError as e:
+        db.rollback()
+        if e.code == "rate_limited":
+            raise HTTPException(429, e.code, headers={"Retry-After": "3600"}) from None
+        raise HTTPException(409, e.code) from None
+    return JSONResponse(done, status_code=201, headers=NO_STORE)
+
+
+@router.delete("/{project_id}/weekly-report/chats/{chat_id}", status_code=204)
+def disconnect_report_chat(project_id: UUID, chat_id: UUID, acc: Account = Depends(account),
+                           db: Session = Depends(get_db)):
+    client = _owned(db, acc, project_id)
+    try:
+        site_report.disconnect(db, client.id, acc.user, chat_id)
+    except site_report.SendError as e:
+        db.rollback()
+        raise HTTPException(404, e.code) from None
+    return Response(status_code=204)
 
 
 class CreateBody(BaseModel):

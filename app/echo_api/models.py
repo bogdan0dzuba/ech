@@ -2403,6 +2403,8 @@ class NotifyLinkCode(Base):
     used_at: Mapped[datetime | None] = _ts(nullable=True)
     used_chat: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("notify_chat.id", ondelete="SET NULL"),
                                                         nullable=True)
+    # код выдан кнопкой «Подключить группу» у отчета сайта: погашение сразу включает чату недельный отчет
+    report: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
 
 class NotifyMessage(Base):

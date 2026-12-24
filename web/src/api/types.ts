@@ -264,6 +264,10 @@ export interface SiteReport {
   bot: boolean;
   chats: SiteReportChat[];
 }
+export interface ReportGroupLink {
+  link: string;
+  expires_at: string;
+}
 export interface ProjectInput {
   name: string;
   site_url?: string;
@@ -4299,6 +4303,10 @@ export interface Api {
   siteReportPdf(id: string, week: string): Promise<Blob>;
   /** Отправить отчет в чат этого сайта. now: false, если отправка ждет утра по Москве. */
   sendSiteReport(id: string, chatId: string, week: string): Promise<{ now: boolean }>;
+  /** Одноразовая ссылка: добавить бота в группу Telegram, где ведут этот сайт, и включить там недельный отчет. */
+  connectReportGroup(id: string): Promise<ReportGroupLink>;
+  /** Отвязать чат этого сайта: бот в него больше не пишет. */
+  disconnectReportChat(id: string, chatId: string): Promise<void>;
   teamOverview(id: string): Promise<TeamSite>;
   teamArticle(id: string, articleId: string): Promise<TeamArticleSummary & { text: string }>;
   teamSetting(): Promise<{ project_id: string | null }>;

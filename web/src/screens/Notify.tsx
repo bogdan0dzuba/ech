@@ -529,7 +529,7 @@ function MailRow() {
                   <input type="checkbox" checked={state.reports_on === true} disabled={busy} onChange={(e) => void change({ reports_on: e.target.checked })} />
                   <span>Присылать на {state.address}, когда готов отчет за неделю или месяц</span>
                 </label>
-                <p className="small muted">{state.reports ? "Недельный отчет, который пришел вам в Telegram, письмом не повторяем." : "Сейчас такие письма не отправляются."}</p>
+                <p className="small muted">{state.reports ? "Недельный отчет, который ушел в Telegram этого проекта, письмом не повторяем." : "Сейчас такие письма не отправляются."}</p>
               </>
             )}
             <p className="small muted">Не чаще письма в день.</p>

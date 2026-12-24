@@ -1013,7 +1013,8 @@ def test_repository_replaced_while_reading_for_the_preview(st):
     def swap(db):
         connect_second(st, second, db)
         repo_access.set_format(db, st.cid, FORMAT, None)
-        pe.set_permission(db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION, **{**SEEN, "repo": "acme-web/second"})
+        pe.set_permission(db, client_id=st.cid, user_id=st.uid, on=True, version=pe.PERMISSION_VERSION,
+                          **{**SEEN, "repo": "acme-web/second"})
     during(st, r"GET .*/contents/", swap)
     refused("needs_action", propose, st)
     assert st.db.scalar(select(PageEdit.id)) is None

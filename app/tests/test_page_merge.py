@@ -1309,7 +1309,8 @@ def cabinet(web, gw, db):
 
 
 def permit(web, on=True):
-    r = web.put(BASE + "/permission", headers=H, json={"enabled": on, "version": pm.PERMISSION_VERSION if on else None, **SEEN})
+    r = web.put(BASE + "/permission", headers=H,
+                json={"enabled": on, "version": pm.PERMISSION_VERSION if on else None, **SEEN})
     assert r.status_code == 200
     return r.json()
 

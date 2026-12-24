@@ -15,12 +15,15 @@ import { CopyButton } from "./ProviderGuide";
 
 const BUSY_MS = 4000;
 const WAIT_MS = 15000;
+const ASKED_MS = 180_000; // дольше кнопку не держим
+const SLOW = "Проверка затянулась. Итог появится здесь сам.";
 
 /**
  * «Сайт в Google» (Issue #357): сервер сам добавляет сайт в Search Console, здесь ход и то, что нужно от человека. Карточки
  * нет, пока сервер этого не умеет, Google не подключен или сайт уже выбран. inside: внутри шага Google, без своей рамки.
+ * onState: ход для соседних строк экрана, null, когда карточки нет.
  */
-export function GoogleSiteCard({ inside = false, quiet = false, onShown, onDone }: { inside?: boolean; quiet?: boolean; onShown?: (shown: boolean) => void; onDone?: () => void }) {
+export function GoogleSiteCard({ inside = false, quiet = false, onShown, onDone, onState }: { inside?: boolean; quiet?: boolean; onShown?: (shown: boolean) => void; onDone?: () => void; onState?: (data: GoogleSiteAdd | null) => void }) {
   const me = useMe();
   const g = google(me);
   const on = me.google_site_add === true && me.site !== null && !me.site.gsc_site_url && (g?.status === "connected" || g?.status === "action_required");
@@ -29,10 +32,10 @@ export function GoogleSiteCard({ inside = false, quiet = false, onShown, onDone 
   useEffect(() => {
     if (!on) onShown?.(false);
   }, [on, onShown]);
-  return on ? <Card key={key} inside={inside} quiet={quiet} onShown={onShown} onDone={onDone} /> : null;
+  return on ? <Card key={key} inside={inside} quiet={quiet} onShown={onShown} onDone={onDone} onState={onState} /> : null;
 }
 
-function Card({ inside, quiet, onShown, onDone }: { inside: boolean; quiet: boolean; onShown?: (shown: boolean) => void; onDone?: () => void }) {
+function Card({ inside, quiet, onShown, onDone, onState }: { inside: boolean; quiet: boolean; onShown?: (shown: boolean) => void; onDone?: () => void; onState?: (data: GoogleSiteAdd | null) => void }) {
   const api = useApi();
   const me = useMe();
   const { refreshQuiet } = useSession();
@@ -43,6 +46,9 @@ function Card({ inside, quiet, onShown, onDone }: { inside: boolean; quiet: bool
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [asked, setAsked] = useState<{ was: string | null; code: boolean } | null>(null); // нажали «проверить» и ждем итога; was: прежняя проверка, code: на экране был код
+  const [checked, setChecked] = useState<{ at: string | null; code: boolean } | null>(null); // проверка, которую запустило нажатие
+  const [slow, setSlow] = useState(false);
   const alive = useRef(true);
   const acts = useRef(0); // ответ чтения, начатого до нажатия, старше ответа на нажатие
   const done = useRef(onDone);
@@ -84,19 +90,40 @@ function Card({ inside, quiet, onShown, onDone }: { inside: boolean; quiet: bool
   useEffect(() => {
     if (known) onShown?.(visible);
   }, [known, visible, onShown]);
-  const pause = data?.status === "active" ? (data.busy ? BUSY_MS : WAIT_MS) : failed ? WAIT_MS : null;
+  useEffect(() => {
+    onState?.(data);
+  }, [data, onState]);
+  useEffect(() => () => onState?.(null), [onState]);
+  // Нажатие без единого слова не отличить от сбоя (№1206, замечание 53): ждем новую проверку и называем итог.
+  useEffect(() => {
+    if (!asked || !data || (data.status === "active" && (data.busy || data.checked_at === asked.was))) return;
+    setAsked(null);
+    setSlow(false);
+    setChecked({ at: data.checked_at, code: asked.code });
+  }, [asked, data]);
+  useEffect(() => {
+    if (!asked) return;
+    const timer = setTimeout(() => setSlow(true), ASKED_MS);
+    return () => clearTimeout(timer);
+  }, [asked]);
+  const pause = data?.status === "active" ? (data.busy || (asked && !slow) ? BUSY_MS : WAIT_MS) : failed ? WAIT_MS : null;
   useEffect(() => {
     if (pause === null) return;
     const timer = setInterval(() => document.visibilityState !== "hidden" && void load(), pause);
     return () => clearInterval(timer);
   }, [pause, load]);
 
-  async function act(fn: () => Promise<GoogleSiteAdd>) {
+  async function act(fn: () => Promise<GoogleSiteAdd>, check = false) {
     setBusy(true);
     setError(null);
+    setAsked(null);
+    setChecked(null);
+    setSlow(false);
     acts.current += 1;
     try {
-      accept(await fn());
+      const fresh = await fn();
+      accept(fresh);
+      if (check && alive.current) setAsked({ was: fresh.checked_at, code: data?.tag != null });
     } catch (e) {
       if (alive.current) setError(addErrorText(e));
       void load();
@@ -107,7 +134,8 @@ function Card({ inside, quiet, onShown, onDone }: { inside: boolean; quiet: bool
 
   if (!visible || !data) return null;
   const say = addText(data);
-  const lock = busy || data.busy;
+  const checking = data.busy || (asked !== null && !slow);
+  const lock = busy || checking;
   const starts = data.status === "expired" || data.can_start;
   const manual = data.tag !== null;
   return (
@@ -180,11 +208,16 @@ function Card({ inside, quiet, onShown, onDone }: { inside: boolean; quiet: bool
             </button>
           )}
           {data.status === "active" && data.need !== "check_account" && data.need !== "reconnect" && data.need !== "grant" && (
-            <button type="button" className={manual ? blue : "btn"} disabled={lock} onClick={() => void act(() => api.checkGoogleSiteAdd())}>
-              {data.busy ? "Проверяем…" : manual ? "Код вставлен, проверить" : "Проверить сейчас"}
+            <button type="button" className={manual ? blue : "btn"} disabled={lock} onClick={() => void act(() => api.checkGoogleSiteAdd(), true)}>
+              {checking ? "Проверяем…" : manual ? "Код вставлен, проверить" : "Проверить сейчас"}
             </button>
           )}
         </div>
+      )}
+      {data.status === "active" && ((checked !== null && checked.at === data.checked_at) || slow) && (
+        <p className="small" role="status" style={{ margin: 0 }} data-google-checked>
+          {slow ? SLOW : manual && checked?.code ? "Проверили только что: Google пока не подтвердил сайт. Проверьте, что код стоит на главной странице, и нажмите снова." : "Проверили только что."}
+        </p>
       )}
       {!owner && say.you && <p className="small muted">Это делает владелец проекта.</p>}
       {data.status === "active" && data.checked_at && <p className="small muted" style={{ margin: 0 }}>Последняя проверка {fmtDate(data.checked_at)}. Дальше проверяем сами.</p>}

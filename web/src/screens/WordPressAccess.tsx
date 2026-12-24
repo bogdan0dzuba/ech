@@ -154,6 +154,7 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
     setBusy(true);
     setError(null);
     setNote(null);
+    setReturned(null);
     try {
       const { problem, ...data } = await api.checkWordPressAccess();
       if (!alive.current) return;
@@ -175,6 +176,7 @@ export function WordPressAccess({ onChange }: { onChange?: () => void }) {
   async function disconnect() {
     setBusy(true);
     setError(null);
+    setNote(null);
     try {
       const r = await api.disconnectWordPress(data?.version);
       if (!alive.current) return;

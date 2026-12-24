@@ -7,7 +7,9 @@
 Когда ставится (только владелец клиента, только при изменении):
 - выбран новый или другой счетчик Метрики, новый или другой сайт Вебмастера (`PUT /api/site`);
 - выбран новый или другой сайт Search Console или ресурс GA4 (`PUT /api/site/google`);
-- права на сайт Вебмастера подтверждены и Яндекс отдал сводку (`POST /api/site/webmaster/check`, `/add`, `/verify`);
+- права на сайт Вебмастера подтверждены, а Яндекс отдал сводку или данных о сайте у него еще нет (`pending`)
+  (`POST /api/site/webmaster/check`, `/add`, `/verify`). Повтор «Проверить права», пока данных все нет, сбор не
+  ставит (`waiting`);
 - Яндекс или Google подключен или переподключен (возврат OAuth): собирается то, что уже выбрано.
 
 Что делает задание клиента (по порядку, каждый шаг своим try, сбой одного не отменяет остальных):
@@ -165,25 +167,34 @@ def _recent(factory, client_id, keys) -> bool:
     """У всех выбранных объектов этих ключей удачный сбор был меньше RECENT_OK назад: повторять не нужно. Ничего не
     выбрано: тоже True (собирать нечего, сборщик ответил бы «нет объекта»). Сбой не в счет: изменение, поставившее
     задание (права, переподключение), могло его устранить."""
-    moment = datetime.now(UTC)
     with factory() as db:
-        site = db.scalar(select(Site).where(Site.client_id == client_id))
-        if site is None:
-            db.rollback()
-            return True
-        chosen = [(k, sh.subject_of(k, site)) for k in keys]
-        chosen = [(k, s) for k, s in chosen if s is not None]
-        rows = {r.source: (r.subject, r.status, r.attempted_at)
-                for r in db.scalars(select(SiteMetric).where(SiteMetric.client_id == client_id,
-                                                             SiteMetric.source.in_(keys)))}
+        fresh = _fresh(db, client_id, keys)
         db.rollback()
-    if not chosen:
+    return fresh
+
+
+def _fresh(db, client_id, keys, calm=frozenset()) -> bool:
+    """calm: коды сбоя, которые считаются удачным сбором."""
+    moment = datetime.now(UTC)
+    site = db.scalar(select(Site).where(Site.client_id == client_id))
+    if site is None:
         return True
-    for key, subject in chosen:
-        subject_was, status, attempted = rows.get(key, (None, None, None))
-        if subject_was != subject or status != "ok" or attempted is None or moment - attempted >= RECENT_OK:
+    rows = {r.source: r for r in db.scalars(select(SiteMetric).where(SiteMetric.client_id == client_id,
+                                                                     SiteMetric.source.in_(keys)))}
+    for key in keys:
+        subject, row = sh.subject_of(key, site), rows.get(key)
+        if subject is None:
+            continue
+        if row is None or row.subject != subject or not (row.status == "ok" or row.error in calm) \
+                or row.attempted_at is None or moment - row.attempted_at >= RECENT_OK:
             return False
     return True
+
+
+def waiting(db, client_id) -> bool:
+    """Вебмастер только что собирали, и данных о сайте у Яндекса еще не было: тот же ответ кнопки «Проверить права»
+    нового сбора не требует."""
+    return _fresh(db, client_id, KEYS["webmaster"], sh.WM_NOT_READY)
 
 
 def _work(client_id, deps) -> None:

@@ -41,21 +41,21 @@ class Verdict(unittest.TestCase):
     def test_growth_over_the_limit_is_named(self):
         for key in ("machine", "part"):
             base = runs(1)[0][key]
-            lines, slower = ci_times.verdict(runs(5, **{key: base * 1.21}), runs(5))
+            lines, slower = ci_times.verdict(runs(15, **{key: base * 1.21}), runs(15))
             self.assertTrue(slower)
             self.assertEqual(sum("МЕДЛЕННЕЕ" in line for line in lines), 1)
-            self.assertFalse(ci_times.verdict(runs(5, **{key: base * 1.19}), runs(5))[1])
+            self.assertFalse(ci_times.verdict(runs(15, **{key: base * 1.19}), runs(15))[1])
 
     def test_queue_is_not_our_slowdown(self):
-        lines, slower = ci_times.verdict(runs(5, wall=900), runs(5))
+        lines, slower = ci_times.verdict(runs(15, wall=900), runs(15))
         self.assertFalse(slower)
         self.assertIn("весь прогон с очередью: 900 с, было 250 с (+260%)", lines)
 
     def test_one_odd_run_does_not_decide(self):
-        self.assertFalse(ci_times.verdict(runs(4) + runs(1, machine=9000), runs(5))[1])
+        self.assertFalse(ci_times.verdict(runs(14) + runs(1, machine=9000), runs(15))[1])
 
     def test_too_few_runs_give_no_verdict(self):
-        for now, before in ((4, 9), (9, 4)):
+        for now, before in ((14, 19), (19, 14)):
             lines, slower = ci_times.verdict(runs(now, machine=9000), runs(before))
             self.assertIsNone(slower)
             self.assertIn("рано", lines[0])
@@ -123,7 +123,7 @@ class Main(unittest.TestCase):
                 return json.dumps({"workflow_runs": [{**RUN, "id": n} for n in range(1, 10)]})
             until = datetime.fromisoformat(path.split("..")[1].split("&")[0])
             old = (start - until).total_seconds() > 6.5 * 86400
-            return json.dumps({"workflow_runs": [{**RUN, "id": 100 if old else 1}]})
+            return json.dumps({"workflow_runs": [{**RUN, "id": 100 if old else 1}] * 3})
 
         out = io.StringIO()
         with tempfile.TemporaryDirectory() as d, mock.patch.object(ci_times, "gh", gh), contextlib.redirect_stdout(out):

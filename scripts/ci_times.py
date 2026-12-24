@@ -25,7 +25,7 @@ REPO = "repos/bogdan0dzuba/ech"
 WEIGHTS = ROOT / "app/tests/shard_weights.json"
 PART = re.compile(r"^backend: часть \d+ из \d+$")
 SLOWER = 1.2   # порог: колебания машин GitHub между неделями меньше
-ENOUGH = 5     # меньше прогонов за неделю: сравнивать не с чем
+ENOUGH = 15    # меньше прогонов за неделю: случайность перевесит, вывода нет
 PER_DAY = 5    # полных прогонов на сутки
 # нет ответа GitHub или ответ не разобрать
 BROKEN = (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError, AttributeError)

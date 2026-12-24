@@ -305,16 +305,16 @@ class RepoChannel:
     channel = "site"
     auto_reconcile = True  # шаги повторяемы и находят свой PR по метке: сверка не дает дублей
     max_open = MAX_OPEN_PRS
-    # статьи: согласие клиента обещает не сливать ветку с настроенной защитой вовсе, а на бесплатном тарифе она может быть
-    # настроена, но не действовать. Правкам и объединению страниц их разрешение это позволяет (PageRepo, MergeRepo)
-    trust_no_rules_plan = False
 
     def __init__(self, client: GitHubClient, fmt: RepoFormat, *, marker_secret: bytes, live_check=None,
-                 on_access_problem=None, auto_merge: bool = False, app_rules: bool = False):
+                 on_access_problem=None, auto_merge: bool = False, app_rules: bool = False,
+                 trust_no_rules_plan: bool = False):
         """live_check(url) -> ok | not_found | not_ready | mismatch (live_page.check без заголовка): до первого PR раунда
         адрес статьи должен быть свободен. on_access_problem(reason): доступ клиента в needs_action (LiveSource).
         app_rules: доступ через приложение GitHub (решение 1024): правила наборов, которые приложение не обходит,
-        автослиянию не мешают (_app_rules_enforced); у ключа клиента (администратор) по-прежнему мешает любое правило."""
+        автослиянию не мешают (_app_rules_enforced); у ключа клиента (администратор) по-прежнему мешает любое правило.
+        trust_no_rules_plan: 403 о бесплатном тарифе не защита (_base_protected). У статей только при согласии с текстом,
+        где это сказано (repo_access.merge_unenforced): прежний обещал не сливать и при настроенной, но не действующей."""
         if not isinstance(marker_secret, bytes) or len(marker_secret) < 32:
             raise ValueError("marker_secret: ECHO_MARKER_SECRET не короче 32 байт")
         self._gh = client
@@ -325,6 +325,7 @@ class RepoChannel:
         self._on_access = on_access_problem or (lambda reason: None)
         self.auto_merge = auto_merge  # клиент разрешил автослияние (снимок при открытии; публикатор перечитывает)
         self._app_rules = app_rules
+        self._trust_no_rules_plan = trust_no_rules_plan
         self._rule_methods = None  # способы слияния, которые разрешают наборы правил ветки (None: без ограничения)
         self._repo_data = None  # ответ GET репозитория из последнего _base (способы слияния)
 
@@ -549,7 +550,7 @@ class RepoChannel:
         ветке только с наборами правил (описание API: «branch protections or rulesets»), классическую защиту отличает
         `protection.enabled`: `protected: true` при `protection.enabled: false` значит «только наборы», читаем правила
         (решение 1024 (1)); нет поля `protection` или оно не false: защита. Один отказ в чтении правил не защита, и
-        только для правок страниц (trust_no_rules_plan): у закрытого репозитория на бесплатном тарифе GitHub отвечает 403
+        только при trust_no_rules_plan: у закрытого репозитория на бесплатном тарифе GitHub отвечает 403
         NO_RULES_PLAN, наборы там не действуют. Верим ему при точном тексте и `protected` ровно false; `protection.enabled`
         при этом бывает true: возможно, защита настроена, но не применяется (docs/SITE-REPO.md, раздел 4а)."""
         self._rule_methods = None
@@ -568,7 +569,7 @@ class RepoChannel:
                               params={"per_page": RULES_PAGE})
         if rules.status >= 500:
             raise _Transport(sent=True)
-        if (self.trust_no_rules_plan and rules.status == 403 and r.data.get("protected") is False
+        if (self._trust_no_rules_plan and rules.status == 403 and r.data.get("protected") is False
                 and isinstance(rules.data, dict) and rules.data.get("message") == NO_RULES_PLAN):
             return False
         if (rules.status != 200 or not isinstance(rules.data, list) or len(rules.data) >= RULES_PAGE

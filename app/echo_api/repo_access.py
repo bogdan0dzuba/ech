@@ -44,21 +44,28 @@ PROVIDER = "github"
 METHOD_TOKEN, METHOD_APP = "token", "app"
 # версия текста согласия из кабинета (web/src/repoAccess.ts, CONSENT_RISKS, CONSENT_LABEL): меняется
 # вместе с текстом; сохранение с другой версией отклоняется (кабинет открыт со старым текстом), версия пишется в журнал
-CONSENT_VERSION = "2026-12-23.1"
+CONSENT_VERSION = "2026-12-24.1"
 # версия отдельного текста согласия на автослияние (блок auto-merge-text в web/src/repoAccess.ts, Issue #755):
-# согласие с другой версией не действует (публикатор не сливает, пока клиент не подтвердит новый текст)
-AUTO_MERGE_VERSION = "2026-12-16.2"
+# согласие с другой версией не действует (публикатор не сливает, пока клиент не подтвердит новый текст), кроме
+# EARLIER_AUTO_MERGE
+AUTO_MERGE_VERSION = "2026-12-24.1"
 # версия текста согласия для подключения через GitHub App (блок app-consent-text в web/src/repoAccess.ts, Issue #757)
-APP_CONSENT_VERSION = "2026-12-23.2"
+APP_CONSENT_VERSION = "2026-12-24.2"
 # версия того же согласия на странице клиента по ссылке (access_github.CONSENT_RISKS): другие пункты о чтении файлов и
 # о выключении слияния, остальные дословно те же (сверяет test_access_github)
-LINK_CONSENT_VERSION = "2026-12-23.link1"
+LINK_CONSENT_VERSION = "2026-12-24.link1"
 # версия текста согласия на автослияние для доступа через приложение (блок app-auto-merge-text в web/src/repoAccess.ts)
-APP_AUTO_MERGE_VERSION = "2026-12-18.1"
-LINK_CONSENTS = frozenset({LINK_CONSENT_VERSION})  # с этими текстами по ссылке подключенный доступ действует
+APP_AUTO_MERGE_VERSION = "2026-12-24.2"
+# с этими текстами по ссылке подключенный доступ действует
+LINK_CONSENTS = frozenset({LINK_CONSENT_VERSION, "2026-12-23.link1"})
 # прежние тексты, которые для уже подключенных остаются в силе: новый текст добавил к ним только автослияние, а его у
 # подключенных включает сам клиент (выбор Кати 23.12.2026). Подключиться с прежним текстом нельзя
-EARLIER_CONSENTS = {"token": frozenset({"2026-12-16.5"}), "app": frozenset({"2026-12-17.1"})}
+# (с 24.12.2026 текст еще говорит о защите ветки, которую GitHub не применяет, Issue #1591)
+EARLIER_CONSENTS = {"token": frozenset({"2026-12-16.5", "2026-12-23.1"}),
+                    "app": frozenset({"2026-12-17.1", "2026-12-23.2"})}
+# прежние согласия на автослияние действуют, но по своему обещанию: при настроенной защите ветки не сливаем вовсе, даже
+# если GitHub ее не применяет (merge_unenforced)
+EARLIER_AUTO_MERGE = {"token": frozenset({"2026-12-16.2"}), "app": frozenset({"2026-12-18.1"})}
 CHECK_INTERVAL = 10
 MAX_PARALLEL = 4
 _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL)
@@ -801,6 +808,7 @@ class Loaded:
     repo: str
     fmt: RepoFormat
     auto_merge: bool = False  # клиент разрешил сливать свои PR статей (действующая версия текста, Issue #755)
+    merge_unenforced: bool = False  # согласие разрешает сливать и при защите ветки, которую GitHub не применяет
     installation_id: int | None = None  # доступ через приложение: при отказе GitHub ключи установки стираются из памяти
 
 
@@ -839,7 +847,8 @@ def load(db: Session, client_id) -> Loaded | None:
     site = site_of(db, client_id)
     fmt = RepoFormat.parse(row.format, site.url)
     iid = int(row.installation_id) if row.method == METHOD_APP and row.installation_id else None
-    return Loaded(token_for(row, write=True), row.repo, fmt, auto_merge=auto_merge_on(row), installation_id=iid)
+    return Loaded(token_for(row, write=True), row.repo, fmt, auto_merge=auto_merge_on(row),
+                  merge_unenforced=merge_unenforced(row), installation_id=iid)
 
 
 def reconfirm_consent(db: Session, client_id, user_id, version: str) -> RepoAccess:
@@ -866,9 +875,17 @@ def expected_auto_merge(row: RepoAccess | None) -> str:
 
 
 def auto_merge_on(row: RepoAccess | None) -> bool:
-    """Автослияние действует: доступ не отключен и согласие дано с нынешней версией текста своего способа."""
+    """Автослияние действует: доступ не отключен и согласие дано с нынешним текстом своего способа или с прежним,
+    который остается в силе."""
     return (row is not None and row.status != "revoked" and row.auto_merge_at is not None
-            and row.auto_merge_version == expected_auto_merge(row))
+            and (row.auto_merge_version == expected_auto_merge(row)
+                 or row.auto_merge_version in EARLIER_AUTO_MERGE[row.method]))
+
+
+def merge_unenforced(row: RepoAccess | None) -> bool:
+    """Согласие на автослияние дано с нынешним текстом: защиту ветки, которую GitHub не применяет (закрытый репозиторий
+    на бесплатном тарифе), препятствием не считаем. Прежний текст обещал при настроенной защите не сливать вовсе."""
+    return row is not None and auto_merge_on(row) and row.auto_merge_version == expected_auto_merge(row)
 
 
 def set_auto_merge(db: Session, client_id, user_id, enabled: bool, version: str | None = None) -> RepoAccess:
@@ -937,6 +954,7 @@ def view(row: RepoAccess | None, client_state: str, consented: str | None = None
     if row is None or row.status == "revoked":
         return {"status": "none", "reason": row.reason if row is not None else None, "method": None,
                 "consent_version": CONSENT_VERSION, "auto_merge": False, "auto_merge_outdated": False,
+                "auto_merge_unenforced": False,
                 "auto_merge_version": AUTO_MERGE_VERSION, **_app_view()}
     app = row.method == METHOD_APP
     expected, merge_expected = expected_consent(row), expected_auto_merge(row)
@@ -950,5 +968,6 @@ def view(row: RepoAccess | None, client_state: str, consented: str | None = None
             "consent_current": consent_valid(row, consented),
             # автослияние: действует ли, и было ли согласие с прежним текстом (тогда клиент подтверждает заново)
             "auto_merge": auto_merge_on(row),
-            "auto_merge_outdated": row.auto_merge_at is not None and row.auto_merge_version != merge_expected,
+            "auto_merge_outdated": row.auto_merge_at is not None and not auto_merge_on(row),
+            "auto_merge_unenforced": merge_unenforced(row),
             "auto_merge_version": merge_expected, **_app_view()}

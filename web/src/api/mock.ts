@@ -3452,7 +3452,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       // Демо: GitHub «отвечает» сразу, возврат на кабинет (mode не меняет итог)
       if (githubMode === "denied") return { url: `${location.origin}/?connect_error=denied&provider=github` };
       if (githubMode === "choose") return { url: `${location.origin}/?connected=github&choose=1` };
-      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: GITHUB_CHOICES[0].repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge: mergeOnConnect(), auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: GITHUB_CHOICES[0].repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge: mergeOnConnect(), auto_merge_unenforced: mergeOnConnect(), auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
       return { url: `${location.origin}/?connected=github` };
     },
     async getGithubAppChoices() {
@@ -3468,7 +3468,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const c = GITHUB_CHOICES.find((x) => x.installation_id === installationId && x.repository_id === repositoryId);
       if (githubMode !== "choose" || !c) throw new ApiRequestError("no_choice", 404);
       await delay(150);
-      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: c.repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge: mergeOnConnect(), auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: c.repo, method: "app", consent_version: APP_CONSENT_VERSION, auto_merge: mergeOnConnect(), auto_merge_unenforced: mergeOnConnect(), auto_merge_version: APP_AUTO_MERGE_VERSION, checked_at: new Date().toISOString() };
       return withApp(repoAccess);
     },
     async saveRepoAccess(input: RepoAccessInput): Promise<RepoAccess> {
@@ -3484,7 +3484,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       const m = /^(?:https:\/\/github\.com\/)?([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/.exec(input.repo.trim());
       if (!m) throw new ApiRequestError("repo", 422);
       // Демо: как на сервере, формат статьи подтверждает команда Echo AI позже; токен нигде не хранится, только маска
-      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString(), method: "token", auto_merge: mergeOnConnect() };
+      repoAccess = { ...REPO_EMPTY, status: "no_format", repo: `${m[1]}/${m[2]}`, token_mask: `…${token.slice(-4)}`, checked_at: new Date().toISOString(), expires_at: new Date(Date.now() + 200 * 86_400_000).toISOString(), method: "token", auto_merge: mergeOnConnect(), auto_merge_unenforced: mergeOnConnect() };
       return withApp(repoAccess);
     },
     async getPublishConnection(): Promise<PublishConnection> {
@@ -3559,7 +3559,7 @@ export function createMockApi(storage: Storage = sessionStorage, search: string 
       if (repoAccess.status === "none") throw new ApiRequestError("not_connected", 409);
       if (enabled && consentVersion !== (repoAccess.method === "app" ? APP_AUTO_MERGE_VERSION : AUTO_MERGE_VERSION)) throw new ApiRequestError("consent_outdated", 409);
       await delay(150);
-      repoAccess = { ...repoAccess, auto_merge: enabled, auto_merge_outdated: false };
+      repoAccess = { ...repoAccess, auto_merge: enabled, auto_merge_unenforced: enabled, auto_merge_outdated: false };
       return withApp(repoAccess);
     },
     async getTelegramAccess() {

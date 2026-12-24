@@ -255,6 +255,8 @@ export interface SiteReportChat {
   weekly: boolean;
   /** То же о месячном. */
   monthly: boolean;
+  /** Номер темы группы, куда бот пишет; null: общий чат. Названий тем Telegram ботам не дает. */
+  thread_id?: number | null;
   state: "active" | "paused" | "blocked" | "stopped";
   /** Отправка отчета этой недели: pending, sending, sent, unknown; cancelled, failed, skipped можно повторить. null: не отправляли. */
   sent: string | null;
@@ -4363,6 +4365,8 @@ export interface Api {
   sendReportSample(id: string, chatId: string): Promise<{ now: boolean }>;
   /** Какие отчеты приходят в этот чат сами. */
   chooseReports(id: string, chatId: string, choice: { weekly: boolean; monthly: boolean }): Promise<void>;
+  /** Тема группы по ссылке из Telegram, пустая строка: общий чат. Бот проверяет тему сообщением в нее. */
+  chooseReportTopic(id: string, chatId: string, link: string): Promise<{ thread_id: number | null }>;
   /** Одноразовая ссылка: добавить бота в группу Telegram, где ведут этот сайт, и включить там отчеты. */
   connectReportGroup(id: string): Promise<ReportGroupLink>;
   reportGroupState(id: string, linkId: string): Promise<ReportGroupState>;

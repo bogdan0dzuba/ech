@@ -83,7 +83,7 @@ def view(db: Session, client_id, owner: bool) -> dict:
     for chat in db.scalars(select(NotifyChat).where(NotifyChat.client_id == client_id, NotifyChat.status != "unlinked")
                            .order_by(NotifyChat.linked_at, NotifyChat.id)):
         out["chats"].append({
-            "id": str(chat.id), "type": chat.chat_type, "title": chat.title,
+            "id": str(chat.id), "type": chat.chat_type, "title": chat.title, "thread_id": chat.tg_thread_id,
             "weekly": link.REPORT_KIND in (chat.kinds or []), "monthly": link.MONTH_KIND in (chat.kinds or []),
             "state": "paused" if chat.status == "active" and chat.paused_at is not None else chat.status,
             "sent": sent.get(chat.id)})

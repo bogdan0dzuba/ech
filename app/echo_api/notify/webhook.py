@@ -185,8 +185,8 @@ def on_member(db: Session, member: dict) -> None:
         return
     reason = "user_blocked" if chat_type == "private" else "bot_removed"
     block(db, chat_id, reason, since=since)
-    bank_income.unlink(db, chat_id, since)
     team.drop_blocked(db, chat_id, since)  # чат оповещений команды тоже перестал принимать (решение 1228)
+    bank_income.unlink(db, chat_id, since)  # после team: тот же порядок замков, что в notify.bot
 
 
 def _date(obj: dict) -> Optional[datetime]:
@@ -285,6 +285,8 @@ def on_message(db: Session, message: dict, bot: str, channel: bool) -> Optional[
     elif name == "stop":
         since = _date(message)
         reply = _stop(db, chat_id, since, thread) if since is not None else None
+        if since is not None and bank_income.unlink(db, chat_id, since):
+            reply = " ".join(filter(None, (reply, bank_income.TEXT_STOPPED)))
     elif name == "status" and not channel:
         reply = _status(db, chat_id, chat_type)
     if channel or reply is None:  # в канал бот не отвечает: ответ видели бы подписчики
@@ -340,6 +342,8 @@ def _status(db: Session, chat_id: int, chat_type: str) -> Optional[str]:
     if not rows:
         if chat_type == "private" and team.chat_id(db) == chat_id:
             return TEXT_TEAM_STATUS
+        if chat_type == "private" and bank_income.chat_id(db) == chat_id:
+            return bank_income.TEXT_STATUS
         return TEXT_NOTHING if chat_type == "private" else None
     if chat_type != "private":
         # в группе команду видит и вызывает любой участник: названий кабинетов и настроек не показываем

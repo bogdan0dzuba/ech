@@ -298,7 +298,7 @@ export default function NotifyBot({ canEdit = true }: { canEdit?: boolean }) {
         </section>
       )}
       {b.configured && <TeamAlert canEdit={canEdit} onReauth={() => setReauth(true)} />}
-      {canEdit && b.configured && <BankIncome onReauth={() => setReauth(true)} />}
+      {canEdit && <BankIncome botReady={b.configured} onReauth={() => setReauth(true)} />}
       {!canEdit && !b.configured && <Banner kind="info">Токен вводит суперадмин. Пока бот не настроен, клиенты не смогут привязать чат.</Banner>}
     </div>
   );

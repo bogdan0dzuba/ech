@@ -21,7 +21,7 @@ async function show(over: Record<string, unknown>, onReauth = vi.fn()) {
     removeBankIncome: vi.fn().mockResolvedValue(undefined),
     ...over,
   };
-  render(<ApiProvider api={api as unknown as Api}><BankIncome onReauth={onReauth} /></ApiProvider>);
+  render(<ApiProvider api={api as unknown as Api}><BankIncome botReady onReauth={onReauth} /></ApiProvider>);
   await waitFor(() => expect(screen.getByText(/^(Не подключены|Включены|Есть ошибка)$/)).toBeTruthy());
   return api;
 }

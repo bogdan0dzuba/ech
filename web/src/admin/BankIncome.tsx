@@ -11,15 +11,19 @@ const POLL_MS = 3000;
 
 /** Почему сообщения сейчас не приходят. null: все в порядке. */
 export function bankProblem(f: Feed): string | null {
+  if (!f.linked) return null; // без чата проверок нет, прежняя ошибка устарела
   if (f.error === "rejected") return "Банк не принимает токен. Выпустите новый и вставьте его через «Заменить токен».";
   if (f.error === "key_unreadable") return "Сохраненный токен не читается. Вставьте его заново.";
   if (f.error === "unavailable") return "Банк не ответил на последнюю проверку. Повторяем каждые 5 минут, приходы не потеряются.";
+  if (f.error === "refused") return "Банк не дает выписку. Проверьте, что токену открыт просмотр выписки, или выпустите новый.";
+  if (f.error === "account_refused") return "Банк перестал давать выписку по одному из счетов ниже: о приходах на него мы не узнаем.";
+  if (f.error === "telegram") return "Telegram не принял сообщение о приходе. Повторяем каждые 5 минут. Нажмите «Отправить проверку» или подключите чат заново.";
   if (f.error) return "Банк ответил не так, как мы ждем: приходы могут не прийти. Напишите разработчику.";
   return null;
 }
 
 /** Приходы на счет компании в личный Telegram (Issue #1595). Токен живет только в поле формы, обратно сервер его не отдает. */
-export default function BankIncome({ onReauth }: { onReauth: () => void }) {
+export default function BankIncome({ onReauth, botReady }: { onReauth: () => void; botReady: boolean }) {
   const api = useApi();
   const alive = useAlive();
   const [feed, setFeed] = useState<Feed | null>(null);
@@ -103,7 +107,12 @@ export default function BankIncome({ onReauth }: { onReauth: () => void }) {
         {feed && <Badge tone={problem ? "crit" : on ? "ok" : undefined}>{problem ? "Есть ошибка" : on ? "Включены" : "Не подключены"}</Badge>}
       </div>
       <p className="small muted">Когда клиент оплатил счет в Т-Банке, бот пишет вам в личные сообщения. Свои переводы не считаются.</p>
-      {loadError && <Banner kind="warn">{loadError}</Banner>}
+      {loadError && (
+        <Banner kind="warn">
+          {loadError} <button className="btn sm" type="button" onClick={() => void load()}>Повторить</button>
+        </Banner>
+      )}
+      {feed && !botReady && <Banner kind="info">Сначала добавьте бота выше: без него сообщения не уходят.</Banner>}
       {problem && <Banner kind="crit">{problem}</Banner>}
       {notice && <Banner kind="crit">{notice}</Banner>}
 
@@ -117,7 +126,7 @@ export default function BankIncome({ onReauth }: { onReauth: () => void }) {
               </li>
             ))}
           </ul>
-          {on && <p className="small muted">{feed.ok_at ? `Проверено ${fmtDateTime(feed.ok_at)}.` : "Первая проверка пройдет в течение 5 минут. Прежние приходы не придут, только новые."}</p>}
+          {on && <p className="small muted">{feed.ok_at ? `Проверено ${fmtDateTime(feed.ok_at)}.` : "Первая проверка пройдет в течение 5 минут. Придут только новые приходы, прежние нет."}</p>}
           <label className="check-row">
             <input type="checkbox" checked={feed.show_payer} disabled={busy} onChange={(e) => {
               const next = e.target.checked;
@@ -173,7 +182,7 @@ export default function BankIncome({ onReauth }: { onReauth: () => void }) {
       )}
       {feed?.configured && !showForm && !code && !confirmOff && (
         <div className="row">
-          <button className={feed.linked ? "btn sm" : "btn admin sm"} disabled={busy} onClick={() => void act(async () => {
+          <button className={feed.linked ? "btn sm" : "btn admin sm"} disabled={busy || !botReady} onClick={() => void act(async () => {
             const c = await api.issueBankCode();
             if (alive.current) setCode(c);
           })}>{feed.linked ? "Подключить другой чат" : "Подключить чат"}</button>

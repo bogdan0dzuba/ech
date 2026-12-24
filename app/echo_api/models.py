@@ -2283,7 +2283,7 @@ class BankFeed(Base):
     started_at: Mapped[datetime | None] = _ts(nullable=True)  # первый полный проход: раньше ничего не шлем
     ok_at: Mapped[datetime | None] = _ts(nullable=True)  # последний проход, в котором прочитано и отправлено все
     error: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    alerted: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa.false())
+    told: Mapped[str | None] = mapped_column(String(16), nullable=True)  # о какой причине уже сказали в чат
     accounts: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list,
                                            server_default=sa.text("'[]'"))
     updated_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("app_user.id", ondelete="SET NULL"),

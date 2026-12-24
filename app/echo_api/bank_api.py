@@ -8,11 +8,13 @@ cursor). Других запросов здесь нет и быть не дол
 import http.client
 import json
 import re
+import socket
 import ssl
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Callable, Optional
 from urllib.parse import urlencode
@@ -20,7 +22,8 @@ from urllib.parse import urlencode
 HOST = "business.tbank.ru"
 ACCOUNTS_PATH = "/openapi/api/v4/bank-accounts"
 STATEMENT_PATH = "/openapi/api/v1/statement"
-TIMEOUT = 15
+TIMEOUT = 15  # секунд на весь запрос, а не на одно чтение
+MSK = timezone(timedelta(hours=3))
 MAX_BODY = 8_000_000
 PAGE = 1000
 MAX_PAGES = 20
@@ -31,8 +34,8 @@ Transport = Callable[[str, dict], "tuple[int, bytes]"]
 
 
 class BankError(RuntimeError):
-    """code: rejected (токен не принят или нет права), unavailable (нет связи, 5xx, 429), tls (сертификат банка не
-    проверен), refused (банк отказал по этому счету), bad_answer (ответ не того вида)."""
+    """code: rejected (токен не принят), unavailable (нет связи, 5xx, 429), tls (сертификат банка не проверен),
+    refused (банк отказал в этом запросе: нет права или счет не подходит), bad_answer (ответ не того вида)."""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -61,14 +64,37 @@ class Income:
 def https_transport(path: str, headers: dict) -> "tuple[int, bytes]":
     conn = http.client.HTTPSConnection(HOST, 443, timeout=TIMEOUT, context=ssl.create_default_context())
     try:
+        conn.connect()
+        return _exchange(conn, path, headers, TIMEOUT)
+    finally:
+        conn.close()
+
+
+def _exchange(conn, path: str, headers: dict, limit: float) -> "tuple[int, bytes]":
+    """Общий срок: обрыв сокета будит зависшее чтение, ответ по байту срок не продлевает."""
+    sock, expired = conn.sock, threading.Event()
+
+    def abort() -> None:
+        expired.set()
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    timer = threading.Timer(limit, abort)
+    timer.daemon = True
+    timer.start()
+    try:
         conn.request("GET", path, headers=headers)
         resp = conn.getresponse()
         body = resp.read(MAX_BODY + 1)
-        if len(body) > MAX_BODY:
-            raise BankError("bad_answer")
-        return resp.status, body
     finally:
-        conn.close()
+        timer.cancel()
+    if expired.is_set():
+        raise TimeoutError
+    if len(body) > MAX_BODY:
+        raise BankError("bad_answer")
+    return resp.status, body
 
 
 class BankApi:
@@ -92,7 +118,7 @@ class BankApi:
             raise BankError("tls") from None
         except (OSError, http.client.HTTPException):
             raise BankError("unavailable") from None
-        if status in (401, 403):
+        if status == 401:
             raise BankError("rejected")
         if status == 429 or status >= 500:
             raise BankError("unavailable")
@@ -104,7 +130,10 @@ class BankApi:
             raise BankError("bad_answer") from None
 
     def accounts(self) -> list[Account]:
-        data = self._get(ACCOUNTS_PATH)
+        try:
+            data = self._get(ACCOUNTS_PATH)
+        except BankError as e:
+            raise BankError("rejected") if e.code == "refused" else e from None  # счета не открыты: токен не годится
         if not isinstance(data, list):
             raise BankError("bad_answer")
         found = []
@@ -136,7 +165,7 @@ class BankApi:
 
 
 def _text(value) -> str:
-    return value if isinstance(value, str) else ""
+    return value.encode("utf-8", "ignore").decode() if isinstance(value, str) else ""  # без одиночных суррогатов
 
 
 def _party(op: dict, key: str) -> dict:
@@ -160,9 +189,9 @@ def _income(op, own: frozenset[str]) -> Optional[Income]:
     same_person = inn.strip("0") != "" and inn == _text(receiver.get("inn")).strip()  # «0» банк пишет, когда ИНН нет
     if same_person or _text(payer.get("acct") or payer.get("account")) in own:
         return None
-    op_id = op.get("operationId")
+    op_id = _text(op.get("operationId"))
     raw = op.get("accountAmount", op.get("operationAmount"))
-    if not isinstance(op_id, str) or not op_id or isinstance(raw, bool) or not isinstance(raw, (int, str, Decimal)):
+    if not op_id or isinstance(raw, bool) or not isinstance(raw, (int, str, Decimal)):
         raise BankError("bad_answer")
     try:
         amount = Decimal(raw)
@@ -180,4 +209,5 @@ def _moment(value) -> "tuple[Optional[datetime], bool]":
     except (TypeError, ValueError):
         return None, False
     at = at if at.tzinfo else at.replace(tzinfo=UTC)
-    return at, (at.hour, at.minute, at.second) != (0, 0, 0)
+    midnight = (0, 0, 0)  # полночь UTC или Москвы: банк прислал только дату
+    return at, midnight not in ((x.hour, x.minute, x.second) for x in (at.astimezone(UTC), at.astimezone(MSK)))

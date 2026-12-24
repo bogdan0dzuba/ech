@@ -33,7 +33,7 @@ def upgrade() -> None:
         sa.Column('started_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('ok_at', sa.DateTime(timezone=True), nullable=True),
         sa.Column('error', sa.String(32), nullable=True),
-        sa.Column('alerted', sa.Boolean(), nullable=False, server_default=sa.false()),
+        sa.Column('told', sa.String(16), nullable=True),
         sa.Column('accounts', postgresql.JSONB(), nullable=False, server_default=sa.text("'[]'::jsonb")),
         sa.Column('updated_by', sa.Uuid(), sa.ForeignKey('app_user.id', ondelete='SET NULL'), nullable=True),
         sa.Column('updated_at', sa.DateTime(timezone=True), nullable=False, server_default=sa.func.now()),

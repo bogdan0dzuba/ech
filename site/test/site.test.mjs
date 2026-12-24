@@ -25,7 +25,8 @@ function walk(dir, acc = []) {
 
 const { out } = build();
 // Файл подтверждения прав Вебмастера (yandex_<код>.html) это не страница сайта: его текст задан Яндексом.
-const publicHtml = walk(out).filter((f) => f.endsWith('.html') && !f.includes('/demo/') && !/\/yandex_[0-9a-f]{16}\.html$/.test(f));
+// Файл подтверждения Search Console (ровно один, имя названо целиком) тоже не страница: его текст задан Google.
+const publicHtml = walk(out).filter((f) => f.endsWith('.html') && !f.includes('/demo/') && !/\/yandex_[0-9a-f]{16}\.html$/.test(f) && !f.endsWith('/google30636d52e6c2baf3.html'));
 
 test('title страниц сайта 50-60 символов, description до 160, canonical на странице', () => {
   for (const f of publicHtml) {
@@ -244,6 +245,8 @@ test('robots.txt: Sitemap только при открытой индексац�
 
 test('файл подтверждения Вебмастера попадает в сборку без изменений', () => {
   assert.match(read(out, 'yandex_c016710c36711a04.html'), /Verification: c016710c36711a04/);
+  // Search Console: файл нельзя удалять, иначе подтверждение второго аккаунта пропадет
+  assert.equal(read(out, 'google30636d52e6c2baf3.html').trim(), 'google-site-verification: google30636d52e6c2baf3.html');
 });
 
 test('главная: форма аудита по адресу сайта, FAQPage, скрипт; сервер только https, контакты только с согласием', () => {

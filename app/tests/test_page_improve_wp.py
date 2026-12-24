@@ -544,6 +544,13 @@ def improve_replaced(e):
     return iw.replaced(e.db, rows(e)[0])
 
 
+def test_later_edit_of_the_neighbour_does_not_replace_ours(st):
+    """Номера записей у двух сайтов совпадают: это разные записи."""
+    edit = sent(st)
+    neighbour(st, "watching", status_of_edit="verified", post_id=edit.post_id, applying_at=now() + timedelta(hours=1))
+    assert not improve_replaced(st)
+
+
 def test_edit_of_staff_before_ours_does_not_matter(st):
     st.w.done(value="Кухни и шкафы на заказ")
     st.db.execute(update(SiteEdit).values(applying_at=SiteEdit.applying_at - timedelta(days=60)))
@@ -598,13 +605,28 @@ def test_site_that_stays_down_ends_without_a_result(st):
     assert (rows(st)[0].status, rows(st)[0].result, rows(st)[0].reason) == ("done", "unknown", "no_numbers")
 
 
+def test_page_is_not_opened_without_the_permission(st):
+    seen = []
+
+    def off():
+        st.w.allow(on=False)
+        st.wp = iw.Deps(st.wp.editor, st.wp.runner, lambda url: seen.append(url) or st.fake.head(url))
+    judged(st, 1000, 80, off)
+    assert seen == [] and rows(st)[0].status == "watching"
+
+
 def test_page_is_not_opened_before_the_numbers_are_ready(st):
     sent(st)
     step(st)
+    other = neighbour(st, "asked")  # у соседа числа уже собраны, у нас нет
+    for cid, day in ((other.cid, 60), (st.cid, -31)):
+        st.db.execute(update(PageWatch).where(PageWatch.client_id == cid).values(
+            numbers_from=(now() + timedelta(days=day)).date()))
+        st.db.commit()
     seen = []
     st.wp = iw.Deps(st.wp.editor, st.wp.runner, lambda url: seen.append(url) or st.fake.head(url))
-    step(st)
-    assert seen == [] and rows(st)[0].status == "watching"
+    walk(st)
+    assert seen == [] and own(st)[1] == "watching"
 
 
 def test_site_changed_before_the_result(st):
@@ -1041,17 +1063,17 @@ def test_two_projects_do_not_mix(db, fake, st):
     assert got == {"unknown": 1}
 
 
-def neighbour(e, status="asked", **kw):
+def neighbour(e, status="asked", status_of_edit="proposed", **kw):
     """Соседний проект с записями по тем же адресам: у него идет свое. Обход его не касается (walk)."""
     other = World(e.db, Site(), slug="sosed")
     e.db.execute(update(SiteEditSetting).where(SiteEditSetting.site_id == other.site.id).values(
         old_version=se.OLD_VERSIONS[0]))
     e.db.add(PageWatch(client_id=other.cid, enabled=True))
     for i, url in enumerate((URL, *OTHERS)):
-        edit = SiteEdit(client_id=other.cid, site_id=other.site.id, post_id=900 + i, post_url=url, field="title",
-                        before_value="Было", after_value=NEW, before_modified="", before_sha="x", auto=True,
-                        status="proposed", expires_at=now() + timedelta(days=1),
-                        **{"applying_at": now(), "approved_at": now(), "verified_at": now(), **kw})
+        edit = SiteEdit(client_id=other.cid, site_id=other.site.id, post_url=url, field="title", before_value="Было",
+                        after_value=NEW, before_modified="", before_sha="x", auto=True, status=status_of_edit,
+                        expires_at=now() + timedelta(days=1),
+                        **{"post_id": 900 + i, "applying_at": now(), "approved_at": now(), "verified_at": now(), **kw})
         e.db.add_all([edit, PageTask(client_id=other.cid, url=url, kind="title", status="in_work")])
         e.db.flush()
         e.db.add(PageImprove(client_id=other.cid, site_id=other.site.id, url=url, status=status, file_sha="",

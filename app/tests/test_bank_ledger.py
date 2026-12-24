@@ -5,14 +5,14 @@ from datetime import UTC, date, datetime, timedelta
 import pytest
 from helpers import ORIGIN, sign_in
 from notify_support import make_user
-from sqlalchemy import select, text
+from sqlalchemy import delete, select, text
 from test_bank_income import BANK_TOKEN, BOX, OWN_INN, RS, FakeBank, op
 
 from echo_api import bank_api, bank_income
 from echo_api.database import session_factory
-from echo_api.finance import bank_sync, reports
+from echo_api.finance import bank_sync, business, reports
 from echo_api.finance.models import FinAccount, FinCategory, FinImport, FinTransaction
-from echo_api.models import BankFeed, PlatformAuditLog, now
+from echo_api.models import AppUser, BankFeed, PlatformAuditLog, now
 from echo_api.notify import sender
 
 H = {"Origin": ORIGIN}
@@ -723,3 +723,109 @@ def test_only_bank_reading_cuts_the_last_day(db, bank):
                          period_from=yesterday, period_to=yesterday, uploaded_at=now() - timedelta(days=1)))
     db.commit()
     assert [s.filename for s in reports.statements(db)[acc.id]] == ["file"]
+
+
+# ---------- выбор счетов ----------
+def choose(db, *last4):
+    boss = db.scalar(select(AppUser).where(AppUser.platform_role == "super_admin"))
+    found = bank_income.view(db)["accounts"]
+    bank_income.set_accounts(db, boss, [a["key"] for a in found if a["last4"] in last4])
+
+
+def test_unpicked_account_leaves_reports_and_comes_back_with_labels(db, bank):
+    bank.balance = {RS: 100, BOX: 200}
+    bank.ops[RS] = [came("rs", "45000"), spent("tax", "300", operationDate=day(100))]
+    bank.ops[BOX] = [came("box", "700"), came("own", "50", payer={"inn": OWN_INN, "acct": RS})]
+    go(db, bank)
+    note = next(t for t in live(db) if t.bank_ref == "tax")
+    note.note, note.status = "разметила", "confirmed"
+    db.commit()
+    choose(db, "2222")
+    bank.calls.clear()
+    go(db, bank, again=False)
+    assert {t.bank_ref for t in live(db)} == {"box", "own"}
+    assert bank.since(RS) == [] and len(bank.since(BOX)) == 1
+    period = reports.parse_period(day(1)[:4])
+    month = reports.dds(db, period)
+    assert [a["name"] for a in month["accounts"]] == ["Проект, …2222"]
+    rub = month["currencies"][0]
+    assert (rub["in_minor"], rub["out_minor"], rub["complete"]) == (70000, 0, True)
+    assert rub["transfers"]["in_minor"] == 5000  # перевод с невыбранного счета остается переводом
+    assert [a["name"] for a in reports.income_by_client(db, period.start.year)["accounts"]] == ["Проект, …2222"]
+    assert feed(db).ledger_error is None and account(db).bank_error is None
+    go(db, bank)
+    assert len(live(db)) == 2
+    choose(db, "1111", "2222")
+    go(db, bank, again=False)
+    assert bank.since(RS)[-1].startswith("2025-12-31T21:00")
+    back = {t.bank_ref: t for t in live(db)}
+    assert set(back) == {"box", "own", "rs", "tax"}
+    assert (back["tax"].id, back["tax"].note, back["tax"].status) == (note.id, "разметила", "confirmed")
+    assert reports.dds(db, period)["currencies"][0]["complete"]
+
+
+def test_unpicked_account_leaves_even_when_the_bank_is_silent_or_forgot_it(db, bank):
+    bank.ops[RS], bank.ops[BOX] = [came("rs")], [came("box")]
+    go(db, bank)
+    choose(db, "2222")
+    bank.status["accounts"] = 500
+    go(db, bank, again=False)
+    assert [t.bank_ref for t in live(db)] == ["box"] and feed(db).ledger_error == "unavailable"
+    del bank.status["accounts"]
+    bank.accounts = [a for a in bank.accounts if a["accountNumber"] == BOX]
+    go(db, bank)
+    assert feed(db).ledger_error is None
+    db.execute(delete(FinTransaction).where(FinTransaction.account_id == account(db).id))
+    db.execute(delete(FinImport).where(FinImport.account_id == account(db).id))
+    assert business.receipts(db, reports.today())["statement_complete"]  # скрытый счет без выписок полноте не мешает
+
+
+def test_unpicked_account_is_hidden_from_the_screens(db, bank, web, gw, monkeypatch):
+    bank.ops[RS], bank.ops[BOX] = [came("rs")], [came("box")]
+    go(db, bank)
+    choose(db, "2222")
+    go(db, bank, again=False)
+    db.execute(text("UPDATE app_user SET platform_role = 'client'"))
+    db.commit()
+    monkeypatch.setenv("ECHO_SUPERADMIN_YANDEX_LOGIN", "ivan")
+    sign_in(web)
+    got = web.get("/api/admin/finance").json()
+    assert [a["name"] for a in got["accounts"]] == ["Проект, …2222"]
+    assert len(got["balances"]) == 1
+    files = web.get("/api/admin/finance/imports").json()
+    assert {i["account_id"] for i in files["items"]} == {got["accounts"][0]["id"]}
+
+
+def test_choice_before_the_first_read_and_in_the_middle_of_it(db, bank):
+    bank.ops[RS], bank.ops[BOX] = [came("rs")], [came("box")]
+
+    def change():
+        bank.on_statement = None
+        with session_factory()() as other:
+            choose(other, "2222")
+
+    bank.on_statement = change
+    go(db, bank)
+    assert live(db) == [] and feed(db).ledger_at is None  # проход остановился, следующий начнет заново
+    go(db, bank, again=False)
+    assert [t.bank_ref for t in live(db)] == ["box"] and feed(db).ledger_at is not None
+    assert account(db).hidden_at is not None and account(db, BOX).hidden_at is None
+
+
+def test_choice_after_the_last_account_is_not_forgotten(db, bank, monkeypatch):
+    bank.ops[RS], bank.ops[BOX] = [came("rs")], [came("box")]
+    choose(db, "2222")
+    whole = bank_sync._account
+
+    def then_choose(*args):
+        done = whole(*args)
+        with session_factory()() as other:
+            choose(other, "1111", "2222")
+        return done
+
+    monkeypatch.setattr(bank_sync, "_account", then_choose)
+    go(db, bank)
+    assert feed(db).ledger_at is None
+    monkeypatch.setattr(bank_sync, "_account", whole)
+    go(db, bank, again=False)
+    assert {t.bank_ref for t in live(db)} == {"rs", "box"}

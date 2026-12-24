@@ -149,6 +149,7 @@ textarea.input { min-height: 84px; resize: vertical; }
 .banner.demo { background: var(--demo-bg); color: var(--fg); border: 1px dashed var(--demo-line); }
 .banner.warn { background: var(--warn-soft); }
 .banner.crit { background: var(--crit-soft); }
+.plain-set { border: 0; margin: 0; padding: 0; min-width: 0; }
 .banner.info { background: var(--accent-soft); }
 .banner.admin { background: var(--adm-bg); }
 

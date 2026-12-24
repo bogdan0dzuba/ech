@@ -14,6 +14,8 @@
 - операцию, которую не разобрали, не угадываем: ее месяц в отчетах неполный, и мы перечитываем с ее дня, пока не поймем;
 - перевод между своими счетами узнаем только по номеру счета. По ИНН нельзя: у предпринимателя тот же ИНН стоит и в
   переводе на личную карту, а это расход, который размечает человек;
+- ведем только счета, которые выбрал владелец (bank_feed.only). Остальные скрыты, их операции помечены удаленными;
+  вернут счет: читаем с начала учета, операции возвращаются с разметкой. Перевод на невыбранный счет остается переводом;
 - разметку человека не меняем. В журнал только числа строк.
 """
 import hashlib
@@ -60,30 +62,32 @@ def _due(row: BankFeed, moment: datetime) -> bool:
 def _run(db: Session, transport) -> Counter:
     counts: Counter = Counter()
     row, moment = db.get(BankFeed, bank_income.NAME), now()
-    if row is None or not _due(row, moment):
+    if row is None or not _due(row, moment):  # новый выбор счетов срок обнуляет
         return counts
-    sealed = bytes(row.token_enc)
+    sealed, only = bytes(row.token_enc), row.only
+    _choose(db, only, moment)
     try:
         api = BankApi(crypto.decrypt(sealed, *bank_income.AAD), transport, time.monotonic() + DEADLINE)
     except crypto.KeyUnavailable:
         raise
     except crypto.CryptoError:
-        return _finish(db, sealed, moment, "key_unreadable", counts)
+        return _finish(db, sealed, only, moment, "key_unreadable", counts)
     db.commit()  # на время запросов к банку транзакцию не держим
     error = None
     try:
         accounts = api.accounts()
-        if not _open(db, sealed, accounts):
+        picked = [a for a in accounts if bank_income.is_picked(only, bank_income.account_key(a))]
+        if not _open(db, sealed, only, picked):
             return counts
         read = dict(db.execute(select(FinAccount.bank_key, FinAccount.bank_read_at)
-                               .where(FinAccount.bank_key.is_not(None))).all())
+                               .where(FinAccount.bank_key.is_not(None), FinAccount.hidden_at.is_(None))).all())
         db.commit()
         own = frozenset(a.number for a in accounts if a.number)
         # давно не читанные первыми: не хватит времени, продолжим с них
-        for account in sorted(accounts, key=lambda a: str(read.get(bank_income.account_key(a)) or "")):
+        for account in sorted(picked, key=lambda a: str(read.get(bank_income.account_key(a)) or "")):
             try:
-                if not _account(db, api, sealed, account, own, moment, counts):
-                    return counts  # токен сменили или стерли посреди прохода
+                if not _account(db, api, sealed, only, account, own, moment, counts):
+                    return counts  # токен или выбор счетов сменили посреди прохода
             except BankError as e:
                 db.rollback()
                 if e.code not in bank_income.ACCOUNT_ERRORS:
@@ -98,10 +102,37 @@ def _run(db: Session, transport) -> Counter:
         db.rollback()
         counts["failed_" + e.code] += 1
         error = e.code
-    return _finish(db, sealed, moment, error, counts)
+    return _finish(db, sealed, only, moment, error, counts)
 
 
-def _finish(db: Session, sealed: bytes, moment: datetime, error: Optional[str], counts: Counter) -> Counter:
+def _same(db: Session, sealed: bytes, only: Optional[list], lock: bool = False) -> bool:
+    """Токен и выбор счетов те же, что в начале прохода."""
+    query = select(BankFeed.token_enc, BankFeed.only)
+    found = db.execute(query.with_for_update() if lock else query).one_or_none()
+    return found is not None and found.token_enc == sealed and found.only == only
+
+
+def _choose(db: Session, only: Optional[list], moment: datetime) -> None:
+    """Скрыть счета, с которых сняли галочку, и вернуть те, на которые поставили."""
+    for fin in db.scalars(select(FinAccount).where(FinAccount.bank_key.is_not(None)).with_for_update()):
+        picked = bank_income.is_picked(only, fin.bank_key or "")
+        if picked == (fin.hidden_at is None):
+            continue
+        fin.hidden_at = None if picked else moment
+        fin.bank_read_at = fin.bank_read_from = fin.bank_error = fin.bank_balance_minor = None
+        if not picked:
+            db.execute(update(FinTransaction).where(
+                FinTransaction.account_id == fin.id, FinTransaction.is_manual.is_(False),
+                FinTransaction.deleted_at.is_(None)).values(deleted_at=moment))
+        access.audit(db, None, "finance.account_show" if picked else "finance.account_hide", fin.id)
+    db.commit()
+
+
+def _finish(db: Session, sealed: bytes, only: Optional[list], moment: datetime, error: Optional[str],
+            counts: Counter) -> Counter:
+    if not _same(db, sealed, only, lock=True):  # счета выбрали заново: ledger_at пуст, следующий проход прочитает
+        db.rollback()
+        return counts
     db.execute(update(BankFeed).where(BankFeed.name == bank_income.NAME, BankFeed.token_enc == sealed)
                .values(ledger_at=moment, ledger_error=error))
     db.commit()
@@ -123,10 +154,10 @@ def _currency(account: Account) -> str:
     return CURRENCIES.get(account.currency, account.currency)
 
 
-def _open(db: Session, sealed: bytes, accounts: list[Account]) -> bool:
+def _open(db: Session, sealed: bytes, only: Optional[list], accounts: list[Account]) -> bool:
     """Завести новые счета до чтения выписок: счет, который банк не дал прочитать, виден в отчетах без выписок, и они
-    неполные. Валюту не поняли: пока рубли, поправит первое чтение. False: токен уже сменили или стерли."""
-    if db.scalar(select(BankFeed.token_enc)) != sealed:
+    неполные. Валюту не поняли: пока рубли, поправит первое чтение. False: токен или выбор счетов уже сменили."""
+    if not _same(db, sealed, only):
         db.rollback()
         return False
     known = set(db.scalars(select(FinAccount.bank_key).where(FinAccount.bank_key.is_not(None))))
@@ -145,8 +176,8 @@ def _open(db: Session, sealed: bytes, accounts: list[Account]) -> bool:
     return True
 
 
-def _account(db: Session, api: BankApi, sealed: bytes, account: Account, own: frozenset[str], moment: datetime,
-             counts: Counter) -> bool:
+def _account(db: Session, api: BankApi, sealed: bytes, only: Optional[list], account: Account, own: frozenset[str],
+             moment: datetime, counts: Counter) -> bool:
     key, currency = bank_income.account_key(account), _currency(account)
     if not reports.CURRENCY_CODE.fullmatch(currency):
         raise BankError("bad_answer")
@@ -162,7 +193,7 @@ def _account(db: Session, api: BankApi, sealed: bytes, account: Account, own: fr
     # остаток годится, только если он один и тот же до и после чтения: иначе между запросами прошла операция
     after = {a.number: a.balance for a in api.accounts()}.get(account.number)
     balance = _minor(account.balance) if after == account.balance else None
-    if db.scalar(select(BankFeed.token_enc)) != sealed:
+    if not _same(db, sealed, only):
         db.rollback()
         return False
     transfer = categories.transfer(db)
